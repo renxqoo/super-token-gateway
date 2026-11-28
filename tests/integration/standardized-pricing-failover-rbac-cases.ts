@@ -636,6 +636,15 @@ export function registerStandardizedPricingFailoverRbacCases() {
         multiplier_denominator: "100",
       });
 
+      const quote = await adminCall(runtime, "POST", "/internal/v1/pricing/simulate", {
+        model: "gpt-excl",
+        operation: "chat",
+        currency: "USD",
+        billing_account_id: acct.id,
+        usage: { input_tokens: "100", output_tokens: "0" },
+      });
+      expect(quote.customer_breakdown).toMatchObject({ total_atoms: "700" });
+
       const exclRes = await runtime.publicApp.fetch(
         new Request("http://public.local/v1/chat/completions", {
           method: "POST",

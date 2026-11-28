@@ -4,6 +4,7 @@ import {
   createDatabase,
   createLedgerEngine,
   migrate,
+  type AsyncTaskRecord,
 } from "@gateway/ledger";
 
 export async function withLedgerDb(
@@ -164,4 +165,40 @@ export async function seedPre0004Fixture(db: SQL) {
     billingPrice: { id: billingPriceId },
     costPrice: { id: costPriceId },
   };
+}
+
+type AsyncTaskFixtureInput = Pick<
+  AsyncTaskRecord,
+  | "id"
+  | "request_id"
+  | "charge_id"
+  | "billing_account_id"
+  | "api_key_id"
+  | "channel_id"
+  | "model"
+  | "operation"
+  | "upstream_task_id"
+> &
+  Partial<Pick<AsyncTaskRecord, "status">>;
+
+export async function insertAsyncTaskFixture(
+  db: SQL,
+  input: AsyncTaskFixtureInput,
+): Promise<AsyncTaskRecord> {
+  const [task] = await db<AsyncTaskRecord[]>`
+    INSERT INTO public.async_tasks
+      (id, request_id, charge_id, billing_account_id, api_key_id, channel_id, model, operation,
+       upstream_task_id, status)
+    VALUES
+      (${input.id}, ${input.request_id}, ${input.charge_id}, ${input.billing_account_id},
+       ${input.api_key_id}, ${input.channel_id}, ${input.model}, ${input.operation},
+       ${input.upstream_task_id}, ${input.status ?? "QUEUED"})
+    RETURNING *
+  `;
+  return task!;
+}
+
+export async function getAsyncTaskFixture(db: SQL, id: string): Promise<AsyncTaskRecord | null> {
+  const [task] = await db<AsyncTaskRecord[]>`SELECT * FROM public.async_tasks WHERE id = ${id}`;
+  return task ?? null;
 }

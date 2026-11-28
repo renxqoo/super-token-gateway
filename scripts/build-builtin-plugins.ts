@@ -38,7 +38,6 @@ const digest = new Bun.CryptoHasher("sha256").update(wasmBytes).digest("hex");
 const b64 = Buffer.from(wasmBytes).toString("base64");
 const outDir = "packages/plugin-engine/src/builtins";
 await mkdir(outDir, { recursive: true });
-await Bun.write(join(outDir, "pii-guard.wasm"), wasmBytes);
 const tsSource = `export const PII_GUARD_WASM_BASE64 =\n  "${b64}";\n\nexport const PII_GUARD_WASM_DIGEST = "${digest}";\nexport const PII_GUARD_WASM_BYTES_LENGTH = ${wasmBytes.byteLength};\n`;
 await Bun.write(join(outDir, "pii-guard-data.ts"), tsSource);
 console.log(

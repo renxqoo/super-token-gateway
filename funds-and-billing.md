@@ -39,7 +39,7 @@ token、请求、图片、字符和毫秒以十进制整数字符串保存；明
 
 明确的毫秒时长可换算为秒。秒值可精确表示为合法整数毫秒时，同时记录毫秒维度。无法精确换算的值保留秒精度，毫秒费率等待可用证据。单一费率只能选择同类媒体的一种时长单位。正常结束的 SSE 即使未报告 token，仍有一次请求的最终证据，token 费率仍须等待所需维度。
 
-媒体按响应实际用量、可确定的图片数量、输入字符或请求完成依据计价。缺少当前费率需要的数字用量时进入核账。对视频任务，创建时的结算和登记同事务提交，后续由公开查询按任务绑定的上游读取状态，符合配置的系统故障可触发退款。余额和用量投影通过业务事件更新。
+媒体按响应实际用量、可确定的图片数量、输入字符或请求完成依据计价。平面与标准化费率缺少必需的数字用量时均进入核账。视频创建的结算和任务登记在同一事务提交，公开查询使用任务登记的精确上游标识。符合配置的系统故障可触发退款。退款、任务退款凭证和通知事件在同一事务提交，事务失败后可再次查询任务以重试。余额和用量投影通过业务事件更新。
 
 ## 结算恢复与 Outbox
 
@@ -69,11 +69,11 @@ UNKNOWN保留信用承诺；明确释放或终态结算恰好释放一次，未�
 
 旧版平面费率卡保留原始配置和幂等标识。进入标准化引擎时，仅使用计费依据适用的费率、以及可识别且适用的上限。
 
-标准化费率按生效阶梯核对计费用量。缺少独立思考、已授权托管工具或其他计费维度的证据时保留预扣供对账。有明确请求授权记录时，未授权且上游未报告用量的托管工具计为零。TTL 单独参与跳档时，账本需要对应 TTL 明细或能精确推导该值的缓存计数。
+标准化费率按生效阶梯核对计费用量。缺少独立思考、已授权托管工具或其他计费维度的证据时保留预扣供对账。参与全量跳档的非缓存维度即使费率为零，也需要提供用量证据。有明确请求授权记录时，未授权且上游未报告用量的托管工具计为零。TTL 单独参与跳档时，账本需要对应 TTL 明细或能精确推导该值的缓存计数。合计参与跳档时，可使用上游合计或完整的两档 TTL 明细。仅报告一个 TTL 时不能据此判断合计阶梯。
 
 - **不可变基础费率卡扩展 (`price_versions.pricing_spec`)**：`POST /internal/v1/prices` 支持可选 `pricing_spec`，统一表达长上下文全量跳档阶梯（`cliff`）、边际累进分段（`progressive`）、媒体属性矩阵（`matrix`，如图片 `size × quality`、视频 `resolution × has_audio`）、独立思考输出单价（`reasoning_rate`）、最小起算量/计费步长量化器（`quantizers`）及单次最低/封顶收费（`min_charge_atoms` / `max_charge_atoms`）；未配置 `pricing_spec` 且无修饰器/汇率转换的路由保持零额外开销的既有租约快路径。
 - **分层修饰器 (`pricing_modifiers`) 与不可变汇率版本 (`fx_rate_versions`)**：通过 `PUT /internal/v1/pricing-modifiers`、`GET /internal/v1/pricing-modifiers`、`POST /internal/v1/fx-rates`、`GET /internal/v1/fx-rates` 管理产品级修饰器（`PRODUCT`，如时区峰谷时段 `time_windows`、`service_tier`、`execution_mode`）与商业级修饰器（`COMMERCIAL`，如 `customer_group_id`、`billing_account_id`，支持 `MULTIPLY`、`BEST_FOR_CUSTOMER`、`EXCLUSIVE` 及 `EXACT_RATE_CARD`）以及版本化精确有理数汇率；每次配置变更递增 `config_epoch`，Gateway 节点在内存中零 I/O 编译为只读 `CompiledRatingPlan`。
 - **预扣冻结与对账一致性 (`billing_holds.supplier_holds` / `billing_charges.pricing_snapshot`)**：使用标准化定价的请求在预扣瞬间冻结不可变 `PricingSnapshot`（含 `rated_at`、生效费率卡、命中修饰器、汇率版本和合并倍率），随 `supplier_holds` 持久化并在结算时写入 `billing_charges.pricing_snapshot` 与 `billing.settled` 事件；后续修饰器变更、峰谷跨时段或汇率切换不影响在途与 `UNKNOWN` 对账请求的结算金额。
-- **零副作用试算 (`POST /internal/v1/pricing/simulate`)**：基于当前内存配置快照返回完整客户/供应商 `PricingSnapshot`、逐维度明细 `CostBreakdown`、预扣上界试算以及毛利与防倒挂评估结果。
+- **零副作用试算 (`POST /internal/v1/pricing/simulate`)**：基于当前内存配置快照返回客户和供应商两侧的 `PricingSnapshot`、可计算的分侧明细和预扣上界。省略用量时，仍返回按请求完成计费一侧的固定费用。仅提供字符数时，可独立返回按字符计费一侧的费用。显式用量须通过账本用量校验规则。两侧均有明细时返回毛利与防倒挂评估结果。
 
 实时推理使用 `SYNC` 定价上下文。`BATCH` 执行模式和 `region` 选择器目前只在试算请求中提供。

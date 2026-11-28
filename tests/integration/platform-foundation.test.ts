@@ -529,6 +529,8 @@ test("Phase 1: channel secret preservation, api_key attribution & LIFETIME/DAILY
     expect(upstreamPolls).toBe(2);
     expect(results.map((result) => result.status)).toEqual([200, 200]);
     expect(results.map((result) => result.body.status)).toEqual(["FAILED", "FAILED"]);
+    expect(results[0]!.body.refund_id).toBeTruthy();
+    expect(results[1]!.body.refund_id).toBe(results[0]!.body.refund_id);
   } finally {
     bothPollsReachedUpstream.resolve();
     videoPollBarriers.delete(v2Up);

@@ -130,6 +130,22 @@ describe("bounded SSE parser", () => {
       new SSEParser(16).feed(new TextEncoder().encode(`data: ${"x".repeat(40)}`)),
     ).toThrow();
   });
+
+  test("symptom: CRLF separators are undercounted against the SSE event byte limit", () => {
+    const encoder = new TextEncoder();
+    const wire = encoder.encode("data: é\r\n\r\n");
+    for (let split = 0; split <= wire.length; split++) {
+      const exact = new SSEParser(12);
+      expect([...exact.feed(wire.subarray(0, split)), ...exact.feed(wire.subarray(split))]).toEqual(
+        [{ event: "message", data: "é", id: "", wire: "data: é\n\n" }],
+      );
+      const over = new SSEParser(11);
+      expect(() => {
+        over.feed(wire.subarray(0, split));
+        over.feed(wire.subarray(split));
+      }).toThrow("SSE event exceeds limit");
+    }
+  });
 });
 
 test("decimal durations price exactly without binary float drift or duplicate units", () => {

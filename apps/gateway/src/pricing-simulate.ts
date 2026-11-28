@@ -19,7 +19,7 @@ import {
 } from "@gateway/kernel";
 import { rateCardFromPriceVersion, type RouteRecord, type ConfigSnapshot } from "@gateway/ledger";
 import {
-  applyLegacyOverrideMultiplierToSnapshot,
+  resolveCustomerPricingSnapshot,
   canRouteMatchCurrency,
   getCompiledRatingPlan,
   resolveEffectiveCustomerPrice,
@@ -156,31 +156,16 @@ export function simulatePricing(
   const ratedAt = input.rated_at ?? new Date().toISOString();
   const plan = getCompiledRatingPlan(snap);
 
-  let effectiveBaseCustomer = baseCustomerPrice;
-  let legacyMultOverride: { id: string; num: string; den: string } | null = null;
-  let hasLegacyExact = false;
-  if (input.billing_account_id) {
-    const legacy = resolveEffectiveCustomerPrice(
-      snap,
-      input.billing_account_id,
-      input.model,
-      input.operation,
-      baseCustomerPrice,
-      input.currency,
-    );
-    if (legacy.overrideId !== null) {
-      if (legacy.discountNumerator !== null && legacy.discountDenominator !== null) {
-        legacyMultOverride = {
-          id: legacy.overrideId,
-          num: legacy.discountNumerator,
-          den: legacy.discountDenominator,
-        };
-      } else {
-        effectiveBaseCustomer = legacy.price;
-        hasLegacyExact = true;
-      }
-    }
-  }
+  const accountPrice = input.billing_account_id
+    ? resolveEffectiveCustomerPrice(
+        snap,
+        input.billing_account_id,
+        input.model,
+        input.operation,
+        baseCustomerPrice,
+        input.currency,
+      )
+    : undefined;
 
   const customerContext: PricingContext = {
     side: "CUSTOMER",
@@ -200,49 +185,12 @@ export function simulatePricing(
     ...(input.attrs ? { attrs: input.attrs } : {}),
   };
 
-  let customerSnapshot: PricingSnapshot;
-  if (hasLegacyExact) {
-    let superseded: PricingSnapshot | null = null;
-    try {
-      const probe = resolvePricingSnapshotForCard(
-        plan,
-        rateCardFromPriceVersion(baseCustomerPrice),
-        customerContext,
-      );
-      if (
-        probe.applied_modifiers.some(
-          (m) =>
-            m.layer === "COMMERCIAL" &&
-            (m.stacking === "EXCLUSIVE" || m.kind === "EXACT_RATE_CARD"),
-        )
-      ) {
-        superseded = probe;
-      }
-    } catch {
-      superseded = null;
-    }
-    customerSnapshot =
-      superseded ??
-      resolvePricingSnapshotForCard(
-        plan,
-        rateCardFromPriceVersion(effectiveBaseCustomer),
-        customerContext,
-      );
-  } else {
-    customerSnapshot = resolvePricingSnapshotForCard(
-      plan,
-      rateCardFromPriceVersion(baseCustomerPrice),
-      customerContext,
-    );
-    if (legacyMultOverride) {
-      customerSnapshot = applyLegacyOverrideMultiplierToSnapshot(
-        customerSnapshot,
-        legacyMultOverride.id,
-        legacyMultOverride.num,
-        legacyMultOverride.den,
-      ).snapshot;
-    }
-  }
+  const { snapshot: customerSnapshot } = resolveCustomerPricingSnapshot(
+    plan,
+    baseCustomerPrice,
+    customerContext,
+    accountPrice,
+  );
 
   const supplierContext: PricingContext = {
     side: "SUPPLIER",
@@ -266,16 +214,17 @@ export function simulatePricing(
     supplierContext,
   );
 
-  const hasUsage =
-    Object.keys(input.usage).length > 0 ||
-    input.input_characters !== undefined ||
-    customerSnapshot.basis === "REQUEST_COMPLETION";
-  const customerBreakdown = hasUsage
-    ? evaluateSnapshotBreakdown(customerSnapshot, input.usage, input.input_characters)
-    : null;
-  const supplierBreakdown = hasUsage
-    ? evaluateSnapshotBreakdown(supplierSnapshot, input.usage, input.input_characters)
-    : null;
+  const hasProviderUsage = Object.keys(input.usage).length > 0;
+  const hasCharacterUsage =
+    input.input_characters !== undefined || input.usage.characters !== undefined;
+  const breakdown = (snapshot: PricingSnapshot) => {
+    const hasUsage = snapshot.basis === "INPUT_CHARACTERS" ? hasCharacterUsage : hasProviderUsage;
+    return hasUsage || snapshot.basis === "REQUEST_COMPLETION"
+      ? evaluateSnapshotBreakdown(snapshot, input.usage, input.input_characters)
+      : null;
+  };
+  const customerBreakdown = breakdown(customerSnapshot);
+  const supplierBreakdown = breakdown(supplierSnapshot);
 
   let customerReservation: SnapshotReservationQuote | null = null;
   let supplierReservation: SnapshotReservationQuote | null = null;

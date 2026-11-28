@@ -1,5 +1,11 @@
 import { dimensions } from "./values.ts";
-import { cacheWritePartitionMatches, validatePricing, validateUsage } from "./validation.ts";
+import { DomainError } from "./errors.ts";
+import {
+  cacheWritePartitionMatches,
+  completeCacheWriteUsage,
+  validatePricing,
+  validateUsage,
+} from "./validation.ts";
 import type { Dimension, Pricing, Usage } from "./values.ts";
 
 const maxAtoms = 10n ** 38n - 1n;
@@ -8,7 +14,7 @@ const maxSafeIntegerBigInt = BigInt(Number.MAX_SAFE_INTEGER);
 const maxFastQuantity = 999_999n;
 const pricedDimensions = new Set<string>(dimensions);
 
-export type CompiledRateEntry = {
+type CompiledRateEntry = {
   dimension: Dimension;
   numerator: bigint;
   denominator: bigint;
@@ -22,6 +28,17 @@ export type CompiledPricing = {
   entries: readonly CompiledRateEntry[];
   allUnitSafe: boolean;
 };
+
+const compiledPricingByReference = new WeakMap<Pricing, CompiledPricing>();
+
+export function getCompiledPricing(pricing: Pricing): CompiledPricing {
+  let compiled = compiledPricingByReference.get(pricing);
+  if (!compiled) {
+    compiled = compilePricing(pricing);
+    compiledPricingByReference.set(pricing, compiled);
+  }
+  return compiled;
+}
 
 function gcd(a: bigint, b: bigint): bigint {
   while (b !== 0n) {
@@ -135,6 +152,31 @@ export function compilePricing(pricing: Pricing): CompiledPricing {
   return { currency: pricing.currency, entries, allUnitSafe };
 }
 
+export function prepareFlatProviderUsage(usage: Usage, pricing: Pricing): Usage {
+  const { rates } = pricing;
+  for (const { dimension } of getCompiledPricing(pricing).entries) {
+    if (
+      usage[dimension] !== undefined ||
+      dimension === "cached_input_tokens" ||
+      dimension === "cache_write_tokens" ||
+      dimension === "cache_write_5m_tokens" ||
+      dimension === "cache_write_1h_tokens"
+    )
+      continue;
+    const message =
+      dimension === "input_tokens" || dimension === "output_tokens"
+        ? "Upstream omitted token usage required by pricing"
+        : "Upstream omitted usage required by pricing";
+    throw new DomainError("invalid_upstream_usage", message);
+  }
+  return completeCacheWriteUsage(
+    usage,
+    rates.cache_write_tokens !== undefined && rates.cache_write_tokens.numerator !== "0",
+    rates.cache_write_5m_tokens !== undefined && rates.cache_write_5m_tokens.numerator !== "0",
+    rates.cache_write_1h_tokens !== undefined && rates.cache_write_1h_tokens.numerator !== "0",
+  );
+}
+
 export function calculateCompiledCostAtoms(usage: Usage, compiled: CompiledPricing): bigint {
   validateUsageFast(usage);
   const entries = compiled.entries;
@@ -180,10 +222,6 @@ export function calculateCompiledCostAtoms(usage: Usage, compiled: CompiledPrici
   const result = (numerator + denominator - 1n) / denominator;
   if (result > maxAtoms) throw new RangeError("Cost exceeds NUMERIC(38,0)");
   return result;
-}
-
-export function calculateCompiledCost(usage: Usage, compiled: CompiledPricing): string {
-  return calculateCompiledCostAtoms(usage, compiled).toString();
 }
 
 export function calculateCost(usage: Usage, pricing: Pricing): string {

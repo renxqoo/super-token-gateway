@@ -8,11 +8,14 @@ import type {
   ConfigSnapshot,
   BillingAccountRecord,
   createAsyncTasksRepository,
-  createLedgerEngine,
-  createLedgerQueries,
 } from "@gateway/ledger";
 import { resolvePinnedProviderPlugin, sanitizeProviderHeaders } from "@gateway/plugin-engine";
-import { formatProtocolError, parseProviderJson } from "@gateway/protocol";
+import {
+  formatProtocolError,
+  normalizedProviderNumber,
+  numberLiteral,
+  parseProviderJson,
+} from "@gateway/protocol";
 import {
   applyAuthToRequest,
   readBounded,
@@ -36,8 +39,9 @@ export type AsyncTaskHandlerDeps = {
   checkConsoleAdmission: ConsoleAdmissionCheck;
   snapshot: SnapshotManager;
   asyncTasks: ReturnType<typeof createAsyncTasksRepository>;
-  controlLedger: ReturnType<typeof createLedgerEngine>;
-  queries: ReturnType<typeof createLedgerQueries>;
+  resolveRefundableFailure: ReturnType<
+    typeof createAsyncTasksRepository
+  >["resolveRefundableFailure"];
   cluster: ClusterCoordinator;
   transport: ReturnType<typeof createTransport>;
   vertexTokens: VertexTokens;
@@ -57,30 +61,56 @@ function getPollCoalescer(repo: object): Map<string, Promise<AsyncTaskRecord>> {
   return map;
 }
 
-export function extractByDotPath(obj: Record<string, unknown>, path: string): unknown {
+function findPathField(obj: Record<string, unknown>, path: string) {
   const parts = path.split(".");
+  const key = parts.pop()!;
+  if (!key || FORBIDDEN_SEGMENTS.has(key)) return undefined;
   let cur: unknown = obj;
   for (const part of parts) {
     if (!part || FORBIDDEN_SEGMENTS.has(part)) return undefined;
     if (cur === null || cur === undefined || typeof cur !== "object") return undefined;
     cur = (cur as Record<string, unknown>)[part];
   }
-  return cur;
+  if (cur === null || typeof cur !== "object") return undefined;
+  const parent = cur as Record<string, unknown>;
+  return { parent, key, value: parent[key] };
+}
+
+function extractByDotPath(obj: Record<string, unknown>, path: string): unknown {
+  return findPathField(obj, path)?.value;
 }
 
 export function extractUpstreamTaskId(
   body: Record<string, unknown>,
   config: AsyncTaskProviderConfig | null,
 ): string | null {
-  const raw = config?.task_id_path
-    ? extractByDotPath(body, config.task_id_path)
-    : (body.task_id ?? body.id ?? extractByDotPath(body, "data.task_id"));
+  const field = config?.task_id_path
+    ? findPathField(body, config.task_id_path)
+    : ["task_id", "id", "data.task_id"]
+        .map((path) => findPathField(body, path))
+        .find((candidate) => candidate?.value !== undefined && candidate.value !== null);
+  if (!field) return null;
+  const raw = field.value;
   if (typeof raw === "string") {
     const trimmed = raw.trim();
     return trimmed.length > 0 && trimmed.length <= 256 ? trimmed : null;
   }
   if (typeof raw === "number" && Number.isFinite(raw)) {
-    return String(raw);
+    const value = String(raw);
+    const literal = numberLiteral(field.parent, field.key);
+    if (!literal) return value;
+    const exact = normalizedProviderNumber(literal);
+    const parsed = normalizedProviderNumber(value);
+    if (
+      exact.digits === parsed.digits &&
+      exact.exponent === parsed.exponent &&
+      exact.negative === parsed.negative
+    )
+      return value;
+    if (exact.exponent >= 0 && exact.digits.length + exact.exponent < 256) {
+      return `${exact.negative ? "-" : ""}${exact.digits}${"0".repeat(exact.exponent)}`;
+    }
+    return literal;
   }
   return null;
 }
@@ -292,49 +322,22 @@ async function pollUpstreamTaskOnce(
     }
 
     if (codeStr !== null && refundableSet.has(codeStr) && task.charge_id) {
-      const maxPer24h = deps.config.maxAutoRefundsPerBillingAccount24h ?? 5;
-      const claim = await deps.asyncTasks.claimAutoRefund({
-        id: task.id,
-        max_per_24h: maxPer24h,
-        result_json: upstreamJson,
-      });
-      if (claim.outcome === "not_found") {
-        throw new GatewayError(404, "not_found", "Async task not found");
-      }
-      if (claim.outcome !== "claimed") return claim.task;
-
-      let refundOpId: string | null = null;
-      let zeroCharge = false;
-      try {
-        const billing = await deps.queries.getRequestBilling(task.request_id);
-        const ch = billing.charge;
-        if (!ch) {
-          return (await deps.asyncTasks.finalizeAutoRefund(task.id, null, true)) ?? claim.task;
-        }
-        const refundableAtoms = BigInt(ch.customerAtoms) - BigInt(ch.refundedAtoms);
-        if (refundableAtoms <= 0n) {
-          zeroCharge = true;
-        } else {
-          const refundRes = await deps.controlLedger.refundCharge({
-            charge_id: ch.id,
-            external_ref: `auto-refund:async-task:${task.id}`,
-            amount_atoms: refundableAtoms.toString(),
-            reason: `Verified upstream system failure (${codeStr})`,
-          });
-          refundOpId = refundRes.operation_id;
-        }
-      } catch {
-        return (await deps.asyncTasks.finalizeAutoRefund(task.id, null, true)) ?? claim.task;
-      }
-
-      if (zeroCharge) {
-        return (await deps.asyncTasks.markZeroChargeNotApplicable(task.id)) ?? claim.task;
-      }
-      return (
-        (await deps.asyncTasks
-          .finalizeAutoRefund(task.id, refundOpId, false)
-          .catch(() => claim.task)) ?? claim.task
-      );
+      const resolvedTask = await deps
+        .resolveRefundableFailure({
+          id: task.id,
+          max_per_24h: deps.config.maxAutoRefundsPerBillingAccount24h ?? 5,
+          result_json: upstreamJson,
+          reason: `Verified upstream system failure (${codeStr})`,
+        })
+        .catch(() => {
+          throw new GatewayError(
+            503,
+            "ledger_commit_failed",
+            "Ledger could not confirm video refund",
+          );
+        });
+      if (!resolvedTask) throw new GatewayError(404, "not_found", "Async task not found");
+      return resolvedTask;
     }
 
     const category: AsyncTaskFailureCategory = "UNKNOWN";

@@ -38,6 +38,10 @@ import { buildUsageForOperation, countImageArtifacts } from "./usage.ts";
 import type { InferenceResources } from "./resources.ts";
 import type { AttemptResponse, RetryAttempt } from "./attempt-response.ts";
 
+function invalidVideoTask(): GatewayError {
+  return new GatewayError(502, "invalid_upstream_task", "Provider omitted a valid video task ID");
+}
+
 export async function handleUnaryResponse(
   context: AttemptResponse,
 ): Promise<Response | RetryAttempt> {
@@ -69,6 +73,11 @@ export async function handleUnaryResponse(
     observeAttemptSuccess,
     describeFailure,
   } = context;
+  const provider = prepared.resolvedProvider;
+  const asyncTaskConfig =
+    operation === "videos" && deps.asyncTasks && provider.kind === "DECLARATIVE"
+      ? provider.config.async_task_config
+      : undefined;
   telemetry.setStage("response_body");
   const allowClientAbortGrace = attempt.hasPostDispatchGrace;
   let postResponse: ReturnType<InferenceResources["link"]> | undefined;
@@ -120,6 +129,9 @@ export async function handleUnaryResponse(
 
     if (!isUpstreamJson) {
       releaseBackups();
+      if (asyncTaskConfig) {
+        throw invalidVideoTask();
+      }
       const usage = buildUsageForOperation(
         operation,
         candBilling.price,
@@ -174,7 +186,6 @@ export async function handleUnaryResponse(
       }
       throw error;
     }
-    const provider = prepared.resolvedProvider;
     let wasmResponse: Awaited<ReturnType<typeof invokeWasmProviderResponse>> | undefined;
     if (provider.kind === "WASM" && provider.config.hooks.includes("adapt_response")) {
       const headers = fastResult.fast ? fastResult.headers : fastResult.response.headers;
@@ -265,6 +276,12 @@ export async function handleUnaryResponse(
       : response_transforms.length > 0
         ? applyResponseTransforms(rawJson, response_transforms)
         : rawJson;
+
+    const upstreamTaskId =
+      operation === "videos" && deps.asyncTasks
+        ? extractUpstreamTaskId(adaptedJson, asyncTaskConfig ?? null)
+        : null;
+    if (asyncTaskConfig && !upstreamTaskId) throw invalidVideoTask();
 
     let rawUsage: Usage | undefined;
     try {
@@ -379,14 +396,6 @@ export async function handleUnaryResponse(
             : {}),
         })
       : channelJsonHeaders(requestId, trace, cand.channel, prepared.droppedFields);
-    const upstreamTaskId =
-      operation === "videos" && deps.asyncTasks && !block
-        ? extractUpstreamTaskId(
-            clientJson,
-            provider.kind === "DECLARATIVE" ? (provider.config.async_task_config ?? null) : null,
-          )
-        : null;
-
     const commitRes = await settle({
       usage,
       plugin_audit: allAudit,
@@ -412,11 +421,11 @@ export async function handleUnaryResponse(
       if (!taskId) {
         throw new GatewayError(503, "ledger_commit_failed", "Ledger could not confirm video task");
       }
-      clientJson = {
+      clientJson = copyExact(clientJson, {
         ...clientJson,
         gateway_task_id: taskId,
         ...(typeof clientJson.id !== "string" ? { id: taskId } : {}),
-      };
+      });
       responseModified = true;
     }
 

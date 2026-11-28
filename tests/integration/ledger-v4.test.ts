@@ -8,7 +8,12 @@ import {
   migrate,
   SCHEMA_VERSION,
 } from "@gateway/ledger";
-import { withLedgerDb, seedFixture } from "./ledger-fixture.ts";
+import {
+  withLedgerDb,
+  seedFixture,
+  getAsyncTaskFixture,
+  insertAsyncTaskFixture,
+} from "./ledger-fixture.ts";
 
 test("G1.1 exact rational pricing, multi-lot priority, and expired hold surplus never resurrects", () =>
   withLedgerDb(async (db) => {
@@ -503,15 +508,14 @@ test("symptom: expired unused credit grants must not hide negative wallet balanc
         await db`SELECT wallet_lease_id FROM public.billing_holds WHERE request_id = ${leased.request_id}`;
       expect(hold?.wallet_lease_id).toBeTruthy();
       const cash = (await ledger.getWallet(billingAccount.id, "PTS"))!.available_atoms;
-      const grantExpiresAt = Date.now() + 1000;
-      await otherNode.creditWallet({
+      const grant = await otherNode.creditWallet({
         billing_account_id: billingAccount.id,
         currency: "PTS",
         external_ref: "lease-expiry-restricted-grant",
         amount_atoms: "100",
         kind: "GRANT",
         models: ["other-model"],
-        expires_at: new Date(grantExpiresAt).toISOString(),
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
       });
       const charged = request(cash, "charge-unleased-cash");
       expect(await ledger.acquireHold(charged)).toMatchObject({ ok: true });
@@ -534,7 +538,8 @@ test("symptom: expired unused credit grants must not hide negative wallet balanc
       expect(wallet.available_atoms).toBe("100");
       expect(BigInt(wallet.reserved_atoms) - BigInt(wallet.debt_atoms)).toBe(-50n);
       expect(await ledger.acquireHold(request())).toMatchObject({ ok: true, credit_atoms: "0" });
-      await Bun.sleep(Math.max(0, grantExpiresAt - Date.now() + 20));
+      await db`UPDATE public.wallet_lots SET expires_at = statement_timestamp() - interval '1 second'
+        WHERE id = ${grant.lot_id}`;
       expect(await ledger.acquireHold(request())).toMatchObject({
         ok: false,
         code: "insufficient_balance",
@@ -641,9 +646,8 @@ test("symptom: a demoted Key can cancel a task while waiting for its row lock", 
         name: "Another task owner",
         verifier: "test-task-sibling",
       });
-      const repository = createAsyncTasksRepository(db);
       const taskId = "vid_revoked_admin_scope";
-      await repository.createTask({
+      await insertAsyncTaskFixture(db, {
         id: taskId,
         request_id: crypto.randomUUID(),
         charge_id: null,
@@ -660,6 +664,7 @@ test("symptom: a demoted Key can cancel a task while waiting for its row lock", 
         await release.promise;
       });
       await Promise.race([locked.promise, blocker]);
+      const repository = createAsyncTasksRepository(db);
       unauthorized = repository.markUserCancelled(taskId, billingAccount.id, sibling.id, () => {});
       expect(await Promise.race([unauthorized, Bun.sleep(1000).then(() => "blocked")])).toBeNull();
       cancellation = repository.markUserCancelled(taskId, billingAccount.id, caller.id, () => {});
@@ -686,7 +691,7 @@ test("symptom: a demoted Key can cancel a task while waiting for its row lock", 
       });
       release.resolve();
       expect(await cancellation).toBeNull();
-      expect(await repository.getTask(taskId)).toMatchObject({
+      expect(await getAsyncTaskFixture(db, taskId)).toMatchObject({
         status: "QUEUED",
         user_cancelled: false,
       });

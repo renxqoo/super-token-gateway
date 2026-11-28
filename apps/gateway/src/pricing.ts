@@ -388,7 +388,7 @@ export function canRouteMatchCurrency(
   return false;
 }
 
-export function applyLegacyOverrideMultiplierToSnapshot(
+function applyAccountMultiplier(
   snapshot: PricingSnapshot,
   overrideId: string,
   num: string,
@@ -418,6 +418,75 @@ export function applyLegacyOverrideMultiplierToSnapshot(
       ],
     },
   };
+}
+
+function hasPricingModifiers(
+  plan: CompiledRatingPlan,
+  side: PricingContext["side"],
+  model: string,
+) {
+  return (
+    (plan.modifiersBySideModel[side].get(model)?.length ?? 0) > 0 ||
+    plan.wildcardModifiersBySide[side].length > 0
+  );
+}
+
+export function resolveCustomerPricingSnapshot(
+  plan: CompiledRatingPlan,
+  basePrice: PriceVersionRecord,
+  context: PricingContext,
+  accountPrice?: EffectiveCustomerPrice,
+): { snapshot: PricingSnapshot; overrideApplied: boolean } {
+  if (accountPrice?.overrideId && accountPrice.discountNumerator === null) {
+    if (hasPricingModifiers(plan, "CUSTOMER", context.model)) {
+      let baseSnapshot: PricingSnapshot | undefined;
+      try {
+        baseSnapshot = resolvePricingSnapshotForCard(
+          plan,
+          rateCardFromPriceVersion(basePrice),
+          context,
+        );
+      } catch {
+        baseSnapshot = undefined;
+      }
+      if (
+        baseSnapshot?.applied_modifiers.some(
+          (modifier) =>
+            modifier.layer === "COMMERCIAL" &&
+            (modifier.stacking === "EXCLUSIVE" || modifier.kind === "EXACT_RATE_CARD"),
+        )
+      )
+        return { snapshot: baseSnapshot, overrideApplied: false };
+    }
+    return {
+      snapshot: resolvePricingSnapshotForCard(
+        plan,
+        rateCardFromPriceVersion(accountPrice.price),
+        context,
+      ),
+      overrideApplied: true,
+    };
+  }
+
+  const snapshot = resolvePricingSnapshotForCard(
+    plan,
+    rateCardFromPriceVersion(basePrice),
+    context,
+  );
+  if (
+    accountPrice?.overrideId &&
+    accountPrice.discountNumerator &&
+    accountPrice.discountDenominator
+  ) {
+    const adjustment = applyAccountMultiplier(
+      snapshot,
+      accountPrice.overrideId,
+      accountPrice.discountNumerator,
+      accountPrice.discountDenominator,
+    );
+    return { snapshot: adjustment.snapshot, overrideApplied: adjustment.applied };
+  }
+  return { snapshot, overrideApplied: false };
 }
 
 function modifierRecordById(snap: ConfigSnapshot, id: string): PricingModifierRecord | undefined {
@@ -474,12 +543,8 @@ export function resolveAttemptPricing(input: {
   }
 
   const plan = getCompiledRatingPlan(snap);
-  const hasCustomerModCandidates =
-    (plan.modifiersBySideModel.CUSTOMER.get(modelName)?.length ?? 0) > 0 ||
-    plan.wildcardModifiersBySide.CUSTOMER.length > 0;
-  const hasSupplierModCandidates =
-    (plan.modifiersBySideModel.SUPPLIER.get(modelName)?.length ?? 0) > 0 ||
-    plan.wildcardModifiersBySide.SUPPLIER.length > 0;
+  const hasCustomerModCandidates = hasPricingModifiers(plan, "CUSTOMER", modelName);
+  const hasSupplierModCandidates = hasPricingModifiers(plan, "SUPPLIER", modelName);
 
   const evaluateCustomerSnapshot =
     hasCustomerCardSpec ||
@@ -519,66 +584,17 @@ export function resolveAttemptPricing(input: {
       ...(signals.attrs ? { attrs: signals.attrs } : {}),
     };
 
-    const hasLegacyExact = legacy.overrideId !== null && legacy.discountNumerator === null;
-    const hasLegacyMult =
-      legacy.overrideId !== null &&
-      legacy.discountNumerator !== null &&
-      legacy.discountDenominator !== null;
-
-    if (hasLegacyExact) {
-      let commercialSupersedes = false;
-      if (hasCustomerModCandidates) {
-        try {
-          const listProbe = resolvePricingSnapshotForCard(
-            plan,
-            rateCardFromPriceVersion(candidate.billingPrice),
-            customerContext,
-          );
-          if (
-            listProbe.applied_modifiers.some(
-              (m) =>
-                m.layer === "COMMERCIAL" &&
-                (m.stacking === "EXCLUSIVE" || m.kind === "EXACT_RATE_CARD"),
-            )
-          ) {
-            customerSnapshot = listProbe;
-            effectiveOverrideId = null;
-            effectiveDiscNum = null;
-            effectiveDiscDen = null;
-            commercialSupersedes = true;
-          }
-        } catch {
-          commercialSupersedes = false;
-        }
-      }
-      if (!commercialSupersedes) {
-        customerSnapshot = resolvePricingSnapshotForCard(
-          plan,
-          rateCardFromPriceVersion(legacy.price),
-          customerContext,
-        );
-      }
-    } else {
-      let resolved = resolvePricingSnapshotForCard(
-        plan,
-        rateCardFromPriceVersion(candidate.billingPrice),
-        customerContext,
-      );
-      if (hasLegacyMult) {
-        const folded = applyLegacyOverrideMultiplierToSnapshot(
-          resolved,
-          legacy.overrideId!,
-          legacy.discountNumerator!,
-          legacy.discountDenominator!,
-        );
-        resolved = folded.snapshot;
-        if (!folded.applied) {
-          effectiveOverrideId = null;
-          effectiveDiscNum = null;
-          effectiveDiscDen = null;
-        }
-      }
-      customerSnapshot = resolved;
+    const resolved = resolveCustomerPricingSnapshot(
+      plan,
+      candidate.billingPrice,
+      customerContext,
+      legacy,
+    );
+    customerSnapshot = resolved.snapshot;
+    if (!resolved.overrideApplied) {
+      effectiveOverrideId = null;
+      effectiveDiscNum = null;
+      effectiveDiscDen = null;
     }
   }
 

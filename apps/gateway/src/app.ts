@@ -343,13 +343,13 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     ...(bodyBufferBudget ? { bodyBufferBudget } : {}),
   };
 
+  const controlAsyncTasks = controlDb === db ? asyncTasks : createAsyncTasksRepository(controlDb);
   const asyncTaskDeps: AsyncTaskHandlerDeps = {
     config,
     checkConsoleAdmission,
     snapshot,
     asyncTasks,
-    controlLedger,
-    queries,
+    resolveRefundableFailure: controlAsyncTasks.resolveRefundableFailure,
     cluster,
     transport,
     vertexTokens,
@@ -576,7 +576,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     catalog: controlDb === snapshotDb ? catalog : createCatalogRepository(controlDb),
     ledger: controlLedger,
     queries: controlDb === db ? queries : createLedgerQueries(controlDb),
-    asyncTasks: controlDb === db ? asyncTasks : createAsyncTasksRepository(controlDb),
+    asyncTasks: controlAsyncTasks,
     snapshot,
     router,
     cluster,

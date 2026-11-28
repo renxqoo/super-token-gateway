@@ -1,3 +1,4 @@
+import { getAsyncTaskFixture, insertAsyncTaskFixture } from "./ledger-fixture.ts";
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { createAsyncTasksRepository } from "@gateway/ledger";
@@ -9,7 +10,315 @@ import {
   videoChannelId,
 } from "./console-billing-fixture.ts";
 
+async function submitFundedVideo(name: string, externalRef: string) {
+  const accountId = await createTeamBillingAccount(name, externalRef);
+  const topup = await h.adminApi(
+    "POST",
+    `/admin/v1/finance/billing-accounts/${accountId}/topups`,
+    adminAccess,
+    { external_ref: externalRef, amount_atoms: "10000" },
+  );
+  expect(topup.status).toBe(200);
+  const key = await h.clientApi<{ key: string }>(
+    "POST",
+    `/api/v1/billing-accounts/${accountId}/api-keys`,
+    customerAccess,
+    { name: "Video refund fixture", operations: ["videos"] },
+  );
+  expect(key.status).toBe(201);
+  const headers = { authorization: `Bearer ${key.data.key}`, "content-type": "application/json" };
+  const submitted = await fetch(`${h.gatewayPublicUrl}/v1/videos`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ model: "bill-video", prompt: "clouds" }),
+  });
+  expect(submitted.status).toBe(200);
+  const { gateway_task_id: taskId, task_id: upstreamId } = (await submitted.json()) as {
+    gateway_task_id: string;
+    task_id: string;
+  };
+  return { accountId, headers, taskId, upstreamId };
+}
+
 export function registerVideoTaskCases() {
+  test("symptom: a failed video task refund write leaves a committed refund without a receipt", async () => {
+    const { accountId, headers, taskId, upstreamId } = await submitFundedVideo(
+      "Video Refund Write",
+      "video-refund-write",
+    );
+    const task = (await getAsyncTaskFixture(h.gwDb, taskId))!;
+    const poll = () => fetch(`${h.gatewayPublicUrl}/v1/videos/${taskId}`, { headers });
+    const wallet = () =>
+      h.clientApi<{ available_atoms: string }>(
+        "GET",
+        `/api/v1/billing-accounts/${accountId}/wallet`,
+        customerAccess,
+      );
+    const refundEvents = () => h.gwDb`
+      SELECT payload->>'operation_id' AS id FROM public.outbox_events
+      WHERE request_id = ${task.request_id} AND kind = 'billing.refunded'
+    `;
+    expect((await wallet()).data.available_atoms).toBe("5000");
+    h.videoStates.set(upstreamId, { body: { status: "Fail", error_code: 5001 } });
+    try {
+      await h.gwDb`ALTER TABLE public.async_tasks ADD CONSTRAINT fixture_refund_receipt_failure
+        CHECK (refund_id IS NULL) NOT VALID`;
+      try {
+        const response = await poll();
+        const error = await response.json();
+        expect(await refundEvents()).toEqual([]);
+        expect(response.status).toBe(503);
+        expect(error).toMatchObject({ error: { code: "ledger_commit_failed" } });
+        expect(await getAsyncTaskFixture(h.gwDb, taskId)).toMatchObject({
+          status: task.status,
+          refund_eligibility: "PENDING",
+          refund_id: null,
+        });
+        expect((await wallet()).data.available_atoms).toBe("5000");
+      } finally {
+        await h.gwDb`ALTER TABLE public.async_tasks DROP CONSTRAINT fixture_refund_receipt_failure`;
+      }
+      const recovered = await poll();
+      expect(recovered.status).toBe(200);
+      const body = (await recovered.json()) as { refund_id: string };
+      expect(body).toMatchObject({ status: "FAILED", refund_eligibility: "AUTO_REFUNDED" });
+      expect(body.refund_id).toBeTruthy();
+      const repeated = await poll();
+      expect(repeated.status).toBe(200);
+      expect(await repeated.json()).toMatchObject({ refund_id: body.refund_id });
+      expect(await refundEvents()).toEqual([{ id: body.refund_id }]);
+      expect((await wallet()).data.available_atoms).toBe("10000");
+    } finally {
+      h.videoStates.delete(upstreamId);
+    }
+  });
+
+  test.each([
+    ["5000", "NOT_APPLICABLE", false],
+    ["1000", "MANUAL_REVIEW", false],
+    ["1000", "MANUAL_REVIEW", true],
+  ] as const)(
+    "symptom: a manual refund using the automatic reference leaves the task unresolved or mislabels the receipt (%s, %s, same reason=%p)",
+    async (amount, eligibility, sameReason) => {
+      const { headers, taskId, upstreamId } = await submitFundedVideo(
+        "Manual Video Refund",
+        `manual-video-refund-${amount}-${sameReason}`,
+      );
+      const task = (await getAsyncTaskFixture(h.gwDb, taskId))!;
+      expect(task.charge_id).toBeTruthy();
+      const manual = await h.adminApi(
+        "POST",
+        `/admin/v1/finance/charges/${task.charge_id}/refunds`,
+        adminAccess,
+        {
+          external_ref: `auto-refund:async-task:${taskId}`,
+          amount_atoms: amount,
+          reason: sameReason
+            ? "Verified upstream system failure (5001)"
+            : "Manual refund before provider polling",
+        },
+      );
+      expect(manual.status).toBe(200);
+      h.videoStates.set(upstreamId, { body: { status: "Fail", error_code: 5001 } });
+      try {
+        const polled = await fetch(`${h.gatewayPublicUrl}/v1/videos/${taskId}`, { headers });
+        expect(polled.status).toBe(200);
+        expect(await polled.json()).toMatchObject({
+          status: "FAILED",
+          refund_eligibility: eligibility,
+          refund_id: null,
+        });
+        const [charge] = await h.gwDb`SELECT refunded_atoms::text FROM public.billing_charges
+          WHERE id = ${task.charge_id}`;
+        expect(charge?.refunded_atoms).toBe(amount);
+      } finally {
+        h.videoStates.delete(upstreamId);
+      }
+    },
+  );
+
+  test("symptom: the task sweeper expires a video refreshed by a concurrent provider poll", async () => {
+    const accountId = await createTeamBillingAccount("Video Task Liveness", "video-task-liveness");
+    const key = await h.clientApi<{ id: string }>(
+      "POST",
+      `/api/v1/billing-accounts/${accountId}/api-keys`,
+      customerAccess,
+      { name: "Video task liveness fixture", operations: ["videos"] },
+    );
+    expect(key.status).toBe(201);
+    const [refreshed, stale] = await Promise.all(
+      ["refreshed", "stale"].map((name) =>
+        insertAsyncTaskFixture(h.gwDb, {
+          id: `vid_${crypto.randomUUID()}`,
+          request_id: crypto.randomUUID(),
+          charge_id: null,
+          billing_account_id: accountId,
+          api_key_id: key.data.id,
+          channel_id: videoChannelId,
+          model: "bill-video",
+          operation: "videos",
+          upstream_task_id: name,
+          status: "PROCESSING",
+        }),
+      ),
+    );
+    await h.gwDb`UPDATE public.async_tasks SET updated_at = now() - interval '3 hours'
+      WHERE id IN (${refreshed!.id}, ${stale!.id})`;
+    const wrote = Promise.withResolvers<number>();
+    const release = Promise.withResolvers<void>();
+    const refresh = h.gwDb.begin(async (tx) => {
+      await createAsyncTasksRepository(tx).updateFromPoll({
+        id: refreshed!.id,
+        status: "PROCESSING",
+        result_json: { status: "Processing" },
+      });
+      const [session] = await tx`SELECT pg_backend_pid() AS pid`;
+      wrote.resolve(Number(session!.pid));
+      await release.promise;
+    });
+    void refresh.catch(wrote.reject);
+    const repository = createAsyncTasksRepository(h.gwDb);
+    let cleanup: Promise<number> | undefined;
+    let waiting = false;
+    try {
+      const pid = await wrote.promise;
+      cleanup = repository.expireStaleTasks(2 * 3_600_000);
+      const deadline = performance.now() + 2_000;
+      while (!waiting && performance.now() < deadline) {
+        const [lock] = await h.gwDb`SELECT EXISTS (
+          SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+            AND ${pid} = ANY(pg_blocking_pids(pid))
+        ) AS waiting`;
+        waiting = lock?.waiting === true;
+        if (!waiting) await Bun.sleep(5);
+      }
+    } finally {
+      release.resolve();
+      await refresh;
+    }
+    const expired = await cleanup;
+    expect(waiting).toBe(true);
+    expect(expired).toBe(1);
+    expect(await getAsyncTaskFixture(h.gwDb, refreshed!.id)).toMatchObject({
+      status: "PROCESSING",
+    });
+    expect(await getAsyncTaskFixture(h.gwDb, stale!.id)).toMatchObject({
+      status: "FAILED",
+      failure_category: "TIMEOUT",
+    });
+  });
+
+  test.each(["application/json", "application/vnd.fixture+json"])(
+    "symptom: %s video replies lose large task IDs or fail registration",
+    async (contentType) => {
+      const suffix = contentType === "application/json" ? "json" : "vendor-json";
+      const accountId = await createTeamBillingAccount(
+        "Exact Video Identifier",
+        `exact-video-id-${suffix}`,
+      );
+      const topup = await h.adminApi(
+        "POST",
+        `/admin/v1/finance/billing-accounts/${accountId}/topups`,
+        adminAccess,
+        { external_ref: `exact-video-id-${suffix}`, amount_atoms: "10000" },
+      );
+      expect(topup.status).toBe(200);
+      const key = await h.clientApi<{ key: string }>(
+        "POST",
+        `/api/v1/billing-accounts/${accountId}/api-keys`,
+        customerAccess,
+        { name: "Exact video identifier fixture", operations: ["videos"] },
+      );
+      expect(key.status).toBe(201);
+      const headers = {
+        authorization: `Bearer ${key.data.key}`,
+        "content-type": "application/json",
+      };
+      h.setNextVideoCreateBody('{"task_id":9007199254740993}', contentType);
+      const submitted = await fetch(`${h.gatewayPublicUrl}/v1/videos`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ model: "bill-video", prompt: "clouds" }),
+      });
+      expect(submitted.status).toBe(200);
+      const wire = await submitted.text();
+      expect(wire).toContain('"task_id":9007199254740993');
+      const { gateway_task_id: taskId } = JSON.parse(wire) as { gateway_task_id: string };
+      h.videoStates.set("9007199254740993", { body: { status: "Success", file_id: "exact-file" } });
+      try {
+        const polled = await fetch(`${h.gatewayPublicUrl}/v1/videos/${taskId}`, { headers });
+        expect(polled.status).toBe(200);
+        expect(await polled.json()).toMatchObject({
+          upstream_task_id: "9007199254740993",
+          status: "SUCCEEDED",
+          result: { file_id: "exact-file" },
+        });
+      } finally {
+        h.videoStates.delete("9007199254740993");
+      }
+    },
+  );
+
+  test.each([
+    [false, false],
+    [true, false],
+    [true, true],
+  ] as const)(
+    "symptom: a video response without a task ID settles or reports a usage error (metered=%p, conflicting usage=%p)",
+    async (metered, conflictingUsage) => {
+      const { headers } = await submitFundedVideo(
+        "Missing Video ID",
+        `video-missing-id-${metered}-${conflictingUsage}`,
+      );
+      const model = metered ? `bill-video-metered-${conflictingUsage}` : "bill-video";
+      if (metered) {
+        const [tariff] = h.gateway.snapshot.get().routesByModel.get("bill-gpt")!;
+        expect(
+          (
+            await h.gatewayInternalApi("PUT", "/internal/v1/models", {
+              name: model,
+              operations: ["videos"],
+              max_output_tokens: 1,
+            })
+          ).status,
+        ).toBe(200);
+        expect(
+          (
+            await h.gatewayInternalApi("PUT", "/internal/v1/routes", {
+              model_name: model,
+              channel_id: videoChannelId,
+              upstream_model: "MiniMax-H3",
+              operations: ["videos"],
+              billing_price_id: tariff!.billing_price_id,
+              cost_version_id: tariff!.cost_version_id,
+            })
+          ).status,
+        ).toBe(200);
+      }
+      h.setNextVideoCreateBody(
+        JSON.stringify({
+          status: "Processing",
+          ...(conflictingUsage ? { usage: { prompt_tokens: 4, input_tokens: 5 } } : {}),
+        }),
+      );
+      const response = await fetch(`${h.gatewayPublicUrl}/v1/videos`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ model, prompt: "clouds" }),
+      });
+      expect(response.status).toBe(502);
+      const body = (await response.json()) as { error: { code: string; request_id: string } };
+      expect(body.error.code).toBe("invalid_upstream_task");
+      const requestId = body.error.request_id;
+      const [hold] = await h.gwDb`SELECT state,
+        (SELECT count(*)::int FROM public.billing_charges WHERE request_id = ${requestId}) AS charges,
+        (SELECT count(*)::int FROM public.async_tasks WHERE request_id = ${requestId}) AS tasks,
+        (SELECT count(*)::int FROM public.async_task_admissions WHERE request_id = ${requestId}) AS admissions
+        FROM public.billing_holds WHERE request_id = ${requestId}`;
+      expect(hold).toEqual({ state: "UNKNOWN", charges: 0, tasks: 0, admissions: 1 });
+    },
+  );
+
   test("symptom: failed video task registration leaves a committed charge without a task", async () => {
     const accountId = await createTeamBillingAccount("Video Task Write", "video-task-write");
     const topup = await h.adminApi(
@@ -143,8 +452,7 @@ export function registerVideoTaskCases() {
       gateway_task_id: string;
       task_id: string;
     };
-    const repository = createAsyncTasksRepository(h.gwDb);
-    const original = await repository.getTask(taskId);
+    const original = await getAsyncTaskFixture(h.gwDb, taskId);
     expect(original).toMatchObject({ refund_eligibility: "PENDING", refund_id: null });
     const wallet = () =>
       h.clientApi<{ available_atoms: string }>(
@@ -161,7 +469,7 @@ export function registerVideoTaskCases() {
       const unavailable = await poll();
       expect(unavailable.status).toBe(502);
       expect(await unavailable.json()).toMatchObject({ error: { code: "upstream_poll_failed" } });
-      expect(await repository.getTask(taskId)).toMatchObject({
+      expect(await getAsyncTaskFixture(h.gwDb, taskId)).toMatchObject({
         status: original!.status,
         refund_eligibility: "PENDING",
         refund_id: null,
@@ -245,7 +553,6 @@ export function registerVideoTaskCases() {
       { policy: { operations: ["chat"] }, method: "GET", error: "operation_not_allowed" },
       { policy: { allowed_cidrs: ["192.0.2.0/24"] }, method: "POST", error: "ip_not_allowed" },
     ];
-    const repository = createAsyncTasksRepository(h.gwDb);
     const requests = await Promise.all(
       cases.map(async ({ policy, method, error }) => {
         const key = await h.clientApi<{ id: string; key: string }>(
@@ -258,7 +565,7 @@ export function registerVideoTaskCases() {
         );
         expect(key.status).toBe(201);
         const taskId = `vid_${key.data.id}`;
-        await repository.createTask({
+        await insertAsyncTaskFixture(h.gwDb, {
           id: taskId,
           request_id: crypto.randomUUID(),
           charge_id: null,
@@ -301,7 +608,7 @@ export function registerVideoTaskCases() {
       expect(results).toMatchObject(
         requests.map(({ error }) => ({ status: 403, body: { error: { code: error } } })),
       );
-      expect(await repository.getTask(requests[2]!.taskId)).toMatchObject({
+      expect(await getAsyncTaskFixture(h.gwDb, requests[2]!.taskId)).toMatchObject({
         status: "QUEUED",
         user_cancelled: false,
       });

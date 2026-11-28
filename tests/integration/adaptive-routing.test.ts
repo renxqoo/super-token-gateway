@@ -38,6 +38,35 @@ const refusalFixture = (status: number, evidence: boolean) => ({
   unaryBody: { error: { code: evidence ? "rejected_before_generation" : "unknown_execution" } },
 });
 
+test("symptom: the Gateway route API stores a malformed request policy", async () => {
+  const upstream = fakeUpstream("request-policy-validation");
+  const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
+  try {
+    await runtime.start();
+    const fixture = await setup(runtime, [upstream]);
+    const route = {
+      id: fixture.routes[0]!.id,
+      model_name: fixture.model,
+      channel_id: fixture.channels[0]!.id,
+      upstream_model: "m",
+      operations: ["chat"],
+      billing_price_id: fixture.customer.id,
+      cost_version_id: fixture.supplierPrices[0]!.id,
+    };
+    const write = (request_policy: unknown) =>
+      internalCall(runtime.internalApp, "PUT", "/internal/v1/routes", { ...route, request_policy });
+    const policy = { conversion_mode: "compat", blocked_parameters: ["extra_body.blocked"] };
+    expect((await write(policy)).status).toBe(200);
+    const invalid = await write({ conversion_mode: "compat", blocked_parameters: "not-an-array" });
+    expect(invalid.status).toBe(400);
+    const [persisted] = await db`SELECT request_policy FROM public.routes WHERE id = ${route.id}`;
+    expect(persisted?.request_policy).toEqual(policy);
+  } finally {
+    await runtime.close();
+    await upstream.server.stop(true);
+  }
+});
+
 test("symptom: a historical flat price blocks unrelated pricing simulation after upgrade", async () => {
   const upstream = fakeUpstream("legacy-price-simulation");
   const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
@@ -420,6 +449,46 @@ test("confirmed failures never send a third request under the adaptive attempt c
     await Promise.all([first, second, third].map((upstream) => upstream.server.stop(true)));
   }
 });
+
+test.each([true, false])(
+  "symptom: route execution policy ignores configured HTTP non-execution evidence (proof=%p)",
+  async (proof) => {
+    const primary = fakeUpstream("route-evidence-primary", refusalFixture(503, proof));
+    const backup = fakeUpstream("route-evidence-backup");
+    const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
+    try {
+      await runtime.start();
+      const fixture = await setup(runtime, [primary, backup], {
+        priority: [10, 0],
+        adaptiveRouting: { ...observe, execution_policy: "route" },
+        retryOnAmbiguous: false,
+        adapterOverrides: (index) =>
+          index === 0
+            ? {
+                reconciliation_evidence_required: true,
+                error_rules: [{ ...notExecuted, when_http_status: [503] }],
+              }
+            : {},
+      });
+      const response = await fixture.chat();
+      expect(response.status).toBe(proof ? 200 : 502);
+      await response.json();
+      expect([primary.calls(), backup.calls()]).toEqual([1, proof ? 1 : 0]);
+      const [hold] = await db<{ attempts: string[] }[]>`
+        SELECT ARRAY(SELECT attempt->>'state' FROM jsonb_array_elements(supplier_holds) attempt) AS attempts
+        FROM public.billing_holds WHERE billing_account_id = ${fixture.billingAccountId}
+      `;
+      expect(hold?.attempts).toEqual(proof ? ["RELEASED", "SETTLED"] : ["UNKNOWN"]);
+      expect(await fixture.charges()).toEqual(
+        proof ? { n: 1, u: 1, atoms: "15" } : { n: 0, u: 0, atoms: "0" },
+      );
+      if (!proof) await fixture.resolveUnknownHolds();
+    } finally {
+      await runtime.close();
+      await Promise.all([primary.server.stop(true), backup.server.stop(true)]);
+    }
+  },
+);
 
 test.each([
   {

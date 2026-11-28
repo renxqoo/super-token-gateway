@@ -16,6 +16,38 @@ import {
 } from "./console-sync-fixture.ts";
 
 export function registerCatalogRecoveryCases() {
+  test("symptom: Console accepts malformed route policies as valid catalog edits", async () => {
+    const route = {
+      model_name: "sync-gpt",
+      channel_id: channelId,
+      upstream_model: "sync-gpt-policy",
+      operations: ["chat"],
+      billing_price_id: customerPriceId,
+      cost_version_id: supplierPriceId,
+      enabled: false,
+    };
+    const invalidPolicy = { parameter_ranges: { temperature: { minimum: 2, maximum: 1 } } };
+    const invalid = await h.adminApi("POST", "/admin/v1/routes", adminAccess, {
+      ...route,
+      request_policy: invalidPolicy,
+    });
+    expect(invalid.status).toBe(400);
+    const policy = { conversion_mode: "compat", parameter_ranges: { temperature: { maximum: 1 } } };
+    const created = await h.adminApi<{ id: string }>("POST", "/admin/v1/routes", adminAccess, {
+      ...route,
+      request_policy: policy,
+    });
+    expect(created.status).toBe(201);
+    const rejected = await h.adminApi("PATCH", `/admin/v1/routes/${created.data.id}`, adminAccess, {
+      request_policy: invalidPolicy,
+    });
+    expect(rejected.status).toBe(400);
+    const [persisted] = await h.gwDb`
+      SELECT request_policy FROM public.routes WHERE id = ${created.data.id}::uuid
+    `;
+    expect(persisted?.request_policy).toEqual(policy);
+  });
+
   test("route PATCH preserves unsubmitted fields in both Console and Gateway and rejects model_name mutation", async () => {
     const route = await h.adminApi<{
       id: string;

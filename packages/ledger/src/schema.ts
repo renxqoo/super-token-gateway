@@ -4,6 +4,7 @@ import {
   bigint,
   bigserial,
   boolean,
+  check,
   foreignKey,
   index,
   integer,
@@ -588,6 +589,10 @@ export const asyncTasks = pgTable(
     completedAt: timestamp("completed_at", { withTimezone: true, mode: "string" }),
   },
   (t) => [
+    check(
+      "async_tasks_auto_refund_receipt_check",
+      sql`${t.refundEligibility} <> 'AUTO_REFUNDED' OR ${t.refundId} IS NOT NULL`,
+    ),
     index("async_tasks_billing_account_status_idx").on(t.billingAccountId, t.status),
     index("async_tasks_active_idx")
       .on(t.status, t.updatedAt)

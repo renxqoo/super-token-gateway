@@ -5,7 +5,8 @@ import type {
   BillingAccountPricingOverrideRecord,
 } from "@gateway/ledger";
 import { computeSpendWindowStartMs, rolloverKeySpendInMemory } from "@gateway/ledger";
-import { extractByDotPath, extractUpstreamTaskId } from "../async-tasks.ts";
+import { parseProviderJson } from "@gateway/protocol";
+import { extractUpstreamTaskId } from "../async-tasks.ts";
 import { resolveEffectiveCustomerPrice, snapshotSupportsHostedTools } from "../pricing.ts";
 
 function makeBasePrice(id: string, currency = "USD"): PriceVersionRecord {
@@ -161,10 +162,13 @@ test("resolveEffectiveCustomerPrice obeys 6-level specificity order and exact ra
   expect(r6.price.rates.input_tokens).toEqual({ numerator: "9", denominator: "1" });
 });
 
-test("extractByDotPath blocks prototype pollution and extractUpstreamTaskId handles nested paths", () => {
-  expect(extractByDotPath({ a: { b: 42 } }, "a.b")).toBe(42);
-  expect(extractByDotPath({ a: {} }, "__proto__.polluted")).toBeUndefined();
-  expect(extractByDotPath({ a: {} }, "a.constructor.name")).toBeUndefined();
+test("video task ID extraction accepts configured nested fields and rejects prototype paths", () => {
+  expect(
+    extractUpstreamTaskId({ a: {} }, { query_path: "/v1/q", task_id_path: "__proto__.polluted" }),
+  ).toBeNull();
+  expect(
+    extractUpstreamTaskId({ a: {} }, { query_path: "/v1/q", task_id_path: "a.constructor.name" }),
+  ).toBeNull();
   expect(extractUpstreamTaskId({ task_id: "mm_999" }, null)).toBe("mm_999");
   expect(
     extractUpstreamTaskId(
@@ -172,6 +176,16 @@ test("extractByDotPath blocks prototype pollution and extractUpstreamTaskId hand
       { query_path: "/v1/q", task_id_path: "data.job.id" },
     ),
   ).toBe("123456");
+});
+
+test("symptom: exponent notation changes the numeric ID used for provider task queries", () => {
+  const byNumber = (number: string) =>
+    extractUpstreamTaskId(
+      parseProviderJson(`{"task_id":${number}}`) as Record<string, unknown>,
+      null,
+    );
+  expect(byNumber("1e16")).toBe("10000000000000000");
+  expect(byNumber("1.0000000000000001e16")).toBe("10000000000000001");
 });
 
 test("key spend UTC DAILY and MONTHLY window rollover resets spent_atoms without touching reserved_atoms", () => {

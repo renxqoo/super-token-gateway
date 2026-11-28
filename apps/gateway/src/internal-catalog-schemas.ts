@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { adaptiveRoutingSchema, pricingSchema, quantityStringSchema } from "@gateway/contracts";
+import {
+  adaptiveRoutingSchema,
+  pricingSchema,
+  quantityStringSchema,
+  requestPolicySchema,
+} from "@gateway/contracts";
 import { BILLING_ACCOUNT_API_KEY_LENGTH, BILLING_ACCOUNT_API_KEY_PATTERN } from "@gateway/runtime";
 import {
   currencySchema,
@@ -185,7 +190,7 @@ export const upsertRouteSchema = z
     weight: z.number().positive().max(1000).default(1),
     billing_price_id: z.uuid(),
     cost_version_id: z.uuid(),
-    request_policy: z.record(z.string(), z.unknown()).default({}),
+    request_policy: requestPolicySchema.default({}),
     adapter_overrides: adapterOverridesSchema.default({}),
     plugin_pipeline: z.array(pluginStepSchema).max(20).optional(),
     retry_policy: retryPolicySchema.default({}),

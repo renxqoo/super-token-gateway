@@ -1,3 +1,4 @@
+import { DomainError } from "./errors.ts";
 import { dimensions } from "./values.ts";
 import type { Pricing, Usage } from "./values.ts";
 
@@ -13,6 +14,38 @@ export function cacheWritePartitionMatches(
   if (write5m === undefined) return write1h === undefined || BigInt(write1h) <= BigInt(total);
   if (write1h === undefined) return BigInt(write5m) <= BigInt(total);
   return BigInt(write5m) + BigInt(write1h) === BigInt(total);
+}
+
+export function completeCacheWriteUsage(
+  usage: Usage,
+  aggregatePriced: boolean,
+  fiveMinutesPriced: boolean,
+  oneHourPriced: boolean,
+): Usage {
+  const total = usage.cache_write_tokens;
+  const write5m = usage.cache_write_5m_tokens;
+  const write1h = usage.cache_write_1h_tokens;
+  if (!cacheWritePartitionMatches(total, write5m, write1h)) {
+    throw new DomainError("usage_alias_conflict", "Provider cache write partitions disagree");
+  }
+  if (total === "0" || (total === undefined && write5m === undefined && write1h === undefined))
+    return usage;
+
+  const needsTotal = aggregatePriced && total === undefined;
+  if (
+    (needsTotal && (write5m === undefined || write1h === undefined)) ||
+    (fiveMinutesPriced && write5m === undefined) ||
+    (oneHourPriced && write1h === undefined)
+  ) {
+    throw new DomainError(
+      "invalid_upstream_usage",
+      "Upstream omitted cache write usage required by pricing",
+    );
+  }
+  if (needsTotal && write5m !== undefined && write1h !== undefined) {
+    return { ...usage, cache_write_tokens: (BigInt(write5m) + BigInt(write1h)).toString() };
+  }
+  return usage;
 }
 
 export function validateUsage(usage: Usage): void {

@@ -289,7 +289,6 @@ export function quoteCompiledSnapshotReservation(
         baseUsage,
         card.cliff.driver,
         card.cliff.hasAggregateCacheWrite,
-        card.cliff.hasTtlCacheWrite,
       );
       if (hasAgg && !card.cliff.hasAggregateCacheWrite && card.cliff.hasTtlCacheWrite) {
         const aggregate = BigInt(baseUsage.cache_write_tokens!);

@@ -1,13 +1,6 @@
 import type { Pricing } from "../values.ts";
 import { scaleRatesExact } from "./rational.ts";
-import type {
-  AccountPricingOverrideCandidate,
-  OverridePriceLookup,
-  PricingBasis,
-  PricingSide,
-  PricingSnapshot,
-  RateCard,
-} from "./types.ts";
+import type { AccountPricingOverrideCandidate, OverridePriceLookup } from "./types.ts";
 
 export type ResolvedAccountOverride =
   | { kind: "NONE" }
@@ -146,54 +139,4 @@ export function resolveAccountPricingOverride(input: {
   }
 
   return result;
-}
-
-export function snapshotFromFlatPrice(input: {
-  id: string;
-  side: PricingSide;
-  currency: string;
-  basis: PricingBasis;
-  rates: Pricing["rates"];
-  ceilings: Record<string, string>;
-  rated_at?: string;
-  discount?: { id: string; numerator: string; denominator: string } | null;
-}): PricingSnapshot {
-  const card: RateCard = {
-    id: input.id,
-    side: input.side,
-    currency: input.currency,
-    basis: input.basis,
-    rates: input.rates,
-    ceilings: input.ceilings,
-  };
-  return {
-    version: 1,
-    rated_at: input.rated_at ?? "1970-01-01T00:00:00.000Z",
-    side: input.side,
-    currency: input.currency,
-    base_currency: input.currency,
-    rate_card_id: input.id,
-    basis: input.basis,
-    effective_card: card,
-    matched_matrix_index: null,
-    applied_modifiers: input.discount
-      ? [
-          {
-            id: input.discount.id,
-            layer: "COMMERCIAL",
-            kind: "MULTIPLIER",
-            stacking: "EXCLUSIVE",
-            multiplier: {
-              numerator: input.discount.numerator,
-              denominator: input.discount.denominator,
-            },
-          },
-        ]
-      : [],
-    fx_version_id: null,
-    fx_rate: null,
-    combined_multiplier: input.discount
-      ? { numerator: input.discount.numerator, denominator: input.discount.denominator }
-      : { numerator: "1", denominator: "1" },
-  };
 }

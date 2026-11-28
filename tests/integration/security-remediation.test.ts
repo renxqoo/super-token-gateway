@@ -173,18 +173,48 @@ test("concurrent video admissions share one account slot through task creation a
       expect(await reserve(approved)).toBe(true);
       await tasks.releaseTaskSlot(approved, f.billingAccount.id);
       expect(await reserve(waiting)).toBe(true);
-      const task = await tasks.registerAdmittedTask({
-        id: `vid_${waiting}`,
-        request_id: waiting,
-        charge_id: null,
+      await f.ledger.creditWallet({
         billing_account_id: f.billingAccount.id,
-        api_key_id: null,
-        channel_id: f.channelA.id,
-        model: "fixture",
-        operation: "videos",
-        upstream_task_id: "provider-fixture",
+        currency: "PTS",
+        external_ref: "video-admission-fund",
+        amount_atoms: "1000",
+        kind: "CASH",
       });
-      expect(task.request_id).toBe(waiting);
+      const attemptId = crypto.randomUUID();
+      expect(
+        await f.ledger.acquireHold({
+          request_id: waiting,
+          attempt_id: attemptId,
+          billing_account_id: f.billingAccount.id,
+          currency: "PTS",
+          operation: "videos",
+          model: "fixture",
+          idempotency_key: null,
+          fingerprint: "video-admission",
+          customer_atoms: "10",
+          supplier_account_id: f.accountA.id,
+          supplier_channel_id: f.channelA.id,
+          supplier_currency: "USD",
+          supplier_atoms: "10",
+          expires_at: new Date(Date.now() + 30_000).toISOString(),
+        }),
+      ).toMatchObject({ ok: true });
+      const taskId = `vid_${waiting}`;
+      expect(
+        await f.ledger.commitTerminal({
+          request_id: waiting,
+          selected_attempt_id: attemptId,
+          channel_id: f.channelA.id,
+          billing_price_id: f.billingPrice.id,
+          cost_version_id: f.costPrice.id,
+          usage: { input_tokens: "3", output_tokens: "3" },
+          billing_pricing: { currency: "PTS", rates: f.billingPrice.rates },
+          billing_basis: "PROVIDER_USAGE",
+          supplier_pricing: { currency: "USD", rates: f.costPrice.rates },
+          supplier_currency: "USD",
+          async_task: { id: taskId, upstream_task_id: "provider-fixture", result_json: {} },
+        }),
+      ).toMatchObject({ ok: true, async_task_id: taskId });
       expect(await reserve(approved)).toBe(false);
       expect(await reserve(approved, 2)).toBe(true);
     } finally {

@@ -28,6 +28,8 @@ import { handleUnaryResponse } from "./unary.ts";
 import { inspectStreamPrelude } from "./stream-prelude.ts";
 import { respondToStream } from "./stream.ts";
 
+const jsonContentType = /^application\/(?:json|[^;\s]+\+json)(?:\s*;|$)/i;
+
 export async function dispatchInferenceAttempt(
   request: InferenceRequest,
   resources: InferenceResources,
@@ -373,10 +375,10 @@ export async function dispatchInferenceAttempt(
     let detail = describeFailure?.();
     let confirmedNotExecuted = false;
     const contentType = getHeaderValue(upstreamHeaders, "content-type") ?? "";
-    const jsonError = /^application\/(?:json|[^;\s]+\+json)(?:\s*;|$)/i.test(contentType);
+    const jsonError = jsonContentType.test(contentType);
     const rules = prepared.mergedOverrides.error_rules;
     if (
-      (requireExecutionEvidence || videoMayHaveStarted) &&
+      (requireExecutionEvidence || requiresEvidence || videoMayHaveStarted) &&
       jsonError &&
       rules.some(
         (rule) =>
@@ -484,7 +486,7 @@ export async function dispatchInferenceAttempt(
       ? fastResult.contentType || getHeaderValue(fastResult.headers, "content-type")
       : fastResult.response.headers.get("content-type")) ?? "application/json";
   const isUpstreamSse = upstreamContentType.toLowerCase().includes("text/event-stream");
-  const isUpstreamJson = upstreamContentType.toLowerCase().includes("application/json");
+  const isUpstreamJson = jsonContentType.test(upstreamContentType);
   if (!isStream && isUpstreamSse && isConversationalOperation(operation)) {
     telemetry.setStage("http_response");
     attempt.finishExchange();

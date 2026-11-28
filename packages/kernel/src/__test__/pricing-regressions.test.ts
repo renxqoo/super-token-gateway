@@ -4,6 +4,7 @@ import {
   compileRatingPlan,
   evaluateMargin,
   evaluateSnapshotAtoms,
+  evaluateSnapshotBreakdown,
   hasCompleteSnapshotUsage,
   quoteSnapshotReservation,
   resolvePricingSnapshot,
@@ -15,6 +16,41 @@ import {
 } from "../index.ts";
 
 const R = (numerator: string, denominator = "1") => ({ numerator, denominator });
+
+test("symptom: an unpriced cliff driver is treated as zero when upstream omitted it", () => {
+  const card: RateCard = {
+    id: "unpriced-cliff-driver",
+    side: "CUSTOMER",
+    currency: "USD",
+    basis: "PROVIDER_USAGE",
+    model: "m1",
+    operation: "chat",
+    rates: { output_tokens: R("1") },
+    ceilings: { input_tokens: "1000", output_tokens: "100" },
+    cliff: {
+      driver: ["input_tokens"],
+      tiers: [
+        { min_driver: "0", rates: {} },
+        { min_driver: "100", rates: { output_tokens: R("10") } },
+      ],
+    },
+  };
+  const snapshot = resolvePricingSnapshot(compileRatingPlan({ rateCards: [card] }), {
+    side: "CUSTOMER",
+    model: "m1",
+    operation: "chat",
+    currency: "USD",
+    rated_at: "2026-06-15T12:00:00Z",
+  });
+  expect(evaluateSnapshotAtoms(snapshot, { input_tokens: "0", output_tokens: "10" })).toBe(10n);
+  expect(evaluateSnapshotAtoms(snapshot, { input_tokens: "100", output_tokens: "10" })).toBe(100n);
+  expect(() => evaluateSnapshotAtoms(snapshot, { output_tokens: "10" })).toThrow(
+    expect.objectContaining({ code: "invalid_upstream_usage" }),
+  );
+  expect(() => evaluateSnapshotBreakdown(snapshot, { output_tokens: "10" })).toThrow(
+    expect.objectContaining({ code: "invalid_upstream_usage" }),
+  );
+});
 
 test("symptom: progressive.output_tokens with reasoning_rate under-reserves interior breakpoint split", () => {
   const card: RateCard = {
@@ -721,4 +757,42 @@ test("symptom: effective_card strips matrix, partial cache-write TTL ceilings fa
       cached_input_tokens: "0",
     }),
   ).toBe(true);
+});
+
+test("symptom: an aggregate cache cliff accepts a single TTL or uses only one of both TTLs", () => {
+  const card: RateCard = {
+    id: "aggregate-cache-driver",
+    side: "CUSTOMER",
+    currency: "USD",
+    basis: "PROVIDER_USAGE",
+    rates: { output_tokens: R("1") },
+    ceilings: { output_tokens: "100", cache_write_tokens: "1000" },
+    cliff: {
+      driver: ["cache_write_tokens", "cache_write_5m_tokens"],
+      tiers: [
+        { min_driver: "0", rates: {} },
+        { min_driver: "100", rates: { output_tokens: R("10") } },
+      ],
+    },
+  };
+  const snapshot = resolvePricingSnapshot(compileRatingPlan({ rateCards: [card] }), {
+    side: "CUSTOMER",
+    model: "m",
+    operation: "chat",
+    currency: "USD",
+    rated_at: "2026-06-15T12:00:00Z",
+  });
+  expect(evaluateSnapshotAtoms(snapshot, { output_tokens: "10", cache_write_tokens: "100" })).toBe(
+    100n,
+  );
+  expect(() =>
+    evaluateSnapshotAtoms(snapshot, { output_tokens: "10", cache_write_5m_tokens: "10" }),
+  ).toThrow(expect.objectContaining({ code: "invalid_upstream_usage" }));
+  expect(
+    evaluateSnapshotAtoms(snapshot, {
+      output_tokens: "10",
+      cache_write_5m_tokens: "10",
+      cache_write_1h_tokens: "90",
+    }),
+  ).toBe(100n);
 });

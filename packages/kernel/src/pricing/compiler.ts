@@ -1,5 +1,5 @@
 import { dimensions, type Dimension } from "../values.ts";
-import { parseDecimalToRational, parseRational, UNIT_RATIONAL } from "./rational.ts";
+import { parseDecimalToRational, parseRational } from "./rational.ts";
 import { compileTimeWindow, parseIsoTimestampMs, type CompiledTimeWindow } from "./time.ts";
 import { validateFxRateVersion, validatePriceModifier, validateRateCard } from "./validate.ts";
 import type {
@@ -10,7 +10,7 @@ import type {
   RateCard,
 } from "./types.ts";
 
-export type CompiledQuantizer = {
+type CompiledQuantizer = {
   minUnits: ExactRational | null;
   step: ExactRational | null;
 };
@@ -26,7 +26,7 @@ export type CompiledCliffTier = {
   reasoningRate: ExactRational | null;
 };
 
-export type CompiledCliff = {
+type CompiledCliff = {
   driver: readonly Dimension[];
   hasAggregateCacheWrite: boolean;
   hasTtlCacheWrite: boolean;
@@ -51,7 +51,6 @@ export type CompiledModifier = {
   toMs: number | null;
   timeWindows: readonly CompiledTimeWindow[];
   multiplier: ExactRational | null;
-  compiledCard: CompiledRateCard | null;
   attrEntries: readonly [string, string | number | boolean][];
 };
 
@@ -63,13 +62,11 @@ export type CompiledFxRate = {
 };
 
 export type CompiledRatingPlan = {
-  cardsBySide: Record<PricingSide, readonly RateCard[]>;
   cardsBySideModel: Record<PricingSide, Map<string, RateCard[]>>;
   wildcardCardsBySide: Record<PricingSide, RateCard[]>;
   modifiersBySideModel: Record<PricingSide, Map<string, CompiledModifier[]>>;
   wildcardModifiersBySide: Record<PricingSide, CompiledModifier[]>;
   fxByQuote: Map<string, CompiledFxRate[]>;
-  compiledCardCache: WeakMap<RateCard, CompiledRateCard>;
 };
 
 function compileRatesMap(
@@ -152,21 +149,17 @@ export function compileRatingPlan(input: {
   fxRates?: readonly FxRateVersion[];
   requireCeilings?: boolean;
 }): CompiledRatingPlan {
-  const cardsBySide: Record<PricingSide, RateCard[]> = { CUSTOMER: [], SUPPLIER: [] };
   const cardsBySideModel: Record<PricingSide, Map<string, RateCard[]>> = {
     CUSTOMER: new Map(),
     SUPPLIER: new Map(),
   };
   const wildcardCardsBySide: Record<PricingSide, RateCard[]> = { CUSTOMER: [], SUPPLIER: [] };
-  const compiledCardCache = new WeakMap<RateCard, CompiledRateCard>();
 
   for (const card of input.rateCards) {
     validateRateCard(
       card,
       input.requireCeilings !== undefined ? { requireCeilings: input.requireCeilings } : undefined,
     );
-    compiledCardCache.set(card, compileRateCard(card));
-    cardsBySide[card.side].push(card);
     if (!card.model || card.model === "*") {
       wildcardCardsBySide[card.side].push(card);
     } else {
@@ -203,7 +196,6 @@ export function compileRatingPlan(input: {
       toMs: mod.effective_to !== undefined ? parseIsoTimestampMs(mod.effective_to) : null,
       timeWindows: (mod.time_windows ?? []).map(compileTimeWindow),
       multiplier: mod.multiplier ? parseRational(mod.multiplier) : null,
-      compiledCard: mod.rate_card ? compileRateCard(mod.rate_card) : null,
       attrEntries: mod.match.attrs ? Object.entries(mod.match.attrs) : [],
     };
     const sides: PricingSide[] = mod.match.side
@@ -244,25 +236,10 @@ export function compileRatingPlan(input: {
   }
 
   return {
-    cardsBySide,
     cardsBySideModel,
     wildcardCardsBySide,
     modifiersBySideModel,
     wildcardModifiersBySide,
     fxByQuote,
-    compiledCardCache,
   };
 }
-
-export function getOrCompileRateCard(
-  card: RateCard,
-  cache?: WeakMap<RateCard, CompiledRateCard>,
-): CompiledRateCard {
-  const hit = cache?.get(card);
-  if (hit) return hit;
-  const compiled = compileRateCard(card);
-  cache?.set(card, compiled);
-  return compiled;
-}
-
-export { UNIT_RATIONAL };

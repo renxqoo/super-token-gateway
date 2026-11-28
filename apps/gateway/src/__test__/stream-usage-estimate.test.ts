@@ -683,3 +683,29 @@ test("symptom: stream and moderation fallbacks fail closed when authorized hoste
   expect(observedComplete).not.toBeNull();
   expect(observedComplete!.usage.web_search_calls).toBe("1");
 });
+
+test("symptom: moderation estimation accepts flat settlement with a missing rated duration", () => {
+  const customerPrice = makePrice("CUSTOMER");
+  const supplierPrice = makePrice("SUPPLIER", "PROVIDER_USAGE", {
+    audio_seconds: { numerator: "2", denominator: "1" },
+  });
+  const fallback = (usage: {
+    input_tokens: string;
+    output_tokens: string;
+    audio_seconds?: string;
+  }) =>
+    buildModerationUsageFallback(usage, 4, 4, {
+      customerPrice,
+      supplierPrice,
+      customerPricing: pricingOf(customerPrice),
+      supplierPricing: pricingOf(supplierPrice),
+      heldCustomerAtoms: 100n,
+      heldSupplierAtoms: 100n,
+    });
+  expect(fallback({ input_tokens: "2", output_tokens: "1" })).toBeNull();
+  expect(fallback({ input_tokens: "2", output_tokens: "1", audio_seconds: "1.5" })).toEqual({
+    input_tokens: "2",
+    output_tokens: "1",
+    audio_seconds: "1.5",
+  });
+});

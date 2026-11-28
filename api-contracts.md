@@ -42,7 +42,7 @@ Gateway 路由的完整规范由 `bun run openapi` 生成，见 [OpenAPI](docs/o
 
 `GET /v1/models` 按 Key 的模型范围过滤，只列出当前目录快照中已启用且至少有一条启用路由能处理其声明操作的模型。视频使用 `POST /v1/videos` 提交，`GET /v1/videos/:taskId` 查询，`POST /v1/videos/:taskId/cancel` 取消。同账户内，普通 Key 只可操作其轮换链签发的任务。账户 ADMIN 可查询或取消该账户内任意 Key 签发的任务。查询与取消均按数据库的最新限制复核调用方 Key 的模型、操作和客户端 IP 权限。跨账户或同账户其他调用方的任务返回 404。
 
-`POST /v1/videos` 使用非流式响应。转写、翻译和图片编辑支持 multipart，具体允许字段由协议、路由与上游适配共同决定。
+`POST /v1/videos` 使用非流式响应。异步渠道返回可查询任务标识后，Gateway 同时提交任务登记与初始结算。缺少标识时返回 HTTP 502 `invalid_upstream_task`，该次预扣进入核账。转写、翻译和图片编辑支持 multipart，具体允许字段由协议、路由与上游适配共同决定。
 
 ## 授信策略
 
@@ -60,4 +60,4 @@ Gateway 路由的完整规范由 `bun run openapi` 生成，见 [OpenAPI](docs/o
 
 钱包查询新增credit_limit_atoms、credit_reserved_atoms、available_credit_atoms、credit_excess_atoms、credit_policy_version，均为整数串；available_credit_atoms不包含模型受限赠额。`GET /internal/v1/requests/:requestId` 新增该请求credit_reserved_atoms，描述原预扣中的信用部分，终态后的实际欠费看debt_atoms。现金/赠额available最低0；异常应收超过授信时保留全额债务并冻结。
 
-`PUT /internal/v1/routes` 支持可选 `request_policy`，策略整体替换，`{}` 清空。校验阶段和扩展约束见 [路由设计](routing-and-execution.md) 与 [ADR 0007](docs/decisions/0007-money-and-model-compatibility.md)。新增缓存写入维度 `cache_write_5m_tokens`、`cache_write_1h_tokens` 均为精确非负整数字符串；原合计维度继续用于已捕获的历史费率，同一费率禁止同时定价合计与明细。金额和用量通过 PostgreSQL 账单与 Outbox 交付，见 [资金与定价](funds-and-billing.md)。
+`PUT /internal/v1/routes` 支持可选 `request_policy`，策略整体替换，`{}` 清空。Gateway 和 Console 在写入前校验 `allowed_parameters`、`blocked_parameters`、`parameter_ranges` 和 `conversion_mode`。转换模式可选 `strict` 或 `compat`，省略时使用 `strict`。形状无效或包含未定义字段的策略返回 HTTP 400。校验阶段和扩展约束见 [路由设计](routing-and-execution.md) 与 [ADR 0007](docs/decisions/0007-money-and-model-compatibility.md)。缓存写入维度 `cache_write_5m_tokens`、`cache_write_1h_tokens` 均为精确非负整数字符串。同一费率只使用合计或明细中的一种。金额和用量通过 PostgreSQL 账单与 Outbox 交付，见 [资金与定价](funds-and-billing.md)。

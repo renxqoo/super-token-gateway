@@ -1,6 +1,6 @@
+import { getAsyncTaskFixture, insertAsyncTaskFixture } from "./ledger-fixture.ts";
 import { expect, test } from "bun:test";
 import { once } from "node:events";
-import { createAsyncTasksRepository } from "@gateway/ledger";
 import { createGatewayRuntime } from "@gateway/gateway";
 import {
   makeConfig,
@@ -394,9 +394,8 @@ test("symptom: missing and completed video queries and cancellations bypass the 
       base_url: "http://127.0.0.1:1",
       api_key: "local-fixture",
     });
-    const repository = createAsyncTasksRepository(db);
     const task = (billingAccountId: unknown, keyId: unknown, status: "QUEUED" | "SUCCEEDED") =>
-      repository.createTask({
+      insertAsyncTaskFixture(db, {
         id: `vid_${crypto.randomUUID().replaceAll("-", "")}`,
         request_id: crypto.randomUUID(),
         billing_account_id: String(billingAccountId),
@@ -436,7 +435,7 @@ test("symptom: missing and completed video queries and cancellations bypass the 
     for (const response of limited) {
       expect(await response.json()).toMatchObject({ error: { code: "rate_limit_rpm" } });
     }
-    expect((await repository.getTask(queued.id))?.status).toBe("QUEUED");
+    expect((await getAsyncTaskFixture(db, queued.id))?.status).toBe("QUEUED");
 
     const cancelled = await call(second, otherKey.key, otherQueued.id, "POST");
     expect(cancelled.status).toBe(200);

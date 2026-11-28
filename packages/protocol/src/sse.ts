@@ -132,7 +132,7 @@ export class SSEParser {
       const lineStart = start;
       const line = buf.slice(start, i);
       start = hasCr && buf.charCodeAt(i) === 13 && buf.charCodeAt(i + 1) === 10 ? i + 2 : i + 1;
-      this.eventSize += sliceAscii ? line.length + 1 : Buffer.byteLength(line) + 1;
+      this.eventSize += sliceAscii ? start - lineStart : Buffer.byteLength(line) + start - i;
       if (this.eventSize > this.maxBytes) throw new Error("SSE event exceeds limit");
       if (line !== "") {
         if (sliceAscii && this.eventLines.length === 0) singleLineStart = lineStart;

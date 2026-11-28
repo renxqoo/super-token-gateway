@@ -203,7 +203,7 @@ test("deferred lease spend is visible in live reads, conservation, and refunds b
       expect(liveSup.balance_atoms).toBe(String(501_000_000 - 250));
 
       expect(
-        await ledger.configureWalletCredit({
+        await f.ledger.configureWalletCredit({
           billing_account_id: f.billingAccount.id,
           currency: "PTS",
           expected_version: "0",
@@ -212,14 +212,14 @@ test("deferred lease spend is visible in live reads, conservation, and refunds b
       ).toMatchObject({ spent_atoms: "500", reserved_atoms: rawLease!.remaining_atoms });
 
       expect(
-        await ledger.setWalletFreeze({
+        await f.ledger.setWalletFreeze({
           billing_account_id: f.billingAccount.id,
           currency: "PTS",
           frozen: true,
           reason: "audit-check",
         }),
       ).toMatchObject({ spent_atoms: "500", reserved_atoms: rawLease!.remaining_atoms });
-      await ledger.setWalletFreeze({
+      await f.ledger.setWalletFreeze({
         billing_account_id: f.billingAccount.id,
         currency: "PTS",
         frozen: false,
@@ -257,7 +257,7 @@ test("deferred lease spend is visible in live reads, conservation, and refunds b
           amount_atoms: "101",
           reason: "exceeds charge amount",
         }),
-      ).rejects.toThrow();
+      ).rejects.toThrow("Refund exceeds remaining refundable charge amount");
       const [leaseAfterRejectedRefund] = await db<
         { spent_atoms: string; spent_lot_id: string | null }[]
       >`

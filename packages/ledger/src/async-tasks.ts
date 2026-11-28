@@ -1,4 +1,5 @@
 import type { SQL } from "bun";
+import { DomainError } from "@gateway/kernel";
 import {
   and,
   desc,
@@ -14,6 +15,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { apiKeys, asyncTasks, createDrizzle, type LedgerDrizzle } from "./schema.ts";
+import { refundChargeInTransaction } from "./wallet-operations.ts";
 import type {
   ApiKeyRecord,
   AsyncTaskFailureCategory,
@@ -175,10 +177,6 @@ export function createAsyncTasksRepository(db: SQL) {
   const orm = createDrizzle(db);
 
   return {
-    createTask(input: CreateTaskInput): Promise<AsyncTaskRecord> {
-      return insertAsyncTask(orm, input);
-    },
-
     async reserveTaskSlot(input: {
       requestId: string;
       billingAccountId: string;
@@ -222,20 +220,11 @@ export function createAsyncTasksRepository(db: SQL) {
         WHERE request_id = ${requestId} AND billing_account_id = ${billingAccountId}`;
     },
 
-    async registerAdmittedTask(input: CreateTaskInput): Promise<AsyncTaskRecord> {
-      return db.begin("isolation level read committed", (tx) => registerAdmittedTask(tx, input));
-    },
-
     async expireTaskAdmissions(limit = 100): Promise<void> {
       await db`WITH expired AS (
         SELECT request_id FROM public.async_task_admissions WHERE expires_at <= statement_timestamp()
         ORDER BY expires_at, request_id LIMIT ${limit} FOR UPDATE SKIP LOCKED
       ) DELETE FROM public.async_task_admissions AS a USING expired WHERE a.request_id = expired.request_id`;
-    },
-
-    async getTask(id: string): Promise<AsyncTaskRecord | null> {
-      const [row] = await orm.select().from(asyncTasks).where(eq(asyncTasks.id, id));
-      return row ? mapTaskRow(row) : null;
     },
 
     async getTaskForKey(
@@ -247,21 +236,6 @@ export function createAsyncTasksRepository(db: SQL) {
       const scope = and(eq(asyncTasks.id, id), eq(asyncTasks.billingAccountId, billingAccountId))!;
       const row = await findTaskForKey(orm, scope, keyId, checkPolicy);
       return row ? mapTaskRow(row) : null;
-    },
-
-    async countRecentAutoRefunds(billingAccountId: string, windowHours = 24): Promise<number> {
-      const since = new Date(Date.now() - windowHours * 3_600_000).toISOString();
-      const [row] = await orm
-        .select({ count: sql<number>`count(*)::int` })
-        .from(asyncTasks)
-        .where(
-          and(
-            eq(asyncTasks.billingAccountId, billingAccountId),
-            eq(asyncTasks.refundEligibility, "AUTO_REFUNDED"),
-            sql`${asyncTasks.completedAt} >= ${since}::timestamptz`,
-          ),
-        );
-      return Number(row?.count ?? 0);
     },
 
     async markUserCancelled(
@@ -309,8 +283,7 @@ export function createAsyncTasksRepository(db: SQL) {
       status: AsyncTaskStatus;
       upstream_billed?: boolean;
       failure_category?: AsyncTaskFailureCategory | null;
-      refund_eligibility?: AsyncTaskRefundEligibility;
-      refund_id?: string | null;
+      refund_eligibility?: Exclude<AsyncTaskRefundEligibility, "AUTO_REFUNDED">;
       result_json?: Record<string, unknown>;
     }): Promise<AsyncTaskRecord | null> {
       const terminal =
@@ -330,7 +303,6 @@ export function createAsyncTasksRepository(db: SQL) {
                 refundEligibility: sql`CASE WHEN ${asyncTasks.userCancelled} THEN 'DENIED_USER_CANCELLED' ELSE ${input.refund_eligibility} END`,
               }
             : {}),
-          ...(input.refund_id !== undefined ? { refundId: input.refund_id } : {}),
           ...(input.result_json !== undefined ? { resultJson: input.result_json } : {}),
           ...(terminal ? { completedAt: sql`COALESCE(${asyncTasks.completedAt}, now())` } : {}),
           updatedAt: sql`now()`,
@@ -348,149 +320,71 @@ export function createAsyncTasksRepository(db: SQL) {
       return existing ? mapTaskRow(existing) : null;
     },
 
-    async markZeroChargeNotApplicable(id: string): Promise<AsyncTaskRecord | null> {
-      const [row] = await orm
-        .update(asyncTasks)
-        .set({
-          refundEligibility: "NOT_APPLICABLE",
-          updatedAt: sql`now()`,
-        })
-        .where(
-          and(
-            eq(asyncTasks.id, id),
-            eq(asyncTasks.refundEligibility, "AUTO_REFUNDED"),
-            isNull(asyncTasks.refundId),
-          ),
-        )
-        .returning();
-      if (row) return mapTaskRow(row);
-      const [existing] = await orm.select().from(asyncTasks).where(eq(asyncTasks.id, id));
-      return existing ? mapTaskRow(existing) : null;
-    },
-
-    async claimAutoRefund(input: {
+    async resolveRefundableFailure(input: {
       id: string;
       max_per_24h: number;
       result_json: Record<string, unknown>;
-    }): Promise<
-      | { outcome: "not_found" }
-      | { outcome: "already_terminal"; task: AsyncTaskRecord }
-      | { outcome: "denied_user_cancelled"; task: AsyncTaskRecord }
-      | { outcome: "denied_abuse_limit"; task: AsyncTaskRecord }
-      | { outcome: "claimed"; task: AsyncTaskRecord }
-    > {
-      return db.begin(async (tx) => {
-        const rows = await tx`
-          SELECT id, request_id, charge_id, billing_account_id, api_key_id, channel_id, model, operation,
-            upstream_task_id, status, user_cancelled, upstream_billed, failure_category,
-            refund_eligibility, refund_id, result_json, created_at, updated_at, completed_at
-          FROM public.async_tasks
-          WHERE id = ${input.id}
-          FOR UPDATE
-        `;
-        if (!rows.length) return { outcome: "not_found" };
-        const raw = rows[0]!;
-        const toRec = (r: Record<string, unknown>): AsyncTaskRecord => ({
-          id: String(r.id),
-          request_id: String(r.request_id),
-          charge_id: r.charge_id ? String(r.charge_id) : null,
-          billing_account_id: String(r.billing_account_id),
-          api_key_id: r.api_key_id ? String(r.api_key_id) : null,
-          channel_id: String(r.channel_id),
-          model: String(r.model),
-          operation: String(r.operation),
-          upstream_task_id: String(r.upstream_task_id),
-          status: String(r.status) as AsyncTaskStatus,
-          user_cancelled: Boolean(r.user_cancelled),
-          upstream_billed: Boolean(r.upstream_billed),
-          failure_category: r.failure_category
-            ? (String(r.failure_category) as AsyncTaskFailureCategory)
-            : null,
-          refund_eligibility: String(r.refund_eligibility) as AsyncTaskRefundEligibility,
-          refund_id: r.refund_id ? String(r.refund_id) : null,
-          result_json: (r.result_json ?? {}) as Record<string, unknown>,
-          created_at: new Date(String(r.created_at)).toISOString(),
-          updated_at: new Date(String(r.updated_at)).toISOString(),
-          completed_at: r.completed_at ? new Date(String(r.completed_at)).toISOString() : null,
-        });
-        if (raw.user_cancelled) {
-          const [upd] = await tx`
-            UPDATE public.async_tasks
-            SET status = 'CANCELLED',
-                failure_category = 'USER_CANCELLED',
-                refund_eligibility = 'DENIED_USER_CANCELLED',
-                result_json = ${input.result_json}::jsonb,
-                completed_at = COALESCE(completed_at, now()),
-                updated_at = now()
-            WHERE id = ${input.id}
-            RETURNING *
-          `;
-          return { outcome: "denied_user_cancelled", task: toRec(upd!) };
-        }
-        const status = String(raw.status);
-        const eligibility = String(raw.refund_eligibility);
+      reason: string;
+    }): Promise<AsyncTaskRecord | null> {
+      return db.begin("isolation level read committed", async (tx) => {
+        const txOrm = createDrizzle(tx);
+        const scope = eq(asyncTasks.id, input.id);
+        const [task] = await txOrm.select().from(asyncTasks).where(scope).for("no key update");
+        if (!task) return null;
         if (
-          eligibility !== "PENDING" ||
-          status === "SUCCEEDED" ||
-          status === "FAILED" ||
-          status === "CANCELLED"
-        ) {
-          return { outcome: "already_terminal", task: toRec(raw) };
-        }
-        const billingAccountId = String(raw.billing_account_id);
-        await tx`SELECT pg_advisory_xact_lock(hashtext('async_refund:' || ${billingAccountId}))`;
-        const [cntRow] = await tx`
-          SELECT count(*)::int AS cnt
-          FROM public.async_tasks
-          WHERE billing_account_id = ${billingAccountId}
-            AND refund_eligibility = 'AUTO_REFUNDED'
-            AND completed_at >= now() - interval '24 hours'
-        `;
-        const recent = Number(cntRow?.cnt ?? 0);
-        if (recent >= input.max_per_24h) {
-          const [upd] = await tx`
-            UPDATE public.async_tasks
-            SET status = 'FAILED',
-                failure_category = 'UPSTREAM_SYSTEM',
-                refund_eligibility = 'DENIED_ABUSE_LIMIT',
-                result_json = ${input.result_json}::jsonb,
-                completed_at = COALESCE(completed_at, now()),
-                updated_at = now()
-            WHERE id = ${input.id}
-            RETURNING *
-          `;
-          return { outcome: "denied_abuse_limit", task: toRec(upd!) };
-        }
-        const [upd] = await tx`
-          UPDATE public.async_tasks
-          SET status = 'FAILED',
-              failure_category = 'UPSTREAM_SYSTEM',
-              refund_eligibility = 'AUTO_REFUNDED',
-              result_json = ${input.result_json}::jsonb,
-              completed_at = COALESCE(completed_at, now()),
-              updated_at = now()
-          WHERE id = ${input.id}
-          RETURNING *
-        `;
-        return { outcome: "claimed", task: toRec(upd!) };
-      });
-    },
-
-    async finalizeAutoRefund(
-      id: string,
-      refundId: string | null,
-      fallbackToManualReview = false,
-    ): Promise<AsyncTaskRecord | null> {
-      const [row] = await orm
-        .update(asyncTasks)
-        .set(
-          fallbackToManualReview
-            ? { refundEligibility: "MANUAL_REVIEW", updatedAt: sql`now()` }
-            : { refundId, updatedAt: sql`now()` },
+          task.refundEligibility !== "PENDING" ||
+          (task.status !== "QUEUED" && task.status !== "PROCESSING")
         )
-        .where(eq(asyncTasks.id, id))
-        .returning();
-      return row ? mapTaskRow(row) : null;
+          return mapTaskRow(task);
+
+        let refundEligibility: AsyncTaskRefundEligibility = "MANUAL_REVIEW";
+        let refundId: string | null = null;
+        if (task.userCancelled) {
+          refundEligibility = "DENIED_USER_CANCELLED";
+        } else if (task.chargeId) {
+          await tx`SELECT pg_advisory_xact_lock(hashtext('async_refund:' || ${task.billingAccountId}))`;
+          const [count] = await tx`
+            SELECT count(*)::int AS recent
+            FROM public.async_tasks
+            WHERE billing_account_id = ${task.billingAccountId}
+              AND refund_eligibility = 'AUTO_REFUNDED'
+              AND completed_at >= now() - interval '24 hours'
+          `;
+          if (Number(count?.recent ?? 0) >= input.max_per_24h) {
+            refundEligibility = "DENIED_ABUSE_LIMIT";
+          } else {
+            try {
+              const refund = await refundChargeInTransaction(tx, {
+                charge_id: task.chargeId,
+                external_ref: `auto-refund:async-task:${task.id}`,
+                reason: input.reason,
+              });
+              refundId = refund?.operation_id ?? null;
+              refundEligibility = refundId ? "AUTO_REFUNDED" : "NOT_APPLICABLE";
+            } catch (error) {
+              if (!(
+                error instanceof DomainError && error.code === "refund_external_ref_conflict"
+              )) {
+                throw error;
+              }
+            }
+          }
+        }
+        const [row] = await txOrm
+          .update(asyncTasks)
+          .set({
+            status: task.userCancelled ? "CANCELLED" : "FAILED",
+            failureCategory: task.userCancelled ? "USER_CANCELLED" : "UPSTREAM_SYSTEM",
+            refundEligibility,
+            refundId,
+            resultJson: input.result_json,
+            completedAt: sql`COALESCE(${asyncTasks.completedAt}, now())`,
+            updatedAt: sql`now()`,
+          })
+          .where(scope)
+          .returning();
+        return mapTaskRow(row!);
+      });
     },
 
     async expireStaleTasks(olderThanMs: number, limit = 100): Promise<number> {
@@ -522,6 +416,7 @@ export function createAsyncTasksRepository(db: SQL) {
               stale.map((s) => s.id),
             ),
             inArray(asyncTasks.status, ["QUEUED", "PROCESSING"]),
+            lt(asyncTasks.updatedAt, cutoff),
           ),
         )
         .returning({ id: asyncTasks.id });

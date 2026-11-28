@@ -30,12 +30,6 @@ export {
   invokeWasmProviderStreamEvent,
 } from "./wasm-executor.ts";
 
-export function isDeclarativeProviderConfig(
-  cfg: DeclarativeProviderConfig | WasmProviderConfig,
-): cfg is DeclarativeProviderConfig {
-  return "endpoints" in cfg;
-}
-
 export type ResolvedProvider =
   | {
       source: "db_pinned" | "db_override";

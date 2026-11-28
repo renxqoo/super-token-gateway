@@ -3,7 +3,6 @@ import {
   AMOUNT_DECIMALS,
   ATOMS_PER_UNIT,
   DomainError,
-  calculateCompiledCost,
   calculateCompiledCostAtoms,
   calculateCost,
   compilePricing,
@@ -192,14 +191,14 @@ test("compilePricing and calculateCompiledCostAtoms match calculateCost across f
   expect(compiledFast.allUnitSafe).toBe(true);
 
   const fastEdgeUsage = { input_tokens: "999999", output_tokens: "999999" };
-  expect(calculateCompiledCost(fastEdgeUsage, compiledFast)).toBe("999999000000000");
-  expect(calculateCompiledCost(fastEdgeUsage, compiledFast)).toBe(
+  expect(calculateCompiledCostAtoms(fastEdgeUsage, compiledFast)).toBe(999999000000000n);
+  expect(calculateCompiledCostAtoms(fastEdgeUsage, compiledFast).toString()).toBe(
     calculateCost(fastEdgeUsage, fastPricing),
   );
 
   const overflowFastLenUsage = { input_tokens: "1000000", output_tokens: "1" };
-  expect(calculateCompiledCost(overflowFastLenUsage, compiledFast)).toBe("500000500000000");
-  expect(calculateCompiledCost(overflowFastLenUsage, compiledFast)).toBe(
+  expect(calculateCompiledCostAtoms(overflowFastLenUsage, compiledFast)).toBe(500000500000000n);
+  expect(calculateCompiledCostAtoms(overflowFastLenUsage, compiledFast).toString()).toBe(
     calculateCost(overflowFastLenUsage, fastPricing),
   );
 
@@ -234,7 +233,7 @@ test("compilePricing and calculateCompiledCostAtoms match calculateCost across f
     music_ms: "375",
     requests: "1",
   };
-  expect(calculateCompiledCost(multiDimUsage, compiledSlow)).toBe(
+  expect(calculateCompiledCostAtoms(multiDimUsage, compiledSlow).toString()).toBe(
     calculateCost(multiDimUsage, slowRatePricing),
   );
 
@@ -259,7 +258,9 @@ test("compilePricing and calculateCompiledCostAtoms match calculateCost across f
   const compiledMax = compilePricing(maxPricing);
   const maxAtomsStr = "9".repeat(38);
   expect(calculateCost({ input_tokens: maxAtomsStr }, maxPricing)).toBe(maxAtomsStr);
-  expect(calculateCompiledCost({ input_tokens: maxAtomsStr }, compiledMax)).toBe(maxAtomsStr);
+  expect(calculateCompiledCostAtoms({ input_tokens: maxAtomsStr }, compiledMax).toString()).toBe(
+    maxAtomsStr,
+  );
 
   const overflowPricing = {
     currency: "USD",

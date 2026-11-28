@@ -89,6 +89,15 @@
           "checksum": "b53322d904c54d78ababac55bcbc35634723c1ef2ddb50d9e691e3411495da48"
         }
       ]
+    },
+    {
+      "version": 2026112902,
+      "files": [
+        {
+          "path": "./migrations/0010_async_task_refund_receipt.sql",
+          "checksum": "7241686c72df78cb7aa47af891a20379c9df5ecf88aafb3cb967ef17be203296"
+        }
+      ]
     }
   ]
 }

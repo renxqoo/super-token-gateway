@@ -773,6 +773,7 @@ test("Standardized pricing E2E: Modifiers (TOU + service_tier + customer_group_i
     expect(byReq.get(webSearchReqId)!.customer_atoms).toBe("9000");
     expect(byReq.get(webSearchReqId)!.supplier_cost_atoms).toBe("6000");
     expect(byReq.get(exclusiveReqId)!.customer_atoms).toBe("540");
+    expect(byReq.get(exclusiveReqId)!.supplier_cost_atoms).toBe("1000");
 
     const audit = await runtime.ledger.auditConservation();
     expect(audit.ok, JSON.stringify(audit)).toBe(true);

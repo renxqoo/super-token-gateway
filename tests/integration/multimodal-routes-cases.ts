@@ -5,15 +5,27 @@ import { createMockApp } from "../../apps/mock-providers/src/app.ts";
 import { makeConfig, db, internalCall } from "./cluster-and-media-fixture.ts";
 
 export function registerMultimodalCases() {
-  test("on_request TRANSFORM, multimodal endpoints (moderations, speech, transcriptions, images/edits), traceparent, paginated internal queries, and bounded multipart fingerprints", async () => {
+  test("symptom: flat-priced transcription settles without duration evidence", async () => {
     let lastUpstreamTraceparent: string | null = null;
     let lastUpstreamPrompt = "";
+    let reportDuration = true;
     const mock = createMockApp("media-ctrl");
     const mockServer = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       async fetch(req) {
         lastUpstreamTraceparent = req.headers.get("traceparent");
+        if (req.url.endsWith("/openai/v1/audio/transcriptions")) {
+          const form = await req.clone().formData();
+          if (form.get("stream") !== "true") {
+            return Response.json({
+              text: "transcription",
+              usage: reportDuration
+                ? { type: "duration", seconds: 2.5 }
+                : { input_tokens: 12, output_tokens: 4 },
+            });
+          }
+        }
         if (req.url.endsWith("/openai/v1/chat/completions")) {
           const cloned = req.clone();
           const body = (await cloned.json()) as { messages?: { content?: string }[] };
@@ -367,22 +379,47 @@ export function registerMultimodalCases() {
       );
       expect(chargesList.total).toBe(5);
       expect((chargesList.items as unknown[]).length).toBe(5);
-      const transcribeWithKey = (bytes: string) => {
+      const transcribeWithKey = (bytes: string, key = "same-file-name") => {
         const fileForm = new FormData();
         fileForm.append("model", "whisper-1");
         fileForm.append("file", new File([bytes], "voice.wav", { type: "audio/wav" }));
         return runtime.publicApp.fetch(
           new Request("http://gw.local/v1/audio/transcriptions", {
             method: "POST",
-            headers: { authorization: `Bearer ${apiKey}`, "idempotency-key": "same-file-name" },
+            headers: { authorization: `Bearer ${apiKey}`, "idempotency-key": key },
             body: fileForm,
           }),
         );
       };
-      expect((await transcribeWithKey("voice A")).status).toBe(200);
+      const metered = await transcribeWithKey("voice A");
+      expect(metered.status).toBe(200);
+      await metered.json();
+      const [charged] = await db`SELECT customer_atoms::text, supplier_cost_atoms::text
+        FROM public.billing_charges WHERE request_id = ${metered.headers.get("x-request-id")}`;
+      expect(charged).toEqual({ customer_atoms: "200", supplier_cost_atoms: "40" });
       const differentFile = await transcribeWithKey("voice B");
       expect(differentFile.status).toBe(409);
       expect(await differentFile.json()).toMatchObject({ error: { code: "idempotency_conflict" } });
+
+      reportDuration = false;
+      const incompleteUsage = await transcribeWithKey("voice without duration", "missing-duration");
+      expect(incompleteUsage.status).toBe(502);
+      const { error } = (await incompleteUsage.json()) as {
+        error: { request_id: string; code: string };
+      };
+      expect(error.code).toBe("invalid_upstream_usage");
+      const [unsettled] = await db`SELECT state,
+        EXISTS (SELECT 1 FROM public.billing_charges WHERE request_id = ${error.request_id}) AS charged
+        FROM public.billing_holds WHERE request_id = ${error.request_id}`;
+      expect(unsettled).toEqual({ state: "UNKNOWN", charged: false });
+      expect(
+        await runtime.ledger.resolveRequest({
+          request_id: error.request_id,
+          action: "RELEASE",
+          actor: "fixture",
+          reason: "Resolved simulated incomplete supplier usage",
+        }),
+      ).toMatchObject({ state: "RELEASED" });
 
       const { data: reqDetail } = await internalCall(
         runtime.internalApp,

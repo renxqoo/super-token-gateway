@@ -1,7 +1,12 @@
 import { Hono } from "hono";
 import { desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { adaptiveRoutingSchema, GatewayError, pricingSchema } from "@gateway/contracts";
+import {
+  adaptiveRoutingSchema,
+  GatewayError,
+  pricingSchema,
+  requestPolicySchema,
+} from "@gateway/contracts";
 import type { Pricing } from "@gateway/kernel";
 import { recordAuditLog } from "../auth.ts";
 import {
@@ -99,7 +104,7 @@ const createRouteSchema = z
     cost_version_id: z.uuid().optional(),
     billing_template_id: z.uuid().optional(),
     cost_template_id: z.uuid().optional(),
-    request_policy: z.record(z.string(), z.unknown()).default({}),
+    request_policy: requestPolicySchema.default({}),
     adapter_overrides: z.record(z.string(), z.unknown()).default({}),
     retry_policy: z.record(z.string(), z.unknown()).default({}),
     enabled: z.boolean().default(true),
@@ -117,7 +122,7 @@ const updateRouteSchema = z
     cost_version_id: z.uuid().optional(),
     billing_template_id: z.uuid().optional(),
     cost_template_id: z.uuid().optional(),
-    request_policy: z.record(z.string(), z.unknown()).optional(),
+    request_policy: requestPolicySchema.optional(),
     adapter_overrides: z.record(z.string(), z.unknown()).optional(),
     retry_policy: z.record(z.string(), z.unknown()).optional(),
     enabled: z.boolean().optional(),

@@ -1,9 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   evaluateMargin,
-  evaluateSnapshotAtoms,
   resolveAccountPricingOverride,
-  snapshotFromFlatPrice,
   validateFxRateVersion,
   validatePriceModifier,
   validateRateCard,
@@ -115,19 +113,8 @@ test("static validators reject malformed cards, non-monotonic tiers, invalid tim
   ).toThrow("differ");
 });
 
-test("legacy snapshotFromFlatPrice and unified resolveAccountPricingOverride match STOP and SKIP policies", () => {
+test("an unavailable exact override stops execution pricing and permits marketplace fallback", () => {
   const baseRates = { input_tokens: R("10"), output_tokens: R("30") };
-  const snap = snapshotFromFlatPrice({
-    id: "p1",
-    side: "CUSTOMER",
-    currency: "USD",
-    basis: "PROVIDER_USAGE",
-    rates: baseRates,
-    ceilings: { input_tokens: "1000", output_tokens: "1000" },
-    discount: { id: "d1", numerator: "3", denominator: "4" },
-  });
-  expect(evaluateSnapshotAtoms(snap, { input_tokens: "10", output_tokens: "5" })).toBe(188n);
-
   const overrides = [
     {
       id: "bad-exact",

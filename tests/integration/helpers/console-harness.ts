@@ -84,6 +84,7 @@ export async function createConsoleTestHarness(options: ConsoleTestHarnessOption
   let lastUpstreamAuth = "";
   const videoStates = new Map<string, { body: Record<string, unknown>; httpStatus?: number }>();
   let videoCreateStatus = 200;
+  let nextVideoCreateResponse: Response | undefined;
   const webhookDeliveries: RecordedWebhook[] = [];
   let webhookStatus = 200;
   let gatewayInterceptor: GatewayInterceptor | null = null;
@@ -114,6 +115,11 @@ export async function createConsoleTestHarness(options: ConsoleTestHarnessOption
       if (req.method === "POST" && url.pathname === "/v2/video_generation") {
         if (videoCreateStatus !== 200) {
           return Response.json({ error: "fixture response" }, { status: videoCreateStatus });
+        }
+        if (nextVideoCreateResponse) {
+          const response = nextVideoCreateResponse;
+          nextVideoCreateResponse = undefined;
+          return response;
         }
         const tid = `up_con_${crypto.randomUUID().slice(0, 8)}`;
         videoStates.set(tid, { body: { status: "Processing", task_id: tid } });
@@ -391,6 +397,9 @@ export async function createConsoleTestHarness(options: ConsoleTestHarnessOption
       videoStates,
       setVideoCreateStatus: (status: number) => {
         videoCreateStatus = status;
+      },
+      setNextVideoCreateBody: (body: string, contentType = "application/json") => {
+        nextVideoCreateResponse = new Response(body, { headers: { "content-type": contentType } });
       },
       webhookDeliveries,
       getLastUpstreamAuth: () => lastUpstreamAuth,

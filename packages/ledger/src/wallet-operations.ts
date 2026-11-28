@@ -1,4 +1,5 @@
 import type { SQL } from "bun";
+import { DomainError } from "@gateway/kernel";
 import type { LedgerDrizzle } from "./schema.ts";
 import type {
   AdjustChargeInput,
@@ -84,204 +85,219 @@ async function lockChargeContext(
   return { wallet: toWalletRow(wallet), keySpend, pendingLeaseSpend };
 }
 
+type RefundChargeResult = {
+  operation_id: string;
+  replayed: boolean;
+  refunded_atoms: string;
+  waived_debt_atoms: string;
+  expired_atoms: string;
+};
+
+export async function refundChargeInTransaction(
+  tx: SQL,
+  input: Omit<RefundChargeInput, "amount_atoms"> & { amount_atoms?: string },
+): Promise<RefundChargeResult | null> {
+  const requestedAtoms = input.amount_atoms === undefined ? null : parseAtoms(input.amount_atoms);
+  if (input.amount_atoms !== undefined && (requestedAtoms === null || requestedAtoms <= 0n)) {
+    throw new Error("Refund amount must be positive");
+  }
+  const fingerprint = (amountAtoms: string) =>
+    sha256Hex({ charge_id: input.charge_id, amount_atoms: amountAtoms, reason: input.reason });
+
+  const [pgNowRow] = await tx`SELECT floor(extract(epoch from now()) * 1000)::bigint AS ms`;
+  const nowMs = pgNowRow ? Number(pgNowRow.ms) : Date.now();
+  const { wallet, keySpend, pendingLeaseSpend } = await lockChargeContext(
+    tx,
+    input.charge_id,
+    nowMs,
+    true,
+  );
+  const chRows = await tx`
+      SELECT id, request_id, billing_account_id, wallet_id, api_key_id, model, operation, currency,
+        customer_atoms::text, funded_atoms::text, debt_atoms::text, refunded_atoms::text,
+        debt_refunded_atoms::text, lot_allocations, created_at
+      FROM public.billing_charges WHERE id = ${input.charge_id} FOR UPDATE
+    `;
+  if (!chRows.length) throw new Error("Charge not found");
+  const ch = chRows[0]!;
+  const customerAtoms = BigInt(String(ch.customer_atoms));
+  const alreadyRefunded = BigInt(String(ch.refunded_atoms));
+  const remaining = customerAtoms - alreadyRefunded;
+  if (requestedAtoms === null && remaining <= 0n) return null;
+
+  const existingOp = await tx`
+      SELECT id, fingerprint, receipt FROM public.funding_operations
+      WHERE side = 'CUSTOMER' AND entity_id = ${ch.id} AND kind = 'REFUND' AND external_ref = ${input.external_ref}
+    `;
+  if (existingOp.length > 0) {
+    if (
+      input.amount_atoms === undefined ||
+      String(existingOp[0]!.fingerprint) !== fingerprint(input.amount_atoms)
+    ) {
+      throw new DomainError("refund_external_ref_conflict", "Refund external_ref conflict");
+    }
+    const rec = existingOp[0]!.receipt as {
+      refunded_atoms: string;
+      waived_debt_atoms: string;
+      expired_atoms: string;
+    };
+    return {
+      operation_id: String(existingOp[0]!.id),
+      replayed: true,
+      refunded_atoms: rec.refunded_atoms,
+      waived_debt_atoms: rec.waived_debt_atoms,
+      expired_atoms: rec.expired_atoms,
+    };
+  }
+
+  const atoms = requestedAtoms ?? remaining;
+  if (atoms > remaining) {
+    throw new Error("Refund exceeds remaining refundable charge amount");
+  }
+
+  if (pendingLeaseSpend.length > 0) {
+    await flushActiveWalletLeaseSpendTx(tx, wallet, pendingLeaseSpend);
+  }
+
+  const chargeDebt = BigInt(String(ch.debt_atoms));
+  const waivedDebt = atoms < chargeDebt ? atoms : chargeDebt;
+  let rem = atoms - waivedDebt;
+  const refundedFromFunded = rem;
+
+  const allocs = [...((ch.lot_allocations ?? []) as ChargeLotAllocation[])].map((a) => ({
+    ...a,
+  }));
+  const lotIds = allocs.map((a) => a.lot_id);
+  const lotRowsRaw = lotIds.length
+    ? await tx`
+          SELECT id, wallet_id, kind, priority, models, operations, expires_at, created_at,
+            issued_atoms::text, available_atoms::text, reserved_atoms::text, spent_atoms::text, expired_atoms::text
+          FROM public.wallet_lots WHERE id = ANY(${lotIds}::uuid[]) ORDER BY id FOR NO KEY UPDATE
+        `
+    : [];
+  const lotsById = new Map<string, LotRow>();
+  for (const r of lotRowsRaw) {
+    const l = toLotRow(r);
+    lotsById.set(l.id, l);
+  }
+
+  const lines: { account: string; atoms: bigint }[] = [
+    { account: "system:revenue", atoms: -atoms },
+  ];
+  if (waivedDebt > 0n) lines.push({ account: "system:receivable", atoms: waivedDebt });
+
+  let availBack = 0n;
+  let expBack = 0n;
+  for (let idx = allocs.length - 1; idx >= 0 && rem > 0n; idx--) {
+    const a = allocs[idx]!;
+    const refundable = BigInt(a.amount_atoms) - BigInt(a.refunded_atoms);
+    if (refundable <= 0n) continue;
+    const take = rem < refundable ? rem : refundable;
+    rem -= take;
+    a.refunded_atoms = (BigInt(a.refunded_atoms) + take).toString();
+    const lot = lotsById.get(a.lot_id)!;
+    lot.spent_atoms -= take;
+    if (lot.expires_at_ms !== null && lot.expires_at_ms <= nowMs) {
+      lot.expired_atoms += take;
+      expBack += take;
+      lines.push({ account: `lot:${lot.id}:expired`, atoms: take });
+    } else {
+      lot.available_atoms += take;
+      availBack += take;
+      lines.push({ account: `lot:${lot.id}:available`, atoms: take });
+    }
+    lot.dirty = true;
+  }
+  if (rem !== 0n) throw new Error("Refund allocation invariant violation");
+
+  wallet.available_atoms += availBack;
+  wallet.expired_atoms += expBack;
+  wallet.spent_atoms -= refundedFromFunded;
+  wallet.debt_atoms -= waivedDebt;
+  wallet.freeze_reason = computeFreezeReason(wallet);
+  wallet.dirty = true;
+
+  if (keySpend && Date.parse(String(ch.created_at)) >= keySpend.spend_window_start_ms) {
+    keySpend.spent_atoms = keySpend.spent_atoms > atoms ? keySpend.spent_atoms - atoms : 0n;
+    keySpend.dirty = true;
+    await flushDirtyKeySpends(tx, [keySpend]);
+  }
+
+  await flushDirtyLots(tx, lotsById.values());
+  await flushDirtyWallets(tx, [wallet]);
+
+  const opId = crypto.randomUUID();
+  await insertJournalLines(
+    tx,
+    lines.map((line, ord) => ({
+      journal_id: opId,
+      ordinal: ord,
+      side: "CUSTOMER",
+      entity_id: wallet.id,
+      request_id: String(ch.request_id),
+      reference: `refund:${input.external_ref}`,
+      kind: "REFUND",
+      currency: wallet.currency,
+      account: line.account,
+      atoms: line.atoms,
+    })),
+  );
+
+  await tx`
+      UPDATE public.billing_charges
+      SET debt_atoms = ${(chargeDebt - waivedDebt).toString()}::numeric,
+          debt_refunded_atoms = ${(BigInt(String(ch.debt_refunded_atoms)) + waivedDebt).toString()}::numeric,
+          refunded_atoms = ${(alreadyRefunded + atoms).toString()}::numeric,
+          lot_allocations = ${allocs}::jsonb
+      WHERE id = ${ch.id}
+    `;
+  const receipt = {
+    refunded_atoms: atoms.toString(),
+    waived_debt_atoms: waivedDebt.toString(),
+    expired_atoms: expBack.toString(),
+  };
+  await tx`
+      INSERT INTO public.funding_operations (id, side, entity_id, kind, external_ref, fingerprint, amount_atoms, currency, reason, receipt)
+      VALUES (${opId}, 'CUSTOMER', ${ch.id}, 'REFUND', ${input.external_ref}, ${fingerprint(input.amount_atoms ?? atoms.toString())}, ${atoms.toString()}::numeric, ${wallet.currency}, ${input.reason}, ${receipt}::jsonb)
+    `;
+  const outboxPayload = {
+    operation_id: opId,
+    charge_id: String(ch.id),
+    request_id: String(ch.request_id),
+    billing_account_id: String(ch.billing_account_id),
+    api_key_id: ch.api_key_id ? String(ch.api_key_id) : null,
+    model: String(ch.model),
+    operation: String(ch.operation),
+    currency: wallet.currency,
+    refunded_atoms: atoms.toString(),
+    delta_atoms: (-atoms).toString(),
+    reason: input.reason,
+  };
+  await tx`
+      INSERT INTO public.outbox_events (event_id, kind, request_id, billing_account_id, payload)
+      VALUES (${crypto.randomUUID()}::uuid, 'billing.refunded', ${ch.request_id}::uuid, ${ch.billing_account_id}::uuid, ${outboxPayload}::jsonb)
+    `;
+
+  if (availBack > 0n && wallet.debt_atoms > 0n) {
+    await collectDebtInTx(tx, wallet.id, nowMs);
+  }
+
+  return {
+    operation_id: opId,
+    replayed: false,
+    ...receipt,
+  };
+}
+
 export function createWalletOperations(
   db: SQL,
   orm: LedgerDrizzle,
   invalidateWallet: LeaseManager["invalidateWallet"],
 ) {
-  async function refundCharge(input: RefundChargeInput): Promise<{
-    operation_id: string;
-    replayed: boolean;
-    refunded_atoms: string;
-    waived_debt_atoms: string;
-    expired_atoms: string;
-  }> {
-    const atoms = parseAtoms(input.amount_atoms);
-    if (atoms === null || atoms <= 0n) throw new Error("Refund amount must be positive");
-    const fingerprint = sha256Hex({
-      charge_id: input.charge_id,
-      amount_atoms: input.amount_atoms,
-      reason: input.reason,
-    });
-    return db.begin(async (tx) => {
-      const [pgNowRow] = await tx`SELECT floor(extract(epoch from now()) * 1000)::bigint AS ms`;
-      const nowMs = pgNowRow ? Number(pgNowRow.ms) : Date.now();
-      const { wallet, keySpend, pendingLeaseSpend } = await lockChargeContext(
-        tx,
-        input.charge_id,
-        nowMs,
-        true,
-      );
-      const chRows = await tx`
-          SELECT id, request_id, billing_account_id, wallet_id, api_key_id, model, operation, currency,
-            customer_atoms::text, funded_atoms::text, debt_atoms::text, refunded_atoms::text,
-            debt_refunded_atoms::text, lot_allocations, created_at
-          FROM public.billing_charges WHERE id = ${input.charge_id} FOR UPDATE
-        `;
-      if (!chRows.length) throw new Error("Charge not found");
-      const ch = chRows[0]!;
-
-      const existingOp = await tx`
-          SELECT id, fingerprint, receipt FROM public.funding_operations
-          WHERE side = 'CUSTOMER' AND entity_id = ${ch.id} AND kind = 'REFUND' AND external_ref = ${input.external_ref}
-        `;
-      if (existingOp.length > 0) {
-        if (String(existingOp[0]!.fingerprint) !== fingerprint) {
-          throw new Error("Refund external_ref conflict");
-        }
-        const rec = existingOp[0]!.receipt as {
-          refunded_atoms: string;
-          waived_debt_atoms: string;
-          expired_atoms: string;
-        };
-        return {
-          operation_id: String(existingOp[0]!.id),
-          replayed: true,
-          refunded_atoms: rec.refunded_atoms,
-          waived_debt_atoms: rec.waived_debt_atoms,
-          expired_atoms: rec.expired_atoms,
-        };
-      }
-
-      const customerAtoms = BigInt(String(ch.customer_atoms));
-      const alreadyRefunded = BigInt(String(ch.refunded_atoms));
-      if (atoms > customerAtoms - alreadyRefunded) {
-        throw new Error("Refund exceeds remaining refundable charge amount");
-      }
-
-      if (pendingLeaseSpend.length > 0) {
-        await flushActiveWalletLeaseSpendTx(tx, wallet, pendingLeaseSpend);
-      }
-
-      const chargeDebt = BigInt(String(ch.debt_atoms));
-      const waivedDebt = atoms < chargeDebt ? atoms : chargeDebt;
-      let rem = atoms - waivedDebt;
-      const refundedFromFunded = rem;
-
-      const allocs = [...((ch.lot_allocations ?? []) as ChargeLotAllocation[])].map((a) => ({
-        ...a,
-      }));
-      const lotIds = allocs.map((a) => a.lot_id);
-      const lotRowsRaw = lotIds.length
-        ? await tx`
-              SELECT id, wallet_id, kind, priority, models, operations, expires_at, created_at,
-                issued_atoms::text, available_atoms::text, reserved_atoms::text, spent_atoms::text, expired_atoms::text
-              FROM public.wallet_lots WHERE id = ANY(${lotIds}::uuid[]) ORDER BY id FOR NO KEY UPDATE
-            `
-        : [];
-      const lotsById = new Map<string, LotRow>();
-      for (const r of lotRowsRaw) {
-        const l = toLotRow(r);
-        lotsById.set(l.id, l);
-      }
-
-      const lines: { account: string; atoms: bigint }[] = [
-        { account: "system:revenue", atoms: -atoms },
-      ];
-      if (waivedDebt > 0n) lines.push({ account: "system:receivable", atoms: waivedDebt });
-
-      let availBack = 0n;
-      let expBack = 0n;
-      for (let idx = allocs.length - 1; idx >= 0 && rem > 0n; idx--) {
-        const a = allocs[idx]!;
-        const refundable = BigInt(a.amount_atoms) - BigInt(a.refunded_atoms);
-        if (refundable <= 0n) continue;
-        const take = rem < refundable ? rem : refundable;
-        rem -= take;
-        a.refunded_atoms = (BigInt(a.refunded_atoms) + take).toString();
-        const lot = lotsById.get(a.lot_id)!;
-        lot.spent_atoms -= take;
-        if (lot.expires_at_ms !== null && lot.expires_at_ms <= nowMs) {
-          lot.expired_atoms += take;
-          expBack += take;
-          lines.push({ account: `lot:${lot.id}:expired`, atoms: take });
-        } else {
-          lot.available_atoms += take;
-          availBack += take;
-          lines.push({ account: `lot:${lot.id}:available`, atoms: take });
-        }
-        lot.dirty = true;
-      }
-      if (rem !== 0n) throw new Error("Refund allocation invariant violation");
-
-      wallet.available_atoms += availBack;
-      wallet.expired_atoms += expBack;
-      wallet.spent_atoms -= refundedFromFunded;
-      wallet.debt_atoms -= waivedDebt;
-      wallet.freeze_reason = computeFreezeReason(wallet);
-      wallet.dirty = true;
-
-      if (keySpend && Date.parse(String(ch.created_at)) >= keySpend.spend_window_start_ms) {
-        keySpend.spent_atoms = keySpend.spent_atoms > atoms ? keySpend.spent_atoms - atoms : 0n;
-        keySpend.dirty = true;
-        await flushDirtyKeySpends(tx, [keySpend]);
-      }
-
-      await flushDirtyLots(tx, lotsById.values());
-      await flushDirtyWallets(tx, [wallet]);
-
-      const opId = crypto.randomUUID();
-      await insertJournalLines(
-        tx,
-        lines.map((line, ord) => ({
-          journal_id: opId,
-          ordinal: ord,
-          side: "CUSTOMER",
-          entity_id: wallet.id,
-          request_id: String(ch.request_id),
-          reference: `refund:${input.external_ref}`,
-          kind: "REFUND",
-          currency: wallet.currency,
-          account: line.account,
-          atoms: line.atoms,
-        })),
-      );
-
-      await tx`
-          UPDATE public.billing_charges
-          SET debt_atoms = ${(chargeDebt - waivedDebt).toString()}::numeric,
-              debt_refunded_atoms = ${(BigInt(String(ch.debt_refunded_atoms)) + waivedDebt).toString()}::numeric,
-              refunded_atoms = ${(alreadyRefunded + atoms).toString()}::numeric,
-              lot_allocations = ${allocs}::jsonb
-          WHERE id = ${ch.id}
-        `;
-      const receipt = {
-        refunded_atoms: atoms.toString(),
-        waived_debt_atoms: waivedDebt.toString(),
-        expired_atoms: expBack.toString(),
-      };
-      await tx`
-          INSERT INTO public.funding_operations (id, side, entity_id, kind, external_ref, fingerprint, amount_atoms, currency, reason, receipt)
-          VALUES (${opId}, 'CUSTOMER', ${ch.id}, 'REFUND', ${input.external_ref}, ${fingerprint}, ${atoms.toString()}::numeric, ${wallet.currency}, ${input.reason}, ${receipt}::jsonb)
-        `;
-      const outboxPayload = {
-        operation_id: opId,
-        charge_id: String(ch.id),
-        request_id: String(ch.request_id),
-        billing_account_id: String(ch.billing_account_id),
-        api_key_id: ch.api_key_id ? String(ch.api_key_id) : null,
-        model: String(ch.model),
-        operation: String(ch.operation),
-        currency: wallet.currency,
-        refunded_atoms: atoms.toString(),
-        delta_atoms: (-atoms).toString(),
-        reason: input.reason,
-      };
-      await tx`
-          INSERT INTO public.outbox_events (event_id, kind, request_id, billing_account_id, payload)
-          VALUES (${crypto.randomUUID()}::uuid, 'billing.refunded', ${ch.request_id}::uuid, ${ch.billing_account_id}::uuid, ${outboxPayload}::jsonb)
-        `;
-
-      if (availBack > 0n && wallet.debt_atoms > 0n) {
-        await collectDebtInTx(tx, wallet.id, nowMs);
-      }
-
-      return {
-        operation_id: opId,
-        replayed: false,
-        ...receipt,
-      };
-    });
+  async function refundCharge(input: RefundChargeInput): Promise<RefundChargeResult> {
+    const result = await db.begin((tx) => refundChargeInTransaction(tx, input));
+    if (!result) throw new Error("Refund amount must be positive");
+    return result;
   }
 
   return {

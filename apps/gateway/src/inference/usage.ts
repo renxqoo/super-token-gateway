@@ -1,7 +1,9 @@
 import { GatewayError, optionalObject } from "@gateway/contracts";
 import {
   cacheWritePartitionMatches,
-  calculateCost,
+  calculateCompiledCostAtoms,
+  getCompiledPricing,
+  prepareFlatProviderUsage,
   evaluateSnapshotAtoms,
   hasPricedTokenUsage,
   type Dimension,
@@ -82,13 +84,22 @@ function effectivePricesImages(price: PriceVersionRecord, snapshot?: PricingSnap
 
 function completeUnrequestedHostedToolUsage(
   observed: Usage | undefined,
-  customerSnapshot?: PricingSnapshot,
-  supplierSnapshot?: PricingSnapshot,
-  authorizedHostedTools?: ReadonlySet<HostedToolDimension> | null,
+  pricing?: {
+    customerPrice?: PriceVersionRecord | undefined;
+    supplierPrice?: PriceVersionRecord | undefined;
+    customerSnapshot?: PricingSnapshot | undefined;
+    supplierSnapshot?: PricingSnapshot | undefined;
+    authorizedHostedTools?: ReadonlySet<HostedToolDimension> | null;
+  },
 ): Usage | undefined {
-  if (authorizedHostedTools === undefined || (!customerSnapshot && !supplierSnapshot)) {
-    return observed;
-  }
+  if (pricing?.authorizedHostedTools === undefined) return observed;
+  const {
+    authorizedHostedTools,
+    customerPrice,
+    supplierPrice,
+    customerSnapshot,
+    supplierSnapshot,
+  } = pricing;
   let usage = observed;
   for (const dim of [
     "web_search_calls",
@@ -97,10 +108,14 @@ function completeUnrequestedHostedToolUsage(
   ] as const) {
     if (usage?.[dim] !== undefined || authorizedHostedTools?.has(dim)) continue;
     if (
-      (customerSnapshot?.basis === "PROVIDER_USAGE" &&
-        cardPricesDimension(customerSnapshot.effective_card, dim)) ||
-      (supplierSnapshot?.basis === "PROVIDER_USAGE" &&
-        cardPricesDimension(supplierSnapshot.effective_card, dim))
+      (customerSnapshot
+        ? customerSnapshot.basis === "PROVIDER_USAGE" &&
+          cardPricesDimension(customerSnapshot.effective_card, dim)
+        : customerPrice?.basis === "PROVIDER_USAGE" && Boolean(customerPrice.rates[dim])) ||
+      (supplierSnapshot
+        ? supplierSnapshot.basis === "PROVIDER_USAGE" &&
+          cardPricesDimension(supplierSnapshot.effective_card, dim)
+        : supplierPrice?.basis === "PROVIDER_USAGE" && Boolean(supplierPrice.rates[dim]))
     ) {
       usage = { ...usage, [dim]: "0" };
     }
@@ -178,12 +193,13 @@ export function buildUsageForOperation(
   }
   if (rawUsage) {
     return (
-      completeUnrequestedHostedToolUsage(
-        rawUsage,
+      completeUnrequestedHostedToolUsage(rawUsage, {
+        customerPrice,
+        supplierPrice,
         customerSnapshot,
         supplierSnapshot,
-        authorizedHostedTools ?? null,
-      ) ?? rawUsage
+        authorizedHostedTools: authorizedHostedTools ?? null,
+      }) ?? rawUsage
     );
   }
   if (customerUsesProviderUsage || supplierUsesProviderUsage) return null;
@@ -266,12 +282,7 @@ export function buildModerationUsageFallback(
     heldSupplierAtoms?: bigint;
   },
 ): Usage | null {
-  observed = completeUnrequestedHostedToolUsage(
-    observed,
-    options?.customerSnapshot,
-    options?.supplierSnapshot,
-    options?.authorizedHostedTools,
-  );
+  observed = completeUnrequestedHostedToolUsage(observed, options);
   if (
     hasUnobservedNonTokenPricing(
       observed,
@@ -349,10 +360,10 @@ export function buildModerationUsageFallback(
     if (
       (!options.customerSnapshot &&
         customerBasis === "PROVIDER_USAGE" &&
-        !hasValidSettlementCacheWrites(candidate, options.customerPricing)) ||
+        !hasCompleteFlatProviderUsage(candidate, options.customerPricing)) ||
       (!options.supplierSnapshot &&
         supplierBasis === "PROVIDER_USAGE" &&
-        !hasValidSettlementCacheWrites(candidate, options.supplierPricing))
+        !hasCompleteFlatProviderUsage(candidate, options.supplierPricing))
     ) {
       return null;
     }
@@ -522,47 +533,20 @@ function estimateInputTokensFromBody(
   return estimateTokensFromPlaintext(asciiChars, nonAsciiChars);
 }
 
-function hasValidSettlementCacheWrites(usage: Usage, pricing: Pricing): boolean {
-  const total = usage.cache_write_tokens;
-  const write5m = usage.cache_write_5m_tokens;
-  const write1h = usage.cache_write_1h_tokens;
-  if (!cacheWritePartitionMatches(total, write5m, write1h)) return false;
-  const cacheWritesReported = total !== undefined || write5m !== undefined || write1h !== undefined;
-  const noCacheWrites = total === "0" && (write5m ?? "0") === "0" && (write1h ?? "0") === "0";
-  const totalRate = pricing.rates.cache_write_tokens;
-  const rate5m = pricing.rates.cache_write_5m_tokens;
-  const rate1h = pricing.rates.cache_write_1h_tokens;
-  const needsTotal = totalRate !== undefined && totalRate.numerator !== "0" && total === undefined;
-  if (
-    cacheWritesReported &&
-    !noCacheWrites &&
-    ((needsTotal && (write5m === undefined || write1h === undefined)) ||
-      (rate5m && rate5m.numerator !== "0" && write5m === undefined) ||
-      (rate1h && rate1h.numerator !== "0" && write1h === undefined))
-  ) {
+function hasCompleteFlatProviderUsage(usage: Usage, pricing: Pricing): boolean {
+  try {
+    prepareFlatProviderUsage(usage, pricing);
+    return true;
+  } catch {
     return false;
   }
-  return true;
 }
 
 function pricedSettlementCost(usage: Usage, pricing: Pricing): bigint {
-  const totalRate = pricing.rates.cache_write_tokens;
-  const needsTotal =
-    totalRate !== undefined &&
-    totalRate.numerator !== "0" &&
-    usage.cache_write_tokens === undefined;
-  const pricedUsage =
-    needsTotal &&
-    usage.cache_write_5m_tokens !== undefined &&
-    usage.cache_write_1h_tokens !== undefined
-      ? {
-          ...usage,
-          cache_write_tokens: (
-            BigInt(usage.cache_write_5m_tokens) + BigInt(usage.cache_write_1h_tokens)
-          ).toString(),
-        }
-      : usage;
-  return BigInt(calculateCost(pricedUsage, pricing));
+  return calculateCompiledCostAtoms(
+    prepareFlatProviderUsage(usage, pricing),
+    getCompiledPricing(pricing),
+  );
 }
 
 function minPositiveCeiling(
@@ -624,12 +608,7 @@ export function buildEstimatedStreamUsage(input: {
     heldCustomerAtoms,
     heldSupplierAtoms,
   } = input;
-  const observedUsage = completeUnrequestedHostedToolUsage(
-    rawObservedUsage,
-    customerSnapshot,
-    supplierSnapshot,
-    authorizedHostedTools,
-  );
+  const observedUsage = completeUnrequestedHostedToolUsage(rawObservedUsage, input);
   if (
     hasUnobservedNonTokenPricing(
       observedUsage,
@@ -721,10 +700,10 @@ export function buildEstimatedStreamUsage(input: {
   if (
     (!customerSnapshot &&
       customerBasis === "PROVIDER_USAGE" &&
-      !hasValidSettlementCacheWrites(candidate, customerPricing)) ||
+      !hasCompleteFlatProviderUsage(candidate, customerPricing)) ||
     (!supplierSnapshot &&
       supplierBasis === "PROVIDER_USAGE" &&
-      !hasValidSettlementCacheWrites(candidate, supplierPricing))
+      !hasCompleteFlatProviderUsage(candidate, supplierPricing))
   ) {
     return null;
   }

@@ -1,6 +1,6 @@
 import { DomainError } from "../errors.ts";
 import { hasPricedTokenUsage } from "../cost.ts";
-import { cacheWritePartitionMatches, validateUsage } from "../validation.ts";
+import { completeCacheWriteUsage, validateUsage } from "../validation.ts";
 import { dimensions, type Dimension, type Pricing, type Usage } from "../values.ts";
 import {
   compileRateCard,
@@ -33,7 +33,6 @@ export type CompiledSnapshot = {
   snapshot: PricingSnapshot;
   card: CompiledRateCard;
   combinedMultiplier: ExactRational;
-  fxRate: ExactRational | null;
   effectiveMinChargeAtoms: bigint | null;
   effectiveMaxChargeAtoms: bigint | null;
 };
@@ -67,7 +66,6 @@ export function compileSnapshot(snapshot: PricingSnapshot): CompiledSnapshot {
     snapshot,
     card,
     combinedMultiplier,
-    fxRate,
     effectiveMinChargeAtoms,
     effectiveMaxChargeAtoms,
   };
@@ -79,35 +77,37 @@ export function computeCliffDriverSum(
   usage: Usage,
   driver: readonly Dimension[],
   hasAggregateCacheWrite: boolean,
-  hasTtlCacheWrite: boolean,
 ): bigint {
+  let aggregate: bigint | undefined;
+  if (hasAggregateCacheWrite) {
+    const { cache_write_tokens, cache_write_5m_tokens, cache_write_1h_tokens } = usage;
+    if (cache_write_tokens !== undefined) {
+      aggregate = BigInt(cache_write_tokens);
+    } else if (cache_write_5m_tokens !== undefined && cache_write_1h_tokens !== undefined) {
+      aggregate = BigInt(cache_write_5m_tokens) + BigInt(cache_write_1h_tokens);
+    }
+  }
   let sum = 0n;
-  const skipTtl = hasAggregateCacheWrite && usage.cache_write_tokens !== undefined;
-  let addedSynthCache = false;
-  for (let i = 0; i < driver.length; i++) {
-    const dim = driver[i]!;
-    if (skipTtl && (dim === "cache_write_5m_tokens" || dim === "cache_write_1h_tokens")) {
-      continue;
+  for (const dim of driver) {
+    if (aggregate !== undefined) {
+      if (dim === "cache_write_tokens") {
+        sum += aggregate;
+        continue;
+      }
+      if (dim === "cache_write_5m_tokens" || dim === "cache_write_1h_tokens") continue;
     }
     const raw = usage[dim];
-    if (raw !== undefined) {
-      sum += BigInt(raw);
-    } else if (dim === "cache_write_tokens" && !hasTtlCacheWrite && !addedSynthCache) {
-      addedSynthCache = true;
-      if (usage.cache_write_5m_tokens !== undefined) sum += BigInt(usage.cache_write_5m_tokens);
-      if (usage.cache_write_1h_tokens !== undefined) sum += BigInt(usage.cache_write_1h_tokens);
-    }
+    if (raw !== undefined) sum += BigInt(raw);
   }
   return sum;
 }
 
-export function selectCliffTierIndex(card: CompiledRateCard, usage: Usage): number | null {
+function selectCliffTierIndex(card: CompiledRateCard, usage: Usage): number | null {
   if (!card.cliff) return null;
   const driverSum = computeCliffDriverSum(
     usage,
     card.cliff.driver,
     card.cliff.hasAggregateCacheWrite,
-    card.cliff.hasTtlCacheWrite,
   );
   let matched = 0;
   const tiers = card.cliff.tiers;
@@ -183,52 +183,12 @@ function checkCacheWriteCompleteness(
   progressive: Partial<Record<Dimension, readonly CompiledProgressiveBand[]>>,
   cliffOverrides?: Partial<Record<Dimension, ExactRational>>,
 ): Usage {
-  const total = usage.cache_write_tokens;
-  const write5m = usage.cache_write_5m_tokens;
-  const write1h = usage.cache_write_1h_tokens;
-  if (!cacheWritePartitionMatches(total, write5m, write1h)) {
-    throw new DomainError("usage_alias_conflict", "Provider cache write partitions disagree");
-  }
-  const cacheWritesReported = total !== undefined || write5m !== undefined || write1h !== undefined;
-  const noCacheWrites = total === "0" && (write5m ?? "0") === "0" && (write1h ?? "0") === "0";
-  const pricesTotal = isDimensionPricedPositive(
-    "cache_write_tokens",
-    activeRates,
-    progressive,
-    cliffOverrides,
+  return completeCacheWriteUsage(
+    usage,
+    isDimensionPricedPositive("cache_write_tokens", activeRates, progressive, cliffOverrides),
+    isDimensionPricedPositive("cache_write_5m_tokens", activeRates, progressive, cliffOverrides),
+    isDimensionPricedPositive("cache_write_1h_tokens", activeRates, progressive, cliffOverrides),
   );
-  const prices5m = isDimensionPricedPositive(
-    "cache_write_5m_tokens",
-    activeRates,
-    progressive,
-    cliffOverrides,
-  );
-  const prices1h = isDimensionPricedPositive(
-    "cache_write_1h_tokens",
-    activeRates,
-    progressive,
-    cliffOverrides,
-  );
-  const needsTotal = pricesTotal && total === undefined;
-  if (
-    cacheWritesReported &&
-    !noCacheWrites &&
-    ((needsTotal && (write5m === undefined || write1h === undefined)) ||
-      (prices5m && write5m === undefined) ||
-      (prices1h && write1h === undefined))
-  ) {
-    throw new DomainError(
-      "invalid_upstream_usage",
-      "Upstream omitted cache write usage required by pricing",
-    );
-  }
-  if (needsTotal && write5m !== undefined && write1h !== undefined) {
-    return {
-      ...usage,
-      cache_write_tokens: (BigInt(write5m) + BigInt(write1h)).toString(),
-    };
-  }
-  return usage;
 }
 
 function hasRatedDimensionUsage(
@@ -294,6 +254,27 @@ function withTtlCliffEvidence(usage: Usage, card: CompiledRateCard): Usage {
   return complete;
 }
 
+function hasCliffDriverEvidence(
+  usage: Usage,
+  card: CompiledRateCard,
+  requireCacheEvidence: boolean,
+): boolean {
+  const cliff = card.cliff;
+  if (!cliff) return true;
+  return cliff.driver.every((dim) => {
+    if (usage[dim] !== undefined) return true;
+    if (dim === "cache_write_tokens") {
+      const reported5m = usage.cache_write_5m_tokens !== undefined;
+      const reported1h = usage.cache_write_1h_tokens !== undefined;
+      return (reported5m && reported1h) || (!requireCacheEvidence && !reported5m && !reported1h);
+    }
+    if (dim === "cache_write_5m_tokens" || dim === "cache_write_1h_tokens") {
+      return cliff.hasAggregateCacheWrite;
+    }
+    return dim === "cached_input_tokens" && !requireCacheEvidence;
+  });
+}
+
 export function evaluateCompiledSnapshotInternal(
   compiled: CompiledSnapshot,
   rawUsage: Usage,
@@ -318,8 +299,11 @@ export function evaluateCompiledSnapshotInternal(
     effectiveUsage = rawUsage;
   }
   validateUsage(effectiveUsage);
-  if (snapshot.basis === "PROVIDER_USAGE" && options?.requireRatedDimensions) {
+  if (snapshot.basis === "PROVIDER_USAGE" && options?.forcedCliffTierIndex === undefined) {
     effectiveUsage = withTtlCliffEvidence(effectiveUsage, card);
+    if (!hasCliffDriverEvidence(effectiveUsage, card, false)) {
+      throw new DomainError("invalid_upstream_usage", "Upstream omitted usage required by pricing");
+    }
   }
 
   const cliffIndex =
@@ -518,27 +502,7 @@ export function hasCompleteSnapshotUsage(snapshot: PricingSnapshot, usage: Usage
     return false;
   }
   const { card } = compiled;
-  if (card.cliff) {
-    for (let i = 0; i < card.cliff.driver.length; i++) {
-      const dim = card.cliff.driver[i]!;
-      if (dim === "cache_write_tokens") {
-        if (
-          usage.cache_write_tokens === undefined &&
-          (usage.cache_write_5m_tokens === undefined || usage.cache_write_1h_tokens === undefined)
-        ) {
-          return false;
-        }
-        continue;
-      }
-      if (dim === "cache_write_5m_tokens" || dim === "cache_write_1h_tokens") {
-        if (usage[dim] === undefined && usage.cache_write_tokens === undefined) {
-          return false;
-        }
-        continue;
-      }
-      if (usage[dim] === undefined) return false;
-    }
-  }
+  if (!hasCliffDriverEvidence(usage, card, true)) return false;
   const cliffIndex = selectCliffTierIndex(card, usage);
   const cliffTier = cliffIndex !== null && card.cliff ? card.cliff.tiers[cliffIndex]! : null;
   const activeRates: Partial<Record<Dimension, ExactRational>> = cliffTier
@@ -565,6 +529,7 @@ export function evaluateSnapshotBreakdown(
   return evaluateCompiledSnapshotInternal(compileSnapshot(snapshot), usage, {
     inputCharacters,
     collectBreakdown: true,
+    requireRatedDimensions: true,
   });
 }
 
