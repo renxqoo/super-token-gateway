@@ -105,6 +105,168 @@ test("symptom: interrupted stream with complete observed usage settles without t
   expect(response.estimatedStreamSettlements).toBe(0);
 });
 
+test.each([true, false])(
+  "symptom: final provider zero output settles only input after truncation with estimation=%s",
+  async (streamEstimatedSettlement) => {
+    const body =
+      'data: {"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}\n\n' +
+      'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n' +
+      'data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":0}}\n\n';
+    const result = await invokeInference(body, {
+      stream: true,
+      fast: true,
+      configOverrides: { streamEstimatedSettlement },
+    });
+    expect(result.finalized).toEqual(["SETTLED"]);
+    expect(result.settledUsages).toEqual([{ input_tokens: "7", output_tokens: "0" }]);
+    expect(result.estimatedStreamSettlements).toBe(0);
+  },
+);
+
+test("symptom: temporary zero reported with observed output does not bill zero on truncation", async () => {
+  const body =
+    'data: {"choices":[{"index":0,"delta":{"content":"abcdefghijkl"},"finish_reason":null}],"usage":{"prompt_tokens":7,"completion_tokens":0}}\n\n';
+  const result = await invokeInference(body, { stream: true, fast: true });
+  expect(result.finalized).toEqual(["SETTLED"]);
+  expect(result.settledUsages).toEqual([{ input_tokens: "7", output_tokens: "3" }]);
+  expect(result.estimatedStreamSettlements).toBe(1);
+});
+
+test("completion with no final output usage cannot promote an early zero to a confirmed charge", async () => {
+  const body =
+    'data: {"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}],"usage":{"prompt_tokens":7,"completion_tokens":0}}\n\n' +
+    'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n' +
+    "data: [DONE]\n\n";
+  const result = await invokeInference(body, {
+    stream: true,
+    fast: true,
+    configOverrides: { streamEstimatedSettlement: false },
+  });
+  expect(result.finalized).toEqual(["UNKNOWN"]);
+  expect(result.settledUsages).toEqual([]);
+});
+
+test.each([
+  [
+    "a placeholder input zero followed by a final output-only report",
+    [
+      { choices: [{ index: 0, delta: { role: "assistant" } }], usage: { prompt_tokens: 0 } },
+      { choices: [{ index: 0, finish_reason: "stop" }] },
+      { choices: [], usage: { completion_tokens: 0 } },
+    ],
+  ],
+  [
+    "an explicit final zero after generated content",
+    [
+      { choices: [{ index: 0, delta: { content: "generated text" }, finish_reason: "stop" }] },
+      { choices: [], usage: { prompt_tokens: 7, completion_tokens: 0 } },
+    ],
+  ],
+  [
+    "a final cumulative output count below an earlier report",
+    [
+      {
+        choices: [{ index: 0, delta: { content: "generated text" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 7, completion_tokens: 8 },
+      },
+      { choices: [], usage: { prompt_tokens: 7, completion_tokens: 3 } },
+    ],
+  ],
+] as const)("symptom: %s retains the hold for reconciliation", async (_name, frames) => {
+  const result = await invokeInference(
+    frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join("") + "data: [DONE]\n\n",
+    { stream: true, fast: true, configOverrides: { streamEstimatedSettlement: false } },
+  );
+  expect(result.finalized).toEqual(["UNKNOWN"]);
+  expect(result.settledUsages).toEqual([]);
+});
+
+test("symptom: final aliased output usage replaces an earlier native placeholder zero", async () => {
+  const body =
+    'data: {"choices":[{"index":0,"delta":{"role":"assistant"}}],"usage":{"prompt_tokens":7,"completion_tokens":0}}\n\n' +
+    'data: {"choices":[{"index":0,"finish_reason":"stop"}]}\n\n' +
+    'data: {"choices":[],"billing":{"output":5}}\n\n';
+  const result = await invokeInference(body, {
+    stream: true,
+    fast: true,
+    overrides: { usage_aliases: [{ source_path: "billing.output", target: "output_tokens" }] },
+    configOverrides: { streamEstimatedSettlement: false },
+  });
+  expect(result.finalized).toEqual(["SETTLED"]);
+  expect(result.settledUsages).toEqual([{ input_tokens: "7", output_tokens: "5" }]);
+  expect(result.estimatedStreamSettlements).toBe(0);
+});
+
+test("symptom: a standalone final usage frame supersedes an inline zero at the Chat sentinel", async () => {
+  const body =
+    'data: {"choices":[{"index":0,"delta":{"content":"generated text"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":0}}\n\n' +
+    'data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":5}}\n\n' +
+    "data: [DONE]\n\n";
+  const result = await invokeInference(body, {
+    stream: true,
+    fast: true,
+    configOverrides: { streamEstimatedSettlement: false },
+  });
+  expect(result.finalized).toEqual(["SETTLED"]);
+  expect(result.settledUsages).toEqual([{ input_tokens: "7", output_tokens: "5" }]);
+});
+
+test("symptom: final alias output does not promote an inline input placeholder into free usage", async () => {
+  const body =
+    'data: {"choices":[{"index":0,"finish_reason":"stop"}],"billing":{"input":0,"output":0}}\n\n' +
+    'data: {"choices":[],"billing":{"output":0}}\n\n';
+  const result = await invokeInference(body, {
+    stream: true,
+    fast: true,
+    overrides: {
+      usage_aliases: [
+        { source_path: "billing.input", target: "input_tokens" },
+        { source_path: "billing.output", target: "output_tokens" },
+      ],
+    },
+    configOverrides: { streamEstimatedSettlement: false },
+  });
+  expect(result.finalized).toEqual(["UNKNOWN"]);
+  expect(result.settledUsages).toEqual([]);
+});
+
+test.each([false, true])(
+  "symptom: Gemini final candidate counts require updated thinking usage after another thought chunk (%s)",
+  async (reportsThinking) => {
+    const body = [
+      {
+        candidates: [{ content: { parts: [{ text: "first thought", thought: true }] } }],
+        usageMetadata: { promptTokenCount: 7, candidatesTokenCount: 0, thoughtsTokenCount: 12 },
+      },
+      {
+        candidates: [{ content: { parts: [{ text: "second thought", thought: true }] } }],
+        usageMetadata: { candidatesTokenCount: 0 },
+      },
+      {
+        candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "STOP" }],
+        usageMetadata: {
+          candidatesTokenCount: 2,
+          ...(reportsThinking ? { thoughtsTokenCount: 15 } : {}),
+        },
+      },
+    ]
+      .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+      .join("");
+    const result = await invokeInference(body, {
+      operation: "gemini",
+      stream: true,
+      fast: true,
+      configOverrides: { streamEstimatedSettlement: false },
+    });
+    expect(result.finalized).toEqual([reportsThinking ? "SETTLED" : "UNKNOWN"]);
+    if (reportsThinking)
+      expect(result.settledUsages).toEqual([
+        { input_tokens: "7", output_tokens: "17", reasoning_tokens: "15" },
+      ]);
+    else expect(result.settledUsages).toEqual([]);
+  },
+);
+
 test("symptom: stream already settled before terminal frame client disconnect neither double-settles nor tags estimated", async () => {
   const billingAccount = makeBillingAccount(crypto.randomUUID(), 10);
   const key = createKey();
@@ -422,3 +584,52 @@ test("symptom: client disconnect at upstream step.done boundary settles observed
     deps.state?.close();
   }
 });
+
+test.each([true, false])(
+  "symptom: normalizing an Anthropic model mutates the source of a metering alias (fast=%s)",
+  async (fast) => {
+    const frames = [
+      { type: "message_start", message: { id: "fixture", model: "7", content: [] } },
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+      { type: "content_block_stop", index: 0 },
+      {
+        type: "message_delta",
+        delta: { stop_reason: "end_turn" },
+        usage: { output_tokens: 2 },
+      },
+      { type: "message_stop" },
+    ];
+    const result = await invokeInference(
+      frames.map((frame) => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`).join(""),
+      {
+        operation: "messages",
+        stream: true,
+        fast,
+        overrides: { usage_aliases: [{ source_path: "message.model", target: "input_tokens" }] },
+        configOverrides: { streamEstimatedSettlement: false },
+      },
+    );
+    expect(result.finalized).toEqual(["SETTLED"]);
+    expect(result.settledUsages).toEqual([{ input_tokens: "7", output_tokens: "2" }]);
+  },
+);
+
+test.each([true, false])(
+  "a provider error after a successful prelude cannot be billed as a valid completion (buffered upstream=%s)",
+  async (fast) => {
+    const response = await invokeInference(
+      'data: {"choices":[{"index":0,"delta":{"content":"a"}}]}\n\n' +
+        'data: {"vendor_code":"quota_hit","choices":[{"index":0,"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":1}}\n\ndata: [DONE]\n\n',
+      {
+        stream: true,
+        fast,
+        overrides: {
+          error_rules: [{ path: "vendor_code", equals: "quota_hit", retry_kind: "rate_limit" }],
+        },
+      },
+    );
+    expect(response.wire).toContain("upstream_stream_error");
+    expect(response.settledUsages).toEqual([]);
+  },
+);

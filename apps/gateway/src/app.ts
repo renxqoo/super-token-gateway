@@ -72,6 +72,7 @@ export type GatewayRuntimeOptions = {
   wasmExecutor?: WasmRuntimeExecutor | null;
   contentWasmExecutor?: WasmRuntimeExecutor | null;
   providerWasmExecutor?: WasmRuntimeExecutor | null;
+  tokenizerWasmExecutor?: WasmRuntimeExecutor | null;
   webhookExecutor?: WebhookPluginExecutor;
   routerOptions?: ConstructorParameters<typeof SmartRouter>[0];
 };
@@ -134,11 +135,50 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     });
   }
 
+  let tokenizerExecutor = options.tokenizerWasmExecutor;
+  function getTokenizerExecutor(): WasmRuntimeExecutor | null {
+    if (tokenizerExecutor === undefined) {
+      try {
+        tokenizerExecutor = resolvedLib
+          ? createWasmtimeExecutor({
+              poolSize: 1,
+              maxPending: 16,
+              wasmtimeLibraryPath: resolvedLib,
+            })
+          : null;
+      } catch {
+        tokenizerExecutor = null;
+      }
+    }
+    return tokenizerExecutor;
+  }
+
   function warmupSnapshotPlugins(snap: ConfigSnapshot): void {
+    const activeTokenizerIds = new Set<string>();
+    for (const [model, routes] of snap.routesByModel) {
+      if (!snap.models.get(model)?.enabled) continue;
+      for (const route of routes) {
+        const id = route.adapter_overrides.tokenizer?.plugin_id;
+        if (id && route.enabled && snap.channels.get(route.channel_id)?.enabled)
+          activeTokenizerIds.add(id);
+      }
+    }
     for (const plugin of snap.plugins.values()) {
       if (plugin.kind !== "WASM" || !plugin.wasm_bytes) continue;
       if (!snapshot.isPluginIntegrityVerified(plugin.id)) continue;
-      const target = plugin.capability === "PROVIDER" ? providerWasmExecutor : contentWasmExecutor;
+      if (
+        plugin.capability === "TOKENIZER" &&
+        (!plugin.enabled ||
+          snap.revokedPlugins.has(plugin.id) ||
+          !activeTokenizerIds.has(plugin.id))
+      )
+        continue;
+      const target =
+        plugin.capability === "TOKENIZER"
+          ? getTokenizerExecutor()
+          : plugin.capability === "CONTENT"
+            ? contentWasmExecutor
+            : providerWasmExecutor;
       if (!target) continue;
       try {
         target.compile(plugin.id, plugin.digest, plugin.wasm_bytes);
@@ -336,6 +376,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     vertexTokens,
     pluginEngine,
     wasmExecutor: providerWasmExecutor,
+    getTokenizerExecutor,
     lifecycle,
     metrics,
     state: proxyState,
@@ -748,6 +789,8 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
       if (providerWasmExecutor && providerWasmExecutor !== contentWasmExecutor) {
         providerWasmExecutor.close();
       }
+      if (tokenizerExecutor !== contentWasmExecutor && tokenizerExecutor !== providerWasmExecutor)
+        tokenizerExecutor?.close();
       if (snapshotDb !== db) await snapshotDb.close();
       if (ownsDb) await db.close();
     },

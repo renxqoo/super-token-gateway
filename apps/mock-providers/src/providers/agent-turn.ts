@@ -23,6 +23,7 @@ export function weatherTurn(
   dialect: string,
   payload: Record<string, unknown>,
   expectedCallId: string,
+  expectedImageUrl?: string,
 ): "call" | "complete" | "tool_error" | "invalid" {
   const tools = list(payload.tools);
   let declared: boolean;
@@ -32,6 +33,7 @@ export function weatherTurn(
   let resultId: unknown;
   let resultName: unknown;
   let result: unknown;
+  let imageUrl: unknown;
   if (dialect === "gemini") {
     declared = tools
       .flatMap((tool) => list(tool.functionDeclarations ?? tool.function_declarations))
@@ -53,6 +55,11 @@ export function weatherTurn(
     }
     if (response?.type === "function_call_output") {
       ({ call_id: resultId, output: result } = response);
+      if (expectedImageUrl) {
+        const blocks = list(result);
+        result = blocks.find((block) => block.type === "input_text")?.text;
+        imageUrl = blocks.find((block) => block.type === "input_image")?.image_url;
+      }
     }
   } else {
     const turns = list(payload.messages);
@@ -67,17 +74,30 @@ export function weatherTurn(
       }
       if (last?.role === "user" && response) {
         ({ tool_use_id: resultId, content: result } = response);
+        if (expectedImageUrl) {
+          const blocks = list(result);
+          result = blocks.find((block) => block.type === "text")?.text;
+          const image = blocks.find((block) => block.type === "image");
+          if (obj(image?.source).type === "url") imageUrl = obj(image?.source).url;
+        }
       }
     } else {
       declared = tools.some((tool) => obj(tool.function).name === weatherCall.name);
-      const call = list(previous?.tool_calls)[0];
-      if (previous?.role === "assistant" && call) {
+      const image =
+        expectedImageUrl && last?.role === "user"
+          ? list(last.content).find((part) => part.type === "image_url")
+          : undefined;
+      const assistant = image ? turns.at(-3) : previous;
+      const toolResult = image ? previous : last;
+      const call = list(assistant?.tool_calls)[0];
+      if (assistant?.role === "assistant" && call) {
         callId = call.id;
         ({ name: callName, arguments: args } = obj(call.function));
       }
-      if (last?.role === "tool") {
-        ({ tool_call_id: resultId, content: result } = last);
+      if (toolResult?.role === "tool") {
+        ({ tool_call_id: resultId, content: result } = toolResult);
       }
+      if (image) imageUrl = obj(image.image_url).url;
     }
   }
 
@@ -87,7 +107,8 @@ export function weatherTurn(
     callId !== expectedCallId ||
     resultId !== callId ||
     callName !== weatherCall.name ||
-    structured(args).city !== weatherCall.city
+    structured(args).city !== weatherCall.city ||
+    (expectedImageUrl !== undefined && imageUrl !== expectedImageUrl)
   )
     return "invalid";
   const value = structured(result);

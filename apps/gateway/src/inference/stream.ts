@@ -1,26 +1,22 @@
+import { enableStreamTokenizer } from "./stream-tokenizer.ts";
 import { isConversationalOperation } from "@gateway/plugin-engine";
-import { GatewayError, object } from "@gateway/contracts";
-import type { Protocol, Usage } from "@gateway/kernel";
-import { evaluateErrorRules } from "@gateway/plugin-engine";
-import {
-  formatProtocolSseError,
-  parseProviderJson,
-  SSEParser,
-  StreamTranslator,
-} from "@gateway/protocol";
+import { GatewayError } from "@gateway/contracts";
+import type { Protocol } from "@gateway/kernel";
+import { formatProtocolSseError, SSEParser, StreamTranslator } from "@gateway/protocol";
 import type { SSEEvent } from "@gateway/protocol";
 import { createStreamChunkReader, createStreamRelay } from "../stream-relay.ts";
-import { mergeUsageSources } from "@gateway/plugin-engine";
-import { mergeStreamUsageAliases } from "../upstream-payload.ts";
+import type { StreamAliasedUsage } from "../upstream-payload.ts";
+import { translateProviderFrame } from "./provider-stream.ts";
 import { channelResponseHeaders } from "./http.ts";
 import type { AttemptResponse, StreamResponse } from "./attempt-response.ts";
 import type { WasmPrelude } from "./stream-prelude.ts";
 import { channelFailureKind } from "./telemetry.ts";
+import { canEstimateStreamSettlementError } from "./usage.ts";
 import {
-  buildEstimatedStreamUsage,
-  buildUsageForOperation,
-  canEstimateStreamSettlementError,
-} from "./usage.ts";
+  readStreamBillingEvidence,
+  resolveStreamUsage,
+  settleInterruptedStream,
+} from "./interrupted-stream-settlement.ts";
 import { relayMediaStream } from "./media-stream.ts";
 import { relayConversationStream } from "./conversation-stream.ts";
 
@@ -31,16 +27,14 @@ async function respondToFastBufferedSse(
   takeProbe: () => symbol | undefined,
 ): Promise<Response> {
   const {
-    request: { c, deps, state, requestId, operation, model },
+    request: { c, deps, requestId, operation, model },
     resources,
     telemetry,
     accounting,
     attempt,
     candidate: cand,
-    customer: candBilling,
     prepared,
     pluginSignal,
-    chars,
     preRequestAudit,
     observeAttemptSuccess,
     observeAttemptFailure,
@@ -52,9 +46,10 @@ async function respondToFastBufferedSse(
   const streamProbe = takeProbe();
   let streamProbeDone = false;
   let streamFailed = false;
+  let invalidTrailingFrame = false;
   let translating: SSEEvent | undefined;
   let translator: StreamTranslator | undefined;
-  let streamAliasUsage: Usage | undefined;
+  let streamAliasUsage: StreamAliasedUsage | undefined;
   const nonTerminalChunks: Uint8Array[] = [];
   let nonTerminalBytes = 0;
   let sawFirstText = false;
@@ -93,41 +88,22 @@ async function respondToFastBufferedSse(
       prepared.usageDialect,
       model.name,
     );
-    const { error_rules, usage_aliases } = prepared.mergedOverrides;
-    const hasStreamRules = error_rules.length > 0 || usage_aliases.length > 0;
+    if (cand.route.adapter_overrides?.tokenizer)
+      enableStreamTokenizer(context, translator.observedOutput);
     const events = parser.feed(fastSseBody, true);
     const terminalChunks: Uint8Array[] = [];
     let terminalBytes = 0;
     for (let i = 0; i < events.length; i++) {
       const event = events[i]!;
-      let parsedEv: Record<string, unknown> | undefined;
-      if (hasStreamRules && event.data && event.data !== "[DONE]") {
-        parsedEv = object(parseProviderJson(event.data));
-        const matchedErr = evaluateErrorRules(200, parsedEv, error_rules);
-        if (matchedErr) {
-          telemetry.recordAttemptFailure(
-            "upstream_stream_error",
-            matchedErr.retry_kind,
-            describeFailure?.(parsedEv),
-          );
-          throw new GatewayError(
-            matchedErr.http_status ?? (matchedErr.retry_kind === "rate_limit" ? 429 : 502),
-            "upstream_stream_error",
-            matchedErr.message ?? "Upstream stream error",
-          );
-        }
-      }
       if (describeFailure) translating = event;
-      const translated = translator.consume(event, telemetry.waitingForRoutingContent);
+      const { frame: translated, aliases } = translateProviderFrame(
+        context,
+        translator,
+        event,
+        streamAliasUsage,
+      );
       translating = undefined;
-      if (parsedEv && usage_aliases.length > 0) {
-        streamAliasUsage = mergeStreamUsageAliases(
-          streamAliasUsage,
-          parsedEv,
-          usage_aliases,
-          translated.outputUsageBoundary,
-        );
-      }
+      streamAliasUsage = aliases;
       if (translated.hasSourceText) telemetry.requestTrace?.markUpstreamFirstText();
       if (translated.hasSourceContent) telemetry.observeRoutingContent();
       if (translated.hasTargetText) sawFirstText = true;
@@ -148,6 +124,7 @@ async function respondToFastBufferedSse(
       }
     }
     if (parser.incomplete) {
+      invalidTrailingFrame = translator.terminal;
       throw new GatewayError(
         502,
         "stream_interrupted",
@@ -161,43 +138,19 @@ async function respondToFastBufferedSse(
       terminalChunks.push(chunk);
       terminalBytes += chunk.byteLength;
     }
-    const combinedStreamUsage = mergeUsageSources(translator.usage, streamAliasUsage);
-    let usage = buildUsageForOperation(
-      operation,
-      candBilling.price,
-      cand.costPrice,
-      combinedStreamUsage,
-      undefined,
-      undefined,
-      candBilling.customerSnapshot,
-      candBilling.supplierSnapshot,
-      candBilling.meteredAllowedHostedTools,
+    const { usage: combinedStreamUsage, finalOutputUsage } = readStreamBillingEvidence(
+      translator,
+      streamAliasUsage,
     );
-    let estimatedSettlement = false;
-    if (!usage && deps.config.streamEstimatedSettlement !== false) {
-      const limits = accounting.heldLimits;
-      const estimated = buildEstimatedStreamUsage({
-        operation,
-        customerPrice: candBilling.price,
-        supplierPrice: cand.costPrice,
-        customerPricing: state.pricingOf(candBilling.price),
-        supplierPricing: state.pricingOf(cand.costPrice),
-        ...(candBilling.customerSnapshot ? { customerSnapshot: candBilling.customerSnapshot } : {}),
-        ...(candBilling.supplierSnapshot ? { supplierSnapshot: candBilling.supplierSnapshot } : {}),
-        authorizedHostedTools: candBilling.meteredAllowedHostedTools ?? null,
-        observedUsage: combinedStreamUsage,
-        preparedBody: prepared.body,
-        inputChars: chars,
-        outputStats: translator.observedOutput,
-        streamCompleted: true,
-        heldCustomerAtoms: limits.customerAtoms,
-        heldSupplierAtoms: limits.supplierAtoms,
-      });
-      if (estimated) {
-        usage = estimated.usage;
-        estimatedSettlement = estimated.estimated;
-      }
-    }
+    const settledUsage = await resolveStreamUsage(
+      context,
+      { usage: combinedStreamUsage, finalOutputUsage },
+      translator.observedOutput,
+      true,
+    );
+    const usage = settledUsage?.usage;
+    const estimatedSettlement = settledUsage?.estimated;
+    const audit = settledUsage?.audit ? [...preRequestAudit, settledUsage.audit] : preRequestAudit;
     if (!usage) {
       streamFailed = true;
       deps.metrics.recordUpstreamError(cand.channel.name, "missing_usage");
@@ -252,27 +205,23 @@ async function respondToFastBufferedSse(
       );
     }
     if (c.req.raw.signal.aborted) {
-      if (deps.config.streamEstimatedSettlement !== false) {
-        await context.settle({
-          usage,
-          plugin_audit: preRequestAudit,
-          charge_policy: "CHARGE_CUSTOMER",
-          moderation_blocked: false,
-          allowAfterClientAbort: true,
-        });
-        if (estimatedSettlement) telemetry.noteEstimatedUsage();
-        streamProbeDone = true;
-        observeAttemptSuccess(latencyMs);
-      } else {
-        await accounting.finalizeHold("unknown");
-      }
+      await context.settle({
+        usage,
+        plugin_audit: audit,
+        charge_policy: "CHARGE_CUSTOMER",
+        moderation_blocked: false,
+        allowAfterClientAbort: true,
+      });
+      if (estimatedSettlement) telemetry.noteEstimatedUsage();
+      streamProbeDone = true;
+      observeAttemptSuccess(latencyMs);
       telemetry.emitAccessLog(499, "client_aborted");
       return new Response(null, { status: 499 });
     }
     telemetry.noteRoutingOutcome("complete");
     await context.settle({
       usage,
-      plugin_audit: preRequestAudit,
+      plugin_audit: audit,
       charge_policy: "CHARGE_CUSTOMER",
       moderation_blocked: false,
     });
@@ -304,62 +253,17 @@ async function respondToFastBufferedSse(
     const status = err instanceof GatewayError ? err.status : 502;
     const code = err instanceof GatewayError ? err.code : "stream_interrupted";
     if (!streamFailed && !accounting.isSettled) {
-      let settledByEstimate = false;
-      if (
-        deps.config.streamEstimatedSettlement !== false &&
+      const settled =
         translator &&
-        !pluginSignal.aborted &&
-        !resources.serverInterrupted(true) &&
-        canEstimateStreamSettlementError(code)
-      ) {
-        let observedUsage: Usage | undefined;
-        let aliasConflict = false;
-        try {
-          observedUsage = mergeUsageSources(translator.usage, streamAliasUsage);
-        } catch {
-          aliasConflict = true;
-        }
-        if (!aliasConflict) {
-          const limits = accounting.heldLimits;
-          const estimated = buildEstimatedStreamUsage({
-            operation,
-            customerPrice: candBilling.price,
-            supplierPrice: cand.costPrice,
-            customerPricing: state.pricingOf(candBilling.price),
-            supplierPricing: state.pricingOf(cand.costPrice),
-            ...(candBilling.customerSnapshot
-              ? { customerSnapshot: candBilling.customerSnapshot }
-              : {}),
-            ...(candBilling.supplierSnapshot
-              ? { supplierSnapshot: candBilling.supplierSnapshot }
-              : {}),
-            authorizedHostedTools: candBilling.meteredAllowedHostedTools ?? null,
-            observedUsage,
-            preparedBody: prepared.body,
-            inputChars: chars,
-            outputStats: translator.observedOutput,
-            streamCompleted: false,
-            heldCustomerAtoms: limits.customerAtoms,
-            heldSupplierAtoms: limits.supplierAtoms,
-          });
-          if (estimated) {
-            try {
-              await context.settle({
-                usage: estimated.usage,
-                plugin_audit: preRequestAudit,
-                charge_policy: "CHARGE_CUSTOMER",
-                moderation_blocked: false,
-                allowAfterClientAbort: true,
-              });
-              if (estimated.estimated) telemetry.noteEstimatedUsage();
-              settledByEstimate = true;
-            } catch {
-              settledByEstimate = false;
-            }
-          }
-        }
-      }
-      if (!settledByEstimate) {
+        !translator.failed &&
+        !invalidTrailingFrame &&
+        canEstimateStreamSettlementError(code) &&
+        (await settleInterruptedStream(
+          context,
+          () => readStreamBillingEvidence(translator!, streamAliasUsage),
+          translator.observedOutput,
+        ));
+      if (!settled) {
         await accounting.finalizeHold("unknown");
       }
       if (!abortedByClient && !pluginSignal.aborted && code !== "ledger_commit_failed") {

@@ -122,7 +122,9 @@ export function createStreamRelay(
   );
 }
 
-export function createTerminalBuffer(maxBytes = 2 * 1024 * 1024) {
+export const STREAM_TERMINAL_BUFFER_BYTES = 2 * 1024 * 1024;
+
+export function createTerminalBuffer(maxBytes = STREAM_TERMINAL_BUFFER_BYTES) {
   const frames: Uint8Array[] = [];
   let size = 0;
   return {

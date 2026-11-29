@@ -5,6 +5,7 @@ import {
   releaseRedisPermits,
   type PendingRelease,
 } from "./cluster-release.ts";
+import { createAcquireQueue } from "./cluster-acquire-queue.ts";
 import { buildPermitRenewalArgs, jitteredRenewDelay, safetyMarginFor } from "./cluster-renewal.ts";
 import { LocalRateLimiter } from "./router.ts";
 import {
@@ -52,10 +53,10 @@ export class ClusterCoordinator {
   private readonly sweepPermits = new Set<ActivePermit>();
   private sweepTimer: ReturnType<typeof setInterval> | undefined;
   private permitSeq = 0;
-  private pendingAcquires: PendingAcquire[] = [];
+  private readonly acquireQueue = createAcquireQueue();
   private acquireMicrotask = false;
   private acquireInFlight = 0;
-  private lateAcquireBatches = 0;
+  private stalledAcquireBatches = 0;
   private pendingReleases: PendingRelease[] = [];
   private readonly releaseRecovery = createPermitReleaseRecovery(
     RELEASE_BATCH_MAX,
@@ -106,11 +107,7 @@ export class ClusterCoordinator {
   }
 
   private failPendingFor(client?: RedisClient): void {
-    this.pendingAcquires = this.pendingAcquires.filter((item) => {
-      if (client && item.redis !== client) return true;
-      item.resolve(failAcquire(item.ingressIp));
-      return false;
-    });
+    this.acquireQueue.failFor(client);
     if (client && this.pendingReleases.length > 0) {
       const remaining: PendingRelease[] = [];
       for (const item of this.pendingReleases) {
@@ -167,47 +164,48 @@ export class ClusterCoordinator {
     else entry.revoked?.abort(new Error("Shared concurrency permit could not be renewed"));
   }
 
-  private async runRenewBatch(
+  private async renewBatch(
     redis: RedisClient,
     batch: ActivePermit[],
-    isShortBatch: boolean,
+    isShort: boolean,
   ): Promise<void> {
-    const n = batch.length;
-    if (n === 0) return;
     const shaArgs = buildPermitRenewalArgs(batch);
     const sentAt = Date.now();
+    const raw = await withRedisDeadline(
+      evalPermitPrepared(redis, BATCH_RENEW_LUA, shaArgs),
+      RENEW_TIMEOUT_MS,
+    );
+    if (!Array.isArray(raw) || raw.length !== batch.length) {
+      throw new Error("Invalid Redis batch renew reply");
+    }
+    const postNow = Date.now();
+    for (let i = 0; i < batch.length; i++) {
+      const permit = batch[i]!;
+      permit.renewing = false;
+      if (permit.released) continue;
+      if (Number(raw[i]) === 1) {
+        permit.confirmedExpiresAtMs = sentAt + permit.leaseTtlMs;
+        permit.nextRenewAtMs =
+          postNow + (isShort ? permit.renewEveryMs : jitteredRenewDelay(permit.renewEveryMs));
+        if (isShort) this.scheduleShortRenew(permit);
+      } else {
+        this.revokePermit(permit, isShort, false);
+      }
+    }
+  }
+
+  private async renewSweepBatch(redis: RedisClient, batch: ActivePermit[]): Promise<void> {
     try {
-      const raw = await withRedisDeadline(
-        evalPermitPrepared(redis, BATCH_RENEW_LUA, shaArgs),
-        RENEW_TIMEOUT_MS,
-      );
-      if (!Array.isArray(raw) || raw.length !== n) {
-        throw new Error("Invalid Redis batch renew reply");
-      }
-      const postNow = Date.now();
-      for (let i = 0; i < n; i++) {
-        const permit = batch[i]!;
-        permit.renewing = false;
-        if (permit.released) continue;
-        if (Number(raw[i]) === 1) {
-          permit.confirmedExpiresAtMs = sentAt + permit.leaseTtlMs;
-          permit.nextRenewAtMs = postNow + jitteredRenewDelay(permit.renewEveryMs);
-          if (isShortBatch) this.scheduleShortRenew(permit);
-        } else {
-          this.revokePermit(permit, isShortBatch, false);
-        }
-      }
+      await this.renewBatch(redis, batch, false);
     } catch {
       const postNow = Date.now();
-      for (let i = 0; i < n; i++) {
-        const permit = batch[i]!;
+      for (const permit of batch) {
         permit.renewing = false;
         if (permit.released) continue;
         if (postNow >= permit.confirmedExpiresAtMs - permit.safetyMarginMs) {
-          this.revokePermit(permit, isShortBatch);
+          this.revokePermit(permit, false);
         } else {
           permit.nextRenewAtMs = postNow + Math.min(1000, permit.renewEveryMs);
-          if (isShortBatch) this.scheduleShortRenew(permit);
         }
       }
     }
@@ -303,7 +301,7 @@ export class ClusterCoordinator {
       }
       if (due.length === 0 || !maint) return;
       for (let i = 0; i < due.length; i += RENEW_BATCH_MAX) {
-        void this.runRenewBatch(maint, due.slice(i, i + RENEW_BATCH_MAX), false);
+        void this.renewSweepBatch(maint, due.slice(i, i + RENEW_BATCH_MAX));
       }
     }, 250);
     this.sweepTimer.unref();
@@ -331,30 +329,7 @@ export class ClusterCoordinator {
     }
     const verifyGroup = async (group: ActivePermit[], isShort: boolean) => {
       for (let offset = 0; offset < group.length; offset += RENEW_BATCH_MAX) {
-        const slice = group.slice(offset, offset + RENEW_BATCH_MAX);
-        const shaArgs = buildPermitRenewalArgs(slice);
-        const sentAt = Date.now();
-        const raw = await withRedisDeadline(
-          evalPermitPrepared(maint, BATCH_RENEW_LUA, shaArgs),
-          RENEW_TIMEOUT_MS,
-        );
-        if (!Array.isArray(raw) || raw.length !== slice.length) {
-          throw new Error("Invalid Redis reconcile renew reply");
-        }
-        const postNow = Date.now();
-        for (let i = 0; i < slice.length; i++) {
-          const permit = slice[i]!;
-          permit.renewing = false;
-          if (permit.released) continue;
-          if (Number(raw[i]) === 1) {
-            permit.confirmedExpiresAtMs = sentAt + permit.leaseTtlMs;
-            permit.nextRenewAtMs =
-              postNow + (isShort ? permit.renewEveryMs : jitteredRenewDelay(permit.renewEveryMs));
-            if (isShort) this.scheduleShortRenew(permit);
-          } else {
-            this.revokePermit(permit, isShort, false);
-          }
-        }
+        await this.renewBatch(maint, group.slice(offset, offset + RENEW_BATCH_MAX), isShort);
       }
     };
     try {
@@ -491,14 +466,14 @@ export class ClusterCoordinator {
     }
   }
 
-  private takePiggybackReleases(activeClient: RedisClient): PendingRelease[] | undefined {
+  private takePiggybackReleases(activeClient?: RedisClient): PendingRelease[] | undefined {
     const relTotal = this.pendingReleases.length;
     if (relTotal === 0) return undefined;
     if (this.releaseTimer) {
       clearTimeout(this.releaseTimer);
       this.releaseTimer = undefined;
     }
-    if (relTotal <= RELEASE_BATCH_MAX) {
+    if (activeClient && relTotal <= RELEASE_BATCH_MAX) {
       let relMatch = true;
       for (let i = 0; i < relTotal; i++) {
         if (this.pendingReleases[i]!.redis !== activeClient) {
@@ -518,81 +493,53 @@ export class ClusterCoordinator {
 
   private flushAcquires(): void {
     if (this.acquireInFlight >= MAX_ACQUIRE_IN_FLIGHT) return;
-    const total = this.pendingAcquires.length;
-    if (total === 0) return;
-    const batch =
-      total <= ACQUIRE_BATCH_MAX
-        ? this.pendingAcquires
-        : this.pendingAcquires.splice(0, ACQUIRE_BATCH_MAX);
-    if (total <= ACQUIRE_BATCH_MAX) this.pendingAcquires = [];
-    else if (this.acquireInFlight + 1 < MAX_ACQUIRE_IN_FLIGHT) this.scheduleAcquireFlush();
+    const waiting = this.acquireQueue.take(ACQUIRE_BATCH_MAX);
+    if (!waiting) return;
+    let { batch } = waiting;
+    if (this.acquireQueue.length && this.acquireInFlight + 1 < MAX_ACQUIRE_IN_FLIGHT) {
+      this.scheduleAcquireFlush();
+    }
 
     const activeClient = this.connection.commandClient;
-    if (
-      activeClient &&
-      !this.connection.stopped &&
-      this.connection.active &&
-      activeClient.connected
-    ) {
-      let allMatch = true;
-      let hasShortIp = false;
-      let hasStandard = false;
-      for (let i = 0; i < batch.length; i++) {
-        const item = batch[i]!;
-        if (item.redis !== activeClient) {
-          allMatch = false;
-          break;
-        }
-        if (item.ingressIp && item.ingressIp.timeoutMs < ACQUIRE_TIMEOUT_MS) hasShortIp = true;
-        else hasStandard = true;
-      }
-      if (allMatch) {
-        const piggyback = this.takePiggybackReleases(activeClient);
-        if (hasShortIp && hasStandard) {
-          const standard: PendingAcquire[] = [];
-          const shortIp: PendingAcquire[] = [];
-          for (let i = 0; i < batch.length; i++) {
-            const item = batch[i]!;
-            if (item.ingressIp && item.ingressIp.timeoutMs < ACQUIRE_TIMEOUT_MS) shortIp.push(item);
-            else standard.push(item);
-          }
-          void this.runAcquireBatch(activeClient, standard, piggyback);
-          void this.runAcquireBatch(activeClient, shortIp);
-        } else {
-          void this.runAcquireBatch(activeClient, batch, piggyback);
-        }
-        return;
-      }
+    if (!activeClient?.connected || !this.connection.active || this.connection.stopped) {
+      this.takePiggybackReleases();
+      for (const item of batch) item.resolve(failAcquire(item.ingressIp));
+      return;
     }
 
-    if (this.pendingReleases.length > 0) {
-      if (this.releaseTimer) {
-        clearTimeout(this.releaseTimer);
-        this.releaseTimer = undefined;
-      }
-      while (this.pendingReleases.length > 0) this.flushReleases();
-    }
-    const groups = new Map<RedisClient, PendingAcquire[]>();
+    let allCurrent = true;
+    let hasShortIp = false;
+    let hasStandard = false;
     for (const item of batch) {
-      if (
-        this.connection.stopped ||
-        this.connection.commandClient !== item.redis ||
-        !this.connection.active ||
-        !item.redis.connected
-      ) {
+      if (item.redis !== activeClient) allCurrent = false;
+      else if (item.ingressDeadline !== undefined) hasShortIp = true;
+      else hasStandard = true;
+    }
+    const piggyback = this.takePiggybackReleases(
+      allCurrent && !waiting.deferred ? activeClient : undefined,
+    );
+    if (!allCurrent) {
+      batch = batch.filter((item) => {
+        if (item.redis === activeClient) return true;
         item.resolve(failAcquire(item.ingressIp));
-        continue;
-      }
-      let list = groups.get(item.redis);
-      if (!list) {
-        list = [];
-        groups.set(item.redis, list);
-      }
-      list.push(item);
+        return false;
+      });
+      if (batch.length === 0) return;
     }
-    for (const [redis, items] of groups) {
-      void this.runAcquireBatch(redis, items);
+    if (!hasShortIp || !hasStandard) {
+      void this.runAcquireBatch(activeClient, batch, piggyback);
+      return;
     }
+
+    const standard: PendingAcquire[] = [];
+    const shortIp: PendingAcquire[] = [];
+    for (const item of batch) {
+      (item.ingressDeadline === undefined ? standard : shortIp).push(item);
+    }
+    const hasTwoSlots = this.acquireInFlight + 1 < MAX_ACQUIRE_IN_FLIGHT;
+    if (!hasTwoSlots) this.acquireQueue.defer(shortIp);
+    void this.runAcquireBatch(activeClient, standard, piggyback);
+    if (hasTwoSlots) void this.runAcquireBatch(activeClient, shortIp);
   }
 
   private async runAcquireBatch(
@@ -600,19 +547,46 @@ export class ClusterCoordinator {
     items: PendingAcquire[],
     piggybackReleases?: PendingRelease[],
   ): Promise<void> {
+    const relGroups = piggybackReleases ? groupPiggybackReleases(piggybackReleases) : undefined;
+    const buildArgs = () =>
+      buildBatchAcquireArgs(items, relGroups, (ip) => this.connection.ingressKeyFor(ip));
+    let encoded = buildArgs();
+    let monotonicNow = performance.now();
+    while (encoded.earliestIpDeadline !== undefined && encoded.earliestIpDeadline <= monotonicNow) {
+      items = items.filter((item) => {
+        if (item.ingressDeadline === undefined || item.ingressDeadline > monotonicNow) return true;
+        item.resolve(failAcquire(item.ingressIp));
+        return false;
+      });
+      if (!items.length) {
+        if (piggybackReleases) {
+          releaseRedisPermits(
+            piggybackReleases,
+            () => this.connection.stopped,
+            this.recordOrphanedRelease,
+          );
+        }
+        if (this.acquireQueue.length) this.scheduleAcquireFlush();
+        return;
+      }
+      encoded = buildArgs();
+      monotonicNow = performance.now();
+    }
+    const { shaArgs, minIpTimeoutMs, earliestIpDeadline } = encoded;
+    const standardDeadline = monotonicNow + ACQUIRE_TIMEOUT_MS;
+    const deadline = earliestIpDeadline ?? standardDeadline;
+    const batchTimeoutMs = Math.min(
+      minIpTimeoutMs ?? ACQUIRE_TIMEOUT_MS,
+      Math.ceil(deadline - monotonicNow),
+    );
+    const sentAtMs = Date.now();
     this.acquireInFlight++;
     const n = items.length;
-    const relGroups = piggybackReleases ? groupPiggybackReleases(piggybackReleases) : undefined;
-    const { shaArgs, minIpTimeoutMs } = buildBatchAcquireArgs(items, relGroups, (ip) =>
-      this.connection.ingressKeyFor(ip),
-    );
-    const batchTimeoutMs =
-      minIpTimeoutMs === undefined
-        ? ACQUIRE_TIMEOUT_MS
-        : Math.min(ACQUIRE_TIMEOUT_MS, minIpTimeoutMs);
-    const sentAtMs = Date.now();
     let expired = false;
-    const work = evalPermitPrepared(redis, BATCH_ACQUIRE_LUA, shaArgs, () => !expired);
+    const work = evalPermitPrepared(redis, BATCH_ACQUIRE_LUA, shaArgs, () => {
+      expired ||= performance.now() >= deadline;
+      return !expired;
+    });
     const recoverAcquires = (at: number) => {
       if (this.connection.stopped) return;
       for (const item of items) {
@@ -624,6 +598,10 @@ export class ClusterCoordinator {
       const raw = await withRedisDeadline(work, batchTimeoutMs, () => {
         expired = true;
       });
+      if (earliestIpDeadline !== undefined && performance.now() >= earliestIpDeadline) {
+        expired = true;
+        throw new Error("Redis acquire deadline exceeded");
+      }
       if (!Array.isArray(raw) || raw.length !== n) {
         throw new Error("Invalid Redis rate limit reply");
       }
@@ -673,17 +651,32 @@ export class ClusterCoordinator {
         this.connection.reportAcquireFailure(redis);
       }
       if (expired) {
-        this.lateAcquireBatches++;
-        if (this.acquireInFlight >= MAX_ACQUIRE_IN_FLIGHT) this.failPendingFor();
-        else if (this.pendingAcquires.length > 0) this.scheduleAcquireFlush();
+        if (this.acquireInFlight < MAX_ACQUIRE_IN_FLIGHT && this.acquireQueue.length) {
+          this.scheduleAcquireFlush();
+        }
+        let stalled = false;
+        const markStalled = () => {
+          stalled = true;
+          this.stalledAcquireBatches++;
+          if (this.acquireInFlight >= MAX_ACQUIRE_IN_FLIGHT) this.failPendingFor();
+        };
+        const remaining = standardDeadline - performance.now();
+        let stallTimer: ReturnType<typeof setTimeout> | undefined;
+        if (remaining <= 0 || batchTimeoutMs === ACQUIRE_TIMEOUT_MS) {
+          markStalled();
+        } else {
+          stallTimer = setTimeout(markStalled, remaining);
+          stallTimer.unref();
+        }
         await work.catch(() => undefined);
-        this.lateAcquireBatches--;
+        clearTimeout(stallTimer);
+        if (stalled) this.stalledAcquireBatches--;
         recoverAcquires(Date.now());
       }
     } finally {
       this.acquireInFlight--;
       if (
-        this.pendingAcquires.length > 0 &&
+        this.acquireQueue.length > 0 &&
         !this.connection.stopped &&
         this.acquireInFlight < MAX_ACQUIRE_IN_FLIGHT
       ) {
@@ -705,7 +698,7 @@ export class ClusterCoordinator {
       return Promise.resolve(this.localLimiter.acquire(key, limits, estimatedTokens));
     }
     const redis = this.connection.commandClient;
-    if (this.lateAcquireBatches > 0 && this.acquireInFlight >= MAX_ACQUIRE_IN_FLIGHT)
+    if (this.stalledAcquireBatches > 0 && this.acquireInFlight >= MAX_ACQUIRE_IN_FLIGHT)
       return Promise.resolve(failAcquire(ingressIp));
     if (!redis?.connected || !this.connection.active || this.connection.stopped) {
       return Promise.resolve(failAcquire(ingressIp));
@@ -714,7 +707,7 @@ export class ClusterCoordinator {
     const member = `${this.memberPrefix}${++this.permitSeq}`;
     const safeTpmLimit = Math.min(limits.tpm, Number.MAX_SAFE_INTEGER);
     return new Promise<RateLimitAcquireResult>((resolve) => {
-      this.pendingAcquires.push({
+      this.acquireQueue.push({
         redis,
         keys,
         rpm: String(limits.rpm),
@@ -725,11 +718,15 @@ export class ClusterCoordinator {
         leaseTtlStr: String(leaseTtlMs),
         member,
         ingressIp,
+        ingressDeadline:
+          ingressIp && ingressIp.timeoutMs < ACQUIRE_TIMEOUT_MS
+            ? performance.now() + ingressIp.timeoutMs
+            : undefined,
         onRevoke,
         resolve,
       });
       if (
-        this.pendingAcquires.length >= ACQUIRE_BATCH_MAX &&
+        this.acquireQueue.length >= ACQUIRE_BATCH_MAX &&
         this.acquireInFlight < MAX_ACQUIRE_IN_FLIGHT
       ) {
         this.flushAcquires();
@@ -737,7 +734,7 @@ export class ClusterCoordinator {
       }
       if (
         this.acquireInFlight === 0 ||
-        this.lateAcquireBatches > 0 ||
+        this.stalledAcquireBatches > 0 ||
         leaseTtlMs < 3000 ||
         this.sweepPermits.size + this.shortPermits.size < 4
       ) {

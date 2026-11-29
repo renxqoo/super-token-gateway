@@ -1,7 +1,7 @@
 import { isConversationalOperation } from "@gateway/plugin-engine";
 import type { Operation, Protocol } from "@gateway/kernel";
 import { fastUuid } from "../proxy-state.ts";
-import type { TraceContext } from "../observability.ts";
+import type { AccessLogRecord, TraceContext } from "../observability.ts";
 import type { RoutingDispatch, RoutingOutcome } from "../routing-metrics.ts";
 import type { UpstreamTimingObserver } from "@gateway/runtime";
 import { routingLatencySample } from "../adaptive-routing-stats.ts";
@@ -58,7 +58,8 @@ export class InferenceTelemetry {
   private logAttempts = 0;
   private logFailover = false;
   private logModBlocked = false;
-  private logEstimatedUsage = false;
+  private logTokenizer: AccessLogRecord["tokenizer"];
+  private logUsageSource: "estimated" | "observed_partial" | undefined;
   private logTtftMs: number | null = null;
   requestTrace: ReturnType<typeof createRequestTrace> | undefined;
   private traceProtocol: Protocol | null = null;
@@ -285,9 +286,19 @@ export class InferenceTelemetry {
     this.deps.metrics.moderationBlocksTotal++;
   }
 
+  noteTokenizer(result: NonNullable<typeof this.logTokenizer>): void {
+    if (result.mode === "shadow") {
+      this.deps.metrics.observeTokenizerShadow(this.requestId, result);
+    } else this.logTokenizer = result;
+  }
+
   noteEstimatedUsage(): void {
-    this.logEstimatedUsage = true;
+    this.logUsageSource = "estimated";
     this.deps.metrics.estimatedStreamSettlements++;
+  }
+
+  noteObservedPartialUsage(): void {
+    this.logUsageSource = "observed_partial";
   }
 
   recordAttemptFailure(
@@ -440,7 +451,8 @@ export class InferenceTelemetry {
       ...(this.requestTrace && this.traceProtocol
         ? { first_text_trace: this.requestTrace.record(this.trace.spanId) }
         : {}),
-      ...(this.logEstimatedUsage ? { usage_source: "estimated" as const } : {}),
+      ...(this.logTokenizer ? { tokenizer: this.logTokenizer } : {}),
+      ...(this.logUsageSource ? { usage_source: this.logUsageSource } : {}),
       error_code: errorCode,
     });
   }

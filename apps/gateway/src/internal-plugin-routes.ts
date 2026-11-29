@@ -1,5 +1,6 @@
 import {
   upsertPluginSchema,
+  pluginCapabilities,
   pluginReleaseSchema,
   rollbackPluginReleaseSchema,
   installBuiltinPluginSchema,
@@ -82,7 +83,27 @@ export function registerInternalPluginRoutes({
     const capability = body.capability as PluginCapability;
     let validatedProviderConfig: ProviderPluginConfig | null = null;
 
-    if (capability === "CONTENT") {
+    if (capability === "TOKENIZER") {
+      if (
+        body.kind !== "WASM" ||
+        !body.manifest.tokenizer ||
+        body.provider_config ||
+        body.webhook_config ||
+        body.manifest.hooks
+      ) {
+        throw new GatewayError(
+          400,
+          "validation_error",
+          "Tokenizer plugins require a WASM binary and a tokenizer profile",
+        );
+      }
+    } else if (body.manifest.tokenizer) {
+      throw new GatewayError(
+        400,
+        "validation_error",
+        "Only tokenizer plugins may declare a tokenizer profile",
+      );
+    } else if (capability === "CONTENT") {
       if (body.kind === "DECLARATIVE") {
         throw new GatewayError(
           400,
@@ -156,6 +177,22 @@ export function registerInternalPluginRoutes({
           "WASM plugin must not declare host imports",
         );
       }
+      if (capability === "TOKENIZER") {
+        const exports = new Map(
+          WebAssembly.Module.exports(mod).map(({ name, kind }) => [name, kind]),
+        );
+        if (
+          exports.get("memory") !== "memory" ||
+          exports.get("stg_alloc") !== "function" ||
+          exports.get("count_tokens") !== "function"
+        ) {
+          throw new GatewayError(
+            400,
+            "validation_error",
+            "Tokenizer WASM must export memory, stg_alloc and count_tokens",
+          );
+        }
+      }
       if (
         capability === "PROVIDER" &&
         validatedProviderConfig &&
@@ -204,7 +241,7 @@ export function registerInternalPluginRoutes({
   route("GET", "/internal/v1/plugins", "security", async (c) => {
     const rawCap = c.req.query("capability");
     const cap = rawCap
-      ? (parseBody(z.enum(["CONTENT", "PROVIDER"]), rawCap) as PluginCapability)
+      ? (parseBody(z.enum(pluginCapabilities), rawCap) as PluginCapability)
       : undefined;
     const items = await deps.catalog.listPlugins(cap);
     return c.json({ items });
@@ -231,10 +268,15 @@ export function registerInternalPluginRoutes({
     release: NonNullable<Awaited<ReturnType<typeof pluginReleases.get>>>,
   ) {
     const { request_digest: _, ...record } = release;
+    const [nodes, channelBindings] = await Promise.all([
+      pluginReleases.confirmations(release),
+      pluginReleases.currentChannelBindings(release.changes),
+    ]);
     return {
       ...record,
       local_applied_epoch: deps.snapshot.get().epoch,
-      nodes: await pluginReleases.confirmations(release),
+      nodes,
+      channel_bindings: channelBindings,
     };
   }
 
@@ -396,7 +438,7 @@ export function registerInternalPluginRoutes({
   route("GET", "/internal/v1/plugins/builtins", "security", (c) => {
     const rawCap = c.req.query("capability");
     const cap = rawCap
-      ? (parseBody(z.enum(["CONTENT", "PROVIDER"]), rawCap) as PluginCapability)
+      ? (parseBody(z.enum(pluginCapabilities), rawCap) as PluginCapability)
       : undefined;
     return c.json({ items: listBuiltinPlugins(cap) });
   });
@@ -515,6 +557,12 @@ export function registerInternalPluginRoutes({
           404,
         );
       }
+      if (plugin.capability === "TOKENIZER")
+        throw new GatewayError(
+          422,
+          "validation_error",
+          "Use tokenizer samples in plugin release validation",
+        );
       const res = await deps.pluginEngine.runUnary(
         body.hook as PluginHook,
         [{ plugin_id: plugin.id, priority: 1 }],

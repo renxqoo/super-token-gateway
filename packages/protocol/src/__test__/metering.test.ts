@@ -118,27 +118,33 @@ test("inconsistent cache partitions and duplicate aggregate pricing cannot produ
   ).toThrow("cache write");
 });
 
-test("symptom: normalized usage accepts a single cache write TTL one token above the exact total", () => {
-  expect(() =>
-    validateUsageObject({
-      cache_write_tokens: "9007199254740992",
-      cache_write_1h_tokens: "9007199254740993",
-    }),
-  ).toThrow(expect.objectContaining({ status: 502, code: "usage_alias_conflict" }));
+test("property: normalized cache write TTLs cannot exceed the exact total or contradict a complete split", () => {
+  for (const total of [1n, 2n, 9007199254740992n, 9007199254740993n, 10n ** 37n]) {
+    for (const field of ["cache_write_5m_tokens", "cache_write_1h_tokens"] as const) {
+      for (const delta of [-1n, 0n, 1n]) {
+        const usage = { cache_write_tokens: String(total), [field]: String(total + delta) };
+        if (delta > 0n)
+          expect(() => validateUsageObject(usage)).toThrow(
+            expect.objectContaining({ status: 502, code: "usage_alias_conflict" }),
+          );
+        else expect(validateUsageObject(usage)).toEqual(usage);
+      }
+    }
+    for (const delta of [-1n, 0n, 1n]) {
+      const usage = {
+        cache_write_tokens: String(total),
+        cache_write_5m_tokens: "1",
+        cache_write_1h_tokens: String(total - 1n + delta),
+      };
+      if (total === 1n && delta === -1n) continue;
+      if (delta === 0n) expect(validateUsageObject(usage)).toEqual(usage);
+      else
+        expect(() => validateUsageObject(usage)).toThrow(
+          expect.objectContaining({ status: 502, code: "usage_alias_conflict" }),
+        );
+    }
+  }
 });
-
-test("a single cache write TTL may equal the total beyond the JavaScript safe integer boundary", () => {
-  expect(
-    validateUsageObject({
-      cache_write_tokens: "9007199254740993",
-      cache_write_5m_tokens: "9007199254740993",
-    }),
-  ).toEqual({
-    cache_write_tokens: "9007199254740993",
-    cache_write_5m_tokens: "9007199254740993",
-  });
-});
-
 test("JSON usage retains exact integers at and above the safe integer boundary", () => {
   for (const [literal, expected] of [
     ["9007199254740992", "9007199254740992"],

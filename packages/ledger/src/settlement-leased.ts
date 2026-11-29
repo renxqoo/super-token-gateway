@@ -8,7 +8,13 @@ import type {
   SupplierHoldEntry,
 } from "./types.ts";
 import type { LeaseManager } from "./lease-manager.ts";
-import { cellKey, fastUuid, usageCanonicalAndDigest, type JournalLine } from "./funds.ts";
+import {
+  cellKey,
+  fastUuid,
+  pgTextArray,
+  usageCanonicalAndDigest,
+  type JournalLine,
+} from "./funds.ts";
 
 export type FastCommitCandidate = {
   index: number;
@@ -34,16 +40,6 @@ export async function commitLeasedBatch(
   const nextExpIso = new Date(nextExpMs).toISOString();
   const renewThresholdIso = new Date(renewThresholdMs).toISOString();
 
-  const serialized: {
-    cand: FastCommitCandidate;
-    chargeId: string;
-    eventId: string;
-    usageJson: string;
-    usageDigest: string;
-    pluginAuditJson: string;
-    customerAtomsText: string;
-    supplierAtomsText: string;
-  }[] = [];
   const pChargeIds: string[] = [];
   const pEventIds: string[] = [];
   const pRequestIds: string[] = [];
@@ -82,16 +78,6 @@ export async function commitLeasedBatch(
     const pluginAuditJson = !audit || audit.length === 0 ? "[]" : JSON.stringify(audit);
     const customerAtomsText = cand.customerAtoms.toString();
     const supplierAtomsText = cand.supplierAtoms.toString();
-    serialized.push({
-      cand,
-      chargeId,
-      eventId,
-      usageJson,
-      usageDigest,
-      pluginAuditJson,
-      customerAtomsText,
-      supplierAtomsText,
-    });
     pChargeIds.push(chargeId);
     pEventIds.push(eventId);
     pRequestIds.push(item.request_id);
@@ -129,31 +115,31 @@ export async function commitLeasedBatch(
     }[]
   >`
     SELECT public.commit_leased_batch(
-      ${pChargeIds}::uuid[],
-      ${pEventIds}::uuid[],
-      ${pRequestIds}::uuid[],
-      ${pBillingAccountIds}::uuid[],
-      ${pWalletIds}::uuid[],
-      ${pApiKeyIds}::uuid[],
-      ${pPricingOverrideIds}::uuid[],
-      ${pDiscountNumerators}::numeric[],
-      ${pDiscountDenominators}::numeric[],
-      ${pWalletLeaseIds}::uuid[],
-      ${pSupplierLeaseIds}::uuid[],
-      ${pSelectedAttemptIds}::uuid[],
-      ${pChannelIds}::uuid[],
-      ${pModels}::text[],
-      ${pOperations}::text[],
-      ${pCurrencies}::text[],
-      ${pBillingPriceIds}::uuid[],
-      ${pCostVersionIds}::uuid[],
-      ${pUsages}::text[],
-      ${pUsageDigests}::text[],
-      ${pCustomerAtoms}::numeric[],
-      ${pSupplierAtoms}::numeric[],
-      ${pSupplierCurrencies}::text[],
-      ${pPluginAudits}::text[],
-      ${pChargePolicies}::text[],
+      ${pgTextArray(pChargeIds)}::uuid[],
+      ${pgTextArray(pEventIds)}::uuid[],
+      ${pgTextArray(pRequestIds)}::uuid[],
+      ${pgTextArray(pBillingAccountIds)}::uuid[],
+      ${pgTextArray(pWalletIds)}::uuid[],
+      ${pgTextArray(pApiKeyIds)}::uuid[],
+      ${pgTextArray(pPricingOverrideIds)}::uuid[],
+      ${pgTextArray(pDiscountNumerators)}::numeric[],
+      ${pgTextArray(pDiscountDenominators)}::numeric[],
+      ${pgTextArray(pWalletLeaseIds)}::uuid[],
+      ${pgTextArray(pSupplierLeaseIds)}::uuid[],
+      ${pgTextArray(pSelectedAttemptIds)}::uuid[],
+      ${pgTextArray(pChannelIds)}::uuid[],
+      ${pgTextArray(pModels)}::text[],
+      ${pgTextArray(pOperations)}::text[],
+      ${pgTextArray(pCurrencies)}::text[],
+      ${pgTextArray(pBillingPriceIds)}::uuid[],
+      ${pgTextArray(pCostVersionIds)}::uuid[],
+      ${pgTextArray(pUsages)}::text[],
+      ${pgTextArray(pUsageDigests)}::text[],
+      ${pgTextArray(pCustomerAtoms)}::numeric[],
+      ${pgTextArray(pSupplierAtoms)}::numeric[],
+      ${pgTextArray(pSupplierCurrencies)}::text[],
+      ${pgTextArray(pPluginAudits)}::text[],
+      ${pgTextArray(pChargePolicies)}::text[],
       ${nextExpIso}::timestamptz,
       ${renewThresholdIso}::timestamptz,
       ${nowIso}::timestamptz
@@ -164,27 +150,22 @@ export async function commitLeasedBatch(
     const wlExp = fastRow.res.wl_expiries ?? {};
     const slExp = fastRow.res.sl_expiries ?? {};
     const postNow = Date.now();
-    for (const s of serialized) {
-      results[s.cand.index] = {
+    for (let i = 0; i < candidates.length; i++) {
+      const { index, meta, customerAtoms, supplierAtoms } = candidates[i]!;
+      const customerAtomsText = pCustomerAtoms[i]!;
+      results[index] = {
         ok: true,
         replayed: false,
-        charge_id: s.chargeId,
+        charge_id: pChargeIds[i]!,
         outcome: "SETTLED",
-        customer_atoms: s.customerAtomsText,
-        funded_atoms: s.customerAtomsText,
+        customer_atoms: customerAtomsText,
+        funded_atoms: customerAtomsText,
         debt_atoms: "0",
-        supplier_cost_atoms: s.supplierAtomsText,
+        supplier_cost_atoms: pSupplierAtoms[i]!,
       };
-      const wlExpMs = Number(wlExp[s.cand.meta.walletLeaseId] ?? 0);
-      const slExpMs = Number(slExp[s.cand.meta.supplierLeaseId] ?? 0);
-      leases.settleHold(
-        s.cand.meta,
-        s.cand.customerAtoms,
-        s.cand.supplierAtoms,
-        wlExpMs,
-        slExpMs,
-        postNow,
-      );
+      const wlExpMs = Number(wlExp[meta.walletLeaseId] ?? 0);
+      const slExpMs = Number(slExp[meta.supplierLeaseId] ?? 0);
+      leases.settleHold(meta, customerAtoms, supplierAtoms, wlExpMs, slExpMs, postNow);
     }
     return fallback;
   }
@@ -194,10 +175,15 @@ export async function commitLeasedBatch(
   const sLeaseIds = [...new Set(candidates.map((c) => c.meta.supplierLeaseId))].sort();
   const walletIds = [...new Set(candidates.map((c) => c.meta.walletId))].sort();
 
-  const slowSerialized = serialized.map((s) => ({
-    ...s,
-    usageJson: JSON.stringify(s.cand.item.usage),
-    pluginAuditJson: JSON.stringify(s.cand.item.plugin_audit ?? []),
+  const slowSerialized = candidates.map((cand, i) => ({
+    cand,
+    chargeId: pChargeIds[i]!,
+    eventId: pEventIds[i]!,
+    usageJson: JSON.stringify(cand.item.usage),
+    usageDigest: pUsageDigests[i]!,
+    pluginAuditJson: pPluginAudits[i]!,
+    customerAtomsText: pCustomerAtoms[i]!,
+    supplierAtomsText: pSupplierAtoms[i]!,
   }));
   const committed: FastCommitCandidate[] = [];
   let slowWlExp: Record<string, number> = {};

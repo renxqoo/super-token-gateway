@@ -5,6 +5,14 @@ import { encodeResponse, publicUsage, type Completion } from "./response.ts";
 import type { Protocol, Usage } from "@gateway/kernel";
 import type { Part } from "./request.ts";
 
+export interface StreamDelta {
+  type: "text" | "reasoning" | "tool";
+  index: number;
+  text: string;
+  id?: string;
+  name?: string;
+}
+
 export interface StreamEncodeState {
   id: string;
   target: Protocol;
@@ -61,6 +69,44 @@ export function encodeStreamStart(state: StreamEncodeState): Uint8Array[] {
       }),
     ];
   return [];
+}
+
+export function encodeChatStreamDelta(
+  delta: StreamDelta,
+  id: string,
+  model: string,
+  first: boolean,
+  toolId: string | undefined,
+): Uint8Array {
+  const change =
+    delta.type === "text"
+      ? { content: delta.text }
+      : delta.type === "reasoning"
+        ? { reasoning_content: delta.text }
+        : {
+            tool_calls: [
+              {
+                index: delta.index,
+                ...(first ? { id: toolId, type: "function" } : {}),
+                function: {
+                  ...(delta.name ? { name: delta.name } : {}),
+                  arguments: delta.text,
+                },
+              },
+            ],
+          };
+  return encodeSSE({
+    id,
+    object: "chat.completion.chunk",
+    model,
+    choices: [{ index: 0, delta: change, finish_reason: null }],
+  });
+}
+
+export function encodeGeminiStreamDelta(delta: StreamDelta): Uint8Array {
+  const part =
+    delta.type === "reasoning" ? { text: delta.text, thought: true } : { text: delta.text };
+  return encodeSSE({ candidates: [{ index: 0, content: { role: "model", parts: [part] } }] });
 }
 
 export function encodeStreamComplete(state: StreamEncodeState): Uint8Array[] {

@@ -6,6 +6,7 @@ import litellm
 from litellm.google_genai import agenerate_content, agenerate_content_stream
 
 from agent import read_events, run_agent
+from boundaries import run_boundaries
 from faults import run_errors
 
 
@@ -100,6 +101,8 @@ def main():
         print(json.dumps(run_agent(connection, fixture["cases"])))
     elif fixture["journey"] == "errors":
         print(json.dumps(run_errors(connection, fixture["cases"])))
+    elif fixture["journey"] == "boundaries":
+        print(json.dumps(run_boundaries(connection, fixture["cases"])))
     else:
         run_smoke(connection, fixture["cases"])
 

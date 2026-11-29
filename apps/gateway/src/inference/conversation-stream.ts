@@ -1,10 +1,9 @@
-import { GatewayError, object, optionalObject } from "@gateway/contracts";
+import { enableStreamTokenizer } from "./stream-tokenizer.ts";
+import { GatewayError, optionalObject } from "@gateway/contracts";
 import type { Protocol, Usage } from "@gateway/kernel";
 import type { PluginAuditEntry } from "@gateway/ledger";
 import {
-  evaluateErrorRules,
   invokeWasmProviderStreamEvent,
-  mergeUsageSources,
   WasmCapacityError,
   WasmPluginFaultError,
 } from "@gateway/plugin-engine";
@@ -12,7 +11,6 @@ import {
   encodeSSE,
   formatProtocolSseError,
   hasChatToolDelta,
-  parseProviderJson,
   StreamTranslator,
   validateUsageObject,
 } from "@gateway/protocol";
@@ -20,16 +18,20 @@ import type { PlaintextStats, SSEEvent } from "@gateway/protocol";
 import { createResponsesModeration } from "../responses-moderation.ts";
 import { createStreamChunkReader, createTerminalBuffer } from "../stream-relay.ts";
 import type { StreamWriter } from "../stream-relay.ts";
-import { mergeStreamUsageAliases } from "../upstream-payload.ts";
+import type { StreamAliasedUsage } from "../upstream-payload.ts";
+import { observeClientChunkPlaintext, translateProviderFrame } from "./provider-stream.ts";
 import { buildTextDeltaSse, splitSseChunkText } from "../upstream-stream.ts";
 import { classifyPluginBlock } from "./policy.ts";
 import {
-  buildEstimatedStreamUsage,
   buildModerationUsageFallback,
-  buildUsageForOperation,
   canEstimateStreamSettlementError,
-  observeClientChunkPlaintext,
+  streamUsageForSettlement,
 } from "./usage.ts";
+import {
+  readStreamBillingEvidence,
+  resolveStreamUsage,
+  settleInterruptedStream,
+} from "./interrupted-stream-settlement.ts";
 import { channelFailureKind } from "./telemetry.ts";
 import type { WasmPrelude } from "./stream-prelude.ts";
 import type { StreamResponse } from "./attempt-response.ts";
@@ -83,21 +85,28 @@ export async function relayConversationStream(
         prepared.usageDialect,
         model.name,
       );
+  if (translator && cand.route.adapter_overrides?.tokenizer)
+    enableStreamTokenizer(stream.context, translator.observedOutput);
   const decoder = prepared.streamFraming.createDecoder();
-  const { error_rules, usage_aliases } = prepared.mergedOverrides;
-  const hasStreamRules = error_rules.length > 0 || usage_aliases.length > 0;
-  let streamAliasUsage: Usage | undefined;
+  let streamAliasUsage: StreamAliasedUsage | undefined;
   let translating: SSEEvent | undefined;
   let wasmState = "";
   let wasmUsage: Usage | undefined;
   let wasmTerminal = false;
+  let wasmResponsesEnded = false;
+  let wasmFinalOutputUsage = false;
+  let wasmLastReportedOutput: string | undefined;
   const wasmObservedOutput: PlaintextStats = { asciiChars: 0, nonAsciiChars: 0, chunks: 0 };
   let streamId: string | undefined;
   const getStreamId = () => (streamId ??= `gen_${requestId.replaceAll("-", "")}`);
-  const hasPlugins = cand.route.plugin_pipeline.length > 0;
+  const steps = cand.route.plugin_pipeline;
+  const hasPlugins =
+    steps.length > 0 &&
+    (deps.pluginEngine.hasActiveHook("on_stream_chunk", steps, snap.plugins) ||
+      deps.pluginEngine.hasActiveHook("on_stream_end", steps, snap.plugins));
   const openContentSession = () =>
     deps.pluginEngine.createStreamSession(
-      cand.route.plugin_pipeline,
+      steps,
       snap.plugins,
       {
         request_id: requestId,
@@ -113,42 +122,31 @@ export async function relayConversationStream(
     hasPlugins && clientProtocol === "responses"
       ? createResponsesModeration(openContentSession)
       : null;
-  const heldApprovedChunks = hasPlugins ? createTerminalBuffer() : null;
+  const heldApprovedChunks = session ? createTerminalBuffer() : null;
   const heldTerminalChunks = createTerminalBuffer();
   const streamPluginAudit: PluginAuditEntry[] = [];
   let observedOutputChars = 0;
   let activeTextBlockIndex = -1;
   let streamFailed = false;
+  let invalidTrailingFrame = false;
   let blockedEarly = false;
 
   async function handleStreamChunk(chunk: Uint8Array, isTerminal: boolean) {
+    if (responsesModeration) {
+      const result = await responsesModeration.consume(chunk, isTerminal);
+      observedOutputChars += result.chars;
+      if (result.blocked) {
+        blockedEarly = true;
+        return;
+      }
+      if (result.rendered) await controller.enqueue(result.rendered, result.hasText);
+      return;
+    }
     if (wasmProvider && isTerminal) {
       heldTerminalChunks.push(chunk);
       return;
     }
-    if (responsesModeration) {
-      if (responsesModeration.defer(chunk)) {
-        heldTerminalChunks.push(chunk);
-        return;
-      }
-      const result = await responsesModeration.push(chunk);
-      if (!result) {
-        if (isTerminal) heldTerminalChunks.push(chunk);
-        else await controller.enqueue(responsesModeration.rewrite(chunk), false);
-      } else {
-        observedOutputChars += result.chars;
-        if (result.blocked) {
-          blockedEarly = true;
-          return;
-        }
-        if (result.rendered) {
-          if (isTerminal) heldApprovedChunks!.push(result.rendered);
-          else await controller.enqueue(result.rendered, true);
-        }
-      }
-      return;
-    }
-    if (!session) {
+    if (!session || clientProtocol === "responses") {
       if (isTerminal) heldTerminalChunks.push(chunk);
       else await controller.enqueue(chunk);
       return;
@@ -198,6 +196,12 @@ export async function relayConversationStream(
     ev: SSEEvent,
   ) {
     if (!ev.data) return;
+    if (wasmTerminal)
+      throw new GatewayError(
+        502,
+        "unexpected_trailing_event",
+        "Provider plugin sent data after terminal completion",
+      );
     const cached =
       wasmPrelude?.event === ev.event && wasmPrelude.data === ev.data
         ? wasmPrelude.result
@@ -238,13 +242,42 @@ export async function relayConversationStream(
         out.error_message ?? "Upstream stream reported error",
       );
     }
+    let outputChanged = false;
+    for (const chunk of out.chunks ?? []) {
+      if (observeClientChunkPlaintext(wasmObservedOutput, clientProtocol, chunk))
+        outputChanged = true;
+    }
+    if (outputChanged && wasmUsage) {
+      delete wasmUsage.output_tokens;
+      delete wasmUsage.reasoning_tokens;
+      wasmFinalOutputUsage = false;
+    }
     if (out.chunks?.length) confirmStreamProbe();
     if (out.usage !== undefined) {
       const validated = validateUsageObject(out.usage);
+      if (
+        !out.done &&
+        validated.input_tokens === "0" &&
+        (validated.cached_input_tokens ?? wasmUsage?.cached_input_tokens ?? "0") === "0"
+      )
+        delete validated.input_tokens;
+      if (validated.output_tokens !== undefined) {
+        if (
+          wasmLastReportedOutput !== undefined &&
+          BigInt(validated.output_tokens) < BigInt(wasmLastReportedOutput)
+        ) {
+          throw new GatewayError(
+            502,
+            "usage_alias_conflict",
+            "Provider cumulative plugin output usage regressed",
+          );
+        }
+        wasmLastReportedOutput = validated.output_tokens;
+      }
       wasmUsage = { ...wasmUsage, ...validated };
+      if (out.done && validated.output_tokens !== undefined) wasmFinalOutputUsage = true;
     }
     for (const chunkObj of out.chunks ?? []) {
-      observeClientChunkPlaintext(wasmObservedOutput, clientProtocol, chunkObj);
       if (
         telemetry.waitingForRoutingContent &&
         clientProtocol === "chat" &&
@@ -271,6 +304,16 @@ export async function relayConversationStream(
         (clientProtocol === "responses" &&
           ["response.completed", "response.incomplete"].includes(String(chunkObj.type))) ||
         (clientProtocol === "messages" && chunkObj.type === "message_stop");
+      if (responsesModeration) {
+        if (wasmResponsesEnded) {
+          throw new GatewayError(
+            502,
+            "invalid_upstream",
+            "Responses adapter sent an event after completion",
+          );
+        }
+        wasmResponsesEnded = terminal;
+      }
       const gatewayStarted = telemetry.routingProcessingStart;
       await handleStreamChunk(encoded, terminal);
       telemetry.excludeRoutingProcessing(gatewayStarted);
@@ -280,91 +323,39 @@ export async function relayConversationStream(
   }
 
   function translateEvent(translator: StreamTranslator, ev: SSEEvent) {
-    let parsedEv: Record<string, unknown> | undefined;
-    if (hasStreamRules && ev.data && ev.data !== "[DONE]") {
-      parsedEv = object(parseProviderJson(ev.data));
-      const matchedErr = evaluateErrorRules(200, parsedEv, error_rules);
-      if (matchedErr) {
-        telemetry.recordAttemptFailure(
-          "upstream_stream_error",
-          matchedErr.retry_kind,
-          describeFailure?.(parsedEv),
-        );
-        throw new GatewayError(
-          matchedErr.http_status ?? (matchedErr.retry_kind === "rate_limit" ? 429 : 502),
-          "upstream_stream_error",
-          matchedErr.message ?? "Upstream stream error",
-        );
-      }
-    }
     if (describeFailure) translating = ev;
-    const translated = translator.consume(ev, telemetry.waitingForRoutingContent);
+    const { frame: translated, aliases } = translateProviderFrame(
+      stream.context,
+      translator,
+      ev,
+      streamAliasUsage,
+    );
     translating = undefined;
-    if (parsedEv && usage_aliases.length > 0) {
-      streamAliasUsage = mergeStreamUsageAliases(
-        streamAliasUsage,
-        parsedEv,
-        usage_aliases,
-        translated.outputUsageBoundary,
-      );
-    }
+    streamAliasUsage = aliases;
     return translated;
   }
 
-  async function trySettleObservedStream(): Promise<boolean> {
-    if (
-      deps.config.streamEstimatedSettlement === false ||
-      hasPlugins ||
-      pluginSignal.aborted ||
-      resources.serverInterrupted(true)
-    ) {
-      return false;
-    }
-    let observedUsage: Usage | undefined;
-    try {
-      observedUsage = wasmProvider
-        ? wasmUsage
-        : mergeUsageSources(translator?.usage, streamAliasUsage);
-    } catch {
-      return false;
-    }
-    const limits = accounting.heldLimits;
-    const estimated = buildEstimatedStreamUsage({
-      operation,
-      customerPrice: candBilling.price,
-      supplierPrice: cand.costPrice,
-      customerPricing: state.pricingOf(candBilling.price),
-      supplierPricing: state.pricingOf(cand.costPrice),
-      ...(candBilling.customerSnapshot ? { customerSnapshot: candBilling.customerSnapshot } : {}),
-      ...(candBilling.supplierSnapshot ? { supplierSnapshot: candBilling.supplierSnapshot } : {}),
-      authorizedHostedTools: candBilling.meteredAllowedHostedTools ?? null,
-      observedUsage,
-      preparedBody: prepared.body,
-      inputChars: chars,
-      outputStats: translator ? translator.observedOutput : wasmObservedOutput,
-      streamCompleted: false,
-      heldCustomerAtoms: limits.customerAtoms,
-      heldSupplierAtoms: limits.supplierAtoms,
-    });
-    if (!estimated) return false;
-    try {
-      await settle({
-        usage: estimated.usage,
-        plugin_audit:
-          streamPluginAudit.length === 0
-            ? preRequestAudit
-            : preRequestAudit.length === 0
-              ? streamPluginAudit
-              : [...preRequestAudit, ...streamPluginAudit],
-        charge_policy: "CHARGE_CUSTOMER",
-        moderation_blocked: false,
-        allowAfterClientAbort: true,
-      });
-      if (estimated.estimated) telemetry.noteEstimatedUsage();
-      return true;
-    } catch {
-      return false;
-    }
+  function readBillingEvidence() {
+    if (translator) return readStreamBillingEvidence(translator, streamAliasUsage);
+    if (wasmFinalOutputUsage && wasmUsage?.output_tokens === "0" && wasmObservedOutput.chunks > 0)
+      throw new GatewayError(
+        502,
+        "usage_alias_conflict",
+        "Final zero plugin usage conflicts with streamed output",
+      );
+    return {
+      usage: streamUsageForSettlement(wasmUsage, wasmFinalOutputUsage),
+      finalOutputUsage: wasmFinalOutputUsage,
+    };
+  }
+
+  function trySettleObservedStream(): Promise<boolean> | false {
+    if (hasPlugins || translator?.failed) return false;
+    return settleInterruptedStream(
+      stream.context,
+      readBillingEvidence,
+      translator?.observedOutput ?? wasmObservedOutput,
+    );
   }
 
   try {
@@ -423,7 +414,7 @@ export async function relayConversationStream(
           try {
             translated = translateEvent(translator, event);
           } catch (error) {
-            await flushBatchOut();
+            await flushBatchOut().catch(() => undefined);
             throw error;
           }
           if (translated.hasSourceText) telemetry.requestTrace?.markUpstreamFirstText();
@@ -471,6 +462,7 @@ export async function relayConversationStream(
     }
     if (!blockedEarly && !session?.isBlocked() && !responsesModeration?.isBlocked()) {
       if (decoder.incomplete) {
+        invalidTrailingFrame = translator?.terminal ?? wasmTerminal;
         throw new GatewayError(
           502,
           "stream_interrupted",
@@ -486,14 +478,12 @@ export async function relayConversationStream(
         );
       }
     }
-    const combinedStreamUsage = translator
-      ? mergeUsageSources(translator.usage, streamAliasUsage)
-      : wasmUsage;
+    const { usage: combinedStreamUsage, finalOutputUsage } = readBillingEvidence();
 
     if (session || responsesModeration) {
       const finalMod = responsesModeration
         ? await responsesModeration.finalize()
-        : { ...(await session!.finalize()), frames: [] };
+        : await session!.finalize();
       streamPluginAudit.push(...finalMod.audit);
       if (finalMod.blocked) {
         const classified = classifyPluginBlock(
@@ -559,11 +549,7 @@ export async function relayConversationStream(
         controller.close();
         return;
       }
-      for (const frame of finalMod.frames) {
-        if (wasmProvider) await controller.enqueue(frame, true);
-        else heldApprovedChunks!.push(frame);
-      }
-      if (finalMod.emit.length > 0) {
+      if (clientProtocol !== "responses" && finalMod.emit.length > 0) {
         const chunk = buildTextDeltaSse(
           clientProtocol,
           model.name,
@@ -577,47 +563,23 @@ export async function relayConversationStream(
     }
 
     if (translator) {
-      heldTerminalChunks.push(...translator.finalize());
+      const finalFrames = translator.finalize();
+      if (responsesModeration) responsesModeration.holdTerminal(...finalFrames);
+      else heldTerminalChunks.push(...finalFrames);
     } else if (clientProtocol === "chat") {
       heldTerminalChunks.push(encodeSSE("[DONE]"));
     }
 
-    let usage = buildUsageForOperation(
-      operation,
-      candBilling.price,
-      cand.costPrice,
-      combinedStreamUsage,
-      undefined,
-      undefined,
-      candBilling.customerSnapshot,
-      candBilling.supplierSnapshot,
-      candBilling.meteredAllowedHostedTools,
+    const moderatedTerminal = responsesModeration?.prepareTerminal(requestId);
+
+    const settledUsage = await resolveStreamUsage(
+      stream.context,
+      { usage: combinedStreamUsage, finalOutputUsage },
+      translator?.observedOutput ?? wasmObservedOutput,
+      true,
     );
-    let estimatedSettlement = false;
-    if (!usage && deps.config.streamEstimatedSettlement !== false) {
-      const limits = accounting.heldLimits;
-      const estimated = buildEstimatedStreamUsage({
-        operation,
-        customerPrice: candBilling.price,
-        supplierPrice: cand.costPrice,
-        customerPricing: state.pricingOf(candBilling.price),
-        supplierPricing: state.pricingOf(cand.costPrice),
-        ...(candBilling.customerSnapshot ? { customerSnapshot: candBilling.customerSnapshot } : {}),
-        ...(candBilling.supplierSnapshot ? { supplierSnapshot: candBilling.supplierSnapshot } : {}),
-        authorizedHostedTools: candBilling.meteredAllowedHostedTools ?? null,
-        observedUsage: combinedStreamUsage,
-        preparedBody: prepared.body,
-        inputChars: chars,
-        outputStats: translator ? translator.observedOutput : wasmObservedOutput,
-        streamCompleted: true,
-        heldCustomerAtoms: limits.customerAtoms,
-        heldSupplierAtoms: limits.supplierAtoms,
-      });
-      if (estimated) {
-        usage = estimated.usage;
-        estimatedSettlement = estimated.estimated;
-      }
-    }
+    const usage = settledUsage?.usage;
+    const estimatedSettlement = settledUsage?.estimated;
     if (!usage) {
       streamFailed = true;
       deps.metrics.recordUpstreamError(cand.channel.name, "missing_usage");
@@ -638,6 +600,7 @@ export async function relayConversationStream(
       return;
     }
 
+    if (settledUsage?.audit) streamPluginAudit.push(settledUsage.audit);
     telemetry.noteRoutingOutcome("complete");
     await settle({
       usage,
@@ -649,6 +612,7 @@ export async function relayConversationStream(
             : [...preRequestAudit, ...streamPluginAudit],
       charge_policy: "CHARGE_CUSTOMER",
       moderation_blocked: false,
+      ...(clientCancelled() && !stream.durationTimeout ? { allowAfterClientAbort: true } : {}),
     });
     if (estimatedSettlement) telemetry.noteEstimatedUsage();
 
@@ -659,12 +623,12 @@ export async function relayConversationStream(
         await controller.enqueue(chunk, true);
       }
     }
-    if (!responsesModeration && heldTerminalChunks.length > 1) {
+    if (moderatedTerminal) {
+      for (const chunk of moderatedTerminal) await controller.enqueue(chunk);
+    } else if (heldTerminalChunks.length > 1) {
       await controller.enqueue(Buffer.concat([...heldTerminalChunks]));
     } else {
-      for (const chunk of heldTerminalChunks) {
-        await controller.enqueue(responsesModeration?.rewrite(chunk, true) ?? chunk);
-      }
+      for (const chunk of heldTerminalChunks) await controller.enqueue(chunk);
     }
     telemetry.emitAccessLog(200, null);
     controller.close();
@@ -697,7 +661,7 @@ export async function relayConversationStream(
     }
     if (!streamFailed) {
       const settledByEstimate =
-        !localFault && canEstimateStreamSettlementError(code)
+        !localFault && !invalidTrailingFrame && canEstimateStreamSettlementError(code)
           ? await trySettleObservedStream()
           : false;
       if (!settledByEstimate) {

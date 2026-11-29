@@ -180,6 +180,7 @@ export type WasmProviderConfig = {
 export type ProviderPluginConfig = DeclarativeProviderConfig | WasmProviderConfig;
 
 export type AdapterOverrides = {
+  tokenizer?: { plugin_id: string; mode: "shadow" | "billing" };
   reconciliation_evidence_required?: boolean;
   reconciliation_response_id_header?: string;
   extra_headers?: Record<string, string>;

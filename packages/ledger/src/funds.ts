@@ -5,57 +5,16 @@ import type { WalletPolicy } from "./types.ts";
 export const MAX_ATOMS = 10n ** 38n - 1n;
 export const CELL_COUNT = 16;
 
-const UUID_POOL = Buffer.allocUnsafe(4096);
-const HEX_BYTE = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
-let uuidPoolOffset = 4096;
-let uuidLastMs = 0;
-let uuidSeq = 0;
+export const fastUuid = Bun.randomUUIDv7;
 
-export function fastUuid(): string {
-  if (uuidPoolOffset + 10 > 4096) {
-    crypto.getRandomValues(UUID_POOL);
-    uuidPoolOffset = 0;
+export function pgTextArray(items: readonly (string | null)[]): string {
+  let encoded = "{";
+  for (let i = 0; i < items.length; i++) {
+    if (i !== 0) encoded += ",";
+    const value = items[i]!;
+    encoded += value === null ? "NULL" : '"' + value.replace(/[\\"]/g, "\\$&") + '"';
   }
-  const o = uuidPoolOffset;
-  uuidPoolOffset += 10;
-  let ms = Date.now();
-  if (ms > uuidLastMs) {
-    uuidLastMs = ms;
-    uuidSeq = ((UUID_POOL[o]! & 0x03) << 8) | UUID_POOL[o + 1]!;
-  } else {
-    uuidSeq++;
-    if (uuidSeq > 0x0fff) {
-      uuidLastMs++;
-      uuidSeq = 0;
-    }
-    ms = uuidLastMs;
-  }
-  const hi = Math.floor(ms / 0x10000);
-  const lo = ms - hi * 0x10000;
-  const verSeq = 0x7000 | uuidSeq;
-  const b8 = (UUID_POOL[o + 2]! & 0x3f) | 0x80;
-  return (
-    HEX_BYTE[(hi >>> 24) & 0xff]! +
-    HEX_BYTE[(hi >>> 16) & 0xff]! +
-    HEX_BYTE[(hi >>> 8) & 0xff]! +
-    HEX_BYTE[hi & 0xff]! +
-    "-" +
-    HEX_BYTE[(lo >>> 8) & 0xff]! +
-    HEX_BYTE[lo & 0xff]! +
-    "-" +
-    HEX_BYTE[(verSeq >>> 8) & 0xff]! +
-    HEX_BYTE[verSeq & 0xff]! +
-    "-" +
-    HEX_BYTE[b8]! +
-    HEX_BYTE[UUID_POOL[o + 3]!]! +
-    "-" +
-    HEX_BYTE[UUID_POOL[o + 4]!]! +
-    HEX_BYTE[UUID_POOL[o + 5]!]! +
-    HEX_BYTE[UUID_POOL[o + 6]!]! +
-    HEX_BYTE[UUID_POOL[o + 7]!]! +
-    HEX_BYTE[UUID_POOL[o + 8]!]! +
-    HEX_BYTE[UUID_POOL[o + 9]!]!
-  );
+  return encoded + "}";
 }
 
 const jsonStringCache = new Map<string, string>();
@@ -296,19 +255,21 @@ function fastFlatCanonical(value: unknown): string | null {
   return `${out}}`;
 }
 
+function digestFlatUsage(json: string): string {
+  const hit = usageDigestCache.get(json);
+  if (hit !== undefined) return hit;
+  const digest = new Bun.CryptoHasher("sha256").update(json).digest("hex");
+  if (usageDigestCache.size >= 2048) {
+    const oldest = usageDigestCache.keys().next().value;
+    if (oldest !== undefined) usageDigestCache.delete(oldest);
+  }
+  usageDigestCache.set(json, digest);
+  return digest;
+}
+
 export function usageCanonicalAndDigest(value: unknown): { json: string; digest: string } {
   const fast = fastFlatCanonical(value);
-  if (fast !== null) {
-    const hit = usageDigestCache.get(fast);
-    if (hit !== undefined) return { json: fast, digest: hit };
-    const digest = new Bun.CryptoHasher("sha256").update(fast).digest("hex");
-    if (usageDigestCache.size >= 2048) {
-      const oldest = usageDigestCache.keys().next().value;
-      if (oldest !== undefined) usageDigestCache.delete(oldest);
-    }
-    usageDigestCache.set(fast, digest);
-    return { json: fast, digest };
-  }
+  if (fast !== null) return { json: fast, digest: digestFlatUsage(fast) };
   return {
     json: JSON.stringify(value),
     digest: new Bun.CryptoHasher("sha256").update(canonical(value)).digest("hex"),
@@ -317,18 +278,9 @@ export function usageCanonicalAndDigest(value: unknown): { json: string; digest:
 
 export function sha256Hex(value: unknown): string {
   const fast = fastFlatCanonical(value);
-  if (fast !== null) {
-    const hit = usageDigestCache.get(fast);
-    if (hit !== undefined) return hit;
-    const digest = new Bun.CryptoHasher("sha256").update(fast).digest("hex");
-    if (usageDigestCache.size >= 2048) {
-      const oldest = usageDigestCache.keys().next().value;
-      if (oldest !== undefined) usageDigestCache.delete(oldest);
-    }
-    usageDigestCache.set(fast, digest);
-    return digest;
-  }
-  return new Bun.CryptoHasher("sha256").update(canonical(value)).digest("hex");
+  return fast === null
+    ? new Bun.CryptoHasher("sha256").update(canonical(value)).digest("hex")
+    : digestFlatUsage(fast);
 }
 
 export function computeFreezeReason(w: WalletRow): string | null {

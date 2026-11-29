@@ -1,89 +1,12 @@
 import { expect, test } from "bun:test";
-import { fileURLToPath } from "node:url";
 import type { Protocol } from "@gateway/kernel";
 import type { createGatewayRuntime } from "../../src/index.ts";
 import { registerGatewayFixture } from "../../../../tests/integration/gateway-fixture.ts";
 import { withBuiltinProviderFixture } from "../../../../tests/integration/gateway-builtin-provider-fixture.ts";
 
+import { runSdk, verifySettlements } from "./sdk-fixture.ts";
+
 registerGatewayFixture();
-
-type Exchange = { path: string; status: number; requestId: string | null };
-
-async function runSdk(
-  runtime: ReturnType<typeof createGatewayRuntime>,
-  key: string,
-  journey: "smoke" | "agent" | "errors",
-  cases: unknown[],
-) {
-  const exchanges: Exchange[] = [];
-  const listener = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(request, server) {
-      const response = await runtime.fetchPublic(request, {
-        getPeerAddress: () => server.requestIP(request)?.address,
-      });
-      exchanges.push({
-        path: new URL(request.url).pathname,
-        status: response.status,
-        requestId: response.headers.get("x-request-id"),
-      });
-      return response;
-    },
-  });
-  try {
-    const client = Bun.spawn(
-      [
-        process.env.LITELLM_PYTHON ?? "python3",
-        fileURLToPath(new URL("./sdk_client.py", import.meta.url)),
-      ],
-      {
-        env: {
-          PATH: process.env.PATH ?? "",
-          LITELLM_LOCAL_MODEL_COST_MAP: "True",
-          NO_PROXY: "127.0.0.1",
-          PYTHONDONTWRITEBYTECODE: "1",
-        },
-        stdin: new Blob([
-          JSON.stringify({ key, journey, cases, base_url: `http://127.0.0.1:${listener.port}/v1` }),
-        ]),
-        signal: AbortSignal.timeout(25_000),
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    );
-    const [code, stdout, stderr] = await Promise.all([
-      client.exited,
-      new Response(client.stdout).text(),
-      new Response(client.stderr).text(),
-    ]);
-    expect(code, stderr).toBe(0);
-    return { report: JSON.parse(stdout.trim().split("\n").at(-1)!) as unknown, exchanges };
-  } finally {
-    await listener.stop(true);
-  }
-}
-
-async function verifySettlements(
-  runtime: ReturnType<typeof createGatewayRuntime>,
-  exchanges: Exchange[],
-  expectedRequests: number,
-) {
-  expect(exchanges).toHaveLength(expectedRequests);
-  expect(new Set(exchanges.map(({ requestId }) => requestId)).size).toBe(expectedRequests);
-  for (const { path, status, requestId } of exchanges) {
-    expect(status, path).toBe(200);
-    expect(requestId, path).toBeTruthy();
-    const billing = await runtime.queries.getRequestBilling(requestId!);
-    expect(billing.hold?.state, path).toBe("SETTLED");
-    expect(billing.charge?.usage, path).toMatchObject({ output_tokens: "5" });
-  }
-  expect(await runtime.ledger.auditConservation()).toMatchObject({
-    ok: true,
-    open_holds: 0,
-    unknown_holds: 0,
-  });
-}
 
 test("LiteLLM SDK uses builtin mock providers through Chat, Responses, Messages and Gemini JSON/SSE", async () => {
   await withBuiltinProviderFixture(async ({ runtime, providers, key, addModel, requests }) => {
@@ -424,6 +347,12 @@ test.each([true, false])(
             provider: "anthropic",
             upstreamModel: "fault-truncated-upstream",
             scenario: { truncate: true, output: "partial forecast", chunkBytes: 7 },
+          },
+          {
+            provider: "openai",
+            upstreamModel: "fault-truncated-backup",
+            priority: 5,
+            scenario: { output: "A backup must not run after visible output" },
           },
         ]);
         const { report, exchanges } = await runSdk(runtime, key, "errors", [

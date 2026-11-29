@@ -94,7 +94,23 @@ export type AccessLogRecord = {
   duration_ms: number;
   ttft_ms: number | null;
   first_text_trace?: FirstTextTraceRecord;
-  usage_source?: "provider" | "estimated";
+  usage_source?: "provider" | "estimated" | "observed_partial";
+  tokenizer?: {
+    plugin_id: string;
+    mode: "shadow" | "billing";
+    input_tokens?: number;
+    output_tokens?: number;
+    provider_total_input_tokens?: string;
+    scope?: "completed" | "interrupted";
+    provider_output_tokens?: string;
+    fallback?:
+      | "interrupted"
+      | "deadline"
+      | "capacity"
+      | "plugin_fault"
+      | "profile_mismatch"
+      | "revision_unavailable";
+  };
   error_code: string | null;
 };
 
@@ -319,6 +335,24 @@ export class GatewayMetrics {
     this.requestDuration.observe(durationMs);
     if (ttftMs !== null) {
       this.ttftDuration.observe(ttftMs);
+    }
+  }
+
+  observeTokenizerShadow(
+    requestId: string,
+    tokenizer: NonNullable<AccessLogRecord["tokenizer"]>,
+  ): void {
+    if (this.accessLogEnabled) {
+      console.log(
+        JSON.stringify({
+          ts: new Date().toISOString(),
+          level: "info",
+          service: "gateway",
+          event: "tokenizer_shadow",
+          request_id: requestId,
+          tokenizer,
+        }),
+      );
     }
   }
 

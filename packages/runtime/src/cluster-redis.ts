@@ -20,6 +20,7 @@ export type PendingAcquire = {
   leaseTtlStr: string;
   member: string;
   ingressIp: IngressIpCheck | undefined;
+  ingressDeadline: number | undefined;
   onRevoke: (() => void) | undefined;
   resolve: (result: RateLimitAcquireResult) => void;
 };
@@ -386,10 +387,15 @@ export function buildBatchAcquireArgs(
     leaseTtlStr: string;
     member: string;
     ingressIp?: IngressIpCheck | undefined;
+    ingressDeadline?: number | undefined;
   }[],
   relGroups: Map<string, string[]> | undefined,
   ingressKeyFor?: (ip: string) => string,
-): { shaArgs: string[]; minIpTimeoutMs: number | undefined } {
+): {
+  shaArgs: string[];
+  minIpTimeoutMs: number | undefined;
+  earliestIpDeadline: number | undefined;
+} {
   const n = items.length;
   const scopeKeys: KeyTriple[] = [];
   let itemScopeIndices: Int32Array | undefined;
@@ -467,12 +473,21 @@ export function buildBatchAcquireArgs(
   let ipKeyIndex: Map<string, number> | undefined;
   let itemIpIndices: Int32Array | undefined;
   let minIpTimeoutMs: number | undefined;
+  let earliestIpDeadline: number | undefined;
   let singleIpKey: string | undefined;
   for (let i = 0; i < n; i++) {
-    const ipCheck = items[i]!.ingressIp;
+    const item = items[i]!;
+    const ipCheck = item.ingressIp;
     if (!ipCheck) continue;
     if (minIpTimeoutMs === undefined || ipCheck.timeoutMs < minIpTimeoutMs) {
       minIpTimeoutMs = ipCheck.timeoutMs;
+    }
+    const deadline = item.ingressDeadline;
+    if (
+      deadline !== undefined &&
+      (earliestIpDeadline === undefined || deadline < earliestIpDeadline)
+    ) {
+      earliestIpDeadline = deadline;
     }
     const key = ingressKeyFor!(ipCheck.ip);
     if (!ipKeys) {
@@ -559,7 +574,7 @@ export function buildBatchAcquireArgs(
       for (let i = 0; i < members.length; i++) shaArgs.push(members[i]!);
     }
   }
-  return { shaArgs, minIpTimeoutMs };
+  return { shaArgs, minIpTimeoutMs, earliestIpDeadline };
 }
 
 export async function evalPermitPrepared(

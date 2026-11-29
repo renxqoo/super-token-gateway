@@ -36,6 +36,39 @@ import {
 } from "./funds.ts";
 import type { SQL } from "bun";
 
+export function nextSupplierHold(
+  input: SwitchSupplierInput,
+  heldAtoms: bigint,
+  cell: number,
+): SupplierHoldEntry {
+  return {
+    attempt_id: input.next_attempt_id,
+    ...(input.next_supplier_cost_version_id
+      ? { cost_version_id: input.next_supplier_cost_version_id }
+      : {}),
+    ...(input.next_customer_price_version_id
+      ? {
+          customer_price_version_id: input.next_customer_price_version_id,
+          ...(input.next_customer_price_adjustment
+            ? { customer_price_adjustment: input.next_customer_price_adjustment }
+            : {}),
+        }
+      : {}),
+    ...(input.next_customer_pricing_snapshot
+      ? { customer_pricing_snapshot: input.next_customer_pricing_snapshot }
+      : {}),
+    ...(input.next_supplier_pricing_snapshot
+      ? { supplier_pricing_snapshot: input.next_supplier_pricing_snapshot }
+      : {}),
+    account_id: input.next_account_id,
+    channel_id: input.next_channel_id,
+    currency: input.next_currency,
+    cell,
+    held_atoms: heldAtoms.toString(),
+    state: "HELD",
+  };
+}
+
 class SupplierSwitchRejected extends Error {
   constructor(readonly result: Extract<SwitchSupplierResult, { ok: false }>) {
     super(result.message);
@@ -114,32 +147,7 @@ export function createSupplierSwitch({
                 });
               }
               supplierHolds[failedIdx] = { ...oldSh, state: "RELEASED" };
-              supplierHolds.push({
-                attempt_id: input.next_attempt_id,
-                ...(input.next_supplier_cost_version_id
-                  ? { cost_version_id: input.next_supplier_cost_version_id }
-                  : {}),
-                ...(input.next_customer_price_version_id
-                  ? {
-                      customer_price_version_id: input.next_customer_price_version_id,
-                      ...(input.next_customer_price_adjustment
-                        ? { customer_price_adjustment: input.next_customer_price_adjustment }
-                        : {}),
-                    }
-                  : {}),
-                ...(input.next_customer_pricing_snapshot
-                  ? { customer_pricing_snapshot: input.next_customer_pricing_snapshot }
-                  : {}),
-                ...(input.next_supplier_pricing_snapshot
-                  ? { supplier_pricing_snapshot: input.next_supplier_pricing_snapshot }
-                  : {}),
-                account_id: input.next_account_id,
-                channel_id: input.next_channel_id,
-                currency: input.next_currency,
-                cell: oldSh.cell,
-                held_atoms: nextSup.toString(),
-                state: "HELD",
-              });
+              supplierHolds.push(nextSupplierHold(input, nextSup, oldSh.cell));
               await tx`
                 UPDATE public.billing_holds
                 SET supplier_holds = ${supplierHolds}::jsonb,
@@ -403,32 +411,7 @@ export function createSupplierSwitch({
           chosen.revision += 1n;
           chosen.dirty = true;
 
-          supplierHolds.push({
-            attempt_id: input.next_attempt_id,
-            ...(input.next_supplier_cost_version_id
-              ? { cost_version_id: input.next_supplier_cost_version_id }
-              : {}),
-            ...(input.next_customer_price_version_id
-              ? {
-                  customer_price_version_id: input.next_customer_price_version_id,
-                  ...(input.next_customer_price_adjustment
-                    ? { customer_price_adjustment: input.next_customer_price_adjustment }
-                    : {}),
-                }
-              : {}),
-            ...(input.next_customer_pricing_snapshot
-              ? { customer_pricing_snapshot: input.next_customer_pricing_snapshot }
-              : {}),
-            ...(input.next_supplier_pricing_snapshot
-              ? { supplier_pricing_snapshot: input.next_supplier_pricing_snapshot }
-              : {}),
-            account_id: input.next_account_id,
-            channel_id: input.next_channel_id,
-            currency: input.next_currency,
-            cell: chosen.cell,
-            held_atoms: nextSup.toString(),
-            state: "HELD",
-          });
+          supplierHolds.push(nextSupplierHold(input, nextSup, chosen.cell));
 
           await flushDirtyCells(tx, cells);
           await tx`

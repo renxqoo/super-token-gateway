@@ -11,19 +11,31 @@ import {
   quoteReservation,
 } from "../index.ts";
 
-test("fractional dimensions sum to one atom instead of rounding each third", () => {
-  expect(
-    calculateCost(
-      { input_tokens: "1", output_tokens: "1" },
-      {
-        currency: "USD",
-        rates: {
-          input_tokens: { numerator: "1", denominator: "3" },
-          output_tokens: { numerator: "1", denominator: "3" },
-        },
-      },
-    ),
-  ).toBe("1");
+test("property: fractional dimensions share a single atom ceiling across exact denominators and quantities", () => {
+  const divisors = [3n, 4n, 5n, 12n];
+  const quantities = [0n, 1n, 2n, 3n, 4n, 5n, 9n, 9007199254740993n];
+  for (const inputDivisor of divisors) {
+    for (const outputDivisor of divisors) {
+      for (const input of quantities) {
+        for (const output of quantities) {
+          const capacity = input * (60n / inputDivisor) + output * (60n / outputDivisor);
+          const charge = calculateCost(
+            { input_tokens: String(input), output_tokens: String(output) },
+            {
+              currency: "USD",
+              rates: {
+                input_tokens: { numerator: "1", denominator: String(inputDivisor) },
+                output_tokens: { numerator: "1", denominator: String(outputDivisor) },
+              },
+            },
+          );
+          const atoms = BigInt(charge);
+          const scenario = `input=${input}/${inputDivisor}, output=${output}/${outputDivisor}`;
+          expect(atoms * 60n >= capacity && (atoms - 1n) * 60n < capacity, scenario).toBe(true);
+        }
+      }
+    }
+  }
 });
 test("125 music milliseconds at eight atoms per second cost exactly one atom", () => {
   expect(

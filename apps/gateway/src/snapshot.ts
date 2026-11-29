@@ -7,7 +7,7 @@ import type {
   createCatalogRepository,
   createGatewayConfigNodeRepository,
 } from "@gateway/ledger";
-import { verifyPluginIntegrity } from "@gateway/plugin-engine";
+import { verifyCachedPluginIntegrity } from "@gateway/plugin-engine";
 import { decrypt } from "@gateway/runtime";
 
 type CatalogRepo = Pick<ReturnType<typeof createCatalogRepository>, "getEpoch" | "loadSnapshot"> &
@@ -44,10 +44,7 @@ export class SnapshotManager {
   private readonly routeSignals = new WeakMap<RouteRecord, AbortSignal>();
   private readonly sourceSignals = new WeakMap<AbortSignal, AbortSignal[]>();
   private readonly secretCache = new Map<string, { revision: number; secret: string }>();
-  private readonly integrityByBuffer = new WeakMap<
-    Uint8Array,
-    Map<string, { ok: boolean; reason?: string }>
-  >();
+  private readonly reportedIntegrityFailures = new WeakSet<object>();
   private readonly verifiedPluginIds = new Set<string>();
 
   constructor(
@@ -94,36 +91,11 @@ export class SnapshotManager {
     this.verifiedPluginIds.clear();
     for (const plugin of snap.plugins.values()) {
       if (plugin.kind !== "WASM") continue;
-      if (!plugin.wasm_bytes) {
-        this.options.onIntegrityFailure?.(plugin.id, "missing_bytes");
-        console.error(
-          JSON.stringify({
-            service: "gateway",
-            event: "plugin_integrity_failed",
-            plugin_id: plugin.id,
-            reason: "missing_bytes",
-          }),
-        );
-        continue;
-      }
-      const key = `${plugin.id}:${plugin.digest}:${plugin.signature ?? ""}:${this.options.signingPublicKeyPem ?? ""}`;
-      let perBuf = this.integrityByBuffer.get(plugin.wasm_bytes);
-      const cached = perBuf?.get(key);
-      if (cached) {
-        if (cached.ok) this.verifiedPluginIds.add(plugin.id);
-        continue;
-      }
-      const result = verifyPluginIntegrity(plugin, this.options.signingPublicKeyPem);
-      if (!perBuf) {
-        perBuf = new Map();
-        this.integrityByBuffer.set(plugin.wasm_bytes, perBuf);
-      }
-      if (perBuf.size >= 16) perBuf.clear();
+      const result = verifyCachedPluginIntegrity(plugin, this.options.signingPublicKeyPem);
       if (result.ok) {
-        perBuf.set(key, { ok: true });
         this.verifiedPluginIds.add(plugin.id);
-      } else {
-        perBuf.set(key, { ok: false, reason: result.reason });
+      } else if (!this.reportedIntegrityFailures.has(result)) {
+        this.reportedIntegrityFailures.add(result);
         this.options.onIntegrityFailure?.(plugin.id, result.reason);
         console.error(
           JSON.stringify({

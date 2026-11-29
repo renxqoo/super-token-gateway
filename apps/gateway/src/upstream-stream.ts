@@ -3,6 +3,8 @@ import type { Protocol } from "@gateway/kernel";
 import { encodeSSE } from "@gateway/protocol";
 const decoder = new TextDecoder();
 
+type ContentSessionProtocol = Exclude<Protocol, "responses">;
+
 type ParsedSseChunk =
   | { kind: "ok"; obj: Record<string, unknown>; event: string }
   | { kind: "empty_or_invalid" }
@@ -94,7 +96,10 @@ function parseSseDataObject(chunkBytes: Uint8Array): ParsedSseChunk {
   }
 }
 
-function extractTextFromObject(obj: Record<string, unknown>, protocol: Protocol): string | null {
+function extractTextFromObject(
+  obj: Record<string, unknown>,
+  protocol: ContentSessionProtocol,
+): string | null {
   if (protocol === "chat") {
     const choices = Array.isArray(obj.choices) ? obj.choices : [];
     const delta = optionalObject(optionalObject(choices[0]).delta);
@@ -103,11 +108,6 @@ function extractTextFromObject(obj: Record<string, unknown>, protocol: Protocol)
   if (protocol === "messages") {
     const delta = optionalObject(obj.delta);
     return delta.type === "text_delta" && typeof delta.text === "string" ? delta.text : null;
-  }
-  if (protocol === "responses") {
-    return obj.type === "response.output_text.delta" && typeof obj.delta === "string"
-      ? obj.delta
-      : null;
   }
   const cands = Array.isArray(obj.candidates) ? obj.candidates : [];
   const parts = Array.isArray(optionalObject(optionalObject(cands[0]).content).parts)
@@ -134,8 +134,11 @@ function inspectAnthropicBlockFromObject(
   return null;
 }
 
-function stripTextFromObject(obj: Record<string, unknown>, protocol: Protocol): Uint8Array | null {
-  if (protocol === "messages" || protocol === "responses") return null;
+function stripTextFromObject(
+  obj: Record<string, unknown>,
+  protocol: ContentSessionProtocol,
+): Uint8Array | null {
+  if (protocol === "messages") return null;
   if (protocol === "chat") {
     const choices = Array.isArray(obj.choices) ? obj.choices : [];
     if (choices.length === 0) return null;
@@ -185,7 +188,7 @@ function stripTextFromObject(obj: Record<string, unknown>, protocol: Protocol): 
 
 function hasOtherTextInObject(
   obj: Record<string, unknown>,
-  protocol: Protocol,
+  protocol: ContentSessionProtocol,
   eventName: string,
 ): boolean {
   if (
@@ -211,15 +214,6 @@ function hasOtherTextInObject(
     const block = optionalObject(obj.content_block);
     return block.type === "text" && typeof block.text === "string" && block.text.length > 0;
   }
-  if (protocol === "responses") {
-    const type = obj.type ?? eventName;
-    return (
-      (type === "response.refusal.delta" ||
-        (obj.type === undefined && type === "response.output_text.delta")) &&
-      typeof obj.delta === "string" &&
-      obj.delta.length > 0
-    );
-  }
   const cands = Array.isArray(obj.candidates) ? obj.candidates : [];
   for (let i = 1; i < cands.length; i++) {
     const parts = optionalObject(optionalObject(cands[i]).content).parts;
@@ -244,7 +238,7 @@ type SplitSseChunkResult = {
 
 export function splitSseChunkText(
   chunkBytes: Uint8Array,
-  protocol: Protocol,
+  protocol: ContentSessionProtocol,
   includeRemainder = true,
 ): SplitSseChunkResult {
   const parsed = parseSseDataObject(chunkBytes);
@@ -280,7 +274,7 @@ export function splitSseChunkText(
 }
 
 export function buildTextDeltaSse(
-  protocol: Protocol,
+  protocol: ContentSessionProtocol,
   model: string,
   text: string,
   streamId: string,
@@ -302,18 +296,6 @@ export function buildTextDeltaSse(
         delta: { type: "text_delta", text },
       },
       "content_block_delta",
-    );
-  }
-  if (protocol === "responses") {
-    return encodeSSE(
-      {
-        type: "response.output_text.delta",
-        output_index: 0,
-        item_id: "msg_0",
-        content_index: 0,
-        delta: text,
-      },
-      "response.output_text.delta",
     );
   }
   return encodeSSE({

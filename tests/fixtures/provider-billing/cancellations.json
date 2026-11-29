@@ -1,0 +1,60 @@
+{
+  "deepseek": {
+    "before_headers": {
+      "recorded_hold_state": "UNKNOWN",
+      "provider_request_usage": null,
+      "provider_account_delta": {
+        "cost_cny": "0E-16",
+        "request_count": "0",
+        "input_cache_miss_tokens": "0",
+        "input_cache_hit_tokens": "0",
+        "output_tokens": "0"
+      }
+    },
+    "mid_output": {
+      "frame_count": 194,
+      "gateway_charge": {
+        "outcome": "SETTLED",
+        "usage": {
+          "input_tokens": "157",
+          "output_tokens": "163"
+        },
+        "currency": "USD",
+        "customer_atoms": "121350000000000",
+        "supplier_cost_atoms": "809000000000000",
+        "supplier_currency": "CNY"
+      },
+      "visible_tokenizer_output": 194,
+      "provider_request_usage": null,
+      "provider_account_delta": {
+        "cost_cny": "0.0011660000000000",
+        "request_count": "1",
+        "output_tokens": "260",
+        "input_cache_miss_tokens": "126",
+        "input_cache_hit_tokens": "0"
+      }
+    }
+  },
+  "minimax": {
+    "before_headers": {
+      "recorded_hold_state": "UNKNOWN",
+      "provider_request_usage": null
+    },
+    "mid_output": {
+      "frame_count": 4,
+      "gateway_charge": {
+        "outcome": "SETTLED",
+        "usage": {
+          "input_tokens": "161",
+          "output_tokens": "87"
+        },
+        "currency": "CNY",
+        "customer_atoms": "509000000000000",
+        "supplier_cost_atoms": "509000000000000",
+        "supplier_currency": "CNY"
+      },
+      "visible_tokenizer_output": 126,
+      "provider_request_usage": null
+    }
+  }
+}

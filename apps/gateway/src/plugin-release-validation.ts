@@ -12,6 +12,7 @@ import type {
 import {
   extractUpstreamTaskId,
   invokeWasmProviderStreamEvent,
+  invokeTokenizer,
   isConversationalOperation,
   resolvePinnedProviderPlugin,
   verifyPluginIntegrity,
@@ -23,13 +24,10 @@ import type { Operation } from "@gateway/kernel";
 import { declaresProviderOperation } from "./upstream-payload.ts";
 import { previewProviderRequest } from "./provider-request-preview.ts";
 
-type PluginReleaseSample = {
-  request?: Record<string, unknown> | undefined;
-  response?: Record<string, unknown> | undefined;
-  event?: { name: string; data: string } | undefined;
-  text?: string | undefined;
-  webhook_reply?: Record<string, unknown> | undefined;
-};
+import type { z } from "zod";
+import type { pluginReleaseSchema } from "./internal-plugin-schemas.ts";
+
+type PluginReleaseSample = z.output<typeof pluginReleaseSchema>["samples"][string];
 
 function allowsStreamField(policy: RouteRecord["request_policy"]): boolean {
   const { allowed_parameters, blocked_parameters, parameter_ranges } = policy;
@@ -312,7 +310,47 @@ export async function validatePluginRelease(options: {
       if (!plugin || snapshot.revokedPlugins.has(id))
         throw invalid("Plugin revision is missing or revoked");
       if (plugin.capability === "PROVIDER") await validateProvider(null, id);
-      else await validateContent({ model_name: "fixture", operations: ["chat"] }, id);
+      else if (plugin.capability === "TOKENIZER") {
+        const revision = await getRevision(id, "TOKENIZER");
+        if (!revision.enabled) {
+          const samples = options.samples[id]?.tokenizer;
+          if (
+            !samples?.some((sample) => sample.scope === "completed") ||
+            !samples.some((sample) => sample.scope === "interrupted")
+          )
+            throw invalid("A draft tokenizer needs samples for completion and interruption");
+          const signal = AbortSignal.timeout(5000);
+          for (const {
+            scope,
+            request,
+            output_sequences,
+            chat_finish_reasons,
+            input_tokens,
+            output_tokens,
+          } of samples) {
+            const body: unknown = JSON.parse(request);
+            if (!body || typeof body !== "object" || Array.isArray(body))
+              throw invalid("Tokenizer sample request must be a JSON object");
+            const output = {
+              output_sequences,
+              ...(chat_finish_reasons ? { chat_finish_reasons } : {}),
+            };
+            for (const sampleInput of [{ request, ...output }, { request }, output]) {
+              const counts = await invokeTokenizer(
+                executor,
+                revision,
+                { scope, ...sampleInput },
+                { signingKey: signingPublicKeyPem, signal },
+              );
+              if (
+                ("request" in sampleInput && counts.input_tokens !== input_tokens) ||
+                ("output_sequences" in sampleInput && counts.output_tokens !== output_tokens)
+              )
+                throw invalid("Tokenizer sample does not match expected counts");
+            }
+          }
+        }
+      } else await validateContent({ model_name: "fixture", operations: ["chat"] }, id);
       changes.push({ before: { plugin_id: id, available: plugin.enabled }, after: target });
     }
   }

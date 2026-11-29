@@ -66,6 +66,8 @@ Gateway 数据面、控制面和独立 Worker 的生产 PostgreSQL 连接使用 
 
 Caddy 公网模板按 HTTP 方法转发 Gateway 的公开路径，包括音乐生成和视频创建、查询、取消。管理接口和指标路径保持在私网监听。已有 `caddy:2-alpine` Docker 镜像时，运行 `bun --no-env-file scripts/verify-gateway-ingress.ts`，通过临时 Caddy 和本地上游夹具核对 OpenAPI 公开路径的转发及私网路径的拒绝。 [Caddy 配置](../../infra/Caddyfile)
 
+HTTP/2 断开验收使用本地 Caddy 二进制及可新建数据库的 PostgreSQL。可用 `CADDY_BINARY` 指定二进制路径，运行 `bun --env-file=.env.local test apps/gateway/test/ingress/http2-cancellation.test.ts`。用例复用公网模板，仅替换回环地址与 TLS 证书。客户端通过 ALPN 协商 HTTP/2，收到首段正文后发送 `RST_STREAM CANCEL`，断言 Mock 上游在两秒内收到取消，并通过同一 HTTP/2 会话完成另一请求。关闭估算结算时，已取消的请求进入待对账，验收用 Mock 的结果释放测试预扣。
+
 视频任务查询和取消验证项目凭证与组织状态后，在读取任务之前先取得项目配额。正常查询、未找到的查询、已完成任务的查询以及取消操作使用同一个项目的 RPM、TPM 和并发额度，与推理共享配额。超限返回 `429`，共享配额不可用返回 `503`。跨项目请求在取得配额后仍返回 `404`。
 
 视频创建使用非流式响应，在派发前由 PostgreSQL 按账单账户串行预留一个名额，同时计入在途创建、已持久化的活跃任务和取消冷却中的任务。创建成功时，同一事务写入任务、账单和 Outbox 并消费预留。任务登记失败会撤回该事务，网关保留名额和待核账预扣。确定上游未执行时可以重试或归还名额。结果不明确时保留名额至到期，由 Worker 定期清理。部署新版前先执行账本迁移并应用角色授权，避免旧节点和新版节点同时处理视频创建。
@@ -148,6 +150,14 @@ macOS 原机升级队列后的复测需管理员授权；本次已完成上述 L
 `bun run test:production` 启动回环实验室。使用 PostgreSQL 17 的 `initdb`、`pg_ctl`、`pg_basebackup`、`pg_verifybackup`、`psql` 及 Redis 7.4 的 `redis-server`。依赖路径可用 `PG_TOOLS_DIRECTORY` 和 `DURABILITY_REDIS_SERVER` 指定。脚本使用生成的测试凭证和临时目录，不读取项目的 `.env.local` 或已部署服务。失败时保留隔离证据目录。
 
 PostgreSQL 计时从切断写入口起算，分别记录首笔充值、首笔推理结算、Worker 首次完成清扫的恢复时间。Redis 断开复制连接后继续记入一笔主节点确认的额度，再强杀主节点，由 Sentinel 提升副本。分别记录首次恢复共享配额与首笔成功推理结算。PITR 使用已准备并通过校验的本地基础备份，从模拟错误写入已提交后开始计时，至恢复实例通过守恒审计并接受新写入。远端下载、报障响应、真实写入口变更、跨域链路及实际数据量均应在生产拓扑中测量。
+
+每次切换同时演练两套独立 Gateway 实例的 12 条流式请求。客户端收到首段正文后，在写入口切断或 Redis 主节点被强杀时取消，向另一实例重放。恢复动作等到重放进入 HTTP 监听器且全部上游流已关闭才继续。逐笔验证原请求 ID、唯一上游派发、待对账状态、Worker 处理已知的 Mock 供应商凭证后唯一且精确的扣款，以及两轮结束时守恒、开放预扣和待对账预扣均归零。PostgreSQL 和 Redis 分别触发切换。
+
+### 真实渠道取消探针
+
+对已授权的测试渠道，在环境中设置 `GATEWAY_LIVE_ORIGIN` 和 `GATEWAY_LIVE_API_KEY`，从仓库根目录运行 `bun --no-env-file scripts/probe-live-cancellation.ts <模型别名>`。每个别名依次发起一次完整 Chat SSE 请求和一次首段正文后取消的请求。默认上限 192 输出 token，可在 32 到 512 间用 `GATEWAY_LIVE_MAX_TOKENS` 调整。需要查 Gateway 账本时，另设 `GATEWAY_LIVE_AUDIT_ORIGIN` 和只读审计角色的 `GATEWAY_LIVE_AUDIT_TOKEN`。
+
+探针记录 Gateway 请求 ID、流中的 completion ID、是否在终止前断开、可见用量，以及 Gateway 预扣和扣款结果。用这些 ID 对照供应商的逐笔执行与计费记录，分别核实停算和金额。取消端缺失尾帧用量时，供应商状态保留待核实。
 
 ## 2026-11-22 本机验收
 

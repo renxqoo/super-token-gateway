@@ -14,6 +14,12 @@ export type PluginRevocationRecord = {
   created_at: string;
 };
 
+type ChannelBinding = {
+  id: string;
+  provider_plugin_id: string | null;
+  config_revision: number;
+};
+
 function conflict(message: string): never {
   throw new DomainError("plugin_release_conflict", message);
 }
@@ -56,16 +62,18 @@ function orderedChanges(changes: PluginReleaseChange[]) {
   );
 }
 
-async function applyBindings(tx: SQL, changes: readonly PluginReleaseChange[]): Promise<void> {
+async function applyBindings(tx: SQL, changes: readonly PluginReleaseChange[]) {
+  const bindings: ChannelBinding[] = [];
   for (const { before, after } of changes) {
     if ("channel_id" in before && "channel_id" in after && before.channel_id === after.channel_id) {
-      const [row] = await tx`
+      const [row] = await tx<ChannelBinding[]>`
         UPDATE public.channels
         SET provider_plugin_id = ${after.provider_plugin_id}, config_revision = config_revision + 1, updated_at = now()
         WHERE id = ${before.channel_id} AND provider_plugin_id = ${before.provider_plugin_id}
-        RETURNING id
+        RETURNING id, provider_plugin_id, config_revision::float8 AS config_revision
       `;
       if (!row) conflict("Channel binding has changed");
+      bindings.push(row);
     } else if ("route_id" in before && "route_id" in after && before.route_id === after.route_id) {
       const [row] = await tx`
         UPDATE public.routes SET plugin_pipeline = ${JSON.stringify(after.plugin_pipeline)}::text::jsonb
@@ -84,6 +92,8 @@ async function applyBindings(tx: SQL, changes: readonly PluginReleaseChange[]): 
           UNION ALL
           SELECT 1 FROM public.routes r, jsonb_array_elements(r.plugin_pipeline) AS step
           WHERE r.enabled AND step->>'plugin_id' = ${after.plugin_id} AND step->>'enabled' IS DISTINCT FROM 'false'
+          UNION ALL
+          SELECT 1 FROM public.routes WHERE enabled AND adapter_overrides->'tokenizer'->>'plugin_id' = ${after.plugin_id}
           LIMIT 1
         `;
         if (inUse) conflict("Plugin revision is still bound. Publish new bindings first.");
@@ -97,6 +107,7 @@ async function applyBindings(tx: SQL, changes: readonly PluginReleaseChange[]): 
       conflict("Release target has changed");
     }
   }
+  return bindings;
 }
 
 export function createPluginReleaseRepository(db: SQL) {
@@ -108,6 +119,15 @@ export function createPluginReleaseRepository(db: SQL) {
   return {
     get: store.get,
     confirmations: store.confirmations,
+
+    async currentChannelBindings(changes: readonly PluginReleaseChange[]) {
+      const ids = changes.flatMap(({ after }) => ("channel_id" in after ? [after.channel_id] : []));
+      if (!ids.length) return [];
+      return db<ChannelBinding[]>`
+        SELECT id, provider_plugin_id, config_revision::float8 AS config_revision
+        FROM public.channels WHERE id = ANY(${ids}::uuid[]) ORDER BY id
+      `;
+    },
 
     revoke(
       pluginId: string,
@@ -164,12 +184,32 @@ export function createPluginReleaseRepository(db: SQL) {
           if (superseded) conflict("A later release has changed the binding");
         }
         const changes = orderedChanges(input.changes);
-        await lockReleaseRevisions(
-          tx,
-          changes.map(({ after }) => after),
+        const targets = changes.map(({ after }) => after);
+        const routeIds = targets.flatMap((target) =>
+          "route_id" in target ? [target.route_id] : [],
         );
-        await applyBindings(tx, changes);
-        return store.record(tx, input);
+        const channelIds = targets.flatMap((target) =>
+          "channel_id" in target ? [target.channel_id] : [],
+        );
+        if (routeIds.length) {
+          await tx`SELECT id FROM public.routes
+            WHERE id = ANY(${routeIds}::uuid[]) ORDER BY id FOR NO KEY UPDATE`;
+        }
+        if (channelIds.length) {
+          await tx`SELECT id FROM public.channels
+            WHERE id = ANY(${channelIds}::uuid[]) ORDER BY id FOR NO KEY UPDATE`;
+        }
+        await lockReleaseRevisions(tx, targets);
+        const bindings = await applyBindings(tx, changes);
+        const release = await store.record(tx, input);
+        if (bindings.length) {
+          await tx`
+            INSERT INTO public.outbox_events (event_id, kind, payload)
+            VALUES (gen_random_uuid(), 'catalog.channel_bindings_changed',
+              ${JSON.stringify({ bindings })}::text::jsonb)
+          `;
+        }
+        return release;
       });
     },
   };

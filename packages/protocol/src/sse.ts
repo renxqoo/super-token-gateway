@@ -1,4 +1,4 @@
-import { optionalObject } from "@gateway/contracts";
+import { GatewayError, optionalObject } from "@gateway/contracts";
 import type { Protocol } from "@gateway/kernel";
 import { stringifyExact } from "./json.ts";
 
@@ -95,17 +95,23 @@ export class SSEParser {
   feed(chunk: Uint8Array, flush = false): SSEEvent[] {
     const hadBuffered = this.buffer.length > 0;
     let decoded: string;
-    if (this.streamDecoder) {
-      decoded = this.streamDecoder.decode(chunk, { stream: !flush });
-    } else if (chunk.byteLength === 0) {
-      decoded = "";
-    } else if (flush || chunk[chunk.byteLength - 1]! < 0x80) {
-      decoded = (this.seenBytes ? SHARED_UTF8_DECODER_KEEP_BOM : SHARED_UTF8_DECODER).decode(chunk);
-      this.seenBytes = true;
-    } else {
-      this.streamDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: this.seenBytes });
-      this.seenBytes = true;
-      decoded = this.streamDecoder.decode(chunk, { stream: true });
+    try {
+      if (this.streamDecoder) {
+        decoded = this.streamDecoder.decode(chunk, { stream: !flush });
+      } else if (chunk.byteLength === 0) {
+        decoded = "";
+      } else if (flush || chunk[chunk.byteLength - 1]! < 0x80) {
+        decoded = (this.seenBytes ? SHARED_UTF8_DECODER_KEEP_BOM : SHARED_UTF8_DECODER).decode(
+          chunk,
+        );
+        this.seenBytes = true;
+      } else {
+        this.streamDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: this.seenBytes });
+        this.seenBytes = true;
+        decoded = this.streamDecoder.decode(chunk, { stream: true });
+      }
+    } catch {
+      throw new GatewayError(502, "invalid_upstream", "Invalid UTF-8 in upstream SSE");
     }
     const canSliceAscii =
       !hadBuffered && !this.streamDecoder && decoded.length === chunk.byteLength;
@@ -133,7 +139,8 @@ export class SSEParser {
       const line = buf.slice(start, i);
       start = hasCr && buf.charCodeAt(i) === 13 && buf.charCodeAt(i + 1) === 10 ? i + 2 : i + 1;
       this.eventSize += sliceAscii ? start - lineStart : Buffer.byteLength(line) + start - i;
-      if (this.eventSize > this.maxBytes) throw new Error("SSE event exceeds limit");
+      if (this.eventSize > this.maxBytes)
+        throw new GatewayError(502, "invalid_upstream", "SSE event exceeds limit");
       if (line !== "") {
         if (sliceAscii && this.eventLines.length === 0) singleLineStart = lineStart;
         else singleLineStart = -1;
@@ -179,7 +186,7 @@ export class SSEParser {
     this.buffer = start === 0 ? buf : start >= len ? "" : buf.slice(start);
     this.trailingBytes = this.buffer.length === 0 ? 0 : Buffer.byteLength(this.buffer);
     if (this.bufferedBytes > this.maxBytes) {
-      throw new Error("SSE event exceeds limit");
+      throw new GatewayError(502, "invalid_upstream", "SSE event exceeds limit");
     }
     return events;
   }

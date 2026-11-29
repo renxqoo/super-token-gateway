@@ -7,7 +7,6 @@ import { createPluginReleaseRepository, getApiKeySpend, resetApiKeySpend } from 
 import type {
   AdapterOverrides,
   ChannelKind,
-  ChargePolicy,
   PluginPipelineStep,
   PriceBasis,
   PriceSide,
@@ -15,7 +14,13 @@ import type {
   RoutingStrategy,
   SpendLimitWindow,
 } from "@gateway/ledger";
-import { builtinProviderRevisionId, resolveProviderPlugin } from "@gateway/plugin-engine";
+import {
+  builtinProviderRevisionId,
+  mergeOverridesForResolved,
+  resolvePinnedProviderPlugin,
+  resolveProviderPlugin,
+  upstreamProtocolFor,
+} from "@gateway/plugin-engine";
 import { parseClientJson } from "@gateway/protocol";
 import {
   createKey,
@@ -504,6 +509,44 @@ export function createInternalApi(deps: InternalApiDeps) {
   });
 
   jsonRoute("PUT", "/internal/v1/routes", "catalog", upsertRouteSchema, async (c, body) => {
+    const binding = body.adapter_overrides.tokenizer;
+    if (body.enabled && binding) {
+      const snap = deps.snapshot.get();
+      const plugin = snap.plugins.get(binding.plugin_id);
+      const channel = snap.channels.get(body.channel_id);
+      const provider = channel?.provider_plugin_id
+        ? resolvePinnedProviderPlugin(channel.provider_plugin_id, snap)
+        : null;
+      const profile = plugin?.manifest.tokenizer as { protocol?: unknown } | undefined;
+      const overrides =
+        provider &&
+        mergeOverridesForResolved(
+          provider,
+          body.upstream_model,
+          channel?.adapter_config,
+          body.adapter_overrides as AdapterOverrides,
+        );
+      if (
+        !provider ||
+        !profile ||
+        !body.operations.some(
+          (operation) =>
+            upstreamProtocolFor(
+              provider,
+              operation as Operation,
+              body.upstream_model,
+              true,
+              overrides?.path_override,
+              overrides?.query_params,
+            ) === profile.protocol,
+        )
+      ) {
+        throw new DomainError(
+          "invalid_plugin_binding",
+          "Route has no compatible tokenizer stream protocol",
+        );
+      }
+    }
     const rec = await deps.catalog.upsertRoute({
       ...(body.id ? { id: body.id } : {}),
       model_name: body.model_name,
@@ -550,5 +593,3 @@ export function createInternalApi(deps: InternalApiDeps) {
 
   return { app, requestBodies, routeRoles };
 }
-
-export type InternalChargePolicy = ChargePolicy;

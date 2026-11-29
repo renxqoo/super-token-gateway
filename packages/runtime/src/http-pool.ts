@@ -28,8 +28,6 @@ import {
 } from "./dial-scheduler.ts";
 import { markUpstream, type UpstreamTimingObserver } from "./transport-timing.ts";
 
-export type { CancelRegistrar, FastUpstreamResult };
-
 export interface PinnedRequestInit extends RequestInit {
   tls?: { serverName?: string; rejectUnauthorized: true };
   proxy?: false;
@@ -45,8 +43,6 @@ type PreparedExchange = {
   takeSlot(): (() => void) | undefined;
   release(): void;
 };
-
-export { UpstreamPreDispatchError };
 
 function toPlainHeaders(input: HeadersInit | undefined): Record<string, string> {
   const out: Record<string, string> = {};

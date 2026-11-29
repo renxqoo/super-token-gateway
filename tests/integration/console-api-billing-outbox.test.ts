@@ -11,6 +11,7 @@ import {
 } from "./console-billing-fixture.ts";
 import { registerBillingFixture } from "./console-billing-fixture.ts";
 import { registerAlertCases } from "./console-billing-alert-cases.ts";
+import { registerOutboxPropertyCases } from "./console-outbox-cases.ts";
 import { registerVideoTaskCases } from "./console-video-task-cases.ts";
 
 const monitorWidth = 60_000;
@@ -266,6 +267,8 @@ test("marketplace pricing hides unsynced overrides, resolves raw Gateway exact p
   });
   expect(videoRes.status).toBe(200);
 
+  const videoRequestId = videoRes.headers.get("x-request-id");
+  expect(videoRequestId).toBeTruthy();
   const clientCharges = await h.clientApi<{ items: Record<string, unknown>[] }>(
     "GET",
     `/api/v1/billing-accounts/${usdBillingAccountId}/charges`,
@@ -279,6 +282,60 @@ test("marketplace pricing hides unsynced overrides, resolves raw Gateway exact p
     expect(ch.channel_id).toBeUndefined();
   }
 
+  const clientCharge = clientCharges.data.items.find(
+    (charge) => charge.request_id === videoRequestId,
+  );
+  expect(clientCharge).toMatchObject({
+    request_id: videoRequestId,
+    billing_account_id: usdBillingAccountId,
+    api_key_id: videoKeyRes.data.id,
+    customer_atoms: "5000",
+    customer_decimal: "0.000000000000005000",
+  });
+  const priceId = clientCharge?.billing_price_id;
+  expect(typeof priceId).toBe("string");
+
+  await h.gwDb`
+    UPDATE public.billing_charges SET billing_price_id = NULL WHERE request_id = ${videoRequestId}::uuid
+  `;
+  try {
+    const [customer, admin] = await Promise.all([
+      h.clientApi<typeof clientCharges.data>(
+        "GET",
+        `/api/v1/billing-accounts/${usdBillingAccountId}/charges`,
+        customerAccess,
+      ),
+      h.adminApi<{ charge: Record<string, unknown>; entries: Record<string, unknown>[] }>(
+        "GET",
+        `/admin/v1/finance/requests/${videoRequestId}`,
+        adminAccess,
+      ),
+    ]);
+    expect(customer.status).toBe(200);
+    expect(admin.status).toBe(200);
+    const customerCharge = customer.data.items.find(
+      (charge) => charge.request_id === videoRequestId,
+    );
+    for (const charge of [customerCharge, admin.data.charge]) {
+      expect(charge).toMatchObject({
+        billing_account_id: usdBillingAccountId,
+        request_id: videoRequestId,
+        customer_atoms: "5000",
+      });
+      expect(charge).not.toHaveProperty("billing_price_id");
+    }
+    expect(
+      admin.data.entries.some(
+        (entry) => entry.request_id === videoRequestId && typeof entry.journal_id === "string",
+      ),
+    ).toBe(true);
+  } finally {
+    await h.gwDb`
+      UPDATE public.billing_charges SET billing_price_id = ${priceId as string}::uuid
+      WHERE request_id = ${videoRequestId}::uuid
+    `;
+  }
+
   const clientTasks = await h.clientApi<{ items: Record<string, unknown>[] }>(
     "GET",
     `/api/v1/billing-accounts/${usdBillingAccountId}/tasks`,
@@ -286,9 +343,44 @@ test("marketplace pricing hides unsynced overrides, resolves raw Gateway exact p
   );
   expect(clientTasks.status).toBe(200);
   expect(clientTasks.data.items.length).toBeGreaterThanOrEqual(1);
-  for (const t of clientTasks.data.items) {
-    expect(t.channel_id).toBeUndefined();
-    expect(t.provider_task_id).toBeUndefined();
+  expect(clientTasks.data.items.find((task) => task.request_id === videoRequestId)).toMatchObject({
+    request_id: videoRequestId,
+    billing_account_id: usdBillingAccountId,
+    api_key_id: videoKeyRes.data.id,
+    model: "bill-video",
+    user_cancelled: false,
+  });
+  for (const task of clientTasks.data.items) {
+    expect(task).not.toHaveProperty("channel_id");
+    expect(task).not.toHaveProperty("provider_task_id");
+    expect(task).not.toHaveProperty("upstream_task_id");
+    expect(task).not.toHaveProperty("provider_plugin_id");
+  }
+
+  const [storedTask] = await h.gwDb`
+    SELECT result_json::text AS result FROM public.async_tasks WHERE request_id = ${videoRequestId}::uuid
+  `;
+  expect(storedTask).toBeDefined();
+  await h.gwDb`
+    UPDATE public.async_tasks SET result_json = 'null'::jsonb WHERE request_id = ${videoRequestId}::uuid
+  `;
+  try {
+    const restoredTasks = await h.clientApi<typeof clientTasks.data>(
+      "GET",
+      `/api/v1/billing-accounts/${usdBillingAccountId}/tasks`,
+      customerAccess,
+    );
+    expect(restoredTasks.status).toBe(200);
+    expect(
+      restoredTasks.data.items.find((task) => task.request_id === videoRequestId),
+    ).toMatchObject({
+      result_json: {},
+    });
+  } finally {
+    await h.gwDb`
+      UPDATE public.async_tasks SET result_json = ${storedTask!.result}::jsonb
+      WHERE request_id = ${videoRequestId}::uuid
+    `;
   }
 
   const conservationOk = await h.adminApi<{ ok: boolean }>(
@@ -555,6 +647,7 @@ test("outbox push/pull, concurrent replay idempotency, refunds/adjustments, usag
   expect(cooldownRun).toBe(0);
 });
 
+registerOutboxPropertyCases();
 registerAlertCases();
 registerVideoTaskCases();
 

@@ -119,6 +119,11 @@ export async function dispatchInferenceAttempt(
   let fastResult: FastUpstreamResult;
   let prepared: Awaited<ReturnType<typeof prepareUpstreamRequest>>;
   let transportStarted = false;
+  let receivedResponseHeaders = false;
+  const releaseCustomerBeforeHeaders =
+    isStream &&
+    isConversationalOperation(operation) &&
+    deps.config.streamEstimatedSettlement !== false;
   try {
     pluginSignal.throwIfAborted();
     if (resources.interrupted(true)) throw resources.admissionError(resources.quotaLost(true));
@@ -224,6 +229,11 @@ export async function dispatchInferenceAttempt(
         }
         timingObserver?.(phase, at);
       };
+    } else if (releaseCustomerBeforeHeaders) {
+      upstreamRequest.onTiming = (phase, at) => {
+        if (phase === "response_headers") receivedResponseHeaders = true;
+        timingObserver?.(phase, at);
+      };
     } else if (timingObserver) {
       upstreamRequest.onTiming = timingObserver;
     }
@@ -260,8 +270,19 @@ export async function dispatchInferenceAttempt(
     if (resources.interrupted(true)) {
       releaseProbe();
       releaseBackups();
+      const releaseCustomer =
+        transportStarted &&
+        !isPreDispatch &&
+        releaseCustomerBeforeHeaders &&
+        !receivedResponseHeaders &&
+        request.c.req.raw.signal.aborted &&
+        !resources.serverInterrupted(true);
       await accounting.finalizeHold(
-        isPreDispatch && !accounting.unknownAttempt ? "release" : "unknown",
+        isPreDispatch && !accounting.unknownAttempt
+          ? "release"
+          : releaseCustomer
+            ? "release_customer"
+            : "unknown",
       );
       throw resources.admissionError(quotaLost);
     }

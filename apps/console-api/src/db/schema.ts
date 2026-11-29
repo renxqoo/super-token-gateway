@@ -196,6 +196,9 @@ export const channels = pgTable("channels", {
   name: text("name").notNull(),
   kind: text("kind").notNull(),
   providerPluginId: uuid("provider_plugin_id"),
+  providerBindingRevision: bigint("provider_binding_revision", { mode: "number" })
+    .notNull()
+    .default(0),
   baseUrl: text("base_url").notNull(),
   keyHint: text("key_hint").notNull().default(""),
   secretSyncPending: boolean("secret_sync_pending").notNull().default(false),

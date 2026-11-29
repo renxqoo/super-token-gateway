@@ -1,6 +1,6 @@
 import { GatewayError } from "@gateway/contracts";
 import type { Operation } from "@gateway/kernel";
-import { fastUuid, ProxyRuntimeState } from "./proxy-state.ts";
+import { fastUuid } from "./proxy-state.ts";
 import { parseOrCreateTrace } from "./observability.ts";
 import type {
   InferenceContext,
@@ -14,18 +14,6 @@ import { createInferenceAccounting } from "./inference/accounting.ts";
 import { admitInferenceRequest } from "./inference/request.ts";
 import { routeInference } from "./inference/route-attempts.ts";
 
-const fallbackStates = new WeakMap<ProxyDependencies, ProxyRuntimeState>();
-
-function getProxyState(deps: ProxyDependencies): ProxyRuntimeState {
-  if (deps.state) return deps.state;
-  let state = fallbackStates.get(deps);
-  if (!state) {
-    state = new ProxyRuntimeState();
-    fallbackStates.set(deps, state);
-  }
-  return state;
-}
-
 export async function handleInferenceRequest(
   c: InferenceContext,
   deps: ProxyDependencies,
@@ -34,7 +22,7 @@ export async function handleInferenceRequest(
   peerAddress?: string | (() => string | undefined),
   handoff?: InferenceFastHandoff,
 ): Promise<Response> {
-  const state = getProxyState(deps);
+  const state = deps.state;
   const requestId = fastUuid();
   const trace = parseOrCreateTrace(c.req.raw.headers.get("traceparent") ?? undefined);
   const requestStart = performance.now();

@@ -12,7 +12,11 @@ import {
   nonNegativeAtomsSchema,
   multiplierIntSchema,
 } from "./internal-request.ts";
-import { providerNameSchema, adapterOverridesSchema } from "./internal-provider-schemas.ts";
+import {
+  providerNameSchema,
+  adapterOverridesSchema,
+  routeAdapterOverridesSchema,
+} from "./internal-provider-schemas.ts";
 import { pricingSpecSchema } from "./internal-pricing-schemas.ts";
 
 const sourceRevisionSchema = z.number().int().min(1).max(2_147_483_647).optional();
@@ -191,7 +195,7 @@ export const upsertRouteSchema = z
     billing_price_id: z.uuid(),
     cost_version_id: z.uuid(),
     request_policy: requestPolicySchema.default({}),
-    adapter_overrides: adapterOverridesSchema.default({}),
+    adapter_overrides: routeAdapterOverridesSchema.default({}),
     plugin_pipeline: z.array(pluginStepSchema).max(20).optional(),
     retry_policy: retryPolicySchema.default({}),
     enabled: z.boolean().default(true),

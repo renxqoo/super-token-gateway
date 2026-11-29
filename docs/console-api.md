@@ -43,6 +43,8 @@ Console 创建和轮换计费账户的 API Key 时，Gateway 签发 `sk_` 加 43
 
 变更已有渠道的上游来源时，请在同一次管理请求中提供用于新目标的 `api_key`。目录配置变更保留同来源的现有凭据。供应商修订绑定继续通过独立的安全发布流程管理。
 
+渠道列表读取 Console 已提交的绑定和对应渠道版本。正常发布响应即时更新投影，发布响应丢失及存量迁移通过 Outbox 投影补齐。关闭周期拉取时，管理列表仍可获取 Gateway 当前绑定，通过同一版本投影写入后读取。
+
 Outbox 推送成功时返回 `ok`、`received` 和 `ingested`，告警结果随后写入告警记录。`CONSOLE_ALERT_EVALUATION_INTERVAL_MS` 控制评估周期，`CONSOLE_ALERT_DELIVERY_INTERVAL_MS` 控制 Webhook 投递周期。关闭 Webhook 投递时，后台仍默认每 5 秒评估一次。
 
 平台可按渠道启用上游用量监控。策略配置、运维告警和人工处置接口见 [ADR 0014](decisions/0014-upstream-usage-monitoring.md#配置和发布)。

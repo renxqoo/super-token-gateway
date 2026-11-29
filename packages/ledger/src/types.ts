@@ -47,7 +47,7 @@ export type ChannelKind = string;
 
 export type ChargePolicy = "CHARGE_CUSTOMER" | "PLATFORM_ABSORB";
 
-export type PluginCapability = "CONTENT" | "PROVIDER";
+export type PluginCapability = "CONTENT" | "PROVIDER" | "TOKENIZER";
 
 export type PluginKind = "WASM" | "WEBHOOK" | "DECLARATIVE";
 

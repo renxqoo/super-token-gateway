@@ -42,6 +42,7 @@ export async function releaseHoldInTx(
   tx: SQL,
   requestId: string,
   scope: "ALL" | "CUSTOMER" = "ALL",
+  providerRequestIds?: ReadonlyMap<string, string>,
 ): Promise<HoldRelease> {
   let detachment: HoldRelease["detachment"];
   const nowMs = Date.now();
@@ -159,7 +160,14 @@ export async function releaseHoldInTx(
   for (const c of cells) cellsByKey.set(cellKey(c.account_id, c.currency, c.cell), c);
   const updatedSup = supHolds.map((sh) => {
     if (sh.state === "HELD" || sh.state === "UNKNOWN") {
-      if (scope === "CUSTOMER") return { ...sh, state: "UNKNOWN" as const };
+      if (scope === "CUSTOMER") {
+        const providerRequestId = sh.provider_request_id ?? providerRequestIds?.get(sh.attempt_id);
+        return {
+          ...sh,
+          ...(providerRequestId ? { provider_request_id: providerRequestId } : {}),
+          state: "UNKNOWN" as const,
+        };
+      }
       const c = cellsByKey.get(cellKey(sh.account_id, sh.currency, sh.cell));
       if (c) {
         c.reserved_atoms -= BigInt(sh.held_atoms);
@@ -177,7 +185,10 @@ export async function releaseHoldInTx(
   await insertJournalLines(tx, journals);
   await tx`
           UPDATE public.billing_holds
-          SET state = 'RELEASED', supplier_holds = ${updatedSup}::jsonb, closed_at = now()
+          SET state = 'RELEASED', supplier_holds = ${updatedSup}::jsonb, closed_at = now(),
+            reconciliation_started_at = CASE
+              WHEN ${scope === "CUSTOMER"} AND ${updatedSup.some(({ state }) => state === "UNKNOWN")}
+              THEN COALESCE(reconciliation_started_at, now()) ELSE reconciliation_started_at END
           WHERE request_id = ${requestId}
         `;
   return { released: true, ...(detachment ? { detachment } : {}) };
@@ -246,9 +257,13 @@ export function createHoldTransitions(
       await Promise.all([fastSwitchQueue.drain(), unknownSwitchQueue.drain()]);
     },
 
-    async releaseHold(requestId: string): Promise<boolean> {
+    async releaseHold(
+      requestId: string,
+      scope: "ALL" | "CUSTOMER" = "ALL",
+      providerRequestIds?: ReadonlyMap<string, string>,
+    ): Promise<boolean> {
       const result = await withPgConcurrencyRetry(() =>
-        db.begin((tx) => releaseHoldInTx(tx, requestId)),
+        db.begin((tx) => releaseHoldInTx(tx, requestId, scope, providerRequestIds)),
       );
       if (result.released) {
         notifyHoldRelease(leases.notifyDetachedLocal, requestId, result);

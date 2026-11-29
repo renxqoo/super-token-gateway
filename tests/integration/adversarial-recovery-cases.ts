@@ -337,7 +337,10 @@ export function registerRecoveryCases() {
   test("symptom: client disconnects before the upstream answers -> hold becomes UNKNOWN within 2.5s, nothing charged, ops RELEASE restores the wallet exactly", async () => {
     const mock = createMockApp("adv-ctrl");
     const mockServer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: mock.app.fetch });
-    const runtime = createGatewayRuntime({ config: makeConfig(), db });
+    const runtime = createGatewayRuntime({
+      config: makeConfig({ streamEstimatedSettlement: false }),
+      db,
+    });
     try {
       await runtime.start();
       const { billingAccountId, key, channel, customer, supplier, call } = await seed(

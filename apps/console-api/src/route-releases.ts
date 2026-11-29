@@ -406,7 +406,7 @@ export function createConsoleRouteReleases(orm: ConsoleDrizzle, gateway: Gateway
         .where(
           and(
             eq(routeReleaseRequests.state, "PENDING"),
-            lte(routeReleaseRequests.nextAttemptAt, new Date()),
+            lte(routeReleaseRequests.nextAttemptAt, sql`now()`),
           ),
         )
         .orderBy(asc(routeReleaseRequests.nextAttemptAt), asc(routeReleaseRequests.id))
@@ -422,7 +422,7 @@ export function createConsoleRouteReleases(orm: ConsoleDrizzle, gateway: Gateway
             and(
               eq(routeReleaseRequests.id, row.id),
               eq(routeReleaseRequests.state, "PENDING"),
-              lte(routeReleaseRequests.nextAttemptAt, new Date()),
+              lte(routeReleaseRequests.nextAttemptAt, sql`now()`),
             ),
           )
           .returning({ id: routeReleaseRequests.id });

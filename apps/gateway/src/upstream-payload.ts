@@ -1,6 +1,8 @@
 import type { Operation, Protocol, Usage } from "@gateway/kernel";
 import type { DeclarativeProviderConfig, UsageAliasRule, UsageDialect } from "@gateway/ledger";
+import { GatewayError } from "@gateway/contracts";
 import {
+  mergeUsageSources,
   mergeUsageWithAliases,
   isConversationalOperation,
   type MergedProviderOverrides,
@@ -37,22 +39,110 @@ export function joinBase(baseUrl: string, path: string): URL {
   return new URL(`${base}${path}`);
 }
 
+export type StreamAliasedUsage = {
+  usage: Usage | undefined;
+  lastOutput: string | undefined;
+  finalOutputUsage: boolean;
+  latestFinalOutput: { source: "native" | "alias" | "both"; count: string } | undefined;
+  inlineChatOutputUsage: boolean;
+  finalInputUsage: boolean;
+};
+
 export function mergeStreamUsageAliases(
-  previous: Usage | undefined,
+  previous: StreamAliasedUsage | undefined,
   event: Record<string, unknown>,
   rules: readonly UsageAliasRule[],
-  outputUsageBoundary: "replace" | "ignore" | undefined,
-): Usage | undefined {
-  if (outputUsageBoundary === "replace" && previous) {
-    delete previous.output_tokens;
-    delete previous.reasoning_tokens;
+  frame: {
+    outputUsageBoundary?: "replace" | "ignore";
+    finalUsageFrame?: true;
+    inlineChatUsageFrame?: true;
+  },
+  nativeFinalOutput: string | undefined,
+): StreamAliasedUsage | undefined {
+  const reported = mergeUsageWithAliases(undefined, event, rules);
+  if (!reported && !previous && nativeFinalOutput === undefined) return undefined;
+  const priorUsage = previous?.usage;
+  const boundary = frame.outputUsageBoundary;
+  if (boundary === "replace" && priorUsage) {
+    delete priorUsage.output_tokens;
+    delete priorUsage.reasoning_tokens;
   }
-  const usage = mergeUsageWithAliases(previous, event, rules) ?? previous;
-  if (outputUsageBoundary === "ignore" && usage) {
+  const output = boundary === "ignore" ? undefined : reported?.output_tokens;
+  if (
+    reported?.input_tokens === "0" &&
+    (reported.cached_input_tokens ?? priorUsage?.cached_input_tokens ?? "0") === "0" &&
+    !frame.finalUsageFrame &&
+    !frame.inlineChatUsageFrame
+  )
+    delete reported.input_tokens;
+  if (
+    frame.finalUsageFrame &&
+    priorUsage?.input_tokens === "0" &&
+    (reported?.cached_input_tokens ?? priorUsage.cached_input_tokens ?? "0") === "0" &&
+    !previous?.finalInputUsage &&
+    reported?.input_tokens === undefined
+  )
+    delete priorUsage.input_tokens;
+  const lastOutput = previous?.lastOutput;
+  if (output !== undefined && lastOutput !== undefined && BigInt(output) < BigInt(lastOutput))
+    throw new GatewayError(
+      502,
+      "usage_alias_conflict",
+      "Provider cumulative alias output usage regressed",
+    );
+  if (output !== undefined && priorUsage) delete priorUsage.output_tokens;
+  const aliasFinalOutput = frame.finalUsageFrame ? output : undefined;
+  if (
+    nativeFinalOutput !== undefined &&
+    aliasFinalOutput !== undefined &&
+    nativeFinalOutput !== aliasFinalOutput
+  ) {
+    throw new GatewayError(502, "usage_alias_conflict", "Provider final output counts disagree");
+  }
+  const count = nativeFinalOutput ?? aliasFinalOutput;
+  const last = previous?.latestFinalOutput;
+  let latestFinalOutput = boundary === undefined ? last : undefined;
+  if (count !== undefined) {
+    const source =
+      nativeFinalOutput === undefined
+        ? "alias"
+        : aliasFinalOutput === undefined
+          ? "native"
+          : "both";
+    if (
+      last &&
+      (source !== "native" || last.source !== "native") &&
+      BigInt(count) < BigInt(last.count)
+    ) {
+      throw new GatewayError(
+        502,
+        "usage_alias_conflict",
+        "Provider cumulative final output regressed",
+      );
+    }
+    latestFinalOutput = { source, count };
+  }
+  const usage = mergeUsageSources(priorUsage, reported);
+  if (boundary === "ignore" && usage) {
     delete usage.output_tokens;
     delete usage.reasoning_tokens;
   }
-  return usage;
+  return {
+    usage,
+    lastOutput: output ?? lastOutput,
+    latestFinalOutput,
+    finalOutputUsage: Boolean(
+      (frame.finalUsageFrame && output !== undefined) ||
+      (boundary === undefined && previous?.finalOutputUsage),
+    ),
+    inlineChatOutputUsage: Boolean(
+      (frame.inlineChatUsageFrame && output !== undefined) ||
+      (boundary === undefined && previous?.inlineChatOutputUsage),
+    ),
+    finalInputUsage: Boolean(
+      previous?.finalInputUsage || (frame.finalUsageFrame && reported?.input_tokens !== undefined),
+    ),
+  };
 }
 
 export type PreparedUpstreamRequest = {

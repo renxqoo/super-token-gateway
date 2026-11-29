@@ -1,6 +1,7 @@
 import { expect } from "bun:test";
 import type { RequestPolicy } from "@gateway/contracts";
 import type { Protocol } from "@gateway/kernel";
+import type { AdapterOverrides } from "@gateway/ledger";
 import { createGatewayRuntime, type GatewayConfig } from "@gateway/gateway";
 import { createMockApp, type Scenario } from "../../apps/mock-providers/src/app.ts";
 import { makeConfig, db, internalCall } from "./gateway-fixture.ts";
@@ -12,6 +13,11 @@ type FixtureRoute = {
   priority?: number;
   attemptTimeoutMs?: number;
   requestPolicy?: RequestPolicy;
+  adapterOverrides?: AdapterOverrides;
+  respond?: (
+    request: Request,
+    body: Record<string, unknown>,
+  ) => Response | undefined | Promise<Response | undefined>;
 };
 
 type BuiltinProviderFixture = {
@@ -20,6 +26,11 @@ type BuiltinProviderFixture = {
   requests: { path: string; body: Record<string, unknown> }[];
   key: string;
   providers: string[];
+  addKey: (restrictions: {
+    models?: string[];
+    operations?: Protocol[];
+    allowed_cidrs?: string[];
+  }) => Promise<string>;
   addModel: (
     model: string,
     routes: readonly FixtureRoute[],
@@ -30,23 +41,35 @@ type BuiltinProviderFixture = {
 export async function withBuiltinProviderFixture(
   run: (fixture: BuiltinProviderFixture) => Promise<void>,
   config?: Partial<GatewayConfig>,
+  tokenizerWasmExecutor?: Parameters<typeof createGatewayRuntime>[0]["tokenizerWasmExecutor"],
 ) {
   const requests: BuiltinProviderFixture["requests"] = [];
+  const responders = new Map<string, NonNullable<FixtureRoute["respond"]>>();
   const upstream = createMockApp("builtin-matrix");
   const listener = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch: async (request) => {
       if (request.method === "POST") {
-        requests.push({
-          path: new URL(request.url).pathname,
-          body: (await request.clone().json()) as Record<string, unknown>,
-        });
+        const path = new URL(request.url).pathname;
+        const body = (await request.clone().json()) as Record<string, unknown>;
+        requests.push({ path, body });
+        const model =
+          typeof body.model === "string" ? body.model : path.match(/\/models\/([^/:]+)/)?.[1];
+        const respond = model && responders.get(model);
+        if (respond) {
+          const response = await respond(request, body);
+          if (response) return response;
+        }
       }
       return upstream.app.fetch(request);
     },
   });
-  const runtime = createGatewayRuntime({ config: makeConfig(config), db });
+  const runtime = createGatewayRuntime({
+    config: makeConfig(config),
+    db,
+    ...(tokenizerWasmExecutor === undefined ? {} : { tokenizerWasmExecutor }),
+  });
   const paths: Record<string, string> = {
     openai: "/openai",
     openai_compatible: "/openai-compatible",
@@ -88,10 +111,15 @@ export async function withBuiltinProviderFixture(
       name: fixtureName,
       currency: "USD",
     });
-    const key = await put("/internal/v1/api-keys", {
-      billing_account_id: billingAccount.id,
-      name: "fixture",
-    });
+    const addKey: BuiltinProviderFixture["addKey"] = async (restrictions) => {
+      const key = await put("/internal/v1/api-keys", {
+        billing_account_id: billingAccount.id,
+        name: "fixture",
+        ...restrictions,
+      });
+      return String(key.key);
+    };
+    const key = await addKey({});
     const account = await put("/internal/v1/upstream-accounts", { name: fixtureName });
     await runtime.ledger.creditWallet({
       billing_account_id: String(billingAccount.id),
@@ -136,6 +164,7 @@ export async function withBuiltinProviderFixture(
         const path = paths[route.provider];
         if (path === undefined) throw new Error(`Missing mock provider path for ${route.provider}`);
         upstream.scenarios.set(route.upstreamModel, route.scenario);
+        if (route.respond) responders.set(route.upstreamModel, route.respond);
         const channel = await put("/internal/v1/channels", {
           account_id: account.id,
           name: `${model}-${index}`,
@@ -149,6 +178,7 @@ export async function withBuiltinProviderFixture(
           channel_id: channel.id,
           operations,
           priority: route.priority ?? 10,
+          ...(route.adapterOverrides ? { adapter_overrides: route.adapterOverrides } : {}),
           ...(route.requestPolicy ? { request_policy: route.requestPolicy } : {}),
           ...(route.attemptTimeoutMs !== undefined
             ? { retry_policy: { attempt_timeout_ms: route.attemptTimeoutMs } }
@@ -162,7 +192,8 @@ export async function withBuiltinProviderFixture(
       runtime,
       requests,
       providers: Object.keys(paths),
-      key: String(key.key),
+      key,
+      addKey,
       addModel,
       requestCount: () => upstream.stats.requests,
     });

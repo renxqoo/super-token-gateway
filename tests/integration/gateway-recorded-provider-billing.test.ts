@@ -1,0 +1,387 @@
+import { expect, test } from "bun:test";
+import { createGatewayRuntime } from "@gateway/gateway";
+import type { Pricing } from "@gateway/kernel";
+import { SSEParser } from "@gateway/protocol";
+import cancellations from "../fixtures/provider-billing/cancellations.json";
+import conversations from "../fixtures/provider-billing/conversations.json";
+import { waitFor } from "./adversarial-billing-fixture.ts";
+import {
+  db,
+  internalCall,
+  makeConfig,
+  publishPlugins,
+  registerGatewayFixture,
+} from "./gateway-fixture.ts";
+
+registerGatewayFixture();
+
+const cases = [
+  {
+    provider: "deepseek",
+    customerCurrency: "USD",
+    uncached: "126",
+    cached: "0",
+    output: "422",
+    reasoning: "102",
+    customerAtoms: "272100000000000",
+    supplierAtoms: "1814000000000000",
+  },
+  {
+    provider: "minimax",
+    customerCurrency: "CNY",
+    uncached: "42",
+    cached: "256",
+    output: "371",
+    reasoning: "49",
+    customerAtoms: "1551600000000000",
+    supplierAtoms: "1551600000000000",
+  },
+] as const;
+
+type BillingCase = (typeof cases)[number];
+type Scenario = "complete" | "before_headers" | "mid_output";
+
+async function withRecordedProvider(
+  expected: BillingCase,
+  scenario: Scenario,
+  respond: (request: Request) => Response | Promise<Response>,
+  run: (options: {
+    runtime: ReturnType<typeof createGatewayRuntime>;
+    key: string;
+    publicModel: string;
+    requests: { path: string; body: unknown }[];
+  }) => Promise<void>,
+) {
+  const fixture = conversations[expected.provider];
+  const requests: { path: string; body: unknown }[] = [];
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      requests.push({ path: new URL(request.url).pathname, body: await request.json() });
+      return respond(request);
+    },
+  });
+  const runtime = createGatewayRuntime({
+    config: makeConfig({ streamEstimatedSettlement: scenario !== "complete" }),
+    db,
+  });
+  try {
+    await runtime.start();
+    const put = async (path: string, body: object) => {
+      const result = await internalCall(runtime.internalApp, "PUT", "/internal/v1/" + path, body);
+      expect(result.status, JSON.stringify(result.data.error)).toBe(200);
+      return result.data;
+    };
+    const profile = "recorded-" + expected.provider + "-" + scenario;
+    const plugin = await put("plugins", {
+      name: profile,
+      version: "1.0.0",
+      capability: "PROVIDER",
+      kind: "DECLARATIVE",
+      provider_config: {
+        base_dialect: "openai_chat",
+        usage_dialect: "openai",
+        stream_framing: "sse",
+        auth: { scheme: "bearer" },
+        include_stream_usage_option: true,
+        endpoints: { chat: { path: fixture.path } },
+        ...(expected.provider === "deepseek"
+          ? {
+              reasoning_field: "reasoning_content",
+              request_transforms: [
+                {
+                  op: "rename",
+                  from: "max_completion_tokens",
+                  to: "max_tokens",
+                  overwrite: false,
+                },
+                { op: "drop", path: "max_completion_tokens" },
+              ],
+              usage_aliases: [
+                { target: "cached_input_tokens", source_path: "usage.prompt_cache_hit_tokens" },
+              ],
+            }
+          : {}),
+      },
+    });
+    await publishPlugins(runtime, [[plugin.id]]);
+    const account = await put("billing-accounts", {
+      name: profile,
+      currency: expected.customerCurrency,
+    });
+    const supplier = await put("upstream-accounts", { name: profile });
+    const balance = "10000000000000000000";
+    await runtime.ledger.creditWallet({
+      billing_account_id: String(account.id),
+      currency: expected.customerCurrency,
+      amount_atoms: balance,
+      external_ref: profile,
+      kind: "CASH",
+    });
+    await runtime.ledger.rechargeSupplier({
+      account_id: String(supplier.id),
+      currency: "CNY",
+      amount_atoms: balance,
+      external_ref: profile,
+    });
+    const prices = await Promise.all(
+      (
+        [
+          ["CUSTOMER", expected.customerCurrency, fixture.customer_rates],
+          ["SUPPLIER", "CNY", fixture.supplier_rates],
+        ] as const
+      ).map(([side, currency, rates]) =>
+        runtime.catalog.createPriceVersion({
+          side,
+          currency,
+          rates: rates satisfies Pricing["rates"],
+          ceilings: { input_tokens: "1000", cached_input_tokens: "1000", output_tokens: "512" },
+        }),
+      ),
+    );
+    const channel = await put("channels", {
+      account_id: supplier.id,
+      name: profile,
+      kind: profile,
+      base_url: upstream.url.origin,
+      api_key: "fixture-provider-key",
+    });
+    const publicModel =
+      scenario === "complete" ? fixture.request.model : fixture.request.model + "-" + scenario;
+    await put("models", {
+      name: publicModel,
+      operations: ["chat"],
+      max_output_tokens: 512,
+    });
+    await put("routes", {
+      channel_id: channel.id,
+      model_name: publicModel,
+      upstream_model: fixture.upstream_request.model,
+      operations: ["chat"],
+      billing_price_id: prices[0]!.id,
+      cost_version_id: prices[1]!.id,
+    });
+    const { key } = await put("api-keys", { name: profile, billing_account_id: account.id });
+    await run({ runtime, key: String(key), publicModel, requests });
+    expect(requests).toEqual([
+      {
+        path: fixture.path,
+        body: { ...fixture.upstream_request, messages: conversations.messages },
+      },
+    ]);
+  } finally {
+    await upstream.stop(true);
+    await runtime.close();
+  }
+}
+
+function requestInit(
+  expected: BillingCase,
+  key: string,
+  publicModel: string,
+  idempotencyKey: string,
+  signal?: AbortSignal,
+): RequestInit {
+  return {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + key,
+      "content-type": "application/json",
+      "idempotency-key": idempotencyKey,
+    },
+    body: JSON.stringify({
+      ...conversations[expected.provider].request,
+      model: publicModel,
+      messages: conversations.messages,
+    }),
+    ...(signal ? { signal } : {}),
+  };
+}
+
+async function readCapture(provider: BillingCase["provider"], suffix = "") {
+  return Bun.file(
+    new URL(`../fixtures/provider-billing/${provider}${suffix}.sse`, import.meta.url),
+  ).bytes();
+}
+
+for (const expected of cases) {
+  test(`replays the full ${expected.provider} conversation and settles its recorded usage`, async () => {
+    const wire = await readCapture(expected.provider);
+    await withRecordedProvider(
+      expected,
+      "complete",
+      () => new Response(wire as BodyInit, { headers: { "content-type": "text/event-stream" } }),
+      async ({ runtime, key, publicModel }) => {
+        const res = await runtime.fetchPublic(
+          new Request(
+            "http://gateway.test/v1/chat/completions",
+            requestInit(expected, key, publicModel, crypto.randomUUID()),
+          ),
+        );
+        const reply = await res.text();
+        expect(res.status, reply.slice(0, 512)).toBe(200);
+        expect(new SSEParser().feed(new TextEncoder().encode(reply), true)).toEqual(
+          new SSEParser().feed(wire, true),
+        );
+        const bill = await runtime.queries.getRequestBilling(res.headers.get("x-request-id")!);
+        expect(bill).toMatchObject({
+          hold: { state: "SETTLED" },
+          charge: {
+            outcome: "SETTLED",
+            currency: expected.customerCurrency,
+            supplierCurrency: "CNY",
+            customerAtoms: expected.customerAtoms,
+            supplierCostAtoms: expected.supplierAtoms,
+          },
+        });
+        expect(bill.charge?.usage).toEqual({
+          input_tokens: expected.uncached,
+          cached_input_tokens: expected.cached,
+          output_tokens: expected.output,
+          reasoning_tokens: expected.reasoning,
+        });
+        const [wallet] = await db`SELECT reserved_atoms::text, spent_atoms::text
+          FROM public.wallets WHERE id = ${bill.hold!.walletId}`;
+        expect(wallet).toEqual({ reserved_atoms: "0", spent_atoms: expected.customerAtoms });
+      },
+    );
+  });
+
+  for (const scenario of ["before_headers", "mid_output"] as const) {
+    test(`replays ${expected.provider} cancellation at ${scenario} and preserves one billing decision`, async () => {
+      const record = cancellations[expected.provider];
+      const wire =
+        scenario === "mid_output" ? await readCapture(expected.provider, "-cancelled") : undefined;
+      const parsed = wire ? new SSEParser().feed(wire, true) : [];
+      expect(parsed).toHaveLength(wire ? record.mid_output.frame_count : 0);
+      for (const frame of parsed) {
+        const data = JSON.parse(frame.data);
+        expect(data.usage ?? null).toBeNull();
+        expect(
+          data.choices.every(({ finish_reason }: { finish_reason?: string }) => !finish_reason),
+        ).toBe(true);
+      }
+      const terminated = Promise.withResolvers<void>();
+      let upstreamClosed = false;
+      function markUpstreamClosed() {
+        upstreamClosed = true;
+        terminated.resolve();
+      }
+      await withRecordedProvider(
+        expected,
+        scenario,
+        async (request) => {
+          if (!wire) {
+            request.signal.addEventListener("abort", markUpstreamClosed, { once: true });
+            await terminated.promise;
+            return new Response(null, { status: 502 });
+          }
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(wire);
+              },
+              cancel: markUpstreamClosed,
+            }),
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        },
+        async ({ runtime, key, publicModel, requests }) => {
+          const aborter = new AbortController();
+          const signal = AbortSignal.any([aborter.signal, AbortSignal.timeout(5_000)]);
+          const listener = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            fetch: (req, server) =>
+              runtime.fetchPublic(req, { getPeerAddress: () => server.requestIP(req)?.address }),
+          });
+          const url = new URL("/v1/chat/completions", listener.url);
+          const idempotencyKey = crypto.randomUUID();
+          try {
+            const pending = fetch(
+              url,
+              requestInit(expected, key, publicModel, idempotencyKey, signal),
+            ).catch((error: Error) => error.name);
+            await waitFor(async () => requests.length === 1);
+            if (wire) {
+              const response = await pending;
+              expect(response).toBeInstanceOf(Response);
+              if (!(response instanceof Response) || !response.body)
+                throw new Error("Missing stream");
+              expect(response.status).toBe(200);
+              const parser = new SSEParser();
+              const reader = response.body.getReader();
+              try {
+                const received = [];
+                while (received.length < parsed.length) {
+                  const { done, value } = await reader.read();
+                  if (done) throw new Error("Gateway ended before the recorded prefix");
+                  received.push(...parser.feed(value));
+                }
+                const withAlias = parsed.map(({ data }) => {
+                  const body = JSON.parse(data);
+                  if (typeof body.model === "string") body.model = publicModel;
+                  return body;
+                });
+                expect(received.map(({ data }) => JSON.parse(data))).toEqual(withAlias);
+              } finally {
+                aborter.abort();
+                reader.releaseLock();
+              }
+            } else {
+              aborter.abort();
+              expect(await pending).toBe("AbortError");
+            }
+            await waitFor(async () => upstreamClosed && runtime.lifecycle.size === 0);
+            const replay = await fetch(
+              url,
+              requestInit(expected, key, publicModel, idempotencyKey, AbortSignal.timeout(5_000)),
+            );
+            expect(replay.status).toBe(409);
+            expect(await replay.json()).toMatchObject({ error: { code: "idempotency_replayed" } });
+            const bill = await runtime.queries.getRequestBilling(
+              replay.headers.get("x-request-id")!,
+            );
+            if (wire) {
+              const charge = record.mid_output.gateway_charge;
+              expect(bill).toMatchObject({
+                hold: { state: "SETTLED", supplierHolds: [{ state: "SETTLED" }] },
+                charge: {
+                  outcome: "SETTLED",
+                  customerAtoms: charge.customer_atoms,
+                  supplierCostAtoms: charge.supplier_cost_atoms,
+                  currency: charge.currency,
+                  supplierCurrency: charge.supplier_currency,
+                },
+              });
+              expect(bill.charge?.usage).toEqual(charge.usage);
+            } else {
+              expect(bill).toMatchObject({
+                hold: { state: "RELEASED", supplierHolds: [{ state: "UNKNOWN" }] },
+                charge: null,
+              });
+            }
+            const [charges] = await db`SELECT count(*)::int AS count FROM public.billing_charges
+              WHERE request_id = ${bill.hold!.requestId}`;
+            expect(charges?.count).toBe(wire ? 1 : 0);
+            const [wallet] = await db`SELECT reserved_atoms::text, spent_atoms::text
+              FROM public.wallets WHERE id = ${bill.hold!.walletId}`;
+            expect(wallet).toEqual({
+              reserved_atoms: "0",
+              spent_atoms: wire ? record.mid_output.gateway_charge.customer_atoms : "0",
+            });
+            expect(await runtime.ledger.auditConservation()).toMatchObject({
+              ok: true,
+              open_holds: 0,
+            });
+          } finally {
+            aborter.abort();
+            terminated.resolve();
+            await listener.stop(true);
+          }
+        },
+      );
+    });
+  }
+}

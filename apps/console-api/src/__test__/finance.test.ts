@@ -5,9 +5,9 @@ test("charge details leave gross margin unavailable for revenue and costs in dif
   expect(
     enrichAdminChargeDecimals({
       currency: "USD",
-      supplier_currency: "EUR",
-      customer_atoms: "10000000000000000000",
-      supplier_cost_atoms: "7000000000000000000",
+      supplierCurrency: "EUR",
+      customerAtoms: "10000000000000000000",
+      supplierCostAtoms: "7000000000000000000",
     }),
   ).toMatchObject({
     currency: "USD",

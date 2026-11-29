@@ -19,19 +19,6 @@ export type GatewayUpstreamAccountView = {
   source_revision: number;
 };
 
-export type GatewayChannelView = {
-  id: string;
-  account_id: string;
-  name: string;
-  kind: string;
-  provider_plugin_id: string | null;
-  base_url: string;
-  rpm: number;
-  concurrency: number;
-  enabled: boolean;
-  source_revision: number;
-};
-
 export type GatewayPriceVersionView = {
   id: string;
   side: "CUSTOMER" | "SUPPLIER";
@@ -296,8 +283,8 @@ export class GatewayClient {
     );
   }
 
-  listChannels() {
-    return this.request<{ items: GatewayChannelView[] }>("auditor", "GET", "/internal/v1/channels");
+  readChannelBindingSnapshot() {
+    return this.request<{ items: unknown }>("auditor", "GET", "/internal/v1/channels");
   }
 
   upsertChannel(input: {
@@ -318,6 +305,7 @@ export class GatewayClient {
     return this.request<{
       id: string;
       provider_plugin_id: string | null;
+      config_revision: number;
       config_epoch: number;
       source_revision: number;
     }>("catalog", "PUT", "/internal/v1/channels", input);
@@ -651,12 +639,11 @@ export class GatewayClient {
   }
 
   listAsyncTasks(query: Record<string, string | undefined>) {
-    const sp = new URLSearchParams();
-    for (const [k, v] of Object.entries(query)) {
-      if (v !== undefined && v !== "") sp.set(k, v);
-    }
-    const qs = sp.toString() ? `?${sp.toString()}` : "";
-    return this.request<Record<string, unknown>>("auditor", "GET", `/internal/v1/async-tasks${qs}`);
+    return this.request<Record<string, unknown>>(
+      "auditor",
+      "GET",
+      `/internal/v1/async-tasks${this.queryString(query)}`,
+    );
   }
 
   async getConservationAudit(): Promise<{ status: number; data: Record<string, unknown> }> {

@@ -61,11 +61,11 @@ export function createHoldAcquirer(
     };
     let admitted: Set<string>;
     const requiresTransactional = new Set<string>();
-    const acquire = async (connection: SQL, eligible: FastHoldRequest[]) => {
-      if (eligible.length === 0) return new Set<string>();
+    const acquire = async (eligible: FastHoldRequest[]) => {
       const n = eligible.length;
       const wlSet = new Set<string>();
       const slSet = new Set<string>();
+      const keySet = new Set<string>();
       const requestIds: string[] = [];
       const billingAccountIds: string[] = [];
       const walletIds: string[] = [];
@@ -88,6 +88,7 @@ export function createHoldAcquirer(
         const slId = x.supplierLease.leaseId;
         wlSet.add(wlId);
         slSet.add(slId);
+        if (inp.api_key_id) keySet.add(inp.api_key_id);
         requestIds.push(inp.request_id);
         billingAccountIds.push(inp.billing_account_id);
         walletIds.push(x.walletLease.walletId);
@@ -106,8 +107,7 @@ export function createHoldAcquirer(
       }
       const uniqueWalletLeaseIds = [...wlSet];
       const uniqueSupplierLeaseIds = [...slSet];
-      const [row] = await connection<{ admitted: string[] | null }[]>`
-        SELECT public.acquire_leased_holds(
+      const insert = db`public.acquire_leased_holds(
           ${leases.nodeId},
           ${uniqueWalletLeaseIds}::uuid[],
           ${uniqueSupplierLeaseIds}::uuid[],
@@ -127,44 +127,47 @@ export function createHoldAcquirer(
           ${itemWalletLeaseIds}::uuid[],
           ${itemSupplierLeaseIds}::uuid[],
           ${expiresAts}::timestamptz[]
-        ) AS admitted
-      `;
-      return new Set((row?.admitted ?? []).map((id) => String(id)));
+        )`;
+      type BatchAdmission = { admitted: string[] | null; transactional?: string[] };
+      const [row] =
+        keySet.size === 0
+          ? await db<BatchAdmission[]>`SELECT ${insert} AS admitted`
+          : await db<BatchAdmission[]>`
+            WITH locked_keys AS MATERIALIZED (
+              SELECT id, billing_account_id, spend_limit_atoms
+              FROM public.api_keys
+              WHERE id = ANY(${[...keySet]}::uuid[])
+              ORDER BY id FOR SHARE
+            ), checked AS MATERIALIZED (
+              SELECT ARRAY(
+                SELECT item.request_id
+                FROM unnest(${requestIds}::uuid[], ${apiKeyIds}::uuid[], ${billingAccountIds}::uuid[])
+                  AS item(request_id, key_id, billing_account_id)
+                LEFT JOIN locked_keys k ON k.id = item.key_id
+                WHERE item.key_id IS NOT NULL
+                  AND (k.billing_account_id IS DISTINCT FROM item.billing_account_id OR k.spend_limit_atoms IS NOT NULL)
+              ) AS transactional
+            )
+            SELECT transactional, CASE WHEN cardinality(transactional) = 0 THEN ${insert} END AS admitted
+            FROM checked
+          `;
+      return {
+        admitted: new Set(row?.admitted ?? []),
+        transactional: row?.transactional ?? [],
+      };
     };
     try {
-      const keyIds = [
-        ...new Set(items.flatMap(({ input }) => (input.api_key_id ? [input.api_key_id] : []))),
-      ];
-      admitted =
-        keyIds.length === 0
-          ? await acquire(db, items)
-          : await db.begin(async (tx) => {
-              const keys = await tx<
-                { id: string; billing_account_id: string; spend_limit_atoms: string | null }[]
-              >`
-              SELECT id, billing_account_id, spend_limit_atoms::text
-              FROM public.api_keys
-              WHERE id = ANY(${keyIds}::uuid[])
-              ORDER BY id
-              FOR SHARE
-            `;
-              const unlimited = new Map(
-                keys
-                  .filter((key) => key.spend_limit_atoms === null)
-                  .map((key) => [key.id, key.billing_account_id]),
-              );
-              const eligible = items.filter(({ input }) => {
-                if (
-                  !input.api_key_id ||
-                  unlimited.get(input.api_key_id) === input.billing_account_id
-                ) {
-                  return true;
-                }
-                requiresTransactional.add(input.request_id);
-                return false;
-              });
-              return acquire(tx, eligible);
-            });
+      const result = await acquire(items);
+      admitted = result.admitted;
+      for (const id of result.transactional) requiresTransactional.add(id);
+      if (requiresTransactional.size > 0 && requiresTransactional.size < items.length) {
+        const eligible = items.filter(({ input }) => !requiresTransactional.has(input.request_id));
+        const retry = await acquire(eligible);
+        admitted = retry.admitted;
+        if (retry.transactional.length > 0) {
+          for (const { input } of eligible) requiresTransactional.add(input.request_id);
+        }
+      }
     } catch (err) {
       const error = postgresState(err) === "57014" ? new LedgerStatementCancelled(err) : err;
       if (isRetryableLedgerTransactionError(error)) {
@@ -263,12 +266,16 @@ export function createHoldAcquirer(
         "collect-bursts",
       ),
   );
-  const fastHoldQueue = new MicroBatchQueue(
-    (items: FastHoldRequest[]) => runFastHoldBatch(items),
-    Math.max(maxBatchSize, 1024),
-    batchWindowMs,
-    1,
-    "collect-bursts",
+  const fastHoldQueues = Array.from(
+    { length: SETTLEMENT_LANES },
+    () =>
+      new MicroBatchQueue(
+        (items: FastHoldRequest[]) => runFastHoldBatch(items),
+        Math.max(maxBatchSize, 1024),
+        batchWindowMs,
+        1,
+        "collect-bursts",
+      ),
   );
 
   return {
@@ -301,13 +308,14 @@ export function createHoldAcquirer(
         const supplierAtoms = parseAtoms(input.supplier_atoms);
         if (customerAtoms !== null && supplierAtoms !== null) {
           const reserved = leases.reserveHold(input, customerAtoms, supplierAtoms);
-          if (reserved) return fastHoldQueue.enqueue(reserved);
+          if (reserved)
+            return fastHoldQueues[walletLane(input.billing_account_id)]!.enqueue(reserved);
         }
       }
       return acquireQueues[walletLane(input.billing_account_id)]!.enqueue(input);
     },
     async drain(): Promise<void> {
-      await fastHoldQueue.drain();
+      await Promise.all(fastHoldQueues.map((queue) => queue.drain()));
       await contendedFastQueue.drain();
       await Promise.all(acquireQueues.map((queue) => queue.drain()));
       await contendedQueue.drain();

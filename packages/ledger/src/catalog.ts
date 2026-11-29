@@ -10,6 +10,7 @@ import {
   channels,
   configEpoch,
   createDrizzle,
+  type LedgerDrizzle,
   models,
   plugins,
   priceVersions,
@@ -62,6 +63,21 @@ function routeResult(
     source_revision: r.sourceRevision,
     config_epoch: epoch,
   };
+}
+
+const catalogCreateCollision = new Error("Catalog record was just created");
+
+async function retryCatalogCreate<T>(
+  orm: LedgerDrizzle,
+  write: (tx: Parameters<Parameters<LedgerDrizzle["transaction"]>[0]>[0]) => Promise<T>,
+): Promise<T> {
+  for (;;) {
+    try {
+      return await orm.transaction(write);
+    } catch (error) {
+      if (error !== catalogCreateCollision) throw error;
+    }
+  }
 }
 
 export function createCatalogRepository(db: SQL) {
@@ -223,7 +239,7 @@ export function createCatalogRepository(db: SQL) {
       const routingPolicy = input.routing_policy ?? {};
       const adapterConfig = input.adapter_config ?? {};
       const sourceRev = input.source_revision;
-      return orm.transaction(async (tx) => {
+      return retryCatalogCreate(orm, async (tx) => {
         const [existing] = await tx
           .select({
             providerId: channels.providerPluginId,
@@ -233,7 +249,7 @@ export function createCatalogRepository(db: SQL) {
           })
           .from(channels)
           .where(eq(channels.id, id))
-          .for("update");
+          .for("no key update");
         if (existing && sourceRev !== undefined && existing.sourceRevision > sourceRev) {
           throw new DomainError(
             "stale_revision",
@@ -275,57 +291,63 @@ export function createCatalogRepository(db: SQL) {
           );
         }
         const providerPluginId = provider?.id ?? null;
-        const setWhere =
-          sourceRev !== undefined
-            ? sql`(${channels.providerPluginId} IS NULL OR ${channels.providerPluginId} IS NOT DISTINCT FROM ${providerPluginId}::uuid) AND ${channels.sourceRevision} <= ${sourceRev}`
-            : sql`${channels.providerPluginId} IS NULL OR ${channels.providerPluginId} IS NOT DISTINCT FROM ${providerPluginId}::uuid`;
-        const rows = await tx
-          .insert(channels)
-          .values({
-            id,
-            accountId: input.account_id,
-            name: input.name,
-            kind: input.kind,
-            providerPluginId,
-            baseUrl: input.base_url,
-            secretCiphertext: effectiveSecret,
-            rpm: input.rpm,
-            concurrency: input.concurrency,
-            enabled,
-            routingPolicy,
-            adapterConfig,
-            ...(sourceRev !== undefined ? { sourceRevision: sourceRev } : {}),
-          })
-          .onConflictDoUpdate({
-            target: channels.id,
-            setWhere,
-            set: {
-              accountId: input.account_id,
-              name: input.name,
-              kind: input.kind,
-              providerPluginId,
-              baseUrl: input.base_url,
-              ...(input.secret_ciphertext !== undefined
-                ? { secretCiphertext: input.secret_ciphertext }
-                : {}),
-              rpm: input.rpm,
-              concurrency: input.concurrency,
-              enabled,
-              routingPolicy,
-              adapterConfig,
-              configRevision: sql`${channels.configRevision} + 1`,
-              ...(sourceRev !== undefined ? { sourceRevision: sourceRev } : {}),
-              updatedAt: sql`now()`,
-            },
-          })
-          .returning();
-        if (!rows[0])
+        if (existing?.providerId && existing.providerId !== providerPluginId) {
           throw new DomainError(
             "plugin_release_conflict",
             "Use a plugin release to change an existing channel binding",
           );
+        }
+        const configuration = {
+          accountId: input.account_id,
+          name: input.name,
+          kind: input.kind,
+          providerPluginId,
+          baseUrl: input.base_url,
+          rpm: input.rpm,
+          concurrency: input.concurrency,
+          enabled,
+          routingPolicy,
+          adapterConfig,
+          ...(sourceRev !== undefined ? { sourceRevision: sourceRev } : {}),
+        };
+        const [r] = existing
+          ? await tx
+              .update(channels)
+              .set({
+                ...configuration,
+                ...(input.secret_ciphertext !== undefined
+                  ? { secretCiphertext: input.secret_ciphertext }
+                  : {}),
+                configRevision: sql`${channels.configRevision} + 1`,
+                updatedAt: sql`now()`,
+              })
+              .where(eq(channels.id, id))
+              .returning()
+          : await tx
+              .insert(channels)
+              .values({ id, ...configuration, secretCiphertext: effectiveSecret })
+              .onConflictDoNothing({ target: channels.id })
+              .returning();
+        if (!r) {
+          if (!existing) throw catalogCreateCollision;
+          throw new DomainError("plugin_release_conflict", "Channel binding could not be updated");
+        }
         const epoch = await bumpEpoch(tx);
-        const r = rows[0]!;
+        if (existing && existing.providerId !== r.providerPluginId) {
+          const payload = JSON.stringify({
+            bindings: [
+              {
+                id: r.id,
+                provider_plugin_id: r.providerPluginId,
+                config_revision: r.configRevision,
+              },
+            ],
+          });
+          await tx.execute(sql`
+          INSERT INTO public.outbox_events (event_id, kind, payload)
+          VALUES (gen_random_uuid(), 'catalog.channel_bindings_changed', ${payload}::text::jsonb)
+        `);
+        }
         return {
           id: r.id,
           account_id: r.accountId,
@@ -479,7 +501,7 @@ export function createCatalogRepository(db: SQL) {
       const retryPolicy = input.retry_policy ?? {};
       const enabled = input.enabled ?? true;
       const sourceRev = input.source_revision;
-      return orm.transaction(async (tx) => {
+      return retryCatalogCreate(orm, async (tx) => {
         const [existing] = await tx.select().from(routes).where(eq(routes.id, id)).for("update");
         if (
           existing &&
@@ -533,62 +555,85 @@ export function createCatalogRepository(db: SQL) {
             );
           }
         }
-        const requiredPlugins = new Set(
-          pluginPipeline.filter((step) => step.enabled !== false).map((step) => step.plugin_id),
-        );
-        if (enabled && requiredPlugins.size) {
-          const available = await tx
-            .select({ id: plugins.id })
-            .from(plugins)
-            .where(
-              and(
-                inArray(plugins.id, [...requiredPlugins]),
-                eq(plugins.capability, "CONTENT"),
-                eq(plugins.enabled, true),
-              ),
-            )
-            .for("share");
-          if (available.length !== requiredPlugins.size) {
+        if (enabled && (pluginPipeline.length || adapterOverrides.tokenizer)) {
+          const contentIds = new Set(
+            pluginPipeline.filter((step) => step.enabled !== false).map((step) => step.plugin_id),
+          );
+          const tokenizerId = adapterOverrides.tokenizer?.plugin_id;
+          const ids = tokenizerId ? [...contentIds, tokenizerId] : [...contentIds];
+          const available = ids.length
+            ? await tx
+                .select({
+                  id: plugins.id,
+                  capability: plugins.capability,
+                  manifest: plugins.manifest,
+                })
+                .from(plugins)
+                .where(and(inArray(plugins.id, ids), eq(plugins.enabled, true)))
+                .orderBy(asc(plugins.id))
+                .for("share")
+            : [];
+          for (const plugin of available) {
+            if (plugin.capability === "CONTENT") contentIds.delete(plugin.id);
+          }
+          if (contentIds.size) {
             throw new DomainError(
               "invalid_plugin_binding",
               "Route requires an enabled content plugin",
             );
           }
+          if (tokenizerId) {
+            const tokenizer = available.find(
+              (plugin) => plugin.id === tokenizerId && plugin.capability === "TOKENIZER",
+            );
+            const profile = tokenizer?.manifest.tokenizer as
+              { upstream_model?: unknown; provider?: unknown } | undefined;
+            const [provider] = await tx
+              .select({ name: plugins.name })
+              .from(channels)
+              .innerJoin(plugins, eq(channels.providerPluginId, plugins.id))
+              .where(eq(channels.id, input.channel_id));
+            if (
+              !provider ||
+              profile?.provider !== provider.name ||
+              profile?.upstream_model !== input.upstream_model
+            ) {
+              throw new DomainError(
+                "invalid_plugin_binding",
+                "Route tokenizer must match the enabled provider and upstream model",
+              );
+            }
+          }
         }
-        const setWhere =
-          input.plugin_pipeline !== undefined && sourceRev !== undefined
-            ? sql`${routes.pluginPipeline} = ${JSON.stringify(pluginPipeline)}::text::jsonb AND ${routes.sourceRevision} <= ${sourceRev}`
-            : input.plugin_pipeline !== undefined
-              ? sql`${routes.pluginPipeline} = ${JSON.stringify(pluginPipeline)}::text::jsonb`
-              : sourceRev !== undefined
-                ? sql`${routes.sourceRevision} <= ${sourceRev}`
-                : undefined;
-        const writeCondition = existing?.managedByRelease
-          ? setWhere
-          : and(eq(routes.managedByRelease, false), setWhere);
-        const rows = await tx
-          .insert(routes)
-          .values({
-            id,
-            modelName: input.model_name,
-            ...configuration,
-            pluginPipeline,
-            ...(sourceRev !== undefined ? { sourceRevision: sourceRev } : {}),
-          })
-          .onConflictDoUpdate({
-            target: routes.id,
-            ...(writeCondition ? { setWhere: writeCondition } : {}),
-            set: {
-              ...configuration,
-              ...(sourceRev !== undefined ? { sourceRevision: sourceRev } : {}),
-            },
-          })
-          .returning();
-        if (!rows[0])
+        const source = sourceRev === undefined ? {} : { sourceRevision: sourceRev };
+        const pipelineMatch =
+          input.plugin_pipeline === undefined
+            ? undefined
+            : sql`${routes.pluginPipeline} = ${JSON.stringify(pluginPipeline)}::text::jsonb`;
+        const [row] = existing
+          ? await tx
+              .update(routes)
+              .set({ ...configuration, ...source })
+              .where(and(eq(routes.id, id), pipelineMatch))
+              .returning()
+          : await tx
+              .insert(routes)
+              .values({
+                id,
+                modelName: input.model_name,
+                ...configuration,
+                pluginPipeline,
+                ...source,
+              })
+              .onConflictDoNothing({ target: routes.id })
+              .returning();
+        if (!row) {
+          if (!existing) throw catalogCreateCollision;
           throw new DomainError(
             "plugin_release_conflict",
             "Use a plugin release to change an existing route pipeline",
           );
+        }
         const epoch = await bumpEpoch(tx);
         if (enabled && input.operations.includes("videos")) {
           const [provider] = await tx
@@ -609,7 +654,7 @@ export function createCatalogRepository(db: SQL) {
             );
           }
         }
-        return routeResult(rows[0]!, epoch);
+        return routeResult(row, epoch);
       });
     },
 

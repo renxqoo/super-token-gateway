@@ -11,7 +11,8 @@ import type {
   WasmProviderStreamOutput,
   WasmRuntimeExecutor,
 } from "../types.ts";
-import { verifyPluginIntegrity, WasmCapacityError, WasmPluginFaultError } from "../wasm-host.ts";
+import { verifyCachedPluginIntegrity } from "../wasm-integrity.ts";
+import { WasmCapacityError, WasmPluginFaultError } from "../wasm-host.ts";
 import { assertSafeRelativePath, sanitizeProviderHeaders } from "./guards.ts";
 
 const MAX_WASM_STREAM_STATE_BYTES = 4096;
@@ -167,30 +168,6 @@ function isRetryKind(value: unknown): value is ProviderRetryKind {
   );
 }
 
-type ProviderIntegrityResult =
-  { ok: true } | { ok: false; reason: "missing_bytes" | "digest_mismatch" | "signature_invalid" };
-
-const providerIntegrityByBuffer = new WeakMap<Uint8Array, Map<string, ProviderIntegrityResult>>();
-
-function checkProviderIntegrity(
-  plugin: PluginRecord,
-  signingPublicKeyPem: string | undefined,
-): ProviderIntegrityResult {
-  if (!plugin.wasm_bytes) return { ok: false, reason: "missing_bytes" };
-  const metaKey = `${plugin.id}:${plugin.digest}:${plugin.signature ?? ""}:${signingPublicKeyPem ?? ""}`;
-  let perBuf = providerIntegrityByBuffer.get(plugin.wasm_bytes);
-  const cached = perBuf?.get(metaKey);
-  if (cached) return cached;
-  const verified = verifyPluginIntegrity(plugin, signingPublicKeyPem);
-  if (!perBuf) {
-    perBuf = new Map();
-    providerIntegrityByBuffer.set(plugin.wasm_bytes, perBuf);
-  }
-  if (perBuf.size >= 16) perBuf.clear();
-  perBuf.set(metaKey, verified);
-  return verified;
-}
-
 async function invokeWasmProviderRaw(
   options: {
     executor: WasmRuntimeExecutor | null;
@@ -205,7 +182,7 @@ async function invokeWasmProviderRaw(
 ): Promise<Record<string, unknown>> {
   const { executor, plugin, config, signingPublicKeyPem, signal, tenantId } = options;
   signal?.throwIfAborted();
-  const integrity = checkProviderIntegrity(plugin, signingPublicKeyPem);
+  const integrity = verifyCachedPluginIntegrity(plugin, signingPublicKeyPem);
   if (!integrity.ok) {
     throw new WasmPluginFaultError(
       "wasm_execution_failed",

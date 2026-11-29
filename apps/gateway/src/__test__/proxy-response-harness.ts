@@ -7,7 +7,7 @@ import type {
   RouteRecord,
   WasmProviderConfig,
 } from "@gateway/ledger";
-import { getBuiltinProvider } from "@gateway/plugin-engine";
+import { getBuiltinProvider, PluginPipelineEngine } from "@gateway/plugin-engine";
 import type { GatewayConfig } from "../config.ts";
 import type { Usage } from "@gateway/kernel";
 import { handleInferenceRequest } from "../proxy.ts";
@@ -52,6 +52,7 @@ export async function invokeInference(
     backupRequestPolicy,
     pricingModifiers,
     wasmRequestTransform,
+    wasmStreamEvent,
     wasmConfig,
     overrides = {},
     configOverrides = {},
@@ -64,6 +65,7 @@ export async function invokeInference(
     skipPrepareDispatch = false,
     emitTiming = "none",
     streamBody = false,
+    streamChunks,
     upstreamKind,
     upstreamConfig,
     upstreamModel,
@@ -72,6 +74,9 @@ export async function invokeInference(
     rawJsonBody,
     responseContentType,
     checkConsoleAdmission,
+    outputPolicy,
+    transformStreamContent,
+    failSettlement = false,
   }: {
     stream?: boolean;
     fast?: boolean;
@@ -93,6 +98,7 @@ export async function invokeInference(
     pricingModifiers?: PricingModifierRecord[];
     wasmRequestTransform?: (body: Record<string, unknown>) => Record<string, unknown>;
     wasmConfig?: WasmProviderConfig;
+    wasmStreamEvent?: (data: string) => Record<string, unknown>;
     overrides?: AdapterOverrides;
     configOverrides?: Partial<GatewayConfig>;
     heldAtoms?: string;
@@ -102,8 +108,9 @@ export async function invokeInference(
     customerBasis?: "PROVIDER_USAGE" | "INPUT_CHARACTERS" | "REQUEST_COMPLETION";
     supplierBasis?: "PROVIDER_USAGE" | "INPUT_CHARACTERS" | "REQUEST_COMPLETION";
     skipPrepareDispatch?: boolean;
-    emitTiming?: "none" | "pre_dispatch" | "connection_ready";
+    emitTiming?: "none" | "pre_dispatch" | "connection_ready" | "response_headers";
     streamBody?: boolean;
+    streamChunks?: readonly Uint8Array[];
     upstreamKind?: "openai" | "anthropic" | "gemini";
     upstreamConfig?: DeclarativeProviderConfig;
     upstreamModel?: string;
@@ -112,6 +119,9 @@ export async function invokeInference(
     rawJsonBody?: string;
     responseContentType?: string;
     checkConsoleAdmission?: ProxyDependencies["checkConsoleAdmission"];
+    outputPolicy?: "disabled" | "on_response" | "on_stream_chunk" | "on_stream_end";
+    transformStreamContent?: (text: string) => string | null;
+    failSettlement?: boolean;
   } = {},
 ) {
   const billingAccount = makeBillingAccount(crypto.randomUUID(), 10);
@@ -126,7 +136,8 @@ export async function invokeInference(
     upstreamKind ??
     (operation === "gemini" ? "gemini" : operation === "messages" ? "anthropic" : "openai");
   const provider = getBuiltinProvider(kind)!;
-  const wasmBytes = wasmRequestTransform ? new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]) : null;
+  const wasmBytes =
+    wasmRequestTransform || wasmStreamEvent ? new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]) : null;
   snap.plugins.set(pluginId, {
     id: pluginId,
     name: provider.name,
@@ -143,7 +154,8 @@ export async function invokeInference(
           base_dialect: "openai_chat",
           usage_dialect: "openai",
           auth: { scheme: "none" },
-          hooks: ["adapt_request"],
+          hooks: wasmStreamEvent ? ["adapt_request", "adapt_stream_event"] : ["adapt_request"],
+          ...(wasmStreamEvent ? { grants: ["extract_usage"] } : {}),
         })
       : (upstreamConfig ?? provider.provider_config),
     signature: null,
@@ -235,6 +247,31 @@ export async function invokeInference(
     plugin_pipeline: [],
     adapter_overrides: overrides,
   };
+  const contentBytes = transformStreamContent ? Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0) : null;
+  if (outputPolicy) {
+    const id = crypto.randomUUID();
+    snap.plugins.set(id, {
+      id,
+      name: "fixture-content",
+      version: "1",
+      kind: contentBytes ? "WASM" : "WEBHOOK",
+      capability: "CONTENT",
+      digest: contentBytes ? new Bun.CryptoHasher("sha256").update(contentBytes).digest("hex") : "",
+      wasm_bytes: contentBytes,
+      webhook_config: contentBytes ? null : { url: "http://fixture.invalid/unused" },
+      provider_config: null,
+      signature: null,
+      signing_key_id: null,
+      manifest: {
+        hooks: [outputPolicy === "disabled" ? "on_stream_end" : outputPolicy],
+        ...(contentBytes ? { window_bytes: 128 } : {}),
+      },
+      enabled: true,
+    });
+    primary.plugin_pipeline = [
+      { plugin_id: id, priority: 1, enabled: outputPolicy !== "disabled" },
+    ];
+  }
   const routes = [primary];
   if (backupRequestPolicy) {
     const backupId = crypto.randomUUID();
@@ -254,23 +291,47 @@ export async function invokeInference(
   }
   snap.routesByModel.set(model, routes);
   const deps = makeFakeDeps(snap, { ...makeConfig(), ...configOverrides });
-  if (wasmRequestTransform) {
+  if (wasmBytes) {
     deps.wasmExecutor = {
       runtimeKind: "mock",
       compile() {},
-      async invoke(_id, _hook, bytes) {
-        const { body } = JSON.parse(new TextDecoder().decode(bytes)) as {
+      async invoke(_id, hook, bytes) {
+        const { body, data } = JSON.parse(new TextDecoder().decode(bytes)) as {
           body: Record<string, unknown>;
+          data: string;
         };
+        if (hook === "adapt_stream_event" && wasmStreamEvent) {
+          return new TextEncoder().encode(JSON.stringify(wasmStreamEvent(data)));
+        }
         return new TextEncoder().encode(
           JSON.stringify({
             path: "/v1/chat/completions",
-            body: wasmRequestTransform(body),
+            body: wasmRequestTransform ? wasmRequestTransform(body) : body,
           }),
         );
       },
       close() {},
     };
+  }
+  if (transformStreamContent) {
+    deps.pluginEngine = new PluginPipelineEngine({
+      wasmExecutor: {
+        runtimeKind: "mock",
+        compile() {},
+        async invoke(_id, _hook, input) {
+          const payload = JSON.parse(new TextDecoder().decode(input)) as { text: string };
+          const text = transformStreamContent(payload.text);
+          return new TextEncoder().encode(
+            JSON.stringify(
+              text === null
+                ? { action: "BLOCK", rule_code: "fixture_block" }
+                : { action: "TRANSFORM", text },
+            ),
+          );
+        },
+        close() {},
+      },
+    });
   }
   if (checkConsoleAdmission) deps.checkConsoleAdmission = checkConsoleAdmission;
   const controller = new AbortController();
@@ -297,6 +358,7 @@ export async function invokeInference(
       return null;
     },
     async commitTerminal(input: CommitTerminalInput) {
+      if (failSettlement) throw new Error("Settlement unavailable");
       finalized.push("SETTLED");
       settledUsages.push(input.usage);
       settledInputs.push(input);
@@ -305,8 +367,8 @@ export async function invokeInference(
     async markUnknown() {
       finalized.push("UNKNOWN");
     },
-    async releaseHold() {
-      finalized.push("RELEASED");
+    async releaseHold(_requestId: string, scope: string) {
+      finalized.push(scope === "CUSTOMER" ? "CUSTOMER_RELEASED" : "RELEASED");
     },
   } as unknown as ProxyDependencies["ledger"];
   const contentType = responseContentType ?? (stream ? "text/event-stream" : "application/json");
@@ -319,7 +381,17 @@ export async function invokeInference(
       dispatchedBodies.push(new TextDecoder().decode(init.body));
     }
     if (stream && !fast) {
-      const response = new Response(bytes, { headers: { "content-type": contentType } });
+      const response = new Response(
+        streamChunks
+          ? new ReadableStream({
+              start(controller) {
+                for (const chunk of streamChunks) controller.enqueue(chunk);
+                controller.close();
+              },
+            })
+          : bytes,
+        { headers: { "content-type": contentType } },
+      );
       return { fast: false, response };
     }
     if (streamBody) {
@@ -361,8 +433,8 @@ export async function invokeInference(
     try {
       if (emitTiming === "pre_dispatch") {
         init.onTiming?.("dns_start", performance.now());
-      } else if (emitTiming === "connection_ready") {
-        init.onTiming?.("connection_ready", performance.now());
+      } else if (emitTiming !== "none") {
+        init.onTiming?.(emitTiming, performance.now());
       }
       controller.abort(new Error("Client disconnected during upstream work"));
       const finish = delayMs > 0 ? Bun.sleep(delayMs).then(() => result) : Promise.resolve(result);

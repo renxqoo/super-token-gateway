@@ -59,10 +59,11 @@ export type ProxyDependencies = {
   vertexTokens: VertexTokens;
   pluginEngine: PluginPipelineEngine;
   wasmExecutor: WasmRuntimeExecutor | null;
+  getTokenizerExecutor?: () => WasmRuntimeExecutor | null;
   lifecycle: Lifecycle;
   metrics: GatewayMetrics;
   traceQueue?: ReturnType<typeof createTraceQueue>;
-  state?: ProxyRuntimeState;
+  state: ProxyRuntimeState;
   bodyBufferBudget?: { reserve(bytes: number): () => void };
 };
 export type InferenceRequest = {

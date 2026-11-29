@@ -1,0 +1,20 @@
+data: {"id":"fixture-minimax-completion","choices":[{"index":0,"delta":{"role":"assistant"}}],"created":0,"model":"MiniMax-M3.1-Flash","object":"chat.completion.chunk","usage":null}
+
+data: {"id":"fixture-minimax-completion","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"We need answer exact rows 01 through 40 same format \"01 | 北辰 | A17\". Need include"}}],"created":0,"model":"MiniMax-M3.1-Flash","object":"chat.completion.chunk","usage":null}
+
+data: {"id":"fixture-minimax-completion","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":" all, nothing else, no markdown. Need ensure 40 lines, sequential zero-padded. Let's enumerate 01-40."}}],"created":0,"model":"MiniMax-M3.1-Flash","object":"chat.completion.chunk","usage":null}
+
+data: {"id":"fixture-minimax-completion","choices":[{"index":0,"delta":{"content":"01 | 北辰 | A17\n02 | 北辰 | A17\n03 | 北辰 | A17\n04 | 北辰 | A17\n05 | 北辰 | A17\n06 | 北辰 | A17\n07 | 北辰 | A17\n08 | 北辰 | A17\n09 | 北辰 | A17\n10 | 北辰 | A17\n11 | 北辰 | A17\n12 | 北辰 | A17\n13 |","role":"assistant"}}],"created":0,"model":"MiniMax-M3.1-Flash","object":"chat.completion.chunk","usage":null}
+
+data: {"id":"fixture-minimax-completion","choices":[{"index":0,"delta":{"content":" 北辰 | A17\n14 | 北辰 | A17\n15 | 北辰 | A17\n16 | 北辰 | A17\n17 | 北辰 | A17\n18 | 北辰 | A17\n19 | 北辰 | A17\n20 | 北辰 | A17\n21 | 北辰 | A17\n22 | 北辰 | A17\n23 | 北辰 | A17\n24 | 北辰 | A17\n25 |","role":"assistant"}}],"created":0,"model":"MiniMax-M3.1-Flash","object":"chat.completion.chunk","usage":null}
+
+data: {"id":"fixture-minimax-completion","choices":[{"index":0,"delta":{"content":" 北辰 | A17\n26 | 北辰 | A17\n27 | 北辰 | A17\n28 | 北辰 | A17\n29 | 北辰 | A17\n30 | 北辰 | A17\n31 | 北辰 | A17\n32 | 北辰 | A17\n33 | 北辰 | A17\n34 | 北辰 | A17\n35 | 北辰 | A17\n36 | 北辰 | A17\n37 |","role":"assistant"}}],"created":0,"model":"MiniMax-M3.1-Flash","object":"chat.completion.chunk","usage":null}
+
+data: {"id":"fixture-minimax-completion","choices":[{"index":0,"delta":{"content":" 北辰 | A17\n38 | 北辰 | A17\n39 | 北辰 | A17\n40 | 北辰 | A17","role":"assistant"}}],"created":0,"model":"MiniMax-M3.1-Flash","object":"chat.completion.chunk","usage":null}
+
+data: {"id":"fixture-minimax-completion","choices":[{"finish_reason":"stop","index":0,"delta":{"role":"assistant"}}],"created":0,"model":"MiniMax-M3.1-Flash","object":"chat.completion.chunk","usage":null}
+
+data: {"id":"fixture-minimax-completion","choices":[],"created":0,"model":"MiniMax-M3.1-Flash","object":"chat.completion.chunk","usage":{"total_tokens":669,"total_characters":0,"prompt_tokens":298,"completion_tokens":371,"completion_tokens_details":{"reasoning_tokens":49},"prompt_tokens_details":{"cached_tokens":256}},"base_resp":{"status_code":0,"status_msg":""}}
+
+data: [DONE]
+

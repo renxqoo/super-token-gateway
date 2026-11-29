@@ -10,6 +10,7 @@ import {
 } from "@gateway/console-api";
 import { h, billingAccountId, customerAccess, adminAccess } from "./console-sync-fixture.ts";
 import { registerSyncFixture } from "./console-sync-fixture.ts";
+import { registerChannelBindingCases } from "./console-channel-binding-cases.ts";
 import { registerCatalogRecoveryCases } from "./console-catalog-recovery-cases.ts";
 
 registerSyncFixture();
@@ -335,3 +336,4 @@ test("a rejected key update preserves a concurrent revocation for reconciliation
 });
 
 registerCatalogRecoveryCases();
+registerChannelBindingCases();

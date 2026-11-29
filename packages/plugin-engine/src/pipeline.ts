@@ -14,7 +14,7 @@ import type {
   WasmInvokePriority,
   WasmRuntimeExecutor,
 } from "./types.ts";
-import { verifyPluginIntegrity } from "./wasm-host.ts";
+import { verifyCachedPluginIntegrity } from "./wasm-integrity.ts";
 import { WasmCapacityError, WasmPluginFaultError } from "./wasm-errors.ts";
 import { WebhookPluginExecutor } from "./webhook.ts";
 
@@ -26,9 +26,6 @@ const MAX_DYNAMIC_FUEL_BUDGET = 50_000_000;
 const RESULT_CACHE_LIMIT = 4096;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-
-type IntegrityResult =
-  { ok: true } | { ok: false; reason: "missing_bytes" | "digest_mismatch" | "signature_invalid" };
 
 function sanitizeBlockStatus(value: unknown, fallback = 400): number {
   return typeof value === "number" && Number.isInteger(value) && value >= 400 && value <= 599
@@ -60,7 +57,6 @@ export class PluginPipelineEngine {
   private readonly webhook: WebhookPluginExecutor;
   private readonly signingPublicKeyPem: string | undefined;
   private readonly onObservation: ((obs: PluginObservation) => void) | undefined;
-  private readonly integrityByBuffer = new WeakMap<Uint8Array, Map<string, IntegrityResult>>();
   private readonly resultCache = new Map<string, PluginDecision>();
 
   constructor(options: PluginPipelineOptions = {}) {
@@ -68,22 +64,6 @@ export class PluginPipelineEngine {
     this.webhook = options.webhookExecutor ?? new WebhookPluginExecutor();
     this.signingPublicKeyPem = options.signingPublicKeyPem;
     this.onObservation = options.onObservation;
-  }
-
-  private checkIntegrity(plugin: PluginRecord): IntegrityResult {
-    if (!plugin.wasm_bytes) return { ok: false, reason: "missing_bytes" };
-    const metaKey = `${plugin.id}:${plugin.digest}:${plugin.signature ?? ""}`;
-    let perBuf = this.integrityByBuffer.get(plugin.wasm_bytes);
-    const cached = perBuf?.get(metaKey);
-    if (cached) return cached;
-    const verified = verifyPluginIntegrity(plugin, this.signingPublicKeyPem);
-    if (!perBuf) {
-      perBuf = new Map();
-      this.integrityByBuffer.set(plugin.wasm_bytes, perBuf);
-    }
-    if (perBuf.size >= 16) perBuf.clear();
-    perBuf.set(metaKey, verified);
-    return verified;
   }
 
   private getCachedDecision(cacheKey: string): PluginDecision | undefined {
@@ -206,7 +186,7 @@ export class PluginPipelineEngine {
         }
         return true;
       }
-      if (!this.checkIntegrity(plugin).ok) return true;
+      if (!verifyCachedPluginIntegrity(plugin, this.signingPublicKeyPem).ok) return true;
       if (Array.isArray(manifest.hooks) && !manifest.hooks.includes(hook)) continue;
       return true;
     }
@@ -355,7 +335,7 @@ export class PluginPipelineEngine {
     }
 
     const manifest = plugin.manifest as Partial<WasmPluginManifest>;
-    const integrity = this.checkIntegrity(plugin);
+    const integrity = verifyCachedPluginIntegrity(plugin, this.signingPublicKeyPem);
     if (!integrity.ok) {
       return finish({
         action: "BLOCK",

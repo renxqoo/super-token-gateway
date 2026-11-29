@@ -39,6 +39,46 @@ async function migrateGatewayThrough(db: SQL, version: number): Promise<void> {
   });
 }
 
+test("symptom: upgrading channels with no binding event leaves the Console projection without a baseline", () =>
+  withLedgerDb(
+    async (db) => {
+      const catalog = createCatalogRepository(db);
+      const account = await catalog.upsertUpstreamAccount({ name: "projection-upgrade" });
+      const input = {
+        account_id: account.id,
+        name: "projection-upgrade",
+        kind: "openai" as const,
+        base_url: "https://projection.invalid",
+        secret_ciphertext: "fixture",
+        concurrency: 10,
+        rpm: 11,
+      };
+      const created = await catalog.upsertChannel(input);
+      const channel = await catalog.upsertChannel({ ...input, id: created.id, rpm: 12 });
+      expect(
+        await db`SELECT seq FROM public.outbox_events WHERE kind = 'catalog.channel_bindings_changed'`,
+      ).toEqual([]);
+      await migrate(db);
+      await migrate(db);
+      expect(
+        await db`SELECT payload FROM public.outbox_events WHERE kind = 'catalog.channel_bindings_changed'`,
+      ).toEqual([
+        {
+          payload: {
+            bindings: [
+              {
+                id: channel.id,
+                provider_plugin_id: channel.provider_plugin_id,
+                config_revision: channel.config_revision,
+              },
+            ],
+          },
+        },
+      ]);
+    },
+    (db) => migrateGatewayThrough(db, 2026112907),
+  ));
+
 test("Gateway upgrade records the current revision for pending video tasks and preserves completed results", () =>
   withLedgerDb(
     async (db) => {

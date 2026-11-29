@@ -125,6 +125,33 @@
           "checksum": "a93f1249bffe294a9750535b4e0a2684bde1ea3a92629c6c00e3b27781127b93"
         }
       ]
+    },
+    {
+      "version": 2026112906,
+      "files": [
+        {
+          "path": "./migrations/0014_tokenizer_plugins.sql",
+          "checksum": "3985fdb193e1cfe5de18062dc3406fc2281b1da0a6361e5b7b91c38b535c4280"
+        }
+      ]
+    },
+    {
+      "version": 2026112907,
+      "files": [
+        {
+          "path": "./migrations/0015_optimize_outbox_shard_lookup.sql",
+          "checksum": "c96763e19e4c00a81235d8b8e08b28b06512a09e760657d06a34dce4a08f3a5d"
+        }
+      ]
+    },
+    {
+      "version": 2026112908,
+      "files": [
+        {
+          "path": "./migrations/0016_seed_channel_binding_projection.sql",
+          "checksum": "279c4c6e2dee2bd46fcada0249ed8bc76c36e88e3ef20bbe9ebc1500bbaa2107"
+        }
+      ]
     }
   ]
 }

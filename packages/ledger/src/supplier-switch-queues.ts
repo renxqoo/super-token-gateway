@@ -1,3 +1,4 @@
+import { nextSupplierHold } from "./supplier-switch.ts";
 import type { SwitchSupplierInput, SwitchSupplierResult, SupplierHoldEntry } from "./types.ts";
 import { MicroBatchQueue } from "./micro-batch.ts";
 import { type SupplierCellRow, toCellRow, preferredCell } from "./funds.ts";
@@ -122,32 +123,7 @@ export function createSupplierSwitchQueues({
               continue;
             }
             supplierHolds[failedIdx] = { ...oldSh, state: "RELEASED" };
-            supplierHolds.push({
-              attempt_id: input.next_attempt_id,
-              ...(input.next_supplier_cost_version_id
-                ? { cost_version_id: input.next_supplier_cost_version_id }
-                : {}),
-              ...(input.next_customer_price_version_id
-                ? {
-                    customer_price_version_id: input.next_customer_price_version_id,
-                    ...(input.next_customer_price_adjustment
-                      ? { customer_price_adjustment: input.next_customer_price_adjustment }
-                      : {}),
-                  }
-                : {}),
-              ...(input.next_customer_pricing_snapshot
-                ? { customer_pricing_snapshot: input.next_customer_pricing_snapshot }
-                : {}),
-              ...(input.next_supplier_pricing_snapshot
-                ? { supplier_pricing_snapshot: input.next_supplier_pricing_snapshot }
-                : {}),
-              account_id: input.next_account_id,
-              channel_id: input.next_channel_id,
-              currency: input.next_currency,
-              cell: oldSh.cell,
-              held_atoms: nextSup.toString(),
-              state: "HELD",
-            });
+            supplierHolds.push(nextSupplierHold(input, nextSup, oldSh.cell));
             updates.push({
               request_id: input.request_id,
               supplier_holds: JSON.stringify(supplierHolds),
@@ -393,32 +369,7 @@ export function createSupplierSwitchQueues({
             chosen.reserved_atoms += nextSup;
             chosen.revision += 1n;
             chosen.dirty = true;
-            supplierHolds.push({
-              attempt_id: input.next_attempt_id,
-              ...(input.next_supplier_cost_version_id
-                ? { cost_version_id: input.next_supplier_cost_version_id }
-                : {}),
-              ...(input.next_customer_price_version_id
-                ? {
-                    customer_price_version_id: input.next_customer_price_version_id,
-                    ...(input.next_customer_price_adjustment
-                      ? { customer_price_adjustment: input.next_customer_price_adjustment }
-                      : {}),
-                  }
-                : {}),
-              ...(input.next_customer_pricing_snapshot
-                ? { customer_pricing_snapshot: input.next_customer_pricing_snapshot }
-                : {}),
-              ...(input.next_supplier_pricing_snapshot
-                ? { supplier_pricing_snapshot: input.next_supplier_pricing_snapshot }
-                : {}),
-              account_id: input.next_account_id,
-              channel_id: input.next_channel_id,
-              currency: input.next_currency,
-              cell: chosen.cell,
-              held_atoms: nextSup.toString(),
-              state: "HELD",
-            });
+            supplierHolds.push(nextSupplierHold(input, nextSup, chosen.cell));
             holdUpdates.push({
               request_id: input.request_id,
               supplier_holds: JSON.stringify(supplierHolds),

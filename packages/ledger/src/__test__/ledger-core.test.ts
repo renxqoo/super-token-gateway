@@ -14,6 +14,7 @@ import {
   SETTLEMENT_LANES,
   sha256Hex,
   SUPPLIER_CELLS_PER_LANE,
+  usageCanonicalAndDigest,
   walletAdmissionError,
   walletLane,
   type WalletRow,
@@ -149,6 +150,60 @@ test("compilePricing and calculateCompiledCostAtoms match calculateCost across s
   expect(() => calculateCompiledCostAtoms({ input_tokens: "10000000000" }, compiledHuge)).toThrow(
     RangeError,
   );
+});
+
+test("property: usage digest is independent of insertion order, hashing entry point and cache eviction", () => {
+  const cases = [
+    {
+      entries: [
+        ["cached_input_tokens", "3"],
+        ["input_tokens", "17"],
+        ["output_tokens", "23"],
+      ],
+      canonicalWire: '{"cached_input_tokens":"3","input_tokens":"17","output_tokens":"23"}',
+    },
+    {
+      entries: [
+        ["audio_seconds", "1.25"],
+        ["requests", "1"],
+        ["video_seconds", "17"],
+      ],
+      canonicalWire: '{"audio_seconds":"1.25","requests":"1","video_seconds":"17"}',
+    },
+    {
+      entries: [
+        ["input_tokens", "17"],
+        ["opaque", { y: 2, x: "value" }],
+        ["output_tokens", "23"],
+      ],
+      canonicalWire: '{"input_tokens":"17","opaque":{"x":"value","y":2},"output_tokens":"23"}',
+    },
+  ] as const;
+  const orderings = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+  ] as const;
+  for (const round of [0, 1]) {
+    if (round > 0) {
+      for (let index = 0; index <= 2048; index++) {
+        sha256Hex({ input_tokens: String(10_000 + index) });
+      }
+    }
+    for (const { entries, canonicalWire } of cases) {
+      const expected = new Bun.CryptoHasher("sha256").update(canonicalWire).digest("hex");
+      for (const order of orderings) {
+        const usage = Object.fromEntries(order.map((index) => entries[index]));
+        const persisted = usageCanonicalAndDigest(usage);
+        expect(JSON.parse(persisted.json)).toEqual(usage);
+        expect(persisted.digest).toBe(expected);
+        expect(sha256Hex(usage)).toBe(expected);
+      }
+    }
+  }
 });
 
 test("sha256Hex fast path matches canonical SHA-256 and outboxShard stays in 0..15", () => {

@@ -418,7 +418,7 @@ try {
   let outboxAcked = 0;
   let outboxBatches = 0;
   let outboxTask: Promise<void> | undefined;
-  const outboxConsumerName = "bench-outbox-consumer";
+  const outboxConsumerName = "console_api";
 
   const pumpOutboxOnce = async (): Promise<number> => {
     const claimed = (await callInternal("POST", "/internal/v1/events/claim", {

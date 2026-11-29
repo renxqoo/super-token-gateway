@@ -3,6 +3,7 @@ import json
 
 import litellm
 from litellm.google_genai import agenerate_content, agenerate_content_stream
+from openai import APIStatusError
 
 
 WEATHER = {
@@ -15,7 +16,7 @@ WEATHER = {
     },
 }
 PROMPT = "Use the weather tool for 北京 and tell me the result."
-CITIES = {"北京": 17}
+CITIES = {"北京": 17, "上海": 23}
 
 
 async def read_events(stream):
@@ -29,7 +30,9 @@ async def read_events(stream):
 
 def execute_weather(case, call_id, name, arguments):
     assert isinstance(call_id, str) and call_id, case["alias"]
-    assert name == "weather" and arguments == {"city": "北京"}, (
+    assert name == "weather" and arguments in [
+        {"city": city} for city in case.get("cities", ["北京"])
+    ], (
         case["alias"],
         name,
         arguments,
@@ -86,26 +89,35 @@ def verify_chat_agent(connection, case, stream):
         "max_completion_tokens": 32,
         "tools": [{"type": "function", "function": WEATHER}],
     }
+    cities = case.get("cities", ["北京"])
+    if len(cities) > 1:
+        options["parallel_tool_calls"] = True
+        options["allowed_openai_params"] = ["parallel_tool_calls"]
     messages = [
         {"role": "system", "content": "Use only the supplied forecast."},
-        {"role": "user", "content": PROMPT},
+        {"role": "user", "content": f"Use the weather tool for {' and '.join(cities)}."},
     ]
     first_text, finish, calls = chat_turn(options, messages, stream)
-    assert (first_text, finish, len(calls)) == ("", "tool_calls", 1), (
-        case["alias"],
-        stream,
-        finish,
+    assert (first_text, finish, len(calls)) == ("", "tool_calls", len(cities)), (
+        case["alias"], stream, finish,
     )
-    call = calls[0]
-    fn = call["function"]
-    result = execute_weather(case, call["id"], fn["name"], json.loads(fn["arguments"]))
+    assert len({call["id"] for call in calls}) == len(cities), case["alias"]
+    results = []
+    for call in reversed(calls):
+        fn = call["function"]
+        result = execute_weather(case, call["id"], fn["name"], json.loads(fn["arguments"]))
+        results.append((call["id"], result))
+    assert sorted(result["city"] for _, result in results) == sorted(cities)
     messages += [
         {"role": "assistant", "content": None, "tool_calls": calls},
-        {
-            "role": "tool",
-            "tool_call_id": call["id"],
-            "content": json.dumps(result, ensure_ascii=False),
-        },
+        *[
+            {
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": json.dumps(result, ensure_ascii=False),
+            }
+            for call_id, result in results
+        ],
     ]
     text, finish, calls = chat_turn(options, messages, stream)
     assert (text, finish, calls) == (case["output"], "stop", []), (
@@ -173,14 +185,23 @@ def verify_responses_agent(connection, case, stream):
     )
     call = calls[0]
     result = execute_weather(case, call.call_id, call.name, json.loads(call.arguments))
+    tool_output = json.dumps(result, ensure_ascii=False)
+    if case.get("tool_image_url"):
+        tool_output = [
+            {"type": "input_text", "text": tool_output},
+            {"type": "input_image", "image_url": case["tool_image_url"]},
+        ]
     inputs += [
         call.model_dump(exclude_none=True),
-        {
-            "type": "function_call_output",
-            "call_id": call.call_id,
-            "output": json.dumps(result, ensure_ascii=False),
-        },
+        {"type": "function_call_output", "call_id": call.call_id, "output": tool_output},
     ]
+    if case.get("reject_image"):
+        try:
+            responses_turn(options, inputs, stream)
+        except APIStatusError as error:
+            assert error.status_code == 422, (case["alias"], error.status_code)
+            return
+        raise AssertionError(f"{case['alias']} accepted unrepresentable tool image")
     output = responses_turn(options, inputs, stream)
     assert not any(item.type == "function_call" for item in output), (
         case["alias"],

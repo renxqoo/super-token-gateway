@@ -4,14 +4,14 @@ import { inCidrs, isPublicAddress } from "./ip.ts";
 import { GatewayError } from "@gateway/contracts";
 import { DEFAULT_DIAL_QUEUE_WAIT_MS, type DialLimits } from "./dial-scheduler.ts";
 import { markUpstream } from "./transport-timing.ts";
-import { isValidHttpHeaderName, isValidHttpHeaderValue } from "./bun-http1-codec.ts";
 import {
-  createHttpPool,
-  UpstreamPreDispatchError,
+  isValidHttpHeaderName,
+  isValidHttpHeaderValue,
   type CancelRegistrar,
   type FastUpstreamResult,
-  type PinnedRequestInit,
-} from "./http-pool.ts";
+} from "./bun-http1-codec.ts";
+import { createHttpPool, type PinnedRequestInit } from "./http-pool.ts";
+import { UpstreamPreDispatchError } from "./upstream-dispatch-error.ts";
 
 export { UpstreamPreDispatchError, isValidHttpHeaderName, isValidHttpHeaderValue };
 export type { CancelRegistrar, FastUpstreamResult };
@@ -236,6 +236,32 @@ function readUrlMeta(input: URL): CachedUrlMeta {
   return meta;
 }
 
+function createPreparedDispatch(
+  outbound: { release(): void },
+  send: (request: FetchInit) => Promise<FastUpstreamResult>,
+): PreparedDispatch {
+  let available = true;
+  return {
+    async fetchFast(request) {
+      if (!available)
+        throw new UpstreamPreDispatchError("upstream_not_dispatched", "Dispatch unavailable");
+      available = false;
+      try {
+        if (request.body instanceof ReadableStream) {
+          throw new TypeError("Prepared dispatch requires a buffered request body");
+        }
+        return await send(request);
+      } finally {
+        outbound.release();
+      }
+    },
+    release() {
+      available = false;
+      outbound.release();
+    },
+  };
+}
+
 export function createTransport(maxConnections = 1024, options: TransportOptions = {}) {
   const pool = createHttpPool(maxConnections, options.dial);
   const dns = createDnsResolver(options);
@@ -287,42 +313,25 @@ export function createTransport(maxConnections = 1024, options: TransportOptions
           pinnedUrl = cachedPinned;
         }
       }
-      let available = true;
-      return {
-        async fetchFast(request: FetchInit) {
-          if (!available)
-            throw new UpstreamPreDispatchError("upstream_not_dispatched", "Dispatch unavailable");
-          available = false;
-          try {
-            if (request.body instanceof ReadableStream) {
-              throw new TypeError("Prepared dispatch requires a buffered request body");
+      return createPreparedDispatch(outbound, (request) => {
+        const sendInit = pinnedRequest(origin, request);
+        if (!origin.tls) {
+          sendInit.outbound = outbound;
+          return pool.sendFast(pinnedUrl, sendInit);
+        }
+        return runWithTransientTlsRetry(
+          sendInit,
+          (attemptInit, retry) => {
+            if (retry) {
+              delete attemptInit.outbound;
+              return pool.sendFast(pinnedUrl, attemptInit);
             }
-            const sendInit = pinnedRequest(origin, request);
-            if (!origin.tls) {
-              sendInit.outbound = outbound;
-              return await pool.sendFast(pinnedUrl, sendInit);
-            }
-            return await runWithTransientTlsRetry(
-              sendInit,
-              (attemptInit, retry) => {
-                if (retry) {
-                  delete attemptInit.outbound;
-                  return pool.sendFast(pinnedUrl, attemptInit);
-                }
-                attemptInit.outbound = outbound;
-                return pool.sendFast(pinnedUrl, attemptInit);
-              },
-              () => outbound.release(),
-            );
-          } finally {
-            outbound.release();
-          }
-        },
-        release() {
-          available = false;
-          outbound.release();
-        },
-      };
+            attemptInit.outbound = outbound;
+            return pool.sendFast(pinnedUrl, attemptInit);
+          },
+          () => outbound.release(),
+        );
+      });
     },
     async prepareDispatch(
       url: URL,
@@ -372,39 +381,22 @@ export function createTransport(maxConnections = 1024, options: TransportOptions
           detach?.();
         }
       })();
-      let available = true;
-      return {
-        async fetchFast(request: FetchInit) {
-          if (!available)
-            throw new UpstreamPreDispatchError("upstream_not_dispatched", "Dispatch unavailable");
-          available = false;
-          try {
-            if (request.body instanceof ReadableStream) {
-              throw new TypeError("Prepared dispatch requires a buffered request body");
+      return createPreparedDispatch(outbound, (request) =>
+        useAddresses(
+          origin,
+          pinnedRequest(origin, request),
+          fallbackBudget,
+          async (pinned, init, index, retry) => {
+            if (retry || index !== selectedIndex) return pool.sendFast(pinned, init);
+            try {
+              return await pool.sendFast(pinned, { ...init, outbound });
+            } finally {
+              outbound.release();
             }
-            return await useAddresses(
-              origin,
-              pinnedRequest(origin, request),
-              fallbackBudget,
-              async (pinned, init, index, retry) => {
-                if (retry || index !== selectedIndex) return pool.sendFast(pinned, init);
-                try {
-                  return await pool.sendFast(pinned, { ...init, outbound });
-                } finally {
-                  outbound.release();
-                }
-              },
-              selectedIndex,
-            );
-          } finally {
-            outbound.release();
-          }
-        },
-        release() {
-          available = false;
-          outbound.release();
-        },
-      };
+          },
+          selectedIndex,
+        ),
+      );
     },
     async fetch(
       url: URL,

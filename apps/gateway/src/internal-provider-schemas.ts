@@ -364,6 +364,16 @@ export const adapterOverridesSchema = z
   })
   .strict();
 
+export const routeAdapterOverridesSchema = adapterOverridesSchema.extend({
+  tokenizer: z
+    .object({
+      plugin_id: z.uuid(),
+      mode: z.enum(["shadow", "billing"]).default("shadow"),
+    })
+    .strict()
+    .optional(),
+});
+
 const wireDialectSchema = z.enum([
   "openai_chat",
   "openai_responses",

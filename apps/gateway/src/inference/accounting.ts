@@ -38,6 +38,8 @@ type AttemptQuote = {
   supplierAtoms: string;
 };
 
+type HoldDisposition = "release" | "release_customer" | "unknown";
+
 export class InferenceAccounting {
   private heldCustomerAtoms = 0n;
   private heldSupplierAtoms = 0n;
@@ -57,13 +59,18 @@ export class InferenceAccounting {
     return (this._ratedAt ??= new Date().toISOString());
   }
 
-  private async finalize(mode: "release" | "unknown"): Promise<boolean> {
+  private async finalize(mode: HoldDisposition): Promise<boolean> {
     const { ledger } = this.request.deps;
     const { requestId } = this.request;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        if (mode === "release") await ledger.releaseHold(requestId);
-        else await ledger.markUnknown(requestId, this.providerRequestIds);
+        if (mode === "unknown") await ledger.markUnknown(requestId, this.providerRequestIds);
+        else
+          await ledger.releaseHold(
+            requestId,
+            mode === "release_customer" ? "CUSTOMER" : "ALL",
+            this.providerRequestIds,
+          );
         this.hold = "settled";
         return true;
       } catch {
@@ -74,7 +81,7 @@ export class InferenceAccounting {
     return false;
   }
 
-  finalizeHold(mode: "release" | "unknown"): Promise<boolean> {
+  finalizeHold(mode: HoldDisposition): Promise<boolean> {
     if (this.hold === "none" || this.hold === "settled") return Promise.resolve(true);
     return (this.finalizing ??= this.finalize(mode).finally(() => {
       this.finalizing = undefined;

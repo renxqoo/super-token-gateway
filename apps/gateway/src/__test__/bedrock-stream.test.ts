@@ -68,6 +68,31 @@ test("BedrockEventStreamDecoder handles split frames, incomplete tails, and malf
   ).toThrow(expect.objectContaining({ status: 502, code: "invalid_upstream" }));
 });
 
+test.each([255, 256, 257, 513])(
+  "property: Bedrock yields all %i events across a frame boundary and a partial header or payload",
+  (count) => {
+    const expected = Array.from({ length: count }, (_, index) => ({
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "text_delta", text: `第${index}段` },
+    }));
+    const frames = expected.map((event) => encodeBedrockEventFrame(event));
+    const wire = Buffer.concat(frames);
+    const boundary = frames.slice(0, 254).reduce((length, frame) => length + frame.length, 0);
+    for (const cuts of [[], [boundary], [boundary - 5, boundary + 7, wire.length - 6]]) {
+      const decoder = getProviderStreamFraming("bedrock_eventstream").createDecoder();
+      let consumed = 0;
+      const decoded = [...cuts, wire.length].flatMap((cut) => {
+        const events = decoder.feed(wire.subarray(consumed, cut));
+        consumed = cut;
+        return events;
+      });
+      expect(decoded.map(({ data }) => JSON.parse(data))).toEqual(expected);
+      expect(decoder.incomplete).toBe(false);
+    }
+  },
+);
+
 test("symptom: multiline Bedrock payloads lose fields when forwarded as SSE", () => {
   const data = '{\n  "type": "image_generation.completed",\n  "count": 9007199254740993\n}';
   const decoder = getProviderStreamFraming("bedrock_eventstream").createDecoder();

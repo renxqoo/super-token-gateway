@@ -41,22 +41,19 @@ const adminUpdateBillingAccountSchema = z
   })
   .strict();
 
-async function syncReleasedChannelBindings(
-  deps: ConsoleDeps,
-  releaseResult: Record<string, unknown>,
-): Promise<void> {
-  const changes = releaseResult.changes;
-  if (!Array.isArray(changes)) return;
-  const channelIds = new Set<string>();
-  for (const change of changes) {
-    if (!change || typeof change !== "object") continue;
-    const after = (change as { after?: Record<string, unknown> }).after;
-    if (!after || typeof after !== "object") continue;
-    if (typeof after.channel_id === "string" && typeof after.provider_plugin_id === "string") {
-      channelIds.add(after.channel_id);
-    }
+async function syncReleasedChannelBindings(deps: ConsoleDeps, release: Record<string, unknown>) {
+  try {
+    await deps.sync.refreshChannelBindings(release.channel_bindings);
+  } catch {
+    console.error(
+      JSON.stringify({
+        service: "console-api",
+        level: "error",
+        event: "plugin_release_binding_projection_failed",
+        release_id: release.id,
+      }),
+    );
   }
-  await deps.sync.refreshChannelBindings(channelIds);
 }
 
 export function createAdminOpsRoutes(deps: ConsoleDeps) {

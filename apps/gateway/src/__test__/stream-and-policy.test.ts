@@ -129,7 +129,7 @@ test("splitSseChunkText extracts text, stripped remainder, refusal flags, and An
 test("splitSseChunkText supports WHATWG SSE framing, co-occurring refusal/choices, error suppression, and multi-event fallback", () => {
   const cases: readonly [
     string,
-    "chat" | "messages" | "responses" | "gemini",
+    Parameters<typeof splitSseChunkText>[1],
     string,
     { text: string | null; remainder: null; hasOtherText: boolean | undefined },
   ][] = [
@@ -158,12 +158,6 @@ test("splitSseChunkText supports WHATWG SSE framing, co-occurring refusal/choice
       { text: null, remainder: null, hasOtherText: true },
     ],
     [
-      "responses refusal delta via event",
-      "responses",
-      'event: response.refusal.delta\ndata: {"delta":"blocked"}\n\n',
-      { text: null, remainder: null, hasOtherText: true },
-    ],
-    [
       "event: error suppresses refusal",
       "chat",
       'event: error\ndata: {"choices":[{"index":0,"delta":{"refusal":"blocked"}}]}\n\n',
@@ -173,12 +167,6 @@ test("splitSseChunkText supports WHATWG SSE framing, co-occurring refusal/choice
       "obj.error suppresses refusal",
       "chat",
       'data: {"error":{"message":"boom"},"choices":[{"index":0,"delta":{"refusal":"blocked"}}]}\n\n',
-      { text: null, remainder: null, hasOtherText: false },
-    ],
-    [
-      "response.failed suppresses delta",
-      "responses",
-      'data: {"type":"response.failed","delta":"failed"}\n\n',
       { text: null, remainder: null, hasOtherText: false },
     ],
     [

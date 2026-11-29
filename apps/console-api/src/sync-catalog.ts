@@ -1,6 +1,7 @@
 import { and, isNull, eq, sql } from "drizzle-orm";
 import { GatewayError } from "@gateway/contracts";
 import { maskSecret } from "./auth.ts";
+import { requireChannelBinding } from "./channel-bindings.ts";
 import {
   channels,
   modelCatalog,
@@ -229,6 +230,7 @@ export function createConsoleCatalogSync(
             id: _id,
             createdAt: _createdAt,
             providerPluginId: _providerPluginId,
+            providerBindingRevision: _providerBindingRevision,
             syncedRevision: _syncedRevision,
             ...previous
           } = existing;
@@ -272,14 +274,17 @@ export function createConsoleCatalogSync(
         adapter_config: ch.adapterConfig,
         source_revision: targetRev,
       });
-      const acceptedRev = Math.max(targetRev, gwCh.source_revision ?? targetRev);
+      const binding = requireChannelBinding(gwCh, ch.id, targetRev);
+      const acceptedRev = binding.source_revision;
       const [updated] = await orm
         .update(channels)
         .set({
           ...(plainApiKey !== undefined
             ? { keyHint: maskSecret(plainApiKey), secretSyncPending: false }
             : {}),
-          providerPluginId: gwCh.provider_plugin_id ?? ch.providerPluginId,
+          providerPluginId: sql`CASE WHEN ${channels.providerBindingRevision} < ${binding.config_revision}
+            THEN ${binding.provider_plugin_id}::uuid ELSE ${channels.providerPluginId} END`,
+          providerBindingRevision: sql`GREATEST(${channels.providerBindingRevision}, ${binding.config_revision})`,
           syncedRevision: sql`GREATEST(${channels.syncedRevision}, ${acceptedRev})`,
           syncStatus: sql`CASE WHEN ${channels.desiredRevision} <= ${acceptedRev} THEN 'SYNCED' ELSE 'PENDING' END`,
           lastSyncError: sql`CASE WHEN ${channels.desiredRevision} <= ${acceptedRev} THEN NULL ELSE ${channels.lastSyncError} END`,

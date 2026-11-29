@@ -5,6 +5,7 @@ dist/
 native/plugin-wasmtime/target/
 native/builtin-pii-guard/target/
 native/example-provider-wasm/target/
+native/tokenizer-wasm/target/
 coverage/
 .local/
 reports/*.json

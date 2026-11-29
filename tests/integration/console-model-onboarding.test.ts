@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import type { ModelOnboardingResult } from "@gateway/contracts";
 import {
@@ -459,7 +459,7 @@ test("the draft quote applies FX and account-specific pricing like the settled r
   expect(charge).toEqual([{ atoms: "600", currency: "USD" }]);
 });
 
-test("the reconciler publishes a durable draft when the initial request never reaches Gateway", async () => {
+test("symptom: Console clock skew prevents recovery of a durable draft due at the database", async () => {
   const input = await draft("onboarding/reconcile");
   h.setGatewayInterceptor(async (url, init, forward) => {
     if (init?.method === "POST" && new URL(url).pathname === "/internal/v1/models/onboarding") {
@@ -477,7 +477,14 @@ test("the reconciler publishes a durable draft when the initial request never re
   const pending = await h.adminApi("GET", statusPath(input), adminAccess);
   expect(pending.status).toBe(202);
   expect(pending.data).toEqual({ id: input.id, state: "PENDING" });
-  await h.consoleRuntime.sync.routeReleases.reconcilePending();
+  setSystemTime(new Date(Date.now() - 1_000));
+  try {
+    expect(
+      (await h.consoleRuntime.sync.routeReleases.reconcilePending()).synced,
+    ).toBeGreaterThanOrEqual(1);
+  } finally {
+    setSystemTime();
+  }
   const committed = await waitForCommit(input);
   expect(committed).toMatchObject({ id: input.id, config_epoch: input.expected_epoch + 1 });
 });

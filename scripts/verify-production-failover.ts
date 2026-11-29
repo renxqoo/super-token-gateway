@@ -5,6 +5,7 @@ import { createLedgerEngine } from "@gateway/ledger";
 import { createConsoleRuntime } from "@gateway/console-api";
 import { createGatewayRuntime } from "../apps/gateway/src/app.ts";
 import { createWorkerRunner } from "../apps/worker/src/runner.ts";
+import type { startCancellation } from "./verify-production-cancellation.ts";
 
 export async function verifyProductionFailover({
   primaryPort,
@@ -39,6 +40,7 @@ export async function verifyProductionFailover({
   consoleRuntime,
   workers,
   redisCommand,
+  beginCancellation,
 }: {
   primaryPort: number;
   backupDir: string;
@@ -77,6 +79,7 @@ export async function verifyProductionFailover({
   consoleRuntime: ReturnType<typeof createConsoleRuntime>;
   workers: ReturnType<typeof createWorkerRunner>[];
   redisCommand: (redisPort: number, command: string, args?: string[]) => Promise<unknown>;
+  beginCancellation: Awaited<ReturnType<typeof startCancellation>>["begin"];
 }) {
   await runPg("pg_basebackup", [
     "-h",
@@ -192,14 +195,22 @@ recovery_target_action = 'promote'
   }, "Synchronous remote_apply");
   const syncCount = 8;
   for (let i = 0; i < syncCount; i++) await credit(`pg-ha-${i}`);
+  const postgresWave = await beginCancellation("postgres");
   const pgFailure = performance.now();
   const pgFailureWall = Date.now();
   writer.switchTo();
+  postgresWave.cancel();
   await stopPg(primaryDir, "immediate");
   const statusDuring = (await gw.publicApp.request("/readyz")).status;
   verify(statusDuring === 503, "Gateway accepted traffic during writer outage");
-  await runPg("pg_ctl", ["-D", standbyDir, "-w", "-t", "15", "promote"]);
-  writer.switchTo(standbyPort);
+  const [postgresOutage] = await Promise.all([
+    postgresWave.replayDuringOutage(),
+    (async () => {
+      await postgresWave.waitForOutageRequests();
+      await runPg("pg_ctl", ["-D", standbyDir, "-w", "-t", "15", "promote"]);
+      writer.switchTo(standbyPort);
+    })(),
+  ]);
   await until(
     async () => ((await gw.publicApp.request("/readyz")).status === 200 ? true : undefined),
     "Gateway writer readiness",
@@ -237,6 +248,7 @@ recovery_target_action = 'promote'
     return true;
   }, "Worker leader after promotion");
   const workerRto = ms(performance.now() - pgFailure);
+  const pgCancellation = await postgresWave.verifyRecovered(promoted, postgresOutage);
   verify((await admin("auditor", "audit/conservation")).ok, "Promoted ledger conservation failed");
 
   await redisCommand(redisPort, "SET", ["drill:replicated", "retained"]);
@@ -252,6 +264,7 @@ recovery_target_action = 'promote'
         : undefined,
     "Initial Redis marker replication",
   );
+  const redisWave = await beginCancellation("redis");
   const retainedAt = performance.now();
   redisReplica.kill("SIGSTOP");
   verify(
@@ -268,8 +281,8 @@ recovery_target_action = 'promote'
   await Bun.sleep(100);
   const redisFailure = performance.now();
   redisPrimary.kill("SIGKILL");
+  redisWave.cancel();
   await redisPrimary.exited;
-  redisReplica.kill("SIGCONT");
   await until(
     async () => (!gw.cluster.isRedisConnected() ? true : undefined),
     "Redis permit revocation after primary loss",
@@ -278,6 +291,13 @@ recovery_target_action = 'promote'
     (await gw.cluster.takeIngressWindow("192.0.2.22", 1, 60_000, 1000)) === null,
     "Redis ingress quota admitted a request while the primary was unavailable",
   );
+  const [redisOutage] = await Promise.all([
+    redisWave.replayDuringOutage(),
+    (async () => {
+      await redisWave.waitForOutageRequests();
+      redisReplica.kill("SIGCONT");
+    })(),
+  ]);
   await until(
     async () => (permit.signal?.aborted ? true : undefined),
     "Unreplicated permit revocation after reconnect",
@@ -326,6 +346,12 @@ recovery_target_action = 'promote'
     `Gateway failed charging after Redis failover: ${afterRedis.status} ${await afterRedis.text()}`,
   );
 
+  const redisCancellation = await redisWave.verifyRecovered(promoted, redisOutage);
+  const conservation = await admin("auditor", "audit/conservation");
+  verify(
+    conservation.ok && conservation.open_holds === 0 && conservation.unknown_holds === 0,
+    "Ledger conservation or hold recovery failed after the two cancellation waves",
+  );
   return {
     pitr,
     syncCount,
@@ -339,5 +365,7 @@ recovery_target_action = 'promote'
     quotaAcknowledgedAt,
     redisQuotaRto,
     redisRto,
+    pgCancellation,
+    redisCancellation,
   };
 }

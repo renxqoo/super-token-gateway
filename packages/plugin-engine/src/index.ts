@@ -1,5 +1,6 @@
 export * from "./types.ts";
 export * from "./wasm-host.ts";
+export { verifyCachedPluginIntegrity } from "./wasm-integrity.ts";
 export * from "./webhook.ts";
 export * from "./pipeline.ts";
 export {
@@ -16,3 +17,5 @@ export {
   type ProviderStreamFraming,
 } from "./providers/stream-framing.ts";
 export * from "./builtins/index.ts";
+
+export * from "./tokenizer.ts";

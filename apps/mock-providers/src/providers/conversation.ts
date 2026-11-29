@@ -24,6 +24,7 @@ export interface Scenario {
   malformed?: boolean;
   tools?: boolean;
   weatherAgent?: boolean;
+  weatherImageUrl?: string;
   output?: string;
   echoRequestChallenge?: boolean;
   repeat?: number;
@@ -102,7 +103,9 @@ export function createConversationFixture(
     const toolCallId = scenario.weatherAgent
       ? `call_${Bun.hash(model).toString(36)}`
       : weatherCall.id;
-    const turn = scenario.weatherAgent ? weatherTurn(dialect, body, toolCallId) : undefined;
+    const turn = scenario.weatherAgent
+      ? weatherTurn(dialect, body, toolCallId, scenario.weatherImageUrl)
+      : undefined;
     if (turn === "invalid")
       return Response.json(
         { error: { message: "Weather tool transcript is invalid" } },

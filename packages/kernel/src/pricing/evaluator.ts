@@ -490,6 +490,11 @@ export function evaluateSnapshotAtoms(
   return evaluateCompiledSnapshotAtoms(compileSnapshot(snapshot), usage, inputCharacters);
 }
 
+export function resolveSnapshotCliffTier(snapshot: PricingSnapshot, usage: Usage): number | null {
+  const { card } = compileSnapshot(snapshot);
+  return selectCliffTierIndex(card, withTtlCliffEvidence(usage, card));
+}
+
 export function hasCompleteSnapshotUsage(snapshot: PricingSnapshot, usage: Usage): boolean {
   if (snapshot.basis === "REQUEST_COMPLETION") return true;
   if (snapshot.basis === "INPUT_CHARACTERS") return usage.characters !== undefined;

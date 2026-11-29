@@ -178,7 +178,13 @@ export async function admitInferenceRequest(
         resources.setAbortNotify,
         declaredSize,
       );
-      const parsedRaw = object(parseClientJson(utf8FatalDecoder.decode(rawBytes)));
+      let text: string;
+      try {
+        text = utf8FatalDecoder.decode(rawBytes);
+      } catch {
+        throw new GatewayError(400, "invalid_request", "Request body must be valid UTF-8");
+      }
+      const parsedRaw = object(parseClientJson(text));
       clientBody = pathOverride
         ? copyExact(parsedRaw, {
             ...parsedRaw,

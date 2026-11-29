@@ -3,6 +3,142 @@ import { SQL } from "bun";
 import { createDatabase, createLedgerEngine } from "@gateway/ledger";
 import { withLedgerDb, seedFixture } from "./ledger-fixture.ts";
 
+test.each([false, true])(
+  "a leased hold checks a concurrent key cap and does not block an independent lane (separate lane: %s)",
+  (separateLane) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      const ledger = createLedgerEngine(db, { leaseIdleReleaseMs: 60_000, batchWindowMs: 1 });
+      const ids = new Set<string>();
+      const expiry = new Date(Date.now() + 30_000).toISOString();
+      const restrictedAccount = "e01e6e75-7ad7-45de-87c4-000000000001";
+      const unrestrictedAccount = separateLane
+        ? "e01e6e75-7ad7-45de-87c4-000000000002"
+        : restrictedAccount;
+      const wallets = [...new Set([restrictedAccount, unrestrictedAccount])];
+      for (const id of wallets) {
+        await f.catalog.upsertBillingAccount({
+          id,
+          name: `key-fence-${id}`,
+          currency: "PTS",
+          rpm: 1000,
+          tpm: 100000,
+          concurrency: 500,
+        });
+      }
+      const makeKey = (name: string, accountId: string) =>
+        f.catalog.upsertApiKey({
+          billing_account_id: accountId,
+          name,
+          verifier: `verifier-${name}`,
+          prefix: `stg_${name}`,
+        });
+      const [limited, unlimited] = await Promise.all([
+        makeKey("cap-change", restrictedAccount),
+        makeKey("uncapped", unrestrictedAccount),
+      ]);
+      const acquire = (requestId: string, key: typeof unlimited) => {
+        ids.add(requestId);
+        return ledger.acquireHold({
+          request_id: requestId,
+          attempt_id: crypto.randomUUID(),
+          billing_account_id: key.billing_account_id,
+          api_key_id: key.id,
+          currency: "PTS",
+          operation: "chat",
+          model: "gpt-4o",
+          idempotency_key: null,
+          fingerprint: "",
+          customer_atoms: "200",
+          supplier_account_id: f.accountA.id,
+          supplier_channel_id: f.channelA.id,
+          supplier_currency: "USD",
+          supplier_atoms: "100",
+          expires_at: expiry,
+        });
+      };
+      let pending: Promise<Awaited<ReturnType<typeof acquire>>[]> | undefined;
+      try {
+        for (const id of wallets) {
+          await f.ledger.creditWallet({
+            billing_account_id: id,
+            currency: "PTS",
+            kind: "CASH",
+            external_ref: `key-fence-cash-${id}`,
+            amount_atoms: "100000000",
+          });
+        }
+        await f.ledger.rechargeSupplier({
+          account_id: f.accountA.id,
+          currency: "USD",
+          external_ref: "key-fence-funds",
+          amount_atoms: "500000000",
+        });
+        const warmups = await Promise.all(
+          [limited, unlimited].flatMap((key) =>
+            Array.from({ length: 16 }, () => acquire(crypto.randomUUID(), key)),
+          ),
+        );
+        expect(warmups.every(({ ok }) => ok)).toBe(true);
+        const control = crypto.randomUUID();
+        expect(await acquire(control, limited)).toMatchObject({ ok: true });
+        const unaffectedControl = crypto.randomUUID();
+        expect(await acquire(unaffectedControl, unlimited)).toMatchObject({ ok: true });
+        const [leased] = await db`SELECT count(*)::int AS count FROM public.billing_holds
+        WHERE request_id IN (${control}, ${unaffectedControl}) AND wallet_lease_id IS NOT NULL`;
+        expect(leased?.count).toBe(2);
+        await ledger.releaseHold(control);
+
+        const blockedId = crypto.randomUUID();
+        const acceptedId = crypto.randomUUID();
+        await db.begin(async (tx) => {
+          const [lock] =
+            await tx`UPDATE public.api_keys SET spend_limit_atoms = 199 WHERE id = ${limited.id}
+          RETURNING pg_backend_pid() AS pid`;
+          expect(lock?.pid).toBeTruthy();
+          const restricted = acquire(blockedId, limited);
+          const independent = acquire(acceptedId, unlimited);
+          pending = Promise.all([restricted, independent]);
+          const deadline = performance.now() + 2000;
+          let waiting = false;
+          do {
+            const [active] = await db`SELECT EXISTS (
+            SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+            AND ${lock!.pid} = ANY(pg_blocking_pids(pid))) AS waiting`;
+            waiting = active?.waiting === true;
+            if (!waiting) await Bun.sleep(10);
+          } while (!waiting && performance.now() < deadline);
+          expect(waiting).toBe(true);
+          if (separateLane) {
+            expect(
+              await Promise.race([independent, Bun.sleep(750).then(() => null)]),
+            ).toMatchObject({
+              ok: true,
+              request_id: acceptedId,
+            });
+          }
+        });
+        expect(await pending).toEqual([
+          expect.objectContaining({ ok: false, code: "key_spend_limit_exceeded" }),
+          expect.objectContaining({ ok: true, request_id: acceptedId }),
+        ]);
+        expect(
+          await db`SELECT request_id FROM public.billing_holds WHERE request_id = ${blockedId}`,
+        ).toEqual([]);
+      } finally {
+        await pending?.catch(() => undefined);
+        for (const id of ids) await ledger.releaseHold(id);
+        await ledger.drain();
+        await f.ledger.drain();
+      }
+      expect(await ledger.auditConservation()).toMatchObject({
+        ok: true,
+        open_holds: 0,
+        unknown_holds: 0,
+      });
+    }),
+);
+
 test("symptom: a leased precharge succeeds after the supplier is disabled while waiting on a wallet lock", () =>
   withLedgerDb(async (db) => {
     const fixture = await seedFixture(db);

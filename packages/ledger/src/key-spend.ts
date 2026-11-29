@@ -88,20 +88,7 @@ export async function releaseKeyReservationInTx(
   `;
 }
 
-export async function getApiKeySpend(
-  db: SQL,
-  keyId: string,
-  nowMs = Date.now(),
-): Promise<ApiKeySpendSnapshot | null> {
-  const rows = await db`
-    SELECT id, billing_account_id, spend_limit_atoms::text, spend_limit_window,
-      spend_window_start, spent_atoms::text, reserved_atoms::text
-    FROM public.api_keys
-    WHERE id = ${keyId}
-  `;
-  if (!rows.length) return null;
-  const row = toKeySpendRow(rows[0]!);
-  rolloverKeySpendInMemory(row, nowMs);
+function keySpendSnapshot(row: KeySpendRow): ApiKeySpendSnapshot {
   const remaining =
     row.spend_limit_atoms === null
       ? null
@@ -120,6 +107,23 @@ export async function getApiKeySpend(
   };
 }
 
+export async function getApiKeySpend(
+  db: SQL,
+  keyId: string,
+  nowMs = Date.now(),
+): Promise<ApiKeySpendSnapshot | null> {
+  const rows = await db`
+    SELECT id, billing_account_id, spend_limit_atoms::text, spend_limit_window,
+      spend_window_start, spent_atoms::text, reserved_atoms::text
+    FROM public.api_keys
+    WHERE id = ${keyId}
+  `;
+  if (!rows.length) return null;
+  const row = toKeySpendRow(rows[0]!);
+  rolloverKeySpendInMemory(row, nowMs);
+  return keySpendSnapshot(row);
+}
+
 export async function resetApiKeySpend(
   db: SQL,
   keyId: string,
@@ -132,21 +136,5 @@ export async function resetApiKeySpend(
       spend_window_start, spent_atoms::text, reserved_atoms::text
   `;
   if (!rows.length) return null;
-  const row = toKeySpendRow(rows[0]!);
-  const remaining =
-    row.spend_limit_atoms === null
-      ? null
-      : row.spend_limit_atoms > row.reserved_atoms
-        ? (row.spend_limit_atoms - row.reserved_atoms).toString()
-        : "0";
-  return {
-    id: row.id,
-    billing_account_id: row.billing_account_id,
-    spend_limit_atoms: row.spend_limit_atoms === null ? null : row.spend_limit_atoms.toString(),
-    spend_limit_window: row.spend_limit_window,
-    spend_window_start: new Date(row.spend_window_start_ms).toISOString(),
-    spent_atoms: "0",
-    reserved_atoms: row.reserved_atoms.toString(),
-    remaining_atoms: remaining,
-  };
+  return keySpendSnapshot(toKeySpendRow(rows[0]!));
 }

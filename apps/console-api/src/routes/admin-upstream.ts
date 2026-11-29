@@ -263,18 +263,18 @@ export function registerAdminUpstreamRoutes({
 
   app.get("/channels", async (c) => {
     const { limit, offset } = parseLimitOffset(c, 100, 200);
-    const localItems = await deps.orm
+    if (deps.config.outboxPullIntervalMs === 0) {
+      await deps.gateway
+        .readChannelBindingSnapshot()
+        .then((snapshot) => deps.sync.refreshChannelBindings(snapshot?.items))
+        .catch(() => undefined);
+    }
+    const items = await deps.orm
       .select()
       .from(channels)
       .orderBy(desc(channels.createdAt))
       .limit(limit)
       .offset(offset);
-    const gwRes = await deps.gateway.listChannels().catch(() => null);
-    const gwMap = new Map((gwRes?.items ?? []).map((ch) => [ch.id, ch]));
-    const items = localItems.map((item) => {
-      const gw = gwMap.get(item.id);
-      return gw ? { ...item, providerPluginId: gw.provider_plugin_id } : item;
-    });
     return c.json({ items, limit, offset });
   });
 

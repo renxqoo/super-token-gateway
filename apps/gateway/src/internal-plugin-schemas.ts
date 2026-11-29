@@ -7,6 +7,7 @@ import {
   declarativeProviderConfigSchema,
   wasmProviderConfigSchema,
   adapterOverridesSchema,
+  routeAdapterOverridesSchema,
 } from "./internal-provider-schemas.ts";
 import { pluginStepSchema } from "./internal-catalog-schemas.ts";
 import { operationEnum } from "./internal-request.ts";
@@ -34,6 +35,34 @@ const webhookConfigSchema = z
   })
   .strict();
 
+export const pluginCapabilities = ["CONTENT", "PROVIDER", "TOKENIZER"] as const;
+
+const tokenizerProfileSchema = z
+  .object({
+    provider: providerNameSchema,
+    upstream_model: z.string().min(1).max(200),
+    model_revision: z.string().min(1).max(200),
+    protocol: z.enum(["chat", "messages", "responses", "gemini"]),
+    template_sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .strict();
+
+const tokenizerSequenceSchema = z
+  .object({
+    kind: z.enum([
+      "text",
+      "refusal",
+      "reasoning",
+      "reasoning_summary",
+      "tool_name",
+      "tool_arguments",
+    ]),
+    index: z.number().int().nonnegative(),
+    part: z.number().int().nonnegative(),
+    text: z.string().max(65536),
+  })
+  .strict();
+
 const pluginManifestSchema = z
   .object({
     hooks: z
@@ -54,6 +83,7 @@ const pluginManifestSchema = z
       .min(1024)
       .max(4 * 1024 * 1024)
       .optional(),
+    tokenizer: tokenizerProfileSchema.optional(),
     deterministic_text_only: z.boolean().optional(),
     window_bytes: z.number().int().min(0).max(4096).optional(),
     charge_policy: z.enum(["CHARGE_CUSTOMER", "PLATFORM_ABSORB"]).optional(),
@@ -66,7 +96,7 @@ export const upsertPluginSchema = z
     id: z.uuid().optional(),
     name: providerNameSchema,
     version: z.string().min(1).max(64),
-    capability: z.enum(["CONTENT", "PROVIDER"]).default("CONTENT"),
+    capability: z.enum(pluginCapabilities).default("CONTENT"),
     kind: z.enum(["WASM", "WEBHOOK", "DECLARATIVE"]),
     wasm_bytes_base64: z.string().min(4).optional(),
     webhook_config: webhookConfigSchema.nullable().optional(),
@@ -118,6 +148,32 @@ export const pluginReleaseSchema = z
               .optional(),
             text: z.string().max(65_536).optional(),
             webhook_reply: z.record(z.string(), z.unknown()).optional(),
+            tokenizer: z
+              .array(
+                z
+                  .object({
+                    scope: z.enum(["completed", "interrupted"]),
+                    request: z.string().min(2).max(65536),
+                    output_sequences: z.array(tokenizerSequenceSchema).min(1).max(128),
+                    chat_finish_reasons: z
+                      .array(
+                        z
+                          .object({
+                            index: z.number().int().nonnegative(),
+                            reason: z.string().min(1).max(80),
+                          })
+                          .strict(),
+                      )
+                      .max(128)
+                      .optional(),
+                    input_tokens: z.number().int().positive(),
+                    output_tokens: z.number().int().positive(),
+                  })
+                  .strict(),
+              )
+              .min(2)
+              .max(16)
+              .optional(),
           })
           .strict(),
       )
@@ -152,7 +208,7 @@ export const previewProviderSchema = z
     stream: z.boolean().default(false),
     client_body: z.record(z.string(), z.unknown()),
     channel_adapter_config: adapterOverridesSchema.optional(),
-    adapter_overrides: adapterOverridesSchema.optional(),
+    adapter_overrides: routeAdapterOverridesSchema.optional(),
     output_bound: z.number().int().positive().optional(),
     request_policy: requestPolicySchema.optional(),
     mock_upstream_response: z

@@ -2,6 +2,7 @@ import type { SQL } from "bun";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { webhookAlertAdapter } from "@gateway/plugin-engine/operations";
 import { fetchPublicWebhook } from "./auth.ts";
+import { applyChannelBindings, readChannelBindings } from "./channel-bindings.ts";
 import {
   alertDeliveries,
   alertRules,
@@ -65,10 +66,7 @@ type ParsedEvent = {
 };
 
 function parseBigIntSafe(value: unknown): bigint {
-  if (typeof value === "bigint") return value;
-  if (typeof value === "number" && Number.isFinite(value)) return BigInt(Math.trunc(value));
-  if (typeof value === "string" && /^-?\d+$/.test(value.trim())) return BigInt(value.trim());
-  return 0n;
+  return parseNullableBigInt(value) ?? 0n;
 }
 
 function parseNullableBigInt(value: unknown): bigint | null {
@@ -283,12 +281,17 @@ export async function ingestOutboxEvents(
     ingested = insertedSet.size;
     if (ingested === 0) return;
 
+    const channelBindings = [];
     const hourlyMap = new Map<string, RollupAgg>();
     const dailyMap = new Map<string, RollupAgg>();
     const alertBillingAccountIds = new Set<string>();
 
     for (const ev of parsedEvents) {
       if (!insertedSet.has(ev.eventId)) continue;
+      if (ev.kind === "catalog.channel_bindings_changed") {
+        channelBindings.push(...readChannelBindings(ev.payload.bindings));
+        continue;
+      }
       if (
         ev.kind !== "billing.settled" &&
         ev.kind !== "billing.refunded" &&
@@ -323,6 +326,8 @@ export async function ingestOutboxEvents(
       addRollupDelta(hourlyMap, bucketHour, delta);
       addRollupDelta(dailyMap, bucketDay, delta);
     }
+
+    if (channelBindings.length) await applyChannelBindings(tx, channelBindings);
 
     const hourlySorted = [...hourlyMap.values()].sort(compareRollupKey);
     if (hourlySorted.length > 0) {

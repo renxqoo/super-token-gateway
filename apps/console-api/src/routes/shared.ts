@@ -139,33 +139,12 @@ export function enrichFundingOperationDecimals(op: Record<string, unknown>) {
   };
 }
 
-export function enrichAdminChargeDecimals(raw: Record<string, unknown>) {
-  const customerAtoms = String(raw.customerAtoms ?? raw.customer_atoms ?? "0");
-  const fundedAtoms = String(raw.fundedAtoms ?? raw.funded_atoms ?? "0");
-  const debtAtoms = String(raw.debtAtoms ?? raw.debt_atoms ?? "0");
-  const refundedAtoms = String(raw.refundedAtoms ?? raw.refunded_atoms ?? "0");
-  const supplierCostAtoms = String(raw.supplierCostAtoms ?? raw.supplier_cost_atoms ?? "0");
-  const netRevenue = BigInt(customerAtoms) - BigInt(refundedAtoms);
-  const supplierCurrency = raw.supplierCurrency ?? raw.supplier_currency ?? null;
-  const grossMargin =
-    supplierCurrency === null || supplierCurrency === raw.currency
-      ? netRevenue - BigInt(supplierCostAtoms)
-      : null;
+export function enrichChargeAmountDecimals(raw: Record<string, unknown>) {
+  const customerAtoms = String(raw.customerAtoms ?? "0");
+  const fundedAtoms = String(raw.fundedAtoms ?? "0");
+  const debtAtoms = String(raw.debtAtoms ?? "0");
+  const refundedAtoms = String(raw.refundedAtoms ?? "0");
   return {
-    id: raw.id,
-    request_id: raw.requestId ?? raw.request_id,
-    billing_account_id: raw.billing_account_id,
-    wallet_id: raw.walletId ?? raw.wallet_id,
-    api_key_id: raw.apiKeyId ?? raw.api_key_id ?? null,
-    channel_id: raw.channelId ?? raw.channel_id ?? null,
-    model: raw.model,
-    operation: raw.operation,
-    currency: raw.currency,
-    supplier_currency: supplierCurrency,
-    billing_price_id: raw.billingPriceId ?? raw.billing_price_id,
-    cost_version_id: raw.costVersionId ?? raw.cost_version_id ?? null,
-    pricing_override_id: raw.pricingOverrideId ?? raw.pricing_override_id ?? null,
-    usage: raw.usage,
     scale: AMOUNT_DECIMALS,
     customer_atoms: customerAtoms,
     customer_decimal: safeFormatAtoms(customerAtoms),
@@ -175,6 +154,34 @@ export function enrichAdminChargeDecimals(raw: Record<string, unknown>) {
     debt_decimal: safeFormatAtoms(debtAtoms),
     refunded_atoms: refundedAtoms,
     refunded_decimal: safeFormatAtoms(refundedAtoms),
+  };
+}
+
+export function enrichAdminChargeDecimals(raw: Record<string, unknown>) {
+  const amounts = enrichChargeAmountDecimals(raw);
+  const supplierCostAtoms = String(raw.supplierCostAtoms ?? "0");
+  const netRevenue = BigInt(amounts.customer_atoms) - BigInt(amounts.refunded_atoms);
+  const supplierCurrency = raw.supplierCurrency ?? null;
+  const grossMargin =
+    supplierCurrency === null || supplierCurrency === raw.currency
+      ? netRevenue - BigInt(supplierCostAtoms)
+      : null;
+  return {
+    id: raw.id,
+    request_id: raw.requestId,
+    billing_account_id: raw.billing_account_id,
+    wallet_id: raw.walletId,
+    api_key_id: raw.apiKeyId ?? null,
+    channel_id: raw.channelId ?? null,
+    model: raw.model,
+    operation: raw.operation,
+    currency: raw.currency,
+    supplier_currency: supplierCurrency,
+    billing_price_id: raw.billingPriceId ?? undefined,
+    cost_version_id: raw.costVersionId ?? null,
+    pricing_override_id: raw.pricingOverrideId ?? null,
+    usage: raw.usage,
+    ...amounts,
     net_revenue_atoms: netRevenue.toString(),
     net_revenue_decimal: safeFormatAtoms(netRevenue),
     supplier_cost_atoms: supplierCostAtoms,
@@ -182,21 +189,21 @@ export function enrichAdminChargeDecimals(raw: Record<string, unknown>) {
     gross_margin_atoms: grossMargin?.toString() ?? null,
     gross_margin_decimal: grossMargin === null ? null : safeFormatAtoms(grossMargin),
     outcome: raw.outcome,
-    customer_journal_id: raw.customerJournalId ?? raw.customer_journal_id ?? null,
-    supplier_journal_id: raw.supplierJournalId ?? raw.supplier_journal_id ?? null,
-    created_at: raw.createdAt ?? raw.created_at,
+    customer_journal_id: raw.customerJournalId ?? null,
+    supplier_journal_id: raw.supplierJournalId ?? null,
+    created_at: raw.createdAt,
   };
 }
 
 export function enrichLedgerEntryDecimals(raw: Record<string, unknown>) {
   const atoms = String(raw.atoms ?? "0");
   return {
-    journal_id: raw.journalId ?? raw.journal_id,
+    journal_id: raw.journalId,
     ordinal: raw.ordinal,
-    created_at: raw.createdAt ?? raw.created_at,
+    created_at: raw.createdAt,
     side: raw.side,
-    entity_id: raw.entityId ?? raw.entity_id,
-    request_id: raw.requestId ?? raw.request_id ?? null,
+    entity_id: raw.entityId,
+    request_id: raw.requestId ?? null,
     reference: raw.reference,
     kind: raw.kind,
     currency: raw.currency,

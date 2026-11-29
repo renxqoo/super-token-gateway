@@ -1,4 +1,4 @@
-import { UpstreamPreDispatchError } from "./http-pool.ts";
+import { UpstreamPreDispatchError } from "./upstream-dispatch-error.ts";
 
 export type DialLimits = {
   concurrency?: number;

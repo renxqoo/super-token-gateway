@@ -5,7 +5,7 @@ import type {
   WasmPluginManifest,
 } from "@gateway/ledger";
 import type { PluginDecision, PluginHook, PluginHookInput, PluginOutcomeKind } from "./types.ts";
-import { sliceTailForMaxBytes } from "./pipeline-text.ts";
+import { sliceTailForMaxBytes, splitChunkForMaxBytes } from "./pipeline-text.ts";
 
 const DEFAULT_MAX_WINDOW_BYTES = 4096;
 
@@ -25,7 +25,8 @@ type StreamStage = {
   windowChars: number;
   windowMs: number;
   bufferLimit: number;
-  pending?: Promise<string | null>;
+  pending?: Promise<void>;
+  scheduledInPush?: number;
 };
 
 type StreamBlock = {
@@ -64,7 +65,12 @@ export function createContentStreamSession(
     const chunk = allHooks || hooks.includes("on_stream_chunk");
     const end = allHooks || hooks.includes("on_stream_end");
     if (!chunk && !end) continue;
-    if (stage?.mode !== mode || stage.chunk !== chunk || stage.end !== end) {
+    const groupCutoffChunks = mode === "STREAM_AND_CUTOFF" && chunk;
+    if (
+      stage?.mode !== mode ||
+      stage.chunk !== chunk ||
+      (!groupCutoffChunks && stage.end !== end)
+    ) {
       stage = {
         mode,
         steps: [],
@@ -79,6 +85,7 @@ export function createContentStreamSession(
       };
       stages.push(stage);
     }
+    stage.end ||= end;
     stage.steps.push(step);
     if (mode === "WASM") {
       stage.lookahead = Math.min(
@@ -100,7 +107,8 @@ export function createContentStreamSession(
     cutoffWindowMs = Math.min(cutoffWindowMs, step.windowMs);
     cutoffWindowBytes = Math.min(cutoffWindowBytes, step.bufferLimit);
   }
-  let cutoffTail: Promise<string | null> | undefined;
+  let cutoffTail: Promise<void> | undefined;
+  let pushSequence = 0;
   const cutoffAbort = stages.some((stage) => stage.mode === "STREAM_AND_CUTOFF")
     ? new AbortController()
     : undefined;
@@ -116,10 +124,7 @@ export function createContentStreamSession(
     onAbortUpstream();
   }
 
-  function boundedBufferBytes(text: string, limit: number, threshold = limit): number | null {
-    if (text.length * 3 < threshold) return 0;
-    const bytes = Buffer.byteLength(text);
-    if (bytes <= limit) return bytes;
+  function blockBufferLimit(): void {
     blockStream({
       rule_code: "webhook_buffer_limit",
       http_status: 503,
@@ -127,97 +132,172 @@ export function createContentStreamSession(
       charge_policy: "PLATFORM_ABSORB",
       outcome_kind: "host_capacity",
     });
-    return null;
   }
 
-  const runStepList = async (
+  async function runStep(
+    step: ResolvedStep,
+    hook: PluginHook,
+    text: string,
+    isFinal: boolean,
+  ): Promise<string | null> {
+    if (blockedState) return null;
+    const { decision, latencyUs } = await invokeSingle(
+      step,
+      {
+        hook,
+        request_id: meta.request_id,
+        billing_account_id: meta.billing_account_id,
+        model: meta.model,
+        operation: meta.operation,
+        text,
+        final: isFinal,
+      },
+      sessionSignal,
+    );
+    const outcomeKind: PluginOutcomeKind = decision.outcome_kind ?? "content_decision";
+    const failOpen = Boolean(decision.action === "PASS" && decision.fail_open_bypassed);
+    if (failOpen) failOpenCount++;
+    const auditKey = `${step.plugin.id}:${hook}:${decision.action}:${outcomeKind}:${failOpen}`;
+    const previous = auditByAction.get(auditKey);
+    if (previous) {
+      previous.executions = (previous.executions ?? 1) + 1;
+      previous.latency_us += latencyUs;
+    } else {
+      const entry: PluginAuditEntry = {
+        plugin_id: step.plugin.id,
+        version: step.plugin.version,
+        hook,
+        action: decision.action,
+        outcome_kind: outcomeKind,
+        ...(failOpen ? { fail_open: true } : {}),
+        ...(decision.action === "BLOCK"
+          ? { rule_code: decision.rule_code }
+          : decision.action === "PASS" && decision.fault_code
+            ? { rule_code: decision.fault_code }
+            : {}),
+        latency_us: latencyUs,
+        executions: 1,
+      };
+      auditByAction.set(auditKey, entry);
+      audit.push(entry);
+    }
+    if (decision.action === "TRANSFORM") return decision.text;
+    if (decision.action === "BLOCK") {
+      blockStream({
+        rule_code: decision.rule_code,
+        http_status: decision.http_status ?? 400,
+        safe_message: decision.safe_message ?? "Content blocked",
+        charge_policy: outcomeKind === "content_decision" ? step.chargePolicy : "PLATFORM_ABSORB",
+        outcome_kind: outcomeKind,
+      });
+      return null;
+    }
+    return text;
+  }
+
+  async function runStepList(
     stepList: ResolvedStep[],
     requestedHook: PluginHook,
     text: string,
     isFinal: boolean,
     unreviewedWasmTail = false,
-  ): Promise<string | null> => {
+  ): Promise<string | null> {
     let current = text;
     let needsChunkReview = unreviewedWasmTail;
+    let transformed = false;
     for (const step of stepList) {
       if (blockedState) return null;
       let hook = requestedHook;
-      if (hook === "on_stream_end" && step.plugin.kind === "WASM") {
-        const hooks = (step.plugin.manifest as Partial<WasmPluginManifest>).hooks;
-        if (Array.isArray(hooks) && !hooks.includes(hook)) {
-          if (!needsChunkReview || !hooks.includes("on_stream_chunk")) continue;
-          hook = "on_stream_chunk";
-        }
+      const hooks = (step.plugin.manifest as Partial<WasmPluginManifest>).hooks;
+      const wasm = step.plugin.kind === "WASM";
+      const declared = Array.isArray(hooks) && (wasm || hooks.length > 0);
+      if (hook === "on_stream_end" && declared && !hooks.includes(hook)) {
+        if ((wasm && !needsChunkReview) || !hooks.includes("on_stream_chunk")) continue;
+        hook = "on_stream_chunk";
       }
-      const { decision, latencyUs } = await invokeSingle(
-        step,
-        {
-          hook,
-          request_id: meta.request_id,
-          billing_account_id: meta.billing_account_id,
-          model: meta.model,
-          operation: meta.operation,
-          text: current,
-          final: isFinal,
-        },
-        sessionSignal,
-      );
-      const outcomeKind: PluginOutcomeKind = decision.outcome_kind ?? "content_decision";
-      const failOpen = Boolean(decision.action === "PASS" && decision.fail_open_bypassed);
-      if (failOpen) failOpenCount++;
-      const auditKey = `${step.plugin.id}:${hook}:${decision.action}:${outcomeKind}:${failOpen}`;
-      const previous = auditByAction.get(auditKey);
-      if (previous) {
-        previous.executions = (previous.executions ?? 1) + 1;
-        previous.latency_us += latencyUs;
+      const limit = step.plugin.webhook_config?.max_buffer_bytes ?? 4096;
+      let reviewed: string | null;
+      if (
+        transformed &&
+        !wasm &&
+        current.length * 3 >= limit &&
+        Buffer.byteLength(current) > limit
+      ) {
+        if (declared && !hooks.includes("on_stream_chunk")) {
+          blockBufferLimit();
+          return null;
+        }
+        const windows = await reviewFullWindows(current, limit, (window) =>
+          runStep(step, "on_stream_chunk", window, false),
+        );
+        const tail = await runStep(step, hook, windows.remainder, isFinal);
+        reviewed = tail === null ? null : windows.emit + tail;
       } else {
-        const entry: PluginAuditEntry = {
-          plugin_id: step.plugin.id,
-          version: step.plugin.version,
-          hook,
-          action: decision.action,
-          outcome_kind: outcomeKind,
-          ...(failOpen ? { fail_open: true } : {}),
-          ...(decision.action === "BLOCK"
-            ? { rule_code: decision.rule_code }
-            : decision.action === "PASS" && decision.fault_code
-              ? { rule_code: decision.fault_code }
-              : {}),
-          latency_us: latencyUs,
-          executions: 1,
-        };
-        auditByAction.set(auditKey, entry);
-        audit.push(entry);
+        reviewed = await runStep(step, hook, current, isFinal);
       }
-      if (decision.action === "TRANSFORM") {
-        if (requestedHook === "on_stream_end" && decision.text !== current) {
-          needsChunkReview = true;
-        }
-        current = decision.text;
-      } else if (decision.action === "BLOCK") {
-        blockStream({
-          rule_code: decision.rule_code,
-          http_status: decision.http_status ?? 400,
-          safe_message: decision.safe_message ?? "Content blocked",
-          charge_policy: outcomeKind === "content_decision" ? step.chargePolicy : "PLATFORM_ABSORB",
-          outcome_kind: outcomeKind,
-        });
-        return null;
+      if (reviewed === null) return null;
+      if (reviewed !== current) {
+        transformed = true;
+        if (requestedHook === "on_stream_end") needsChunkReview = true;
       }
+      current = reviewed;
     }
     return current;
-  };
+  }
 
-  async function enqueueCutoff(stage: StreamStage): Promise<void> {
-    if (stage.pending) await stage.pending;
+  async function enqueueCutoff(stage: StreamStage, pushId: number): Promise<void> {
+    if (stage.pending && stage.scheduledInPush !== pushId) await stage.pending;
     if (blockedState) return;
     const buffer = stage.buffer;
     stage.buffer = "";
     stage.lastFlush = performance.now();
-    const review = () => runStepList(stage.steps, "on_stream_chunk", buffer, false);
+    stage.scheduledInPush = pushId;
+    const review = async () => {
+      if (buffer.length * 3 >= stage.bufferLimit && Buffer.byteLength(buffer) > stage.bufferLimit) {
+        const windows = await reviewFullWindows(buffer, stage.bufferLimit, async (window) => {
+          const decision = await runStepList(stage.steps, "on_stream_chunk", window, false);
+          return decision === null ? null : "";
+        });
+        await runStepList(stage.steps, "on_stream_chunk", windows.remainder, false);
+      } else {
+        await runStepList(stage.steps, "on_stream_chunk", buffer, false);
+      }
+    };
     cutoffTail = cutoffTail ? cutoffTail.then(review) : review();
     stage.pending = cutoffTail;
     void cutoffTail.catch(() => undefined);
+  }
+
+  async function enqueueCutoffInOrder(
+    stage: StreamStage,
+    index: number,
+    pushId: number,
+  ): Promise<void> {
+    for (let before = 0; before < index && !blockedState; before++) {
+      const earlier = stages[before]!;
+      if (earlier.mode === "STREAM_AND_CUTOFF" && earlier.chunk && earlier.buffer) {
+        await enqueueCutoff(earlier, pushId);
+      }
+    }
+    await enqueueCutoff(stage, pushId);
+  }
+
+  async function reviewFullWindows(
+    text: string,
+    limit: number,
+    review: (window: string) => Promise<string | null>,
+  ): Promise<{ emit: string; remainder: string }> {
+    let emit = "";
+    let start = 0;
+    while (!blockedState) {
+      const end = splitChunkForMaxBytes(text, start, limit);
+      if (end === text.length) return { emit, remainder: text.slice(start) };
+      const decision = await review(text.slice(start, end));
+      if (decision === null) break;
+      emit += decision;
+      start = end;
+    }
+    return { emit: "", remainder: "" };
   }
 
   function result(emit: string): {
@@ -254,6 +334,7 @@ export function createContentStreamSession(
     },
 
     async push(text: string): Promise<{ emit: string; blocked: boolean }> {
+      const pushId = ++pushSequence;
       try {
         for (const [index, stage] of stages.entries()) {
           if (blockedState) break;
@@ -274,14 +355,45 @@ export function createContentStreamSession(
               if (hold) break;
               continue;
             }
-            const buffer = stage.buffer + text;
+            let buffer = stage.buffer + text;
             const flushBytes = hold || !stage.chunk ? stage.bufferLimit : cutoffWindowBytes;
-            const bytes = boundedBufferBytes(buffer, stage.bufferLimit, flushBytes);
-            if (bytes === null) break;
+            let bytes = buffer.length * 3 < flushBytes ? 0 : Buffer.byteLength(buffer);
+            let approved = "";
+            if (bytes > stage.bufferLimit) {
+              if (!stage.chunk) {
+                blockBufferLimit();
+                break;
+              }
+              if (!hold) {
+                let start = 0;
+                for (;;) {
+                  const end = splitChunkForMaxBytes(buffer, start, stage.bufferLimit);
+                  if (end === buffer.length) break;
+                  start = end;
+                }
+                const remainder = buffer.slice(start);
+                const lastWindowFull = Buffer.byteLength(remainder) === stage.bufferLimit;
+                stage.buffer = lastWindowFull ? buffer : buffer.slice(0, start);
+                await enqueueCutoffInOrder(stage, index, pushId);
+                if (blockedState) break;
+                buffer = lastWindowFull ? "" : remainder;
+              } else {
+                stage.buffer = "";
+                const windows = await reviewFullWindows(buffer, stage.bufferLimit, (window) =>
+                  runStepList(stage.steps, "on_stream_chunk", window, false),
+                );
+                if (blockedState) break;
+                buffer = windows.remainder;
+                approved = windows.emit;
+                stage.lastFlush = performance.now();
+              }
+              bytes = Buffer.byteLength(buffer);
+            }
             stage.buffer = buffer;
             const now = performance.now();
             const shouldFlush =
               stage.chunk &&
+              buffer.length > 0 &&
               (buffer.length >= (hold ? stage.windowChars : cutoffWindowChars) ||
                 bytes >= flushBytes ||
                 now - stage.lastFlush >= (hold ? stage.windowMs : cutoffWindowMs) ||
@@ -290,19 +402,14 @@ export function createContentStreamSession(
               if (hold) {
                 stage.buffer = "";
                 stage.lastFlush = now;
-                text = (await runStepList(stage.steps, "on_stream_chunk", buffer, false)) ?? "";
+                text =
+                  approved +
+                  ((await runStepList(stage.steps, "on_stream_chunk", buffer, false)) ?? "");
               } else {
-                for (let before = 0; before < index && !blockedState; before++) {
-                  const earlier = stages[before]!;
-                  if (earlier.mode === "STREAM_AND_CUTOFF" && earlier.chunk && earlier.buffer) {
-                    await enqueueCutoff(earlier);
-                  }
-                }
-                if (blockedState) break;
-                await enqueueCutoff(stage);
+                await enqueueCutoffInOrder(stage, index, pushId);
               }
             } else if (hold) {
-              text = "";
+              text = approved;
             }
           }
           if (!text) break;
@@ -324,9 +431,25 @@ export function createContentStreamSession(
       let text = "";
       for (const stage of stages) {
         if (blockedState) break;
-        const batch = stage.buffer + text;
+        let batch = stage.buffer + text;
         stage.buffer = "";
-        if (stage.mode !== "WASM" && boundedBufferBytes(batch, stage.bufferLimit) === null) break;
+        let approved = "";
+        if (
+          stage.mode !== "WASM" &&
+          batch.length * 3 >= stage.bufferLimit &&
+          Buffer.byteLength(batch) > stage.bufferLimit
+        ) {
+          if (!stage.chunk) {
+            blockBufferLimit();
+            break;
+          }
+          const windows = await reviewFullWindows(batch, stage.bufferLimit, (window) =>
+            runStepList(stage.steps, "on_stream_chunk", window, false),
+          );
+          if (blockedState) break;
+          batch = windows.remainder;
+          approved = windows.emit;
+        }
         if (
           !batch &&
           (stage.mode !== "WASM" ||
@@ -343,7 +466,7 @@ export function createContentStreamSession(
           true,
           text.length > 0,
         );
-        if (stage.mode !== "STREAM_AND_CUTOFF") text = processed ?? "";
+        if (stage.mode !== "STREAM_AND_CUTOFF") text = approved + (processed ?? "");
       }
       return result(text);
     },

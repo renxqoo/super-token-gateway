@@ -37,6 +37,7 @@ import {
   type MarketplacePriceSnapshot,
 } from "../marketplace.ts";
 import {
+  enrichChargeAmountDecimals,
   enrichWalletDecimals,
   nonNegativeAtomsSchema,
   parseIsoDateParam,
@@ -79,34 +80,22 @@ const visibleAlertDelivery = {
 };
 
 function sanitizeCustomerCharge(raw: Record<string, unknown>, billingAccountId: string) {
-  const customerAtoms = String(raw.customerAtoms ?? raw.customer_atoms ?? "0");
-  const fundedAtoms = String(raw.fundedAtoms ?? raw.funded_atoms ?? "0");
-  const debtAtoms = String(raw.debtAtoms ?? raw.debt_atoms ?? "0");
-  const refundedAtoms = String(raw.refundedAtoms ?? raw.refunded_atoms ?? "0");
   return {
     id: raw.id,
-    request_id: raw.requestId ?? raw.request_id,
+    request_id: raw.requestId,
     billing_account_id: billingAccountId,
-    api_key_id: raw.apiKeyId ?? raw.api_key_id ?? null,
+    api_key_id: raw.apiKeyId ?? null,
     model: raw.model,
     operation: raw.operation,
     currency: raw.currency,
-    billing_price_id: raw.billingPriceId ?? raw.billing_price_id,
-    pricing_override_id: raw.pricingOverrideId ?? raw.pricing_override_id ?? null,
-    discount_numerator: raw.discountNumerator ?? raw.discount_numerator ?? null,
-    discount_denominator: raw.discountDenominator ?? raw.discount_denominator ?? null,
+    billing_price_id: raw.billingPriceId ?? undefined,
+    pricing_override_id: raw.pricingOverrideId ?? null,
+    discount_numerator: raw.discountNumerator ?? null,
+    discount_denominator: raw.discountDenominator ?? null,
     usage: raw.usage,
-    scale: AMOUNT_DECIMALS,
-    customer_atoms: customerAtoms,
-    customer_decimal: safeFormatAtoms(customerAtoms),
-    funded_atoms: fundedAtoms,
-    funded_decimal: safeFormatAtoms(fundedAtoms),
-    debt_atoms: debtAtoms,
-    debt_decimal: safeFormatAtoms(debtAtoms),
-    refunded_atoms: refundedAtoms,
-    refunded_decimal: safeFormatAtoms(refundedAtoms),
+    ...enrichChargeAmountDecimals(raw),
     outcome: raw.outcome,
-    created_at: raw.createdAt ?? raw.created_at,
+    created_at: raw.createdAt,
   };
 }
 
@@ -135,21 +124,21 @@ function sanitizeCustomerTransaction(raw: Record<string, unknown>, billingAccoun
 function sanitizeCustomerAsyncTask(raw: Record<string, unknown>, billingAccountId: string) {
   return {
     id: raw.id,
-    request_id: raw.request_id ?? raw.requestId,
-    charge_id: raw.charge_id ?? raw.chargeId ?? null,
+    request_id: raw.request_id,
+    charge_id: raw.charge_id,
     billing_account_id: billingAccountId,
-    api_key_id: raw.api_key_id ?? raw.apiKeyId ?? null,
+    api_key_id: raw.api_key_id,
     model: raw.model,
     operation: raw.operation,
     status: raw.status,
-    user_cancelled: raw.user_cancelled ?? raw.userCancelled ?? false,
-    failure_category: raw.failure_category ?? raw.failureCategory ?? null,
-    refund_eligibility: raw.refund_eligibility ?? raw.refundEligibility,
-    refund_id: raw.refund_id ?? raw.refundId ?? null,
-    result_json: raw.result_json ?? raw.resultJson ?? {},
-    created_at: raw.created_at ?? raw.createdAt,
-    updated_at: raw.updated_at ?? raw.updatedAt,
-    completed_at: raw.completed_at ?? raw.completedAt ?? null,
+    user_cancelled: raw.user_cancelled,
+    failure_category: raw.failure_category,
+    refund_eligibility: raw.refund_eligibility,
+    refund_id: raw.refund_id,
+    result_json: raw.result_json ?? {},
+    created_at: raw.created_at,
+    updated_at: raw.updated_at,
+    completed_at: raw.completed_at,
   };
 }
 

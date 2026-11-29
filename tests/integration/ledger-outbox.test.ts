@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { SQL } from "bun";
 import { createWorkerRunner } from "@gateway/worker";
 import { createCatalogRepository, createLedgerEngine, createLedgerQueries } from "@gateway/ledger";
+import { pgTextArray } from "../../packages/ledger/src/funds.ts";
 import { withLedgerDb, seedFixture } from "./ledger-fixture.ts";
 
 test("outbox acknowledgement cannot skip a late commit or advance beyond a claimed batch", () =>
@@ -441,4 +442,61 @@ test("publish_outbox_batch preserves strict monotonic seq under concurrent same-
       ),
     ).toBe(true);
     expect((await ledger.claimOutboxEvents("batch-shard-order", 10)).events).toEqual([]);
+  }));
+
+test("settlement parameters keep PostgreSQL NULL distinct from escaped text", () =>
+  withLedgerDb(async (db) => {
+    const values = [
+      "",
+      null,
+      "NULL",
+      "缓存, token",
+      String.raw`quote"\path`,
+      "{nested}",
+      " spaced ",
+    ];
+    const rows = await db<{ value: string | null }[]>`
+      SELECT value FROM unnest(${pgTextArray(values)}::text[]) WITH ORDINALITY AS items(value, ord)
+      ORDER BY ord
+    `;
+    expect(rows.map(({ value }) => value)).toEqual(values);
+  }));
+
+test("batch publication preserves accountless events, shard order and same-request tie order", () =>
+  withLedgerDb(async (db) => {
+    const shard0 = "00000000-0000-4000-8000-000000000000";
+    const shard5 = "00000000-0000-4000-8000-000000000005";
+    const first = "00000000-0000-4000-8000-000000000010";
+    const second = "00000000-0000-4000-8000-000000000020";
+    const accounts = [shard5, null, shard0, null, shard5, shard0];
+    const requests = [first, null, second, first, first, first];
+    const events = accounts.map(() => crypto.randomUUID());
+    const payload = accounts.map((_, index) => JSON.stringify({ index }));
+    await db`
+      SELECT public.publish_outbox_batch(
+        ${events}::uuid[],
+        ${events.map(() => "billing.settled")}::text[],
+        ${requests}::uuid[],
+        ${accounts}::uuid[],
+        ARRAY(SELECT value::jsonb FROM unnest(${payload}::text[]) WITH ORDINALITY AS rows(value, ord) ORDER BY ord)
+      )
+    `;
+    const rows = await db<
+      {
+        event_id: string;
+        shard: number;
+        billing_account_id: string | null;
+        payload: { index: number };
+      }[]
+    >`
+      SELECT event_id, shard::int, billing_account_id, payload
+      FROM public.outbox_events WHERE event_id = ANY(${events}::uuid[]) ORDER BY seq
+    `;
+    expect(rows.map(({ event_id }) => event_id)).toEqual(
+      [3, 5, 2, 1, 0, 4].map((index) => events[index]!),
+    );
+    expect(rows.map(({ shard }) => shard)).toEqual([0, 0, 0, 0, 5, 5]);
+    expect(
+      rows.map(({ billing_account_id, payload }) => billing_account_id === accounts[payload.index]),
+    ).toEqual(accounts.map(() => true));
   }));

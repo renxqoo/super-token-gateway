@@ -1,0 +1,8 @@
+data: {"id":"fixture-minimax-cancel","choices":[{"index":0,"delta":{"role":"assistant"}}],"created":0,"model":"MiniMax-M3.1-Flash","object":"chat.completion.chunk","usage":null}
+
+data: {"id":"fixture-minimax-cancel","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"We need output exactly 40 rows, same format \"01 | 北辰 | A17\". Need ensure all lines"}}],"created":0,"model":"MiniMax-M3.1-Flash","object":"chat.completion.chunk","usage":null}
+
+data: {"id":"fixture-minimax-cancel","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":" nothing else."}}],"created":0,"model":"MiniMax-M3.1-Flash","object":"chat.completion.chunk","usage":null}
+
+data: {"id":"fixture-minimax-cancel","choices":[{"index":0,"delta":{"content":"01 | 北辰 | A17\n02 | 北辰 | A17\n03 | 北辰 | A17\n04 | 北辰 | A17\n05 | 北辰 | A17\n06 | 北辰 | A17\n07 | 北辰 | A17\n08 | 北辰 | A17\n09 | 北辰 | A17\n10 | 北辰 | A17\n11 | 北辰 | A17\n12 | 北辰 | A17\n13 |","role":"assistant"}}],"created":0,"model":"MiniMax-M3.1-Flash","object":"chat.completion.chunk","usage":null}
+

@@ -1,27 +1,22 @@
-import { GatewayError, optionalObject } from "@gateway/contracts";
+import { GatewayError } from "@gateway/contracts";
 import {
   cacheWritePartitionMatches,
   calculateCompiledCostAtoms,
   getCompiledPricing,
   prepareFlatProviderUsage,
   evaluateSnapshotAtoms,
+  resolveSnapshotCliffTier,
   hasPricedTokenUsage,
   type Dimension,
   type HostedToolDimension,
   type Operation,
   type Pricing,
   type PricingSnapshot,
-  type Protocol,
   type RateCard,
   type Usage,
 } from "@gateway/kernel";
 import { rateCardFromPriceVersion, type PriceVersionRecord } from "@gateway/ledger";
-import {
-  estimateTokensFromPlaintext,
-  observePlaintext,
-  stringifyExact,
-  type PlaintextStats,
-} from "@gateway/protocol";
+import { estimateTokensFromPlaintext, type PlaintextStats } from "@gateway/protocol";
 import { cardPricesDimension } from "../pricing.ts";
 
 function effectiveTokenRatesView(
@@ -228,6 +223,61 @@ function hasUnobservedNonTokenPricing(
   return false;
 }
 
+function fitEstimatedUsage(
+  assemble: (inputTokens: number, outputTokens: number) => Usage,
+  estimate: { input: number; output: number },
+  fitsHold: (usage: Usage) => boolean,
+  customerSnapshot?: PricingSnapshot,
+  supplierSnapshot?: PricingSnapshot,
+): Usage | null {
+  const scaled = (scale: number) =>
+    assemble(
+      Math.floor((estimate.input * scale) / 10_000),
+      Math.floor((estimate.output * scale) / 10_000),
+    );
+  const snapshots = [customerSnapshot, supplierSnapshot].filter(
+    (snapshot): snapshot is PricingSnapshot => Boolean(snapshot?.effective_card.cliff),
+  );
+  let upper = 10_000;
+  while (upper >= 0) {
+    const highest = scaled(upper);
+    if (fitsHold(highest)) return highest;
+    let lower = 0;
+    if (snapshots.length > 0) {
+      let upperTiers: (number | null)[];
+      try {
+        upperTiers = snapshots.map((snapshot) => resolveSnapshotCliffTier(snapshot, highest));
+      } catch {
+        return null;
+      }
+      let end = upper;
+      while (lower < end) {
+        const mid = (lower + end) >> 1;
+        const candidate = scaled(mid);
+        if (
+          snapshots.every(
+            (snapshot, index) =>
+              resolveSnapshotCliffTier(snapshot, candidate) === upperTiers[index],
+          )
+        )
+          end = mid;
+        else lower = mid + 1;
+      }
+    }
+    if (lower < upper && fitsHold(scaled(lower))) {
+      let end = upper - 1;
+      while (lower < end) {
+        const mid = (lower + end + 1) >> 1;
+        if (fitsHold(scaled(mid))) lower = mid;
+        else end = mid - 1;
+      }
+      return scaled(lower);
+    }
+    upper = lower - 1;
+  }
+  return null;
+}
+
 export function buildModerationUsageFallback(
   observed: Usage | undefined,
   inputChars: number,
@@ -366,22 +416,13 @@ export function buildModerationUsageFallback(
         return false;
       }
     };
-    if (!fitsHold(candidate)) {
-      let low = 0;
-      let high = 10_000;
-      while (low < high) {
-        const mid = (low + high + 1) >> 1;
-        const nextIn = estimateInput ? Math.floor((estInput * mid) / 10_000) : estInput;
-        const nextOut = estimateOutput ? Math.floor((estOutput * mid) / 10_000) : estOutput;
-        if (fitsHold(assemble(nextIn, nextOut))) low = mid;
-        else high = mid - 1;
-      }
-      candidate = assemble(
-        estimateInput ? Math.floor((estInput * low) / 10_000) : estInput,
-        estimateOutput ? Math.floor((estOutput * low) / 10_000) : estOutput,
-      );
-      if (!fitsHold(candidate)) return null;
-    }
+    return fitEstimatedUsage(
+      assemble,
+      { input: estInput, output: estOutput },
+      fitsHold,
+      customerSnapshot,
+      supplierSnapshot,
+    );
   }
   return candidate;
 }
@@ -394,83 +435,6 @@ export function canEstimateStreamSettlementError(code: string): boolean {
     code === "upstream_timeout" ||
     code === "upstream_stream_idle_timeout"
   );
-}
-
-export function observeClientChunkPlaintext(
-  stats: PlaintextStats,
-  protocol: Protocol,
-  chunk: Record<string, unknown>,
-): void {
-  if (protocol === "chat") {
-    if (!Array.isArray(chunk.choices)) return;
-    for (const rawChoice of chunk.choices) {
-      const delta = optionalObject(optionalObject(rawChoice).delta);
-      if (typeof delta.content === "string") observePlaintext(stats, delta.content);
-      if (typeof delta.refusal === "string") observePlaintext(stats, delta.refusal);
-      if (typeof delta.reasoning_content === "string")
-        observePlaintext(stats, delta.reasoning_content);
-      else if (typeof delta.reasoning === "string") observePlaintext(stats, delta.reasoning);
-      if (Array.isArray(delta.tool_calls)) {
-        for (const rawCall of delta.tool_calls) {
-          const fn = optionalObject(optionalObject(rawCall).function);
-          if (typeof fn.name === "string") observePlaintext(stats, fn.name);
-          if (typeof fn.arguments === "string") observePlaintext(stats, fn.arguments);
-        }
-      }
-    }
-    return;
-  }
-  if (protocol === "responses") {
-    const type = typeof chunk.type === "string" ? chunk.type : "";
-    if (
-      type === "response.output_text.delta" ||
-      type === "response.refusal.delta" ||
-      type === "response.reasoning_summary_text.delta" ||
-      type === "response.reasoning_text.delta" ||
-      type === "response.function_call_arguments.delta"
-    ) {
-      if (typeof chunk.delta === "string") observePlaintext(stats, chunk.delta);
-    } else if (type === "response.output_item.added") {
-      const item = optionalObject(chunk.item);
-      if (item.type === "function_call" && typeof item.name === "string") {
-        observePlaintext(stats, item.name);
-      }
-    }
-    return;
-  }
-  if (protocol === "messages") {
-    const type = typeof chunk.type === "string" ? chunk.type : "";
-    if (type === "content_block_start") {
-      const block = optionalObject(chunk.content_block);
-      if (typeof block.text === "string") observePlaintext(stats, block.text);
-      if (typeof block.thinking === "string") observePlaintext(stats, block.thinking);
-      if (block.type === "tool_use" && typeof block.name === "string") {
-        observePlaintext(stats, block.name);
-      }
-    } else if (type === "content_block_delta") {
-      const delta = optionalObject(chunk.delta);
-      if (typeof delta.text === "string") observePlaintext(stats, delta.text);
-      if (typeof delta.thinking === "string") observePlaintext(stats, delta.thinking);
-      if (typeof delta.partial_json === "string") observePlaintext(stats, delta.partial_json);
-    }
-    return;
-  }
-  if (Array.isArray(chunk.candidates)) {
-    for (const rawCandidate of chunk.candidates) {
-      const parts = optionalObject(optionalObject(rawCandidate).content).parts;
-      if (!Array.isArray(parts)) continue;
-      for (const rawPart of parts) {
-        const part = optionalObject(rawPart);
-        if (typeof part.text === "string") observePlaintext(stats, part.text);
-        const fnCall = part.functionCall ?? part.function_call;
-        if (fnCall && typeof fnCall === "object") {
-          const call = optionalObject(fnCall);
-          if (typeof call.name === "string") observePlaintext(stats, call.name);
-          if (call.args !== undefined) observePlaintext(stats, stringifyExact(call.args));
-        }
-      }
-    }
-  }
 }
 
 function estimateInputTokensFromBody(
@@ -538,6 +502,37 @@ function minPositiveCeiling(
   return limit;
 }
 
+export function observedPromptCacheTokens(usage: Usage | undefined): bigint | undefined {
+  const { cached_input_tokens, cache_write_tokens, cache_write_5m_tokens, cache_write_1h_tokens } =
+    usage ?? {};
+  if (!cacheWritePartitionMatches(cache_write_tokens, cache_write_5m_tokens, cache_write_1h_tokens))
+    return;
+  if (cache_write_tokens !== undefined)
+    return BigInt(cached_input_tokens ?? "0") + BigInt(cache_write_tokens);
+  if ((cache_write_5m_tokens === undefined) !== (cache_write_1h_tokens === undefined)) return;
+  return (
+    BigInt(cached_input_tokens ?? "0") +
+    BigInt(cache_write_5m_tokens ?? "0") +
+    BigInt(cache_write_1h_tokens ?? "0")
+  );
+}
+
+function estimatedUncachedInput(total: number, observed: Usage | undefined): number | undefined {
+  if (!Number.isSafeInteger(total) || total < 0) return;
+  const cache = observedPromptCacheTokens(observed);
+  if (cache === undefined || cache > BigInt(total)) return;
+  return total - Number(cache);
+}
+
+export function streamUsageForSettlement(
+  usage: Usage | undefined,
+  finalOutputUsage: boolean,
+): Usage | undefined {
+  if (!usage || finalOutputUsage || usage.output_tokens !== "0") return usage;
+  const { output_tokens: _temporaryZero, ...observed } = usage;
+  return observed;
+}
+
 export function buildEstimatedStreamUsage(input: {
   operation: Operation;
   customerPrice: PriceVersionRecord;
@@ -551,7 +546,10 @@ export function buildEstimatedStreamUsage(input: {
   preparedBody: string | Uint8Array;
   inputChars: number | undefined;
   outputStats: PlaintextStats;
+  tokenizerEstimate?: { input_tokens?: number; output_tokens?: number };
   streamCompleted: boolean;
+  finalOutputUsage?: boolean;
+  allowEstimation?: boolean;
   heldCustomerAtoms: bigint;
   heldSupplierAtoms: bigint;
 }): { usage: Usage; estimated: boolean } | null {
@@ -568,11 +566,17 @@ export function buildEstimatedStreamUsage(input: {
     preparedBody,
     inputChars,
     outputStats,
+    tokenizerEstimate,
     streamCompleted,
+    finalOutputUsage = false,
+    allowEstimation = true,
     heldCustomerAtoms,
     heldSupplierAtoms,
   } = input;
-  const observedUsage = completeUnrequestedHostedToolUsage(rawObservedUsage, input);
+  const observedUsage = completeUnrequestedHostedToolUsage(
+    streamUsageForSettlement(rawObservedUsage, finalOutputUsage),
+    input,
+  );
   if (
     hasUnobservedNonTokenPricing(
       observedUsage,
@@ -594,20 +598,68 @@ export function buildEstimatedStreamUsage(input: {
     return null;
   }
   if (!streamCompleted) {
-    if (outputStats.chunks === 0) return null;
+    if (!finalOutputUsage && (!allowEstimation || outputStats.chunks === 0)) return null;
     if (customerBasis !== "PROVIDER_USAGE" || supplierBasis !== "PROVIDER_USAGE") {
       return null;
     }
   }
 
+  const fitsHold = (usage: Usage): boolean => {
+    try {
+      if (customerBasis === "PROVIDER_USAGE") {
+        const custAtoms = customerSnapshot
+          ? evaluateSnapshotAtoms(customerSnapshot, usage)
+          : pricedSettlementCost(usage, customerPricing);
+        if (custAtoms > heldCustomerAtoms) return false;
+      }
+      if (supplierBasis === "PROVIDER_USAGE") {
+        const supAtoms = supplierSnapshot
+          ? evaluateSnapshotAtoms(supplierSnapshot, usage)
+          : pricedSettlementCost(usage, supplierPricing);
+        if (supAtoms > heldSupplierAtoms) return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const build = (usage: Usage) =>
+    buildUsageForOperation(
+      operation,
+      customerPrice,
+      supplierPrice,
+      usage,
+      undefined,
+      undefined,
+      customerSnapshot,
+      supplierSnapshot,
+      authorizedHostedTools,
+    );
+  if (!streamCompleted && finalOutputUsage && observedUsage?.output_tokens !== undefined) {
+    const exact = build(observedUsage);
+    if (exact && fitsHold(exact)) return { usage: exact, estimated: false };
+  }
+
   const estimateInput = observedUsage?.input_tokens === undefined;
   const estimateOutput = observedUsage?.output_tokens === undefined;
+  if ((estimateInput || estimateOutput) && (!allowEstimation || outputStats.chunks === 0))
+    return null;
   const observedReasoning = estimateOutput ? Number(observedUsage?.reasoning_tokens ?? "0") : 0;
   if (!Number.isSafeInteger(observedReasoning) || observedReasoning < 0) return null;
-  let estInput = estimateInput ? estimateInputTokensFromBody(preparedBody, inputChars) : 0;
+  let estInput = 0;
+  if (estimateInput) {
+    const measured = tokenizerEstimate?.input_tokens;
+    const inputTokens =
+      (measured !== undefined ? estimatedUncachedInput(measured, observedUsage) : undefined) ??
+      estimatedUncachedInput(estimateInputTokensFromBody(preparedBody, inputChars), observedUsage);
+    if (inputTokens === undefined) return null;
+    estInput = inputTokens;
+  }
   let estOutput = estimateOutput
     ? outputStats.chunks > 0
-      ? estimateTokensFromPlaintext(outputStats.asciiChars, outputStats.nonAsciiChars)
+      ? (tokenizerEstimate?.output_tokens ??
+        estimateTokensFromPlaintext(outputStats.asciiChars, outputStats.nonAsciiChars))
       : 0
     : 0;
   estOutput = Math.max(estOutput, observedReasoning);
@@ -640,26 +692,6 @@ export function buildEstimatedStreamUsage(input: {
     ...(estimateOutput ? { output_tokens: String(Math.max(observedReasoning, outTokens)) } : {}),
   });
 
-  const fitsHold = (usage: Usage): boolean => {
-    try {
-      if (customerBasis === "PROVIDER_USAGE") {
-        const custAtoms = customerSnapshot
-          ? evaluateSnapshotAtoms(customerSnapshot, usage)
-          : pricedSettlementCost(usage, customerPricing);
-        if (custAtoms > heldCustomerAtoms) return false;
-      }
-      if (supplierBasis === "PROVIDER_USAGE") {
-        const supAtoms = supplierSnapshot
-          ? evaluateSnapshotAtoms(supplierSnapshot, usage)
-          : pricedSettlementCost(usage, supplierPricing);
-        if (supAtoms > heldSupplierAtoms) return false;
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
   let candidate = assemble(estInput, estOutput);
   if (
     (!customerSnapshot &&
@@ -671,41 +703,18 @@ export function buildEstimatedStreamUsage(input: {
   ) {
     return null;
   }
-  if ((estimateInput || estimateOutput) && !fitsHold(candidate)) {
-    let low = 0;
-    let high = 10_000;
-    while (low < high) {
-      const mid = (low + high + 1) >> 1;
-      const nextIn = estimateInput ? Math.floor((estInput * mid) / 10_000) : estInput;
-      const nextOut = estimateOutput ? Math.floor((estOutput * mid) / 10_000) : estOutput;
-      if (fitsHold(assemble(nextIn, nextOut))) low = mid;
-      else high = mid - 1;
-    }
-    candidate = assemble(
-      estimateInput ? Math.floor((estInput * low) / 10_000) : estInput,
-      estimateOutput ? Math.floor((estOutput * low) / 10_000) : estOutput,
+  if (estimateInput || estimateOutput) {
+    const fitted = fitEstimatedUsage(
+      assemble,
+      { input: estInput, output: estOutput },
+      fitsHold,
+      customerSnapshot,
+      supplierSnapshot,
     );
-    if (
-      estimateOutput &&
-      outputStats.chunks > 0 &&
-      estOutput > 0 &&
-      candidate.output_tokens === "0"
-    ) {
-      return null;
-    }
-  }
-  if (!fitsHold(candidate)) return null;
-  const built = buildUsageForOperation(
-    operation,
-    customerPrice,
-    supplierPrice,
-    candidate,
-    undefined,
-    undefined,
-    customerSnapshot,
-    supplierSnapshot,
-    authorizedHostedTools,
-  );
+    if (!fitted || (estimateOutput && estOutput > 0 && fitted.output_tokens === "0")) return null;
+    candidate = fitted;
+  } else if (!fitsHold(candidate)) return null;
+  const built = build(candidate);
   if (!built) return null;
   return { usage: built, estimated: estimateInput || estimateOutput };
 }

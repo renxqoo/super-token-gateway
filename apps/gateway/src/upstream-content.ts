@@ -2,140 +2,9 @@ import { optionalObject } from "@gateway/contracts";
 import type { Operation, Protocol } from "@gateway/kernel";
 import { copyExact } from "@gateway/protocol";
 
-function extractRequestText(body: Record<string, unknown>, operation: Operation): string {
-  const parts: string[] = [];
-  if (operation === "chat" && Array.isArray(body.messages)) {
-    for (const m of body.messages) {
-      const msg = optionalObject(m);
-      if (typeof msg.content === "string") parts.push(msg.content);
-      else if (Array.isArray(msg.content)) {
-        for (const p of msg.content) {
-          const part = optionalObject(p);
-          if (typeof part.text === "string") parts.push(part.text);
-        }
-      }
-    }
-  } else if (operation === "messages") {
-    if (typeof body.system === "string") parts.push(body.system);
-    else if (Array.isArray(body.system)) {
-      for (const p of body.system) {
-        const part = optionalObject(p);
-        if (typeof part.text === "string") parts.push(part.text);
-      }
-    }
-    if (Array.isArray(body.messages)) {
-      for (const m of body.messages) {
-        const msg = optionalObject(m);
-        if (typeof msg.content === "string") parts.push(msg.content);
-        else if (Array.isArray(msg.content)) {
-          for (const p of msg.content) {
-            const part = optionalObject(p);
-            if (typeof part.text === "string") parts.push(part.text);
-          }
-        }
-      }
-    }
-  } else if (operation === "responses") {
-    if (typeof body.instructions === "string") parts.push(body.instructions);
-    if (typeof body.input === "string") parts.push(body.input);
-    else if (Array.isArray(body.input)) {
-      for (const item of body.input) {
-        const obj = optionalObject(item);
-        const content = obj.type === "function_call_output" ? obj.output : obj.content;
-        if (typeof content === "string") parts.push(content);
-        else if (Array.isArray(content)) {
-          for (const p of content) {
-            const part = optionalObject(p);
-            if (typeof part.text === "string") parts.push(part.text);
-          }
-        }
-      }
-    }
-  } else if (operation === "gemini") {
-    const sys = optionalObject(body.systemInstruction);
-    if (Array.isArray(sys.parts)) {
-      for (const p of sys.parts) {
-        const part = optionalObject(p);
-        if (typeof part.text === "string") parts.push(part.text);
-      }
-    }
-    if (Array.isArray(body.contents)) {
-      for (const c of body.contents) {
-        const content = optionalObject(c);
-        if (Array.isArray(content.parts)) {
-          for (const p of content.parts) {
-            const part = optionalObject(p);
-            if (typeof part.text === "string") parts.push(part.text);
-          }
-        }
-      }
-    }
-  } else if (typeof body.prompt === "string") {
-    parts.push(body.prompt);
-  } else if (typeof body.input === "string") {
-    parts.push(body.input);
-  }
-  return parts.join("\n");
-}
-
-function replaceRequestText(
-  body: Record<string, unknown>,
-  operation: Operation,
-  nextText: string,
-): Record<string, unknown> {
-  if ((operation === "chat" || operation === "messages") && Array.isArray(body.messages)) {
-    const messages = body.messages.map((m) => ({ ...optionalObject(m) }));
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const msg = messages[i]!;
-      if (msg.role === "user") {
-        if (typeof msg.content === "string") {
-          msg.content = nextText;
-          return copyExact(body, { ...body, messages });
-        }
-        if (Array.isArray(msg.content)) {
-          const parts = msg.content.map((p) => ({ ...optionalObject(p) }));
-          const idx = parts.findIndex((p) => typeof p.text === "string");
-          if (idx >= 0) {
-            parts[idx]!.text = nextText;
-            msg.content = parts;
-            return copyExact(body, { ...body, messages });
-          }
-        }
-      }
-    }
-    return copyExact(body, { ...body, messages });
-  }
-  if (operation === "responses") {
-    if (typeof body.input === "string") {
-      return copyExact(body, { ...body, input: nextText });
-    }
-    if (Array.isArray(body.input) && body.input.length > 0) {
-      const items = body.input.map((it) => {
-        const item = optionalObject(it);
-        return copyExact(item, { ...item });
-      });
-      for (let i = items.length - 1; i >= 0; i--) {
-        if (typeof items[i]!.content === "string") {
-          items[i]!.content = nextText;
-          return copyExact(body, { ...body, input: items });
-        }
-      }
-    }
-    return body;
-  }
-  if (operation === "gemini" && Array.isArray(body.contents) && body.contents.length > 0) {
-    const contents = body.contents.map((c) => ({ ...optionalObject(c) }));
-    const last = contents[contents.length - 1]!;
-    last.parts = [{ text: nextText }];
-    return copyExact(body, { ...body, contents });
-  }
-  if (typeof body.prompt === "string") {
-    return copyExact(body, { ...body, prompt: nextText });
-  }
-  if (typeof body.input === "string") {
-    return copyExact(body, { ...body, input: nextText });
-  }
-  return body;
+function copyRequestObject(value: unknown): Record<string, unknown> {
+  const source = optionalObject(value);
+  return copyExact(source, { ...source });
 }
 
 export async function transformRequestTexts(
@@ -143,51 +12,18 @@ export async function transformRequestTexts(
   operation: Operation,
   transform: (text: string) => Promise<{ blocked: boolean; text: string }>,
 ): Promise<{ blocked: boolean; body: Record<string, unknown> }> {
-  if (operation === "chat" && Array.isArray(body.messages)) {
-    let changed = false;
-    const messages = body.messages.map((m) => ({ ...optionalObject(m) }));
-    for (const msg of messages) {
-      if (typeof msg.content === "string" && msg.content.length > 0) {
-        const res = await transform(msg.content);
-        if (res.blocked) return { blocked: true, body };
-        if (res.text !== msg.content) {
-          msg.content = res.text;
-          changed = true;
-        }
-      } else if (Array.isArray(msg.content)) {
-        const parts = msg.content.map((p) => ({ ...optionalObject(p) }));
-        let partChanged = false;
-        for (const part of parts) {
-          if (typeof part.text === "string" && part.text.length > 0) {
-            const res = await transform(part.text);
-            if (res.blocked) return { blocked: true, body };
-            if (res.text !== part.text) {
-              part.text = res.text;
-              partChanged = true;
-            }
-          }
-        }
-        if (partChanged) {
-          msg.content = parts;
-          changed = true;
-        }
-      }
-    }
-    return { blocked: false, body: changed ? copyExact(body, { ...body, messages }) : body };
-  }
-
-  if (operation === "messages") {
+  if (operation === "messages" || (operation === "chat" && Array.isArray(body.messages))) {
     let changed = false;
     let nextSystem = body.system;
-    if (typeof body.system === "string" && body.system.length > 0) {
+    if (operation === "messages" && typeof body.system === "string" && body.system.length > 0) {
       const res = await transform(body.system);
       if (res.blocked) return { blocked: true, body };
       if (res.text !== body.system) {
         nextSystem = res.text;
         changed = true;
       }
-    } else if (Array.isArray(body.system)) {
-      const sysParts = body.system.map((p) => ({ ...optionalObject(p) }));
+    } else if (operation === "messages" && Array.isArray(body.system)) {
+      const sysParts = body.system.map(copyRequestObject);
       let sysChanged = false;
       for (const part of sysParts) {
         if (typeof part.text === "string" && part.text.length > 0) {
@@ -204,9 +40,7 @@ export async function transformRequestTexts(
         changed = true;
       }
     }
-    const messages = Array.isArray(body.messages)
-      ? body.messages.map((m) => ({ ...optionalObject(m) }))
-      : null;
+    const messages = Array.isArray(body.messages) ? body.messages.map(copyRequestObject) : null;
     if (messages) {
       for (const msg of messages) {
         if (typeof msg.content === "string" && msg.content.length > 0) {
@@ -217,7 +51,7 @@ export async function transformRequestTexts(
             changed = true;
           }
         } else if (Array.isArray(msg.content)) {
-          const parts = msg.content.map((p) => ({ ...optionalObject(p) }));
+          const parts = msg.content.map(copyRequestObject);
           let partChanged = false;
           for (const part of parts) {
             if (typeof part.text === "string" && part.text.length > 0) {
@@ -267,10 +101,7 @@ export async function transformRequestTexts(
         changed = true;
       }
     } else if (Array.isArray(body.input)) {
-      const items = body.input.map((it) => {
-        const item = optionalObject(it);
-        return copyExact(item, { ...item });
-      });
+      const items = body.input.map(copyRequestObject);
       let inputChanged = false;
       for (const item of items) {
         const field = item.type === "function_call_output" ? "output" : "content";
@@ -283,7 +114,7 @@ export async function transformRequestTexts(
             inputChanged = true;
           }
         } else if (Array.isArray(content)) {
-          const parts = content.map((p) => ({ ...optionalObject(p) }));
+          const parts = content.map(copyRequestObject);
           let partChanged = false;
           for (const part of parts) {
             if (typeof part.text === "string" && part.text.length > 0) {
@@ -322,7 +153,7 @@ export async function transformRequestTexts(
     let nextSystemInstruction = body.systemInstruction;
     const sysObj = optionalObject(body.systemInstruction);
     if (Array.isArray(sysObj.parts)) {
-      const sysParts = sysObj.parts.map((p) => ({ ...optionalObject(p) }));
+      const sysParts = sysObj.parts.map(copyRequestObject);
       let sysChanged = false;
       for (const part of sysParts) {
         if (typeof part.text === "string" && part.text.length > 0) {
@@ -339,13 +170,11 @@ export async function transformRequestTexts(
         changed = true;
       }
     }
-    const contents = Array.isArray(body.contents)
-      ? body.contents.map((c) => ({ ...optionalObject(c) }))
-      : null;
+    const contents = Array.isArray(body.contents) ? body.contents.map(copyRequestObject) : null;
     if (contents) {
       for (const c of contents) {
         if (Array.isArray(c.parts)) {
-          const parts = c.parts.map((p) => ({ ...optionalObject(p) }));
+          const parts = c.parts.map(copyRequestObject);
           let partChanged = false;
           for (const part of parts) {
             if (typeof part.text === "string" && part.text.length > 0) {
@@ -377,12 +206,13 @@ export async function transformRequestTexts(
     };
   }
 
-  const singleText = extractRequestText(body, operation);
-  if (!singleText) return { blocked: false, body };
-  const res = await transform(singleText);
+  const field = typeof body.prompt === "string" ? "prompt" : "input";
+  const text = body[field];
+  if (typeof text !== "string" || text.length === 0) return { blocked: false, body };
+  const res = await transform(text);
   if (res.blocked) return { blocked: true, body };
-  if (res.text === singleText) return { blocked: false, body };
-  return { blocked: false, body: replaceRequestText(body, operation, res.text) };
+  if (res.text === text) return { blocked: false, body };
+  return { blocked: false, body: copyExact(body, { ...body, [field]: res.text }) };
 }
 
 export function extractResponseText(body: Record<string, unknown>, protocol: Protocol): string {

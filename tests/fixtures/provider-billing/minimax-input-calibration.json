@@ -1,0 +1,74 @@
+[
+  {
+    "name": "full-default",
+    "layout": "full",
+    "effort": null,
+    "public_template_tokens": 287,
+    "explicit_max_template_tokens": 296,
+    "provider_prompt_tokens": 298,
+    "provider_cached_tokens": 0
+  },
+  {
+    "name": "full-max",
+    "layout": "full",
+    "effort": "max",
+    "public_template_tokens": 296,
+    "explicit_max_template_tokens": 296,
+    "provider_prompt_tokens": 298,
+    "provider_cached_tokens": 256
+  },
+  {
+    "name": "full-low",
+    "layout": "full",
+    "effort": "low",
+    "public_template_tokens": 296,
+    "explicit_max_template_tokens": 296,
+    "provider_prompt_tokens": 298,
+    "provider_cached_tokens": 0
+  },
+  {
+    "name": "no-system",
+    "layout": "no_system",
+    "effort": null,
+    "public_template_tokens": 273,
+    "explicit_max_template_tokens": 282,
+    "provider_prompt_tokens": 284,
+    "provider_cached_tokens": 197
+  },
+  {
+    "name": "short-default",
+    "layout": "last_user",
+    "effort": null,
+    "public_template_tokens": 232,
+    "explicit_max_template_tokens": 241,
+    "provider_prompt_tokens": 243,
+    "provider_cached_tokens": 197
+  },
+  {
+    "name": "short-max",
+    "layout": "last_user",
+    "effort": "max",
+    "public_template_tokens": 241,
+    "explicit_max_template_tokens": 241,
+    "provider_prompt_tokens": 243,
+    "provider_cached_tokens": 242
+  },
+  {
+    "name": "first-as-user",
+    "layout": "first_as_user",
+    "effort": null,
+    "public_template_tokens": 298,
+    "explicit_max_template_tokens": 307,
+    "provider_prompt_tokens": 309,
+    "provider_cached_tokens": 0
+  },
+  {
+    "name": "first-as-developer",
+    "layout": "first_as_developer",
+    "effort": null,
+    "public_template_tokens": 287,
+    "explicit_max_template_tokens": 296,
+    "provider_prompt_tokens": 309,
+    "provider_cached_tokens": 256
+  }
+]

@@ -20,6 +20,7 @@ import { loadConfigFromEnv } from "../apps/gateway/src/config.ts";
 import { createWorkerRunner } from "../apps/worker/src/runner.ts";
 
 import { verifyProductionFailover } from "./verify-production-failover.ts";
+import { cancellationUpstream, startCancellation } from "./verify-production-cancellation.ts";
 
 const pgBin = process.env.PG_TOOLS_DIRECTORY ?? resolve(".local/toolchain/pg17/bin");
 const redisBin =
@@ -146,6 +147,7 @@ async function redisProcess(name: string, args: string[]) {
 }
 
 let gateway: ReturnType<typeof createGatewayRuntime> | undefined;
+let cancellation: Awaited<ReturnType<typeof startCancellation>> | undefined;
 let consoleRuntime: ReturnType<typeof createConsoleRuntime> | undefined;
 let writer: Awaited<ReturnType<typeof tcpWriter>> | undefined;
 let upstream: ReturnType<typeof Bun.serve> | undefined;
@@ -184,6 +186,7 @@ try {
     `
 listen_addresses = '127.0.0.1'
 unix_socket_directories = '${root}'
+max_connections = 160
 wal_level = replica
 archive_mode = on
 archive_command = 'cp %p ${archiveDir}/%f.tmp && mv ${archiveDir}/%f.tmp ${archiveDir}/%f'
@@ -314,6 +317,8 @@ synchronous_commit = on
       ALLOW_PRIVATE_UPSTREAMS: "true",
       PRIVATE_UPSTREAM_CIDRS: "127.0.0.0/8",
       SNAPSHOT_POLL_MS: "200",
+      STREAM_ESTIMATED_SETTLEMENT: "false",
+      HOLD_TTL_MS: "3500",
       ACCESS_LOG: "false",
     },
     [],
@@ -522,10 +527,13 @@ synchronous_commit = on
     billing_account_id: billingAccount.id,
   });
   let upstreamReceiptId: string | null = null;
+  const cancellationMock = cancellationUpstream();
   upstream = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
-    fetch: () => {
+    fetch: async (request) => {
+      const cancellation = await cancellationMock.respond(request);
+      if (cancellation) return cancellation;
       if (upstreamReceiptId)
         return Response.json(
           { error: "dispatch outcome pending" },
@@ -676,20 +684,8 @@ synchronous_commit = on
     "Worker partition maintenance",
   );
 
-  const {
-    pitr,
-    syncCount,
-    pgRto,
-    pgInferenceRto,
-    workerRto,
-    consoleRto,
-    lostQuota,
-    redisFailure,
-    retainedAt,
-    quotaAcknowledgedAt,
-    redisQuotaRto,
-    redisRto,
-  } = await verifyProductionFailover({
+  cancellation = await startCancellation(gw, config, key, cancellationMock, admin, workers);
+  const failover = await verifyProductionFailover({
     primaryPort,
     backupDir,
     credit,
@@ -722,6 +718,7 @@ synchronous_commit = on
     consoleRuntime,
     workers,
     redisCommand,
+    beginCancellation: cancellation.begin,
   });
 
   console.log(
@@ -742,25 +739,27 @@ synchronous_commit = on
         },
         postgres_failover: {
           synchronous_commit: "remote_apply",
-          confirmed_transactions: syncCount,
+          confirmed_transactions: failover.syncCount,
           lost_confirmed: 0,
           rpo_ms: 0,
-          rto_ms: pgRto,
-          inference_rto_ms: pgInferenceRto,
-          worker_rto_ms: workerRto,
-          console_rto_ms: consoleRto,
+          rto_ms: failover.pgRto,
+          inference_rto_ms: failover.pgInferenceRto,
+          worker_rto_ms: failover.workerRto,
+          console_rto_ms: failover.consoleRto,
+          cancellation: failover.pgCancellation,
         },
         redis_sentinel_failover: {
           sentinels: sentinelPorts.length,
           replicated_marker_preserved: true,
-          lost_confirmed_quota_updates: Number(lostQuota),
-          rpo_ms: ms(redisFailure - retainedAt),
-          oldest_lost_ack_age_ms: ms(redisFailure - quotaAcknowledgedAt),
-          quota_rto_ms: redisQuotaRto,
+          lost_confirmed_quota_updates: Number(failover.lostQuota),
+          rpo_ms: ms(failover.redisFailure - failover.retainedAt),
+          oldest_lost_ack_age_ms: ms(failover.redisFailure - failover.quotaAcknowledgedAt),
+          quota_rto_ms: failover.redisQuotaRto,
           ingress_quota_recovered: true,
-          rto_ms: redisRto,
+          rto_ms: failover.redisRto,
+          cancellation: failover.redisCancellation,
         },
-        postgres_pitr: { ...pitr, console_organization_admission_preserved: true },
+        postgres_pitr: { ...failover.pitr, console_organization_admission_preserved: true },
       },
       null,
       2,
@@ -773,6 +772,7 @@ synchronous_commit = on
 } finally {
   await Promise.allSettled(workers.map((worker) => worker.stop()));
   if (consoleRuntime) await consoleRuntime.close().catch(() => undefined);
+  await cancellation?.close();
   if (gateway) await gateway.close().catch(() => undefined);
   if (upstream) await upstream.stop(true);
   await Promise.allSettled(pools.map((db) => db.close()));

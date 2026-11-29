@@ -1,3 +1,4 @@
+import { observeClientChunkPlaintext } from "../inference/provider-stream.ts";
 import { expect, test } from "bun:test";
 import type { Pricing } from "@gateway/kernel";
 import type { PriceVersionRecord } from "@gateway/ledger";
@@ -5,7 +6,6 @@ import {
   buildEstimatedStreamUsage,
   buildModerationUsageFallback,
   canEstimateStreamSettlementError,
-  observeClientChunkPlaintext,
 } from "../inference/usage.ts";
 
 function makePrice(

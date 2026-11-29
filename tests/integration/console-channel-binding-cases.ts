@@ -1,0 +1,437 @@
+import { expect, test } from "bun:test";
+import { accountId, adminAccess, h } from "./console-sync-fixture.ts";
+
+export function registerChannelBindingCases() {
+  test.each([
+    "unavailable readback",
+    "lost publish response",
+    "lost rollback response",
+    "local projection failure",
+  ] as const)("symptom: %s leaves committed channel bindings stale in Console", async (failure) => {
+    const installed = await h.adminApi<{ id: string }>(
+      "POST",
+      "/admin/v1/plugins/builtins/minimax/install",
+      adminAccess,
+      {},
+    );
+    expect(installed.status).toBe(200);
+    const ids: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      const created = await h.adminApi<{ id: string }>("POST", "/admin/v1/channels", adminAccess, {
+        account_id: accountId,
+        name: `binding-recovery-${failure}-${i}`,
+        kind: "openai",
+        base_url: h.mockUrl,
+        api_key: "sk-binding-recovery",
+      });
+      expect(created.status).toBe(201);
+      ids.push(created.data.id);
+    }
+
+    const consoleBindings = () => h.conDb<{ provider_plugin_id: string }[]>`
+        SELECT provider_plugin_id::text FROM public.channels WHERE id = ANY(${ids}::uuid[]) ORDER BY id
+      `;
+    const original = await consoleBindings();
+    expect(original).toHaveLength(2);
+    expect(original.every((channel) => channel.provider_plugin_id !== installed.data.id)).toBe(
+      true,
+    );
+    const bindings = ids.map(() => ({ provider_plugin_id: installed.data.id }));
+    const timeout = () =>
+      Response.json(
+        { error: { code: "upstream_request_timeout", message: "fixture timeout" } },
+        { status: 504 },
+      );
+    const releaseId = crypto.randomUUID();
+    const publish = () =>
+      h.adminApi("POST", "/admin/v1/plugin-releases", adminAccess, {
+        id: releaseId,
+        expected_epoch: h.gateway.snapshot.get().epoch,
+        targets: ids.map((id) => ({ channel_id: id, provider_plugin_id: installed.data.id })),
+      });
+    const rollbackPath = `/internal/v1/plugin-releases/${releaseId}/rollback`;
+    h.setGatewayInterceptor(async (url, init, forward) => {
+      const path = new URL(url).pathname;
+      if (init?.method === "GET" && path === "/internal/v1/channels") return timeout();
+      const upstream = await forward();
+      if (
+        init?.method === "POST" &&
+        upstream.ok &&
+        ((failure === "lost publish response" && path === "/internal/v1/plugin-releases") ||
+          (failure === "lost rollback response" && path === rollbackPath))
+      ) {
+        await upstream.body?.cancel();
+        return timeout();
+      }
+      return upstream;
+    });
+    const removeFixtureTrigger = async () => {
+      await h.conDb`DROP TRIGGER IF EXISTS reject_binding_projection ON public.channels`;
+      await h.conDb`DROP FUNCTION IF EXISTS public.reject_binding_projection()`;
+    };
+    try {
+      if (failure === "local projection failure") {
+        await h.conDb`CREATE FUNCTION public.reject_binding_projection() RETURNS trigger
+            LANGUAGE plpgsql AS $$
+            BEGIN
+              RAISE EXCEPTION 'fixture rejected channel binding projection';
+            END
+            $$`;
+        await h.conDb`CREATE TRIGGER reject_binding_projection
+            BEFORE UPDATE OF provider_binding_revision ON public.channels
+            FOR EACH ROW WHEN (NEW.name LIKE 'binding-recovery-local projection failure-%')
+            EXECUTE FUNCTION public.reject_binding_projection()`;
+      }
+      const published = await publish();
+      const remoteBindings = async () => [
+        ...(await h.gwDb<{ provider_plugin_id: string }[]>`
+          SELECT provider_plugin_id::text FROM public.channels WHERE id = ANY(${ids}::uuid[]) ORDER BY id
+        `),
+      ];
+      expect(await remoteBindings()).toEqual(bindings);
+      expect(published.status).toBe(failure === "lost publish response" ? 504 : 200);
+      if (failure === "lost rollback response") {
+        expect([...(await consoleBindings())]).toEqual(bindings);
+        const rolledBack = await h.adminApi(
+          "POST",
+          `/admin/v1/plugin-releases/${releaseId}/rollback`,
+          adminAccess,
+          { id: crypto.randomUUID(), expected_epoch: h.gateway.snapshot.get().epoch },
+        );
+        expect(rolledBack.status).toBe(504);
+        expect(await remoteBindings()).toEqual([...original]);
+        expect([...(await consoleBindings())]).toEqual(bindings);
+        expect(await h.consoleRuntime.pullOutboxOnce()).toMatchObject({ acked: true });
+        expect([...(await consoleBindings())]).toEqual([...original]);
+      } else {
+        if (failure !== "unavailable readback") {
+          expect([...(await consoleBindings())]).toEqual([...original]);
+          if (failure === "local projection failure") await removeFixtureTrigger();
+          expect(await h.consoleRuntime.pullOutboxOnce()).toMatchObject({ acked: true });
+        }
+        expect([...(await consoleBindings())]).toEqual(bindings);
+      }
+    } finally {
+      h.setGatewayInterceptor(null);
+      if (failure === "local projection failure") await removeFixtureTrigger();
+    }
+  });
+
+  test.each(["missing_revision", "null", "empty"] as const)(
+    "symptom: malformed Gateway channel write (%s) does not return a controlled sync error",
+    async (variant) => {
+      const name = `channel-without-accepted-binding-${variant}`;
+      h.setGatewayInterceptor(async (url, init, forward) => {
+        const response = await forward();
+        if (
+          init?.method !== "PUT" ||
+          new URL(url).pathname !== "/internal/v1/channels" ||
+          !response.ok
+        )
+          return response;
+        if (variant !== "missing_revision") {
+          await response.body?.cancel();
+          return variant === "null" ? Response.json(null) : new Response("");
+        }
+        const { config_revision: _missing, ...rest } = await response.json();
+        return Response.json(rest);
+      });
+      try {
+        const created = await h.adminApi("POST", "/admin/v1/channels", adminAccess, {
+          account_id: accountId,
+          name,
+          kind: "openai",
+          base_url: h.mockUrl,
+          api_key: "fixture-binding-response",
+        });
+        expect(created.status).toBe(502);
+        expect(created.data).toMatchObject({ error: { code: "gateway_invalid_response" } });
+        const [channel] = await h.conDb`
+        SELECT provider_binding_revision, synced_revision, sync_status FROM public.channels WHERE name = ${name}
+      `;
+        expect(channel).toEqual({
+          provider_binding_revision: "0",
+          synced_revision: 0,
+          sync_status: "FAILED",
+        });
+      } finally {
+        h.setGatewayInterceptor(null);
+      }
+    },
+  );
+
+  test("a Console without periodic pulls records an authoritative channel snapshot through the same projection", async () => {
+    const created = await h.adminApi<{ id: string; providerBindingRevision: number }>(
+      "POST",
+      "/admin/v1/channels",
+      adminAccess,
+      {
+        account_id: accountId,
+        name: "channel-without-periodic-outbox",
+        kind: "openai",
+        base_url: h.mockUrl,
+        api_key: "fixture-binding-snapshot",
+      },
+    );
+    expect(created.status).toBe(201);
+    const id = created.data.id;
+    const provider = crypto.randomUUID();
+    const revision = created.data.providerBindingRevision + 1;
+    h.setGatewayInterceptor(async (url, init, forward) => {
+      if (init?.method === "GET" && new URL(url).pathname === "/internal/v1/channels") {
+        return Response.json({
+          items: [{ id, provider_plugin_id: provider, config_revision: revision }],
+        });
+      }
+      return forward();
+    });
+    try {
+      const list = await h.adminApi<{ items: { id: string }[] }>(
+        "GET",
+        "/admin/v1/channels",
+        adminAccess,
+      );
+      expect(list.data.items.find((item) => item.id === id)).toMatchObject({
+        providerPluginId: provider,
+        providerBindingRevision: revision,
+      });
+      const [saved] = await h.conDb`
+        SELECT provider_plugin_id, provider_binding_revision::float8 AS revision
+        FROM public.channels WHERE id = ${id}
+      `;
+      expect(saved).toEqual({ provider_plugin_id: provider, revision });
+    } finally {
+      h.setGatewayInterceptor(null);
+    }
+  });
+
+  test("property: Console lists the highest projected channel revision regardless of event order or replay", async () => {
+    const permutations = [
+      [0, 1, 2],
+      [0, 2, 1],
+      [1, 0, 2],
+      [1, 2, 0],
+      [2, 0, 1],
+      [2, 1, 0],
+    ];
+    for (const permutation of permutations) {
+      const created = await h.adminApi<{
+        id: string;
+        providerPluginId: string;
+        providerBindingRevision: number;
+      }>("POST", "/admin/v1/channels", adminAccess, {
+        account_id: accountId,
+        name: `projection-permutation-${permutation.join("")}`,
+        kind: "openai",
+        base_url: h.mockUrl,
+        api_key: "fixture-projection",
+      });
+      expect(created.status).toBe(201);
+      const createdChannel = created.data;
+      const bindings = [1, 2, 3].map((delta) => ({
+        id: createdChannel.id,
+        provider_plugin_id: crypto.randomUUID(),
+        config_revision: createdChannel.providerBindingRevision + delta,
+      }));
+      const events = bindings.map((binding, index) => ({
+        event_id: crypto.randomUUID(),
+        seq: String(index + 10),
+        kind: "catalog.channel_bindings_changed",
+        created_at: new Date().toISOString(),
+        payload: { bindings: [binding] },
+      }));
+      h.setGatewayInterceptor(async (url, init, forward) => {
+        if (init?.method === "GET" && new URL(url).pathname === "/internal/v1/channels") {
+          return Response.json({
+            items: [
+              {
+                id: createdChannel.id,
+                provider_plugin_id: createdChannel.providerPluginId,
+                config_revision: createdChannel.providerBindingRevision,
+              },
+            ],
+          });
+        }
+        return forward();
+      });
+      try {
+        for (const index of [...permutation, permutation[0]!]) {
+          const delivered = await h.adminApi<{ ingested: number }>(
+            "POST",
+            "/internal/outbox/events",
+            h.outboxToken,
+            { events: [events[index]!] },
+          );
+          expect(delivered.status, JSON.stringify(delivered.data)).toBe(200);
+        }
+        const listing = await h.adminApi<{ items: { id: string }[] }>(
+          "GET",
+          "/admin/v1/channels",
+          adminAccess,
+        );
+        expect(listing.status).toBe(200);
+        expect(listing.data.items.find(({ id }) => id === createdChannel.id)).toMatchObject({
+          providerPluginId: bindings[2]!.provider_plugin_id,
+          providerBindingRevision: bindings[2]!.config_revision,
+        });
+      } finally {
+        h.setGatewayInterceptor(null);
+      }
+    }
+  });
+
+  test("symptom: replaying a superseded plugin release writes an outdated channel binding back to Console", async () => {
+    const installed = await h.adminApi<{ id: string; config_epoch: number }>(
+      "POST",
+      "/admin/v1/plugins/builtins/minimax/install",
+      adminAccess,
+      {},
+    );
+    expect(installed.status).toBe(200);
+
+    const videoCh = await h.adminApi<{ id: string }>("POST", "/admin/v1/channels", adminAccess, {
+      account_id: accountId,
+      name: "plugin-bound-ch",
+      kind: "openai",
+      base_url: h.mockUrl,
+      api_key: "sk-video-1",
+    });
+    expect(videoCh.status).toBe(201);
+
+    const [initialBinding] = await h.gwDb`
+      SELECT provider_plugin_id FROM public.channels WHERE id = ${videoCh.data.id}
+    `;
+    const previousRelease = {
+      id: crypto.randomUUID(),
+      expected_epoch: h.gateway.snapshot.get().epoch,
+      targets: [
+        { channel_id: videoCh.data.id, provider_plugin_id: initialBinding!.provider_plugin_id },
+      ],
+    };
+    const patchStarted = Promise.withResolvers<void>();
+    const rejectPatch = Promise.withResolvers<void>();
+    const staleResponse = Promise.withResolvers<void>();
+    const releaseStaleResponse = Promise.withResolvers<void>();
+    let dropInitialResponse = true;
+    h.setGatewayInterceptor(async (url, init, forward) => {
+      const path = new URL(url).pathname;
+      if (
+        init?.method === "PUT" &&
+        path === "/internal/v1/channels" &&
+        JSON.parse(String(init.body)).id === videoCh.data.id
+      ) {
+        patchStarted.resolve();
+        await rejectPatch.promise;
+        return Response.json(
+          { error: { code: "validation_error", message: "rejected fixture edit" } },
+          { status: 400 },
+        );
+      }
+      const response = await forward();
+      if (
+        init?.method === "POST" &&
+        path === "/internal/v1/plugin-releases" &&
+        JSON.parse(String(init.body)).id === previousRelease.id
+      ) {
+        if (dropInitialResponse) {
+          dropInitialResponse = false;
+          await response.body?.cancel();
+          return Response.json(
+            { error: { code: "upstream_request_timeout", message: "fixture timeout" } },
+            { status: 504 },
+          );
+        }
+        staleResponse.resolve();
+        await releaseStaleResponse.promise;
+      }
+      return response;
+    });
+    const patch = h.adminApi("PATCH", `/admin/v1/channels/${videoCh.data.id}`, adminAccess, {
+      rpm: 999,
+    });
+    let replaying: Promise<{ status: number; data: Record<string, unknown> }> | undefined;
+    try {
+      await Promise.race([
+        patchStarted.promise,
+        patch.then(() => {
+          throw new Error("Edit ended before reaching Gateway");
+        }),
+      ]);
+      expect(
+        (await h.adminApi("POST", "/admin/v1/plugin-releases", adminAccess, previousRelease))
+          .status,
+      ).toBe(504);
+      replaying = h.adminApi<Record<string, unknown>>(
+        "POST",
+        "/admin/v1/plugin-releases",
+        adminAccess,
+        previousRelease,
+      );
+      await Promise.race([
+        staleResponse.promise,
+        replaying.then(() => {
+          throw new Error("Replay ended before the previous Gateway response was captured");
+        }),
+      ]);
+      const published = await h.adminApi("POST", "/admin/v1/plugin-releases", adminAccess, {
+        id: crypto.randomUUID(),
+        expected_epoch: h.gateway.snapshot.get().epoch,
+        targets: [{ channel_id: videoCh.data.id, provider_plugin_id: installed.data.id }],
+      });
+      expect(published.status).toBe(200);
+      expect(
+        await h.conDb`SELECT provider_plugin_id FROM public.channels WHERE id = ${videoCh.data.id}`,
+      ).toEqual([{ provider_plugin_id: installed.data.id }]);
+      rejectPatch.resolve();
+      expect((await patch).status).toBe(400);
+    } finally {
+      rejectPatch.resolve();
+      releaseStaleResponse.resolve();
+      h.setGatewayInterceptor(null);
+    }
+    const replay = (await replaying)!;
+    expect(replay.status).toBe(200);
+    expect(replay.data.changes).toMatchObject([{ after: previousRelease.targets[0] }]);
+    expect(replay.data.channel_bindings).toMatchObject([
+      { id: videoCh.data.id, provider_plugin_id: initialBinding!.provider_plugin_id },
+    ]);
+    expect(
+      await h.conDb`SELECT provider_plugin_id FROM public.channels WHERE id = ${videoCh.data.id}`,
+    ).toEqual([{ provider_plugin_id: installed.data.id }]);
+    expect(await h.consoleRuntime.pullOutboxOnce()).toMatchObject({ acked: true });
+
+    const channels = await h.adminApi<{ items: { id: string; providerPluginId: string | null }[] }>(
+      "GET",
+      "/admin/v1/channels",
+      adminAccess,
+    );
+    expect(channels.data.items.find((c) => c.id === videoCh.data.id)?.providerPluginId).toBe(
+      installed.data.id,
+    );
+
+    const forbiddenBindingEdit = await h.adminApi(
+      "PATCH",
+      `/admin/v1/channels/${videoCh.data.id}`,
+      adminAccess,
+      { provider_plugin_id: null },
+    );
+    expect(forbiddenBindingEdit.status).toBe(400);
+
+    const normalEdit = await h.adminApi<{ rpm: number; syncStatus: string }>(
+      "PATCH",
+      `/admin/v1/channels/${videoCh.data.id}`,
+      adminAccess,
+      { rpm: 777, api_key: "sk-video-rotated" },
+    );
+    expect(normalEdit.status).toBe(200);
+    expect(normalEdit.data.rpm).toBe(777);
+    expect(normalEdit.data.syncStatus).toBe("SYNCED");
+
+    const gwChannel = await h.gwDb<{ provider_plugin_id: string | null; rpm: number }[]>`
+    SELECT provider_plugin_id::text AS provider_plugin_id, rpm
+    FROM public.channels
+    WHERE id = ${videoCh.data.id}::uuid
+  `;
+    expect(gwChannel[0]).toEqual({ provider_plugin_id: installed.data.id, rpm: 777 });
+  });
+}

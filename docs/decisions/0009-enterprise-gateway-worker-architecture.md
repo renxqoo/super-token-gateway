@@ -106,11 +106,19 @@ flowchart LR
 
 核算组件以当前请求快照生成客户和供应商报价，记录账本确认的客户预扣额，并用同一尝试的价目组装预扣、切换和结算指令。上游准备组件负责序列化及预建连接。
 
-新预扣的幂等指纹使用渠道策略改写前的规范化请求，换渠道或调整脱敏策略仍可识别同一请求。账本比较已有指纹时识别带版本前缀的新格式，历史散列沿用原本的渠道策略后指纹比较。旧记录没有保存改写前的正文，因此保留其原有判定语义。
+新预扣的幂等指纹使用渠道策略改写前的规范化请求，换渠道或调整脱敏策略仍可识别同一请求。选路前查询和账本预扣事务使用同一种带版本前缀的指纹。历史记录未保存重建指纹所需的正文，原幂等键继续占用，查询到旧摘要时返回 `409 idempotency_conflict`。
 
 收到上游响应后，按缓冲响应、媒体 SSE 或会话 SSE 处理。声明式与 WASM 流适配各自解析上游帧，会话输出共用内容策略和用量结算。响应处理只提交绑定到当前尝试的证据。直接结算及租约结算均在预扣行锁内核验供应商尝试、渠道和币种，再解绑租约或写入资金。同账号切换可保留租约，结算仍须匹配切换后的供应商尝试。已独立结算的供应商尝试仅能由带有已核实结算证据的客户对账路径完成客户结算。`x-gateway-channel` 优先携带可安全写入 HTTP 响应头的渠道展示名。展示名无法直接使用时，响应头携带稳定的渠道 ID。
 
-校验 SSE 响应头后，中继接手请求资源，结算确认后才发送成功终态。响应初始化失败时，请求层取消上游并完成核账状态和资源清理。正常结束、客户端取消、停机和插件撤销沿同一资源清理路径归还配额、探针及缓冲预算。完整终态后的 SSE 注释行不影响结算。上游 EOF 缺少成功终态或带有未闭合的业务帧时，按断流处理并保留 `UNKNOWN`，由 Worker 或人工核账继续处理。断流和客户端取消会在释放请求资源前取消并等待尚未完成的 Webhook 审核。客户端在提交结算前取消时，请求进入 `UNKNOWN`。
+校验 SSE 响应头后，中继接手请求资源，结算确认后才发送成功终态。响应初始化失败时，请求层取消上游并完成核账状态和资源清理。正常结束、客户端取消、停机和插件撤销沿同一资源清理路径归还配额、探针及缓冲预算。完整终态后的 SSE 注释行不影响结算。上游 EOF 缺少成功终态或带有未闭合的业务帧时，按断流处理。断流和客户端取消会在释放请求资源前取消并等待尚未完成的 Webhook 审核。
+
+对话型流式请求在上游响应头前因客户端取消时，已可能派发的请求按零客户扣款释放客户预扣，供应商预扣保留待对账。严格模式沿用等待可信用量的客户待对账路径。经确认尚未派发的当前尝试仍按原释放规则处理。
+
+缓冲 SSE、实时 SSE 正常结束和中断使用同一个用量选择入口。上游用量、暂报零、截断和计费证据缺失沿用协议回归测试。客户与供应商的价格快照可以包含降价阶梯，因此不能对全区间直接二分。估算保留已确认用量，在 0 到 10,000 的比例网格内只缩放缺失项。输入与输出数量随比例单调不减，两侧阶梯索引也单调不减，因此同一对阶梯索引形成连续区间。同一区间中固定价目、非负费率和非减量化使费用单调不减。算法从最高区间向下搜索，在首个可行区间找最大比例。缺失阶梯所需的输入证据时交给原结算策略处理。
+
+分阶段验证覆盖归一化用量与缓存凭证、UTF-8 流切片、首包前取消、回执重放和资金守恒。价格性质用独立穷举比较，授信和 PostgreSQL 事务竞态以现有集成和容灾用例验证。供应商已经生成但网关没收到的用量仍依赖供应商账单。
+
+文本流中断后复用同一结算入口。供应商已提供最终输出数量且所需计费维度齐全时，使用实际用量，在预扣授权内结算。最终零输出允许只按已确认的输入等计费项结算，释放客户剩余预扣。普通 Chat 将所有候选结束后的独立用量帧视为最终证据，附在结束分块上的用量在收到 `[DONE]` 后确认。收到正文之前断开、仅有暂报零值或计量冲突时，缺少可结算证据的请求进入 `UNKNOWN`。兼容的部分流可按 `STREAM_ESTIMATED_SETTLEMENT` 继续使用已观察用量和估算，访问日志以 `observed_partial` 或 `estimated` 标记来源。逐笔回执经 Worker 对账，客户账单沿用请求唯一约束。
 
 账本是预扣、结算、分录和 Outbox 的持久化所有者。Worker 使用相同账本执行失效预扣与租约回收、核账轮询及事件投递。推理路径以原有 HTTP 和 PostgreSQL 集成用例验证预扣顺序、切换唯一结算、流终态、取消、撤销及守恒，部署和数据库升级沿用当前流程。
 
@@ -184,10 +192,10 @@ Redis 连接组件负责主节点发现、连接切换及健康探测。配额�
 
 1. **双轨自适应快慢路径（同一账本引擎内，无旧代码）**：
    - **冷钱包 / 授信 / 限模型 Lot / 幂等键请求**：走 2 ms 同钱包微批聚合器（`acquireQueues`，2 条 `SETTLEMENT_LANES` 分片队列），按全局升序 `FOR NO KEY UPDATE` 锁序批量完成 lot 预扣与 `billing_holds` 写入；达到热度条件后在同一事务内无缝签发 `wallet_leases` + `supplier_leases`。
-   - **热钱包租赁快路径（`fastHoldQueue`，单统一队列、单批上限 1024）**：先在内存中从活跃租约划拨预扣额度，再通过单次数据库往返、类型化数组参数的 PL/pgSQL 过程 `public.acquire_leased_holds`（`0002_ledger_write_amp_perf.sql`）按升序取得租约 `FOR KEY SHARE` 和钱包 `FOR SHARE`。等待行锁结束后，使用锁后 `clock_timestamp()` 重新核验供应商、租约和钱包状态（含扣减活跃租约延迟消费后的欠款覆盖校验），再批量写入预扣。失效项回落到普通预扣，收到持久化确认后才派发。
+   - **热钱包租赁快路径（`fastHoldQueues`，按钱包分入 2 条队列）**：先在内存中从活跃租约划拨预扣额度。普通 API Key 批次以一条 SQL 按 Key 主键顺序取得 `FOR SHARE` 并校验归属与支出限额，再调用 `public.acquire_leased_holds`。有支出限额或归属校验不匹配的项使用普通预扣，剩余项各自重新验证后尝试租约预扣。不带 Key 的批次直接调用预扣函数。租约和钱包等待行锁结束后，以锁后的时间重新校验供应商、租约、钱包及欠款覆盖。预扣持久化后才派发，单个 Key 或钱包等待行锁时，另一条队列可继续处理请求。
 2. **微批结算（`commitQueue`，`SETTLEMENT_LANES = 2` 条分片队列、每车道 `SUPPLIER_CELLS_PER_LANE = 8` 个供应商 Cell、单批上限 1024）**：
    - 严格遵循全局锁序：`1. billing_holds → 2. wallet_leases → 3. supplier_leases → 4. api_keys → 5. wallets → 6. wallet_lots → 7. upstream_accounts → 8. supplier_cells`，全线使用 **`FOR NO KEY UPDATE`** 避免与并发 `INSERT INTO billing_holds` 外键 `FOR KEY SHARE` 产生锁冲突或死锁。
-   - **单一 DB 往返 PL/pgSQL 快路径（`public.commit_leased_batch`，增量迁移 `0002_ledger_write_amp_perf.sql` / schema `2026112701`）**：当批量全部命中活跃单 Lot 租约且全部钱包 `debt_atoms = 0` 时，通过单次类型化数组参数调用 `SELECT public.commit_leased_batch(...)` 在 PG 服务端单事务内完成行锁与 `ctid` 定位更新、多表 Data-Modifying CTE（仅更新 `wallet_leases` 含延迟 `spent_atoms`/`spent_lot_id`、`supplier_leases` 含延迟 `spent_atoms`、`billing_holds`，写入 `billing_charges` 与受不可变/复式平衡触发器保护的 `ledger_entries`，跳过热路径 `wallets`/`wallet_lots`/`supplier_cells` 写放大），随后调用 `public.publish_outbox_batch` 按升序分片锁批量写入 `outbox_events`；请求/扣款/事件/分录采用 UUIDv7 保持 B-tree 右端顺序追加，遇到 `debt_atoms > 0`、多 Lot、租约不足或失效等复杂项时自动回落至同步更新 `wallets`/`wallet_lots`/`supplier_cells` 的慢路径事务。
+   - **单一 DB 往返 PL/pgSQL 快路径（`public.commit_leased_batch`，增量迁移 `0002_ledger_write_amp_perf.sql` / schema `2026112701`）**：当批量全部命中活跃单 Lot 租约且全部钱包 `debt_atoms = 0` 时，通过单次类型化数组参数调用 `SELECT public.commit_leased_batch(...)` 在 PG 服务端单事务内完成行锁与 `ctid` 定位更新、多表 Data-Modifying CTE（仅更新 `wallet_leases` 含延迟 `spent_atoms`/`spent_lot_id`、`supplier_leases` 含延迟 `spent_atoms`、`billing_holds`，写入 `billing_charges` 与受不可变/复式平衡触发器保护的 `ledger_entries`，跳过热路径 `wallets`/`wallet_lots`/`supplier_cells` 写放大），随后调用 `public.publish_outbox_batch` 按升序分片锁批量写入 `outbox_events`；请求/扣款/事件/分录采用 UUIDv7 保持 B-tree 右端顺序追加，遇到 `debt_atoms > 0`、多 Lot、租约不足或失效等复杂项时自动回落至同步更新 `wallets`/`wallet_lots`/`supplier_cells` 的慢路径事务。 Gateway 复用提交给 PostgreSQL 的数组生成成功回执，回落时才为慢路径组装逐笔结算数据。
 3. **异常、故障切换与 `SIGKILL` 恢复**：
    - 故障切换（`switchSupplierAttempt`）、释放（`releaseHold`）、标未明（`markUnknown`）及跨租约/过期边界请求自动调用 `detachHoldFromLeaseTx` 从租约分离并安全落回标准事务路径；
    - 进程被 `SIGKILL` 强杀后，未闭合 `billing_holds` 与过期 `wallet_leases`/`supplier_leases` 由 `apps/worker` 的 `sweepTimedOutHolds` + `sweepExpiredLeases` + `expireAllLots` 全量回收，经人工或自动决议后 `auditConservation()` 100% 归零守恒。
@@ -201,7 +209,7 @@ Redis 连接组件负责主节点发现、连接切换及健康探测。配额�
   2. **配置目录与快照仓储（`packages/ledger/src/catalog.ts`）**：项目、Key、渠道、模型、价目、路由、插件的全部 CRUD Upsert、配置纪元递增与全量快照读取。
   3. **非热路径查询与状态流转**：钱包/供应商余额查询、版本校验（`assertSchemaVersion`）、`markUnknown`、超时预扣扫尾、Outbox `claim`/`ack` 与月度冷归档导出查询。
 - **保留原生 `Bun.SQL` 的场景**：
-  1. **微批集合热路径**：`fastHoldQueue`（`acquire_leased_holds`）/ `acquireQueues` / `commit_leased_batch`、`publish_outbox_batch` 与多表单 CTE `commitQueue` 批量 `UPDATE/INSERT ... FROM unnest(...)`、显式升序 `FOR NO KEY UPDATE` 行锁与资金事务。
+  1. **微批集合热路径**：`fastHoldQueues`（`acquire_leased_holds`）/ `acquireQueues` / `commit_leased_batch`、`publish_outbox_batch` 与多表单 CTE `commitQueue` 批量 `UPDATE/INSERT ... FROM unnest(...)`、显式升序 `FOR NO KEY UPDATE` 行锁与资金事务。
   2. **DDL 与 PG 专有控制**：基线及增量 SQL 迁移（含 `PARTITION BY RANGE`、`DEFERRABLE` 复式记账触发器、`immutable_record` 触发器、`outbox_shard`/`publish_outbox_batch`/`acquire_leased_holds`/`commit_leased_batch` 与 `pg_advisory_xact_lock`）。
 
 ### 4.5 账本实现边界
@@ -223,7 +231,7 @@ Redis 连接组件负责主节点发现、连接切换及健康探测。配额�
   - `PASS`：放行原文；
   - `TRANSFORM`：替换为改写/脱敏后的文本，流向下游插件或客户端；
   - `BLOCK { rule_code, http_status, safe_message }`：立即短路后续插件并向 LLM 上游发出 `Abort` 止损。
-- 流式链中，WASM 与 Webhook 按路由优先级交接正文。`HOLD_UNTIL_APPROVED` 将审核后的文本交给下一个步骤。EOF 时各阶段先审查未送审的正文，再释放尾部。仅订阅分片钩子的阶段通过最终分片完成这次审核。仅订阅终态钩子的 Webhook 按配置字节上限缓冲，超限时结束请求。分片旁路审核共享最早的送审阈值，样本按经过配置阶段的顺序异步送审。流完成前必须取得所有剩余裁决。
+- 流式链中，WASM 与 Webhook 按路由优先级交接正文。`HOLD_UNTIL_APPROVED` 将审核后的文本交给下一个步骤。EOF 时各阶段先审查未送审的正文，再释放尾部。仅订阅分片钩子的阶段通过最终分片完成这次审核。订阅分片钩子的 Webhook 按 UTF-8 字节上限分窗送审，终态专用 Webhook 超出缓冲上限时结束请求。分片旁路审核共享最早的送审阈值，相邻的分片旁路审核按优先级交接改写后的文本，客户端仍可先收到正文。流完成前必须取得所有剩余裁决。
 - **权限铁律**：内容处理插件**无权写入或篡改 `usage` 计量维度**；仅带显式授权的协议适配器/计量插件可产出 usage。
 
 ### 5.2 WASM 沙箱执行器（唯一原生 Rust `wasmtime` FFI 池化沙箱）
