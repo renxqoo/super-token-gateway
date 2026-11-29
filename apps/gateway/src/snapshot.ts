@@ -223,7 +223,7 @@ export class SnapshotManager {
     return new GatewayError(503, "plugin_revoked", "A plugin revision for this route was revoked");
   }
 
-  private revisionSignal(id: string): AbortSignal {
+  pluginRevisionSignal(id: string): AbortSignal {
     if (this.current?.revokedPlugins.has(id)) return AbortSignal.abort(this.revokedError());
     const active = this.revisionControllers.get(id)?.deref();
     if (active) return active.signal;
@@ -249,7 +249,7 @@ export class SnapshotManager {
       this.routeSignals.set(route, NOOP_PLUGIN_SIGNAL);
       return NOOP_PLUGIN_SIGNAL;
     }
-    const signals = [...ids].map((id) => this.revisionSignal(id));
+    const signals = [...ids].map((id) => this.pluginRevisionSignal(id));
     const signal = signals.length === 1 ? signals[0]! : AbortSignal.any(signals);
     this.routeSignals.set(route, signal);
     if (signals.length > 1) this.sourceSignals.set(signal, signals);

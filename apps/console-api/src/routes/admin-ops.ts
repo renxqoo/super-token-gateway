@@ -3,14 +3,7 @@ import { and, count, desc, eq, isNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
 import { recordAuditLog } from "../auth.ts";
-import {
-  channels,
-  consoleAuditLogs,
-  organizations,
-  billingAccounts,
-  sessions,
-  users,
-} from "../db/schema.ts";
+import { consoleAuditLogs, organizations, billingAccounts, sessions, users } from "../db/schema.ts";
 import {
   nonNegativeAtomsSchema,
   parseJsonBody,
@@ -54,17 +47,16 @@ async function syncReleasedChannelBindings(
 ): Promise<void> {
   const changes = releaseResult.changes;
   if (!Array.isArray(changes)) return;
+  const channelIds = new Set<string>();
   for (const change of changes) {
     if (!change || typeof change !== "object") continue;
     const after = (change as { after?: Record<string, unknown> }).after;
     if (!after || typeof after !== "object") continue;
     if (typeof after.channel_id === "string" && typeof after.provider_plugin_id === "string") {
-      await deps.orm
-        .update(channels)
-        .set({ providerPluginId: after.provider_plugin_id, updatedAt: sql`now()` })
-        .where(eq(channels.id, after.channel_id));
+      channelIds.add(after.channel_id);
     }
   }
+  await deps.sync.refreshChannelBindings(channelIds);
 }
 
 export function createAdminOpsRoutes(deps: ConsoleDeps) {

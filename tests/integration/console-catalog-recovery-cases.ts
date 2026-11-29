@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { LOCK_NS } from "../../apps/console-api/src/sync-state.ts";
 import {
   createConsoleDatabase,
   createConsoleRuntime,
@@ -416,7 +417,7 @@ export function registerCatalogRecoveryCases() {
     ).toMatchObject({ syncStatus: "SYNCED", secretSyncPending: false });
   });
 
-  test("plugin release channel binding stays consistent with Console channel listing and subsequent channel PATCH", async () => {
+  test("symptom: replaying a superseded plugin release writes an outdated channel binding back to Console", async () => {
     const installed = await h.adminApi<{ id: string; config_epoch: number }>(
       "POST",
       "/admin/v1/plugins/builtins/minimax/install",
@@ -434,12 +435,82 @@ export function registerCatalogRecoveryCases() {
     });
     expect(videoCh.status).toBe(201);
 
-    const release = await h.adminApi("POST", "/admin/v1/plugin-releases", adminAccess, {
+    const [initialBinding] = await h.gwDb`
+      SELECT provider_plugin_id FROM public.channels WHERE id = ${videoCh.data.id}
+    `;
+    const previousRelease = {
       id: crypto.randomUUID(),
       expected_epoch: h.gateway.snapshot.get().epoch,
-      targets: [{ channel_id: videoCh.data.id, provider_plugin_id: installed.data.id }],
+      targets: [
+        { channel_id: videoCh.data.id, provider_plugin_id: initialBinding!.provider_plugin_id },
+      ],
+    };
+    expect(
+      (await h.adminApi("POST", "/admin/v1/plugin-releases", adminAccess, previousRelease)).status,
+    ).toBe(200);
+
+    const staleRead = Promise.withResolvers<void>();
+    const releaseStaleRead = Promise.withResolvers<void>();
+    let sawFirstRead = false;
+    h.setGatewayInterceptor(async (url, init, forward) => {
+      if (
+        !sawFirstRead &&
+        init?.method === "GET" &&
+        new URL(url).pathname === "/internal/v1/channels"
+      ) {
+        sawFirstRead = true;
+        const response = await forward();
+        staleRead.resolve();
+        await releaseStaleRead.promise;
+        return response;
+      }
+      return forward();
     });
-    expect(release.status).toBe(200);
+    const replaying = h.adminApi("POST", "/admin/v1/plugin-releases", adminAccess, previousRelease);
+    let published: Promise<Awaited<ReturnType<typeof h.adminApi>>> | undefined;
+    try {
+      await Promise.race([
+        staleRead.promise,
+        replaying.then(() => {
+          throw new Error("Replay ended before reading the binding");
+        }),
+      ]);
+      let projectionFinished = false;
+      published = h
+        .adminApi("POST", "/admin/v1/plugin-releases", adminAccess, {
+          id: crypto.randomUUID(),
+          expected_epoch: h.gateway.snapshot.get().epoch,
+          targets: [{ channel_id: videoCh.data.id, provider_plugin_id: installed.data.id }],
+        })
+        .finally(() => {
+          projectionFinished = true;
+        });
+      const deadline = performance.now() + 2_000;
+      while (!projectionFinished) {
+        const [waiter] = await h.conDb`
+          SELECT EXISTS (
+            SELECT 1 FROM pg_locks
+            WHERE locktype = 'advisory' AND classid = ${LOCK_NS.channel}::oid
+              AND objid::bigint = (hashtext(${videoCh.data.id})::bigint & 4294967295)
+              AND NOT granted
+          ) AS waiting
+        `;
+        if (waiter?.waiting) break;
+        if (performance.now() >= deadline)
+          throw new Error("New release did not reach its projection");
+        await Bun.sleep(5);
+      }
+    } finally {
+      releaseStaleRead.resolve();
+      h.setGatewayInterceptor(null);
+    }
+    const replay = await replaying;
+    expect((await published)?.status).toBe(200);
+    expect(replay.status).toBe(200);
+    expect(replay.data.changes).toMatchObject([{ after: previousRelease.targets[0] }]);
+    expect(
+      await h.conDb`SELECT provider_plugin_id FROM public.channels WHERE id = ${videoCh.data.id}`,
+    ).toEqual([{ provider_plugin_id: installed.data.id }]);
 
     const channels = await h.adminApi<{ items: { id: string; providerPluginId: string | null }[] }>(
       "GET",

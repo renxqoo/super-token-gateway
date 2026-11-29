@@ -187,6 +187,45 @@ test("image settlement previously lost delivered image units when upstream also 
   }
 });
 
+test("a Provider route meters a nested image and withholds it until the stream can settle", async () => {
+  const upstream = fakeUpstream("vendor-image");
+  const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
+  try {
+    await runtime.start();
+    const { images, charges, holdsByState, resolveUnknownHolds } = await setup(
+      runtime,
+      [upstream],
+      {
+        operation: "images",
+        adapterOverrides: {
+          media_stream_image: { event: "image_ready", data_path: "result.artifact" },
+          media_stream_terminal: { event: "render_finished" },
+        },
+      },
+    );
+    const preview = 'event: preview\ndata: {"result":{"artifact":{"b64_json":"YWJj"}}}\n\n';
+    const image = 'event: image_ready\ndata: {"result":{"artifact":{"b64_json":"ZGVm"}}}\n\n';
+    const terminal = "event: render_finished\ndata: complete\n\n";
+    upstream.set({ streamFrames: preview + image + terminal });
+    const response = await images(1, true);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(preview + image + terminal);
+
+    upstream.set({ streamFrames: preview + image });
+    const incomplete = await images(1, true);
+    const wire = await incomplete.text();
+    expect(wire).toContain(preview);
+    expect(wire).toContain("stream_interrupted");
+    expect(wire).not.toContain(image);
+    expect(await charges()).toEqual({ n: 1, u: 1, atoms: "5" });
+    expect(await holdsByState()).toEqual({ SETTLED: 1, UNKNOWN: 1 });
+    await resolveUnknownHolds();
+  } finally {
+    await runtime.close();
+    await upstream.server.stop(true);
+  }
+});
+
 test("a new media model uses configurable terminal and metering rules without a Gateway restart", async () => {
   const up = fakeUpstream("media-declared");
   const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });

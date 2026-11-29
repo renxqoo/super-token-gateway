@@ -395,8 +395,7 @@ export function createInternalApi(deps: InternalApiDeps) {
     );
     const snap = deps.snapshot.isLoaded() ? deps.snapshot.get() : null;
     const existing = snap?.channels.get(id);
-    const providerPluginId =
-      body.provider_plugin_id ?? (existing?.kind === kind ? existing.provider_plugin_id : null);
+    const providerPluginId = body.provider_plugin_id ?? existing?.provider_plugin_id;
     const resolved = resolveProviderPlugin(kind, providerPluginId, snap);
     if (!resolved) {
       throw new GatewayError(400, "unknown_provider", `Unknown provider plugin: ${kind}`);
@@ -416,14 +415,10 @@ export function createInternalApi(deps: InternalApiDeps) {
       account_id: body.account_id,
       name: body.name,
       kind,
-      ...(body.provider_plugin_id === undefined && body.id && existing
-        ? {}
-        : {
-            provider_plugin_id:
-              resolved.source === "builtin"
-                ? builtinProviderRevisionId(resolved.preset.digest)
-                : resolved.plugin_id,
-          }),
+      provider_plugin_id:
+        resolved.source === "builtin"
+          ? builtinProviderRevisionId(resolved.preset.digest)
+          : resolved.plugin_id,
       base_url: body.base_url,
       ...(secretCiphertext !== undefined ? { secret_ciphertext: secretCiphertext } : {}),
       rpm: body.rpm,

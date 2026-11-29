@@ -1,10 +1,115 @@
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
-import { listBuiltinProviders } from "@gateway/plugin-engine";
+import type { DeclarativeProviderConfig } from "@gateway/ledger";
+import { getBuiltinProvider, listBuiltinProviders } from "@gateway/plugin-engine";
 import { makeConfig, db, internalCall } from "./gateway-fixture.ts";
 import { withBuiltinProviderFixture } from "./gateway-builtin-provider-fixture.ts";
 
 export function registerGatewayBuiltinProviderCases() {
+  test("OpenAI and Anthropic use the new builtin model profiles and remove the old catalog revisions", async () => {
+    const runtime = createGatewayRuntime({ config: makeConfig(), db });
+    try {
+      await runtime.start();
+      const samples = [
+        {
+          provider: "openai",
+          model: "gpt-5.2-2025-12-11",
+          operation: "messages",
+          tuning: { output_config: { effort: "xhigh" } },
+          expected: { reasoning_effort: "xhigh" },
+        },
+        {
+          provider: "anthropic",
+          model: "claude-opus-4-6",
+          operation: "chat",
+          tuning: { reasoning_effort: "high" },
+          expected: { thinking: { type: "adaptive" }, output_config: { effort: "high" } },
+        },
+      ];
+      for (const { provider, model, operation, tuning, expected } of samples) {
+        const preset = getBuiltinProvider(provider)!;
+        const rows = await db<
+          {
+            id: string;
+            version: string;
+            digest: string;
+            provider_config: DeclarativeProviderConfig;
+          }[]
+        >`SELECT id, version, digest, provider_config FROM public.plugins
+          WHERE name = ${provider} AND builtin ORDER BY version`;
+        expect(rows.map((row) => row.version)).toEqual(["builtin:1.1.0"]);
+        const [row] = rows;
+        expect(row!.provider_config).toEqual(preset.provider_config);
+        expect(row!.digest).toBe(preset.digest);
+        const preview = await internalCall(
+          runtime.internalApp,
+          "POST",
+          "/internal/v1/providers/preview",
+          {
+            provider,
+            provider_plugin_id: row!.id,
+            base_url: `http://127.0.0.1:9088/${provider}`,
+            operation,
+            upstream_model: model,
+            output_bound: 64,
+            client_body: {
+              messages: [{ role: "user", content: "Hello" }],
+              ...tuning,
+            },
+          },
+        );
+        expect(preview.status, JSON.stringify(preview.data)).toBe(200);
+        expect(preview.data.prepared_request).toMatchObject({ body: expected });
+      }
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  test("Provider refunds accept precise string codes and reject unsafe number codes", async () => {
+    const runtime = createGatewayRuntime({ config: makeConfig(), db });
+    try {
+      await runtime.start();
+      const draft = {
+        name: "precise-refund-rules",
+        version: "1",
+        capability: "PROVIDER",
+        kind: "DECLARATIVE",
+        provider_config: {
+          base_dialect: "passthrough",
+          usage_dialect: "custom",
+          auth: { scheme: "none" },
+          endpoints: { videos: { path: "/generate" } },
+          async_task_config: {
+            query_path: "/status",
+            refundable_system_error_codes: [Number.MAX_SAFE_INTEGER + 1],
+          },
+        },
+      };
+      const publish = (body: unknown) =>
+        internalCall(runtime.internalApp, "PUT", "/internal/v1/plugins", body);
+      const invalid = await publish(draft);
+      expect(invalid.status).toBe(400);
+      expect(invalid.data.error).toMatchObject({ code: "validation_error" });
+      const exact = await publish({
+        ...draft,
+        provider_config: {
+          ...draft.provider_config,
+          async_task_config: {
+            ...draft.provider_config.async_task_config,
+            refundable_system_error_codes: ["9007199254740993"],
+          },
+        },
+      });
+      expect(exact.status).toBe(200);
+      expect(exact.data.provider_config).toMatchObject({
+        async_task_config: { refundable_system_error_codes: ["9007199254740993"] },
+      });
+    } finally {
+      await runtime.close();
+    }
+  });
+
   test("Provider preview and plugin configuration share model profile validation", async () => {
     const runtime = createGatewayRuntime({ config: makeConfig(), db });
     try {

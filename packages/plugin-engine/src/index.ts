@@ -2,7 +2,17 @@ export * from "./types.ts";
 export * from "./wasm-host.ts";
 export * from "./webhook.ts";
 export * from "./pipeline.ts";
+export {
+  canRenderProviderTaskId,
+  extractUpstreamTaskId,
+  interpretAsyncTaskPoll,
+} from "./providers/async-tasks.ts";
 export * from "./providers/builtins.ts";
 export * from "./providers/executor.ts";
+export { createProviderMediaStream, countImageArtifacts } from "./providers/media.ts";
 export * from "./providers/request.ts";
+export {
+  getProviderStreamFraming,
+  type ProviderStreamFraming,
+} from "./providers/stream-framing.ts";
 export * from "./builtins/index.ts";

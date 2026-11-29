@@ -223,6 +223,7 @@ Redis 连接组件负责主节点发现、连接切换及健康探测。配额�
   - `PASS`：放行原文；
   - `TRANSFORM`：替换为改写/脱敏后的文本，流向下游插件或客户端；
   - `BLOCK { rule_code, http_status, safe_message }`：立即短路后续插件并向 LLM 上游发出 `Abort` 止损。
+- 流式链中，WASM 与 Webhook 按路由优先级交接正文。`HOLD_UNTIL_APPROVED` 将审核后的文本交给下一个步骤。EOF 时各阶段先审查未送审的正文，再释放尾部。仅订阅分片钩子的阶段通过最终分片完成这次审核。仅订阅终态钩子的 Webhook 按配置字节上限缓冲，超限时结束请求。分片旁路审核共享最早的送审阈值，样本按经过配置阶段的顺序异步送审。流完成前必须取得所有剩余裁决。
 - **权限铁律**：内容处理插件**无权写入或篡改 `usage` 计量维度**；仅带显式授权的协议适配器/计量插件可产出 usage。
 
 ### 5.2 WASM 沙箱执行器（唯一原生 Rust `wasmtime` FFI 池化沙箱）
@@ -233,13 +234,13 @@ Redis 连接组件负责主节点发现、连接切换及健康探测。配额�
   - 所有 Rust `extern "C"` FFI 入口均使用 `catch_unwind` 边界保护，启用紧致 `PoolingAllocationConfig` 复用内存页槽位，按插件硬上限通过 `ResourceLimiter` 拦截 `memory.grow` 越界与指令级精确 Fuel 计量；
   - Gateway 拆分为内容插件池（`CONTENT_WASM_POOL_SIZE`）与渠道插件池（`PROVIDER_WASM_POOL_SIZE`）两套隔离执行池；队列采用租户公平调度与 `egress > ingress` 双优先级（80% 队列水位触发 ingress 主动丢弃，保护已产生上游成本的回程校验）；
   - Guest Trap/Fuel 耗尽不再驱逐已编译模块缓存；所有 WASM 加载前均执行 `sha256(wasm_bytes) === digest` + Ed25519 签名缓存校验，生产模式（`NODE_ENV=production`）强制要求 `PLUGIN_SIGNING_PUBLIC_KEY_PEM`。
-- **零长流占槽**：流式插件滑窗状态以受限字节（≤ 4 KB）寄存在 Gateway 连接上下文中，SSE 等待吐字期间占用 **0 个插件实例**。
+- SSE 等待吐字期间占用零个插件实例。每个独立 WASM 阶段的滑窗尾部最多保留 4 KiB（按 UTF-8 计），每条路由最多 20 个插件步骤。
 
 ### 5.3 外部 HTTP Webhook 风控插件
 
 - **流式微批聚合**：按字符阈值（默认 256 chars）、时间窗（默认 300 ms）或句界聚合送审，并在 `[DONE]` 释放前必做一次终审，避免逐 token 轰炸外部风控。
 - **两种可配置流式模式**：
-  - `HOLD_UNTIL_APPROVED`（缓冲审核）：暂存当前有界小窗（上限 4 KB），Webhook 放行后再吐给客户端，违禁词零漏出；
+  - `HOLD_UNTIL_APPROVED`（缓冲审核）：暂存当前有界小窗（默认上限 4 KiB），Webhook 放行后再吐给客户端，违禁词零漏出；
   - `STREAM_AND_CUTOFF`（旁路审核）：首字直出保 TTFT，异步送审，命中 `BLOCK` 立刻截断后续流并中止上游。
 - **弹性保护**：独立超时（默认 200 ms）、有界响应体上限（默认 1 MiB）、按插件并发上限（默认 256）、`HALF_OPEN` 单探针熔断恢复与可配降级策略（`FAIL_CLOSED` 严格阻断 / `FAIL_OPEN` 放行并记 `fail_open: true` 审计与指标）。
 

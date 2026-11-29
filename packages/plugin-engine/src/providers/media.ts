@@ -1,0 +1,83 @@
+import { GatewayError, optionalObject } from "@gateway/contracts";
+import type { Operation, Usage } from "@gateway/kernel";
+import type { UsageDialect } from "@gateway/ledger";
+import { extractUsage } from "@gateway/protocol";
+import type { SSEEvent } from "@gateway/protocol";
+import { getAtPath, matchesMediaStreamTerminal, mergeUsageWithAliases } from "./executor.ts";
+import type { MergedProviderOverrides } from "./request.ts";
+
+const mediaCompletionEvents: Partial<Record<Operation, string>> = {
+  images: "image_generation.completed",
+  image_edits: "image_edit.completed",
+  speech: "speech.audio.done",
+  transcription: "transcript.text.done",
+};
+
+function imageArtifact(value: unknown): string | undefined {
+  const { b64_json, url } = optionalObject(value);
+  if (
+    typeof b64_json === "string" &&
+    /^[A-Za-z0-9+/]+={0,2}$/.test(b64_json) &&
+    b64_json.length % 4 === 0
+  )
+    return b64_json;
+  if (typeof url !== "string" || !URL.canParse(url)) return;
+  const parsed = new URL(url);
+  if (parsed.protocol === "https:" || parsed.protocol === "http:") return parsed.href;
+}
+
+function recordImageArtifact(artifacts: Set<string>, value: unknown): void {
+  const artifact = imageArtifact(value);
+  if (!artifact) return;
+  const digest = new Bun.CryptoHasher("sha256").update(artifact).digest("hex");
+  if (artifacts.has(digest)) {
+    throw new GatewayError(502, "invalid_upstream_usage", "Provider repeated an image result");
+  }
+  artifacts.add(digest);
+}
+
+export function countImageArtifacts(images: unknown[]): number {
+  const artifacts = new Set<string>();
+  for (const image of images) recordImageArtifact(artifacts, image);
+  return artifacts.size;
+}
+
+export function createProviderMediaStream(
+  operation: Operation,
+  usageDialect: UsageDialect,
+  overrides: MergedProviderOverrides,
+) {
+  const { media_stream_terminal: terminal, media_stream_image: image } = overrides;
+  const completion = mediaCompletionEvents[operation];
+  const imageEvent = image?.event ?? completion;
+  const terminalByType = (type: unknown) =>
+    typeof type === "string" && (type === "done" || type === "completed" || type === completion);
+  const imageStream = operation === "images" || operation === "image_edits";
+  let deliveredImages: Set<string> | undefined;
+  let usage: Usage | undefined;
+  return {
+    observe(event: SSEEvent, body?: Record<string, unknown>) {
+      const imageResult = Boolean(
+        body && imageStream && (event.event === imageEvent || body.type === imageEvent),
+      );
+      if (body) {
+        if (usageDialect !== "custom") usage = extractUsage(body, usageDialect, usage) ?? usage;
+        usage = mergeUsageWithAliases(usage, body, overrides.usage_aliases);
+        if (imageResult) {
+          deliveredImages ??= new Set();
+          recordImageArtifact(deliveredImages, image?.parts ? getAtPath(body, image.parts) : body);
+        }
+      }
+      const completed = terminal
+        ? matchesMediaStreamTerminal(terminal, event.event, body)
+        : terminalByType(event.event) || terminalByType(body?.type);
+      return { completed, imageResult };
+    },
+    get usage() {
+      return usage;
+    },
+    get imageCount() {
+      return deliveredImages?.size ?? (imageStream && image ? 0 : undefined);
+    },
+  };
+}

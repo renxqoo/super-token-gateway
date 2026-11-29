@@ -749,9 +749,11 @@ test("Console schema upgrade adds monitoring while preserving already projected 
   const sql = await Bun.file(
     new URL(`../../apps/console-api/src/db/${baseline!.path}`, import.meta.url),
   ).text();
-  const old = settlement(scope({ max_output_tokens: "50" }), 0, "75");
+  const { event_id, request_id, payload } = settlement(scope({ max_output_tokens: "50" }), 0, "75");
+  const historicalModel = "歴史".repeat(500);
   try {
-    await admin.unsafe(`CREATE DATABASE ${name}`);
+    await admin.unsafe(`CREATE DATABASE ${name} TEMPLATE template0
+      ENCODING 'UTF8' LOCALE 'C' LOCALE_PROVIDER libc`);
     await db.begin(async (tx) => {
       await tx`CREATE TABLE console_schema_migrations (
         version integer PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()
@@ -759,10 +761,9 @@ test("Console schema upgrade adds monitoring while preserving already projected 
       await tx.unsafe(sql);
       await tx`INSERT INTO console_schema_migrations (version, checksum)
         VALUES (${baseline!.version}, ${baseline!.checksum})`;
-      await tx`INSERT INTO usage_events (event_id, request_id, kind, payload)
-        VALUES (${old.event_id}, ${old.request_id}, 'billing.settled', ${JSON.stringify(old.payload)}::text::jsonb)`;
-      await tx`UPDATE usage_events SET channel_id = ${old.payload.channel_id}, operation = 'chat',
-        model = repeat('歴史', 500), outcome = 'SETTLED' WHERE event_id = ${old.event_id}`;
+      await tx`INSERT INTO usage_events (event_id, request_id, kind, payload, channel_id, operation, model, outcome)
+        VALUES (${event_id}, ${request_id}, 'billing.settled', ${JSON.stringify(payload)}::text::jsonb,
+          ${payload.channel_id}, 'chat', ${historicalModel}, 'SETTLED')`;
       await tx.unsafe(`
         CREATE FUNCTION hold_monitor_create_index() RETURNS event_trigger LANGUAGE plpgsql
         AS $fn$ BEGIN PERFORM pg_sleep(0.3); END; $fn$;
@@ -779,11 +780,10 @@ test("Console schema upgrade adds monitoring while preserving already projected 
       await writer.close();
     }
     await migrateConsoleDb(db);
-    const preserved =
-      await db`SELECT event_id::text, request_id::text, char_length(model) AS model_chars, payload->'usage'->>'output_tokens' AS output
-      FROM usage_events`;
+    const preserved = await db`SELECT event_id::text, request_id::text, model,
+      char_length(model) AS model_chars, payload->'usage'->>'output_tokens' AS output FROM usage_events`;
     expect(preserved).toEqual([
-      { event_id: old.event_id, request_id: old.request_id, model_chars: 1000, output: "75" },
+      { event_id, request_id, model: historicalModel, model_chars: 1000, output: "75" },
     ]);
     const [index] = await db`SELECT pg_get_expr(indpred, indrelid) AS predicate FROM pg_index
       WHERE indexrelid = 'usage_events_monitor_scope_time_idx'::regclass`;

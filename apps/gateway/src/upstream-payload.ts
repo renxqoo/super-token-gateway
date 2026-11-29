@@ -1,13 +1,12 @@
-import { GatewayError } from "@gateway/contracts";
 import type { Operation, Protocol, Usage } from "@gateway/kernel";
 import type { DeclarativeProviderConfig, UsageAliasRule, UsageDialect } from "@gateway/ledger";
 import {
-  extractUsageAliases,
+  mergeUsageWithAliases,
   isConversationalOperation,
   type MergedProviderOverrides,
-  type ResolvedProvider,
+  type ProviderStreamFraming,
+  type PinnedProvider,
 } from "@gateway/plugin-engine";
-import { validateUsageObject } from "@gateway/protocol";
 
 export const multipartPaths = {
   transcription: "/v1/audio/transcriptions",
@@ -38,17 +37,6 @@ export function joinBase(baseUrl: string, path: string): URL {
   return new URL(`${base}${path}`);
 }
 
-export function mergeUsageWithAliases(
-  baseUsage: Usage | undefined,
-  rawBody: Record<string, unknown>,
-  aliasRules: readonly UsageAliasRule[],
-): Usage | undefined {
-  if (aliasRules.length === 0) return baseUsage;
-  const aliasRaw = extractUsageAliases(rawBody, aliasRules);
-  if (!aliasRaw) return baseUsage;
-  return mergeUsageSources(baseUsage, validateUsageObject(aliasRaw));
-}
-
 export function mergeStreamUsageAliases(
   previous: Usage | undefined,
   event: Record<string, unknown>,
@@ -67,20 +55,6 @@ export function mergeStreamUsageAliases(
   return usage;
 }
 
-export function mergeUsageSources(baseUsage?: Usage, aliasUsage?: Usage): Usage | undefined {
-  if (!aliasUsage) return baseUsage;
-  if (!baseUsage) return aliasUsage;
-  const merged: Record<string, string> = { ...(baseUsage as Record<string, string>) };
-  for (const [k, v] of Object.entries(aliasUsage)) {
-    if (v === undefined) continue;
-    if (merged[k] !== undefined && merged[k] !== v) {
-      throw new GatewayError(502, "usage_alias_conflict", `Provider usage alias conflict on ${k}`);
-    }
-    merged[k] = v;
-  }
-  return validateUsageObject(merged);
-}
-
 export type PreparedUpstreamRequest = {
   url: URL;
   headers: Headers | Record<string, string>;
@@ -89,8 +63,8 @@ export type PreparedUpstreamRequest = {
   estimatedInputTokens?: number;
   upstreamProtocol: Protocol | null;
   usageDialect: UsageDialect;
-  isBedrockStream: boolean;
-  resolvedProvider: ResolvedProvider;
+  streamFraming: ProviderStreamFraming;
+  resolvedProvider: PinnedProvider;
   mergedOverrides: MergedProviderOverrides;
   droppedFields: string[];
 };

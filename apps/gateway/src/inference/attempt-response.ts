@@ -6,7 +6,7 @@ import type { FastUpstreamResult } from "@gateway/runtime";
 import type { EffectiveCustomerPrice } from "../pricing.ts";
 import type { HydratedCandidate } from "../proxy-state.ts";
 import type { TraceAttempt } from "../trace-types.ts";
-import type { PreparedUpstreamRequest } from "../upstream.ts";
+import type { PreparedUpstreamRequest } from "../upstream-payload.ts";
 import type { InferenceRequest } from "./types.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { InferenceResources, AttemptLifetime } from "./resources.ts";

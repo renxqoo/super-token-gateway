@@ -2,7 +2,7 @@ import { optionalObject } from "@gateway/contracts";
 import type { Operation, Protocol } from "@gateway/kernel";
 import { copyExact } from "@gateway/protocol";
 
-export function extractRequestText(body: Record<string, unknown>, operation: Operation): string {
+function extractRequestText(body: Record<string, unknown>, operation: Operation): string {
   const parts: string[] = [];
   if (operation === "chat" && Array.isArray(body.messages)) {
     for (const m of body.messages) {
@@ -78,7 +78,7 @@ export function extractRequestText(body: Record<string, unknown>, operation: Ope
   return parts.join("\n");
 }
 
-export function replaceRequestText(
+function replaceRequestText(
   body: Record<string, unknown>,
   operation: Operation,
   nextText: string,

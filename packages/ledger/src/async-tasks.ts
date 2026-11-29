@@ -14,7 +14,14 @@ import {
   type SQL as DrizzleSQL,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { apiKeys, asyncTasks, createDrizzle, type LedgerDrizzle } from "./schema.ts";
+import {
+  apiKeys,
+  asyncTasks,
+  createDrizzle,
+  plugins,
+  pluginRevocations,
+  type LedgerDrizzle,
+} from "./schema.ts";
 import { refundChargeInTransaction } from "./wallet-operations.ts";
 import type {
   ApiKeyRecord,
@@ -32,6 +39,7 @@ function mapTaskRow(r: typeof asyncTasks.$inferSelect): AsyncTaskRecord {
     billing_account_id: r.billingAccountId,
     api_key_id: r.apiKeyId,
     channel_id: r.channelId,
+    provider_plugin_id: r.providerPluginId,
     model: r.model,
     operation: r.operation,
     upstream_task_id: r.upstreamTaskId,
@@ -106,6 +114,7 @@ type CreateTaskInput = {
   billing_account_id: string;
   api_key_id: string | null;
   channel_id: string;
+  provider_plugin_id: string | null;
   model: string;
   operation: string;
   upstream_task_id: string;
@@ -130,6 +139,7 @@ async function insertAsyncTask(
       billingAccountId: input.billing_account_id,
       apiKeyId: input.api_key_id,
       channelId: input.channel_id,
+      providerPluginId: input.provider_plugin_id,
       model: input.model,
       operation: input.operation,
       upstreamTaskId: input.upstream_task_id,
@@ -177,6 +187,21 @@ export function createAsyncTasksRepository(db: SQL) {
   const orm = createDrizzle(db);
 
   return {
+    async loadProviderConfig(id: string) {
+      const [row] = await orm
+        .select({ config: plugins.providerConfig })
+        .from(plugins)
+        .leftJoin(pluginRevocations, eq(pluginRevocations.pluginId, plugins.id))
+        .where(
+          and(
+            eq(plugins.id, id),
+            eq(plugins.capability, "PROVIDER"),
+            isNull(pluginRevocations.pluginId),
+          ),
+        );
+      return row?.config ?? null;
+    },
+
     async reserveTaskSlot(input: {
       requestId: string;
       billingAccountId: string;

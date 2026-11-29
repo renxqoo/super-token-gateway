@@ -220,9 +220,7 @@ export const configReleases = pgTable("config_releases", {
 });
 
 export const pluginRevocations = pgTable("plugin_revocations", {
-  pluginId: uuid("plugin_id")
-    .primaryKey()
-    .references(() => plugins.id),
+  pluginId: uuid("plugin_id").primaryKey(),
   actor: text("actor").notNull(),
   reason: text("reason").notNull(),
   configEpoch: bigint("config_epoch", { mode: "number" }).notNull(),

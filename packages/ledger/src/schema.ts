@@ -545,6 +545,7 @@ export const asyncTasks = pgTable(
     channelId: uuid("channel_id")
       .notNull()
       .references(() => channels.id),
+    providerPluginId: uuid("provider_plugin_id").references(() => plugins.id),
     model: text("model").notNull(),
     operation: text("operation").notNull(),
     upstreamTaskId: text("upstream_task_id").notNull(),

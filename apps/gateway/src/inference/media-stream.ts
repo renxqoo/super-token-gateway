@@ -1,13 +1,15 @@
 import { GatewayError, object } from "@gateway/contracts";
-import type { Usage } from "@gateway/kernel";
-import { evaluateErrorRules, getAtPath } from "@gateway/plugin-engine";
+import {
+  createProviderMediaStream,
+  evaluateErrorRules,
+  matchesMediaStreamTerminal,
+} from "@gateway/plugin-engine";
 import type { MatchedProviderError } from "@gateway/plugin-engine";
-import { encodeSSE, extractUsage, parseProviderJson, SSEParser } from "@gateway/protocol";
+import { encodeSSE, parseProviderJson } from "@gateway/protocol";
 import type { SSEEvent } from "@gateway/protocol";
 import { createStreamChunkReader, createTerminalBuffer } from "../stream-relay.ts";
 import type { StreamWriter } from "../stream-relay.ts";
-import { mergeUsageWithAliases } from "../upstream.ts";
-import { buildUsageForOperation, recordImageArtifact, mediaCompletionEvents } from "./usage.ts";
+import { buildUsageForOperation } from "./usage.ts";
 import type { StreamResponse } from "./attempt-response.ts";
 
 const utf8Encoder = new TextEncoder();
@@ -43,17 +45,12 @@ export async function relayMediaStream(
   const { usageDialect } = prepared;
   const { error_rules: errorRules, media_stream_terminal: mediaTerminal } =
     prepared.mergedOverrides;
-  const configuredTerminalEvent =
-    mediaTerminal && "event" in mediaTerminal ? mediaTerminal.event : undefined;
-  const terminalByType = (type: string) =>
-    type === "done" || type === "completed" || type === mediaCompletionEvents[operation];
-  const parser = new SSEParser();
-  let observedUsage: Usage | undefined;
-  const heldChunks = createTerminalBuffer();
+  const decoder = prepared.streamFraming.createDecoder();
+  const media = createProviderMediaStream(operation, usageDialect, prepared.mergedOverrides);
+  const heldChunks = createTerminalBuffer(deps.config.maxBodyBytes);
   let terminal = false;
+  let holdingResults = false;
   let sawDone = false;
-  const imageStream = operation === "images" || operation === "image_edits";
-  let deliveredImages: Set<string> | undefined;
   const failure: { provider?: MatchedProviderError } = {};
   const processEvent = (event: SSEEvent) => {
     if (sawDone && event.data) {
@@ -70,12 +67,13 @@ export async function relayMediaStream(
         "Upstream reported a media stream error",
       );
     }
-    const namedTerminal = configuredTerminalEvent === event.event;
+    const namedTerminal = matchesMediaStreamTerminal(mediaTerminal, event.event);
+    let parsed: Record<string, unknown> | undefined;
     if (event.data === "[DONE]") {
       terminal = true;
       sawDone = true;
     } else if (event.data && (!namedTerminal || event.data.trimStart().startsWith("{"))) {
-      const parsed = object(parseProviderJson(event.data));
+      parsed = object(parseProviderJson(event.data));
       const providerError = evaluateErrorRules(upstreamStatus, parsed, errorRules);
       if (providerError || event.event === "error" || parsed.type === "error" || parsed.error) {
         telemetry.recordAttemptFailure(
@@ -95,29 +93,12 @@ export async function relayMediaStream(
           providerError?.message ?? "Upstream reported a media stream error",
         );
       }
-      const baseUsage =
-        usageDialect === "custom"
-          ? observedUsage
-          : (extractUsage(parsed, usageDialect, observedUsage) ?? observedUsage);
-      observedUsage =
-        mergeUsageWithAliases(baseUsage, parsed, prepared.mergedOverrides.usage_aliases) ??
-        baseUsage;
-      if (
-        imageStream &&
-        (event.event === mediaCompletionEvents[operation] ||
-          parsed.type === mediaCompletionEvents[operation])
-      ) {
-        deliveredImages ??= new Set();
-        recordImageArtifact(deliveredImages, parsed);
-      }
-      terminal ||= mediaTerminal
-        ? "parts" in mediaTerminal &&
-          getAtPath(parsed, mediaTerminal.parts) === mediaTerminal.equals
-        : typeof parsed.type === "string" && terminalByType(parsed.type);
     }
-    terminal ||= namedTerminal || (!mediaTerminal && terminalByType(event.event));
+    const { completed, imageResult } = media.observe(event, parsed);
+    terminal ||= completed;
+    holdingResults ||= terminal || imageResult;
     const bytes = utf8Encoder.encode(event.wire);
-    if (!terminal) return controller.enqueue(bytes);
+    if (!holdingResults) return controller.enqueue(bytes);
     heldChunks.push(bytes);
   };
   try {
@@ -127,7 +108,7 @@ export async function relayMediaStream(
     while (true) {
       const step = await chunkReader.read();
       if (step.done) break;
-      const events = parser.feed(step.value);
+      const events = decoder.feed(step.value);
       telemetry.requestTrace?.observeUpstream(events, tracedUpstreamProtocol);
       for (const event of events) {
         const enqueue = processEvent(event);
@@ -139,13 +120,13 @@ export async function relayMediaStream(
       telemetry.emitAccessLog(499, "client_aborted");
       return;
     }
-    const events = parser.feed(new Uint8Array(), true);
+    const events = decoder.feed(new Uint8Array(), true);
     telemetry.requestTrace?.observeUpstream(events, tracedUpstreamProtocol);
     for (const event of events) {
       const enqueue = processEvent(event);
       if (enqueue) await enqueue;
     }
-    if (!terminal || parser.incomplete) {
+    if (!terminal || decoder.incomplete) {
       throw new GatewayError(
         502,
         "stream_interrupted",
@@ -156,8 +137,8 @@ export async function relayMediaStream(
       operation,
       candBilling.price,
       cand.costPrice,
-      observedUsage,
-      deliveredImages?.size,
+      media.usage,
+      media.imageCount,
       authorizedImages,
       candBilling.customerSnapshot,
       candBilling.supplierSnapshot,

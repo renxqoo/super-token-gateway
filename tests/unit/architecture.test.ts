@@ -55,11 +55,11 @@ test("workspace dependencies remain strictly acyclic with zero legacy dual-track
 test("apps keep strict responsibility boundaries and never reference legacy artifacts", async () => {
   const forbidden: Record<string, RegExp> = {
     "console-api":
-      /@gateway\/(?:ledger|gateway|worker|plugin-engine|protocol|runtime|storage|core-client)/,
+      /@gateway\/(?:ledger|gateway|worker|plugin-engine(?!\/operations$)|protocol|runtime|storage|core-client)/,
     gateway:
       /@gateway\/(?:console-api|storage|core-client|plugin-host|plugin-sdk|adapters)|drizzle-orm/,
     worker:
-      /@gateway\/(?:console-api|gateway|protocol|plugin-engine|storage|core-client)|drizzle-orm/,
+      /@gateway\/(?:console-api|gateway|protocol|plugin-engine(?!\/operations$)|storage|core-client)|drizzle-orm/,
     "mock-providers": /@gateway\//,
   };
   for (const [app, pattern] of Object.entries(forbidden)) {

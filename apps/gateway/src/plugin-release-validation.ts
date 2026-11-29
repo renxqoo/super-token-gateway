@@ -1,3 +1,4 @@
+import { supportsProviderTaskQuery } from "@gateway/ledger";
 import { GatewayError } from "@gateway/contracts";
 import type {
   ChannelRecord,
@@ -9,9 +10,10 @@ import type {
   WasmPluginManifest,
 } from "@gateway/ledger";
 import {
+  extractUpstreamTaskId,
   invokeWasmProviderStreamEvent,
   isConversationalOperation,
-  resolveProviderPlugin,
+  resolvePinnedProviderPlugin,
   verifyPluginIntegrity,
   type WasmRuntimeExecutor,
 } from "@gateway/plugin-engine";
@@ -85,10 +87,7 @@ export async function validatePluginRelease(options: {
     revisionId: string,
   ): Promise<void> {
     const plugin = await getRevision(revisionId, "PROVIDER");
-    const resolved = resolveProviderPlugin(channel?.kind ?? plugin.name, revisionId, {
-      ...snapshot,
-      plugins: revisions,
-    });
+    const resolved = resolvePinnedProviderPlugin(revisionId, { plugins: revisions });
     if (!resolved) throw invalid("Provider configuration is unavailable");
     if (channel) validateAuthCredentials(resolved.config.auth, options.decrypt(channel));
     const consumers = channel ? routes.filter((route) => route.channel_id === channel.id) : [];
@@ -105,6 +104,9 @@ export async function validatePluginRelease(options: {
             ]
           : ["chat"]);
       for (const operation of operations) {
+        if (route && operation === "videos" && !supportsProviderTaskQuery(resolved.config)) {
+          throw invalid("Video adapter does not query by task ID");
+        }
         if (resolved.kind === "DECLARATIVE") {
           if (
             !declaresProviderOperation(
@@ -173,6 +175,17 @@ export async function validatePluginRelease(options: {
             ? { mockUpstreamResponse: { status: 200, body: sample.response } }
             : {}),
         });
+        if (route && operation === "videos" && sample?.response) {
+          const response = preview.decoded_response;
+          if (!response || response.retry_kind || response.status < 200 || response.status >= 300) {
+            throw invalid("The video response sample must represent an accepted task");
+          }
+          if (
+            !extractUpstreamTaskId(response.body ?? {}, resolved.config.async_task_config ?? null)
+          ) {
+            throw invalid("The video response sample must contain a valid task ID");
+          }
+        }
         if (
           route &&
           resolved.kind === "DECLARATIVE" &&

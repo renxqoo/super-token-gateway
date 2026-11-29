@@ -25,54 +25,6 @@ const geminiReasoning = new Map<string, ReasoningProfile>([
   ["gemini-2.5-pro", { kind: "budget", minimum: 128, can_disable: false }],
 ]);
 
-const openaiReasoning = new Map<string, ReasoningProfile>([
-  ["gpt-5.2", { kind: "effort", values: ["none", "low", "medium", "high", "xhigh"] }],
-  ["o3", { kind: "effort", values: ["low", "medium", "high"] }],
-  ["gpt-4.1", { kind: "unsupported" }],
-]);
-const openaiSnapshots = new Map([
-  ["gpt-5.2-2025-12-11", "gpt-5.2"],
-  ["o3-2025-04-16", "o3"],
-  ["gpt-4.1-2025-04-14", "gpt-4.1"],
-]);
-
-const claude46: ReasoningProfile = {
-  kind: "effort",
-  adaptive: true,
-  values: ["none", "low", "medium", "high", "max"],
-};
-const claudeReasoning = new Map<string, ReasoningProfile>([
-  ["claude-sonnet-4-6", claude46],
-  ["claude-opus-4-6", claude46],
-  ["claude-opus-5-5", { kind: "effort", values: ["low", "medium", "high", "xhigh", "max"] }],
-]);
-
-const samplingNeedsNoReasoning = {
-  blocked_parameters: ["temperature", "top_p", "logprobs", "top_logprobs"],
-};
-const gpt52Conditional: ProviderModelProfile["conditional_parameters"] = {
-  chat: [
-    {
-      path: "reasoning_effort",
-      values: ["low", "medium", "high", "xhigh"],
-      policy: samplingNeedsNoReasoning,
-    },
-  ],
-  responses: [
-    {
-      path: "reasoning.effort",
-      values: ["low", "medium", "high", "xhigh"],
-      policy: samplingNeedsNoReasoning,
-    },
-  ],
-};
-const opus55Parameters: ProviderModelProfile["parameters"] = {
-  messages: {
-    blocked_parameters: ["temperature", "top_p", "top_k"],
-    parameter_values: { "tool_choice.type": ["auto", "none"], "thinking.type": ["adaptive"] },
-  },
-};
-
 const thinkingBudgetPaths = ["generationConfig", "generation_config"].flatMap((generation) =>
   ["thinkingConfig", "thinking_config"].flatMap((thinking) =>
     ["thinkingBudget", "thinking_budget"].map((budget) => `${generation}.${thinking}.${budget}`),
@@ -96,34 +48,14 @@ const geminiBudgetLimits = new Map([
   ["gemini-2.5-pro", geminiProBudget],
 ]);
 
-function builtinProfile(
-  provider: ResolvedProvider,
-  model: string,
-): ProviderModelProfile | undefined {
-  if (provider.config.base_dialect === "gemini") {
-    const name = model.replace(/^models\//, "");
-    const reasoning = geminiReasoning.get(name);
-    if (!reasoning) return undefined;
-    const parameters = name.startsWith("gemini-4-")
-      ? gemini4Parameters
-      : geminiBudgetLimits.get(name);
-    return { reasoning, ...(parameters ? { parameters } : {}) };
-  }
-  if (provider.source !== "builtin" && !provider.plugin.builtin) return undefined;
-  if (provider.name === "openai") {
-    const name = openaiSnapshots.get(model) ?? model;
-    const reasoning = openaiReasoning.get(name);
-    return reasoning
-      ? { reasoning, ...(name === "gpt-5.2" ? { conditional_parameters: gpt52Conditional } : {}) }
-      : undefined;
-  }
-  if (provider.name === "anthropic") {
-    const reasoning = claudeReasoning.get(model);
-    return reasoning
-      ? { reasoning, ...(model === "claude-opus-5-5" ? { parameters: opus55Parameters } : {}) }
-      : undefined;
-  }
-  return undefined;
+function geminiModelProfile(model: string): ProviderModelProfile | undefined {
+  const name = model.replace(/^models\//, "");
+  const reasoning = geminiReasoning.get(name);
+  if (!reasoning) return undefined;
+  const parameters = name.startsWith("gemini-4-")
+    ? gemini4Parameters
+    : geminiBudgetLimits.get(name);
+  return { reasoning, ...(parameters ? { parameters } : {}) };
 }
 
 export function resolveModelProfile(
@@ -138,7 +70,13 @@ export function resolveModelProfile(
   const fallback = declared?.["*"];
   const channelProfile = channel?.model_profile;
   const routeProfile = route?.model_profile;
-  const builtin = builtinProfile(provider, model);
+  const builtin = provider.config.base_dialect === "gemini" ? geminiModelProfile(model) : undefined;
+  if (!fallback && !channelProfile && !routeProfile && !(exact && builtin)) {
+    const profile = exact ?? builtin;
+    return profile?.reasoning || profile?.parameters || profile?.conditional_parameters
+      ? profile
+      : undefined;
+  }
   const reasoning =
     routeProfile?.reasoning ??
     channelProfile?.reasoning ??

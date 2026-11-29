@@ -5,7 +5,7 @@ import { UpstreamPreDispatchError } from "@gateway/runtime";
 import type { EffectiveCustomerPrice } from "../pricing.ts";
 import { fastUuid } from "../proxy-state.ts";
 import type { HydratedCandidate } from "../proxy-state.ts";
-import type { PreparedUpstreamRequest } from "../upstream.ts";
+import type { PreparedUpstreamRequest } from "../upstream-payload.ts";
 import type { InferenceRequest } from "./types.ts";
 import { createRouteInput, createRouteOutputAdmission } from "./policy.ts";
 import type { RouteInput } from "./policy.ts";

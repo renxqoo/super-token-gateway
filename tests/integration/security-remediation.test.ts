@@ -212,7 +212,12 @@ test("concurrent video admissions share one account slot through task creation a
           billing_basis: "PROVIDER_USAGE",
           supplier_pricing: { currency: "USD", rates: f.costPrice.rates },
           supplier_currency: "USD",
-          async_task: { id: taskId, upstream_task_id: "provider-fixture", result_json: {} },
+          async_task: {
+            id: taskId,
+            upstream_task_id: "provider-fixture",
+            provider_plugin_id: f.channelA.provider_plugin_id,
+            result_json: {},
+          },
         }),
       ).toMatchObject({ ok: true, async_task_id: taskId });
       expect(await reserve(approved)).toBe(false);

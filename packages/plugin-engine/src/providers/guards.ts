@@ -43,10 +43,13 @@ export function assertSafeRelativePath(path: string): string {
   return path;
 }
 
-export function assertSafeEndpointTemplate(tpl: string): void {
+export function assertSafeEndpointTemplate(
+  tpl: string,
+  allowed: ReadonlySet<string> = ALLOWED_TEMPLATE_VARS,
+): void {
   assertSafeRelativePath(tpl.replace(/\$\{[a-z_]+\}/g, "x"));
   for (const match of tpl.matchAll(/\$\{([^}]+)\}/g)) {
-    if (!ALLOWED_TEMPLATE_VARS.has(match[1] ?? "")) {
+    if (!allowed.has(match[1] ?? "")) {
       throw new Error(`Unsupported endpoint template variable: ${match[1]}`);
     }
   }

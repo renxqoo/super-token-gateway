@@ -10,7 +10,8 @@ import {
 } from "@gateway/protocol";
 import type { SSEEvent } from "@gateway/protocol";
 import { createStreamChunkReader, createStreamRelay } from "../stream-relay.ts";
-import { mergeUsageSources, mergeStreamUsageAliases } from "../upstream.ts";
+import { mergeUsageSources } from "@gateway/plugin-engine";
+import { mergeStreamUsageAliases } from "../upstream-payload.ts";
 import { channelResponseHeaders } from "./http.ts";
 import type { AttemptResponse, StreamResponse } from "./attempt-response.ts";
 import type { WasmPrelude } from "./stream-prelude.ts";
@@ -434,7 +435,7 @@ export function respondToStream(
     isConversation &&
     candidate.route.plugin_pipeline.length === 0 &&
     !isWasmStreamProvider &&
-    !prepared.isBedrockStream &&
+    !prepared.streamFraming.binary &&
     prepared.upstreamProtocol !== null
   ) {
     return respondToFastBufferedSse(context, fastSseBody, headers, takeProbe);

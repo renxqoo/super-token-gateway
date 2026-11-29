@@ -1,18 +1,18 @@
-import { isConversationalOperation } from "@gateway/plugin-engine";
 import { GatewayError } from "@gateway/contracts";
 import type { Protocol } from "@gateway/kernel";
 import {
   evaluateErrorRules,
   invokeWasmProviderStreamEvent,
+  isConversationalOperation,
+  matchesMediaStreamTerminal,
   WasmCapacityError,
   WasmPluginFaultError,
 } from "@gateway/plugin-engine";
 import type { MatchedProviderError } from "@gateway/plugin-engine";
-import { parseProviderJson, SSEParser } from "@gateway/protocol";
+import { parseProviderJson } from "@gateway/protocol";
 import type { SSEEvent } from "@gateway/protocol";
 import { peekStream } from "../stream-relay.ts";
 import type { TraceAttempt } from "../trace-types.ts";
-import { BedrockEventStreamDecoder } from "../upstream.ts";
 import type { AttemptResponse, RetryAttempt } from "./attempt-response.ts";
 
 export type WasmPrelude = {
@@ -56,8 +56,6 @@ export async function inspectStreamPrelude(
     rejectedOutcome,
   } = context;
   const mediaTerminal = prepared.mergedOverrides.media_stream_terminal;
-  const configuredTerminalEvent =
-    mediaTerminal && "event" in mediaTerminal ? mediaTerminal.event : undefined;
   const needsPrelude =
     (isWasmStreamProvider ||
       prepared.mergedOverrides.error_rules.some(
@@ -65,8 +63,8 @@ export async function inspectStreamPrelude(
           !routing.failover.requireExecutionEvidence ||
           (rule.when_http_status ?? [200]).includes(upstreamStatus),
       )) &&
-    (isUpstreamSse || prepared.isBedrockStream);
-  if (fastResult.fast && isUpstreamSse && !prepared.isBedrockStream && !needsPrelude) {
+    (isUpstreamSse || prepared.streamFraming.binary);
+  if (fastResult.fast && isUpstreamSse && !prepared.streamFraming.binary && !needsPrelude) {
     return { upstreamBody: null, fastSseBody: fastResult.body, wasmPrelude: undefined };
   }
   let upstreamBody: ReadableStream<Uint8Array> | null = fastResult.fast
@@ -75,15 +73,14 @@ export async function inspectStreamPrelude(
   let wasmPrelude: WasmPrelude | undefined;
   if (upstreamBody && needsPrelude) {
     telemetry.setStage("stream_prelude");
-    const parser = new SSEParser();
-    const bedrock = prepared.isBedrockStream ? new BedrockEventStreamDecoder() : null;
+    const decoder = prepared.streamFraming.createDecoder();
     let logicalError: MatchedProviderError | null = null;
     let providerError: TraceAttempt["providerError"];
     try {
       const peeked = await peekStream(
         upstreamBody,
         (chunk): SSEEvent | undefined => {
-          const events = bedrock ? bedrock.feed(chunk) : parser.feed(chunk);
+          const events = decoder.feed(chunk);
           telemetry.requestTrace?.observeUpstream(events, tracedUpstreamProtocol);
           return events.find((frame) => frame.data !== "");
         },
@@ -126,7 +123,10 @@ export async function inspectStreamPrelude(
       } else if (
         first &&
         first.data !== "[DONE]" &&
-        !(first.event === configuredTerminalEvent && !first.data.trimStart().startsWith("{"))
+        !(
+          matchesMediaStreamTerminal(mediaTerminal, first.event) &&
+          !first.data.trimStart().startsWith("{")
+        )
       ) {
         const data = parseProviderJson(first.data);
         logicalError = evaluateErrorRules(

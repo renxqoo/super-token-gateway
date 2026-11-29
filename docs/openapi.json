@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Super Token Gateway",
-    "version": "2026112902",
+    "version": "2026112905",
     "description": "Public and internal routes use separate listeners. Inference payloads and success responses depend on the endpoint protocol and provider adapter."
   },
   "paths": {
@@ -3172,6 +3172,24 @@
                           }
                         ]
                       },
+                      "media_stream_image": {
+                        "type": "object",
+                        "properties": {
+                          "event": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128,
+                            "pattern": "^[^\\r\\n\\0]+$"
+                          },
+                          "data_path": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128
+                          }
+                        },
+                        "required": ["event"],
+                        "additionalProperties": false
+                      },
                       "reconciliation_evidence_required": {
                         "type": "boolean"
                       },
@@ -5125,6 +5143,24 @@
                           }
                         ]
                       },
+                      "media_stream_image": {
+                        "type": "object",
+                        "properties": {
+                          "event": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128,
+                            "pattern": "^[^\\r\\n\\0]+$"
+                          },
+                          "data_path": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128
+                          }
+                        },
+                        "required": ["event"],
+                        "additionalProperties": false
+                      },
                       "reconciliation_evidence_required": {
                         "type": "boolean"
                       },
@@ -6299,6 +6335,24 @@
                                   }
                                 ]
                               },
+                              "media_stream_image": {
+                                "type": "object",
+                                "properties": {
+                                  "event": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128,
+                                    "pattern": "^[^\\r\\n\\0]+$"
+                                  },
+                                  "data_path": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  }
+                                },
+                                "required": ["event"],
+                                "additionalProperties": false
+                              },
                               "reasoning_field": {
                                 "type": "string",
                                 "minLength": 1,
@@ -6360,14 +6414,32 @@
                                     "maxItems": 64,
                                     "type": "array",
                                     "items": {
-                                      "type": ["string", "number"]
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        }
+                                      ]
                                     }
                                   },
                                   "non_refundable_error_codes": {
                                     "maxItems": 64,
                                     "type": "array",
                                     "items": {
-                                      "type": ["string", "number"]
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        }
+                                      ]
                                     }
                                   },
                                   "billed_indicator_path": {
@@ -6587,6 +6659,99 @@
                               "request_input": {
                                 "type": "string",
                                 "const": "client"
+                              },
+                              "async_task_config": {
+                                "type": "object",
+                                "properties": {
+                                  "query_path": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 512
+                                  },
+                                  "query_param": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+                                  },
+                                  "task_id_path": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "status_path": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "succeeded_values": {
+                                    "minItems": 1,
+                                    "maxItems": 32,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 64
+                                    }
+                                  },
+                                  "failed_values": {
+                                    "minItems": 1,
+                                    "maxItems": 32,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 64
+                                    }
+                                  },
+                                  "error_code_path": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "error_message_path": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  },
+                                  "refundable_system_error_codes": {
+                                    "maxItems": 64,
+                                    "type": "array",
+                                    "items": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "non_refundable_error_codes": {
+                                    "maxItems": 64,
+                                    "type": "array",
+                                    "items": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "billed_indicator_path": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 128
+                                  }
+                                },
+                                "required": ["query_path"],
+                                "additionalProperties": false
                               },
                               "hooks": {
                                 "minItems": 1,
@@ -8539,6 +8704,24 @@
                           }
                         ]
                       },
+                      "media_stream_image": {
+                        "type": "object",
+                        "properties": {
+                          "event": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128,
+                            "pattern": "^[^\\r\\n\\0]+$"
+                          },
+                          "data_path": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128
+                          }
+                        },
+                        "required": ["event"],
+                        "additionalProperties": false
+                      },
                       "reasoning_field": {
                         "type": "string",
                         "minLength": 1,
@@ -8600,14 +8783,32 @@
                             "maxItems": 64,
                             "type": "array",
                             "items": {
-                              "type": ["string", "number"]
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                }
+                              ]
                             }
                           },
                           "non_refundable_error_codes": {
                             "maxItems": 64,
                             "type": "array",
                             "items": {
-                              "type": ["string", "number"]
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                }
+                              ]
                             }
                           },
                           "billed_indicator_path": {
@@ -9433,6 +9634,24 @@
                           }
                         ]
                       },
+                      "media_stream_image": {
+                        "type": "object",
+                        "properties": {
+                          "event": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128,
+                            "pattern": "^[^\\r\\n\\0]+$"
+                          },
+                          "data_path": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128
+                          }
+                        },
+                        "required": ["event"],
+                        "additionalProperties": false
+                      },
                       "reconciliation_evidence_required": {
                         "type": "boolean"
                       },
@@ -10136,6 +10355,24 @@
                             "additionalProperties": false
                           }
                         ]
+                      },
+                      "media_stream_image": {
+                        "type": "object",
+                        "properties": {
+                          "event": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128,
+                            "pattern": "^[^\\r\\n\\0]+$"
+                          },
+                          "data_path": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128
+                          }
+                        },
+                        "required": ["event"],
+                        "additionalProperties": false
                       },
                       "reconciliation_evidence_required": {
                         "type": "boolean"

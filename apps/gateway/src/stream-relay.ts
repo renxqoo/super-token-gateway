@@ -122,14 +122,14 @@ export function createStreamRelay(
   );
 }
 
-export function createTerminalBuffer() {
+export function createTerminalBuffer(maxBytes = 2 * 1024 * 1024) {
   const frames: Uint8Array[] = [];
   let size = 0;
   return {
     push(...chunks: Uint8Array[]) {
       for (const chunk of chunks) {
         size += chunk.byteLength;
-        if (size > 2 * 1024 * 1024) {
+        if (size > maxBytes) {
           throw new GatewayError(
             502,
             "stream_interrupted",

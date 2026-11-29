@@ -11,6 +11,47 @@ import {
 
 registerRoutingFixture();
 
+test("symptom: changing a channel label validates new credentials against the wrong Provider", async () => {
+  const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
+  try {
+    await runtime.start();
+    const supplier = await internalCall(
+      runtime.internalApp,
+      "PUT",
+      "/internal/v1/upstream-accounts",
+      {
+        name: "channel-label-provider",
+      },
+    );
+    expect(supplier.status).toBe(200);
+    const save = (input: Record<string, unknown>) =>
+      internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
+        account_id: supplier.data.id,
+        name: "fixed-provider-label",
+        base_url: "https://provider.invalid",
+        ...input,
+      });
+    const credentials = JSON.stringify({
+      accessKeyId: "FixtureAccess123",
+      secretAccessKey: "FixtureSecret456",
+      region: "us-east-1",
+    });
+    const created = await save({ kind: "bedrock", api_key: credentials });
+    expect(created.status, JSON.stringify(created.data)).toBe(200);
+    const edit = { id: created.data.id, kind: "openai" };
+    expect(await save({ ...edit, api_key: "bearer-only-fixture" })).toMatchObject({
+      status: 422,
+      data: { error: { code: "invalid_cloud_credentials" } },
+    });
+    expect(await save({ ...edit, api_key: credentials })).toMatchObject({
+      status: 200,
+      data: { kind: "openai", provider_plugin_id: created.data.provider_plugin_id },
+    });
+  } finally {
+    await runtime.close();
+  }
+});
+
 test("symptom: provider preview rounds out-of-range decimals and permits multiplying candidates", async () => {
   const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
   try {

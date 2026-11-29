@@ -117,11 +117,11 @@ export function createPluginReleaseRepository(db: SQL) {
       return db.begin(async (tx) => {
         const [revision] =
           await tx`SELECT id FROM public.plugins WHERE id = ${pluginId} FOR UPDATE`;
-        if (!revision) return null;
         const [existing] = await tx<PluginRevocationRecord[]>`
           SELECT * FROM public.plugin_revocations WHERE plugin_id = ${pluginId}
         `;
         if (existing) return { ...existing, config_epoch: Number(existing.config_epoch) };
+        if (!revision) return null;
         await tx`UPDATE public.plugins SET enabled = false WHERE id = ${pluginId}`;
         const [epoch] = await tx`
           UPDATE public.config_epoch SET version = version + 1, updated_at = now()

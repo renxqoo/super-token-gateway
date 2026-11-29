@@ -1,5 +1,6 @@
 import { operations } from "@gateway/kernel";
 import { z } from "zod";
+import { scopeKey } from "@gateway/plugin-engine/operations";
 
 const quantity = z.string().regex(/^(0|[1-9][0-9]{0,37})$/);
 const scopeSchema = z
@@ -31,12 +32,6 @@ const scopeSchema = z
   );
 
 export type UsageMonitorScope = z.output<typeof scopeSchema>;
-
-export function scopeKey(
-  scope: Pick<UsageMonitorScope, "channel_id" | "model" | "operation" | "currency">,
-) {
-  return JSON.stringify([scope.channel_id, scope.model, scope.operation, scope.currency]);
-}
 
 const policySchema = z
   .strictObject({

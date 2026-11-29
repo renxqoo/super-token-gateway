@@ -132,6 +132,56 @@ test("G3.2 external HTTP Webhook HOLD_UNTIL_APPROVED leaks zero banned bytes and
   expect(audit[0]).toMatchObject({ hook: "on_stream_chunk", action: "PASS", executions: 2 });
 });
 
+test.each([
+  { hook: "on_stream_chunk", text: "private sample", window: 256 },
+  { hook: "on_stream_end", text: "private sample.", window: 1 },
+] as const)(
+  "symptom: HOLD text escapes approval with only $hook declared",
+  async ({ hook, text, window }) => {
+    const reviewed: string[] = [];
+    const engine = new PluginPipelineEngine({
+      webhookExecutor: new WebhookPluginExecutor({
+        fetchImpl: async (_url, init) => {
+          reviewed.push(JSON.parse(String(init?.body)).text);
+          return Response.json({ action: "BLOCK", rule_code: "PRIVATE_SAMPLE" });
+        },
+      }),
+    });
+    const plugin: PluginRecord = {
+      id: "strict-review",
+      name: "strict-review",
+      version: "1",
+      capability: "CONTENT",
+      kind: "WEBHOOK",
+      enabled: true,
+      provider_config: null,
+      wasm_bytes: null,
+      webhook_config: {
+        url: "http://review.invalid",
+        stream_mode: "HOLD_UNTIL_APPROVED",
+        window_chars: window,
+      },
+      signature: null,
+      signing_key_id: null,
+      digest: "a".repeat(64),
+      manifest: { hooks: [hook] },
+    };
+    const session = engine.createStreamSession(
+      [{ plugin_id: plugin.id, priority: 0 }],
+      new Map([[plugin.id, plugin]]),
+      { request_id: "strict-review", billing_account_id: "p", model: "m", operation: "chat" },
+      () => undefined,
+    );
+    expect(await session.push(text)).toEqual({ emit: "", blocked: false });
+    expect(await session.finalize()).toMatchObject({
+      emit: "",
+      blocked: true,
+      rule_code: "PRIVATE_SAMPLE",
+    });
+    expect(reviewed).toEqual([text]);
+  },
+);
+
 test("symptom: a successful Webhook callback from before the failure incorrectly closes the circuit", async () => {
   const stale = Promise.withResolvers<Response>();
   let calls = 0;

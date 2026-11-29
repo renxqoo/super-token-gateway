@@ -1,6 +1,6 @@
 import type { SQL } from "bun";
 import { versionUsageMonitorPolicy, type UsageMonitorConfig } from "./policy.ts";
-import { usageMonitorRuleKeys } from "./rules.ts";
+import { usageMonitorRuleKeys } from "@gateway/plugin-engine/operations";
 import {
   claimUsageWindow,
   readUsageSamples,

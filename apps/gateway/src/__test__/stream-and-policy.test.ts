@@ -13,7 +13,8 @@ import { createInferenceResources } from "../inference/resources.ts";
 import { createInferenceTelemetry } from "../inference/telemetry.ts";
 import type { InferenceRequest, ProxyDependencies } from "../inference/types.ts";
 import { MeteredRequestError } from "../request-metering.ts";
-import { splitSseChunkText, tryPrepareUpstreamRequestSync } from "../upstream.ts";
+import { splitSseChunkText } from "../upstream-stream.ts";
+import { tryPrepareUpstreamRequestSync } from "../upstream.ts";
 import {
   makeApiKey,
   makeBillingAccount,

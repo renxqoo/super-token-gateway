@@ -26,6 +26,7 @@
       "dependencies": {
         "@gateway/contracts": "workspace:*",
         "@gateway/kernel": "workspace:*",
+        "@gateway/plugin-engine": "workspace:*",
         "drizzle-orm": "0.45.4",
         "hono": "4.13.17",
         "zod": "4.6.7",
@@ -55,6 +56,7 @@
       "name": "@gateway/worker",
       "dependencies": {
         "@gateway/ledger": "workspace:*",
+        "@gateway/plugin-engine": "workspace:*",
         "@gateway/runtime": "workspace:*",
       },
     },

@@ -24,42 +24,6 @@ import {
 } from "@gateway/protocol";
 import { cardPricesDimension } from "../pricing.ts";
 
-export const mediaCompletionEvents: Partial<Record<Operation, string>> = {
-  images: "image_generation.completed",
-  image_edits: "image_edit.completed",
-  speech: "speech.audio.done",
-  transcription: "transcript.text.done",
-};
-
-function imageArtifact(value: unknown): string | undefined {
-  const { b64_json, url } = optionalObject(value);
-  if (
-    typeof b64_json === "string" &&
-    /^[A-Za-z0-9+/]+={0,2}$/.test(b64_json) &&
-    b64_json.length % 4 === 0
-  )
-    return b64_json;
-  if (typeof url !== "string" || !URL.canParse(url)) return;
-  const parsed = new URL(url);
-  if (parsed.protocol === "https:" || parsed.protocol === "http:") return parsed.href;
-}
-
-export function recordImageArtifact(artifacts: Set<string>, value: unknown): void {
-  const artifact = imageArtifact(value);
-  if (!artifact) return;
-  const digest = new Bun.CryptoHasher("sha256").update(artifact).digest("hex");
-  if (artifacts.has(digest)) {
-    throw new GatewayError(502, "invalid_upstream_usage", "Provider repeated an image result");
-  }
-  artifacts.add(digest);
-}
-
-export function countImageArtifacts(images: unknown[]): number {
-  const artifacts = new Set<string>();
-  for (const image of images) recordImageArtifact(artifacts, image);
-  return artifacts.size;
-}
-
 function effectiveTokenRatesView(
   price: PriceVersionRecord,
   snapshot?: PricingSnapshot,

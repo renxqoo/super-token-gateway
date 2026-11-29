@@ -132,6 +132,7 @@ export type AsyncTaskRecord = {
   billing_account_id: string;
   api_key_id: string | null;
   channel_id: string;
+  provider_plugin_id: string | null;
   model: string;
   operation: string;
   upstream_task_id: string;
@@ -514,7 +515,12 @@ export type CommitTerminalInput = {
   plugin_audit?: PluginAuditEntry[];
   charge_policy?: ChargePolicy;
   moderation_blocked?: boolean;
-  async_task?: { id: string; upstream_task_id: string; result_json: Record<string, unknown> };
+  async_task?: {
+    id: string;
+    upstream_task_id: string;
+    provider_plugin_id: string | null;
+    result_json: Record<string, unknown>;
+  };
 };
 
 export type CommitTerminalResult =

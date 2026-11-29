@@ -114,8 +114,30 @@ export type AsyncTaskProviderConfig = {
   billed_indicator_path?: string;
 };
 
+export function supportsProviderTaskQuery(
+  config: ProviderPluginConfig | null | undefined,
+): boolean {
+  const query = config?.async_task_config;
+  if (!query || query.query_path.includes("#")) return false;
+  if (config.auth.scheme === "query") {
+    const name = config.auth.param_name;
+    if (query.query_param === name) return false;
+    const searchIndex = query.query_path.indexOf("?");
+    if (
+      searchIndex !== -1 &&
+      new URLSearchParams(query.query_path.slice(searchIndex + 1))
+        .getAll(name)
+        .some((value) => value.includes("${task_id}"))
+    )
+      return false;
+  }
+  return Boolean(query.query_param || query.query_path.includes("${task_id}"));
+}
+
 export type MediaStreamTerminalRule =
   { event: string } | { path: string; equals: string | number | boolean };
+
+export type MediaStreamImageRule = { event: string; data_path?: string };
 
 export type DeclarativeProviderConfig = {
   base_dialect: WireDialect;
@@ -134,6 +156,7 @@ export type DeclarativeProviderConfig = {
   error_diagnostics?: ProviderErrorDiagnostics;
   usage_aliases?: UsageAliasRule[];
   media_stream_terminal?: MediaStreamTerminalRule;
+  media_stream_image?: MediaStreamImageRule;
   reasoning_field?: string;
   async_task_config?: AsyncTaskProviderConfig;
 };
@@ -147,6 +170,7 @@ export type WasmProviderConfig = {
   error_diagnostics?: ProviderErrorDiagnostics;
   hooks: ("adapt_request" | "adapt_response" | "adapt_stream_event")[];
   request_input?: "client";
+  async_task_config?: AsyncTaskProviderConfig;
   grants?: "extract_usage"[];
   fuel_budget?: number;
   max_memory_bytes?: number;
@@ -168,4 +192,5 @@ export type AdapterOverrides = {
   error_diagnostics?: ProviderErrorDiagnostics;
   usage_aliases?: UsageAliasRule[];
   media_stream_terminal?: MediaStreamTerminalRule;
+  media_stream_image?: MediaStreamImageRule;
 };

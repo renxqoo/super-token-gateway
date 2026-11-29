@@ -13,12 +13,14 @@
 | `packages/kernel`        | 精确金额、用量维度、费率规则、预扣报价和结算计算                                                                |
 | `packages/contracts`     | 共享输入校验、HTTP 数据契约和错误表示                                                                           |
 | `packages/protocol`      | 请求与响应转换、SSE 解析、用量提取和精确数字处理                                                                |
-| `packages/plugin-engine` | 内容插件、供应商插件、声明式适配、Webhook 与 Wasmtime 执行                                                      |
+| `packages/plugin-engine` | 内容插件、供应商插件、Webhook 与 Wasmtime 执行，以及内置对账和告警适配                                          |
 | `packages/runtime`       | 安全出站传输、云认证、限流、路由健康、背压与生命周期管理                                                        |
 | `packages/ledger`        | PostgreSQL 迁移、配置目录、客户与供应商账本、预扣、结算、对账、异步任务和 Outbox                                |
 | `native/`                | Rust Wasmtime 沙箱、内置 PII 防护 WASM 和供应商适配 WASM 示例                                                   |
 
 Gateway 负责何时执行账务操作，Kernel 决定金额，Ledger 执行事务并保存权威状态。Worker 与 Gateway 共用 Ledger 实现。模块边界和推理阶段依赖由 [架构测试](tests/unit/architecture.test.ts) 核对。供应商协议适配与修订发布见 [ADR 0010](docs/decisions/0010-provider-plugin-architecture.md) 和 [ADR 0012](docs/decisions/0012-plugin-revisions-and-provider-verification.md)。
+
+Worker 和 Console 通过 `@gateway/plugin-engine/operations` 调用内置规则和格式适配。服务负责验证目标、获取凭证、执行网络请求、管理重试和写入权威状态。
 
 ## 数据归属
 

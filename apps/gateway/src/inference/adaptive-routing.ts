@@ -13,7 +13,8 @@ import {
 import type { AdaptiveRoutingStats } from "../adaptive-routing-stats.ts";
 import type { HydratedCandidate } from "../proxy-state.ts";
 import type { AdaptiveDecision } from "../routing-metrics.ts";
-import { adaptiveRouteProfile, estimateTextChatInput } from "../upstream.ts";
+import { estimateTextChatInput } from "../upstream-input-estimate.ts";
+import { adaptiveRouteProfile } from "../upstream.ts";
 import {
   defaultRouteAttempts,
   routeAttemptTimeoutMs,

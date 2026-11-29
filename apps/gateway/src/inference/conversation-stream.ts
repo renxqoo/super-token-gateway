@@ -4,6 +4,7 @@ import type { PluginAuditEntry } from "@gateway/ledger";
 import {
   evaluateErrorRules,
   invokeWasmProviderStreamEvent,
+  mergeUsageSources,
   WasmCapacityError,
   WasmPluginFaultError,
 } from "@gateway/plugin-engine";
@@ -12,7 +13,6 @@ import {
   formatProtocolSseError,
   hasChatToolDelta,
   parseProviderJson,
-  SSEParser,
   StreamTranslator,
   validateUsageObject,
 } from "@gateway/protocol";
@@ -20,13 +20,8 @@ import type { PlaintextStats, SSEEvent } from "@gateway/protocol";
 import { createResponsesModeration } from "../responses-moderation.ts";
 import { createStreamChunkReader, createTerminalBuffer } from "../stream-relay.ts";
 import type { StreamWriter } from "../stream-relay.ts";
-import {
-  BedrockEventStreamDecoder,
-  buildTextDeltaSse,
-  mergeUsageSources,
-  mergeStreamUsageAliases,
-  splitSseChunkText,
-} from "../upstream.ts";
+import { mergeStreamUsageAliases } from "../upstream-payload.ts";
+import { buildTextDeltaSse, splitSseChunkText } from "../upstream-stream.ts";
 import { classifyPluginBlock } from "./policy.ts";
 import {
   buildEstimatedStreamUsage,
@@ -88,8 +83,7 @@ export async function relayConversationStream(
         prepared.usageDialect,
         model.name,
       );
-  const parser = new SSEParser();
-  const bedrockDecoder = prepared.isBedrockStream ? new BedrockEventStreamDecoder() : null;
+  const decoder = prepared.streamFraming.createDecoder();
   const { error_rules, usage_aliases } = prepared.mergedOverrides;
   const hasStreamRules = error_rules.length > 0 || usage_aliases.length > 0;
   let streamAliasUsage: Usage | undefined;
@@ -399,12 +393,8 @@ export async function relayConversationStream(
         }
         throw readErr;
       }
-      if (step.done && (bedrockDecoder || clientCancelled())) break;
-      const events = step.done
-        ? parser.feed(EMPTY_BYTES, true)
-        : bedrockDecoder
-          ? bedrockDecoder.feed(step.value)
-          : parser.feed(step.value);
+      if (step.done && clientCancelled()) break;
+      const events = step.done ? decoder.feed(EMPTY_BYTES, true) : decoder.feed(step.value);
       if (wasmProvider) {
         telemetry.requestTrace?.observeUpstream(events, prepared.upstreamProtocol);
       }
@@ -480,7 +470,7 @@ export async function relayConversationStream(
       return;
     }
     if (!blockedEarly && !session?.isBlocked() && !responsesModeration?.isBlocked()) {
-      if (bedrockDecoder?.incomplete || parser.incomplete) {
+      if (decoder.incomplete) {
         throw new GatewayError(
           502,
           "stream_interrupted",

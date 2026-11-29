@@ -1,4 +1,27 @@
-import { scopeKey, type UsageMonitorPolicy, type UsageMonitorScope } from "./policy.ts";
+type UsageMonitorScope = {
+  channel_id: string;
+  model: string;
+  operation: string;
+  currency: string;
+  max_input_tokens?: string | undefined;
+  max_output_tokens?: string | undefined;
+  max_customer_atoms?: string | undefined;
+  trend?:
+    | {
+        minimum_samples: number;
+        baseline_windows: number;
+        consecutive_windows: number;
+        increase_bps: number;
+        minimum_delta: string;
+      }
+    | undefined;
+};
+
+export function scopeKey(
+  scope: Pick<UsageMonitorScope, "channel_id" | "model" | "operation" | "currency">,
+) {
+  return JSON.stringify([scope.channel_id, scope.model, scope.operation, scope.currency]);
+}
 
 export const usageMonitorRuleKeys = [
   "MAX_INPUT",
@@ -166,7 +189,7 @@ function tokenTrend(
 }
 
 export function evaluateUsageWindow(
-  policy: UsageMonitorPolicy,
+  policy: { scopes: readonly UsageMonitorScope[]; window_ms: number },
   windowStart: number,
   samples: UsageMonitorSample[],
   history: HistoricalWindow[],

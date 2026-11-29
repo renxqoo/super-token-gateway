@@ -10,7 +10,7 @@ import {
   prepareUpstreamRequest,
   tryPrepareUpstreamRequestSync,
 } from "../upstream.ts";
-import type { PreparedUpstreamRequest } from "../upstream.ts";
+import type { PreparedUpstreamRequest } from "../upstream-payload.ts";
 import type { InferenceRequest } from "./types.ts";
 import { responseHeaders, isRetryableStatus, getHeaderValue } from "./http.ts";
 import { utf8FatalDecoder } from "./body.ts";
@@ -497,7 +497,7 @@ export async function dispatchInferenceAttempt(
     );
   }
   const isFakeJsonOnStream =
-    isStream && !isUpstreamSse && isUpstreamJson && !prepared.isBedrockStream;
+    isStream && !isUpstreamSse && isUpstreamJson && !prepared.streamFraming.binary;
 
   const context: AttemptResponse = {
     request,

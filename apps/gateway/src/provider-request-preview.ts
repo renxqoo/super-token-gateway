@@ -4,6 +4,7 @@ import type { AdapterOverrides, AuthSchemeConfig, ConfigSnapshot } from "@gatewa
 import {
   applyResponseTransforms,
   evaluateErrorRules,
+  getProviderStreamFraming,
   invokeWasmProviderRequest,
   invokeWasmProviderResponse,
   renderEndpointUrl,
@@ -14,6 +15,7 @@ import {
   type WasmRuntimeExecutor,
   isConversationalOperation,
   mergeOverridesForResolved,
+  mergeUsageWithAliases,
   prepareProviderPayload,
   prepareWasmProviderPayload,
   upstreamProtocolFor,
@@ -28,7 +30,7 @@ import {
   validateRequestPolicy,
   validateUsageObject,
 } from "@gateway/protocol";
-import { joinBase, mergeUsageWithAliases } from "./upstream-payload.ts";
+import { joinBase } from "./upstream-payload.ts";
 import {
   inspectMeteredRequestSignals,
   resolveOutputBound,
@@ -148,13 +150,12 @@ export async function previewProviderRequest(options: {
   const bound = resolveOutputBound(clientBody, operation, options.outputBound ?? Infinity);
   const outputBound = options.outputBound === undefined ? undefined : bound;
   if (options.requestPolicy) validateRequestPolicy(clientBody, options.requestPolicy);
-  const isBedrockStream =
-    options.stream && resolved.config.stream_framing === "bedrock_eventstream";
 
   const headers = new Headers();
   headers.set("content-type", "application/json");
-  if (isBedrockStream) headers.set("accept", "application/vnd.amazon.eventstream");
-  else if (options.stream) headers.set("accept", "text/event-stream");
+  if (options.stream) {
+    headers.set("accept", getProviderStreamFraming(resolved.config.stream_framing).accept);
+  }
   for (const [k, v] of Object.entries(sanitizeProviderHeaders(merged.extra_headers))) {
     headers.set(k, v);
   }
@@ -306,7 +307,7 @@ export async function previewProviderRequest(options: {
         ...(wasmResp.retry_after_ms !== undefined
           ? { retry_after_ms: wasmResp.retry_after_ms }
           : {}),
-        ...(wasmResp.body ? { body: wasmResp.body } : {}),
+        body: wasmResp.body ?? mockResp.body,
         extracted_usage: extractedUsage,
       };
     } else {

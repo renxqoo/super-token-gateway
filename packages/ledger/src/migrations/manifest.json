@@ -98,6 +98,33 @@
           "checksum": "7241686c72df78cb7aa47af891a20379c9df5ecf88aafb3cb967ef17be203296"
         }
       ]
+    },
+    {
+      "version": 2026112903,
+      "files": [
+        {
+          "path": "./migrations/0011_builtin_provider_model_profiles.sql",
+          "checksum": "d194c75e488ef5a25a2b7fd54e1393bd1b9044883aa12272295be6d434fd0fd3"
+        }
+      ]
+    },
+    {
+      "version": 2026112904,
+      "files": [
+        {
+          "path": "./migrations/0012_retire_builtin_provider_revisions.sql",
+          "checksum": "3dfb69377f2390b0d17a89d7827afd281b614174c9d27ea607367cc35c2abe23"
+        }
+      ]
+    },
+    {
+      "version": 2026112905,
+      "files": [
+        {
+          "path": "./migrations/0013_pin_async_task_provider_revision.sql",
+          "checksum": "a93f1249bffe294a9750535b4e0a2684bde1ea3a92629c6c00e3b27781127b93"
+        }
+      ]
     }
   ]
 }

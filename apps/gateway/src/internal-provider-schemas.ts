@@ -27,20 +27,27 @@ const safeFieldPathSchema = z
     }
   });
 
-const safeEndpointPathSchema = z
-  .string()
-  .min(1)
-  .max(512)
-  .superRefine((val, ctx) => {
-    try {
-      assertSafeEndpointTemplate(val);
-    } catch (err) {
-      ctx.addIssue({
-        code: "custom",
-        message: err instanceof Error ? err.message : "Invalid endpoint path template",
-      });
-    }
-  });
+const endpointPathSchema = (allowed?: ReadonlySet<string>) =>
+  z
+    .string()
+    .min(1)
+    .max(512)
+    .superRefine((val, ctx) => {
+      try {
+        assertSafeEndpointTemplate(val, allowed);
+      } catch (err) {
+        ctx.addIssue({
+          code: "custom",
+          message: err instanceof Error ? err.message : "Invalid endpoint path template",
+        });
+      }
+    });
+
+const safeEndpointPathSchema = endpointPathSchema();
+const asyncTaskQueryPathSchema = endpointPathSchema(new Set(["task_id"])).refine(
+  (path) => !path.includes("#"),
+  "Task query paths cannot contain fragments",
+);
 
 const safeRegexSchema = z
   .string()
@@ -232,16 +239,16 @@ const endpointTemplateSchema = z
   })
   .strict();
 
+const mediaEventNameSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[^\r\n\0]+$/);
+const mediaStreamImageSchema = z
+  .object({ event: mediaEventNameSchema, data_path: safeFieldPathSchema.optional() })
+  .strict();
 const mediaStreamTerminalSchema = z.union([
-  z
-    .object({
-      event: z
-        .string()
-        .min(1)
-        .max(128)
-        .regex(/^[^\r\n\0]+$/),
-    })
-    .strict(),
+  z.object({ event: mediaEventNameSchema }).strict(),
   z
     .object({
       path: safeFieldPathSchema,
@@ -347,6 +354,7 @@ export const adapterOverridesSchema = z
     error_diagnostics: providerErrorDiagnosticsSchema.optional(),
     usage_aliases: z.array(usageAliasRuleSchema).max(32).optional(),
     media_stream_terminal: mediaStreamTerminalSchema.optional(),
+    media_stream_image: mediaStreamImageSchema.optional(),
     reconciliation_evidence_required: z.boolean().optional(),
     reconciliation_response_id_header: z
       .string()
@@ -370,7 +378,7 @@ const streamFramingSchema = z.enum(["sse", "bedrock_eventstream"]);
 
 const asyncTaskProviderConfigSchema = z
   .object({
-    query_path: safeEndpointPathSchema,
+    query_path: asyncTaskQueryPathSchema,
     query_param: z
       .string()
       .regex(/^[A-Za-z0-9_.-]{1,64}$/)
@@ -382,11 +390,11 @@ const asyncTaskProviderConfigSchema = z
     error_code_path: safeFieldPathSchema.optional(),
     error_message_path: safeFieldPathSchema.optional(),
     refundable_system_error_codes: z
-      .array(z.union([z.string(), z.number()]))
+      .array(z.union([z.string(), z.int()]))
       .max(64)
       .optional(),
     non_refundable_error_codes: z
-      .array(z.union([z.string(), z.number()]))
+      .array(z.union([z.string(), z.int()]))
       .max(64)
       .optional(),
     billed_indicator_path: safeFieldPathSchema.optional(),
@@ -423,6 +431,7 @@ export const declarativeProviderConfigSchema = z
     error_diagnostics: providerErrorDiagnosticsSchema.optional(),
     usage_aliases: z.array(usageAliasRuleSchema).max(32).optional(),
     media_stream_terminal: mediaStreamTerminalSchema.optional(),
+    media_stream_image: mediaStreamImageSchema.optional(),
     reasoning_field: safeFieldPathSchema.optional(),
     async_task_config: asyncTaskProviderConfigSchema.optional(),
   })
@@ -437,6 +446,7 @@ export const wasmProviderConfigSchema = z
     extra_headers: z.record(headerNameSchema, headerValueSchema).optional(),
     error_diagnostics: providerErrorDiagnosticsSchema.optional(),
     request_input: z.literal("client").optional(),
+    async_task_config: asyncTaskProviderConfigSchema.optional(),
     hooks: z
       .array(z.enum(["adapt_request", "adapt_response", "adapt_stream_event"]))
       .min(1)

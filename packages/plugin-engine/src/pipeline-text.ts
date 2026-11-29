@@ -3,6 +3,7 @@ export function sliceTailForMaxBytes(
   maxBytes: number,
 ): { head: string; tail: string } {
   if (maxBytes <= 0 || text.length === 0) return { head: text, tail: "" };
+  if (text.length * 3 <= maxBytes) return { head: "", tail: text };
   let bytes = 0;
   let cut = text.length;
   while (cut > 0) {
@@ -24,8 +25,7 @@ export function sliceTailForMaxBytes(
     bytes += charBytes;
     cut = prev;
   }
-  const safeCut = safeSliceBoundary(text, cut);
-  return { head: text.slice(0, safeCut), tail: text.slice(safeCut) };
+  return { head: text.slice(0, cut), tail: text.slice(cut) };
 }
 
 export function safeSliceBoundary(text: string, targetIndex: number): number {

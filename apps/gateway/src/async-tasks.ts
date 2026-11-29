@@ -1,21 +1,21 @@
+import { supportsProviderTaskQuery } from "@gateway/ledger";
 import { GatewayError, object } from "@gateway/contracts";
 import type {
   ApiKeyRecord,
   AsyncTaskFailureCategory,
-  AsyncTaskProviderConfig,
   AsyncTaskRecord,
   AsyncTaskRefundEligibility,
   ConfigSnapshot,
   BillingAccountRecord,
   createAsyncTasksRepository,
 } from "@gateway/ledger";
-import { resolvePinnedProviderPlugin, sanitizeProviderHeaders } from "@gateway/plugin-engine";
 import {
-  formatProtocolError,
-  normalizedProviderNumber,
-  numberLiteral,
-  parseProviderJson,
-} from "@gateway/protocol";
+  canRenderProviderTaskId,
+  interpretAsyncTaskPoll,
+  resolvePinnedProviderPlugin,
+  sanitizeProviderHeaders,
+} from "@gateway/plugin-engine";
+import { formatProtocolError, parseProviderJson } from "@gateway/protocol";
 import {
   applyAuthToRequest,
   readBounded,
@@ -49,7 +49,6 @@ export type AsyncTaskHandlerDeps = {
 };
 
 const utf8FatalDecoder = new TextDecoder("utf-8", { fatal: true });
-const FORBIDDEN_SEGMENTS = new Set(["__proto__", "constructor", "prototype"]);
 const inFlightPollsByRepo = new WeakMap<object, Map<string, Promise<AsyncTaskRecord>>>();
 
 function getPollCoalescer(repo: object): Map<string, Promise<AsyncTaskRecord>> {
@@ -59,60 +58,6 @@ function getPollCoalescer(repo: object): Map<string, Promise<AsyncTaskRecord>> {
     inFlightPollsByRepo.set(repo, map);
   }
   return map;
-}
-
-function findPathField(obj: Record<string, unknown>, path: string) {
-  const parts = path.split(".");
-  const key = parts.pop()!;
-  if (!key || FORBIDDEN_SEGMENTS.has(key)) return undefined;
-  let cur: unknown = obj;
-  for (const part of parts) {
-    if (!part || FORBIDDEN_SEGMENTS.has(part)) return undefined;
-    if (cur === null || cur === undefined || typeof cur !== "object") return undefined;
-    cur = (cur as Record<string, unknown>)[part];
-  }
-  if (cur === null || typeof cur !== "object") return undefined;
-  const parent = cur as Record<string, unknown>;
-  return { parent, key, value: parent[key] };
-}
-
-function extractByDotPath(obj: Record<string, unknown>, path: string): unknown {
-  return findPathField(obj, path)?.value;
-}
-
-export function extractUpstreamTaskId(
-  body: Record<string, unknown>,
-  config: AsyncTaskProviderConfig | null,
-): string | null {
-  const field = config?.task_id_path
-    ? findPathField(body, config.task_id_path)
-    : ["task_id", "id", "data.task_id"]
-        .map((path) => findPathField(body, path))
-        .find((candidate) => candidate?.value !== undefined && candidate.value !== null);
-  if (!field) return null;
-  const raw = field.value;
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    return trimmed.length > 0 && trimmed.length <= 256 ? trimmed : null;
-  }
-  if (typeof raw === "number" && Number.isFinite(raw)) {
-    const value = String(raw);
-    const literal = numberLiteral(field.parent, field.key);
-    if (!literal) return value;
-    const exact = normalizedProviderNumber(literal);
-    const parsed = normalizedProviderNumber(value);
-    if (
-      exact.digits === parsed.digits &&
-      exact.exponent === parsed.exponent &&
-      exact.negative === parsed.negative
-    )
-      return value;
-    if (exact.exponent >= 0 && exact.digits.length + exact.exponent < 256) {
-      return `${exact.negative ? "-" : ""}${exact.digits}${"0".repeat(exact.exponent)}`;
-    }
-    return literal;
-  }
-  return null;
 }
 
 function buildAsyncQueryUrl(
@@ -157,16 +102,6 @@ function formatTaskPayload(task: AsyncTaskRecord) {
   };
 }
 
-function isTruthyBilled(value: unknown): boolean {
-  if (value === true) return true;
-  if (typeof value === "number") return Number.isFinite(value) && value > 0;
-  if (typeof value === "string") {
-    const trimmed = value.trim().toLowerCase();
-    return trimmed !== "" && trimmed !== "0" && trimmed !== "false" && trimmed !== "no";
-  }
-  return false;
-}
-
 function taskErrorResponse(c: InferenceContext, err: unknown, requestId: string): Response {
   const gw =
     err instanceof GatewayError
@@ -185,18 +120,23 @@ async function pollUpstreamTaskOnce(
   task: AsyncTaskRecord,
 ): Promise<AsyncTaskRecord> {
   const channel = snap.channels.get(task.channel_id);
-  if (!channel?.enabled || !channel.provider_plugin_id) return task;
+  const revisionId = task.provider_plugin_id;
+  if (!channel?.enabled || !revisionId || snap.revokedPlugins.has(revisionId)) return task;
 
-  const resolved = resolvePinnedProviderPlugin(channel.provider_plugin_id, snap);
-  if (!resolved) return task;
-  if (resolved.source !== "builtin" && snap.revokedPlugins.has(resolved.plugin_id)) {
-    throw new GatewayError(503, "plugin_revoked", "Provider plugin has been revoked");
-  }
-  if (resolved.kind !== "DECLARATIVE" || !resolved.config.async_task_config) {
-    return task;
-  }
+  const revisionSignal = deps.snapshot.pluginRevisionSignal(revisionId);
+  const config =
+    resolvePinnedProviderPlugin(revisionId, snap)?.config ??
+    (await deps.asyncTasks.loadProviderConfig(revisionId));
+  if (!config?.async_task_config || !supportsProviderTaskQuery(config)) return task;
 
-  const asyncCfg = resolved.config.async_task_config;
+  const asyncCfg = config.async_task_config;
+  if (!canRenderProviderTaskId(task.upstream_task_id, asyncCfg.query_path)) {
+    throw new GatewayError(
+      502,
+      "invalid_upstream_task",
+      "Provider task ID cannot be used in query",
+    );
+  }
   const url = buildAsyncQueryUrl(
     channel.base_url,
     asyncCfg.query_path,
@@ -205,7 +145,7 @@ async function pollUpstreamTaskOnce(
   );
   const headers = new Headers({ accept: "application/json" });
   const extraHeaders = sanitizeProviderHeaders({
-    ...resolved.config.extra_headers,
+    ...config.extra_headers,
     ...channel.adapter_config.extra_headers,
   });
   for (const [k, v] of Object.entries(extraHeaders)) {
@@ -213,48 +153,62 @@ async function pollUpstreamTaskOnce(
   }
   const secret = deps.snapshot.decryptChannelSecret(channel);
   const dispatchDeadline = performance.now() + deps.config.attemptTimeoutMs;
-  const signal = AbortSignal.timeout(deps.config.attemptTimeoutMs);
+  const signal = AbortSignal.any([
+    revisionSignal,
+    AbortSignal.timeout(deps.config.attemptTimeoutMs),
+  ]);
   const method = "GET";
-  await applyAuthToRequest({
-    auth: resolved.config.auth,
-    secret,
-    method,
-    url,
-    headers,
-    body: new Uint8Array(0),
-    vertexTokens: deps.vertexTokens,
-    signal,
-  });
+  try {
+    signal.throwIfAborted();
+    await applyAuthToRequest({
+      auth: config.auth,
+      secret,
+      method,
+      url,
+      headers,
+      body: new Uint8Array(0),
+      vertexTokens: deps.vertexTokens,
+      signal,
+    });
 
-  const resp = await deps.transport.fetch(
-    url,
-    { method, headers, signal, dispatchDeadline },
-    deps.config.allowPrivateUpstreams,
-    deps.config.privateUpstreamCidrs,
-  );
-  if (!resp.ok) {
-    await resp.body?.cancel().catch(() => undefined);
-    throw new GatewayError(
-      502,
-      "upstream_poll_failed",
-      `Upstream task status poll returned HTTP ${resp.status}`,
+    const resp = await deps.transport.fetch(
+      url,
+      { method, headers, signal, dispatchDeadline },
+      deps.config.allowPrivateUpstreams,
+      deps.config.privateUpstreamCidrs,
     );
+    if (!resp.ok) {
+      await resp.body?.cancel().catch(() => undefined);
+      throw new GatewayError(
+        502,
+        "upstream_poll_failed",
+        `Upstream task status poll returned HTTP ${resp.status}`,
+      );
+    }
+    const rawBytes = await readBounded(resp.body, deps.config.maxBodyBytes, signal);
+    const upstreamJson = object(parseProviderJson(utf8FatalDecoder.decode(rawBytes)));
+    signal.throwIfAborted();
+    const result = await applyTaskPoll(
+      deps,
+      task,
+      upstreamJson,
+      interpretAsyncTaskPoll(upstreamJson, asyncCfg),
+    );
+    revisionSignal.throwIfAborted();
+    return result;
+  } catch (error) {
+    revisionSignal.throwIfAborted();
+    throw error;
   }
-  const rawBytes = await readBounded(resp.body, deps.config.maxBodyBytes, signal);
-  const upstreamJson = object(parseProviderJson(utf8FatalDecoder.decode(rawBytes)));
+}
 
-  const rawStatus = extractByDotPath(upstreamJson, asyncCfg.status_path ?? "status");
-  const statusLower = typeof rawStatus === "string" ? rawStatus.trim().toLowerCase() : "";
-  const succeededSet = new Set(
-    (asyncCfg.succeeded_values ?? ["Success", "SUCCEEDED", "succeeded", "completed"]).map((v) =>
-      v.toLowerCase(),
-    ),
-  );
-  const failedSet = new Set(
-    (asyncCfg.failed_values ?? ["Fail", "FAILED", "failed", "error"]).map((v) => v.toLowerCase()),
-  );
-
-  if (succeededSet.has(statusLower)) {
+async function applyTaskPoll(
+  deps: AsyncTaskHandlerDeps,
+  task: AsyncTaskRecord,
+  upstreamJson: Record<string, unknown>,
+  observation: ReturnType<typeof interpretAsyncTaskPoll>,
+): Promise<AsyncTaskRecord> {
+  if (observation.status === "SUCCEEDED") {
     return (
       (await deps.asyncTasks.updateFromPoll({
         id: task.id,
@@ -265,7 +219,7 @@ async function pollUpstreamTaskOnce(
     );
   }
 
-  if (failedSet.has(statusLower)) {
+  if (observation.status === "FAILED") {
     if (task.user_cancelled) {
       return (
         (await deps.asyncTasks.updateFromPoll({
@@ -278,10 +232,7 @@ async function pollUpstreamTaskOnce(
       );
     }
 
-    const billedVal = asyncCfg.billed_indicator_path
-      ? extractByDotPath(upstreamJson, asyncCfg.billed_indicator_path)
-      : undefined;
-    if (isTruthyBilled(billedVal)) {
+    if (observation.evidence === "billed") {
       return (
         (await deps.asyncTasks.updateFromPoll({
           id: task.id,
@@ -294,22 +245,7 @@ async function pollUpstreamTaskOnce(
       );
     }
 
-    const errorCodeVal = asyncCfg.error_code_path
-      ? extractByDotPath(upstreamJson, asyncCfg.error_code_path)
-      : (upstreamJson.error_code ??
-        extractByDotPath(upstreamJson, "error.code") ??
-        extractByDotPath(upstreamJson, "base_resp.status_code"));
-    const codeStr =
-      errorCodeVal !== undefined && errorCodeVal !== null ? String(errorCodeVal) : null;
-
-    const nonRefundableSet = new Set(
-      (asyncCfg.non_refundable_error_codes ?? []).map((v) => String(v)),
-    );
-    const refundableSet = new Set(
-      (asyncCfg.refundable_system_error_codes ?? []).map((v) => String(v)),
-    );
-
-    if (codeStr !== null && nonRefundableSet.has(codeStr)) {
+    if (observation.evidence === "policy_or_client_error") {
       return (
         (await deps.asyncTasks.updateFromPoll({
           id: task.id,
@@ -321,13 +257,13 @@ async function pollUpstreamTaskOnce(
       );
     }
 
-    if (codeStr !== null && refundableSet.has(codeStr) && task.charge_id) {
+    if (observation.evidence === "system_error" && task.charge_id) {
       const resolvedTask = await deps
         .resolveRefundableFailure({
           id: task.id,
           max_per_24h: deps.config.maxAutoRefundsPerBillingAccount24h ?? 5,
           result_json: upstreamJson,
-          reason: `Verified upstream system failure (${codeStr})`,
+          reason: `Verified upstream system failure (${observation.code})`,
         })
         .catch(() => {
           throw new GatewayError(

@@ -19,6 +19,14 @@ export function registerGatewayProviderCases() {
     let minimaxFake200Mode: "rate_limit" | "ok" = "rate_limit";
     let acmeWasmMode: "ok" | "evil_usage" = "ok";
     let acmeStreamTerminates = true;
+    let videoPollPause:
+      { started: PromiseWithResolvers<void>; resumed: PromiseWithResolvers<void> } | undefined;
+    const pauseNextVideoPoll = () => {
+      const started = Promise.withResolvers<void>();
+      const resumed = Promise.withResolvers<void>();
+      videoPollPause = { started, resumed };
+      return { started: started.promise, resume: resumed.resolve };
+    };
 
     const upstream = Bun.serve({
       port: 0,
@@ -125,12 +133,27 @@ export function registerGatewayProviderCases() {
           });
         }
 
+        if (url.pathname === "/v9/proprietary/video-status" && req.method === "GET") {
+          expect(hdrs.authorization).toBe("Bearer sk-secret-acme-999");
+          expect(url.searchParams.get("job_id")).toBe("job/wasm-17");
+          const pause = videoPollPause;
+          videoPollPause = undefined;
+          if (pause) {
+            pause.started.resolve();
+            await pause.resumed.promise;
+          }
+          return Response.json({ job: { phase: "rendered" } });
+        }
+
         if (url.pathname === "/v9/proprietary/generate") {
           expect(hdrs.authorization).toBe("Bearer sk-secret-acme-999");
           expect(hdrs["x-acme-proto"]).toBe("v9");
           expect(hdrs.host).not.toBe("spoofed.invalid");
           expect(body.secret_seen_in_wasm).toBe(false);
           expect(url.searchParams.get("fmt")).toBe("acme_v9");
+          if (body.target_engine === "acme-video-model") {
+            return Response.json({ job: { id: "job/wasm-17", phase: "submitted" } });
+          }
           if (acmeWasmMode === "evil_usage") {
             return Response.json({ evil_usage: true });
           }
@@ -428,6 +451,7 @@ export function registerGatewayProviderCases() {
         custPrice,
         supPrice,
         apiKey,
+        pauseNextVideoPoll,
       });
 
       acmeStreamTerminates = false;

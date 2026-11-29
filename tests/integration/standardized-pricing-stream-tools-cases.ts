@@ -536,9 +536,34 @@ export function registerStandardizedPricingStreamToolsCases() {
         rates: { video_seconds: { numerator: "500", denominator: "1" } },
         ceilings: { video_seconds: "10" },
       });
+      const videoProvider = await adminCall(runtime, "PUT", "/internal/v1/plugins", {
+        name: "priced-video",
+        version: "1",
+        capability: "PROVIDER",
+        kind: "DECLARATIVE",
+        provider_config: {
+          base_dialect: "passthrough",
+          usage_dialect: "openai",
+          auth: { scheme: "none" },
+          endpoints: { videos: { path: "/v1/videos" } },
+          async_task_config: { query_path: "/v1/videos/${task_id}" },
+        },
+      });
+      await adminCall(runtime, "POST", "/internal/v1/plugin-releases", {
+        id: crypto.randomUUID(),
+        expected_epoch: runtime.snapshot.get().epoch,
+        targets: [{ plugin_id: videoProvider.id }],
+      });
+      const videoChannel = await adminCall(runtime, "PUT", "/internal/v1/channels", {
+        account_id: sup.id,
+        kind: "priced-video",
+        name: "priced-video",
+        base_url: upstream.url.origin,
+        provider_plugin_id: videoProvider.id,
+      });
       await adminCall(runtime, "PUT", "/internal/v1/routes", {
         model_name: "vid-ceil-guard",
-        channel_id: openaiChan.id,
+        channel_id: videoChannel.id,
         upstream_model: "vid-ceil-guard",
         priority: 1,
         weight: 1,

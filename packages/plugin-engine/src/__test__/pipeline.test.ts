@@ -19,6 +19,363 @@ function makeMockWasmExecutor(
   };
 }
 
+test.each([
+  ["HOLD_UNTIL_APPROVED", true, "original"],
+  ["HOLD_UNTIL_APPROVED", false, "redacted"],
+  ["STREAM_AND_CUTOFF", true, "original"],
+  ["STREAM_AND_CUTOFF", false, "redacted"],
+] as const)(
+  "symptom: %s ignores its configured position relative to WASM (Webhook first: %s)",
+  async (mode, webhookFirst, reviewed) => {
+    const seen: string[] = [];
+    const wasmBytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+    const wasm: PluginRecord = {
+      id: "stream-redact",
+      name: "redact",
+      version: "1.0.0",
+      kind: "WASM",
+      capability: "CONTENT",
+      provider_config: null,
+      digest: new Bun.CryptoHasher("sha256").update(wasmBytes).digest("hex"),
+      wasm_bytes: wasmBytes,
+      webhook_config: null,
+      signature: null,
+      signing_key_id: null,
+      manifest: { hooks: ["on_stream_chunk", "on_stream_end"], window_bytes: 4 },
+      enabled: true,
+    };
+    const webhook: PluginRecord = {
+      ...wasm,
+      id: "stream-review",
+      name: "review",
+      kind: "WEBHOOK",
+      wasm_bytes: null,
+      webhook_config: { url: "http://review.invalid", stream_mode: mode },
+      manifest: { hooks: ["on_stream_chunk", "on_stream_end"] },
+    };
+    const engine = new PluginPipelineEngine({
+      wasmExecutor: makeMockWasmExecutor((_hook, text) => ({
+        action: "TRANSFORM",
+        text: text.replaceAll("original", "redacted"),
+      })),
+      webhookExecutor: new WebhookPluginExecutor({
+        fetchImpl: (async (_url: string, init?: RequestInit) => {
+          seen.push(JSON.parse(String(init?.body)).text);
+          return Response.json({ action: "PASS" });
+        }) as unknown as typeof fetch,
+      }),
+    });
+    const session = engine.createStreamSession(
+      [wasm, webhook].map((plugin) => ({
+        plugin_id: plugin.id,
+        priority: (plugin === webhook) === webhookFirst ? 1 : 2,
+      })),
+      new Map([
+        [wasm.id, wasm],
+        [webhook.id, webhook],
+      ]),
+      {
+        request_id: "pipeline-order",
+        billing_account_id: "tenant",
+        model: "model",
+        operation: "chat",
+      },
+      () => undefined,
+    );
+    const head = await session.push("original");
+    const tail = await session.finalize();
+    expect(tail.blocked).toBe(false);
+    expect(head.emit + tail.emit).toBe("redacted");
+    expect(seen.join("")).toBe(reviewed);
+  },
+);
+
+test.each([
+  ["same windows", "Sample.", 256, undefined],
+  ["shorter lower window", "Sample", 1, undefined],
+  [
+    "WASM expands downstream text past the cutoff window",
+    "Sample",
+    32,
+    "expanded content ".repeat(3),
+  ],
+] as const)(
+  "symptom: a lower-priority cutoff decides how a blocked stream is charged (%s)",
+  async (_scenario, text, lowerWindow, transformed) => {
+    const firstVerdict = Promise.withResolvers<Response>();
+    const started: string[] = [];
+    const wasmBytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+    const wasm: PluginRecord = {
+      id: "middle",
+      name: "middle",
+      version: "1",
+      kind: "WASM",
+      capability: "CONTENT",
+      provider_config: null,
+      digest: new Bun.CryptoHasher("sha256").update(wasmBytes).digest("hex"),
+      wasm_bytes: wasmBytes,
+      webhook_config: null,
+      signature: null,
+      signing_key_id: null,
+      manifest: { hooks: ["on_stream_chunk"] },
+      enabled: true,
+    };
+    const review = (
+      id: string,
+      chargePolicy: "CHARGE_CUSTOMER" | "PLATFORM_ABSORB",
+    ): PluginRecord => ({
+      ...wasm,
+      id,
+      kind: "WEBHOOK",
+      wasm_bytes: null,
+      webhook_config: {
+        url: `http://review.invalid/${id}`,
+        stream_mode: "STREAM_AND_CUTOFF",
+        charge_policy: chargePolicy,
+        window_chars: id === "first" ? 256 : lowerWindow,
+      },
+    });
+    const plugins = [review("first", "CHARGE_CUSTOMER"), wasm, review("second", "PLATFORM_ABSORB")];
+    const engine = new PluginPipelineEngine({
+      wasmExecutor: makeMockWasmExecutor(() =>
+        transformed ? { action: "TRANSFORM", text: transformed } : { action: "PASS" },
+      ),
+      webhookExecutor: new WebhookPluginExecutor({
+        fetchImpl: async (url) => {
+          started.push(url);
+          if (url.endsWith("/first")) return firstVerdict.promise;
+          return Response.json({ action: "BLOCK", rule_code: "SECOND_BLOCK" });
+        },
+      }),
+    });
+    const session = engine.createStreamSession(
+      plugins.map((plugin, priority) => ({ plugin_id: plugin.id, priority })),
+      new Map(plugins.map((plugin) => [plugin.id, plugin])),
+      {
+        request_id: "ordered-cutoff",
+        billing_account_id: "tenant",
+        model: "model",
+        operation: "chat",
+      },
+      () => undefined,
+    );
+    try {
+      await session.push(text);
+      firstVerdict.resolve(Response.json({ action: "BLOCK", rule_code: "FIRST_BLOCK" }));
+      expect(await session.finalize()).toMatchObject({
+        emit: "",
+        blocked: true,
+        rule_code: "FIRST_BLOCK",
+        charge_policy: "CHARGE_CUSTOMER",
+      });
+      expect(started).toEqual(["http://review.invalid/first"]);
+    } finally {
+      firstVerdict.resolve(Response.json({ action: "PASS" }));
+      await session.cancelPending();
+    }
+  },
+);
+
+test("symptom: a fragment released by HOLD at EOF skips downstream WASM chunk review", async () => {
+  const wasmBytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+  const wasm: PluginRecord = {
+    id: "review-tail",
+    name: "review-tail",
+    version: "1",
+    kind: "WASM",
+    capability: "CONTENT",
+    provider_config: null,
+    digest: new Bun.CryptoHasher("sha256").update(wasmBytes).digest("hex"),
+    wasm_bytes: wasmBytes,
+    webhook_config: null,
+    signature: null,
+    signing_key_id: null,
+    manifest: { hooks: ["on_stream_chunk"] },
+    enabled: true,
+  };
+  const hold: PluginRecord = {
+    ...wasm,
+    id: "hold-first",
+    kind: "WEBHOOK",
+    wasm_bytes: null,
+    webhook_config: { url: "http://review.invalid", stream_mode: "HOLD_UNTIL_APPROVED" },
+    manifest: { hooks: ["on_stream_end"] },
+  };
+  const engine = new PluginPipelineEngine({
+    wasmExecutor: makeMockWasmExecutor((_hook, text) =>
+      text.includes("private fragment")
+        ? { action: "BLOCK", rule_code: "PRIVATE_FRAGMENT" }
+        : { action: "PASS" },
+    ),
+    webhookExecutor: new WebhookPluginExecutor({
+      fetchImpl: async () => Response.json({ action: "PASS" }),
+    }),
+  });
+  const session = engine.createStreamSession(
+    [
+      { plugin_id: hold.id, priority: 0 },
+      { plugin_id: wasm.id, priority: 1 },
+    ],
+    new Map([
+      [wasm.id, wasm],
+      [hold.id, hold],
+    ]),
+    { request_id: "review-tail", billing_account_id: "tenant", model: "model", operation: "chat" },
+    () => undefined,
+  );
+  expect(await session.push("private fragment")).toMatchObject({ emit: "", blocked: false });
+  expect(await session.finalize()).toMatchObject({
+    emit: "",
+    blocked: true,
+    rule_code: "PRIVATE_FRAGMENT",
+  });
+});
+
+test("symptom: a WASM end transform skips the next WASM chunk reviewer", async () => {
+  const wasmBytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+  const transform: PluginRecord = {
+    id: "terminal-transform",
+    name: "terminal-transform",
+    version: "1",
+    kind: "WASM",
+    capability: "CONTENT",
+    provider_config: null,
+    digest: new Bun.CryptoHasher("sha256").update(wasmBytes).digest("hex"),
+    wasm_bytes: wasmBytes,
+    webhook_config: null,
+    signature: null,
+    signing_key_id: null,
+    manifest: { hooks: ["on_stream_end"] },
+    enabled: true,
+  };
+  const reviewer: PluginRecord = {
+    ...transform,
+    id: "chunk-reviewer",
+    manifest: { hooks: ["on_stream_chunk"] },
+  };
+  const engine = new PluginPipelineEngine({
+    wasmExecutor: makeMockWasmExecutor((hook, text) => {
+      if (hook === "on_stream_end") return { action: "TRANSFORM", text: "restricted footer" };
+      if (text === "restricted footer") return { action: "BLOCK", rule_code: "FOOTER_BLOCKED" };
+      return { action: "PASS" };
+    }),
+  });
+  const session = engine.createStreamSession(
+    [
+      { plugin_id: transform.id, priority: 0 },
+      { plugin_id: reviewer.id, priority: 1 },
+    ],
+    new Map([
+      [transform.id, transform],
+      [reviewer.id, reviewer],
+    ]),
+    { request_id: "review-footer", billing_account_id: "p", model: "m", operation: "chat" },
+    () => undefined,
+  );
+  expect(await session.push("approved prefix")).toEqual({
+    emit: "approved prefix",
+    blocked: false,
+  });
+  expect(await session.finalize()).toMatchObject({
+    emit: "",
+    blocked: true,
+    rule_code: "FOOTER_BLOCKED",
+  });
+});
+
+test("symptom: a terminal drain can exceed the downstream Webhook byte limit", async () => {
+  const wasmBytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+  const wasm: PluginRecord = {
+    id: "tail-buffer",
+    name: "tail-buffer",
+    version: "1",
+    kind: "WASM",
+    capability: "CONTENT",
+    provider_config: null,
+    digest: new Bun.CryptoHasher("sha256").update(wasmBytes).digest("hex"),
+    wasm_bytes: wasmBytes,
+    webhook_config: null,
+    signature: null,
+    signing_key_id: null,
+    manifest: { hooks: ["on_stream_chunk", "on_stream_end"], window_bytes: 128 },
+    enabled: true,
+  };
+  const hold: PluginRecord = {
+    ...wasm,
+    id: "bounded-hold",
+    kind: "WEBHOOK",
+    wasm_bytes: null,
+    webhook_config: { url: "http://review.invalid", max_buffer_bytes: 64 },
+    manifest: { hooks: ["on_stream_end"] },
+  };
+  let sent = 0;
+  const engine = new PluginPipelineEngine({
+    wasmExecutor: makeMockWasmExecutor(() => ({ action: "PASS" })),
+    webhookExecutor: new WebhookPluginExecutor({
+      fetchImpl: async () => {
+        sent++;
+        return Response.json({ action: "PASS" });
+      },
+    }),
+  });
+  const session = engine.createStreamSession(
+    [
+      { plugin_id: wasm.id, priority: 0 },
+      { plugin_id: hold.id, priority: 1 },
+    ],
+    new Map([
+      [wasm.id, wasm],
+      [hold.id, hold],
+    ]),
+    { request_id: "bounded-tail", billing_account_id: "p", model: "m", operation: "chat" },
+    () => undefined,
+  );
+  expect(await session.push("界".repeat(22))).toEqual({ emit: "", blocked: false });
+  expect(await session.finalize()).toMatchObject({
+    emit: "",
+    blocked: true,
+    rule_code: "webhook_buffer_limit",
+    outcome_kind: "host_capacity",
+  });
+  expect(sent).toBe(0);
+});
+
+test("symptom: a configured WASM cannot handle an explicitly empty stream fragment", async () => {
+  const wasmBytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+  const wasm: PluginRecord = {
+    id: "empty-fragment",
+    name: "empty-fragment",
+    version: "1",
+    kind: "WASM",
+    capability: "CONTENT",
+    provider_config: null,
+    digest: new Bun.CryptoHasher("sha256").update(wasmBytes).digest("hex"),
+    wasm_bytes: wasmBytes,
+    webhook_config: null,
+    signature: null,
+    signing_key_id: null,
+    manifest: { hooks: ["on_stream_chunk"] },
+    enabled: true,
+  };
+  const engine = new PluginPipelineEngine({
+    wasmExecutor: makeMockWasmExecutor((_hook, text) =>
+      text ? { action: "PASS" } : { action: "TRANSFORM", text: "[empty]" },
+    ),
+  });
+  const session = engine.createStreamSession(
+    [{ plugin_id: wasm.id, priority: 1 }],
+    new Map([[wasm.id, wasm]]),
+    {
+      request_id: "empty-fragment",
+      billing_account_id: "tenant",
+      model: "model",
+      operation: "chat",
+    },
+    () => undefined,
+  );
+  expect(await session.push("")).toEqual({ emit: "[empty]", blocked: false });
+});
+
 test("G3.1 WASM sliding window catches cross-chunk PII and redacts cleanly while rejecting invalid signatures", async () => {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const pubPem = publicKey.export({ type: "spki", format: "pem" }).toString();

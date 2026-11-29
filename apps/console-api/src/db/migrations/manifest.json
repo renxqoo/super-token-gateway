@@ -29,6 +29,11 @@
       "version": 2026112901,
       "path": "./migrations/0005_explicit_execution_policy.sql",
       "checksum": "db388b520fac08920e8233b97acac735e6bb9f8a87a61d2c9146b8f8dfc0e512"
+    },
+    {
+      "version": 2026112902,
+      "path": "./migrations/0006_builtin_provider_bindings.sql",
+      "checksum": "e79cfc3e88941f8822e5bdb694bb1fb73978708d32d56defadfb8ab0e3bafa73"
     }
   ]
 }

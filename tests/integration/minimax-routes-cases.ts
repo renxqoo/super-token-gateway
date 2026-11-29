@@ -215,6 +215,10 @@ export function registerMinimaxCases() {
               { target: "characters", source_path: "extra_info.usage_characters" },
               { target: "audio_ms", source_path: "extra_info.audio_length" },
             ],
+            async_task_config: {
+              query_path: "/v2/query/video_generation",
+              query_param: "task_id",
+            },
             endpoints: {
               chat: { path: "/v1/chat/completions" },
               speech: { path: "/v1/t2a_v2" },

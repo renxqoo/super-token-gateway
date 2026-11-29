@@ -1,4 +1,5 @@
 import { GatewayError } from "@gateway/contracts";
+import type { Usage } from "@gateway/kernel";
 import {
   clearExactProperty,
   compareExactNumber,
@@ -7,6 +8,7 @@ import {
   readUsageQuantity,
   setExactProperty,
   trackExactChild,
+  validateUsageObject,
 } from "@gateway/protocol";
 import type {
   AdapterOverrides,
@@ -31,25 +33,22 @@ export {
   invokeWasmProviderStreamEvent,
 } from "./wasm-executor.ts";
 
+type RegisteredProvider<T extends "db_pinned" | "db_override"> = {
+  source: T;
+  name: string;
+  version: string;
+  plugin_id: string;
+  plugin: PluginRecord;
+} & (
+  | { kind: "DECLARATIVE"; config: DeclarativeProviderConfig }
+  | { kind: "WASM"; config: WasmProviderConfig }
+);
+
+export type PinnedProvider = RegisteredProvider<"db_pinned">;
+
 export type ResolvedProvider =
-  | {
-      source: "db_pinned" | "db_override";
-      name: string;
-      version: string;
-      plugin_id: string;
-      kind: "DECLARATIVE";
-      config: DeclarativeProviderConfig;
-      plugin: PluginRecord;
-    }
-  | {
-      source: "db_pinned" | "db_override";
-      name: string;
-      version: string;
-      plugin_id: string;
-      kind: "WASM";
-      config: WasmProviderConfig;
-      plugin: PluginRecord;
-    }
+  | PinnedProvider
+  | RegisteredProvider<"db_override">
   | {
       source: "builtin";
       name: string;
@@ -60,34 +59,36 @@ export type ResolvedProvider =
       preset: BuiltinProviderPreset;
     };
 
+function resolveRegisteredProvider<T extends "db_pinned" | "db_override">(
+  plugin: PluginRecord | undefined,
+  source: T,
+): RegisteredProvider<T> | null {
+  if (!plugin?.enabled || plugin.capability !== "PROVIDER" || !plugin.provider_config) return null;
+  const revision = {
+    source,
+    name: plugin.name,
+    version: plugin.version,
+    plugin_id: plugin.id,
+    plugin,
+  };
+  if (plugin.kind === "WASM") {
+    return { ...revision, kind: "WASM", config: plugin.provider_config as WasmProviderConfig };
+  }
+  if (plugin.kind === "DECLARATIVE") {
+    return {
+      ...revision,
+      kind: "DECLARATIVE",
+      config: plugin.provider_config as DeclarativeProviderConfig,
+    };
+  }
+  return null;
+}
+
 export function resolvePinnedProviderPlugin(
   providerPluginId: string,
   snapshot: Pick<ConfigSnapshot, "plugins"> | null,
-): ResolvedProvider | null {
-  const pinned = snapshot?.plugins.get(providerPluginId);
-  if (!pinned || !pinned.enabled || pinned.capability !== "PROVIDER" || !pinned.provider_config) {
-    return null;
-  }
-  if (pinned.kind === "WASM") {
-    return {
-      source: "db_pinned",
-      name: pinned.name,
-      version: pinned.version,
-      plugin_id: pinned.id,
-      kind: "WASM",
-      config: pinned.provider_config as WasmProviderConfig,
-      plugin: pinned,
-    };
-  }
-  return {
-    source: "db_pinned",
-    name: pinned.name,
-    version: pinned.version,
-    plugin_id: pinned.id,
-    kind: "DECLARATIVE",
-    config: pinned.provider_config as DeclarativeProviderConfig,
-    plugin: pinned,
-  };
+): PinnedProvider | null {
+  return resolveRegisteredProvider(snapshot?.plugins.get(providerPluginId), "db_pinned");
 }
 
 export function resolveProviderPlugin(
@@ -95,38 +96,12 @@ export function resolveProviderPlugin(
   providerPluginId: string | null | undefined,
   snapshot: Pick<ConfigSnapshot, "plugins" | "providerPluginsByName"> | null,
 ): ResolvedProvider | null {
-  if (providerPluginId) {
-    return resolvePinnedProviderPlugin(providerPluginId, snapshot);
-  }
-
-  const dbPlugin = snapshot?.providerPluginsByName.get(channelKind);
-  if (
-    dbPlugin &&
-    dbPlugin.enabled &&
-    dbPlugin.capability === "PROVIDER" &&
-    dbPlugin.provider_config
-  ) {
-    if (dbPlugin.kind === "WASM") {
-      return {
-        source: "db_override",
-        name: dbPlugin.name,
-        version: dbPlugin.version,
-        plugin_id: dbPlugin.id,
-        kind: "WASM",
-        config: dbPlugin.provider_config as WasmProviderConfig,
-        plugin: dbPlugin,
-      };
-    }
-    return {
-      source: "db_override",
-      name: dbPlugin.name,
-      version: dbPlugin.version,
-      plugin_id: dbPlugin.id,
-      kind: "DECLARATIVE",
-      config: dbPlugin.provider_config as DeclarativeProviderConfig,
-      plugin: dbPlugin,
-    };
-  }
+  if (providerPluginId) return resolvePinnedProviderPlugin(providerPluginId, snapshot);
+  const registered = resolveRegisteredProvider(
+    snapshot?.providerPluginsByName.get(channelKind),
+    "db_override",
+  );
+  if (registered) return registered;
 
   const builtin = getBuiltinProviderReadonly(channelKind);
   if (!builtin) return null;
@@ -223,6 +198,20 @@ function moveAtPath(
   deleteAtPath(root, fromParts);
 }
 
+type MediaStreamTerminal =
+  { event: string } | { parts: string[]; equals: string | number | boolean };
+
+export function matchesMediaStreamTerminal(
+  terminal: MediaStreamTerminal | undefined,
+  event: string,
+  body?: unknown,
+): boolean {
+  if (!terminal) return false;
+  return "event" in terminal
+    ? terminal.event === event
+    : getAtPath(body, terminal.parts) === terminal.equals;
+}
+
 export function mergeAdapterOverrides(
   base: DeclarativeProviderConfig,
   channelConfig?: AdapterOverrides,
@@ -236,8 +225,8 @@ export function mergeAdapterOverrides(
   error_rules: ErrorMatchRule[];
   error_diagnostics?: ProviderErrorDiagnostics;
   usage_aliases: UsageAliasRule[];
-  media_stream_terminal?:
-    { event: string } | { parts: string[]; equals: string | number | boolean };
+  media_stream_terminal?: MediaStreamTerminal;
+  media_stream_image?: { event: string; parts?: string[] };
 } {
   const extra_headers: Record<string, string> = {
     ...base.extra_headers,
@@ -275,6 +264,10 @@ export function mergeAdapterOverrides(
     routeOverrides?.media_stream_terminal ??
     channelConfig?.media_stream_terminal ??
     base.media_stream_terminal;
+  const mediaImage =
+    routeOverrides?.media_stream_image ??
+    channelConfig?.media_stream_image ??
+    base.media_stream_image;
   return {
     extra_headers,
     query_params,
@@ -290,6 +283,14 @@ export function mergeAdapterOverrides(
             "event" in mediaTerminal
               ? mediaTerminal
               : { parts: assertSafeFieldPath(mediaTerminal.path), equals: mediaTerminal.equals },
+        }
+      : {}),
+    ...(mediaImage
+      ? {
+          media_stream_image: {
+            event: mediaImage.event,
+            ...(mediaImage.data_path ? { parts: assertSafeFieldPath(mediaImage.data_path) } : {}),
+          },
         }
       : {}),
   };
@@ -559,3 +560,28 @@ export {
   assertSafeEndpointTemplate,
   sanitizeProviderHeaders,
 } from "./guards.ts";
+
+export function mergeUsageWithAliases(
+  baseUsage: Usage | undefined,
+  rawBody: Record<string, unknown>,
+  aliasRules: readonly UsageAliasRule[],
+): Usage | undefined {
+  if (aliasRules.length === 0) return baseUsage;
+  const aliasRaw = extractUsageAliases(rawBody, aliasRules);
+  if (!aliasRaw) return baseUsage;
+  return mergeUsageSources(baseUsage, validateUsageObject(aliasRaw));
+}
+
+export function mergeUsageSources(baseUsage?: Usage, aliasUsage?: Usage): Usage | undefined {
+  if (!aliasUsage) return baseUsage;
+  if (!baseUsage) return aliasUsage;
+  const merged: Record<string, string> = { ...(baseUsage as Record<string, string>) };
+  for (const [k, v] of Object.entries(aliasUsage)) {
+    if (v === undefined) continue;
+    if (merged[k] !== undefined && merged[k] !== v) {
+      throw new GatewayError(502, "usage_alias_conflict", `Provider usage alias conflict on ${k}`);
+    }
+    merged[k] = v;
+  }
+  return validateUsageObject(merged);
+}

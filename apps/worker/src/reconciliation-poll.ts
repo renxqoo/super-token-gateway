@@ -1,3 +1,4 @@
+import { createReconciliationReceiptAdapter } from "@gateway/plugin-engine/operations";
 import type { createLedgerEngine } from "@gateway/ledger";
 import { createTransport, readBounded, validateBaseUrl } from "@gateway/runtime";
 
@@ -10,34 +11,13 @@ type Connector = Scope & {
   timeoutMs: number;
   intervalMs: number;
   maxIntervalMs: number;
-  statusPath: string[];
-  requestIdPath: string[];
-  evidencePath: string[];
-  currencyPath: string[];
-  costPath: string[];
-  finalValue: string;
-  notExecutedValue: string | null;
+  readReceipt: ReturnType<typeof createReconciliationReceiptAdapter>;
 };
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const forbiddenPathParts = new Set(["__proto__", "prototype", "constructor"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function fieldPath(value: unknown, fallback: string): string[] {
-  const field = value ?? fallback;
-  if (
-    typeof field !== "string" ||
-    field.length > 128 ||
-    !/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$/.test(field)
-  )
-    throw Error("Invalid reconciliation receipt field path");
-  const parts = field.split(".");
-  if (parts.some((part) => forbiddenPathParts.has(part)))
-    throw Error("Invalid reconciliation receipt field path");
-  return parts;
 }
 
 function config(raw: string | undefined, env: Record<string, string | undefined>): Connector[] {
@@ -87,19 +67,6 @@ function config(raw: string | undefined, env: Record<string, string | undefined>
       !/^[a-zA-Z0-9_-]{1,64}$/.test(queryParameter)
     )
       throw Error("Invalid reconciliation connector scheduling");
-    const finalValue = item.final_value ?? "FINAL";
-    const notExecutedValue = item.not_executed_value ?? null;
-    if (
-      typeof finalValue !== "string" ||
-      !finalValue ||
-      finalValue.length > 64 ||
-      (notExecutedValue !== null &&
-        (typeof notExecutedValue !== "string" ||
-          !notExecutedValue ||
-          notExecutedValue.length > 64)) ||
-      finalValue === notExecutedValue
-    )
-      throw Error("Invalid reconciliation connector verdict");
     return {
       account_id: item.account_id,
       channel_id: item.channel_id,
@@ -110,23 +77,9 @@ function config(raw: string | undefined, env: Record<string, string | undefined>
       timeoutMs,
       intervalMs,
       maxIntervalMs,
-      statusPath: fieldPath(item.status_path, "verdict"),
-      requestIdPath: fieldPath(item.request_id_path, "provider_request_id"),
-      evidencePath: fieldPath(item.evidence_path, "evidence_ref"),
-      currencyPath: fieldPath(item.currency_path, "currency"),
-      costPath: fieldPath(item.cost_path, "supplier_cost_atoms"),
-      finalValue,
-      notExecutedValue,
+      readReceipt: createReconciliationReceiptAdapter(item),
     };
   });
-}
-
-function getField(value: unknown, path: string[]): unknown {
-  for (const part of path) {
-    if (!isRecord(value) || !Object.hasOwn(value, part)) return;
-    value = value[part];
-  }
-  return value;
 }
 
 export function createReconciliationPoller(
@@ -180,44 +133,18 @@ export function createReconciliationPoller(
           const raw: unknown = JSON.parse(
             new TextDecoder().decode(await readBounded(response.body, 64 * 1024, signal)),
           );
-          if (
-            getField(raw, connector.requestIdPath) !== attempt.provider_request_id ||
-            getField(raw, connector.currencyPath) !== connector.currency
-          )
-            continue;
-          const receiptId = getField(raw, connector.evidencePath);
-          if (typeof receiptId !== "string" || !/^[A-Za-z0-9._:/-]{1,256}$/.test(receiptId))
-            continue;
-          const verdict = getField(raw, connector.statusPath);
-          const cost = getField(raw, connector.costPath);
-          const fields = {
+          const receipt = connector.readReceipt(raw, {
+            providerRequestId: attempt.provider_request_id,
+            currency: scope.currency,
+          });
+          if (!receipt) continue;
+          const result = await ledger.submitReconciliationReceipt({
             ...scope,
             ...attempt,
-            evidence_ref: receiptId,
+            ...receipt,
             actor: "provider-reconciliation-poll",
-          };
-          if (
-            verdict === connector.finalValue &&
-            typeof cost === "string" &&
-            /^(0|[1-9][0-9]{0,37})$/.test(cost)
-          ) {
-            const result = await ledger.submitReconciliationReceipt({
-              ...fields,
-              verdict: "FINAL",
-              supplier_cost_atoms: cost,
-            });
-            if (result.status === "accepted") imported++;
-          } else if (
-            connector.notExecutedValue !== null &&
-            verdict === connector.notExecutedValue &&
-            (cost === undefined || cost === null || cost === "0")
-          ) {
-            const result = await ledger.submitReconciliationReceipt({
-              ...fields,
-              verdict: "NOT_EXECUTED",
-            });
-            if (result.status === "accepted") imported++;
-          }
+          });
+          if (result.status === "accepted") imported++;
         } catch {
           if (stop.aborted) break;
         }

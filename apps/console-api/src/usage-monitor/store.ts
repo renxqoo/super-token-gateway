@@ -1,6 +1,11 @@
 import type { SQL, TransactionSQL } from "bun";
-import { parseUsageMonitorPolicy, scopeKey, type UsageMonitorPolicy } from "./policy.ts";
-import { evaluateUsageWindow, type HistoricalWindow, type UsageMonitorSample } from "./rules.ts";
+import { parseUsageMonitorPolicy, type UsageMonitorPolicy } from "./policy.ts";
+import {
+  evaluateUsageWindow,
+  scopeKey,
+  type HistoricalWindow,
+  type UsageMonitorSample,
+} from "@gateway/plugin-engine/operations";
 
 type Phase = "INITIAL" | "FINAL";
 type Lease = {

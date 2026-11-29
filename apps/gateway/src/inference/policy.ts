@@ -3,7 +3,7 @@ import type { PluginAuditEntry, RouteRecord } from "@gateway/ledger";
 import type { PluginOutcomeKind } from "@gateway/plugin-engine";
 import { formatProtocolError, requestCharacters } from "@gateway/protocol";
 import type { HydratedCandidate } from "../proxy-state.ts";
-import { transformRequestTexts } from "../upstream.ts";
+import { transformRequestTexts } from "../upstream-content.ts";
 import type { InferenceRequest } from "./types.ts";
 import { responseHeaders, sanitizeHttpErrorStatus } from "./http.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";

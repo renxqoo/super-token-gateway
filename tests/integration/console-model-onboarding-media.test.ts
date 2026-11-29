@@ -80,9 +80,47 @@ test("video onboarding rejects a create-only adapter whose tasks cannot be polle
   }
 });
 
+test("symptom: direct Gateway route creation enables a video provider without a task query", async () => {
+  const endpoints = { videos: { path: "/v2/video_generation" } };
+  const withoutQuery = await declarativeChannel("direct-video-create", { endpoints });
+  const withQuery = await declarativeChannel("direct-video-query", {
+    endpoints,
+    async_task_config: { query_path: "/v2/query/video_generation", query_param: "task_id" },
+  });
+  const collidedQuery = await declarativeChannel("direct-video-collision", {
+    endpoints,
+    auth: { scheme: "query", param_name: "task_id" },
+    async_task_config: { query_path: "/v2/query/video_generation", query_param: "task_id" },
+  });
+  const input = await draft("onboarding/direct-video");
+  const model = {
+    name: input.model.name,
+    max_output_tokens: input.model.max_output_tokens,
+    operations: ["videos"],
+  };
+  expect((await h.gatewayInternalApi("PUT", "/internal/v1/models", model)).status).toBe(200);
+  const save = (channel_id: string) =>
+    h.gatewayInternalApi("PUT", "/internal/v1/routes", {
+      ...input.deployments[0],
+      channel_id,
+      model_name: model.name,
+      operations: model.operations,
+      billing_price_id: input.billing_price_id,
+    });
+  expect(await save(withoutQuery)).toMatchObject({
+    status: 400,
+    data: { error: { code: "invalid_plugin_binding" } },
+  });
+  expect(await save(collidedQuery)).toMatchObject({
+    status: 400,
+    data: { error: { code: "invalid_plugin_binding" } },
+  });
+  expect((await save(withQuery)).status).toBe(200);
+});
+
 test("signed video task polling authenticates the GET request sent to the provider", async () => {
   const secret = "local-video-fixture-key";
-  const upstreamTask = "provider-video-1";
+  const upstreamTask = "provider/video-1";
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -101,11 +139,7 @@ test("signed video task polling authenticates the GET request sent to the provid
       if (request.method === "POST" && url.pathname === "/video") {
         return Response.json({ task_id: upstreamTask, status: "processing" });
       }
-      if (
-        request.method === "GET" &&
-        url.pathname === "/video/status" &&
-        url.searchParams.get("task_id") === upstreamTask
-      ) {
+      if (request.method === "GET" && url.pathname === "/video/status/provider%2Fvideo-1") {
         return Response.json({ task_id: upstreamTask, status: "completed" });
       }
       return new Response(null, { status: 404 });
@@ -121,7 +155,7 @@ test("signed video task polling authenticates the GET request sent to the provid
           timestamp_header: "x-task-time",
         },
         endpoints: { videos: { path: "/video" } },
-        async_task_config: { query_path: "/video/status", query_param: "task_id" },
+        async_task_config: { query_path: "/video/status/${task_id}" },
       },
       { base_url: upstream.url.toString(), api_key: secret },
     );

@@ -1,5 +1,6 @@
 import type { SQL } from "bun";
 import { and, eq, inArray, sql } from "drizzle-orm";
+import { webhookAlertAdapter } from "@gateway/plugin-engine/operations";
 import { fetchPublicWebhook } from "./auth.ts";
 import {
   alertDeliveries,
@@ -670,18 +671,7 @@ export async function processPendingWebhookDeliveries(
     try {
       const timeout = AbortSignal.timeout(timeoutMs);
       const init: RequestInit = {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "user-agent": "super-token-gateway-console-alerts/1.0",
-          "x-stg-alert-delivery-id": item.id,
-        },
-        body: JSON.stringify({
-          delivery_id: item.id,
-          rule_id: item.rule_id,
-          ...item.payload,
-          billing_account_id: item.billing_account_id,
-        }),
+        ...webhookAlertAdapter.prepare(item),
         redirect: "manual",
         signal: options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
       };
@@ -690,14 +680,7 @@ export async function processPendingWebhookDeliveries(
         : await fetchPublicWebhook(url, init, fetchImpl);
       httpStatus = res.status;
       await res.body?.cancel().catch(() => undefined);
-      if (res.status >= 200 && res.status < 300) {
-        ok = true;
-      } else {
-        errorMessage = `Webhook returned HTTP ${res.status}`;
-        if (res.status >= 300 && res.status < 400) {
-          permanentFailure = true;
-        }
-      }
+      ({ ok, errorMessage, permanentFailure } = webhookAlertAdapter.classify(res.status));
     } catch (err) {
       if (options?.signal?.aborted) {
         await db`

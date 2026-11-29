@@ -3,8 +3,11 @@ import { GatewayError, object } from "@gateway/contracts";
 import type { Usage } from "@gateway/kernel";
 import {
   applyResponseTransforms,
+  countImageArtifacts,
   evaluateErrorRules,
+  extractUpstreamTaskId,
   invokeWasmProviderResponse,
+  mergeUsageWithAliases,
   WasmCapacityError,
   WasmPluginFaultError,
   type MatchedProviderError,
@@ -19,9 +22,8 @@ import {
   stringifyExact,
   validateUsageObject,
 } from "@gateway/protocol";
-import { extractUpstreamTaskId } from "../async-tasks.ts";
 import { fastUuid } from "../proxy-state.ts";
-import { extractResponseText, mergeUsageWithAliases, replaceResponseText } from "../upstream.ts";
+import { extractResponseText, replaceResponseText } from "../upstream-content.ts";
 import {
   channelJsonHeaders,
   channelResponseHeaders,
@@ -30,7 +32,7 @@ import {
 } from "./http.ts";
 import { readResponseBytesFast, utf8FatalDecoder } from "./body.ts";
 import { classifyPluginBlock } from "./policy.ts";
-import { buildUsageForOperation, countImageArtifacts } from "./usage.ts";
+import { buildUsageForOperation } from "./usage.ts";
 import type { InferenceResources } from "./resources.ts";
 import type { AttemptResponse, RetryAttempt } from "./attempt-response.ts";
 
@@ -71,9 +73,7 @@ export async function handleUnaryResponse(
   } = context;
   const provider = prepared.resolvedProvider;
   const asyncTaskConfig =
-    operation === "videos" && deps.asyncTasks && provider.kind === "DECLARATIVE"
-      ? provider.config.async_task_config
-      : undefined;
+    operation === "videos" && deps.asyncTasks ? provider.config.async_task_config : undefined;
   telemetry.setStage("response_body");
   const allowClientAbortGrace = attempt.hasPostDispatchGrace;
   let postResponse: ReturnType<InferenceResources["link"]> | undefined;
@@ -403,6 +403,7 @@ export async function handleUnaryResponse(
             async_task: {
               id: `vid_${fastUuid().replaceAll("-", "")}`,
               upstream_task_id: upstreamTaskId,
+              provider_plugin_id: provider.plugin_id,
               result_json: clientJson,
             },
           }

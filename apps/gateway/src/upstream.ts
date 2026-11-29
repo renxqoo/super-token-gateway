@@ -1,3 +1,4 @@
+import { supportsProviderTaskQuery } from "@gateway/ledger";
 import { GatewayError, type RequestPolicy } from "@gateway/contracts";
 import { canonical, type Operation, type Protocol } from "@gateway/kernel";
 import type {
@@ -7,6 +8,7 @@ import type {
   RouteRecord,
 } from "@gateway/ledger";
 import {
+  getProviderStreamFraming,
   invokeWasmProviderRequest,
   isConversationalOperation,
   mergeOverridesForResolved,
@@ -21,6 +23,8 @@ import {
   verifyPluginIntegrity,
   WasmCapacityError,
   WasmPluginFaultError,
+  type PinnedProvider,
+  type ProviderStreamFraming,
   type ResolvedProvider,
   type WasmRuntimeExecutor,
 } from "@gateway/plugin-engine";
@@ -41,43 +45,16 @@ import {
   declaresProviderOperation,
 } from "./upstream-payload.ts";
 
-export {
-  extractRequestText,
-  replaceRequestText,
-  transformRequestTexts,
-  extractResponseText,
-  replaceResponseText,
-} from "./upstream-content.ts";
-
-export {
-  BedrockEventStreamDecoder,
-  splitSseChunkText,
-  buildTextDeltaSse,
-  type SplitSseChunkResult,
-} from "./upstream-stream.ts";
-
-import {
-  estimateTextChatInput,
-  estimateTextGeminiInput,
-  estimateTextInputForProtocol,
-  estimateTextMessagesInput,
-  estimateTextResponsesInput,
-} from "./upstream-input-estimate.ts";
-
-export {
-  estimateTextChatInput,
-  estimateTextGeminiInput,
-  estimateTextResponsesInput,
-  estimateTextMessagesInput,
-};
+import { estimateTextInputForProtocol } from "./upstream-input-estimate.ts";
 
 const encoder = new TextEncoder();
 
 type CachedProviderPlan = {
-  snapshot: Pick<ConfigSnapshot, "plugins" | "providerPluginsByName">;
+  snapshot: Pick<ConfigSnapshot, "plugins">;
   channel: ChannelRecord;
-  resolved: ResolvedProvider;
+  resolved: PinnedProvider;
   overrides: MergedProviderOverrides;
+  streamFraming: ProviderStreamFraming;
   extraHeaderEntries: readonly [string, string][];
   staticEndpoints: Map<string, URL>;
   upstreamProtocols: Map<string, Protocol | null>;
@@ -93,7 +70,7 @@ type CachedProviderPlan = {
 const providerPlans = new WeakMap<RouteRecord, CachedProviderPlan>();
 
 function getProviderPlan(
-  snapshot: Pick<ConfigSnapshot, "plugins" | "providerPluginsByName">,
+  snapshot: Pick<ConfigSnapshot, "plugins">,
   channel: ChannelRecord,
   route: RouteRecord,
 ): CachedProviderPlan {
@@ -141,6 +118,7 @@ function getProviderPlan(
     resolved,
     overrides,
     extraHeaderEntries,
+    streamFraming: getProviderStreamFraming(resolved.config.stream_framing),
     staticEndpoints: new Map(),
     upstreamProtocols: new Map(),
     requestPolicy:
@@ -180,7 +158,7 @@ function getPlannedProtocol(
 }
 
 export function resolveRouteUpstreamProtocol(
-  snapshot: Pick<ConfigSnapshot, "plugins" | "providerPluginsByName">,
+  snapshot: Pick<ConfigSnapshot, "plugins">,
   channel: ChannelRecord,
   route: RouteRecord,
   operation: Operation,
@@ -251,7 +229,7 @@ export function adaptiveRouteProfile(
           account: channel.account_id,
           endpoint: endpoint ?? null,
           providerVersion: resolved.version,
-          provider: resolved.source === "builtin" ? resolved.config : resolved.plugin.digest,
+          provider: resolved.plugin.digest,
           upstreamModel: route.upstream_model,
           channelAdapter: channel.adapter_config,
           routeAdapter: route.adapter_overrides,
@@ -267,7 +245,7 @@ export function adaptiveRouteProfile(
 export type PrepareUpstreamOptions = {
   channel: ChannelRecord;
   route: RouteRecord;
-  snapshot: Pick<ConfigSnapshot, "plugins" | "providerPluginsByName">;
+  snapshot: Pick<ConfigSnapshot, "plugins">;
   secret: string;
   operation: Operation;
   clientBody: Record<string, unknown>;
@@ -331,6 +309,7 @@ function renderMultipartEndpoint(
   resolved: ResolvedProvider,
   overrides: MergedProviderOverrides,
   operation: keyof typeof multipartPaths,
+  isStream: boolean,
 ): URL {
   if (
     resolved.kind === "DECLARATIVE" &&
@@ -338,7 +317,14 @@ function renderMultipartEndpoint(
       resolved.config.endpoints.default ||
       overrides.path_override)
   ) {
-    return renderDeclarativeEndpoint(channel, route, resolved.config, overrides, operation, false);
+    return renderDeclarativeEndpoint(
+      channel,
+      route,
+      resolved.config,
+      overrides,
+      operation,
+      isStream,
+    );
   }
   return joinBase(channel.base_url, overrides.path_override ?? multipartPaths[operation]);
 }
@@ -358,12 +344,8 @@ export function validateRouteAdapter(
     throw new Error("Provider revision is revoked");
   }
   validateAuthCredentials(resolved.config.auth, options.secret);
-  if (route.operations.includes("videos")) {
-    const query = resolved.kind === "DECLARATIVE" ? resolved.config.async_task_config : undefined;
-    if (!query || (!query.query_param && !query.query_path.includes("${task_id}"))) {
-      throw new Error("Video adapter does not query by task ID");
-    }
-  }
+  if (route.operations.includes("videos") && !supportsProviderTaskQuery(resolved.config))
+    throw new Error("Video adapter does not query by task ID");
   if (resolved.kind === "WASM") {
     if (
       !options.wasmExecutor ||
@@ -376,7 +358,7 @@ export function validateRouteAdapter(
     if (isMultipartOperation(operation)) {
       assertProviderDestination(
         channel.base_url,
-        renderMultipartEndpoint(channel, route, resolved, overrides, operation),
+        renderMultipartEndpoint(channel, route, resolved, overrides, operation, false),
       );
       continue;
     }
@@ -404,6 +386,13 @@ function prepareJsonPayload(
   plan: CachedProviderPlan,
   upstreamProtocol: Protocol | null,
 ) {
+  if (options.operation === "videos" && !supportsProviderTaskQuery(plan.resolved.config)) {
+    throw new GatewayError(
+      422,
+      "unsupported_capability",
+      "Video adapter does not query by task ID",
+    );
+  }
   const payloadOpts: Parameters<typeof prepareProviderPayload>[0] = {
     resolved: plan.resolved,
     merged: plan.overrides,
@@ -464,7 +453,7 @@ export function tryPrepareUpstreamRequestSync(
 
   const upstreamProtocol = getPlannedProtocol(plan, operation, route.upstream_model, isStream);
   const usageDialect = resolved.config.usage_dialect;
-  const isBedrockStream = isStream && resolved.config.stream_framing === "bedrock_eventstream";
+  const streamFraming = isStream ? plan.streamFraming : getProviderStreamFraming();
 
   const endpointKey = `${operation}:${isStream ? 1 : 0}`;
   let url = staticEndpoints.get(endpointKey);
@@ -486,8 +475,7 @@ export function tryPrepareUpstreamRequestSync(
 
   const headers: Record<string, string> = {};
   if (options.traceparent) headers.traceparent = options.traceparent;
-  if (isBedrockStream) headers.accept = "application/vnd.amazon.eventstream";
-  else if (isStream) headers.accept = "text/event-stream";
+  if (isStream) headers.accept = streamFraming.accept;
   for (let i = 0; i < extraHeaderEntries.length; i++) {
     const pair = extraHeaderEntries[i]!;
     headers[pair[0]] = pair[1];
@@ -516,7 +504,7 @@ export function tryPrepareUpstreamRequestSync(
     ...(estimatedInputTokens !== undefined ? { estimatedInputTokens } : {}),
     upstreamProtocol,
     usageDialect,
-    isBedrockStream,
+    streamFraming,
     resolvedProvider: resolved,
     mergedOverrides,
     droppedFields,
@@ -548,18 +536,24 @@ export async function prepareUpstreamRequest(
   const { resolved, overrides: mergedOverrides } = plan;
   const upstreamProtocol = getPlannedProtocol(plan, operation, route.upstream_model, isStream);
   const usageDialect = resolved.config.usage_dialect;
-  const isBedrockStream = isStream && resolved.config.stream_framing === "bedrock_eventstream";
+  const streamFraming = isStream ? plan.streamFraming : getProviderStreamFraming();
 
   const headers = new Headers();
   if (traceparent) headers.set("traceparent", traceparent);
-  if (isBedrockStream) headers.set("accept", "application/vnd.amazon.eventstream");
-  else if (isStream) headers.set("accept", "text/event-stream");
+  if (isStream) headers.set("accept", streamFraming.accept);
   for (const [k, v] of Object.entries(sanitizeProviderHeaders(mergedOverrides.extra_headers))) {
     headers.set(k, v);
   }
 
   if (multipartEntries && isMultipartOperation(operation)) {
-    const url = renderMultipartEndpoint(channel, route, resolved, mergedOverrides, operation);
+    const url = renderMultipartEndpoint(
+      channel,
+      route,
+      resolved,
+      mergedOverrides,
+      operation,
+      isStream,
+    );
     assertProviderDestination(channel.base_url, url);
     const encoded = await encodeMultipartWithModel(multipartEntries, route.upstream_model);
     headers.set("content-type", encoded.contentType);
@@ -578,7 +572,7 @@ export async function prepareUpstreamRequest(
       body: encoded.bytes,
       upstreamProtocol: null,
       usageDialect,
-      isBedrockStream: false,
+      streamFraming,
       resolvedProvider: resolved,
       mergedOverrides,
       droppedFields: [],
@@ -676,7 +670,7 @@ export async function prepareUpstreamRequest(
     body: bodyBytes,
     upstreamProtocol,
     usageDialect,
-    isBedrockStream,
+    streamFraming,
     resolvedProvider: resolved,
     mergedOverrides,
     droppedFields,
@@ -701,10 +695,3 @@ export function parseRetryAfterMs(header: string | null): number | undefined {
   }
   return undefined;
 }
-
-export {
-  mergeUsageWithAliases,
-  mergeStreamUsageAliases,
-  mergeUsageSources,
-  type PreparedUpstreamRequest,
-} from "./upstream-payload.ts";

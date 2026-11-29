@@ -5,13 +5,35 @@ import type {
   WasmPluginManifest,
 } from "@gateway/ledger";
 import type { PluginDecision, PluginHook, PluginHookInput, PluginOutcomeKind } from "./types.ts";
-import { safeSliceBoundary } from "./pipeline-text.ts";
+import { sliceTailForMaxBytes } from "./pipeline-text.ts";
 
 const DEFAULT_MAX_WINDOW_BYTES = 4096;
 
 export type ResolvedStep = {
   plugin: PluginRecord;
   chargePolicy: ChargePolicy;
+};
+
+type StreamStage = {
+  mode: "WASM" | "HOLD_UNTIL_APPROVED" | "STREAM_AND_CUTOFF";
+  steps: ResolvedStep[];
+  buffer: string;
+  lastFlush: number;
+  lookahead: number;
+  chunk: boolean;
+  end: boolean;
+  windowChars: number;
+  windowMs: number;
+  bufferLimit: number;
+  pending?: Promise<string | null>;
+};
+
+type StreamBlock = {
+  rule_code: string;
+  http_status: number;
+  safe_message: string;
+  charge_policy: ChargePolicy;
+  outcome_kind: PluginOutcomeKind;
 };
 
 export function createContentStreamSession(
@@ -28,57 +50,105 @@ export function createContentStreamSession(
   const audit: PluginAuditEntry[] = [];
   const auditByAction = new Map<string, PluginAuditEntry>();
   let failOpenCount = 0;
-  let blockedState: {
-    rule_code: string;
-    http_status: number;
-    safe_message: string;
-    charge_policy: ChargePolicy;
-    outcome_kind: PluginOutcomeKind;
-  } | null = null;
+  let blockedState: StreamBlock | undefined;
 
-  let holdBuffer = "";
-  let lastHoldAt = performance.now();
-  let cutoffBuffer = "";
-  let lastCutoffAt = performance.now();
-  let pendingCutoff: Promise<string | null> | undefined;
-
-  const hasHoldWebhook = resolved.some(
-    (s) =>
-      s.plugin.kind === "WEBHOOK" &&
-      (s.plugin.webhook_config?.stream_mode ?? "HOLD_UNTIL_APPROVED") === "HOLD_UNTIL_APPROVED",
-  );
-  const hasCutoffWebhook = resolved.some(
-    (s) =>
-      s.plugin.kind === "WEBHOOK" && s.plugin.webhook_config?.stream_mode === "STREAM_AND_CUTOFF",
-  );
-  const cutoffAbort = hasCutoffWebhook ? new AbortController() : undefined;
+  const stages: StreamStage[] = [];
+  let stage: StreamStage | undefined;
+  for (const step of resolved) {
+    const webhook = step.plugin.webhook_config;
+    const mode =
+      step.plugin.kind === "WASM" ? "WASM" : (webhook?.stream_mode ?? "HOLD_UNTIL_APPROVED");
+    const manifest = step.plugin.manifest as Partial<WasmPluginManifest>;
+    const hooks = manifest.hooks;
+    const allHooks = mode === "WASM" || !Array.isArray(hooks) || hooks.length === 0;
+    const chunk = allHooks || hooks.includes("on_stream_chunk");
+    const end = allHooks || hooks.includes("on_stream_end");
+    if (!chunk && !end) continue;
+    if (stage?.mode !== mode || stage.chunk !== chunk || stage.end !== end) {
+      stage = {
+        mode,
+        steps: [],
+        buffer: "",
+        lastFlush: performance.now(),
+        lookahead: 0,
+        chunk,
+        end,
+        windowChars: Infinity,
+        windowMs: Infinity,
+        bufferLimit: Infinity,
+      };
+      stages.push(stage);
+    }
+    stage.steps.push(step);
+    if (mode === "WASM") {
+      stage.lookahead = Math.min(
+        DEFAULT_MAX_WINDOW_BYTES,
+        Math.max(stage.lookahead, manifest.window_bytes ?? 0),
+      );
+    } else {
+      stage.bufferLimit = Math.min(stage.bufferLimit, webhook?.max_buffer_bytes ?? 4096);
+      stage.windowChars = Math.min(stage.windowChars, webhook?.window_chars ?? 256);
+      stage.windowMs = Math.min(stage.windowMs, webhook?.window_ms ?? 300);
+    }
+  }
+  let cutoffWindowChars = Infinity;
+  let cutoffWindowMs = Infinity;
+  let cutoffWindowBytes = Infinity;
+  for (const step of stages) {
+    if (step.mode !== "STREAM_AND_CUTOFF" || !step.chunk) continue;
+    cutoffWindowChars = Math.min(cutoffWindowChars, step.windowChars);
+    cutoffWindowMs = Math.min(cutoffWindowMs, step.windowMs);
+    cutoffWindowBytes = Math.min(cutoffWindowBytes, step.bufferLimit);
+  }
+  let cutoffTail: Promise<string | null> | undefined;
+  const cutoffAbort = stages.some((stage) => stage.mode === "STREAM_AND_CUTOFF")
+    ? new AbortController()
+    : undefined;
   const sessionSignal =
     cutoffAbort && signal
       ? AbortSignal.any([signal, cutoffAbort.signal])
       : (cutoffAbort?.signal ?? signal);
-  const webhookSteps = resolved.filter((s) => s.plugin.kind === "WEBHOOK");
-  const maxHoldBufferBytes =
-    webhookSteps.length > 0
-      ? Math.min(...webhookSteps.map((s) => s.plugin.webhook_config?.max_buffer_bytes ?? 4096))
-      : DEFAULT_MAX_WINDOW_BYTES;
-  const webhookWindowChars =
-    webhookSteps.length > 0
-      ? Math.min(...webhookSteps.map((s) => s.plugin.webhook_config?.window_chars ?? 256))
-      : 256;
-  const webhookWindowMs =
-    webhookSteps.length > 0
-      ? Math.min(...webhookSteps.map((s) => s.plugin.webhook_config?.window_ms ?? 300))
-      : 300;
-  let wasmTail = "";
+
+  function blockStream(block: StreamBlock): void {
+    if (blockedState) return;
+    blockedState = block;
+    cutoffAbort?.abort(new Error("Stream moderation blocked"));
+    onAbortUpstream();
+  }
+
+  function boundedBufferBytes(text: string, limit: number, threshold = limit): number | null {
+    if (text.length * 3 < threshold) return 0;
+    const bytes = Buffer.byteLength(text);
+    if (bytes <= limit) return bytes;
+    blockStream({
+      rule_code: "webhook_buffer_limit",
+      http_status: 503,
+      safe_message: "Stream moderation buffer limit exceeded",
+      charge_policy: "PLATFORM_ABSORB",
+      outcome_kind: "host_capacity",
+    });
+    return null;
+  }
 
   const runStepList = async (
     stepList: ResolvedStep[],
-    hook: PluginHook,
+    requestedHook: PluginHook,
     text: string,
     isFinal: boolean,
+    unreviewedWasmTail = false,
   ): Promise<string | null> => {
     let current = text;
+    let needsChunkReview = unreviewedWasmTail;
     for (const step of stepList) {
+      if (blockedState) return null;
+      let hook = requestedHook;
+      if (hook === "on_stream_end" && step.plugin.kind === "WASM") {
+        const hooks = (step.plugin.manifest as Partial<WasmPluginManifest>).hooks;
+        if (Array.isArray(hooks) && !hooks.includes(hook)) {
+          if (!needsChunkReview || !hooks.includes("on_stream_chunk")) continue;
+          hook = "on_stream_chunk";
+        }
+      }
       const { decision, latencyUs } = await invokeSingle(
         step,
         {
@@ -95,13 +165,7 @@ export function createContentStreamSession(
       const outcomeKind: PluginOutcomeKind = decision.outcome_kind ?? "content_decision";
       const failOpen = Boolean(decision.action === "PASS" && decision.fail_open_bypassed);
       if (failOpen) failOpenCount++;
-      const auditKey = JSON.stringify([
-        step.plugin.id,
-        hook,
-        decision.action,
-        outcomeKind,
-        failOpen,
-      ]);
+      const auditKey = `${step.plugin.id}:${hook}:${decision.action}:${outcomeKind}:${failOpen}`;
       const previous = auditByAction.get(auditKey);
       if (previous) {
         previous.executions = (previous.executions ?? 1) + 1;
@@ -126,226 +190,162 @@ export function createContentStreamSession(
         audit.push(entry);
       }
       if (decision.action === "TRANSFORM") {
+        if (requestedHook === "on_stream_end" && decision.text !== current) {
+          needsChunkReview = true;
+        }
         current = decision.text;
       } else if (decision.action === "BLOCK") {
-        blockedState = {
+        blockStream({
           rule_code: decision.rule_code,
           http_status: decision.http_status ?? 400,
           safe_message: decision.safe_message ?? "Content blocked",
           charge_policy: outcomeKind === "content_decision" ? step.chargePolicy : "PLATFORM_ABSORB",
           outcome_kind: outcomeKind,
-        };
-        onAbortUpstream();
+        });
         return null;
       }
     }
     return current;
   };
 
-  const wasmSteps = resolved.filter((s) => s.plugin.kind === "WASM");
-  const holdWebhookSteps = resolved.filter(
-    (s) =>
-      s.plugin.kind === "WEBHOOK" &&
-      (s.plugin.webhook_config?.stream_mode ?? "HOLD_UNTIL_APPROVED") === "HOLD_UNTIL_APPROVED",
-  );
-  const cutoffWebhookSteps = resolved.filter(
-    (s) =>
-      s.plugin.kind === "WEBHOOK" && s.plugin.webhook_config?.stream_mode === "STREAM_AND_CUTOFF",
-  );
+  async function enqueueCutoff(stage: StreamStage): Promise<void> {
+    if (stage.pending) await stage.pending;
+    if (blockedState) return;
+    const buffer = stage.buffer;
+    stage.buffer = "";
+    stage.lastFlush = performance.now();
+    const review = () => runStepList(stage.steps, "on_stream_chunk", buffer, false);
+    cutoffTail = cutoffTail ? cutoffTail.then(review) : review();
+    stage.pending = cutoffTail;
+    void cutoffTail.catch(() => undefined);
+  }
 
-  const wasmLookahead = Math.min(
-    DEFAULT_MAX_WINDOW_BYTES,
-    Math.max(
-      0,
-      ...wasmSteps.map((s) => (s.plugin.manifest as Partial<WasmPluginManifest>).window_bytes ?? 0),
-    ),
-  );
+  function result(emit: string): {
+    emit: string;
+    blocked: boolean;
+    rule_code?: string;
+    http_status?: number;
+    safe_message?: string;
+    charge_policy: ChargePolicy;
+    outcome_kind: PluginOutcomeKind;
+    fail_open_count: number;
+    audit: PluginAuditEntry[];
+  } {
+    return {
+      emit: blockedState ? "" : emit,
+      blocked: Boolean(blockedState),
+      charge_policy: "CHARGE_CUSTOMER",
+      outcome_kind: "content_decision",
+      ...blockedState,
+      fail_open_count: failOpenCount,
+      audit,
+    };
+  }
 
   return {
     isBlocked(): boolean {
-      return blockedState !== null;
+      return blockedState !== undefined;
     },
 
     async cancelPending(): Promise<void> {
-      if (!pendingCutoff) return;
+      if (!cutoffTail) return;
       cutoffAbort?.abort(new Error("Stream moderation cancelled"));
-      await pendingCutoff.catch(() => undefined);
+      await cutoffTail.catch(() => undefined);
     },
 
-    async push(chunkText: string): Promise<{ emit: string; blocked: boolean }> {
-      if (blockedState) return { emit: "", blocked: true };
-      if (resolved.length === 0) return { emit: chunkText, blocked: false };
-
-      let textAfterWasm = chunkText;
-      if (wasmSteps.length > 0) {
-        if (wasmLookahead > 0) {
-          const combined = wasmTail + chunkText;
-          const processed = await runStepList(wasmSteps, "on_stream_chunk", combined, false);
-          if (processed === null) return { emit: "", blocked: true };
-          if (processed.length > wasmLookahead) {
-            const safeLen = safeSliceBoundary(processed, processed.length - wasmLookahead);
-            textAfterWasm = processed.slice(0, safeLen);
-            wasmTail = processed.slice(safeLen);
+    async push(text: string): Promise<{ emit: string; blocked: boolean }> {
+      try {
+        for (const [index, stage] of stages.entries()) {
+          if (blockedState) break;
+          if (stage.mode === "WASM") {
+            const processed = await runStepList(
+              stage.steps,
+              "on_stream_chunk",
+              stage.buffer + text,
+              false,
+            );
+            if (processed === null) break;
+            const { head, tail } = sliceTailForMaxBytes(processed, stage.lookahead);
+            stage.buffer = tail;
+            text = head;
           } else {
-            wasmTail = processed;
-            textAfterWasm = "";
+            const hold = stage.mode === "HOLD_UNTIL_APPROVED";
+            if (!text) {
+              if (hold) break;
+              continue;
+            }
+            const buffer = stage.buffer + text;
+            const flushBytes = hold || !stage.chunk ? stage.bufferLimit : cutoffWindowBytes;
+            const bytes = boundedBufferBytes(buffer, stage.bufferLimit, flushBytes);
+            if (bytes === null) break;
+            stage.buffer = buffer;
+            const now = performance.now();
+            const shouldFlush =
+              stage.chunk &&
+              (buffer.length >= (hold ? stage.windowChars : cutoffWindowChars) ||
+                bytes >= flushBytes ||
+                now - stage.lastFlush >= (hold ? stage.windowMs : cutoffWindowMs) ||
+                /[.!?\n。！？]$/.test(buffer));
+            if (shouldFlush) {
+              if (hold) {
+                stage.buffer = "";
+                stage.lastFlush = now;
+                text = (await runStepList(stage.steps, "on_stream_chunk", buffer, false)) ?? "";
+              } else {
+                for (let before = 0; before < index && !blockedState; before++) {
+                  const earlier = stages[before]!;
+                  if (earlier.mode === "STREAM_AND_CUTOFF" && earlier.chunk && earlier.buffer) {
+                    await enqueueCutoff(earlier);
+                  }
+                }
+                if (blockedState) break;
+                await enqueueCutoff(stage);
+              }
+            } else if (hold) {
+              text = "";
+            }
           }
-        } else {
-          const processed = await runStepList(wasmSteps, "on_stream_chunk", chunkText, false);
-          if (processed === null) return { emit: "", blocked: true };
-          textAfterWasm = processed;
+          if (!text) break;
         }
+      } catch (error) {
+        if (!blockedState) throw error;
       }
-
-      if (!textAfterWasm) return { emit: "", blocked: false };
-
-      if (hasCutoffWebhook) {
-        cutoffBuffer += textAfterWasm;
-        const now = performance.now();
-        if (
-          cutoffBuffer.length >= webhookWindowChars ||
-          now - lastCutoffAt >= webhookWindowMs ||
-          /[.!?\n。！？]$/.test(cutoffBuffer)
-        ) {
-          const sample = cutoffBuffer;
-          cutoffBuffer = "";
-          lastCutoffAt = now;
-          if (pendingCutoff) {
-            await pendingCutoff;
-            if (blockedState) return { emit: "", blocked: true };
-          }
-          pendingCutoff = runStepList(cutoffWebhookSteps, "on_stream_chunk", sample, false);
-          void pendingCutoff.catch(() => undefined);
-        }
-        if (!hasHoldWebhook) {
-          return { emit: textAfterWasm, blocked: blockedState !== null };
-        }
-      }
-
-      if (hasHoldWebhook) {
-        holdBuffer += textAfterWasm;
-        const now = performance.now();
-        const shouldFlush =
-          holdBuffer.length >= webhookWindowChars ||
-          holdBuffer.length >= maxHoldBufferBytes ||
-          now - lastHoldAt >= webhookWindowMs ||
-          /[.!?\n。！？]$/.test(holdBuffer);
-        if (!shouldFlush) {
-          return { emit: "", blocked: false };
-        }
-        const batch = holdBuffer;
-        holdBuffer = "";
-        lastHoldAt = now;
-        const approved = await runStepList(holdWebhookSteps, "on_stream_chunk", batch, false);
-        if (approved === null) return { emit: "", blocked: true };
-        return { emit: approved, blocked: false };
-      }
-
-      return { emit: textAfterWasm, blocked: false };
+      return { emit: blockedState ? "" : text, blocked: Boolean(blockedState) };
     },
 
-    async finalize(): Promise<{
-      emit: string;
-      blocked: boolean;
-      rule_code?: string;
-      http_status?: number;
-      safe_message?: string;
-      charge_policy: ChargePolicy;
-      outcome_kind: PluginOutcomeKind;
-      fail_open_count: number;
-      audit: PluginAuditEntry[];
-    }> {
-      if (pendingCutoff) await pendingCutoff;
-      if (blockedState) {
-        return {
-          emit: "",
-          blocked: true,
-          rule_code: blockedState.rule_code,
-          http_status: blockedState.http_status,
-          safe_message: blockedState.safe_message,
-          charge_policy: blockedState.charge_policy,
-          outcome_kind: blockedState.outcome_kind,
-          fail_open_count: failOpenCount,
-          audit,
-        };
-      }
-
-      let tail = wasmTail;
-      wasmTail = "";
-      const hasWasmEndHook = wasmSteps.some((step) => {
-        const hooks = (step.plugin.manifest as Partial<WasmPluginManifest>).hooks;
-        return !hooks || hooks.includes("on_stream_end");
-      });
-      if (wasmSteps.length > 0 && (tail.length > 0 || hasWasmEndHook)) {
-        const processed = await runStepList(wasmSteps, "on_stream_end", tail, true);
-        if (processed === null) {
-          return {
-            emit: "",
-            blocked: true,
-            rule_code: blockedState!.rule_code,
-            http_status: blockedState!.http_status,
-            safe_message: blockedState!.safe_message,
-            charge_policy: blockedState!.charge_policy,
-            outcome_kind: blockedState!.outcome_kind,
-            fail_open_count: failOpenCount,
-            audit,
-          };
-        }
-        tail = processed;
-      }
-
-      let emitOut = tail;
-      if (hasHoldWebhook) {
-        const finalText = holdBuffer + tail;
-        holdBuffer = "";
-        if (finalText.length > 0) {
-          const approved = await runStepList(holdWebhookSteps, "on_stream_end", finalText, true);
-          if (approved === null) {
-            return {
-              emit: "",
-              blocked: true,
-              rule_code: blockedState!.rule_code,
-              http_status: blockedState!.http_status,
-              safe_message: blockedState!.safe_message,
-              charge_policy: blockedState!.charge_policy,
-              outcome_kind: blockedState!.outcome_kind,
-              fail_open_count: failOpenCount,
-              audit,
-            };
-          }
-          emitOut = approved;
-        } else {
-          emitOut = "";
+    async finalize() {
+      if (cutoffTail) {
+        try {
+          await cutoffTail;
+        } catch (error) {
+          if (!blockedState) throw error;
         }
       }
-
-      if (hasCutoffWebhook && (cutoffBuffer.length > 0 || tail.length > 0)) {
-        const finalSample = cutoffBuffer + tail;
-        cutoffBuffer = "";
-        const approved = await runStepList(cutoffWebhookSteps, "on_stream_end", finalSample, true);
-        if (approved === null) {
-          return {
-            emit: "",
-            blocked: true,
-            rule_code: blockedState!.rule_code,
-            http_status: blockedState!.http_status,
-            safe_message: blockedState!.safe_message,
-            charge_policy: blockedState!.charge_policy,
-            outcome_kind: blockedState!.outcome_kind,
-            fail_open_count: failOpenCount,
-            audit,
-          };
-        }
+      let text = "";
+      for (const stage of stages) {
+        if (blockedState) break;
+        const batch = stage.buffer + text;
+        stage.buffer = "";
+        if (stage.mode !== "WASM" && boundedBufferBytes(batch, stage.bufferLimit) === null) break;
+        if (
+          !batch &&
+          (stage.mode !== "WASM" ||
+            !stage.steps.some(({ plugin }) => {
+              const hooks = (plugin.manifest as Partial<WasmPluginManifest>).hooks;
+              return !hooks || hooks.includes("on_stream_end");
+            }))
+        )
+          continue;
+        const processed = await runStepList(
+          stage.steps,
+          stage.end ? "on_stream_end" : "on_stream_chunk",
+          batch,
+          true,
+          text.length > 0,
+        );
+        if (stage.mode !== "STREAM_AND_CUTOFF") text = processed ?? "";
       }
-
-      return {
-        emit: emitOut,
-        blocked: false,
-        charge_policy: "CHARGE_CUSTOMER",
-        outcome_kind: "content_decision",
-        fail_open_count: failOpenCount,
-        audit,
-      };
+      return result(text);
     },
   };
 }

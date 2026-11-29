@@ -38,6 +38,7 @@ import { createCatalogAdmissionOperations } from "./catalog-admission.ts";
 import { createCatalogPricingOperations } from "./catalog-pricing.ts";
 
 import { bumpEpoch } from "./catalog-epoch.ts";
+import { supportsProviderTaskQuery } from "./provider-types.ts";
 
 function routeResult(
   r: typeof routes.$inferSelect,
@@ -589,6 +590,25 @@ export function createCatalogRepository(db: SQL) {
             "Use a plugin release to change an existing route pipeline",
           );
         const epoch = await bumpEpoch(tx);
+        if (enabled && input.operations.includes("videos")) {
+          const [provider] = await tx
+            .select({ config: plugins.providerConfig })
+            .from(channels)
+            .innerJoin(plugins, eq(channels.providerPluginId, plugins.id))
+            .where(
+              and(
+                eq(channels.id, input.channel_id),
+                eq(plugins.capability, "PROVIDER"),
+                eq(plugins.enabled, true),
+              ),
+            );
+          if (!supportsProviderTaskQuery(provider?.config)) {
+            throw new DomainError(
+              "invalid_plugin_binding",
+              "Video adapter does not query by task ID",
+            );
+          }
+        }
         return routeResult(rows[0]!, epoch);
       });
     },
