@@ -16,3 +16,4 @@ reports/*.json
 *.key
 .aws/
 .ssh/
+plugins/

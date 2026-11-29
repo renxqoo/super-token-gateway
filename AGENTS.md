@@ -18,6 +18,7 @@
   - `native/plugin-wasmtime` 提供 Wasmtime 插件沙箱。
   - `native/builtin-pii-guard` 提供内置内容防护和脱敏插件。
   - `native/example-provider-wasm` 提供上游协议适配的 WASM 插件示例。
+- `plugins/` 存放经内部 API 登记的插件配置。
 - `scripts/` 存放本地开发、迁移、构建、基准和验收脚本。
 - `tests/` 存放跨模块测试和测试夹具。
   - `tests/integration` 存放使用真实 PostgreSQL、Redis 或 HTTP 服务的集成测试。
