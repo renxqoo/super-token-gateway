@@ -13,6 +13,7 @@ import type {
   BodyTransformRule,
   ConfigSnapshot,
   DeclarativeProviderConfig,
+  EndpointTemplate,
   ErrorMatchRule,
   PluginRecord,
   ProviderErrorDiagnostics,
@@ -380,6 +381,31 @@ export function applyResponseTransforms(
   return out;
 }
 
+export function resolveEndpointPath(
+  template: EndpointTemplate | undefined,
+  options: {
+    operation: string;
+    upstreamModel: string;
+    isStream: boolean;
+    pathOverride?: string | undefined;
+  },
+): string | undefined {
+  const { operation, upstreamModel, isStream, pathOverride } = options;
+  const path = pathOverride ?? ((isStream && template?.stream_path) || template?.path);
+  if (!path?.includes("${")) return path;
+  const vars: Record<string, string> = {
+    model: upstreamModel,
+    encoded_model: encodeURIComponent(upstreamModel),
+    operation,
+    stream_action: isStream ? "streamGenerateContent" : "generateContent",
+  };
+  return path.replace(/\$\{([a-z_]+)\}/g, (_, key: string) => {
+    if (!Object.hasOwn(vars, key))
+      throw new Error(`Unsupported endpoint template variable: ${key}`);
+    return vars[key]!;
+  });
+}
+
 export function renderEndpointUrl(options: {
   baseUrl: string;
   config: DeclarativeProviderConfig;
@@ -392,23 +418,9 @@ export function renderEndpointUrl(options: {
   const tpl =
     options.config.endpoints[options.operation as keyof DeclarativeProviderConfig["endpoints"]] ??
     options.config.endpoints.default;
-  if (!tpl && !options.pathOverride) {
+  const renderedPath = resolveEndpointPath(tpl, options);
+  if (renderedPath === undefined) {
     throw new Error(`Provider missing endpoint template for operation ${options.operation}`);
-  }
-  const rawPath =
-    options.pathOverride ?? (options.isStream && tpl?.stream_path ? tpl.stream_path : tpl!.path);
-  let renderedPath = rawPath;
-  if (rawPath.includes("${")) {
-    const vars: Record<string, string> = {
-      model: options.upstreamModel,
-      encoded_model: encodeURIComponent(options.upstreamModel),
-      operation: options.operation,
-      stream_action: options.isStream ? "streamGenerateContent" : "generateContent",
-    };
-    renderedPath = rawPath.replace(/\$\{([a-z_]+)\}/g, (_, key: string) => {
-      if (!(key in vars)) throw new Error(`Unsupported endpoint template variable: ${key}`);
-      return vars[key]!;
-    });
   }
   assertSafeRelativePath(renderedPath);
   const base = options.baseUrl.endsWith("/") ? options.baseUrl.slice(0, -1) : options.baseUrl;

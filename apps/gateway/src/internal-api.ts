@@ -16,6 +16,7 @@ import type {
   SpendLimitWindow,
 } from "@gateway/ledger";
 import { builtinProviderRevisionId, resolveProviderPlugin } from "@gateway/plugin-engine";
+import { parseClientJson } from "@gateway/protocol";
 import {
   createKey,
   encrypt,
@@ -135,11 +136,15 @@ export function createInternalApi(deps: InternalApiDeps) {
     role: InternalRole,
     schema: z.ZodType<T>,
     handle: (c: AdminContext, body: T) => ReturnType<Handler<AdminEnv>>,
+    restoreExact?: (body: T, parsed: unknown) => void,
   ): void {
     requestBodies.set(`${method} ${path}`, { schema, required: true });
-    app.on(method, path, authorize(method, path, role), checkBodySize, async (c) =>
-      handle(c, parseBody(schema, await c.req.json())),
-    );
+    app.on(method, path, authorize(method, path, role), checkBodySize, async (c) => {
+      const raw = restoreExact ? parseClientJson(await c.req.text(), true) : await c.req.json();
+      const body = parseBody(schema, raw);
+      restoreExact?.(body, raw);
+      return handle(c, body);
+    });
   }
 
   const onConfigUpdated = async (epoch: number) => {

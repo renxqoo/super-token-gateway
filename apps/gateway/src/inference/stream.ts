@@ -1,3 +1,4 @@
+import { isConversationalOperation } from "@gateway/plugin-engine";
 import { GatewayError, object } from "@gateway/contracts";
 import type { Protocol, Usage } from "@gateway/kernel";
 import { evaluateErrorRules } from "@gateway/plugin-engine";
@@ -9,11 +10,7 @@ import {
 } from "@gateway/protocol";
 import type { SSEEvent } from "@gateway/protocol";
 import { createStreamChunkReader, createStreamRelay } from "../stream-relay.ts";
-import {
-  isConversationalOperation,
-  mergeUsageSources,
-  mergeStreamUsageAliases,
-} from "../upstream.ts";
+import { mergeUsageSources, mergeStreamUsageAliases } from "../upstream.ts";
 import { channelResponseHeaders } from "./http.ts";
 import type { AttemptResponse, StreamResponse } from "./attempt-response.ts";
 import type { WasmPrelude } from "./stream-prelude.ts";

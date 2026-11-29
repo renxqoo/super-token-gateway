@@ -17,6 +17,16 @@ import type { InferenceTelemetry } from "./telemetry.ts";
 import type { InferenceResources } from "./resources.ts";
 import { routeAttemptTimeoutMs } from "./failover-policy.ts";
 
+export function isRouteCompatibilityError(error: unknown): error is GatewayError {
+  return (
+    error instanceof MeteredRequestError ||
+    (error instanceof GatewayError &&
+      (error.code === "conversion_loss" ||
+        error.code === "unsupported_capability" ||
+        (error.status === 400 && error.code === "invalid_request")))
+  );
+}
+
 export function createUpstreamPreparation(request: InferenceRequest) {
   const { deps, snap, operation, outputBound, isStream, billingAccount, trace, multipartEntries } =
     request;
@@ -100,7 +110,7 @@ export function createUpstreamPreparation(request: InferenceRequest) {
       }
       return prepared;
     } catch (error) {
-      if (error instanceof MeteredRequestError) throw error;
+      if (isRouteCompatibilityError(error)) throw error;
       return null;
     }
   }

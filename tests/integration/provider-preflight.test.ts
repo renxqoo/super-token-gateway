@@ -1,0 +1,299 @@
+import { expect, test } from "bun:test";
+import { createGatewayRuntime } from "@gateway/gateway";
+import {
+  db,
+  fakeUpstream,
+  internalCall,
+  makeConfig,
+  registerRoutingFixture,
+  setup,
+} from "./smart-routing-fixture.ts";
+
+registerRoutingFixture();
+
+test("symptom: provider preview rounds out-of-range decimals and permits multiplying candidates", async () => {
+  const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
+  try {
+    await runtime.start();
+    const client_body = { messages: [{ role: "user", content: "hi" }] };
+    const preview = (overrides: Record<string, unknown>) =>
+      internalCall(runtime.internalApp, "POST", "/internal/v1/providers/preview", {
+        provider: "openai",
+        upstream_model: "fixture",
+        base_url: "https://example.invalid",
+        client_body,
+        ...overrides,
+      });
+    const request_policy = {
+      upstream: { chat: { parameter_ranges: { temperature: { maximum: 0.1 } } } },
+    };
+    expect(
+      (await preview({ client_body: { ...client_body, temperature: 0.1 }, request_policy })).status,
+    ).toBe(200);
+    const rawJson = (JSON as JSON & { rawJSON: (source: string) => unknown }).rawJSON;
+    const tooHigh = await preview({
+      client_body: { ...client_body, temperature: rawJson("0.10000000000000001") },
+      request_policy,
+    });
+    const raised = await preview({
+      adapter_overrides: { request_transforms: [{ op: "force_set", path: "n", value: 2 }] },
+    });
+    expect(tooHigh).toMatchObject({
+      status: 422,
+      data: { error: { code: "unsupported_capability" } },
+    });
+    expect(raised).toMatchObject({ status: 422, data: { error: { code: "billing_ceiling" } } });
+  } finally {
+    await runtime.close();
+  }
+});
+
+test("symptom: preview accepts an invalid input bound or candidate count that a transform would remove", async () => {
+  const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
+  try {
+    await runtime.start();
+    const preview = (
+      fields: Record<string, unknown>,
+      adapter_overrides?: Record<string, unknown>,
+    ) =>
+      internalCall(runtime.internalApp, "POST", "/internal/v1/providers/preview", {
+        provider: "openai",
+        upstream_model: "fixture",
+        base_url: "https://example.invalid",
+        client_body: { messages: [{ role: "user", content: "hi" }], ...fields },
+        adapter_overrides,
+      });
+    expect(await preview({ max_completion_tokens: -1 })).toMatchObject({
+      status: 400,
+      data: { error: { code: "invalid_request" } },
+    });
+    const dropped = { request_transforms: [{ op: "drop", path: "n" }] };
+    expect((await preview({ n: 1 }, dropped)).status).toBe(200);
+    expect(await preview({ n: 2 }, dropped)).toMatchObject({
+      status: 422,
+      data: { error: { code: "billing_ceiling" } },
+    });
+  } finally {
+    await runtime.close();
+  }
+});
+
+test("symptom: preview uses different stream modes for SSE headers and the provider body", async () => {
+  const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
+  try {
+    await runtime.start();
+    const preview = (stream: boolean, clientStream?: boolean) =>
+      internalCall(runtime.internalApp, "POST", "/internal/v1/providers/preview", {
+        provider: "openai",
+        upstream_model: "fixture",
+        base_url: "https://example.invalid",
+        stream,
+        client_body: { messages: [{ role: "user", content: "hi" }], stream: clientStream },
+      });
+    expect(await preview(true)).toMatchObject({
+      status: 200,
+      data: {
+        prepared_request: { body: { stream: true }, headers: { accept: "text/event-stream" } },
+      },
+    });
+    expect(await preview(false, true)).toMatchObject({
+      status: 200,
+      data: {
+        prepared_request: { body: { stream: false } },
+      },
+    });
+  } finally {
+    await runtime.close();
+  }
+});
+
+test("symptom: preview rejects an exact mock usage count above the JavaScript safe integer bound", async () => {
+  const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
+  try {
+    await runtime.start();
+    const response = await internalCall(
+      runtime.internalApp,
+      "POST",
+      "/internal/v1/providers/preview",
+      {
+        provider: "openai",
+        upstream_model: "fixture",
+        base_url: "https://example.invalid",
+        client_body: { messages: [{ role: "user", content: "hi" }] },
+        mock_upstream_response: {
+          body: {
+            id: "chat-usage",
+            model: "fixture",
+            choices: [
+              { index: 0, finish_reason: "stop", message: { role: "assistant", content: "hello" } },
+            ],
+            usage: { prompt_tokens: 9007199254740992, completion_tokens: 2 },
+          },
+        },
+      },
+    );
+    expect(response).toMatchObject({
+      status: 200,
+      data: {
+        decoded_response: {
+          extracted_usage: { input_tokens: "9007199254740992", output_tokens: "2" },
+        },
+      },
+    });
+  } finally {
+    await runtime.close();
+  }
+});
+
+test.each([false, true])(
+  "symptom: a declarative release without a sample bypasses the route policy (stream-only=%s)",
+  async (streamOnly) => {
+    const upstream = fakeUpstream("provider-preflight");
+    const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
+    try {
+      await runtime.start();
+      const f = await setup(runtime, [upstream]);
+      const putRoute = await internalCall(runtime.internalApp, "PUT", "/internal/v1/routes", {
+        id: f.routes[0]!.id,
+        model_name: f.model,
+        channel_id: f.channels[0]!.id,
+        upstream_model: "m",
+        operations: ["chat"],
+        billing_price_id: f.customer.id,
+        cost_version_id: f.supplierPrices[0]!.id,
+        request_policy: {
+          upstream: streamOnly
+            ? { responses: { blocked_parameters: ["input"] } }
+            : { chat: { blocked_parameters: ["temperature"] } },
+        },
+      });
+      expect(putRoute.status, JSON.stringify(putRoute.data)).toBe(200);
+      const draft = await internalCall(runtime.internalApp, "PUT", "/internal/v1/plugins", {
+        name: `provider-preflight-${streamOnly}`,
+        version: "1",
+        capability: "PROVIDER",
+        kind: "DECLARATIVE",
+        provider_config: {
+          base_dialect: "openai_chat",
+          usage_dialect: "openai",
+          auth: { scheme: "bearer" },
+          endpoints: {
+            chat: {
+              path: "/v1/chat/completions",
+              ...(streamOnly ? { stream_path: "/v1/responses" } : {}),
+            },
+          },
+          ...(!streamOnly
+            ? { request_transforms: [{ op: "force_set", path: "temperature", value: 0.4 }] }
+            : {}),
+        },
+      });
+      expect(draft.status, JSON.stringify(draft.data)).toBe(200);
+      const denied = await internalCall(
+        runtime.internalApp,
+        "POST",
+        "/internal/v1/plugin-releases/validate",
+        {
+          id: crypto.randomUUID(),
+          expected_epoch: runtime.snapshot.get().epoch,
+          targets: [{ channel_id: f.channels[0]!.id, provider_plugin_id: draft.data.id }],
+        },
+      );
+      expect(denied).toMatchObject({
+        status: 422,
+        data: {
+          error: {
+            code: "unsupported_capability",
+            message: expect.stringContaining(streamOnly ? "input" : "temperature"),
+          },
+        },
+      });
+      expect(upstream.calls()).toBe(0);
+    } finally {
+      await runtime.close();
+      await upstream.server.stop(true);
+    }
+  },
+);
+
+test.each(["generated", "generated-messages", "unary-only", "numeric-sample"] as const)(
+  "symptom: declarative preflight does not respect the live contract for %s",
+  async (mode) => {
+    const upstream = fakeUpstream(`preflight-${mode}`);
+    const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
+    try {
+      await runtime.start();
+      const operation = mode === "generated-messages" ? "messages" : "chat";
+      const f = await setup(runtime, [upstream], {
+        operation,
+        providerKind: operation === "messages" ? "anthropic" : "openai",
+      });
+      const policy =
+        mode === "unary-only"
+          ? {
+              blocked_parameters: ["stream"],
+              upstream: { responses: { blocked_parameters: ["input"] } },
+            }
+          : mode === "numeric-sample"
+            ? { upstream: { chat: { parameter_ranges: { temperature: { maximum: 0.1 } } } } }
+            : mode === "generated-messages"
+              ? { upstream: { messages: { parameter_ranges: { max_tokens: { minimum: 32 } } } } }
+              : {
+                  upstream: {
+                    chat: {
+                      allowed_parameters: ["messages", "model", "max_completion_tokens", "stream"],
+                    },
+                  },
+                };
+      const route = await internalCall(runtime.internalApp, "PUT", "/internal/v1/routes", {
+        id: f.routes[0]!.id,
+        model_name: f.model,
+        channel_id: f.channels[0]!.id,
+        upstream_model: "m",
+        operations: [operation],
+        billing_price_id: f.customer.id,
+        cost_version_id: f.supplierPrices[0]!.id,
+        request_policy: policy,
+      });
+      expect(route.status, JSON.stringify(route.data)).toBe(200);
+      const draft = await internalCall(runtime.internalApp, "PUT", "/internal/v1/plugins", {
+        name: `preflight-${mode}`,
+        version: "1",
+        capability: "PROVIDER",
+        kind: "DECLARATIVE",
+        provider_config: {
+          base_dialect: operation === "messages" ? "anthropic_messages" : "openai_chat",
+          usage_dialect: operation === "messages" ? "anthropic" : "openai",
+          auth: { scheme: "bearer" },
+          endpoints: {
+            [operation]: {
+              path: operation === "messages" ? "/v1/messages" : "/v1/chat/completions",
+              ...(mode === "unary-only" ? { stream_path: "/v1/responses" } : {}),
+            },
+          },
+        },
+      });
+      expect(draft.status, JSON.stringify(draft.data)).toBe(200);
+      const sample = { messages: [{ role: "user", content: "hello" }] };
+      const validate = (request?: Record<string, unknown>) =>
+        internalCall(runtime.internalApp, "POST", "/internal/v1/plugin-releases/validate", {
+          id: crypto.randomUUID(),
+          expected_epoch: runtime.snapshot.get().epoch,
+          targets: [{ channel_id: f.channels[0]!.id, provider_plugin_id: draft.data.id }],
+          ...(request ? { samples: { [String(draft.data.id)]: { request } } } : {}),
+        });
+      const accepted = await validate(mode.startsWith("generated") ? undefined : sample);
+      expect(accepted.status, JSON.stringify(accepted.data)).toBe(200);
+      if (mode === "numeric-sample") {
+        const rawJson = (JSON as JSON & { rawJSON: (source: string) => unknown }).rawJSON;
+        expect(
+          await validate({ ...sample, temperature: rawJson("0.10000000000000001") }),
+        ).toMatchObject({ status: 422, data: { error: { code: "unsupported_capability" } } });
+      }
+      expect(upstream.calls()).toBe(0);
+    } finally {
+      await runtime.close();
+      await upstream.server.stop(true);
+    }
+  },
+);

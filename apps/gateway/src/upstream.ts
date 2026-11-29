@@ -1,4 +1,4 @@
-import { GatewayError } from "@gateway/contracts";
+import { GatewayError, type RequestPolicy } from "@gateway/contracts";
 import { canonical, type Operation, type Protocol } from "@gateway/kernel";
 import type {
   ChannelRecord,
@@ -8,6 +8,13 @@ import type {
 } from "@gateway/ledger";
 import {
   invokeWasmProviderRequest,
+  isConversationalOperation,
+  mergeOverridesForResolved,
+  prepareProviderPayload,
+  prepareWasmProviderPayload,
+  upstreamProtocolFor,
+  validateProviderPayload,
+  type MergedProviderOverrides,
   renderEndpointUrl,
   resolvePinnedProviderPlugin,
   sanitizeProviderHeaders,
@@ -17,7 +24,7 @@ import {
   type ResolvedProvider,
   type WasmRuntimeExecutor,
 } from "@gateway/plugin-engine";
-import { stringifyExact, validateRequestPolicy, type ConversionMode } from "@gateway/protocol";
+import { stringifyExact, validateRequestPolicy } from "@gateway/protocol";
 import { validateMeteredRequest, type MeteredValidationOptions } from "./request-metering.ts";
 import {
   applyAuthToRequest,
@@ -26,21 +33,13 @@ import {
   type VertexTokens,
 } from "@gateway/runtime";
 import {
-  type MergedProviderOverrides,
-  mergeOverridesForResolved,
-  upstreamProtocolFor,
   type PreparedUpstreamRequest,
-  buildPreparedPayload,
   joinBase,
   encodeMultipartWithModel,
-  isConversationalOperation,
   isMultipartOperation,
   multipartPaths,
   declaresProviderOperation,
-  capKnownOutput,
 } from "./upstream-payload.ts";
-
-export { previewProviderRequest } from "./provider-request-preview.ts";
 
 export {
   extractRequestText,
@@ -81,7 +80,8 @@ type CachedProviderPlan = {
   overrides: MergedProviderOverrides;
   extraHeaderEntries: readonly [string, string][];
   staticEndpoints: Map<string, URL>;
-  hasRequestPolicy: boolean;
+  upstreamProtocols: Map<string, Protocol | null>;
+  requestPolicy: RequestPolicy | undefined;
   payloadPreservesMetering: boolean;
   authHeaderKey: string | null;
   authPrefix: string;
@@ -111,6 +111,7 @@ function getProviderPlan(
   }
   const overrides = mergeOverridesForResolved(
     resolved,
+    route.upstream_model,
     channel.adapter_config,
     route.adapter_overrides,
   );
@@ -141,7 +142,11 @@ function getProviderPlan(
     overrides,
     extraHeaderEntries,
     staticEndpoints: new Map(),
-    hasRequestPolicy: Boolean(route.request_policy && Object.keys(route.request_policy).length > 0),
+    upstreamProtocols: new Map(),
+    requestPolicy:
+      route.request_policy && Object.keys(route.request_policy).length > 0
+        ? route.request_policy
+        : undefined,
     payloadPreservesMetering,
     authHeaderKey,
     authPrefix,
@@ -153,15 +158,41 @@ function getProviderPlan(
   return plan;
 }
 
+function getPlannedProtocol(
+  plan: CachedProviderPlan,
+  operation: Operation,
+  upstreamModel: string,
+  isStream: boolean,
+): Protocol | null {
+  const key = `${operation}:${isStream ? 1 : 0}`;
+  const cached = plan.upstreamProtocols.get(key);
+  if (cached !== undefined) return cached;
+  const protocol = upstreamProtocolFor(
+    plan.resolved,
+    operation,
+    upstreamModel,
+    isStream,
+    plan.overrides.path_override,
+    plan.overrides.query_params,
+  );
+  plan.upstreamProtocols.set(key, protocol);
+  return protocol;
+}
+
 export function resolveRouteUpstreamProtocol(
   snapshot: Pick<ConfigSnapshot, "plugins" | "providerPluginsByName">,
   channel: ChannelRecord,
   route: RouteRecord,
   operation: Operation,
+  isStream: boolean,
 ): Protocol | null {
   try {
-    const { resolved } = getProviderPlan(snapshot, channel, route);
-    return upstreamProtocolFor(resolved, operation);
+    return getPlannedProtocol(
+      getProviderPlan(snapshot, channel, route),
+      operation,
+      route.upstream_model,
+      isStream,
+    );
   } catch {
     return null;
   }
@@ -171,27 +202,35 @@ export function adaptiveRouteProfile(
   snapshot: ConfigSnapshot,
   channel: ChannelRecord,
   route: RouteRecord,
+  isStream: boolean,
 ) {
   try {
-    const { resolved, overrides, extraHeaderEntries } = getProviderPlan(snapshot, channel, route);
+    const plan = getProviderPlan(snapshot, channel, route);
+    const { resolved, overrides, extraHeaderEntries } = plan;
     const declarative = resolved.kind === "DECLARATIVE" ? resolved.config : null;
     const endpoint = declarative?.endpoints.chat ?? declarative?.endpoints.default;
     const compatibility = new Bun.CryptoHasher("sha256")
       .update(
         canonical({
-          protocol: upstreamProtocolFor(resolved, "chat"),
+          protocol: getPlannedProtocol(plan, "chat", route.upstream_model, isStream),
           usageDialect: resolved.config.usage_dialect,
           streamFraming: resolved.config.stream_framing ?? "sse",
           includeStreamUsage: declarative?.include_stream_usage_option ?? false,
           wasmDigest: resolved.kind === "WASM" ? resolved.plugin.digest : null,
+          wasmRequestInput:
+            resolved.kind === "WASM" ? (resolved.config.request_input ?? null) : null,
           modelField: declarative?.model_field === undefined ? "model" : declarative.model_field,
           streamField:
             declarative?.stream_field === undefined ? "stream" : declarative.stream_field,
           reasoningField: declarative?.reasoning_field ?? null,
-          query: { ...endpoint?.query, ...overrides.query_params },
-          streamQuery: { ...endpoint?.query, ...endpoint?.stream_query, ...overrides.query_params },
+          query: {
+            ...endpoint?.query,
+            ...(isStream ? endpoint?.stream_query : {}),
+            ...overrides.query_params,
+          },
           headers: Object.fromEntries(extraHeaderEntries),
           requestTransforms: overrides.request_transforms,
+          modelProfile: overrides.modelProfile ?? null,
           responseTransforms: overrides.response_transforms,
           usageAliases: overrides.usage_aliases,
           requestPolicy: route.request_policy,
@@ -360,6 +399,53 @@ export function validateRouteAdapter(
   }
 }
 
+function prepareJsonPayload(
+  options: Omit<PrepareUpstreamOptions, "signal">,
+  plan: CachedProviderPlan,
+  upstreamProtocol: Protocol | null,
+) {
+  const payloadOpts: Parameters<typeof prepareProviderPayload>[0] = {
+    resolved: plan.resolved,
+    merged: plan.overrides,
+    operation: options.operation,
+    upstreamProtocol,
+    upstreamModel: options.route.upstream_model,
+    clientBody: options.clientBody,
+    isStream: options.isStream,
+    conversionMode: plan.requestPolicy?.conversion_mode ?? "strict",
+  };
+  if (options.canMutateClientBody) payloadOpts.canMutateClientBody = true;
+  if (options.onFieldDropped) payloadOpts.onFieldDropped = options.onFieldDropped;
+  if (options.onFieldRejected) payloadOpts.onFieldRejected = options.onFieldRejected;
+  if (options.outputBound !== undefined) payloadOpts.outputBound = options.outputBound;
+  return prepareProviderPayload(payloadOpts);
+}
+
+function validatePreparedPayload(
+  payload: Record<string, unknown>,
+  plan: CachedProviderPlan,
+  upstreamProtocol: Protocol | null,
+  options: Omit<PrepareUpstreamOptions, "signal">,
+): void {
+  validateProviderPayload(
+    payload,
+    upstreamProtocol,
+    plan.overrides.modelProfile,
+    plan.requestPolicy?.upstream,
+  );
+  if (!(
+    options.alreadyValidated &&
+    plan.payloadPreservesMetering &&
+    (upstreamProtocol === null || upstreamProtocol === options.operation)
+  )) {
+    validateMeteredRequest(
+      payload,
+      upstreamProtocol ?? options.operation,
+      options.meteredValidation,
+    );
+  }
+}
+
 export function tryPrepareUpstreamRequestSync(
   options: Omit<PrepareUpstreamOptions, "signal">,
 ): PreparedUpstreamRequest | null {
@@ -374,11 +460,9 @@ export function tryPrepareUpstreamRequestSync(
     return null;
   }
 
-  if (plan.hasRequestPolicy && route.request_policy) {
-    validateRequestPolicy(clientBody, route.request_policy);
-  }
+  if (plan.requestPolicy) validateRequestPolicy(clientBody, plan.requestPolicy);
 
-  const upstreamProtocol = upstreamProtocolFor(resolved, operation);
+  const upstreamProtocol = getPlannedProtocol(plan, operation, route.upstream_model, isStream);
   const usageDialect = resolved.config.usage_dialect;
   const isBedrockStream = isStream && resolved.config.stream_framing === "bedrock_eventstream";
 
@@ -397,30 +481,8 @@ export function tryPrepareUpstreamRequestSync(
     staticEndpoints.set(endpointKey, url);
   }
 
-  const conversionMode: ConversionMode =
-    route.request_policy?.conversion_mode === "compat" ? "compat" : "strict";
-  const payloadOpts: Parameters<typeof buildPreparedPayload>[0] = {
-    resolved,
-    merged: mergedOverrides,
-    operation,
-    upstreamProtocol,
-    upstreamModel: route.upstream_model,
-    clientBody,
-    isStream,
-    conversionMode,
-  };
-  if (options.canMutateClientBody) payloadOpts.canMutateClientBody = true;
-  if (options.onFieldDropped) payloadOpts.onFieldDropped = options.onFieldDropped;
-  if (options.onFieldRejected) payloadOpts.onFieldRejected = options.onFieldRejected;
-  if (options.outputBound !== undefined) payloadOpts.outputBound = options.outputBound;
-  const { payload, droppedFields } = buildPreparedPayload(payloadOpts);
-  if (!(
-    options.alreadyValidated &&
-    plan.payloadPreservesMetering &&
-    (upstreamProtocol === null || upstreamProtocol === operation)
-  )) {
-    validateMeteredRequest(payload, upstreamProtocol ?? operation, options.meteredValidation);
-  }
+  const { payload, droppedFields } = prepareJsonPayload(options, plan, upstreamProtocol);
+  validatePreparedPayload(payload, plan, upstreamProtocol, options);
 
   const headers: Record<string, string> = {};
   if (options.traceparent) headers.traceparent = options.traceparent;
@@ -481,12 +543,10 @@ export async function prepareUpstreamRequest(
   } = options;
 
   const plan = getProviderPlan(snapshot, channel, route);
-  if (plan.hasRequestPolicy && route.request_policy) {
-    validateRequestPolicy(clientBody, route.request_policy);
-  }
+  if (plan.requestPolicy) validateRequestPolicy(clientBody, plan.requestPolicy);
 
   const { resolved, overrides: mergedOverrides } = plan;
-  const upstreamProtocol = upstreamProtocolFor(resolved, operation);
+  const upstreamProtocol = getPlannedProtocol(plan, operation, route.upstream_model, isStream);
   const usageDialect = resolved.config.usage_dialect;
   const isBedrockStream = isStream && resolved.config.stream_framing === "bedrock_eventstream";
 
@@ -526,22 +586,7 @@ export async function prepareUpstreamRequest(
   }
 
   headers.set("content-type", "application/json");
-  const conversionMode: ConversionMode =
-    route.request_policy?.conversion_mode === "compat" ? "compat" : "strict";
-  const { payload, droppedFields } = buildPreparedPayload({
-    resolved,
-    merged: mergedOverrides,
-    operation,
-    upstreamProtocol,
-    upstreamModel: route.upstream_model,
-    clientBody,
-    isStream,
-    conversionMode,
-    ...(options.canMutateClientBody ? { canMutateClientBody: true } : {}),
-    ...(options.onFieldDropped ? { onFieldDropped: options.onFieldDropped } : {}),
-    ...(options.onFieldRejected ? { onFieldRejected: options.onFieldRejected } : {}),
-    ...(options.outputBound === undefined ? {} : { outputBound: options.outputBound }),
-  });
+  const { payload, droppedFields } = prepareJsonPayload(options, plan, upstreamProtocol);
 
   let url: URL;
   let bodyBytes: Uint8Array;
@@ -555,13 +600,7 @@ export async function prepareUpstreamRequest(
       operation,
       isStream,
     );
-    if (!(
-      options.alreadyValidated &&
-      plan.payloadPreservesMetering &&
-      (upstreamProtocol === null || upstreamProtocol === operation)
-    )) {
-      validateMeteredRequest(payload, upstreamProtocol ?? operation, options.meteredValidation);
-    }
+    validatePreparedPayload(payload, plan, upstreamProtocol, options);
     bodyBytes = encoder.encode(stringifyExact(payload));
   } else {
     let wasmOut: Awaited<ReturnType<typeof invokeWasmProviderRequest>>;
@@ -606,21 +645,18 @@ export async function prepareUpstreamRequest(
     for (const [k, v] of Object.entries(wasmOut.headers ?? {})) {
       headers.set(k, v);
     }
-    if (
-      options.outputBound !== undefined &&
-      upstreamProtocol &&
-      resolved.config.base_dialect !== "passthrough"
-    ) {
-      capKnownOutput(wasmOut.body, upstreamProtocol, options.outputBound);
-    }
+    const finalBody = prepareWasmProviderPayload(
+      resolved,
+      mergedOverrides,
+      wasmOut.body,
+      operation,
+      upstreamProtocol,
+      options.outputBound,
+    );
     if (resolved.config.base_dialect !== "passthrough") {
-      validateMeteredRequest(
-        wasmOut.body,
-        upstreamProtocol ?? operation,
-        options.meteredValidation,
-      );
+      validatePreparedPayload(finalBody, plan, upstreamProtocol, options);
     }
-    bodyBytes = encoder.encode(stringifyExact(wasmOut.body));
+    bodyBytes = encoder.encode(stringifyExact(finalBody));
   }
 
   assertProviderDestination(channel.base_url, url);
@@ -667,12 +703,8 @@ export function parseRetryAfterMs(header: string | null): number | undefined {
 }
 
 export {
-  isConversationalOperation,
-  upstreamProtocolFor,
-  mergeOverridesForResolved,
   mergeUsageWithAliases,
   mergeStreamUsageAliases,
   mergeUsageSources,
-  type MergedProviderOverrides,
   type PreparedUpstreamRequest,
 } from "./upstream-payload.ts";

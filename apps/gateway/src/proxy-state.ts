@@ -279,6 +279,7 @@ export class ProxyRuntimeState {
     modelName: string,
     operation: Operation,
     currency: string,
+    isStream: boolean,
     build: () => HydratedCandidate[],
   ): HydratedCandidate[] {
     let byKey = this.hydratedBySnapshot.get(snap);
@@ -286,7 +287,7 @@ export class ProxyRuntimeState {
       byKey = new Map();
       this.hydratedBySnapshot.set(snap, byKey);
     }
-    const key = `${modelName}\0${operation}\0${currency}`;
+    const key = `${modelName}\0${operation}\0${currency}\0${isStream ? 1 : 0}`;
     let list = byKey.get(key);
     if (!list) {
       list = build();

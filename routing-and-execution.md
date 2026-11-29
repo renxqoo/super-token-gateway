@@ -19,6 +19,22 @@
 
 ## 协议与请求策略
 
+Provider 计划在出站编码前解析目标协议和型号能力，并按当前目录快照复用。声明式 `model_profiles` 以实际 `upstream_model` 选择配置，`*` 声明该插件的通用配置。优先级依次是内置能力、插件通用配置、插件型号配置、渠道 `adapter_config.model_profile`、路由 `adapter_overrides.model_profile`。`reasoning` 整体替换，`parameters` 与 `conditional_parameters` 按出站协议覆盖。两者使用与路由出站策略相同的字段与数值约束。条件规则通过 `path` 和 `values` 匹配最终载荷，再执行 `policy`，例如 GPT‑5.2 开启思考时拒绝采样参数。已发布的插件和渠道绑定继续走现有目录发布流程。预览校验入站和出站请求，可传 `output_bound` 和 `request_policy`。发布预检从绑定的型号和路由取得这些约束，并检查声明式对话路由允许的普通和流式模式。预览与发布样例保留精确数字。
+
+已声明出站协议的 WASM 插件可设置 `request_input: "client"`，直接接收客户端协议的请求体并自行编码。配置的 `request_transforms` 作用于该插件返回的出站载荷。宿主按声明的出站协议检查最终请求、限制输出 token 并负责鉴权、传输与结算。已有 WASM 修订继续接收转换后的请求体。
+
 协议转换覆盖 Chat、Responses、Messages 和 Gemini 已支持的文本、图像、工具、采样和结构化输出字段。严格模式拒绝不可表达的语义，兼容模式按字段策略标记省略。原生请求继续服从上游字段和计量规则。Messages 格式可用于 Bedrock 适配，Vertex 使用 Gemini 适配。当前可用协议和公开路径见 [API 契约](api-contracts.md)。
 
+Responses 的工具结果可同时携带文本和图片。转换到 Messages 时，文本和图片仍在对应调用的 `tool_result` 内。Messages 无法表达显式的 `low` 或 `high` 图片细节，`compat` 会保留图片并标记细节省略。转换到 Chat 时，`compat` 在连续工具结果之后附加带来源说明的图片用户消息，并用 `function_call_output.image_role` 标记语义变化。目标模型需要支持图片输入。严格模式保留对这一 Chat 转换的拒绝。原生 Responses 保留客户端工具结果。Gemini 的跨协议图片工具结果返回 `conversion_loss`。OpenAI 兼容渠道使用生效的普通、流式或覆盖地址判定标准 Chat 和 Responses 路径。
+
+Responses 工具结果跨协议转换时需要可关联的 `call_id` 和 `output`，缺失时返回 `422/conversion_loss`。自定义 Chat 和 Responses 地址只有在路径及有效查询参数相同的情况下才视为同一端点。原生和插件生成的 Gemini 请求禁止同时设置 `thinkingLevel` 与 `thinkingBudget`，预算必须是精确的 32 位整数。Gemini 4 使用级别，Claude Opus 5.5 使用自适应推理。
+
 每条路由可配置 `request_policy`。内容策略处理后的请求体在协议转换和供应商请求改写前接受检查。其中 `allowed_parameters` 检查顶层字段，`blocked_parameters` 禁止指定点分路径，`parameter_ranges` 校验数值范围。路径中的 `*` 展开一层。白名单以传入此阶段的请求字段为准。路由更新替换整个策略，`{}` 清空。权限与插件修订变化按 [配置快照和撤销规则](docs/decisions/0012-plugin-revisions-and-provider-verification.md) 生效。
+
+`request_policy.upstream` 按出站协议 `chat`、`responses`、`messages` 或 `gemini` 配置该路由目标模型的字段约束。可使用同样的白名单、禁止路径与数值范围，也可通过 `parameter_values` 为指定路径列出接受的字符串。只检查实际存在的字段。网关在协议转换、供应商改写及输出上限处理后校验出站载荷，声明出站协议的 WASM 路由在插件返回载荷后校验。违反该约束返回 `422/unsupported_capability`，仍可尝试兼容的备选路由。同步准备路径在预扣前完成校验。数字范围使用实际转发的精确十进制值，例如跨协议转换后的 `topP`。可由网关校验的出站载荷必须保留已参与报价的 `service_tier`，否则以 `422/conversion_loss` 拒绝该候选。
+
+Chat 或 Responses 的推理等级 `none` 转换为 Messages 的 `thinking.type: disabled`。若路由目标模型不支持关闭思考，可在 `upstream.messages.parameter_values` 为 `thinking.type` 声明该模型接受的值。
+
+转发至 Gemini 时，已有型号能力定义的 Gemini 3 和 4 使用 `generationConfig.thinkingConfig.thinkingLevel`，Gemini 2.5 使用 `thinkingBudget`。2.5 系列的等级按型号最低预算和固定预算值转换。正数预算至少留出一个 token 给回答，适配器改写造成预算占满最终输出上限时拒绝该候选。`none` 可用于 2.5 Flash 和 2.5 Flash-Lite。不支持的型号、等级或关闭思考请求返回 `422/conversion_loss`。反向转换可保留 Gemini 的明确等级和零预算，其他预算在兼容模式中可按等级近似或报告省略。Responses 可以通过 `reasoning.summary` 表达 Gemini 的摘要请求。
+
+Chat 转 Responses 时，函数工具的 `strict: true` 和 `strict: false` 随 schema 一并保留。Chat 省略 `strict` 时，转换后写入 `strict: false`，保留 Chat 的默认行为。Responses 转 Chat 时保留显式的布尔值。转换到无法落实严格校验的目标协议时返回 `422/conversion_loss`。

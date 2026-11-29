@@ -1,5 +1,12 @@
 import { createKey, UpstreamPreDispatchError } from "@gateway/runtime";
-import type { AdapterOverrides, CommitTerminalInput } from "@gateway/ledger";
+import type {
+  AdapterOverrides,
+  CommitTerminalInput,
+  DeclarativeProviderConfig,
+  PricingModifierRecord,
+  RouteRecord,
+  WasmProviderConfig,
+} from "@gateway/ledger";
 import { getBuiltinProvider } from "@gateway/plugin-engine";
 import type { GatewayConfig } from "../config.ts";
 import type { Usage } from "@gateway/kernel";
@@ -16,6 +23,21 @@ import {
 export const jsonBody =
   '{"model":"test-chat","choices":[{"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2}}';
 
+export const geminiOkBody = JSON.stringify({
+  candidates: [{ content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }],
+  usageMetadata: { promptTokenCount: 4, candidatesTokenCount: 2 },
+});
+
+export const messagesOkBody = JSON.stringify({
+  id: "msg_1",
+  type: "message",
+  role: "assistant",
+  model: "test-chat",
+  content: [{ type: "text", text: "ok" }],
+  stop_reason: "end_turn",
+  usage: { input_tokens: 4, output_tokens: 2 },
+});
+
 export async function invokeInference(
   body: string,
   {
@@ -26,6 +48,11 @@ export async function invokeInference(
     delayMs = 0,
     operation = "chat",
     fields = {},
+    requestPolicy = {},
+    backupRequestPolicy,
+    pricingModifiers,
+    wasmRequestTransform,
+    wasmConfig,
     overrides = {},
     configOverrides = {},
     heldAtoms = "1000",
@@ -38,6 +65,8 @@ export async function invokeInference(
     emitTiming = "none",
     streamBody = false,
     upstreamKind,
+    upstreamConfig,
+    upstreamModel,
     modelMaxOutputTokens = 100,
     multipartBody,
     rawJsonBody,
@@ -59,6 +88,11 @@ export async function invokeInference(
       | "image_edits"
       | "speech";
     fields?: Record<string, unknown>;
+    requestPolicy?: Record<string, unknown>;
+    backupRequestPolicy?: Record<string, unknown>;
+    pricingModifiers?: PricingModifierRecord[];
+    wasmRequestTransform?: (body: Record<string, unknown>) => Record<string, unknown>;
+    wasmConfig?: WasmProviderConfig;
     overrides?: AdapterOverrides;
     configOverrides?: Partial<GatewayConfig>;
     heldAtoms?: string;
@@ -71,6 +105,8 @@ export async function invokeInference(
     emitTiming?: "none" | "pre_dispatch" | "connection_ready";
     streamBody?: boolean;
     upstreamKind?: "openai" | "anthropic" | "gemini";
+    upstreamConfig?: DeclarativeProviderConfig;
+    upstreamModel?: string;
     modelMaxOutputTokens?: number;
     multipartBody?: FormData;
     rawJsonBody?: string;
@@ -81,6 +117,7 @@ export async function invokeInference(
   const billingAccount = makeBillingAccount(crypto.randomUUID(), 10);
   const key = createKey();
   const snap = makeSnapshot(1, [billingAccount], [makeApiKey(key, billingAccount.id)]);
+  if (pricingModifiers) snap.pricingModifiers = pricingModifiers;
   const accountId = crypto.randomUUID();
   const channelId = crypto.randomUUID();
   const pluginId = crypto.randomUUID();
@@ -89,16 +126,26 @@ export async function invokeInference(
     upstreamKind ??
     (operation === "gemini" ? "gemini" : operation === "messages" ? "anthropic" : "openai");
   const provider = getBuiltinProvider(kind)!;
+  const wasmBytes = wasmRequestTransform ? new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]) : null;
   snap.plugins.set(pluginId, {
     id: pluginId,
     name: provider.name,
     version: provider.version,
     capability: "PROVIDER",
-    kind: "DECLARATIVE",
-    digest: provider.digest,
-    wasm_bytes: null,
+    kind: wasmBytes ? "WASM" : "DECLARATIVE",
+    digest: wasmBytes
+      ? new Bun.CryptoHasher("sha256").update(wasmBytes).digest("hex")
+      : provider.digest,
+    wasm_bytes: wasmBytes,
     webhook_config: null,
-    provider_config: provider.provider_config,
+    provider_config: wasmBytes
+      ? (wasmConfig ?? {
+          base_dialect: "openai_chat",
+          usage_dialect: "openai",
+          auth: { scheme: "none" },
+          hooks: ["adapt_request"],
+        })
+      : (upstreamConfig ?? provider.provider_config),
     signature: null,
     signing_key_id: null,
     manifest: {},
@@ -172,25 +219,59 @@ export async function invokeInference(
     max_output_tokens: modelMaxOutputTokens,
     enabled: true,
   });
-  snap.routesByModel.set(model, [
-    {
+  const primary: RouteRecord = {
+    id: crypto.randomUUID(),
+    model_name: model,
+    channel_id: channelId,
+    upstream_model: upstreamModel ?? model,
+    operations: [operation],
+    billing_price_id: customerPrice!,
+    cost_version_id: supplierPrice!,
+    priority: 10,
+    weight: 100,
+    enabled: true,
+    retry_policy: { max_attempts: 1 },
+    request_policy: requestPolicy,
+    plugin_pipeline: [],
+    adapter_overrides: overrides,
+  };
+  const routes = [primary];
+  if (backupRequestPolicy) {
+    const backupId = crypto.randomUUID();
+    snap.channels.set(backupId, {
+      ...snap.channels.get(channelId)!,
+      id: backupId,
+      name: "backup-channel",
+    });
+    routes.push({
+      ...primary,
       id: crypto.randomUUID(),
-      model_name: model,
-      channel_id: channelId,
-      upstream_model: model,
-      operations: [operation],
-      billing_price_id: customerPrice!,
-      cost_version_id: supplierPrice!,
+      channel_id: backupId,
+      upstream_model: "backup-model",
       priority: 1,
-      weight: 100,
-      enabled: true,
-      retry_policy: { max_attempts: 1 },
-      request_policy: {},
-      plugin_pipeline: [],
-      adapter_overrides: overrides,
-    },
-  ]);
+      request_policy: backupRequestPolicy,
+    });
+  }
+  snap.routesByModel.set(model, routes);
   const deps = makeFakeDeps(snap, { ...makeConfig(), ...configOverrides });
+  if (wasmRequestTransform) {
+    deps.wasmExecutor = {
+      runtimeKind: "mock",
+      compile() {},
+      async invoke(_id, _hook, bytes) {
+        const { body } = JSON.parse(new TextDecoder().decode(bytes)) as {
+          body: Record<string, unknown>;
+        };
+        return new TextEncoder().encode(
+          JSON.stringify({
+            path: "/v1/chat/completions",
+            body: wasmRequestTransform(body),
+          }),
+        );
+      },
+      close() {},
+    };
+  }
   if (checkConsoleAdmission) deps.checkConsoleAdmission = checkConsoleAdmission;
   const controller = new AbortController();
   let transportCancelled = false;
@@ -343,6 +424,7 @@ export async function invokeInference(
     const wire = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await response.arrayBuffer());
     return {
       status: response.status,
+      responseHeaders: response.headers,
       wire,
       finalized,
       settledUsages,

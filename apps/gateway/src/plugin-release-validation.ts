@@ -10,6 +10,7 @@ import type {
 } from "@gateway/ledger";
 import {
   invokeWasmProviderStreamEvent,
+  isConversationalOperation,
   resolveProviderPlugin,
   verifyPluginIntegrity,
   type WasmRuntimeExecutor,
@@ -17,11 +18,7 @@ import {
 import { validateUsageObject } from "@gateway/protocol";
 import { validateAuthCredentials } from "@gateway/runtime";
 import type { Operation } from "@gateway/kernel";
-import {
-  declaresProviderOperation,
-  isConversationalOperation,
-  upstreamProtocolFor,
-} from "./upstream-payload.ts";
+import { declaresProviderOperation } from "./upstream-payload.ts";
 import { previewProviderRequest } from "./provider-request-preview.ts";
 
 type PluginReleaseSample = {
@@ -31,6 +28,15 @@ type PluginReleaseSample = {
   text?: string | undefined;
   webhook_reply?: Record<string, unknown> | undefined;
 };
+
+function allowsStreamField(policy: RouteRecord["request_policy"]): boolean {
+  const { allowed_parameters, blocked_parameters, parameter_ranges } = policy;
+  return (
+    (!Array.isArray(allowed_parameters) || allowed_parameters.includes("stream")) &&
+    !(Array.isArray(blocked_parameters) && blocked_parameters.includes("stream")) &&
+    !Object.hasOwn(parameter_ranges ?? {}, "stream")
+  );
+}
 
 export async function validatePluginRelease(options: {
   snapshot: ConfigSnapshot;
@@ -117,14 +123,21 @@ export async function validatePluginRelease(options: {
           [route.billing_price_id, route.cost_version_id].some(
             (id) => snapshot.prices.get(id)?.basis === "PROVIDER_USAGE",
           );
-        const protocol = upstreamProtocolFor(resolved, operation);
+        const outputBound = route
+          ? snapshot.models.get(route.model_name)?.max_output_tokens
+          : undefined;
         const clientBody =
           sample?.request ??
           (operation === "responses"
             ? { input: "plugin validation" }
             : operation === "gemini"
               ? { contents: [{ role: "user", parts: [{ text: "plugin validation" }] }] }
-              : { messages: [{ role: "user", content: "plugin validation" }], max_tokens: 16 });
+              : {
+                  messages: [{ role: "user", content: "plugin validation" }],
+                  ...(operation === "messages" && outputBound === undefined
+                    ? { max_tokens: 16 }
+                    : {}),
+                });
         if (
           resolved.kind === "WASM" &&
           resolved.config.hooks.includes("adapt_response") &&
@@ -132,7 +145,13 @@ export async function validatePluginRelease(options: {
         ) {
           throw invalid("A WASM provider release requires a response sample");
         }
-        const preview = await previewProviderRequest({
+        const requestPolicy = sample?.request
+          ? route?.request_policy
+          : {
+              conversion_mode: route?.request_policy.conversion_mode,
+              upstream: route?.request_policy.upstream,
+            };
+        const previewOptions: Parameters<typeof previewProviderRequest>[0] = {
           provider: channel?.kind ?? plugin.name,
           providerPluginId: revisionId,
           baseUrl: channel?.base_url ?? "https://example.invalid",
@@ -142,13 +161,26 @@ export async function validatePluginRelease(options: {
           clientBody,
           channelAdapterConfig: channel?.adapter_config ?? {},
           ...(route ? { routeAdapterOverrides: route.adapter_overrides } : {}),
-          ...(sample?.response
-            ? { mockUpstreamResponse: { status: 200, body: sample.response } }
-            : {}),
+          ...(outputBound !== undefined ? { outputBound } : {}),
+          ...(requestPolicy ? { requestPolicy } : {}),
           snapshot: { ...snapshot, plugins: revisions },
           wasmExecutor: executor,
           ...(signingPublicKeyPem ? { signingPublicKeyPem } : {}),
+        };
+        const preview = await previewProviderRequest({
+          ...previewOptions,
+          ...(sample?.response
+            ? { mockUpstreamResponse: { status: 200, body: sample.response } }
+            : {}),
         });
+        if (
+          route &&
+          resolved.kind === "DECLARATIVE" &&
+          isConversationalOperation(operation) &&
+          (operation === "gemini" || allowsStreamField(route.request_policy))
+        ) {
+          await previewProviderRequest({ ...previewOptions, stream: true });
+        }
         if (
           resolved.kind === "WASM" &&
           usageRequired &&
@@ -167,7 +199,7 @@ export async function validatePluginRelease(options: {
             input: {
               operation,
               upstream_model: route?.upstream_model ?? "fixture",
-              client_protocol: isConversationalOperation(operation) ? operation : protocol,
+              client_protocol: isConversationalOperation(operation) ? operation : null,
               event: sample.event.name,
               data: sample.event.data,
               state: "",

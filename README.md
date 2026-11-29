@@ -118,3 +118,5 @@ bun run bench:single     # 单独立 Gateway 进程极限并发基准（128c-102
 bun run bench:prod       # 双 Gateway + Worker + Redis 7.4 拓扑基准（--stress 长流和故障切换，--limit 512/1024 并发）
 bun run verify           # 一键执行全部门禁
 ```
+
+`bun run test:litellm` 单独运行 Gateway 的 Python SDK、Agent 多轮工具调用和异常验收。 [Gateway LiteLLM 验收](apps/gateway/test/litellm/README.md)

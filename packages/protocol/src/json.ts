@@ -228,9 +228,9 @@ export function copyExact<T extends object>(source: object, target: T): T {
   return target;
 }
 
-export function parseClientJson(source: string): unknown {
+export function parseClientJson(source: string, preserveMeteringIntegers = false): unknown {
   try {
-    return parseExactJson(source, false);
+    return parseExactJson(source, preserveMeteringIntegers);
   } catch {
     throw new GatewayError(
       400,

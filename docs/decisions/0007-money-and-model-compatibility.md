@@ -12,11 +12,11 @@ Gateway 是技术钱包，启用币种以已配置的对应币种费率为准，
 
 ## 适配与扩展
 
-采用编译期适配注册表，由协议复用请求转换、响应和流处理。每个适配模块声明目标协议、原生操作和请求整形，新增协议仍须同时实现响应、流终态与计量验收。新增同协议模型复用适配模块和路由配置，不为每个模型复制插件。不加载数据库、URL 或用户上传的可执行代码，不提供热更新插件系统。
+Provider 执行器选择协议和目标型号配置，再调用共享编解码器。OpenAI、Claude 和 Gemini 的内置型号能力归属 Provider 适配层。插件修订可通过 `model_profiles` 为上游型号声明推理映射和按出站协议约束的参数。渠道和路由的 `model_profile` 按优先级覆盖这些配置。现有冻结修订复用宿主的内置型号默认值，已经配置的模型规则随修订固定。普通请求复用同步计划，私有协议和需接管完整客户端请求的插件使用 WASM。新增线协议须覆盖响应、流终态和计量验收。
 
-路由新增 request_policy，按目标原生协议配置 allowed_parameters（顶层参数白名单）、blocked_parameters（点分字段路径，* 匹配数组或对象的一层）和 parameter_ranges（同类路径的 minimum/maximum 数值范围）。空策略保留已有原生透传行为，不表示厂商或模型已经通过真实联调。模型版本、部署与地域用独立路由管理；策略变更审计沿用配置审计。配置校验不扫描工具参数和用户文本，只按指定字段路径执行。
+路由 `request_policy` 的顶层字段约束使用客户端协议。`request_policy.upstream` 可以按出站协议声明目标模型的 `allowed_parameters`、`blocked_parameters`、`parameter_ranges` 和 `parameter_values`，在供应商载荷改写后检查。模型版本、部署与地域用独立路由管理，策略变更审计沿用配置审计。仅按指定字段路径执行检查。空策略保留原生透传，具体型号的兼容性以已验证的路由配置和联调结果为准。
 
-跨协议转换只能处理已声明的字段及嵌套语义，不可表达的 effort、严格模式、缓存控制、未知嵌套字段及非图片媒体返回 422/conversion_loss。原生请求保留符合计量限制的扩展字段。在线推理对客户端请求及适配后载荷校验计量限制。同步准备的候选在预扣前检查适配后载荷，动态适配在发送前按已声明的目标协议检查最终载荷。签名插件使用私有线协议时负责其转发参数的语义。请求多个候选或包含多份旧版 Completions 提示词时返回 `422/billing_ceiling`。Responses 的托管会话、存储条目或模板引用，Gemini 的托管缓存及 Anthropic 的容器续用返回 `422/unmetered_context`。无计量维度的服务端工具返回 `422/unmetered_tool`。路由在客户报价和 PG 预扣前完成转换与策略校验，报价只包含兼容候选；故障切换复用本次已校验的路由快照。Batch 每行同样执行目标路由策略；同一供应商存在多个模型版本时选择整批均兼容的版本，仅捕获该路由与模型输出上限的小快照，重写不重新读取配置、不缓存多份 File。数值范围按实际转发的精确十进制字面量比较，不允许二进制舍入跨过边界。
+跨协议转换只能处理已声明的字段及嵌套语义，不可表达的 effort、严格模式、缓存控制、未知嵌套字段及非图片媒体返回 422/conversion_loss。原生请求保留符合计量限制的扩展字段。在线推理对客户端请求及适配后载荷校验计量限制。同步准备的候选在预扣前检查适配后载荷，动态适配在发送前按已声明的目标协议检查最终载荷。签名插件使用私有线协议时负责其转发参数的语义。请求多个候选或包含多份旧版 Completions 提示词时返回 `422/billing_ceiling`。Responses 的托管会话、存储条目或模板引用，Gemini 的托管缓存及 Anthropic 的容器续用返回 `422/unmetered_context`。无计量维度的服务端工具返回 `422/unmetered_tool`。同步准备路径在候选预留报价和 PG 预扣前完成转换与策略校验，动态准备路径在派发前校验并释放不兼容候选的预扣或切换备选。故障切换复用本次路由快照。数值范围按实际转发的精确十进制字面量比较，不允许二进制舍入跨过边界。
 
 ## 迁移与验收
 
@@ -27,5 +27,8 @@ schema 2026111201 增加路由 request_policy 并更新数字维度校验；由�
 ## 外部依据
 
 - [Anthropic effort](https://platform.claude.com/docs/en/build-with-claude/effort)
+- [LiteLLM 支持的参数和省略策略](https://docs.litellm.ai/docs/completion/input#translated-openai-params)
+- [Google 生成内容的思考设置](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/thinking)
+- [OpenAI 函数调用严格模式](https://developers.openai.com/api/docs/guides/function-calling#strict-mode)
 - [Anthropic 缓存明细与差异价格](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)
 - [支付渠道金额单位示例](https://docs.stripe.com/currencies)

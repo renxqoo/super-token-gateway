@@ -1,8 +1,10 @@
 import { GatewayError, object, optionalObject, text } from "@gateway/contracts";
 import { stringifyExact } from "./json.ts";
 import type { Protocol } from "@gateway/kernel";
+import { decodeSamplingParameters } from "./request-sampling.ts";
 import {
   decodeGeminiMessages,
+  decodeGeminiThinking,
   decodeGeminiTools,
   extractGeminiGenerationConfig,
   extractGeminiToolChoice,
@@ -12,13 +14,12 @@ import {
   type NormalRequest,
   type ConversionMode,
   type Part,
+  type ToolResultBlock,
   COMPAT_DROP_TOP_LEVEL,
   type Message,
 } from "./request-policy.ts";
 export type {
   ConversionMode,
-  FieldPolicyAction,
-  FieldPolicyEntry,
   DecodeRequestOptions,
   EncodeRequestOptions,
   Part,
@@ -26,11 +27,73 @@ export type {
   Tool,
   NormalRequest,
 } from "./request-policy.ts";
-export { FIELD_CONVERSION_POLICY } from "./request-policy.ts";
 export { encodeRequest } from "./request-encode.ts";
 
 const jsonArguments = (value: unknown): string =>
   typeof value === "string" ? value : stringifyExact(value ?? {});
+
+const requestFields: Record<Protocol, ReadonlySet<string>> = {
+  chat: new Set([
+    "model",
+    "messages",
+    "stream",
+    "stream_options",
+    "max_tokens",
+    "max_completion_tokens",
+    "temperature",
+    "top_p",
+    "stop",
+    "tools",
+    "tool_choice",
+    "parallel_tool_calls",
+    "response_format",
+    "n",
+    "store",
+    "reasoning_effort",
+  ]),
+  responses: new Set([
+    "model",
+    "input",
+    "instructions",
+    "stream",
+    "max_output_tokens",
+    "temperature",
+    "top_p",
+    "tools",
+    "tool_choice",
+    "parallel_tool_calls",
+    "text",
+    "store",
+    "reasoning",
+  ]),
+  messages: new Set([
+    "model",
+    "messages",
+    "system",
+    "stream",
+    "max_tokens",
+    "temperature",
+    "top_p",
+    "top_k",
+    "stop_sequences",
+    "tools",
+    "tool_choice",
+    "thinking",
+    "output_config",
+  ]),
+  gemini: new Set([
+    "model",
+    "contents",
+    "systemInstruction",
+    "system_instruction",
+    "generationConfig",
+    "generation_config",
+    "tools",
+    "toolConfig",
+    "tool_config",
+    "stream",
+  ]),
+};
 
 export function decodeRequest(
   body: Record<string, unknown>,
@@ -38,10 +101,10 @@ export function decodeRequest(
   options: DecodeRequestOptions = {},
 ): NormalRequest {
   const mode: ConversionMode = options.mode ?? "strict";
-  const dropped = new Set<string>();
+  let dropped: Set<string> | undefined;
   const recordDrop = (field: string) => {
-    if (!dropped.has(field)) {
-      dropped.add(field);
+    if (!dropped?.has(field)) {
+      (dropped ??= new Set()).add(field);
       options.onFieldDropped?.(field);
     }
   };
@@ -71,28 +134,60 @@ export function decodeRequest(
     if (typeof data !== "string" || typeof mime !== "string") return unsupported("image source");
     return { type: "image", url: `data:${imageMime(mime)};base64,${data}`, mime };
   };
-  const openaiParts = (content: unknown): Part[] => {
+  const openaiParts = (content: unknown, preserveImageDetail = false): ToolResultBlock[] => {
     if (content === null || content === undefined) return [];
     if (typeof content === "string") return [{ type: "text", text: content }];
-    return list(content).map((entry): Part => {
+    return list(content).map((entry): ToolResultBlock => {
       const part = object(entry);
-      onlyKeys(part, ["type", "text", "image_url", "detail"], "content");
+      const allowedKeys = ["type", "text", "image_url", "detail"];
+      if (
+        source === "responses" &&
+        part.type === "output_text" &&
+        Array.isArray(part.annotations) &&
+        part.annotations.length === 0
+      ) {
+        allowedKeys.push("annotations");
+      }
+      onlyKeys(part, allowedKeys, "content");
       if (["text", "input_text", "output_text"].includes(text(part.type)))
         return { type: "text", text: text(part.text) };
       if (["image_url", "input_image"].includes(text(part.type))) {
         const image = optionalObject(part.image_url);
         onlyKeys(image, ["url", "detail"], "image_url");
         const url = text(image.url ?? part.image_url);
+        const detail = image.detail || part.detail;
+        const explicitDetail = detail === "low" || detail === "high";
         if (
           !url ||
-          (image.detail && image.detail !== "auto") ||
-          (part.detail && part.detail !== "auto")
+          (image.detail && part.detail && image.detail !== part.detail) ||
+          (detail && detail !== "auto" && !(preserveImageDetail && explicitDetail))
         )
           return unsupported("image detail/source");
-        return { type: "image", url, mime: /^data:([^;]+)/.exec(url)?.[1] ?? "image/jpeg" };
+        return {
+          type: "image",
+          url,
+          mime: /^data:([^;]+)/.exec(url)?.[1] ?? "image/jpeg",
+          ...(explicitDetail ? { detail } : {}),
+        };
       }
       return unsupported(`content type ${text(part.type)}`);
     });
+  };
+  const toolResultContent = (output: unknown) => {
+    if (!Array.isArray(output)) return { content: output };
+    const blocks = openaiParts(output, true);
+    if (blocks.some((part) => part.type === "image")) {
+      for (const part of blocks) {
+        if (
+          part.type === "image" &&
+          !/^https?:\/\/[^\s/]+(?:[/?#][^\s]*)?$/i.test(part.url) &&
+          !/^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(part.url)
+        )
+          unsupported("tool result image source");
+      }
+      return { blocks };
+    }
+    return { content: blocks.map((part) => (part.type === "text" ? part.text : "")).join("\n") };
   };
   const anthropicParts = (content: unknown): Part[] => {
     if (typeof content === "string") return [{ type: "text", text: content }];
@@ -193,70 +288,8 @@ export function decodeRequest(
     return parts;
   };
 
-  const allowed: Record<Protocol, Set<string>> = {
-    chat: new Set([
-      "model",
-      "messages",
-      "stream",
-      "stream_options",
-      "max_tokens",
-      "max_completion_tokens",
-      "temperature",
-      "top_p",
-      "stop",
-      "tools",
-      "tool_choice",
-      "parallel_tool_calls",
-      "response_format",
-      "n",
-      "store",
-      "reasoning_effort",
-    ]),
-    responses: new Set([
-      "model",
-      "input",
-      "instructions",
-      "stream",
-      "max_output_tokens",
-      "temperature",
-      "top_p",
-      "tools",
-      "tool_choice",
-      "parallel_tool_calls",
-      "text",
-      "store",
-      "reasoning",
-    ]),
-    messages: new Set([
-      "model",
-      "messages",
-      "system",
-      "stream",
-      "max_tokens",
-      "temperature",
-      "top_p",
-      "top_k",
-      "stop_sequences",
-      "tools",
-      "tool_choice",
-      "thinking",
-      "output_config",
-    ]),
-    gemini: new Set([
-      "model",
-      "contents",
-      "systemInstruction",
-      "system_instruction",
-      "generationConfig",
-      "generation_config",
-      "tools",
-      "toolConfig",
-      "tool_config",
-      "stream",
-    ]),
-  };
   for (const key of Object.keys(body)) {
-    if (allowed[source].has(key)) continue;
+    if (requestFields[source].has(key)) continue;
     if (mode === "compat" && COMPAT_DROP_TOP_LEVEL[source].has(key)) {
       recordDrop(key);
       continue;
@@ -491,22 +524,18 @@ export function decodeRequest(
             "assistant",
           );
         else if (item.type === "function_call_output") {
-          let outputContent: unknown = item.output;
-          if (Array.isArray(item.output)) {
-            const parts = openaiParts(item.output);
-            if (parts.some((p) => p.type !== "text")) {
-              unsupported("structured function_call_output");
-            }
-            outputContent = parts.map((p) => (p.type === "text" ? p.text : "")).join("\n");
-          }
+          const id = text(item.call_id);
+          if (!id.trim()) unsupported("tool result without call ID");
+          if (item.output === undefined) unsupported("function_call_output.output");
+          const content = toolResultContent(item.output);
           add(
             "user",
             [
               {
                 type: "result",
-                id: text(item.call_id),
-                name: calls.get(text(item.call_id)) ?? "",
-                content: outputContent,
+                id,
+                name: calls.get(id) ?? "",
+                ...content,
               },
             ],
             "tool_results",
@@ -559,6 +588,10 @@ export function decodeRequest(
 
   const config =
     source === "gemini" ? extractGeminiGenerationConfig(body, mode, recordDrop, unsupported) : body;
+  if (source === "gemini") {
+    const thinking = decodeGeminiThinking(config, unsupported, onlyKeys);
+    if (thinking !== undefined) result.geminiThinking = thinking;
+  }
   if (
     source === "chat" &&
     config.max_tokens !== undefined &&
@@ -577,32 +610,7 @@ export function decodeRequest(
     if (!Number.isSafeInteger(max) || Number(max) <= 0) unsupported("output token limit");
     result.maxTokens = Number(max);
   }
-  const temperature = config.temperature;
-  if (temperature !== undefined && temperature !== null) {
-    if (typeof temperature !== "number" || !Number.isFinite(temperature))
-      unsupported("temperature");
-    result.temperature = Number(temperature);
-  }
-  const topP = config.topP ?? config.top_p;
-  if (topP !== undefined && topP !== null) {
-    if (typeof topP !== "number" || !Number.isFinite(topP)) unsupported("top_p");
-    result.topP = Number(topP);
-  }
-  const topK = config.topK ?? config.top_k;
-  if (topK !== undefined && topK !== null) {
-    if (typeof topK !== "number" || !Number.isSafeInteger(topK) || topK <= 0) unsupported("top_k");
-    result.topK = Number(topK);
-  }
-  const stop = config.stopSequences ?? config.stop_sequences ?? config.stop;
-  if (stop !== undefined && stop !== null) {
-    result.stop =
-      typeof stop === "string"
-        ? [stop]
-        : list(stop).map((v) => {
-            if (typeof v !== "string") return unsupported("stop");
-            return v;
-          });
-  }
+  decodeSamplingParameters(config, result, unsupported, list);
   if (body.tools) {
     if (source === "gemini") {
       result.tools.push(...decodeGeminiTools(body.tools, { list, onlyKeys, unsupported }));
@@ -632,11 +640,25 @@ export function decodeRequest(
           unsupported("hosted tools");
         if (source === "messages" && tool.type !== undefined && tool.type !== "custom")
           unsupported("versioned tool");
-        if (fn.strict === true) unsupported("strict tool validation");
+        const strict = fn.strict ?? (source === "chat" ? false : undefined);
+        if (strict !== undefined && typeof strict !== "boolean") unsupported("tool.strict");
+        if (strict === true && source === "messages") unsupported("strict tool validation");
+        const schema = fn.parameters ?? fn.input_schema;
+        if (
+          strict === true &&
+          schema !== undefined &&
+          schema !== null &&
+          (typeof schema !== "object" || Array.isArray(schema))
+        )
+          unsupported("tool.parameters");
         result.tools.push({
           name: text(fn.name),
           description: text(fn.description),
-          schema: optionalObject(fn.parameters ?? fn.input_schema),
+          schema:
+            strict === true && (schema === undefined || schema === null)
+              ? { type: "object", properties: {}, required: [], additionalProperties: false }
+              : optionalObject(schema),
+          ...(typeof strict === "boolean" ? { strict } : {}),
         });
       }
     }
@@ -769,6 +791,6 @@ export function decodeRequest(
   if (rawGeminiSchema !== undefined && rawGeminiSchema !== null) {
     result.jsonSchema = object(rawGeminiSchema);
   }
-  if (dropped.size > 0) result.droppedFields = [...dropped];
+  if (dropped) result.droppedFields = [...dropped];
   return result;
 }

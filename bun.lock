@@ -16,6 +16,7 @@
         "@gateway/worker": "workspace:*",
         "@types/bun": "1.4.4",
         "drizzle-kit": "0.31.11",
+        "drizzle-orm": "0.45.4",
         "oxlint": "1.93.0",
         "zod": "4.6.7",
       },
@@ -78,6 +79,7 @@
       "name": "@gateway/plugin-engine",
       "dependencies": {
         "@gateway/contracts": "workspace:*",
+        "@gateway/kernel": "workspace:*",
         "@gateway/ledger": "workspace:*",
         "@gateway/protocol": "workspace:*",
       },

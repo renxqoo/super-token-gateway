@@ -1,5 +1,10 @@
 import { object, optionalObject, text } from "@gateway/contracts";
-import { stringifyExact } from "./json.ts";
+import { numberLiteral, stringifyExact } from "./json.ts";
+import {
+  geminiThinkingLevels,
+  geminiThinkingPath,
+  type GeminiThinkingConfig,
+} from "./request-reasoning.ts";
 import type { ConversionMode, Part, Tool } from "./request-policy.ts";
 
 export interface GeminiDecodeHelpers {
@@ -175,6 +180,8 @@ const GEMINI_CONFIG_KEYS = new Set([
   "response_schema",
   "responseJsonSchema",
   "response_json_schema",
+  "thinkingConfig",
+  "thinking_config",
 ]);
 
 const GEMINI_CONFIG_ALIAS_PAIRS: readonly [string, string][] = [
@@ -187,20 +194,22 @@ const GEMINI_CONFIG_ALIAS_PAIRS: readonly [string, string][] = [
   ["responseJsonSchema", "response_json_schema"],
 ];
 
+export function readGeminiGenerationConfig(
+  body: Record<string, unknown>,
+  unsupported: (field: string) => never,
+): Record<string, unknown> {
+  return optionalObject(
+    pickAlias(body, "generationConfig", "generation_config", "generationConfig", unsupported),
+  );
+}
+
 export function extractGeminiGenerationConfig(
   body: Record<string, unknown>,
   mode: ConversionMode,
   recordDrop: (field: string) => void,
   unsupported: (field: string) => never,
 ): Record<string, unknown> {
-  const raw = pickAlias(
-    body,
-    "generationConfig",
-    "generation_config",
-    "generationConfig",
-    unsupported,
-  );
-  const config = optionalObject(raw);
+  const config = readGeminiGenerationConfig(body, unsupported);
   for (const key of Object.keys(config)) {
     if (GEMINI_CONFIG_KEYS.has(key)) continue;
     if (mode === "compat" && key === "seed") {
@@ -215,6 +224,77 @@ export function extractGeminiGenerationConfig(
     }
   }
   return config;
+}
+
+export function decodeGeminiThinking(
+  generation: Record<string, unknown>,
+  unsupported: GeminiDecodeHelpers["unsupported"],
+  onlyKeys?: GeminiDecodeHelpers["onlyKeys"],
+): GeminiThinkingConfig | undefined {
+  const path = geminiThinkingPath;
+  const raw = pickAlias(generation, "thinkingConfig", "thinking_config", path, unsupported);
+  if (!isPresent(raw)) return undefined;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return unsupported(path);
+  const config = object(raw);
+  onlyKeys?.(
+    config,
+    [
+      "thinkingLevel",
+      "thinking_level",
+      "thinkingBudget",
+      "thinking_budget",
+      "includeThoughts",
+      "include_thoughts",
+    ],
+    path,
+  );
+  const level = pickAlias(
+    config,
+    "thinkingLevel",
+    "thinking_level",
+    `${path}.thinkingLevel`,
+    unsupported,
+  );
+  const budget = pickAlias(
+    config,
+    "thinkingBudget",
+    "thinking_budget",
+    `${path}.thinkingBudget`,
+    unsupported,
+  );
+  const thoughts = pickAlias(
+    config,
+    "includeThoughts",
+    "include_thoughts",
+    `${path}.includeThoughts`,
+    unsupported,
+  );
+  if (level !== undefined && budget !== undefined) return unsupported(path);
+  const normalized: GeminiThinkingConfig = {};
+  if (level !== undefined && level !== "THINKING_LEVEL_UNSPECIFIED") {
+    const match = geminiThinkingLevels.find(
+      (value) => typeof level === "string" && value === level.toUpperCase(),
+    );
+    if (!match) return unsupported(`${path}.thinkingLevel`);
+    normalized.thinkingLevel = match;
+  }
+  if (budget !== undefined) {
+    const budgetKey = isPresent(config.thinkingBudget) ? "thinkingBudget" : "thinking_budget";
+    if (
+      typeof budget !== "number" ||
+      !Number.isInteger(budget) ||
+      budget < -1 ||
+      budget > 2147483647 ||
+      numberLiteral(config, budgetKey) !== undefined
+    )
+      return unsupported(`${path}.thinkingBudget`);
+    normalized.thinkingBudget = budget;
+  }
+  if (thoughts !== undefined) {
+    if (typeof thoughts !== "boolean") return unsupported(`${path}.includeThoughts`);
+    normalized.includeThoughts = thoughts;
+  }
+  return normalized;
 }
 
 export function decodeGeminiTools(

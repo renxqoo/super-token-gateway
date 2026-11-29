@@ -1,5 +1,96 @@
 import { expect, test } from "bun:test";
 import { AdaptiveRoutingStats, routingLatencySample } from "../adaptive-routing-stats.ts";
+import { adaptiveOrdering } from "../inference/adaptive-routing.ts";
+import type { HydratedCandidate } from "../proxy-state.ts";
+import { makeSnapshot } from "./proxy-fixture.ts";
+
+test("symptom: adaptive stream ranking treats distinct upstream protocols as equivalent", () => {
+  const snapshot = makeSnapshot(1, [], []);
+  const candidates = ["/v1/chat/completions", "/v1/responses"].map((stream_path, i) => {
+    const id = `candidate-${i}`;
+    snapshot.plugins.set(id, {
+      id,
+      name: "fixture",
+      version: "1",
+      capability: "PROVIDER",
+      kind: "DECLARATIVE",
+      digest: id,
+      wasm_bytes: null,
+      webhook_config: null,
+      signature: null,
+      signing_key_id: null,
+      manifest: {},
+      enabled: true,
+      provider_config: {
+        base_dialect: "openai_chat",
+        usage_dialect: "openai",
+        auth: { scheme: "none" },
+        endpoints: { chat: { path: "/v1/chat/completions", stream_path } },
+      },
+    });
+    return {
+      id,
+      enabled: true,
+      channel_enabled: true,
+      account_active: true,
+      operations: ["chat"],
+      channel: {
+        kind: "fixture",
+        provider_plugin_id: id,
+        base_url: "https://example.invalid",
+        account_id: id,
+        adapter_config: {},
+      },
+      route: {
+        upstream_model: "fixture",
+        adapter_overrides: {},
+        request_policy: {},
+        plugin_pipeline: [],
+      },
+      billingPrice: { id: "customer" },
+      costPrice: {
+        basis: "REQUEST_COMPLETION",
+        currency: "USD",
+        rates: { requests: { numerator: "1", denominator: "1" } },
+      },
+    } as unknown as HydratedCandidate;
+  });
+  const rank = (isStream: boolean) => {
+    const observations: string[] = [];
+    const stats = new AdaptiveRoutingStats();
+    try {
+      const adaptive = adaptiveOrdering(
+        {
+          policy: {
+            mode: "active",
+            first_content_target_ms: 1500,
+            requireUniformRetryPolicy: false,
+          },
+          snapshot,
+          model: { name: "fixture", routing_strategy: "WEIGHTED" },
+          operation: "chat",
+          isStream,
+          outputBound: 32,
+          clientBody: {},
+          defaultAttemptTimeoutMs: 1000,
+          stats,
+          observe: (result) => observations.push(result),
+        },
+        candidates,
+      );
+      for (const c of candidates)
+        for (let i = 0; i < 12; i++) adaptive.feedback(c.id, true, true, 5);
+      return { factors: adaptive.ordering.factors(candidates), observations };
+    } finally {
+      stats.close();
+    }
+  };
+  expect(rank(false)).toEqual({
+    factors: new Map(candidates.map((c) => [c.id, 1])),
+    observations: ["applied"],
+  });
+  expect(rank(true)).toEqual({ factors: undefined, observations: ["incompatible"] });
+});
 
 test("local waits that can overlap arrival do not manufacture a fast or slow latency sample", () => {
   expect(routingLatencySample(108, 100, 5, 50)).toBeUndefined();

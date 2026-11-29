@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { FIELD_CONVERSION_POLICY, decodeRequest, encodeRequest, stringifyExact } from "../index.ts";
+import { decodeRequest, encodeRequest, stringifyExact } from "../index.ts";
 
 test("symptom: cross-protocol chat conversion rejects store: false instead of preserving stateless execution", () => {
   for (const storeValue of [false, null]) {
@@ -82,10 +82,12 @@ test("symptom: cross-protocol chat conversion rejects reasoning_effort instead o
       format: { type: "json_schema", schema: { type: "object" } },
     },
   });
-  expect(() => encodeRequest(fromChat, "gemini", "gemini-3-8-flash")).toThrow("reasoning_effort");
-  expect(() => encodeRequest(fromChat, "gemini", "gemini-3-8-flash", { mode: "compat" })).toThrow(
-    "reasoning_effort",
-  );
+  const reasoningProfile = { kind: "level" as const, values: ["high", "medium"] };
+  expect(
+    encodeRequest(fromChat, "gemini", "m", { reasoningProfile }).generationConfig,
+  ).toMatchObject({
+    thinkingConfig: { thinkingLevel: "HIGH" },
+  });
 
   const fromChatNull = decodeRequest(
     {
@@ -115,7 +117,7 @@ test("symptom: cross-protocol chat conversion rejects reasoning_effort instead o
   expect(encodeRequest(fromResponses, "messages", "claude-opus-5-5")).toMatchObject({
     output_config: { effort: "xhigh" },
   });
-  expect(() => encodeRequest(fromResponses, "gemini", "gemini-3-8-flash")).toThrow(
+  expect(() => encodeRequest(fromResponses, "gemini", "m", { reasoningProfile })).toThrow(
     "reasoning_effort",
   );
 
@@ -136,9 +138,11 @@ test("symptom: cross-protocol chat conversion rejects reasoning_effort instead o
   expect(encodeRequest(fromMessages, "messages", "claude-opus-5-5")).toMatchObject({
     output_config: { effort: "medium" },
   });
-  expect(() => encodeRequest(fromMessages, "gemini", "gemini-3-8-flash")).toThrow(
-    "output_config.effort",
-  );
+  expect(
+    encodeRequest(fromMessages, "gemini", "m", { reasoningProfile }).generationConfig,
+  ).toMatchObject({
+    thinkingConfig: { thinkingLevel: "MEDIUM" },
+  });
 
   for (const emptyReasoning of [null, {}, { effort: null }]) {
     const decoded = decodeRequest({ input: "hi", reasoning: emptyReasoning }, "responses");
@@ -165,14 +169,19 @@ test("symptom: cross-protocol chat conversion rejects reasoning_effort instead o
   expect(() =>
     decodeRequest({ messages: [{ role: "user", content: "hi" }], reasoning_effort: 3 }, "chat"),
   ).toThrow("reasoning_effort");
-
-  expect(
-    FIELD_CONVERSION_POLICY.some(
-      (e) =>
-        e.field === "reasoning_effort" && e.action === "map" && e.protocols.includes("messages"),
-    ),
-  ).toBe(true);
 });
+
+test.each([
+  ["chat", { messages: [{ role: "user", content: "hi" }], reasoning_effort: "none" }],
+  ["responses", { input: "hi", reasoning: { effort: "none" } }],
+] as const)(
+  "symptom: %s writes none into Messages effort instead of disabling thinking",
+  (source, payload) => {
+    const output = encodeRequest(decodeRequest(payload, source), "messages", "claude-model");
+    expect(output.thinking).toEqual({ type: "disabled" });
+    expect(output.output_config).toBeUndefined();
+  },
+);
 
 test("Responses stateful continuation fields reject in both strict and compat conversion modes", () => {
   const statefulPayloads: Array<[string, Record<string, unknown>]> = [

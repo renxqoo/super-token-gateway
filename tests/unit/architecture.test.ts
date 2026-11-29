@@ -22,7 +22,7 @@ test("workspace dependencies remain strictly acyclic with zero legacy dual-track
     protocol: ["kernel", "contracts"],
     runtime: ["kernel", "contracts"],
     ledger: ["kernel"],
-    "plugin-engine": ["contracts", "ledger", "protocol"],
+    "plugin-engine": ["kernel", "contracts", "ledger", "protocol"],
   };
 
   for (const [name, imports] of Object.entries(allowed)) {
@@ -39,6 +39,9 @@ test("workspace dependencies remain strictly acyclic with zero legacy dual-track
         expect(source).not.toMatch(
           /(?:from\s*["'](?:node:|bun)|\b(?:fetch|setTimeout|setInterval|Bun|process)\b)/,
         );
+      }
+      if (name === "protocol" && !file.includes("__test__/")) {
+        expect(source, file).not.toMatch(/\b(?:gemini-\d|claude-(?:sonnet|opus|haiku)|gpt-\d)/i);
       }
     }
   }

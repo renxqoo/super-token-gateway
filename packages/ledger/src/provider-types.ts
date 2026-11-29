@@ -1,4 +1,4 @@
-import type { Operation } from "@gateway/kernel";
+import type { Operation, ProviderModelProfile } from "@gateway/kernel";
 
 export type WireDialect =
   "openai_chat" | "openai_responses" | "anthropic_messages" | "gemini" | "passthrough";
@@ -128,6 +128,7 @@ export type DeclarativeProviderConfig = {
   stream_field?: string | null;
   include_stream_usage_option?: boolean;
   request_transforms?: BodyTransformRule[];
+  model_profiles?: Record<string, ProviderModelProfile>;
   response_transforms?: ResponseTransformRule[];
   error_rules?: ErrorMatchRule[];
   error_diagnostics?: ProviderErrorDiagnostics;
@@ -145,6 +146,7 @@ export type WasmProviderConfig = {
   extra_headers?: Record<string, string>;
   error_diagnostics?: ProviderErrorDiagnostics;
   hooks: ("adapt_request" | "adapt_response" | "adapt_stream_event")[];
+  request_input?: "client";
   grants?: "extract_usage"[];
   fuel_budget?: number;
   max_memory_bytes?: number;
@@ -160,6 +162,7 @@ export type AdapterOverrides = {
   query_params?: Record<string, string>;
   path_override?: string;
   request_transforms?: BodyTransformRule[];
+  model_profile?: ProviderModelProfile;
   response_transforms?: ResponseTransformRule[];
   error_rules?: ErrorMatchRule[];
   error_diagnostics?: ProviderErrorDiagnostics;

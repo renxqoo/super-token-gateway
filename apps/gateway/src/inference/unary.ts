@@ -1,3 +1,4 @@
+import { isConversationalOperation } from "@gateway/plugin-engine";
 import { GatewayError, object } from "@gateway/contracts";
 import type { Usage } from "@gateway/kernel";
 import {
@@ -20,12 +21,7 @@ import {
 } from "@gateway/protocol";
 import { extractUpstreamTaskId } from "../async-tasks.ts";
 import { fastUuid } from "../proxy-state.ts";
-import {
-  extractResponseText,
-  isConversationalOperation,
-  mergeUsageWithAliases,
-  replaceResponseText,
-} from "../upstream.ts";
+import { extractResponseText, mergeUsageWithAliases, replaceResponseText } from "../upstream.ts";
 import {
   channelJsonHeaders,
   channelResponseHeaders,

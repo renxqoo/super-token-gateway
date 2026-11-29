@@ -55,4 +55,5 @@ export type InternalJsonRoute = <T>(
   role: InternalRole,
   schema: z.ZodType<T>,
   handle: (c: AdminContext, body: T) => ReturnType<Handler<AdminEnv>>,
+  restoreExact?: (body: T, parsed: unknown) => void,
 ) => void;

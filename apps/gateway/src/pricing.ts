@@ -29,7 +29,7 @@ import {
 import { resolvePinnedProviderPlugin } from "@gateway/plugin-engine";
 import { LruMap, type HydratedCandidate } from "./proxy-state.ts";
 import { MeteredRequestError, type MeteredRequestSignals } from "./request-metering.ts";
-import { upstreamProtocolFor } from "./upstream-payload.ts";
+import { upstreamProtocolFor } from "@gateway/plugin-engine";
 
 export type EffectiveCustomerPrice = {
   price: PriceVersionRecord;
@@ -267,7 +267,14 @@ function routeExtractsHostedTool(
     ...(route.adapter_overrides.usage_aliases ?? []),
   ];
   if (aliases.some((alias) => alias.target === toolDim)) return true;
-  const upstreamProto = upstreamProtocolFor(resolved, operation);
+  const upstreamProto = upstreamProtocolFor(
+    resolved,
+    operation,
+    route.upstream_model,
+    isStream,
+    route.adapter_overrides.path_override ?? channel.adapter_config.path_override,
+    { ...channel.adapter_config.query_params, ...route.adapter_overrides.query_params },
+  );
   const usageDialect = resolved.config.usage_dialect;
   if (upstreamProto === "responses" && usageDialect === "openai") return true;
   if (

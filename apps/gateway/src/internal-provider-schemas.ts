@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { operations } from "@gateway/kernel";
+import { upstreamParameterPolicySchema } from "@gateway/contracts";
+import { operations, protocols } from "@gateway/kernel";
 import { assertSafeEndpointTemplate, assertSafeFieldPath } from "@gateway/plugin-engine";
 
 export const providerNameSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{1,63}$/);
@@ -277,12 +278,70 @@ const providerErrorDiagnosticsSchema = z
   .strict()
   .refine((value) => value.code_path || value.code_header || value.request_id_header);
 
+const effortNameSchema = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/);
+const reasoningProfileSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("unsupported") }).strict(),
+  z
+    .object({
+      kind: z.literal("effort"),
+      values: z.array(effortNameSchema).max(32).optional(),
+      adaptive: z.boolean().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("level"),
+      values: z
+        .array(z.enum(["minimal", "low", "medium", "high", "xhigh"]))
+        .min(1)
+        .max(5),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("budget"),
+      minimum: z.number().int().min(1).max(2_147_483_647),
+      can_disable: z.boolean(),
+      budgets: z
+        .record(effortNameSchema, z.number().int().min(1).max(2_147_483_647))
+        .refine((values) => Object.keys(values).length <= 32 && !Object.hasOwn(values, "none"))
+        .optional(),
+    })
+    .strict()
+    .refine((profile) =>
+      Object.values(profile.budgets ?? {}).every((value) => value >= profile.minimum),
+    ),
+]);
+const modelProfileSchema = z
+  .object({
+    reasoning: reasoningProfileSchema.optional(),
+    parameters: z.partialRecord(z.enum(protocols), upstreamParameterPolicySchema).optional(),
+    conditional_parameters: z
+      .partialRecord(
+        z.enum(protocols),
+        z
+          .array(
+            z
+              .object({
+                path: safeFieldPathSchema,
+                values: z.array(z.string().min(1).max(200)).min(1).max(32),
+                policy: upstreamParameterPolicySchema,
+              })
+              .strict(),
+          )
+          .max(32),
+      )
+      .optional(),
+  })
+  .strict();
+
 export const adapterOverridesSchema = z
   .object({
     extra_headers: z.record(headerNameSchema, headerValueSchema).optional(),
     query_params: z.record(z.string().min(1).max(64), z.string().max(256)).optional(),
     path_override: safeEndpointPathSchema.optional(),
     request_transforms: z.array(bodyTransformRuleSchema).max(64).optional(),
+    model_profile: modelProfileSchema.optional(),
     response_transforms: z.array(responseTransformRuleSchema).max(64).optional(),
     error_rules: z.array(errorMatchRuleSchema).max(64).optional(),
     error_diagnostics: providerErrorDiagnosticsSchema.optional(),
@@ -355,6 +414,10 @@ export const declarativeProviderConfigSchema = z
     stream_field: safeFieldPathSchema.nullable().optional(),
     include_stream_usage_option: z.boolean().optional(),
     request_transforms: z.array(bodyTransformRuleSchema).max(64).optional(),
+    model_profiles: z
+      .record(z.string().regex(/^(?:\*|[A-Za-z0-9][A-Za-z0-9_./:@-]{0,199})$/), modelProfileSchema)
+      .refine((values) => Object.keys(values).length <= 128)
+      .optional(),
     response_transforms: z.array(responseTransformRuleSchema).max(64).optional(),
     error_rules: z.array(errorMatchRuleSchema).max(64).optional(),
     error_diagnostics: providerErrorDiagnosticsSchema.optional(),
@@ -373,6 +436,7 @@ export const wasmProviderConfigSchema = z
     auth: authSchemeSchema,
     extra_headers: z.record(headerNameSchema, headerValueSchema).optional(),
     error_diagnostics: providerErrorDiagnosticsSchema.optional(),
+    request_input: z.literal("client").optional(),
     hooks: z
       .array(z.enum(["adapt_request", "adapt_response", "adapt_stream_event"]))
       .min(1)
@@ -390,4 +454,8 @@ export const wasmProviderConfigSchema = z
       .optional(),
     failure_policy: z.literal("FAIL_CLOSED").optional(),
   })
-  .strict();
+  .strict()
+  .refine((config) => config.request_input !== "client" || config.base_dialect !== "passthrough", {
+    path: ["request_input"],
+    message: "A client request input requires a declared upstream dialect",
+  });

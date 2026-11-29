@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import {
-  FIELD_CONVERSION_POLICY,
   SSEParser,
   StreamTranslator,
   decodeRequest,
@@ -383,14 +382,7 @@ test("cross-protocol reasoning parts convert cleanly in responses and streams wi
   expect(JSON.stringify(encodedAnthropicUnsigned)).not.toContain("private thought");
 });
 
-test("field conversion policy table supports compat drop_hint, bidirectional parallel_tool_calls mapping, and strict reject", () => {
-  expect(
-    FIELD_CONVERSION_POLICY.some((e) => e.field === "cache_control" && e.action === "drop_hint"),
-  ).toBe(true);
-  expect(FIELD_CONVERSION_POLICY.some((e) => e.field === "logprobs" && e.action === "reject")).toBe(
-    true,
-  );
-
+test("compat reports dropped cache hints and preserves parallel tool choices while strict rejects cache hints", () => {
   const dropped: string[] = [];
   const compatReq = decodeRequest(
     {

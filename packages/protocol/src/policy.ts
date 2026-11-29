@@ -1,7 +1,7 @@
 import { numberLiteral } from "./json.ts";
 import { GatewayError } from "@gateway/contracts";
 import { normalizedNumber } from "@gateway/kernel";
-import type { RequestPolicy } from "@gateway/contracts";
+import type { ConditionalParameterPolicy, ParameterPolicy } from "@gateway/kernel";
 
 function* valuesAt(
   value: unknown,
@@ -45,7 +45,7 @@ export function compareExactNumber(literal: string, bound: number): number {
 
 export function validateRequestPolicy(
   body: Record<string, unknown>,
-  policy: RequestPolicy = {},
+  policy: ParameterPolicy = {},
 ): void {
   const fail = (field: string): never => {
     throw new GatewayError(
@@ -67,4 +67,21 @@ export function validateRequestPolicy(
         (range.maximum !== undefined && compareExactNumber(literal!, range.maximum) > 0)
       )
         fail(path);
+  for (const [path, accepted] of Object.entries(policy.parameter_values ?? {}))
+    for (const { value } of valuesAt(body, path.split(".")))
+      if (typeof value !== "string" || !accepted.includes(value)) fail(path);
+}
+
+export function validateConditionalParameters(
+  body: Record<string, unknown>,
+  rules: readonly ConditionalParameterPolicy[],
+): void {
+  for (const rule of rules) {
+    for (const { value } of valuesAt(body, rule.path.split("."))) {
+      if (typeof value === "string" && rule.values.includes(value)) {
+        validateRequestPolicy(body, rule.policy);
+        break;
+      }
+    }
+  }
 }

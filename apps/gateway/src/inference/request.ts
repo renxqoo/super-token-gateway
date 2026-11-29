@@ -1,11 +1,14 @@
-import { GatewayError, object, optionalObject } from "@gateway/contracts";
+import { GatewayError, object } from "@gateway/contracts";
 import type { Operation } from "@gateway/kernel";
-import type { ModelRecord } from "@gateway/ledger";
 import { copyExact, numberLiteral, parseClientJson, requestCharacters } from "@gateway/protocol";
 import { declaredRequestSize } from "../public-ingress.ts";
 import { ProxyRuntimeState } from "../proxy-state.ts";
 import type { TraceContext } from "../observability.ts";
-import { inspectMeteredRequestSignals, validateMeteredRequest } from "../request-metering.ts";
+import {
+  inspectMeteredRequestSignals,
+  resolveOutputBound,
+  validateMeteredRequest,
+} from "../request-metering.ts";
 import { snapshotSupportsHostedTools, snapshotSupportsServiceTier } from "../pricing.ts";
 import { isMultipartOperation } from "../upstream-payload.ts";
 import type {
@@ -20,117 +23,6 @@ import { parseMultipartFormData } from "./multipart.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { InferenceResources } from "./resources.ts";
 import { resolveInferenceRoutingPolicy } from "./routing-policy.ts";
-
-function validatePositiveOutputBound(
-  parent: Record<string, unknown>,
-  key: string,
-  field: string,
-): number {
-  const raw = parent[key];
-  if (
-    typeof raw !== "number" ||
-    !Number.isSafeInteger(raw) ||
-    raw <= 0 ||
-    numberLiteral(parent, key) !== undefined
-  ) {
-    throw new GatewayError(400, "invalid_request", `${field} must be a positive integer`);
-  }
-  return raw;
-}
-
-function resolveOutputBound(
-  body: Record<string, unknown>,
-  operation: Operation,
-  model: ModelRecord,
-): number {
-  const genCamel = optionalObject(body.generationConfig);
-  const genSnake = optionalObject(body.generation_config);
-  const candidates: [string, Record<string, unknown>, string, unknown][] = [
-    ["max_completion_tokens", body, "max_completion_tokens", body.max_completion_tokens],
-    ["max_tokens", body, "max_tokens", body.max_tokens],
-    ["max_output_tokens", body, "max_output_tokens", body.max_output_tokens],
-    ["generationConfig.maxOutputTokens", genCamel, "maxOutputTokens", genCamel.maxOutputTokens],
-    [
-      "generationConfig.max_output_tokens",
-      genCamel,
-      "max_output_tokens",
-      genCamel.max_output_tokens,
-    ],
-    ["generation_config.maxOutputTokens", genSnake, "maxOutputTokens", genSnake.maxOutputTokens],
-    [
-      "generation_config.max_output_tokens",
-      genSnake,
-      "max_output_tokens",
-      genSnake.max_output_tokens,
-    ],
-  ].filter(([, , , value]) => value !== undefined && value !== null) as [
-    string,
-    Record<string, unknown>,
-    string,
-    unknown,
-  ][];
-
-  if (
-    operation !== "chat" &&
-    operation !== "completions" &&
-    operation !== "responses" &&
-    operation !== "messages" &&
-    operation !== "gemini"
-  ) {
-    return model.max_output_tokens;
-  }
-
-  const allowedByOp: Record<
-    "chat" | "completions" | "responses" | "messages" | "gemini",
-    ReadonlySet<string>
-  > = {
-    chat: new Set(["max_completion_tokens", "max_tokens"]),
-    completions: new Set(["max_tokens"]),
-    responses: new Set(["max_output_tokens"]),
-    messages: new Set(["max_tokens"]),
-    gemini: new Set([
-      "generationConfig.maxOutputTokens",
-      "generationConfig.max_output_tokens",
-      "generation_config.maxOutputTokens",
-      "generation_config.max_output_tokens",
-    ]),
-  };
-  if (
-    operation === "gemini" &&
-    body.generationConfig !== undefined &&
-    body.generationConfig !== null &&
-    body.generation_config !== undefined &&
-    body.generation_config !== null
-  ) {
-    throw new GatewayError(
-      400,
-      "invalid_request",
-      "Cannot specify both generationConfig and generation_config",
-    );
-  }
-  const allowed = allowedByOp[operation];
-  for (const [field] of candidates) {
-    if (!allowed.has(field)) {
-      throw new GatewayError(
-        400,
-        "invalid_request",
-        `Output token bound field ${field} is not valid for ${operation}`,
-      );
-    }
-  }
-  if (candidates.length > 1) {
-    throw new GatewayError(
-      400,
-      "invalid_request",
-      `Multiple output token bound fields specified: ${candidates.map(([f]) => f).join(", ")}`,
-    );
-  }
-  if (candidates.length === 1) {
-    const [field, parent, key] = candidates[0]!;
-    return Math.min(validatePositiveOutputBound(parent, key, field), model.max_output_tokens);
-  }
-  return model.max_output_tokens;
-}
 
 function validateImageRequestCount(
   body: Record<string, unknown>,
@@ -336,7 +228,7 @@ export async function admitInferenceRequest(
     }
     const routing = resolveInferenceRoutingPolicy(model, operation);
     telemetry.beginResponseTracking(isStream, routing.ordering?.first_content_target_ms);
-    const outputBound = resolveOutputBound(clientBody, operation, model);
+    const outputBound = resolveOutputBound(clientBody, operation, model.max_output_tokens);
 
     const initialChars = isMultipartOp ? undefined : requestCharacters(operation, clientBody);
     const estimatedTokens = Math.max(

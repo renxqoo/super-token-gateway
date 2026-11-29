@@ -1,0 +1,433 @@
+import { GatewayError, optionalObject, type RequestPolicy } from "@gateway/contracts";
+import type { Operation, Protocol, ProviderModelProfile, ReasoningProfile } from "@gateway/kernel";
+import type { AdapterOverrides, DeclarativeProviderConfig } from "@gateway/ledger";
+import {
+  clearExactProperty,
+  copyExact,
+  decodeGeminiThinking,
+  decodeRequest,
+  encodeRequest,
+  numberLiteral,
+  readGeminiGenerationConfig,
+  validateConditionalParameters,
+  validateRequestPolicy,
+  type ConversionMode,
+  type EncodeRequestOptions,
+} from "@gateway/protocol";
+import {
+  applyBodyTransforms,
+  mergeAdapterOverrides,
+  renderEndpointUrl,
+  resolveEndpointPath,
+  type ResolvedProvider,
+} from "./executor.ts";
+import { resolveModelProfile } from "./model-profiles.ts";
+
+export function isConversationalOperation(op: Operation): op is Protocol {
+  return op === "chat" || op === "responses" || op === "messages" || op === "gemini";
+}
+
+function endpointPathname(path: string | undefined): string | undefined {
+  return path === undefined ? undefined : new URL(path, "https://provider.invalid").pathname;
+}
+
+export function upstreamProtocolFor(
+  resolved: ResolvedProvider,
+  clientOp: Operation,
+  upstreamModel: string,
+  isStream = false,
+  pathOverride?: string,
+  extraQuery?: Record<string, string>,
+): Protocol | null {
+  if (!isConversationalOperation(clientOp)) return null;
+  const dialect = resolved.config.base_dialect;
+  if (dialect === "anthropic_messages") return "messages";
+  if (dialect === "gemini") return "gemini";
+  if (dialect === "openai_chat" || dialect === "openai_responses") {
+    if (resolved.kind === "DECLARATIVE") {
+      const { endpoints } = resolved.config;
+      const path = endpointPathname(
+        resolveEndpointPath(endpoints[clientOp] ?? endpoints.default, {
+          operation: clientOp,
+          upstreamModel,
+          isStream,
+          pathOverride,
+        }),
+      );
+      if (path && /\/responses\/?$/.test(path)) return "responses";
+      if (path && /(?:\/chat\/completions|\/chatcompletion_v2)\/?$/.test(path)) return "chat";
+      if (dialect === "openai_chat" && clientOp === "responses" && endpoints.responses) {
+        const chatEndpoint = endpoints.chat ?? endpoints.default;
+        if (chatEndpoint) {
+          const address = (operation: "chat" | "responses", streaming: boolean) => {
+            const url = renderEndpointUrl({
+              baseUrl: "https://provider.invalid",
+              config: resolved.config,
+              operation,
+              upstreamModel,
+              isStream: streaming,
+              ...(operation === "responses" && pathOverride !== undefined ? { pathOverride } : {}),
+              ...(extraQuery ? { extraQuery } : {}),
+            });
+            url.searchParams.sort();
+            return url.pathname + url.search;
+          };
+          const responses = address("responses", isStream);
+          for (const streaming of [false, true]) {
+            try {
+              if (responses === address("chat", streaming)) return "chat";
+            } catch {
+              continue;
+            }
+          }
+        }
+        return "responses";
+      }
+    }
+    return dialect === "openai_responses" ? "responses" : "chat";
+  }
+  return null;
+}
+
+export type MergedProviderOverrides = ReturnType<typeof mergeAdapterOverrides> & {
+  modelProfile?: ProviderModelProfile;
+};
+
+export function mergeOverridesForResolved(
+  resolved: ResolvedProvider,
+  upstreamModel: string,
+  channelConfig?: AdapterOverrides,
+  routeOverrides?: AdapterOverrides,
+): MergedProviderOverrides {
+  const base: DeclarativeProviderConfig =
+    resolved.kind === "DECLARATIVE"
+      ? resolved.config
+      : {
+          base_dialect: resolved.config.base_dialect,
+          usage_dialect: resolved.config.usage_dialect,
+          auth: resolved.config.auth,
+          endpoints: {},
+          ...(resolved.config.extra_headers
+            ? { extra_headers: resolved.config.extra_headers }
+            : {}),
+          ...(resolved.config.error_diagnostics
+            ? { error_diagnostics: resolved.config.error_diagnostics }
+            : {}),
+        };
+  const merged: MergedProviderOverrides = mergeAdapterOverrides(
+    base,
+    channelConfig,
+    routeOverrides,
+  );
+  const modelProfile = resolveModelProfile(resolved, upstreamModel, channelConfig, routeOverrides);
+  if (modelProfile !== undefined) merged.modelProfile = modelProfile;
+  return merged;
+}
+
+function usesClientRequestInput(resolved: ResolvedProvider): boolean {
+  return (
+    resolved.kind === "WASM" &&
+    resolved.config.request_input === "client" &&
+    resolved.config.base_dialect !== "passthrough"
+  );
+}
+
+function capCompletionOutput(body: Record<string, unknown>, bound: number): void {
+  const requested = body.max_tokens;
+  body.max_tokens =
+    typeof requested === "number" && Number.isSafeInteger(requested) && requested > 0
+      ? Math.min(requested, bound)
+      : bound;
+  clearExactProperty(body, "max_tokens");
+}
+
+export function validateProviderPayload(
+  body: Record<string, unknown>,
+  protocol: Protocol | null,
+  profile?: ProviderModelProfile,
+  routePolicies?: RequestPolicy["upstream"],
+): void {
+  if (!protocol) return;
+  const routePolicy = routePolicies?.[protocol];
+  if (routePolicy) validateRequestPolicy(body, routePolicy);
+  const policy = profile?.parameters?.[protocol];
+  if (policy) validateRequestPolicy(body, policy);
+  const conditional = profile?.conditional_parameters?.[protocol];
+  if (conditional) validateConditionalParameters(body, conditional);
+  if (protocol === "gemini") {
+    const generation = readGeminiGenerationConfig(body, rejectGeminiField);
+    const thinking = decodeGeminiThinking(generation, rejectGeminiField);
+    const maximum = generation.maxOutputTokens ?? generation.max_output_tokens;
+    const budget = thinking?.thinkingBudget;
+    if (profile?.reasoning)
+      validateGeminiReasoning(thinking?.thinkingLevel, budget, profile.reasoning);
+    if (
+      typeof maximum === "number" &&
+      typeof budget === "number" &&
+      budget > 0 &&
+      budget >= maximum
+    ) {
+      throw new GatewayError(
+        422,
+        "conversion_loss",
+        "Gemini thinkingBudget must leave room within the output token limit",
+      );
+    }
+    return;
+  }
+  if (profile?.reasoning) validateWireEffort(body, protocol, profile.reasoning);
+  if (protocol === "messages" && body.thinking) {
+    const budget = optionalObject(body.thinking).budget_tokens;
+    if (
+      typeof body.max_tokens === "number" &&
+      typeof budget === "number" &&
+      budget > 0 &&
+      budget >= body.max_tokens
+    ) {
+      throw new GatewayError(
+        422,
+        "conversion_loss",
+        "Messages thinking.budget_tokens must leave room within the output token limit",
+      );
+    }
+  }
+}
+
+function rejectGeminiField(field: string): never {
+  throw new GatewayError(422, "unsupported_capability", `Invalid Gemini request field ${field}`);
+}
+
+function validateGeminiReasoning(
+  level: string | undefined,
+  budget: number | undefined,
+  profile: ReasoningProfile,
+): void {
+  if (
+    profile.kind === "level" &&
+    level !== undefined &&
+    !profile.values.includes(level.toLowerCase())
+  ) {
+    throw new GatewayError(
+      422,
+      "unsupported_capability",
+      "Target model cannot accept thinkingLevel",
+    );
+  }
+  if (
+    profile.kind === "budget" &&
+    (level !== undefined ||
+      (budget !== undefined &&
+        ((budget === 0 && !profile.can_disable) || (budget > 0 && budget < profile.minimum))))
+  ) {
+    throw new GatewayError(
+      422,
+      "unsupported_capability",
+      "Target model cannot accept the requested Gemini thinking parameters",
+    );
+  }
+  if (profile.kind === "unsupported" && (level !== undefined || budget !== undefined)) {
+    throw new GatewayError(
+      422,
+      "unsupported_capability",
+      "Target model does not support Gemini thinking parameters",
+    );
+  }
+}
+
+function validateWireEffort(
+  body: Record<string, unknown>,
+  protocol: Exclude<Protocol, "gemini">,
+  profile: ReasoningProfile,
+): void {
+  const effort =
+    protocol === "chat"
+      ? body.reasoning_effort
+      : protocol === "responses"
+        ? optionalObject(body.reasoning).effort
+        : optionalObject(body.output_config).effort;
+  const thinking = protocol === "messages" ? optionalObject(body.thinking) : undefined;
+  const mode = thinking?.type;
+  const budget = thinking?.budget_tokens;
+  const values = profile.kind === "effort" ? profile.values : undefined;
+  if (
+    (effort !== undefined &&
+      effort !== null &&
+      (profile.kind === "unsupported" ||
+        profile.kind === "budget" ||
+        (protocol === "messages" && effort === "none") ||
+        (values && (typeof effort !== "string" || !values.includes(effort))))) ||
+    (mode === "disabled" &&
+      ((values && !values.includes("none")) ||
+        (profile.kind === "budget" && !profile.can_disable))) ||
+    (profile.kind === "unsupported" && (mode === "adaptive" || mode === "enabled")) ||
+    (profile.kind === "budget" &&
+      (mode === "adaptive" ||
+        (mode === "enabled" &&
+          (typeof budget !== "number" ||
+            !Number.isSafeInteger(budget) ||
+            budget < profile.minimum ||
+            numberLiteral(thinking!, "budget_tokens") !== undefined))))
+  ) {
+    throw new GatewayError(
+      422,
+      "unsupported_capability",
+      "Target model cannot accept the requested reasoning controls",
+    );
+  }
+}
+
+export function capKnownOutput(
+  body: Record<string, unknown>,
+  protocol: Protocol,
+  bound: number,
+): void {
+  const cap = (value: unknown) =>
+    typeof value === "number" && Number.isSafeInteger(value) && value > 0
+      ? Math.min(value, bound)
+      : bound;
+  if (protocol === "chat") {
+    const name =
+      "max_tokens" in body && !("max_completion_tokens" in body)
+        ? "max_tokens"
+        : "max_completion_tokens";
+    body[name] = cap(body[name]);
+    clearExactProperty(body, name);
+    if (name === "max_completion_tokens") delete body.max_tokens;
+  } else if (protocol === "responses") {
+    body.max_output_tokens = cap(body.max_output_tokens);
+    clearExactProperty(body, "max_output_tokens");
+  } else if (protocol === "messages") {
+    body.max_tokens = cap(body.max_tokens);
+    clearExactProperty(body, "max_tokens");
+  } else {
+    const config = readGeminiGenerationConfig(body, rejectGeminiField);
+    const usesSnake = config === body.generation_config;
+    const configKey = usesSnake ? "generation_config" : "generationConfig";
+    const fieldKey =
+      usesSnake || ("max_output_tokens" in config && !("maxOutputTokens" in config))
+        ? "max_output_tokens"
+        : "maxOutputTokens";
+    const otherFieldKey =
+      fieldKey === "max_output_tokens" ? "maxOutputTokens" : "max_output_tokens";
+    const nextConfig: Record<string, unknown> = {
+      ...config,
+      [fieldKey]: cap(config[fieldKey] ?? config[otherFieldKey]),
+    };
+    delete nextConfig[otherFieldKey];
+    body[configKey] = copyExact(config, nextConfig);
+    delete body[usesSnake ? "generationConfig" : "generation_config"];
+    clearExactProperty(body[configKey] as object, fieldKey);
+  }
+}
+
+export function prepareProviderPayload(options: {
+  resolved: ResolvedProvider;
+  merged: MergedProviderOverrides;
+  operation: Operation;
+  upstreamProtocol: Protocol | null;
+  upstreamModel: string;
+  clientBody: Record<string, unknown>;
+  isStream: boolean;
+  outputBound?: number;
+  conversionMode?: ConversionMode;
+  canMutateClientBody?: boolean;
+  onFieldDropped?: (source: Protocol, target: Protocol, field: string) => void;
+  onFieldRejected?: (source: Protocol, target: Protocol, field: string) => void;
+}): { payload: Record<string, unknown>; droppedFields: string[] } {
+  const { resolved, merged, operation, upstreamProtocol, upstreamModel, clientBody, isStream } =
+    options;
+  const droppedFields: string[] = [];
+  let payload: Record<string, unknown>;
+  const clientWire = usesClientRequestInput(resolved);
+  if (!clientWire && isConversationalOperation(operation) && upstreamProtocol) {
+    if (operation === upstreamProtocol) {
+      payload = options.canMutateClientBody ? clientBody : copyExact(clientBody, { ...clientBody });
+    } else {
+      const conversion: EncodeRequestOptions = {
+        mode: options.conversionMode ?? "strict",
+        droppedFields,
+      };
+      const { onFieldDropped, onFieldRejected, outputBound } = options;
+      if (onFieldDropped)
+        conversion.onFieldDropped = (field) => onFieldDropped(operation, upstreamProtocol, field);
+      if (onFieldRejected)
+        conversion.onFieldRejected = (field) => onFieldRejected(operation, upstreamProtocol, field);
+      if (merged.modelProfile?.reasoning)
+        conversion.reasoningProfile = merged.modelProfile.reasoning;
+      if (outputBound !== undefined) conversion.defaultMaxTokens = outputBound;
+      const normalized = decodeRequest(clientBody, operation, conversion);
+      normalized.stream = isStream;
+      payload = encodeRequest(normalized, upstreamProtocol, upstreamModel, conversion);
+    }
+  } else {
+    payload = options.canMutateClientBody ? clientBody : copyExact(clientBody, { ...clientBody });
+  }
+
+  const hasTransforms = merged.request_transforms.length > 0;
+  const protocol = upstreamProtocol ?? (isConversationalOperation(operation) ? operation : null);
+  if (
+    !clientWire &&
+    options.outputBound !== undefined &&
+    protocol &&
+    (hasTransforms || !upstreamProtocol)
+  ) {
+    capKnownOutput(payload, protocol, options.outputBound);
+  }
+  if (resolved.kind === "DECLARATIVE") {
+    const cfg = resolved.config;
+    if (cfg.model_field === null) {
+      delete payload.model;
+    } else {
+      const modelField = cfg.model_field ?? "model";
+      payload[modelField] = upstreamModel;
+      if (modelField !== "model") delete payload.model;
+    }
+    if (cfg.stream_field === null) {
+      delete payload.stream;
+    } else if (typeof cfg.stream_field === "string" && cfg.stream_field !== "stream") {
+      payload[cfg.stream_field] = isStream;
+      delete payload.stream;
+    }
+    if (cfg.include_stream_usage_option && isStream && upstreamProtocol === "chat") {
+      payload.stream_options = {
+        ...optionalObject(payload.stream_options),
+        include_usage: true,
+      };
+    }
+    if (hasTransforms) {
+      payload = applyBodyTransforms(payload, merged.request_transforms);
+    }
+  } else if (!clientWire && hasTransforms) {
+    payload = applyBodyTransforms(payload, merged.request_transforms);
+  }
+
+  if (!clientWire && options.outputBound !== undefined && upstreamProtocol) {
+    capKnownOutput(payload, upstreamProtocol, options.outputBound);
+  }
+  if (!clientWire && options.outputBound !== undefined && operation === "completions") {
+    capCompletionOutput(payload, options.outputBound);
+  }
+  return { payload, droppedFields };
+}
+
+export function prepareWasmProviderPayload(
+  resolved: ResolvedProvider,
+  merged: MergedProviderOverrides,
+  body: Record<string, unknown>,
+  operation: Operation,
+  protocol: Protocol | null,
+  outputBound?: number,
+): Record<string, unknown> {
+  const payload = usesClientRequestInput(resolved)
+    ? applyBodyTransforms(body, merged.request_transforms)
+    : body;
+  if (outputBound !== undefined && protocol) capKnownOutput(payload, protocol, outputBound);
+  if (
+    outputBound !== undefined &&
+    operation === "completions" &&
+    resolved.config.base_dialect !== "passthrough"
+  ) {
+    capCompletionOutput(payload, outputBound);
+  }
+  return payload;
+}

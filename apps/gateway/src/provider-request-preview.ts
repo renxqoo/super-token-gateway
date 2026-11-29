@@ -1,4 +1,4 @@
-import { GatewayError } from "@gateway/contracts";
+import { GatewayError, type RequestPolicy } from "@gateway/contracts";
 import type { Operation, Usage } from "@gateway/kernel";
 import type { AdapterOverrides, AuthSchemeConfig, ConfigSnapshot } from "@gateway/ledger";
 import {
@@ -12,21 +12,28 @@ import {
   type MatchedProviderError,
   type ResolvedProvider,
   type WasmRuntimeExecutor,
+  isConversationalOperation,
+  mergeOverridesForResolved,
+  prepareProviderPayload,
+  prepareWasmProviderPayload,
+  upstreamProtocolFor,
+  validateProviderPayload,
 } from "@gateway/plugin-engine";
 import {
+  copyExact,
   decodeResponse,
   encodeResponse,
   extractUsage,
+  trackExactChild,
+  validateRequestPolicy,
   validateUsageObject,
 } from "@gateway/protocol";
+import { joinBase, mergeUsageWithAliases } from "./upstream-payload.ts";
 import {
-  mergeOverridesForResolved,
-  upstreamProtocolFor,
-  buildPreparedPayload,
-  isConversationalOperation,
-  joinBase,
-  mergeUsageWithAliases,
-} from "./upstream-payload.ts";
+  inspectMeteredRequestSignals,
+  resolveOutputBound,
+  validateMeteredRequest,
+} from "./request-metering.ts";
 
 function applyRedactedAuthPreview(auth: AuthSchemeConfig, url: URL, headers: Headers): void {
   switch (auth.scheme) {
@@ -69,6 +76,8 @@ export async function previewProviderRequest(options: {
   clientBody: Record<string, unknown>;
   channelAdapterConfig?: AdapterOverrides;
   routeAdapterOverrides?: AdapterOverrides;
+  outputBound?: number;
+  requestPolicy?: RequestPolicy;
   mockUpstreamResponse?: {
     status: number;
     headers?: Record<string, string> | undefined;
@@ -113,10 +122,32 @@ export async function previewProviderRequest(options: {
   }
   const merged = mergeOverridesForResolved(
     resolved,
+    options.upstreamModel,
     options.channelAdapterConfig,
     options.routeAdapterOverrides,
   );
-  const upstreamProtocol = upstreamProtocolFor(resolved, options.operation);
+  const upstreamProtocol = upstreamProtocolFor(
+    resolved,
+    options.operation,
+    options.upstreamModel,
+    options.stream,
+    merged.path_override,
+    merged.query_params,
+  );
+  const operation = options.operation;
+  const clientBody =
+    isConversationalOperation(operation) &&
+    operation !== "gemini" &&
+    (options.stream || Object.hasOwn(options.clientBody, "stream"))
+      ? copyExact(options.clientBody, { ...options.clientBody, stream: options.stream })
+      : options.clientBody;
+  validateMeteredRequest(clientBody, operation, {
+    allowPricedServiceTier: true,
+    allowPricedHostedTools: true,
+  });
+  const bound = resolveOutputBound(clientBody, operation, options.outputBound ?? Infinity);
+  const outputBound = options.outputBound === undefined ? undefined : bound;
+  if (options.requestPolicy) validateRequestPolicy(clientBody, options.requestPolicy);
   const isBedrockStream =
     options.stream && resolved.config.stream_framing === "bedrock_eventstream";
 
@@ -128,14 +159,16 @@ export async function previewProviderRequest(options: {
     headers.set(k, v);
   }
 
-  const { payload } = buildPreparedPayload({
+  const { payload } = prepareProviderPayload({
     resolved,
     merged,
     operation: options.operation,
     upstreamProtocol,
     upstreamModel: options.upstreamModel,
-    clientBody: options.clientBody,
+    clientBody,
     isStream: options.stream,
+    conversionMode: options.requestPolicy?.conversion_mode ?? "strict",
+    ...(outputBound !== undefined ? { outputBound } : {}),
   });
 
   let url: URL;
@@ -176,9 +209,29 @@ export async function previewProviderRequest(options: {
     for (const [k, v] of Object.entries(wasmOut.headers ?? {})) {
       headers.set(k, v);
     }
-    finalBody = wasmOut.body;
+    finalBody = prepareWasmProviderPayload(
+      resolved,
+      merged,
+      wasmOut.body,
+      options.operation,
+      upstreamProtocol,
+      outputBound,
+    );
   }
 
+  validateProviderPayload(
+    finalBody,
+    upstreamProtocol,
+    merged.modelProfile,
+    options.requestPolicy?.upstream,
+  );
+  if (resolved.kind !== "WASM" || resolved.config.base_dialect !== "passthrough") {
+    const signals = inspectMeteredRequestSignals(clientBody, operation);
+    validateMeteredRequest(finalBody, upstreamProtocol ?? options.operation, {
+      ...(signals.serviceTier ? { requiredServiceTier: signals.serviceTier } : {}),
+      allowedHostedTools: signals.hostedTools,
+    });
+  }
   applyRedactedAuthPreview(resolved.config.auth, url, headers);
   const plainHeaders: Record<string, string> = {};
   headers.forEach((v, k) => {
@@ -220,6 +273,7 @@ export async function previewProviderRequest(options: {
       body: finalBody,
     },
   };
+  trackExactChild(result, finalBody);
 
   if (options.mockUpstreamResponse) {
     const mockResp = options.mockUpstreamResponse;
@@ -303,5 +357,6 @@ export async function previewProviderRequest(options: {
     }
   }
 
+  if (result.decoded_response?.body) trackExactChild(result, result.decoded_response.body);
   return result;
 }

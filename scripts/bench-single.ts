@@ -38,6 +38,10 @@ const upstreamTls =
   process.env.BENCH_UPSTREAM_TLS === "1" || process.env.BENCH_UPSTREAM_TLS === "true";
 const useFastClient = process.env.BENCH_FAST_CLIENT !== "0";
 const billingAccountCount = Number(process.env.BENCH_BILLING_ACCOUNTS ?? 32);
+const upstreamProvider = process.env.BENCH_UPSTREAM_PROVIDER ?? "openai";
+if (!["openai", "anthropic", "gemini"].includes(upstreamProvider)) {
+  throw new Error("BENCH_UPSTREAM_PROVIDER must be openai, anthropic, or gemini");
+}
 
 async function findFreePort(): Promise<number> {
   return new Promise((resolvePort, rejectPort) => {
@@ -263,8 +267,8 @@ try {
   const ch1 = await callInternal("PUT", "/internal/v1/channels", {
     account_id: acc.id,
     name: "bsingle-ch-1",
-    kind: "openai",
-    base_url: `${mockScheme}://${mockHost}:${mockPort1}/openai`,
+    kind: upstreamProvider,
+    base_url: `${mockScheme}://${mockHost}:${mockPort1}/${upstreamProvider}`,
     api_key: "sk-bsingle-1",
     rpm: 10_000_000,
     concurrency: Math.max(10_000, maxInFlight),
@@ -272,8 +276,8 @@ try {
   const ch2 = await callInternal("PUT", "/internal/v1/channels", {
     account_id: acc.id,
     name: "bsingle-ch-2",
-    kind: "openai",
-    base_url: `${mockScheme}://${mockHost}:${mockPort2}/openai`,
+    kind: upstreamProvider,
+    base_url: `${mockScheme}://${mockHost}:${mockPort2}/${upstreamProvider}`,
     api_key: "sk-bsingle-2",
     rpm: 10_000_000,
     concurrency: Math.max(10_000, maxInFlight),

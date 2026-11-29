@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { requestPolicySchema } from "@gateway/contracts";
 import {
   headerNameSchema,
   headerValueSchema,
@@ -152,6 +153,8 @@ export const previewProviderSchema = z
     client_body: z.record(z.string(), z.unknown()),
     channel_adapter_config: adapterOverridesSchema.optional(),
     adapter_overrides: adapterOverridesSchema.optional(),
+    output_bound: z.number().int().positive().optional(),
+    request_policy: requestPolicySchema.optional(),
     mock_upstream_response: z
       .object({
         status: z.number().int().min(100).max(599).default(200),

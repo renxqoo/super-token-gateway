@@ -26,6 +26,117 @@ const standardGeminiServiceTiers = new Set([
   "default",
 ]);
 
+const outputBoundFields: Record<
+  "chat" | "completions" | "responses" | "messages" | "gemini",
+  ReadonlySet<string>
+> = {
+  chat: new Set(["max_completion_tokens", "max_tokens"]),
+  completions: new Set(["max_tokens"]),
+  responses: new Set(["max_output_tokens"]),
+  messages: new Set(["max_tokens"]),
+  gemini: new Set([
+    "generationConfig.maxOutputTokens",
+    "generationConfig.max_output_tokens",
+    "generation_config.maxOutputTokens",
+    "generation_config.max_output_tokens",
+  ]),
+};
+
+const outputBoundCandidates = [
+  ["max_completion_tokens", "max_completion_tokens", "body"],
+  ["max_tokens", "max_tokens", "body"],
+  ["max_output_tokens", "max_output_tokens", "body"],
+  ["generationConfig.maxOutputTokens", "maxOutputTokens", "generationConfig"],
+  ["generationConfig.max_output_tokens", "max_output_tokens", "generationConfig"],
+  ["generation_config.maxOutputTokens", "maxOutputTokens", "generation_config"],
+  ["generation_config.max_output_tokens", "max_output_tokens", "generation_config"],
+] as const;
+
+function validatePositiveOutputBound(
+  parent: Record<string, unknown>,
+  key: string,
+  field: string,
+): number {
+  const raw = parent[key];
+  if (
+    typeof raw !== "number" ||
+    !Number.isSafeInteger(raw) ||
+    raw <= 0 ||
+    numberLiteral(parent, key) !== undefined
+  ) {
+    throw new GatewayError(400, "invalid_request", `${field} must be a positive integer`);
+  }
+  return raw;
+}
+
+export function resolveOutputBound(
+  body: Record<string, unknown>,
+  operation: Operation,
+  modelOutputLimit: number,
+): number {
+  if (
+    operation !== "chat" &&
+    operation !== "completions" &&
+    operation !== "responses" &&
+    operation !== "messages" &&
+    operation !== "gemini"
+  ) {
+    return modelOutputLimit;
+  }
+
+  if (
+    operation === "gemini" &&
+    hasValue(body.generationConfig) &&
+    hasValue(body.generation_config)
+  ) {
+    throw new GatewayError(
+      400,
+      "invalid_request",
+      "Cannot specify both generationConfig and generation_config",
+    );
+  }
+  const containers = {
+    body,
+    generationConfig: hasValue(body.generationConfig)
+      ? optionalObject(body.generationConfig)
+      : undefined,
+    generation_config: hasValue(body.generation_config)
+      ? optionalObject(body.generation_config)
+      : undefined,
+  };
+  const allowed = outputBoundFields[operation];
+  let selected: (typeof outputBoundCandidates)[number] | undefined;
+  let duplicateFields: string[] | undefined;
+  for (const candidate of outputBoundCandidates) {
+    const [field, key, container] = candidate;
+    if (!hasValue(containers[container]?.[key])) continue;
+    if (!allowed.has(field)) {
+      throw new GatewayError(
+        400,
+        "invalid_request",
+        `Output token bound field ${field} is not valid for ${operation}`,
+      );
+    }
+    if (selected) (duplicateFields ??= [selected[0]]).push(field);
+    else selected = candidate;
+  }
+  if (duplicateFields) {
+    throw new GatewayError(
+      400,
+      "invalid_request",
+      `Multiple output token bound fields specified: ${duplicateFields.join(", ")}`,
+    );
+  }
+  if (selected) {
+    const [field, key, container] = selected;
+    return Math.min(
+      validatePositiveOutputBound(containers[container]!, key, field),
+      modelOutputLimit,
+    );
+  }
+  return modelOutputLimit;
+}
+
 function classifyHostedTool(
   value: unknown,
   operation: Operation,
@@ -94,7 +205,7 @@ export type MeteredRequestSignals = {
 export type MeteredValidationOptions = {
   allowPricedServiceTier?: boolean;
   allowPricedHostedTools?: boolean;
-  allowedServiceTiers?: ReadonlySet<string>;
+  requiredServiceTier?: string;
   allowedHostedTools?: ReadonlySet<HostedToolDimension>;
 };
 
@@ -108,21 +219,25 @@ export function inspectMeteredRequestSignals(
     operation === "gemini" ? [body.service_tier, body.serviceTier] : [body.service_tier];
   let serviceTier: string | undefined;
   let hasInvalidServiceTier = false;
+  let hasStandardServiceTier = false;
   for (const tier of serviceTierValues) {
     if (!hasValue(tier)) continue;
     if (typeof tier !== "string") {
       hasInvalidServiceTier = true;
       break;
     }
-    if (!allowedServiceTiers.has(tier)) {
-      const normalized = tier.trim().toLowerCase();
-      if (!normalized || (serviceTier !== undefined && serviceTier !== normalized)) {
-        hasInvalidServiceTier = true;
-        break;
-      }
-      serviceTier = normalized;
+    if (allowedServiceTiers.has(tier)) {
+      hasStandardServiceTier = true;
+      continue;
     }
+    const normalized = tier.trim().toLowerCase();
+    if (!normalized || (serviceTier !== undefined && serviceTier !== normalized)) {
+      hasInvalidServiceTier = true;
+      break;
+    }
+    serviceTier = normalized;
   }
+  hasInvalidServiceTier ||= hasStandardServiceTier && serviceTier !== undefined;
 
   const hostedTools = new Set<HostedToolDimension>();
   let hasUnknownServerTool = false;
@@ -254,10 +369,20 @@ export function validateMeteredRequest(
   }
 
   const signals = inspectMeteredRequestSignals(body, operation);
+  if (
+    options?.requiredServiceTier !== undefined &&
+    (signals.hasInvalidServiceTier || options.requiredServiceTier !== signals.serviceTier)
+  ) {
+    throw new GatewayError(
+      422,
+      "conversion_loss",
+      "Provider request cannot preserve the priced service_tier",
+    );
+  }
   const serviceTierAllowed =
     !signals.serviceTier ||
     options?.allowPricedServiceTier === true ||
-    options?.allowedServiceTiers?.has(signals.serviceTier) === true;
+    options?.requiredServiceTier === signals.serviceTier;
   if (signals.hasInvalidServiceTier || !serviceTierAllowed) {
     throw new MeteredRequestError(
       "billing_ceiling",

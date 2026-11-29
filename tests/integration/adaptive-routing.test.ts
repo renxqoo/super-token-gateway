@@ -55,10 +55,17 @@ test("symptom: the Gateway route API stores a malformed request policy", async (
     };
     const write = (request_policy: unknown) =>
       internalCall(runtime.internalApp, "PUT", "/internal/v1/routes", { ...route, request_policy });
-    const policy = { conversion_mode: "compat", blocked_parameters: ["extra_body.blocked"] };
+    const policy = {
+      conversion_mode: "compat",
+      blocked_parameters: ["extra_body.blocked"],
+      upstream: { chat: { parameter_values: { reasoning_effort: ["low", "high"] } } },
+    };
     expect((await write(policy)).status).toBe(200);
     const invalid = await write({ conversion_mode: "compat", blocked_parameters: "not-an-array" });
     expect(invalid.status).toBe(400);
+    expect(
+      (await write({ upstream: { chat: { parameter_values: { reasoning_effort: [] } } } })).status,
+    ).toBe(400);
     const [persisted] = await db`SELECT request_policy FROM public.routes WHERE id = ${route.id}`;
     expect(persisted?.request_policy).toEqual(policy);
   } finally {

@@ -1,12 +1,11 @@
+import { isConversationalOperation } from "@gateway/plugin-engine";
 import { GatewayError } from "@gateway/contracts";
 import { describeProviderError, evaluateErrorRules } from "@gateway/plugin-engine";
 import { formatProtocolError, parseProviderJson } from "@gateway/protocol";
 import { readBounded, UpstreamPreDispatchError } from "@gateway/runtime";
 import type { FastUpstreamResult } from "@gateway/runtime";
-import { MeteredRequestError } from "../request-metering.ts";
 import type { EffectiveCustomerPrice } from "../pricing.ts";
 import {
-  isConversationalOperation,
   parseRetryAfterMs,
   prepareUpstreamRequest,
   tryPrepareUpstreamRequestSync,
@@ -21,7 +20,11 @@ import type { InferenceTelemetry } from "./telemetry.ts";
 import type { InferenceResources } from "./resources.ts";
 import type { InferenceAccounting } from "./accounting.ts";
 import type { InferenceRoutes } from "./candidates.ts";
-import type { UpstreamPreparation, DispatchReservation } from "./upstream-attempt.ts";
+import {
+  isRouteCompatibilityError,
+  type UpstreamPreparation,
+  type DispatchReservation,
+} from "./upstream-attempt.ts";
 import type { AttemptResponse, RetryAttempt } from "./attempt-response.ts";
 import { rejectedAttemptOutcome, supplierReconciliation } from "./failover-policy.ts";
 import { handleUnaryResponse } from "./unary.ts";
@@ -131,7 +134,7 @@ export async function dispatchInferenceAttempt(
         candBilling.meteredAllowedServiceTier || candBilling.meteredAllowedHostedTools
           ? {
               ...(candBilling.meteredAllowedServiceTier
-                ? { allowedServiceTiers: new Set([candBilling.meteredAllowedServiceTier]) }
+                ? { requiredServiceTier: candBilling.meteredAllowedServiceTier }
                 : {}),
               ...(candBilling.meteredAllowedHostedTools
                 ? { allowedHostedTools: candBilling.meteredAllowedHostedTools }
@@ -151,11 +154,7 @@ export async function dispatchInferenceAttempt(
     }
     attempt.finishExchange();
     pluginSignal.throwIfAborted();
-    if (
-      hasBackup &&
-      (err instanceof MeteredRequestError ||
-        (err instanceof GatewayError && err.code === "conversion_loss"))
-    ) {
+    if (hasBackup && isRouteCompatibilityError(err)) {
       releaseProbe();
       return { outcome: "FAILED", error: err };
     }

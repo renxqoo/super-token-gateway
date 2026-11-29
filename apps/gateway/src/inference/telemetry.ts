@@ -1,3 +1,4 @@
+import { isConversationalOperation } from "@gateway/plugin-engine";
 import type { Operation, Protocol } from "@gateway/kernel";
 import { fastUuid } from "../proxy-state.ts";
 import type { TraceContext } from "../observability.ts";
@@ -7,7 +8,7 @@ import { routingLatencySample } from "../adaptive-routing-stats.ts";
 import type { adaptiveOrdering } from "./adaptive-routing.ts";
 import { createRequestTrace, createTransportTiming } from "../first-text-trace.ts";
 import type { ChannelFailureKind, ChannelFailureStage, TraceAttempt } from "../trace-types.ts";
-import { isConversationalOperation } from "../upstream.ts";
+
 import type { ProxyDependencies } from "./types.ts";
 
 export function channelFailureKind(code: string): ChannelFailureKind {

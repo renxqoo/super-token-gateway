@@ -1,27 +1,17 @@
 import { expect, test } from "bun:test";
-import { getBuiltinProvider } from "@gateway/plugin-engine";
-import { parseClientJson, stringifyExact } from "@gateway/protocol";
 import {
-  buildPreparedPayload,
+  getBuiltinProvider,
+  prepareProviderPayload,
   capKnownOutput,
   mergeOverridesForResolved,
-} from "../upstream-payload.ts";
-import { invokeInference, jsonBody } from "./proxy-response-harness.ts";
-
-const geminiOkBody = JSON.stringify({
-  candidates: [{ content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }],
-  usageMetadata: { promptTokenCount: 4, candidatesTokenCount: 2 },
-});
-
-const messagesOkBody = JSON.stringify({
-  id: "msg_1",
-  type: "message",
-  role: "assistant",
-  model: "test-chat",
-  content: [{ type: "text", text: "ok" }],
-  stop_reason: "end_turn",
-  usage: { input_tokens: 4, output_tokens: 2 },
-});
+} from "@gateway/plugin-engine";
+import { parseClientJson, stringifyExact } from "@gateway/protocol";
+import {
+  geminiOkBody,
+  invokeInference,
+  jsonBody,
+  messagesOkBody,
+} from "./proxy-response-harness.ts";
 
 const responsesOkBody = JSON.stringify({
   id: "resp_1",
@@ -479,7 +469,7 @@ test("image delivery reconciliation bills actual fewer images and rejects excess
   expect(conflicting.finalized).toEqual(["UNKNOWN"]);
 });
 
-test("buildPreparedPayload re-caps output tokens raised by request_transforms, caps completions, and clears exact literals on Gemini snake_case cap", () => {
+test("prepareProviderPayload re-caps output tokens raised by request_transforms, caps completions, and clears exact literals on Gemini snake_case cap", () => {
   const openaiPreset = getBuiltinProvider("openai")!;
   const openaiResolved = {
     source: "builtin" as const,
@@ -490,10 +480,10 @@ test("buildPreparedPayload re-caps output tokens raised by request_transforms, c
     config: openaiPreset.provider_config,
     preset: openaiPreset,
   };
-  const chatTransform = mergeOverridesForResolved(openaiResolved, undefined, {
+  const chatTransform = mergeOverridesForResolved(openaiResolved, "m", undefined, {
     request_transforms: [{ op: "force_set", path: "max_completion_tokens", value: 999 }],
   });
-  const chatPrepared = buildPreparedPayload({
+  const chatPrepared = prepareProviderPayload({
     resolved: openaiResolved,
     merged: chatTransform,
     operation: "chat",
@@ -506,9 +496,9 @@ test("buildPreparedPayload re-caps output tokens raised by request_transforms, c
   expect(chatPrepared.payload.max_completion_tokens).toBe(50);
   expect(chatPrepared.payload.max_tokens).toBeUndefined();
 
-  const completionsPrepared = buildPreparedPayload({
+  const completionsPrepared = prepareProviderPayload({
     resolved: openaiResolved,
-    merged: mergeOverridesForResolved(openaiResolved),
+    merged: mergeOverridesForResolved(openaiResolved, "m"),
     operation: "completions",
     upstreamProtocol: null,
     upstreamModel: "gpt-3.5-turbo-instruct",
@@ -531,9 +521,9 @@ test("buildPreparedPayload re-caps output tokens raised by request_transforms, c
   const rawGemini = parseClientJson(
     '{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generation_config":{"max_output_tokens":9007199254740993}}',
   ) as Record<string, unknown>;
-  const geminiPrepared = buildPreparedPayload({
+  const geminiPrepared = prepareProviderPayload({
     resolved: geminiResolved,
-    merged: mergeOverridesForResolved(geminiResolved),
+    merged: mergeOverridesForResolved(geminiResolved, "m"),
     operation: "gemini",
     upstreamProtocol: "gemini",
     upstreamModel: "gemini-2.5-pro",

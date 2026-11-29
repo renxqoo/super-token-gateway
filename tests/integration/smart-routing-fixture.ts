@@ -160,7 +160,7 @@ export async function setup(
     maxAttempts?: number;
     billingConcurrency?: number;
     upstreamKeys?: readonly string[];
-    operation?: "chat" | "speech" | "images" | "image_edits";
+    operation?: "chat" | "messages" | "speech" | "images" | "image_edits";
     providerKind?: "openai" | "anthropic";
     providerPluginId?: string;
     adapterOverrides?: AdapterOverrides | ((index: number) => AdapterOverrides | undefined);

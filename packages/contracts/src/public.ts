@@ -52,7 +52,7 @@ const parameterRange = z
       !(v.minimum !== undefined && v.maximum !== undefined && v.minimum > v.maximum),
     "A parameter range requires ordered bounds",
   );
-export const requestPolicySchema = z
+const parameterPolicySchema = z
   .object({
     allowed_parameters: z
       .array(
@@ -63,7 +63,6 @@ export const requestPolicySchema = z
       )
       .max(100)
       .optional(),
-    conversion_mode: z.enum(["strict", "compat"]).optional(),
     blocked_parameters: z.array(parameterPath).max(100).optional(),
     parameter_ranges: z
       .record(parameterPath, parameterRange)
@@ -71,6 +70,21 @@ export const requestPolicySchema = z
       .optional(),
   })
   .strict();
+export const upstreamParameterPolicySchema = parameterPolicySchema.extend({
+  parameter_values: z
+    .record(parameterPath, z.array(z.string().min(1).max(200)).min(1).max(100))
+    .refine((v) => Object.keys(v).length <= 100, "Too many parameter value lists")
+    .optional(),
+});
+export const requestPolicySchema = parameterPolicySchema.extend({
+  conversion_mode: z.enum(["strict", "compat"]).optional(),
+  upstream: z
+    .partialRecord(
+      z.enum(["chat", "responses", "messages", "gemini"]),
+      upstreamParameterPolicySchema,
+    )
+    .optional(),
+});
 export type RequestPolicy = z.infer<typeof requestPolicySchema>;
 export const usageSchema = z
   .partialRecord(z.enum([...dimensions, "reasoning_tokens"]), quantityStringSchema)

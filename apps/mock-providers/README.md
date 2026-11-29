@@ -35,8 +35,10 @@
 - GET `/__control/stats`：请求/在途/取消/字节量及按模型尝试次数。
 - GET `/healthz`：无需凭证的存活探针。
 
-可组合场景：status、failFirst、headerDelayMs、firstEventDelayMs、chunkDelayMs、chunkBytes、truncate、streamError、malformed、tools、output、repeat、omitUsage、pollUsage、whitespace、thoughtSignature、binaryBytes、finishReason、promptBlocked。每个测试可以选择新的模型别名，避免相互污染。
+可组合场景：status、failFirst、headerDelayMs、firstEventDelayMs、chunkDelayMs、chunkBytes、truncate、streamError、malformed、tools、weatherAgent、output、repeat、omitUsage、pollUsage、whitespace、thoughtSignature、binaryBytes、finishReason、promptBlocked。每个测试可以选择新的模型别名，避免相互污染。
 
 默认 usage 使用不同供应商的实际字段布局：OpenAI 总输入10/缓存3/输出5；Anthropic 未缓存输入7/读缓存3/写缓存2/输出5；Gemini 候选3/思维2。输出包含 Unicode，流可按单字节切割。Batch 默认无根部聚合usage，结果JSONL单独提供usage，以验证真实回收路径。
 
-这是受控的开发/故障夹具。真实供应商账号的字段约束、收费、地域和模型能力仍需真实合约验收，不能把 mock 吞吐当作供应商推理吞吐。
+`bun run test:integration` 覆盖表中全部 Provider 的独立 JSON 和 SSE 用例。Gateway 的 SDK、Agent 多轮工具调用和故障验收复用同一套 Mock。 [Gateway LiteLLM 验收](../gateway/test/litellm/README.md)
+
+`BENCH_UPSTREAM_PROVIDER=anthropic bun run bench:single` 测量 Chat 转 Claude Messages 的本地请求链路。可选值也包括 `openai` 和 `gemini`，默认 `openai`。真实供应商的字段约束、费率、地域和模型能力以供应商联调结果为准。

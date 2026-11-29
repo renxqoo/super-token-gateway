@@ -1,4 +1,5 @@
 export * from "./request.ts";
+export { decodeGeminiThinking, readGeminiGenerationConfig } from "./request-gemini.ts";
 export * from "./response.ts";
 export * from "./stream.ts";
 export * from "./errors.ts";

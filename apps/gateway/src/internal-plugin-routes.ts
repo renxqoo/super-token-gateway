@@ -22,7 +22,8 @@ import {
   type AdapterOverrides,
   createPluginReleaseRepository,
 } from "@gateway/ledger";
-import { GatewayError } from "@gateway/contracts";
+import { GatewayError, optionalObject } from "@gateway/contracts";
+import { copyExact, stringifyExact } from "@gateway/protocol";
 import { validateBaseUrl } from "@gateway/runtime";
 import { z } from "zod";
 import { canonical, type Operation } from "@gateway/kernel";
@@ -43,6 +44,18 @@ import type {
   InternalRoute,
   InternalAuthorize,
 } from "./internal-route-types.ts";
+
+function restoreReleaseSampleNumbers(
+  body: Pick<z.output<typeof pluginReleaseSchema>, "samples">,
+  parsed: unknown,
+): void {
+  const samples = optionalObject(optionalObject(parsed).samples);
+  for (const [id, sample] of Object.entries(body.samples)) {
+    const raw = optionalObject(samples[id]);
+    if (sample.request) copyExact(optionalObject(raw.request), sample.request);
+    if (sample.response) copyExact(optionalObject(raw.response), sample.response);
+  }
+}
 
 export function registerInternalPluginRoutes({
   jsonRoute,
@@ -291,6 +304,7 @@ export function registerInternalPluginRoutes({
       const changes = await preflight(snapshot, releaseTargets(body.targets), body.samples);
       return c.json({ config_epoch: snapshot.epoch, changes });
     },
+    restoreReleaseSampleNumbers,
   );
 
   jsonRoute(
@@ -323,6 +337,7 @@ export function registerInternalPluginRoutes({
       await onConfigUpdated(result.config_epoch);
       return c.json(await reportRelease(result));
     },
+    restoreReleaseSampleNumbers,
   );
 
   route("GET", "/internal/v1/plugin-releases/:releaseId", "security", async (c) => {
@@ -361,6 +376,7 @@ export function registerInternalPluginRoutes({
       await onConfigUpdated(result.config_epoch);
       return c.json(await reportRelease(result));
     },
+    restoreReleaseSampleNumbers,
   );
 
   jsonRoute(
@@ -458,6 +474,8 @@ export function registerInternalPluginRoutes({
         ...(body.adapter_overrides
           ? { routeAdapterOverrides: body.adapter_overrides as AdapterOverrides }
           : {}),
+        ...(body.output_bound !== undefined ? { outputBound: body.output_bound } : {}),
+        ...(body.request_policy ? { requestPolicy: body.request_policy } : {}),
         ...(body.mock_upstream_response
           ? { mockUpstreamResponse: body.mock_upstream_response }
           : {}),
@@ -467,7 +485,18 @@ export function registerInternalPluginRoutes({
           ? { signingPublicKeyPem: deps.config.pluginSigningPublicKeyPem }
           : {}),
       });
-      return c.json(preview);
+      c.header("content-type", "application/json");
+      return c.body(stringifyExact(preview));
+    },
+    (body, parsed) => {
+      const raw = optionalObject(parsed);
+      copyExact(optionalObject(raw.client_body), body.client_body);
+      if (body.mock_upstream_response) {
+        copyExact(
+          optionalObject(optionalObject(raw.mock_upstream_response).body),
+          body.mock_upstream_response.body,
+        );
+      }
     },
   );
 

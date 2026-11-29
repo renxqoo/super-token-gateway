@@ -111,7 +111,7 @@ export async function routeInference(
           customer.meteredAllowedServiceTier || customer.meteredAllowedHostedTools
             ? {
                 ...(customer.meteredAllowedServiceTier
-                  ? { allowedServiceTiers: new Set([customer.meteredAllowedServiceTier]) }
+                  ? { requiredServiceTier: customer.meteredAllowedServiceTier }
                   : {}),
                 ...(customer.meteredAllowedHostedTools
                   ? { allowedHostedTools: customer.meteredAllowedHostedTools }
@@ -286,7 +286,7 @@ export async function routeInference(
           candBilling.meteredAllowedServiceTier || candBilling.meteredAllowedHostedTools
             ? {
                 ...(candBilling.meteredAllowedServiceTier
-                  ? { allowedServiceTiers: new Set([candBilling.meteredAllowedServiceTier]) }
+                  ? { requiredServiceTier: candBilling.meteredAllowedServiceTier }
                   : {}),
                 ...(candBilling.meteredAllowedHostedTools
                   ? { allowedHostedTools: candBilling.meteredAllowedHostedTools }

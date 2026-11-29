@@ -1,3 +1,4 @@
+import { isConversationalOperation } from "@gateway/plugin-engine";
 import { GatewayError } from "@gateway/contracts";
 import type { Protocol } from "@gateway/kernel";
 import {
@@ -11,7 +12,7 @@ import { parseProviderJson, SSEParser } from "@gateway/protocol";
 import type { SSEEvent } from "@gateway/protocol";
 import { peekStream } from "../stream-relay.ts";
 import type { TraceAttempt } from "../trace-types.ts";
-import { BedrockEventStreamDecoder, isConversationalOperation } from "../upstream.ts";
+import { BedrockEventStreamDecoder } from "../upstream.ts";
 import type { AttemptResponse, RetryAttempt } from "./attempt-response.ts";
 
 export type WasmPrelude = {

@@ -21,7 +21,8 @@ import {
 } from "./failover-policy.ts";
 import type { InferenceRoutingPolicy } from "./routing-policy.ts";
 
-const profiles = new WeakMap<HydratedCandidate, ReturnType<typeof adaptiveRouteProfile>>();
+const unaryProfiles = new WeakMap<HydratedCandidate, ReturnType<typeof adaptiveRouteProfile>>();
+const streamProfiles: typeof unaryProfiles = new WeakMap();
 const prices = new WeakMap<PriceVersionRecord, CompiledPricing | null>();
 const tokenDimensions = new Set(["input_tokens", "output_tokens", "cached_input_tokens"]);
 
@@ -102,6 +103,7 @@ export function adaptiveOrdering(
     observe,
   } = options;
   const modelKey = `${model.name}\0${operation}\0${isStream}`;
+  const profiles = isStream ? streamProfiles : unaryProfiles;
   const routeKeys = new Map<string, string>();
   const weighted = model.routing_strategy === "WEIGHTED";
   const active = policy.mode === "active";
@@ -114,7 +116,10 @@ export function adaptiveOrdering(
     )
       continue;
     if (!profiles.has(candidate)) {
-      profiles.set(candidate, adaptiveRouteProfile(snapshot, candidate.channel, candidate.route));
+      profiles.set(
+        candidate,
+        adaptiveRouteProfile(snapshot, candidate.channel, candidate.route, isStream),
+      );
     }
     const profile = profiles.get(candidate);
     if (!profile) continue;

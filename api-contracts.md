@@ -12,9 +12,13 @@ Gateway 路由的完整规范由 `bun run openapi` 生成，见 [OpenAPI](docs/o
 
 非流式会话推理收到上游 SSE 时返回 HTTP 502 和 `invalid_upstream`，并关闭上游响应体。网关读取缓冲的上游推理 JSON 时，非法 UTF-8 与畸形 JSON 均返回 HTTP 502 和 `invalid_upstream_json`。两种情况都保留已派发请求的 `UNKNOWN` 预扣待核账，停止自动切换并且不产生客户扣费。
 
+跨协议转换支持将 Responses 返回的 `output_text` 作为下一轮 `input` 中的历史消息回传。`annotations: []` 与省略该字段等价。包含注释内容或使用无效的注释字段格式时返回 HTTP 422 和 `conversion_loss`。
+
 输出上界只接受入口协议的原生字段（Chat `max_completion_tokens`/`max_tokens` 二选一，Responses `max_output_tokens`，Messages/Completions `max_tokens`，Gemini `generationConfig.maxOutputTokens`），显式 `null` 视为未提供；多个或非本协议的上界字段返回 400/invalid_request。没有计量维度的服务端托管工具（如 web search、code interpreter、file search、Gemini Google Search/URL Context/Code Execution）在准入前返回 422/unmetered_tool；按白名单放行函数工具及只按 token 计费的客户端执行工具（列表见 ADR 0006），`tools: null` 视为未提供，未列入白名单的新工具类型默认拒绝。见 [ADR 0006](docs/decisions/0006-review-remediation.md)。
 
 ## 管理面
+
+路由的 `request_policy.upstream` 可按出站协议配置目标模型的参数白名单、禁止路径、数值范围和允许的字符串值。出站载荷不符合策略时返回 `422/unsupported_capability`。具体配置见[路由设计](routing-and-execution.md)。
 
 | 方法和路径                                                         | 用途                                                            |
 | ------------------------------------------------------------------ | --------------------------------------------------------------- |

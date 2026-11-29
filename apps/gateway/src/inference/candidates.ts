@@ -13,6 +13,7 @@ export function selectInferenceRoutes(request: InferenceRequest) {
     model.name,
     operation,
     billingAccount.currency,
+    request.isStream,
     () => {
       const rawRoutes = snap.routesByModel.get(model.name) ?? [];
       const list: HydratedCandidate[] = [];
@@ -34,7 +35,13 @@ export function selectInferenceRoutes(request: InferenceRequest) {
           )
         )
           continue;
-        const candidateUpstreamProto = resolveRouteUpstreamProtocol(snap, channel, r, operation);
+        const candidateUpstreamProto = resolveRouteUpstreamProtocol(
+          snap,
+          channel,
+          r,
+          operation,
+          request.isStream,
+        );
         list.push({
           id: r.id,
           channel_id: channel.id,

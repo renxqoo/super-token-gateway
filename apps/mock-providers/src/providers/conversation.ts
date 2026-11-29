@@ -1,6 +1,11 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { CompatibleVariant } from "./compatible.ts";
 import { obj, sse } from "./http.ts";
+import { weatherCall, weatherTurn } from "./agent-turn.ts";
+
+const weatherInput = { city: weatherCall.city };
+const weatherFunction = { name: weatherCall.name, arguments: JSON.stringify(weatherInput) };
+const weatherArgumentDeltas = ['{"city":', `${JSON.stringify(weatherCall.city)}}`];
 
 export interface Scenario {
   status?: number;
@@ -18,6 +23,7 @@ export interface Scenario {
   streamError?: boolean;
   malformed?: boolean;
   tools?: boolean;
+  weatherAgent?: boolean;
   output?: string;
   echoRequestChallenge?: boolean;
   repeat?: number;
@@ -93,9 +99,19 @@ export function createConversationFixture(
       return new Response("{ malformed mock payload", {
         headers: { "content-type": "application/json" },
       });
-    const output = scenario.output ?? "Hello, 世界 🌍";
+    const toolCallId = scenario.weatherAgent
+      ? `call_${Bun.hash(model).toString(36)}`
+      : weatherCall.id;
+    const turn = scenario.weatherAgent ? weatherTurn(dialect, body, toolCallId) : undefined;
+    if (turn === "invalid")
+      return Response.json(
+        { error: { message: "Weather tool transcript is invalid" } },
+        { status: 400 },
+      );
+    const output =
+      turn === "tool_error" ? "Weather unavailable in 北京" : (scenario.output ?? "Hello, 世界 🌍");
     const id = `${dialect}_${crypto.randomUUID().replaceAll("-", "")}`;
-    const tool = scenario.tools === true;
+    const tool = turn === "call" || scenario.tools === true;
     const usage =
       dialect === "anthropic"
         ? {
@@ -132,7 +148,6 @@ export function createConversationFixture(
       : dialect === "gemini"
         ? { usageMetadata: usage }
         : { usage };
-    const fn = { name: "weather", arguments: '{"city":"北京"}' };
     let value: Record<string, unknown>;
     if (dialect === "anthropic")
       value = {
@@ -141,7 +156,14 @@ export function createConversationFixture(
         role: "assistant",
         model,
         content: tool
-          ? [{ type: "tool_use", id: "call_1", name: fn.name, input: { city: "北京" } }]
+          ? [
+              {
+                type: "tool_use",
+                id: toolCallId,
+                name: weatherFunction.name,
+                input: weatherInput,
+              },
+            ]
           : [{ type: "text", text: output }],
         stop_reason: tool ? "tool_use" : "end_turn",
         ...rawUsage,
@@ -154,7 +176,15 @@ export function createConversationFixture(
             content: {
               role: "model",
               parts: tool
-                ? [{ functionCall: { id: "call_1", name: fn.name, args: { city: "北京" } } }]
+                ? [
+                    {
+                      functionCall: {
+                        id: toolCallId,
+                        name: weatherFunction.name,
+                        args: weatherInput,
+                      },
+                    },
+                  ]
                 : [{ text: output }],
             },
             finishReason: scenario.finishReason ?? "STOP",
@@ -166,6 +196,7 @@ export function createConversationFixture(
       value = {
         id,
         object: "response",
+        created_at: Math.floor(Date.now() / 1000),
         model,
         status: "completed",
         output: tool
@@ -173,9 +204,10 @@ export function createConversationFixture(
               {
                 id: "fc_1",
                 type: "function_call",
-                call_id: "call_1",
-                name: fn.name,
-                arguments: fn.arguments,
+                status: "completed",
+                call_id: toolCallId,
+                name: weatherFunction.name,
+                arguments: weatherFunction.arguments,
               },
             ]
           : [
@@ -183,6 +215,7 @@ export function createConversationFixture(
                 id: "msg_1",
                 type: "message",
                 role: "assistant",
+                status: "completed",
                 content: [{ type: "output_text", text: output, annotations: [] }],
               },
             ],
@@ -209,7 +242,11 @@ export function createConversationFixture(
             message: {
               role: "assistant",
               content: tool ? null : output,
-              ...(tool ? { tool_calls: [{ id: "call_1", type: "function", function: fn }] } : {}),
+              ...(tool
+                ? {
+                    tool_calls: [{ id: toolCallId, type: "function", function: weatherFunction }],
+                  }
+                : {}),
             },
             finish_reason: tool ? "tool_calls" : "stop",
           },
@@ -328,13 +365,13 @@ export function createConversationFixture(
             type: "content_block_start",
             index: 0,
             content_block: tool
-              ? { type: "tool_use", id: "call_1", name: fn.name, input: {} }
+              ? { type: "tool_use", id: toolCallId, name: weatherFunction.name, input: {} }
               : { type: "text", text: "" },
           },
           "content_block_start",
         ),
       );
-      const pieces = tool ? ['{"city":', '"北京"}'] : Array(scenario.repeat ?? 1).fill(output);
+      const pieces = tool ? weatherArgumentDeltas : Array(scenario.repeat ?? 1).fill(output);
       for (const piece of pieces)
         events.push(
           sse(
@@ -365,7 +402,10 @@ export function createConversationFixture(
     } else if (dialect === "responses") {
       events.push(
         sse(
-          { type: "response.created", response: { id, status: "in_progress", output: [] } },
+          {
+            type: "response.created",
+            response: { ...value, status: "in_progress", output: [], usage: null },
+          },
           "response.created",
         ),
       );
@@ -378,8 +418,8 @@ export function createConversationFixture(
               ? {
                   type: "function_call",
                   id: "fc_1",
-                  call_id: "call_1",
-                  name: fn.name,
+                  call_id: toolCallId,
+                  name: weatherFunction.name,
                   arguments: "",
                 }
               : { type: "message", id: "msg_1", role: "assistant", content: [] },
@@ -387,7 +427,7 @@ export function createConversationFixture(
           "response.output_item.added",
         ),
       );
-      for (const delta of tool ? ['{"city":', '"北京"}'] : Array(scenario.repeat ?? 1).fill(output))
+      for (const delta of tool ? weatherArgumentDeltas : Array(scenario.repeat ?? 1).fill(output))
         events.push(
           sse(
             {
@@ -410,7 +450,15 @@ export function createConversationFixture(
                 content: {
                   role: "model",
                   parts: tool
-                    ? [{ functionCall: { id: "call_1", name: fn.name, args: { city: "北京" } } }]
+                    ? [
+                        {
+                          functionCall: {
+                            id: toolCallId,
+                            name: weatherFunction.name,
+                            args: weatherInput,
+                          },
+                        },
+                      ]
                     : [{ text: output }],
                 },
               },
@@ -453,13 +501,13 @@ export function createConversationFixture(
               tool_calls: [
                 {
                   index: 0,
-                  id: "call_1",
+                  id: toolCallId,
                   type: "function",
-                  function: { name: fn.name, arguments: '{"city":' },
+                  function: { name: weatherFunction.name, arguments: weatherArgumentDeltas[0] },
                 },
               ],
             },
-            { tool_calls: [{ index: 0, function: { arguments: '"北京"}' } }] },
+            { tool_calls: [{ index: 0, function: { arguments: weatherArgumentDeltas[1] } }] },
           ]
         : textDeltas)
         events.push(

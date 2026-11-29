@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { decodeRequest, encodeRequest } from "../index.ts";
+import { decodeRequest, decodeResponse, encodeRequest, encodeResponse } from "../index.ts";
 
 test("symptom: Responses echoed input items with id/status and text-array function_call_output fail conversion", () => {
   const decoded = decodeRequest(
@@ -51,20 +51,74 @@ test("symptom: Responses echoed input items with id/status and text-array functi
     { role: "tool", tool_call_id: "call_1", content: "Sunny\n22C" },
   ]);
 
+  const imageResult = decodeRequest(
+    {
+      input: [
+        {
+          type: "function_call_output",
+          call_id: "call_1",
+          output: [{ type: "input_image", image_url: "https://example.com/a.png" }],
+        },
+      ],
+    },
+    "responses",
+  );
+  expect(() => encodeRequest(imageResult, "chat", "gpt-5")).toThrow(
+    "structured function_call_output",
+  );
+});
+
+test.each(["strict", "compat"] as const)(
+  "symptom: Responses rejects its previous output text with empty annotations in %s mode",
+  (mode) => {
+    const completion = decodeResponse(
+      { choices: [{ message: { content: "Paris" }, finish_reason: "stop" }] },
+      "chat",
+      "openai",
+    );
+    const previous = encodeResponse(completion, "responses", "model");
+    expect(previous.output).toMatchObject([
+      { content: [{ type: "output_text", text: "Paris", annotations: [] }] },
+    ]);
+    const history = decodeRequest(
+      {
+        input: [
+          ...(previous.output as unknown[]),
+          { type: "message", role: "user", content: [{ type: "input_text", text: "Repeat it" }] },
+        ],
+      },
+      "responses",
+      { mode },
+    );
+    expect(encodeRequest(history, "chat", "model").messages).toEqual([
+      { role: "assistant", content: [{ type: "text", text: "Paris" }] },
+      { role: "user", content: [{ type: "text", text: "Repeat it" }] },
+    ]);
+  },
+);
+
+test.each([
+  [
+    "citation",
+    [{ type: "url_citation", url: "https://example.com", start_index: 0, end_index: 5 }],
+  ],
+  ["non-array annotations", null],
+] as const)("Responses conversion rejects output text with %s", (_label, annotations) => {
   expect(() =>
     decodeRequest(
       {
         input: [
           {
-            type: "function_call_output",
-            call_id: "call_1",
-            output: [{ type: "input_image", image_url: "https://example.com/a.png" }],
+            type: "message",
+            role: "assistant",
+            content: [{ type: "output_text", text: "Paris", annotations }],
           },
         ],
       },
       "responses",
+      { mode: "compat" },
     ),
-  ).toThrow("structured function_call_output");
+  ).toThrow("content.annotations");
 });
 
 test("symptom: Responses reasoning.summary fails in compat mode while remaining rejected in strict mode", () => {
@@ -493,4 +547,102 @@ test("encodeRequest honors defaultMaxTokens for messages target only when reques
   expect(
     encodeRequest(withMax, "messages", "claude-sonnet", { defaultMaxTokens: 65536 }).max_tokens,
   ).toBe(512);
+});
+
+test("symptom: reasoning-only items interrupt parallel Chat tool results when images are attached", () => {
+  const image = "https://example.invalid/first.png";
+  const other = "https://example.invalid/second.png";
+  const result = (id: string, image_url: string) => ({
+    type: "function_call_output",
+    call_id: id,
+    output: [{ type: "input_image", image_url }],
+  });
+  const decoded = decodeRequest(
+    {
+      input: [
+        { type: "function_call", call_id: "call_first", name: "first", arguments: "{}" },
+        { type: "function_call", call_id: "call_second", name: "second", arguments: "{}" },
+        result("call_first", image),
+        { type: "reasoning", summary: [{ type: "summary_text", text: "Consider both images" }] },
+        result("call_second", other),
+      ],
+    },
+    "responses",
+    { mode: "compat" },
+  );
+  expect(encodeRequest(decoded, "chat", "model", { mode: "compat" }).messages).toMatchObject([
+    { role: "assistant" },
+    { role: "tool", tool_call_id: "call_first", content: "[Tool returned images]" },
+    { role: "tool", tool_call_id: "call_second", content: "[Tool returned images]" },
+    {
+      role: "user",
+      content: [
+        { type: "text" },
+        { type: "image_url", image_url: { url: image } },
+        { type: "text" },
+        { type: "image_url", image_url: { url: other } },
+      ],
+    },
+  ]);
+});
+
+test("symptom: Responses tool image detail is rejected before choosing a protocol", () => {
+  const image_url = "https://example.invalid/chart.png";
+  const decoded = decodeRequest(
+    {
+      input: [
+        {
+          type: "function_call_output",
+          call_id: "call_chart",
+          output: [{ type: "input_image", image_url, detail: "high" }],
+        },
+      ],
+    },
+    "responses",
+  );
+  expect(encodeRequest(decoded, "chat", "model", { mode: "compat" }).messages).toMatchObject([
+    { role: "tool", tool_call_id: "call_chart" },
+    {
+      role: "user",
+      content: [
+        { type: "text" },
+        { type: "image_url", image_url: { url: image_url, detail: "high" } },
+      ],
+    },
+  ]);
+  expect(() => encodeRequest(decoded, "messages", "model")).toThrow(
+    "function_call_output.image.detail",
+  );
+  const droppedFields: string[] = [];
+  expect(
+    encodeRequest(decoded, "messages", "model", { mode: "compat", droppedFields }).messages,
+  ).toMatchObject([
+    {
+      role: "user",
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: "call_chart",
+          content: [{ type: "image", source: { type: "url", url: image_url } }],
+        },
+      ],
+    },
+  ]);
+  expect(droppedFields).toEqual(["function_call_output.image.detail"]);
+});
+
+test("symptom: image tool result without a call ID would emit an empty Messages tool_use_id", () => {
+  expect(() =>
+    decodeRequest(
+      {
+        input: [
+          {
+            type: "function_call_output",
+            output: [{ type: "input_image", image_url: "https://example.invalid/image.png" }],
+          },
+        ],
+      },
+      "responses",
+    ),
+  ).toThrow("tool result without call ID");
 });
