@@ -5,7 +5,7 @@ import {
   matchesMediaStreamTerminal,
 } from "@gateway/plugin-engine";
 import type { MatchedProviderError } from "@gateway/plugin-engine";
-import { encodeSSE, parseProviderJson } from "@gateway/protocol";
+import { encodeSSE, hasChoiceFinishReason, parseProviderJson } from "@gateway/protocol";
 import type { SSEEvent } from "@gateway/protocol";
 import { createStreamChunkReader, createTerminalBuffer } from "../stream-relay.ts";
 import type { StreamWriter } from "../stream-relay.ts";
@@ -96,7 +96,10 @@ export async function relayMediaStream(
     }
     const { completed, imageResult } = media.observe(event, parsed);
     terminal ||= completed;
-    holdingResults ||= terminal || imageResult;
+    holdingResults ||=
+      terminal ||
+      imageResult ||
+      (operation === "completions" && !!parsed && hasChoiceFinishReason(parsed));
     const bytes = utf8Encoder.encode(event.wire);
     if (!holdingResults) return controller.enqueue(bytes);
     heldChunks.push(bytes);

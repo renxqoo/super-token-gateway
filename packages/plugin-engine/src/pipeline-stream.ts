@@ -51,6 +51,7 @@ export function createContentStreamSession(
   const audit: PluginAuditEntry[] = [];
   const auditByAction = new Map<string, PluginAuditEntry>();
   let failOpenCount = 0;
+  let positionPreserving = true;
   let blockedState: StreamBlock | undefined;
 
   const stages: StreamStage[] = [];
@@ -181,7 +182,10 @@ export function createContentStreamSession(
       auditByAction.set(auditKey, entry);
       audit.push(entry);
     }
-    if (decision.action === "TRANSFORM") return decision.text;
+    if (decision.action === "TRANSFORM") {
+      positionPreserving &&= decision.text.length === text.length;
+      return decision.text;
+    }
     if (decision.action === "BLOCK") {
       blockStream({
         rule_code: decision.rule_code,
@@ -323,6 +327,9 @@ export function createContentStreamSession(
   }
 
   return {
+    preservesTextPositions(): boolean {
+      return positionPreserving;
+    },
     isBlocked(): boolean {
       return blockedState !== undefined;
     },

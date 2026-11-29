@@ -42,6 +42,7 @@ export function joinBase(baseUrl: string, path: string): URL {
 export type StreamAliasedUsage = {
   usage: Usage | undefined;
   lastOutput: string | undefined;
+  lastChatOutput: string | undefined;
   finalOutputUsage: boolean;
   latestFinalOutput: { source: "native" | "alias" | "both"; count: string } | undefined;
   inlineChatOutputUsage: boolean;
@@ -58,9 +59,16 @@ export function mergeStreamUsageAliases(
     inlineChatUsageFrame?: true;
   },
   nativeFinalOutput: string | undefined,
+  chatSample?: { nativeOutput: string | undefined },
 ): StreamAliasedUsage | undefined {
   const reported = mergeUsageWithAliases(undefined, event, rules);
-  if (!reported && !previous && nativeFinalOutput === undefined) return undefined;
+  if (
+    !reported &&
+    !previous &&
+    nativeFinalOutput === undefined &&
+    chatSample?.nativeOutput === undefined
+  )
+    return undefined;
   const priorUsage = previous?.usage;
   const boundary = frame.outputUsageBoundary;
   if (boundary === "replace" && priorUsage) {
@@ -83,6 +91,22 @@ export function mergeStreamUsageAliases(
     reported?.input_tokens === undefined
   )
     delete priorUsage.input_tokens;
+  let lastChatOutput = previous?.lastChatOutput;
+  if (chatSample) {
+    const { nativeOutput } = chatSample;
+    if (nativeOutput !== undefined && output !== undefined && nativeOutput !== output)
+      throw new GatewayError(502, "usage_alias_conflict", "Provider Chat output counts disagree");
+    const sample = nativeOutput ?? output;
+    if (sample !== undefined) {
+      if (lastChatOutput !== undefined && BigInt(sample) < BigInt(lastChatOutput))
+        throw new GatewayError(
+          502,
+          "usage_alias_conflict",
+          "Provider cumulative Chat output usage regressed",
+        );
+      lastChatOutput = sample;
+    }
+  }
   const lastOutput = previous?.lastOutput;
   if (output !== undefined && lastOutput !== undefined && BigInt(output) < BigInt(lastOutput))
     throw new GatewayError(
@@ -90,7 +114,6 @@ export function mergeStreamUsageAliases(
       "usage_alias_conflict",
       "Provider cumulative alias output usage regressed",
     );
-  if (output !== undefined && priorUsage) delete priorUsage.output_tokens;
   const aliasFinalOutput = frame.finalUsageFrame ? output : undefined;
   if (
     nativeFinalOutput !== undefined &&
@@ -122,6 +145,7 @@ export function mergeStreamUsageAliases(
     }
     latestFinalOutput = { source, count };
   }
+  if (output !== undefined && priorUsage) delete priorUsage.output_tokens;
   const usage = mergeUsageSources(priorUsage, reported);
   if (boundary === "ignore" && usage) {
     delete usage.output_tokens;
@@ -130,6 +154,7 @@ export function mergeStreamUsageAliases(
   return {
     usage,
     lastOutput: output ?? lastOutput,
+    lastChatOutput,
     latestFinalOutput,
     finalOutputUsage: Boolean(
       (frame.finalUsageFrame && output !== undefined) ||

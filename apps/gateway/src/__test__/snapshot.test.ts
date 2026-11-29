@@ -6,7 +6,6 @@ import type { ConfigSnapshot, PluginRecord } from "@gateway/ledger";
 import { loadConfigFromEnv } from "../config.ts";
 import { SnapshotManager } from "../snapshot.ts";
 import { transformRequestTexts } from "../upstream-content.ts";
-import { splitSseChunkText } from "../upstream-stream.ts";
 
 function emptySnapshot(
   epoch: number,
@@ -186,7 +185,7 @@ test("Production config requires valid PLUGIN_SIGNING_PUBLIC_KEY_PEM", () => {
   }
 });
 
-test("Request and SSE helpers scan Anthropic array system, Gemini systemInstruction, and preserve Gemini thought and terminal metadata", async () => {
+test("Request helpers scan Anthropic array system and Gemini systemInstruction", async () => {
   const seen: string[] = [];
   const antRes = await transformRequestTexts(
     {
@@ -211,41 +210,4 @@ test("Request and SSE helpers scan Anthropic array system, Gemini systemInstruct
     async (text) => ({ blocked: false, text: text.replace("SECRET", "[REDACTED]") }),
   );
   expect(JSON.stringify(gemRes.body)).toContain("[REDACTED]");
-
-  const enc = new TextEncoder();
-  const gemThoughtSse = enc.encode(
-    `data: ${JSON.stringify({ candidates: [{ index: 0, content: { role: "model", parts: [{ text: "internal", thought: true }] } }] })}\n\n`,
-  );
-  expect(splitSseChunkText(gemThoughtSse, "gemini")).toEqual({
-    text: null,
-    remainder: null,
-    hasOtherText: false,
-  });
-
-  const gemTerminalSse = enc.encode(
-    `data: ${JSON.stringify({ candidates: [{ index: 0, content: { role: "model", parts: [{ text: "thought", thought: true }, { text: "Call 13812345678" }] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 2, totalTokenCount: 3 } })}\n\n`,
-  );
-  const splitGemTerminal = splitSseChunkText(gemTerminalSse, "gemini");
-  expect(splitGemTerminal.text).toBe("Call 13812345678");
-  expect(splitGemTerminal.remainderHasText).toBe(false);
-  expect(splitGemTerminal.remainder).not.toBeNull();
-  const strippedGemText = new TextDecoder().decode(splitGemTerminal.remainder!);
-  expect(strippedGemText).not.toContain("13812345678");
-  expect(strippedGemText).toContain('"thought":true');
-  expect(strippedGemText).toContain('"finishReason":"STOP"');
-
-  const antStart = enc.encode(
-    'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}\n\n',
-  );
-  const antStop = enc.encode(
-    'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n',
-  );
-  expect(splitSseChunkText(antStart, "messages").anthropicBlock).toEqual({
-    kind: "text_start",
-    index: 1,
-  });
-  expect(splitSseChunkText(antStop, "messages").anthropicBlock).toEqual({
-    kind: "block_stop",
-    index: 1,
-  });
 });

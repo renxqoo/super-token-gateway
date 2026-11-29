@@ -27,16 +27,6 @@ export class StreamUsage {
     return this.source === "chat" && this.chatCompletedCount === this.expectedCandidates;
   }
 
-  acceptsTrailingUsage(body: Record<string, unknown>): boolean {
-    return (
-      this.source === "gemini" &&
-      !body.error &&
-      Boolean(body.usageMetadata) &&
-      (!Array.isArray(body.candidates) ||
-        !body.candidates.some((entry) => optionalObject(entry).content))
-    );
-  }
-
   finishChat(chunks: number, hasExplicitAliasedOutput: boolean): void {
     if (!this.allChatChoicesFinished) {
       this.failed = true;
@@ -70,6 +60,7 @@ export class StreamUsage {
       messageStopUsage: boolean;
       ignoreOutputUsage: boolean;
       outputChunks: number;
+      reportChatOutputSample: boolean;
     },
     nested?: Record<string, unknown>,
   ):
@@ -77,6 +68,7 @@ export class StreamUsage {
         finalUsageFrame?: true;
         finalOutputUsageFrame?: true;
         inlineChatUsageFrame?: true;
+        chatOutputSample?: string;
       }
     | undefined {
     const nestedUsage = nested ? extractUsage(nested, this.kind, this.usage) : undefined;
@@ -91,15 +83,30 @@ export class StreamUsage {
       event.terminal ||
       event.messageStopUsage ||
       (this.allChatChoicesFinished && choices?.length === 0);
+    const payload = nestedUsage ? nested! : body;
+    const hasFinalUsage = finalUsageFrame || inlineChatUsageFrame;
+    const fresh =
+      hasFinalUsage || event.reportChatOutputSample ? extractUsage(payload, this.kind) : undefined;
     const confirmsOutput = this.observeUsage(
       reported,
-      nestedUsage ? nested! : body,
+      payload,
+      hasFinalUsage ? fresh : undefined,
       finalUsageFrame,
       event.outputChunks,
       inlineChatUsageFrame,
     );
-    if (finalUsageFrame) return confirmsOutput ? FINAL_OUTPUT_FRAME : FINAL_USAGE_FRAME;
-    if (inlineChatUsageFrame) return INLINE_CHAT_USAGE_FRAME;
+    const frame = finalUsageFrame
+      ? confirmsOutput
+        ? FINAL_OUTPUT_FRAME
+        : FINAL_USAGE_FRAME
+      : inlineChatUsageFrame
+        ? INLINE_CHAT_USAGE_FRAME
+        : undefined;
+    const chatOutputSample =
+      event.reportChatOutputSample && fresh?.output_tokens !== undefined
+        ? reported?.output_tokens
+        : undefined;
+    return chatOutputSample === undefined ? frame : { ...frame, chatOutputSample };
   }
 
   markChatCompleted(index: number): void {
@@ -154,6 +161,7 @@ export class StreamUsage {
   private observeUsage(
     reported: Usage | undefined,
     payload: Record<string, unknown>,
+    fresh: Usage | undefined,
     finalUsageFrame: boolean,
     chunks: number,
     inlineChatFrame = false,
@@ -168,7 +176,6 @@ export class StreamUsage {
     } else {
       this.observeReportedOutput(reported.output_tokens);
     }
-    const fresh = finalUsageFrame || inlineChatFrame ? extractUsage(payload, this.kind) : undefined;
     if (
       reported.input_tokens === "0" &&
       (reported.cached_input_tokens ?? "0") === "0" &&

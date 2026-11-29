@@ -46,10 +46,13 @@ export function translateProviderFrame(
       error.message ?? "Upstream stream error",
     );
   }
+  const reportChatOutputSample = translator.source === "chat" && usage_aliases.length > 0;
   const frame = translator.consume(
     event,
     telemetry.waitingForRoutingContent,
     usage_aliases.length > 0 ? copyExact(providerBody, { ...providerBody }) : providerBody,
+    false,
+    reportChatOutputSample,
   );
   return {
     frame,
@@ -61,6 +64,7 @@ export function translateProviderFrame(
             usage_aliases,
             frame,
             frame.finalOutputUsageFrame ? translator.usage?.output_tokens : undefined,
+            reportChatOutputSample ? { nativeOutput: frame.chatOutputSample } : undefined,
           )
         : previous,
   };

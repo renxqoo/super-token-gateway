@@ -13,6 +13,8 @@ export interface StreamDelta {
   name?: string;
 }
 
+export type StreamTool = { id: string; name: string; args: string };
+
 export interface StreamEncodeState {
   id: string;
   target: Protocol;
@@ -22,8 +24,7 @@ export interface StreamEncodeState {
   nextEvent: (type: string, body: Record<string, unknown>) => Uint8Array;
   bufferResponseTools?: boolean;
   openBlocks?: Set<number> | undefined;
-  messageClosed?: Set<number> | undefined;
-  tools?: Map<number, { id: string; name: string; args: string }> | undefined;
+  tools?: Map<number, StreamTool> | undefined;
   textBlocks?: Map<number, string> | undefined;
   reasoningBlocks?: Map<number, string> | undefined;
 }
@@ -109,6 +110,80 @@ export function encodeGeminiStreamDelta(delta: StreamDelta): Uint8Array {
   return encodeSSE({ candidates: [{ index: 0, content: { role: "model", parts: [part] } }] });
 }
 
+export function encodeMessagesStreamDelta(delta: StreamDelta, first: boolean): Uint8Array[] {
+  const chunks: Uint8Array[] = [];
+  if (first)
+    chunks.push(
+      encodeSSE(
+        {
+          type: "content_block_start",
+          index: delta.index,
+          content_block:
+            delta.type === "text" ? { type: "text", text: "" } : { type: "thinking", thinking: "" },
+        },
+        "content_block_start",
+      ),
+    );
+  chunks.push(
+    encodeSSE(
+      {
+        type: "content_block_delta",
+        index: delta.index,
+        delta:
+          delta.type === "text"
+            ? { type: "text_delta", text: delta.text }
+            : { type: "thinking_delta", thinking: delta.text },
+      },
+      "content_block_delta",
+    ),
+  );
+  return chunks;
+}
+
+export function encodeMessagesStreamTool(index: number, tool: StreamTool): Uint8Array[] {
+  const rawArgs = tool.args.trim() ? tool.args : "{}";
+  providerObject(parseProviderJson(rawArgs));
+  return [
+    encodeSSE(
+      {
+        type: "content_block_start",
+        index,
+        content_block: { type: "tool_use", id: tool.id, name: tool.name, input: {} },
+      },
+      "content_block_start",
+    ),
+    encodeSSE(
+      {
+        type: "content_block_delta",
+        index,
+        delta: { type: "input_json_delta", partial_json: rawArgs },
+      },
+      "content_block_delta",
+    ),
+    encodeSSE({ type: "content_block_stop", index }, "content_block_stop"),
+  ];
+}
+
+export function encodeGeminiStreamTool(tool: StreamTool): Uint8Array {
+  const args = providerObject(parseProviderJson(tool.args.trim() ? tool.args : "{}"));
+  return encodeSSE(
+    trackExactChild(
+      {
+        candidates: [
+          {
+            index: 0,
+            content: {
+              role: "model",
+              parts: [{ functionCall: { id: tool.id, name: tool.name, args } }],
+            },
+          },
+        ],
+      },
+      args,
+    ),
+  );
+}
+
 export function encodeStreamComplete(state: StreamEncodeState): Uint8Array[] {
   const chunks: Uint8Array[] = [];
   if (state.target === "chat") {
@@ -132,36 +207,6 @@ export function encodeStreamComplete(state: StreamEncodeState): Uint8Array[] {
       );
     chunks.push(encodeSSE("[DONE]"));
   } else if (state.target === "messages") {
-    if (state.openBlocks)
-      for (const index of state.openBlocks)
-        if (!state.messageClosed?.has(index))
-          chunks.push(encodeSSE({ type: "content_block_stop", index }, "content_block_stop"));
-    if (state.tools)
-      for (const [index, tool] of state.tools) {
-        const rawArgs = tool.args.trim() ? tool.args : "{}";
-        providerObject(parseProviderJson(rawArgs));
-        chunks.push(
-          encodeSSE(
-            {
-              type: "content_block_start",
-              index,
-              content_block: { type: "tool_use", id: tool.id, name: tool.name, input: {} },
-            },
-            "content_block_start",
-          ),
-        );
-        chunks.push(
-          encodeSSE(
-            {
-              type: "content_block_delta",
-              index,
-              delta: { type: "input_json_delta", partial_json: rawArgs },
-            },
-            "content_block_delta",
-          ),
-        );
-        chunks.push(encodeSSE({ type: "content_block_stop", index }, "content_block_stop"));
-      }
     chunks.push(
       encodeSSE(
         {
@@ -275,36 +320,6 @@ export function encodeStreamComplete(state: StreamEncodeState): Uint8Array[] {
       ),
     );
   } else {
-    if (state.tools)
-      for (const tool of state.tools.values()) {
-        const args = providerObject(parseProviderJson(tool.args.trim() ? tool.args : "{}"));
-        chunks.push(
-          encodeSSE(
-            trackExactChild(
-              {
-                candidates: [
-                  {
-                    index: 0,
-                    content: {
-                      role: "model",
-                      parts: [
-                        {
-                          functionCall: {
-                            id: tool.id,
-                            name: tool.name,
-                            args,
-                          },
-                        },
-                      ],
-                    },
-                  },
-                ],
-              },
-              args,
-            ),
-          ),
-        );
-      }
     chunks.push(
       encodeSSE({
         candidates: [

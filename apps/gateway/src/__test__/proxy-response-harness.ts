@@ -75,6 +75,7 @@ export async function invokeInference(
     responseContentType,
     checkConsoleAdmission,
     outputPolicy,
+    streamPolicyWindowBytes = 128,
     transformStreamContent,
     failSettlement = false,
   }: {
@@ -120,6 +121,7 @@ export async function invokeInference(
     responseContentType?: string;
     checkConsoleAdmission?: ProxyDependencies["checkConsoleAdmission"];
     outputPolicy?: "disabled" | "on_response" | "on_stream_chunk" | "on_stream_end";
+    streamPolicyWindowBytes?: number;
     transformStreamContent?: (text: string) => string | null;
     failSettlement?: boolean;
   } = {},
@@ -264,7 +266,7 @@ export async function invokeInference(
       signing_key_id: null,
       manifest: {
         hooks: [outputPolicy === "disabled" ? "on_stream_end" : outputPolicy],
-        ...(contentBytes ? { window_bytes: 128 } : {}),
+        ...(contentBytes ? { window_bytes: streamPolicyWindowBytes } : {}),
       },
       enabled: true,
     });

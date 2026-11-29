@@ -1,14 +1,20 @@
 import { GatewayError, providerObject as object, optionalObject, text } from "@gateway/contracts";
 import { encodeSSE, hasChatToolDelta } from "./sse.ts";
 import { StreamUsage } from "./stream-usage.ts";
+import { OrderedStreamOutput } from "./stream-ordered-output.ts";
 import { parseProviderJson, copyExact, stringifyExact } from "./json.ts";
 import type { Protocol, ProviderKind, Usage } from "@gateway/kernel";
 import type { SSEEvent } from "./sse.ts";
-import { finishReason, blockedPrompt, responsesIncompleteFinish } from "./finish.ts";
+import {
+  finishReason,
+  blockedPrompt,
+  hasConversationCompletion,
+  isConversationTrailer,
+  responsesIncompleteFinish,
+} from "./finish.ts";
 import type { Completion } from "./response.ts";
 import {
   encodeChatStreamDelta,
-  encodeGeminiStreamDelta,
   encodeStreamComplete,
   encodeStreamStart,
   type StreamDelta,
@@ -42,7 +48,6 @@ export class StreamTranslator {
   private tools: Map<number, { id: string; name: string; args: string }> | undefined;
   private textBlocks: Map<number, string> | undefined;
   private reasoningBlocks: Map<number, string> | undefined;
-  private blockTypes: Map<number, string> | undefined;
   private openBlocks: Set<number> | undefined;
   private accumulatedBytes = 0;
   holdTerminal = false;
@@ -51,8 +56,8 @@ export class StreamTranslator {
   private targetIndices: Map<string, number> | undefined;
   private nextTargetIndex = 0;
   private deferredResponseToolCount = 0;
-  private messageOpen: number | undefined;
-  private messageClosed: Set<number> | undefined;
+  private messageInputBlock: string | undefined;
+  private orderedOutput: OrderedStreamOutput | undefined;
   private geminiCompleted: Set<number> | undefined;
   private geminiCalls: Map<string, { index: number; args: string; name: string }> | undefined;
   private cachedId: string | undefined;
@@ -80,6 +85,7 @@ export class StreamTranslator {
     trackSourceContent = false,
     parsedBody?: Record<string, unknown>,
     hasExplicitAliasedOutput = false,
+    reportChatOutputSample = false,
   ): {
     chunks: Uint8Array[];
     terminal: boolean;
@@ -90,12 +96,13 @@ export class StreamTranslator {
     finalUsageFrame?: true;
     finalOutputUsageFrame?: true;
     inlineChatUsageFrame?: true;
+    chatOutputSample?: string;
   } {
     if (this.source === "responses" && event.event === "response.failed") this.failProviderStream();
     if (this.terminal) {
       if (!event.data) return { chunks: [], terminal: true };
       const late = parsedBody ?? object(parseProviderJson(event.data));
-      if (!this.metering.acceptsTrailingUsage(late)) {
+      if (this.source !== "gemini" || !isConversationTrailer(this.source, late)) {
         this.streamFailed = true;
         throw new GatewayError(
           502,
@@ -108,6 +115,7 @@ export class StreamTranslator {
         messageStopUsage: false,
         ignoreOutputUsage: false,
         outputChunks: this.observedOutput.chunks,
+        reportChatOutputSample,
       });
       return {
         chunks: this.source === this.target ? [encodeSSE(late)] : [],
@@ -140,18 +148,8 @@ export class StreamTranslator {
       if (this.publicId && typeof body.response_id === "string") body.response_id = this.publicId;
     }
     if (
-      this.source === "chat" &&
-      Array.isArray(body.choices) &&
-      body.choices.some((raw) => {
-        const reason = optionalObject(raw).finish_reason;
-        return reason !== null && reason !== undefined;
-      })
-    )
-      this.holdTerminal = true;
-    if (
-      this.source === "messages" &&
-      optionalObject(body.delta).stop_reason !== null &&
-      optionalObject(body.delta).stop_reason !== undefined
+      (this.source === "chat" || this.source === "messages") &&
+      hasConversationCompletion(this.source, body)
     )
       this.holdTerminal = true;
     const rawType = text(body.type, event.event);
@@ -368,7 +366,6 @@ export class StreamTranslator {
       const index = Number(body.index ?? 0);
       if (type === "content_block_start") {
         const block = object(body.content_block);
-        (this.blockTypes ??= new Map()).set(index, text(block.type));
         if (block.type === "tool_use") {
           const toolName = text(block.name);
           observePlaintext(this.observedOutput, toolName, "tool_name", index);
@@ -522,9 +519,11 @@ export class StreamTranslator {
           this.source === "messages" && rawType === "message_delta" && this.holdTerminal,
         ignoreOutputUsage,
         outputChunks: this.observedOutput.chunks,
+        reportChatOutputSample,
       },
       nested,
     );
+    let hasTargetText = false;
     if (sameProtocol) {
       let modified = Boolean(this.publicId && this.source === "responses");
       if (typeof body.model === "string" && body.model !== this.model) {
@@ -552,17 +551,32 @@ export class StreamTranslator {
       );
     } else {
       if (!this.started) chunks.push(...this.start());
-      if (deltas) for (const delta of deltas) chunks.push(...this.delta(delta));
+      if (deltas)
+        for (const delta of deltas) {
+          const rendered = this.delta(delta);
+          chunks.push(...rendered);
+          hasTargetText ||= rendered.length > 0 && delta.type === "text" && delta.text.length > 0;
+        }
+      if (
+        this.orderedOutput &&
+        ((this.source === "messages" && rawType === "content_block_stop") ||
+          (this.source === "responses" && rawType === "response.output_item.done"))
+      ) {
+        const sourceIndex = Number(body.index ?? body.output_index ?? 0);
+        const ready = this.orderedOutput.closeTool(
+          this.targetIndices?.get(`tool:${sourceIndex}`),
+          this.tools,
+        );
+        chunks.push(...ready.chunks);
+        hasTargetText ||= ready.hasText;
+      }
     }
     this.terminal = terminalNow;
-    const hasTargetText = sameProtocol
-      ? hasSourceText
-      : Boolean(deltas?.some((d) => d.type === "text" && d.text.length > 0));
     return {
       chunks,
       terminal: terminalNow,
       hasSourceText,
-      hasTargetText,
+      hasTargetText: sameProtocol ? hasSourceText : hasTargetText,
       ...(trackSourceContent &&
       (hasSourceText ||
         hasChatTool ||
@@ -604,24 +618,33 @@ export class StreamTranslator {
   }
 
   private delta(delta: StreamDelta): Uint8Array[] {
+    if (this.target === "chat" && delta.type !== "tool")
+      return [encodeChatStreamDelta(delta, this.id, this.model, false, undefined)];
+    const ordered =
+      this.target === "messages" || this.target === "gemini"
+        ? (this.orderedOutput ??= new OrderedStreamOutput(this.target))
+        : undefined;
     const deferTool =
       this.source === "chat" && this.target === "responses" && delta.type === "tool";
     const sourceIndex = `${delta.type}:${delta.index}`;
     const targetIndices = (this.targetIndices ??= new Map());
     let targetIndex = targetIndices.get(sourceIndex);
+    const firstSourceBlock = targetIndex === undefined;
     if (
       targetIndex === undefined ||
-      (this.target === "messages" && this.messageClosed?.has(targetIndex))
+      (this.target === "messages" &&
+        delta.type !== "tool" &&
+        this.messageInputBlock !== sourceIndex)
     ) {
       targetIndex = deferTool ? -++this.deferredResponseToolCount : this.nextTargetIndex++;
       targetIndices.set(sourceIndex, targetIndex);
     }
+    if (this.target === "messages" && (delta.type !== "tool" || firstSourceBlock))
+      this.messageInputBlock = sourceIndex;
     delta = { ...delta, index: targetIndex };
     const chunks: Uint8Array[] = [];
     if (this.nextTargetIndex + this.deferredResponseToolCount > 128)
       throw new GatewayError(502, "invalid_upstream", "Stream block index is out of range");
-    const openBlocks = (this.openBlocks ??= new Set());
-    const first = !openBlocks.has(delta.index);
     if (this.target === "responses" || delta.type === "tool") {
       this.accumulatedBytes += streamEncoder.encode(delta.text).byteLength;
       if (delta.type === "tool") {
@@ -644,7 +667,6 @@ export class StreamTranslator {
         args: (previous?.args ?? "") + delta.text,
       };
       tools.set(delta.index, tool);
-      this.finish = "tool_calls";
     }
     if (this.target === "responses" && delta.type !== "tool") {
       const blocks =
@@ -653,51 +675,22 @@ export class StreamTranslator {
           : (this.reasoningBlocks ??= new Map());
       blocks.set(delta.index, (blocks.get(delta.index) ?? "") + delta.text);
     }
-    if (deferTool || (this.target === "messages" && delta.type === "tool")) return [];
-    if (this.target === "messages" && this.tools?.size)
-      throw new GatewayError(
-        502,
-        "conversion_loss",
-        "Text after a streamed tool block cannot be preserved",
-      );
+    if (deferTool) return [];
+    if (ordered) {
+      const rendered = ordered.emit(delta, this.tools, firstSourceBlock, this.source === "gemini");
+      if (this.accumulatedBytes + ordered.bufferedBytes > this.maxAggregate)
+        throw new GatewayError(
+          502,
+          "conversion_limit",
+          "Converted response aggregate exceeds limit",
+        );
+      return rendered;
+    }
+    const openBlocks = (this.openBlocks ??= new Set());
+    const first = !openBlocks.has(delta.index);
     if (this.target === "chat") {
       chunks.push(
         encodeChatStreamDelta(delta, this.id, this.model, first, this.tools?.get(delta.index)?.id),
-      );
-    } else if (this.target === "messages") {
-      if (first && this.messageOpen !== undefined) {
-        chunks.push(
-          encodeSSE({ type: "content_block_stop", index: this.messageOpen }, "content_block_stop"),
-        );
-        (this.messageClosed ??= new Set()).add(this.messageOpen);
-      }
-      if (first) this.messageOpen = delta.index;
-      if (first)
-        chunks.push(
-          encodeSSE(
-            {
-              type: "content_block_start",
-              index: delta.index,
-              content_block:
-                delta.type === "text"
-                  ? { type: "text", text: "" }
-                  : { type: "thinking", thinking: "" },
-            },
-            "content_block_start",
-          ),
-        );
-      chunks.push(
-        encodeSSE(
-          {
-            type: "content_block_delta",
-            index: delta.index,
-            delta:
-              delta.type === "text"
-                ? { type: "text_delta", text: delta.text }
-                : { type: "thinking_delta", thinking: delta.text },
-          },
-          "content_block_delta",
-        ),
       );
     } else if (this.target === "responses") {
       if (first) {
@@ -759,7 +752,7 @@ export class StreamTranslator {
           },
         ),
       );
-    } else if (delta.type !== "tool") chunks.push(encodeGeminiStreamDelta(delta));
+    }
     openBlocks.add(delta.index);
     return chunks;
   }
@@ -773,21 +766,21 @@ export class StreamTranslator {
       for (const tool of deferred.values()) {
         const index = this.nextTargetIndex++;
         this.tools.set(index, { ...tool, id: tool.id || `call_${index}` });
-        this.openBlocks!.add(index);
+        (this.openBlocks ??= new Set()).add(index);
       }
       this.deferredResponseToolCount = 0;
     }
+    if (this.orderedOutput) chunks.push(...this.orderedOutput.finish(this.tools));
     chunks.push(
       ...encodeStreamComplete({
         id: this.id,
         target: this.target,
         model: this.model,
-        finish: this.finish,
+        finish: this.tools?.size && this.finish === "stop" ? "tool_calls" : this.finish,
         usage: this.usage,
         nextEvent: (type, body) => this.event(type, body),
         bufferResponseTools: this.source === "chat",
         openBlocks: this.openBlocks,
-        messageClosed: this.messageClosed,
         tools: this.tools,
         textBlocks: this.textBlocks,
         reasoningBlocks: this.reasoningBlocks,

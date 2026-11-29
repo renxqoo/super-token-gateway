@@ -11,6 +11,8 @@ import {
   encodeSSE,
   formatProtocolSseError,
   hasChatToolDelta,
+  hasConversationCompletion,
+  isConversationTrailer,
   StreamTranslator,
   validateUsageObject,
 } from "@gateway/protocol";
@@ -20,7 +22,7 @@ import { createStreamChunkReader, createTerminalBuffer } from "../stream-relay.t
 import type { StreamWriter } from "../stream-relay.ts";
 import type { StreamAliasedUsage } from "../upstream-payload.ts";
 import { observeClientChunkPlaintext, translateProviderFrame } from "./provider-stream.ts";
-import { buildTextDeltaSse, splitSseChunkText } from "../upstream-stream.ts";
+import { createConversationModeration } from "../upstream-stream.ts";
 import { classifyPluginBlock } from "./policy.ts";
 import {
   buildModerationUsageFallback,
@@ -93,12 +95,11 @@ export async function relayConversationStream(
   let wasmState = "";
   let wasmUsage: Usage | undefined;
   let wasmTerminal = false;
-  let wasmResponsesEnded = false;
+  let wasmHoldingTerminal = false;
+  let wasmMessageStopped = false;
   let wasmFinalOutputUsage = false;
   let wasmLastReportedOutput: string | undefined;
   const wasmObservedOutput: PlaintextStats = { asciiChars: 0, nonAsciiChars: 0, chunks: 0 };
-  let streamId: string | undefined;
-  const getStreamId = () => (streamId ??= `gen_${requestId.replaceAll("-", "")}`);
   const steps = cand.route.plugin_pipeline;
   const hasPlugins =
     steps.length > 0 &&
@@ -117,16 +118,18 @@ export async function relayConversationStream(
       () => attempt.abort(new Error("moderation_blocked")),
       streamSignal,
     );
-  const session = hasPlugins && clientProtocol !== "responses" ? openContentSession() : null;
+  const conversationModeration =
+    hasPlugins && clientProtocol !== "responses"
+      ? createConversationModeration(clientProtocol, openContentSession, requestId, model.name)
+      : null;
   const responsesModeration =
     hasPlugins && clientProtocol === "responses"
       ? createResponsesModeration(openContentSession)
       : null;
-  const heldApprovedChunks = session ? createTerminalBuffer() : null;
+  const moderation = responsesModeration ?? conversationModeration;
   const heldTerminalChunks = createTerminalBuffer();
   const streamPluginAudit: PluginAuditEntry[] = [];
   let observedOutputChars = 0;
-  let activeTextBlockIndex = -1;
   let streamFailed = false;
   let invalidTrailingFrame = false;
   let blockedEarly = false;
@@ -142,53 +145,18 @@ export async function relayConversationStream(
       if (result.rendered) await controller.enqueue(result.rendered, result.hasText);
       return;
     }
-    if (wasmProvider && isTerminal) {
-      heldTerminalChunks.push(chunk);
-      return;
-    }
-    if (!session || clientProtocol === "responses") {
-      if (isTerminal) heldTerminalChunks.push(chunk);
-      else await controller.enqueue(chunk);
-      return;
-    }
-    const split = splitSseChunkText(chunk, clientProtocol, !wasmProvider);
-    if (!wasmProvider && clientProtocol === "messages" && split.anthropicBlock) {
-      if (split.anthropicBlock.kind === "text_start") {
-        activeTextBlockIndex = split.anthropicBlock.index;
-      } else if (
-        split.anthropicBlock.kind === "block_stop" &&
-        split.anthropicBlock.index === activeTextBlockIndex
-      ) {
-        heldTerminalChunks.push(chunk);
+    if (conversationModeration) {
+      const result = await conversationModeration.consume(chunk, isTerminal);
+      observedOutputChars += result.chars;
+      if (result.blocked) {
+        blockedEarly = true;
         return;
       }
-    }
-    if (split.text === null) {
-      if (isTerminal) heldTerminalChunks.push(chunk);
-      else await controller.enqueue(chunk, split.hasOtherText);
+      for (const frame of result.output) await controller.enqueue(frame.chunk, frame.hasText);
       return;
     }
-    observedOutputChars += split.text.length;
-    const mod = await session.push(split.text);
-    if (mod.blocked) {
-      blockedEarly = true;
-      return;
-    }
-    if (mod.emit.length > 0) {
-      const rendered = buildTextDeltaSse(
-        clientProtocol,
-        model.name,
-        mod.emit,
-        getStreamId(),
-        activeTextBlockIndex >= 0 ? activeTextBlockIndex : 0,
-      );
-      if (isTerminal) heldApprovedChunks!.push(rendered);
-      else await controller.enqueue(rendered, true);
-    }
-    if (split.remainder) {
-      if (isTerminal) heldTerminalChunks.push(split.remainder);
-      else await controller.enqueue(split.remainder, split.remainderHasText ?? false);
-    }
+    if (isTerminal) heldTerminalChunks.push(chunk);
+    else await controller.enqueue(chunk);
   }
 
   async function processWasmEvent(
@@ -300,22 +268,20 @@ export async function relayConversationStream(
           ? chunkObj.type
           : undefined;
       const encoded = encodeSSE(chunkObj, evName);
-      const terminal =
-        (clientProtocol === "responses" &&
-          ["response.completed", "response.incomplete"].includes(String(chunkObj.type))) ||
-        (clientProtocol === "messages" && chunkObj.type === "message_stop");
-      if (responsesModeration) {
-        if (wasmResponsesEnded) {
-          throw new GatewayError(
-            502,
-            "invalid_upstream",
-            "Responses adapter sent an event after completion",
-          );
-        }
-        wasmResponsesEnded = terminal;
+      if (
+        wasmHoldingTerminal &&
+        (wasmMessageStopped || !isConversationTrailer(clientProtocol, chunkObj))
+      ) {
+        throw new GatewayError(
+          502,
+          clientProtocol === "responses" ? "invalid_upstream" : "unexpected_trailing_event",
+          "Provider plugin sent output after client protocol completion",
+        );
       }
+      wasmHoldingTerminal ||= hasConversationCompletion(clientProtocol, chunkObj);
+      wasmMessageStopped ||= clientProtocol === "messages" && chunkObj.type === "message_stop";
       const gatewayStarted = telemetry.routingProcessingStart;
-      await handleStreamChunk(encoded, terminal);
+      await handleStreamChunk(encoded, wasmHoldingTerminal);
       telemetry.excludeRoutingProcessing(gatewayStarted);
       if (blockedEarly) break;
     }
@@ -368,7 +334,7 @@ export async function relayConversationStream(
       try {
         step = await chunkReader.read();
       } catch (readErr) {
-        if (session?.isBlocked() || responsesModeration?.isBlocked()) {
+        if (moderation?.isBlocked()) {
           blockedEarly = true;
           break;
         }
@@ -391,7 +357,7 @@ export async function relayConversationStream(
       }
       let batchOut: Uint8Array[] | undefined;
       let batchBytes = 0;
-      let batchHasText = false;
+      let batchHasText: boolean | undefined = false;
       const flushBatchOut = async () => {
         if (!batchOut || batchOut.length === 0) return;
         const out = batchOut.length === 1 ? batchOut[0]! : Buffer.concat(batchOut, batchBytes);
@@ -422,13 +388,17 @@ export async function relayConversationStream(
           if (!step.done && translated.chunks.length && event.event !== "error")
             confirmStreamProbe();
           const isTerminal = step.done || translated.terminal || translator.holdTerminal;
-          const knownHasText =
-            !session && !responsesModeration ? Boolean(translated.hasTargetText) : undefined;
+          const knownHasText = translated.hasTargetText
+            ? translated.chunks.length === 1
+              ? true
+              : undefined
+            : false;
           for (const chunk of translated.chunks) {
-            if (!session && !responsesModeration) {
+            if (!moderation) {
               if (isTerminal) heldTerminalChunks.push(chunk);
               else {
-                if (knownHasText) batchHasText = true;
+                if (knownHasText === true || (knownHasText === undefined && batchHasText === false))
+                  batchHasText = knownHasText;
                 (batchOut ??= []).push(chunk);
                 batchBytes += chunk.byteLength;
                 if (batchOut.length >= 3 || batchBytes >= 1024) {
@@ -453,14 +423,14 @@ export async function relayConversationStream(
       if (step.done) break;
     }
     if (clientCancelled()) {
-      await (session?.cancelPending() ?? responsesModeration?.cancelPending());
+      await moderation?.cancelPending();
       if (!(await trySettleObservedStream())) {
         await accounting.finalizeHold("unknown");
       }
       telemetry.emitAccessLog(499, "client_aborted");
       return;
     }
-    if (!blockedEarly && !session?.isBlocked() && !responsesModeration?.isBlocked()) {
+    if (!blockedEarly && !moderation?.isBlocked()) {
       if (decoder.incomplete) {
         invalidTrailingFrame = translator?.terminal ?? wasmTerminal;
         throw new GatewayError(
@@ -478,12 +448,18 @@ export async function relayConversationStream(
         );
       }
     }
+    if (conversationModeration && !blockedEarly && !conversationModeration.isBlocked()) {
+      const frames =
+        translator?.finalize() ?? (clientProtocol === "chat" ? [encodeSSE("[DONE]")] : []);
+      for (const frame of frames) {
+        await handleStreamChunk(frame, true);
+        if (blockedEarly) break;
+      }
+    }
     const { usage: combinedStreamUsage, finalOutputUsage } = readBillingEvidence();
 
-    if (session || responsesModeration) {
-      const finalMod = responsesModeration
-        ? await responsesModeration.finalize()
-        : await session!.finalize();
+    if (moderation) {
+      const finalMod = await moderation.finalize();
       streamPluginAudit.push(...finalMod.audit);
       if (finalMod.blocked) {
         const classified = classifyPluginBlock(
@@ -549,28 +525,20 @@ export async function relayConversationStream(
         controller.close();
         return;
       }
-      if (clientProtocol !== "responses" && finalMod.emit.length > 0) {
-        const chunk = buildTextDeltaSse(
-          clientProtocol,
-          model.name,
-          finalMod.emit,
-          getStreamId(),
-          activeTextBlockIndex >= 0 ? activeTextBlockIndex : 0,
-        );
-        if (wasmProvider) await controller.enqueue(chunk, true);
-        else heldApprovedChunks!.push(chunk);
+    }
+
+    if (!conversationModeration) {
+      if (translator) {
+        const finalFrames = translator.finalize();
+        if (responsesModeration) responsesModeration.holdTerminal(...finalFrames);
+        else heldTerminalChunks.push(...finalFrames);
+      } else if (clientProtocol === "chat") {
+        heldTerminalChunks.push(encodeSSE("[DONE]"));
       }
     }
 
-    if (translator) {
-      const finalFrames = translator.finalize();
-      if (responsesModeration) responsesModeration.holdTerminal(...finalFrames);
-      else heldTerminalChunks.push(...finalFrames);
-    } else if (clientProtocol === "chat") {
-      heldTerminalChunks.push(encodeSSE("[DONE]"));
-    }
-
-    const moderatedTerminal = responsesModeration?.prepareTerminal(requestId);
+    const moderatedTerminal =
+      responsesModeration?.prepareTerminal(requestId) ?? conversationModeration?.prepareTerminal();
 
     const settledUsage = await resolveStreamUsage(
       stream.context,
@@ -618,11 +586,6 @@ export async function relayConversationStream(
 
     markProbeDone();
     observeAttemptSuccess(latencyMs);
-    if (heldApprovedChunks) {
-      for (const chunk of heldApprovedChunks) {
-        await controller.enqueue(chunk, true);
-      }
-    }
     if (moderatedTerminal) {
       for (const chunk of moderatedTerminal) await controller.enqueue(chunk);
     } else if (heldTerminalChunks.length > 1) {
@@ -633,7 +596,7 @@ export async function relayConversationStream(
     telemetry.emitAccessLog(200, null);
     controller.close();
   } catch (err) {
-    await (session?.cancelPending() ?? responsesModeration?.cancelPending());
+    await moderation?.cancelPending();
     const abortedByClient = clientCancelled();
     const localFault = err instanceof WasmCapacityError || err instanceof WasmPluginFaultError;
     const status =

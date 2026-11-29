@@ -266,3 +266,146 @@ test.each([false, true])(
     }
   },
 );
+
+test.each([false, true])(
+  "symptom: a later higher Chat sample hides an earlier crossed-source usage regression (buffered=%s)",
+  async (fast) => {
+    for (const inlineAlias of [false, true]) {
+      for (const firstFinal of [4, 5]) {
+        const usage = (value: number, alias: boolean) =>
+          alias
+            ? { usage: { prompt_tokens: 11 }, billing: { output: value } }
+            : { usage: { prompt_tokens: 11, completion_tokens: value } };
+        const frames = [
+          {
+            choices: [{ index: 0, delta: { content: "generated" }, finish_reason: "stop" }],
+            ...usage(5, inlineAlias),
+          },
+          { choices: [], ...usage(firstFinal, !inlineAlias) },
+          { choices: [], ...usage(6, !inlineAlias) },
+        ];
+        const result = await invokeInference(
+          frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join("") + "data: [DONE]\n\n",
+          {
+            stream: true,
+            fast,
+            overrides: {
+              usage_aliases: [{ source_path: "billing.output", target: "output_tokens" }],
+            },
+            configOverrides: { streamEstimatedSettlement: false },
+          },
+        );
+        const context = JSON.stringify({ inlineAlias, firstFinal });
+        expect(result.finalized, context).toEqual([firstFinal === 4 ? "UNKNOWN" : "SETTLED"]);
+        expect(result.settledUsages, context).toEqual(
+          firstFinal === 4 ? [] : [{ input_tokens: "11", output_tokens: "6" }],
+        );
+        expect(
+          result.wire.includes(firstFinal === 4 ? "usage_alias_conflict" : "[DONE]"),
+          context,
+        ).toBe(true);
+        expect(result.wire.includes("[DONE]"), context).toBe(firstFinal === 5);
+      }
+    }
+  },
+);
+
+test.each([false, true])(
+  "symptom: a chat usage regression across fields is hidden when new text invalidates prior settlement evidence (buffered=%s)",
+  async (fast) => {
+    const sample = (value: number, alias: boolean) =>
+      alias ? { billing: { output: value } } : { usage: { completion_tokens: value } };
+    for (const firstAliased of [false, true]) {
+      for (const earlyFinal of [false, true]) {
+        const chunks = [
+          {
+            choices: [{ index: 0, delta: { content: "first" }, finish_reason: null }],
+            ...sample(5, firstAliased),
+          },
+          {
+            choices: [{ index: 0, delta: { content: "last" }, finish_reason: "stop" }],
+            ...(earlyFinal ? sample(4, !firstAliased) : {}),
+          },
+          ...(earlyFinal ? [] : [{ choices: [], ...sample(4, !firstAliased) }]),
+          { choices: [], ...sample(6, !firstAliased) },
+        ];
+        const result = await invokeInference(
+          chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n",
+          {
+            stream: true,
+            fast,
+            customerRates: { output_tokens: { numerator: "1", denominator: "1" } },
+            supplierRates: { output_tokens: { numerator: "2", denominator: "1" } },
+            overrides: {
+              usage_aliases: [{ source_path: "billing.output", target: "output_tokens" }],
+            },
+            configOverrides: { streamEstimatedSettlement: false },
+          },
+        );
+        const context = JSON.stringify({ firstAliased, earlyFinal });
+        expect(result.finalized, context).toEqual(["UNKNOWN"]);
+        expect(result.settledUsages, context).toEqual([]);
+        expect(result.wire, context).toContain("usage_alias_conflict");
+        expect(result.wire, context).not.toContain("[DONE]");
+      }
+    }
+  },
+);
+
+test("symptom: crossed-source Chat alias verification misreads a partial alternate usage dialect", async () => {
+  const frames = [
+    {
+      choices: [{ index: 0, delta: { content: "generated" }, finish_reason: "stop" }],
+      usageMetadata: { promptTokenCount: 11, candidatesTokenCount: 3, thoughtsTokenCount: 2 },
+    },
+    { choices: [], usageMetadata: { candidatesTokenCount: 4 }, billing: { output: 6 } },
+  ];
+  const result = await invokeInference(
+    frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join("") + "data: [DONE]\n\n",
+    {
+      stream: true,
+      upstreamKind: "openai",
+      upstreamConfig: {
+        base_dialect: "openai_chat",
+        auth: { scheme: "none" },
+        endpoints: { chat: { path: "/v1/chat/completions" } },
+        usage_dialect: "gemini",
+      },
+      overrides: { usage_aliases: [{ source_path: "billing.output", target: "output_tokens" }] },
+      configOverrides: { streamEstimatedSettlement: false },
+    },
+  );
+  expect(result.finalized).toEqual(["SETTLED"]);
+  expect(result.settledUsages).toEqual([
+    { input_tokens: "11", output_tokens: "6", reasoning_tokens: "2" },
+  ]);
+  expect(result.wire).toContain("[DONE]");
+});
+
+test.each([false, true])(
+  "symptom: a configured alias treats a provisional zero Chat input as final before cache details arrive (buffered=%s)",
+  async (fast) => {
+    const input = [
+      { choices: [{ index: 0, delta: { role: "assistant" } }], usage: { prompt_tokens: 0 } },
+      {
+        choices: [{ index: 0, delta: { content: "answer" } }],
+        usage: { prompt_tokens_details: { cached_tokens: 3 }, completion_tokens: 3 },
+      },
+      { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+      { choices: [], usage: { prompt_tokens: 7, completion_tokens: 5 } },
+    ];
+    const wire =
+      input.map((body) => `data: ${JSON.stringify(body)}\n\n`).join("") + "data: [DONE]\n\n";
+    const result = await invokeInference(wire, {
+      stream: true,
+      fast,
+      overrides: { usage_aliases: [{ source_path: "billing.output", target: "output_tokens" }] },
+      configOverrides: { streamEstimatedSettlement: false },
+    });
+    expect(result.finalized).toEqual(["SETTLED"]);
+    expect(result.settledUsages).toEqual([
+      { input_tokens: "4", cached_input_tokens: "3", output_tokens: "5" },
+    ]);
+    expect(result.wire).toContain("[DONE]");
+  },
+);
