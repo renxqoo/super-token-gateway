@@ -132,16 +132,16 @@ async function respondToFastBufferedSse(
       );
     }
     translator.assertComplete();
-    const finalized = translator.finalize();
+    const { usage: combinedStreamUsage, finalOutputUsage } = readStreamBillingEvidence(
+      translator,
+      streamAliasUsage,
+    );
+    const finalized = translator.finalize(combinedStreamUsage);
     for (let j = 0; j < finalized.length; j++) {
       const chunk = finalized[j]!;
       terminalChunks.push(chunk);
       terminalBytes += chunk.byteLength;
     }
-    const { usage: combinedStreamUsage, finalOutputUsage } = readStreamBillingEvidence(
-      translator,
-      streamAliasUsage,
-    );
     const settledUsage = await resolveStreamUsage(
       context,
       { usage: combinedStreamUsage, finalOutputUsage },

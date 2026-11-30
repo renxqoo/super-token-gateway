@@ -1,3 +1,4 @@
+import { hasPositivePromptCache } from "@gateway/protocol";
 import type { Operation, Protocol, Usage } from "@gateway/kernel";
 import type { DeclarativeProviderConfig, UsageAliasRule, UsageDialect } from "@gateway/ledger";
 import { GatewayError } from "@gateway/contracts";
@@ -78,7 +79,7 @@ export function mergeStreamUsageAliases(
   const output = boundary === "ignore" ? undefined : reported?.output_tokens;
   if (
     reported?.input_tokens === "0" &&
-    (reported.cached_input_tokens ?? priorUsage?.cached_input_tokens ?? "0") === "0" &&
+    !hasPositivePromptCache({ ...priorUsage, ...reported }) &&
     !frame.finalUsageFrame &&
     !frame.inlineChatUsageFrame
   )
@@ -86,7 +87,7 @@ export function mergeStreamUsageAliases(
   if (
     frame.finalUsageFrame &&
     priorUsage?.input_tokens === "0" &&
-    (reported?.cached_input_tokens ?? priorUsage.cached_input_tokens ?? "0") === "0" &&
+    !hasPositivePromptCache({ ...priorUsage, ...reported }) &&
     !previous?.finalInputUsage &&
     reported?.input_tokens === undefined
   )

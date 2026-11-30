@@ -130,3 +130,25 @@ test("route quality needs recent route and mode samples and distinguishes slow a
     stats.close();
   }
 });
+
+test.each([1, 6, 11])(
+  "property: the twelfth recent routing sample enables scoring when %i samples precede a bucket boundary",
+  (beforeBoundary) => {
+    let now = 9999;
+    const stats = new AdaptiveRoutingStats(() => now);
+    try {
+      const sample = () =>
+        stats.observe({ routeKey: "route", modelKey: "model", complete: true, onTime: true });
+      for (let index = 0; index < 11; index++) {
+        if (index === beforeBoundary) now = 10000;
+        sample();
+      }
+      expect(stats.quality("route")).toBeUndefined();
+      now = 10000;
+      sample();
+      expect(stats.quality("route")).toBe(1);
+    } finally {
+      stats.close();
+    }
+  },
+);

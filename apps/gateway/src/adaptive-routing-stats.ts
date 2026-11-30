@@ -128,7 +128,10 @@ export class AdaptiveRoutingStats {
       bucket.timed++;
       if (input.onTime) bucket.onTime++;
     }
-    if (series.healthTier === undefined && bucket.attempts >= minAttempts)
+    if (
+      series.healthTier === undefined &&
+      (bucket.attempts >= minAttempts || series.buckets.size > 1)
+    )
       refreshSeries(series, epoch);
 
     if (input.complete && input.outputTokens !== undefined) {

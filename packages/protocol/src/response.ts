@@ -31,13 +31,14 @@ export function decodeResponse(
   value: unknown,
   source: Protocol,
   kind: ProviderKind | "custom",
+  usage: Usage | null | undefined = extractUsage(value, kind),
 ): Completion {
   const body = object(value);
   const result: Completion = {
     id: text(body.id, `gen_${crypto.randomUUID()}`),
     parts: [],
     finish: "stop",
-    usage: extractUsage(body, kind),
+    usage: usage ?? undefined,
   };
   const addText = (value: unknown) => {
     if (typeof value === "string") result.parts.push({ type: "text", text: value });

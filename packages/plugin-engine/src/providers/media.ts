@@ -61,8 +61,29 @@ export function createProviderMediaStream(
         body && imageStream && (event.event === imageEvent || body.type === imageEvent),
       );
       if (body) {
-        if (usageDialect !== "custom") usage = extractUsage(body, usageDialect, usage) ?? usage;
+        const priorOutput = usage?.output_tokens;
+        const messageStart =
+          operation === "messages" &&
+          (body.type === "message_start" || event.event === "message_start");
+        if (usageDialect !== "custom") {
+          const nested = messageStart ? extractUsage(body.message, usageDialect, usage) : undefined;
+          usage = nested ?? extractUsage(body, usageDialect, usage) ?? usage;
+        }
         usage = mergeUsageWithAliases(usage, body, overrides.usage_aliases);
+        if (messageStart && usage) {
+          delete usage.output_tokens;
+          delete usage.reasoning_tokens;
+        }
+        if (
+          priorOutput !== undefined &&
+          usage?.output_tokens !== undefined &&
+          BigInt(usage.output_tokens) < BigInt(priorOutput)
+        )
+          throw new GatewayError(
+            502,
+            "usage_alias_conflict",
+            "Provider cumulative output usage regressed",
+          );
         if (imageResult) {
           deliveredImages ??= new Set();
           recordImageArtifact(deliveredImages, image?.parts ? getAtPath(body, image.parts) : body);

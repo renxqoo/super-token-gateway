@@ -1,0 +1,106 @@
+{
+  "name": "minimax-openai",
+  "version": "1.0.1",
+  "capability": "PROVIDER",
+  "kind": "DECLARATIVE",
+  "provider_config": {
+    "base_dialect": "openai_chat",
+    "usage_dialect": "openai",
+    "stream_framing": "sse",
+    "auth": {
+      "scheme": "bearer"
+    },
+    "include_stream_usage_option": true,
+    "error_rules": [
+      {
+        "when_http_status": [200],
+        "path": "base_resp.status_code",
+        "equals": 1002,
+        "retry_kind": "rate_limit",
+        "message_path": "base_resp.status_msg"
+      },
+      {
+        "path": "base_resp.status_code",
+        "in": [1004, 1008, 2049],
+        "retry_kind": "auth_error",
+        "execution": "NOT_EXECUTED"
+      },
+      {
+        "when_http_status": [200],
+        "path": "base_resp.status_code",
+        "retry_kind": "client_error",
+        "http_status": 400,
+        "message_path": "base_resp.status_msg",
+        "equals": 2013
+      },
+      {
+        "path": "base_resp.status_code",
+        "not_equals": 0,
+        "retry_kind": "retryable"
+      }
+    ],
+    "usage_aliases": [
+      {
+        "target": "images",
+        "source_path": "usage.generated_images"
+      },
+      {
+        "target": "image_input_tokens",
+        "source_path": "usage.input_tokens_details.image_tokens"
+      },
+      {
+        "target": "image_output_tokens",
+        "source_path": "usage.output_tokens_details.image_tokens"
+      },
+      {
+        "target": "characters",
+        "source_path": "extra_info.usage_characters"
+      },
+      {
+        "target": "audio_ms",
+        "source_path": "extra_info.audio_length"
+      },
+      {
+        "target": "audio_seconds",
+        "source_path": "duration"
+      },
+      {
+        "target": "music_ms",
+        "source_path": "extra_info.music_duration"
+      }
+    ],
+    "async_task_config": {
+      "query_path": "/v2/query/video_generation/${task_id}",
+      "status_path": "task.status"
+    },
+    "endpoints": {
+      "chat": {
+        "path": "/v1/chat/completions"
+      },
+      "images": {
+        "path": "/v1/images/generations"
+      },
+      "videos": {
+        "path": "/v2/video_generation"
+      },
+      "transcription": {
+        "path": "/v1/speech_to_text"
+      },
+      "speech": {
+        "path": "/v1/t2a_v2"
+      },
+      "music": {
+        "path": "/v1/music_generation"
+      },
+      "messages": {
+        "path": "/v1/chat/completions"
+      },
+      "responses": {
+        "path": "/v1/chat/completions"
+      },
+      "gemini": {
+        "path": "/v1/chat/completions"
+      }
+    }
+  }
+}

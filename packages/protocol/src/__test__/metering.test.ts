@@ -580,6 +580,30 @@ test("Anthropic message_start zero/placeholder output and message_delta usage me
   ).toThrow("Provider cache partition does not equal prompt usage");
 });
 
+test("property: hosted tool billing is invariant to output item order and unrelated messages", () => {
+  for (const count of [1, 2, 5]) {
+    const web = Array.from({ length: count }, () => ({ type: "web_search_call" }));
+    const file = { type: "file_search_call" };
+    const message = { type: "message", role: "assistant", content: [] };
+    for (const output of [
+      [...web, file],
+      [file, ...web],
+      [web[0], message, file, ...web.slice(1)],
+    ]) {
+      const usage = { input_tokens: 21, output_tokens: 8 };
+      expect(extractUsage({ output, usage }, "openai")).toEqual({
+        input_tokens: "21",
+        output_tokens: "8",
+        web_search_calls: String(count),
+        file_search_calls: "1",
+      });
+      expect(() =>
+        extractUsage({ output, usage: { ...usage, web_search_calls: count + 1 } }, "openai"),
+      ).toThrow(expect.objectContaining({ code: "usage_alias_conflict" }));
+    }
+  }
+});
+
 test("symptom: hosted tool counts are extracted from OpenAI Responses output[] and Anthropic server_tool_use with alias conflict checks", () => {
   expect(
     extractUsage(
@@ -682,4 +706,33 @@ test("symptom: hosted tool counts are extracted from OpenAI Responses output[] a
       "anthropic",
     ),
   ).toThrow("Provider code execution usage aliases disagree");
+});
+
+test("property: DeepSeek cache partition evidence agrees across every ordering of split frames", () => {
+  for (const [miss, valid] of [
+    [60, true],
+    [50, false],
+  ] as const) {
+    const fields = [
+      { prompt_tokens: 100 },
+      { prompt_cache_hit_tokens: 40 },
+      { prompt_cache_miss_tokens: miss },
+    ];
+    for (const order of [
+      [0, 1, 2],
+      [0, 2, 1],
+      [1, 0, 2],
+      [1, 2, 0],
+      [2, 0, 1],
+      [2, 1, 0],
+    ]) {
+      const run = () => {
+        let usage: ReturnType<typeof extractUsage>;
+        for (const i of order) usage = extractUsage({ usage: fields[i] }, "openai", usage) ?? usage;
+        return usage;
+      };
+      if (valid) expect(run()).toEqual({ input_tokens: "60", cached_input_tokens: "40" });
+      else expect(run).toThrow(expect.objectContaining({ code: "usage_alias_conflict" }));
+    }
+  }
 });

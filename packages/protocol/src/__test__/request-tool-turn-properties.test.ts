@@ -263,3 +263,118 @@ test.each(routes)(
     }
   },
 );
+
+test("property: mixed Gemini call IDs remain unique and pair with results in either order", () => {
+  for (const explicitFirst of [false, true]) {
+    for (const reverse of [false, true]) {
+      const calls = [{ id: "gemini_call_0", name: "second" }, { name: "first" }];
+      if (!explicitFirst) calls.reverse();
+      const replies = reverse ? [...calls].reverse() : calls;
+      const body = {
+        contents: [
+          { role: "model", parts: calls.map((call) => ({ functionCall: call })) },
+          {
+            role: "user",
+            parts: replies.map((call) => ({
+              functionResponse: { ...call, response: { value: call.name } },
+            })),
+          },
+        ],
+      };
+      for (const target of ["chat", "messages", "responses"] as const) {
+        const events = readRequest(
+          target,
+          encodeRequest(decodeRequest(body, "gemini"), target, "m"),
+        );
+        expect(events.filter((e) => e.kind === "result").map((e) => e.index)).toEqual(
+          replies.map((c) => calls.indexOf(c)),
+        );
+      }
+    }
+  }
+});
+
+test("property: Chat conversion identifies content reordered across a tool call", () => {
+  for (const source of ["messages", "responses"] as const) {
+    const body =
+      source === "messages"
+        ? {
+            messages: [
+              {
+                role: "assistant",
+                content: [
+                  { type: "tool_use", id: "c", name: "lookup", input: {} },
+                  { type: "text", text: "after" },
+                ],
+              },
+            ],
+          }
+        : {
+            input: [
+              { type: "function_call", call_id: "c", name: "lookup", arguments: "{}" },
+              { role: "assistant", content: "after" },
+            ],
+          };
+    const normalized = decodeRequest(body, source);
+    expect(() => encodeRequest(normalized, "chat", "m")).toThrow("order");
+    const droppedFields: string[] = [];
+    encodeRequest(normalized, "chat", "m", { mode: "compat", droppedFields });
+    expect(droppedFields).toContain("tool_calls.content_order");
+  }
+});
+
+test("extending Gemini history with a colliding explicit ID retains the encoded prefix", () => {
+  const contents = [
+    { role: "model", parts: [{ functionCall: { name: "a" } }] },
+    { role: "user", parts: [{ functionResponse: { name: "a", response: { value: "a" } } }] },
+  ];
+  const convert = (value: unknown[]) =>
+    encodeRequest(decodeRequest({ contents: value }, "gemini"), "chat", "m").messages as Json[];
+  const prefix = convert(contents);
+  const [call] = prefix[0]!.tool_calls as { id: string }[];
+  const rest = [
+    { role: "model", parts: [{ functionCall: { id: call!.id, name: "b" } }] },
+    {
+      role: "user",
+      parts: [{ functionResponse: { id: call!.id, name: "b", response: { value: "b" } } }],
+    },
+  ];
+  const full = convert([...contents, ...rest]);
+  expect(full.slice(0, prefix.length)).toEqual(prefix);
+  expect(
+    readRequest("chat", { messages: full })
+      .filter((e) => e.kind === "result")
+      .map((e) => e.index),
+  ).toEqual([0, 1]);
+});
+
+test("Gemini results cannot answer an already consumed call a second time", () => {
+  const parts = [
+    { functionCall: { name: "lookup", id: "first" } },
+    { functionCall: { name: "lookup" } },
+  ];
+  const result = (id?: string) => ({
+    functionResponse: { name: "lookup", id, response: { ok: true } },
+  });
+  const decode = (responses: unknown[]) =>
+    decodeRequest(
+      {
+        contents: [
+          { role: "model", parts },
+          { role: "user", parts: responses },
+        ],
+      },
+      "gemini",
+    );
+  expect(
+    readRequest("chat", encodeRequest(decode([result("first"), result()]), "chat", "m")).filter(
+      (e) => e.kind === "result",
+    ),
+  ).toHaveLength(2);
+  expect(
+    readRequest("chat", encodeRequest(decode([result(), result("first")]), "chat", "m"))
+      .filter((e) => e.kind === "result")
+      .map((e) => e.index),
+  ).toEqual([1, 0]);
+  expect(() => decode([result("first"), result("first")])).toThrow("tool result");
+});

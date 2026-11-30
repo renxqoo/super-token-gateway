@@ -375,12 +375,7 @@ test("expanded compat top-level hint fields drop in compat mode and reject in st
     "chat",
     { mode: "compat", onFieldDropped: (f) => chatDrops.push(f) },
   );
-  expect(chatDrops).toEqual([
-    "frequency_penalty",
-    "presence_penalty",
-    "prompt_cache_key",
-    "reasoning_split",
-  ]);
+  expect(chatDrops).toEqual(["frequency_penalty", "presence_penalty", "reasoning_split"]);
   expect(() =>
     decodeRequest({ messages: [{ role: "user", content: "hi" }], frequency_penalty: 0.2 }, "chat", {
       mode: "strict",
@@ -398,7 +393,7 @@ test("expanded compat top-level hint fields drop in compat mode and reject in st
     "responses",
     { mode: "compat", onFieldDropped: (f) => respDrops.push(f) },
   );
-  expect(respDrops).toEqual(["truncation", "include", "prompt_cache_key"]);
+  expect(respDrops).toEqual(["truncation", "include"]);
 
   const geminiDrops: string[] = [];
   decodeRequest(
@@ -645,4 +640,31 @@ test("symptom: image tool result without a call ID would emit an empty Messages 
       "responses",
     ),
   ).toThrow("tool result without call ID");
+});
+
+test("property: cross-format OpenAI requests retain prompt cache keys and report unsupported targets", () => {
+  for (const source of ["chat", "responses"] as const) {
+    for (const key of ["", "account-42", "前缀🙂"]) {
+      const req = decodeRequest(
+        {
+          ...(source === "chat"
+            ? { messages: [{ role: "user", content: "hi" }] }
+            : { input: "hi" }),
+          prompt_cache_key: key,
+        },
+        source,
+      );
+      expect(
+        encodeRequest(req, source === "chat" ? "responses" : "chat", "m").prompt_cache_key,
+      ).toBe(key);
+      for (const target of ["messages", "gemini"] as const) {
+        expect(() => encodeRequest(req, target, "m")).toThrow("prompt_cache_key");
+        const droppedFields: string[] = [];
+        expect(
+          encodeRequest(req, target, "m", { mode: "compat", droppedFields }),
+        ).not.toHaveProperty("prompt_cache_key");
+        expect(droppedFields).toContain("prompt_cache_key");
+      }
+    }
+  }
 });

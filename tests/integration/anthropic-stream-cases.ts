@@ -94,78 +94,110 @@ function anthropicStream(finalUsage: Record<string, unknown>, reportCacheWrites 
 }
 
 export function registerAnthropicStreamCases() {
-  test("WASM reports individually valid cache counters whose combined values must be checked before charging", async () => {
-    const hooks = ["adapt_request", "adapt_stream_event"];
-    const input = { model: "m", stream: true, messages: [{ role: "user", content: "Hello" }] };
-    const wasm = buildRealMatchWasm(
-      hooks,
-      "final-cache",
-      { done: true, usage: { output_tokens: 4, cache_write_5m_tokens: 4 } },
-      {
-        path: "/v1/chat/completions",
-        body: input,
-        chunks: [{ id: "wasm-cache", choices: [{ index: 0, delta: { content: "wasm answer" } }] }],
-        usage: { input_tokens: 3, cache_write_tokens: 2 },
-      },
-    );
-    const upstream = fakeUpstream("split-wasm-cache", {
-      streamFrames: 'data: {"phase":"start"}\n\ndata: {"phase":"final-cache"}\n\n',
-    });
-    const runtime = createGatewayRuntime({ config: makeConfig(), db });
-    try {
-      await runtime.start();
-      const created = await internalCall(runtime.internalApp, "PUT", "/internal/v1/plugins", {
-        name: "split-wasm-cache",
-        version: "1.0.0",
-        kind: "WASM",
-        capability: "PROVIDER",
-        wasm_bytes_base64: Buffer.from(wasm).toString("base64"),
-        provider_config: {
-          base_dialect: "openai_chat",
-          usage_dialect: "custom",
-          auth: { scheme: "bearer" },
-          hooks,
-          grants: ["extract_usage"],
-        },
-      });
-      expect(created.status, JSON.stringify(created.data)).toBe(200);
-      const id = String(created.data.id);
-      const released = await internalCall(
-        runtime.internalApp,
-        "POST",
-        "/internal/v1/plugin-releases",
+  test.each([
+    {
+      name: "conflicting split",
+      initial: { cache_write_tokens: 2 },
+      final: { cache_write_5m_tokens: 4 },
+      prices: aggregatePrices,
+      error: "usage_alias_conflict",
+    },
+    {
+      name: "new total without current TTL details",
+      initial: { cache_write_tokens: 6, cache_write_5m_tokens: 5, cache_write_1h_tokens: 1 },
+      final: { cache_write_tokens: 6 },
+      prices: ttlPrices,
+      error: "invalid_upstream_usage",
+    },
+    {
+      name: "new total with fresh TTL details",
+      initial: { cache_write_tokens: 6, cache_write_5m_tokens: 5, cache_write_1h_tokens: 1 },
+      final: { cache_write_tokens: 6, cache_write_5m_tokens: 2, cache_write_1h_tokens: 4 },
+      prices: ttlPrices,
+      error: null,
+    },
+  ])(
+    "property: WASM stream charges only current consistent cache write evidence ($name)",
+    async ({ initial, final, prices, error }) => {
+      const hooks = ["adapt_request", "adapt_stream_event"];
+      const input = { model: "m", stream: true, messages: [{ role: "user", content: "Hello" }] };
+      const wasm = buildRealMatchWasm(
+        hooks,
+        "final-cache",
+        { done: true, usage: { output_tokens: 4, ...final } },
         {
-          id: crypto.randomUUID(),
-          expected_epoch: runtime.snapshot.get().epoch,
-          targets: [{ plugin_id: id }],
-          samples: {
-            [id]: { request: input, event: { name: "message", data: '{"phase":"final-cache"}' } },
-          },
+          path: "/v1/chat/completions",
+          body: input,
+          chunks: [
+            { id: "wasm-cache", choices: [{ index: 0, delta: { content: "wasm answer" } }] },
+          ],
+          usage: { input_tokens: 3, ...initial },
         },
       );
-      expect(released.status, JSON.stringify(released.data)).toBe(200);
-      const fixture = await setup(runtime, [upstream], {
-        prices: aggregatePrices,
-        providerPluginId: id,
+      const upstream = fakeUpstream("split-wasm-cache", {
+        streamFrames: 'data: {"phase":"start"}\n\ndata: {"phase":"final-cache"}\n\n',
       });
+      const runtime = createGatewayRuntime({ config: makeConfig(), db });
       try {
-        const response = await fixture.chat(true);
-        expect(response.status).toBe(200);
-        const wire = await response.text();
-        expect(wire).toContain('"content":"wasm answer"');
-        expect(wire).toContain('"code":"usage_alias_conflict"');
-        expect(wire).not.toContain("data: [DONE]");
-        expect(upstream.calls()).toBe(1);
-        expect(await fixture.charges()).toEqual({ n: 0, u: 0, atoms: "0" });
-        expect(await fixture.holdsByState()).toEqual({ UNKNOWN: 1 });
+        await runtime.start();
+        const created = await internalCall(runtime.internalApp, "PUT", "/internal/v1/plugins", {
+          name: "split-wasm-cache-" + crypto.randomUUID(),
+          version: "1.0.0",
+          kind: "WASM",
+          capability: "PROVIDER",
+          wasm_bytes_base64: Buffer.from(wasm).toString("base64"),
+          provider_config: {
+            base_dialect: "openai_chat",
+            usage_dialect: "custom",
+            auth: { scheme: "bearer" },
+            hooks,
+            grants: ["extract_usage"],
+          },
+        });
+        expect(created.status, JSON.stringify(created.data)).toBe(200);
+        const id = String(created.data.id);
+        const released = await internalCall(
+          runtime.internalApp,
+          "POST",
+          "/internal/v1/plugin-releases",
+          {
+            id: crypto.randomUUID(),
+            expected_epoch: runtime.snapshot.get().epoch,
+            targets: [{ plugin_id: id }],
+            samples: {
+              [id]: { request: input, event: { name: "message", data: '{"phase":"final-cache"}' } },
+            },
+          },
+        );
+        expect(released.status, JSON.stringify(released.data)).toBe(200);
+        const fixture = await setup(runtime, [upstream], {
+          prices,
+          providerPluginId: id,
+        });
+        try {
+          const response = await fixture.chat(true);
+          expect(response.status).toBe(200);
+          const wire = await response.text();
+          expect(wire).toContain('"content":"wasm answer"');
+          if (!error) {
+            expect(wire.trimEnd()).toEndWith("data: [DONE]");
+            expect(await fixture.charges()).toMatchObject({ n: 1, atoms: "46" });
+            return;
+          }
+          expect(wire).toContain('"code":"' + error + '"');
+          expect(wire).not.toContain("data: [DONE]");
+          expect(upstream.calls()).toBe(1);
+          expect(await fixture.charges()).toEqual({ n: 0, u: 0, atoms: "0" });
+          expect(await fixture.holdsByState()).toEqual({ UNKNOWN: 1 });
+        } finally {
+          await fixture.resolveUnknownHolds();
+        }
       } finally {
-        await fixture.resolveUnknownHolds();
+        upstream.server.stop(true);
+        await runtime.close();
       }
-    } finally {
-      upstream.server.stop(true);
-      await runtime.close();
-    }
-  });
+    },
+  );
 
   test.each([
     ["consistent", 4],

@@ -3,6 +3,71 @@ import type { GeminiThinkingConfig } from "./request-reasoning.ts";
 
 export type ConversionMode = "strict" | "compat";
 
+export const requestFields: Record<Protocol, ReadonlySet<string>> = {
+  chat: new Set([
+    "model",
+    "messages",
+    "stream",
+    "stream_options",
+    "max_tokens",
+    "max_completion_tokens",
+    "temperature",
+    "top_p",
+    "stop",
+    "tools",
+    "tool_choice",
+    "prompt_cache_key",
+    "parallel_tool_calls",
+    "response_format",
+    "n",
+    "store",
+    "reasoning_effort",
+  ]),
+  responses: new Set([
+    "model",
+    "input",
+    "instructions",
+    "stream",
+    "max_output_tokens",
+    "temperature",
+    "top_p",
+    "tools",
+    "tool_choice",
+    "prompt_cache_key",
+    "parallel_tool_calls",
+    "text",
+    "store",
+    "reasoning",
+  ]),
+  messages: new Set([
+    "model",
+    "messages",
+    "system",
+    "stream",
+    "max_tokens",
+    "temperature",
+    "top_p",
+    "top_k",
+    "stop_sequences",
+    "tools",
+    "tool_choice",
+    "thinking",
+    "output_config",
+  ]),
+  gemini: new Set([
+    "model",
+    "contents",
+    "systemInstruction",
+    "system_instruction",
+    "generationConfig",
+    "generation_config",
+    "tools",
+    "toolConfig",
+    "tool_config",
+    "stream",
+  ]),
+};
+
 export const COMPAT_DROP_TOP_LEVEL: Record<Protocol, ReadonlySet<string>> = {
   chat: new Set([
     "metadata",
@@ -11,17 +76,9 @@ export const COMPAT_DROP_TOP_LEVEL: Record<Protocol, ReadonlySet<string>> = {
     "service_tier",
     "frequency_penalty",
     "presence_penalty",
-    "prompt_cache_key",
     "reasoning_split",
   ]),
-  responses: new Set([
-    "metadata",
-    "user",
-    "service_tier",
-    "truncation",
-    "include",
-    "prompt_cache_key",
-  ]),
+  responses: new Set(["metadata", "user", "service_tier", "truncation", "include"]),
   messages: new Set(["metadata", "service_tier", "cache_control"]),
   gemini: new Set(["seed", "safetySettings", "safety_settings", "serviceTier", "service_tier"]),
 };
@@ -76,6 +133,7 @@ export interface NormalRequest {
   topK?: number;
   stop?: string[];
   parallelToolCalls?: boolean;
+  promptCacheKey?: string | null;
   reasoningEffort?: string;
   reasoningEffortField?: string;
   geminiThinking?: GeminiThinkingConfig;
