@@ -22,3 +22,4 @@ plugins/
 !/plugins/minimax/
 /plugins/minimax/*
 !/plugins/minimax/minimax-anthropic.plugin.json
+!/plugins/minimax/minimax-openai.plugin.json

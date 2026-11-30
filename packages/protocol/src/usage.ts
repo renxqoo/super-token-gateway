@@ -13,9 +13,22 @@ const allowedUsageKeys = new Set<string>([...dimensions, "reasoning_tokens"]);
 const decimalDurationKeys = new Set<string>(["audio_seconds", "video_seconds"]);
 const geminiInputs = new WeakMap<Usage, { prompt: string | undefined; tool: string | undefined }>();
 
-export function retainGeminiInputs(source: Usage, target: Usage): Usage {
+const cacheMissEvidence = new WeakMap<Usage, string>();
+
+export function hasPositivePromptCache(usage: Usage | undefined): boolean {
+  return [
+    usage?.cached_input_tokens,
+    usage?.cache_write_tokens,
+    usage?.cache_write_5m_tokens,
+    usage?.cache_write_1h_tokens,
+  ].some((value) => value !== undefined && value !== "0");
+}
+
+export function retainInputEvidence(source: Usage, target: Usage): Usage {
   const inputs = geminiInputs.get(source);
   if (inputs) geminiInputs.set(target, inputs);
+  const miss = cacheMissEvidence.get(source);
+  if (miss !== undefined) cacheMissEvidence.set(target, miss);
   return target;
 }
 
@@ -263,17 +276,6 @@ export function extractUsage(
     raw.prompt_cache_miss_tokens !== undefined
       ? quantity(raw, "prompt_cache_miss_tokens", rawExact)
       : undefined;
-  if (
-    cacheMiss !== undefined &&
-    input !== undefined &&
-    observedCached !== undefined &&
-    BigInt(cacheMiss) + BigInt(observedCached) !== BigInt(input)
-  )
-    throw new GatewayError(
-      502,
-      "usage_alias_conflict",
-      "Provider cache partition does not equal prompt usage",
-    );
   const creation = asRecord(raw.cache_creation);
   const creationExact = creation ? hasExactLiterals(creation) : false;
   const write5m =
@@ -417,6 +419,7 @@ export function extractUsage(
     !videoDuration &&
     !hasExtendedUsage &&
     observedCached === undefined &&
+    cacheMiss === undefined &&
     write === undefined &&
     write5m === undefined &&
     write1h === undefined &&
@@ -432,6 +435,20 @@ export function extractUsage(
         ? previous.input_tokens
         : (BigInt(previous.input_tokens) + BigInt(previous.cached_input_tokens)).toString()
       : undefined);
+  const observedMiss = cacheMiss ?? (previous && cacheMissEvidence.get(previous));
+  if (observedMiss !== undefined) {
+    if (
+      totalInput !== undefined &&
+      cached !== undefined &&
+      BigInt(observedMiss) + BigInt(cached) !== BigInt(totalInput)
+    )
+      throw new GatewayError(
+        502,
+        "usage_alias_conflict",
+        "Provider cache partition does not equal prompt usage",
+      );
+    cacheMissEvidence.set(usage, observedMiss);
+  }
   const candidateOutput =
     output ??
     (kind === "gemini" && previous?.output_tokens !== undefined

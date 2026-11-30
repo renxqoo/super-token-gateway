@@ -38,3 +38,7 @@ Chat 或 Responses 的推理等级 `none` 转换为 Messages 的 `thinking.type:
 转发至 Gemini 时，已有型号能力定义的 Gemini 3 和 4 使用 `generationConfig.thinkingConfig.thinkingLevel`，Gemini 2.5 使用 `thinkingBudget`。2.5 系列的等级按型号最低预算和固定预算值转换。正数预算至少留出一个 token 给回答，适配器改写造成预算占满最终输出上限时拒绝该候选。`none` 可用于 2.5 Flash 和 2.5 Flash-Lite。不支持的型号、等级或关闭思考请求返回 `422/conversion_loss`。反向转换可保留 Gemini 的明确等级和零预算，其他预算在兼容模式中可按等级近似或报告省略。Responses 可以通过 `reasoning.summary` 表达 Gemini 的摘要请求。
 
 Chat 转 Responses 时，函数工具的 `strict: true` 和 `strict: false` 随 schema 一并保留。Chat 省略 `strict` 时，转换后写入 `strict: false`，保留 Chat 的默认行为。Responses 转 Chat 时保留显式的布尔值。转换到无法落实严格校验的目标协议时返回 `422/conversion_loss`。
+
+Chat 和 Responses 之间转换会保留 `prompt_cache_key`。目标协议无法表示该提示时，严格模式拒绝字符串值，兼容模式记录字段省略。Chat 的 `tool_calls` 独立于消息正文。源协议在工具调用之后插入同一回合的文字或图片时，严格模式返回 `422/conversion_loss`，兼容模式在转换记录中标出 `tool_calls.content_order`。来源为 Responses 的拒绝正文跨协议流式输出时返回 `conversion_loss`，原生 Responses 流保留该事件。
+
+MiniMax 提供 [Messages 渠道配置](plugins/minimax/minimax-anthropic.plugin.json) 和 [OpenAI 兼容文本及媒体渠道配置](plugins/minimax/minimax-openai.plugin.json)。两个配置均可直接登记为声明式供应商插件。渠道地址、型号、价格及 API Key 由目录单独管理。真实接口、缓存分项和账本算例见 [2026-12-01 验证记录](docs/reviews/2026-12-01-minimax-gateway.md)。

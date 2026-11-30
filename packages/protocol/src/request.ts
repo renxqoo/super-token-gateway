@@ -16,6 +16,7 @@ import {
   type Part,
   type ToolResultBlock,
   COMPAT_DROP_TOP_LEVEL,
+  requestFields,
   type Message,
 } from "./request-policy.ts";
 export type {
@@ -31,69 +32,6 @@ export { encodeRequest } from "./request-encode.ts";
 
 const jsonArguments = (value: unknown): string =>
   typeof value === "string" ? value : stringifyExact(value ?? {});
-
-const requestFields: Record<Protocol, ReadonlySet<string>> = {
-  chat: new Set([
-    "model",
-    "messages",
-    "stream",
-    "stream_options",
-    "max_tokens",
-    "max_completion_tokens",
-    "temperature",
-    "top_p",
-    "stop",
-    "tools",
-    "tool_choice",
-    "parallel_tool_calls",
-    "response_format",
-    "n",
-    "store",
-    "reasoning_effort",
-  ]),
-  responses: new Set([
-    "model",
-    "input",
-    "instructions",
-    "stream",
-    "max_output_tokens",
-    "temperature",
-    "top_p",
-    "tools",
-    "tool_choice",
-    "parallel_tool_calls",
-    "text",
-    "store",
-    "reasoning",
-  ]),
-  messages: new Set([
-    "model",
-    "messages",
-    "system",
-    "stream",
-    "max_tokens",
-    "temperature",
-    "top_p",
-    "top_k",
-    "stop_sequences",
-    "tools",
-    "tool_choice",
-    "thinking",
-    "output_config",
-  ]),
-  gemini: new Set([
-    "model",
-    "contents",
-    "systemInstruction",
-    "system_instruction",
-    "generationConfig",
-    "generation_config",
-    "tools",
-    "toolConfig",
-    "tool_config",
-    "stream",
-  ]),
-};
 
 export function decodeRequest(
   body: Record<string, unknown>,
@@ -308,6 +246,11 @@ export function decodeRequest(
   }
 
   const result: NormalRequest = { messages: [], tools: [], stream: body.stream === true };
+  if (body.prompt_cache_key !== undefined) {
+    if (typeof body.prompt_cache_key !== "string" && body.prompt_cache_key !== null)
+      unsupported("prompt_cache_key");
+    result.promptCacheKey = body.prompt_cache_key as string | null;
+  }
   if (body.parallel_tool_calls !== undefined && body.parallel_tool_calls !== null) {
     if (typeof body.parallel_tool_calls !== "boolean") unsupported("parallel_tool_calls");
     result.parallelToolCalls = body.parallel_tool_calls as boolean;

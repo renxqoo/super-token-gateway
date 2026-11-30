@@ -206,3 +206,21 @@ test("Responses top-level error and response.failed events abort stream on first
     }
   }
 });
+
+test.each(["chat", "messages", "gemini"] as const)(
+  "property: a Responses refusal cannot silently disappear in a successful %s stream",
+  (target) => {
+    const t = new StreamTranslator("responses", target, "openai", "m");
+    for (const [type, delta] of [
+      ["response.output_text.delta", "prefix"],
+      ["response.refusal.delta", "declined"],
+    ] as const) {
+      const data = JSON.stringify({ type, delta });
+      const consume = () =>
+        t.consume({ event: type, id: "", wire: "data: " + data + "\n\n", data });
+      if (type === "response.refusal.delta")
+        expect(consume).toThrow(expect.objectContaining({ code: "conversion_loss" }));
+      else expect(consume().chunks.length).toBeGreaterThan(0);
+    }
+  },
+);

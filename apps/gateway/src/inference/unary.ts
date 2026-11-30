@@ -320,6 +320,7 @@ export async function handleUnaryResponse(
         adaptedJson,
         prepared.upstreamProtocol,
         prepared.usageDialect,
+        rawUsage ?? null,
       );
       clientJson = encodeResponse(completion, operation, model.name);
       responseModified = true;

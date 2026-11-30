@@ -320,6 +320,7 @@ export async function previewProviderRequest(options: {
             transformed,
             upstreamProtocol,
             resolved.config.usage_dialect,
+            usage,
           );
           clientBodyOut = encodeResponse(
             completion,

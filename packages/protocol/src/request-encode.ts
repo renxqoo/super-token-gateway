@@ -69,6 +69,13 @@ export function encodeRequest(
   }
 
   const body: Record<string, unknown> = { model, stream: request.stream };
+  if (request.promptCacheKey !== undefined) {
+    if (target === "chat" || target === "responses") body.prompt_cache_key = request.promptCacheKey;
+    else if (request.promptCacheKey !== null) {
+      if (mode === "strict") unsupported("prompt_cache_key");
+      recordDrop("prompt_cache_key");
+    }
+  }
   const system: string[] = [];
   const messages: unknown[] = [];
   let toolImages: unknown[] | undefined;
@@ -104,6 +111,10 @@ export function encodeRequest(
       };
       for (const part of message.parts) {
         if (part.type === "reasoning") continue;
+        if (calls.length && (part.type === "text" || part.type === "image")) {
+          if (mode === "strict") unsupported("tool_calls.content_order");
+          recordDrop("tool_calls.content_order");
+        }
         if (part.type !== "result" && toolResultCount) flushToolImages();
         if (part.type === "text") content.push({ type: "text", text: part.text });
         if (part.type === "image") content.push(imageSource(part));

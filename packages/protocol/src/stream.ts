@@ -312,6 +312,8 @@ export class StreamTranslator {
         typeof body.delta === "string" &&
         body.delta.length > 0
       ) {
+        if (!sameProtocol)
+          throw new GatewayError(502, "conversion_loss", "Unsupported Responses refusal delta");
         hasSourceText = true;
         observePlaintext(
           this.observedOutput,
@@ -598,9 +600,9 @@ export class StreamTranslator {
       throw new GatewayError(502, "stream_truncated", "Cannot finalize incomplete stream");
   }
 
-  finalize(): Uint8Array[] {
+  finalize(usage: Usage | undefined = this.usage): Uint8Array[] {
     this.assertComplete();
-    return this.source === this.target ? [] : this.complete();
+    return this.source === this.target ? [] : this.complete(usage);
   }
 
   private event(type: string, body: Record<string, unknown>): Uint8Array {
@@ -759,7 +761,7 @@ export class StreamTranslator {
     return chunks;
   }
 
-  private complete(): Uint8Array[] {
+  private complete(usage: Usage | undefined): Uint8Array[] {
     const chunks: Uint8Array[] = [];
     if (!this.started) chunks.push(...this.start());
     if (this.deferredResponseToolCount > 0 && this.tools) {
@@ -779,7 +781,7 @@ export class StreamTranslator {
         target: this.target,
         model: this.model,
         finish: this.tools?.size && this.finish === "stop" ? "tool_calls" : this.finish,
-        usage: this.usage,
+        usage,
         nextEvent: (type, body) => this.event(type, body),
         bufferResponseTools: this.source === "chat",
         openBlocks: this.openBlocks,

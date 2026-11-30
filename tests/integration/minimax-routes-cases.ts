@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
+import minimaxOpenai from "../../plugins/minimax/minimax-openai.plugin.json";
 import minimaxAnthropic from "../../plugins/minimax/minimax-anthropic.plugin.json";
 import { makeConfig, db, internalCall } from "./cluster-and-media-fixture.ts";
 
@@ -105,17 +106,25 @@ export function registerMinimaxCases() {
           seen.push({ path: url.pathname, auth, xApiKey, model });
           return Response.json({
             text: "transcribed-by-minimax",
-            extra_info: { audio_length: 3000 },
+            duration: 3,
             base_resp: { status_code: 0, status_msg: "success" },
           });
         }
-        if (url.pathname === "/v1/image_generation") {
+        if (url.pathname === "/v1/images/generations") {
           const body = (await req.json()) as Record<string, unknown>;
           seen.push({ path: url.pathname, auth, xApiKey, model: body.model });
           return Response.json({
             id: "img_mm_1",
-            data: { image_urls: ["https://cdn.example/img1.png"] },
-            metadata: { success_count: 2, failed_count: 0 },
+            data: [
+              { url: "https://cdn.example/img1.png" },
+              { url: "https://cdn.example/img2.png" },
+            ],
+            usage: {
+              generated_images: 2,
+              input_tokens: 12,
+              output_tokens: 30,
+              output_tokens_details: { image_tokens: 30 },
+            },
             base_resp: { status_code: 0, status_msg: "success" },
           });
         }
@@ -190,61 +199,11 @@ export function registerMinimaxCases() {
         { currency: "USD", external_ref: "mm-mock-sup", amount_atoms: "10000000" },
       );
 
-      const mmErrorRules = [
-        {
-          when_http_status: [200],
-          path: "base_resp.status_code",
-          equals: 1002,
-          retry_kind: "rate_limit",
-          message_path: "base_resp.status_msg",
-        },
-        {
-          when_http_status: [200],
-          path: "base_resp.status_code",
-          not_equals: 0,
-          retry_kind: "client_error",
-          http_status: 400,
-          message_path: "base_resp.status_msg",
-        },
-      ];
-
       const { data: mmPlugin } = await internalCall(
         runtime.internalApp,
         "PUT",
         "/internal/v1/plugins",
-        {
-          name: "minimax_suite",
-          version: "1.0.0",
-          capability: "PROVIDER",
-          kind: "DECLARATIVE",
-          provider_config: {
-            base_dialect: "openai_chat",
-            usage_dialect: "openai",
-            stream_framing: "sse",
-            auth: { scheme: "bearer" },
-            include_stream_usage_option: true,
-            error_rules: mmErrorRules,
-            usage_aliases: [
-              { target: "images", source_path: "metadata.success_count" },
-              { target: "music_ms", source_path: "extra_info.music_duration" },
-              { target: "characters", source_path: "extra_info.usage_characters" },
-              { target: "audio_ms", source_path: "extra_info.audio_length" },
-            ],
-            async_task_config: {
-              query_path: "/v2/query/video_generation",
-              query_param: "task_id",
-            },
-            endpoints: {
-              chat: { path: "/v1/chat/completions" },
-              speech: { path: "/v1/t2a_v2" },
-              transcription: { path: "/v1/speech_to_text" },
-              images: { path: "/v1/image_generation" },
-              music: { path: "/v1/music_generation" },
-              videos: { path: "/v2/video_generation" },
-              default: { path: "/v1/chat/completions" },
-            },
-          },
-        },
+        minimaxOpenai,
       );
       const rel = await internalCall(runtime.internalApp, "POST", "/internal/v1/plugin-releases", {
         id: crypto.randomUUID(),
@@ -272,7 +231,7 @@ export function registerMinimaxCases() {
         {
           account_id: acc.id,
           name: "mm-suite",
-          kind: "minimax_suite",
+          kind: minimaxOpenai.name,
           provider_plugin_id: mmPlugin.id,
           base_url: `http://127.0.0.1:${mockUpstream.port}`,
           api_key: "sk-mm-test",
@@ -328,14 +287,14 @@ export function registerMinimaxCases() {
       const sttCust = await mkPrice(
         "CUSTOMER",
         "PROVIDER_USAGE",
-        { audio_ms: { numerator: "1", denominator: "10" } },
-        { audio_ms: "600000" },
+        { audio_seconds: { numerator: "100", denominator: "1" } },
+        { audio_seconds: "600" },
       );
       const sttSup = await mkPrice(
         "SUPPLIER",
         "PROVIDER_USAGE",
-        { audio_ms: { numerator: "1", denominator: "100" } },
-        { audio_ms: "600000" },
+        { audio_seconds: { numerator: "10", denominator: "1" } },
+        { audio_seconds: "600" },
       );
       const imgCust = await mkPrice(
         "CUSTOMER",
@@ -381,7 +340,11 @@ export function registerMinimaxCases() {
       });
       await internalCall(runtime.internalApp, "PUT", "/internal/v1/models", {
         name: "Speech-2.8-HD",
-        operations: ["speech", "transcription"],
+        operations: ["speech"],
+      });
+      await internalCall(runtime.internalApp, "PUT", "/internal/v1/models", {
+        name: "asr-1.0",
+        operations: ["transcription"],
       });
       await internalCall(runtime.internalApp, "PUT", "/internal/v1/models", {
         name: "MiniMax-H3-Image",
@@ -421,9 +384,9 @@ export function registerMinimaxCases() {
         cost_version_id: speechSup,
       });
       await internalCall(runtime.internalApp, "PUT", "/internal/v1/routes", {
-        model_name: "Speech-2.8-HD",
+        model_name: "asr-1.0",
         channel_id: chSuite.id,
-        upstream_model: "speech-2.8-hd",
+        upstream_model: "asr-1.0",
         operations: ["transcription"],
         billing_price_id: sttCust,
         cost_version_id: sttSup,
@@ -560,7 +523,7 @@ export function registerMinimaxCases() {
       expect(await speechRes.json()).toMatchObject({ data: { status: 2 } });
 
       const sttForm = new FormData();
-      sttForm.append("model", "Speech-2.8-HD");
+      sttForm.append("model", "asr-1.0");
       sttForm.append("file", new File(["wav-bytes"], "clip.wav", { type: "audio/wav" }));
       const sttRes = await runtime.fetchPublic(
         new Request("http://gw.local/v1/audio/transcriptions", {
@@ -578,7 +541,7 @@ export function registerMinimaxCases() {
         n: 2,
       });
       expect(imgRes.status).toBe(200);
-      expect(await imgRes.json()).toMatchObject({ metadata: { success_count: 2 } });
+      expect(await imgRes.json()).toMatchObject({ usage: { generated_images: 2 } });
 
       const musRes = await postJson("/v1/music/generations", {
         model: "music-3.0",
@@ -590,7 +553,9 @@ export function registerMinimaxCases() {
 
       const vidRes = await postJson("/v1/videos", {
         model: "MiniMax-H3",
-        prompt: "cinematic sunset",
+        content: [{ type: "text", text: "cinematic sunset" }],
+        duration: 4,
+        resolution: "768P",
       });
       expect(vidRes.status).toBe(200);
       expect(await vidRes.json()).toMatchObject({ task_id: "vid_task_12345" });
@@ -606,9 +571,9 @@ export function registerMinimaxCases() {
         messages: [{ role: "user", content: "TRIGGER_2049" }],
         max_tokens: 64,
       });
-      expect(errRes.status).toBe(400);
+      expect(errRes.status).toBe(502);
       expect(await errRes.json()).toMatchObject({
-        error: { code: "upstream_client_error", message: "invalid api key" },
+        error: { code: "upstream_auth_error" },
       });
 
       const { data: walletAfterErr } = await internalCall(
@@ -633,7 +598,7 @@ export function registerMinimaxCases() {
         "/v1/chat/completions",
         "/v1/t2a_v2",
         "/v1/speech_to_text",
-        "/v1/image_generation",
+        "/v1/images/generations",
         "/v1/music_generation",
         "/v2/video_generation",
         "/v1/chat/completions",

@@ -7,6 +7,16 @@ import {
   type AsyncTaskRecord,
 } from "@gateway/ledger";
 
+const fixtureResources = new WeakMap<SQL, AsyncDisposableStack>();
+
+function fixtureLedger(db: SQL) {
+  const resources = fixtureResources.get(db);
+  if (!resources) throw new Error("A ledger fixture requires a database owned by withLedgerDb");
+  const ledger = createLedgerEngine(db, { batchWindowMs: 2, maxBatchSize: 64 });
+  resources.defer(() => ledger.drain());
+  return ledger;
+}
+
 export async function withLedgerDb(
   run: (db: SQL, dbUrl: string) => Promise<void>,
   initialize: (db: SQL) => Promise<void> = migrate,
@@ -14,18 +24,23 @@ export async function withLedgerDb(
   const base = process.env.DATABASE_URL;
   if (!base) throw new Error("DATABASE_URL required");
   const name = `gateway_v4_ledger_${crypto.randomUUID().replaceAll("-", "")}`;
+  await using resources = new AsyncDisposableStack();
   const owner = createDatabase(base, 1);
+  resources.defer(() => owner.close({ timeout: 1 }));
   await owner.unsafe(`CREATE DATABASE ${name}`);
+  resources.defer(async () => {
+    await owner.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+  });
   const url = new URL(base);
   url.pathname = `/${name}`;
   const db = createDatabase(url.toString(), 16);
+  resources.defer(() => db.close({ timeout: 1 }));
+  fixtureResources.set(db, resources);
   try {
     await initialize(db);
     await run(db, url.toString());
   } finally {
-    await db.close({ timeout: 1 });
-    await owner.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
-    await owner.close({ timeout: 1 });
+    fixtureResources.delete(db);
   }
 }
 
@@ -55,7 +70,7 @@ export async function prepareLegacyLedgerFixture(db: SQL) {
 
 export async function seedFixture(db: SQL) {
   const catalog = createCatalogRepository(db);
-  const ledger = createLedgerEngine(db, { batchWindowMs: 2, maxBatchSize: 64 });
+  const ledger = fixtureLedger(db);
   const billingAccount = await catalog.upsertBillingAccount({
     name: "ledger-fixture",
     currency: "PTS",
@@ -162,7 +177,7 @@ export async function seedFixture(db: SQL) {
 
 export async function seedPre0004Fixture(db: SQL) {
   const restoreLegacySchema = await prepareLegacyLedgerFixture(db);
-  const ledger = createLedgerEngine(db, { batchWindowMs: 2, maxBatchSize: 64 });
+  const ledger = fixtureLedger(db);
   const billingAccountId = crypto.randomUUID();
   const walletId = crypto.randomUUID();
   const accountId = crypto.randomUUID();

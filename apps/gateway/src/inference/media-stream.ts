@@ -2,10 +2,16 @@ import { GatewayError, object } from "@gateway/contracts";
 import {
   createProviderMediaStream,
   evaluateErrorRules,
+  isConversationalOperation,
   matchesMediaStreamTerminal,
 } from "@gateway/plugin-engine";
 import type { MatchedProviderError } from "@gateway/plugin-engine";
-import { encodeSSE, hasChoiceFinishReason, parseProviderJson } from "@gateway/protocol";
+import {
+  encodeSSE,
+  hasConversationCompletion,
+  hasChoiceFinishReason,
+  parseProviderJson,
+} from "@gateway/protocol";
 import type { PlaintextStats, SSEEvent } from "@gateway/protocol";
 import { createStreamChunkReader, createTerminalBuffer } from "../stream-relay.ts";
 import type { StreamWriter } from "../stream-relay.ts";
@@ -84,6 +90,9 @@ export async function relayMediaStream(
         "Upstream sent media data after [DONE]",
       );
     }
+    const namedFailure = operation === "responses" && event.event === "response.failed";
+    if (namedFailure && !event.data.trimStart().startsWith("{"))
+      throw new GatewayError(502, "provider_stream_error", "Provider reported a stream error");
     if (event.event === "error" && !event.data.trimStart().startsWith("{")) {
       throw new GatewayError(
         502,
@@ -99,7 +108,14 @@ export async function relayMediaStream(
     } else if (event.data && (!namedTerminal || event.data.trimStart().startsWith("{"))) {
       parsed = object(parseProviderJson(event.data));
       const providerError = evaluateErrorRules(upstreamStatus, parsed, errorRules);
-      if (providerError || event.event === "error" || parsed.type === "error" || parsed.error) {
+      if (
+        providerError ||
+        namedFailure ||
+        (operation === "responses" && parsed.type === "response.failed") ||
+        event.event === "error" ||
+        parsed.type === "error" ||
+        parsed.error
+      ) {
         telemetry.recordAttemptFailure(
           "upstream_stream_error",
           providerError?.retry_kind ?? "protocol",
@@ -123,6 +139,9 @@ export async function relayMediaStream(
     holdingResults ||=
       terminal ||
       imageResult ||
+      (!!parsed &&
+        isConversationalOperation(operation) &&
+        hasConversationCompletion(operation, parsed)) ||
       (operation === "completions" && !!parsed && hasChoiceFinishReason(parsed));
     if (review) return reviewEvent(review, event, parsed);
     const bytes = utf8Encoder.encode(event.wire);

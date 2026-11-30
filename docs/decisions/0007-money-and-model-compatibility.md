@@ -20,7 +20,7 @@ Provider 执行器选择协议和目标型号配置，再调用共享编解码�
 
 转换工具调用时，结果必须对应到原调用：
 
-- **请求中的 ID**：Gemini 调用缺少 ID 时，按出现顺序生成请求内唯一的 ID，保持历史前缀稳定。结果优先按 ID 匹配。没有 ID 时，匹配最早一个未应答的同名调用。仍无 ID 的结果转换到 Chat、Messages 或 Responses 时返回 `422/conversion_loss`。
+- **请求中的 ID**：Gemini 调用缺少 ID 时，按出现顺序生成请求内唯一的 ID，保持历史前缀稳定。显式 ID 与已分配的出站 ID 冲突时，只重命名后来的调用及其结果。结果优先按源 ID 匹配。没有 ID 时先匹配最早一个同样省略 ID 的未应答同名调用，其次按原来的同名顺序匹配。仍无 ID 的结果转换到 Chat、Messages 或 Responses 时返回 `422/conversion_loss`。
 - **响应中的 ID**：上游未提供 ID 时，随机生成，避免与后续轮次重复。
 - **结果内容**：Chat 工具结果的文本段用换行连接，内容缺失或为 `null` 时转为空文本，图片在 Messages 和 Responses 中保留为图片。Gemini 的对象结果转换为 JSON 文本。无法表达的内容返回 `422/conversion_loss`。
 

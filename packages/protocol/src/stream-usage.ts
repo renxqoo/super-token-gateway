@@ -1,6 +1,6 @@
 import { GatewayError, optionalObject } from "@gateway/contracts";
 import type { Protocol, ProviderKind, Usage } from "@gateway/kernel";
-import { extractUsage, readUsageQuantity } from "./usage.ts";
+import { extractUsage, hasPositivePromptCache, readUsageQuantity } from "./usage.ts";
 
 const FINAL_USAGE_FRAME = { finalUsageFrame: true } as const;
 const FINAL_OUTPUT_FRAME = { finalUsageFrame: true, finalOutputUsageFrame: true } as const;
@@ -178,7 +178,7 @@ export class StreamUsage {
     }
     if (
       reported.input_tokens === "0" &&
-      (reported.cached_input_tokens ?? "0") === "0" &&
+      !hasPositivePromptCache(reported) &&
       fresh?.input_tokens !== "0"
     )
       delete reported.input_tokens;

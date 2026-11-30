@@ -18,21 +18,32 @@ test("symptom: unsupported cross-protocol parameters acquire a hold before rejec
   expect(res.dispatches).toBe(0);
 });
 
-test("Chat reasoning reaches the selected Gemini budget model without expanding the output cap", async () => {
-  const res = await invokeInference(geminiOkBody, {
-    upstreamKind: "gemini",
-    upstreamModel: "gemini-2.5-pro",
-    modelMaxOutputTokens: 256,
-    fields: { reasoning_effort: "high", max_completion_tokens: 1200 },
-  });
-  expect(res.status).toBe(200);
-  expect(res.dispatchedBodies).toHaveLength(1);
-  expect(JSON.parse(res.dispatchedBodies[0]!).generationConfig).toMatchObject({
-    maxOutputTokens: 256,
-    thinkingConfig: { thinkingBudget: 255 },
-  });
-  expect(res.finalized).toEqual(["SETTLED"]);
-});
+test.each([127, 128, 129, 255, 256, 257])(
+  "property: Gemini Pro high effort leaves room for an answer within the selected cap of %i",
+  async (cap) => {
+    const res = await invokeInference(geminiOkBody, {
+      upstreamKind: "gemini",
+      upstreamModel: "gemini-2.5-pro",
+      modelMaxOutputTokens: cap,
+      fields: { reasoning_effort: "high", max_completion_tokens: 1200 },
+    });
+    if (cap <= 128) {
+      expect(res.status).toBe(422);
+      expect(res.wire).toContain("conversion_loss");
+      expect(res.holds).toBe(0);
+      expect(res.dispatches).toBe(0);
+      return;
+    }
+    expect(res.status).toBe(200);
+    expect(res.dispatchedBodies).toHaveLength(1);
+    const { maxOutputTokens, thinkingConfig } = JSON.parse(
+      res.dispatchedBodies[0]!,
+    ).generationConfig;
+    expect(maxOutputTokens).toBe(cap);
+    expect(thinkingConfig.thinkingBudget + 1).toBe(cap);
+    expect(res.finalized).toEqual(["SETTLED"]);
+  },
+);
 
 test("symptom: a provider transform leaves a converted Gemini thinking budget above the final output cap", async () => {
   const res = await invokeInference(geminiOkBody, {

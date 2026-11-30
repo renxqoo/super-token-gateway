@@ -60,8 +60,15 @@ export function decodeGeminiMessages(
       }),
     );
   }
-  const unanswered: { id: string; name: string }[] = [];
+  const unanswered: { id: string; sourceId: string; name: string }[] = [];
+  const usedIds = new Set<string>();
   let generatedIds = 0;
+  function allocateId(sourceId: string) {
+    let id = sourceId;
+    while (!id || usedIds.has(id)) id = `gemini_call_${generatedIds++}`;
+    usedIds.add(id);
+    return id;
+  }
   for (const raw of list(body.contents)) {
     const message = object(raw);
     onlyKeys(message, ["role", "parts"], "content");
@@ -142,20 +149,32 @@ export function decodeGeminiMessages(
       } else if (functionCall) {
         const call = object(functionCall);
         onlyKeys(call, ["id", "name", "args"], "functionCall");
-        const id = text(call.id) || `gemini_call_${generatedIds++}`;
+        const sourceId = text(call.id);
+        if (
+          sourceId &&
+          usedIds.has(sourceId) &&
+          unanswered.some((call) => call.sourceId === sourceId)
+        )
+          unsupported("duplicate pending Gemini call ID");
+        const id = allocateId(sourceId);
         const name = text(call.name);
-        unanswered.push({ id, name });
+        unanswered.push({ id, sourceId, name });
         parts.push({ type: "call", id, name, arguments: jsonArguments(call.args) });
       } else if (functionResponse) {
         const response = object(functionResponse);
         onlyKeys(response, ["id", "name", "response"], "functionResponse");
         const id = text(response.id);
         const name = text(response.name);
-        const index = unanswered.findIndex((call) => (id ? call.id === id : call.name === name));
+        let index = unanswered.findIndex((call) =>
+          id ? call.sourceId === id : !call.sourceId && call.name === name,
+        );
+        if (!id && index < 0) index = unanswered.findIndex((call) => call.name === name);
         const answered = index < 0 ? undefined : unanswered.splice(index, 1)[0];
+        if (id && !answered && usedIds.has(id))
+          unsupported("Gemini tool result without a pending call");
         parts.push({
           type: "result",
-          id: id || (answered?.id ?? ""),
+          id: answered?.id ?? id,
           name,
           content: response.response,
         });

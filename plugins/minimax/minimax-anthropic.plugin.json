@@ -1,15 +1,33 @@
 {
   "name": "minimax-anthropic",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "capability": "PROVIDER",
   "kind": "DECLARATIVE",
   "provider_config": {
     "base_dialect": "anthropic_messages",
     "usage_dialect": "anthropic",
     "stream_framing": "sse",
-    "auth": { "scheme": "header", "header_name": "x-api-key" },
-    "extra_headers": { "anthropic-version": "2023-06-01" },
-    "endpoints": { "messages": { "path": "/v1/messages" } },
+    "auth": {
+      "scheme": "header",
+      "header_name": "x-api-key"
+    },
+    "extra_headers": {
+      "anthropic-version": "2023-06-01"
+    },
+    "endpoints": {
+      "messages": {
+        "path": "/v1/messages"
+      },
+      "chat": {
+        "path": "/v1/messages"
+      },
+      "responses": {
+        "path": "/v1/messages"
+      },
+      "gemini": {
+        "path": "/v1/messages"
+      }
+    },
     "model_profiles": {
       "MiniMax-M3.1-Flash": {
         "reasoning": {
@@ -18,6 +36,12 @@
           "values": ["low", "medium", "high", "xhigh", "max"]
         }
       }
-    }
+    },
+    "usage_aliases": [
+      {
+        "target": "reasoning_tokens",
+        "source_path": "usage.output_tokens_details.thinking_tokens"
+      }
+    ]
   }
 }
