@@ -5,7 +5,6 @@ import {
   constantTimeEquals,
   fetchPublicWebhook,
   isSafePublicWebhookUrl,
-  isValidCidr,
   LoginRateLimiter,
   maskSecret,
   normalizeAndValidateCidr,
@@ -22,7 +21,7 @@ test("maskSecret handles empty, whitespace, short boundary, and standard keys", 
   expect(maskSecret("  sk-proj-1234567890abcdef  ")).toBe("sk-pro***cdef");
 });
 
-test("normalizeAndValidateCidr and isValidCidr enforce IPv4/IPv6 prefix boundaries and trim input", () => {
+test("normalizeAndValidateCidr enforces IPv4/IPv6 prefix boundaries and trim input", () => {
   expect(normalizeAndValidateCidr(" 203.0.113.10 ")).toBe("203.0.113.10/32");
   expect(normalizeAndValidateCidr("203.0.113.0/0")).toBe("203.0.113.0/0");
   expect(normalizeAndValidateCidr("203.0.113.10/32")).toBe("203.0.113.10/32");
@@ -31,12 +30,12 @@ test("normalizeAndValidateCidr and isValidCidr enforce IPv4/IPv6 prefix boundari
   expect(normalizeAndValidateCidr("2001:db8::/0")).toBe("2001:db8::/0");
   expect(normalizeAndValidateCidr("::ffff:203.0.113.5")).toBe("203.0.113.5/32");
 
-  expect(isValidCidr("203.0.113.0/24")).toBe(true);
-  expect(isValidCidr("203.0.113.0/33")).toBe(false);
-  expect(isValidCidr("2001:db8::/129")).toBe(false);
-  expect(isValidCidr("203.0.113.0/-1")).toBe(false);
-  expect(isValidCidr("203.0.113.0/24/8")).toBe(false);
-  expect(isValidCidr("not-a-cidr")).toBe(false);
+  expect(normalizeAndValidateCidr("203.0.113.0/24")).toBe("203.0.113.0/24");
+  expect(normalizeAndValidateCidr("203.0.113.0/33")).toBeNull();
+  expect(normalizeAndValidateCidr("2001:db8::/129")).toBeNull();
+  expect(normalizeAndValidateCidr("203.0.113.0/-1")).toBeNull();
+  expect(normalizeAndValidateCidr("203.0.113.0/24/8")).toBeNull();
+  expect(normalizeAndValidateCidr("not-a-cidr")).toBeNull();
 });
 
 test("isSafePublicWebhookUrl blocks SSRF private ranges, IPv6 encodings, trailing dots, and credentials", () => {

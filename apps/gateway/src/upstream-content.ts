@@ -1,6 +1,9 @@
-import { optionalObject } from "@gateway/contracts";
-import type { Operation, Protocol } from "@gateway/kernel";
+import { GatewayError, optionalObject } from "@gateway/contracts";
+import type { Operation } from "@gateway/kernel";
 import { copyExact } from "@gateway/protocol";
+import { appendNoticeMessage, withoutTokenScores } from "./responses-moderation.ts";
+import { splitApprovedText, withoutGeminiSourceText } from "./upstream-stream.ts";
+import type { ReviewedOperation } from "./upstream-stream.ts";
 
 function copyRequestObject(value: unknown): Record<string, unknown> {
   const source = optionalObject(value);
@@ -26,6 +29,10 @@ async function transformTextParts(
     }
   }
   return { blocked: false, parts: changed ? parts : null };
+}
+
+function hasTokenIds(value: unknown): boolean {
+  return typeof value === "number" || (Array.isArray(value) && value.some(hasTokenIds));
 }
 
 export async function transformRequestTexts(
@@ -177,99 +184,193 @@ export async function transformRequestTexts(
     };
   }
 
-  const field = typeof body.prompt === "string" ? "prompt" : "input";
-  const text = body[field];
-  if (typeof text !== "string" || text.length === 0) return { blocked: false, body };
-  const res = await transform(text);
-  if (res.blocked) return { blocked: true, body };
-  if (res.text === text) return { blocked: false, body };
-  return { blocked: false, body: copyExact(body, { ...body, [field]: res.text }) };
+  if (hasTokenIds(body.prompt)) {
+    throw new GatewayError(
+      400,
+      "invalid_request",
+      "Token ID prompts are not supported while input review is enabled",
+    );
+  }
+  let next = body;
+  for (const field of ["prompt", "suffix", "input"]) {
+    const value = body[field];
+    const texts: unknown[] = Array.isArray(value) ? copyExact(value, [...value]) : [value];
+    let changed = false;
+    for (const [index, text] of texts.entries()) {
+      if (typeof text !== "string" || text.length === 0) continue;
+      const res = await transform(text);
+      if (res.blocked) return { blocked: true, body };
+      if (res.text === text) continue;
+      texts[index] = res.text;
+      changed = true;
+    }
+    if (changed)
+      next = copyExact(next, { ...next, [field]: Array.isArray(value) ? texts : texts[0] });
+  }
+  return { blocked: false, body: next };
 }
 
-export function extractResponseText(body: Record<string, unknown>, protocol: Protocol): string {
-  if (protocol === "chat") {
-    const choices = Array.isArray(body.choices) ? body.choices : [];
-    const first = optionalObject(choices[0]);
-    const msg = optionalObject(first.message);
-    return typeof msg.content === "string" ? msg.content : "";
+type JsonObject = Record<string, unknown>;
+type MapText = (text: string) => string;
+
+function mapObjects(source: unknown, map: (entry: JsonObject) => JsonObject): unknown {
+  if (!Array.isArray(source)) return source;
+  return source.map((entry) =>
+    entry !== null && typeof entry === "object" && !Array.isArray(entry)
+      ? map(entry as JsonObject)
+      : entry,
+  );
+}
+
+function mapText(source: JsonObject, field: string, map: MapText): JsonObject {
+  const text = source[field];
+  return typeof text === "string" && text
+    ? copyExact(source, { ...source, [field]: map(text) })
+    : source;
+}
+
+function mapChatChoice(choice: JsonObject, map: MapText): JsonObject {
+  const result: JsonObject = copyExact(choice, { ...choice });
+  delete result.logprobs;
+  const [message] = mapObjects([choice.message], (source) => {
+    const content = Array.isArray(source.content)
+      ? copyExact(source, {
+          ...source,
+          content: mapObjects(source.content, (part) => mapText(part, "text", map)),
+        })
+      : mapText(source, "content", map);
+    const spoken = mapText(content, "refusal", map);
+    const [audio] = mapObjects([spoken.audio], (sound) => {
+      const transcribed = mapText(sound, "transcript", map);
+      return typeof sound.data === "string"
+        ? copyExact(transcribed, { ...transcribed, data: "" })
+        : transcribed;
+    }) as unknown[];
+    return audio === undefined ? spoken : copyExact(spoken, { ...spoken, audio });
+  }) as unknown[];
+  if (message !== undefined) result.message = message;
+  return result;
+}
+
+function mapCompletionChoice(choice: JsonObject, map: MapText): JsonObject {
+  const result: JsonObject = copyExact(choice, { ...choice });
+  delete result.logprobs;
+  return mapText(result, "text", map);
+}
+
+function mapMessagesContent(source: unknown, map: MapText): unknown {
+  const content = mapObjects(source, (block) =>
+    block.type === "text" ? mapText(block, "text", map) : block,
+  );
+  return mapObjects(content, (block) => {
+    if (!Array.isArray(block.citations)) return block;
+    const citations = mapObjects(block.citations, (entry) => mapText(entry, "cited_text", map));
+    return copyExact(block, { ...block, citations });
+  });
+}
+
+function mapGeminiCandidate(candidate: JsonObject, map: MapText): JsonObject {
+  const result = withoutGeminiSourceText(candidate);
+  const content = optionalObject(candidate.content);
+  if (Array.isArray(content.parts)) {
+    const parts = mapObjects(content.parts, (part) =>
+      part.thought === true ? part : mapText(part, "text", map),
+    );
+    result.content = copyExact(content, { ...content, parts });
   }
-  if (protocol === "messages") {
-    const content = Array.isArray(body.content) ? body.content : [];
-    return content
-      .map((b) => {
-        const block = optionalObject(b);
-        return block.type === "text" && typeof block.text === "string" ? block.text : "";
-      })
-      .join("");
-  }
-  if (protocol === "responses") {
-    const output = Array.isArray(body.output) ? body.output : [];
-    const out: string[] = [];
-    for (const item of output) {
-      const obj = optionalObject(item);
-      if (Array.isArray(obj.content)) {
-        for (const p of obj.content) {
-          const part = optionalObject(p);
-          if (typeof part.text === "string") out.push(part.text);
-        }
-      }
+  return result;
+}
+
+function mapResponsesBody(body: JsonObject, map: MapText): JsonObject {
+  let source = "";
+  let approved = "";
+  const mapPart = (part: JsonObject) => {
+    const result = mapText(mapText(part, "text", map), "refusal", map);
+    if (part.type === "output_text" && typeof part.text === "string") {
+      source += part.text;
+      approved += String(result.text);
     }
-    return out.join("");
+    return withoutTokenScores(copyExact(result, { ...result }));
+  };
+  const output = mapObjects(body.output, (item) => {
+    const result: JsonObject = copyExact(item, { ...item });
+    for (const field of ["summary", "content"])
+      if (Array.isArray(item[field])) result[field] = mapObjects(item[field], mapPart);
+    return result;
+  });
+  const result: JsonObject = copyExact(body, { ...body, output });
+  return body.output_text === source
+    ? { ...result, output_text: approved }
+    : mapText(result, "output_text", map);
+}
+
+function mapResponseTexts(
+  body: JsonObject,
+  operation: ReviewedOperation,
+  map: MapText,
+): JsonObject {
+  if (operation === "responses") return mapResponsesBody(body, map);
+  if (operation === "messages")
+    return copyExact(body, { ...body, content: mapMessagesContent(body.content, map) });
+  if (operation === "chat" || operation === "completions") {
+    const mapChoice = operation === "chat" ? mapChatChoice : mapCompletionChoice;
+    const choices = mapObjects(body.choices, (choice) => mapChoice(choice, map));
+    return copyExact(body, { ...body, choices });
   }
-  const candidates = Array.isArray(body.candidates) ? body.candidates : [];
-  const content = optionalObject(optionalObject(candidates[0]).content);
-  const parts = Array.isArray(content.parts) ? content.parts : [];
-  return parts
-    .map((p) => {
-      const part = optionalObject(p);
-      return typeof part.text === "string" && part.thought !== true ? part.text : "";
-    })
-    .join("");
+  const candidates = mapObjects(body.candidates, (entry) => mapGeminiCandidate(entry, map));
+  return copyExact(body, { ...body, candidates });
+}
+
+export function extractResponseText(body: JsonObject, operation: ReviewedOperation): string {
+  const texts: string[] = [];
+  mapResponseTexts(body, operation, (text) => {
+    texts.push(text);
+    return text;
+  });
+  return texts.join("");
+}
+
+function appendResponseText(
+  body: JsonObject,
+  operation: ReviewedOperation,
+  text: string,
+  requestId: string,
+): JsonObject {
+  const result: JsonObject = copyExact(body, { ...body });
+  if (operation === "responses") {
+    appendNoticeMessage(result, text, requestId);
+    return result;
+  }
+  if (operation === "messages") {
+    const content = Array.isArray(body.content) ? body.content : [];
+    result.content = [...content, { type: "text", text }];
+    return result;
+  }
+  const field = operation === "gemini" ? "candidates" : "choices";
+  const entries = Array.isArray(body[field]) ? body[field] : [];
+  if (!entries.length) return body;
+  const first = copyRequestObject(entries[0]);
+  if (operation === "completions") first.text = text;
+  else if (operation === "chat") {
+    const message = optionalObject(first.message);
+    first.message = copyExact(message, { ...message, content: text });
+  } else {
+    const content = optionalObject(first.content);
+    const parts = Array.isArray(content.parts) ? content.parts : [];
+    first.content = copyExact(content, { role: "model", ...content, parts: [...parts, { text }] });
+  }
+  result[field] = [first, ...entries.slice(1)];
+  return result;
 }
 
 export function replaceResponseText(
-  body: Record<string, unknown>,
-  protocol: Protocol,
-  nextText: string,
-): Record<string, unknown> {
-  if (protocol === "chat" && Array.isArray(body.choices) && body.choices.length > 0) {
-    const choice = { ...optionalObject(body.choices[0]) };
-    const message = { ...optionalObject(choice.message), content: nextText };
-    choice.message = message;
-    return { ...body, choices: [choice, ...body.choices.slice(1)] };
-  }
-  if (protocol === "messages") {
-    const existing = Array.isArray(body.content) ? body.content : [];
-    const nonText = existing.filter((b) => optionalObject(b).type !== "text");
-    return { ...body, content: [{ type: "text", text: nextText }, ...nonText] };
-  }
-  if (protocol === "responses") {
-    const existing = Array.isArray(body.output) ? body.output : [];
-    const nonMsg = existing.filter((it) => optionalObject(it).type !== "message");
-    return {
-      ...body,
-      output: [
-        {
-          id: "msg_0",
-          type: "message",
-          role: "assistant",
-          status: "completed",
-          content: [{ type: "output_text", text: nextText, annotations: [] }],
-        },
-        ...nonMsg,
-      ],
-    };
-  }
-  if (protocol === "gemini" && Array.isArray(body.candidates) && body.candidates.length > 0) {
-    const cand = { ...optionalObject(body.candidates[0]) };
-    const existingParts = Array.isArray(optionalObject(cand.content).parts)
-      ? (optionalObject(cand.content).parts as unknown[])
-      : [];
-    const nonTextParts = existingParts.filter(
-      (p) => typeof optionalObject(p).text !== "string" || optionalObject(p).thought === true,
-    );
-    cand.content = { role: "model", parts: [...nonTextParts, { text: nextText }] };
-    return { ...body, candidates: [cand, ...body.candidates.slice(1)] };
-  }
-  return body;
+  body: JsonObject,
+  operation: ReviewedOperation,
+  source: string,
+  approved: string,
+  requestId: string,
+): JsonObject {
+  return source
+    ? mapResponseTexts(body, operation, splitApprovedText(source, approved))
+    : appendResponseText(body, operation, approved, requestId);
 }

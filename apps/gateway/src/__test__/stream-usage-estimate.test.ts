@@ -440,10 +440,51 @@ test("symptom: moderation estimation miscounts CJK text or reduces provider-repo
       heldSupplierAtoms: 1000n,
     }),
   ).toBeNull();
-
-  const legacyFallback = buildModerationUsageFallback(undefined, 40, 12);
-  expect(legacyFallback).toEqual({ input_tokens: "10", output_tokens: "3" });
 });
+
+test.each([
+  { cache_write_tokens: "40" },
+  { cached_input_tokens: "40" },
+  { cached_input_tokens: "15", cache_write_tokens: "25" },
+])(
+  "symptom: a blocked stream without input usage bills cached prompt tokens twice (%j)",
+  (observed) => {
+    const rate = { numerator: "1", denominator: "1" };
+    const rates = {
+      input_tokens: rate,
+      cached_input_tokens: rate,
+      cache_write_tokens: rate,
+      output_tokens: rate,
+    };
+    const ceilings = {
+      input_tokens: "1000",
+      cached_input_tokens: "1000",
+      cache_write_tokens: "1000",
+      output_tokens: "1000",
+    };
+    const customerPrice = makePrice("CUSTOMER", "PROVIDER_USAGE", rates, ceilings);
+    const supplierPrice = makePrice("SUPPLIER", "PROVIDER_USAGE", rates, ceilings);
+    const settle = (reported: Record<string, string>) =>
+      buildModerationUsageFallback({ ...reported, output_tokens: "8" }, 400, 32, {
+        preparedBody: "a".repeat(400),
+        outputStats: { asciiChars: 32, nonAsciiChars: 0, chunks: 1 },
+        customerPrice,
+        supplierPrice,
+        customerPricing: pricingOf(customerPrice),
+        supplierPricing: pricingOf(supplierPrice),
+        heldCustomerAtoms: 1000n,
+        heldSupplierAtoms: 1000n,
+      });
+    const promptTokens = (usage: ReturnType<typeof settle>) =>
+      Number(usage?.input_tokens) +
+      Number(usage?.cached_input_tokens ?? 0) +
+      Number(usage?.cache_write_tokens ?? 0);
+
+    const uncached = promptTokens(settle({ cached_input_tokens: "0", cache_write_tokens: "0" }));
+    expect(uncached).toBe(100);
+    expect(promptTokens(settle(observed))).toBe(100);
+  },
+);
 
 test("buildEstimatedStreamUsage preserves Anthropic input and cache counts on mid-stream disconnect and estimates tool/reasoning-only chunks", () => {
   const customerPrice = makePrice(
@@ -695,6 +736,8 @@ test("symptom: moderation estimation accepts flat settlement with a missing rate
     audio_seconds?: string;
   }) =>
     buildModerationUsageFallback(usage, 4, 4, {
+      preparedBody: "text",
+      outputStats: { asciiChars: 4, nonAsciiChars: 0, chunks: 1 },
       customerPrice,
       supplierPrice,
       customerPricing: pricingOf(customerPrice),

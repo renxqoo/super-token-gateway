@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
+import minimaxAnthropic from "../../plugins/minimax/minimax-anthropic.plugin.json";
 import { makeConfig, db, internalCall } from "./cluster-and-media-fixture.ts";
 
 export function registerMinimaxCases() {
-  test("declarative MiniMax-style routes cover Anthropic, OpenAI, speech, transcription, images, music, videos, and HTTP-200 base_resp error hold release", async () => {
+  test("MiniMax routes prevent incompatible thinking from reaching Messages and preserve multimodal billing", async () => {
     const seen: { path: string; auth: string | null; xApiKey: string | null; model?: unknown }[] =
       [];
+    const messagesBodies: Record<string, unknown>[] = [];
     const mockUpstream = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -15,8 +17,21 @@ export function registerMinimaxCases() {
         const xApiKey = req.headers.get("x-api-key");
         const contentType = req.headers.get("content-type") ?? "";
         if (url.pathname === "/anthropic/v1/messages") {
-          const body = (await req.json()) as Record<string, unknown>;
+          const body = (await req.json()) as Record<string, unknown> & {
+            thinking?: { type?: string };
+            output_config?: { effort?: string };
+          };
           seen.push({ path: url.pathname, auth, xApiKey, model: body.model });
+          messagesBodies.push(body);
+          if (xApiKey !== "sk-mm-test" || req.headers.get("anthropic-version") !== "2023-06-01") {
+            return new Response(null, { status: 401 });
+          }
+          if (body.thinking?.type === "disabled" || body.output_config?.effort === "none") {
+            return Response.json(
+              { type: "error", error: { type: "invalid_request_error", message: "2013" } },
+              { status: 400 },
+            );
+          }
           if (body.stream === true) {
             const sse = [
               `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { id: "msg_mm_1", type: "message", role: "assistant", model: String(body.model), content: [], usage: { input_tokens: 12, output_tokens: 0 } } })}\n\n`,
@@ -451,28 +466,71 @@ export function registerMinimaxCases() {
           }),
         );
 
-      const anthRes = await postJson(
-        "/v1/messages",
-        {
-          model: "MiniMax-M3.1-Flash",
-          max_tokens: 64,
-          messages: [{ role: "user", content: "hi" }],
-        },
-        { "x-api-key": apiKey },
+      const draft = await internalCall(
+        runtime.internalApp,
+        "PUT",
+        "/internal/v1/plugins",
+        minimaxAnthropic,
       );
+      expect(draft.status, JSON.stringify(draft.data)).toBe(200);
+      const binding = await internalCall(
+        runtime.internalApp,
+        "POST",
+        "/internal/v1/plugin-releases",
+        {
+          id: crypto.randomUUID(),
+          expected_epoch: draft.data.config_epoch,
+          targets: [{ channel_id: chAnth.id, provider_plugin_id: draft.data.id }],
+        },
+      );
+      expect(binding.status, JSON.stringify(binding.data)).toBe(200);
+
+      const anthBody = {
+        model: "MiniMax-M3.1-Flash",
+        max_tokens: 64,
+        messages: [{ role: "user", content: "hi" }],
+      };
+      const anthRes = await postJson("/v1/messages", anthBody, { "x-api-key": apiKey });
       expect(anthRes.status).toBe(200);
       expect(await anthRes.json()).toMatchObject({
         content: [{ type: "text", text: "hello-from-minimax-anthropic" }],
       });
 
       const anthStream = await postJson("/v1/messages", {
-        model: "MiniMax-M3.1-Flash",
-        max_tokens: 64,
+        ...anthBody,
         stream: true,
-        messages: [{ role: "user", content: "hi" }],
+        thinking: { type: "adaptive" },
+        output_config: { effort: "xhigh" },
       });
       expect(anthStream.status).toBe(200);
       expect(await anthStream.text()).toContain("ok-anth");
+      expect(messagesBodies).toHaveLength(2);
+      expect(messagesBodies[0]).not.toHaveProperty("thinking");
+      expect(messagesBodies[0]).not.toHaveProperty("output_config");
+      expect(messagesBodies[1]).toMatchObject({
+        thinking: { type: "adaptive" },
+        output_config: { effort: "xhigh" },
+      });
+
+      for (const [fields, guidance] of [
+        [{ thinking: { type: "disabled" } }, /omit thinking or use thinking\.type=adaptive/i],
+        [
+          { output_config: { effort: "none" } },
+          /output_config\.effort.*low.*medium.*high.*xhigh.*max/i,
+        ],
+      ] as const) {
+        const rejected = await postJson("/v1/messages", { ...anthBody, ...fields });
+        const rejection = await rejected.json();
+        expect(rejected.status, JSON.stringify(rejection)).toBe(422);
+        expect(rejection).toMatchObject({
+          error: { code: "unsupported_capability", message: expect.stringMatching(guidance) },
+        });
+        const billing = await runtime.queries.getRequestBilling(
+          rejected.headers.get("x-request-id")!,
+        );
+        expect(billing).toMatchObject({ hold: null, charge: null });
+      }
+      expect(messagesBodies).toHaveLength(2);
 
       const oaiRes = await postJson("/v1/chat/completions", {
         model: "MiniMax-M3.1-Flash",

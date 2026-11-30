@@ -5,9 +5,7 @@ export function catalogDigest(value: string | Uint8Array): string {
   return new Bun.CryptoHasher("sha256").update(value).digest("hex");
 }
 
-type DrizzleTx = Parameters<Parameters<LedgerDrizzle["transaction"]>[0]>[0];
-
-export async function bumpEpoch(tx: DrizzleTx): Promise<number> {
+export async function bumpEpoch(tx: Pick<LedgerDrizzle, "update">): Promise<number> {
   const rows = await tx
     .update(configEpoch)
     .set({

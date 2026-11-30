@@ -228,8 +228,9 @@ test("property: fragmented CRLF chat preserves co-occurring role, refusal and fi
   const choices = frames.flatMap((frame) => frame.choices);
   expect(choices.map((choice) => choice.delta)).toEqual([
     { role: "assistant" },
-    { content: "approved(answer)" },
-    { refusal: "separate refusal" },
+    { content: "approved(answer" },
+    { refusal: "separate refusal)" },
+    {},
   ]);
   expect(choices.at(-1)?.finish_reason).toBe("stop");
   expect(frames.at(-1)?.usage).toEqual(chatUsage);

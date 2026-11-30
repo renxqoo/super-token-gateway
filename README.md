@@ -69,6 +69,14 @@ bun run db:migrate
 bun run dev
 ```
 
+本地 AOT 模式使用 Bun **1.4.6-canary.1**。首次配置时先用 Bun **1.4.5** 执行 `setup:local`。基础服务启动并完成数据库迁移后，切换到 canary，在仓库根目录运行：
+
+```sh
+bun run dev:aot
+```
+
+该命令只编译并启动 Gateway 和内置 Worker，使用 `.env.local` 的 `DATABASE_URL` 连接 PostgreSQL，并按数据库中的生效渠道配置选择上游。Wasmtime 使用本机共享库，可用 `bun run build:wasmtime` 构建。退出时会清理临时可执行文件。
+
 单机和多副本运行方式：
 
 ```sh

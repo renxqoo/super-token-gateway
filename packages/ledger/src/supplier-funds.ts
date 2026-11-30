@@ -12,6 +12,7 @@ import {
   sha256Hex,
   toCellRow,
   insertJournalLines,
+  isolateSupplierAccounts,
   flushDirtyCells,
   type SupplierCellRow,
 } from "./funds.ts";
@@ -319,18 +320,8 @@ export function createSupplierFunds(db: SQL) {
           });
 
         if (breached && accountState === "ACTIVE") {
-          await tx`
-            UPDATE public.upstream_accounts
-            SET state = 'RECONCILE_REQUIRED', revision = revision + 1, updated_at = now()
-            WHERE id = ${input.account_id}::uuid AND state = 'ACTIVE'
-          `;
-          const [ep] = await tx<{ version: number }[]>`
-            UPDATE public.config_epoch SET version = version + 1, updated_at = now()
-            WHERE id = 1
-            RETURNING version::int AS version
-          `;
+          bumpedEpoch = await isolateSupplierAccounts(tx, [input.account_id]);
           accountState = "RECONCILE_REQUIRED";
-          bumpedEpoch = ep?.version;
         }
 
         const opId = crypto.randomUUID();

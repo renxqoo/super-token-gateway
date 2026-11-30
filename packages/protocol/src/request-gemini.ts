@@ -16,7 +16,6 @@ interface GeminiDecodeHelpers {
   imageMime: (mime: unknown) => string;
   imageFromData: (data: unknown, mime: unknown) => Part;
   add: (role: unknown, parts: Part[]) => void;
-  messageCount: () => number;
 }
 
 const jsonArguments = (value: unknown): string =>
@@ -61,6 +60,8 @@ export function decodeGeminiMessages(
       }),
     );
   }
+  const unanswered: { id: string; name: string }[] = [];
+  let generatedIds = 0;
   for (const raw of list(body.contents)) {
     const message = object(raw);
     onlyKeys(message, ["role", "parts"], "content");
@@ -141,19 +142,21 @@ export function decodeGeminiMessages(
       } else if (functionCall) {
         const call = object(functionCall);
         onlyKeys(call, ["id", "name", "args"], "functionCall");
-        parts.push({
-          type: "call",
-          id: text(call.id, `call_${helpers.messageCount()}`),
-          name: text(call.name),
-          arguments: jsonArguments(call.args),
-        });
+        const id = text(call.id) || `gemini_call_${generatedIds++}`;
+        const name = text(call.name);
+        unanswered.push({ id, name });
+        parts.push({ type: "call", id, name, arguments: jsonArguments(call.args) });
       } else if (functionResponse) {
         const response = object(functionResponse);
         onlyKeys(response, ["id", "name", "response"], "functionResponse");
+        const id = text(response.id);
+        const name = text(response.name);
+        const index = unanswered.findIndex((call) => (id ? call.id === id : call.name === name));
+        const answered = index < 0 ? undefined : unanswered.splice(index, 1)[0];
         parts.push({
           type: "result",
-          id: text(response.id),
-          name: text(response.name),
+          id: id || (answered?.id ?? ""),
+          name,
           content: response.response,
         });
       } else {

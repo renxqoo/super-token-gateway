@@ -342,6 +342,8 @@ export type WasmProviderConfig = {
 | 14  | `minimax`           | `openai_chat`                                              | `openai`        | `bearer`                                      | `/v1/text/chatcompletion_v2`                                                                                                                                                                                            | `rename: max_completion_tokens → max_tokens`；`clamp: temperature ∈ [0.01, 1]`；`error_rules`: 识别 `base_resp.status_code`（`1002`→`rate_limit`、`1004`→`auth_error`、`1000`→`retryable`） |
 | 15  | `openrouter`        | `openai_chat`                                              | `openai`        | `bearer`                                      | `/api/v1/chat/completions`, `/api/v1/embeddings`                                                                                                                                                                        | `reasoning_field: "reasoning"`；支持 `channel.adapter_config.extra_headers` 注入 `HTTP-Referer`/`X-Title`                                                                                   |
 
+通过内部 API 登记 [MiniMax Anthropic 插件](../../plugins/minimax/minimax-anthropic.plugin.json)，并使用插件发布将 MiniMax Messages 渠道绑定到该版本。插件以 `model_profiles` 声明 `MiniMax-M3.1-Flash` 支持的推理档位。通用校验允许省略 `thinking` 或使用 `adaptive`，并在发往上游前以 `422 unsupported_capability` 拒绝显式关闭推理的请求，提示可用的设置。
+
 ---
 
 ## 6. 核心运行流程、解析顺序与故障恢复

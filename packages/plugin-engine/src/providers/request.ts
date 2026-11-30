@@ -250,15 +250,40 @@ function validateWireEffort(
   const budget = thinking?.budget_tokens;
   const values = profile.kind === "effort" ? profile.values : undefined;
   if (
-    (effort !== undefined &&
-      effort !== null &&
-      (profile.kind === "unsupported" ||
-        profile.kind === "budget" ||
-        (protocol === "messages" && effort === "none") ||
-        (values && (typeof effort !== "string" || !values.includes(effort))))) ||
-    (mode === "disabled" &&
-      ((values && !values.includes("none")) ||
-        (profile.kind === "budget" && !profile.can_disable))) ||
+    effort !== undefined &&
+    effort !== null &&
+    (profile.kind === "unsupported" ||
+      profile.kind === "budget" ||
+      (protocol === "messages" && effort === "none") ||
+      (values && (typeof effort !== "string" || !values.includes(effort))))
+  ) {
+    const effortField =
+      protocol === "chat"
+        ? "reasoning_effort"
+        : protocol === "responses"
+          ? "reasoning.effort"
+          : "output_config.effort";
+    const accepted = values?.filter((value) => protocol !== "messages" || value !== "none");
+    const alternative = accepted?.length ? ` or use one of ${accepted.join(", ")}` : "";
+    throw new GatewayError(
+      422,
+      "unsupported_capability",
+      `Target model cannot accept the requested ${effortField}. Omit it${alternative}.`,
+    );
+  }
+  if (
+    mode === "disabled" &&
+    ((values && !values.includes("none")) || (profile.kind === "budget" && !profile.can_disable))
+  ) {
+    const alternative =
+      profile.kind === "effort" && profile.adaptive ? " or use thinking.type=adaptive" : "";
+    throw new GatewayError(
+      422,
+      "unsupported_capability",
+      `Target model cannot accept thinking.type=disabled. Omit thinking${alternative}.`,
+    );
+  }
+  if (
     (profile.kind === "unsupported" && (mode === "adaptive" || mode === "enabled")) ||
     (profile.kind === "budget" &&
       (mode === "adaptive" ||

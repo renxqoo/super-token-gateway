@@ -12,7 +12,7 @@ function cachedPublicKey(pem: string): KeyObject {
   return key;
 }
 
-export function verifyPluginSignature(
+function verifyPluginSignature(
   digestHex: string,
   signatureBase64: string | null,
   publicKeyPem: string | undefined,

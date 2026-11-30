@@ -304,27 +304,36 @@ export function buildModerationUsageFallback(
   observed: Usage | undefined,
   inputChars: number,
   outputChars: number,
-  options?: {
-    preparedBody?: string | Uint8Array;
-    outputStats?: PlaintextStats;
-    customerPrice?: PriceVersionRecord;
-    supplierPrice?: PriceVersionRecord;
-    customerPricing?: Pricing;
-    supplierPricing?: Pricing;
+  options: {
+    preparedBody: string | Uint8Array;
+    outputStats: PlaintextStats;
+    customerPrice: PriceVersionRecord;
+    supplierPrice: PriceVersionRecord;
+    customerPricing: Pricing;
+    supplierPricing: Pricing;
     customerSnapshot?: PricingSnapshot;
     supplierSnapshot?: PricingSnapshot;
     authorizedHostedTools?: ReadonlySet<HostedToolDimension> | null;
-    heldCustomerAtoms?: bigint;
-    heldSupplierAtoms?: bigint;
+    heldCustomerAtoms: bigint;
+    heldSupplierAtoms: bigint;
   },
 ): Usage | null {
+  const {
+    outputStats,
+    customerPrice,
+    supplierPrice,
+    customerPricing,
+    supplierPricing,
+    customerSnapshot,
+    supplierSnapshot,
+  } = options;
   observed = completeUnrequestedHostedToolUsage(observed, options);
   if (
     hasUnobservedNonTokenPricing(
       observed,
-      options?.customerSnapshot,
-      options?.supplierSnapshot,
-      options?.authorizedHostedTools,
+      customerSnapshot,
+      supplierSnapshot,
+      options.authorizedHostedTools,
     )
   ) {
     return null;
@@ -333,41 +342,37 @@ export function buildModerationUsageFallback(
   const estimateOutput = observed?.output_tokens === undefined;
   const observedReasoning = estimateOutput ? Number(observed?.reasoning_tokens ?? "0") : 0;
   if (!Number.isSafeInteger(observedReasoning) || observedReasoning < 0) return null;
-  let estInput = estimateInput
-    ? options?.preparedBody !== undefined
-      ? estimateInputTokensFromBody(options.preparedBody, inputChars)
-      : Math.max(1, Math.ceil(inputChars / 4))
-    : 0;
-  let estOutput = estimateOutput
-    ? options?.outputStats && options.outputStats.chunks > 0
-      ? estimateTokensFromPlaintext(
-          options.outputStats.asciiChars,
-          options.outputStats.nonAsciiChars,
-        )
-      : Math.max(1, Math.ceil(outputChars / 4))
-    : 0;
-  estOutput = Math.max(estOutput, observedReasoning);
-  if (options?.customerPrice && options.supplierPrice) {
-    if (estimateInput) {
-      const ceiling = minPositiveCeiling(
-        options.customerPrice,
-        options.supplierPrice,
-        "input_tokens",
-        options.customerSnapshot,
-        options.supplierSnapshot,
-      );
-      if (ceiling !== undefined && estInput > ceiling) estInput = ceiling;
-    }
-    if (estimateOutput) {
-      const ceiling = minPositiveCeiling(
-        options.customerPrice,
-        options.supplierPrice,
-        "output_tokens",
-        options.customerSnapshot,
-        options.supplierSnapshot,
-      );
-      if (ceiling !== undefined && estOutput > ceiling) estOutput = ceiling;
-    }
+  let estInput = 0;
+  if (estimateInput) {
+    const uncached = estimatedUncachedInput(
+      estimateInputTokensFromBody(options.preparedBody, inputChars),
+      observed,
+    );
+    if (uncached === undefined) return null;
+    const ceiling = minPositiveCeiling(
+      customerPrice,
+      supplierPrice,
+      "input_tokens",
+      customerSnapshot,
+      supplierSnapshot,
+    );
+    estInput = ceiling === undefined ? uncached : Math.min(uncached, ceiling);
+  }
+  let estOutput = observedReasoning;
+  if (estimateOutput) {
+    const estimated =
+      outputStats.chunks > 0
+        ? estimateTokensFromPlaintext(outputStats.asciiChars, outputStats.nonAsciiChars)
+        : Math.max(1, Math.ceil(outputChars / 4));
+    estOutput = Math.max(estimated, observedReasoning);
+    const ceiling = minPositiveCeiling(
+      customerPrice,
+      supplierPrice,
+      "output_tokens",
+      customerSnapshot,
+      supplierSnapshot,
+    );
+    if (ceiling !== undefined) estOutput = Math.min(estOutput, ceiling);
   }
   if (estOutput < observedReasoning) return null;
   const assemble = (inTokens: number, outTokens: number): Usage => ({
@@ -375,7 +380,7 @@ export function buildModerationUsageFallback(
     ...(estimateInput ? { input_tokens: String(inTokens) } : {}),
     ...(estimateOutput ? { output_tokens: String(Math.max(observedReasoning, outTokens)) } : {}),
   });
-  let candidate = assemble(estInput, estOutput);
+  const candidate = assemble(estInput, estOutput);
   if (
     !cacheWritePartitionMatches(
       candidate.cache_write_tokens,
@@ -385,64 +390,40 @@ export function buildModerationUsageFallback(
   ) {
     return null;
   }
-  const customerBasis = options?.customerSnapshot?.basis ?? options?.customerPrice?.basis;
-  const supplierBasis = options?.supplierSnapshot?.basis ?? options?.supplierPrice?.basis;
+  const customerBasis = customerSnapshot?.basis ?? customerPrice.basis;
+  const supplierBasis = supplierSnapshot?.basis ?? supplierPrice.basis;
   if (
-    options?.customerPrice &&
-    options.supplierPrice &&
-    options.customerPricing &&
-    options.supplierPricing
+    (!customerSnapshot &&
+      customerBasis === "PROVIDER_USAGE" &&
+      !hasCompleteFlatProviderUsage(candidate, customerPricing)) ||
+    (!supplierSnapshot &&
+      supplierBasis === "PROVIDER_USAGE" &&
+      !hasCompleteFlatProviderUsage(candidate, supplierPricing))
   ) {
-    if (
-      (!options.customerSnapshot &&
-        customerBasis === "PROVIDER_USAGE" &&
-        !hasCompleteFlatProviderUsage(candidate, options.customerPricing)) ||
-      (!options.supplierSnapshot &&
-        supplierBasis === "PROVIDER_USAGE" &&
-        !hasCompleteFlatProviderUsage(candidate, options.supplierPricing))
-    ) {
-      return null;
-    }
+    return null;
   }
-  if (
-    (estimateInput || estimateOutput) &&
-    options?.customerPrice &&
-    options.supplierPrice &&
-    options.customerPricing &&
-    options.supplierPricing &&
-    options.heldCustomerAtoms !== undefined &&
-    options.heldSupplierAtoms !== undefined
-  ) {
-    const customerPricing = options.customerPricing;
-    const supplierPricing = options.supplierPricing;
-    const customerSnapshot = options.customerSnapshot;
-    const supplierSnapshot = options.supplierSnapshot;
-    const heldCustomerAtoms = options.heldCustomerAtoms;
-    const heldSupplierAtoms = options.heldSupplierAtoms;
-    const holds: HoldSide[] = [
-      {
-        basis: customerBasis,
-        pricing: customerPricing,
-        snapshot: customerSnapshot,
-        held: heldCustomerAtoms,
-      },
-      {
-        basis: supplierBasis,
-        pricing: supplierPricing,
-        snapshot: supplierSnapshot,
-        held: heldSupplierAtoms,
-      },
-    ];
-    const fitsHold = (usage: Usage): boolean => usageFitsHolds(usage, holds);
-    return fitEstimatedUsage(
-      assemble,
-      { input: estInput, output: estOutput },
-      fitsHold,
-      customerSnapshot,
-      supplierSnapshot,
-    );
-  }
-  return candidate;
+  if (!estimateInput && !estimateOutput) return candidate;
+  const holds: HoldSide[] = [
+    {
+      basis: customerBasis,
+      pricing: customerPricing,
+      snapshot: customerSnapshot,
+      held: options.heldCustomerAtoms,
+    },
+    {
+      basis: supplierBasis,
+      pricing: supplierPricing,
+      snapshot: supplierSnapshot,
+      held: options.heldSupplierAtoms,
+    },
+  ];
+  return fitEstimatedUsage(
+    assemble,
+    { input: estInput, output: estOutput },
+    (usage) => usageFitsHolds(usage, holds),
+    customerSnapshot,
+    supplierSnapshot,
+  );
 }
 
 export function canEstimateStreamSettlementError(code: string): boolean {

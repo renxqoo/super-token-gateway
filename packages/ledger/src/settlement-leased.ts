@@ -15,6 +15,7 @@ import {
   usageCanonicalAndDigest,
   type JournalLine,
   journalInsert,
+  timestampMs,
 } from "./funds.ts";
 
 export type FastCommitCandidate = {
@@ -245,9 +246,7 @@ export async function commitLeasedBatch(
         currency: String(r.currency),
         lots: (r.lot_allocations ?? []) as LeaseLotAllocation[],
         remaining: BigInt(String(r.remaining_atoms)),
-        earliestMs: r.earliest_lot_expires_at
-          ? Date.parse(String(r.earliest_lot_expires_at))
-          : null,
+        earliestMs: r.earliest_lot_expires_at ? timestampMs(r.earliest_lot_expires_at) : null,
         state: String(r.state),
         dirty: false,
       });

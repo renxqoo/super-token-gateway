@@ -1,8 +1,9 @@
 import { DomainError } from "@gateway/kernel";
 import type { BillingAccountRecord, SpendLimitWindow, ApiKeyRecord } from "./types.ts";
 import { sql, and, eq } from "drizzle-orm";
-import { billingAccounts, wallets, apiKeys, type LedgerDrizzle } from "./schema.ts";
+import { billingAccounts, wallets, apiKeys, createDrizzle, type LedgerDrizzle } from "./schema.ts";
 import { bumpEpoch } from "./catalog-epoch.ts";
+import { moveApiKeySpendWindow } from "./key-spend.ts";
 import { apiKeyRecord, billingAccountRecord } from "./catalog-records.ts";
 import type { SQL } from "bun";
 
@@ -202,12 +203,14 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
       const spendLimitAtoms = input.spend_limit_atoms ?? null;
       const spendLimitWindow = input.spend_limit_window ?? "LIFETIME";
       const sourceRev = input.source_revision;
-      return orm.transaction(async (tx) => {
+      return db.begin(async (connection) => {
+        const tx = createDrizzle(connection);
         const [existed] = await tx
           .select({
             id: apiKeys.id,
             billingAccountId: apiKeys.billingAccountId,
             scope: apiKeys.resourceScopeId,
+            spendLimitWindow: apiKeys.spendLimitWindow,
             sourceRevision: apiKeys.sourceRevision,
           })
           .from(apiKeys)
@@ -252,6 +255,11 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
           sameScope,
           sourceRev === undefined ? undefined : sql`${apiKeys.sourceRevision} <= ${sourceRev}`,
         );
+        const activeWindow =
+          existed && spendLimitAtoms === null ? existed.spendLimitWindow : spendLimitWindow;
+        if (existed && existed.spendLimitWindow !== activeWindow) {
+          await moveApiKeySpendWindow(connection, id, activeWindow);
+        }
         const fields = {
           name: input.name,
           role,
@@ -261,7 +269,7 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
           enabled,
           expiresAt,
           spendLimitAtoms,
-          spendLimitWindow,
+          spendLimitWindow: activeWindow,
           ...(sourceRev !== undefined ? { sourceRevision: sourceRev } : {}),
         };
         const rows = await tx

@@ -36,6 +36,17 @@ export function hasChatToolDelta(delta: Record<string, unknown>): boolean {
   );
 }
 
+const nonempty = (value: unknown) => typeof value === "string" && value.length > 0;
+
+export function hasChatTextDelta(delta: Record<string, unknown>): boolean {
+  return (
+    nonempty(delta.content) ||
+    nonempty(delta.refusal) ||
+    (Array.isArray(delta.content) &&
+      delta.content.some((part) => nonempty(optionalObject(part).text)))
+  );
+}
+
 export function hasSseText(event: SSEEvent, protocol: Protocol): boolean {
   if (!event.data || event.data === "[DONE]" || event.event === "error") return false;
   let body: Record<string, unknown>;
@@ -45,15 +56,11 @@ export function hasSseText(event: SSEEvent, protocol: Protocol): boolean {
     return false;
   }
   if (body.error || body.type === "error" || body.type === "response.failed") return false;
-  const nonempty = (value: unknown) => typeof value === "string" && value.length > 0;
   const type = body.type ?? event.event;
   if (protocol === "chat")
     return (
       Array.isArray(body.choices) &&
-      body.choices.some((choice) => {
-        const delta = optionalObject(optionalObject(choice).delta);
-        return nonempty(delta.content) || nonempty(delta.refusal);
-      })
+      body.choices.some((choice) => hasChatTextDelta(optionalObject(optionalObject(choice).delta)))
     );
   if (protocol === "messages") {
     const delta = optionalObject(body.delta);

@@ -1,3 +1,4 @@
+import type { DeclarativeProviderConfig } from "@gateway/ledger";
 import { SSEParser } from "@gateway/protocol";
 
 const encoder = new TextEncoder();
@@ -76,4 +77,46 @@ export const gemini = (parts: Record<string, unknown>[], finishReason?: string) 
     { index: 0, content: { role: "model", parts }, ...(finishReason ? { finishReason } : {}) },
   ],
   ...(finishReason ? { usageMetadata: geminiUsage } : {}),
+});
+
+export function chatStream(...deltas: Record<string, unknown>[]) {
+  return sourceFrames(
+    [
+      chat({ role: "assistant" }),
+      ...deltas.map((delta) => chat(delta)),
+      { ...chat({}, "stop"), usage: chatUsage },
+    ],
+    true,
+  );
+}
+
+export const passthrough: DeclarativeProviderConfig = {
+  base_dialect: "passthrough",
+  usage_dialect: "openai",
+  auth: { scheme: "none" },
+  endpoints: { default: { path: "/v1/chat/completions" } },
+};
+
+export const completion = (text: string, rest: Record<string, unknown> = {}) => ({
+  id: "cmpl_upstream",
+  object: "text_completion",
+  created: 132,
+  model: "test-chat",
+  choices: [{ index: 0, text, logprobs: null, finish_reason: null, ...rest }],
+});
+
+export function completionStream(...frames: Record<string, unknown>[]) {
+  return sourceFrames(
+    [...frames, { ...completion("", { finish_reason: "stop" }), usage: chatUsage }],
+    true,
+  );
+}
+
+export const citation = (citedText: string) => ({
+  type: "content_block_delta",
+  index: 0,
+  delta: {
+    type: "citations_delta",
+    citation: { type: "char_location", cited_text: citedText, document_index: 0 },
+  },
 });

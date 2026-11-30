@@ -82,7 +82,10 @@ export async function createConsoleTestHarness(options: ConsoleTestHarnessOption
   const registrationSigningSecret = randomBytes(32).toString("hex");
 
   let lastUpstreamAuth = "";
-  const videoStates = new Map<string, { body: Record<string, unknown>; httpStatus?: number }>();
+  const videoStates = new Map<
+    string,
+    { body: Record<string, unknown>; httpStatus?: number; respond?: () => Response }
+  >();
   let videoCreateStatus = 200;
   let nextVideoCreateResponse: Response | undefined;
   const webhookDeliveries: RecordedWebhook[] = [];
@@ -128,6 +131,7 @@ export async function createConsoleTestHarness(options: ConsoleTestHarnessOption
       if (req.method === "GET" && url.pathname === "/v2/query/video_generation") {
         const tid = url.searchParams.get("task_id") ?? "";
         const result = videoStates.get(tid);
+        if (result?.respond) return result.respond();
         return Response.json(result?.body ?? { status: "Fail", error_code: 9999 }, {
           status: result?.httpStatus ?? 200,
         });

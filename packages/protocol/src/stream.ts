@@ -12,14 +12,19 @@ import {
   isConversationTrailer,
   responsesIncompleteFinish,
 } from "./finish.ts";
-import type { Completion } from "./response.ts";
+import { newCallId, readChatContent, type Completion } from "./response.ts";
 import {
   encodeChatStreamDelta,
   encodeStreamComplete,
   encodeStreamStart,
   type StreamDelta,
 } from "./stream-encode.ts";
-import { observePlaintext, observeToolPlaintext, type PlaintextStats } from "./plaintext.ts";
+import {
+  observeChatContent,
+  observePlaintext,
+  observeToolPlaintext,
+  type PlaintextStats,
+} from "./plaintext.ts";
 
 const streamEncoder = new TextEncoder();
 
@@ -218,10 +223,7 @@ export class StreamTranslator {
           } else if (typeof d.reasoning === "string" && d.reasoning.length > 0) {
             observePlaintext(this.observedOutput, d.reasoning, "reasoning", index);
           }
-          if (typeof d.content === "string" && d.content.length > 0) {
-            hasSourceText = true;
-            observePlaintext(this.observedOutput, d.content, "text", index);
-          }
+          if (observeChatContent(this.observedOutput, d.content, index)) hasSourceText = true;
           if (typeof d.refusal === "string" && d.refusal.length > 0) {
             hasSourceText = true;
             observePlaintext(this.observedOutput, d.refusal, "refusal", index);
@@ -269,8 +271,8 @@ export class StreamTranslator {
           const reasoningDelta = delta.reasoning_content ?? delta.reasoning;
           if (typeof reasoningDelta === "string" && reasoningDelta.length > 0)
             pushDelta({ type: "reasoning", index: 0, text: reasoningDelta });
-          if (typeof delta.content === "string")
-            pushDelta({ type: "text", index: 0, text: delta.content });
+          for (const value of readChatContent(delta.content))
+            pushDelta({ type: "text", index: 0, text: value });
           if (Array.isArray(delta.tool_calls))
             for (const rawCall of delta.tool_calls) {
               const call = object(rawCall);
@@ -469,7 +471,7 @@ export class StreamTranslator {
               const call = object(part.functionCall);
               const args = stringifyExact(call.args ?? {});
               const calls = (this.geminiCalls ??= new Map());
-              const id = text(call.id, `call_${calls.size}`);
+              const id = text(call.id) || newCallId();
               const identity = `${Number(candidate.index ?? 0)}:${id}`;
               const prior = calls.get(identity);
               if (prior) {
@@ -662,7 +664,7 @@ export class StreamTranslator {
       const tools = (this.tools ??= new Map());
       const previous = tools.get(delta.index);
       const tool = {
-        id: delta.id ?? previous?.id ?? (deferTool ? "" : `call_${delta.index}`),
+        id: delta.id ?? previous?.id ?? (deferTool ? "" : newCallId()),
         name: (previous?.name ?? "") + (delta.name ?? ""),
         args: (previous?.args ?? "") + delta.text,
       };
@@ -765,7 +767,7 @@ export class StreamTranslator {
       this.tools = new Map();
       for (const tool of deferred.values()) {
         const index = this.nextTargetIndex++;
-        this.tools.set(index, { ...tool, id: tool.id || `call_${index}` });
+        this.tools.set(index, { ...tool, id: tool.id || newCallId() });
         (this.openBlocks ??= new Set()).add(index);
       }
       this.deferredResponseToolCount = 0;

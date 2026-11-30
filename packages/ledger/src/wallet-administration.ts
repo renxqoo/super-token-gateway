@@ -15,12 +15,12 @@ import {
   flushDirtyWallets,
   insertJournalLines,
   sortLots,
-  toLotRow,
   type JournalLine,
   expireLotsInMemory,
   flushDirtyLots,
   walletColumns,
-  lotColumns,
+  lockLots,
+  lotExpired,
 } from "./funds.ts";
 import { DomainError } from "@gateway/kernel";
 import { collectDebtInTx } from "./wallet-debt.ts";
@@ -61,8 +61,6 @@ export function createWalletAdministration({
       });
 
       return db.begin(async (tx) => {
-        const [pgNowRow] = await tx`SELECT floor(extract(epoch from now()) * 1000)::bigint AS ms`;
-        const nowMs = pgNowRow ? Number(pgNowRow.ms) : Date.now();
         await tx`
           INSERT INTO public.wallets (id, billing_account_id, currency)
           VALUES (${crypto.randomUUID()}, ${input.billing_account_id}::uuid, ${input.currency})
@@ -192,7 +190,7 @@ export function createWalletAdministration({
               atoms: -delta,
             },
           ]);
-          const collected = await collectDebtInTx(tx, wallet.id, nowMs);
+          const collected = await collectDebtInTx(tx, wallet.id);
           const [refreshed] = await tx<
             {
               available_atoms: string;
@@ -221,19 +219,12 @@ export function createWalletAdministration({
         }
 
         const amount = -delta;
-        const lotRowsRaw = await tx`
-          SELECT ${lotColumns(tx)}
-          FROM public.wallet_lots
-          WHERE wallet_id = ${wallet.id}::uuid AND available_atoms > 0
-          ORDER BY id
-          FOR NO KEY UPDATE
-        `;
         const lots = sortLots(
-          lotRowsRaw.map((r: Record<string, unknown>) => toLotRow(r)),
+          await lockLots(tx, tx`wallet_id = ${wallet.id}::uuid AND available_atoms > 0`),
           wallet.policy,
         );
         const journals: JournalLine[] = [];
-        expireLotsInMemory(wallet, lots, nowMs, journals);
+        expireLotsInMemory(wallet, lots, journals);
 
         let rem = amount;
         let fundedPart = 0n;
@@ -241,7 +232,7 @@ export function createWalletAdministration({
         for (const lot of lots) {
           if (rem === 0n) break;
           if (lot.available_atoms <= 0n) continue;
-          if (lot.expires_at_ms !== null && lot.expires_at_ms <= nowMs) continue;
+          if (lotExpired(lot)) continue;
           const take = rem < lot.available_atoms ? rem : lot.available_atoms;
           rem -= take;
           fundedPart += take;

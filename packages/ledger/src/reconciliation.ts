@@ -10,9 +10,9 @@ import type {
   SupplierHoldEntry,
 } from "./types.ts";
 import { hasPricingSpec, rateCardFromPriceVersion } from "./catalog-pricing.ts";
-import { parseAtoms, insertJournalLines } from "./funds.ts";
+import { parseAtoms, insertJournalLines, isolateSupplierAccounts } from "./funds.ts";
 import { notifyHoldRelease, releaseHoldInTx } from "./hold-transitions.ts";
-import { applyDirectSettlements, markAccountsReconcileRequired } from "./settlement-direct.ts";
+import { applyDirectSettlements } from "./settlement-direct.ts";
 import type { LeaseManager } from "./lease-manager.ts";
 
 function gcdBigInt(a: bigint, b: bigint): bigint {
@@ -120,12 +120,7 @@ export async function resolveSupplierAttemptInTx(
     ]);
   }
   if (cost > BigInt(attempt.held_atoms) || BigInt(String(cell.balance_atoms)) < 0n) {
-    await tx`
-        UPDATE public.upstream_accounts
-        SET state = 'RECONCILE_REQUIRED', revision = revision + 1, updated_at = now()
-        WHERE id = ${attempt.account_id} AND state = 'ACTIVE'
-      `;
-    await tx`UPDATE public.config_epoch SET version = version + 1 WHERE id = 1`;
+    await isolateSupplierAccounts(tx, [attempt.account_id]);
   }
   attempt.state = state;
   attempt.resolution = {
@@ -341,22 +336,15 @@ export function createReconciliation(
           ...(supplierSnapshot ? { supplier_pricing_snapshot: supplierSnapshot } : {}),
         };
         const results: CommitTerminalResult[] = [];
-        const { detached, reconcileAccounts } = await applyDirectSettlements(
-          tx,
-          [{ index: 0, item }],
-          results,
-        );
+        const detached = await applyDirectSettlements(tx, [{ index: 0, item }], results, true);
         const commit = results[0]!;
         if (!commit.ok) throw new Error(commit.message);
         await recordResolution(tx, input);
-        return { kind: "settle" as const, state: commit.outcome, detached, reconcileAccounts };
+        return { kind: "settle" as const, state: commit.outcome, detached };
       });
       if (settled.kind === "release") {
         notifyHoldRelease(notifyDetachedLocal, input.request_id, settled.release);
       } else if (settled.kind === "settle") {
-        if (settled.reconcileAccounts.length > 0) {
-          await markAccountsReconcileRequired(db, settled.reconcileAccounts);
-        }
         for (const d of settled.detached) {
           notifyDetachedLocal(d.requestId, d.wlId, d.heldCust, d.slId, d.supAtoms);
         }

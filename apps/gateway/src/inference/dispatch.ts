@@ -11,8 +11,15 @@ import {
   tryPrepareUpstreamRequestSync,
 } from "../upstream.ts";
 import type { PreparedUpstreamRequest } from "../upstream-payload.ts";
+import { isReviewedOperation } from "../upstream-stream.ts";
 import type { InferenceRequest } from "./types.ts";
-import { responseHeaders, isRetryableStatus, getHeaderValue } from "./http.ts";
+import {
+  responseHeaders,
+  isRetryableStatus,
+  getHeaderValue,
+  sanitizeHttpErrorStatus,
+  upstreamFailure,
+} from "./http.ts";
 import { utf8FatalDecoder } from "./body.ts";
 import type { RouteInput, RouteOutputAdmission } from "./policy.ts";
 import { channelFailureKind } from "./telemetry.ts";
@@ -287,15 +294,10 @@ export async function dispatchInferenceAttempt(
       throw resources.admissionError(quotaLost);
     }
     const classified = isPreDispatch ? reservation.preDispatchGatewayError(err) : null;
-    const diagnosticCode =
-      err instanceof GatewayError
-        ? err.code
-        : attempt.aborted
-          ? "upstream_timeout"
-          : "transport_interrupted";
+    const failure = upstreamFailure(err, attempt.aborted);
     telemetry.recordAttemptFailure(
-      diagnosticCode,
-      channelFailureKind(diagnosticCode),
+      failure.diagnosticCode,
+      channelFailureKind(failure.diagnosticCode),
       undefined,
       isPreDispatch ? "pre_dispatch" : "transport",
     );
@@ -307,20 +309,13 @@ export async function dispatchInferenceAttempt(
       }
       releaseProbe();
     } else {
-      deps.metrics.recordUpstreamError(cand.channel.name, "timeout");
+      deps.metrics.recordUpstreamError(cand.channel.name, failure.metricKind);
       deps.router.recordDialFailure(cand.channel.id, routingAttempt);
       releaseProbe();
     }
     const outcome = isPreDispatch ? "FAILED" : "UNKNOWN";
     if (outcome === "UNKNOWN") accounting.noteUnknownAttempt();
-    return {
-      outcome,
-      error: new GatewayError(
-        classified?.status ?? 504,
-        classified?.code ?? "upstream_timeout",
-        classified?.message ?? (err instanceof Error ? err.message : "Upstream request failed"),
-      ),
-    };
+    return { outcome, error: classified ?? failure.error };
   }
 
   const upstreamResp = fastResult.fast ? null : fastResult.response;
@@ -487,16 +482,21 @@ export async function dispatchInferenceAttempt(
       telemetry.emitAccessLog(499, "client_aborted");
       return new Response(null, { status: 499 });
     }
-    telemetry.emitAccessLog(upstreamStatus, "upstream_client_error");
+    const clientStatus = sanitizeHttpErrorStatus(upstreamStatus, 502);
+    const rejected = clientStatus === upstreamStatus;
+    const code = rejected ? "upstream_client_error" : "upstream_error";
+    telemetry.emitAccessLog(clientStatus, code);
     return c.json(
       formatProtocolError(
         operation,
-        upstreamStatus,
-        "upstream_client_error",
-        `Upstream rejected request with HTTP ${upstreamStatus}`,
+        clientStatus,
+        code,
+        rejected
+          ? `Upstream rejected request with HTTP ${upstreamStatus}`
+          : `Upstream returned HTTP ${upstreamStatus}`,
         requestId,
       ),
-      upstreamStatus as 400,
+      clientStatus as 400,
       responseHeaders(requestId, trace),
     );
   }
@@ -507,14 +507,16 @@ export async function dispatchInferenceAttempt(
       : fastResult.response.headers.get("content-type")) ?? "application/json";
   const isUpstreamSse = upstreamContentType.toLowerCase().includes("text/event-stream");
   const isUpstreamJson = jsonContentType.test(upstreamContentType);
-  if (!isStream && isUpstreamSse && isConversationalOperation(operation)) {
+  if (!isStream && !isUpstreamJson && isReviewedOperation(operation)) {
     telemetry.setStage("http_response");
     attempt.finishExchange();
     await upstreamResp?.body?.cancel().catch(() => undefined);
     throw new GatewayError(
       502,
       "invalid_upstream",
-      "Upstream returned SSE for a non-streaming request",
+      isUpstreamSse
+        ? "Upstream returned SSE for a non-streaming request"
+        : "Upstream returned a non-JSON response",
     );
   }
   const isFakeJsonOnStream =

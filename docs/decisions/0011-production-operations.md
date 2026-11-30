@@ -54,6 +54,8 @@ Gateway 数据面、控制面和独立 Worker 的生产 PostgreSQL 连接使用 
 3. 在专用数据库执行 `psql -X "$DBA_URL" -f infra/postgres/roles.sql`。此脚本收回 `PUBLIC` 对当前数据库和公共 schema 的默认访问，按实际 SQL 授予权限。将 `stg_data`、`stg_control`、`stg_worker`、`stg_audit` 分别授给对应的专用登录。表权限集中授予父分区表。Worker 只可通过限定月份的函数建分区。
 4. 配置生产 Gateway 的 `DATABASE_URL` 和 `INTERNAL_DATABASE_URL` 指向同一个写入口和数据库，分别使用数据和控制登录。独立 Worker 使用自己的登录。归档使用只读审计登录。运行身份须为独立登录，Gateway 和 Worker 启动会检查当前身份与所属角色。生产网络还应限制运行登录来源与 SQL 入口。 [角色授权](../../infra/postgres/roles.sql) · [Gateway 样例](../../infra/gateway.example.env) · [Worker 样例](../../infra/worker.example.env)
 
+升级到包含 `0017_key_spend_window_switch.sql` 的版本时，先迁移并重新执行 `roles.sql`，再更新 Gateway 和 Worker。没有新授权时，新版 Gateway 无法为有限额的 Key 创建预扣，会报权限错误。全部节点更新后才能切换 Key 的窗口类型，原因见 [ADR 0009 第 4.1 节第 9 条](0009-enterprise-gateway-worker-architecture.md)。
+
 ## 监控与告警
 
 生产 Gateway 在私网管理监听提供 `/metrics`，公开监听提供业务 `/readyz`。Worker 在健康端口提供 `/metrics`。用相同的 `stg_cluster` 标签聚合共享一个账本的实例。采集所有 Gateway 和 Worker 实例，以独立外部探针检查负载均衡地址。 [Prometheus 配置](../../infra/monitoring/prometheus.yml)

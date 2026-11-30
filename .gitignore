@@ -17,3 +17,8 @@ reports/*.json
 .aws/
 .ssh/
 plugins/
+!/plugins/
+/plugins/*
+!/plugins/minimax/
+/plugins/minimax/*
+!/plugins/minimax/minimax-anthropic.plugin.json

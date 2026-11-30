@@ -550,7 +550,7 @@ test("symptom: expired unused credit grants must not hide negative wallet balanc
     }
   }));
 
-test.each(["wallet", "supplier"])(
+test.each(["wallet", "lot", "supplier"])(
   "symptom: a grant that expires while waiting for a %s lock cannot fund a new hold",
   (resource) =>
     withLedgerDb(async (db) => {
@@ -572,6 +572,8 @@ test.each(["wallet", "supplier"])(
         lock = db.begin(async (tx) => {
           if (resource === "wallet") {
             await tx`SELECT id FROM public.wallets WHERE billing_account_id = ${billingAccount.id} FOR NO KEY UPDATE`;
+          } else if (resource === "lot") {
+            await tx`SELECT id FROM public.wallet_lots WHERE external_ref = 'grant-expires-during-lock' FOR NO KEY UPDATE`;
           } else {
             await tx`SELECT cell FROM public.supplier_cells WHERE account_id = ${accountA.id} AND currency = 'USD' ORDER BY cell FOR NO KEY UPDATE`;
           }

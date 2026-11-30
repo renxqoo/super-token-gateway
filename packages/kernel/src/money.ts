@@ -1,5 +1,4 @@
 export const AMOUNT_DECIMALS = 18;
-export const ATOMS_PER_UNIT = 10n ** 18n;
 
 const MAX_ATOMS = 10n ** 38n - 1n;
 

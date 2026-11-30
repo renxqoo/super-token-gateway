@@ -113,3 +113,25 @@ test("property: the newest issued circuit decides availability when events arriv
     );
   }
 });
+
+test("symptom: a later short 429 reopens a channel before an earlier longer cooldown ends in some arrival order", () => {
+  const limits = [1_000, 5_000, 60_000];
+  const failures: string[] = [];
+  for (const retryAfters of permutations(limits)) {
+    for (const gap of [0, 1, 400]) {
+      const label = `${retryAfters.join(",")} every ${gap} ms`;
+      let clock = 1_000;
+      const local = new SmartRouter({ now: () => clock });
+      for (const retryAfter of retryAfters) {
+        local.recordFailure("channel", "rate_limit", retryAfter);
+        clock += gap;
+      }
+      const deadline = 1_000 + retryAfters.indexOf(60_000) * gap + 60_000;
+      clock = deadline - 1;
+      if (local.peekAvailable("channel")) failures.push(`${label} reopened early`);
+      clock = deadline;
+      if (!local.peekAvailable("channel")) failures.push(`${label} stayed closed`);
+    }
+  }
+  expect(failures).toEqual([]);
+});

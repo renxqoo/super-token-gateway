@@ -6,10 +6,14 @@ import {
 } from "@gateway/plugin-engine";
 import type { MatchedProviderError } from "@gateway/plugin-engine";
 import { encodeSSE, hasChoiceFinishReason, parseProviderJson } from "@gateway/protocol";
-import type { SSEEvent } from "@gateway/protocol";
+import type { PlaintextStats, SSEEvent } from "@gateway/protocol";
 import { createStreamChunkReader, createTerminalBuffer } from "../stream-relay.ts";
 import type { StreamWriter } from "../stream-relay.ts";
-import { buildUsageForOperation } from "./usage.ts";
+import { isReviewedOperation } from "../upstream-stream.ts";
+import { streamFailureMessage } from "./http.ts";
+import { observeClientChunkPlaintext } from "./provider-stream.ts";
+import { openStreamReview, settleBlockedStream } from "./stream-review.ts";
+import { buildUsageForOperation, streamUsageForSettlement } from "./usage.ts";
 import type { StreamResponse } from "./attempt-response.ts";
 
 const utf8Encoder = new TextEncoder();
@@ -51,7 +55,27 @@ export async function relayMediaStream(
   let terminal = false;
   let holdingResults = false;
   let sawDone = false;
+  const review = isReviewedOperation(operation) ? openStreamReview(stream, operation) : null;
+  const outputStats: PlaintextStats = { asciiChars: 0, nonAsciiChars: 0, chunks: 0 };
+  let outputChars = 0;
+  let blockedEarly = false;
   const failure: { provider?: MatchedProviderError } = {};
+  async function reviewEvent(
+    moderation: NonNullable<typeof review>,
+    event: SSEEvent,
+    parsed: Record<string, unknown> | undefined,
+  ) {
+    if (!event.data) return;
+    const body =
+      event.data === "[DONE]" ? event.data : (parsed ?? object(parseProviderJson(event.data)));
+    if (typeof body !== "string" && isReviewedOperation(operation))
+      observeClientChunkPlaintext(outputStats, operation, body);
+    const name = event.event === "message" ? undefined : event.event;
+    const result = await moderation.consume(encodeSSE(body, name), holdingResults);
+    outputChars += result.chars;
+    if (result.blocked) blockedEarly = true;
+    else for (const frame of result.output) await controller.enqueue(frame.chunk, frame.hasText);
+  }
   const processEvent = (event: SSEEvent) => {
     if (sawDone && event.data) {
       throw new GatewayError(
@@ -100,6 +124,7 @@ export async function relayMediaStream(
       terminal ||
       imageResult ||
       (operation === "completions" && !!parsed && hasChoiceFinishReason(parsed));
+    if (review) return reviewEvent(review, event, parsed);
     const bytes = utf8Encoder.encode(event.wire);
     if (!holdingResults) return controller.enqueue(bytes);
     heldChunks.push(bytes);
@@ -108,34 +133,54 @@ export async function relayMediaStream(
     if (!chunkReader) {
       throw new GatewayError(502, "empty_stream", "Upstream returned empty body");
     }
-    while (true) {
-      const step = await chunkReader.read();
-      if (step.done) break;
-      const events = decoder.feed(step.value);
+    const processEvents = async (events: SSEEvent[]) => {
       telemetry.requestTrace?.observeUpstream(events, tracedUpstreamProtocol);
       for (const event of events) {
         const enqueue = processEvent(event);
         if (enqueue) await enqueue;
+        if (blockedEarly) break;
       }
+    };
+    while (!blockedEarly) {
+      let step: Awaited<ReturnType<typeof chunkReader.read>>;
+      try {
+        step = await chunkReader.read();
+      } catch (error) {
+        if (!review?.isBlocked()) throw error;
+        blockedEarly = true;
+        break;
+      }
+      if (step.done) break;
+      await processEvents(decoder.feed(step.value));
     }
     if (clientCancelled()) {
+      await review?.cancelPending();
       await accounting.finalizeHold("unknown");
       telemetry.emitAccessLog(499, "client_aborted");
       return;
     }
-    const events = decoder.feed(new Uint8Array(), true);
-    telemetry.requestTrace?.observeUpstream(events, tracedUpstreamProtocol);
-    for (const event of events) {
-      const enqueue = processEvent(event);
-      if (enqueue) await enqueue;
-    }
-    if (!terminal || decoder.incomplete) {
+    if (!blockedEarly) await processEvents(decoder.feed(new Uint8Array(), true));
+    if (!blockedEarly && !review?.isBlocked() && (!terminal || decoder.incomplete)) {
       throw new GatewayError(
         502,
         "stream_interrupted",
         "Media stream ended without a complete terminal event",
       );
     }
+    const decision = await review?.finalize();
+    const audit = decision ? [...preRequestAudit, ...decision.audit] : preRequestAudit;
+    if (decision?.blocked) {
+      const observed = streamUsageForSettlement(media.usage, terminal);
+      const { output_tokens: _provisional, ...input } = observed ?? {};
+      await settleBlockedStream(stream, controller, decision, {
+        usage: operation === "messages" && !terminal ? input : observed,
+        outputChars,
+        outputStats,
+        audit,
+      });
+      return;
+    }
+    const releasedChunks = review?.prepareTerminal() ?? heldChunks;
     const usage = buildUsageForOperation(
       operation,
       candBilling.price,
@@ -166,16 +211,17 @@ export async function relayMediaStream(
     }
     await settle({
       usage,
-      plugin_audit: preRequestAudit,
+      plugin_audit: audit,
       charge_policy: "CHARGE_CUSTOMER",
       moderation_blocked: false,
     });
     markProbeDone();
     observeAttemptSuccess(latencyMs);
-    for (const ch of heldChunks) await controller.enqueue(ch);
+    for (const ch of releasedChunks) await controller.enqueue(ch);
     telemetry.emitAccessLog(200, null);
     controller.close();
   } catch (err) {
+    await review?.cancelPending();
     const abortedByClient = clientCancelled();
     await accounting.finalizeHold("unknown");
     if (abortedByClient) {
@@ -197,7 +243,7 @@ export async function relayMediaStream(
           {
             error: {
               code,
-              message: err instanceof Error ? err.message : "Media stream failed",
+              message: streamFailureMessage(err),
               request_id: requestId,
             },
           },

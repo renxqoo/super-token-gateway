@@ -585,3 +585,106 @@ test("symptom: a large approved multibyte delta fails after a deferred Responses
   expect(delivered.at(-1)?.body.response.output[1].content[0].text === expanded).toBe(true);
   expect(delivered.every(({ body }, index) => body.sequence_number === index + 30)).toBe(true);
 });
+
+const toolDeltas = [
+  { kind: "response.function_call_arguments", field: "arguments" },
+  { kind: "response.custom_tool_call_input", field: "input" },
+  { kind: "response.code_interpreter_call_code", field: "code" },
+];
+const reviewHooks = ["on_stream_chunk", "on_stream_end"] as const;
+
+test.each(toolDeltas.flatMap((tool) => reviewHooks.map((hook) => ({ ...tool, hook }))))(
+  "symptom: output review empties streamed tool input of $kind ($hook)",
+  async ({ kind, field, hook }) => {
+    const at = { output_index: 0, item_id: "tool_0" };
+    const pieces = ['print("', "界🙂", '")'];
+    const wire = numberedFrames([
+      ...pieces.map((delta) => [`${kind}.delta`, { ...at, delta }] as const),
+      [`${kind}.done`, { ...at, [field]: 'print("界🙂")' }],
+      [
+        "response.completed",
+        {
+          response: {
+            id: "resp_tools",
+            status: "completed",
+            output: [],
+            usage: { input_tokens: 7, output_tokens: 11 },
+          },
+        },
+      ],
+    ]);
+    const result = await invokeInference(wire, { ...stream, outputPolicy: hook });
+    const delivered = readResponses(result.wire);
+    const deltas = delivered.filter((frame) => frame.kind === `${kind}.delta`);
+    expect(
+      deltas.map((frame) => frame.body.delta),
+      result.wire,
+    ).toEqual(pieces);
+    expect(delivered.find((frame) => frame.kind === `${kind}.done`)?.body[field]).toBe(
+      'print("界🙂")',
+    );
+    expect(result.finalized).toEqual(["SETTLED"]);
+  },
+);
+
+const reasoningEvents = [
+  {
+    name: "summary",
+    kind: "response.reasoning_summary_text",
+    part: "response.reasoning_summary_part.done",
+    position: "summary_index",
+    field: "summary",
+    type: "summary_text",
+  },
+  {
+    name: "content",
+    kind: "response.reasoning_text",
+    part: "response.content_part.done",
+    position: "content_index",
+    field: "content",
+    type: "reasoning_text",
+  },
+];
+
+test.each(reasoningEvents.flatMap((source) => reviewHooks.map((hook) => ({ ...source, hook }))))(
+  "property: streamed reasoning $name is emptied everywhere when output review is enabled ($hook)",
+  async ({ kind, part, position, field, type, hook }) => {
+    const secret = "unreviewed reasoning";
+    const at = { output_index: 0, item_id: "rs_0", [position]: 0 };
+    const item = {
+      id: "rs_0",
+      type: "reasoning",
+      summary: [],
+      [field]: [{ type, text: secret }],
+    };
+    const wire = numberedFrames([
+      [`${kind}.delta`, { ...at, delta: secret }],
+      [`${kind}.done`, { ...at, text: secret }],
+      [part, { ...at, part: { type, text: secret } }],
+      ["response.output_item.done", { output_index: 0, item }],
+      [
+        "response.completed",
+        {
+          response: {
+            id: "resp_reasoning",
+            status: "completed",
+            output: [item],
+            usage: { input_tokens: 7, output_tokens: 11 },
+          },
+        },
+      ],
+    ]);
+    const reviewed = await invokeInference(wire, { ...stream, outputPolicy: hook });
+    expect(reviewed.finalized, reviewed.wire).toEqual(["SETTLED"]);
+    expect(readResponses(reviewed.wire).map((frame) => frame.kind)).toEqual([
+      `${kind}.delta`,
+      `${kind}.done`,
+      part,
+      "response.output_item.done",
+      "response.completed",
+    ]);
+    expect(reviewed.wire).not.toContain(secret);
+    const unreviewed = await invokeInference(wire, stream);
+    expect(unreviewed.wire.split(secret)).toHaveLength(6);
+  },
+);

@@ -152,6 +152,15 @@
           "checksum": "279c4c6e2dee2bd46fcada0249ed8bc76c36e88e3ef20bbe9ebc1500bbaa2107"
         }
       ]
+    },
+    {
+      "version": 2026113001,
+      "files": [
+        {
+          "path": "./migrations/0017_key_spend_window_switch.sql",
+          "checksum": "e0fdc48d157816044116ea094c2299772d3434ef1f8b7ef8dc4f32b9882b63d1"
+        }
+      ]
     }
   ]
 }

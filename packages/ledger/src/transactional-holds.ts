@@ -34,6 +34,7 @@ import {
   type LotRow,
   type SupplierCellRow,
   type JournalLine,
+  lotExpired,
 } from "./funds.ts";
 
 import { lockTransactionalHoldState } from "./transactional-hold-state.ts";
@@ -123,7 +124,6 @@ export function createTransactionalHoldBatch(
       } = await lockTransactionalHoldState({
         keyIds,
         tx,
-        batchStartedAt,
         billingAccountIds,
         supplierAccounts,
         batchCellCursor: () => batchCellCursor++,
@@ -139,7 +139,7 @@ export function createTransactionalHoldBatch(
       const smallestUnfundedQuote = new Map<string, bigint>();
       for (const w of walletsById.values()) {
         const wLots = lotsByWallet.get(w.id);
-        if (wLots) expireLotsInMemory(w, wLots, nowMs, journals);
+        if (wLots) expireLotsInMemory(w, wLots, journals);
       }
       const debtWalletIds = [...walletsById.values()]
         .filter((w) => w.debt_atoms > 0n)
@@ -303,7 +303,7 @@ export function createTransactionalHoldBatch(
         const plan: { lot: LotRow; take: bigint }[] = [];
         for (const lot of walletLots) {
           if (remaining === 0n) break;
-          if (!lotEligible(lot, item.model, item.operation, nowMs)) continue;
+          if (!lotEligible(lot, item.model, item.operation)) continue;
           const take = remaining < lot.available_atoms ? remaining : lot.available_atoms;
           remaining -= take;
           plan.push({ lot, take });
@@ -333,7 +333,7 @@ export function createTransactionalHoldBatch(
         if (
           keySpendRow &&
           keySpendRow.spend_limit_atoms !== null &&
-          keySpendRow.spent_atoms + keySpendRow.reserved_atoms + customerAtoms >
+          keySpendRow.current.spent_atoms + keySpendRow.reserved_atoms + customerAtoms >
             keySpendRow.spend_limit_atoms
         ) {
           results[i] = {
@@ -513,7 +513,7 @@ export function createTransactionalHoldBatch(
         const leaseLots: LeaseLotAllocation[] = [];
         for (const lot of activeLots) {
           if (rem === 0n) break;
-          if (lot.expires_at_ms !== null && lot.expires_at_ms <= nowMs + 5000) continue;
+          if (lotExpired(lot, 5000)) continue;
           const take = rem < lot.available_atoms ? rem : lot.available_atoms;
           if (take <= 0n) continue;
           rem -= take;

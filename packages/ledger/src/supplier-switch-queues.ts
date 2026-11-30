@@ -1,7 +1,7 @@
 import { nextSupplierHold } from "./supplier-switch.ts";
 import type { SwitchSupplierInput, SwitchSupplierResult, SupplierHoldEntry } from "./types.ts";
 import { MicroBatchQueue } from "./micro-batch.ts";
-import { type SupplierCellRow, toCellRow, preferredCell } from "./funds.ts";
+import { type SupplierCellRow, toCellRow, preferredCell, withPgConcurrencyRetry } from "./funds.ts";
 import type { SQL } from "bun";
 import type { HoldTransitionLeaseHooks } from "./hold-transitions.ts";
 
@@ -33,20 +33,26 @@ export function createSupplierSwitchQueues({
       ) => Promise<void>,
     ) =>
     async (jobs: FastSwitchJob[]) => {
-      const out = Array.from<SwitchOutcome>({ length: jobs.length });
       const seenReq = new Set<string>();
       const uniqueJobs: { index: number; job: FastSwitchJob }[] = [];
-      const fallbackIndexes: number[] = [];
+      const repeatedIndexes: number[] = [];
       for (let i = 0; i < jobs.length; i++) {
         const job = jobs[i]!;
         if (seenReq.has(job.input.request_id)) {
-          fallbackIndexes.push(i);
+          repeatedIndexes.push(i);
           continue;
         }
         seenReq.add(job.input.request_id);
         uniqueJobs.push({ index: i, job });
       }
-      if (uniqueJobs.length > 0) await run(uniqueJobs, out, fallbackIndexes);
+      const { out, fallbackIndexes } = await withPgConcurrencyRetry(async () => {
+        const attempt = {
+          out: Array.from<SwitchOutcome>({ length: jobs.length }),
+          fallbackIndexes: [...repeatedIndexes],
+        };
+        await run(uniqueJobs, attempt.out, attempt.fallbackIndexes);
+        return attempt;
+      }, 2);
       for (const idx of fallbackIndexes) {
         const job = jobs[idx]!;
         out[idx] = executeSingleSwitch(job.input, job.nextSup, null);

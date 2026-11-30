@@ -1,17 +1,17 @@
 import type { CommitTerminalInput, HoldLotAllocation, SupplierHoldEntry } from "./types.ts";
 import { detachHoldFromLeaseTx } from "./leases.ts";
-import { type KeySpendRow, toKeySpendRow, rolloverKeySpendInMemory } from "./key-spend.ts";
+import { type KeySpendRow, keySpendColumns, toKeySpendRow } from "./key-spend.ts";
 import {
   type WalletRow,
   toWalletRow,
   type LotRow,
-  toLotRow,
   sortLots,
   cellKey,
   type SupplierCellRow,
   toCellRow,
   walletColumns,
-  lotColumns,
+  lockLots,
+  timestampMs,
 } from "./funds.ts";
 import type { SQL } from "bun";
 
@@ -32,12 +32,12 @@ export async function loadDirectSettlementState({
   tx,
   entries,
   detachedNotifications,
-  nowMs,
+  lockAccounts,
 }: {
   tx: SQL;
   entries: readonly DirectSettlementEntry[];
   detachedNotifications: DetachedHold[];
-  nowMs: number;
+  lockAccounts: boolean;
 }) {
   const requestIds = [...new Set(entries.map(({ item }) => item.request_id))].sort();
   const holdRows = await tx`
@@ -92,7 +92,7 @@ export async function loadDirectSettlementState({
       wallet_lease_id: r.wallet_lease_id ? String(r.wallet_lease_id) : null,
       supplier_lease_id: r.supplier_lease_id ? String(r.supplier_lease_id) : null,
       state: String(r.state),
-      created_at_ms: Date.parse(String(r.created_at)),
+      created_at_ms: timestampMs(r.created_at),
     });
   }
 
@@ -193,24 +193,23 @@ export async function loadDirectSettlementState({
   }
 
   const keyIdsWithTracking = [
-    ...new Set(approvedHolds.filter((h) => h.api_key_id !== null).map((h) => h.api_key_id!)),
+    ...new Set(
+      approvedHolds
+        .filter((h) => h.api_key_id !== null && h.key_reserved_atoms > 0n)
+        .map((h) => h.api_key_id!),
+    ),
   ].sort();
   const keySpendsById = new Map<string, KeySpendRow>();
   if (keyIdsWithTracking.length > 0) {
     const lockedKeys = await tx`
-      SELECT id, billing_account_id, spend_limit_atoms::text, spend_limit_window,
-        spend_window_start, spent_atoms::text, reserved_atoms::text,
-        floor(extract(epoch from now()) * 1000)::bigint AS pg_now_ms
+      SELECT ${keySpendColumns(tx)}
       FROM public.api_keys
       WHERE id = ANY(${keyIdsWithTracking}::uuid[])
-        AND (spend_limit_atoms IS NOT NULL OR reserved_atoms > 0)
       ORDER BY id
       FOR NO KEY UPDATE
     `;
     for (const r of lockedKeys) {
       const row = toKeySpendRow(r);
-      const pgNowMs = r.pg_now_ms !== undefined ? Number(r.pg_now_ms) : nowMs;
-      rolloverKeySpendInMemory(row, pgNowMs);
       keySpendsById.set(row.id, row);
     }
   }
@@ -230,19 +229,15 @@ export async function loadDirectSettlementState({
     walletsById.set(w.id, w);
   }
 
-  const lotRowsRaw = walletIds.length
-    ? await tx`
-            SELECT ${lotColumns(tx)}
-            FROM public.wallet_lots
-            WHERE wallet_id = ANY(${walletIds}::uuid[]) AND (available_atoms > 0 OR reserved_atoms > 0)
-            ORDER BY id
-            FOR NO KEY UPDATE
-          `
+  const lockedLots = walletIds.length
+    ? await lockLots(
+        tx,
+        tx`wallet_id = ANY(${walletIds}::uuid[]) AND (available_atoms > 0 OR reserved_atoms > 0)`,
+      )
     : [];
   const lotsById = new Map<string, LotRow>();
   const lotsByWallet = new Map<string, LotRow[]>();
-  for (const r of lotRowsRaw) {
-    const l = toLotRow(r);
+  for (const l of lockedLots) {
     lotsById.set(l.id, l);
     const list = lotsByWallet.get(l.wallet_id);
     if (list) list.push(l);
@@ -273,6 +268,14 @@ export async function loadDirectSettlementState({
         ? a.currency.localeCompare(b.currency)
         : a.cell - b.cell,
   );
+  if (lockAccounts && neededCells.length) {
+    await tx`
+      SELECT id FROM public.upstream_accounts
+      WHERE id = ANY(${neededCells.map((cell) => cell.account_id)}::uuid[])
+      ORDER BY id
+      FOR NO KEY UPDATE
+    `;
+  }
   const cellRowsRaw = neededCells.length
     ? await tx`
             SELECT c.account_id, c.currency, c.cell, c.balance_atoms::text, c.reserved_atoms::text, c.spent_atoms::text, c.revision::text

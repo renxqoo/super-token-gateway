@@ -9,15 +9,14 @@ import type { HoldTransitionLeaseHooks } from "./hold-transitions.ts";
 import { detachHoldFromLeaseTx } from "./leases.ts";
 import {
   type KeySpendRow,
+  keySpendColumns,
   toKeySpendRow,
-  rolloverKeySpendInMemory,
   flushDirtyKeySpends,
 } from "./key-spend.ts";
 import {
   toWalletRow,
   type JournalLine,
   sortLots,
-  toLotRow,
   expireLotsInMemory,
   walletAdmissionError,
   loadDeferredWalletLeaseSpend,
@@ -29,12 +28,13 @@ import {
   insertJournalLines,
   CELL_COUNT,
   preferredCell,
+  withPgConcurrencyRetry,
   type SupplierCellRow,
   cellKey,
   toCellRow,
   flushDirtyCells,
   walletColumns,
-  lotColumns,
+  lockLots,
 } from "./funds.ts";
 import type { SQL } from "bun";
 
@@ -193,20 +193,13 @@ export function createSupplierSwitch({
           if (needsCustTopUp) {
             let lockedKeySpend: KeySpendRow | null = null;
             if (holdApiKeyId) {
-              const [pgNowRow] =
-                await tx`SELECT floor(extract(epoch from now()) * 1000)::bigint AS ms`;
-              const pgNowMs = pgNowRow ? Number(pgNowRow.ms) : Date.now();
               const kRows = await tx`
-                  SELECT id, billing_account_id, spend_limit_atoms::text, spend_limit_window,
-                    spend_window_start, spent_atoms::text, reserved_atoms::text
+                  SELECT ${keySpendColumns(tx)}
                   FROM public.api_keys
                   WHERE id = ${holdApiKeyId} AND (spend_limit_atoms IS NOT NULL OR reserved_atoms > 0)
                   FOR NO KEY UPDATE
                 `;
-              if (kRows.length > 0) {
-                lockedKeySpend = toKeySpendRow(kRows[0]!);
-                rolloverKeySpendInMemory(lockedKeySpend, pgNowMs);
-              }
+              if (kRows.length > 0) lockedKeySpend = toKeySpendRow(kRows[0]!);
             }
 
             const walletId = String(hold.wallet_id);
@@ -221,7 +214,7 @@ export function createSupplierSwitch({
             if (
               lockedKeySpend &&
               lockedKeySpend.spend_limit_atoms !== null &&
-              lockedKeySpend.spent_atoms + lockedKeySpend.reserved_atoms + delta >
+              lockedKeySpend.current.spent_atoms + lockedKeySpend.reserved_atoms + delta >
                 lockedKeySpend.spend_limit_atoms
             ) {
               throw new SupplierSwitchRejected({
@@ -230,17 +223,11 @@ export function createSupplierSwitch({
                 message: "API key spend limit exceeded on fallback route top-up",
               });
             }
-            const lotRowsRaw = await tx`
-                SELECT ${lotColumns(tx)}
-                FROM public.wallet_lots WHERE wallet_id = ${walletId} AND available_atoms > 0
-                ORDER BY id FOR NO KEY UPDATE
-              `;
             const lots = sortLots(
-              lotRowsRaw.map((r: Record<string, unknown>) => toLotRow(r)),
+              await lockLots(tx, tx`wallet_id = ${walletId} AND available_atoms > 0`),
               wallet.policy,
             );
-            const nowMs = Date.now();
-            expireLotsInMemory(wallet, lots, nowMs, journals);
+            expireLotsInMemory(wallet, lots, journals);
             const deferredSpend =
               wallet.debt_atoms > 0n
                 ? ((await loadDeferredWalletLeaseSpend(tx, [wallet.id])).get(wallet.id) ?? 0n)
@@ -251,7 +238,7 @@ export function createSupplierSwitch({
             const addPlan: { lot: LotRow; take: bigint }[] = [];
             for (const lot of lots) {
               if (rem === 0n) break;
-              if (!lotEligible(lot, String(hold.model), String(hold.operation), nowMs)) continue;
+              if (!lotEligible(lot, String(hold.model), String(hold.operation))) continue;
               const take = rem < lot.available_atoms ? rem : lot.available_atoms;
               rem -= take;
               addPlan.push({ lot, take });
@@ -282,7 +269,10 @@ export function createSupplierSwitch({
             wallet.dirty = true;
             heldAtoms += delta;
             creditAtoms += addCredit;
-            if (lockedKeySpend && lockedKeySpend.spend_limit_atoms !== null) {
+            if (
+              lockedKeySpend &&
+              (lockedKeySpend.spend_limit_atoms !== null || keyReservedAtoms > 0n)
+            ) {
               lockedKeySpend.reserved_atoms += delta;
               lockedKeySpend.dirty = true;
               keyReservedAtoms += delta;
@@ -455,14 +445,14 @@ export function createSupplierSwitch({
       return result;
     };
 
-    try {
-      return await executeSwitch(false);
-    } catch (error) {
-      if (error instanceof RetryWithAllCells) {
-        return executeSwitch(true);
-      }
-      throw error;
-    }
+    return withPgConcurrencyRetry(
+      () =>
+        executeSwitch(false).catch((error: unknown) => {
+          if (error instanceof RetryWithAllCells) return executeSwitch(true);
+          throw error;
+        }),
+      2,
+    );
   };
 
   return { executeSingleSwitch };

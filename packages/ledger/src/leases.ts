@@ -11,6 +11,7 @@ import {
   type WalletRow,
   walletColumns,
   lockLotsById,
+  lotExpired,
 } from "./funds.ts";
 
 export type PendingLeaseSpend = {
@@ -449,7 +450,6 @@ export async function closeWalletLease(
           `;
       }
 
-      const nowMs = Date.now();
       const wRows = await tx`
           SELECT ${walletColumns(tx)}
           FROM public.wallets WHERE id = ${wl.wallet_id} FOR NO KEY UPDATE
@@ -469,7 +469,7 @@ export async function closeWalletLease(
         const lot = lotsById.get(entry.lot_id);
         if (!lot) continue;
         lot.reserved_atoms -= amt;
-        if (lot.expires_at_ms !== null && lot.expires_at_ms <= nowMs) {
+        if (lotExpired(lot)) {
           lot.expired_atoms += amt;
           expiredAmt += amt;
           const jid = crypto.randomUUID();

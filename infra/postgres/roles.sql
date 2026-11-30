@@ -81,7 +81,8 @@ GRANT INSERT (event_id, kind, request_id, billing_account_id, payload) ON public
 GRANT USAGE ON SEQUENCE public.outbox_events_seq_seq TO stg_data, stg_control;
 GRANT INSERT, UPDATE ON public.outbox_consumers, public.outbox_consumer_shards TO stg_control, stg_worker;
 
-GRANT UPDATE (spend_window_start, spent_atoms, reserved_atoms) ON public.api_keys TO stg_data;
+GRANT UPDATE (spend_window_start, spent_atoms, monthly_window_start, monthly_spent_atoms,
+  lifetime_spent_atoms, reserved_atoms) ON public.api_keys TO stg_data;
 GRANT INSERT, UPDATE ON public.billing_accounts, public.api_keys, public.upstream_accounts, public.plugins,
   public.channels, public.models, public.routes, public.billing_account_pricing_overrides, public.pricing_modifiers,
   public.wallets, public.wallet_lots,
@@ -128,7 +129,8 @@ GRANT UPDATE (state, revision, updated_at) ON public.upstream_accounts TO stg_wo
 GRANT UPDATE (version) ON public.config_epoch TO stg_worker;
 GRANT UPDATE (supplier_holds, closed_at) ON public.billing_holds TO stg_worker;
 GRANT UPDATE (reconciliation_started_at) ON public.billing_holds TO stg_data, stg_worker;
-GRANT UPDATE (spend_window_start, spent_atoms, reserved_atoms) ON public.api_keys TO stg_worker;
+GRANT UPDATE (spend_window_start, spent_atoms, monthly_window_start, monthly_spent_atoms,
+  lifetime_spent_atoms, reserved_atoms) ON public.api_keys TO stg_worker;
 GRANT INSERT ON public.billing_charges TO stg_worker;
 GRANT INSERT (event_id, kind, request_id, billing_account_id, payload) ON public.outbox_events TO stg_worker;
 GRANT USAGE ON SEQUENCE public.outbox_events_seq_seq TO stg_worker;

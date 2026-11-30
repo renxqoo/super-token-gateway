@@ -1,3 +1,4 @@
+import { optionalObject } from "@gateway/contracts";
 import type { Protocol } from "@gateway/kernel";
 
 export type TokenizerSequence = {
@@ -107,6 +108,19 @@ export function observePlaintext(
 
 export function estimateTokensFromPlaintext(asciiChars: number, nonAsciiChars: number): number {
   return Math.max(1, Math.ceil(asciiChars / 4 + nonAsciiChars));
+}
+
+export function observeChatContent(stats: PlaintextStats, content: unknown, index = 0): boolean {
+  const initialChunks = stats.chunks;
+  if (typeof content === "string") observePlaintext(stats, content, "text", index);
+  else if (Array.isArray(content))
+    for (const raw of content) {
+      const part = optionalObject(raw);
+      if (part.type === "text" && typeof part.text === "string")
+        observePlaintext(stats, part.text, "text", index);
+      else stats.capture?.invalidate();
+    }
+  return stats.chunks !== initialChunks;
 }
 
 export function observeToolPlaintext(

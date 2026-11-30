@@ -24,11 +24,13 @@ import {
 } from "@gateway/protocol";
 import { fastUuid } from "../proxy-state.ts";
 import { extractResponseText, replaceResponseText } from "../upstream-content.ts";
+import { isReviewedOperation } from "../upstream-stream.ts";
 import {
   channelJsonHeaders,
   channelResponseHeaders,
   responseHeaders,
   sanitizeHttpErrorStatus,
+  upstreamFailure,
 } from "./http.ts";
 import { readResponseBytesFast, utf8FatalDecoder } from "./body.ts";
 import { classifyPluginBlock } from "./policy.ts";
@@ -90,34 +92,46 @@ export async function handleUnaryResponse(
         : resources.admissionError(resources.quotaLost());
     }
     let respBytes: Uint8Array;
-    if (fastResult.fast) {
-      if (attempt.aborted) throw attempt.reason ?? new Error("Upstream request aborted");
-      if (fastResult.body.byteLength > deps.config.maxBodyBytes) {
-        throw new GatewayError(413, "body_too_large", "Payload exceeds the configured size limit");
-      }
-      respBytes = fastResult.body;
-    } else {
-      try {
+    try {
+      if (fastResult.fast) {
+        if (attempt.aborted) throw attempt.reason ?? new Error("Upstream request aborted");
+        if (fastResult.body.byteLength > deps.config.maxBodyBytes) {
+          throw new GatewayError(
+            413,
+            "body_too_large",
+            "Payload exceeds the configured size limit",
+          );
+        }
+        respBytes = fastResult.body;
+      } else {
         respBytes = await readResponseBytesFast(
           upstreamResp!,
           deps.config.maxBodyBytes,
           attempt.signal(),
           deps.transport.bufferedBody(upstreamResp!),
         );
-      } catch (error) {
-        if (
-          !c.req.raw.signal.aborted &&
-          !pluginSignal.aborted &&
-          !resources.interrupted(true) &&
-          !(error instanceof GatewayError && error.code === "body_too_large")
-        ) {
-          telemetry.noteRoutingOutcome("failed");
-        }
-        if (c.req.raw.signal.aborted && attempt.aborted && !(error instanceof GatewayError)) {
-          throw new GatewayError(499, "client_aborted", "Client disconnected");
-        }
+      }
+    } catch (error) {
+      if (c.req.raw.signal.aborted && attempt.aborted && !(error instanceof GatewayError)) {
+        throw new GatewayError(499, "client_aborted", "Client disconnected");
+      }
+      if (c.req.raw.signal.aborted || pluginSignal.aborted || resources.interrupted(true)) {
         throw error;
       }
+      if (error instanceof GatewayError && error.code === "body_too_large") {
+        telemetry.noteRoutingOutcome("rejected");
+        throw new GatewayError(
+          502,
+          "invalid_upstream",
+          "Upstream response exceeds the configured size limit",
+        );
+      }
+      const failure = upstreamFailure(error, attempt.aborted);
+      telemetry.recordAttemptFailure(failure.diagnosticCode);
+      deps.metrics.recordUpstreamError(cand.channel.name, failure.metricKind);
+      observeAttemptFailure("retryable", undefined, latencyMs);
+      completeProbe();
+      throw failure.error;
     }
     telemetry.observeRoutingUnaryBody();
     attempt.finishExchange();
@@ -348,7 +362,7 @@ export async function handleUnaryResponse(
 
     if (
       cand.route.plugin_pipeline.length > 0 &&
-      isConversationalOperation(operation) &&
+      isReviewedOperation(operation) &&
       deps.pluginEngine.hasActiveHook("on_response", cand.route.plugin_pipeline, snap.plugins)
     ) {
       const respText = extractResponseText(clientJson, operation);
@@ -379,7 +393,7 @@ export async function handleUnaryResponse(
         };
         if (decision.isContentDecision) telemetry.moderationBlocked();
       } else if (postRes.text !== respText) {
-        clientJson = replaceResponseText(clientJson, operation, postRes.text);
+        clientJson = replaceResponseText(clientJson, operation, respText, postRes.text, requestId);
         responseModified = true;
       }
     }

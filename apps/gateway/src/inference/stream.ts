@@ -7,7 +7,7 @@ import type { SSEEvent } from "@gateway/protocol";
 import { createStreamChunkReader, createStreamRelay } from "../stream-relay.ts";
 import type { StreamAliasedUsage } from "../upstream-payload.ts";
 import { translateProviderFrame } from "./provider-stream.ts";
-import { channelResponseHeaders } from "./http.ts";
+import { channelResponseHeaders, streamFailureMessage } from "./http.ts";
 import type { AttemptResponse, StreamResponse } from "./attempt-response.ts";
 import type { WasmPrelude } from "./stream-prelude.ts";
 import { channelFailureKind } from "./telemetry.ts";
@@ -282,7 +282,7 @@ async function respondToFastBufferedSse(
       return new Response(null, { status: 499 });
     }
     telemetry.emitAccessLog(status, code);
-    const message = err instanceof Error ? err.message : "Stream failed";
+    const message = streamFailureMessage(err);
     return new Response(
       buildErrorBody(formatProtocolSseError(operation, status, code, message, requestId)),
       { status: 200, headers },

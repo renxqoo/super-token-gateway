@@ -17,7 +17,6 @@ import {
   computeFreezeReason,
   toWalletRow,
   leaseAdjustedWallet,
-  toLotRow,
   insertJournalLines,
   flushDirtyWallets,
   flushDirtyLots,
@@ -26,11 +25,14 @@ import {
   type JournalLine,
   walletColumns,
   lockLotsById,
-  lotColumns,
+  lockLots,
+  timestampMs,
+  lotExpired,
 } from "./funds.ts";
 import {
+  countKeySpend,
   flushDirtyKeySpends,
-  rolloverKeySpendInMemory,
+  keySpendColumns,
   toKeySpendRow,
   type KeySpendRow,
 } from "./key-spend.ts";
@@ -45,34 +47,33 @@ import {
 async function lockChargeContext(
   tx: SQL,
   chargeId: string,
-  nowMs: number,
-  lockActiveLeaseSpend = false,
 ): Promise<{
   wallet: WalletRow;
-  keySpend: KeySpendRow | null;
+  keySpend: { row: KeySpendRow; heldAtMs: number } | null;
   pendingLeaseSpend: PendingLeaseSpend[];
 }> {
   const metaRows = await tx`
-    SELECT wallet_id, api_key_id FROM public.billing_charges WHERE id = ${chargeId}
+    SELECT c.wallet_id, h.api_key_id, h.key_reserved_atoms > 0 AS counted,
+      h.created_at AS held_at
+    FROM public.billing_charges c
+    JOIN public.billing_holds h ON h.request_id = c.request_id
+    WHERE c.id = ${chargeId}
   `;
   if (!metaRows.length) throw new Error("Charge not found");
   const walletId = String(metaRows[0]!.wallet_id);
-  const apiKeyId = metaRows[0]!.api_key_id ? String(metaRows[0]!.api_key_id) : null;
-  const pendingLeaseSpend = lockActiveLeaseSpend
-    ? await lockActiveWalletLeaseSpendTx(tx, walletId)
-    : [];
-  let keySpend: KeySpendRow | null = null;
-  if (apiKeyId) {
+  const countedKeyId =
+    metaRows[0]!.api_key_id && metaRows[0]!.counted ? String(metaRows[0]!.api_key_id) : null;
+  const pendingLeaseSpend = await lockActiveWalletLeaseSpendTx(tx, walletId);
+  let keySpend: { row: KeySpendRow; heldAtMs: number } | null = null;
+  if (countedKeyId) {
     const kRows = await tx`
-      SELECT id, billing_account_id, spend_limit_atoms::text, spend_limit_window,
-        spend_window_start, spent_atoms::text, reserved_atoms::text
+      SELECT ${keySpendColumns(tx)}
       FROM public.api_keys
-      WHERE id = ${apiKeyId} AND spend_limit_atoms IS NOT NULL
+      WHERE id = ${countedKeyId}
       FOR NO KEY UPDATE
     `;
     if (kRows.length > 0) {
-      keySpend = toKeySpendRow(kRows[0]!);
-      rolloverKeySpendInMemory(keySpend, nowMs);
+      keySpend = { row: toKeySpendRow(kRows[0]!), heldAtMs: timestampMs(metaRows[0]!.held_at) };
     }
   }
   const [wallet] = await tx`
@@ -104,18 +105,11 @@ export async function refundChargeInTransaction(
   const fingerprint = (amountAtoms: string) =>
     sha256Hex({ charge_id: input.charge_id, amount_atoms: amountAtoms, reason: input.reason });
 
-  const [pgNowRow] = await tx`SELECT floor(extract(epoch from now()) * 1000)::bigint AS ms`;
-  const nowMs = pgNowRow ? Number(pgNowRow.ms) : Date.now();
-  const { wallet, keySpend, pendingLeaseSpend } = await lockChargeContext(
-    tx,
-    input.charge_id,
-    nowMs,
-    true,
-  );
+  const { wallet, keySpend, pendingLeaseSpend } = await lockChargeContext(tx, input.charge_id);
   const chRows = await tx`
       SELECT id, request_id, billing_account_id, wallet_id, api_key_id, model, operation, currency,
         customer_atoms::text, funded_atoms::text, debt_atoms::text, refunded_atoms::text,
-        debt_refunded_atoms::text, lot_allocations, created_at
+        debt_refunded_atoms::text, lot_allocations
       FROM public.billing_charges WHERE id = ${input.charge_id} FOR UPDATE
     `;
   if (!chRows.length) throw new Error("Charge not found");
@@ -186,7 +180,7 @@ export async function refundChargeInTransaction(
     a.refunded_atoms = (BigInt(a.refunded_atoms) + take).toString();
     const lot = lotsById.get(a.lot_id)!;
     lot.spent_atoms -= take;
-    if (lot.expires_at_ms !== null && lot.expires_at_ms <= nowMs) {
+    if (lotExpired(lot)) {
       lot.expired_atoms += take;
       expBack += take;
       lines.push({ account: `lot:${lot.id}:expired`, atoms: take });
@@ -206,10 +200,9 @@ export async function refundChargeInTransaction(
   wallet.freeze_reason = computeFreezeReason(wallet);
   wallet.dirty = true;
 
-  if (keySpend && Date.parse(String(ch.created_at)) >= keySpend.spend_window_start_ms) {
-    keySpend.spent_atoms = keySpend.spent_atoms > atoms ? keySpend.spent_atoms - atoms : 0n;
-    keySpend.dirty = true;
-    await flushDirtyKeySpends(tx, [keySpend]);
+  if (keySpend) {
+    countKeySpend(keySpend.row, keySpend.heldAtMs, -atoms);
+    await flushDirtyKeySpends(tx, [keySpend.row]);
   }
 
   await flushDirtyLots(tx, lotsById.values());
@@ -268,7 +261,7 @@ export async function refundChargeInTransaction(
     `;
 
   if (availBack > 0n && wallet.debt_atoms > 0n) {
-    await collectDebtInTx(tx, wallet.id, nowMs);
+    await collectDebtInTx(tx, wallet.id);
   }
 
   return {
@@ -314,7 +307,6 @@ export function createWalletOperations(
         operations: input.operations ?? [],
       });
       return db.begin(async (tx) => {
-        const nowMs = Date.now();
         await tx`
           INSERT INTO public.wallets (id, billing_account_id, currency)
           VALUES (${crypto.randomUUID()}, ${input.billing_account_id}, ${input.currency})
@@ -388,7 +380,7 @@ export function createWalletOperations(
           },
         ]);
 
-        const collected = await collectDebtInTx(tx, wallet.id, nowMs);
+        const collected = await collectDebtInTx(tx, wallet.id);
         const refreshed =
           await tx`SELECT available_atoms::text FROM public.wallets WHERE id = ${wallet.id}`;
         const receipt = {
@@ -443,17 +435,13 @@ export function createWalletOperations(
         reason: input.reason,
       });
       return db.begin(async (tx) => {
-        const [pgNowRow] = await tx`SELECT floor(extract(epoch from now()) * 1000)::bigint AS ms`;
-        const nowMs = pgNowRow ? Number(pgNowRow.ms) : Date.now();
         const { wallet, keySpend, pendingLeaseSpend } = await lockChargeContext(
           tx,
           input.charge_id,
-          nowMs,
-          true,
         );
         const chRows = await tx`
           SELECT id, request_id, billing_account_id, wallet_id, api_key_id, model, operation, currency,
-            customer_atoms::text, debt_atoms::text, created_at
+            customer_atoms::text, debt_atoms::text
           FROM public.billing_charges WHERE id = ${input.charge_id} FOR UPDATE
         `;
         if (!chRows.length) throw new Error("Charge not found");
@@ -475,10 +463,9 @@ export function createWalletOperations(
         if (pendingLeaseSpend.length > 0) {
           await flushActiveWalletLeaseSpendTx(tx, wallet, pendingLeaseSpend);
         }
-        if (keySpend && Date.parse(String(ch.created_at)) >= keySpend.spend_window_start_ms) {
-          keySpend.spent_atoms += delta;
-          keySpend.dirty = true;
-          await flushDirtyKeySpends(tx, [keySpend]);
+        if (keySpend) {
+          countKeySpend(keySpend.row, keySpend.heldAtMs, delta);
+          await flushDirtyKeySpends(tx, [keySpend.row]);
         }
         wallet.debt_atoms += delta;
         wallet.freeze_reason = computeFreezeReason(wallet);
@@ -538,7 +525,7 @@ export function createWalletOperations(
           INSERT INTO public.outbox_events (event_id, kind, request_id, billing_account_id, payload)
           VALUES (${crypto.randomUUID()}::uuid, 'billing.adjusted', ${ch.request_id}::uuid, ${ch.billing_account_id}::uuid, ${adjustPayload}::jsonb)
         `;
-        await collectDebtInTx(tx, wallet.id, nowMs);
+        await collectDebtInTx(tx, wallet.id);
         return { operation_id: opId, replayed: false, delta_atoms: delta.toString() };
       });
     },
@@ -597,14 +584,12 @@ export function createWalletOperations(
           `;
           if (!wRows.length) return;
           const wallet = toWalletRow(wRows[0]!);
-          const lRows = await tx`
-            SELECT ${lotColumns(tx)}
-            FROM public.wallet_lots WHERE wallet_id = ${wid} AND available_atoms > 0 AND expires_at <= now()
-            ORDER BY id FOR NO KEY UPDATE
-          `;
-          const lots = lRows.map((r: Record<string, unknown>) => toLotRow(r));
+          const lots = await lockLots(
+            tx,
+            tx`wallet_id = ${wid} AND available_atoms > 0 AND expires_at <= now()`,
+          );
           const journals: JournalLine[] = [];
-          const expired = expireLotsInMemory(wallet, lots, Date.now(), journals);
+          const expired = expireLotsInMemory(wallet, lots, journals);
           if (expired > 0n) {
             totalWallets++;
             await flushDirtyWallets(tx, [wallet]);
@@ -624,7 +609,7 @@ export function createWalletOperations(
       `;
       let total = 0;
       for (const r of rows) {
-        total += await db.begin((tx) => collectDebtInTx(tx, String(r.id), Date.now()));
+        total += await db.begin((tx) => collectDebtInTx(tx, String(r.id)));
       }
       return total;
     },

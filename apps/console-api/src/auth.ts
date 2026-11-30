@@ -130,10 +130,6 @@ export function normalizeAndValidateCidr(raw: string): string | null {
   return `${address}/${bits}`;
 }
 
-export function isValidCidr(raw: string): boolean {
-  return normalizeAndValidateCidr(raw) !== null;
-}
-
 const blockedV4 = new BlockList();
 for (const [address, prefix] of [
   ["0.0.0.0", 8],

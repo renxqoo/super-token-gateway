@@ -13,14 +13,15 @@ import {
   lotEligible,
   cellKey,
   expireLotsInMemory,
-  withPgConcurrencyRetry,
+  isolateSupplierAccounts,
   classifyLedgerStatementCancellation,
   fundStateUpdates,
   type JournalLine,
   journalInsert,
+  lotExpired,
 } from "./funds.ts";
 import { priceSettlement } from "./settlement-pricing.ts";
-import { flushDirtyKeySpends } from "./key-spend.ts";
+import { countKeySpend, flushDirtyKeySpends } from "./key-spend.ts";
 import { registerAdmittedTask } from "./async-tasks.ts";
 
 import {
@@ -29,26 +30,7 @@ import {
   type DetachedHold,
 } from "./settlement-direct-state.ts";
 
-export async function markAccountsReconcileRequired(
-  db: SQL,
-  accountIds: readonly string[],
-): Promise<void> {
-  if (accountIds.length === 0) return;
-  const sorted = [...new Set(accountIds)].sort();
-  await db.begin(async (tx) => {
-    await tx`
-      SELECT id FROM public.upstream_accounts
-      WHERE id = ANY(${sorted}::uuid[])
-      ORDER BY id
-      FOR NO KEY UPDATE
-    `;
-    await tx`
-      UPDATE public.upstream_accounts
-      SET state = 'RECONCILE_REQUIRED', revision = revision + 1, updated_at = now()
-      WHERE id = ANY(${sorted}::uuid[]) AND state = 'ACTIVE'
-    `;
-  });
-}
+class SupplierAccountLocksRequired extends Error {}
 
 export async function commitDirectBatch(
   db: SQL,
@@ -57,18 +39,19 @@ export async function commitDirectBatch(
   results: CommitTerminalResult[],
 ): Promise<void> {
   const staged: CommitTerminalResult[] = [];
-  const apply = (tx: SQL) => {
-    staged.length = 0;
-    return applyDirectSettlements(tx, entries, staged);
-  };
-  const { detached, reconcileAccounts } = await db.begin(
-    classifyLedgerStatementCancellation(apply),
-  );
+  const settle = (lockAccounts: boolean) =>
+    db.begin(
+      classifyLedgerStatementCancellation((tx) => {
+        staged.length = 0;
+        return applyDirectSettlements(tx, entries, staged, lockAccounts);
+      }),
+    );
+  const detached = await settle(false).catch((error: unknown) => {
+    if (!(error instanceof SupplierAccountLocksRequired)) throw error;
+    return settle(true);
+  });
   for (const { index } of entries) {
     if (staged[index] !== undefined) results[index] = staged[index]!;
-  }
-  if (reconcileAccounts.length > 0) {
-    await withPgConcurrencyRetry(() => markAccountsReconcileRequired(db, reconcileAccounts), 3);
   }
   for (const d of detached) {
     notifyDetachedLocal(d.requestId, d.wlId, d.heldCust, d.slId, d.supAtoms);
@@ -79,9 +62,9 @@ export async function applyDirectSettlements(
   tx: SQL,
   directEntries: DirectSettlementEntry[],
   results: CommitTerminalResult[],
-): Promise<{ detached: DetachedHold[]; reconcileAccounts: string[] }> {
+  lockAccounts: boolean,
+): Promise<DetachedHold[]> {
   const detachedNotifications: DetachedHold[] = [];
-  const nowMs = Date.now();
   const {
     holdsByReq,
     selectedAttempts,
@@ -91,10 +74,15 @@ export async function applyDirectSettlements(
     lotsById,
     lotsByWallet,
     cellsByKey,
-  } = await loadDirectSettlementState({ tx, entries: directEntries, detachedNotifications, nowMs });
+  } = await loadDirectSettlementState({
+    tx,
+    entries: directEntries,
+    detachedNotifications,
+    lockAccounts,
+  });
 
   const journals: JournalLine[] = [];
-  const reconcileAccounts = new Set<string>();
+  const overrunAccounts = new Set<string>();
   const taskRegistrations: { index: number; input: Parameters<typeof registerAdmittedTask>[1] }[] =
     [];
   const holdUpdates: {
@@ -253,7 +241,7 @@ export async function applyDirectSettlements(
         custLines.push({ account: `lot:${lot.id}:available`, atoms: -take });
       }
       if (returned > 0n) {
-        if (lot.expires_at_ms !== null && lot.expires_at_ms <= nowMs) {
+        if (lotExpired(lot)) {
           lot.expired_atoms += returned;
           expiredFromHold += returned;
           custLines.push(
@@ -269,10 +257,10 @@ export async function applyDirectSettlements(
 
     const walletLots = lotsByWallet.get(wallet.id) ?? [];
     if (remaining > 0n) {
-      expireLotsInMemory(wallet, walletLots, nowMs, journals);
+      expireLotsInMemory(wallet, walletLots, journals);
       for (const lot of walletLots) {
         if (remaining === 0n) break;
-        if (!lotEligible(lot, hold.model, hold.operation, nowMs)) continue;
+        if (!lotEligible(lot, hold.model, hold.operation)) continue;
         const take = remaining < lot.available_atoms ? remaining : lot.available_atoms;
         remaining -= take;
         funded += take;
@@ -368,7 +356,8 @@ export async function applyDirectSettlements(
           cell.revision += 1n;
           cell.dirty = true;
           if (supplierCostAtoms > heldSup || cell.balance_atoms < 0n) {
-            reconcileAccounts.add(sh.account_id);
+            if (!lockAccounts) throw new SupplierAccountLocksRequired();
+            overrunAccounts.add(sh.account_id);
           }
         }
         if (supplierCostAtoms > 0n) {
@@ -435,24 +424,14 @@ export async function applyDirectSettlements(
     const chargeId = crypto.randomUUID();
     const usageDigest = sha256Hex(item.usage);
 
-    if (hold.api_key_id) {
+    if (hold.api_key_id && hold.key_reserved_atoms > 0n) {
       const kRow = keySpendsById.get(hold.api_key_id);
       if (kRow) {
-        if (hold.key_reserved_atoms > 0n) {
-          kRow.reserved_atoms =
-            kRow.reserved_atoms > hold.key_reserved_atoms
-              ? kRow.reserved_atoms - hold.key_reserved_atoms
-              : 0n;
-          kRow.dirty = true;
-        }
-        if (
-          kRow.spend_limit_atoms !== null &&
-          hold.created_at_ms >= kRow.spend_window_start_ms &&
-          billableCustomerAtoms > 0n
-        ) {
-          kRow.spent_atoms += billableCustomerAtoms;
-          kRow.dirty = true;
-        }
+        kRow.reserved_atoms =
+          kRow.reserved_atoms > hold.key_reserved_atoms
+            ? kRow.reserved_atoms - hold.key_reserved_atoms
+            : 0n;
+        countKeySpend(kRow, hold.created_at_ms, billableCustomerAtoms);
       }
     }
 
@@ -688,8 +667,6 @@ export async function applyDirectSettlements(
     const result = results[index];
     if (result?.ok) result.async_task_id = task.id;
   }
-  return {
-    detached: detachedNotifications,
-    reconcileAccounts: [...reconcileAccounts].sort(),
-  };
+  if (overrunAccounts.size > 0) await isolateSupplierAccounts(tx, [...overrunAccounts]);
+  return detachedNotifications;
 }

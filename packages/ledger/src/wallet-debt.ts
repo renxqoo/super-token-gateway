@@ -5,17 +5,17 @@ import {
   sortLots,
   lotEligible,
   toWalletRow,
-  toLotRow,
   insertJournalLines,
   flushDirtyWallets,
   flushDirtyLots,
   expireLotsInMemory,
   type JournalLine,
   walletColumns,
-  lotColumns,
+  lockLots,
+  lotExpired,
 } from "./funds.ts";
 
-export async function collectDebtInTx(tx: SQL, walletId: string, nowMs: number): Promise<number> {
+export async function collectDebtInTx(tx: SQL, walletId: string): Promise<number> {
   const wRows = await tx`
       SELECT ${walletColumns(tx)}
       FROM public.wallets WHERE id = ${walletId} FOR NO KEY UPDATE
@@ -33,19 +33,12 @@ export async function collectDebtInTx(tx: SQL, walletId: string, nowMs: number):
       FOR UPDATE
     `;
 
-  const lotRowsRaw = await tx`
-      SELECT ${lotColumns(tx)}
-      FROM public.wallet_lots
-      WHERE wallet_id = ${walletId} AND available_atoms > 0
-      ORDER BY id
-      FOR NO KEY UPDATE
-    `;
   const lots = sortLots(
-    lotRowsRaw.map((r: Record<string, unknown>) => toLotRow(r)),
+    await lockLots(tx, tx`wallet_id = ${walletId} AND available_atoms > 0`),
     wallet.policy,
   );
   const journals: JournalLine[] = [];
-  expireLotsInMemory(wallet, lots, nowMs, journals);
+  expireLotsInMemory(wallet, lots, journals);
 
   let collectedCharges = 0;
   for (const ch of chargeRows) {
@@ -58,7 +51,7 @@ export async function collectDebtInTx(tx: SQL, walletId: string, nowMs: number):
     const lines: { account: string; atoms: bigint }[] = [];
     for (const lot of lots) {
       if (debt === 0n) break;
-      if (!lotEligible(lot, String(ch.model), String(ch.operation), nowMs)) continue;
+      if (!lotEligible(lot, String(ch.model), String(ch.operation))) continue;
       const take = debt < lot.available_atoms ? debt : lot.available_atoms;
       debt -= take;
       paid += take;
@@ -126,7 +119,7 @@ export async function collectDebtInTx(tx: SQL, walletId: string, nowMs: number):
       for (const lot of lots) {
         if (accountDebt === 0n) break;
         if (lot.available_atoms <= 0n) continue;
-        if (lot.expires_at_ms !== null && lot.expires_at_ms <= nowMs) continue;
+        if (lotExpired(lot)) continue;
         if (lot.models.length > 0 || lot.operations.length > 0) continue;
         const take = accountDebt < lot.available_atoms ? accountDebt : lot.available_atoms;
         accountDebt -= take;

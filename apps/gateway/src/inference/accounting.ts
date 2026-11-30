@@ -17,7 +17,9 @@ export function mapHoldError(code: string, message: string): GatewayError {
     return new GatewayError(403, code, message);
   }
   if (code === "idempotency_conflict") return new GatewayError(409, code, message);
-  if (code === "ledger_busy") return new GatewayError(503, code, message);
+  if (code === "ledger_busy" || code === "hold_not_active") {
+    return new GatewayError(503, code, message);
+  }
   if (code === "supplier_unavailable" || code === "supplier_insufficient_balance") {
     return new GatewayError(503, code, message);
   }

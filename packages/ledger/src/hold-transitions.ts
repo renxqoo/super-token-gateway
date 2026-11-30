@@ -23,6 +23,7 @@ import {
   type JournalLine,
   walletColumns,
   lockLotsById,
+  lotExpired,
 } from "./funds.ts";
 import { createSupplierSwitchQueues } from "./supplier-switch-queues.ts";
 import { createSupplierSwitch } from "./supplier-switch.ts";
@@ -45,7 +46,6 @@ export async function releaseHoldInTx(
   providerRequestIds?: ReadonlyMap<string, string>,
 ): Promise<HoldRelease> {
   let detachment: HoldRelease["detachment"];
-  const nowMs = Date.now();
   const rows = await tx`
           SELECT request_id, wallet_id, api_key_id, key_reserved_atoms::text, held_atoms::text, credit_atoms::text, lot_allocations, supplier_holds, wallet_lease_id, supplier_lease_id, state
           FROM public.billing_holds WHERE request_id = ${requestId} FOR NO KEY UPDATE
@@ -95,7 +95,7 @@ export async function releaseHoldInTx(
     const lot = lotsById.get(alloc.lot_id)!;
     const amt = BigInt(alloc.amount_atoms);
     lot.reserved_atoms -= amt;
-    if (lot.expires_at_ms !== null && lot.expires_at_ms <= nowMs) {
+    if (lotExpired(lot)) {
       lot.expired_atoms += amt;
       expiredHold += amt;
       const jid = crypto.randomUUID();

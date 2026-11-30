@@ -85,7 +85,7 @@ flowchart LR
 - 全部时间基于单调时钟（`performance.now()`），免疫系统挂钟回拨：
   - `CLOSED → OPEN`：连续可重试上游失败 `>= failureThreshold`（默认 3）或滑动窗错误率 `> 50%`（样本 `>= 10`）；熔断时长 `openDurationMs`（默认 15s，指数退避上限 120s）。
   - `OPEN → HALF_OPEN`：冷却到期后仅放行 1 路并发探针；探针成功立即重置为 `CLOSED`，失败立即回到 `OPEN`。
-  - **429 精准避让**：解析上游 `Retry-After`（默认 5s，上限 60s）写入 `cooldown_until`，立即切走且不将临时限流误判为永久宕机。
+  - **429 精准避让**：解析上游 `Retry-After`（默认 5s，上限 60s）写入 `cooldown_until`，立即切走且不将临时限流误判为永久宕机。多个 429 的冷却期重叠时，保留最晚的截止时间。
   - **渠道鉴权故障快速隔离**：上游返回渠道级 `401`/`403`（上游 Key 失效或欠费）立即进入长冷却（60s）并上报渠道故障告警，自动切换备用渠道。
   - **集群同步**：多实例部署时通过 Redis Pub/Sub 异步广播熔断/冷却事件（零同步阻塞）。
 
@@ -118,7 +118,16 @@ flowchart LR
 
 分阶段验证覆盖归一化用量与缓存凭证、UTF-8 流切片、首包前取消、回执重放和资金守恒。价格性质用独立穷举比较，授信和 PostgreSQL 事务竞态以现有集成和容灾用例验证。供应商已经生成但网关没收到的用量仍依赖供应商账单。
 
-文本流中断后复用同一结算入口。供应商已提供最终输出数量且所需计费维度齐全时，使用实际用量，在预扣授权内结算。最终零输出允许只按已确认的输入等计费项结算，释放客户剩余预扣。普通 Chat 将所有候选结束后的独立用量帧视为最终证据，附在结束分块上的用量在收到 `[DONE]` 后确认。收到正文之前断开、仅有暂报零值或计量冲突时，缺少可结算证据的请求进入 `UNKNOWN`。兼容的部分流可按 `STREAM_ESTIMATED_SETTLEMENT` 继续使用已观察用量和估算，访问日志以 `observed_partial` 或 `estimated` 标记来源。逐笔回执经 Worker 对账，客户账单沿用请求唯一约束。
+文本流中断后复用同一结算入口。供应商已提供最终输出数量且所需计费维度齐全时，使用实际用量，在预扣授权内结算。最终零输出允许只按已确认的输入等计费项结算，释放客户剩余预扣。审核拦截时的估算把未缓存、缓存读取和缓存写入的输入合计为提示总量，不重复计算。普通 Chat 将所有候选结束后的独立用量帧视为最终证据，附在结束分块上的用量在收到 `[DONE]` 后确认。收到正文之前断开、仅有暂报零值或计量冲突时，缺少可结算证据的请求进入 `UNKNOWN`。兼容的部分流可按 `STREAM_ESTIMATED_SETTLEMENT` 继续使用已观察用量和估算，访问日志以 `observed_partial` 或 `estimated` 标记来源。逐笔回执经 Worker 对账，客户账单沿用请求唯一约束。
+
+上游故障按以下规则返回，客户端收不到底层传输错误的原始消息：
+
+- 派发后，响应头到达前或非流式响应体读取中断时返回 `502 upstream_error`，超时返回 `504 upstream_timeout`，协议错误保留自身错误码。预扣转为 `UNKNOWN`。响应体中断、超时或分块格式错误计入渠道健康。
+- 非流式响应超过大小上限时返回 `502 invalid_upstream`，预扣转为 `UNKNOWN`，不影响渠道健康和路由失败统计。
+- 对话或旧版 Completions 的非流式请求，成功响应不是 JSON 时返回 `502 invalid_upstream`，预扣转为 `UNKNOWN`。
+- 上游错误状态不在 400 至 599 之间时，包括重定向，返回 `502 upstream_error`。
+- 流中断时，错误帧使用固定消息。网关自身的协议错误保留原消息。
+- 异步任务查询遇到传输中断、超时或响应过大时返回 `502 upstream_poll_failed`，任务和资金状态不变，可以再次查询。
 
 账本是预扣、结算、分录和 Outbox 的持久化所有者。Worker 使用相同账本执行失效预扣与租约回收、核账轮询及事件投递。推理路径以原有 HTTP 和 PostgreSQL 集成用例验证预扣顺序、切换唯一结算、流终态、取消、撤销及守恒，部署和数据库升级沿用当前流程。
 
@@ -135,10 +144,17 @@ Redis 连接组件负责主节点发现、连接切换及健康探测。配额�
 1. **金额类型**：全部金额为整数原子单位 `NUMERIC(38,0)`（TS 侧 `BigInt`），支持任意 3–8 位币种/积分代码（如 `USD`、`CNY`、`PTS`）。
 2. **精确计费**：所有计量维度按有理数 `numerator / denominator` 通分求和后**单次向上取整**，无任何浮点运算。
 3. **Lot 守恒铁律**：`wallet_lots` 每行强制数据库约束 `issued_atoms = available_atoms + reserved_atoms + spent_atoms + expired_atoms`，且各项 `>= 0`。
-4. **过期不可复活铁律**：结算返还多余预扣或退款回流时，若原 lot 已过期（`expires_at <= now()`），必须转入 `expired_atoms`，严禁重新变为 `available_atoms`。
+4. **过期不可复活铁律**：结算返还多余预扣或退款回流时，若原 lot 已过期（`expires_at <= now()`），必须转入 `expired_atoms`，严禁重新变为 `available_atoms`。到期以 PostgreSQL 时钟为准：锁定批次的查询取得全部行锁后读取一次数据库时间，再换算成进程单调时钟上的截止时间。节点系统时钟的偏差和等锁时间不影响判断，查询结果的返回延迟仍会计入。
 5. **双式平衡与不可变铁律**：`ledger_entries` 禁止 `UPDATE` 与 `DELETE`；同一 `journal_id` 至少 2 条分录且 `SUM(atoms) = 0`。
 6. **唯一计费幂等铁律**：`billing_charges.request_id` 全局唯一；充值/退款/调账按 `(scope, external_ref)` 唯一且校验载荷 SHA-256 指纹冲突（`409`）。
 7. **隐私红线**：任何表、日志、Outbox 事件均不存储 LLM 输入/输出正文或工具参数。
+8. **Key 支出窗口**：窗口按 PostgreSQL 时间滚动。Key 有限额时，创建预扣和切换供应商补足的金额都会占用限额，并记入 `billing_holds.key_reserved_atoms`。该值大于零的预扣，费用全额计入已用金额；即使之后取消限额，费用仍照常计入，继续补足的金额也照常占用。该值为零的预扣，费用不计入。费用按预扣创建时间归入窗口，精确到毫秒。退款和调账只修改计入过原费用的窗口，没有限额期间也照常修改。取消限额后重新设置时保留已用金额，不补计未占用过限额的费用。
+9. **Key 窗口切换**：切换窗口类型不减少已用金额，只有显式重置和周期滚动会归零。
+   - **三个计数**：`api_keys` 的 `spend_window_start`、`spent_atoms` 记录当前生效的窗口，`monthly_*` 记录本月，`lifetime_*` 记录上次显式重置（没有重置过则为 Key 创建）以来的累计。三者按第 8 条的同一规则各自计入费用、退款和调账。显式重置同时清零三者。
+   - **切换**：先按原类型滚动，再比较起点。`MONTHLY`、`LIFETIME` 的对应计数起点早于当前窗口时，改用该计数。否则保留当前起点和已用金额，到新类型的下一个周期才归零，期间已用金额可能高于新限额。`spend_window_changed_at` 在锁定 Key 行后取数据库时间，早于或等于它的周期边界不触发滚动。
+   - **往返切换**：切到较短的窗口并发生滚动后再切回，仍能得到本月或累计金额。切到较长的窗口后再切回较短的窗口，较大的已用金额保留到下一个周期。
+   - **没有限额时**：更新已有 Key 时如果没有限额，保留原窗口类型并继续滚动，重新设置限额时才按新类型切换。
+   - **升级**：迁移 `0017_key_spend_window_switch.sql` 只新增列，以迁移时的当前窗口初始化本月和累计计数，不从历史账单推算更早的费用。旧版节点只更新当前窗口，因此先迁移并应用角色授权，全部节点更新后再切换窗口类型。
 
 ### 4.2 精简核心表结构（热路径仅触碰 5 张核心表，目标 PG WAL ≤ 2–3 KB/笔）
 
@@ -195,9 +211,11 @@ Redis 连接组件负责主节点发现、连接切换及健康探测。配额�
    - **热钱包租赁快路径（`fastHoldQueues`，按钱包分入 2 条队列）**：先在内存中从活跃租约划拨预扣额度。普通 API Key 批次以一条 SQL 按 Key 主键顺序取得 `FOR SHARE` 并校验归属与支出限额，再调用 `public.acquire_leased_holds`。有支出限额或归属校验不匹配的项使用普通预扣，剩余项各自重新验证后尝试租约预扣。不带 Key 的批次直接调用预扣函数。租约和钱包等待行锁结束后，以锁后的时间重新校验供应商、租约、钱包及欠款覆盖。预扣持久化后才派发，单个 Key 或钱包等待行锁时，另一条队列可继续处理请求。
 2. **微批结算（`commitQueue`，`SETTLEMENT_LANES = 2` 条分片队列、每车道 `SUPPLIER_CELLS_PER_LANE = 8` 个供应商 Cell、单批上限 1024）**：
    - 严格遵循全局锁序：`1. billing_holds → 2. wallet_leases → 3. supplier_leases → 4. api_keys → 5. wallets → 6. wallet_lots → 7. upstream_accounts → 8. supplier_cells`，全线使用 **`FOR NO KEY UPDATE`** 避免与并发 `INSERT INTO billing_holds` 外键 `FOR KEY SHARE` 产生锁冲突或死锁。
+   - **供应商超额隔离**：成本超过供应商预扣，或 Cell 余额变为负数时，同一事务提交结算、把账户置为 `RECONCILE_REQUIRED` 并递增 `config_epoch`。任一步失败则全部回滚。正常结算不锁定账户。直接结算发现超额后先回滚，再按全局锁序锁定账户和 Cell 并重做。人工对账及回执结算一开始就锁定账户。
    - **单一 DB 往返 PL/pgSQL 快路径（`public.commit_leased_batch`，增量迁移 `0002_ledger_write_amp_perf.sql` / schema `2026112701`）**：当批量全部命中活跃单 Lot 租约且全部钱包 `debt_atoms = 0` 时，通过单次类型化数组参数调用 `SELECT public.commit_leased_batch(...)` 在 PG 服务端单事务内完成行锁与 `ctid` 定位更新、多表 Data-Modifying CTE（仅更新 `wallet_leases` 含延迟 `spent_atoms`/`spent_lot_id`、`supplier_leases` 含延迟 `spent_atoms`、`billing_holds`，写入 `billing_charges` 与受不可变/复式平衡触发器保护的 `ledger_entries`，跳过热路径 `wallets`/`wallet_lots`/`supplier_cells` 写放大），随后调用 `public.publish_outbox_batch` 按升序分片锁批量写入 `outbox_events`；请求/扣款/事件/分录采用 UUIDv7 保持 B-tree 右端顺序追加，遇到 `debt_atoms > 0`、多 Lot、租约不足或失效等复杂项时自动回落至同步更新 `wallets`/`wallet_lots`/`supplier_cells` 的慢路径事务。 Gateway 复用提交给 PostgreSQL 的数组生成成功回执，回落时才为慢路径组装逐笔结算数据。
 3. **异常、故障切换与 `SIGKILL` 恢复**：
    - 故障切换（`switchSupplierAttempt`）、释放（`releaseHold`）、标未明（`markUnknown`）及跨租约/过期边界请求自动调用 `detachHoldFromLeaseTx` 从租约分离并安全落回标准事务路径；
+   - 批量切换供应商遇到可重试的 PostgreSQL 并发错误时重试一次。切换期间预扣已关闭时返回 `503`；
    - 进程被 `SIGKILL` 强杀后，未闭合 `billing_holds` 与过期 `wallet_leases`/`supplier_leases` 由 `apps/worker` 的 `sweepTimedOutHolds` + `sweepExpiredLeases` + `expireAllLots` 全量回收，经人工或自动决议后 `auditConservation()` 100% 归零守恒。
 
 ### 4.4 Drizzle ORM 与原生 `Bun.SQL` 的职责边界
@@ -232,6 +250,16 @@ Redis 连接组件负责主节点发现、连接切换及健康探测。配额�
   - `TRANSFORM`：替换为改写/脱敏后的文本，流向下游插件或客户端；
   - `BLOCK { rule_code, http_status, safe_message }`：立即短路后续插件并向 LLM 上游发出 `Abort` 止损。
 - 流式链中，WASM 与 Webhook 按路由优先级交接正文。`HOLD_UNTIL_APPROVED` 将审核后的文本交给下一个步骤。EOF 时各阶段先审查未送审的正文，再释放尾部。仅订阅分片钩子的阶段通过最终分片完成这次审核。订阅分片钩子的 Webhook 按 UTF-8 字节上限分窗送审，终态专用 Webhook 超出缓冲上限时结束请求。`HOLD_UNTIL_APPROVED` 的 Webhook 可用 `overlap_bytes` 开启窗口重叠，规则见 5.3 节。开启重叠的 Webhook 各自保留批准的尾部，依次暂存和送审。分片旁路审核共享最早的送审阈值，相邻的分片旁路审核按优先级交接改写后的文本，客户端仍可先收到正文。流完成前必须取得所有剩余裁决。
+- **输入审核范围**：对话协议审核系统指令和消息中的文字，其他 JSON 请求审核 `prompt`、`suffix` 和 `input`。字段是数组时审核其中每个字符串，一个字段有值不影响其他字段送审。这些 JSON 请求的 `prompt` 含有 Token ID（数字，或嵌套数组中的数字）时无法按文字审核。开启输入审核后返回 `400 invalid_request`，不送审也不派发，已有预扣按请求失败处理。未开启时原样转发。`input` 中的 Token ID 不送审，原样转发。
+- **输出审核范围**：Chat、Messages、Gemini、Responses 和旧版 Completions 的流式与非流式响应，在同一协议下审核相同的可见文字。`passthrough` 渠道按客户端协议送审。
+  - **送审**：Chat 的字符串正文、数组正文中的文本段、`refusal` 和音频的 `transcript`，Messages 的文本块及其引用的 `cited_text`，Gemini 的非思考文本段，Responses 的输出文本和 `refusal`，Completions 的 `text`。非流式响应的每个候选都送审。开启审核的流只接受索引为 0 的一个候选，否则返回 `invalid_upstream`；
+  - **推理**：Responses 的推理正文和摘要在非流式响应中送审，在开启审核的流中置空。Chat 的 `reasoning_content`、Messages 的 `thinking` 和 Gemini 的思考段原样返回，不送审；
+  - **写回**：非流式响应把全部文字拼接后审核一次，再按流式 Chat、Messages 和 Gemini 使用的边界映射写回原位置。项目顺序、ID、签名、工具和精确数字保持不变。响应没有文字而插件返回文字时，通知追加在末尾；
+  - **工具输入**：Responses 流中的函数参数、自定义工具输入和代码解释器代码增量原样返回，不送审。其他未送审的文字增量置空；
+  - **音频**：审核改写任何文字后，原声可能仍含被改写的内容。此时非流式响应把 Chat 的 `audio.data` 置空，流式响应不发送音频数据。流式响应把音频数据留到最终审核通过后，在结束事件前按原顺序发出，占用审核后缀的缓冲上限。没有转写文字的音频无法审核，文字未被改写时照常返回；
+  - **引用**：引用不能隔开跨文本块的正文。非流式响应把全部引用排在正文之后一起送审。流式响应用独立会话逐条审核，批准后再发出；
+  - **原样转发的流**：开启审核后，Completions 和 `passthrough` 流逐个事件解析并重新编码，不转发没有 `data` 的事件。拦截后的计费与其他对话流相同；
+  - **原文副本**：Chat 和 Completions 流事件中的 `choices[].message` 会被删除，正文以增量事件为准。Chat 和 Completions 的 `logprobs`、Gemini 的 `avgLogprobs`、`logprobsResult` 和 `groundingSupports[].segment.text` 会被删除，Responses 的 `logprobs` 置为空数组，`output_text` 用批准后的文字重建。流式响应开启审核后即处理，非流式响应在文字被改写后处理。
 - **权限铁律**：内容处理插件**无权写入或篡改 `usage` 计量维度**；仅带显式授权的协议适配器/计量插件可产出 usage。
 
 ### 5.2 WASM 沙箱执行器（唯一原生 Rust `wasmtime` FFI 池化沙箱）

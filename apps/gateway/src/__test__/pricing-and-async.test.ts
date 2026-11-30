@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
 import type {
   ConfigSnapshot,
+  KeySpendRow,
   PriceVersionRecord,
   BillingAccountPricingOverrideRecord,
+  SpendLimitWindow,
 } from "@gateway/ledger";
 import { computeSpendWindowStartMs, rolloverKeySpendInMemory } from "@gateway/ledger";
 import { resolveEffectiveCustomerPrice, snapshotSupportsHostedTools } from "../pricing.ts";
@@ -160,6 +162,27 @@ test("resolveEffectiveCustomerPrice obeys 6-level specificity order and exact ra
   expect(r6.price.rates.input_tokens).toEqual({ numerator: "9", denominator: "1" });
 });
 
+function makeKeySpendRow(
+  window: SpendLimitWindow,
+  startMs: number,
+  spentAtoms: bigint,
+  reservedAtoms: bigint,
+): KeySpendRow {
+  const counter = () => ({ start_ms: startMs, spent_atoms: spentAtoms });
+  return {
+    id: "k1",
+    billing_account_id: "p1",
+    spend_limit_atoms: 1000n,
+    spend_limit_window: window,
+    window_changed_at_ms: startMs,
+    current: counter(),
+    monthly: counter(),
+    lifetime: counter(),
+    reserved_atoms: reservedAtoms,
+    dirty: false,
+  };
+}
+
 test("key spend UTC DAILY and MONTHLY window rollover resets spent_atoms without touching reserved_atoms", () => {
   const jan15 = Date.UTC(2026, 0, 15, 10, 30, 0);
   const jan16 = Date.UTC(2026, 0, 16, 0, 0, 1);
@@ -169,20 +192,11 @@ test("key spend UTC DAILY and MONTHLY window rollover resets spent_atoms without
   expect(computeSpendWindowStartMs("MONTHLY", feb01, jan15)).toBe(Date.UTC(2026, 1, 1, 0, 0, 0));
   expect(computeSpendWindowStartMs("LIFETIME", feb01, jan15)).toBe(jan15);
 
-  const row = {
-    id: "k1",
-    billing_account_id: "p1",
-    spend_limit_atoms: 1000n,
-    spend_limit_window: "DAILY" as const,
-    spend_window_start_ms: Date.UTC(2026, 0, 15, 0, 0, 0),
-    spent_atoms: 900n,
-    reserved_atoms: 50n,
-    dirty: false,
-  };
+  const row = makeKeySpendRow("DAILY", Date.UTC(2026, 0, 15, 0, 0, 0), 900n, 50n);
   rolloverKeySpendInMemory(row, jan16);
-  expect(row.spent_atoms).toBe(0n);
+  expect(row.current.spent_atoms).toBe(0n);
   expect(row.reserved_atoms).toBe(50n);
-  expect(row.spend_window_start_ms).toBe(Date.UTC(2026, 0, 16, 0, 0, 0));
+  expect(row.current.start_ms).toBe(Date.UTC(2026, 0, 16, 0, 0, 0));
   expect(row.dirty).toBe(true);
 });
 
@@ -365,44 +379,26 @@ test("key spend rollover obeys UTC midnight, leap-year February, year boundary, 
   const beforeMidnight = Date.UTC(2028, 1, 29, 23, 59, 59, 999);
   const afterMidnight = Date.UTC(2028, 2, 1, 0, 0, 0, 0);
 
-  const dailyRow = {
-    id: "k-leap",
-    billing_account_id: "p1",
-    spend_limit_atoms: 1000n,
-    spend_limit_window: "DAILY" as const,
-    spend_window_start_ms: dayStart,
-    spent_atoms: 700n,
-    reserved_atoms: 100n,
-    dirty: false,
-  };
+  const dailyRow = makeKeySpendRow("DAILY", dayStart, 700n, 100n);
   rolloverKeySpendInMemory(dailyRow, beforeMidnight);
-  expect(dailyRow.spent_atoms).toBe(700n);
+  expect(dailyRow.current.spent_atoms).toBe(700n);
   expect(dailyRow.dirty).toBe(false);
 
   rolloverKeySpendInMemory(dailyRow, afterMidnight);
-  expect(dailyRow.spent_atoms).toBe(0n);
+  expect(dailyRow.current.spent_atoms).toBe(0n);
   expect(dailyRow.reserved_atoms).toBe(100n);
-  expect(dailyRow.spend_window_start_ms).toBe(afterMidnight);
+  expect(dailyRow.current.start_ms).toBe(afterMidnight);
   expect(dailyRow.dirty).toBe(true);
 
-  const decRow = {
-    id: "k-year",
-    billing_account_id: "p1",
-    spend_limit_atoms: 0n,
-    spend_limit_window: "MONTHLY" as const,
-    spend_window_start_ms: Date.UTC(2026, 11, 1, 0, 0, 0),
-    spent_atoms: 500n,
-    reserved_atoms: 25n,
-    dirty: false,
-  };
+  const decRow = makeKeySpendRow("MONTHLY", Date.UTC(2026, 11, 1, 0, 0, 0), 500n, 25n);
   rolloverKeySpendInMemory(decRow, Date.UTC(2026, 11, 31, 23, 59, 59, 999));
-  expect(decRow.spent_atoms).toBe(500n);
+  expect(decRow.current.spent_atoms).toBe(500n);
   expect(decRow.dirty).toBe(false);
 
   rolloverKeySpendInMemory(decRow, Date.UTC(2027, 0, 1, 0, 0, 0, 0));
-  expect(decRow.spent_atoms).toBe(0n);
+  expect(decRow.current.spent_atoms).toBe(0n);
   expect(decRow.reserved_atoms).toBe(25n);
-  expect(decRow.spend_window_start_ms).toBe(Date.UTC(2027, 0, 1, 0, 0, 0));
+  expect(decRow.current.start_ms).toBe(Date.UTC(2027, 0, 1, 0, 0, 0));
   expect(decRow.dirty).toBe(true);
 });
 

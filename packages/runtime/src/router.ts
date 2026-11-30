@@ -287,7 +287,7 @@ export class SmartRouter {
         this.maxCooldownMs,
         Math.max(1000, retryAfterMs ?? this.defaultCooldownMs),
       );
-      st.cooldownUntilMs = t + cd;
+      st.cooldownUntilMs = Math.max(st.cooldownUntilMs, t + cd);
       this.onStateChange?.({
         channel_id: channelId,
         state: "HALF_OPEN",

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { getApiKeySpend, resetApiKeySpend } from "@gateway/ledger";
+import type { SQL } from "bun";
+import { getApiKeySpend, resetApiKeySpend, type SpendLimitWindow } from "@gateway/ledger";
 import { withLedgerDb, seedFixture } from "./ledger-fixture.ts";
 
 test.each([49, 50, 51])(
@@ -107,3 +108,427 @@ test.each([49, 50, 51])(
       });
     }),
 );
+
+const TWO_MONTHS = 62;
+
+async function seedCappedKey(db: SQL) {
+  const f = await seedFixture(db);
+  const keyFields = {
+    billing_account_id: f.billingAccount.id,
+    name: "changing-cap",
+    verifier: "v-changing-cap",
+    prefix: "stg_changing",
+  };
+  const key = await f.catalog.upsertApiKey(keyFields);
+  await f.ledger.creditWallet({
+    billing_account_id: f.billingAccount.id,
+    currency: "PTS",
+    external_ref: "changing-cap-funds",
+    amount_atoms: "1000",
+    kind: "CASH",
+  });
+  const acquire = async (customerAtoms: string) => {
+    const requestId = crypto.randomUUID();
+    const attemptId = crypto.randomUUID();
+    const result = await f.ledger.acquireHold({
+      request_id: requestId,
+      attempt_id: attemptId,
+      billing_account_id: f.billingAccount.id,
+      api_key_id: key.id,
+      currency: "PTS",
+      operation: "chat",
+      model: "gpt-4o",
+      idempotency_key: null,
+      fingerprint: "changing-cap",
+      customer_atoms: customerAtoms,
+      supplier_account_id: f.accountA.id,
+      supplier_channel_id: f.channelA.id,
+      supplier_currency: "USD",
+      supplier_atoms: "100",
+      expires_at: new Date(Date.now() + 600_000).toISOString(),
+    });
+    return { requestId, attemptId, result };
+  };
+  const hold = async (customerAtoms: string) => {
+    const held = await acquire(customerAtoms);
+    expect(held.result).toMatchObject({ ok: true });
+    return held;
+  };
+  const settle = async (
+    { requestId, attemptId }: { requestId: string; attemptId: string },
+    customerAtoms: string,
+  ) => {
+    const settled = await f.ledger.commitTerminal({
+      request_id: requestId,
+      selected_attempt_id: attemptId,
+      channel_id: f.channelA.id,
+      billing_price_id: f.flatBillingPrice.id,
+      cost_version_id: f.costPrice.id,
+      usage: { input_tokens: customerAtoms, output_tokens: "0" },
+      billing_pricing: { currency: "PTS", rates: f.flatBillingPrice.rates },
+      billing_basis: "PROVIDER_USAGE",
+      supplier_pricing: { currency: "USD", rates: f.costPrice.rates },
+      supplier_currency: "USD",
+    });
+    if (!settled.ok) throw new Error(`Settlement failed: ${settled.code}`);
+    return settled.charge_id!;
+  };
+  return {
+    f,
+    keyId: key.id,
+    acquire,
+    hold,
+    settle,
+    charge: async (customerAtoms: string) => settle(await hold(customerAtoms), customerAtoms),
+    refund: (chargeId: string) =>
+      f.ledger.refundCharge({
+        charge_id: chargeId,
+        external_ref: `refund-${chargeId}`,
+        amount_atoms: "30",
+        reason: "test",
+      }),
+    adjust: (chargeId: string) =>
+      f.ledger.adjustCharge({
+        charge_id: chargeId,
+        external_ref: `adjust-${chargeId}`,
+        delta_atoms: "20",
+        reason: "test",
+      }),
+    setCap: (limit: string | null, window?: SpendLimitWindow) =>
+      f.catalog.upsertApiKey({
+        ...keyFields,
+        id: key.id,
+        spend_limit_atoms: limit,
+        ...(window ? { spend_limit_window: window } : {}),
+      }),
+    reset: () => resetApiKeySpend(db, key.id),
+    elapse: async (days: number) => {
+      await db`
+        UPDATE public.billing_holds SET created_at = created_at - make_interval(days => ${days})
+        WHERE api_key_id = ${key.id}
+      `;
+      await db`
+        UPDATE public.api_keys SET
+          spend_window_start = spend_window_start - make_interval(days => ${days}),
+          spend_window_changed_at = spend_window_changed_at - make_interval(days => ${days}),
+          monthly_window_start = monthly_window_start - make_interval(days => ${days}),
+          lifetime_window_start = lifetime_window_start - make_interval(days => ${days})
+        WHERE id = ${key.id}
+      `;
+    },
+    spend: () => getApiKeySpend(db, key.id),
+  };
+}
+
+test("symptom: refunding a charge made before a Key cap was activated frees budget it never used", () =>
+  withLedgerDb(async (db) => {
+    const { acquire, charge, refund, setCap, spend } = await seedCappedKey(db);
+    const beforeCap = await charge("40");
+    await setCap("100");
+    const afterCap = await charge("70");
+    expect(await spend()).toMatchObject({ spent_atoms: "70" });
+
+    await refund(beforeCap);
+    expect(await spend()).toMatchObject({ spent_atoms: "70", remaining_atoms: "30" });
+    expect((await acquire("31")).result).toMatchObject({
+      ok: false,
+      code: "key_spend_limit_exceeded",
+    });
+
+    await refund(afterCap);
+    expect(await spend()).toMatchObject({ spent_atoms: "40", remaining_atoms: "60" });
+    expect((await acquire("31")).result).toMatchObject({ ok: true });
+
+    await setCap("200");
+    expect(await spend()).toMatchObject({
+      spent_atoms: "40",
+      reserved_atoms: "31",
+      remaining_atoms: "129",
+    });
+  }));
+
+test("symptom: removing and restoring a Key cap clears the amount already used", () =>
+  withLedgerDb(async (db) => {
+    const { acquire, charge, setCap, spend } = await seedCappedKey(db);
+    await setCap("100");
+    await charge("70");
+    await setCap(null);
+    await setCap("100");
+
+    expect(await spend()).toMatchObject({ spent_atoms: "70", remaining_atoms: "30" });
+    expect((await acquire("31")).result).toMatchObject({
+      ok: false,
+      code: "key_spend_limit_exceeded",
+    });
+    expect((await acquire("30")).result).toMatchObject({ ok: true });
+  }));
+
+test("symptom: a charge settled while its Key cap is removed is missing when the cap returns", () =>
+  withLedgerDb(async (db) => {
+    const { hold, settle, setCap, spend } = await seedCappedKey(db);
+    await setCap("100");
+    const held = await hold("70");
+    await setCap(null);
+    await settle(held, "70");
+    await setCap("100");
+
+    expect(await spend()).toMatchObject({
+      spent_atoms: "70",
+      reserved_atoms: "0",
+      remaining_atoms: "30",
+    });
+  }));
+
+test.each([
+  { operation: "refund" as const, spent: "40" },
+  { operation: "adjust" as const, spent: "90" },
+])(
+  "symptom: a $operation made while a Key cap is removed is missing when the cap returns",
+  ({ operation, spent }) =>
+    withLedgerDb(async (db) => {
+      const { charge, setCap, spend, ...operations } = await seedCappedKey(db);
+      await setCap("100");
+      const chargeId = await charge("70");
+      await setCap(null);
+      await operations[operation](chargeId);
+      await setCap("100");
+
+      expect(await spend()).toMatchObject({ spent_atoms: spent });
+    }),
+);
+
+test.each([{ operation: "refund" as const }, { operation: "adjust" as const }])(
+  "symptom: a $operation of a charge made without a Key cap changes the amount used before it",
+  ({ operation }) =>
+    withLedgerDb(async (db) => {
+      const { charge, setCap, spend, ...operations } = await seedCappedKey(db);
+      await setCap("100");
+      await charge("70");
+      await setCap(null);
+      const uncapped = await charge("40");
+      await setCap("100");
+      await operations[operation](uncapped);
+
+      expect(await spend()).toMatchObject({ spent_atoms: "70", remaining_atoms: "30" });
+    }),
+);
+
+test("symptom: a charge held without a Key cap uses the budget of a cap set before settlement", () =>
+  withLedgerDb(async (db) => {
+    const { charge, hold, settle, setCap, spend } = await seedCappedKey(db);
+    await setCap("100");
+    await charge("70");
+    await setCap(null);
+    const held = await hold("40");
+    await setCap("100");
+    await settle(held, "40");
+
+    expect(await spend()).toMatchObject({ spent_atoms: "70", remaining_atoms: "30" });
+  }));
+
+test("symptom: a charge held without a Key cap uses the budget when it settles with a counted charge", () =>
+  withLedgerDb(async (db) => {
+    const { hold, settle, setCap, spend } = await seedCappedKey(db);
+    const uncounted = await hold("40");
+    await setCap("100");
+    const counted = await hold("30");
+    await Promise.all([settle(uncounted, "40"), settle(counted, "30")]);
+
+    expect(await spend()).toMatchObject({
+      spent_atoms: "30",
+      reserved_atoms: "0",
+      remaining_atoms: "70",
+    });
+  }));
+
+test("symptom: a top-up made while a Key cap is removed lets later requests exceed the restored cap", () =>
+  withLedgerDb(async (db) => {
+    const { f, acquire, hold, setCap, spend } = await seedCappedKey(db);
+    await setCap("200");
+    const held = await hold("100");
+    await setCap(null);
+    expect(
+      await f.ledger.switchSupplierAttempt({
+        request_id: held.requestId,
+        failed_attempt_id: held.attemptId,
+        failed_outcome: "FAILED",
+        next_attempt_id: crypto.randomUUID(),
+        next_account_id: f.accountB.id,
+        next_channel_id: f.channelB.id,
+        next_currency: "USD",
+        next_supplier_atoms: "37",
+        required_customer_atoms: "130",
+      }),
+    ).toMatchObject({ ok: true, held_atoms: "130" });
+    await setCap("150");
+
+    expect(await spend()).toMatchObject({ reserved_atoms: "130", remaining_atoms: "20" });
+    expect((await acquire("21")).result).toMatchObject({
+      ok: false,
+      code: "key_spend_limit_exceeded",
+    });
+    expect((await acquire("20")).result).toMatchObject({ ok: true });
+    expect(await f.ledger.releaseHold(held.requestId)).toBe(true);
+    expect(await spend()).toMatchObject({ reserved_atoms: "20" });
+    expect(await f.ledger.auditConservation()).toMatchObject({ ok: true });
+  }));
+
+test.each([{ window: "DAILY" as const }, { window: "MONTHLY" as const }])(
+  "symptom: changing a lifetime Key cap to $window clears the amount already used",
+  ({ window }) =>
+    withLedgerDb(async (db) => {
+      const { acquire, charge, elapse, refund, setCap, spend } = await seedCappedKey(db);
+      await setCap("100", "LIFETIME");
+      const chargeId = await charge("70");
+      await elapse(TWO_MONTHS);
+      expect(await spend()).toMatchObject({ spent_atoms: "70" });
+
+      await setCap("100", window);
+      expect(await spend()).toMatchObject({ spent_atoms: "70", remaining_atoms: "30" });
+      expect((await acquire("31")).result).toMatchObject({
+        ok: false,
+        code: "key_spend_limit_exceeded",
+      });
+
+      await refund(chargeId);
+      expect(await spend()).toMatchObject({ spent_atoms: "40", remaining_atoms: "60" });
+      expect((await acquire("31")).result).toMatchObject({ ok: true });
+    }),
+);
+
+test.each([{ window: "DAILY" as const }, { window: "MONTHLY" as const }])(
+  "symptom: a Key changed to $window loses its lifetime total when changed back later",
+  ({ window }) =>
+    withLedgerDb(async (db) => {
+      const { acquire, charge, elapse, refund, setCap, spend } = await seedCappedKey(db);
+      await setCap("100", "LIFETIME");
+      const chargeId = await charge("70");
+      await elapse(TWO_MONTHS);
+      await setCap("100", window);
+      await elapse(TWO_MONTHS);
+      expect(await spend()).toMatchObject({ spent_atoms: "0", remaining_atoms: "100" });
+      await charge("20");
+      expect(await spend()).toMatchObject({ spent_atoms: "20", remaining_atoms: "80" });
+
+      await refund(chargeId);
+      expect(await spend()).toMatchObject({ spent_atoms: "20", remaining_atoms: "80" });
+      await setCap("100", "LIFETIME");
+      expect(await spend()).toMatchObject({ spent_atoms: "60", remaining_atoms: "40" });
+      expect((await acquire("41")).result).toMatchObject({
+        ok: false,
+        code: "key_spend_limit_exceeded",
+      });
+      expect((await acquire("40")).result).toMatchObject({ ok: true });
+    }),
+);
+
+test("symptom: a Key changed from MONTHLY to DAILY loses the month's total when changed back a day later", () =>
+  withLedgerDb(async (db) => {
+    const { charge, elapse, setCap, spend } = await seedCappedKey(db);
+    await setCap("100", "MONTHLY");
+    await charge("70");
+    await setCap("100", "DAILY");
+    expect(await spend()).toMatchObject({ spent_atoms: "70" });
+    await elapse(1);
+    await charge("20");
+    expect(await spend()).toMatchObject({ spent_atoms: "20" });
+
+    const yesterdayIsThisMonth = new Date().getUTCDate() > 1;
+    await setCap("100", "MONTHLY");
+    expect(await spend()).toMatchObject({ spent_atoms: yesterdayIsThisMonth ? "90" : "20" });
+  }));
+
+test("property: charges after a new month begins add up in the stored monthly total", () =>
+  withLedgerDb(async (db) => {
+    const { keyId, charge, elapse, setCap } = await seedCappedKey(db);
+    await setCap("100", "DAILY");
+    await charge("70");
+    await elapse(TWO_MONTHS);
+    await charge("30");
+    await charge("20");
+    const [stored] = await db`
+      SELECT monthly_spent_atoms::text AS monthly, lifetime_spent_atoms::text AS lifetime
+      FROM public.api_keys WHERE id = ${keyId}
+    `;
+    expect(stored).toMatchObject({ monthly: "50", lifetime: "120" });
+  }));
+
+test("symptom: removing a Key cap without naming its window changes how the window rolls over", () =>
+  withLedgerDb(async (db) => {
+    const { charge, elapse, setCap, spend } = await seedCappedKey(db);
+    await setCap("100", "MONTHLY");
+    await charge("70");
+    await elapse(TWO_MONTHS);
+    await charge("20");
+    expect(await spend()).toMatchObject({ spent_atoms: "20" });
+
+    await setCap(null);
+    expect(await spend()).toMatchObject({ spend_limit_window: "MONTHLY", spent_atoms: "20" });
+    await setCap("100", "MONTHLY");
+    expect(await spend()).toMatchObject({ spent_atoms: "20", remaining_atoms: "80" });
+
+    await setCap(null);
+    await elapse(TWO_MONTHS);
+    expect(await spend()).toMatchObject({ spent_atoms: "0" });
+  }));
+
+test("property: an explicit reset clears every Key window, including the lifetime total", () =>
+  withLedgerDb(async (db) => {
+    const { charge, elapse, refund, reset, setCap, spend } = await seedCappedKey(db);
+    await setCap("100", "LIFETIME");
+    const chargeId = await charge("70");
+    await elapse(TWO_MONTHS);
+    await setCap("100", "DAILY");
+    await reset();
+    expect(await spend()).toMatchObject({ spent_atoms: "0" });
+    await charge("20");
+    await refund(chargeId);
+
+    for (const window of ["DAILY", "MONTHLY", "LIFETIME", "DAILY"] as const) {
+      await setCap("100", window);
+      expect(await spend(), window).toMatchObject({ spent_atoms: "20", remaining_atoms: "80" });
+    }
+    await elapse(TWO_MONTHS);
+    expect(await spend()).toMatchObject({ spent_atoms: "0" });
+    await setCap("100", "LIFETIME");
+    expect(await spend()).toMatchObject({ spent_atoms: "20", remaining_atoms: "80" });
+  }));
+
+test("property: a Key window change that waits for the Key row is dated after the wait", () =>
+  withLedgerDb(async (db) => {
+    const { keyId, setCap } = await seedCappedKey(db);
+    await setCap("100", "LIFETIME");
+    let change: Promise<unknown> | undefined;
+    let releasedAt = 0;
+    try {
+      await db.begin(async (tx) => {
+        const [lock] = await tx`
+          SELECT pg_backend_pid() AS pid FROM public.api_keys WHERE id = ${keyId} FOR UPDATE
+        `;
+        change = setCap("100", "DAILY");
+        const deadline = performance.now() + 4000;
+        let waiting = false;
+        while (!waiting && performance.now() < deadline) {
+          const [state] = await db`SELECT EXISTS (
+            SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+            AND ${lock!.pid} = ANY(pg_blocking_pids(pid))
+          ) AS waiting`;
+          waiting = state?.waiting === true;
+          if (!waiting) await Bun.sleep(10);
+        }
+        expect(waiting).toBe(true);
+        const [clock] = await tx`
+          SELECT floor(extract(epoch from clock_timestamp()) * 1000)::bigint AS ms
+        `;
+        releasedAt = Number(clock!.ms);
+      });
+    } finally {
+      await change;
+    }
+    const [changed] = await db`
+      SELECT spend_limit_window, (extract(epoch from spend_window_changed_at) * 1000)::bigint AS ms
+      FROM public.api_keys WHERE id = ${keyId}
+    `;
+    expect(changed!.spend_limit_window).toBe("DAILY");
+    expect(Number(changed!.ms)).toBeGreaterThanOrEqual(releasedAt);
+  }));

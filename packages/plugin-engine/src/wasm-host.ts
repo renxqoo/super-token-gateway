@@ -12,7 +12,7 @@ import { WasmPluginFaultError, DEFAULT_MAX_MEMORY, WasmCapacityError } from "./w
 
 export { resolveWasmtimeLibraryPath, createFfiWasmtimeExecutor } from "./wasm-ffi.ts";
 
-export { verifyPluginSignature, verifyPluginIntegrity } from "./wasm-integrity.ts";
+export { verifyPluginIntegrity } from "./wasm-integrity.ts";
 
 const WASM_PAGE_BYTES = 65_536;
 

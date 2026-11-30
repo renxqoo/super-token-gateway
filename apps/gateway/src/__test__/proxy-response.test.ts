@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { GatewayError } from "@gateway/contracts";
 import type { AdapterOverrides } from "@gateway/ledger";
 import { invokeInference, jsonBody } from "./proxy-response-harness.ts";
 
@@ -486,3 +487,163 @@ test("Responses top-level error and response.failed streams fail cleanly before 
     expect(healthy.wire).toContain("response.completed");
   }
 });
+
+const unreviewedOutput = {
+  customerBasis: "REQUEST_COMPLETION",
+  supplierBasis: "REQUEST_COMPLETION",
+  outputPolicy: "on_response",
+  transformStreamContent: () => null,
+} as const;
+
+test.each(["text/plain", "text/html; charset=utf-8", "application/octet-stream"])(
+  "symptom: a request-priced chat response sent as %s skips output review and reaches the client",
+  async (responseContentType) => {
+    const response = await invokeInference("unreviewed answer", {
+      ...unreviewedOutput,
+      responseContentType,
+    });
+    expect(response.status, response.wire).toBe(502);
+    expect(JSON.parse(response.wire)).toMatchObject({ error: { code: "invalid_upstream" } });
+    expect(response.wire).not.toContain("unreviewed answer");
+    expect(response.finalized).toEqual(["UNKNOWN"]);
+  },
+);
+
+test("a request-priced JSON chat response is blocked by the same output review", async () => {
+  const response = await invokeInference(jsonBody, unreviewedOutput);
+  expect(response.status, response.wire).toBe(400);
+  expect(response.wire).not.toContain("answer");
+  expect(response.finalized).toEqual(["SETTLED"]);
+});
+
+const brokenBodies = [
+  {
+    name: "a lost connection",
+    streamBodyEnd: Object.assign(new Error("read ECONNRESET 10.0.0.8:443"), { code: "ECONNRESET" }),
+    status: 502,
+    code: "upstream_error",
+  },
+  {
+    name: "an attempt timeout",
+    streamBodyEnd: "stall" as const,
+    status: 504,
+    code: "upstream_timeout",
+  },
+  {
+    name: "malformed chunk framing",
+    streamBodyEnd: new GatewayError(502, "invalid_upstream", "Invalid chunk line"),
+    status: 502,
+    code: "invalid_upstream",
+  },
+];
+
+test.each(brokenBodies)(
+  "symptom: $name during the response body reports an internal error and keeps the channel healthy",
+  async ({ streamBodyEnd, status, code }) => {
+    const response = await invokeInference(jsonBody, {
+      streamBody: true,
+      streamBodyEnd,
+      circuitFailures: 1,
+      configOverrides: { attemptTimeoutMs: 100 },
+    });
+    expect(response.status, response.wire).toBe(status);
+    expect(JSON.parse(response.wire)).toMatchObject({ error: { code } });
+    expect(response.wire).not.toContain("10.0.0.8");
+    expect(response.finalized).toEqual(["UNKNOWN"]);
+    expect(response.channelAvailable).toBe(false);
+  },
+);
+
+test.each([
+  {
+    operation: "chat" as const,
+    frame: { id: "c", choices: [{ index: 0, delta: { content: "partial" }, finish_reason: null }] },
+  },
+  {
+    operation: "completions" as const,
+    frame: { id: "c", choices: [{ index: 0, text: "partial", finish_reason: null }] },
+  },
+])(
+  "symptom: a lost connection during a $operation stream exposes the internal upstream address",
+  async ({ operation, frame }) => {
+    const response = await invokeInference("", {
+      stream: true,
+      operation,
+      ...(operation === "completions" ? { fields: { prompt: "hi" } } : {}),
+      streamChunks: [new TextEncoder().encode(`data: ${JSON.stringify(frame)}\n\n`)],
+      streamBodyEnd: new Error("read ECONNRESET 10.0.0.8:443"),
+    });
+    expect(response.wire).toContain("partial");
+    expect(response.wire).toContain("stream_interrupted");
+    expect(response.wire).not.toContain("10.0.0.8");
+  },
+);
+
+test("a complete response body keeps the channel available after one request", async () => {
+  const response = await invokeInference(jsonBody, { streamBody: true, circuitFailures: 1 });
+  expect(response.status, response.wire).toBe(200);
+  expect(response.finalized).toEqual(["SETTLED"]);
+  expect(response.channelAvailable).toBe(true);
+});
+
+test.each([300, 301, 302, 303, 304, 307, 308])(
+  "symptom: an upstream HTTP %i reaches the client as a redirect instead of a gateway error",
+  async (upstreamStatus) => {
+    const response = await invokeInference("{}", { upstreamStatus });
+    expect(response.status, response.wire).toBe(502);
+    expect(JSON.parse(response.wire)).toMatchObject({ error: { code: "upstream_error" } });
+    expect(response.finalized).toEqual(["RELEASED"]);
+  },
+);
+
+test.each([400, 404, 422])(
+  "an upstream HTTP %i request rejection keeps its status for the client",
+  async (upstreamStatus) => {
+    const response = await invokeInference("{}", { upstreamStatus });
+    expect(response.status, response.wire).toBe(upstreamStatus);
+    expect(JSON.parse(response.wire)).toMatchObject({ error: { code: "upstream_client_error" } });
+    expect(response.finalized).toEqual(["RELEASED"]);
+  },
+);
+
+test.each([
+  {
+    name: "a lost connection",
+    headerFailure: new Error("read ECONNRESET 10.0.0.8:443"),
+    code: "upstream_error",
+  },
+  {
+    name: "a malformed status line",
+    headerFailure: new GatewayError(502, "invalid_upstream", "Malformed upstream HTTP status line"),
+    code: "invalid_upstream",
+  },
+])(
+  "symptom: $name before response headers is reported as a timeout with the raw transport message",
+  async ({ headerFailure, code }) => {
+    const response = await invokeInference(jsonBody, { headerFailure });
+    expect(response.status, response.wire).toBe(502);
+    expect(JSON.parse(response.wire)).toMatchObject({ error: { code } });
+    expect(response.wire).not.toContain("10.0.0.8");
+    expect(response.finalized).toEqual(["UNKNOWN"]);
+  },
+);
+
+test.each([
+  { name: "a buffered", streamBody: false },
+  { name: "a chunked", streamBody: true },
+])(
+  "symptom: $name upstream response above the size limit tells the client its request is too large",
+  async ({ streamBody }) => {
+    const body = JSON.parse(jsonBody) as { choices: [{ message: { content: string } }] };
+    body.choices[0].message.content = "a".repeat(4096);
+    const response = await invokeInference(JSON.stringify(body), {
+      streamBody,
+      circuitFailures: 1,
+      configOverrides: { maxBodyBytes: 1024 },
+    });
+    expect(response.status, response.wire).toBe(502);
+    expect(JSON.parse(response.wire)).toMatchObject({ error: { code: "invalid_upstream" } });
+    expect(response.finalized).toEqual(["UNKNOWN"]);
+    expect(response.channelAvailable).toBe(true);
+  },
+);

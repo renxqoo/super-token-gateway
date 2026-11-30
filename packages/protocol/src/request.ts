@@ -472,7 +472,7 @@ export function decodeRequest(
           type: "result",
           id: text(message.tool_call_id),
           name: calls.get(text(message.tool_call_id)) ?? "",
-          content: message.content,
+          ...toolResultContent(message.content ?? ""),
         });
       } else {
         parts.push(...openaiParts(message.content));
@@ -582,7 +582,6 @@ export function decodeRequest(
       imageMime,
       imageFromData,
       add,
-      messageCount: () => result.messages.length,
     });
   }
 

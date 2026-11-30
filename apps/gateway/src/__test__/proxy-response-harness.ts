@@ -1,4 +1,4 @@
-import { createKey, UpstreamPreDispatchError } from "@gateway/runtime";
+import { createKey, SmartRouter, UpstreamPreDispatchError } from "@gateway/runtime";
 import type {
   AdapterOverrides,
   CommitTerminalInput,
@@ -65,6 +65,9 @@ export async function invokeInference(
     skipPrepareDispatch = false,
     emitTiming = "none",
     streamBody = false,
+    streamBodyEnd,
+    headerFailure,
+    circuitFailures,
     streamChunks,
     cancelAfterChunks,
     upstreamKind,
@@ -74,10 +77,12 @@ export async function invokeInference(
     multipartBody,
     rawJsonBody,
     responseContentType,
+    upstreamStatus = 200,
     checkConsoleAdmission,
     outputPolicy,
     streamPolicyWindowBytes = 128,
     transformStreamContent,
+    outputCapacity = true,
     failSettlement = false,
   }: {
     stream?: boolean;
@@ -112,6 +117,9 @@ export async function invokeInference(
     skipPrepareDispatch?: boolean;
     emitTiming?: "none" | "pre_dispatch" | "connection_ready" | "response_headers";
     streamBody?: boolean;
+    streamBodyEnd?: Error | "stall";
+    headerFailure?: Error;
+    circuitFailures?: number;
     streamChunks?: readonly Uint8Array[];
     cancelAfterChunks?: number;
     upstreamKind?: "openai" | "anthropic" | "gemini";
@@ -121,10 +129,12 @@ export async function invokeInference(
     multipartBody?: FormData;
     rawJsonBody?: string;
     responseContentType?: string;
+    upstreamStatus?: number;
     checkConsoleAdmission?: ProxyDependencies["checkConsoleAdmission"];
-    outputPolicy?: "disabled" | "on_response" | "on_stream_chunk" | "on_stream_end";
+    outputPolicy?: "disabled" | "on_request" | "on_response" | "on_stream_chunk" | "on_stream_end";
     streamPolicyWindowBytes?: number;
     transformStreamContent?: (text: string) => string | null;
+    outputCapacity?: boolean;
     failSettlement?: boolean;
   } = {},
 ) {
@@ -295,6 +305,8 @@ export async function invokeInference(
   }
   snap.routesByModel.set(model, routes);
   const deps = makeFakeDeps(snap, { ...makeConfig(), ...configOverrides });
+  if (circuitFailures !== undefined)
+    deps.router = new SmartRouter({ failureThreshold: circuitFailures });
   if (wasmBytes) {
     deps.wasmExecutor = {
       runtimeKind: "mock",
@@ -322,6 +334,7 @@ export async function invokeInference(
       wasmExecutor: {
         runtimeKind: "mock",
         compile() {},
+        acceptsEgress: () => outputCapacity,
         async invoke(_id, _hook, input) {
           const payload = JSON.parse(new TextDecoder().decode(input)) as { text: string };
           const text = transformStreamContent(payload.text);
@@ -406,19 +419,26 @@ export async function invokeInference(
     } else if (init.body instanceof Uint8Array) {
       dispatchedBodies.push(new TextDecoder().decode(init.body));
     }
+    if (headerFailure) throw headerFailure;
     if (stream && !fast) {
+      let sentChunks = 0;
       const response = new Response(
         streamChunks
           ? cancelAfterChunks === undefined
-            ? new ReadableStream({
-                start(controller) {
-                  for (const chunk of streamChunks) controller.enqueue(chunk);
-                  controller.close();
+            ? new ReadableStream<Uint8Array>(
+                {
+                  pull(source) {
+                    const chunk = streamChunks[sentChunks++];
+                    if (chunk) source.enqueue(chunk);
+                    else if (streamBodyEnd instanceof Error) source.error(streamBodyEnd);
+                    else source.close();
+                  },
                 },
-              })
+                { highWaterMark: 0 },
+              )
             : disconnectingUpstream(streamChunks, cancelAfterChunks)
           : bytes,
-        { headers: { "content-type": contentType } },
+        { status: upstreamStatus, headers: { "content-type": contentType } },
       );
       return { fast: false, response };
     }
@@ -430,8 +450,9 @@ export async function invokeInference(
               controller.abort(new Error("Client disconnected during chunked body read"));
             }
             if (delayMs > 0) await Bun.sleep(delayMs);
-            streamCtrl.enqueue(bytes);
-            streamCtrl.close();
+            streamCtrl.enqueue(streamBodyEnd ? bytes.subarray(0, 20) : bytes);
+            if (streamBodyEnd instanceof Error) streamCtrl.error(streamBodyEnd);
+            else if (!streamBodyEnd) streamCtrl.close();
           },
         }),
         { headers: { "content-type": contentType } },
@@ -440,7 +461,7 @@ export async function invokeInference(
     }
     const result = {
       fast: true as const,
-      status: 200,
+      status: upstreamStatus,
       contentType,
       headers: { "content-type": contentType },
       body: bytes,
@@ -540,6 +561,7 @@ export async function invokeInference(
       holdExpiresAt,
       dispatchedBodies,
       estimatedStreamSettlements: deps.metrics.estimatedStreamSettlements,
+      channelAvailable: deps.router.peekAvailable(channelId),
     };
   } finally {
     deps.transport.close();

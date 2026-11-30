@@ -1,0 +1,23 @@
+{
+  "name": "minimax-anthropic",
+  "version": "1.0.0",
+  "capability": "PROVIDER",
+  "kind": "DECLARATIVE",
+  "provider_config": {
+    "base_dialect": "anthropic_messages",
+    "usage_dialect": "anthropic",
+    "stream_framing": "sse",
+    "auth": { "scheme": "header", "header_name": "x-api-key" },
+    "extra_headers": { "anthropic-version": "2023-06-01" },
+    "endpoints": { "messages": { "path": "/v1/messages" } },
+    "model_profiles": {
+      "MiniMax-M3.1-Flash": {
+        "reasoning": {
+          "kind": "effort",
+          "adaptive": true,
+          "values": ["low", "medium", "high", "xhigh", "max"]
+        }
+      }
+    }
+  }
+}

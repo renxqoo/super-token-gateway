@@ -332,8 +332,8 @@ test("symptom: a Chat refusal overtakes earlier text before end review", async (
   expect(result.finalized).toEqual(["SETTLED"]);
   expect(jsonFrames(result.wire).map((frame) => frame.choices[0].delta)).toEqual([
     { role: "assistant" },
-    { content: "approved(before)" },
-    { refusal: "refused" },
+    { content: "approved(before" },
+    { refusal: "refused)" },
     {},
   ]);
 });

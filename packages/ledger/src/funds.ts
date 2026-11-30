@@ -7,6 +7,10 @@ export const CELL_COUNT = 16;
 
 export const fastUuid = Bun.randomUUIDv7;
 
+export function timestampMs(value: unknown): number {
+  return value instanceof Date ? value.getTime() : Date.parse(String(value));
+}
+
 export function pgTextArray(items: readonly (string | null)[]): string {
   let encoded = "{";
   for (let i = 0; i < items.length; i++) {
@@ -59,6 +63,7 @@ export type LotRow = {
   models: string[];
   operations: string[];
   expires_at_ms: number | null;
+  expiry_deadline_ms: number | null;
   created_at_ms: number;
   issued_atoms: bigint;
   available_atoms: bigint;
@@ -424,9 +429,12 @@ export function sortLots(lots: LotRow[], policy: WalletPolicy): LotRow[] {
   });
 }
 
-export function lotEligible(lot: LotRow, model: string, operation: string, nowMs: number): boolean {
-  if (lot.available_atoms <= 0n) return false;
-  if (lot.expires_at_ms !== null && lot.expires_at_ms <= nowMs) return false;
+export function lotExpired(lot: LotRow, marginMs = 0): boolean {
+  return lot.expiry_deadline_ms !== null && lot.expiry_deadline_ms <= performance.now() + marginMs;
+}
+
+export function lotEligible(lot: LotRow, model: string, operation: string): boolean {
+  if (lot.available_atoms <= 0n || lotExpired(lot)) return false;
   if (lot.models.length > 0 && !lot.models.includes(model)) return false;
   if (lot.operations.length > 0 && !lot.operations.includes(operation)) return false;
   return true;
@@ -523,7 +531,8 @@ export function toWalletRow(r: Record<string, unknown>): WalletRow {
   };
 }
 
-export function toLotRow(r: Record<string, unknown>): LotRow {
+function toLotRow(r: Record<string, unknown>): LotRow {
+  const expiresAtMs = r.expires_at ? timestampMs(r.expires_at) : null;
   return {
     id: String(r.id),
     wallet_id: String(r.wallet_id),
@@ -531,8 +540,10 @@ export function toLotRow(r: Record<string, unknown>): LotRow {
     priority: Number(r.priority),
     models: (r.models ?? []) as string[],
     operations: (r.operations ?? []) as string[],
-    expires_at_ms: r.expires_at ? Date.parse(String(r.expires_at)) : null,
-    created_at_ms: Date.parse(String(r.created_at)),
+    expires_at_ms: expiresAtMs,
+    expiry_deadline_ms:
+      expiresAtMs === null ? null : performance.now() + expiresAtMs - Number(r.now_ms),
+    created_at_ms: timestampMs(r.created_at),
     issued_atoms: BigInt(String(r.issued_atoms)),
     available_atoms: BigInt(String(r.available_atoms)),
     reserved_atoms: BigInt(String(r.reserved_atoms)),
@@ -580,11 +591,37 @@ export async function insertJournalLines(tx: SQL, lines: JournalLine[]): Promise
   await journalInsert(tx, lines);
 }
 
-export function lotColumns(tx: SQL) {
-  return tx`
-    id, wallet_id, kind, priority, models, operations, expires_at, created_at,
-    issued_atoms::text, available_atoms::text, reserved_atoms::text, spent_atoms::text, expired_atoms::text
+export async function isolateSupplierAccounts(
+  tx: SQL,
+  accountIds: readonly string[],
+): Promise<number | undefined> {
+  const isolated = await tx`
+    UPDATE public.upstream_accounts
+    SET state = 'RECONCILE_REQUIRED', revision = revision + 1, updated_at = now()
+    WHERE id = ANY(${accountIds}::uuid[]) AND state = 'ACTIVE'
+    RETURNING id
   `;
+  if (!isolated.length) return undefined;
+  const [epoch] = await tx<{ version: number }[]>`
+    UPDATE public.config_epoch SET version = version + 1, updated_at = now()
+    WHERE id = 1
+    RETURNING version::int AS version
+  `;
+  return epoch?.version;
+}
+
+export async function lockLots(tx: SQL, condition: SQL.Query<unknown>): Promise<LotRow[]> {
+  const rows = await tx`
+    SELECT locked.*,
+      floor(extract(epoch from max(clock_timestamp()) OVER ()) * 1000)::bigint AS now_ms
+    FROM (
+      SELECT id, wallet_id, kind, priority, models, operations, expires_at, created_at,
+        issued_atoms::text, available_atoms::text, reserved_atoms::text, spent_atoms::text,
+        expired_atoms::text
+      FROM public.wallet_lots WHERE ${condition} ORDER BY id FOR NO KEY UPDATE
+    ) locked
+  `;
+  return rows.map((row: Record<string, unknown>) => toLotRow(row));
 }
 
 export function walletColumns(tx: SQL) {
@@ -602,13 +639,8 @@ export async function lockLotsById(
 ): Promise<Map<string, LotRow>> {
   const lotsById = new Map<string, LotRow>();
   if (!lotIds.length) return lotsById;
-  const rows = await tx`
-    SELECT ${lotColumns(tx)}
-    FROM public.wallet_lots WHERE id = ANY(${lotIds}::uuid[]) ORDER BY id FOR NO KEY UPDATE
-  `;
-  for (const r of rows) {
-    const l = toLotRow(r);
-    lotsById.set(l.id, l);
+  for (const lot of await lockLots(tx, tx`id = ANY(${lotIds}::uuid[])`)) {
+    lotsById.set(lot.id, lot);
   }
   return lotsById;
 }
@@ -656,12 +688,11 @@ export async function flushDirtyCells(tx: SQL, cells: Iterable<SupplierCellRow>)
 export function expireLotsInMemory(
   wallet: WalletRow,
   lots: LotRow[],
-  nowMs: number,
   journals: JournalLine[],
 ): bigint {
   let expiredTotal = 0n;
   for (const lot of lots) {
-    if (lot.expires_at_ms !== null && lot.expires_at_ms <= nowMs && lot.available_atoms > 0n) {
+    if (lot.available_atoms > 0n && lotExpired(lot)) {
       const amt = lot.available_atoms;
       lot.available_atoms = 0n;
       lot.expired_atoms += amt;

@@ -10,6 +10,7 @@ import {
 import {
   encodeSSE,
   formatProtocolSseError,
+  hasChatTextDelta,
   hasChatToolDelta,
   hasConversationCompletion,
   isConversationTrailer,
@@ -17,23 +18,18 @@ import {
   validateUsageObject,
 } from "@gateway/protocol";
 import type { PlaintextStats, SSEEvent } from "@gateway/protocol";
-import { createResponsesModeration } from "../responses-moderation.ts";
 import { createStreamChunkReader, createTerminalBuffer } from "../stream-relay.ts";
 import type { StreamWriter } from "../stream-relay.ts";
 import type { StreamAliasedUsage } from "../upstream-payload.ts";
 import { observeClientChunkPlaintext, translateProviderFrame } from "./provider-stream.ts";
-import { createConversationModeration } from "../upstream-stream.ts";
-import { classifyPluginBlock } from "./policy.ts";
-import {
-  buildModerationUsageFallback,
-  canEstimateStreamSettlementError,
-  streamUsageForSettlement,
-} from "./usage.ts";
+import { openStreamReview, settleBlockedStream } from "./stream-review.ts";
+import { canEstimateStreamSettlementError, streamUsageForSettlement } from "./usage.ts";
 import {
   readStreamBillingEvidence,
   resolveStreamUsage,
   settleInterruptedStream,
 } from "./interrupted-stream-settlement.ts";
+import { streamFailureMessage } from "./http.ts";
 import { channelFailureKind } from "./telemetry.ts";
 import type { WasmPrelude } from "./stream-prelude.ts";
 import type { StreamResponse } from "./attempt-response.ts";
@@ -50,17 +46,14 @@ export async function relayConversationStream(
 ) {
   const {
     context: {
-      request: { deps, state, operation, requestId, snap, billingAccount, model },
+      request: { deps, operation, requestId, billingAccount, model },
       accounting,
       telemetry,
-      attempt,
       resources,
       pluginSignal,
       candidate: cand,
-      customer: candBilling,
       prepared,
       preRequestAudit,
-      chars,
       describeFailure,
       describeEventFailure,
       latencyMs,
@@ -100,33 +93,8 @@ export async function relayConversationStream(
   let wasmFinalOutputUsage = false;
   let wasmLastReportedOutput: string | undefined;
   const wasmObservedOutput: PlaintextStats = { asciiChars: 0, nonAsciiChars: 0, chunks: 0 };
-  const steps = cand.route.plugin_pipeline;
-  const hasPlugins =
-    steps.length > 0 &&
-    (deps.pluginEngine.hasActiveHook("on_stream_chunk", steps, snap.plugins) ||
-      deps.pluginEngine.hasActiveHook("on_stream_end", steps, snap.plugins));
-  const openContentSession = () =>
-    deps.pluginEngine.createStreamSession(
-      steps,
-      snap.plugins,
-      {
-        request_id: requestId,
-        billing_account_id: billingAccount.id,
-        model: model.name,
-        operation,
-      },
-      () => attempt.abort(new Error("moderation_blocked")),
-      streamSignal,
-    );
-  const conversationModeration =
-    hasPlugins && clientProtocol !== "responses"
-      ? createConversationModeration(clientProtocol, openContentSession, requestId, model.name)
-      : null;
-  const responsesModeration =
-    hasPlugins && clientProtocol === "responses"
-      ? createResponsesModeration(openContentSession)
-      : null;
-  const moderation = responsesModeration ?? conversationModeration;
+  const moderation = openStreamReview(stream, clientProtocol);
+  const holdResponsesTerminal = moderation?.holdTerminal;
   const heldTerminalChunks = createTerminalBuffer();
   const streamPluginAudit: PluginAuditEntry[] = [];
   let observedOutputChars = 0;
@@ -135,18 +103,8 @@ export async function relayConversationStream(
   let blockedEarly = false;
 
   async function handleStreamChunk(chunk: Uint8Array, isTerminal: boolean) {
-    if (responsesModeration) {
-      const result = await responsesModeration.consume(chunk, isTerminal);
-      observedOutputChars += result.chars;
-      if (result.blocked) {
-        blockedEarly = true;
-        return;
-      }
-      if (result.rendered) await controller.enqueue(result.rendered, result.hasText);
-      return;
-    }
-    if (conversationModeration) {
-      const result = await conversationModeration.consume(chunk, isTerminal);
+    if (moderation) {
+      const result = await moderation.consume(chunk, isTerminal);
       observedOutputChars += result.chars;
       if (result.blocked) {
         blockedEarly = true;
@@ -253,11 +211,7 @@ export async function relayConversationStream(
       ) {
         for (const choice of chunkObj.choices) {
           const delta = optionalObject(optionalObject(choice).delta);
-          if (
-            (typeof delta.content === "string" && delta.content.length > 0) ||
-            (typeof delta.refusal === "string" && delta.refusal.length > 0) ||
-            hasChatToolDelta(delta)
-          ) {
+          if (hasChatTextDelta(delta) || hasChatToolDelta(delta)) {
             telemetry.observeRoutingContent();
             break;
           }
@@ -316,7 +270,7 @@ export async function relayConversationStream(
   }
 
   function trySettleObservedStream(): Promise<boolean> | false {
-    if (hasPlugins || translator?.failed) return false;
+    if (moderation || translator?.failed) return false;
     return settleInterruptedStream(
       stream.context,
       readBillingEvidence,
@@ -448,7 +402,7 @@ export async function relayConversationStream(
         );
       }
     }
-    if (conversationModeration && !blockedEarly && !conversationModeration.isBlocked()) {
+    if (moderation && !holdResponsesTerminal && !blockedEarly && !moderation.isBlocked()) {
       const frames =
         translator?.finalize() ?? (clientProtocol === "chat" ? [encodeSSE("[DONE]")] : []);
       for (const frame of frames) {
@@ -462,83 +416,27 @@ export async function relayConversationStream(
       const finalMod = await moderation.finalize();
       streamPluginAudit.push(...finalMod.audit);
       if (finalMod.blocked) {
-        const classified = classifyPluginBlock(
-          finalMod.outcome_kind,
-          finalMod.http_status,
-          finalMod.safe_message,
-        );
-        const effectiveChargePolicy = classified.isContentDecision
-          ? finalMod.charge_policy
-          : "PLATFORM_ABSORB";
-        if (classified.isContentDecision) {
-          telemetry.moderationBlocked();
-        }
-        const limits = accounting.heldLimits;
-        const modUsage = buildModerationUsageFallback(
-          combinedStreamUsage,
-          chars ?? 0,
-          observedOutputChars,
-          {
-            preparedBody: prepared.body,
-            outputStats: translator ? translator.observedOutput : wasmObservedOutput,
-            customerPrice: candBilling.price,
-            supplierPrice: cand.costPrice,
-            customerPricing: state.pricingOf(candBilling.price),
-            supplierPricing: state.pricingOf(cand.costPrice),
-            ...(candBilling.customerSnapshot
-              ? { customerSnapshot: candBilling.customerSnapshot }
-              : {}),
-            ...(candBilling.supplierSnapshot
-              ? { supplierSnapshot: candBilling.supplierSnapshot }
-              : {}),
-            authorizedHostedTools: candBilling.meteredAllowedHostedTools ?? null,
-            heldCustomerAtoms: limits.customerAtoms,
-            heldSupplierAtoms: limits.supplierAtoms,
-          },
-        );
-        if (modUsage) {
-          const commitRes = await settle({
-            usage: modUsage,
-            plugin_audit: [...preRequestAudit, ...streamPluginAudit],
-            charge_policy: effectiveChargePolicy,
-            moderation_blocked: true,
-          });
-          if (!classified.isContentDecision) {
-            deps.metrics.recordPlatformAbsorb(billingAccount.id, commitRes.supplier_cost_atoms);
-          }
-        } else {
-          await accounting.finalizeHold("unknown");
-        }
-        markProbeDone();
-        observeAttemptSuccess(latencyMs);
-        telemetry.emitAccessLog(classified.status, finalMod.rule_code ?? classified.code);
-        await controller.enqueue(
-          formatProtocolSseError(
-            operation,
-            classified.status,
-            classified.code,
-            classified.message,
-            requestId,
-            finalMod.rule_code ? { rule_code: finalMod.rule_code } : undefined,
-          ),
-        );
-        controller.close();
+        await settleBlockedStream(stream, controller, finalMod, {
+          usage: combinedStreamUsage,
+          outputChars: observedOutputChars,
+          outputStats: translator ? translator.observedOutput : wasmObservedOutput,
+          audit: [...preRequestAudit, ...streamPluginAudit],
+        });
         return;
       }
     }
 
-    if (!conversationModeration) {
+    if (!moderation || holdResponsesTerminal) {
       if (translator) {
         const finalFrames = translator.finalize();
-        if (responsesModeration) responsesModeration.holdTerminal(...finalFrames);
+        if (holdResponsesTerminal) holdResponsesTerminal(...finalFrames);
         else heldTerminalChunks.push(...finalFrames);
       } else if (clientProtocol === "chat") {
         heldTerminalChunks.push(encodeSSE("[DONE]"));
       }
     }
 
-    const moderatedTerminal =
-      responsesModeration?.prepareTerminal(requestId) ?? conversationModeration?.prepareTerminal();
+    const moderatedTerminal = moderation?.prepareTerminal();
 
     const settledUsage = await resolveStreamUsage(
       stream.context,
@@ -653,7 +551,7 @@ export async function relayConversationStream(
     if (localFault && !streamSignal.aborted) telemetry.recordAttemptFailure(code);
     telemetry.emitAccessLog(status, code);
     try {
-      const message = err instanceof Error ? err.message : "Stream failed";
+      const message = streamFailureMessage(err);
       await controller.enqueue(formatProtocolSseError(operation, status, code, message, requestId));
       controller.close();
     } catch {

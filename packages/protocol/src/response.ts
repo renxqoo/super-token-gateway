@@ -12,6 +12,21 @@ export interface Completion {
   usage: Usage | undefined;
 }
 
+export function newCallId(): string {
+  return `call_${crypto.randomUUID()}`;
+}
+
+export function readChatContent(content: unknown): string[] {
+  if (typeof content === "string") return [content];
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((raw) => {
+    const part = object(raw);
+    if (part.type !== "text")
+      throw new GatewayError(502, "conversion_loss", "Unsupported response part");
+    return typeof part.text === "string" ? [part.text] : [];
+  });
+}
+
 export function decodeResponse(
   value: unknown,
   source: Protocol,
@@ -39,7 +54,7 @@ export function decodeResponse(
   const addCall = (id: unknown, name: unknown, args: unknown) =>
     result.parts.push({
       type: "call",
-      id: text(id, `call_${result.parts.length}`),
+      id: text(id) || newCallId(),
       name: text(name),
       arguments: typeof args === "string" ? args : stringifyExact(args ?? {}),
     });
@@ -65,14 +80,7 @@ export function decodeResponse(
         );
       addReasoning(reasoningRaw);
     }
-    if (typeof message.content === "string") addText(message.content);
-    else if (Array.isArray(message.content))
-      for (const raw of message.content) {
-        const part = object(raw);
-        if (part.type !== "text")
-          throw new GatewayError(502, "conversion_loss", "Unsupported response part");
-        addText(part.text);
-      }
+    for (const value of readChatContent(message.content)) addText(value);
     if (Array.isArray(message.tool_calls))
       for (const raw of message.tool_calls) {
         const call = object(raw);

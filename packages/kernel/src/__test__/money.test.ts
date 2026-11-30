@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import {
   AMOUNT_DECIMALS,
-  ATOMS_PER_UNIT,
   DomainError,
   calculateCompiledCostAtoms,
   compilePricing,
@@ -165,7 +164,6 @@ test("integral tariff terms and fractional duration share one final rounding", (
 
 test("18-decimal fixed-point parsing and formatting preserve exact financial precision without float loss", () => {
   expect(AMOUNT_DECIMALS).toBe(18);
-  expect(ATOMS_PER_UNIT).toBe(1_000_000_000_000_000_000n);
 
   expect(parseDecimalToAtoms("1")).toBe("1000000000000000000");
   expect(parseDecimalToAtoms("12.345")).toBe("12345000000000000000");

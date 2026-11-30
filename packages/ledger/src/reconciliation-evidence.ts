@@ -9,7 +9,7 @@ import type {
   SupplierHoldEntry,
 } from "./types.ts";
 import { notifyHoldRelease, releaseHoldInTx } from "./hold-transitions.ts";
-import { applyDirectSettlements, markAccountsReconcileRequired } from "./settlement-direct.ts";
+import { applyDirectSettlements } from "./settlement-direct.ts";
 import { priceSettlement } from "./settlement-pricing.ts";
 import { resolveSupplierAttemptInTx, scalePricingRates } from "./reconciliation.ts";
 import type { LeaseManager } from "./lease-manager.ts";
@@ -56,7 +56,6 @@ async function settleAuthorizedCustomer(
   hold: UnknownHold,
   attempt: SupplierHoldEntry,
   evidence: ReceiptRow,
-  reconcileAccounts: string[],
 ): Promise<string> {
   if (
     hold.state !== "UNKNOWN" ||
@@ -159,7 +158,7 @@ async function settleAuthorizedCustomer(
     return "ambiguous_held_sibling";
   }
   const results: CommitTerminalResult[] = [];
-  const settled = await applyDirectSettlements(
+  await applyDirectSettlements(
     tx,
     [
       {
@@ -171,22 +170,17 @@ async function settleAuthorizedCustomer(
       },
     ],
     results,
+    true,
   );
   if (!results[0]?.ok) return "settlement_rejected";
-  reconcileAccounts.push(...settled.reconcileAccounts);
   return "settled";
 }
 
-async function applyReceipt(
-  tx: SQL,
-  hold: UnknownHold,
-  evidence: ReceiptRow,
-  reconcileAccounts: string[],
-): Promise<string> {
+async function applyReceipt(tx: SQL, hold: UnknownHold, evidence: ReceiptRow): Promise<string> {
   const attempt = hold.supplier_holds.find((entry) => entry.attempt_id === evidence.attempt_id);
   if (!attempt || !identifiesAttempt(attempt, evidence)) return "identity_conflict";
   if (evidence.verdict === "FINAL" && evidence.customer_usage && hold.state === "UNKNOWN") {
-    return settleAuthorizedCustomer(tx, hold, attempt, evidence, reconcileAccounts);
+    return settleAuthorizedCustomer(tx, hold, attempt, evidence);
   }
   const common = {
     request_id: hold.request_id,
@@ -236,10 +230,8 @@ export function createEvidenceReconciliation(
   notifyDetachedLocal: LeaseManager["notifyDetachedLocal"],
 ) {
   async function processReceipt() {
-    const reconcileAccounts: string[] = [];
-    const processed = await withPgConcurrencyRetry(() =>
+    return withPgConcurrencyRetry(() =>
       db.begin(async (tx) => {
-        reconcileAccounts.length = 0;
         const [hold] = await tx<UnknownHold[]>`
         SELECT h.request_id, h.state, h.supplier_holds, h.supplier_lease_id, h.wallet_lease_id,
           h.held_atoms::text
@@ -255,11 +247,10 @@ export function createEvidenceReconciliation(
       `;
         if (!evidence) return false;
         const result = await tx
-          .savepoint((sp) => applyReceipt(sp, hold, evidence, reconcileAccounts))
+          .savepoint((sp) => applyReceipt(sp, hold, evidence))
           .catch((error: unknown) => {
             const sqlState = postgresState(error);
             if (sqlState !== "22003" && sqlState !== "23514" && sqlState !== "23503") throw error;
-            reconcileAccounts.length = 0;
             return "accounting_constraint";
           });
         const applied = ["settled", "released", "supplier_settled", "supplier_released"].includes(
@@ -271,8 +262,6 @@ export function createEvidenceReconciliation(
         return true;
       }),
     );
-    await withPgConcurrencyRetry(() => markAccountsReconcileRequired(db, reconcileAccounts));
-    return processed;
   }
 
   async function applyWaiver() {

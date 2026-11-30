@@ -153,6 +153,24 @@ export const apiKeys = pgTable(
       .notNull()
       .defaultNow(),
     spentAtoms: numeric("spent_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
+    spendWindowChangedAt: timestamp("spend_window_changed_at", {
+      withTimezone: true,
+      mode: "string",
+    })
+      .notNull()
+      .defaultNow(),
+    monthlyWindowStart: timestamp("monthly_window_start", { withTimezone: true, mode: "string" })
+      .notNull()
+      .defaultNow(),
+    monthlySpentAtoms: numeric("monthly_spent_atoms", { precision: 38, scale: 0 })
+      .notNull()
+      .default("0"),
+    lifetimeWindowStart: timestamp("lifetime_window_start", { withTimezone: true, mode: "string" })
+      .notNull()
+      .defaultNow(),
+    lifetimeSpentAtoms: numeric("lifetime_spent_atoms", { precision: 38, scale: 0 })
+      .notNull()
+      .default("0"),
     reservedAtoms: numeric("reserved_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
     sourceRevision: integer("source_revision").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })

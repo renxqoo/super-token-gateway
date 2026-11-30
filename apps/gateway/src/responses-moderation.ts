@@ -9,9 +9,15 @@ import {
   type SSEEvent,
 } from "@gateway/protocol";
 import { createTerminalBuffer, STREAM_TERMINAL_BUFFER_BYTES } from "./stream-relay.ts";
+import type { ReviewedFrame } from "./upstream-stream.ts";
 
 const ORDERED_PASSTHROUGH_BYTES = 4 * 1024 * 1024;
 const terminalKinds = new Set(["response.completed", "response.incomplete"]);
+const toolInputDeltas = new Set([
+  "response.function_call_arguments.delta",
+  "response.custom_tool_call_input.delta",
+  "response.code_interpreter_call_code.delta",
+]);
 const deferredKinds = new Set([
   "response.output_text.done",
   "response.refusal.done",
@@ -39,6 +45,11 @@ function parseFrame(chunk: Uint8Array, maxBytes?: number): ParsedFrame | undefin
   return body ? { frame, body, kind: String(body.type ?? frame.event) } : undefined;
 }
 
+export function withoutTokenScores(value: ObjectValue): ObjectValue {
+  if (Array.isArray(value.logprobs)) value.logprobs = [];
+  return value;
+}
+
 function address(output: number, content: number, kind: string) {
   return `${output}/${content}/${kind}`;
 }
@@ -46,6 +57,23 @@ function address(output: number, content: number, kind: string) {
 function encodeFrame(parsed: ParsedFrame, body: ObjectValue): Uint8Array {
   const { event } = parsed.frame;
   return encodeSSE(body, event === "message" ? undefined : event);
+}
+
+export function appendNoticeMessage(response: ObjectValue, text: string, requestId: string) {
+  const output = response.output === undefined ? [] : response.output;
+  if (!Array.isArray(output)) {
+    throw new GatewayError(502, "invalid_upstream", "Responses terminal output must be an array");
+  }
+  const occupied = new Set(output.map((item) => object(item)?.id));
+  const prefix = `msg_${requestId.replaceAll("-", "")}`;
+  let id = prefix;
+  for (let suffix = 1; occupied.has(id); suffix++) id = `${prefix}_${suffix}`;
+  const message = { id, type: "message", role: "assistant" };
+  const part = { type: "output_text", text, annotations: [] };
+  const item = { ...message, status: "completed", content: [part] };
+  response.output = [...output, item];
+  if (typeof response.output_text === "string") response.output_text += text;
+  return { index: output.length, message, part, item };
 }
 
 function appendNotice(
@@ -62,23 +90,10 @@ function appendNotice(
       "Responses terminal is missing its response object",
     );
   }
-  const output = response.output === undefined ? [] : response.output;
-  if (!Array.isArray(output)) {
-    throw new GatewayError(502, "invalid_upstream", "Responses terminal output must be an array");
-  }
-  const occupied = new Set(output.map((item) => object(item)?.id));
-  const prefix = `msg_${requestId.replaceAll("-", "")}`;
-  let id = prefix;
-  for (let suffix = 1; occupied.has(id); suffix++) id = `${prefix}_${suffix}`;
-  const outputIndex = { output_index: output.length };
-  const partIndex = { ...outputIndex, content_index: 0, item_id: id };
-  const message = { id, type: "message", role: "assistant" };
-  const emptyPart = { type: "output_text", text: "", annotations: [] };
-  const part = { ...emptyPart, text };
-  const item = { ...message, status: "completed", content: [part] };
-
-  response.output = [...output, item];
-  if (typeof response.output_text === "string") response.output_text += text;
+  const { index, message, part, item } = appendNoticeMessage(response, text, requestId);
+  const outputIndex = { output_index: index };
+  const partIndex = { ...outputIndex, content_index: 0, item_id: message.id };
+  const emptyPart = { ...part, text: "" };
 
   const frames: [string, ObjectValue][] = [
     [
@@ -128,7 +143,7 @@ function completesLane(parsed: ParsedFrame, lane: Lane): boolean {
   );
 }
 
-export function createResponsesModeration(openSession: () => Session) {
+export function createResponsesModeration(openSession: () => Session, requestId: string) {
   const lanes = new Map<string, Lane>();
   const pendingBytes = { completion: 0, approved: 0, passthrough: 0 };
   type PendingKind = keyof typeof pendingBytes;
@@ -188,7 +203,7 @@ export function createResponsesModeration(openSession: () => Session) {
     const { body, kind } = lane.item;
     return {
       ...lane.item,
-      body: copyExact(body, { ...body, type: body.type ?? kind, delta: text }),
+      body: withoutTokenScores(copyExact(body, { ...body, type: body.type ?? kind, delta: text })),
     };
   }
 
@@ -197,7 +212,7 @@ export function createResponsesModeration(openSession: () => Session) {
     if (!value) return part;
     if (typeof value.text === "string") {
       const text = approved(output, content, "response.output_text.delta", complete);
-      return copyExact(value, { ...value, text });
+      return withoutTokenScores(copyExact(value, { ...value, text }));
     }
     if (typeof value.refusal === "string") {
       const refusal = approved(output, content, "response.refusal.delta", complete);
@@ -221,7 +236,7 @@ export function createResponsesModeration(openSession: () => Session) {
 
   function rewriteBody(parsed: ParsedFrame, complete: boolean): ObjectValue {
     const { body, kind } = parsed;
-    const safe = copyExact(body, { ...body });
+    const safe = withoutTokenScores(copyExact(body, { ...body }));
     const output = Number(body.output_index ?? 0);
     const content = Number(body.content_index ?? 0);
     if (typeof body.text === "string") {
@@ -230,8 +245,7 @@ export function createResponsesModeration(openSession: () => Session) {
           ? approved(output, content, "response.output_text.delta", complete)
           : "";
     }
-    if (typeof body.delta === "string" && kind !== "response.function_call_arguments.delta")
-      safe.delta = "";
+    if (typeof body.delta === "string" && !toolInputDeltas.has(kind)) safe.delta = "";
     if (typeof body.refusal === "string") {
       safe.refusal = approved(output, content, "response.refusal.delta", complete);
     }
@@ -261,7 +275,7 @@ export function createResponsesModeration(openSession: () => Session) {
     async consume(
       chunk: Uint8Array,
       isTerminal: boolean,
-    ): Promise<{ chars: number; blocked: boolean; rendered?: Uint8Array; hasText: boolean }> {
+    ): Promise<{ chars: number; blocked: boolean; output: ReviewedFrame[] }> {
       const parsed = parseFrame(chunk);
       const completion = isTerminal || (parsed !== undefined && deferredKinds.has(parsed.kind));
       const deferred = completion || pending.length > 0;
@@ -273,10 +287,10 @@ export function createResponsesModeration(openSession: () => Session) {
       ) {
         if (deferred) {
           hold(chunk, completion ? "completion" : "passthrough");
-          return { chars: 0, blocked: false, hasText: false };
+          return { chars: 0, blocked: false, output: [] };
         }
         const rendered = parsed ? encodeOrdered(parsed, rewriteBody(parsed, false)) : chunk;
-        return { chars: 0, blocked: false, rendered, hasText: false };
+        return { chars: 0, blocked: false, output: [{ chunk: rendered, hasText: false }] };
       }
       const { body, kind } = parsed;
       const { delta } = parsed.body as { delta: string };
@@ -298,15 +312,19 @@ export function createResponsesModeration(openSession: () => Session) {
       lane.item = parsed;
       const decision = await lane.session.push(delta);
       if (decision.blocked || !decision.emit) {
-        return { chars: delta.length, blocked: decision.blocked, hasText: false };
+        return { chars: delta.length, blocked: decision.blocked, output: [] };
       }
       const approved = approvedDelta(lane, decision.emit);
       if (deferred) {
         hold(encodeFrame(approved, approved.body), "approved");
-        return { chars: delta.length, blocked: false, hasText: false };
+        return { chars: delta.length, blocked: false, output: [] };
       }
       const rendered = encodeOrdered(approved, approved.body);
-      return { chars: delta.length, blocked: false, rendered, hasText: true };
+      return {
+        chars: delta.length,
+        blocked: false,
+        output: [{ chunk: rendered, hasText: true }],
+      };
     },
     isBlocked(): boolean {
       return [...lanes.values()].some((lane) => lane.session.isBlocked());
@@ -333,7 +351,7 @@ export function createResponsesModeration(openSession: () => Session) {
       }
       return { ...decision!, audit, emit: "" };
     },
-    prepareTerminal(requestId: string) {
+    prepareTerminal() {
       const result = createTerminalBuffer(
         2 * STREAM_TERMINAL_BUFFER_BYTES + ORDERED_PASSTHROUGH_BYTES,
       );

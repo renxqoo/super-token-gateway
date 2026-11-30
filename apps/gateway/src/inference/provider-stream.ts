@@ -1,8 +1,8 @@
-import type { Protocol } from "@gateway/kernel";
 import { GatewayError, optionalObject, providerObject } from "@gateway/contracts";
 import { evaluateErrorRules } from "@gateway/plugin-engine";
 import {
   copyExact,
+  observeChatContent,
   observePlaintext,
   observeToolPlaintext,
   stringifyExact,
@@ -12,6 +12,7 @@ import {
   type StreamTranslator,
 } from "@gateway/protocol";
 import { mergeStreamUsageAliases, type StreamAliasedUsage } from "../upstream-payload.ts";
+import type { ReviewedOperation } from "../upstream-stream.ts";
 import type { AttemptResponse } from "./attempt-response.ts";
 
 export function translateProviderFrame(
@@ -72,16 +73,24 @@ export function translateProviderFrame(
 
 export function observeClientChunkPlaintext(
   stats: PlaintextStats,
-  protocol: Protocol,
+  protocol: ReviewedOperation,
   chunk: Record<string, unknown>,
 ): boolean {
   const initialChunks = stats.chunks;
+  if (protocol === "completions") {
+    if (!Array.isArray(chunk.choices)) return false;
+    for (const choice of chunk.choices) {
+      const { text } = optionalObject(choice);
+      if (typeof text === "string") observePlaintext(stats, text);
+    }
+    return stats.chunks !== initialChunks;
+  }
   if (protocol === "chat") {
     if (!Array.isArray(chunk.choices)) return false;
     let audio = false;
     for (const rawChoice of chunk.choices) {
       const delta = optionalObject(optionalObject(rawChoice).delta);
-      if (typeof delta.content === "string") observePlaintext(stats, delta.content);
+      observeChatContent(stats, delta.content);
       if (typeof delta.refusal === "string") observePlaintext(stats, delta.refusal);
       if (typeof delta.reasoning_content === "string")
         observePlaintext(stats, delta.reasoning_content);

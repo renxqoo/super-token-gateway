@@ -12,6 +12,7 @@
   ],
   "scripts": {
     "dev": "bun --env-file=.env.local scripts/dev.ts",
+    "dev:aot": "bun --env-file=.env.local scripts/dev.ts --aot",
     "gateway": "bun --env-file=.env.local apps/gateway/src/main.ts",
     "worker": "bun --env-file=.env.local apps/worker/src/main.ts",
     "console": "bun --env-file=.env.local apps/console-api/src/main.ts",

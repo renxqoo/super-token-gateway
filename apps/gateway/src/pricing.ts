@@ -516,7 +516,7 @@ export function resolveAttemptPricing(input: {
   isStream?: boolean;
 }): EffectiveCustomerPrice {
   const { snap, billingAccount, modelName, operation, candidate, signals, isStream } = input;
-  const legacy = resolveEffectiveCustomerPrice(
+  const base = resolveEffectiveCustomerPrice(
     snap,
     billingAccount.id,
     modelName,
@@ -525,9 +525,9 @@ export function resolveAttemptPricing(input: {
     billingAccount.currency,
   );
   const hasModifiers = (snap.pricingModifiers?.length ?? 0) > 0;
-  const hasCustomerCardSpec = hasPricingSpec(legacy.price.pricing_spec);
+  const hasCustomerCardSpec = hasPricingSpec(base.price.pricing_spec);
   const hasSupplierCardSpec = hasPricingSpec(candidate.costPrice.pricing_spec);
-  const needsFx = legacy.price.currency !== billingAccount.currency;
+  const needsFx = base.price.currency !== billingAccount.currency;
 
   const maybeNeedsPlan =
     hasCustomerCardSpec ||
@@ -538,7 +538,7 @@ export function resolveAttemptPricing(input: {
     signals.hostedTools.size > 0;
 
   if (!maybeNeedsPlan) {
-    return legacy;
+    return base;
   }
 
   const plan = getCompiledRatingPlan(snap);
@@ -555,15 +555,15 @@ export function resolveAttemptPricing(input: {
     hasSupplierCardSpec || hasSupplierModCandidates || signals.hostedTools.size > 0;
 
   if (!evaluateCustomerSnapshot && !evaluateSupplierSnapshot) {
-    return legacy;
+    return base;
   }
 
   const ratedAt = typeof input.ratedAt === "function" ? input.ratedAt() : input.ratedAt;
   let customerSnapshot: PricingSnapshot | undefined;
   let supplierSnapshot: PricingSnapshot | undefined;
-  let effectiveOverrideId = legacy.overrideId;
-  let effectiveDiscNum = legacy.discountNumerator;
-  let effectiveDiscDen = legacy.discountDenominator;
+  let effectiveOverrideId = base.overrideId;
+  let effectiveDiscNum = base.discountNumerator;
+  let effectiveDiscDen = base.discountDenominator;
 
   if (evaluateCustomerSnapshot) {
     const customerContext: PricingContext = {
@@ -587,7 +587,7 @@ export function resolveAttemptPricing(input: {
       plan,
       candidate.billingPrice,
       customerContext,
-      legacy,
+      base,
     );
     customerSnapshot = resolved.snapshot;
     if (!resolved.overrideApplied) {
@@ -633,7 +633,7 @@ export function resolveAttemptPricing(input: {
   }
 
   if (signals.hostedTools.size > 0) {
-    const custCard = customerSnapshot?.effective_card ?? rateCardFromPriceVersion(legacy.price);
+    const custCard = customerSnapshot?.effective_card ?? rateCardFromPriceVersion(base.price);
     const supCard =
       supplierSnapshot?.effective_card ?? rateCardFromPriceVersion(candidate.costPrice);
     for (const toolDim of signals.hostedTools) {
@@ -663,13 +663,13 @@ export function resolveAttemptPricing(input: {
     customerSnapshot !== undefined &&
     (signals.hostedTools.size > 0 ||
       Boolean(signals.serviceTier) ||
-      !isTrivialSnapshot(customerSnapshot, legacy.price));
+      !isTrivialSnapshot(customerSnapshot, base.price));
   const keepSupplierSnapshot =
     supplierSnapshot !== undefined &&
     (signals.hostedTools.size > 0 || !isTrivialSnapshot(supplierSnapshot, candidate.costPrice));
 
   return {
-    ...legacy,
+    ...base,
     overrideId: effectiveOverrideId,
     discountNumerator: effectiveDiscNum,
     discountDenominator: effectiveDiscDen,

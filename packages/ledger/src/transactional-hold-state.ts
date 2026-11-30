@@ -1,10 +1,9 @@
-import { type KeySpendRow, toKeySpendRow, rolloverKeySpendInMemory } from "./key-spend.ts";
+import { type KeySpendRow, keySpendColumns, toKeySpendRow } from "./key-spend.ts";
 import {
   type WalletRow,
   toWalletRow,
   walletKey,
   type LotRow,
-  toLotRow,
   sortLots,
   SUPPLIER_CELLS_PER_LANE,
   CELL_COUNT,
@@ -14,7 +13,7 @@ import {
   toCellRow,
   supplierKey,
   walletColumns,
-  lotColumns,
+  lockLots,
 } from "./funds.ts";
 import type { SupplierHoldEntry, AcquireHoldInput } from "./types.ts";
 import type { SQL } from "bun";
@@ -41,7 +40,6 @@ async function lockFundedSupplierCell(
 export async function lockTransactionalHoldState({
   keyIds,
   tx,
-  batchStartedAt,
   billingAccountIds,
   supplierAccounts,
   batchCellCursor,
@@ -53,7 +51,6 @@ export async function lockTransactionalHoldState({
 }: {
   keyIds: string[];
   tx: SQL;
-  batchStartedAt: number;
   billingAccountIds: string[];
   supplierAccounts: string[];
   batchCellCursor: () => number;
@@ -65,11 +62,8 @@ export async function lockTransactionalHoldState({
 }) {
   const keySpendsById = new Map<string, KeySpendRow>();
   if (keyIds.length > 0) {
-    const [pgNowRow] = await tx`SELECT floor(extract(epoch from now()) * 1000)::bigint AS ms`;
-    const pgNowMs = pgNowRow ? Number(pgNowRow.ms) : batchStartedAt;
     const lockedKeys = await tx`
-          SELECT id, billing_account_id, spend_limit_atoms::text, spend_limit_window,
-            spend_window_start, spent_atoms::text, reserved_atoms::text
+          SELECT ${keySpendColumns(tx)}
           FROM public.api_keys
           WHERE id = ANY(${keyIds}::uuid[])
           ORDER BY id
@@ -77,7 +71,6 @@ export async function lockTransactionalHoldState({
         `;
     for (const r of lockedKeys) {
       const row = toKeySpendRow(r);
-      rolloverKeySpendInMemory(row, pgNowMs);
       keySpendsById.set(row.id, row);
     }
   }
@@ -98,20 +91,11 @@ export async function lockTransactionalHoldState({
   }
 
   const walletIds = [...walletsById.keys()];
-  const lotRowsRaw = walletIds.length
-    ? await tx`
-            SELECT ${lotColumns(tx)}
-            FROM public.wallet_lots
-            WHERE wallet_id = ANY(${walletIds}::uuid[]) AND available_atoms > 0
-            ORDER BY id
-            FOR NO KEY UPDATE
-          `
+  const allLots = walletIds.length
+    ? await lockLots(tx, tx`wallet_id = ANY(${walletIds}::uuid[]) AND available_atoms > 0`)
     : [];
   const lotsByWallet = new Map<string, LotRow[]>();
-  const allLots: LotRow[] = [];
-  for (const r of lotRowsRaw) {
-    const l = toLotRow(r);
-    allLots.push(l);
+  for (const l of allLots) {
     const arr = lotsByWallet.get(l.wallet_id);
     if (arr) arr.push(l);
     else lotsByWallet.set(l.wallet_id, [l]);

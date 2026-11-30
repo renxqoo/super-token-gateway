@@ -115,6 +115,38 @@ function taskErrorResponse(c: InferenceContext, err: unknown, requestId: string)
   );
 }
 
+async function readTaskStatus(
+  deps: AsyncTaskHandlerDeps,
+  url: URL,
+  init: Parameters<AsyncTaskHandlerDeps["transport"]["fetch"]>[1],
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  try {
+    const resp = await deps.transport.fetch(
+      url,
+      init,
+      deps.config.allowPrivateUpstreams,
+      deps.config.privateUpstreamCidrs,
+    );
+    if (!resp.ok) {
+      await resp.body?.cancel().catch(() => undefined);
+      throw new GatewayError(
+        502,
+        "upstream_poll_failed",
+        `Upstream task status poll returned HTTP ${resp.status}`,
+      );
+    }
+    return await readBounded(resp.body, deps.config.maxBodyBytes, signal);
+  } catch (error) {
+    if (error instanceof GatewayError && error.code !== "body_too_large") throw error;
+    throw new GatewayError(
+      502,
+      "upstream_poll_failed",
+      "Upstream task status response could not be read",
+    );
+  }
+}
+
 async function pollUpstreamTaskOnce(
   deps: AsyncTaskHandlerDeps,
   snap: ConfigSnapshot,
@@ -172,21 +204,12 @@ async function pollUpstreamTaskOnce(
       signal,
     });
 
-    const resp = await deps.transport.fetch(
+    const rawBytes = await readTaskStatus(
+      deps,
       url,
       { method, headers, signal, dispatchDeadline },
-      deps.config.allowPrivateUpstreams,
-      deps.config.privateUpstreamCidrs,
+      signal,
     );
-    if (!resp.ok) {
-      await resp.body?.cancel().catch(() => undefined);
-      throw new GatewayError(
-        502,
-        "upstream_poll_failed",
-        `Upstream task status poll returned HTTP ${resp.status}`,
-      );
-    }
-    const rawBytes = await readBounded(resp.body, deps.config.maxBodyBytes, signal);
     const upstreamJson = object(parseProviderJson(utf8FatalDecoder.decode(rawBytes)));
     signal.throwIfAborted();
     const result = await applyTaskPoll(

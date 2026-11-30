@@ -10,6 +10,10 @@ import type {
   Part,
 } from "./request-policy.ts";
 
+function resultText(content: unknown): string {
+  return typeof content === "string" ? content : stringifyExact(content);
+}
+
 export function encodeRequest(
   request: NormalRequest,
   target: Protocol,
@@ -83,6 +87,8 @@ export function encodeRequest(
       continue;
     }
     sawConversation = true;
+    if (target !== "gemini" && message.parts.some((part) => part.type === "result" && !part.id))
+      unsupported("tool result without call ID");
     if (target === "chat") {
       let content: unknown[] = [];
       let calls: unknown[] = [];
@@ -109,7 +115,6 @@ export function encodeRequest(
           });
         if (part.type === "result") {
           flush();
-          if (!part.id) unsupported("tool result without call ID");
           toolResultCount++;
           if (part.blocks) {
             if (mode !== "compat") unsupported("structured function_call_output");
@@ -134,7 +139,7 @@ export function encodeRequest(
           messages.push({
             role: "tool",
             tool_call_id: part.id,
-            content: typeof part.content === "string" ? part.content : stringifyExact(part.content),
+            content: resultText(part.content),
           });
         }
       }
@@ -173,9 +178,7 @@ export function encodeRequest(
                     ? imageSource(block)
                     : { type: "input_text", text: block.text },
                 )
-              : typeof part.content === "string"
-                ? part.content
-                : stringifyExact(part.content),
+              : resultText(part.content),
           });
         }
       }
@@ -228,7 +231,7 @@ export function encodeRequest(
                           ? imageSource(block)
                           : { type: "text", text: block.text },
                       )
-                    : part.content,
+                    : resultText(part.content),
                 }
               : {
                   functionResponse: {

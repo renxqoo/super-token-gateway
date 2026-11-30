@@ -490,6 +490,55 @@ export function registerVideoTaskCases() {
     }
   });
 
+  test.each([
+    {
+      name: "an oversized body",
+      respond: () => new Response(JSON.stringify({ padding: "x".repeat(3 * 1024 * 1024) })),
+    },
+    {
+      name: "a lost connection",
+      respond: () => {
+        let sent = false;
+        return new Response(
+          new ReadableStream({
+            pull(controller) {
+              if (sent) controller.error(new Error("connection lost"));
+              else controller.enqueue(new TextEncoder().encode('{"status":'));
+              sent = true;
+            },
+          }),
+        );
+      },
+    },
+  ])(
+    "symptom: a video poll blames the client or the gateway for $name from the provider",
+    async ({ name, respond }) => {
+      const slug = `video-poll-${name.replaceAll(" ", "-").toLowerCase()}`;
+      const { headers, taskId, upstreamId } = await submitFundedVideo(slug, slug);
+      const original = await getAsyncTaskFixture(h.gwDb, taskId);
+      const poll = () => fetch(`${h.gatewayPublicUrl}/v1/videos/${taskId}`, { headers });
+      const body = { status: "Processing", task_id: upstreamId };
+      h.videoStates.set(upstreamId, { body, respond });
+      try {
+        const failed = await poll();
+        expect(await failed.json()).toMatchObject({ error: { code: "upstream_poll_failed" } });
+        expect(failed.status).toBe(502);
+        expect(await getAsyncTaskFixture(h.gwDb, taskId)).toMatchObject({
+          status: original!.status,
+          refund_eligibility: "PENDING",
+          refund_id: null,
+        });
+
+        h.videoStates.set(upstreamId, { body });
+        const recovered = await poll();
+        expect(recovered.status).toBe(200);
+        expect(await recovered.json()).toMatchObject({ status: "PROCESSING" });
+      } finally {
+        h.videoStates.delete(upstreamId);
+      }
+    },
+  );
+
   test("video tasks stay private to the issuing Key and accessible after rotation", async () => {
     const accountId = await createTeamBillingAccount("Video Task Access", "video-task-access");
     const keysPath = `/api/v1/billing-accounts/${accountId}/api-keys`;

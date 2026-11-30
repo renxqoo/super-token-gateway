@@ -14,6 +14,30 @@ export function getHeaderValue(
   return headers[name] ?? null;
 }
 
+export function upstreamFailure(
+  error: unknown,
+  timedOut: boolean,
+): { diagnosticCode: string; metricKind: string; error: GatewayError } {
+  if (error instanceof GatewayError) {
+    return { diagnosticCode: error.code, metricKind: error.code, error };
+  }
+  return timedOut
+    ? {
+        diagnosticCode: "upstream_timeout",
+        metricKind: "timeout",
+        error: new GatewayError(504, "upstream_timeout", "Upstream request timed out"),
+      }
+    : {
+        diagnosticCode: "transport_interrupted",
+        metricKind: "transport_interrupted",
+        error: new GatewayError(502, "upstream_error", "Upstream connection was interrupted"),
+      };
+}
+
+export function streamFailureMessage(error: unknown): string {
+  return error instanceof GatewayError ? error.message : "Stream was interrupted";
+}
+
 export function isRetryableStatus(
   status: number,
 ): "rate_limit" | "auth_error" | "retryable" | null {

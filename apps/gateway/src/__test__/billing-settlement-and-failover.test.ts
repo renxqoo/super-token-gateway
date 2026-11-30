@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import { calculateCompiledCostAtoms, compilePricing } from "@gateway/kernel";
-import type { CommitTerminalInput, PluginRecord, SwitchSupplierInput } from "@gateway/ledger";
+import type {
+  CommitTerminalInput,
+  PluginRecord,
+  SwitchSupplierInput,
+  SwitchSupplierResult,
+} from "@gateway/ledger";
 import { createKey } from "@gateway/runtime";
 import { getBuiltinProvider } from "@gateway/plugin-engine";
 import { handleInferenceRequest } from "../proxy.ts";
@@ -14,182 +19,182 @@ import {
 } from "./proxy-fixture.ts";
 import { invokeInference, jsonBody } from "./proxy-response-harness.ts";
 
-test("failover switchSupplier tops up only when backup route is pricier and releases hold when top-up fails on balance or key spend limit", async () => {
-  async function runFailover(options: {
-    primaryOutputRate: string;
-    backupOutputRate: string;
-    switchError?: { code: "insufficient_balance" | "key_spend_limit_exceeded"; message: string };
-  }) {
-    const billingAccount = makeBillingAccount(crypto.randomUUID(), 10);
-    const key = createKey();
-    const snap = makeSnapshot(1, [billingAccount], [makeApiKey(key, billingAccount.id)]);
-    const provider = getBuiltinProvider("openai")!;
-    const pluginId = crypto.randomUUID();
-    snap.plugins.set(pluginId, {
-      id: pluginId,
-      name: provider.name,
-      version: provider.version,
-      capability: "PROVIDER",
-      kind: "DECLARATIVE",
-      digest: provider.digest,
-      wasm_bytes: null,
-      webhook_config: null,
-      provider_config: provider.provider_config,
-      signature: null,
-      signing_key_id: null,
-      manifest: {},
+async function runFailover(options: {
+  primaryOutputRate: string;
+  backupOutputRate: string;
+  switchError?: Pick<Extract<SwitchSupplierResult, { ok: false }>, "code" | "message">;
+}) {
+  const billingAccount = makeBillingAccount(crypto.randomUUID(), 10);
+  const key = createKey();
+  const snap = makeSnapshot(1, [billingAccount], [makeApiKey(key, billingAccount.id)]);
+  const provider = getBuiltinProvider("openai")!;
+  const pluginId = crypto.randomUUID();
+  snap.plugins.set(pluginId, {
+    id: pluginId,
+    name: provider.name,
+    version: provider.version,
+    capability: "PROVIDER",
+    kind: "DECLARATIVE",
+    digest: provider.digest,
+    wasm_bytes: null,
+    webhook_config: null,
+    provider_config: provider.provider_config,
+    signature: null,
+    signing_key_id: null,
+    manifest: {},
+    enabled: true,
+    builtin: true,
+  });
+  const makeRouteFixture = (name: string, outputRate: string, priority: number) => {
+    const accountId = crypto.randomUUID();
+    const channelId = crypto.randomUUID();
+    snap.accounts.set(accountId, { id: accountId, name, state: "ACTIVE", revision: "1" });
+    snap.channels.set(channelId, {
+      id: channelId,
+      account_id: accountId,
+      name,
+      kind: "openai",
+      provider_plugin_id: pluginId,
+      base_url: `http://${name}.local`,
+      secret_ciphertext: "",
+      adapter_config: {},
+      rpm: 1000,
+      concurrency: 100,
       enabled: true,
-      builtin: true,
+      routing_policy: {},
+      config_revision: 1,
     });
-    const makeRouteFixture = (name: string, outputRate: string, priority: number) => {
-      const accountId = crypto.randomUUID();
-      const channelId = crypto.randomUUID();
-      snap.accounts.set(accountId, { id: accountId, name, state: "ACTIVE", revision: "1" });
-      snap.channels.set(channelId, {
-        id: channelId,
-        account_id: accountId,
-        name,
-        kind: "openai",
-        provider_plugin_id: pluginId,
-        base_url: `http://${name}.local`,
-        secret_ciphertext: "",
-        adapter_config: {},
-        rpm: 1000,
-        concurrency: 100,
-        enabled: true,
-        routing_policy: {},
-        config_revision: 1,
-      });
-      const cp = {
-        id: crypto.randomUUID(),
-        side: "CUSTOMER" as const,
-        currency: "USD",
-        basis: "PROVIDER_USAGE" as const,
-        rates: {
-          input_tokens: { numerator: "1", denominator: "1" },
-          output_tokens: { numerator: outputRate, denominator: "1" },
-        },
-        ceilings: { input_tokens: "1000", output_tokens: "1000" },
-        source_digest: name,
-      };
-      const sp = { ...cp, id: crypto.randomUUID(), side: "SUPPLIER" as const };
-      snap.prices.set(cp.id, cp);
-      snap.prices.set(sp.id, sp);
-      return {
-        id: crypto.randomUUID(),
-        model_name: "failover-chat",
-        channel_id: channelId,
-        upstream_model: "failover-chat",
-        operations: ["chat" as const],
-        billing_price_id: cp.id,
-        cost_version_id: sp.id,
-        priority,
-        weight: 100,
-        enabled: true,
-        retry_policy: { max_attempts: 2 },
-        request_policy: {},
-        plugin_pipeline: [],
-        adapter_overrides: {},
-      };
+    const cp = {
+      id: crypto.randomUUID(),
+      side: "CUSTOMER" as const,
+      currency: "USD",
+      basis: "PROVIDER_USAGE" as const,
+      rates: {
+        input_tokens: { numerator: "1", denominator: "1" },
+        output_tokens: { numerator: outputRate, denominator: "1" },
+      },
+      ceilings: { input_tokens: "1000", output_tokens: "1000" },
+      source_digest: name,
     };
-    snap.models.set("failover-chat", {
-      name: "failover-chat",
-      operations: ["chat"],
-      routing_strategy: "WEIGHTED",
-      max_output_tokens: 100,
+    const sp = { ...cp, id: crypto.randomUUID(), side: "SUPPLIER" as const };
+    snap.prices.set(cp.id, cp);
+    snap.prices.set(sp.id, sp);
+    return {
+      id: crypto.randomUUID(),
+      model_name: "failover-chat",
+      channel_id: channelId,
+      upstream_model: "failover-chat",
+      operations: ["chat" as const],
+      billing_price_id: cp.id,
+      cost_version_id: sp.id,
+      priority,
+      weight: 100,
       enabled: true,
-    });
-    snap.routesByModel.set("failover-chat", [
-      makeRouteFixture("primary", options.primaryOutputRate, 10),
-      makeRouteFixture("backup", options.backupOutputRate, 5),
-    ]);
+      retry_policy: { max_attempts: 2 },
+      request_policy: {},
+      plugin_pipeline: [],
+      adapter_overrides: {},
+    };
+  };
+  snap.models.set("failover-chat", {
+    name: "failover-chat",
+    operations: ["chat"],
+    routing_strategy: "WEIGHTED",
+    max_output_tokens: 100,
+    enabled: true,
+  });
+  snap.routesByModel.set("failover-chat", [
+    makeRouteFixture("primary", options.primaryOutputRate, 10),
+    makeRouteFixture("backup", options.backupOutputRate, 5),
+  ]);
 
-    const deps = makeFakeDeps(snap, makeConfig());
-    const switchInputs: SwitchSupplierInput[] = [];
-    const finalized: string[] = [];
-    let heldAtoms = "0";
-    deps.ledger = {
-      async acquireHold(input: { customer_atoms: string }) {
-        heldAtoms = input.customer_atoms;
-        return { ok: true, replayed: false, request_id: "req", held_atoms: heldAtoms };
-      },
-      async switchSupplierAttempt(input: SwitchSupplierInput) {
-        switchInputs.push(input);
-        if (options.switchError) {
-          return { ok: false, ...options.switchError };
-        }
-        heldAtoms = input.required_customer_atoms ?? heldAtoms;
-        return { ok: true, held_atoms: heldAtoms };
-      },
-      async commitTerminal() {
-        finalized.push("SETTLED");
-        return { ok: true, charge_id: "charge", supplier_cost_atoms: "5" };
-      },
-      async markUnknown() {
-        finalized.push("UNKNOWN");
-      },
-      async releaseHold() {
-        finalized.push("RELEASED");
-      },
-    } as unknown as ProxyDependencies["ledger"];
-
-    let attemptCount = 0;
-    const fetchFast: typeof deps.transport.fetchFast = async () => {
-      attemptCount++;
-      if (attemptCount === 1) {
-        return {
-          fast: true,
-          status: 503,
-          contentType: "application/json",
-          headers: { "content-type": "application/json" },
-          body: new TextEncoder().encode('{"error":{"message":"overloaded"}}'),
-        };
+  const deps = makeFakeDeps(snap, makeConfig());
+  const switchInputs: SwitchSupplierInput[] = [];
+  const finalized: string[] = [];
+  let heldAtoms = "0";
+  deps.ledger = {
+    async acquireHold(input: { customer_atoms: string }) {
+      heldAtoms = input.customer_atoms;
+      return { ok: true, replayed: false, request_id: "req", held_atoms: heldAtoms };
+    },
+    async switchSupplierAttempt(input: SwitchSupplierInput) {
+      switchInputs.push(input);
+      if (options.switchError) {
+        return { ok: false, ...options.switchError };
       }
+      heldAtoms = input.required_customer_atoms ?? heldAtoms;
+      return { ok: true, held_atoms: heldAtoms };
+    },
+    async commitTerminal() {
+      finalized.push("SETTLED");
+      return { ok: true, charge_id: "charge", supplier_cost_atoms: "5" };
+    },
+    async markUnknown() {
+      finalized.push("UNKNOWN");
+    },
+    async releaseHold() {
+      finalized.push("RELEASED");
+    },
+  } as unknown as ProxyDependencies["ledger"];
+
+  let attemptCount = 0;
+  const fetchFast: typeof deps.transport.fetchFast = async () => {
+    attemptCount++;
+    if (attemptCount === 1) {
       return {
         fast: true,
-        status: 200,
+        status: 503,
         contentType: "application/json",
         headers: { "content-type": "application/json" },
-        body: new TextEncoder().encode(jsonBody),
+        body: new TextEncoder().encode('{"error":{"message":"overloaded"}}'),
       };
-    };
-    deps.transport.prepareDispatch = async (url) => ({
-      fetchFast: (init) => fetchFast(url, init, true),
-      release() {},
-    });
-    deps.transport.fetchFast = fetchFast;
-    try {
-      const resp = await handleInferenceRequest(
-        {
-          req: {
-            raw: new Request("http://gateway.test/v1/chat/completions", {
-              method: "POST",
-              headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
-              body: JSON.stringify({
-                model: "failover-chat",
-                messages: [{ role: "user", content: "Hi" }],
-              }),
-            }),
-            query: () => undefined,
-          },
-          json: (v, s = 200, h = {}) => Response.json(v, { status: s, headers: h }),
-        },
-        deps,
-        "chat",
-      );
-      return {
-        status: resp.status,
-        body: await resp.text(),
-        switchInputs,
-        finalized,
-        attemptCount,
-      };
-    } finally {
-      deps.transport.close();
-      deps.state?.close();
     }
+    return {
+      fast: true,
+      status: 200,
+      contentType: "application/json",
+      headers: { "content-type": "application/json" },
+      body: new TextEncoder().encode(jsonBody),
+    };
+  };
+  deps.transport.prepareDispatch = async (url) => ({
+    fetchFast: (init) => fetchFast(url, init, true),
+    release() {},
+  });
+  deps.transport.fetchFast = fetchFast;
+  try {
+    const resp = await handleInferenceRequest(
+      {
+        req: {
+          raw: new Request("http://gateway.test/v1/chat/completions", {
+            method: "POST",
+            headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+            body: JSON.stringify({
+              model: "failover-chat",
+              messages: [{ role: "user", content: "Hi" }],
+            }),
+          }),
+          query: () => undefined,
+        },
+        json: (v, s = 200, h = {}) => Response.json(v, { status: s, headers: h }),
+      },
+      deps,
+      "chat",
+    );
+    return {
+      status: resp.status,
+      body: await resp.text(),
+      switchInputs,
+      finalized,
+      attemptCount,
+    };
+  } finally {
+    deps.transport.close();
+    deps.state?.close();
   }
+}
 
+test("failover switchSupplier tops up only when backup route is pricier and releases hold when top-up fails on balance or key spend limit", async () => {
   const pricier = await runFailover({ primaryOutputRate: "1", backupOutputRate: "5" });
   expect(pricier.status).toBe(200);
   expect(pricier.finalized).toEqual(["SETTLED"]);
@@ -213,6 +218,17 @@ test("failover switchSupplier tops up only when backup route is pricier and rele
     expect(rejected.finalized, code).toEqual(["RELEASED"]);
     expect(rejected.attemptCount, code).toBe(1);
   }
+});
+
+test("symptom: a hold that closed during failover is reported to the client as a 400 request error", async () => {
+  const rejected = await runFailover({
+    primaryOutputRate: "1",
+    backupOutputRate: "1",
+    switchError: { code: "hold_not_active", message: "Billing hold is no longer active" },
+  });
+  expect(rejected.status, rejected.body).toBe(503);
+  expect(JSON.parse(rejected.body)).toMatchObject({ error: { code: "hold_not_active" } });
+  expect(rejected.attemptCount).toBe(1);
 });
 
 test("cross-protocol bridge routes settle identical normalized usage and cost atoms for the same upstream Anthropic response", async () => {
