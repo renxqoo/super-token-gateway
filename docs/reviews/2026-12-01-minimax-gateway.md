@@ -38,6 +38,10 @@
 
 **机器检查。** 在仓库根目录运行 `z3 docs/reviews/2026-12-01-minimax-invariants.smt2`。Z3 5.4.1 对三个反例查询均返回 `unsat`。在公开文本费率下，Chat 与 Messages 的等价计量得到相同 atoms，输出总量中拆出的思考 token 只计一次。在总提示量与输出量固定时，将一个普通输入 token 替为缓存命中恰少收 900000000000 atoms。对任意非负、精度不超过 18 位小数的转写秒数，按每小时 ¥2.50 向上取整恰为覆盖该时长的最小整数 atoms。第四个查询返回 `sat`，给出两个桶各有 1、11 个样本的冷启动反例。证明对象是上述计量公式和阈值；实际 JSON 解码、金额上限与入账行为由协议和数据库测试验证。[SMT-LIB 查询](2026-12-01-minimax-invariants.smt2)
 
+## CI 服务启动
+
+GitHub runner 的 checkout 路径下，PostgreSQL Unix socket 的完整文件名长达 111 字节。启动脚本强制指定此 socket 时，两个远端任务均在 PostgreSQL 就绪检查超时。本地使用长工作路径重现了 PostgreSQL 无法创建 socket 的致命错误。脚本约定通过 `127.0.0.1` 与显式端口连接，现在使用 TCP 监听。新的集成用例在长目录下启动真实服务、连接新建的数据库并停止服务。[长路径启动回归](../../tests/integration/native-services.test.ts)
+
 ## 历史覆盖范围
 
 历史证据从 [Gateway 不变量与历史缺陷](2026-11-29-gateway-invariants.md)、[32 项修复及变异检查](2026-11-30-gateway-core-review.md)、[流式顺序属性](2026-11-30-conversation-stream-order.md) 延续。审查发现，已有工具请求生成器整轮统一选择是否提供 ID，这给混合 ID 留下了反例。已有缓存测试能发现同帧矛盾，无法发现此次三字段分帧的反例。

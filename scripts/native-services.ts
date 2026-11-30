@@ -101,8 +101,7 @@ function launch(service: Service, executable: string, args: string[]) {
 }
 
 async function startPostgres(service: Service) {
-  const data = join(service.directory, "data"),
-    socket = join(service.directory, "socket");
+  const data = join(service.directory, "data");
   if (!(await Bun.file(join(data, "PG_VERSION")).exists())) {
     await mkdir(service.directory, { recursive: true, mode: 0o700 });
     const passwordFile = join(service.directory, "initdb-password");
@@ -127,7 +126,6 @@ async function startPostgres(service: Service) {
       await rm(passwordFile, { force: true });
     }
   }
-  await mkdir(socket, { recursive: true, mode: 0o700 });
   const pid = launch(service, tool("PG_TOOLS_DIRECTORY", "postgres"), [
     "-D",
     data,
@@ -136,7 +134,7 @@ async function startPostgres(service: Service) {
     "-c",
     `port=${service.port}`,
     "-c",
-    `unix_socket_directories=${socket}`,
+    "unix_socket_directories=",
     "-c",
     "max_connections=200",
     "-c",
