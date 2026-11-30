@@ -1,5 +1,5 @@
 {$CONSOLE_PUBLIC_HOST} {
-	@console_client path /api/v1/* /livez /readyz
+	@console_client path / /activate /join /portal.css /portal.js /api/v1/* /livez /readyz
 	handle @console_client {
 		reverse_proxy {$CONSOLE_CLIENT_UPSTREAMS:127.0.0.1:8092} {
 			health_uri /readyz

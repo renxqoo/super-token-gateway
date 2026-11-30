@@ -6,11 +6,13 @@ import {
   withLedgerDb,
   getAsyncTaskFixture,
   insertAsyncTaskFixture,
+  prepareLegacyLedgerFixture,
 } from "./ledger-fixture.ts";
 
 test("refund migration recovers committed receipts and sends unconfirmed video refunds to review", () =>
   withLedgerDb(
     async (db) => {
+      const restoreLegacySchema = await prepareLegacyLedgerFixture(db);
       const { ledger, billingAccount, accountA, channelA, billingPrice, costPrice } =
         await seedFixture(db);
       try {
@@ -92,6 +94,7 @@ test("refund migration recovers committed receipts and sends unconfirmed video r
           reason: "Manual refund",
         });
 
+        await restoreLegacySchema();
         await migrate(db);
         expect(await assertSchemaVersion(db)).toBe(SCHEMA_VERSION);
         expect(await getAsyncTaskFixture(db, committed.taskId)).toMatchObject({

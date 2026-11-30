@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect } from "bun:test";
+import type { ConsoleConfig } from "@gateway/console-api";
 import { createConsoleTestHarness } from "./helpers/console-harness.ts";
 
 export let h: Awaited<ReturnType<typeof createConsoleTestHarness>>;
@@ -21,9 +22,12 @@ export let channelId = "";
 
 export let apiKeyRaw = "";
 
-export function registerFinanceFixture() {
+export function registerFinanceFixture(consoleConfigOverrides?: Partial<ConsoleConfig>) {
   beforeAll(async () => {
-    h = await createConsoleTestHarness({ enableWorker: false });
+    h = await createConsoleTestHarness({
+      enableWorker: false,
+      ...(consoleConfigOverrides ? { consoleConfigOverrides } : {}),
+    });
     const boot = await h.bootstrapAdmin();
     adminAccess = boot.accessToken;
 

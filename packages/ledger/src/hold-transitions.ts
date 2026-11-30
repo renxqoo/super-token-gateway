@@ -28,6 +28,7 @@ import {
 import { createSupplierSwitchQueues } from "./supplier-switch-queues.ts";
 import { createSupplierSwitch } from "./supplier-switch.ts";
 import { lockExactCells } from "./supplier-cell-locks.ts";
+import { returnClosedEnterpriseAllocations } from "./enterprise-allocations.ts";
 
 type HoldRelease = {
   released: boolean;
@@ -167,6 +168,9 @@ export async function releaseHoldInTx(
 
   await flushDirtyWallets(tx, [wallet]);
   await flushDirtyLots(tx, lotsById.values());
+  if ([...lotsById.values()].some((lot) => lot.enterprise_allocation_id !== null)) {
+    await returnClosedEnterpriseAllocations(tx, [wallet.id]);
+  }
   await flushDirtyCells(tx, cells);
   await insertJournalLines(tx, journals);
   await tx`

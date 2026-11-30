@@ -1,0 +1,437 @@
+import { expect, test } from "bun:test";
+import { createLedgerEngine } from "@gateway/ledger";
+import { createWorkerRunner } from "@gateway/worker";
+import type { SQL } from "bun";
+import { seedFixture, withLedgerDb } from "./ledger-fixture.ts";
+
+type Fixture = Awaited<ReturnType<typeof seedFixture>>;
+type Engine = Fixture["ledger"];
+
+async function enterprise(f: Fixture, ledger: Engine) {
+  const id = crypto.randomUUID();
+  const account = await f.catalog.upsertBillingAccount({
+    id,
+    external_ref: `console:org:${id}`,
+    name: "Enterprise property",
+    currency: "PTS",
+    rpm: 100,
+    tpm: 10000,
+    concurrency: 100,
+  });
+  await ledger.enableEnterpriseAllocations(account.id);
+  const member = async () => {
+    const memberId = crypto.randomUUID();
+    const userId = crypto.randomUUID();
+    await ledger.applyEnterpriseMember({
+      billing_account_id: id,
+      member_id: memberId,
+      user_id: userId,
+      active: true,
+    });
+    return { memberId, userId };
+  };
+  const a = await member();
+  const b = await member();
+  const key = (memberId: string) =>
+    f.catalog.upsertApiKey({
+      billing_account_id: id,
+      enterprise_member_id: memberId,
+      verifier: crypto.randomUUID(),
+      prefix: "sku_property",
+      name: "Property key",
+    });
+  const credit = (atoms: number, expiresAt?: string) =>
+    ledger.creditWallet({
+      billing_account_id: id,
+      currency: "PTS",
+      external_ref: crypto.randomUUID(),
+      amount_atoms: String(atoms),
+      kind: expiresAt ? "GRANT" : "CASH",
+      expires_at: expiresAt ?? null,
+    });
+  const grant = async (memberId: string, atoms: number, expiresAt: string | null = null) => {
+    const operationId = crypto.randomUUID();
+    await ledger.allocateEnterpriseFunds({
+      billing_account_id: id,
+      member_id: memberId,
+      actor_id: a.userId,
+      operation_id: operationId,
+      reason: "Property grant",
+      amount_atoms: String(atoms),
+      expires_at: expiresAt,
+    });
+    return operationId;
+  };
+  const revoke = (allocationId: string, actorId = a.userId) =>
+    ledger.revokeEnterpriseAllocation({
+      billing_account_id: id,
+      allocation_id: allocationId,
+      actor_id: actorId,
+      operation_id: crypto.randomUUID(),
+      reason: "Property revoke",
+    });
+  const hold = async (keyId: string, atoms: number) => {
+    const requestId = crypto.randomUUID();
+    const attemptId = crypto.randomUUID();
+    const result = await ledger.acquireHold({
+      request_id: requestId,
+      attempt_id: attemptId,
+      billing_account_id: id,
+      api_key_id: keyId,
+      currency: "PTS",
+      operation: "chat",
+      model: "enterprise-property",
+      idempotency_key: null,
+      fingerprint: "property",
+      customer_atoms: String(atoms),
+      supplier_account_id: f.accountA.id,
+      supplier_channel_id: f.channelA.id,
+      supplier_currency: "USD",
+      supplier_atoms: "100",
+      customer_price_version_id: f.flatBillingPrice.id,
+      supplier_cost_version_id: f.costPrice.id,
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+    });
+    return { requestId, attemptId, result };
+  };
+  return { id, a, b, key, credit, grant, revoke, hold };
+}
+
+const balance = (assignable: number, available: number, reserved: number, spent: number) => ({
+  assignable_atoms: String(assignable),
+  member_available_atoms: String(available),
+  member_reserved_atoms: String(reserved),
+  member_spent_atoms: String(spent),
+});
+
+test.each([9, 10, 11, 17])(
+  "symptom: verified UNKNOWN enterprise usage of %i can strand an authorized ten-atom hold",
+  (actual) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      try {
+        const e = await enterprise(f, f.ledger);
+        await e.credit(30);
+        await e.grant(e.a.memberId, 20);
+        const key = await e.key(e.a.memberId);
+        const { requestId, attemptId, result } = await e.hold(key.id, 10);
+        expect(result).toMatchObject({ ok: true, held_atoms: "10" });
+        const providerRequestId = "provider-" + attemptId;
+        await f.ledger.markUnknown(requestId, new Map([[attemptId, providerRequestId]]));
+        const receipt = {
+          request_id: requestId,
+          attempt_id: attemptId,
+          provider_request_id: providerRequestId,
+          account_id: f.accountA.id,
+          channel_id: f.channelA.id,
+          currency: "USD",
+          evidence_ref: "metering-" + attemptId,
+          actor: "reconciliation-property",
+          verdict: "FINAL" as const,
+          supplier_cost_atoms: "7",
+          customer_usage: { input_tokens: String(actual), output_tokens: "0" },
+        };
+        expect(await f.ledger.submitReconciliationReceipt(receipt)).toMatchObject({
+          status: "accepted",
+        });
+        expect(await f.ledger.processReconciliation(10)).toEqual({ receipts: 1, waivers: 0 });
+        expect(await f.ledger.submitReconciliationReceipt(receipt)).toEqual({
+          status: "replayed",
+          state: "APPLIED",
+        });
+        expect(await f.ledger.processReconciliation(10)).toEqual({ receipts: 0, waivers: 0 });
+        const charged = Math.min(actual, 10);
+        expect(await f.ledger.getEnterpriseBalance(e.id)).toMatchObject(
+          balance(10, 20 - charged, 0, charged),
+        );
+        const overruns = (await f.ledger.listEnterpriseSettlementOverruns(e.id, 10, 0)).items;
+        expect(overruns).toEqual(
+          actual <= 10
+            ? []
+            : [
+                expect.objectContaining({
+                  request_id: requestId,
+                  member_id: e.a.memberId,
+                  authorized_atoms: "10",
+                  actual_atoms: String(actual),
+                  overrun_atoms: String(actual - 10),
+                }),
+              ],
+        );
+        expect(await f.ledger.auditConservation()).toMatchObject({
+          ok: true,
+          open_holds: 0,
+          unknown_holds: 0,
+        });
+      } finally {
+        await f.ledger.drain();
+      }
+    }),
+);
+
+test.each(["permanent", "same-minute"] as const)(
+  "symptom: newer %s allocations consume before an older allocation with the same expiry",
+  (kind) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      const e = await enterprise(f, f.ledger);
+      await e.credit(40);
+      const expiresAt =
+        kind === "permanent"
+          ? null
+          : new Date((Math.floor(Date.now() / 60_000) + 5) * 60_000).toISOString();
+      const old = await e.grant(e.a.memberId, 20, expiresAt);
+      const next = await e.grant(e.a.memberId, 20, expiresAt);
+      await db`UPDATE public.enterprise_allocations SET created_at =
+      CASE WHEN id = ${old} THEN TIMESTAMPTZ '2026-01-01 00:00:00.000001Z'
+        ELSE TIMESTAMPTZ '2026-01-01 00:00:00.000002Z' END
+      WHERE id IN (${old}, ${next})`;
+      await db`UPDATE public.wallet_lots SET id =
+      CASE WHEN enterprise_allocation_id = ${old} THEN 'ffffff00-0000-4000-8000-000000000001'::uuid
+        ELSE '11111100-0000-4000-8000-000000000001'::uuid END
+      WHERE enterprise_allocation_id IN (${old}, ${next})`;
+      const key = await e.key(e.a.memberId);
+      const hold = await e.hold(key.id, 13);
+      expect(hold.result.ok).toBe(true);
+      const allocations = await f.ledger.getEnterpriseAllocations({
+        billing_account_id: e.id,
+        limit: 10,
+        offset: 0,
+      });
+      const slices = new Map(
+        allocations.items.map((item: { id: string; reserved_atoms: string }) => [
+          item.id,
+          item.reserved_atoms,
+        ]),
+      );
+      expect(slices.size).toBe(2);
+      expect([slices.get(old), slices.get(next)]).toEqual(["13", "0"]);
+      await f.ledger.releaseHold(hold.requestId);
+      await f.ledger.drain();
+    }),
+);
+
+function expireAllocation(db: SQL, id: string) {
+  return db`UPDATE public.enterprise_allocations SET expires_at = date_trunc('minute', statement_timestamp()) WHERE id = ${id}`;
+}
+
+test("symptom: an existing legacy Key can be reattributed to a member at cutover", () =>
+  withLedgerDb(async (db) => {
+    const f = await seedFixture(db);
+    const externalId = crypto.randomUUID();
+    const account = await f.catalog.upsertBillingAccount({
+      external_ref: `console:org:${externalId}`,
+      name: "Legacy company",
+      currency: "PTS",
+      rpm: 100,
+      tpm: 1000,
+      concurrency: 10,
+    });
+    const key = {
+      id: crypto.randomUUID(),
+      billing_account_id: account.id,
+      verifier: crypto.randomUUID(),
+      prefix: "sk_legacy",
+      name: "Original Key",
+      enabled: false,
+    };
+    await f.catalog.upsertApiKey(key);
+    await f.ledger.enableEnterpriseAllocations(account.id);
+    const member = crypto.randomUUID();
+    await f.ledger.applyEnterpriseMember({
+      billing_account_id: account.id,
+      member_id: member,
+      user_id: crypto.randomUUID(),
+      active: true,
+    });
+    await expect(
+      f.catalog.upsertApiKey({ ...key, enterprise_member_id: member }),
+    ).rejects.toMatchObject({
+      code: "api_key_scope_conflict",
+    });
+    expect(await f.catalog.upsertApiKey({ ...key, name: "Retained history" })).toMatchObject({
+      id: key.id,
+    });
+    const replacement = {
+      ...key,
+      id: crypto.randomUUID(),
+      verifier: crypto.randomUUID(),
+      enabled: true,
+      enterprise_member_id: member,
+    };
+    expect(await f.catalog.upsertApiKey(replacement)).toMatchObject({ id: replacement.id });
+    await f.ledger.drain();
+  }));
+
+test("property: member cash routes to the same source across holds, capped settlement, refunds and closure (seed 61037)", () =>
+  withLedgerDb(async (db) => {
+    const f = await seedFixture(db);
+    const ledger = createLedgerEngine(db, { enableLeases: true, batchWindowMs: 1 });
+    let random = 61_037;
+    const sample = (size: number) => {
+      random = (Math.imul(random, 1664525) + 1013904223) >>> 0;
+      return random % size;
+    };
+    try {
+      for (let round = 0; round < 16; round++) {
+        const e = await enterprise(f, ledger);
+        const initial = [12 + sample(23), 15 + sample(27)];
+        for (const value of initial) await e.credit(value);
+        const starting = await ledger.getWalletWithLots(e.id, "PTS");
+        const total = initial[0]! + initial[1]!;
+        const b = 1 + sample(4);
+        const a = total - b - (1 + sample(5));
+        const grantA = await e.grant(e.a.memberId, a);
+        const grantB = await e.grant(e.b.memberId, b);
+        const [keyA, keyA2, keyB] = await Promise.all([
+          e.key(e.a.memberId),
+          e.key(e.a.memberId),
+          e.key(e.b.memberId),
+        ]);
+        const read = () => ledger.getEnterpriseBalance(e.id);
+        expect(await read()).toMatchObject(balance(total - a - b, a + b, 0, 0));
+        const prepared = await Promise.all([e.hold(keyA.id, a), e.hold(keyA2.id, a)]);
+        const accepted = prepared.find(({ result }) => result.ok)!;
+        expect(prepared.filter(({ result }) => result.ok)).toHaveLength(1);
+        expect((await e.hold(keyB.id, b + 1)).result).toMatchObject({
+          ok: false,
+          code: "member_allocation_insufficient",
+        });
+        expect(await read()).toMatchObject(balance(total - a - b, b, a, 0));
+        const close = async () => {
+          if (round % 3 === 0) await expireAllocation(db, grantA);
+          else if (round % 3 === 1) await e.revoke(grantA);
+          else
+            await ledger.applyEnterpriseMember({
+              billing_account_id: e.id,
+              member_id: e.a.memberId,
+              user_id: e.a.userId,
+              active: false,
+              source_revision: 2,
+            });
+        };
+        const closedBefore = round % 2 === 0;
+        if (closedBefore) await close();
+        const actual = round % 4 < 2 ? a + 2 + sample(5) : a - (1 + sample(5));
+        const charged = Math.min(a, actual);
+        const input = {
+          request_id: accepted.requestId,
+          selected_attempt_id: accepted.attemptId,
+          channel_id: f.channelA.id,
+          billing_price_id: f.flatBillingPrice.id,
+          cost_version_id: f.costPrice.id,
+          usage: { input_tokens: String(actual), output_tokens: "0" },
+          billing_pricing: { currency: "PTS", rates: f.flatBillingPrice.rates },
+          billing_basis: "PROVIDER_USAGE" as const,
+          supplier_pricing: { currency: "USD", rates: f.costPrice.rates },
+          supplier_currency: "USD",
+        };
+        const settled = await ledger.commitTerminal(input);
+        expect(settled).toMatchObject({
+          ok: true,
+          customer_atoms: String(charged),
+          debt_atoms: "0",
+        });
+        if (!settled.ok) throw new Error(settled.message);
+        expect(await ledger.commitTerminal(input)).toMatchObject({
+          charge_id: settled.charge_id,
+          replayed: true,
+        });
+        const unused = a - charged;
+        expect(await read()).toMatchObject(
+          balance(
+            total - a - b + (closedBefore ? unused : 0),
+            b + (closedBefore ? 0 : unused),
+            0,
+            charged,
+          ),
+        );
+        const part = 1 + sample(charged - 1);
+        const refund = async (amount: number) => {
+          const request = {
+            charge_id: settled.charge_id,
+            external_ref: crypto.randomUUID(),
+            amount_atoms: String(amount),
+            reason: "Property refund",
+          };
+          const receipt = await ledger.refundCharge(request);
+          expect(receipt.refunded_atoms).toBe(String(amount));
+          expect(await ledger.refundCharge(request)).toMatchObject({
+            operation_id: receipt.operation_id,
+            replayed: true,
+          });
+        };
+        await refund(part);
+        expect(await read()).toMatchObject(
+          balance(
+            total - a - b + (closedBefore ? unused + part : 0),
+            b + (closedBefore ? 0 : unused + part),
+            0,
+            charged - part,
+          ),
+        );
+        if (!closedBefore) await close();
+        await refund(charged - part);
+        expect(await read()).toMatchObject(balance(total - b, b, 0, 0));
+        await e.revoke(grantB, e.b.userId);
+        const restored = await ledger.getWalletWithLots(e.id, "PTS");
+        expect(
+          restored?.lots.filter((lot) => starting?.lots.some((original) => original.id === lot.id)),
+        ).toEqual(starting?.lots);
+        expect(await read()).toMatchObject(balance(total, 0, 0, 0));
+      }
+      expect(await ledger.auditConservation()).toMatchObject({
+        ok: true,
+        open_holds: 0,
+        unknown_holds: 0,
+      });
+    } finally {
+      await ledger.drain();
+      await f.ledger.drain();
+    }
+  }));
+
+test.each(["debit", "scheduled-worker"] as const)(
+  "symptom: unswept expired enterprise cash cannot be accessed by %s",
+  (path) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      const e = await enterprise(f, f.ledger);
+      const funded = await e.credit(37);
+      const grant = await e.grant(e.a.memberId, 37);
+      await expireAllocation(db, grant);
+      expect(await f.ledger.getEnterpriseBalance(e.id)).toMatchObject(balance(37, 0, 0, 0));
+      if (path === "debit") {
+        const request = {
+          billing_account_id: e.id,
+          currency: "PTS",
+          external_ref: "expired-debit",
+          delta_atoms: "-37",
+          reason: "Expire then debit",
+        };
+        const adjustment = await f.ledger.adjustWallet(request);
+        expect(adjustment).toMatchObject({ funded_atoms: "37", available_atoms: "0" });
+        expect(await f.ledger.adjustWallet(request)).toMatchObject({
+          funded_atoms: "37",
+          replayed: true,
+        });
+      } else {
+        const worker = createWorkerRunner({ db, maintenanceIntervalMs: 20 });
+        const restored = async () => {
+          const wallet = await f.ledger.getWalletWithLots(e.id, "PTS");
+          return wallet?.lots.find((lot) => lot.id === funded.lot_id)?.available_atoms;
+        };
+        await worker.start();
+        try {
+          const end = performance.now() + 3000;
+          while ((await restored()) !== "37" && performance.now() < end) await Bun.sleep(10);
+          expect(await restored()).toBe("37");
+        } finally {
+          await worker.stop();
+        }
+        expect(await f.ledger.sweepClosedEnterpriseAllocations()).toBe(0);
+      }
+      expect(await f.ledger.auditConservation()).toMatchObject({ ok: true });
+      await f.ledger.drain();
+    }),
+);

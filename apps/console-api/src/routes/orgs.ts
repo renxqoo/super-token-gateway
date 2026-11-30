@@ -2,6 +2,8 @@ import { Hono } from "hono";
 import { and, asc, desc, eq, getTableColumns, sql } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
+import { syncEnterpriseMember } from "../enterprise-members.ts";
+import { cancelInvitationMail, queueInvitationMail, requireMail } from "../mail.ts";
 import {
   defaultBillingAccountId,
   generateOpaqueToken,
@@ -16,11 +18,11 @@ import {
   orgMembers,
   billingAccounts,
   users,
+  createConsoleDrizzle,
   type ConsoleDrizzle,
   type OrgRole,
 } from "../db/schema.ts";
 import {
-  currencySchema,
   nonNegativeAtomsSchema,
   parseJsonBody,
   parseLimitOffset,
@@ -31,22 +33,15 @@ import {
   type ConsoleEnv,
 } from "./shared.ts";
 
-const createOrgSchema = z
-  .object({
-    name: z.string().trim().min(1).max(120),
-    billing_currency: currencySchema.default("USD"),
-    slug: z
-      .string()
-      .trim()
-      .regex(/^[a-z0-9][a-z0-9-]{2,63}$/),
-  })
-  .strict();
-
 const updateOrgSchema = z
   .object({
     name: z.string().trim().min(1).max(120).optional(),
   })
   .strict();
+
+function inviteDetails(name: string, role: string) {
+  return `Enterprise: ${name.replace(/\s+/gu, " ").replace(/\p{Cc}/gu, "")}\nRole: ${role}`;
+}
 
 const inviteMemberSchema = z
   .object({
@@ -71,20 +66,35 @@ const updateBillingAccountSchema = z
 
 type Tx = Parameters<Parameters<ConsoleDrizzle["transaction"]>[0]>[0];
 
-async function lockManagedMember(tx: Tx, orgId: string, callerId: string, targetUserId: string) {
-  const members = await tx
+async function otherActiveOwners(tx: Tx, orgId: string, targetUserId: string) {
+  return tx
+    .select({ userId: orgMembers.userId })
+    .from(orgMembers)
+    .innerJoin(users, eq(users.id, orgMembers.userId))
+    .where(
+      and(
+        eq(orgMembers.orgId, orgId),
+        eq(orgMembers.role, "OWNER"),
+        eq(users.status, "ACTIVE"),
+        eq(users.isPlatformAdmin, false),
+        eq(orgMembers.enterpriseRemovalPending, false),
+        sql`${orgMembers.userId} <> ${targetUserId}`,
+        sql`(${orgMembers.enterpriseSynced} OR NOT EXISTS (
+        SELECT 1 FROM public.billing_accounts WHERE org_id = ${orgId} AND enterprise_managed
+      ))`,
+      ),
+    );
+}
+
+async function lockManagedMember(tx: Tx, orgId: string, callerId: string, memberId: string) {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(88421001)`);
+  const org = await requireOrgMember(tx, callerId, orgId, ["OWNER", "ADMIN"]);
+  const [target] = await tx
     .select()
     .from(orgMembers)
-    .where(eq(orgMembers.orgId, orgId))
+    .where(and(eq(orgMembers.orgId, orgId), eq(orgMembers.scopeId, memberId)))
     .for("update");
-  const caller = members.find((m) => m.userId === callerId);
-  if (!caller) throw new GatewayError(404, "not_found", "Organization not found");
-  if (caller.role !== "OWNER" && caller.role !== "ADMIN") {
-    throw new GatewayError(403, "forbidden", "Insufficient organization role");
-  }
-  const target = members.find((m) => m.userId === targetUserId);
-  if (!target) throw new GatewayError(404, "not_found", "Member not found");
-  return { members, caller, target };
+  return { org, target };
 }
 
 export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
@@ -111,64 +121,19 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
       })
       .from(orgMembers)
       .innerJoin(organizations, eq(organizations.id, orgMembers.orgId))
-      .where(eq(orgMembers.userId, user.id))
+      .where(
+        and(
+          eq(orgMembers.userId, user.id),
+          sql`(
+        NOT EXISTS (SELECT 1 FROM public.billing_accounts WHERE org_id = ${orgMembers.orgId} AND enterprise_managed)
+        OR (${orgMembers.enterpriseSynced} AND NOT ${orgMembers.enterpriseRemovalPending})
+      )`,
+        ),
+      )
       .orderBy(desc(organizations.createdAt))
       .limit(limit)
       .offset(offset);
     return c.json({ items: rows, limit, offset });
-  });
-
-  app.post("/orgs", async (c) => {
-    const user = c.get("user");
-    const body = await parseJsonBody(c, createOrgSchema);
-    const orgId = crypto.randomUUID();
-    const billingAccountId = crypto.randomUUID();
-
-    await deps.orm.transaction(async (tx) => {
-      await tx.insert(organizations).values({
-        id: orgId,
-        slug: body.slug,
-        name: body.name,
-        kind: "ENTERPRISE",
-        ownerUserId: user.id,
-        status: "ACTIVE",
-      });
-      await tx.insert(orgMembers).values({
-        orgId,
-        userId: user.id,
-        role: "OWNER",
-      });
-      await tx.insert(billingAccounts).values({
-        id: billingAccountId,
-        orgId,
-        gatewayBillingAccountId: billingAccountId,
-        name: body.name,
-        currency: body.billing_currency,
-        gatewaySynced: false,
-        syncStatus: "PENDING",
-      });
-    });
-
-    await recordAuditLog(deps.orm, {
-      actor: user,
-      orgId,
-      action: "org.create",
-      targetType: "organization",
-      targetId: orgId,
-      metadata: { slug: body.slug, kind: "ENTERPRISE" },
-    });
-
-    return c.json(
-      {
-        id: orgId,
-        slug: body.slug,
-        name: body.name,
-        kind: "ENTERPRISE",
-        role: "OWNER",
-        default_billing_account_id: billingAccountId,
-      },
-      201,
-    );
   });
 
   app.get("/orgs/:orgId", async (c) => {
@@ -213,14 +178,18 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
   app.get("/orgs/:orgId/members", async (c) => {
     const user = c.get("user");
     const orgId = parseUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.orm, user.id, orgId);
+    const membership = await requireOrgMember(deps.orm, user.id, orgId);
     const rows = await deps.orm
       .select({
         user_id: users.id,
+        member_id: orgMembers.scopeId,
         email: users.email,
         display_name: users.displayName,
         role: orgMembers.role,
         joined_at: orgMembers.createdAt,
+        membership_active: sql<boolean>`${users.status} = 'ACTIVE' AND NOT ${users.isPlatformAdmin} AND (
+          ${!membership.enterpriseManaged} OR (${orgMembers.enterpriseSynced} AND NOT ${orgMembers.enterpriseRemovalPending})
+        )`,
       })
       .from(orgMembers)
       .innerJoin(users, eq(users.id, orgMembers.userId))
@@ -238,7 +207,14 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
         org_id: orgInvitations.orgId,
         email: orgInvitations.email,
         role: orgInvitations.role,
-        status: orgInvitations.status,
+        status: sql<string>`CASE WHEN ${orgInvitations.status} = 'PENDING' AND ${orgInvitations.expiresAt} <= clock_timestamp()
+          THEN 'EXPIRED' ELSE ${orgInvitations.status} END`,
+        delivery_status: sql<string | null>`(
+          SELECT CASE WHEN j.sent_at IS NOT NULL THEN 'SENT' WHEN j.ciphertext IS NOT NULL
+            THEN 'PENDING' ELSE 'FAILED' END
+          FROM public.console_mail_jobs j WHERE j.kind = 'MEMBER_INVITATION' AND j.resource_id = ${orgInvitations.id}
+          ORDER BY j.created_at DESC LIMIT 1
+        )`,
         expires_at: orgInvitations.expiresAt,
         created_at: orgInvitations.createdAt,
       })
@@ -251,10 +227,11 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
   app.post("/orgs/:orgId/invitations", async (c) => {
     const user = c.get("user");
     const orgId = parseUuid(c.req.param("orgId"), "orgId");
-    const { role: callerRole, orgKind } = await requireOrgMember(deps.orm, user.id, orgId, [
-      "OWNER",
-      "ADMIN",
-    ]);
+    const {
+      role: callerRole,
+      orgKind,
+      enterpriseManaged,
+    } = await requireOrgMember(deps.orm, user.id, orgId, ["OWNER", "ADMIN"]);
     if (orgKind !== "ENTERPRISE") {
       throw new GatewayError(
         400,
@@ -264,8 +241,11 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
     }
     const body = await parseJsonBody(c, inviteMemberSchema);
     const email = body.email.trim().toLowerCase();
-    if (callerRole === "ADMIN" && body.role === "ADMIN") {
-      throw new GatewayError(403, "forbidden", "Only organization OWNER can invite ADMIN members");
+    if (
+      callerRole === "ADMIN" &&
+      (body.role === "ADMIN" || (enterpriseManaged && body.role === "FINANCE"))
+    ) {
+      throw new GatewayError(403, "forbidden", "Only an OWNER can invite members to this role");
     }
     const existingMember = await deps.orm
       .select({ userId: orgMembers.userId })
@@ -282,8 +262,9 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
     }
     const rawToken = generateOpaqueToken("stg_inv_");
     const inviteId = crypto.randomUUID();
-    const expiresAt = new Date(Date.now() + 7 * 24 * 3_600_000);
-    await deps.orm.transaction(async (tx) => {
+    const mail = enterpriseManaged ? requireMail(deps.config) : undefined;
+    const expiresAt = await deps.db.begin(async (connection) => {
+      const tx = createConsoleDrizzle(connection);
       await tx
         .update(orgInvitations)
         .set({ status: "EXPIRED" })
@@ -295,24 +276,44 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
             sql`${orgInvitations.expiresAt} <= now()`,
           ),
         );
-      await tx.insert(orgInvitations).values({
-        id: inviteId,
+      const [invitation] = await tx
+        .insert(orgInvitations)
+        .values({
+          id: inviteId,
+          orgId,
+          email,
+          role: body.role,
+          tokenHash: sha256Hex(rawToken),
+          invitedBy: user.id,
+          status: "PENDING",
+          expiresAt: sql`clock_timestamp() + interval '7 days'`,
+        })
+        .returning({ expiresAt: orgInvitations.expiresAt });
+      const expiresAt = invitation!.expiresAt;
+      if (mail) {
+        const [organization] = await tx
+          .select({ name: organizations.name })
+          .from(organizations)
+          .where(eq(organizations.id, orgId));
+        await queueInvitationMail(connection, mail, {
+          kind: "MEMBER_INVITATION",
+          id: inviteId,
+          email,
+          expiresAt,
+          token: rawToken,
+          details: inviteDetails(organization?.name ?? "", body.role),
+          enterpriseId: orgId,
+        });
+      }
+      await recordAuditLog(tx, {
+        actor: user,
         orgId,
-        email,
-        role: body.role,
-        tokenHash: sha256Hex(rawToken),
-        invitedBy: user.id,
-        status: "PENDING",
-        expiresAt,
+        action: "org.invite",
+        targetType: "invitation",
+        targetId: inviteId,
+        metadata: { email, role: body.role },
       });
-    });
-    await recordAuditLog(deps.orm, {
-      actor: user,
-      orgId,
-      action: "org.invite",
-      targetType: "invitation",
-      targetId: inviteId,
-      metadata: { email, role: body.role },
+      return expiresAt;
     });
     return c.json(
       {
@@ -320,7 +321,7 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
         org_id: orgId,
         email,
         role: body.role,
-        token: rawToken,
+        ...(mail ? { delivery_status: "PENDING" } : { token: rawToken }),
         expires_at: expiresAt.toISOString(),
       },
       201,
@@ -332,28 +333,77 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
     const orgId = parseUuid(c.req.param("orgId"), "orgId");
     const invitationId = parseUuid(c.req.param("invitationId"), "invitationId");
     await requireOrgMember(deps.orm, user.id, orgId, ["OWNER", "ADMIN"]);
-    const updated = await deps.orm
-      .update(orgInvitations)
-      .set({ status: "REVOKED" })
-      .where(
-        and(
-          eq(orgInvitations.id, invitationId),
-          eq(orgInvitations.orgId, orgId),
-          eq(orgInvitations.status, "PENDING"),
-        ),
-      )
-      .returning({ id: orgInvitations.id });
-    if (updated.length === 0) {
-      throw new GatewayError(404, "not_found", "Pending invitation not found");
-    }
-    await recordAuditLog(deps.orm, {
-      actor: user,
-      orgId,
-      action: "org.invitation_revoke",
-      targetType: "invitation",
-      targetId: invitationId,
+    await deps.db.begin(async (tx) => {
+      const [updated] = await tx`
+        UPDATE public.org_invitations SET status = 'REVOKED'
+        WHERE id = ${invitationId} AND org_id = ${orgId} AND status = 'PENDING' RETURNING id
+      `;
+      if (!updated) throw new GatewayError(404, "not_found", "Pending invitation not found");
+      await cancelInvitationMail(tx, invitationId, "MEMBER_INVITATION");
+      await recordAuditLog(createConsoleDrizzle(tx), {
+        actor: user,
+        orgId,
+        action: "org.invitation_revoke",
+        targetType: "invitation",
+        targetId: invitationId,
+      });
     });
     return c.json({ ok: true, id: invitationId });
+  });
+
+  app.post("/orgs/:orgId/invitations/:invitationId/resend", async (c) => {
+    const actor = c.get("user");
+    const orgId = parseUuid(c.req.param("orgId"), "orgId");
+    const id = parseUuid(c.req.param("invitationId"), "invitationId");
+    const { role, enterpriseManaged } = await requireOrgMember(deps.orm, actor.id, orgId, [
+      "OWNER",
+      "ADMIN",
+    ]);
+    const mail = requireMail(deps.config);
+    const token = generateOpaqueToken("stg_inv_");
+    const result = await deps.db.begin(async (tx) => {
+      const [invitation] = await tx<
+        { email: string; role: string; expires_at: Date; name: string }[]
+      >`
+        UPDATE public.org_invitations AS i SET status = 'PENDING', token_hash = ${sha256Hex(token)},
+          expires_at = clock_timestamp() + interval '7 days'
+        FROM public.organizations o
+        WHERE i.id = ${id} AND i.org_id = ${orgId} AND o.id = i.org_id
+          AND i.status IN ('PENDING', 'EXPIRED')
+          AND (${role} = 'OWNER' OR (i.role <> 'ADMIN' AND (NOT ${enterpriseManaged} OR i.role <> 'FINANCE')))
+          AND NOT EXISTS (
+            SELECT 1 FROM public.org_members m JOIN public.users u ON u.id = m.user_id
+            WHERE m.org_id = i.org_id AND u.email = i.email
+          )
+        RETURNING i.email, i.role, i.expires_at, o.name
+      `;
+      if (!invitation) throw new GatewayError(404, "not_found", "Pending invitation not found");
+      await cancelInvitationMail(tx, id, "MEMBER_INVITATION");
+      await queueInvitationMail(tx, mail, {
+        kind: "MEMBER_INVITATION",
+        id,
+        email: invitation.email,
+        expiresAt: invitation.expires_at,
+        token,
+        details: inviteDetails(invitation.name, invitation.role),
+        enterpriseId: orgId,
+      });
+      await recordAuditLog(createConsoleDrizzle(tx), {
+        actor,
+        orgId,
+        action: "org.invitation_resend",
+        targetType: "invitation",
+        targetId: id,
+      });
+      return invitation;
+    });
+    return c.json({
+      id,
+      email: result.email,
+      role: result.role,
+      expires_at: result.expires_at,
+      delivery_status: "PENDING",
+    });
   });
 
   app.post("/invitations/:token/accept", async (c) => {
@@ -362,20 +412,14 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
     const hash = sha256Hex(rawToken);
 
     const outcome = await deps.orm.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(88421001)`);
       const [inv] = await tx
         .select()
         .from(orgInvitations)
         .where(eq(orgInvitations.tokenHash, hash))
         .for("update");
-      if (!inv || inv.status !== "PENDING") {
+      if (!inv || (inv.status !== "PENDING" && !inv.acceptedScopeId)) {
         throw new GatewayError(404, "not_found", "Invitation not found or already used");
-      }
-      if (inv.expiresAt.getTime() <= Date.now()) {
-        await tx
-          .update(orgInvitations)
-          .set({ status: "EXPIRED" })
-          .where(eq(orgInvitations.id, inv.id));
-        return { expired: true as const };
       }
       if (inv.email.toLowerCase() !== user.email.toLowerCase()) {
         throw new GatewayError(
@@ -384,10 +428,33 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
           "Invitation email does not match authenticated user",
         );
       }
+      if (inv.acceptedScopeId) {
+        return {
+          expired: false as const,
+          orgId: inv.orgId,
+          role: inv.role,
+          scopeId: inv.acceptedScopeId,
+          managed: true,
+          replayed: true,
+        };
+      }
+      const [expiration] = await tx.execute(sql`
+        SELECT expires_at <= clock_timestamp() AS expired FROM public.org_invitations WHERE id = ${inv.id}
+      `);
+      if (expiration?.expired) {
+        await tx
+          .update(orgInvitations)
+          .set({ status: "EXPIRED" })
+          .where(eq(orgInvitations.id, inv.id));
+        return { expired: true as const };
+      }
       const [org] = await tx
         .select({
           status: organizations.status,
           inferenceReady: sql<boolean>`${organizations.inferenceRevision} = ${organizations.inferenceSyncedRevision}`,
+          enterpriseManaged: sql<boolean>`EXISTS (
+            SELECT 1 FROM public.billing_accounts WHERE org_id = ${inv.orgId} AND enterprise_managed
+          )`,
         })
         .from(organizations)
         .where(eq(organizations.id, inv.orgId))
@@ -403,54 +470,99 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
       if (existing.length > 0) {
         throw new GatewayError(409, "already_member", "Already a member of this organization");
       }
-      await tx.insert(orgMembers).values({
-        orgId: inv.orgId,
-        userId: user.id,
-        role: inv.role,
-      });
+      const [member] = await tx
+        .insert(orgMembers)
+        .values({
+          orgId: inv.orgId,
+          userId: user.id,
+          role: inv.role,
+        })
+        .returning({ scopeId: orgMembers.scopeId });
       await tx
         .update(orgInvitations)
-        .set({ status: "ACCEPTED" })
+        .set({
+          status: "ACCEPTED",
+          acceptedScopeId: org.enterpriseManaged ? member!.scopeId : null,
+        })
         .where(eq(orgInvitations.id, inv.id));
-      return { expired: false as const, orgId: inv.orgId, role: inv.role };
+      return {
+        expired: false as const,
+        orgId: inv.orgId,
+        role: inv.role,
+        scopeId: member!.scopeId,
+        managed: org.enterpriseManaged,
+        replayed: false,
+      };
     });
 
     if (outcome.expired) {
       throw new GatewayError(410, "invitation_expired", "Invitation has expired");
     }
 
-    await recordAuditLog(deps.orm, {
-      actor: user,
-      orgId: outcome.orgId,
-      action: "org.invitation_accept",
-      targetType: "organization",
-      targetId: outcome.orgId,
-      metadata: { role: outcome.role },
-    });
-    return c.json({ ok: true, org_id: outcome.orgId, role: outcome.role });
+    if (!outcome.replayed) {
+      await recordAuditLog(deps.orm, {
+        actor: user,
+        orgId: outcome.orgId,
+        action: "org.invitation_accept",
+        targetType: "organization",
+        targetId: outcome.orgId,
+        metadata: { role: outcome.role },
+      });
+    }
+    let status;
+    if (outcome.managed) {
+      const readStatus = async () => {
+        const [member] = await deps.orm
+          .select()
+          .from(orgMembers)
+          .where(and(eq(orgMembers.scopeId, outcome.scopeId), eq(orgMembers.userId, user.id)));
+        if (!member) return "REMOVED";
+        if (member.enterpriseRemovalPending) return "REMOVING";
+        return member.enterpriseSynced ? "ACTIVE" : "SYNCING";
+      };
+      status = await readStatus();
+      if (status === "SYNCING") {
+        await syncEnterpriseMember(deps, outcome.scopeId).catch(() => false);
+        status = await readStatus();
+      }
+    }
+    return c.json(
+      {
+        ok: true,
+        org_id: outcome.orgId,
+        role: outcome.role,
+        member_id: outcome.scopeId,
+        ...(status ? { status } : {}),
+      },
+      status === "SYNCING" || status === "REMOVING" ? 202 : 200,
+    );
   });
 
-  app.patch("/orgs/:orgId/members/:userId", async (c) => {
+  app.patch("/orgs/:orgId/members/:memberId", async (c) => {
     const user = c.get("user");
     const orgId = parseUuid(c.req.param("orgId"), "orgId");
-    const targetUserId = parseUuid(c.req.param("userId"), "userId");
-    await requireOrgMember(deps.orm, user.id, orgId, ["OWNER", "ADMIN"]);
+    const memberId = parseUuid(c.req.param("memberId"), "memberId");
     const body = await parseJsonBody(c, updateMemberRoleSchema);
 
-    const prevRole = await deps.orm.transaction(async (tx) => {
-      const { members, caller, target } = await lockManagedMember(tx, orgId, user.id, targetUserId);
+    const { prevRole, targetUserId } = await deps.orm.transaction(async (tx) => {
+      const { org, target } = await lockManagedMember(tx, orgId, user.id, memberId);
+      if (!target) throw new GatewayError(404, "not_found", "Member not found");
+      const targetUserId = target.userId;
+      if (target.enterpriseRemovalPending)
+        throw new GatewayError(409, "member_not_active", "Membership is being removed");
 
       if (
-        caller.role !== "OWNER" &&
+        org.role !== "OWNER" &&
         (target.role === "OWNER" ||
           target.role === "ADMIN" ||
           body.role === "OWNER" ||
-          body.role === "ADMIN")
+          body.role === "ADMIN" ||
+          (org.enterpriseManaged && (body.role === "FINANCE" || target.role === "FINANCE")))
       ) {
-        throw new GatewayError(403, "forbidden", "Only OWNER can manage OWNER or ADMIN roles");
+        throw new GatewayError(403, "forbidden", "Only an OWNER can manage this role");
       }
       if (target.role === "OWNER" && body.role !== "OWNER") {
-        const otherOwners = members.filter((m) => m.role === "OWNER" && m.userId !== targetUserId);
+        const otherOwners = await otherActiveOwners(tx, orgId, targetUserId);
         if (otherOwners.length === 0) {
           throw new GatewayError(400, "last_owner", "Organization must retain at least one OWNER");
         }
@@ -463,7 +575,7 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
         .update(orgMembers)
         .set({ role: body.role as OrgRole })
         .where(and(eq(orgMembers.orgId, orgId), eq(orgMembers.userId, targetUserId)));
-      return target.role;
+      return { prevRole: target.role, targetUserId };
     });
 
     await recordAuditLog(deps.orm, {
@@ -474,22 +586,37 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
       targetId: targetUserId,
       metadata: { from: prevRole, to: body.role },
     });
-    return c.json({ org_id: orgId, user_id: targetUserId, role: body.role });
+    return c.json({ org_id: orgId, member_id: memberId, user_id: targetUserId, role: body.role });
   });
 
-  app.delete("/orgs/:orgId/members/:userId", async (c) => {
+  app.delete("/orgs/:orgId/members/:memberId", async (c) => {
     const user = c.get("user");
     const orgId = parseUuid(c.req.param("orgId"), "orgId");
-    const targetUserId = parseUuid(c.req.param("userId"), "userId");
-    await requireOrgMember(deps.orm, user.id, orgId, ["OWNER", "ADMIN"]);
-
-    await deps.orm.transaction(async (tx) => {
-      const { members, caller, target } = await lockManagedMember(tx, orgId, user.id, targetUserId);
-      if (caller.role !== "OWNER" && (target.role === "OWNER" || target.role === "ADMIN")) {
-        throw new GatewayError(403, "forbidden", "Only OWNER can remove OWNER or ADMIN members");
+    const memberId = parseUuid(c.req.param("memberId"), "memberId");
+    const membership = await deps.orm.transaction(async (tx) => {
+      const { org, target } = await lockManagedMember(tx, orgId, user.id, memberId);
+      if (!target) {
+        const [historical] = await tx.execute(sql`
+          SELECT 1 FROM public.enterprise_membership_history WHERE org_id = ${orgId} AND id = ${memberId}
+        `);
+        if (historical) return null;
+        throw new GatewayError(404, "not_found", "Member not found");
+      }
+      const targetUserId = target.userId;
+      if (
+        org.role !== "OWNER" &&
+        (target.role === "OWNER" ||
+          target.role === "ADMIN" ||
+          (org.enterpriseManaged && target.role === "FINANCE"))
+      ) {
+        throw new GatewayError(
+          403,
+          "forbidden",
+          "Only an OWNER can remove a member with this role",
+        );
       }
       if (target.role === "OWNER") {
-        const otherOwners = members.filter((m) => m.role === "OWNER" && m.userId !== targetUserId);
+        const otherOwners = await otherActiveOwners(tx, orgId, targetUserId);
         if (otherOwners.length === 0) {
           throw new GatewayError(400, "last_owner", "Cannot remove the last OWNER");
         }
@@ -498,19 +625,38 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
           .set({ ownerUserId: otherOwners[0]!.userId, updatedAt: sql`now()` })
           .where(and(eq(organizations.id, orgId), eq(organizations.ownerUserId, targetUserId)));
       }
-      await tx
-        .delete(orgMembers)
-        .where(and(eq(orgMembers.orgId, orgId), eq(orgMembers.userId, targetUserId)));
+      if (org.enterpriseManaged) {
+        await tx
+          .update(orgMembers)
+          .set({
+            enterpriseRemovalPending: true,
+            enterpriseSyncRetryAt: null,
+            enterpriseRevision: target.enterpriseRemovalPending
+              ? target.enterpriseRevision
+              : sql`${orgMembers.enterpriseRevision} + 1`,
+          })
+          .where(eq(orgMembers.scopeId, target.scopeId));
+      } else {
+        await tx.delete(orgMembers).where(eq(orgMembers.scopeId, target.scopeId));
+      }
+      return { ...target, managed: org.enterpriseManaged };
     });
 
+    if (!membership) return c.json({ ok: true, member_id: memberId, status: "REMOVED" });
     await recordAuditLog(deps.orm, {
       actor: user,
       orgId,
       action: "org.member_remove",
       targetType: "org_member",
-      targetId: targetUserId,
+      targetId: membership.userId,
     });
-    return c.json({ ok: true });
+    const complete =
+      !membership.managed ||
+      (await syncEnterpriseMember(deps, membership.scopeId).catch(() => false));
+    return c.json(
+      { ok: true, member_id: memberId, status: complete ? "REMOVED" : "REMOVING" },
+      complete ? 200 : 202,
+    );
   });
 
   app.get("/orgs/:orgId/billing-accounts", async (c) => {

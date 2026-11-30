@@ -2,8 +2,10 @@ import {
   type AnyPgColumn,
   bigint,
   boolean,
+  check,
   customType,
   doublePrecision,
+  foreignKey,
   index,
   integer,
   numeric,
@@ -13,6 +15,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
@@ -115,6 +118,34 @@ export const consoleOrganizationAdmission = pgTable("console_organization_admiss
   sourceRevision: integer("source_revision").notNull(),
 });
 
+export const enterpriseAccounts = pgTable("enterprise_accounts", {
+  billingAccountId: uuid("billing_account_id")
+    .primaryKey()
+    .references(() => billingAccounts.id),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+});
+
+export const enterpriseMembers = pgTable(
+  "enterprise_members",
+  {
+    id: uuid("id").primaryKey(),
+    billingAccountId: uuid("billing_account_id")
+      .notNull()
+      .references(() => enterpriseAccounts.billingAccountId),
+    userId: uuid("user_id").notNull(),
+    suspended: boolean("suspended").notNull().default(false),
+    sourceRevision: integer("source_revision").notNull().default(1),
+    revokedAt: timestamp("revoked_at", { withTimezone: true, mode: "string" }),
+  },
+  (t) => [
+    unique().on(t.billingAccountId, t.id),
+    check("enterprise_members_source_revision_check", sql`${t.sourceRevision} > 0`),
+    uniqueIndex("enterprise_members_active_user_idx")
+      .on(t.billingAccountId, t.userId)
+      .where(sql`${t.revokedAt} IS NULL`),
+  ],
+);
+
 export const apiKeys = pgTable(
   "api_keys",
   {
@@ -124,6 +155,7 @@ export const apiKeys = pgTable(
       .references(() => billingAccounts.id),
     name: text("name").notNull(),
     resourceScopeId: uuid("resource_scope_id"),
+    enterpriseMemberId: uuid("enterprise_member_id"),
     verifier: text("verifier").notNull().unique(),
     prefix: text("prefix").notNull(),
     role: text("role")
@@ -177,7 +209,14 @@ export const apiKeys = pgTable(
       .notNull()
       .defaultNow(),
   },
-  (t) => [index("api_keys_billing_account_idx").on(t.billingAccountId)],
+  (t) => [
+    index("api_keys_billing_account_idx").on(t.billingAccountId),
+    foreignKey({
+      name: "api_keys_enterprise_member_fk",
+      columns: [t.billingAccountId, t.enterpriseMemberId],
+      foreignColumns: [enterpriseMembers.billingAccountId, enterpriseMembers.id],
+    }),
+  ],
 );
 
 export const upstreamAccounts = pgTable("upstream_accounts", {

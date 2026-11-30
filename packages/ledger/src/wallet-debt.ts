@@ -34,7 +34,10 @@ export async function collectDebtInTx(tx: SQL, walletId: string): Promise<number
     `;
 
   const lots = sortLots(
-    await lockLots(tx, tx`wallet_id = ${walletId} AND available_atoms > 0`),
+    await lockLots(
+      tx,
+      tx`wallet_id = ${walletId} AND available_atoms > 0 AND enterprise_allocation_id IS NULL`,
+    ),
     wallet.policy,
   );
   const journals: JournalLine[] = [];

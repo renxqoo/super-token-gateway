@@ -41,7 +41,7 @@ export async function loadDirectSettlementState({
 }) {
   const requestIds = [...new Set(entries.map(({ item }) => item.request_id))].sort();
   const holdRows = await tx`
-        SELECT request_id, billing_account_id, wallet_id, api_key_id, key_reserved_atoms::text,
+        SELECT request_id, billing_account_id, wallet_id, api_key_id, enterprise_member_id, key_reserved_atoms::text,
           pricing_override_id, discount_numerator::text, discount_denominator::text,
           operation, model, held_atoms::text, credit_atoms::text,
           lot_allocations, supplier_holds, wallet_lease_id, supplier_lease_id, state, created_at
@@ -57,6 +57,7 @@ export async function loadDirectSettlementState({
       billing_account_id: string;
       wallet_id: string;
       api_key_id: string | null;
+      enterprise_member_id: string | null;
       key_reserved_atoms: bigint;
       pricing_override_id: string | null;
       discount_numerator: string | null;
@@ -79,6 +80,7 @@ export async function loadDirectSettlementState({
       billing_account_id: String(r.billing_account_id),
       wallet_id: String(r.wallet_id),
       api_key_id: r.api_key_id ? String(r.api_key_id) : null,
+      enterprise_member_id: r.enterprise_member_id ? String(r.enterprise_member_id) : null,
       key_reserved_atoms: BigInt(String(r.key_reserved_atoms ?? "0")),
       pricing_override_id: r.pricing_override_id ? String(r.pricing_override_id) : null,
       discount_numerator: r.discount_numerator ? String(r.discount_numerator) : null,

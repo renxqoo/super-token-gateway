@@ -308,12 +308,10 @@ test("a lost default-credit response leaves billingAccount initialization retrya
     default_wallet_policy: "CASH_FIRST",
   });
   expect(defaults.status).toBe(200);
-  const team = await h.clientApi<{ default_billing_account_id: string }>(
-    "POST",
-    "/api/v1/orgs",
-    customerAccess,
-    { name: "Retried Default Credit", slug: "retry-default-credit" },
-  );
+  const team = await h.seedLegacyOrganization(customerAccess, {
+    name: "Retried Default Credit",
+    slug: "retry-default-credit",
+  });
   expect(team.status).toBe(201);
   const id = team.data.default_billing_account_id;
   const path = `/internal/v1/wallets/${id}/credit-policy`;

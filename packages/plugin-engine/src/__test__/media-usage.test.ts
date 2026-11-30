@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
 import type { Operation } from "@gateway/kernel";
 import type { UsageAliasRule } from "@gateway/ledger";
-import { createProviderMediaStream, getBuiltinProvider, mergeAdapterOverrides } from "../index.ts";
+import {
+  countImageArtifacts,
+  createProviderMediaStream,
+  getBuiltinProvider,
+  mergeAdapterOverrides,
+} from "../index.ts";
 
 const SEED = 20261130;
 const pagesAlias: UsageAliasRule = { target: "pages", source_path: "meter.pages" };
@@ -84,4 +89,39 @@ test("property: Gemini media input is prompt plus tool use however frames split 
     });
   }
   expect(separated).toBeGreaterThan(50);
+});
+
+test("symptom: billing images by result entries counts metadata; all eight-slot delivery masks agree with the actual artifacts", () => {
+  const provider = getBuiltinProvider("openai")!;
+  const nonImages = [
+    { revised_prompt: "description" },
+    {},
+    { b64_json: "" },
+    { url: "not an image" },
+  ];
+  for (let mask = 0; mask < 256; mask++) {
+    const delivered = Array.from({ length: 8 }, (_, index) => index).filter(
+      (index) => mask & (1 << index),
+    );
+    const data = Array.from({ length: 8 }, (_, index) =>
+      delivered.includes(index)
+        ? index % 2 === 0
+          ? { url: `https://images.test.invalid/${index}` }
+          : { b64_json: btoa("image " + index) }
+        : nonImages[index % nonImages.length],
+    );
+    expect(countImageArtifacts(data), "unary delivery mask " + mask).toBe(delivered.length);
+    const stream = createProviderMediaStream(
+      "images",
+      "openai",
+      mergeAdapterOverrides(provider.provider_config, {
+        media_stream_image: { event: "image_ready" },
+      }),
+    );
+    for (const image of data.toReversed()) {
+      const data = JSON.stringify(image);
+      stream.observe({ event: "image_ready", data, id: "", wire: "" }, image);
+    }
+    expect(stream.imageCount, "stream delivery mask " + mask).toBe(delivered.length);
+  }
 });

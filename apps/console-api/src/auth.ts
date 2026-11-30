@@ -14,6 +14,7 @@ import {
   type OrgKind,
   type OrgRole,
   type SessionScope,
+  type UserStatus,
 } from "./db/schema.ts";
 
 export type AuthUser = {
@@ -21,7 +22,7 @@ export type AuthUser = {
   email: string;
   displayName: string;
   isPlatformAdmin: boolean;
-  status: "ACTIVE" | "SUSPENDED";
+  status: UserStatus;
   sessionId: string;
   sessionScope: SessionScope;
 };
@@ -515,22 +516,39 @@ export async function authenticateSession(
   };
 }
 
+export function canReadEnterpriseFinance(role: OrgRole): boolean {
+  return role === "OWNER" || role === "FINANCE";
+}
+
 export async function requireOrgMember(
-  orm: ConsoleDrizzle,
+  orm: Pick<ConsoleDrizzle, "select">,
   userId: string,
   orgId: string,
   allowedRoles?: readonly OrgRole[],
-): Promise<{ role: OrgRole; orgKind: OrgKind }> {
+): Promise<{ role: OrgRole; orgKind: OrgKind; enterpriseManaged: boolean }> {
   const rows = await orm
     .select({
       role: orgMembers.role,
       orgKind: organizations.kind,
       orgStatus: organizations.status,
+      enterpriseManaged: sql<boolean>`EXISTS (
+        SELECT 1 FROM public.billing_accounts a WHERE a.org_id = ${orgMembers.orgId} AND a.enterprise_managed
+      )`,
+      enterpriseSynced: orgMembers.enterpriseSynced,
+      enterpriseRemovalPending: orgMembers.enterpriseRemovalPending,
       inferenceReady: sql<boolean>`${organizations.inferenceRevision} = ${organizations.inferenceSyncedRevision}`,
     })
     .from(orgMembers)
     .innerJoin(organizations, eq(organizations.id, orgMembers.orgId))
-    .where(and(eq(orgMembers.orgId, orgId), eq(orgMembers.userId, userId)))
+    .innerJoin(users, eq(users.id, orgMembers.userId))
+    .where(
+      and(
+        eq(orgMembers.orgId, orgId),
+        eq(orgMembers.userId, userId),
+        eq(users.status, "ACTIVE"),
+        eq(users.isPlatformAdmin, false),
+      ),
+    )
     .limit(1);
   const member = rows[0];
   if (!member) throw new GatewayError(404, "not_found", "Organization not found");
@@ -540,7 +558,14 @@ export async function requireOrgMember(
   if (allowedRoles && !allowedRoles.includes(member.role)) {
     throw new GatewayError(403, "forbidden", "Insufficient organization role");
   }
-  return { role: member.role, orgKind: member.orgKind };
+  if (member.enterpriseManaged && (!member.enterpriseSynced || member.enterpriseRemovalPending)) {
+    throw new GatewayError(403, "member_not_active", "Enterprise membership is not active");
+  }
+  return {
+    role: member.role,
+    orgKind: member.orgKind,
+    enterpriseManaged: member.enterpriseManaged,
+  };
 }
 
 export const defaultBillingAccountId = sql<string | null>`(
@@ -562,6 +587,9 @@ export async function requireBillingAccountAccess(
     .select({
       billingAccount: billingAccounts,
       role: orgMembers.role,
+      scopeId: orgMembers.scopeId,
+      enterpriseSynced: orgMembers.enterpriseSynced,
+      enterpriseRemovalPending: orgMembers.enterpriseRemovalPending,
       orgKind: organizations.kind,
       orgStatus: organizations.status,
       inferenceReady: sql<boolean>`${organizations.inferenceRevision} = ${organizations.inferenceSyncedRevision}`,
@@ -582,7 +610,18 @@ export async function requireBillingAccountAccess(
   if (allowedRoles && !allowedRoles.includes(row.role)) {
     throw new GatewayError(403, "forbidden", "Insufficient role for billing account operation");
   }
-  return { billingAccount: row.billingAccount, role: row.role, orgKind: row.orgKind };
+  if (
+    row.billingAccount.enterpriseManaged &&
+    (!row.enterpriseSynced || row.enterpriseRemovalPending)
+  ) {
+    throw new GatewayError(403, "member_not_active", "Enterprise membership is not active");
+  }
+  return {
+    billingAccount: row.billingAccount,
+    role: row.role,
+    orgKind: row.orgKind,
+    enterpriseMemberId: row.billingAccount.enterpriseManaged ? row.scopeId : null,
+  };
 }
 
 export async function recordAuditLog(

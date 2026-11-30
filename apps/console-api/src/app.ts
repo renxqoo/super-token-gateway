@@ -18,6 +18,18 @@ import {
 } from "./outbox-consumer.ts";
 import { createAdminRoutes } from "./routes/admin.ts";
 import { createApiKeyRoutes } from "./routes/api-keys.ts";
+import {
+  completePendingEnterpriseOpenings,
+  createAdminEnterpriseApplicationRoutes,
+  createEnterpriseApplicationRoutes,
+} from "./routes/enterprise-applications.ts";
+import { reconcileEnterpriseMembers } from "./enterprise-members.ts";
+import { deliverConsoleMail } from "./mail.ts";
+import { createAdminUserInvitationRoutes } from "./routes/user-invitations.ts";
+import { attachConsolePortal } from "./portal.ts";
+import { createEnterpriseMigrationRoutes } from "./routes/enterprise-migrations.ts";
+import { createEnterpriseReportingRoutes } from "./routes/enterprise-reporting.ts";
+import { createEnterpriseAllocationRoutes } from "./routes/enterprise-allocations.ts";
 import { createAdminAuthRoutes, createClientAuthRoutes } from "./routes/auth.ts";
 import { createMarketplaceAndBillingRoutes } from "./routes/marketplace-billing.ts";
 import { createOrgAndBillingAccountRoutes } from "./routes/orgs.ts";
@@ -35,6 +47,7 @@ export type ConsoleRuntimeOptions = {
   db?: SQL;
   gatewayFetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   alertFetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  mailFetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 };
 
 const outboxBatchSchema = z
@@ -174,9 +187,13 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
     );
   }
   attachCommonHandlers(clientApp, db, peerIpMap);
+  attachConsolePortal(clientApp, "client");
   clientApp.route("/api/v1/auth", createClientAuthRoutes(deps));
+  clientApp.route("/api/v1/enterprise-applications", createEnterpriseApplicationRoutes(deps));
   clientApp.route("/api/v1", createOrgAndBillingAccountRoutes(deps));
   clientApp.route("/api/v1", createApiKeyRoutes(deps));
+  clientApp.route("/api/v1", createEnterpriseAllocationRoutes(deps));
+  clientApp.route("/api/v1", createEnterpriseReportingRoutes(deps));
   clientApp.route("/api/v1", createMarketplaceAndBillingRoutes(deps));
 
   const adminApp = new Hono<ConsoleEnv>();
@@ -191,6 +208,7 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
     );
   }
   attachCommonHandlers(adminApp, db, peerIpMap);
+  attachConsolePortal(adminApp, "admin");
 
   adminApp.get("/metrics", (c) =>
     c.text(usageMonitor?.metrics() ?? "stg_console_usage_monitor_enabled 0\n", 200, {
@@ -214,6 +232,9 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
     createAdminAuthRoutes({ ...deps, loginLimiter: new LoginRateLimiter({ maxPasswordWork: 2 }) }),
   );
   adminApp.route("/admin/v1", createAdminRoutes(deps));
+  adminApp.route("/admin/v1", createAdminEnterpriseApplicationRoutes(deps));
+  adminApp.route("/admin/v1", createAdminUserInvitationRoutes(deps));
+  adminApp.route("/admin/v1", createEnterpriseMigrationRoutes(deps));
 
   const timers: ReturnType<typeof setInterval>[] = [];
   let running = false;
@@ -279,13 +300,29 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
       return usageMonitor?.runOnce(now);
     },
 
+    async deliverMailOnce() {
+      if (!config.mail) return 0;
+      return deliverConsoleMail(db, config.mail, options.mailFetch, stopController.signal);
+    },
+
     async start(): Promise<void> {
       if (running) return;
       await assertConsoleSchemaVersion(db);
       stopController = new AbortController();
       running = true;
+      const mail = config.mail;
+      if (mail)
+        schedule(5_000, "mail_delivery_failed", () =>
+          deliverConsoleMail(db, mail, options.mailFetch, stopController.signal),
+        );
       schedule(config.reconcileIntervalMs, "reconcile_failed", () =>
         sync.reconcilePending(stopController.signal),
+      );
+      schedule(config.reconcileIntervalMs, "enterprise_members_reconcile_failed", () =>
+        reconcileEnterpriseMembers(deps, config.reconcileIntervalMs, stopController.signal),
+      );
+      schedule(config.reconcileIntervalMs, "enterprise_openings_reconcile_failed", () =>
+        completePendingEnterpriseOpenings(deps),
       );
       schedule(config.reconcileIntervalMs, "route_release_reconcile_failed", () =>
         sync.routeReleases.reconcilePending(stopController.signal),

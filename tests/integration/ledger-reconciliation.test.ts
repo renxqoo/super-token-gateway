@@ -725,6 +725,7 @@ test("0004_reconciliation_default_policies upgrades a non-empty 0003 database pr
         )
       `;
 
+      await f.restoreLegacySchema();
       await migrate(db);
       expect(await assertSchemaVersion(db)).toBe(SCHEMA_VERSION);
 

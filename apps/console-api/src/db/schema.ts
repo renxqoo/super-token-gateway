@@ -25,14 +25,15 @@ export type OrgRole = "OWNER" | "ADMIN" | "FINANCE" | "DEVELOPER" | "VIEWER";
 export type SyncStatus = "PENDING" | "SYNCED" | "FAILED";
 export type SpendLimitWindow = "LIFETIME" | "DAILY" | "MONTHLY";
 export type SessionScope = "CLIENT" | "ADMIN";
+export type UserStatus = "ACTIVE" | "SUSPENDED" | "PENDING_ACTIVATION";
 
 export const users = pgTable("users", {
   id: uuid("id").primaryKey(),
   email: text("email").notNull().unique(),
-  passwordHash: text("password_hash").notNull(),
+  passwordHash: text("password_hash"),
   displayName: text("display_name").notNull(),
   isPlatformAdmin: boolean("is_platform_admin").notNull().default(false),
-  status: text("status").$type<"ACTIVE" | "SUSPENDED">().notNull().default("ACTIVE"),
+  status: text("status").$type<UserStatus>().notNull().default("ACTIVE"),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
 });
@@ -85,6 +86,14 @@ export const orgMembers = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     role: text("role").$type<OrgRole>().notNull(),
+    scopeId: uuid("scope_id").notNull().defaultRandom(),
+    enterpriseSynced: boolean("enterprise_synced").notNull().default(false),
+    enterpriseSyncRetryAt: timestamp("enterprise_sync_retry_at", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    enterpriseRevision: integer("enterprise_revision").notNull().default(1),
+    enterpriseRemovalPending: boolean("enterprise_removal_pending").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.orgId, t.userId] })],
@@ -98,6 +107,7 @@ export const orgInvitations = pgTable("org_invitations", {
   email: text("email").notNull(),
   role: text("role").$type<Exclude<OrgRole, "OWNER">>().notNull(),
   tokenHash: text("token_hash").notNull().unique(),
+  acceptedScopeId: uuid("accepted_scope_id"),
   invitedBy: uuid("invited_by")
     .notNull()
     .references(() => users.id),
@@ -126,6 +136,7 @@ export const billingAccounts = pgTable("billing_accounts", {
   }),
   developerMaxActiveKeys: integer("developer_max_active_keys"),
   enabled: boolean("enabled").notNull().default(true),
+  enterpriseManaged: boolean("enterprise_managed").notNull().default(false),
   gatewaySynced: boolean("gateway_synced").notNull().default(false),
   desiredRevision: integer("desired_revision").notNull().default(1),
   syncedRevision: integer("synced_revision").notNull().default(0),
@@ -146,6 +157,7 @@ export const apiKeyRecords = pgTable("api_key_records", {
   rotatedFromKeyId: uuid("rotated_from_key_id").references((): AnyPgColumn => apiKeyRecords.id, {
     onDelete: "set null",
   }),
+  enterpriseMemberId: uuid("enterprise_member_id"),
   name: text("name").notNull(),
   keyPrefix: text("key_prefix").notNull(),
   role: text("role")

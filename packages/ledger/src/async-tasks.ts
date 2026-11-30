@@ -96,8 +96,22 @@ async function findTaskForKey(
         eq(apiKeys.enabled, true),
         ne(apiKeys.role, "VIEWER"),
         or(isNull(apiKeys.expiresAt), sql`${apiKeys.expiresAt} > clock_timestamp()`),
+        sql`(
+          NOT EXISTS (SELECT 1 FROM public.enterprise_accounts a WHERE a.billing_account_id = ${apiKeys.billingAccountId})
+          OR EXISTS (
+            SELECT 1 FROM public.enterprise_members m
+            WHERE m.id = ${apiKeys.enterpriseMemberId} AND m.billing_account_id = ${apiKeys.billingAccountId}
+              AND m.revoked_at IS NULL AND NOT m.suspended
+          )
+        )`,
         or(
-          eq(apiKeys.role, "ADMIN"),
+          and(
+            eq(apiKeys.role, "ADMIN"),
+            or(
+              isNull(apiKeys.enterpriseMemberId),
+              eq(apiKeys.enterpriseMemberId, taskOwner.enterpriseMemberId),
+            ),
+          ),
           sql`COALESCE(${taskOwner.resourceScopeId}, ${taskOwner.id}) = COALESCE(${apiKeys.resourceScopeId}, ${apiKeys.id})`,
         ),
       ),
@@ -450,6 +464,7 @@ export function createAsyncTasksRepository(db: SQL) {
 
     async listTasks(input: {
       billing_account_id?: string;
+      member_id?: string;
       status?: AsyncTaskStatus;
       refund_eligibility?: AsyncTaskRefundEligibility;
       limit?: number;
@@ -460,6 +475,12 @@ export function createAsyncTasksRepository(db: SQL) {
       const conds: DrizzleSQL[] = [];
       if (input.billing_account_id)
         conds.push(eq(asyncTasks.billingAccountId, input.billing_account_id));
+      if (input.member_id)
+        conds.push(sql`EXISTS (
+        SELECT 1 FROM public.api_keys k WHERE k.id = ${asyncTasks.apiKeyId}
+          AND k.billing_account_id = ${asyncTasks.billingAccountId}
+          AND k.enterprise_member_id = ${input.member_id}
+      )`);
       if (input.status) conds.push(eq(asyncTasks.status, input.status));
       if (input.refund_eligibility) {
         conds.push(eq(asyncTasks.refundEligibility, input.refund_eligibility));

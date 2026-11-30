@@ -141,12 +141,10 @@ test("unauthorized registration has one result and an approved address can enrol
 test("a demoted organization administrator cannot manage their previously issued admin key", async () => {
   const owner = await h.registerUser("key-scope-owner@example.com");
   const member = await h.registerUser("key-scope-member@example.com");
-  const org = await h.clientApi<{ id: string; default_billing_account_id: string }>(
-    "POST",
-    "/api/v1/orgs",
-    owner.accessToken,
-    { name: "Key Scope Team", slug: "key-scope-team" },
-  );
+  const org = await h.seedLegacyOrganization(owner.accessToken, {
+    name: "Key Scope Team",
+    slug: "key-scope-team",
+  });
   expect(org.status).toBe(201);
   const invite = await h.clientApi<{ token: string }>(
     "POST",
@@ -155,7 +153,7 @@ test("a demoted organization administrator cannot manage their previously issued
     { email: member.user.email, role: "ADMIN" },
   );
   expect(invite.status).toBe(201);
-  const joined = await h.clientApi(
+  const joined = await h.clientApi<{ member_id: string }>(
     "POST",
     `/api/v1/invitations/${invite.data.token}/accept`,
     member.accessToken,
@@ -174,7 +172,7 @@ test("a demoted organization administrator cannot manage their previously issued
   expect(regularKey.status).toBe(201);
   const changed = await h.clientApi(
     "PATCH",
-    `/api/v1/orgs/${org.data.id}/members/${member.user.id}`,
+    `/api/v1/orgs/${org.data.id}/members/${joined.data.member_id}`,
     owner.accessToken,
     { role: "DEVELOPER" },
   );
@@ -421,12 +419,10 @@ test("5-role RBAC, invitations, cross-tenant IDOR, DEVELOPER key limits, and all
   const viewer = await h.registerUser("team-view@example.com");
   const outsider = await h.registerUser("outsider@example.com");
 
-  const orgRes = await h.clientApi<{ id: string; default_billing_account_id: string }>(
-    "POST",
-    "/api/v1/orgs",
-    owner.accessToken,
-    { name: "Acme Enterprise", slug: "acme-enterprise" },
-  );
+  const orgRes = await h.seedLegacyOrganization(owner.accessToken, {
+    name: "Acme Enterprise",
+    slug: "acme-enterprise",
+  });
   expect(orgRes.status).toBe(201);
   const orgId = orgRes.data.id;
   const billingAccountId = orgRes.data.default_billing_account_id;
@@ -705,7 +701,7 @@ test("5-role RBAC, invitations, cross-tenant IDOR, DEVELOPER key limits, and all
         { enabled: false },
       )
     ).status,
-  ).toBe(403);
+  ).toBe(404);
 
   const devKey2 = await h.clientApi<{ spendLimitAtoms: string }>(
     "POST",

@@ -1,7 +1,8 @@
-import { Hono, type MiddlewareHandler } from "hono";
+import { Hono, type Handler, type MiddlewareHandler } from "hono";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
+import { completePendingEnterpriseOpenings } from "./enterprise-applications.ts";
 import {
   assertAccountCanUseScope,
   burnDummyPasswordVerify,
@@ -33,15 +34,23 @@ import {
   type ConsoleEnv,
 } from "./shared.ts";
 
-const registerSchema = z
-  .object({
-    email: z.email().max(200),
-    password: z.string().min(8).max(128),
-    display_name: z.string().trim().min(1).max(120),
-    billing_currency: currencySchema.default("USD"),
-    registration_token: z.string().max(128).optional(),
-  })
-  .strict();
+const enrollmentFields = {
+  email: z.email().max(200),
+  password: z.string().min(8).max(128),
+  display_name: z.string().trim().min(1).max(120),
+  billing_currency: currencySchema.default("USD"),
+};
+const registerSchema = z.strictObject({
+  ...enrollmentFields,
+  registration_token: z.string().max(128).optional(),
+});
+const activationToken = z.string().min(24).max(128);
+const activationPreviewSchema = z.strictObject({ invitation_token: activationToken });
+const activationSchema = z.strictObject({
+  ...enrollmentFields,
+  invitation_token: activationToken,
+  confirm_enterprise_owner: z.boolean().optional(),
+});
 
 const registrationTokenSchema = z.object({ email: z.email().max(200) }).strict();
 
@@ -167,11 +176,10 @@ async function changeUserPassword(
   action: string,
 ): Promise<void> {
   const [row] = await deps.orm.select().from(users).where(eq(users.id, user.id)).limit(1);
+  const currentHash = row?.passwordHash;
   if (
-    !row ||
-    !(await deps.loginLimiter.runPasswordWork(() =>
-      verifyPassword(currentPassword, row.passwordHash),
-    ))
+    !currentHash ||
+    !(await deps.loginLimiter.runPasswordWork(() => verifyPassword(currentPassword, currentHash)))
   ) {
     throw new GatewayError(400, "invalid_password", "Current password is incorrect");
   }
@@ -183,7 +191,7 @@ async function changeUserPassword(
       .where(
         and(
           eq(users.id, user.id),
-          eq(users.passwordHash, row.passwordHash),
+          eq(users.passwordHash, currentHash),
           eq(users.status, "ACTIVE"),
           eq(users.isPlatformAdmin, user.sessionScope === "ADMIN"),
         ),
@@ -236,11 +244,13 @@ async function loginWithPassword(
   const keys = ipKey ? [emailKey, ipKey] : [emailKey];
   const user = await deps.loginLimiter.verifyAttempt(keys, async () => {
     const [account] = await deps.orm.select().from(users).where(eq(users.email, email)).limit(1);
-    if (!account) {
+    if (!account?.passwordHash) {
       await burnDummyPasswordVerify(password);
       return undefined;
     }
-    return (await verifyPassword(password, account.passwordHash)) ? account : undefined;
+    return (await verifyPassword(password, account.passwordHash))
+      ? { id: account.id, passwordHash: account.passwordHash }
+      : undefined;
   });
   if (!user) throw new GatewayError(401, "invalid_credentials", "Invalid email or password");
   const result = await deps.orm.transaction(async (tx) => {
@@ -334,107 +344,210 @@ export function createClientAuthRoutes(deps: ConsoleDeps) {
   const app = new Hono<ConsoleEnv>();
   const auth = requireClientAuth(deps);
 
-  app.post("/register", async (c) => {
-    const body = await parseJsonBody(c, registerSchema);
-    const email = body.email.trim().toLowerCase();
-    const secret = deps.config.registrationSigningSecret;
-    if (
-      !secret ||
-      !body.registration_token ||
-      !verifyRegistrationToken(email, body.registration_token, secret) ||
-      email === deps.config.bootstrapAdminEmail
-    ) {
+  const register =
+    (activation: boolean): Handler<ConsoleEnv> =>
+    async (c) => {
+      const body = activation
+        ? await parseJsonBody(c, activationSchema)
+        : await parseJsonBody(c, registerSchema);
+      const email = body.email.trim().toLowerCase();
+      const secret = deps.config.registrationSigningSecret;
+      const inviteHash = "invitation_token" in body ? sha256Hex(body.invitation_token) : undefined;
       const rateKey = `registration:${getClientIp(deps, c) ?? "unknown"}`;
-      deps.loginLimiter.check(rateKey);
-      deps.loginLimiter.recordFailure(rateKey);
-      throw new GatewayError(403, "registration_not_authorized", "Registration requires approval");
-    }
-    const existing = await deps.orm
-      .select({ id: users.id })
-      .from(users)
-      .where(eq(users.email, email))
-      .limit(1);
-    if (existing.length > 0) {
-      throw new GatewayError(409, "email_exists", "An account with this email already exists");
-    }
-
-    const userId = crypto.randomUUID();
-    const orgId = crypto.randomUUID();
-    const billingAccountId = crypto.randomUUID();
-    const passwordHash = await deps.loginLimiter.runPasswordWork(() => hashPassword(body.password));
-    const slug = `personal-${userId.replaceAll("-", "").slice(0, 16)}`;
-
-    const session = await deps.orm.transaction(async (tx) => {
-      await tx.insert(users).values({
-        id: userId,
-        email,
-        passwordHash,
-        displayName: body.display_name,
-        isPlatformAdmin: false,
-        status: "ACTIVE",
-      });
-      await tx.insert(organizations).values({
-        id: orgId,
-        slug,
-        name: `${body.display_name}'s Workspace`,
-        kind: "PERSONAL",
-        ownerUserId: userId,
-        status: "ACTIVE",
-      });
-      await tx.insert(orgMembers).values({
-        orgId,
-        userId,
-        role: "OWNER",
-      });
-      await tx.insert(billingAccounts).values({
-        id: billingAccountId,
-        orgId,
-        gatewayBillingAccountId: billingAccountId,
-        name: body.display_name,
-        currency: body.billing_currency,
-        gatewaySynced: false,
-        syncStatus: "PENDING",
-      });
-      return issueSessionInTx(
-        deps,
-        tx,
-        userId,
-        "CLIENT",
-        c.req.header("user-agent") ?? null,
-        getClientIp(deps, c),
+      if (inviteHash) deps.loginLimiter.check(rateKey);
+      const [invitation] = inviteHash
+        ? await deps.db<{ id: string; kind: "ACCOUNT" | "ENTERPRISE_OWNER" }[]>`
+      SELECT id, kind FROM public.console_user_invitations WHERE token_hash = ${inviteHash} AND email = ${email}
+        AND expires_at > clock_timestamp() AND used_at IS NULL AND revoked_at IS NULL
+    `
+        : [];
+      const registrationApproved =
+        secret &&
+        "registration_token" in body &&
+        body.registration_token &&
+        verifyRegistrationToken(email, body.registration_token, secret);
+      if (
+        (inviteHash ? !invitation : !registrationApproved) ||
+        email === deps.config.bootstrapAdminEmail
+      ) {
+        deps.loginLimiter.check(rateKey);
+        deps.loginLimiter.recordFailure(rateKey);
+        throw new GatewayError(
+          403,
+          "registration_not_authorized",
+          "Registration requires approval",
+        );
+      }
+      if (
+        invitation?.kind === "ENTERPRISE_OWNER" &&
+        !("confirm_enterprise_owner" in body && body.confirm_enterprise_owner)
+      ) {
+        throw new GatewayError(
+          400,
+          "ownership_confirmation_required",
+          "Confirm enterprise ownership to activate",
+        );
+      }
+      const [current] = await deps.orm
+        .select({ status: users.status })
+        .from(users)
+        .where(eq(users.email, email))
+        .limit(1);
+      if (current && (!invitation || current.status !== "PENDING_ACTIVATION"))
+        throw new GatewayError(409, "email_exists", "An account with this email already exists");
+      const orgId = crypto.randomUUID();
+      const billingAccountId = crypto.randomUUID();
+      const passwordHash = await deps.loginLimiter.runPasswordWork(() =>
+        hashPassword(body.password),
       );
-    });
 
-    await recordAuditLog(deps.orm, {
-      actor: {
-        id: userId,
-        email,
-        displayName: body.display_name,
-        isPlatformAdmin: false,
-        status: "ACTIVE",
-        sessionId: session.session_id,
-        sessionScope: "CLIENT",
-      },
-      orgId,
-      action: "auth.register",
-      targetType: "user",
-      targetId: userId,
-    });
+      const { session, userId } = await deps.orm.transaction(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(88421009, hashtext(${email}))`);
+        if (!invitation) {
+          const [pending] = await tx.execute(sql`
+            SELECT 1 FROM public.console_user_invitations WHERE email = ${email}
+              AND used_at IS NULL AND revoked_at IS NULL AND expires_at > statement_timestamp()
+          `);
+          if (pending) {
+            throw new GatewayError(
+              409,
+              "activation_required",
+              "Activate the account using its invitation",
+            );
+          }
+        }
+        const [existing] = await tx
+          .select({ id: users.id, status: users.status })
+          .from(users)
+          .where(eq(users.email, email))
+          .for("update");
+        if (existing && (!invitation || existing.status !== "PENDING_ACTIVATION")) {
+          throw new GatewayError(409, "email_exists", "An account with this email already exists");
+        }
+        const userId = existing?.id ?? crypto.randomUUID();
+        if (existing) {
+          await tx
+            .update(users)
+            .set({
+              passwordHash,
+              displayName: body.display_name,
+              status: "ACTIVE",
+              updatedAt: sql`now()`,
+            })
+            .where(eq(users.id, userId));
+        } else {
+          const [inserted] = await tx
+            .insert(users)
+            .values({
+              id: userId,
+              email,
+              passwordHash,
+              displayName: body.display_name,
+              isPlatformAdmin: false,
+              status: "ACTIVE",
+            })
+            .onConflictDoNothing({ target: users.email })
+            .returning({ id: users.id });
+          if (!inserted)
+            throw new GatewayError(
+              409,
+              "email_exists",
+              "An account with this email already exists",
+            );
+        }
+        if (invitation) {
+          const consumed = await tx.execute(sql`
+          UPDATE public.console_user_invitations SET used_at = clock_timestamp(), user_id = ${userId}
+          WHERE id = ${invitation.id} AND token_hash = ${inviteHash} AND email = ${email}
+            AND expires_at > clock_timestamp() AND used_at IS NULL AND revoked_at IS NULL RETURNING id
+        `);
+          if (!consumed.length)
+            throw new GatewayError(
+              403,
+              "registration_not_authorized",
+              "Invitation no longer active",
+            );
+        }
+        await tx.insert(organizations).values({
+          id: orgId,
+          slug: `personal-${userId.replaceAll("-", "").slice(0, 16)}`,
+          name: `${body.display_name}'s Workspace`,
+          kind: "PERSONAL",
+          ownerUserId: userId,
+          status: "ACTIVE",
+        });
+        await tx.insert(orgMembers).values({
+          orgId,
+          userId,
+          role: "OWNER",
+        });
+        await tx.insert(billingAccounts).values({
+          id: billingAccountId,
+          orgId,
+          gatewayBillingAccountId: billingAccountId,
+          name: body.display_name,
+          currency: body.billing_currency,
+          gatewaySynced: false,
+          syncStatus: "PENDING",
+        });
+        const session = await issueSessionInTx(
+          deps,
+          tx,
+          userId,
+          "CLIENT",
+          c.req.header("user-agent") ?? null,
+          getClientIp(deps, c),
+        );
+        return { session, userId };
+      });
 
-    return c.json(
-      {
-        user: {
+      if (invitation)
+        await completePendingEnterpriseOpenings(deps, invitation.id).catch(() => undefined);
+
+      await recordAuditLog(deps.orm, {
+        actor: {
           id: userId,
           email,
-          display_name: body.display_name,
-          is_platform_admin: false,
+          displayName: body.display_name,
+          isPlatformAdmin: false,
+          status: "ACTIVE",
+          sessionId: session.session_id,
+          sessionScope: "CLIENT",
         },
-        default_org_id: orgId,
-        default_billing_account_id: billingAccountId,
-        ...session,
-      },
-      201,
-    );
+        orgId,
+        action: "auth.register",
+        targetType: "user",
+        targetId: userId,
+      });
+
+      return c.json(
+        {
+          user: {
+            id: userId,
+            email,
+            display_name: body.display_name,
+            is_platform_admin: false,
+          },
+          default_org_id: orgId,
+          default_billing_account_id: billingAccountId,
+          ...session,
+        },
+        201,
+      );
+    };
+  app.post("/register", register(false));
+  app.post("/user-invitations/accept", register(true));
+  app.post("/user-invitations/preview", async (c) => {
+    const body = await parseJsonBody(c, activationPreviewSchema);
+    const [invitation] = await deps.db`
+      SELECT i.kind, p.name AS enterprise_name FROM public.console_user_invitations i
+      LEFT JOIN public.pending_enterprise_openings p ON p.id = i.id
+      WHERE i.token_hash = ${sha256Hex(body.invitation_token)} AND i.used_at IS NULL
+        AND i.revoked_at IS NULL AND i.expires_at > statement_timestamp()
+    `;
+    if (!invitation)
+      throw new GatewayError(404, "not_found", "Activation invitation is unavailable");
+    return c.json(invitation);
   });
 
   app.get("/me", auth, async (c) => {
@@ -447,10 +560,21 @@ export function createClientAuthRoutes(deps: ConsoleDeps) {
         kind: organizations.kind,
         role: orgMembers.role,
         default_billing_account_id: defaultBillingAccountId,
+        enterprise_managed: sql<boolean>`EXISTS (
+          SELECT 1 FROM public.billing_accounts WHERE org_id = ${orgMembers.orgId} AND enterprise_managed
+        )`,
       })
       .from(orgMembers)
       .innerJoin(organizations, eq(organizations.id, orgMembers.orgId))
-      .where(eq(orgMembers.userId, user.id));
+      .where(
+        and(
+          eq(orgMembers.userId, user.id),
+          sql`(
+        NOT EXISTS (SELECT 1 FROM public.billing_accounts WHERE org_id = ${orgMembers.orgId} AND enterprise_managed)
+        OR (${orgMembers.enterpriseSynced} AND NOT ${orgMembers.enterpriseRemovalPending})
+      )`,
+        ),
+      );
     return c.json({
       user: {
         id: user.id,

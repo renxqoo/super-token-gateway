@@ -252,6 +252,20 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
     return { holds, leases };
   }
 
+  async function maintainLedger() {
+    const expiredWallets = await ledger.expireAllLots(100);
+    await ledger.sweepClosedEnterpriseAllocations(100);
+    const collectedDebts = await ledger.collectAllDebts(100);
+    const rebalancedAccounts = await rebalanceImbalancedSuppliers();
+    await asyncTasks.expireTaskAdmissions();
+    await asyncTasks.expireStaleTasks(2 * 3_600_000, 100);
+    return {
+      expired_wallets: expiredWallets,
+      collected_debts: collectedDebts,
+      rebalanced_accounts: rebalancedAccounts,
+    };
+  }
+
   async function runOnce(includePartitions = true): Promise<WorkerTickStats> {
     const leader = await ensureLeadership();
     if (!leader) {
@@ -271,20 +285,14 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
     const swept_leases = swept.leases;
     lastSuccessfulSweep = new Date().toISOString();
     await reconcileEvidence();
-    const expired_wallets = await ledger.expireAllLots(100);
-    const collected_debts = await ledger.collectAllDebts(100);
-    const rebalanced_accounts = await rebalanceImbalancedSuppliers();
-    await asyncTasks.expireTaskAdmissions();
-    await asyncTasks.expireStaleTasks(2 * 3_600_000, 100);
+    const maintenance = await maintainLedger();
     const delivered_outbox_events = await deliverOutboxBatch();
     const prepared_months = includePartitions ? await ensurePartitions() : [];
     return {
       is_leader: true,
       swept_holds,
       swept_leases,
-      expired_wallets,
-      collected_debts,
-      rebalanced_accounts,
+      ...maintenance,
       delivered_outbox_events,
       prepared_months,
     };
@@ -404,13 +412,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
         "monitoring",
       );
       scheduleTask(async () => {
-        if (await ensureLeadership()) {
-          await ledger.expireAllLots(100);
-          await ledger.collectAllDebts(100);
-          await rebalanceImbalancedSuppliers();
-          await asyncTasks.expireTaskAdmissions();
-          await asyncTasks.expireStaleTasks(2 * 3_600_000, 100);
-        }
+        if (await ensureLeadership()) await maintainLedger();
       }, options.maintenanceIntervalMs ?? 15_000);
       if (options.businessWebhookUrl) {
         scheduleTask(

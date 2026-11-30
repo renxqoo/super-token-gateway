@@ -424,15 +424,10 @@ export function registerCatalogRecoveryCases() {
       return forward();
     });
 
-    const org = await h.clientApi<{ default_billing_account_id: string }>(
-      "POST",
-      "/api/v1/orgs",
-      customerAccess,
-      {
-        name: "Recovery Org",
-        slug: "recovery-org",
-      },
-    );
+    const org = await h.seedLegacyOrganization(customerAccess, {
+      name: "Recovery Org",
+      slug: "recovery-org",
+    });
     expect(org.status).toBe(201);
     const proj = await h.clientApi<{ id: string; syncStatus: string; gatewaySynced: boolean }>(
       "GET",

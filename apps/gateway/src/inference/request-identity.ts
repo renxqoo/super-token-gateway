@@ -12,7 +12,9 @@ export async function identifyRequest(
   request: InferenceRequest,
   key: string,
 ): Promise<RequestIdentity> {
-  return { key, fingerprint: `v1:${await fingerprintInference(request)}` };
+  const memberId = request.key.enterprise_member_id;
+  const scoped = memberId ? `\u001fenterprise:${memberId}:${await sha256(key)}` : key;
+  return { key: scoped, fingerprint: `v1:${await fingerprintInference(request)}` };
 }
 
 export async function findReplayResponse(

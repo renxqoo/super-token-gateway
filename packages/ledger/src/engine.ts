@@ -10,6 +10,7 @@ import { createReconciliation } from "./reconciliation.ts";
 import { createEvidenceReconciliation } from "./reconciliation-evidence.ts";
 import { createOutbox } from "./outbox.ts";
 import { auditConservation } from "./conservation.ts";
+import { createEnterpriseAllocationOperations } from "./enterprise-allocations.ts";
 
 type LedgerOptions = LeaseOptions & {
   batchWindowMs?: number;
@@ -42,6 +43,7 @@ export function createLedgerEngine(db: SQL, options: LedgerOptions = {}) {
     rememberProviderRequestId: holds.rememberProviderRequestId,
     sweepTimedOutHolds: holds.sweepTimedOutHolds,
     ...createWalletOperations(db, orm, leases.invalidateWallet),
+    ...createEnterpriseAllocationOperations(db),
     ...createSupplierFunds(db),
     ...createReconciliation(db, leases.notifyDetachedLocal),
     ...createEvidenceReconciliation(db, leases.notifyDetachedLocal),

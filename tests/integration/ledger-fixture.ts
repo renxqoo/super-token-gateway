@@ -29,6 +29,30 @@ export async function withLedgerDb(
   }
 }
 
+export async function prepareLegacyLedgerFixture(db: SQL) {
+  const enterpriseSchema = new URL(
+    "../../packages/ledger/src/migrations/0018_enterprise_allocations.sql",
+    import.meta.url,
+  );
+  await db.begin(async (tx) => {
+    await tx.unsafe(await Bun.file(enterpriseSchema).text());
+  });
+  return () =>
+    db.begin(async (tx) => {
+      await tx.unsafe(`
+      ALTER TABLE public.billing_holds DROP COLUMN enterprise_member_id;
+      ALTER TABLE public.api_keys DROP COLUMN enterprise_member_id;
+      ALTER TABLE public.wallet_lots
+        DROP COLUMN enterprise_allocation_id,
+        DROP COLUMN enterprise_source_lot_id,
+        DROP CONSTRAINT wallet_lots_issued_atoms_check,
+        ADD CONSTRAINT wallet_lots_issued_atoms_check CHECK (issued_atoms > 0);
+      DROP TABLE public.enterprise_settlement_overruns, public.enterprise_allocations,
+        public.enterprise_members, public.enterprise_accounts;
+    `);
+    });
+}
+
 export async function seedFixture(db: SQL) {
   const catalog = createCatalogRepository(db);
   const ledger = createLedgerEngine(db, { batchWindowMs: 2, maxBatchSize: 64 });
@@ -137,6 +161,7 @@ export async function seedFixture(db: SQL) {
 }
 
 export async function seedPre0004Fixture(db: SQL) {
+  const restoreLegacySchema = await prepareLegacyLedgerFixture(db);
   const ledger = createLedgerEngine(db, { batchWindowMs: 2, maxBatchSize: 64 });
   const billingAccountId = crypto.randomUUID();
   const walletId = crypto.randomUUID();
@@ -158,6 +183,7 @@ export async function seedPre0004Fixture(db: SQL) {
     amount_atoms: "1000000",
   });
   return {
+    restoreLegacySchema,
     ledger,
     billingAccount: { id: billingAccountId },
     accountA: { id: accountId },

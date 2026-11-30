@@ -1,5 +1,17 @@
 import type { SQL } from "bun";
-import { and, asc, desc, eq, gte, inArray, lt, or, sql, type SQL as DrizzleSQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  getTableColumns,
+  gte,
+  inArray,
+  lt,
+  or,
+  sql,
+  type SQL as DrizzleSQL,
+} from "drizzle-orm";
 import { billingCharges, billingHolds, createDrizzle, ledgerEntries } from "./schema.ts";
 import type {
   FinanceSummaryCurrencyRow,
@@ -112,6 +124,8 @@ export function createLedgerQueries(db: SQL) {
     async listCharges(input: {
       billing_account_id?: string;
       api_key_id?: string;
+      request_id?: string;
+      member_id?: string;
       outcome?: "SETTLED" | "RELEASED" | "DEBT" | "MODERATION_BLOCKED" | "UNKNOWN_RESOLVED";
       from?: string;
       to?: string;
@@ -120,10 +134,16 @@ export function createLedgerQueries(db: SQL) {
     }) {
       const limit = Math.min(200, Math.max(1, input.limit ?? 50));
       const offset = Math.max(0, input.offset ?? 0);
+      const holdOwner = and(
+        eq(billingHolds.requestId, billingCharges.requestId),
+        eq(billingHolds.billingAccountId, billingCharges.billingAccountId),
+      );
       const conds: DrizzleSQL[] = [];
       if (input.billing_account_id)
         conds.push(eq(billingCharges.billingAccountId, input.billing_account_id));
       if (input.api_key_id) conds.push(eq(billingCharges.apiKeyId, input.api_key_id));
+      if (input.request_id) conds.push(eq(billingCharges.requestId, input.request_id));
+      if (input.member_id) conds.push(eq(billingHolds.enterpriseMemberId, input.member_id));
       if (input.outcome) conds.push(eq(billingCharges.outcome, input.outcome));
       if (input.from) conds.push(gte(billingCharges.createdAt, input.from));
       if (input.to) conds.push(lt(billingCharges.createdAt, input.to));
@@ -131,8 +151,9 @@ export function createLedgerQueries(db: SQL) {
 
       const [items, countRows] = await Promise.all([
         orm
-          .select()
+          .select({ ...getTableColumns(billingCharges), memberId: billingHolds.enterpriseMemberId })
           .from(billingCharges)
+          .leftJoin(billingHolds, holdOwner)
           .where(where)
           .orderBy(desc(billingCharges.createdAt), desc(billingCharges.id))
           .limit(limit)
@@ -140,6 +161,7 @@ export function createLedgerQueries(db: SQL) {
         orm
           .select({ total: sql<number>`count(*)::int` })
           .from(billingCharges)
+          .leftJoin(billingHolds, holdOwner)
           .where(where),
       ]);
       return { items, total: Number(countRows[0]?.total ?? 0), limit, offset };

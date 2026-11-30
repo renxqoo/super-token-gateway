@@ -1,3 +1,8 @@
+import {
+  sanitizeCustomerCharge,
+  sanitizeCustomerTransaction,
+  sanitizeCustomerAsyncTask,
+} from "./billing-response.ts";
 import { Hono, type Context } from "hono";
 import {
   and,
@@ -17,6 +22,7 @@ import { GatewayError } from "@gateway/contracts";
 import { AMOUNT_DECIMALS } from "@gateway/kernel";
 import {
   authenticateSession,
+  canReadEnterpriseFinance,
   isSafePublicWebhookUrl,
   recordAuditLog,
   requireBillingAccountAccess,
@@ -37,7 +43,6 @@ import {
   type MarketplacePriceSnapshot,
 } from "../marketplace.ts";
 import {
-  enrichChargeAmountDecimals,
   enrichWalletDecimals,
   nonNegativeAtomsSchema,
   parseIsoDateParam,
@@ -47,7 +52,6 @@ import {
   parseLimitOffset,
   parseUuid,
   requireClientAuth,
-  safeFormatAtoms,
   toBillingAccountScope,
   type ConsoleDeps,
   type ConsoleEnv,
@@ -78,69 +82,6 @@ const visibleAlertDelivery = {
   createdAt: alertDeliveries.createdAt,
   webhookConfigured: sql<boolean>`${alertDeliveries.webhookUrl} IS NOT NULL`,
 };
-
-function sanitizeCustomerCharge(raw: Record<string, unknown>, billingAccountId: string) {
-  return {
-    id: raw.id,
-    request_id: raw.requestId,
-    billing_account_id: billingAccountId,
-    api_key_id: raw.apiKeyId ?? null,
-    model: raw.model,
-    operation: raw.operation,
-    currency: raw.currency,
-    billing_price_id: raw.billingPriceId ?? undefined,
-    pricing_override_id: raw.pricingOverrideId ?? null,
-    discount_numerator: raw.discountNumerator ?? null,
-    discount_denominator: raw.discountDenominator ?? null,
-    usage: raw.usage,
-    ...enrichChargeAmountDecimals(raw),
-    outcome: raw.outcome,
-    created_at: raw.createdAt,
-  };
-}
-
-function sanitizeCustomerTransaction(raw: Record<string, unknown>, billingAccountId: string) {
-  const amountAtoms = String(raw.amount_atoms ?? "0");
-  const payload =
-    raw.payload && typeof raw.payload === "object" ? (raw.payload as Record<string, unknown>) : {};
-  const receipt =
-    raw.receipt && typeof raw.receipt === "object" ? (raw.receipt as Record<string, unknown>) : {};
-  return {
-    id: raw.id,
-    billing_account_id: billingAccountId,
-    charge_id: raw.charge_id ?? null,
-    kind: raw.kind,
-    lot_kind: payload.kind ?? payload.lot_kind ?? receipt.kind ?? null,
-    external_ref: raw.external_ref,
-    currency: raw.currency,
-    scale: AMOUNT_DECIMALS,
-    amount_atoms: amountAtoms,
-    amount_decimal: safeFormatAtoms(amountAtoms),
-    reason: raw.reason ?? "",
-    created_at: raw.created_at,
-  };
-}
-
-function sanitizeCustomerAsyncTask(raw: Record<string, unknown>, billingAccountId: string) {
-  return {
-    id: raw.id,
-    request_id: raw.request_id,
-    charge_id: raw.charge_id,
-    billing_account_id: billingAccountId,
-    api_key_id: raw.api_key_id,
-    model: raw.model,
-    operation: raw.operation,
-    status: raw.status,
-    user_cancelled: raw.user_cancelled,
-    failure_category: raw.failure_category,
-    refund_eligibility: raw.refund_eligibility,
-    refund_id: raw.refund_id,
-    result_json: raw.result_json ?? {},
-    created_at: raw.created_at,
-    updated_at: raw.updated_at,
-    completed_at: raw.completed_at,
-  };
-}
 
 export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
   const app = new Hono<ConsoleEnv>();
@@ -343,11 +284,28 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
   app.get("/billing-accounts/:billingAccountId/wallet", auth, async (c) => {
     const user = c.get("user");
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-    const { billingAccount } = await requireBillingAccountAccess(
+    const { billingAccount, role, enterpriseMemberId } = await requireBillingAccountAccess(
       deps.orm,
       user.id,
       billingAccountId,
     );
+    if (enterpriseMemberId) {
+      const full = canReadEnterpriseFinance(role);
+      const balance = await deps.gateway.enterprise.getEnterpriseBalance(
+        billingAccount.gatewayBillingAccountId,
+        full ? undefined : enterpriseMemberId,
+      );
+      return c.json(
+        enrichWalletDecimals({
+          ...balance,
+          billing_account_id: billingAccountId,
+          synced: true,
+          available_atoms: full ? balance.assignable_atoms : balance.member_available_atoms,
+          reserved_atoms: balance.member_reserved_atoms,
+          spent_atoms: balance.member_spent_atoms,
+        }),
+      );
+    }
     if (!billingAccount.gatewaySynced) {
       return c.json(
         enrichWalletDecimals({
@@ -381,11 +339,14 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
   app.get("/billing-accounts/:billingAccountId/transactions", auth, async (c) => {
     const user = c.get("user");
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-    const { billingAccount } = await requireBillingAccountAccess(
+    const { billingAccount, role, enterpriseMemberId } = await requireBillingAccountAccess(
       deps.orm,
       user.id,
       billingAccountId,
     );
+    if (enterpriseMemberId && !canReadEnterpriseFinance(role)) {
+      throw new GatewayError(403, "forbidden", "Requires enterprise financial permission");
+    }
     const { limit, offset } = parseLimitOffset(c, 50, 200);
     if (!billingAccount.gatewaySynced) {
       return c.json({ scale: AMOUNT_DECIMALS, items: [], total: 0, limit, offset });
@@ -415,7 +376,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
   app.get("/billing-accounts/:billingAccountId/charges", auth, async (c) => {
     const user = c.get("user");
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-    const { billingAccount } = await requireBillingAccountAccess(
+    const { billingAccount, role, enterpriseMemberId } = await requireBillingAccountAccess(
       deps.orm,
       user.id,
       billingAccountId,
@@ -426,6 +387,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
     }
     const raw = (await deps.gateway.listCharges({
       billing_account_id: billingAccount.gatewayBillingAccountId,
+      member_id: canReadEnterpriseFinance(role) ? undefined : (enterpriseMemberId ?? undefined),
       api_key_id: c.req.query("api_key_id"),
       outcome: c.req.query("outcome"),
       from: c.req.query("from"),
@@ -444,7 +406,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
   app.get("/billing-accounts/:billingAccountId/tasks", auth, async (c) => {
     const user = c.get("user");
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-    const { billingAccount } = await requireBillingAccountAccess(
+    const { billingAccount, role, enterpriseMemberId } = await requireBillingAccountAccess(
       deps.orm,
       user.id,
       billingAccountId,
@@ -455,6 +417,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
     }
     const raw = (await deps.gateway.listAsyncTasks({
       billing_account_id: billingAccount.gatewayBillingAccountId,
+      member_id: canReadEnterpriseFinance(role) ? undefined : (enterpriseMemberId ?? undefined),
       status: c.req.query("status"),
       refund_eligibility: c.req.query("refund_eligibility"),
       limit: String(limit),
@@ -468,12 +431,29 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
     });
   });
 
-  function dailyUsageWhere(c: Context<ConsoleEnv>, billingAccountId: string, currency: string) {
+  function memberUsageScope(
+    apiKeyId: typeof usageDailyRollups.apiKeyId | typeof usageHourlyRollups.apiKeyId,
+    memberId: string | null,
+  ) {
+    return memberId
+      ? sql`EXISTS (
+      SELECT 1 FROM public.api_key_records k WHERE k.id::text = ${apiKeyId} AND k.enterprise_member_id = ${memberId}
+    )`
+      : undefined;
+  }
+
+  function dailyUsageWhere(
+    c: Context<ConsoleEnv>,
+    billingAccountId: string,
+    currency: string,
+    memberId: string | null,
+  ) {
     const from = parseIsoDateParam(c.req.query("from"), "from");
     const to = parseIsoDateParam(c.req.query("to"), "to");
     return and(
       eq(usageDailyRollups.billingAccountId, billingAccountId),
       eq(usageDailyRollups.currency, currency),
+      memberUsageScope(usageDailyRollups.apiKeyId, memberId),
       from ? gte(usageDailyRollups.bucketDay, from) : undefined,
       to ? lte(usageDailyRollups.bucketDay, to) : undefined,
     );
@@ -482,7 +462,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
   async function dailyUsageScope(c: Context<ConsoleEnv>) {
     const user = c.get("user");
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-    const { billingAccount } = await requireBillingAccountAccess(
+    const { billingAccount, role, enterpriseMemberId } = await requireBillingAccountAccess(
       deps.orm,
       user.id,
       billingAccountId,
@@ -490,7 +470,12 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
     return {
       billingAccount,
       billingAccountId,
-      where: dailyUsageWhere(c, billingAccountId, billingAccount.currency),
+      where: dailyUsageWhere(
+        c,
+        billingAccountId,
+        billingAccount.currency,
+        canReadEnterpriseFinance(role) ? null : enterpriseMemberId,
+      ),
     };
   }
 
@@ -523,11 +508,12 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
   app.get("/billing-accounts/:billingAccountId/usage/timeseries", auth, async (c) => {
     const user = c.get("user");
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-    const { billingAccount } = await requireBillingAccountAccess(
+    const { billingAccount, enterpriseMemberId, role } = await requireBillingAccountAccess(
       deps.orm,
       user.id,
       billingAccountId,
     );
+    const memberId = canReadEnterpriseFinance(role) ? null : enterpriseMemberId;
     const granularity = c.req.query("granularity") === "hour" ? "hour" : "day";
 
     if (granularity === "hour") {
@@ -537,6 +523,8 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         eq(usageHourlyRollups.billingAccountId, billingAccountId),
         eq(usageHourlyRollups.currency, billingAccount.currency),
       ];
+      const memberScope = memberUsageScope(usageHourlyRollups.apiKeyId, memberId);
+      if (memberScope) conds.push(memberScope);
       if (from) conds.push(gte(usageHourlyRollups.bucketHour, from));
       if (to) conds.push(lte(usageHourlyRollups.bucketHour, to));
       const rows = await deps.orm
@@ -565,7 +553,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
       });
     }
 
-    const where = dailyUsageWhere(c, billingAccountId, billingAccount.currency);
+    const where = dailyUsageWhere(c, billingAccountId, billingAccount.currency, memberId);
     const rows = await deps.orm
       .select({
         bucket: usageDailyRollups.bucketDay,
@@ -681,7 +669,14 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
   app.get("/billing-accounts/:billingAccountId/alerts", auth, async (c) => {
     const user = c.get("user");
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-    await requireBillingAccountAccess(deps.orm, user.id, billingAccountId);
+    const { role, enterpriseMemberId } = await requireBillingAccountAccess(
+      deps.orm,
+      user.id,
+      billingAccountId,
+    );
+    if (enterpriseMemberId && !canReadEnterpriseFinance(role)) {
+      throw new GatewayError(403, "forbidden", "Requires enterprise financial permission");
+    }
     const [rules, deliveries] = await Promise.all([
       deps.orm
         .select(visibleAlertRule)
@@ -707,12 +702,15 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
   app.post("/billing-accounts/:billingAccountId/alerts", auth, async (c) => {
     const user = c.get("user");
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-    const { billingAccount } = await requireBillingAccountAccess(
+    const { billingAccount, role, enterpriseMemberId } = await requireBillingAccountAccess(
       deps.orm,
       user.id,
       billingAccountId,
       ["OWNER", "ADMIN", "FINANCE"],
     );
+    if (enterpriseMemberId && !canReadEnterpriseFinance(role)) {
+      throw new GatewayError(403, "forbidden", "Requires enterprise financial permission");
+    }
     const body = await parseJsonBody(c, createAlertSchema);
     const ruleId = crypto.randomUUID();
     const [created] = await deps.orm
@@ -740,12 +738,15 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
     const user = c.get("user");
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
     const ruleId = parseUuid(c.req.param("ruleId"), "ruleId");
-    const { billingAccount } = await requireBillingAccountAccess(
+    const { billingAccount, role, enterpriseMemberId } = await requireBillingAccountAccess(
       deps.orm,
       user.id,
       billingAccountId,
       ["OWNER", "ADMIN", "FINANCE"],
     );
+    if (enterpriseMemberId && !canReadEnterpriseFinance(role)) {
+      throw new GatewayError(403, "forbidden", "Requires enterprise financial permission");
+    }
     const deleted = await deps.orm
       .delete(alertRules)
       .where(and(eq(alertRules.id, ruleId), eq(alertRules.billingAccountId, billingAccountId)))

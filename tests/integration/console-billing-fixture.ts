@@ -23,12 +23,11 @@ let customerPriceId = "";
 let supplierPriceId = "";
 
 export async function createTeamBillingAccount(name: string, slug: string, currency = "USD") {
-  const team = await h.clientApi<{ default_billing_account_id: string }>(
-    "POST",
-    "/api/v1/orgs",
-    customerAccess,
-    { name, slug, billing_currency: currency },
-  );
+  const team = await h.seedLegacyOrganization(customerAccess, {
+    name,
+    slug,
+    billing_currency: currency,
+  });
   expect(team.status).toBe(201);
   return team.data.default_billing_account_id;
 }

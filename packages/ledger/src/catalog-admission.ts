@@ -47,6 +47,7 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
         | "operations"
         | "spend_limit_atoms"
         | "spend_limit_window"
+        | "enterprise_member_id"
       >,
     ) {
       const [row] = await db<
@@ -57,16 +58,20 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
           suspended: boolean;
         }[]
       >`SELECT p.enabled AS billing_account_enabled,
-          k.enabled AND (k.expires_at IS NULL OR k.expires_at > now()) AS key_enabled,
+          k.enabled AND (k.expires_at IS NULL OR k.expires_at > now())
+            AND (e.billing_account_id IS NULL OR (m.id IS NOT NULL AND m.revoked_at IS NULL AND NOT m.suspended)) AS key_enabled,
           (k.verifier = ${key.verifier} AND k.role = ${key.role}
             AND k.allowed_cidrs = ${key.allowed_cidrs}::text[]
             AND k.models = ${key.models}::text[]
             AND k.operations = ${key.operations}::text[]
             AND k.spend_limit_atoms IS NOT DISTINCT FROM ${key.spend_limit_atoms}::numeric
-            AND k.spend_limit_window = ${key.spend_limit_window}) AS key_policy_matches,
+            AND k.spend_limit_window = ${key.spend_limit_window}
+            AND k.enterprise_member_id IS NOT DISTINCT FROM ${key.enterprise_member_id ?? null}::uuid) AS key_policy_matches,
           coalesce(o.suspended, false) AS suspended
         FROM public.billing_accounts p
         JOIN public.api_keys k ON k.billing_account_id = p.id AND k.id = ${key.id}
+        LEFT JOIN public.enterprise_accounts e ON e.billing_account_id = p.id
+        LEFT JOIN public.enterprise_members m ON m.id = k.enterprise_member_id AND m.billing_account_id = p.id
         LEFT JOIN public.console_organization_admission o ON o.organization_id = ${organizationId}
         WHERE p.id = ${billingAccountId} AND p.external_ref = ${externalRef}`;
       return row;
@@ -176,6 +181,7 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
       id?: string;
       billing_account_id: string;
       rotated_from_key_id?: string;
+      enterprise_member_id?: string;
       name: string;
       verifier: string;
       prefix: string;
@@ -204,12 +210,14 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
       const spendLimitWindow = input.spend_limit_window ?? "LIFETIME";
       const sourceRev = input.source_revision;
       return db.begin(async (connection) => {
+        await connection`SELECT pg_advisory_xact_lock(88421010, hashtext(${id}))`;
         const tx = createDrizzle(connection);
         const [existed] = await tx
           .select({
             id: apiKeys.id,
             billingAccountId: apiKeys.billingAccountId,
             scope: apiKeys.resourceScopeId,
+            enterpriseMemberId: apiKeys.enterpriseMemberId,
             spendLimitWindow: apiKeys.spendLimitWindow,
             sourceRevision: apiKeys.sourceRevision,
           })
@@ -225,6 +233,28 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
         if (existed && existed.billingAccountId !== billingAccountId) {
           throw new DomainError("api_key_scope_conflict", "API key billing account is immutable");
         }
+        const enterpriseMemberId =
+          input.enterprise_member_id?.toLowerCase() ?? existed?.enterpriseMemberId ?? null;
+        if (existed && existed.enterpriseMemberId !== enterpriseMemberId) {
+          throw new DomainError("api_key_scope_conflict", "API key enterprise member is immutable");
+        }
+        const [enterprise] = await connection`
+          SELECT 1 FROM public.enterprise_accounts WHERE billing_account_id = ${billingAccountId}
+        `;
+        if (enterprise && enabled) {
+          const [member] = await connection`
+            SELECT 1 FROM public.enterprise_members WHERE billing_account_id = ${billingAccountId}
+              AND id = ${enterpriseMemberId} AND revoked_at IS NULL AND NOT suspended
+          `;
+          if (!member)
+            throw new DomainError("member_not_active", "Active enterprise member required");
+        }
+        if (!enterprise && enterpriseMemberId !== null) {
+          throw new DomainError(
+            "api_key_scope_conflict",
+            "Billing account does not have enterprise membership",
+          );
+        }
         let resourceScopeId = existed?.scope ?? null;
         if (input.rotated_from_key_id) {
           const [parent] = await tx
@@ -232,6 +262,7 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
               id: apiKeys.id,
               scope: apiKeys.resourceScopeId,
               billingAccountId: apiKeys.billingAccountId,
+              enterpriseMemberId: apiKeys.enterpriseMemberId,
             })
             .from(apiKeys)
             .where(eq(apiKeys.id, input.rotated_from_key_id))
@@ -240,6 +271,7 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
           if (
             !parent ||
             parent.billingAccountId !== billingAccountId ||
+            parent.enterpriseMemberId !== enterpriseMemberId ||
             parent.id === id ||
             parentScope === id ||
             (existed && resourceScopeId !== parentScope)
@@ -253,6 +285,7 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
         const canUpdate = and(
           eq(apiKeys.billingAccountId, billingAccountId),
           sameScope,
+          sql`(${apiKeys.enterpriseMemberId} IS NULL OR ${apiKeys.enterpriseMemberId} IS NOT DISTINCT FROM ${enterpriseMemberId}::uuid)`,
           sourceRev === undefined ? undefined : sql`${apiKeys.sourceRevision} <= ${sourceRev}`,
         );
         const activeWindow =
@@ -270,6 +303,7 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
           expiresAt,
           spendLimitAtoms,
           spendLimitWindow: activeWindow,
+          enterpriseMemberId,
           ...(sourceRev !== undefined ? { sourceRevision: sourceRev } : {}),
         };
         const rows = await tx

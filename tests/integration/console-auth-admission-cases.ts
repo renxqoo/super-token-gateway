@@ -6,7 +6,7 @@ import { h, adminSession } from "./console-auth-fixture.ts";
 export function registerAdmissionCases() {
   test("an expired invitation no longer blocks the organization from issuing a replacement", async () => {
     const owner = await h.registerUser("invite-resend-owner@example.com");
-    const org = await h.clientApi<{ id: string }>("POST", "/api/v1/orgs", owner.accessToken, {
+    const org = await h.seedLegacyOrganization(owner.accessToken, {
       name: "Invite Renewal",
       slug: "invite-renewal",
     });

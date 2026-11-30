@@ -58,6 +58,7 @@ export type WalletRow = {
 export type LotRow = {
   id: string;
   wallet_id: string;
+  enterprise_allocation_id: string | null;
   kind: "CASH" | "GRANT";
   priority: number;
   models: string[];
@@ -536,6 +537,9 @@ function toLotRow(r: Record<string, unknown>): LotRow {
   return {
     id: String(r.id),
     wallet_id: String(r.wallet_id),
+    enterprise_allocation_id: r.enterprise_allocation_id
+      ? String(r.enterprise_allocation_id)
+      : null,
     kind: r.kind as "CASH" | "GRANT",
     priority: Number(r.priority),
     models: (r.models ?? []) as string[],
@@ -615,7 +619,7 @@ export async function lockLots(tx: SQL, condition: SQL.Query<unknown>): Promise<
     SELECT locked.*,
       floor(extract(epoch from max(clock_timestamp()) OVER ()) * 1000)::bigint AS now_ms
     FROM (
-      SELECT id, wallet_id, kind, priority, models, operations, expires_at, created_at,
+      SELECT id, wallet_id, enterprise_allocation_id, kind, priority, models, operations, expires_at, created_at,
         issued_atoms::text, available_atoms::text, reserved_atoms::text, spent_atoms::text,
         expired_atoms::text
       FROM public.wallet_lots WHERE ${condition} ORDER BY id FOR NO KEY UPDATE

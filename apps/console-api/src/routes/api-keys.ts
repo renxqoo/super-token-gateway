@@ -3,7 +3,13 @@ import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
 import { recordAuditLog, requireBillingAccountAccess } from "../auth.ts";
-import { apiKeyRecords, type ConsoleDrizzle, type SpendLimitWindow } from "../db/schema.ts";
+import {
+  apiKeyRecords,
+  orgMembers,
+  users,
+  type ConsoleDrizzle,
+  type SpendLimitWindow,
+} from "../db/schema.ts";
 import {
   cidrSchema,
   nonNegativeAtomsSchema,
@@ -21,6 +27,7 @@ import {
 const createApiKeySchema = z
   .object({
     name: z.string().trim().min(1).max(120),
+    member_id: z.uuid().optional(),
     role: z.enum(["ADMIN", "BILLING", "INVOKER", "VIEWER"]).default("INVOKER"),
     allowed_cidrs: z.array(cidrSchema).max(100).default([]),
     models: z.array(z.string().min(1).max(150)).max(1000).default([]),
@@ -78,12 +85,23 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
   app.get("/billing-accounts/:billingAccountId/api-keys", async (c) => {
     const user = c.get("user");
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-    await requireBillingAccountAccess(deps.orm, user.id, billingAccountId);
+    const { role, enterpriseMemberId } = await requireBillingAccountAccess(
+      deps.orm,
+      user.id,
+      billingAccountId,
+    );
     const { limit, offset } = parseLimitOffset(c, 50, 200);
     const items = await deps.orm
       .select()
       .from(apiKeyRecords)
-      .where(eq(apiKeyRecords.billingAccountId, billingAccountId))
+      .where(
+        and(
+          eq(apiKeyRecords.billingAccountId, billingAccountId),
+          enterpriseMemberId && role !== "OWNER" && role !== "ADMIN"
+            ? eq(apiKeyRecords.enterpriseMemberId, enterpriseMemberId)
+            : undefined,
+        ),
+      )
       .orderBy(desc(apiKeyRecords.createdAt))
       .limit(limit)
       .offset(offset);
@@ -97,13 +115,37 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
 
     const keyId = crypto.randomUUID();
     const { billingAccount, effectiveSpendLimit } = await deps.orm.transaction(async (tx) => {
-      const { billingAccount, role } = await requireBillingAccountAccess(
+      const { billingAccount, role, enterpriseMemberId } = await requireBillingAccountAccess(
         tx,
         user.id,
         billingAccountId,
         ["OWNER", "ADMIN", "DEVELOPER"],
         true,
       );
+      let targetMemberId = enterpriseMemberId;
+      if (body.member_id) {
+        if (!enterpriseMemberId || (role !== "OWNER" && role !== "ADMIN")) {
+          throw new GatewayError(403, "forbidden", "Cannot issue a key for another member");
+        }
+        const [target] = await tx
+          .select({ scopeId: orgMembers.scopeId })
+          .from(orgMembers)
+          .innerJoin(users, eq(users.id, orgMembers.userId))
+          .where(
+            and(
+              eq(orgMembers.orgId, billingAccount.orgId),
+              eq(orgMembers.scopeId, body.member_id.toLowerCase()),
+              eq(orgMembers.enterpriseSynced, true),
+              eq(orgMembers.enterpriseRemovalPending, false),
+              eq(users.status, "ACTIVE"),
+              eq(users.isPlatformAdmin, false),
+            ),
+          )
+          .for("share", { of: orgMembers })
+          .limit(1);
+        if (!target) throw new GatewayError(404, "not_found", "Active enterprise member not found");
+        targetMemberId = target.scopeId;
+      }
       let effectiveSpendLimit = body.spend_limit_atoms ?? null;
       if (role === "DEVELOPER") {
         requireDeveloperKeyRole(body.role);
@@ -133,7 +175,9 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
           .where(
             and(
               eq(apiKeyRecords.billingAccountId, billingAccountId),
-              eq(apiKeyRecords.createdBy, user.id),
+              enterpriseMemberId
+                ? eq(apiKeyRecords.enterpriseMemberId, enterpriseMemberId)
+                : eq(apiKeyRecords.createdBy, user.id),
               isNull(apiKeyRecords.revokedAt),
             ),
           );
@@ -149,6 +193,7 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
         id: keyId,
         billingAccountId,
         createdBy: user.id,
+        enterpriseMemberId: targetMemberId,
         name: body.name,
         keyPrefix: "pending",
         role: body.role,
@@ -213,7 +258,7 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
       body.expires_at !== undefined;
 
     const { billingAccount, existing, updated } = await deps.orm.transaction(async (tx) => {
-      const { billingAccount, role } = await requireBillingAccountAccess(
+      const { billingAccount, role, enterpriseMemberId } = await requireBillingAccountAccess(
         tx,
         user.id,
         billingAccountId,
@@ -224,7 +269,15 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
         .select()
         .from(apiKeyRecords)
         .where(
-          and(eq(apiKeyRecords.id, keyId), eq(apiKeyRecords.billingAccountId, billingAccountId)),
+          and(
+            eq(apiKeyRecords.id, keyId),
+            eq(apiKeyRecords.billingAccountId, billingAccountId),
+            role === "DEVELOPER"
+              ? enterpriseMemberId
+                ? eq(apiKeyRecords.enterpriseMemberId, enterpriseMemberId)
+                : eq(apiKeyRecords.createdBy, user.id)
+              : undefined,
+          ),
         )
         .for("update")
         .limit(1);
@@ -242,9 +295,6 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
       }
       if (role === "DEVELOPER") {
         requireDeveloperKeyRole(existing.role);
-        if (existing.createdBy !== user.id) {
-          throw new GatewayError(403, "forbidden", "DEVELOPER role can only modify own API keys");
-        }
         if (touchesSpend) {
           throw new GatewayError(
             403,
@@ -331,11 +381,23 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
     const user = c.get("user");
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
     const keyId = parseUuid(c.req.param("keyId"), "keyId");
-    await requireBillingAccountAccess(deps.orm, user.id, billingAccountId);
+    const { role, enterpriseMemberId } = await requireBillingAccountAccess(
+      deps.orm,
+      user.id,
+      billingAccountId,
+    );
     const [existing] = await deps.orm
       .select({ id: apiKeyRecords.id })
       .from(apiKeyRecords)
-      .where(and(eq(apiKeyRecords.id, keyId), eq(apiKeyRecords.billingAccountId, billingAccountId)))
+      .where(
+        and(
+          eq(apiKeyRecords.id, keyId),
+          eq(apiKeyRecords.billingAccountId, billingAccountId),
+          enterpriseMemberId && role !== "OWNER" && role !== "ADMIN"
+            ? eq(apiKeyRecords.enterpriseMemberId, enterpriseMemberId)
+            : undefined,
+        ),
+      )
       .limit(1);
     if (!existing) throw new GatewayError(404, "not_found", "API key not found");
     const spend = await deps.gateway.getApiKeySpend(keyId);
@@ -375,7 +437,7 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
     const keyId = parseUuid(c.req.param("keyId"), "keyId");
     const newKeyId = crypto.randomUUID();
     const { billingAccount, previousRevision } = await deps.orm.transaction(async (tx) => {
-      const { billingAccount, role } = await requireBillingAccountAccess(
+      const { billingAccount, role, enterpriseMemberId } = await requireBillingAccountAccess(
         tx,
         user.id,
         billingAccountId,
@@ -387,7 +449,15 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
         .select()
         .from(apiKeyRecords)
         .where(
-          and(eq(apiKeyRecords.id, keyId), eq(apiKeyRecords.billingAccountId, billingAccountId)),
+          and(
+            eq(apiKeyRecords.id, keyId),
+            eq(apiKeyRecords.billingAccountId, billingAccountId),
+            role === "DEVELOPER"
+              ? enterpriseMemberId
+                ? eq(apiKeyRecords.enterpriseMemberId, enterpriseMemberId)
+                : eq(apiKeyRecords.createdBy, user.id)
+              : undefined,
+          ),
         )
         .for("update");
       if (!existing) throw new GatewayError(404, "not_found", "API key not found");
@@ -396,9 +466,6 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
       }
       if (role === "DEVELOPER") {
         requireDeveloperKeyRole(existing.role);
-        if (existing.createdBy !== user.id) {
-          throw new GatewayError(403, "forbidden", "DEVELOPER role can only rotate own API keys");
-        }
         if (
           existing.spendLimitAtoms !== null ||
           billingAccount.developerKeySpendLimitAtoms !== null
@@ -415,6 +482,7 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
         billingAccountId,
         createdBy: user.id,
         rotatedFromKeyId: keyId,
+        enterpriseMemberId: existing.enterpriseMemberId,
         name: existing.name,
         keyPrefix: "pending",
         role: existing.role,
@@ -494,7 +562,7 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
     const user = c.get("user");
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
     const keyId = parseUuid(c.req.param("keyId"), "keyId");
-    const { billingAccount, role } = await requireBillingAccountAccess(
+    const { billingAccount, role, enterpriseMemberId } = await requireBillingAccountAccess(
       deps.orm,
       user.id,
       billingAccountId,
@@ -503,13 +571,20 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
     const [existing] = await deps.orm
       .select()
       .from(apiKeyRecords)
-      .where(and(eq(apiKeyRecords.id, keyId), eq(apiKeyRecords.billingAccountId, billingAccountId)))
+      .where(
+        and(
+          eq(apiKeyRecords.id, keyId),
+          eq(apiKeyRecords.billingAccountId, billingAccountId),
+          role === "DEVELOPER"
+            ? enterpriseMemberId
+              ? eq(apiKeyRecords.enterpriseMemberId, enterpriseMemberId)
+              : eq(apiKeyRecords.createdBy, user.id)
+            : undefined,
+        ),
+      )
       .limit(1);
     if (!existing) throw new GatewayError(404, "not_found", "API key not found");
     if (role === "DEVELOPER") {
-      if (existing.createdBy !== user.id) {
-        throw new GatewayError(403, "forbidden", "DEVELOPER role can only revoke own API keys");
-      }
       if (existing.spendLimitAtoms !== null) {
         throw new GatewayError(
           403,

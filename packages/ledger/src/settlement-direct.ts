@@ -1,4 +1,5 @@
 import type { SQL } from "bun";
+import { returnClosedEnterpriseAllocations } from "./enterprise-allocations.ts";
 import { DomainError, type Usage } from "@gateway/kernel";
 import type {
   ChargeLotAllocation,
@@ -214,8 +215,22 @@ export async function applyDirectSettlements(
 
     const chargePolicy = item.charge_policy ?? "CHARGE_CUSTOMER";
     const absorbed = Boolean(item.moderation_blocked && chargePolicy === "PLATFORM_ABSORB");
-    const billableCustomerAtoms = absorbed ? 0n : computedCustomerAtoms;
+    const enterpriseOverrun =
+      hold.enterprise_member_id && !absorbed && computedCustomerAtoms > hold.held_atoms
+        ? computedCustomerAtoms - hold.held_atoms
+        : 0n;
+    const billableCustomerAtoms = absorbed ? 0n : computedCustomerAtoms - enterpriseOverrun;
     const waivedCustomerAtoms = absorbed ? computedCustomerAtoms : 0n;
+    if (enterpriseOverrun > 0n) {
+      await tx`
+        INSERT INTO public.enterprise_settlement_overruns (
+          request_id, billing_account_id, member_id, currency, authorized_atoms, actual_atoms
+        ) VALUES (
+          ${hold.request_id}, ${hold.billing_account_id}, ${hold.enterprise_member_id}, ${wallet.currency},
+          ${hold.held_atoms.toString()}::numeric, ${computedCustomerAtoms.toString()}::numeric
+        )
+      `;
+    }
 
     let remaining = billableCustomerAtoms;
     let funded = 0n;
@@ -260,6 +275,7 @@ export async function applyDirectSettlements(
       expireLotsInMemory(wallet, walletLots, journals);
       for (const lot of walletLots) {
         if (remaining === 0n) break;
+        if (lot.enterprise_allocation_id !== null) continue;
         if (!lotEligible(lot, hold.model, hold.operation)) continue;
         const take = remaining < lot.available_atoms ? remaining : lot.available_atoms;
         remaining -= take;
@@ -513,6 +529,14 @@ export async function applyDirectSettlements(
         charge_id: chargeId,
         request_id: item.request_id,
         api_key_id: effectiveApiKeyId,
+        ...(hold.enterprise_member_id ? { member_id: hold.enterprise_member_id } : {}),
+        ...(enterpriseOverrun > 0n
+          ? {
+              enterprise_overrun_atoms: enterpriseOverrun.toString(),
+              quoted_customer_atoms: hold.held_atoms.toString(),
+              computed_customer_atoms: computedCustomerAtoms.toString(),
+            }
+          : {}),
         attempt_id: item.selected_attempt_id,
         channel_id: item.channel_id,
         model: hold.model,
@@ -667,6 +691,12 @@ export async function applyDirectSettlements(
     const result = results[index];
     if (result?.ok) result.async_task_id = task.id;
   }
+  const enterpriseWalletIds = [
+    ...new Set(
+      dirtyLots.filter((lot) => lot.enterprise_allocation_id !== null).map((lot) => lot.wallet_id),
+    ),
+  ];
+  await returnClosedEnterpriseAllocations(tx, enterpriseWalletIds);
   if (overrunAccounts.size > 0) await isolateSupplierAccounts(tx, [...overrunAccounts]);
   return detachedNotifications;
 }

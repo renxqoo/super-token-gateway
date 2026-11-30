@@ -26,10 +26,8 @@ import type {
   ChargePricingSnapshot,
   HoldLotAllocation,
   LeaseLotAllocation,
-  LotKind,
   PluginAuditEntry,
   SupplierHoldEntry,
-  WalletPolicy,
 } from "./types.ts";
 import {
   billingAccounts,
@@ -42,6 +40,8 @@ import {
   schemaMigrations,
   configEpoch,
   consoleOrganizationAdmission,
+  enterpriseAccounts,
+  enterpriseMembers,
   apiKeys,
   models,
   plugins,
@@ -51,6 +51,13 @@ import {
   configReleaseAcks,
   routes,
 } from "./schema-catalog.ts";
+import {
+  enterpriseAllocations,
+  enterpriseSettlementOverruns,
+  walletLots,
+  wallets,
+} from "./schema-wallets.ts";
+export { wallets, walletLots } from "./schema-wallets.ts";
 export {
   schemaMigrations,
   configEpoch,
@@ -70,74 +77,6 @@ export {
   fxRateVersions,
   routes,
 } from "./schema-catalog.ts";
-
-export const wallets = pgTable(
-  "wallets",
-  {
-    id: uuid("id").primaryKey(),
-    billingAccountId: uuid("billing_account_id")
-      .notNull()
-      .references(() => billingAccounts.id),
-    currency: text("currency").notNull(),
-    policy: text("policy").$type<WalletPolicy>().notNull().default("GIFT_FIRST"),
-    availableAtoms: numeric("available_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
-    reservedAtoms: numeric("reserved_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
-    spentAtoms: numeric("spent_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
-    expiredAtoms: numeric("expired_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
-    debtAtoms: numeric("debt_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
-    creditLimitAtoms: numeric("credit_limit_atoms", { precision: 38, scale: 0 })
-      .notNull()
-      .default("0"),
-    creditReservedAtoms: numeric("credit_reserved_atoms", { precision: 38, scale: 0 })
-      .notNull()
-      .default("0"),
-    creditPolicyVersion: numeric("credit_policy_version", { precision: 38, scale: 0 })
-      .notNull()
-      .default("0"),
-    manualFrozen: boolean("manual_frozen").notNull().default(false),
-    evidenceDisputed: boolean("evidence_disputed").notNull().default(false),
-    freezeReason: text("freeze_reason"),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
-      .notNull()
-      .defaultNow(),
-  },
-  (t) => [unique("wallets_billing_account_id_currency_key").on(t.billingAccountId, t.currency)],
-);
-
-export const walletLots = pgTable(
-  "wallet_lots",
-  {
-    id: uuid("id").primaryKey(),
-    walletId: uuid("wallet_id")
-      .notNull()
-      .references(() => wallets.id),
-    externalRef: text("external_ref").notNull(),
-    kind: text("kind").$type<LotKind>().notNull(),
-    priority: integer("priority").notNull().default(100),
-    models: text("models")
-      .array()
-      .notNull()
-      .default(sql`'{}'::text[]`),
-    operations: text("operations")
-      .array()
-      .notNull()
-      .default(sql`'{}'::text[]`),
-    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }),
-    issuedAtoms: numeric("issued_atoms", { precision: 38, scale: 0 }).notNull(),
-    availableAtoms: numeric("available_atoms", { precision: 38, scale: 0 }).notNull(),
-    reservedAtoms: numeric("reserved_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
-    spentAtoms: numeric("spent_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
-    expiredAtoms: numeric("expired_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
-      .notNull()
-      .defaultNow(),
-  },
-  (t) => [
-    unique("wallet_lots_wallet_id_external_ref_key").on(t.walletId, t.externalRef),
-    index("wallet_lots_avail_idx").on(t.walletId, t.priority, t.expiresAt, t.createdAt),
-    index("wallet_lots_expiry_idx").on(t.expiresAt),
-  ],
-);
 
 export const supplierRootBalances = pgTable(
   "supplier_root_balances",
@@ -241,6 +180,7 @@ export const billingHolds = pgTable(
     billingAccountId: uuid("billing_account_id").notNull(),
     walletId: uuid("wallet_id").notNull(),
     apiKeyId: uuid("api_key_id"),
+    enterpriseMemberId: uuid("enterprise_member_id"),
     keyReservedAtoms: numeric("key_reserved_atoms", { precision: 38, scale: 0 })
       .notNull()
       .default("0"),
@@ -719,6 +659,8 @@ export const ledgerSchema = {
   configEpoch,
   billingAccounts,
   consoleOrganizationAdmission,
+  enterpriseAccounts,
+  enterpriseMembers,
   apiKeys,
   upstreamAccounts,
   channels,
@@ -737,6 +679,8 @@ export const ledgerSchema = {
   routes,
   wallets,
   walletLots,
+  enterpriseAllocations,
+  enterpriseSettlementOverruns,
   supplierRootBalances,
   supplierCells,
   walletLeases,

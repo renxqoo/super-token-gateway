@@ -129,23 +129,26 @@ export function createHoldAcquirer(
           ${expiresAts}::timestamptz[]
         )`;
       type BatchAdmission = { admitted: string[] | null; transactional?: string[] };
-      const [row] =
-        keySet.size === 0
-          ? await db<BatchAdmission[]>`SELECT ${insert} AS admitted`
-          : await db<BatchAdmission[]>`
+      const lockedKeys = keySet.size
+        ? db`
+            SELECT id, billing_account_id, spend_limit_atoms FROM public.api_keys
+            WHERE id = ANY(${[...keySet]}::uuid[]) ORDER BY id FOR SHARE
+          `
+        : db`SELECT NULL::uuid AS id, NULL::uuid AS billing_account_id, NULL::numeric AS spend_limit_atoms WHERE false`;
+      const [row] = await db<BatchAdmission[]>`
             WITH locked_keys AS MATERIALIZED (
-              SELECT id, billing_account_id, spend_limit_atoms
-              FROM public.api_keys
-              WHERE id = ANY(${[...keySet]}::uuid[])
-              ORDER BY id FOR SHARE
+              ${lockedKeys}
             ), checked AS MATERIALIZED (
               SELECT ARRAY(
                 SELECT item.request_id
                 FROM unnest(${requestIds}::uuid[], ${apiKeyIds}::uuid[], ${billingAccountIds}::uuid[])
                   AS item(request_id, key_id, billing_account_id)
                 LEFT JOIN locked_keys k ON k.id = item.key_id
-                WHERE item.key_id IS NOT NULL
+                LEFT JOIN public.enterprise_accounts e ON e.billing_account_id = item.billing_account_id
+                WHERE e.billing_account_id IS NOT NULL OR (
+                  item.key_id IS NOT NULL
                   AND (k.billing_account_id IS DISTINCT FROM item.billing_account_id OR k.spend_limit_atoms IS NOT NULL)
+                )
               ) AS transactional
             )
             SELECT transactional, CASE WHEN cardinality(transactional) = 0 THEN ${insert} END AS admitted

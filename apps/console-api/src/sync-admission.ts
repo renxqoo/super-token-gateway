@@ -105,16 +105,49 @@ export function createConsoleAdmissionSync(
 
   async function changeOrganizationStatus(organizationId: string, status: "ACTIVE" | "SUSPENDED") {
     return withEntityLock(LOCK_NS.organization, organizationId.toLowerCase(), async (orm) => {
-      const [organization] = await orm
-        .update(organizations)
-        .set({
-          inferenceTargetStatus: status,
-          inferenceRevision: sql`CASE WHEN ${organizations.inferenceTargetStatus} <> ${status}
+      const [organization] = await orm.transaction(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(88421001)`);
+        if (status === "ACTIVE") {
+          const [pendingMigration] = await tx.execute(sql`
+            SELECT 1 FROM public.enterprise_legacy_migrations p WHERE org_id = ${organizationId}
+              AND (EXISTS (SELECT 1 FROM public.org_members WHERE org_id = p.org_id AND NOT enterprise_synced)
+                OR EXISTS (SELECT 1 FROM public.api_key_records k WHERE k.billing_account_id = p.billing_account_id
+                  AND k.enterprise_member_id IS NULL AND (k.enabled OR k.synced_revision < k.desired_revision)))
+          `);
+          if (pendingMigration) {
+            throw new GatewayError(
+              409,
+              "enterprise_migration_conflict",
+              "Enterprise migration has not synchronized",
+            );
+          }
+          const [missingOwner] = await tx.execute(sql`
+            SELECT 1 FROM public.billing_accounts a
+            WHERE a.org_id = ${organizationId} AND a.enterprise_managed AND NOT EXISTS (
+              SELECT 1 FROM public.org_members m JOIN public.users u ON u.id = m.user_id
+              WHERE m.org_id = a.org_id AND m.role = 'OWNER' AND u.status = 'ACTIVE'
+                AND NOT u.is_platform_admin
+                AND m.enterprise_synced AND NOT m.enterprise_removal_pending
+            )
+          `);
+          if (missingOwner)
+            throw new GatewayError(
+              409,
+              "last_owner",
+              "An active enterprise requires an active OWNER",
+            );
+        }
+        return tx
+          .update(organizations)
+          .set({
+            inferenceTargetStatus: status,
+            inferenceRevision: sql`CASE WHEN ${organizations.inferenceTargetStatus} <> ${status}
           THEN ${organizations.inferenceRevision} + 1 ELSE ${organizations.inferenceRevision} END`,
-          updatedAt: sql`now()`,
-        })
-        .where(eq(organizations.id, organizationId))
-        .returning();
+            updatedAt: sql`now()`,
+          })
+          .where(eq(organizations.id, organizationId))
+          .returning();
+      });
       if (!organization) throw new GatewayError(404, "not_found", "Organization not found");
       return applyOrganizationAdmission(orm, organization).catch(() => organization);
     });
@@ -179,6 +212,7 @@ export function createConsoleAdmissionSync(
         const gwRes = await gateway.upsertApiKey({
           id: rec.id,
           billing_account_id: billingAccount.gatewayBillingAccountId,
+          ...(rec.enterpriseMemberId ? { enterprise_member_id: rec.enterpriseMemberId } : {}),
           ...(rec.rotatedFromKeyId && !isRevoked
             ? { rotated_from_key_id: rec.rotatedFromKeyId }
             : {}),

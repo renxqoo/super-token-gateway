@@ -66,6 +66,7 @@ export type BillingAccountRecord = {
 };
 
 export type ApiKeyRecord = {
+  enterprise_member_id?: string;
   id: string;
   billing_account_id: string;
   name: string;
@@ -447,6 +448,8 @@ export type AcquireHoldResult =
         | "wallet_frozen"
         | "insufficient_balance"
         | "key_spend_limit_exceeded"
+        | "member_allocation_insufficient"
+        | "member_not_active"
         | "idempotency_conflict"
         | "supplier_unavailable"
         | "supplier_insufficient_balance"
@@ -486,6 +489,7 @@ export type SwitchSupplierResult =
         | "hold_not_active"
         | "insufficient_balance"
         | "key_spend_limit_exceeded"
+        | "member_allocation_insufficient"
         | "wallet_frozen"
         | "supplier_unavailable"
         | "supplier_insufficient_balance";

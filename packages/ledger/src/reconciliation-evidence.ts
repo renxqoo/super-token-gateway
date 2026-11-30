@@ -36,6 +36,7 @@ type UnknownHold = {
   supplier_holds: SupplierHoldEntry[];
   supplier_lease_id: string | null;
   wallet_lease_id: string | null;
+  enterprise_member_id: string | null;
   held_atoms: string;
 };
 
@@ -145,7 +146,8 @@ async function settleAuthorizedCustomer(
     ...(supplierSnapshot ? { supplier_pricing_snapshot: supplierSnapshot } : {}),
   };
   try {
-    if (priceSettlement(item).customerAtoms > BigInt(hold.held_atoms))
+    const { customerAtoms } = priceSettlement(item);
+    if (!hold.enterprise_member_id && customerAtoms > BigInt(hold.held_atoms))
       return "customer_authorization_exceeded";
   } catch {
     return "invalid_customer_usage";
@@ -234,7 +236,7 @@ export function createEvidenceReconciliation(
       db.begin(async (tx) => {
         const [hold] = await tx<UnknownHold[]>`
         SELECT h.request_id, h.state, h.supplier_holds, h.supplier_lease_id, h.wallet_lease_id,
-          h.held_atoms::text
+          h.held_atoms::text, h.enterprise_member_id
         FROM public.billing_reconciliation_receipts r JOIN public.billing_holds h USING (request_id)
         WHERE r.state='PENDING' AND h.state<>'HELD'
         ORDER BY r.created_at, r.attempt_id LIMIT 1 FOR NO KEY UPDATE OF h SKIP LOCKED

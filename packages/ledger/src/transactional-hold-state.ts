@@ -61,9 +61,11 @@ export async function lockTransactionalHoldState({
   idempotencyKeys: string[];
 }) {
   const keySpendsById = new Map<string, KeySpendRow>();
+  const enterpriseKeys = new Map<string, string>();
   if (keyIds.length > 0) {
     const lockedKeys = await tx`
-          SELECT ${keySpendColumns(tx)}
+          SELECT ${keySpendColumns(tx)}, enterprise_member_id,
+            enabled AND (expires_at IS NULL OR expires_at > clock_timestamp()) AS currently_enabled
           FROM public.api_keys
           WHERE id = ANY(${keyIds}::uuid[])
           ORDER BY id
@@ -72,6 +74,9 @@ export async function lockTransactionalHoldState({
     for (const r of lockedKeys) {
       const row = toKeySpendRow(r);
       keySpendsById.set(row.id, row);
+      if (r.enterprise_member_id && r.currently_enabled) {
+        enterpriseKeys.set(row.id, String(r.enterprise_member_id));
+      }
     }
   }
 
@@ -89,6 +94,14 @@ export async function lockTransactionalHoldState({
     walletsByKey.set(walletKey(w.billing_account_id, w.currency), w);
     walletsById.set(w.id, w);
   }
+  const enterpriseAccounts = new Set(
+    (
+      await tx<{ billing_account_id: string }[]>`
+      SELECT billing_account_id FROM public.enterprise_accounts
+      WHERE billing_account_id = ANY(${billingAccountIds}::uuid[])
+    `
+    ).map((row) => row.billing_account_id),
+  );
 
   const walletIds = [...walletsById.keys()];
   const allLots = walletIds.length
@@ -217,6 +230,8 @@ export async function lockTransactionalHoldState({
 
   return {
     walletsById,
+    enterpriseAccounts,
+    enterpriseKeys,
     lotsByWallet,
     walletsByKey,
     activeAccounts,

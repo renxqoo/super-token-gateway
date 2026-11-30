@@ -216,12 +216,10 @@ export function registerFinanceAuditCases() {
       undefined,
       "A".repeat(120),
     );
-    const team = await h.clientApi<{ id: string; default_billing_account_id: string }>(
-      "POST",
-      "/api/v1/orgs",
-      user.accessToken,
-      { name: "Shared Billing Team", slug: "shared-billing-team" },
-    );
+    const team = await h.seedLegacyOrganization(user.accessToken, {
+      name: "Shared Billing Team",
+      slug: "shared-billing-team",
+    });
     expect(team.status).toBe(201);
     const personalId = user.defaultBillingAccountId;
     const teamId = team.data.default_billing_account_id;

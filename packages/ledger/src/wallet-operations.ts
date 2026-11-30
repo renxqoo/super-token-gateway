@@ -1,4 +1,5 @@
 import type { SQL } from "bun";
+import { returnClosedEnterpriseAllocations } from "./enterprise-allocations.ts";
 import { DomainError } from "@gateway/kernel";
 import type { LedgerDrizzle } from "./schema.ts";
 import type {
@@ -206,6 +207,9 @@ export async function refundChargeInTransaction(
   }
 
   await flushDirtyLots(tx, lotsById.values());
+  if ([...lotsById.values()].some((lot) => lot.enterprise_allocation_id !== null)) {
+    await returnClosedEnterpriseAllocations(tx, [wallet.id]);
+  }
   await flushDirtyWallets(tx, [wallet]);
 
   const opId = crypto.randomUUID();
@@ -446,6 +450,16 @@ export function createWalletOperations(
         `;
         if (!chRows.length) throw new Error("Charge not found");
         const ch = chRows[0]!;
+        const [enterpriseHold] = await tx`
+          SELECT 1 FROM public.billing_holds
+          WHERE request_id = ${ch.request_id} AND enterprise_member_id IS NOT NULL
+        `;
+        if (enterpriseHold) {
+          throw new DomainError(
+            "enterprise_charge_limit",
+            "Enterprise charges cannot exceed authorized funds",
+          );
+        }
         const existingOp = await tx`
           SELECT id, fingerprint FROM public.funding_operations
           WHERE side = 'CUSTOMER' AND entity_id = ${ch.id} AND kind = 'ADJUST' AND external_ref = ${input.external_ref}

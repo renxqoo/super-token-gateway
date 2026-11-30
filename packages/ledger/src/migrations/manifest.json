@@ -161,6 +161,15 @@
           "checksum": "e0fdc48d157816044116ea094c2299772d3434ef1f8b7ef8dc4f32b9882b63d1"
         }
       ]
+    },
+    {
+      "version": 2026113002,
+      "files": [
+        {
+          "path": "./migrations/0018_enterprise_allocations.sql",
+          "checksum": "ade281d352df371dd4ce6387b95f9a78ccd4c823bb567ec27938adbe54a1a900"
+        }
+      ]
     }
   ]
 }

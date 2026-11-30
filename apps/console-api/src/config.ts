@@ -29,6 +29,13 @@ export type ConsoleConfig = {
   bootstrapAdminEmail?: string;
   bootstrapAdminToken?: string;
   registrationSigningSecret?: string;
+  mail?: {
+    url: string;
+    token: string;
+    from: string;
+    portalUrl: string;
+    encryptionKey: string;
+  };
   trustedProxyCidrs: string[];
   sessionTtlMs: number;
   refreshTtlMs: number;
@@ -41,6 +48,41 @@ export type ConsoleConfig = {
   clientCorsOrigins: string[];
   adminCorsOrigins: string[];
 };
+
+function parseMailConfig(env: Record<string, string | undefined>): ConsoleConfig["mail"] {
+  const url = env.CONSOLE_MAIL_URL;
+  const token = env.CONSOLE_MAIL_TOKEN;
+  const from = env.CONSOLE_MAIL_FROM;
+  const portalUrl = env.CONSOLE_PUBLIC_URL;
+  const encryptionKey = env.CONSOLE_MAIL_ENCRYPTION_KEY;
+  if (!url && !token && !from && !encryptionKey) return undefined;
+  if (
+    !url ||
+    !token ||
+    !from ||
+    !portalUrl ||
+    !encryptionKey ||
+    !/^[a-f\d]{64}$/i.test(encryptionKey)
+  ) {
+    throw new Error(
+      "Configure Console mail URL, provider token, sender, public URL and 32-byte encryption key",
+    );
+  }
+  const endpoint = new URL(url);
+  const portal = new URL(portalUrl);
+  if (
+    [endpoint, portal].some(
+      (value) => value.protocol !== "https:" || value.username || value.password || value.hash,
+    ) ||
+    portal.search ||
+    portal.pathname !== "/"
+  ) {
+    throw new Error(
+      "Console mail and public URLs must be HTTPS and the public URL must be an origin",
+    );
+  }
+  return { url: endpoint.href, token, from, portalUrl: portal.origin, encryptionKey };
+}
 
 function intEnv(
   env: Record<string, string | undefined>,
@@ -147,6 +189,7 @@ export function loadConsoleConfigFromEnv(
   }
 
   const usageMonitor = loadUsageMonitor(env);
+  const mail = parseMailConfig(env);
   return {
     host: env.CONSOLE_HOST ?? "0.0.0.0",
     port: intEnv(env, "CONSOLE_PORT", 8092, 0),
@@ -162,6 +205,7 @@ export function loadConsoleConfigFromEnv(
     ...(bootstrapAdminEmail ? { bootstrapAdminEmail } : {}),
     ...(bootstrapAdminToken ? { bootstrapAdminToken } : {}),
     ...(registrationSigningSecret ? { registrationSigningSecret } : {}),
+    ...(mail ? { mail } : {}),
     trustedProxyCidrs,
     sessionTtlMs: intEnv(env, "CONSOLE_SESSION_TTL_MS", 24 * 3_600_000, 60_000),
     refreshTtlMs: intEnv(env, "CONSOLE_REFRESH_TTL_MS", 30 * 24 * 3_600_000, 300_000),

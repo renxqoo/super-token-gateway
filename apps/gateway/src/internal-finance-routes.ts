@@ -383,6 +383,8 @@ export function registerInternalFinanceRoutes({
     const billingAccountId = billingAccountFilter(
       c,
       "api_key_id",
+      "member_id",
+      "request_id",
       "outcome",
       "from",
       "to",
@@ -390,6 +392,8 @@ export function registerInternalFinanceRoutes({
       "offset",
     );
     const apiKeyId = c.req.query("api_key_id");
+    const memberId = c.req.query("member_id");
+    const requestId = c.req.query("request_id");
     const outcome = c.req.query("outcome");
     const from = c.req.query("from");
     const to = c.req.query("to");
@@ -398,6 +402,8 @@ export function registerInternalFinanceRoutes({
     const res = await deps.queries.listCharges({
       ...(billingAccountId ? { billing_account_id: billingAccountId } : {}),
       ...(apiKeyId ? { api_key_id: parseUuid(apiKeyId, "api_key_id") } : {}),
+      ...(memberId ? { member_id: parseUuid(memberId, "member_id") } : {}),
+      ...(requestId ? { request_id: parseUuid(requestId, "request_id") } : {}),
       ...(outcome
         ? {
             outcome: parseBody(
@@ -419,15 +425,18 @@ export function registerInternalFinanceRoutes({
       c,
       "status",
       "refund_eligibility",
+      "member_id",
       "limit",
       "offset",
     );
     const status = c.req.query("status");
     const eligibility = c.req.query("refund_eligibility");
+    const memberId = c.req.query("member_id");
     const limit = c.req.query("limit") ? Number(c.req.query("limit")) : undefined;
     const offset = c.req.query("offset") ? Number(c.req.query("offset")) : undefined;
     const res = await deps.asyncTasks.listTasks({
       ...(billingAccountId ? { billing_account_id: billingAccountId } : {}),
+      ...(memberId ? { member_id: parseUuid(memberId, "member_id") } : {}),
       ...(status
         ? {
             status: parseBody(

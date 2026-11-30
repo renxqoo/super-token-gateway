@@ -89,6 +89,12 @@ export async function createConsoleTestHarness(options: ConsoleTestHarnessOption
   let videoCreateStatus = 200;
   let nextVideoCreateResponse: Response | undefined;
   const webhookDeliveries: RecordedWebhook[] = [];
+  const mailedInvitations: {
+    to: string[];
+    subject: string;
+    text: string;
+    idempotencyKey: string;
+  }[] = [];
   let webhookStatus = 200;
   let gatewayInterceptor: GatewayInterceptor | null = null;
 
@@ -177,7 +183,10 @@ export async function createConsoleTestHarness(options: ConsoleTestHarnessOption
     gwDb = createDatabase(gwDbUrl.toString(), 16);
     await migrate(gwDb);
 
-    conDb = createConsoleDatabase(conDbUrl.toString(), 16);
+    conDb = createConsoleDatabase(
+      conDbUrl.toString(),
+      options.consoleConfigOverrides?.dbMaxConnections ?? 16,
+    );
     await migrateConsoleDb(conDb);
 
     const gwConfig: GatewayConfig = {
@@ -257,6 +266,18 @@ export async function createConsoleTestHarness(options: ConsoleTestHarnessOption
     consoleRuntime = createConsoleRuntime({
       config: consoleConfig,
       db: conDb,
+      async mailFetch(_input, init) {
+        const data = JSON.parse(String(init?.body)) as {
+          to: string[];
+          subject: string;
+          text: string;
+        };
+        mailedInvitations.push({
+          ...data,
+          idempotencyKey: new Headers(init?.headers).get("idempotency-key") ?? "",
+        });
+        return new Response(null, { status: 201 });
+      },
       gatewayFetch: async (input, init) => {
         const url =
           typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -367,6 +388,42 @@ export async function createConsoleTestHarness(options: ConsoleTestHarnessOption
     };
 
     const consoleDb = conDb;
+    const seedLegacyOrganization = async (
+      ownerAccessToken: string,
+      input: {
+        name: string;
+        slug: string;
+        billing_currency?: string;
+      },
+    ) => {
+      const owner = await clientApi<{ user: { id: string } }>(
+        "GET",
+        "/api/v1/auth/me",
+        ownerAccessToken,
+      );
+      if (owner.status !== 200)
+        throw new Error("Legacy organization fixture requires a valid owner");
+      const orgId = crypto.randomUUID();
+      const accountId = crypto.randomUUID();
+      await consoleDb.begin(async (tx) => {
+        await tx`
+          INSERT INTO public.organizations (id, slug, name, kind, owner_user_id)
+          VALUES (${orgId}, ${input.slug}, ${input.name}, 'ENTERPRISE', ${owner.data.user.id})
+        `;
+        await tx`
+          INSERT INTO public.org_members (org_id, user_id, role)
+          VALUES (${orgId}, ${owner.data.user.id}, 'OWNER')
+        `;
+        await tx`
+          INSERT INTO public.billing_accounts (id, org_id, gateway_billing_account_id, name, currency)
+          VALUES (${accountId}, ${orgId}, ${accountId}, ${input.name}, ${input.billing_currency ?? "USD"})
+        `;
+      });
+      return {
+        status: 201,
+        data: { id: orgId, default_billing_account_id: accountId, kind: "ENTERPRISE" },
+      };
+    };
     const seedLegacyBillingAccount = async (orgId: string, name: string) => {
       const id = crypto.randomUUID();
       await consoleDb`
@@ -406,6 +463,7 @@ export async function createConsoleTestHarness(options: ConsoleTestHarnessOption
         nextVideoCreateResponse = new Response(body, { headers: { "content-type": contentType } });
       },
       webhookDeliveries,
+      mailedInvitations,
       getLastUpstreamAuth: () => lastUpstreamAuth,
       setWebhookStatus: (status: number) => {
         webhookStatus = status;
@@ -419,6 +477,7 @@ export async function createConsoleTestHarness(options: ConsoleTestHarnessOption
       bootstrapAdmin,
       registerUser,
       seedLegacyBillingAccount,
+      seedLegacyOrganization,
       async close() {
         const steps: (() => Promise<unknown> | unknown)[] = [
           () => worker?.stop(),

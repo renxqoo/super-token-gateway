@@ -141,7 +141,21 @@ test("deployment units match build script targets and expose zero internal admin
   expect(caddy).toContain("/v1/chat/completions");
   expect(caddy).toContain("flush_interval -1");
   const consoleCaddy = await Bun.file("infra/console.Caddyfile").text();
-  expect(consoleCaddy).toMatch(/path \/api\/v1\/\* \/livez \/readyz/);
+  const clientPaths = consoleCaddy
+    .match(/^\s*@console_client\s+path\s+([^\n]+)$/m)?.[1]
+    ?.trim()
+    .split(/\s+/)
+    .sort();
+  expect(clientPaths).toEqual([
+    "/",
+    "/activate",
+    "/api/v1/*",
+    "/join",
+    "/livez",
+    "/portal.css",
+    "/portal.js",
+    "/readyz",
+  ]);
   expect(consoleCaddy).not.toMatch(/\/internal|\/admin|8093/);
   const consoleCompose = await Bun.file("infra/console.compose.yml").text();
   expect(consoleCompose).toMatch(/127\.0\.0\.1:.*:8092/);

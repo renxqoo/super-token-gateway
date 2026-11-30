@@ -296,7 +296,7 @@ export function extractPgErrno(err: unknown): string | null {
 export function parseUuid(value: string | undefined, label: string): string {
   const res = uuidSchema.safeParse(value);
   if (!res.success) throw new GatewayError(400, "validation_error", `Invalid UUID for ${label}`);
-  return res.data;
+  return res.data.toLowerCase();
 }
 
 export function parseBillingAccountFilter(
@@ -457,6 +457,7 @@ export function sanitizeApiKeyForClient(row: typeof apiKeyRecords.$inferSelect) 
     id: row.id,
     billingAccountId: row.billingAccountId,
     createdBy: row.createdBy,
+    ...(row.enterpriseMemberId ? { memberId: row.enterpriseMemberId } : {}),
     rotatedFromKeyId: row.rotatedFromKeyId,
     name: row.name,
     keyPrefix: row.keyPrefix,

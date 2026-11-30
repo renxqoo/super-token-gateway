@@ -60,6 +60,17 @@ GRANT UPDATE (available_atoms, reserved_atoms, spent_atoms, expired_atoms, debt_
   credit_reserved_atoms, evidence_disputed, freeze_reason) ON public.wallets TO stg_data, stg_worker;
 GRANT UPDATE (available_atoms, reserved_atoms, spent_atoms, expired_atoms)
   ON public.wallet_lots TO stg_data, stg_worker;
+GRANT UPDATE (issued_atoms) ON public.wallet_lots TO stg_data, stg_worker;
+GRANT SELECT ON public.enterprise_accounts, public.enterprise_members, public.enterprise_allocations
+  TO stg_data, stg_control, stg_worker;
+GRANT INSERT ON public.enterprise_accounts, public.enterprise_members, public.enterprise_allocations
+  TO stg_control;
+GRANT USAGE ON SEQUENCE public.enterprise_allocations_issued_order_seq TO stg_control;
+GRANT INSERT ON public.enterprise_settlement_overruns TO stg_data, stg_control, stg_worker;
+GRANT SELECT ON public.enterprise_settlement_overruns TO stg_control;
+GRANT UPDATE (revoked_at, suspended, source_revision) ON public.enterprise_members TO stg_control;
+GRANT UPDATE (revoked_at, revocation_id, revoked_by, revocation_reason)
+  ON public.enterprise_allocations TO stg_control;
 GRANT UPDATE (balance_atoms, reserved_atoms, spent_atoms, revision)
   ON public.supplier_cells TO stg_data, stg_worker;
 GRANT UPDATE (state, remaining_atoms, spent_atoms, spent_lot_id, lot_allocations, earliest_lot_expires_at, expires_at, updated_at)

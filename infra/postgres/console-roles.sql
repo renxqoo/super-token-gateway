@@ -32,6 +32,10 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON public.sessions, public.org_members, pub
   public.upstream_accounts, public.channels, public.pricing_templates, public.model_catalog,
   public.routes, public.pricing_overrides, public.alert_rules, public.alert_eval_queue TO stg_console;
 GRANT SELECT, INSERT ON public.price_version_snapshots, public.usage_events, public.console_audit_logs TO stg_console;
+GRANT SELECT, INSERT ON public.enterprise_membership_history TO stg_console;
+GRANT SELECT, INSERT ON public.enterprise_legacy_migrations TO stg_console;
 GRANT SELECT, INSERT, UPDATE ON public.usage_monitor_windows,
-  public.usage_monitor_window_stats, public.usage_monitor_findings, public.route_release_requests TO stg_console;
+  public.usage_monitor_window_stats, public.usage_monitor_findings, public.route_release_requests,
+  public.enterprise_applications, public.console_user_invitations, public.console_mail_jobs,
+  public.pending_enterprise_openings TO stg_console;
 COMMIT;

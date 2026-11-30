@@ -38,6 +38,7 @@ import {
 } from "./funds.ts";
 
 import { lockTransactionalHoldState } from "./transactional-hold-state.ts";
+import { readEnterpriseFunding } from "./enterprise-allocations.ts";
 
 const DEMAND_WINDOW_MS = 2000;
 const LEASE_MIN_MULTIPLIER = 64n;
@@ -112,6 +113,8 @@ export function createTransactionalHoldBatch(
 
       const {
         walletsById,
+        enterpriseAccounts,
+        enterpriseKeys,
         lotsByWallet,
         walletsByKey,
         activeAccounts,
@@ -135,6 +138,7 @@ export function createTransactionalHoldBatch(
       });
 
       const nowMs = Date.now();
+      const fundingLots = await readEnterpriseFunding(tx, allLots);
       const journals: JournalLine[] = [];
       const smallestUnfundedQuote = new Map<string, bigint>();
       for (const w of walletsById.values()) {
@@ -151,6 +155,7 @@ export function createTransactionalHoldBatch(
         billing_account_id: string;
         wallet_id: string;
         api_key_id: string | null;
+        enterprise_member_id: string | null;
         key_reserved_atoms: string;
         pricing_override_id: string | null;
         discount_numerator: string | null;
@@ -245,6 +250,17 @@ export function createTransactionalHoldBatch(
           results[i] = holdTemporarilyUnavailable();
           continue;
         }
+        const enterprise = enterpriseAccounts.has(item.billing_account_id);
+        const memberId =
+          enterprise && item.api_key_id ? (enterpriseKeys.get(item.api_key_id) ?? null) : null;
+        if (enterprise && !memberId) {
+          results[i] = {
+            ok: false,
+            code: "member_not_active",
+            message: "No active enterprise membership",
+          };
+          continue;
+        }
 
         const acctCurKey = supplierKey(item.supplier_account_id, item.supplier_currency);
         const lane = walletLane(item.billing_account_id);
@@ -298,7 +314,7 @@ export function createTransactionalHoldBatch(
           continue;
         }
 
-        const walletLots = lotsByWallet.get(wallet.id) ?? [];
+        const walletLots = fundingLots(lotsByWallet.get(wallet.id) ?? [], memberId);
         let remaining = customerAtoms;
         const plan: { lot: LotRow; take: bigint }[] = [];
         for (const lot of walletLots) {
@@ -310,6 +326,17 @@ export function createTransactionalHoldBatch(
         }
         const creditPart = remaining;
         const fundedPart = customerAtoms - creditPart;
+        if (
+          enterprise &&
+          (creditPart > 0n || !walletLots.some((lot) => lot.available_atoms > 0n))
+        ) {
+          results[i] = {
+            ok: false,
+            code: "member_allocation_insufficient",
+            message: "Insufficient allocated enterprise balance",
+          };
+          continue;
+        }
         if (!canReserveWalletCredit(wallet, creditPart)) {
           results[i] = {
             ok: false,
@@ -401,6 +428,7 @@ export function createTransactionalHoldBatch(
           billing_account_id: item.billing_account_id,
           wallet_id: wallet.id,
           api_key_id: item.api_key_id ?? null,
+          enterprise_member_id: memberId,
           key_reserved_atoms: keyReservedAtoms.toString(),
           pricing_override_id: item.pricing_override_id ?? null,
           discount_numerator: item.discount_numerator ?? null,
@@ -427,6 +455,7 @@ export function createTransactionalHoldBatch(
             supplier_holds: [supplierHold],
           });
         } else if (
+          !enterprise &&
           leases.canAcquire() &&
           item.customer_pricing_snapshot === undefined &&
           item.supplier_pricing_snapshot === undefined &&
@@ -633,13 +662,13 @@ export function createTransactionalHoldBatch(
             ${fundStateUpdates(tx, dirtyWallets, dirtyLots, dirtyCells)},
             ins_h AS (
               INSERT INTO public.billing_holds (
-                request_id, billing_account_id, wallet_id, api_key_id, key_reserved_atoms,
+                request_id, billing_account_id, wallet_id, api_key_id, enterprise_member_id, key_reserved_atoms,
                 pricing_override_id, discount_numerator, discount_denominator,
                 operation, model, idempotency_key, fingerprint,
                 held_atoms, credit_atoms, lot_allocations, supplier_holds, state, expires_at
               )
               SELECT
-                u.request_id, u.billing_account_id, u.wallet_id, u.api_key_id, u.key_reserved_atoms,
+                u.request_id, u.billing_account_id, u.wallet_id, u.api_key_id, u.enterprise_member_id, u.key_reserved_atoms,
                 u.pricing_override_id, u.discount_numerator, u.discount_denominator,
                 u.operation, u.model, u.idempotency_key, u.fingerprint,
                 u.held_atoms, u.credit_atoms, u.lot_allocations::jsonb, u.supplier_holds::jsonb, 'HELD', u.expires_at
@@ -648,6 +677,7 @@ export function createTransactionalHoldBatch(
                 ${newHolds.map((h) => h.billing_account_id)}::uuid[],
                 ${newHolds.map((h) => h.wallet_id)}::uuid[],
                 ${newHolds.map((h) => h.api_key_id)}::uuid[],
+                ${newHolds.map((h) => h.enterprise_member_id)}::uuid[],
                 ${newHolds.map((h) => h.key_reserved_atoms)}::numeric[],
                 ${newHolds.map((h) => h.pricing_override_id)}::uuid[],
                 ${newHolds.map((h) => h.discount_numerator)}::numeric[],
@@ -662,7 +692,7 @@ export function createTransactionalHoldBatch(
                 ${newHolds.map((h) => JSON.stringify(h.supplier_holds))}::text[],
                 ${newHolds.map((h) => h.expires_at)}::timestamptz[]
               ) AS u(
-                request_id, billing_account_id, wallet_id, api_key_id, key_reserved_atoms,
+                request_id, billing_account_id, wallet_id, api_key_id, enterprise_member_id, key_reserved_atoms,
                 pricing_override_id, discount_numerator, discount_denominator,
                 operation, model, idempotency_key, fingerprint,
                 held_atoms, credit_atoms, lot_allocations, supplier_holds, expires_at

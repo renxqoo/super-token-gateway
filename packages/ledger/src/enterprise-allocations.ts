@@ -1,0 +1,521 @@
+import type { SQL } from "bun";
+import { DomainError } from "@gateway/kernel";
+import { insertJournalLines, parseAtoms, type JournalLine, type LotRow } from "./funds.ts";
+
+type EnterpriseWallet = { id: string; currency: string };
+type EnterpriseMember = {
+  user_id: string;
+  revoked_at: Date | null;
+  suspended: boolean;
+  source_revision: number;
+};
+type Allocation = {
+  id: string;
+  member_id: string;
+  actor_id: string;
+  amount_atoms: string;
+  expires_at: Date | null;
+  reason: string;
+  revocation_id: string | null;
+  revoked_by: string | null;
+  revocation_reason: string | null;
+};
+
+async function lockEnterpriseWallet(tx: SQL, billingAccountId: string): Promise<EnterpriseWallet> {
+  const [wallet] = await tx<EnterpriseWallet[]>`
+    SELECT w.id, w.currency FROM public.wallets w
+    JOIN public.billing_accounts a ON a.id = w.billing_account_id AND a.currency = w.currency
+    WHERE a.id = ${billingAccountId} FOR NO KEY UPDATE OF w
+  `;
+  if (!wallet) throw new DomainError("wallet_not_found", "Billing account wallet does not exist");
+  return wallet;
+}
+
+async function requireEnterpriseAccount(tx: SQL, billingAccountId: string): Promise<void> {
+  const [row] = await tx`
+    SELECT 1 FROM public.enterprise_accounts WHERE billing_account_id = ${billingAccountId}
+  `;
+  if (!row) throw new DomainError("not_found", "Enterprise billing account does not exist");
+}
+
+async function requireActiveActor(tx: SQL, accountId: string, userId: string): Promise<void> {
+  const [member] = await tx`
+    SELECT 1 FROM public.enterprise_members WHERE billing_account_id = ${accountId} AND user_id = ${userId}
+      AND revoked_at IS NULL AND NOT suspended
+  `;
+  if (!member)
+    throw new DomainError("member_not_active", "Allocation actor is not an active member");
+}
+
+async function lockAllocationOperation(tx: SQL, operationId: string) {
+  await tx`SELECT pg_advisory_xact_lock(88421013, hashtext(${operationId}::uuid::text))`;
+}
+
+async function requireUnusedOperation(tx: SQL, operationId: string): Promise<void> {
+  const [used] = await tx`
+    SELECT 1 FROM public.enterprise_allocations WHERE id = ${operationId} OR revocation_id = ${operationId}
+  `;
+  if (used) throw new DomainError("idempotency_conflict", "Allocation operation ID is in use");
+}
+
+function lotTransferJournal(
+  wallet: EnterpriseWallet,
+  source: string,
+  destination: string,
+  amount: bigint,
+  reference: string,
+): JournalLine[] {
+  const entry = {
+    journal_id: crypto.randomUUID(),
+    side: "CUSTOMER",
+    entity_id: wallet.id,
+    request_id: null,
+    reference,
+    kind: "ADJUST",
+    currency: wallet.currency,
+  } as const;
+  return [
+    { ...entry, ordinal: 0, account: `lot:${source}:available`, atoms: -amount },
+    { ...entry, ordinal: 1, account: `lot:${destination}:available`, atoms: amount },
+  ];
+}
+
+export async function readEnterpriseFunding(tx: SQL, candidates: readonly LotRow[]) {
+  const allocationIds = [
+    ...new Set(candidates.flatMap((lot) => lot.enterprise_allocation_id ?? [])),
+  ];
+  const rows = allocationIds.length
+    ? await tx<{ id: string; member_id: string }[]>`
+        SELECT a.id, a.member_id
+        FROM public.enterprise_allocations a JOIN public.enterprise_members m ON m.id = a.member_id
+        WHERE a.id = ANY(${allocationIds}::uuid[])
+          AND a.revoked_at IS NULL AND m.revoked_at IS NULL AND NOT m.suspended
+          AND (a.expires_at IS NULL OR a.expires_at > statement_timestamp())
+        ORDER BY a.expires_at NULLS LAST, a.issued_order
+      `
+    : [];
+  const allocations = new Map(rows.map((row, rank) => [row.id, { memberId: row.member_id, rank }]));
+  return (lots: readonly LotRow[], memberId: string | null) => {
+    if (!memberId) return lots.filter((lot) => lot.enterprise_allocation_id === null);
+    return lots
+      .flatMap((lot) => {
+        const allocation = lot.enterprise_allocation_id
+          ? allocations.get(lot.enterprise_allocation_id)
+          : undefined;
+        return allocation?.memberId === memberId ? [{ lot, rank: allocation.rank }] : [];
+      })
+      .sort((a, b) => a.rank - b.rank)
+      .map(({ lot }) => lot);
+  };
+}
+
+export async function returnClosedEnterpriseAllocations(
+  tx: SQL,
+  walletIds: readonly string[],
+): Promise<number> {
+  if (walletIds.length === 0) return 0;
+  const closed = await tx<
+    {
+      id: string;
+      wallet_id: string;
+      currency: string;
+      source_id: string;
+      allocation_id: string;
+      amount_atoms: string;
+    }[]
+  >`
+    SELECT l.id, l.wallet_id, w.currency, l.enterprise_source_lot_id AS source_id,
+      a.id AS allocation_id, l.available_atoms::text AS amount_atoms
+    FROM public.enterprise_allocations a
+    JOIN public.enterprise_members m ON m.id = a.member_id
+    JOIN public.wallet_lots l ON l.enterprise_allocation_id = a.id AND l.wallet_id = a.wallet_id
+    JOIN public.wallets w ON w.id = l.wallet_id
+    WHERE a.wallet_id = ANY(${walletIds}::uuid[]) AND l.available_atoms > 0
+      AND (a.revoked_at IS NOT NULL OR m.revoked_at IS NOT NULL OR a.expires_at <= statement_timestamp())
+    ORDER BY l.id FOR NO KEY UPDATE OF l
+  `;
+  const journals: JournalLine[] = [];
+  for (const lot of closed) {
+    await tx`
+      UPDATE public.wallet_lots SET available_atoms = 0, issued_atoms = issued_atoms - ${lot.amount_atoms}::numeric
+      WHERE id = ${lot.id}
+    `;
+    const restored = await tx`
+      UPDATE public.wallet_lots SET available_atoms = available_atoms + ${lot.amount_atoms}::numeric,
+        issued_atoms = issued_atoms + ${lot.amount_atoms}::numeric
+      WHERE id = ${lot.source_id} AND wallet_id = ${lot.wallet_id}
+        AND enterprise_allocation_id IS NULL RETURNING id
+    `;
+    if (!restored.length)
+      throw new Error("Enterprise allocation source lot does not belong to the wallet");
+    journals.push(
+      ...lotTransferJournal(
+        { id: lot.wallet_id, currency: lot.currency },
+        lot.id,
+        lot.source_id,
+        BigInt(lot.amount_atoms),
+        `enterprise-allocation-return:${lot.allocation_id}`,
+      ),
+    );
+  }
+  await insertJournalLines(tx, journals);
+  return closed.length;
+}
+
+export function createEnterpriseAllocationOperations(db: SQL) {
+  return {
+    async enableEnterpriseAllocations(billingAccountId: string) {
+      return db.begin(async (tx) => {
+        const [account] = await tx`
+          SELECT id FROM public.billing_accounts WHERE id = ${billingAccountId}
+            AND external_ref LIKE 'console:org:%' FOR NO KEY UPDATE
+        `;
+        if (!account) throw new DomainError("not_found", "Console billing account does not exist");
+        await tx`
+          SELECT id FROM public.wallets WHERE billing_account_id = ${billingAccountId}
+          ORDER BY id FOR NO KEY UPDATE
+        `;
+        const [enabled] = await tx`
+          SELECT 1 FROM public.enterprise_accounts WHERE billing_account_id = ${billingAccountId}
+        `;
+        if (enabled) return { enabled: true };
+        const [activeLease] = await tx`
+          SELECT 1 FROM public.wallet_leases l JOIN public.wallets w ON w.id = l.wallet_id
+          WHERE w.billing_account_id = ${billingAccountId} AND l.state = 'ACTIVE' LIMIT 1
+        `;
+        if (activeLease) throw new DomainError("active_wallet_leases", "Wallet leases must drain");
+        await tx`INSERT INTO public.enterprise_accounts (billing_account_id) VALUES (${billingAccountId})`;
+        return { enabled: true };
+      });
+    },
+
+    async applyEnterpriseMember(input: {
+      billing_account_id: string;
+      member_id: string;
+      user_id: string;
+      active: boolean;
+      suspended?: boolean;
+      source_revision?: number;
+    }) {
+      return db.begin(async (tx) => {
+        const wallet = await lockEnterpriseWallet(tx, input.billing_account_id);
+        await requireEnterpriseAccount(tx, input.billing_account_id);
+        const [member] = await tx<EnterpriseMember[]>`
+          INSERT INTO public.enterprise_members AS m (id, billing_account_id, user_id, revoked_at, suspended, source_revision)
+          VALUES (${input.member_id}, ${input.billing_account_id}, ${input.user_id},
+            CASE WHEN ${input.active} THEN NULL ELSE clock_timestamp() END, ${input.suspended ?? false}, ${input.source_revision ?? 1})
+          ON CONFLICT (id) DO UPDATE SET revoked_at = COALESCE(m.revoked_at, EXCLUDED.revoked_at),
+            suspended = EXCLUDED.suspended, source_revision = EXCLUDED.source_revision
+          WHERE m.billing_account_id = EXCLUDED.billing_account_id AND m.user_id = EXCLUDED.user_id
+            AND (NOT ${input.active} OR m.revoked_at IS NULL)
+            AND (m.source_revision < EXCLUDED.source_revision OR (
+              m.source_revision = EXCLUDED.source_revision AND m.suspended = EXCLUDED.suspended
+              AND (m.revoked_at IS NULL) = (EXCLUDED.revoked_at IS NULL)
+            ))
+          RETURNING user_id, revoked_at, suspended, source_revision
+        `;
+        if (!member) throw new DomainError("member_not_active", "Membership cannot be reused");
+        if (!input.active) await returnClosedEnterpriseAllocations(tx, [wallet.id]);
+        return {
+          member_id: input.member_id,
+          active: member.revoked_at === null,
+          suspended: member.suspended,
+          source_revision: member.source_revision,
+        };
+      });
+    },
+
+    async allocateEnterpriseFunds(input: {
+      billing_account_id: string;
+      operation_id: string;
+      member_id: string;
+      actor_id: string;
+      amount_atoms: string;
+      expires_at: string | null;
+      reason: string;
+      replay_only?: boolean;
+    }) {
+      const amount = parseAtoms(input.amount_atoms);
+      const expires = input.expires_at ? new Date(input.expires_at) : null;
+      if (amount === null || amount <= 0n) {
+        throw new DomainError("invalid_amount", "Allocation amount must be positive");
+      }
+      if (expires && (!Number.isFinite(expires.getTime()) || expires.getTime() % 60_000 !== 0)) {
+        throw new DomainError("invalid_expiry", "Allocation expiry must be a valid whole minute");
+      }
+      return db.begin(async (tx) => {
+        await lockAllocationOperation(tx, input.operation_id);
+        const wallet = await lockEnterpriseWallet(tx, input.billing_account_id);
+        await requireEnterpriseAccount(tx, input.billing_account_id);
+        await requireActiveActor(tx, input.billing_account_id, input.actor_id);
+        const [previous] = await tx<Allocation[]>`
+          SELECT id, member_id, actor_id, amount_atoms::text, expires_at, reason
+          FROM public.enterprise_allocations WHERE billing_account_id = ${input.billing_account_id}
+            AND id = ${input.operation_id}
+        `;
+        if (previous) {
+          if (
+            previous.member_id !== input.member_id ||
+            previous.actor_id !== input.actor_id ||
+            previous.amount_atoms !== amount.toString() ||
+            previous.expires_at?.getTime() !== expires?.getTime() ||
+            previous.reason !== input.reason
+          ) {
+            throw new DomainError(
+              "idempotency_conflict",
+              "Allocation operation has a different intent",
+            );
+          }
+          return { ...previous, available_atoms: previous.amount_atoms, replayed: true };
+        }
+        if (input.replay_only) throw new DomainError("not_found", "Allocation does not exist");
+        await requireUnusedOperation(tx, input.operation_id);
+        const [member] = await tx<EnterpriseMember[]>`
+          SELECT user_id, revoked_at, suspended, source_revision FROM public.enterprise_members
+          WHERE billing_account_id = ${input.billing_account_id} AND id = ${input.member_id}
+        `;
+        if (!member || member.revoked_at || member.suspended) {
+          throw new DomainError("member_not_active", "Membership is not active");
+        }
+        const [time] = await tx<{ now: Date }[]>`SELECT clock_timestamp() AS now`;
+        if (expires && expires <= time!.now) {
+          throw new DomainError("invalid_expiry", "Allocation expiry must be in the future");
+        }
+        await returnClosedEnterpriseAllocations(tx, [wallet.id]);
+        const sources = await tx<{ id: string; available_atoms: string }[]>`
+          SELECT id, available_atoms::text FROM public.wallet_lots
+          WHERE wallet_id = ${wallet.id} AND kind = 'CASH' AND expires_at IS NULL
+            AND cardinality(models) = 0 AND cardinality(operations) = 0
+            AND enterprise_allocation_id IS NULL AND available_atoms > 0
+          ORDER BY created_at, id FOR NO KEY UPDATE
+        `;
+        let remaining = amount;
+        const segments: { source: string; id: string; atoms: bigint }[] = [];
+        for (const source of sources) {
+          if (remaining === 0n) break;
+          const available = BigInt(source.available_atoms);
+          const atoms = remaining < available ? remaining : available;
+          segments.push({ source: source.id, id: crypto.randomUUID(), atoms });
+          remaining -= atoms;
+        }
+        if (remaining > 0n) {
+          throw new DomainError("allocation_insufficient_funds", "Insufficient assignable cash");
+        }
+        const [allocation] = await tx<Allocation[]>`
+          INSERT INTO public.enterprise_allocations (
+            id, billing_account_id, member_id, actor_id, wallet_id, amount_atoms, expires_at, reason
+          ) VALUES (
+            ${input.operation_id}, ${input.billing_account_id}, ${input.member_id}, ${input.actor_id},
+            ${wallet.id}, ${amount.toString()}::numeric, ${expires}::timestamptz, ${input.reason}
+          )
+          RETURNING id, member_id, actor_id, amount_atoms::text, expires_at, reason
+        `;
+        const journals: JournalLine[] = [];
+        for (const segment of segments) {
+          const atoms = segment.atoms.toString();
+          await tx`
+            UPDATE public.wallet_lots SET available_atoms = available_atoms - ${atoms}::numeric,
+              issued_atoms = issued_atoms - ${atoms}::numeric
+            WHERE id = ${segment.source}
+          `;
+          await tx`
+            INSERT INTO public.wallet_lots (
+              id, wallet_id, external_ref, kind, issued_atoms, available_atoms,
+              enterprise_allocation_id, enterprise_source_lot_id
+            ) VALUES (
+              ${segment.id}, ${wallet.id}, ${`enterprise-allocation:${segment.id}`}, 'CASH',
+              ${atoms}::numeric, ${atoms}::numeric, ${input.operation_id}, ${segment.source}
+            )
+          `;
+          journals.push(
+            ...lotTransferJournal(
+              wallet,
+              segment.source,
+              segment.id,
+              segment.atoms,
+              `enterprise-allocation:${input.operation_id}`,
+            ),
+          );
+        }
+        await insertJournalLines(tx, journals);
+        return { ...allocation, available_atoms: amount.toString(), replayed: false };
+      });
+    },
+
+    async revokeEnterpriseAllocation(input: {
+      billing_account_id: string;
+      allocation_id: string;
+      operation_id: string;
+      actor_id: string;
+      reason: string;
+      excluded_member_id?: string;
+    }) {
+      return db.begin(async (tx) => {
+        await lockAllocationOperation(tx, input.operation_id);
+        const wallet = await lockEnterpriseWallet(tx, input.billing_account_id);
+        await requireActiveActor(tx, input.billing_account_id, input.actor_id);
+        const [previous] = await tx<Allocation[]>`
+          SELECT id, member_id, revocation_id, revoked_by, revocation_reason FROM public.enterprise_allocations
+          WHERE billing_account_id = ${input.billing_account_id} AND id = ${input.allocation_id}
+        `;
+        if (!previous) throw new DomainError("not_found", "Allocation does not exist");
+        if (previous.member_id === input.excluded_member_id) {
+          throw new DomainError("not_found", "Allocation does not exist");
+        }
+        if (previous.revocation_id) {
+          if (
+            previous.revocation_id !== input.operation_id ||
+            previous.revoked_by !== input.actor_id ||
+            previous.revocation_reason !== input.reason
+          ) {
+            throw new DomainError("idempotency_conflict", "Allocation is already revoked");
+          }
+          return {
+            id: input.allocation_id,
+            operation_id: input.operation_id,
+            revoked: true,
+            replayed: true,
+          };
+        }
+        await requireUnusedOperation(tx, input.operation_id);
+        await tx`
+          UPDATE public.enterprise_allocations SET revoked_at = clock_timestamp(),
+            revocation_id = ${input.operation_id}, revoked_by = ${input.actor_id},
+            revocation_reason = ${input.reason}
+          WHERE id = ${input.allocation_id}
+        `;
+        await returnClosedEnterpriseAllocations(tx, [wallet.id]);
+        return {
+          id: input.allocation_id,
+          operation_id: input.operation_id,
+          revoked: true,
+          replayed: false,
+        };
+      });
+    },
+
+    async getEnterpriseBalance(billingAccountId: string, memberId?: string) {
+      const [row] = await db`
+        SELECT w.currency,
+          coalesce(sum(l.available_atoms) FILTER (
+            WHERE l.kind = 'CASH' AND l.expires_at IS NULL
+              AND cardinality(l.models) = 0 AND cardinality(l.operations) = 0
+              AND (a.id IS NULL OR a.revoked_at IS NOT NULL OR m.revoked_at IS NOT NULL
+                OR a.expires_at <= statement_timestamp())
+          ), 0)::text AS assignable_atoms,
+          coalesce(sum(l.available_atoms) FILTER (
+            WHERE a.id IS NOT NULL AND a.revoked_at IS NULL AND m.revoked_at IS NULL
+              AND (a.expires_at IS NULL OR a.expires_at > statement_timestamp())
+              AND (${memberId ?? null}::uuid IS NULL OR a.member_id = ${memberId ?? null})
+          ), 0)::text AS member_available_atoms,
+          coalesce(sum(l.reserved_atoms) FILTER (
+            WHERE a.id IS NOT NULL AND (${memberId ?? null}::uuid IS NULL OR a.member_id = ${memberId ?? null})
+          ), 0)::text AS member_reserved_atoms,
+          coalesce(sum(l.spent_atoms) FILTER (
+            WHERE a.id IS NOT NULL AND (${memberId ?? null}::uuid IS NULL OR a.member_id = ${memberId ?? null})
+          ), 0)::text AS member_spent_atoms
+        FROM public.wallets w JOIN public.billing_accounts p
+          ON p.id = w.billing_account_id AND p.currency = w.currency
+        JOIN public.enterprise_accounts e ON e.billing_account_id = p.id
+        LEFT JOIN public.wallet_lots l ON l.wallet_id = w.id
+        LEFT JOIN public.enterprise_allocations a ON a.id = l.enterprise_allocation_id
+        LEFT JOIN public.enterprise_members m ON m.id = a.member_id
+        WHERE p.id = ${billingAccountId}
+        GROUP BY w.id
+      `;
+      if (!row) throw new DomainError("not_found", "Enterprise wallet does not exist");
+      const { assignable_atoms: assignable, ...scoped } = row;
+      return memberId ? scoped : { ...scoped, assignable_atoms: assignable };
+    },
+
+    async getEnterpriseAllocationOperation(
+      billingAccountId: string,
+      operationId: string,
+      memberId?: string,
+    ) {
+      const [row] = await db`
+        SELECT a.id, a.amount_atoms::text, a.member_id, a.expires_at,
+          CASE WHEN a.revocation_id = ${operationId} THEN 'REVOKE' ELSE 'GRANT' END AS operation,
+          coalesce(sum(l.available_atoms) FILTER (
+            WHERE a.revoked_at IS NULL AND m.revoked_at IS NULL
+              AND (a.expires_at IS NULL OR a.expires_at > statement_timestamp())
+          ), 0)::text AS available_atoms
+        FROM public.enterprise_allocations a
+        JOIN public.enterprise_members m ON m.id = a.member_id
+        JOIN public.wallet_lots l ON l.enterprise_allocation_id = a.id
+        WHERE a.billing_account_id = ${billingAccountId}
+          AND (a.id = ${operationId} OR a.revocation_id = ${operationId})
+          AND (${memberId ?? null}::uuid IS NULL OR a.member_id = ${memberId ?? null})
+        GROUP BY a.id
+      `;
+      if (!row)
+        throw new DomainError("not_found", "Enterprise allocation operation does not exist");
+      return { ...row, operation_id: operationId, status: "APPLIED" };
+    },
+
+    async listEnterpriseSettlementOverruns(
+      billingAccountId: string | null,
+      limit: number,
+      offset: number,
+    ) {
+      const items = await db`
+        SELECT request_id, billing_account_id, member_id, currency, authorized_atoms::text,
+          actual_atoms::text, (actual_atoms - authorized_atoms)::text AS overrun_atoms, created_at
+        FROM public.enterprise_settlement_overruns
+        WHERE (${billingAccountId}::uuid IS NULL OR billing_account_id = ${billingAccountId})
+        ORDER BY created_at DESC, request_id DESC LIMIT ${limit} OFFSET ${offset}
+      `;
+      return { items, limit, offset };
+    },
+
+    async getEnterpriseAllocations(input: {
+      billing_account_id: string;
+      member_id?: string;
+      limit: number;
+      offset: number;
+    }) {
+      const now = db`statement_timestamp()`;
+      const items = await db`
+        SELECT a.id, a.member_id, a.amount_atoms::text, a.expires_at, a.created_at, a.reason,
+          CASE WHEN a.revoked_at IS NOT NULL OR m.revoked_at IS NOT NULL THEN 'REVOKED'
+            WHEN a.expires_at <= ${now} THEN 'EXPIRED' ELSE 'ACTIVE' END AS status,
+          coalesce(sum(l.available_atoms) FILTER (
+            WHERE a.revoked_at IS NULL AND m.revoked_at IS NULL
+              AND (a.expires_at IS NULL OR a.expires_at > ${now})
+          ), 0)::text AS available_atoms,
+          coalesce(sum(l.reserved_atoms), 0)::text AS reserved_atoms,
+          coalesce(sum(l.spent_atoms), 0)::text AS spent_atoms
+        FROM public.enterprise_allocations a
+        JOIN public.enterprise_members m ON m.id = a.member_id
+        JOIN public.wallet_lots l ON l.enterprise_allocation_id = a.id
+        WHERE a.billing_account_id = ${input.billing_account_id}
+          AND (${input.member_id ?? null}::uuid IS NULL OR a.member_id = ${input.member_id ?? null}::uuid)
+        GROUP BY a.id, m.revoked_at
+        ORDER BY a.created_at DESC, a.id DESC LIMIT ${input.limit} OFFSET ${input.offset}
+      `;
+      return { items, limit: input.limit, offset: input.offset };
+    },
+
+    async sweepClosedEnterpriseAllocations(limit = 128): Promise<number> {
+      const candidates = await db<{ wallet_id: string }[]>`
+        SELECT DISTINCT a.wallet_id
+        FROM public.enterprise_allocations a
+        JOIN public.enterprise_members m ON m.id = a.member_id
+        JOIN public.wallet_lots l ON l.enterprise_allocation_id = a.id AND l.available_atoms > 0
+        WHERE a.revoked_at IS NOT NULL OR m.revoked_at IS NOT NULL OR a.expires_at <= clock_timestamp()
+        ORDER BY a.wallet_id LIMIT ${limit}
+      `;
+      if (!candidates.length) return 0;
+      return db.begin(async (tx) => {
+        const locked = await tx<{ id: string }[]>`
+          SELECT id FROM public.wallets WHERE id = ANY(${candidates.map((w) => w.wallet_id)}::uuid[])
+          ORDER BY id FOR NO KEY UPDATE SKIP LOCKED
+        `;
+        return returnClosedEnterpriseAllocations(
+          tx,
+          locked.map((w) => w.id),
+        );
+      });
+    },
+  };
+}

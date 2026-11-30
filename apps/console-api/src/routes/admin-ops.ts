@@ -3,6 +3,7 @@ import { and, count, desc, eq, isNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
 import { recordAuditLog } from "../auth.ts";
+import { syncEnterpriseMember } from "../enterprise-members.ts";
 import { consoleAuditLogs, organizations, billingAccounts, sessions, users } from "../db/schema.ts";
 import {
   nonNegativeAtomsSchema,
@@ -188,6 +189,34 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(88421001)`);
       const [target] = await tx.select().from(users).where(eq(users.id, userId)).for("update");
       if (!target) throw new GatewayError(404, "not_found", "User not found");
+      if (target.status === "PENDING_ACTIVATION")
+        throw new GatewayError(
+          409,
+          "activation_required",
+          "The customer must activate the account first",
+        );
+      const hadClientAccess = target.status === "ACTIVE" && !target.isPlatformAdmin;
+      const hasClientAccess =
+        (body.status ?? target.status) === "ACTIVE" &&
+        !(body.is_platform_admin ?? target.isPlatformAdmin);
+      if (hadClientAccess && !hasClientAccess) {
+        const [lastOwner] = await tx.execute(sql`
+          SELECT o.id FROM public.organizations o
+          JOIN public.org_members m ON m.org_id = o.id
+          WHERE m.user_id = ${userId} AND m.role = 'OWNER'
+            AND NOT m.enterprise_removal_pending
+            AND EXISTS (SELECT 1 FROM public.billing_accounts WHERE org_id = o.id AND enterprise_managed)
+            AND NOT EXISTS (
+              SELECT 1 FROM public.org_members other JOIN public.users u ON u.id = other.user_id
+              WHERE other.org_id = o.id AND other.user_id <> ${userId} AND other.role = 'OWNER'
+                AND u.status = 'ACTIVE' AND NOT u.is_platform_admin
+                AND other.enterprise_synced AND NOT other.enterprise_removal_pending
+            )
+          LIMIT 1
+        `);
+        if (lastOwner)
+          throw new GatewayError(409, "last_owner", "An enterprise must retain an active OWNER");
+      }
       const removingAdminPower =
         target.isPlatformAdmin &&
         target.status === "ACTIVE" &&
@@ -232,7 +261,24 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
           .set({ revokedAt: sql`now()` })
           .where(and(eq(sessions.userId, userId), isNull(sessions.revokedAt)));
       }
-      return row!;
+      if (hasClientAccess !== hadClientAccess) {
+        await tx.execute(sql`
+          UPDATE public.org_members m SET enterprise_synced = false, enterprise_revision = enterprise_revision + 1,
+            enterprise_sync_retry_at = NULL
+          WHERE m.user_id = ${userId}
+            AND EXISTS (SELECT 1 FROM public.billing_accounts a WHERE a.org_id = m.org_id AND a.enterprise_managed)
+        `);
+      }
+      const memberships = await tx.execute(sql`
+        SELECT m.scope_id FROM public.org_members m WHERE m.user_id = ${userId}
+          AND NOT m.enterprise_synced
+          AND EXISTS (SELECT 1 FROM public.billing_accounts a WHERE a.org_id = m.org_id AND a.enterprise_managed)
+        ORDER BY m.scope_id
+      `);
+      return {
+        user: row!,
+        membershipIds: memberships.map((membership) => String(membership.scope_id)),
+      };
     });
     await recordAuditLog(deps.orm, {
       actor,
@@ -241,7 +287,16 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
       targetId: userId,
       metadata: body,
     });
-    return c.json(updated);
+    const results = await Promise.allSettled(
+      updated.membershipIds.slice(0, 10).map((id) => syncEnterpriseMember(deps, id)),
+    );
+    const pending =
+      updated.membershipIds.length > results.length ||
+      results.some((result) => result.status === "rejected" || !result.value);
+    return c.json(
+      { ...updated.user, ...(pending ? { enterprise_sync_pending: true } : {}) },
+      pending ? 202 : 200,
+    );
   });
 
   app.patch("/orgs/:orgId", async (c) => {

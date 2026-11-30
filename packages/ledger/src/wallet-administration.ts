@@ -23,6 +23,7 @@ import {
   lotExpired,
 } from "./funds.ts";
 import { DomainError } from "@gateway/kernel";
+import { returnClosedEnterpriseAllocations } from "./enterprise-allocations.ts";
 import { collectDebtInTx } from "./wallet-debt.ts";
 import {
   flushActiveWalletLeaseSpendTx,
@@ -218,9 +219,17 @@ export function createWalletAdministration({
           await flushActiveWalletLeaseSpendTx(tx, wallet, pendingLeaseSpend);
         }
 
+        const [enterprise] = await tx`
+          SELECT 1 FROM public.enterprise_accounts WHERE billing_account_id = ${input.billing_account_id}
+        `;
+        if (enterprise) await returnClosedEnterpriseAllocations(tx, [wallet.id]);
         const amount = -delta;
         const lots = sortLots(
-          await lockLots(tx, tx`wallet_id = ${wallet.id}::uuid AND available_atoms > 0`),
+          await lockLots(
+            tx,
+            tx`wallet_id = ${wallet.id}::uuid AND available_atoms > 0 AND enterprise_allocation_id IS NULL
+              ${enterprise ? tx`AND kind = 'CASH' AND expires_at IS NULL AND cardinality(models) = 0 AND cardinality(operations) = 0` : tx``}`,
+          ),
           wallet.policy,
         );
         const journals: JournalLine[] = [];
@@ -244,6 +253,12 @@ export function createWalletAdministration({
 
         const shortfall = rem;
         if (shortfall > 0n) {
+          if (enterprise) {
+            throw new DomainError(
+              "insufficient_balance",
+              "Insufficient unallocated enterprise funds",
+            );
+          }
           if (!forceDebt) {
             if (wallet.credit_limit_atoms === 0n) {
               throw new DomainError(

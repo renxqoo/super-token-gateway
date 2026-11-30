@@ -753,5 +753,19 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
     return c.json(audit.data, audit.status as 200 | 500);
   });
 
+  app.get("/finance/enterprise-overruns", async (c) => {
+    const { limit, offset } = parseLimitOffset(c, 50, 200);
+    const filter = await gatewayBillingAccountFilter(c, "limit", "offset");
+    const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    if (filter) query.set("billing_account_id", filter);
+    return c.json(
+      await deps.gateway.request(
+        "auditor",
+        "GET",
+        `/internal/v1/console/enterprise-overruns?${query}`,
+      ),
+    );
+  });
+
   return app;
 }

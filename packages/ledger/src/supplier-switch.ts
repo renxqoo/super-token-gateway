@@ -37,6 +37,7 @@ import {
   lockLots,
 } from "./funds.ts";
 import type { SQL } from "bun";
+import { readEnterpriseFunding } from "./enterprise-allocations.ts";
 
 export function nextSupplierHold(
   input: SwitchSupplierInput,
@@ -107,7 +108,7 @@ export function createSupplierSwitch({
       const result = await db
         .begin(async (tx): Promise<SwitchSupplierResult> => {
           const holdRows = await tx`
-            SELECT request_id, billing_account_id, wallet_id, api_key_id, key_reserved_atoms::text, operation, model, held_atoms::text, credit_atoms::text,
+            SELECT request_id, billing_account_id, wallet_id, api_key_id, enterprise_member_id, key_reserved_atoms::text, operation, model, held_atoms::text, credit_atoms::text,
               lot_allocations, supplier_holds, wallet_lease_id, supplier_lease_id, state
             FROM public.billing_holds WHERE request_id = ${input.request_id} FOR NO KEY UPDATE
           `;
@@ -223,10 +224,11 @@ export function createSupplierSwitch({
                 message: "API key spend limit exceeded on fallback route top-up",
               });
             }
-            const lots = sortLots(
-              await lockLots(tx, tx`wallet_id = ${walletId} AND available_atoms > 0`),
-              wallet.policy,
-            );
+            const memberId = hold.enterprise_member_id ? String(hold.enterprise_member_id) : null;
+            const allLots = await lockLots(tx, tx`wallet_id = ${walletId} AND available_atoms > 0`);
+            const fundingLots = await readEnterpriseFunding(tx, allLots);
+            const scopedLots = fundingLots(allLots, memberId);
+            const lots = memberId ? scopedLots : sortLots(scopedLots, wallet.policy);
             expireLotsInMemory(wallet, lots, journals);
             const deferredSpend =
               wallet.debt_atoms > 0n
@@ -245,6 +247,13 @@ export function createSupplierSwitch({
             }
             const addCredit = rem;
             const addFunded = delta - addCredit;
+            if (memberId && addCredit > 0n) {
+              throw new SupplierSwitchRejected({
+                ok: false,
+                code: "member_allocation_insufficient",
+                message: "Insufficient allocation for fallback route top-up",
+              });
+            }
             if (!canReserveWalletCredit(wallet, addCredit, creditAtoms)) {
               throw new SupplierSwitchRejected({
                 ok: false,

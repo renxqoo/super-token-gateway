@@ -48,6 +48,7 @@ export const upsertApiKeySchema = z
     id: z.uuid().optional(),
     billing_account_id: z.uuid(),
     rotated_from_key_id: z.uuid().optional(),
+    enterprise_member_id: z.uuid().optional(),
     name: z.string().min(1).max(120).default("default"),
     raw_key: z
       .string()

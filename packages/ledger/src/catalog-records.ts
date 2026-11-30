@@ -31,6 +31,7 @@ export function billingAccountRecord(r: typeof billingAccounts.$inferSelect): Bi
 
 export function apiKeyRecord(r: typeof apiKeys.$inferSelect): ApiKeyRecord {
   return {
+    ...(r.enterpriseMemberId ? { enterprise_member_id: r.enterpriseMemberId } : {}),
     id: r.id,
     billing_account_id: r.billingAccountId,
     name: r.name,

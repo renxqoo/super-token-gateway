@@ -10,10 +10,14 @@ import type { RequestIdentity } from "./request-identity.ts";
 import { routeAttemptTimeoutMs, type AttemptOutcome } from "./failover-policy.ts";
 
 export function mapHoldError(code: string, message: string): GatewayError {
-  if (code === "insufficient_balance" || code === "key_spend_limit_exceeded") {
+  if (
+    ["insufficient_balance", "key_spend_limit_exceeded", "member_allocation_insufficient"].includes(
+      code,
+    )
+  ) {
     return new GatewayError(402, code, message);
   }
-  if (code === "wallet_frozen" || code === "wallet_not_found") {
+  if (["wallet_frozen", "wallet_not_found", "member_not_active"].includes(code)) {
     return new GatewayError(403, code, message);
   }
   if (code === "idempotency_conflict") return new GatewayError(409, code, message);

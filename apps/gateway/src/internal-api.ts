@@ -32,6 +32,7 @@ import {
 } from "@gateway/runtime";
 import { authenticateInternal, type InternalRole } from "./internal-auth.ts";
 import { registerInternalFinanceRoutes } from "./internal-finance-routes.ts";
+import { registerInternalEnterpriseRoutes } from "./internal-enterprise-routes.ts";
 import { registerInternalPluginRoutes } from "./internal-plugin-routes.ts";
 import { registerInternalModelOnboarding } from "./internal-model-onboarding.ts";
 import { registerInternalRouteReleases } from "./internal-route-releases.ts";
@@ -226,6 +227,11 @@ export function createInternalApi(deps: InternalApiDeps) {
         "credit_limit_exceeded",
         "supplier_insufficient_balance",
         "adjustment_conflict",
+        "active_wallet_leases",
+        "allocation_insufficient_funds",
+        "enterprise_charge_limit",
+        "idempotency_conflict",
+        "member_not_active",
       ].includes(err.code)
     ) {
       return c.json({ error: { code: err.code, message: err.message } }, 409);
@@ -248,6 +254,8 @@ export function createInternalApi(deps: InternalApiDeps) {
           "invalid_model_onboarding",
           "invalid_channel_secret",
           "invalid_price",
+          "invalid_amount",
+          "invalid_expiry",
           "invalid_price_override",
           "invalid_pricing_modifier",
           "invalid_fx_rate",
@@ -322,6 +330,7 @@ export function createInternalApi(deps: InternalApiDeps) {
       ...(body.id ? { id: body.id } : {}),
       billing_account_id: body.billing_account_id,
       ...(body.rotated_from_key_id ? { rotated_from_key_id: body.rotated_from_key_id } : {}),
+      ...(body.enterprise_member_id ? { enterprise_member_id: body.enterprise_member_id } : {}),
       name: body.name,
       verifier: verifier(rawKey, deps.config.keyPepper),
       prefix: rawKey.slice(0, 12),
@@ -590,6 +599,7 @@ export function createInternalApi(deps: InternalApiDeps) {
   registerInternalPricingRoutes({ jsonRoute, route, deps, onConfigUpdated });
 
   registerInternalFinanceRoutes({ jsonRoute, deps, route, onConfigUpdated });
+  registerInternalEnterpriseRoutes({ jsonRoute, route, ledger: deps.ledger });
 
   return { app, requestBodies, routeRoles };
 }
