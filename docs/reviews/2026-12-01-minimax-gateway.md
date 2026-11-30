@@ -42,6 +42,8 @@
 
 GitHub runner 的 checkout 路径下，PostgreSQL Unix socket 的完整文件名长达 111 字节。启动脚本强制指定此 socket 时，两个远端任务均在 PostgreSQL 就绪检查超时。本地使用长工作路径重现了 PostgreSQL 无法创建 socket 的致命错误。脚本约定通过 `127.0.0.1` 与显式端口连接，现在使用 TCP 监听。新的集成用例在长目录下启动真实服务、连接新建的数据库并停止服务。[长路径启动回归](../../tests/integration/native-services.test.ts)
 
+在另一份远端运行中，一个前序用例的租约维护任务在数据库关闭后仍执行查询。对测试正常返回和抛错两条路径分别建立实际钱包和供应商租约，关闭连接前均读到 ACTIVE。由数据库夹具注册并等待其创建的每个账本引擎完成清理后，两种情况下关闭连接前均读到 CLOSED。[夹具退出性质](../../tests/integration/ledger-fixture-lifecycle.test.ts)
+
 ## 历史覆盖范围
 
 历史证据从 [Gateway 不变量与历史缺陷](2026-11-29-gateway-invariants.md)、[32 项修复及变异检查](2026-11-30-gateway-core-review.md)、[流式顺序属性](2026-11-30-conversation-stream-order.md) 延续。审查发现，已有工具请求生成器整轮统一选择是否提供 ID，这给混合 ID 留下了反例。已有缓存测试能发现同帧矛盾，无法发现此次三字段分帧的反例。
