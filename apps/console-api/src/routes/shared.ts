@@ -36,7 +36,7 @@ export type ConsoleEnv = {
   };
 };
 
-export type ConsoleContext = Context<ConsoleEnv>;
+type ConsoleContext = Context<ConsoleEnv>;
 
 export const currencySchema = z.string().regex(/^[A-Z]{3,8}$/);
 export const positiveAtomsSchema = z.string().regex(/^[1-9][0-9]{0,37}$/);
@@ -91,7 +91,7 @@ export function safeFormatAtoms(value: unknown): string {
   return formatAtomsToDecimal("0");
 }
 
-export function enrichWalletLotDecimals(lot: Record<string, unknown>) {
+function enrichWalletLotDecimals(lot: Record<string, unknown>) {
   return {
     ...lot,
     scale: AMOUNT_DECIMALS,

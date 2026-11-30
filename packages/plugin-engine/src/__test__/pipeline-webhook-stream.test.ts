@@ -281,3 +281,259 @@ test("symptom: a cutoff transformation exceeds the next Webhook byte limit", asy
     expect(sample.isWellFormed()).toBe(true);
   }
 });
+
+function reviewHeld(
+  plugins: PluginRecord[],
+  decide: (path: string, text: string, hook: string) => Record<string, unknown>,
+) {
+  const reviewed: { path: string; hook: string; text: string }[] = [];
+  const engine = new PluginPipelineEngine({
+    webhookExecutor: new WebhookPluginExecutor({
+      fetchImpl: async (url, init) => {
+        const path = new URL(url).pathname;
+        const { hook, text } = JSON.parse(String(init?.body));
+        reviewed.push({ path, hook, text });
+        return Response.json(decide(path, text, hook));
+      },
+    }),
+  });
+  const session = engine.createStreamSession(
+    plugins.map((plugin, priority) => ({ plugin_id: plugin.id, priority })),
+    new Map(plugins.map((plugin) => [plugin.id, plugin])),
+    { request_id: "held-overlap", billing_account_id: "p", model: "m", operation: "chat" },
+    () => undefined,
+  );
+  return { reviewed, session };
+}
+
+test.each([
+  { where: "one oversized push", parts: ["x".repeat(59) + "FORBIDDEN tail"], chars: 256 },
+  { where: "two reviewed windows", parts: ["xxxxFORB", "IDDEN tail"], chars: 8 },
+  { where: "a sentence boundary", parts: ["visit FORB.", "IDDEN tail"], chars: 256 },
+  { where: "the final review", parts: ["xxxxFORB", "IDDEN"], chars: 8 },
+  { where: "an oversized final batch", parts: ["x".repeat(59) + "FORB", "IDDEN tail"], chars: 256 },
+])(
+  "symptom: HOLD review with an overlap releases a blocked word split by $where",
+  async ({ where, parts, chars }) => {
+    const word = where === "a sentence boundary" ? "FORB.IDDEN" : "FORBIDDEN";
+    const manifests: PluginRecord["manifest"][] = [
+      { hooks: ["on_stream_chunk"] },
+      { hooks: ["on_stream_chunk", "on_stream_end"] },
+      {},
+    ];
+    for (const manifest of manifests) {
+      const run = async (text: readonly string[]) => {
+        const plugin = streamWebhook("review", manifest, "HOLD_UNTIL_APPROVED");
+        Object.assign(plugin.webhook_config!, { window_chars: chars, overlap_bytes: 16 });
+        const { reviewed, session } = reviewHeld([plugin], (_path, input, hook) =>
+          hook === "on_stream_chunk" && input.includes(word)
+            ? { action: "BLOCK", rule_code: "WORD" }
+            : { action: "PASS" },
+        );
+        let delivered = "";
+        for (const part of text) delivered += (await session.push(part)).emit;
+        const end = await session.finalize();
+        for (const sample of reviewed) {
+          expect(Buffer.byteLength(sample.text)).toBeLessThanOrEqual(64);
+        }
+        return { delivered: delivered + end.emit, blocked: end.blocked, rule: end.rule_code };
+      };
+      const source = parts.join("");
+      const blocked = await run(parts);
+      expect(blocked, JSON.stringify(manifest)).toMatchObject({ blocked: true, rule: "WORD" });
+      expect(source.slice(0, source.indexOf(word)).startsWith(blocked.delivered)).toBe(true);
+      const harmless = parts.map((part) => part.replace("FORB", "SAFE"));
+      expect(await run(harmless), JSON.stringify(manifest)).toMatchObject({
+        blocked: false,
+        delivered: harmless.join(""),
+      });
+    }
+  },
+);
+
+test("symptom: a HOLD rewrite that outgrows the next window lets its reviewer miss a split word", async () => {
+  const rewritten = "x".repeat(59) + "FORBIDDEN tail";
+  for (const [word, blocked] of [
+    ["FORBIDDEN", true],
+    ["ABSENT", false],
+  ] as const) {
+    const rewrite = streamWebhook("rewrite", {}, "HOLD_UNTIL_APPROVED");
+    const review = streamWebhook("review", {}, "HOLD_UNTIL_APPROVED");
+    for (const plugin of [rewrite, review]) {
+      Object.assign(plugin.webhook_config!, { overlap_bytes: 16 });
+    }
+    const { reviewed, session } = reviewHeld([rewrite, review], (path, text) => {
+      if (path === "/rewrite" && text === "sample") return { action: "TRANSFORM", text: rewritten };
+      return path === "/review" && text.includes(word)
+        ? { action: "BLOCK", rule_code: "WORD" }
+        : { action: "PASS" };
+    });
+    const pushed = await session.push("sample");
+    const end = await session.finalize();
+    expect(end.blocked).toBe(blocked);
+    expect(pushed.emit + end.emit).toBe(blocked ? "" : rewritten);
+    for (const { text } of reviewed) expect(Buffer.byteLength(text)).toBeLessThanOrEqual(64);
+  }
+});
+
+test("held overlap text is reviewed again with new text but never triggers a review by itself", async () => {
+  const plugin = streamWebhook(
+    "review",
+    { hooks: ["on_stream_chunk", "on_stream_end"] },
+    "HOLD_UNTIL_APPROVED",
+  );
+  Object.assign(plugin.webhook_config!, { window_chars: 8, overlap_bytes: 12 });
+  const { reviewed, session } = reviewHeld([plugin], () => ({ action: "PASS" }));
+  const emitted: string[] = [];
+  for (const letter of "abcdefghijklmnopqrstuvwxyz") {
+    const { emit } = await session.push(letter);
+    if (emit) emitted.push(emit);
+  }
+  emitted.push((await session.finalize()).emit);
+  expect(reviewed.map(({ hook, text }) => `${hook}:${text}`)).toEqual([
+    "on_stream_chunk:abcdefgh",
+    "on_stream_chunk:abcdefghijklmnop",
+    "on_stream_chunk:efghijklmnopqrstuvwx",
+    "on_stream_chunk:mnopqrstuvwxyz",
+    "on_stream_end:mnopqrstuvwxyz",
+  ]);
+  expect(emitted).toEqual(["abcd", "efghijkl", "mnopqrstuvwxyz"]);
+});
+
+test("a stream that ends without new text releases its approved overlap without another review", async () => {
+  const plugin = streamWebhook(
+    "review",
+    { hooks: ["on_stream_chunk", "on_stream_end"] },
+    "HOLD_UNTIL_APPROVED",
+  );
+  Object.assign(plugin.webhook_config!, { overlap_bytes: 8 });
+  const { reviewed, session } = reviewHeld([plugin], (_path, _text) =>
+    reviewed.length === 1 ? { action: "PASS" } : { action: "BLOCK", rule_code: "REPEATED" },
+  );
+  const pushed = await session.push("approved sentence.");
+  const end = await session.finalize();
+  expect(pushed.emit).toBe("approved s");
+  expect(end).toMatchObject({ blocked: false, emit: "entence." });
+  expect(reviewed.map(({ text }) => text)).toEqual(["approved sentence."]);
+});
+
+test("HOLD webhooks with different overlaps each keep their own window limit and overlap", async () => {
+  const wide = streamWebhook("wide", {}, "HOLD_UNTIL_APPROVED");
+  Object.assign(wide.webhook_config!, { max_buffer_bytes: 256, overlap_bytes: 128 });
+  const narrow = streamWebhook("narrow", {}, "HOLD_UNTIL_APPROVED");
+  Object.assign(narrow.webhook_config!, { overlap_bytes: 16 });
+  const { reviewed, session } = reviewHeld([wide, narrow], () => ({ action: "PASS" }));
+  const source = "0123456789".repeat(60);
+  let delivered = "";
+  for (let at = 0; at < source.length; at += 37) {
+    delivered += (await session.push(source.slice(at, at + 37))).emit;
+  }
+  delivered += (await session.finalize()).emit;
+  expect(delivered).toBe(source);
+  for (const [path, limit] of [
+    ["/wide", 256],
+    ["/narrow", 64],
+  ] as const) {
+    const samples = reviewed.filter((sample) => sample.path === path);
+    expect(samples.length, path).toBeGreaterThan(2);
+    for (const { text } of samples)
+      expect(Buffer.byteLength(text), path).toBeLessThanOrEqual(limit);
+  }
+});
+
+test("symptom: an invalid stored overlap sends requests above the review window limit", async () => {
+  const plugin = streamWebhook("review", {}, "HOLD_UNTIL_APPROVED");
+  Object.assign(plugin.webhook_config!, { overlap_bytes: 128 });
+  const { reviewed, session } = reviewHeld([plugin], () => ({ action: "PASS" }));
+  expect(await session.push("a".repeat(199) + ".")).toEqual({ blocked: true, emit: "" });
+  expect(await session.finalize()).toMatchObject({
+    blocked: true,
+    rule_code: "webhook_buffer_limit",
+  });
+  expect(reviewed).toHaveLength(0);
+});
+
+test("symptom: a downstream rewrite replaces the overlap an earlier reviewer needs", async () => {
+  const first = streamWebhook("first", {}, "HOLD_UNTIL_APPROVED");
+  const rewrite = streamWebhook("rewrite", {}, "HOLD_UNTIL_APPROVED");
+  for (const plugin of [first, rewrite]) {
+    Object.assign(plugin.webhook_config!, { overlap_bytes: 16, window_chars: 4 });
+  }
+  const { session } = reviewHeld([first, rewrite], (path, text) => {
+    if (path === "/first" && text.includes("AB.CD")) return { action: "BLOCK", rule_code: "WORD" };
+    if (path === "/rewrite" && text.includes("AB.")) {
+      return { action: "TRANSFORM", text: text.replace("AB.", "__.") };
+    }
+    return { action: "PASS" };
+  });
+  expect((await session.push("safe sentence AB.")).blocked).toBe(false);
+  await session.push("CD");
+  expect(await session.finalize()).toMatchObject({ blocked: true, rule_code: "WORD", emit: "" });
+});
+
+test("symptom: text released by an earlier webhook at the end splits a word across later windows", async () => {
+  for (const [word, blocked] of [
+    ["FORBIDDEN", true],
+    ["ABSENT", false],
+  ] as const) {
+    const first = streamWebhook("first", { hooks: ["on_stream_end"] }, "HOLD_UNTIL_APPROVED");
+    first.webhook_config!.max_buffer_bytes = 4096;
+    const later = streamWebhook("later", {}, "HOLD_UNTIL_APPROVED");
+    Object.assign(later.webhook_config!, { overlap_bytes: 16 });
+    const { reviewed, session } = reviewHeld([first, later], (path, text) =>
+      path === "/later" && text.includes(word)
+        ? { action: "BLOCK", rule_code: "WORD" }
+        : { action: "PASS" },
+    );
+    const source = "x".repeat(59) + "FORBIDDEN tail";
+    expect((await session.push(source)).emit).toBe("");
+    const end = await session.finalize();
+    expect(end).toMatchObject({ blocked, emit: blocked ? "" : source });
+    const samples = reviewed.filter(({ path }) => path === "/later");
+    expect(samples.length).toBeGreaterThan(1);
+    for (const { text } of samples) expect(Buffer.byteLength(text)).toBeLessThanOrEqual(64);
+  }
+});
+
+test.each(["x", "中"])(
+  "held overlap text counts toward the final window limit (%s)",
+  async (character) => {
+    for (let length = 1; length <= 120; length++) {
+      const first = streamWebhook("first", {}, "HOLD_UNTIL_APPROVED");
+      Object.assign(first.webhook_config!, { overlap_bytes: 32, window_chars: 5 });
+      const later = streamWebhook("later", {}, "HOLD_UNTIL_APPROVED");
+      Object.assign(later.webhook_config!, { overlap_bytes: 16, window_chars: 5 });
+      for (const lateWindow of [5, 256]) {
+        later.webhook_config!.window_chars = lateWindow;
+        for (const size of [1, 7, 19]) {
+          const label = JSON.stringify({ length, lateWindow, size });
+          const { reviewed, session } = reviewHeld([first, later], () => ({ action: "PASS" }));
+          const source = character.repeat(length);
+          let delivered = "";
+          for (let at = 0; at < length; at += size) {
+            delivered += (await session.push(source.slice(at, at + size))).emit;
+          }
+          delivered += (await session.finalize()).emit;
+          expect(delivered, label).toBe(source);
+          expect(reviewed.length, label).toBeGreaterThan(1);
+          for (const { text } of reviewed) {
+            expect(Buffer.byteLength(text), label).toBeLessThanOrEqual(64);
+          }
+        }
+      }
+    }
+  },
+);
+
+test("a full window that includes held overlap text is reviewed without waiting for more text", async () => {
+  const plugin = streamWebhook("review", {}, "HOLD_UNTIL_APPROVED");
+  Object.assign(plugin.webhook_config!, { overlap_bytes: 16 });
+  const { reviewed, session } = reviewHeld([plugin], () => ({ action: "PASS" }));
+  const source = "a".repeat(64) + "b".repeat(48);
+  const { emit } = await session.push(source);
+  expect(reviewed.map(({ text }) => text)).toEqual([
+    "a".repeat(64),
+    "a".repeat(16) + "b".repeat(48),
+  ]);
+  expect(emit + (await session.finalize()).emit).toBe(source);
+});

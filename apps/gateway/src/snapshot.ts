@@ -13,7 +13,7 @@ import { decrypt } from "@gateway/runtime";
 type CatalogRepo = Pick<ReturnType<typeof createCatalogRepository>, "getEpoch" | "loadSnapshot"> &
   Partial<Pick<ReturnType<typeof createCatalogRepository>, "getEpochStamp">>;
 
-export type SnapshotManagerOptions = {
+type SnapshotManagerOptions = {
   signingPublicKeyPem?: string;
   onDivergence?: (info: {
     currentEpoch: number;

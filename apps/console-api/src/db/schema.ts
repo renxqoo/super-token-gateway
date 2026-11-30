@@ -381,10 +381,8 @@ export const usageEvents = pgTable("usage_events", {
   occurredAt: timestamp("occurred_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
 });
 
-export const usageHourlyRollups = pgTable(
-  "usage_hourly_rollups",
-  {
-    bucketHour: timestamp("bucket_hour", { withTimezone: true, mode: "date" }).notNull(),
+function usageRollupColumns() {
+  return {
     billingAccountId: uuid("billing_account_id").notNull(),
     apiKeyId: text("api_key_id").notNull(),
     model: text("model").notNull(),
@@ -399,6 +397,14 @@ export const usageHourlyRollups = pgTable(
     outputTokens: bigint("output_tokens", { mode: "number" }).notNull().default(0),
     cachedInputTokens: bigint("cached_input_tokens", { mode: "number" }).notNull().default(0),
     reasoningTokens: bigint("reasoning_tokens", { mode: "number" }).notNull().default(0),
+  };
+}
+
+export const usageHourlyRollups = pgTable(
+  "usage_hourly_rollups",
+  {
+    bucketHour: timestamp("bucket_hour", { withTimezone: true, mode: "date" }).notNull(),
+    ...usageRollupColumns(),
   },
   (t) => [
     primaryKey({
@@ -411,20 +417,7 @@ export const usageDailyRollups = pgTable(
   "usage_daily_rollups",
   {
     bucketDay: date("bucket_day", { mode: "string" }).notNull(),
-    billingAccountId: uuid("billing_account_id").notNull(),
-    apiKeyId: text("api_key_id").notNull(),
-    model: text("model").notNull(),
-    operation: text("operation").notNull(),
-    currency: text("currency").notNull(),
-    requestCount: bigint("request_count", { mode: "number" }).notNull().default(0),
-    customerAtoms: numeric("customer_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
-    supplierCostAtoms: numeric("supplier_cost_atoms", { precision: 38, scale: 0 })
-      .notNull()
-      .default("0"),
-    inputTokens: bigint("input_tokens", { mode: "number" }).notNull().default(0),
-    outputTokens: bigint("output_tokens", { mode: "number" }).notNull().default(0),
-    cachedInputTokens: bigint("cached_input_tokens", { mode: "number" }).notNull().default(0),
-    reasoningTokens: bigint("reasoning_tokens", { mode: "number" }).notNull().default(0),
+    ...usageRollupColumns(),
   },
   (t) => [
     primaryKey({

@@ -34,19 +34,7 @@ function findPresentField(body: Record<string, unknown>, paths: readonly string[
   return undefined;
 }
 
-function exactNumberText(parent: Record<string, unknown>, key: string, number: number): string {
-  const value = String(number);
-  const literal = numberLiteral(parent, key);
-  if (!literal) return value;
-  const exact = normalizedProviderNumber(literal);
-  const parsed = normalizedProviderNumber(value);
-  if (
-    exact.digits === parsed.digits &&
-    exact.exponent === parsed.exponent &&
-    exact.negative === parsed.negative
-  ) {
-    return value;
-  }
+function exactNumberText(literal: string, exact = normalizedProviderNumber(literal)): string {
   if (exact.exponent >= 0 && exact.digits.length + exact.exponent < 256) {
     return `${exact.negative ? "-" : ""}${exact.digits}${"0".repeat(exact.exponent)}`;
   }
@@ -78,7 +66,7 @@ export function extractUpstreamTaskId(
       : null;
   }
   if (typeof raw === "number" && Number.isFinite(raw)) {
-    return exactNumberText(field.parent, field.key, raw);
+    return exactNumberText(numberLiteral(field.parent, field.key) ?? String(raw));
   }
   return null;
 }
@@ -93,13 +81,17 @@ function isTruthyBilled(value: unknown): boolean {
   return false;
 }
 
-function matchesTaskErrorCode(code: string, configured?: readonly (string | number)[]): boolean {
+function matchesTaskErrorCode(
+  code: string,
+  exactRenderedCode: string | undefined,
+  configured?: readonly (string | number)[],
+): boolean {
   return (
-    configured?.some((value) =>
-      typeof value === "string"
-        ? value === code
-        : Math.abs(value) <= Number.MAX_SAFE_INTEGER && String(value) === code,
-    ) ?? false
+    configured?.some((value) => {
+      if (typeof value === "number" && !(Math.abs(value) <= Number.MAX_SAFE_INTEGER)) return false;
+      const text = String(value);
+      return text === code || text === exactRenderedCode;
+    }) ?? false
   );
 }
 
@@ -136,17 +128,31 @@ export function interpretAsyncTaskPoll(
   if (field) {
     const error = field.value;
     let code: string;
+    let exactRenderedCode: string | undefined;
     if (typeof error === "number" && Number.isFinite(error)) {
-      code = exactNumberText(field.parent, field.key, error);
+      const rendered = String(error);
+      const literal = numberLiteral(field.parent, field.key) ?? rendered;
+      const exact = normalizedProviderNumber(literal);
+      code = exactNumberText(literal, exact);
+      if (code !== rendered) {
+        const rounded = literal === rendered ? exact : normalizedProviderNumber(rendered);
+        if (
+          exact.digits === rounded.digits &&
+          exact.exponent === rounded.exponent &&
+          exact.negative === rounded.negative
+        ) {
+          exactRenderedCode = rendered;
+        }
+      }
     } else if (typeof error === "string" || typeof error === "boolean") {
       code = String(error);
     } else {
       return { status: "FAILED", evidence: "unknown" };
     }
-    if (matchesTaskErrorCode(code, config.non_refundable_error_codes)) {
+    if (matchesTaskErrorCode(code, exactRenderedCode, config.non_refundable_error_codes)) {
       return { status: "FAILED", evidence: "policy_or_client_error" };
     }
-    if (matchesTaskErrorCode(code, config.refundable_system_error_codes)) {
+    if (matchesTaskErrorCode(code, exactRenderedCode, config.refundable_system_error_codes)) {
       return { status: "FAILED", evidence: "system_error", code };
     }
   }

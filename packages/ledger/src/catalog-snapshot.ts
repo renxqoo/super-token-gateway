@@ -36,8 +36,35 @@ import {
   type LedgerDrizzle,
 } from "./schema.ts";
 import { and, eq, asc, desc, inArray } from "drizzle-orm";
+import {
+  apiKeyRecord,
+  billingAccountRecord,
+  channelRecord,
+  pricingOverrideRecord,
+  routeRecord,
+  upstreamAccountRecord,
+} from "./catalog-records.ts";
 
-function pluginRecord(row: typeof plugins.$inferSelect): PluginRecord {
+const pluginMetaColumns = {
+  id: plugins.id,
+  name: plugins.name,
+  version: plugins.version,
+  capability: plugins.capability,
+  kind: plugins.kind,
+  digest: plugins.digest,
+  webhookConfig: plugins.webhookConfig,
+  providerConfig: plugins.providerConfig,
+  signature: plugins.signature,
+  signingKeyId: plugins.signingKeyId,
+  manifest: plugins.manifest,
+  enabled: plugins.enabled,
+  builtin: plugins.builtin,
+  createdAt: plugins.createdAt,
+};
+
+function pluginMetaRecord(
+  row: Omit<typeof plugins.$inferSelect, "wasmBytes">,
+): Omit<PluginRecord, "wasm_bytes"> {
   return {
     id: row.id,
     name: row.name,
@@ -45,7 +72,6 @@ function pluginRecord(row: typeof plugins.$inferSelect): PluginRecord {
     capability: row.capability,
     kind: row.kind,
     digest: row.digest,
-    wasm_bytes: row.wasmBytes ? new Uint8Array(row.wasmBytes) : null,
     webhook_config: row.webhookConfig,
     provider_config: row.providerConfig,
     signature: row.signature,
@@ -54,6 +80,13 @@ function pluginRecord(row: typeof plugins.$inferSelect): PluginRecord {
     enabled: row.enabled,
     builtin: row.builtin,
     created_at: row.createdAt,
+  };
+}
+
+function pluginRecord(row: typeof plugins.$inferSelect): PluginRecord {
+  return {
+    ...pluginMetaRecord(row),
+    wasm_bytes: row.wasmBytes ? new Uint8Array(row.wasmBytes) : null,
   };
 }
 
@@ -156,43 +189,11 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
     },
 
     async listPlugins(capability?: PluginCapability): Promise<Omit<PluginRecord, "wasm_bytes">[]> {
-      const base = orm
-        .select({
-          id: plugins.id,
-          name: plugins.name,
-          version: plugins.version,
-          capability: plugins.capability,
-          kind: plugins.kind,
-          digest: plugins.digest,
-          webhookConfig: plugins.webhookConfig,
-          providerConfig: plugins.providerConfig,
-          signature: plugins.signature,
-          signingKeyId: plugins.signingKeyId,
-          manifest: plugins.manifest,
-          enabled: plugins.enabled,
-          builtin: plugins.builtin,
-          createdAt: plugins.createdAt,
-        })
-        .from(plugins);
+      const base = orm.select(pluginMetaColumns).from(plugins);
       const rows = await (
         capability ? base.where(eq(plugins.capability, capability)) : base
       ).orderBy(asc(plugins.name), asc(plugins.version));
-      return rows.map((r) => ({
-        id: r.id,
-        name: r.name,
-        version: r.version,
-        capability: r.capability,
-        kind: r.kind,
-        digest: r.digest,
-        webhook_config: r.webhookConfig,
-        provider_config: r.providerConfig,
-        signature: r.signature,
-        signing_key_id: r.signingKeyId,
-        manifest: r.manifest,
-        enabled: r.enabled,
-        builtin: r.builtin,
-        created_at: r.createdAt,
-      }));
+      return rows.map(pluginMetaRecord);
     },
 
     async loadSnapshot(previous?: ConfigSnapshot): Promise<ConfigSnapshot> {
@@ -261,22 +262,7 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
               .where(eq(routes.enabled, true))
               .orderBy(asc(routes.modelName), desc(routes.priority), asc(routes.id)),
             tx
-              .select({
-                id: plugins.id,
-                name: plugins.name,
-                version: plugins.version,
-                capability: plugins.capability,
-                kind: plugins.kind,
-                digest: plugins.digest,
-                webhookConfig: plugins.webhookConfig,
-                providerConfig: plugins.providerConfig,
-                signature: plugins.signature,
-                signingKeyId: plugins.signingKeyId,
-                manifest: plugins.manifest,
-                enabled: plugins.enabled,
-                builtin: plugins.builtin,
-                createdAt: plugins.createdAt,
-              })
+              .select(pluginMetaColumns)
               .from(plugins)
               .where(eq(plugins.enabled, true))
               .orderBy(desc(plugins.createdAt), asc(plugins.id)),
@@ -321,67 +307,16 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
       );
 
       const billingAccountMap = new Map<string, BillingAccountRecord>();
-      for (const r of billingAccountRows) {
-        billingAccountMap.set(r.id, {
-          id: r.id,
-          external_ref: r.externalRef,
-          ...(r.customerGroupId !== null ? { customer_group_id: r.customerGroupId } : {}),
-          name: r.name,
-          currency: r.currency,
-          rpm: r.rpm,
-          tpm: r.tpm,
-          concurrency: r.concurrency,
-          enabled: r.enabled,
-        });
-      }
+      for (const r of billingAccountRows) billingAccountMap.set(r.id, billingAccountRecord(r));
 
       const keysByVerifier = new Map<string, ApiKeyRecord>();
-      for (const r of keyRows) {
-        keysByVerifier.set(r.verifier, {
-          id: r.id,
-          billing_account_id: r.billingAccountId,
-          name: r.name,
-          verifier: r.verifier,
-          prefix: r.prefix,
-          role: r.role,
-          allowed_cidrs: r.allowedCidrs,
-          models: r.models,
-          operations: r.operations,
-          enabled: r.enabled,
-          expires_at: r.expiresAt?.toISOString() ?? null,
-          spend_limit_atoms: r.spendLimitAtoms,
-          spend_limit_window: r.spendLimitWindow,
-        });
-      }
+      for (const r of keyRows) keysByVerifier.set(r.verifier, apiKeyRecord(r));
 
       const accountMap = new Map<string, UpstreamAccountRecord>();
-      for (const r of accountRows) {
-        accountMap.set(r.id, {
-          id: r.id,
-          name: r.name,
-          state: r.state,
-          revision: r.revision,
-        });
-      }
+      for (const r of accountRows) accountMap.set(r.id, upstreamAccountRecord(r));
 
       const channelMap = new Map<string, ChannelRecord>();
-      for (const r of channelRows) {
-        channelMap.set(r.id, {
-          id: r.id,
-          account_id: r.accountId,
-          name: r.name,
-          kind: r.kind,
-          provider_plugin_id: r.providerPluginId,
-          base_url: r.baseUrl,
-          secret_ciphertext: r.secretCiphertext,
-          rpm: r.rpm,
-          concurrency: r.concurrency,
-          enabled: r.enabled,
-          routing_policy: r.routingPolicy,
-          adapter_config: r.adapterConfig,
-          config_revision: r.configRevision,
-        });
-      }
+      for (const r of channelRows) channelMap.set(r.id, channelRecord(r));
 
       const modelMap = new Map<string, ModelRecord>();
       for (const r of modelRows) {
@@ -411,22 +346,7 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
 
       const routesByModel = new Map<string, RouteRecord[]>();
       for (const r of routeRows) {
-        const rec: RouteRecord = {
-          id: r.id,
-          model_name: r.modelName,
-          channel_id: r.channelId,
-          upstream_model: r.upstreamModel,
-          operations: r.operations,
-          priority: r.priority,
-          weight: r.weight,
-          billing_price_id: r.billingPriceId,
-          cost_version_id: r.costVersionId,
-          request_policy: r.requestPolicy,
-          adapter_overrides: r.adapterOverrides,
-          plugin_pipeline: r.pluginPipeline,
-          retry_policy: r.retryPolicy,
-          enabled: r.enabled,
-        };
+        const rec = routeRecord(r);
         const list = routesByModel.get(rec.model_name);
         if (list) list.push(rec);
         else routesByModel.set(rec.model_name, [rec]);
@@ -439,23 +359,7 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
           r.kind === "WASM" && !wasmBytesById.has(r.id)
             ? (previous?.plugins.get(r.id)?.wasm_bytes ?? null)
             : (wasmBytesById.get(r.id) ?? null);
-        const rec: PluginRecord = {
-          id: r.id,
-          name: r.name,
-          version: r.version,
-          capability: r.capability,
-          kind: r.kind,
-          digest: r.digest,
-          wasm_bytes: cachedBytes,
-          webhook_config: r.webhookConfig,
-          provider_config: r.providerConfig,
-          signature: r.signature,
-          signing_key_id: r.signingKeyId,
-          manifest: r.manifest,
-          enabled: r.enabled,
-          builtin: r.builtin,
-          created_at: r.createdAt,
-        };
+        const rec: PluginRecord = { ...pluginMetaRecord(r), wasm_bytes: cachedBytes };
         pluginMap.set(rec.id, rec);
         if (rec.capability === "PROVIDER" && !r.builtin && !providerPluginsByName.has(rec.name)) {
           providerPluginsByName.set(rec.name, rec);
@@ -467,17 +371,7 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
         BillingAccountPricingOverrideRecord[]
       >();
       for (const r of overrideRows) {
-        const rec: BillingAccountPricingOverrideRecord = {
-          id: r.id,
-          billing_account_id: r.billingAccountId,
-          model_name: r.modelName,
-          operation: r.operation,
-          override_kind: r.overrideKind,
-          billing_price_id: r.billingPriceId,
-          multiplier_numerator: r.multiplierNumerator,
-          multiplier_denominator: r.multiplierDenominator,
-          enabled: r.enabled,
-        };
+        const rec = pricingOverrideRecord(r);
         const list = pricingOverridesByBillingAccount.get(rec.billing_account_id);
         if (list) list.push(rec);
         else pricingOverridesByBillingAccount.set(rec.billing_account_id, [rec]);

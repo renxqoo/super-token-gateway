@@ -16,6 +16,7 @@ import {
   orgMembers,
   billingAccounts,
   users,
+  type ConsoleDrizzle,
   type OrgRole,
 } from "../db/schema.ts";
 import {
@@ -67,6 +68,24 @@ const updateBillingAccountSchema = z
     developer_max_active_keys: z.number().int().min(1).max(1000).nullable().optional(),
   })
   .strict();
+
+type Tx = Parameters<Parameters<ConsoleDrizzle["transaction"]>[0]>[0];
+
+async function lockManagedMember(tx: Tx, orgId: string, callerId: string, targetUserId: string) {
+  const members = await tx
+    .select()
+    .from(orgMembers)
+    .where(eq(orgMembers.orgId, orgId))
+    .for("update");
+  const caller = members.find((m) => m.userId === callerId);
+  if (!caller) throw new GatewayError(404, "not_found", "Organization not found");
+  if (caller.role !== "OWNER" && caller.role !== "ADMIN") {
+    throw new GatewayError(403, "forbidden", "Insufficient organization role");
+  }
+  const target = members.find((m) => m.userId === targetUserId);
+  if (!target) throw new GatewayError(404, "not_found", "Member not found");
+  return { members, caller, target };
+}
 
 export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
   const app = new Hono<ConsoleEnv>();
@@ -419,18 +438,7 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
     const body = await parseJsonBody(c, updateMemberRoleSchema);
 
     const prevRole = await deps.orm.transaction(async (tx) => {
-      const members = await tx
-        .select()
-        .from(orgMembers)
-        .where(eq(orgMembers.orgId, orgId))
-        .for("update");
-      const caller = members.find((m) => m.userId === user.id);
-      if (!caller) throw new GatewayError(404, "not_found", "Organization not found");
-      if (caller.role !== "OWNER" && caller.role !== "ADMIN") {
-        throw new GatewayError(403, "forbidden", "Insufficient organization role");
-      }
-      const target = members.find((m) => m.userId === targetUserId);
-      if (!target) throw new GatewayError(404, "not_found", "Member not found");
+      const { members, caller, target } = await lockManagedMember(tx, orgId, user.id, targetUserId);
 
       if (
         caller.role !== "OWNER" &&
@@ -476,18 +484,7 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
     await requireOrgMember(deps.orm, user.id, orgId, ["OWNER", "ADMIN"]);
 
     await deps.orm.transaction(async (tx) => {
-      const members = await tx
-        .select()
-        .from(orgMembers)
-        .where(eq(orgMembers.orgId, orgId))
-        .for("update");
-      const caller = members.find((m) => m.userId === user.id);
-      if (!caller) throw new GatewayError(404, "not_found", "Organization not found");
-      if (caller.role !== "OWNER" && caller.role !== "ADMIN") {
-        throw new GatewayError(403, "forbidden", "Insufficient organization role");
-      }
-      const target = members.find((m) => m.userId === targetUserId);
-      if (!target) throw new GatewayError(404, "not_found", "Member not found");
+      const { members, caller, target } = await lockManagedMember(tx, orgId, user.id, targetUserId);
       if (caller.role !== "OWNER" && (target.role === "OWNER" || target.role === "ADMIN")) {
         throw new GatewayError(403, "forbidden", "Only OWNER can remove OWNER or ADMIN members");
       }

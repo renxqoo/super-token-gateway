@@ -3,6 +3,7 @@ import type { BillingAccountRecord, SpendLimitWindow, ApiKeyRecord } from "./typ
 import { sql, and, eq } from "drizzle-orm";
 import { billingAccounts, wallets, apiKeys, type LedgerDrizzle } from "./schema.ts";
 import { bumpEpoch } from "./catalog-epoch.ts";
+import { apiKeyRecord, billingAccountRecord } from "./catalog-records.ts";
 import type { SQL } from "bun";
 
 export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: LedgerDrizzle }) {
@@ -163,15 +164,7 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
         const epoch = await bumpEpoch(tx);
         const r = rows[0]!;
         return {
-          id: r.id,
-          external_ref: r.externalRef,
-          ...(r.customerGroupId !== null ? { customer_group_id: r.customerGroupId } : {}),
-          name: r.name,
-          currency: r.currency,
-          rpm: r.rpm,
-          tpm: r.tpm,
-          concurrency: r.concurrency,
-          enabled: r.enabled,
+          ...billingAccountRecord(r),
           source_revision: r.sourceRevision,
           config_epoch: epoch,
         };
@@ -259,40 +252,32 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
           sameScope,
           sourceRev === undefined ? undefined : sql`${apiKeys.sourceRevision} <= ${sourceRev}`,
         );
+        const fields = {
+          name: input.name,
+          role,
+          allowedCidrs,
+          models: keyModels,
+          operations: keyOperations,
+          enabled,
+          expiresAt,
+          spendLimitAtoms,
+          spendLimitWindow,
+          ...(sourceRev !== undefined ? { sourceRevision: sourceRev } : {}),
+        };
         const rows = await tx
           .insert(apiKeys)
           .values({
             id,
             billingAccountId,
             resourceScopeId,
-            name: input.name,
             verifier: input.verifier,
             prefix: input.prefix,
-            role,
-            allowedCidrs,
-            models: keyModels,
-            operations: keyOperations,
-            enabled,
-            expiresAt,
-            spendLimitAtoms,
-            spendLimitWindow,
-            ...(sourceRev !== undefined ? { sourceRevision: sourceRev } : {}),
+            ...fields,
           })
           .onConflictDoUpdate({
             target: apiKeys.id,
             setWhere: canUpdate!,
-            set: {
-              name: input.name,
-              role,
-              allowedCidrs,
-              models: keyModels,
-              operations: keyOperations,
-              enabled,
-              expiresAt,
-              spendLimitAtoms,
-              spendLimitWindow,
-              ...(sourceRev !== undefined ? { sourceRevision: sourceRev } : {}),
-            },
+            set: fields,
           })
           .returning();
         if (!rows[0]) {
@@ -304,19 +289,7 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
         const epoch = await bumpEpoch(tx);
         const r = rows[0]!;
         return {
-          id: r.id,
-          billing_account_id: r.billingAccountId,
-          name: r.name,
-          verifier: r.verifier,
-          prefix: r.prefix,
-          role: r.role,
-          allowed_cidrs: r.allowedCidrs,
-          models: r.models,
-          operations: r.operations,
-          enabled: r.enabled,
-          expires_at: r.expiresAt?.toISOString() ?? null,
-          spend_limit_atoms: r.spendLimitAtoms,
-          spend_limit_window: r.spendLimitWindow,
+          ...apiKeyRecord(r),
           source_revision: r.sourceRevision,
           config_epoch: epoch,
           created: !existed,

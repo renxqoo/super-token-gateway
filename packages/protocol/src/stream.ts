@@ -56,7 +56,7 @@ export class StreamTranslator {
   private targetIndices: Map<string, number> | undefined;
   private nextTargetIndex = 0;
   private deferredResponseToolCount = 0;
-  private messageInputBlock: string | undefined;
+  private lastInputBlock: string | undefined;
   private orderedOutput: OrderedStreamOutput | undefined;
   private geminiCompleted: Set<number> | undefined;
   private geminiCalls: Map<string, { index: number; args: string; name: string }> | undefined;
@@ -630,17 +630,17 @@ export class StreamTranslator {
     const targetIndices = (this.targetIndices ??= new Map());
     let targetIndex = targetIndices.get(sourceIndex);
     const firstSourceBlock = targetIndex === undefined;
+    const positionalBlocks =
+      this.target === "messages" || (this.target === "responses" && this.source !== "chat");
     if (
       targetIndex === undefined ||
-      (this.target === "messages" &&
-        delta.type !== "tool" &&
-        this.messageInputBlock !== sourceIndex)
+      (positionalBlocks && delta.type !== "tool" && this.lastInputBlock !== sourceIndex)
     ) {
       targetIndex = deferTool ? -++this.deferredResponseToolCount : this.nextTargetIndex++;
       targetIndices.set(sourceIndex, targetIndex);
     }
-    if (this.target === "messages" && (delta.type !== "tool" || firstSourceBlock))
-      this.messageInputBlock = sourceIndex;
+    if (positionalBlocks && (delta.type !== "tool" || firstSourceBlock))
+      this.lastInputBlock = sourceIndex;
     delta = { ...delta, index: targetIndex };
     const chunks: Uint8Array[] = [];
     if (this.nextTargetIndex + this.deferredResponseToolCount > 128)

@@ -18,7 +18,11 @@ import { verifyCachedPluginIntegrity } from "./wasm-integrity.ts";
 import { WasmCapacityError, WasmPluginFaultError } from "./wasm-errors.ts";
 import { WebhookPluginExecutor } from "./webhook.ts";
 
-import { createContentStreamSession, type ResolvedStep } from "./pipeline-stream.ts";
+import {
+  createContentStreamSession,
+  pluginAuditEntry,
+  type ResolvedStep,
+} from "./pipeline-stream.ts";
 import { sliceTailForMaxBytes, splitChunkForMaxBytes } from "./pipeline-text.ts";
 
 const DEFAULT_MAX_INPUT_BYTES = 32_768;
@@ -45,7 +49,7 @@ export type PluginObservation = {
   rule_code?: string;
 };
 
-export type PluginPipelineOptions = {
+type PluginPipelineOptions = {
   wasmExecutor?: WasmRuntimeExecutor | null;
   webhookExecutor?: WebhookPluginExecutor;
   signingPublicKeyPem?: string;
@@ -458,20 +462,7 @@ export class PluginPipelineEngine {
       const outcomeKind: PluginOutcomeKind = decision.outcome_kind ?? "content_decision";
       const failOpen = Boolean(decision.action === "PASS" && decision.fail_open_bypassed);
       if (failOpen) failOpenCount++;
-      audit.push({
-        plugin_id: step.plugin.id,
-        version: step.plugin.version,
-        hook,
-        action: decision.action,
-        outcome_kind: outcomeKind,
-        ...(failOpen ? { fail_open: true } : {}),
-        ...(decision.action === "BLOCK"
-          ? { rule_code: decision.rule_code }
-          : decision.action === "PASS" && decision.fault_code
-            ? { rule_code: decision.fault_code }
-            : {}),
-        latency_us: latencyUs,
-      });
+      audit.push(pluginAuditEntry(step, hook, decision, outcomeKind, failOpen, latencyUs));
       if (decision.action === "TRANSFORM") {
         currentText = decision.text;
       } else if (decision.action === "BLOCK") {

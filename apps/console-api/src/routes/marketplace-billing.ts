@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import {
   and,
   asc,
@@ -468,7 +468,18 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
     });
   });
 
-  app.get("/billing-accounts/:billingAccountId/usage/summary", auth, async (c) => {
+  function dailyUsageWhere(c: Context<ConsoleEnv>, billingAccountId: string, currency: string) {
+    const from = parseIsoDateParam(c.req.query("from"), "from");
+    const to = parseIsoDateParam(c.req.query("to"), "to");
+    return and(
+      eq(usageDailyRollups.billingAccountId, billingAccountId),
+      eq(usageDailyRollups.currency, currency),
+      from ? gte(usageDailyRollups.bucketDay, from) : undefined,
+      to ? lte(usageDailyRollups.bucketDay, to) : undefined,
+    );
+  }
+
+  async function dailyUsageScope(c: Context<ConsoleEnv>) {
     const user = c.get("user");
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
     const { billingAccount } = await requireBillingAccountAccess(
@@ -476,14 +487,15 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
       user.id,
       billingAccountId,
     );
-    const from = parseIsoDateParam(c.req.query("from"), "from");
-    const to = parseIsoDateParam(c.req.query("to"), "to");
-    const conds: DrizzleSQL[] = [
-      eq(usageDailyRollups.billingAccountId, billingAccountId),
-      eq(usageDailyRollups.currency, billingAccount.currency),
-    ];
-    if (from) conds.push(gte(usageDailyRollups.bucketDay, from));
-    if (to) conds.push(lte(usageDailyRollups.bucketDay, to));
+    return {
+      billingAccount,
+      billingAccountId,
+      where: dailyUsageWhere(c, billingAccountId, billingAccount.currency),
+    };
+  }
+
+  app.get("/billing-accounts/:billingAccountId/usage/summary", auth, async (c) => {
+    const { billingAccount, where } = await dailyUsageScope(c);
 
     const [row] = await deps.orm
       .select({
@@ -495,7 +507,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         reasoning_tokens: sql<string>`COALESCE(sum(${usageDailyRollups.reasoningTokens}), 0)::bigint::text`,
       })
       .from(usageDailyRollups)
-      .where(and(...conds));
+      .where(where);
 
     return c.json({
       currency: billingAccount.currency,
@@ -553,14 +565,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
       });
     }
 
-    const from = parseIsoDateParam(c.req.query("from"), "from");
-    const to = parseIsoDateParam(c.req.query("to"), "to");
-    const conds: DrizzleSQL[] = [
-      eq(usageDailyRollups.billingAccountId, billingAccountId),
-      eq(usageDailyRollups.currency, billingAccount.currency),
-    ];
-    if (from) conds.push(gte(usageDailyRollups.bucketDay, from));
-    if (to) conds.push(lte(usageDailyRollups.bucketDay, to));
+    const where = dailyUsageWhere(c, billingAccountId, billingAccount.currency);
     const rows = await deps.orm
       .select({
         bucket: usageDailyRollups.bucketDay,
@@ -570,7 +575,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         output_tokens: sql<string>`sum(${usageDailyRollups.outputTokens})::bigint::text`,
       })
       .from(usageDailyRollups)
-      .where(and(...conds))
+      .where(where)
       .groupBy(usageDailyRollups.bucketDay)
       .orderBy(asc(usageDailyRollups.bucketDay))
       .limit(366);
@@ -588,22 +593,8 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
   });
 
   app.get("/billing-accounts/:billingAccountId/usage/by-key", auth, async (c) => {
-    const user = c.get("user");
-    const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-    const { billingAccount } = await requireBillingAccountAccess(
-      deps.orm,
-      user.id,
-      billingAccountId,
-    );
-    const from = parseIsoDateParam(c.req.query("from"), "from");
-    const to = parseIsoDateParam(c.req.query("to"), "to");
+    const { billingAccount, billingAccountId, where } = await dailyUsageScope(c);
     const { limit, offset } = parseLimitOffset(c, 100, 500);
-    const conds: DrizzleSQL[] = [
-      eq(usageDailyRollups.billingAccountId, billingAccountId),
-      eq(usageDailyRollups.currency, billingAccount.currency),
-    ];
-    if (from) conds.push(gte(usageDailyRollups.bucketDay, from));
-    if (to) conds.push(lte(usageDailyRollups.bucketDay, to));
 
     const rows = await deps.orm
       .select({
@@ -614,7 +605,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         output_tokens: sql<string>`sum(${usageDailyRollups.outputTokens})::bigint::text`,
       })
       .from(usageDailyRollups)
-      .where(and(...conds))
+      .where(where)
       .groupBy(usageDailyRollups.apiKeyId)
       .orderBy(desc(sql`sum(${usageDailyRollups.customerAtoms})`))
       .limit(limit)
@@ -654,22 +645,8 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
   });
 
   app.get("/billing-accounts/:billingAccountId/usage/by-model", auth, async (c) => {
-    const user = c.get("user");
-    const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-    const { billingAccount } = await requireBillingAccountAccess(
-      deps.orm,
-      user.id,
-      billingAccountId,
-    );
-    const from = parseIsoDateParam(c.req.query("from"), "from");
-    const to = parseIsoDateParam(c.req.query("to"), "to");
+    const { billingAccount, where } = await dailyUsageScope(c);
     const { limit, offset } = parseLimitOffset(c, 100, 500);
-    const conds: DrizzleSQL[] = [
-      eq(usageDailyRollups.billingAccountId, billingAccountId),
-      eq(usageDailyRollups.currency, billingAccount.currency),
-    ];
-    if (from) conds.push(gte(usageDailyRollups.bucketDay, from));
-    if (to) conds.push(lte(usageDailyRollups.bucketDay, to));
 
     const rows = await deps.orm
       .select({
@@ -681,7 +658,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         output_tokens: sql<string>`sum(${usageDailyRollups.outputTokens})::bigint::text`,
       })
       .from(usageDailyRollups)
-      .where(and(...conds))
+      .where(where)
       .groupBy(usageDailyRollups.model, usageDailyRollups.operation)
       .orderBy(desc(sql`sum(${usageDailyRollups.customerAtoms})`))
       .limit(limit)

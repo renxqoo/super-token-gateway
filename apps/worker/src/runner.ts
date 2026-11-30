@@ -7,7 +7,7 @@ import {
 } from "@gateway/ledger";
 import { createReconciliationPoller } from "./reconciliation-poll.ts";
 
-export type WorkerTickStats = {
+type WorkerTickStats = {
   is_leader: boolean;
   swept_holds: number;
   swept_leases: number;
@@ -18,7 +18,7 @@ export type WorkerTickStats = {
   prepared_months: string[];
 };
 
-export type WorkerRunnerOptions = {
+type WorkerRunnerOptions = {
   db: SQL;
   sweepIntervalMs?: number;
   maintenanceIntervalMs?: number;

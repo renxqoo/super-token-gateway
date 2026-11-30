@@ -8,6 +8,31 @@ import type { PluginDecision, PluginHook, PluginHookInput, PluginOutcomeKind } f
 import { sliceTailForMaxBytes, splitChunkForMaxBytes } from "./pipeline-text.ts";
 
 const DEFAULT_MAX_WINDOW_BYTES = 4096;
+export const DEFAULT_WEBHOOK_BUFFER_BYTES = 4096;
+
+export function pluginAuditEntry(
+  step: ResolvedStep,
+  hook: PluginHook,
+  decision: PluginDecision,
+  outcomeKind: PluginOutcomeKind,
+  failOpen: boolean,
+  latencyUs: number,
+): PluginAuditEntry {
+  return {
+    plugin_id: step.plugin.id,
+    version: step.plugin.version,
+    hook,
+    action: decision.action,
+    outcome_kind: outcomeKind,
+    ...(failOpen ? { fail_open: true } : {}),
+    ...(decision.action === "BLOCK"
+      ? { rule_code: decision.rule_code }
+      : decision.action === "PASS" && decision.fault_code
+        ? { rule_code: decision.fault_code }
+        : {}),
+    latency_us: latencyUs,
+  };
+}
 
 export type ResolvedStep = {
   plugin: PluginRecord;
@@ -18,6 +43,7 @@ type StreamStage = {
   mode: "WASM" | "HOLD_UNTIL_APPROVED" | "STREAM_AND_CUTOFF";
   steps: ResolvedStep[];
   buffer: string;
+  carry: string;
   lastFlush: number;
   lookahead: number;
   chunk: boolean;
@@ -67,17 +93,21 @@ export function createContentStreamSession(
     const end = allHooks || hooks.includes("on_stream_end");
     if (!chunk && !end) continue;
     const groupCutoffChunks = mode === "STREAM_AND_CUTOFF" && chunk;
+    const overlap = mode === "HOLD_UNTIL_APPROVED" && chunk ? (webhook?.overlap_bytes ?? 0) : 0;
     if (
       stage?.mode !== mode ||
       stage.chunk !== chunk ||
+      overlap > 0 ||
+      (mode !== "WASM" && stage.lookahead !== overlap) ||
       (!groupCutoffChunks && stage.end !== end)
     ) {
       stage = {
         mode,
         steps: [],
         buffer: "",
+        carry: "",
         lastFlush: performance.now(),
-        lookahead: 0,
+        lookahead: overlap,
         chunk,
         end,
         windowChars: Infinity,
@@ -94,7 +124,10 @@ export function createContentStreamSession(
         Math.max(stage.lookahead, manifest.window_bytes ?? 0),
       );
     } else {
-      stage.bufferLimit = Math.min(stage.bufferLimit, webhook?.max_buffer_bytes ?? 4096);
+      stage.bufferLimit = Math.min(
+        stage.bufferLimit,
+        webhook?.max_buffer_bytes ?? DEFAULT_WEBHOOK_BUFFER_BYTES,
+      );
       stage.windowChars = Math.min(stage.windowChars, webhook?.window_chars ?? 256);
       stage.windowMs = Math.min(stage.windowMs, webhook?.window_ms ?? 300);
     }
@@ -108,6 +141,11 @@ export function createContentStreamSession(
     cutoffWindowMs = Math.min(cutoffWindowMs, step.windowMs);
     cutoffWindowBytes = Math.min(cutoffWindowBytes, step.bufferLimit);
   }
+  const invalidOverlap = stages.some(
+    ({ mode, lookahead, bufferLimit }) =>
+      mode === "HOLD_UNTIL_APPROVED" &&
+      (!Number.isInteger(lookahead) || lookahead < 0 || lookahead * 2 > bufferLimit),
+  );
   let cutoffTail: Promise<void> | undefined;
   let pushSequence = 0;
   const cutoffAbort = stages.some((stage) => stage.mode === "STREAM_AND_CUTOFF")
@@ -165,18 +203,7 @@ export function createContentStreamSession(
       previous.latency_us += latencyUs;
     } else {
       const entry: PluginAuditEntry = {
-        plugin_id: step.plugin.id,
-        version: step.plugin.version,
-        hook,
-        action: decision.action,
-        outcome_kind: outcomeKind,
-        ...(failOpen ? { fail_open: true } : {}),
-        ...(decision.action === "BLOCK"
-          ? { rule_code: decision.rule_code }
-          : decision.action === "PASS" && decision.fault_code
-            ? { rule_code: decision.fault_code }
-            : {}),
-        latency_us: latencyUs,
+        ...pluginAuditEntry(step, hook, decision, outcomeKind, failOpen, latencyUs),
         executions: 1,
       };
       auditByAction.set(auditKey, entry);
@@ -219,7 +246,7 @@ export function createContentStreamSession(
         if ((wasm && !needsChunkReview) || !hooks.includes("on_stream_chunk")) continue;
         hook = "on_stream_chunk";
       }
-      const limit = step.plugin.webhook_config?.max_buffer_bytes ?? 4096;
+      const limit = step.plugin.webhook_config?.max_buffer_bytes ?? DEFAULT_WEBHOOK_BUFFER_BYTES;
       let reviewed: string | null;
       if (
         transformed &&
@@ -290,18 +317,22 @@ export function createContentStreamSession(
     text: string,
     limit: number,
     review: (window: string) => Promise<string | null>,
-  ): Promise<{ emit: string; remainder: string }> {
+    overlap = 0,
+    carry = "",
+  ): Promise<{ emit: string; carry: string; remainder: string }> {
     let emit = "";
     let start = 0;
     while (!blockedState) {
-      const end = splitChunkForMaxBytes(text, start, limit);
-      if (end === text.length) return { emit, remainder: text.slice(start) };
-      const decision = await review(text.slice(start, end));
+      const end = splitChunkForMaxBytes(text, start, limit - Buffer.byteLength(carry));
+      if (end >= text.length) return { emit, carry, remainder: text.slice(start) };
+      const decision = await review(carry + text.slice(start, end));
       if (decision === null) break;
-      emit += decision;
+      const { head, tail } = sliceTailForMaxBytes(decision, overlap);
+      emit += head;
+      carry = tail;
       start = end;
     }
-    return { emit: "", remainder: "" };
+    return { emit: "", carry: "", remainder: "" };
   }
 
   function result(emit: string): {
@@ -341,6 +372,7 @@ export function createContentStreamSession(
     },
 
     async push(text: string): Promise<{ emit: string; blocked: boolean }> {
+      if (invalidOverlap) blockBufferLimit();
       const pushId = ++pushSequence;
       try {
         for (const [index, stage] of stages.entries()) {
@@ -364,7 +396,10 @@ export function createContentStreamSession(
             }
             let buffer = stage.buffer + text;
             const flushBytes = hold || !stage.chunk ? stage.bufferLimit : cutoffWindowBytes;
-            let bytes = buffer.length * 3 < flushBytes ? 0 : Buffer.byteLength(buffer);
+            let bytes =
+              (stage.carry.length + buffer.length) * 3 < flushBytes
+                ? 0
+                : Buffer.byteLength(stage.carry) + Buffer.byteLength(buffer);
             let approved = "";
             if (bytes > stage.bufferLimit) {
               if (!stage.chunk) {
@@ -386,15 +421,20 @@ export function createContentStreamSession(
                 buffer = lastWindowFull ? "" : remainder;
               } else {
                 stage.buffer = "";
-                const windows = await reviewFullWindows(buffer, stage.bufferLimit, (window) =>
-                  runStepList(stage.steps, "on_stream_chunk", window, false),
+                const windows = await reviewFullWindows(
+                  buffer,
+                  stage.bufferLimit,
+                  (window) => runStepList(stage.steps, "on_stream_chunk", window, false),
+                  stage.lookahead,
+                  stage.carry,
                 );
                 if (blockedState) break;
                 buffer = windows.remainder;
+                stage.carry = windows.carry;
                 approved = windows.emit;
                 stage.lastFlush = performance.now();
               }
-              bytes = Buffer.byteLength(buffer);
+              bytes = Buffer.byteLength(stage.carry) + Buffer.byteLength(buffer);
             }
             stage.buffer = buffer;
             const now = performance.now();
@@ -409,9 +449,15 @@ export function createContentStreamSession(
               if (hold) {
                 stage.buffer = "";
                 stage.lastFlush = now;
-                text =
-                  approved +
-                  ((await runStepList(stage.steps, "on_stream_chunk", buffer, false)) ?? "");
+                const reviewed = await runStepList(
+                  stage.steps,
+                  "on_stream_chunk",
+                  stage.carry + buffer,
+                  false,
+                );
+                const { head, tail } = sliceTailForMaxBytes(reviewed ?? "", stage.lookahead);
+                stage.carry = tail;
+                text = approved + head;
               } else {
                 await enqueueCutoffInOrder(stage, index, pushId);
               }
@@ -428,6 +474,7 @@ export function createContentStreamSession(
     },
 
     async finalize() {
+      if (invalidOverlap) blockBufferLimit();
       if (cutoffTail) {
         try {
           await cutoffTail;
@@ -439,22 +486,29 @@ export function createContentStreamSession(
       for (const stage of stages) {
         if (blockedState) break;
         let batch = stage.buffer + text;
+        let carry = stage.carry;
         stage.buffer = "";
+        stage.carry = "";
         let approved = "";
         if (
           stage.mode !== "WASM" &&
-          batch.length * 3 >= stage.bufferLimit &&
-          Buffer.byteLength(batch) > stage.bufferLimit
+          (carry.length + batch.length) * 3 >= stage.bufferLimit &&
+          Buffer.byteLength(carry) + Buffer.byteLength(batch) > stage.bufferLimit
         ) {
           if (!stage.chunk) {
             blockBufferLimit();
             break;
           }
-          const windows = await reviewFullWindows(batch, stage.bufferLimit, (window) =>
-            runStepList(stage.steps, "on_stream_chunk", window, false),
+          const windows = await reviewFullWindows(
+            batch,
+            stage.bufferLimit,
+            (window) => runStepList(stage.steps, "on_stream_chunk", window, false),
+            stage.lookahead,
+            carry,
           );
           if (blockedState) break;
           batch = windows.remainder;
+          carry = windows.carry;
           approved = windows.emit;
         }
         if (
@@ -464,12 +518,24 @@ export function createContentStreamSession(
               const hooks = (plugin.manifest as Partial<WasmPluginManifest>).hooks;
               return !hooks || hooks.includes("on_stream_end");
             }))
-        )
+        ) {
+          text = carry;
           continue;
+        }
+        if (stage.mode === "HOLD_UNTIL_APPROVED" && stage.lookahead > 0 && stage.end) {
+          const step = stage.steps[0]!;
+          const checked = await runStep(step, "on_stream_chunk", carry + batch, false);
+          if (checked === null) break;
+          const { head, tail } = sliceTailForMaxBytes(checked, stage.bufferLimit);
+          const finalized = await runStep(step, "on_stream_end", tail, true);
+          if (finalized === null) break;
+          text = approved + head + finalized;
+          continue;
+        }
         const processed = await runStepList(
           stage.steps,
           stage.end ? "on_stream_end" : "on_stream_chunk",
-          batch,
+          carry + batch,
           true,
           text.length > 0,
         );

@@ -14,6 +14,51 @@ const cases = [
   { name: "webhook", stream: true, expected: policyOutput },
 ] as const;
 
+const windowCount = 8;
+const windowChars = 128;
+const maxWebhookOverlapBytes = 256;
+
+export function benchmarkWebhookOverlap(isMixed: boolean): number | null {
+  const value = process.env.BENCH_WEBHOOK_OVERLAP_BYTES;
+  if (!value) return null;
+  const bytes = Number(value);
+  if (!isMixed || !Number.isInteger(bytes) || bytes < 0 || bytes > maxWebhookOverlapBytes) {
+    throw new Error(
+      `BENCH_WEBHOOK_OVERLAP_BYTES requires --mixed-soak and an integer from 0 to ${maxWebhookOverlapBytes}`,
+    );
+  }
+  return bytes;
+}
+
+function webhookFixture(overlapBytes: number | null) {
+  if (overlapBytes === null) {
+    return {
+      policy: "mixed-policy",
+      hooks: ["on_stream_end"],
+      config: {},
+      scenario: { output: policyInput },
+      expected: policyOutput,
+      audit: { action: "TRANSFORM" },
+    };
+  }
+  const output = `${policyInput} `.padEnd(windowChars, "abcdefghij");
+  return {
+    policy: "window-policy",
+    hooks: ["on_stream_chunk", "on_stream_end"],
+    config: {
+      window_chars: windowChars,
+      max_buffer_bytes: maxWebhookOverlapBytes * 2,
+      overlap_bytes: overlapBytes,
+    },
+    scenario: {
+      output,
+      repeat: windowCount,
+    },
+    expected: (`fixture ${"*".repeat(17)}` + output.slice(policyInput.length)).repeat(windowCount),
+    audit: { hook: "on_stream_chunk", action: "TRANSFORM", executions: windowCount },
+  };
+}
+
 type InternalCall = (
   method: string,
   path: string,
@@ -31,8 +76,10 @@ export async function seedMixedPlugins(options: {
   channelId: unknown;
   billingPriceId: unknown;
   costVersionId: unknown;
+  webhookOverlapBytes: number | null;
 }) {
   const { callInternal, mockPort, mockToken } = options;
+  const reviewed = webhookFixture(options.webhookOverlapBytes);
   const wasm = await callInternal("POST", "/internal/v1/plugins/builtins/pii-guard/install", {
     manifest: { hooks: ["on_response"] },
   });
@@ -41,13 +88,14 @@ export async function seedMixedPlugins(options: {
     version: "1",
     kind: "WEBHOOK",
     webhook_config: {
-      url: `http://127.0.0.1:${mockPort}/__control/mixed-policy`,
+      url: `http://127.0.0.1:${mockPort}/__control/${reviewed.policy}`,
       headers: { authorization: `Bearer ${mockToken}` },
       timeout_ms: 2000,
       stream_mode: "HOLD_UNTIL_APPROVED",
       failure_policy: "FAIL_CLOSED",
+      ...reviewed.config,
     },
-    manifest: { hooks: ["on_stream_end"] },
+    manifest: { hooks: reviewed.hooks },
   });
   await callInternal("POST", "/internal/v1/plugin-releases", {
     id: crypto.randomUUID(),
@@ -85,14 +133,21 @@ export async function seedMixedPlugins(options: {
       body: JSON.stringify({
         model,
         scenario: {
-          output: pluginId ? policyInput : fixture.expected,
+          ...(fixture.name === "webhook"
+            ? reviewed.scenario
+            : { output: pluginId ? policyInput : fixture.expected }),
           ...(fixture.stream ? { chunkDelayMs: 10 } : {}),
         },
       }),
     });
     if (!configured.ok) throw new Error(`Could not set the mixed fixture for ${model}`);
   }
-  return { wasm: String(wasm.id), webhook: String(webhook.id) };
+  return {
+    wasm: String(wasm.id),
+    webhook: String(webhook.id),
+    webhookExpected: reviewed.expected,
+    webhookAudit: reviewed.audit,
+  };
 }
 
 function histogram() {
@@ -119,13 +174,14 @@ export async function runMixedSoak(options: {
   targetRps: number;
   concurrency: number;
   processes: Record<string, number>;
+  webhookExpected: string;
 }) {
   const { agent, ports, keys, seconds, targetRps, concurrency, processes } = options;
   const lanes = [0, 0, 0, 0, 1, 1, 2, 3];
   const byCase = cases.map(({ name, stream, expected }) => ({
     name,
     stream,
-    expected,
+    expected: name === "webhook" ? options.webhookExpected : expected,
     completed: 0,
     errors: 0,
     latency: histogram(),
@@ -328,7 +384,7 @@ export type MixedChargeCheck = {
 
 export async function verifyMixedCharges(
   db: SQL,
-  plugins: { wasm: string; webhook: string },
+  plugins: { wasm: string; webhook: string; webhookAudit: Record<string, unknown> },
 ): Promise<MixedChargeCheck[]> {
   return db<MixedChargeCheck[]>`
     SELECT model, count(*)::int AS charged,
@@ -340,7 +396,7 @@ export async function verifyMixedCharges(
         OR usage->>'output_tokens' IS DISTINCT FROM '5')::int AS wrong_atoms_or_usage,
       count(*) FILTER (WHERE CASE model
         WHEN 'mixed-wasm' THEN NOT (plugin_audit @> ${JSON.stringify([{ plugin_id: plugins.wasm, action: "TRANSFORM" }])}::text::jsonb)
-        WHEN 'mixed-webhook' THEN NOT (plugin_audit @> ${JSON.stringify([{ plugin_id: plugins.webhook, action: "TRANSFORM" }])}::text::jsonb)
+        WHEN 'mixed-webhook' THEN NOT (plugin_audit @> ${JSON.stringify([{ plugin_id: plugins.webhook, ...plugins.webhookAudit }])}::text::jsonb)
         ELSE plugin_audit <> '[]'::jsonb END)::int AS wrong_plugin,
       sum(customer_atoms)::text AS customer_atoms,
       sum(supplier_cost_atoms)::text AS supplier_atoms

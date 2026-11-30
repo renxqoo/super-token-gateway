@@ -35,6 +35,67 @@ test("symptom: late failures from one burst keep extending an open circuit", () 
   expect(durations).toEqual([15_000]);
 });
 
+test("symptom: an expired newer remote OPEN leaves the channel blocked by an older deadline", () => {
+  let clock = 100_000;
+  const wallClock = spyOn(Date, "now").mockImplementation(() => clock);
+  try {
+    const router = new SmartRouter({ now: () => clock });
+    const older: CircuitTransition = {
+      channel_id: "ch1",
+      state: "OPEN",
+      circuit_id: "older",
+      issued_at_ms: clock,
+      open_duration_ms: 60_000,
+      cooldown_duration_ms: 0,
+    };
+    const newer: CircuitTransition = {
+      ...older,
+      circuit_id: "newer",
+      issued_at_ms: clock + 1_000,
+      open_duration_ms: 15_000,
+    };
+
+    router.applyRemoteEvent(older);
+    expect(router.isAvailable("ch1")).toEqual({ available: false });
+    clock += 20_000;
+    router.applyRemoteEvent(newer);
+    router.applyRemoteEvent(older);
+
+    const probe = router.isAvailable("ch1").probe;
+    expect(probe).toBeDefined();
+    expect(router.isAvailable("ch1")).toEqual({ available: false });
+    expect(router.recordSuccess("ch1", 10, router.beginAttempt("ch1", probe))).toBe(true);
+    expect(router.isAvailable("ch1")).toEqual({ available: true });
+  } finally {
+    wallClock.mockRestore();
+  }
+});
+
+test("symptom: a reordered remote CLOSE allows a stale attempt to reopen the channel", () => {
+  const open: CircuitTransition = {
+    channel_id: "ch1",
+    state: "OPEN",
+    circuit_id: "remote",
+    issued_at_ms: Date.now(),
+    open_duration_ms: 60_000,
+    cooldown_duration_ms: 0,
+  };
+  const close = { ...open, state: "CLOSED", open_duration_ms: 0 } as const;
+  for (const events of [
+    [open, close],
+    [close, open],
+  ]) {
+    const router = new SmartRouter({ failureThreshold: 1 });
+    const stale = router.beginAttempt("ch1");
+    for (const event of events) router.applyRemoteEvent(event);
+    router.recordFailure("ch1", "retryable", undefined, undefined, stale);
+    expect(router.isAvailable("ch1"), events[0]!.state).toEqual({ available: true });
+
+    router.recordFailure("ch1", "retryable", undefined, undefined, router.beginAttempt("ch1"));
+    expect(router.isAvailable("ch1")).toEqual({ available: false });
+  }
+});
+
 test("SmartRouter enforces priority tiers, LEAST_LATENCY, ROUND_ROBIN, and WEIGHTED ordering", () => {
   let clock = 1000;
   const router = new SmartRouter({ now: () => clock, random: () => 0.9 });
@@ -256,6 +317,28 @@ test("symptom: reordered circuit events make peers disagree or reopen a complete
   const late = new SmartRouter();
   [done, parallel].forEach((item) => late.applyRemoteEvent(item));
   expect(late.peekAvailable("channel")).toBe(true);
+});
+
+test("symptom: a completed newer circuit delivered before an older open leaves the channel unavailable", () => {
+  const at = Date.now();
+  const older: CircuitTransition = {
+    channel_id: "channel",
+    state: "OPEN",
+    circuit_id: "older",
+    issued_at_ms: at,
+    open_duration_ms: 15_000,
+    cooldown_duration_ms: 0,
+  };
+  const newer = { ...older, circuit_id: "newer", issued_at_ms: at + 1 };
+  const newerClosed: CircuitTransition = {
+    ...newer,
+    state: "CLOSED",
+    issued_at_ms: at + 2,
+    open_duration_ms: 0,
+  };
+  const router = new SmartRouter();
+  [newerClosed, older, newer].forEach((event) => router.applyRemoteEvent(event));
+  expect(router.peekAvailable("channel")).toBe(true);
 });
 
 test("LocalRateLimiter enforces RPM, TPM, and active concurrency accurately", () => {

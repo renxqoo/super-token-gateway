@@ -16,8 +16,8 @@ import { UpstreamPreDispatchError } from "./upstream-dispatch-error.ts";
 export { UpstreamPreDispatchError, isValidHttpHeaderName, isValidHttpHeaderValue };
 export type { CancelRegistrar, FastUpstreamResult };
 
-export type DnsAddress = { address: string; family: number };
-export type DnsLookupFn = (hostname: string) => Promise<DnsAddress[]>;
+type DnsAddress = { address: string; family: number };
+type DnsLookupFn = (hostname: string) => Promise<DnsAddress[]>;
 
 export type TransportOptions = {
   dnsCacheTtlMs?: number;

@@ -1,0 +1,247 @@
+import { expect, test } from "bun:test";
+import { invokeInference } from "./proxy-response-harness.ts";
+
+type Kind = "meta" | "text" | "final";
+type Frame = { kind: Kind; wire: string };
+
+const encoder = new TextEncoder();
+const words = ["alpha ", "beta ", "gamma ", "delta "];
+
+const data = (kind: Kind, body: unknown): Frame => ({
+  kind,
+  wire: `data: ${typeof body === "string" ? body : JSON.stringify(body)}\n\n`,
+});
+const named = (kind: Kind, body: { type: string } & Record<string, unknown>): Frame => ({
+  kind,
+  wire: `event: ${body.type}\n${data(kind, body).wire}`,
+});
+
+const protocols = [
+  {
+    name: "chat",
+    operation: "chat" as const,
+    sampled: false,
+    final: { input_tokens: "17", output_tokens: "23" },
+    earlyInput: undefined,
+    frames: [
+      data("meta", { choices: [{ index: 0, delta: { role: "assistant" } }] }),
+      ...words.map((content) => data("text", { choices: [{ index: 0, delta: { content } }] })),
+      data("meta", { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }),
+      data("final", { choices: [], usage: { prompt_tokens: 17, completion_tokens: 23 } }),
+      data("meta", "[DONE]"),
+    ],
+  },
+  {
+    name: "messages",
+    operation: "messages" as const,
+    sampled: false,
+    final: { input_tokens: "17", output_tokens: "23" },
+    earlyInput: "17",
+    frames: [
+      named("meta", {
+        type: "message_start",
+        message: {
+          id: "msg_1",
+          type: "message",
+          role: "assistant",
+          model: "test-chat",
+          content: [],
+          usage: { input_tokens: 17, output_tokens: 1 },
+        },
+      }),
+      named("meta", {
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "text", text: "" },
+      }),
+      ...words.map((text) =>
+        named("text", {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text },
+        }),
+      ),
+      named("meta", { type: "content_block_stop", index: 0 }),
+      named("final", {
+        type: "message_delta",
+        delta: { stop_reason: "end_turn" },
+        usage: { output_tokens: 23 },
+      }),
+      named("meta", { type: "message_stop" }),
+    ],
+  },
+  {
+    name: "gemini",
+    operation: "gemini" as const,
+    sampled: false,
+    final: { input_tokens: "17", output_tokens: "23" },
+    earlyInput: undefined,
+    frames: [
+      ...words.map((text) =>
+        data("text", { candidates: [{ content: { role: "model", parts: [{ text }] } }] }),
+      ),
+      data("final", {
+        candidates: [{ content: { role: "model", parts: [] }, finishReason: "STOP" }],
+        usageMetadata: { promptTokenCount: 17, candidatesTokenCount: 23 },
+      }),
+    ],
+  },
+  {
+    name: "responses",
+    operation: "responses" as const,
+    sampled: false,
+    final: { input_tokens: "17", output_tokens: "23" },
+    earlyInput: undefined,
+    frames: [
+      named("meta", {
+        type: "response.created",
+        response: { id: "resp_1", status: "in_progress", output: [] },
+      }),
+      named("meta", {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: { id: "msg_1", type: "message", role: "assistant", content: [] },
+      }),
+      named("meta", {
+        type: "response.content_part.added",
+        item_id: "msg_1",
+        output_index: 0,
+        content_index: 0,
+        part: { type: "output_text", text: "" },
+      }),
+      ...words.map((delta) =>
+        named("text", {
+          type: "response.output_text.delta",
+          item_id: "msg_1",
+          output_index: 0,
+          content_index: 0,
+          delta,
+        }),
+      ),
+      named("final", {
+        type: "response.completed",
+        response: {
+          id: "resp_1",
+          status: "completed",
+          output: [
+            {
+              id: "msg_1",
+              type: "message",
+              role: "assistant",
+              content: [{ type: "output_text", text: words.join("") }],
+            },
+          ],
+          usage: { input_tokens: 17, output_tokens: 23 },
+        },
+      }),
+    ],
+  },
+  {
+    name: "chat with usage on the finish chunk",
+    operation: "chat" as const,
+    sampled: true,
+    final: { input_tokens: "17", output_tokens: "23" },
+    earlyInput: undefined,
+    frames: [
+      ...words.map((content) => data("text", { choices: [{ index: 0, delta: { content } }] })),
+      data("meta", {
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        usage: { prompt_tokens: 17, completion_tokens: 23 },
+      }),
+      data("final", "[DONE]"),
+    ],
+  },
+  {
+    name: "gemini with running usage",
+    operation: "gemini" as const,
+    sampled: true,
+    final: { input_tokens: "17", output_tokens: "23" },
+    earlyInput: "17",
+    frames: [
+      data("meta", { usageMetadata: { promptTokenCount: 17, candidatesTokenCount: 1 } }),
+      ...words.map((text, index) =>
+        data("text", {
+          candidates: [{ content: { role: "model", parts: [{ text }] } }],
+          usageMetadata: { promptTokenCount: 17, candidatesTokenCount: 2 + index },
+        }),
+      ),
+      data("final", {
+        candidates: [{ content: { role: "model", parts: [] }, finishReason: "STOP" }],
+        usageMetadata: { promptTokenCount: 17, candidatesTokenCount: 23 },
+      }),
+    ],
+  },
+  {
+    name: "chat with no output",
+    operation: "chat" as const,
+    sampled: false,
+    final: { input_tokens: "17", output_tokens: "0" },
+    earlyInput: undefined,
+    frames: [
+      data("meta", { choices: [{ index: 0, delta: { role: "assistant" } }] }),
+      data("meta", { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }),
+      data("final", { choices: [], usage: { prompt_tokens: 17, completion_tokens: 0 } }),
+      data("meta", "[DONE]"),
+    ],
+  },
+];
+
+test.each(protocols.flatMap((item) => [true, false].map((estimates) => ({ ...item, estimates }))))(
+  "property: a $name disconnect anywhere in any frame ends the hold once with the received evidence (estimates=$estimates)",
+  async ({ name, operation, frames, earlyInput, sampled, final, estimates }) => {
+    let previousOutput = 0n;
+    const outcomes = { unknown: 0, partial: 0, exact: 0 };
+    for (let complete = 0; complete <= frames.length; complete++) {
+      const received = frames.slice(0, complete);
+      const next = frames[complete] && encoder.encode(frames[complete]!.wire);
+      const partials = next ? [0, 1, Math.floor(next.length / 2), next.length - 1] : [0];
+      for (const partial of partials) {
+        const chunks = received.map(({ wire }) => encoder.encode(wire));
+        if (next && partial > 0) chunks.push(next.subarray(0, partial));
+        const result = await invokeInference("", {
+          operation,
+          stream: true,
+          streamChunks: chunks,
+          cancelAfterChunks: chunks.length,
+          configOverrides: { streamEstimatedSettlement: estimates },
+          ...(operation === "gemini"
+            ? { fields: { contents: [{ role: "user", parts: [{ text: "Hi" }] }] } }
+            : operation === "responses"
+              ? { fields: { input: "Hi" } }
+              : operation === "messages"
+                ? { fields: { max_tokens: 100 } }
+                : {}),
+        });
+        const label = `${name} after ${complete} frames and ${partial} bytes`;
+        expect(result.holds, label).toBe(1);
+        expect(result.drained, label).toBe(true);
+        expect(result.upstreamCancelled, label).toBe(true);
+
+        const hasText = received.some(({ kind }) => kind === "text");
+        if (received.some(({ kind }) => kind === "final")) {
+          outcomes.exact++;
+          expect(result.finalized, label).toEqual(["SETTLED"]);
+          expect(result.settledUsages, label).toEqual([final]);
+          expect(result.estimatedStreamSettlements, label).toBe(0);
+        } else if (hasText && estimates) {
+          outcomes.partial++;
+          expect(result.finalized, label).toEqual(["SETTLED"]);
+          if (!sampled) expect(result.estimatedStreamSettlements, label).toBe(1);
+          const usage = result.settledUsages[0]!;
+          const output = BigInt(usage.output_tokens!);
+          expect(output > 0n && output >= previousOutput, `${label}: output ${output}`).toBe(true);
+          previousOutput = output;
+          if (earlyInput) expect(usage.input_tokens, label).toBe(earlyInput);
+          expect(BigInt(usage.input_tokens!) + output <= 1000n, label).toBe(true);
+        } else {
+          outcomes.unknown++;
+          expect(result.finalized, label).toEqual(["UNKNOWN"]);
+          expect(result.settledUsages, label).toEqual([]);
+        }
+      }
+    }
+    expect(outcomes.unknown).toBeGreaterThan(0);
+    expect(outcomes.partial > 0).toBe(estimates && frames.some(({ kind }) => kind === "text"));
+    expect(outcomes.exact).toBeGreaterThan(0);
+  },
+);

@@ -1,5 +1,5 @@
 import { DomainError } from "./errors.ts";
-import { calculateCost } from "./cost.ts";
+import { calculateCompiledCostAtoms, compilePricing } from "./cost.ts";
 import type { BillingQuote } from "./values.ts";
 import type { Pricing, Usage } from "./values.ts";
 export interface ReservationPrice {
@@ -114,7 +114,10 @@ export function quoteReservation(
         continue;
       usage.images = String(n);
     }
-    const cost = BigInt(calculateCost(usage, { currency: row.currency, rates: row.rates }));
+    const cost = calculateCompiledCostAtoms(
+      usage,
+      compilePricing({ currency: row.currency, rates: row.rates }),
+    );
     if (cost > amount) amount = cost;
     prices[row.provider_id] = row.id;
   }

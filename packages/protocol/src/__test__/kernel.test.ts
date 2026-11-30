@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { SSEParser, extractUsage, parseProviderJson, stringifyExact } from "../index.ts";
-import { calculateCost } from "@gateway/kernel";
+import {
+  calculateCompiledCostAtoms,
+  compilePricing,
+  type Pricing,
+  type Usage,
+} from "@gateway/kernel";
+
+function cost(usage: Usage, pricing: Pricing): string {
+  return calculateCompiledCostAtoms(usage, compilePricing(pricing)).toString();
+}
 
 describe("precise cost and usage evidence", () => {
   test("uses original numeric literals rather than rounded JSON.parse quantities", () => {
@@ -31,14 +40,14 @@ describe("precise cost and usage evidence", () => {
   });
   test("preserves large integers and rejects floats/overflow", () => {
     expect(
-      calculateCost(
+      cost(
         { input_tokens: "9007199254740993" },
         { currency: "USD", rates: { input_tokens: { numerator: "3", denominator: "1" } } },
       ),
     ).toBe("27021597764222979");
-    expect(() => calculateCost({ input_tokens: "1.5" }, { currency: "USD", rates: {} })).toThrow();
+    expect(() => cost({ input_tokens: "1.5" }, { currency: "USD", rates: {} })).toThrow();
     expect(() =>
-      calculateCost(
+      cost(
         { input_tokens: "99999999999999999999999999999999999999" },
         { currency: "USD", rates: { input_tokens: { numerator: "2", denominator: "1" } } },
       ),
@@ -155,13 +164,13 @@ test("decimal durations price exactly without binary float drift or duplicate un
   );
   expect(usage).toEqual({ audio_seconds: "0.125", audio_ms: "125" });
   expect(
-    calculateCost(usage ?? {}, {
+    cost(usage ?? {}, {
       currency: "USD",
       rates: { audio_seconds: { numerator: "8", denominator: "1" } },
     }),
   ).toBe("1");
   expect(
-    calculateCost(
+    cost(
       { audio_seconds: "0.000000000000000001" },
       {
         currency: "USD",
@@ -170,7 +179,7 @@ test("decimal durations price exactly without binary float drift or duplicate un
     ),
   ).toBe("1");
   expect(() =>
-    calculateCost(
+    cost(
       { audio_seconds: "1" },
       {
         currency: "USD",

@@ -1,8 +1,8 @@
 import type { Operation } from "@gateway/kernel";
 
-export type CircuitState = "CLOSED" | "OPEN" | "HALF_OPEN";
+type CircuitState = "CLOSED" | "OPEN" | "HALF_OPEN";
 
-export type ChannelHealthSnapshot = {
+type ChannelHealthSnapshot = {
   channel_id: string;
   state: CircuitState;
   consecutive_failures: number;
@@ -41,7 +41,7 @@ function pickWeighted(weights: readonly number[], total: number, draw: number): 
   return weights.length - 1;
 }
 
-export type SmartRouterOptions = {
+type SmartRouterOptions = {
   failureThreshold?: number;
   windowSize?: number;
   errorRateThreshold?: number;
@@ -64,7 +64,7 @@ export type CircuitTransition = {
   cooldown_duration_ms: number;
 };
 
-export type RoutingAttempt = { generation: number; probe: symbol | undefined };
+type RoutingAttempt = { generation: number; probe: symbol | undefined };
 
 type InternalChannelState = {
   state: CircuitState;
@@ -338,17 +338,19 @@ export class SmartRouter {
     } else if (
       event.state === "OPEN" &&
       event.circuit_id !== st.circuitId &&
-      !st.closedCircuits?.has(event.circuit_id) &&
       (event.issued_at_ms > st.circuitAt ||
-        (event.issued_at_ms === st.circuitAt && event.circuit_id > (st.circuitId ?? ""))) &&
-      event.open_duration_ms > elapsed
+        (event.issued_at_ms === st.circuitAt && event.circuit_id > (st.circuitId ?? "")))
     ) {
-      st.generation++;
-      st.state = "OPEN";
-      st.openUntilMs = now + event.open_duration_ms - elapsed;
-      st.probe = undefined;
       st.circuitId = event.circuit_id;
       st.circuitAt = event.issued_at_ms;
+      if (st.closedCircuits?.has(event.circuit_id)) {
+        this.closeCircuit(st);
+      } else {
+        st.generation++;
+        st.state = "OPEN";
+        st.openUntilMs = now + event.open_duration_ms - elapsed;
+        st.probe = undefined;
+      }
     }
   }
 

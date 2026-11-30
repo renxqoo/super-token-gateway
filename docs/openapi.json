@@ -5391,6 +5391,12 @@
                             "minimum": 64,
                             "maximum": 16384
                           },
+                          "overlap_bytes": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 8192,
+                            "description": "UTF-8 overlap for HOLD_UNTIL_APPROVED with on_stream_chunk. Defaults to zero and must be at most half of max_buffer_bytes."
+                          },
                           "max_concurrency": {
                             "type": "integer",
                             "minimum": 1,

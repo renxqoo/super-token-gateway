@@ -3,7 +3,6 @@ import { expect, test } from "bun:test";
 import {
   DomainError,
   calculateCompiledCostAtoms,
-  calculateCost,
   compilePricing,
   compileRatingPlan,
   evaluateSnapshotAtoms,
@@ -205,7 +204,6 @@ test("all 24 standardized dimensions price accurately with single final ceiling 
   };
   const expected = 5879n;
   expect(evaluateSnapshotAtoms(snap, usage)).toBe(expected);
-  expect(calculateCost(usage, { currency: "USD", rates: card.rates })).toBe(expected.toString());
   expect(
     calculateCompiledCostAtoms(usage, compilePricing({ currency: "USD", rates: card.rates })),
   ).toBe(expected);

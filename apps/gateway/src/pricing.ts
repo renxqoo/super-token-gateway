@@ -135,35 +135,11 @@ export function resolveEffectiveCustomerPrice(
   return resolved;
 }
 
-function toKernelModifier(
-  rec: PricingModifierRecord,
-  prices: ReadonlyMap<string, PriceVersionRecord>,
-): PriceModifier | null {
-  if (rec.kind === "EXACT_RATE_CARD") {
-    if (!rec.rate_card_price_version_id) return null;
-    const price = prices.get(rec.rate_card_price_version_id);
-    if (!price) return null;
-    return {
-      id: rec.id,
-      layer: rec.layer,
-      kind: "EXACT_RATE_CARD",
-      stacking: rec.stacking,
-      priority: rec.priority,
-      enabled: rec.enabled,
-      ...(rec.effective_from !== null ? { effective_from: rec.effective_from } : {}),
-      ...(rec.effective_to !== null ? { effective_to: rec.effective_to } : {}),
-      ...(rec.time_windows !== null && rec.time_windows.length > 0
-        ? { time_windows: rec.time_windows }
-        : {}),
-      match: rec.match,
-      rate_card: rateCardFromPriceVersion(price),
-    };
-  }
-  if (!rec.multiplier_numerator || !rec.multiplier_denominator) return null;
+function modifierBase<K extends PriceModifier["kind"]>(rec: PricingModifierRecord, kind: K) {
   return {
     id: rec.id,
     layer: rec.layer,
-    kind: "MULTIPLIER",
+    kind,
     stacking: rec.stacking,
     priority: rec.priority,
     enabled: rec.enabled,
@@ -173,6 +149,22 @@ function toKernelModifier(
       ? { time_windows: rec.time_windows }
       : {}),
     match: rec.match,
+  };
+}
+
+function toKernelModifier(
+  rec: PricingModifierRecord,
+  prices: ReadonlyMap<string, PriceVersionRecord>,
+): PriceModifier | null {
+  if (rec.kind === "EXACT_RATE_CARD") {
+    if (!rec.rate_card_price_version_id) return null;
+    const price = prices.get(rec.rate_card_price_version_id);
+    if (!price) return null;
+    return { ...modifierBase(rec, "EXACT_RATE_CARD"), rate_card: rateCardFromPriceVersion(price) };
+  }
+  if (!rec.multiplier_numerator || !rec.multiplier_denominator) return null;
+  return {
+    ...modifierBase(rec, "MULTIPLIER"),
     multiplier: {
       numerator: rec.multiplier_numerator,
       denominator: rec.multiplier_denominator,

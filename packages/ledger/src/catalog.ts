@@ -39,30 +39,19 @@ import { createCatalogAdmissionOperations } from "./catalog-admission.ts";
 import { createCatalogPricingOperations } from "./catalog-pricing.ts";
 
 import { bumpEpoch } from "./catalog-epoch.ts";
+import {
+  channelRecord,
+  pricingOverrideRecord,
+  routeRecord,
+  upstreamAccountRecord,
+} from "./catalog-records.ts";
 import { supportsProviderTaskQuery } from "./provider-types.ts";
 
 function routeResult(
   r: typeof routes.$inferSelect,
   epoch: number,
 ): RouteRecord & { config_epoch: number; source_revision: number } {
-  return {
-    id: r.id,
-    model_name: r.modelName,
-    channel_id: r.channelId,
-    upstream_model: r.upstreamModel,
-    operations: r.operations,
-    priority: r.priority,
-    weight: r.weight,
-    billing_price_id: r.billingPriceId,
-    cost_version_id: r.costVersionId,
-    request_policy: r.requestPolicy,
-    adapter_overrides: r.adapterOverrides,
-    plugin_pipeline: r.pluginPipeline,
-    retry_policy: r.retryPolicy,
-    enabled: r.enabled,
-    source_revision: r.sourceRevision,
-    config_epoch: epoch,
-  };
+  return { ...routeRecord(r), source_revision: r.sourceRevision, config_epoch: epoch };
 }
 
 const catalogCreateCollision = new Error("Catalog record was just created");
@@ -158,10 +147,7 @@ export function createCatalogRepository(db: SQL) {
             .returning();
           const epoch = await bumpEpoch(tx);
           return {
-            id: r!.id,
-            name: r!.name,
-            state: r!.state,
-            revision: r!.revision,
+            ...upstreamAccountRecord(r!),
             source_revision: r!.sourceRevision,
             config_epoch: epoch,
           };
@@ -177,10 +163,7 @@ export function createCatalogRepository(db: SQL) {
           .returning();
         const epoch = await bumpEpoch(tx);
         return {
-          id: r!.id,
-          name: r!.name,
-          state: r!.state,
-          revision: r!.revision,
+          ...upstreamAccountRecord(r!),
           source_revision: r!.sourceRevision,
           config_epoch: epoch,
         };
@@ -189,34 +172,17 @@ export function createCatalogRepository(db: SQL) {
 
     async listUpstreamAccounts(): Promise<(UpstreamAccountRecord & { source_revision: number })[]> {
       const rows = await orm.select().from(upstreamAccounts).orderBy(asc(upstreamAccounts.name));
-      return rows.map((r) => ({
-        id: r.id,
-        name: r.name,
-        state: r.state,
-        revision: r.revision,
-        source_revision: r.sourceRevision,
-      }));
+      return rows.map((r) => ({ ...upstreamAccountRecord(r), source_revision: r.sourceRevision }));
     },
 
     async listChannels(): Promise<
       (Omit<ChannelRecord, "secret_ciphertext"> & { source_revision: number })[]
     > {
       const rows = await orm.select().from(channels).orderBy(asc(channels.name));
-      return rows.map((r) => ({
-        id: r.id,
-        account_id: r.accountId,
-        name: r.name,
-        kind: r.kind,
-        provider_plugin_id: r.providerPluginId,
-        base_url: r.baseUrl,
-        rpm: r.rpm,
-        concurrency: r.concurrency,
-        enabled: r.enabled,
-        routing_policy: r.routingPolicy,
-        adapter_config: r.adapterConfig,
-        config_revision: r.configRevision,
-        source_revision: r.sourceRevision,
-      }));
+      return rows.map((r) => {
+        const { secret_ciphertext: _secret, ...channel } = channelRecord(r);
+        return { ...channel, source_revision: r.sourceRevision };
+      });
     },
 
     async upsertChannel(input: {
@@ -349,19 +315,7 @@ export function createCatalogRepository(db: SQL) {
         `);
         }
         return {
-          id: r.id,
-          account_id: r.accountId,
-          name: r.name,
-          kind: r.kind,
-          provider_plugin_id: r.providerPluginId,
-          base_url: r.baseUrl,
-          secret_ciphertext: r.secretCiphertext,
-          rpm: r.rpm,
-          concurrency: r.concurrency,
-          enabled: r.enabled,
-          routing_policy: r.routingPolicy,
-          adapter_config: r.adapterConfig,
-          config_revision: r.configRevision,
+          ...channelRecord(r),
           source_revision: r.sourceRevision,
           config_epoch: epoch,
         };
@@ -697,6 +651,14 @@ export function createCatalogRepository(db: SQL) {
             );
           }
         }
+        const fields = {
+          overrideKind: input.override_kind,
+          billingPriceId,
+          multiplierNumerator: num,
+          multiplierDenominator: den,
+          enabled,
+          ...(sourceRev !== undefined ? { sourceRevision: sourceRev } : {}),
+        };
         const rows = await tx
           .insert(billingAccountPricingOverrides)
           .values({
@@ -704,12 +666,7 @@ export function createCatalogRepository(db: SQL) {
             billingAccountId: input.billing_account_id,
             modelName: input.model_name,
             operation,
-            overrideKind: input.override_kind,
-            billingPriceId,
-            multiplierNumerator: num,
-            multiplierDenominator: den,
-            enabled,
-            ...(sourceRev !== undefined ? { sourceRevision: sourceRev } : {}),
+            ...fields,
           })
           .onConflictDoUpdate({
             target: [
@@ -720,15 +677,7 @@ export function createCatalogRepository(db: SQL) {
             ...(sourceRev !== undefined
               ? { setWhere: sql`${billingAccountPricingOverrides.sourceRevision} <= ${sourceRev}` }
               : {}),
-            set: {
-              overrideKind: input.override_kind,
-              billingPriceId,
-              multiplierNumerator: num,
-              multiplierDenominator: den,
-              enabled,
-              ...(sourceRev !== undefined ? { sourceRevision: sourceRev } : {}),
-              updatedAt: sql`now()`,
-            },
+            set: { ...fields, updatedAt: sql`now()` },
           })
           .returning();
         if (!rows[0]) {
@@ -740,15 +689,7 @@ export function createCatalogRepository(db: SQL) {
         const epoch = await bumpEpoch(tx);
         const r = rows[0]!;
         return {
-          id: r.id,
-          billing_account_id: r.billingAccountId,
-          model_name: r.modelName,
-          operation: r.operation,
-          override_kind: r.overrideKind,
-          billing_price_id: r.billingPriceId,
-          multiplier_numerator: r.multiplierNumerator,
-          multiplier_denominator: r.multiplierDenominator,
-          enabled: r.enabled,
+          ...pricingOverrideRecord(r),
           source_revision: r.sourceRevision,
           config_epoch: epoch,
         };
@@ -758,34 +699,20 @@ export function createCatalogRepository(db: SQL) {
     async listPricingOverrides(
       billingAccountId?: string,
     ): Promise<BillingAccountPricingOverrideRecord[]> {
-      const rows = billingAccountId
-        ? await orm
-            .select()
-            .from(billingAccountPricingOverrides)
-            .where(eq(billingAccountPricingOverrides.billingAccountId, billingAccountId))
-            .orderBy(
-              asc(billingAccountPricingOverrides.modelName),
-              asc(billingAccountPricingOverrides.operation),
-            )
-        : await orm
-            .select()
-            .from(billingAccountPricingOverrides)
-            .orderBy(
-              asc(billingAccountPricingOverrides.billingAccountId),
-              asc(billingAccountPricingOverrides.modelName),
-              asc(billingAccountPricingOverrides.operation),
-            );
-      return rows.map((r) => ({
-        id: r.id,
-        billing_account_id: r.billingAccountId,
-        model_name: r.modelName,
-        operation: r.operation,
-        override_kind: r.overrideKind,
-        billing_price_id: r.billingPriceId,
-        multiplier_numerator: r.multiplierNumerator,
-        multiplier_denominator: r.multiplierDenominator,
-        enabled: r.enabled,
-      }));
+      const rows = await orm
+        .select()
+        .from(billingAccountPricingOverrides)
+        .where(
+          billingAccountId
+            ? eq(billingAccountPricingOverrides.billingAccountId, billingAccountId)
+            : undefined,
+        )
+        .orderBy(
+          asc(billingAccountPricingOverrides.billingAccountId),
+          asc(billingAccountPricingOverrides.modelName),
+          asc(billingAccountPricingOverrides.operation),
+        );
+      return rows.map(pricingOverrideRecord);
     },
   };
 }

@@ -329,45 +329,30 @@ export function createCatalogPricingOperations({ orm }: { orm: LedgerDrizzle }) 
         const effectiveFrom = effectiveFromStr !== null ? new Date(effectiveFromStr) : null;
         const effectiveTo = effectiveToStr !== null ? new Date(effectiveToStr) : null;
 
+        const fields = {
+          layer: input.layer,
+          kind: input.kind,
+          stacking: input.stacking,
+          priority,
+          enabled,
+          effectiveFrom,
+          effectiveTo,
+          timeWindows,
+          match,
+          multiplierNumerator: multNum,
+          multiplierDenominator: multDen,
+          rateCardPriceVersionId,
+          ...(sourceRev !== undefined ? { sourceRevision: sourceRev } : {}),
+        };
         const rows = await tx
           .insert(pricingModifiers)
-          .values({
-            id,
-            layer: input.layer,
-            kind: input.kind,
-            stacking: input.stacking,
-            priority,
-            enabled,
-            effectiveFrom,
-            effectiveTo,
-            timeWindows,
-            match,
-            multiplierNumerator: multNum,
-            multiplierDenominator: multDen,
-            rateCardPriceVersionId,
-            ...(sourceRev !== undefined ? { sourceRevision: sourceRev } : {}),
-          })
+          .values({ id, ...fields })
           .onConflictDoUpdate({
             target: pricingModifiers.id,
             ...(sourceRev !== undefined
               ? { setWhere: sql`${pricingModifiers.sourceRevision} <= ${sourceRev}` }
               : {}),
-            set: {
-              layer: input.layer,
-              kind: input.kind,
-              stacking: input.stacking,
-              priority,
-              enabled,
-              effectiveFrom,
-              effectiveTo,
-              timeWindows,
-              match,
-              multiplierNumerator: multNum,
-              multiplierDenominator: multDen,
-              rateCardPriceVersionId,
-              ...(sourceRev !== undefined ? { sourceRevision: sourceRev } : {}),
-              updatedAt: sql`now()`,
-            },
+            set: { ...fields, updatedAt: sql`now()` },
           })
           .returning();
         if (!rows[0]) {

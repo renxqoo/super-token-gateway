@@ -55,6 +55,21 @@ export function createMockApp(controlToken: string): {
         })
       : c.json({ action: "PASS" });
   });
+  app.post("/__control/window-policy", async (c) => {
+    const body = obj(await c.req.json());
+    if (
+      (body.hook !== "on_stream_chunk" && body.hook !== "on_stream_end") ||
+      typeof body.text !== "string"
+    )
+      return c.json({ error: "Expected stream text" }, 400);
+    const email = "alice@example.com";
+    return body.text.includes(email)
+      ? c.json({
+          action: "TRANSFORM",
+          text: body.text.replaceAll(email, "*".repeat(email.length)),
+        })
+      : c.json({ action: "PASS" });
+  });
   app.post("/__control/reset", (c) => {
     scenarios.clear();
     attempts.clear();

@@ -68,27 +68,7 @@ function applyRedactedAuthPreview(auth: AuthSchemeConfig, url: URL, headers: Hea
   }
 }
 
-export async function previewProviderRequest(options: {
-  provider: string;
-  providerPluginId?: string | null;
-  baseUrl: string;
-  operation: Operation;
-  upstreamModel: string;
-  stream: boolean;
-  clientBody: Record<string, unknown>;
-  channelAdapterConfig?: AdapterOverrides;
-  routeAdapterOverrides?: AdapterOverrides;
-  outputBound?: number;
-  requestPolicy?: RequestPolicy;
-  mockUpstreamResponse?: {
-    status: number;
-    headers?: Record<string, string> | undefined;
-    body: Record<string, unknown>;
-  };
-  snapshot: Pick<ConfigSnapshot, "plugins" | "providerPluginsByName">;
-  wasmExecutor: WasmRuntimeExecutor | null;
-  signingPublicKeyPem?: string;
-}): Promise<{
+type ProviderRequestPreview = {
   resolved_provider: {
     name: string;
     version: string;
@@ -109,7 +89,29 @@ export async function previewProviderRequest(options: {
     body?: Record<string, unknown>;
     extracted_usage: Usage | null;
   };
-}> {
+};
+
+export async function previewProviderRequest(options: {
+  provider: string;
+  providerPluginId?: string | null;
+  baseUrl: string;
+  operation: Operation;
+  upstreamModel: string;
+  stream: boolean;
+  clientBody: Record<string, unknown>;
+  channelAdapterConfig?: AdapterOverrides;
+  routeAdapterOverrides?: AdapterOverrides;
+  outputBound?: number;
+  requestPolicy?: RequestPolicy;
+  mockUpstreamResponse?: {
+    status: number;
+    headers?: Record<string, string> | undefined;
+    body: Record<string, unknown>;
+  };
+  snapshot: Pick<ConfigSnapshot, "plugins" | "providerPluginsByName">;
+  wasmExecutor: WasmRuntimeExecutor | null;
+  signingPublicKeyPem?: string;
+}): Promise<ProviderRequestPreview> {
   const resolved = resolveProviderPlugin(
     options.provider,
     options.providerPluginId,
@@ -239,28 +241,7 @@ export async function previewProviderRequest(options: {
     plainHeaders[k] = v;
   });
 
-  const result: {
-    resolved_provider: {
-      name: string;
-      version: string;
-      source: ResolvedProvider["source"];
-      kind: ResolvedProvider["kind"];
-      plugin_id: string | null;
-    };
-    prepared_request: {
-      url: string;
-      headers: Record<string, string>;
-      body: Record<string, unknown>;
-    };
-    decoded_response?: {
-      status: number;
-      retry_kind: MatchedProviderError["retry_kind"] | null;
-      error_message?: string;
-      retry_after_ms?: number;
-      body?: Record<string, unknown>;
-      extracted_usage: Usage | null;
-    };
-  } = {
+  const result: ProviderRequestPreview = {
     resolved_provider: {
       name: resolved.name,
       version: resolved.version,

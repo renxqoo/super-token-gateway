@@ -13,6 +13,12 @@ const allowedUsageKeys = new Set<string>([...dimensions, "reasoning_tokens"]);
 const decimalDurationKeys = new Set<string>(["audio_seconds", "video_seconds"]);
 const geminiInputs = new WeakMap<Usage, { prompt: string | undefined; tool: string | undefined }>();
 
+export function retainGeminiInputs(source: Usage, target: Usage): Usage {
+  const inputs = geminiInputs.get(source);
+  if (inputs) geminiInputs.set(target, inputs);
+  return target;
+}
+
 export function readUsageQuantity(
   source: Record<string, unknown>,
   key: string,

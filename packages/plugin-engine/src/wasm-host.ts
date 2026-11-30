@@ -235,7 +235,7 @@ class FairTenantQueue {
   }
 }
 
-export type WasmtimeExecutorOptions = {
+type WasmtimeExecutorOptions = {
   wasmtimeLibraryPath?: string;
   maxMemoryBytes?: number;
   poolSize?: number;

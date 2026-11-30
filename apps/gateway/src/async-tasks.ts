@@ -28,6 +28,7 @@ import type { ConsoleAdmissionCheck } from "./console-admission.ts";
 import {
   assertKeyNetworkAndOperation,
   authenticateRequest,
+  currentSnapshot,
   billingAccountQuotaScope,
 } from "./inference/auth.ts";
 import type { InferenceContext } from "./inference/types.ts";
@@ -331,26 +332,21 @@ function taskKeyPolicy(
   };
 }
 
-export async function handleGetAsyncTask(
+async function handleTaskStatusRequest(
   c: InferenceContext,
   deps: AsyncTaskHandlerDeps,
-  taskId: string,
-  peerAddress?: string | (() => string | undefined),
+  peerAddress: string | (() => string | undefined) | undefined,
+  run: (access: {
+    requestId: string;
+    snap: ReturnType<AsyncTaskHandlerDeps["snapshot"]["get"]>;
+    key: ReturnType<typeof authenticateRequest>["key"];
+    billingAccount: ReturnType<typeof authenticateRequest>["billingAccount"];
+  }) => Promise<Response>,
 ): Promise<Response> {
   const requestId = crypto.randomUUID();
   let releaseLimit: (() => void) | null = null;
   try {
-    if (deps.snapshot.isDiverged()) {
-      throw new GatewayError(
-        503,
-        "config_diverged",
-        "Gateway configuration epoch diverged from database lineage",
-      );
-    }
-    if (!deps.snapshot.isFresh()) {
-      throw new GatewayError(503, "config_unavailable", "Gateway configuration is stale");
-    }
-    const snap = deps.snapshot.get();
+    const snap = currentSnapshot(deps.snapshot);
     const { key, billingAccount } = authenticateRequest(
       c,
       snap,
@@ -362,34 +358,50 @@ export async function handleGetAsyncTask(
     const check = deps.checkConsoleAdmission(billingAccount, key, "status");
     if (check) await check;
     releaseLimit = await acquireVideoTaskQuota(deps, billingAccount);
-    const task = await deps.asyncTasks.getTaskForKey(
-      taskId,
-      billingAccount.id,
-      key.id,
-      taskKeyPolicy(c, deps.config, peerAddress),
-    );
-    if (!task) {
-      throw new GatewayError(404, "not_found", "Async task not found");
-    }
-    if (task.status === "SUCCEEDED" || task.status === "FAILED" || task.status === "CANCELLED") {
-      return c.json(formatTaskPayload(task), 200, { "x-request-id": requestId });
-    }
-
-    const coalescer = getPollCoalescer(deps.asyncTasks);
-    let inflight = coalescer.get(task.id);
-    if (!inflight) {
-      inflight = pollUpstreamTaskOnce(deps, snap, task).finally(() => {
-        if (coalescer.get(task.id) === inflight) coalescer.delete(task.id);
-      });
-      coalescer.set(task.id, inflight);
-    }
-    const result = await inflight;
-    return c.json(formatTaskPayload(result), 200, { "x-request-id": requestId });
+    return await run({ requestId, snap, key, billingAccount });
   } catch (err) {
     return taskErrorResponse(c, err, requestId);
   } finally {
     releaseLimit?.();
   }
+}
+
+export async function handleGetAsyncTask(
+  c: InferenceContext,
+  deps: AsyncTaskHandlerDeps,
+  taskId: string,
+  peerAddress?: string | (() => string | undefined),
+): Promise<Response> {
+  return handleTaskStatusRequest(
+    c,
+    deps,
+    peerAddress,
+    async ({ requestId, snap, key, billingAccount }) => {
+      const task = await deps.asyncTasks.getTaskForKey(
+        taskId,
+        billingAccount.id,
+        key.id,
+        taskKeyPolicy(c, deps.config, peerAddress),
+      );
+      if (!task) {
+        throw new GatewayError(404, "not_found", "Async task not found");
+      }
+      if (task.status === "SUCCEEDED" || task.status === "FAILED" || task.status === "CANCELLED") {
+        return c.json(formatTaskPayload(task), 200, { "x-request-id": requestId });
+      }
+
+      const coalescer = getPollCoalescer(deps.asyncTasks);
+      let inflight = coalescer.get(task.id);
+      if (!inflight) {
+        inflight = pollUpstreamTaskOnce(deps, snap, task).finally(() => {
+          if (coalescer.get(task.id) === inflight) coalescer.delete(task.id);
+        });
+        coalescer.set(task.id, inflight);
+      }
+      const result = await inflight;
+      return c.json(formatTaskPayload(result), 200, { "x-request-id": requestId });
+    },
+  );
 }
 
 export async function handleCancelAsyncTask(
@@ -398,44 +410,21 @@ export async function handleCancelAsyncTask(
   taskId: string,
   peerAddress?: string | (() => string | undefined),
 ): Promise<Response> {
-  const requestId = crypto.randomUUID();
-  let releaseLimit: (() => void) | null = null;
-  try {
-    if (deps.snapshot.isDiverged()) {
-      throw new GatewayError(
-        503,
-        "config_diverged",
-        "Gateway configuration epoch diverged from database lineage",
+  return handleTaskStatusRequest(
+    c,
+    deps,
+    peerAddress,
+    async ({ requestId, key, billingAccount }) => {
+      const updated = await deps.asyncTasks.markUserCancelled(
+        taskId,
+        billingAccount.id,
+        key.id,
+        taskKeyPolicy(c, deps.config, peerAddress),
       );
-    }
-    if (!deps.snapshot.isFresh()) {
-      throw new GatewayError(503, "config_unavailable", "Gateway configuration is stale");
-    }
-    const snap = deps.snapshot.get();
-    const { key, billingAccount } = authenticateRequest(
-      c,
-      snap,
-      deps.config,
-      "videos",
-      peerAddress,
-      deps.state,
-    );
-    const check = deps.checkConsoleAdmission(billingAccount, key, "status");
-    if (check) await check;
-    releaseLimit = await acquireVideoTaskQuota(deps, billingAccount);
-    const updated = await deps.asyncTasks.markUserCancelled(
-      taskId,
-      billingAccount.id,
-      key.id,
-      taskKeyPolicy(c, deps.config, peerAddress),
-    );
-    if (!updated) {
-      throw new GatewayError(404, "not_found", "Async task not found");
-    }
-    return c.json(formatTaskPayload(updated), 200, { "x-request-id": requestId });
-  } catch (err) {
-    return taskErrorResponse(c, err, requestId);
-  } finally {
-    releaseLimit?.();
-  }
+      if (!updated) {
+        throw new GatewayError(404, "not_found", "Async task not found");
+      }
+      return c.json(formatTaskPayload(updated), 200, { "x-request-id": requestId });
+    },
+  );
 }

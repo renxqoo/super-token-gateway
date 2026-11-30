@@ -14,6 +14,7 @@ import {
   pgTextArray,
   usageCanonicalAndDigest,
   type JournalLine,
+  journalInsert,
 } from "./funds.ts";
 
 export type FastCommitCandidate = {
@@ -696,23 +697,7 @@ export async function commitLeasedBatch(
               lot_allocations, plugin_audit, charge_policy, customer_journal_id, supplier_journal_id
             )
           ),
-          ins_le AS (
-            INSERT INTO public.ledger_entries (
-              journal_id, ordinal, side, entity_id, request_id, reference, kind, currency, account, atoms
-            )
-            SELECT * FROM unnest(
-              ${journals.map((l) => l.journal_id)}::uuid[],
-              ${journals.map((l) => l.ordinal)}::smallint[],
-              ${journals.map((l) => l.side)}::text[],
-              ${journals.map((l) => l.entity_id)}::uuid[],
-              ${journals.map((l) => l.request_id)}::uuid[],
-              ${journals.map((l) => l.reference)}::text[],
-              ${journals.map((l) => l.kind)}::text[],
-              ${journals.map((l) => l.currency)}::text[],
-              ${journals.map((l) => l.account)}::text[],
-              ${journals.map((l) => l.atoms.toString())}::numeric[]
-            )
-          )
+          ins_le AS (${journalInsert(tx, journals)})
         SELECT
           COALESCE((SELECT jsonb_object_agg(id::text, expires_ms) FROM upd_wl), '{}'::jsonb) AS wl_expiries,
           COALESCE((SELECT jsonb_object_agg(id::text, expires_ms) FROM upd_sl), '{}'::jsonb) AS sl_expiries

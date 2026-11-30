@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import {
   calculateCompiledCostAtoms,
-  calculateCost,
   compilePricing,
   compileRatingPlan,
   evaluateSnapshotAtoms,
@@ -298,7 +297,7 @@ test("property: across 5,000 randomized multi-curve/matrix/quantizer/TTL/modifie
   }
 });
 
-test("property: flat snapshot evaluation matches legacy calculateCost and calculateCompiledCostAtoms across 1,000 random tariffs", () => {
+test("property: flat snapshot evaluation matches calculateCompiledCostAtoms across 1,000 random tariffs", () => {
   const rng = makeRng(99887766);
   for (let i = 0; i < 1000; i++) {
     const rates = {
@@ -341,28 +340,110 @@ test("property: flat snapshot evaluation matches legacy calculateCost and calcul
       web_search_calls: String(randInt(rng, 0, 20)),
     };
     const snapAtoms = evaluateSnapshotAtoms(snap, usage);
-    const legacyStr = calculateCost(usage, { currency: "USD", rates });
-    const compiledAtoms = calculateCompiledCostAtoms(
-      usage,
-      compilePricing({ currency: "USD", rates }),
-    );
-    expect(snapAtoms.toString()).toBe(legacyStr);
-    expect(snapAtoms).toBe(compiledAtoms);
+    const compiled = compilePricing({ currency: "USD", rates });
+    expect(snapAtoms).toBe(calculateCompiledCostAtoms(usage, compiled));
 
     const perDimRounded =
-      BigInt(calculateCost({ input_tokens: usage.input_tokens! }, { currency: "USD", rates })) +
-      BigInt(calculateCost({ output_tokens: usage.output_tokens! }, { currency: "USD", rates })) +
-      BigInt(
-        calculateCost(
-          { cached_input_tokens: usage.cached_input_tokens! },
-          { currency: "USD", rates },
-        ),
-      ) +
-      BigInt(calculateCost({ audio_seconds: usage.audio_seconds! }, { currency: "USD", rates })) +
-      BigInt(
-        calculateCost({ web_search_calls: usage.web_search_calls! }, { currency: "USD", rates }),
-      );
+      calculateCompiledCostAtoms({ input_tokens: usage.input_tokens! }, compiled) +
+      calculateCompiledCostAtoms({ output_tokens: usage.output_tokens! }, compiled) +
+      calculateCompiledCostAtoms({ cached_input_tokens: usage.cached_input_tokens! }, compiled) +
+      calculateCompiledCostAtoms({ audio_seconds: usage.audio_seconds! }, compiled) +
+      calculateCompiledCostAtoms({ web_search_calls: usage.web_search_calls! }, compiled);
     expect(snapAtoms <= perDimRounded).toBe(true);
     expect(perDimRounded - snapAtoms < 5n).toBe(true);
   }
 });
+
+function reasoningSplitCard(rng: () => number, index: number, bound: number, withCliff: boolean) {
+  const rate = () => ({
+    numerator: String(randInt(rng, 1, 60)),
+    denominator: ["1", "2", "3", "7"][randInt(rng, 0, 3)]!,
+  });
+  const cuts = [...new Set([randInt(rng, 1, bound), randInt(rng, 1, bound)])].sort((a, b) => a - b);
+  const quantizer =
+    rng() < 0.4
+      ? { min_units: String(randInt(rng, 1, 6)), step: String(randInt(rng, 1, 6)) }
+      : undefined;
+  const card: RateCard = {
+    id: `split-${index}`,
+    side: "CUSTOMER",
+    currency: "USD",
+    basis: "PROVIDER_USAGE",
+    model: "split",
+    operation: "chat",
+    rates: { input_tokens: rate(), output_tokens: rate() },
+    progressive: {
+      output_tokens: [
+        ...cuts.map((cut) => ({ up_to: String(cut), rate: rate() })),
+        { up_to: null, rate: rate() },
+      ],
+    },
+    reasoning_rate: rate(),
+    ...(quantizer ? { quantizers: { output_tokens: quantizer } } : {}),
+    ...(withCliff
+      ? {
+          cliff: {
+            driver: ["input_tokens"],
+            tiers: [
+              { min_driver: "0", rates: {} },
+              {
+                min_driver: String(randInt(rng, 1, 4)),
+                rates: { input_tokens: rate(), output_tokens: rate() },
+                ...(rng() < 0.5 ? { reasoning_rate: rate() } : {}),
+              },
+            ],
+          },
+        }
+      : {}),
+    ceilings: { input_tokens: "1000", output_tokens: String(bound) },
+  };
+  return resolvePricingSnapshot(compileRatingPlan({ rateCards: [card], requireCeilings: true }), {
+    side: "CUSTOMER",
+    model: "split",
+    operation: "chat",
+    currency: "USD",
+    rated_at: "2026-06-15T12:00:00Z",
+  });
+}
+
+function worstCase(snap: ReturnType<typeof resolvePricingSnapshot>, input: number, bound: number) {
+  let max = 0n;
+  let at = "";
+  for (let i = 0; i <= input; i++) {
+    for (let out = 0; out <= bound; out++) {
+      for (let reasoning = 0; reasoning <= out; reasoning++) {
+        const atoms = evaluateSnapshotAtoms(snap, {
+          input_tokens: String(i),
+          output_tokens: String(out),
+          reasoning_tokens: String(reasoning),
+        });
+        if (atoms > max) {
+          max = atoms;
+          at = `input=${i} output=${out} reasoning=${reasoning}`;
+        }
+      }
+    }
+  }
+  return { max, at };
+}
+
+test.each([
+  ["without a cliff, reservation equals", false],
+  ["with an input cliff, reservation covers", true],
+] as const)(
+  "property: %s the exhaustive worst case over every input, output and reasoning split within bounds (seed 20261130)",
+  (_label, withCliff) => {
+    const rng = makeRng(withCliff ? 20261131 : 20261130);
+    for (let i = 0; i < 300; i++) {
+      const bound = randInt(rng, 2, 20);
+      const estimated = randInt(rng, 1, 4);
+      const snap = reasoningSplitCard(rng, i, bound, withCliff);
+      const reserved = BigInt(
+        quoteSnapshotReservation(snap, { estimatedInputTokens: estimated }, bound).amount_atoms,
+      );
+      const { max, at } = worstCase(snap, estimated, bound);
+      const label = `card ${i} bound ${bound} estimate ${estimated}: reserved ${reserved}, worst ${max} at ${at}`;
+      if (withCliff ? reserved < max : reserved !== max) throw new Error(label);
+    }
+  },
+);

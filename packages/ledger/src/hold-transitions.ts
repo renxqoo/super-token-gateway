@@ -15,14 +15,14 @@ import {
   computeFreezeReason,
   cellKey,
   toWalletRow,
-  toLotRow,
   insertJournalLines,
   flushDirtyWallets,
   flushDirtyLots,
   flushDirtyCells,
-  type LotRow,
   type SupplierCellRow,
   type JournalLine,
+  walletColumns,
+  lockLotsById,
 } from "./funds.ts";
 import { createSupplierSwitchQueues } from "./supplier-switch-queues.ts";
 import { createSupplierSwitch } from "./supplier-switch.ts";
@@ -81,26 +81,12 @@ export async function releaseHoldInTx(
 
   await releaseKeyReservationInTx(tx, holdApiKeyId, keyReservedAtoms);
   const wRows = await tx`
-          SELECT id, billing_account_id, currency, policy,
-            available_atoms::text, reserved_atoms::text, spent_atoms::text, expired_atoms::text,
-            debt_atoms::text, credit_limit_atoms::text, credit_reserved_atoms::text,
-            credit_policy_version::text, manual_frozen, evidence_disputed, freeze_reason
+          SELECT ${walletColumns(tx)}
           FROM public.wallets WHERE id = ${hold.wallet_id} FOR NO KEY UPDATE
         `;
   const wallet = toWalletRow(wRows[0]!);
   const lotIds = lotAllocs.map((a) => a.lot_id);
-  const lotRowsRaw = lotIds.length
-    ? await tx`
-              SELECT id, wallet_id, kind, priority, models, operations, expires_at, created_at,
-                issued_atoms::text, available_atoms::text, reserved_atoms::text, spent_atoms::text, expired_atoms::text
-              FROM public.wallet_lots WHERE id = ANY(${lotIds}::uuid[]) ORDER BY id FOR NO KEY UPDATE
-            `
-    : [];
-  const lotsById = new Map<string, LotRow>();
-  for (const r of lotRowsRaw) {
-    const l = toLotRow(r);
-    lotsById.set(l.id, l);
-  }
+  const lotsById = await lockLotsById(tx, lotIds);
 
   const journals: JournalLine[] = [];
   let returnedAvail = 0n;

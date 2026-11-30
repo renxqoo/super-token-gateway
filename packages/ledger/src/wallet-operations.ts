@@ -16,14 +16,17 @@ import {
   sha256Hex,
   computeFreezeReason,
   toWalletRow,
+  leaseAdjustedWallet,
   toLotRow,
   insertJournalLines,
   flushDirtyWallets,
   flushDirtyLots,
   expireLotsInMemory,
   type WalletRow,
-  type LotRow,
   type JournalLine,
+  walletColumns,
+  lockLotsById,
+  lotColumns,
 } from "./funds.ts";
 import {
   flushDirtyKeySpends,
@@ -73,10 +76,7 @@ async function lockChargeContext(
     }
   }
   const [wallet] = await tx`
-    SELECT id, billing_account_id, currency, policy,
-      available_atoms::text, reserved_atoms::text, spent_atoms::text, expired_atoms::text,
-      debt_atoms::text, credit_limit_atoms::text, credit_reserved_atoms::text,
-      credit_policy_version::text, manual_frozen, evidence_disputed, freeze_reason
+    SELECT ${walletColumns(tx)}
     FROM public.wallets
     WHERE id = ${walletId}
     FOR NO KEY UPDATE
@@ -168,18 +168,7 @@ export async function refundChargeInTransaction(
     ...a,
   }));
   const lotIds = allocs.map((a) => a.lot_id);
-  const lotRowsRaw = lotIds.length
-    ? await tx`
-          SELECT id, wallet_id, kind, priority, models, operations, expires_at, created_at,
-            issued_atoms::text, available_atoms::text, reserved_atoms::text, spent_atoms::text, expired_atoms::text
-          FROM public.wallet_lots WHERE id = ANY(${lotIds}::uuid[]) ORDER BY id FOR NO KEY UPDATE
-        `
-    : [];
-  const lotsById = new Map<string, LotRow>();
-  for (const r of lotRowsRaw) {
-    const l = toLotRow(r);
-    lotsById.set(l.id, l);
-  }
+  const lotsById = await lockLotsById(tx, lotIds);
 
   const lines: { account: string; atoms: bigint }[] = [
     { account: "system:revenue", atoms: -atoms },
@@ -332,10 +321,7 @@ export function createWalletOperations(
           ON CONFLICT (billing_account_id, currency) DO NOTHING
         `;
         const wRows = await tx`
-          SELECT id, billing_account_id, currency, policy,
-            available_atoms::text, reserved_atoms::text, spent_atoms::text, expired_atoms::text,
-            debt_atoms::text, credit_limit_atoms::text, credit_reserved_atoms::text,
-            credit_policy_version::text, manual_frozen, evidence_disputed, freeze_reason
+          SELECT ${walletColumns(tx)}
           FROM public.wallets
           WHERE billing_account_id = ${input.billing_account_id} AND currency = ${input.currency}
           FOR NO KEY UPDATE
@@ -569,10 +555,7 @@ export function createWalletOperations(
       invalidateWallet(input.billing_account_id, input.currency);
       return db.begin(async (tx) => {
         const rows = await tx`
-          SELECT id, billing_account_id, currency, policy,
-            available_atoms::text, reserved_atoms::text, spent_atoms::text, expired_atoms::text,
-            debt_atoms::text, credit_limit_atoms::text, credit_reserved_atoms::text,
-            credit_policy_version::text, manual_frozen, evidence_disputed, freeze_reason
+          SELECT ${walletColumns(tx)}
           FROM public.wallets
           WHERE billing_account_id = ${input.billing_account_id} AND currency = ${input.currency}
           FOR NO KEY UPDATE
@@ -594,29 +577,7 @@ export function createWalletOperations(
               freeze_reason = ${w.freeze_reason}
           WHERE id = ${w.id}
         `;
-        const [leaseSpend] = await tx<{ spent: string }[]>`
-          SELECT coalesce(sum(spent_atoms), 0)::text AS spent
-          FROM public.wallet_leases
-          WHERE wallet_id = ${w.id}::uuid AND state = 'ACTIVE'
-        `;
-        const deferredSpent = BigInt(leaseSpend?.spent ?? "0");
-        return {
-          id: w.id,
-          billing_account_id: w.billing_account_id,
-          currency: w.currency,
-          policy: w.policy,
-          available_atoms: w.available_atoms.toString(),
-          reserved_atoms: (w.reserved_atoms - deferredSpent).toString(),
-          spent_atoms: (w.spent_atoms + deferredSpent).toString(),
-          expired_atoms: w.expired_atoms.toString(),
-          debt_atoms: w.debt_atoms.toString(),
-          credit_limit_atoms: w.credit_limit_atoms.toString(),
-          credit_reserved_atoms: w.credit_reserved_atoms.toString(),
-          credit_policy_version: w.credit_policy_version.toString(),
-          manual_frozen: w.manual_frozen,
-          evidence_disputed: w.evidence_disputed,
-          freeze_reason: w.freeze_reason,
-        };
+        return leaseAdjustedWallet(tx, w);
       });
     },
 
@@ -631,17 +592,13 @@ export function createWalletOperations(
         const wid = String(row.wallet_id);
         await db.begin(async (tx) => {
           const wRows = await tx`
-            SELECT id, billing_account_id, currency, policy,
-              available_atoms::text, reserved_atoms::text, spent_atoms::text, expired_atoms::text,
-              debt_atoms::text, credit_limit_atoms::text, credit_reserved_atoms::text,
-              credit_policy_version::text, manual_frozen, evidence_disputed, freeze_reason
+            SELECT ${walletColumns(tx)}
             FROM public.wallets WHERE id = ${wid} FOR NO KEY UPDATE
           `;
           if (!wRows.length) return;
           const wallet = toWalletRow(wRows[0]!);
           const lRows = await tx`
-            SELECT id, wallet_id, kind, priority, models, operations, expires_at, created_at,
-              issued_atoms::text, available_atoms::text, reserved_atoms::text, spent_atoms::text, expired_atoms::text
+            SELECT ${lotColumns(tx)}
             FROM public.wallet_lots WHERE wallet_id = ${wid} AND available_atoms > 0 AND expires_at <= now()
             ORDER BY id FOR NO KEY UPDATE
           `;

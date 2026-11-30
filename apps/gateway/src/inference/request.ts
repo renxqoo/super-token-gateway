@@ -17,7 +17,7 @@ import type {
   ProxyDependencies,
   InferenceRequest,
 } from "./types.ts";
-import { authenticateRequest, billingAccountQuotaScope } from "./auth.ts";
+import { authenticateRequest, billingAccountQuotaScope, currentSnapshot } from "./auth.ts";
 import { readRequestBytesBounded, utf8FatalDecoder } from "./body.ts";
 import { parseMultipartFormData } from "./multipart.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
@@ -87,17 +87,7 @@ export async function admitInferenceRequest(
       billingAccount = handoff.preAuth.billingAccount;
       telemetry.setBillingAccount(billingAccount.id);
     } else {
-      if (deps.snapshot.isDiverged()) {
-        throw new GatewayError(
-          503,
-          "config_diverged",
-          "Gateway configuration epoch diverged from database lineage",
-        );
-      }
-      if (!deps.snapshot.isFresh()) {
-        throw new GatewayError(503, "config_unavailable", "Gateway configuration is stale");
-      }
-      snap = deps.snapshot.get();
+      snap = currentSnapshot(deps.snapshot);
       const auth = authenticateRequest(c, snap, deps.config, operation, peerAddress, state);
       key = auth.key;
       billingAccount = auth.billingAccount;

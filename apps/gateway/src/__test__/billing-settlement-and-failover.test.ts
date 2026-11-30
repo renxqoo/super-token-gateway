@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { calculateCost } from "@gateway/kernel";
+import { calculateCompiledCostAtoms, compilePricing } from "@gateway/kernel";
 import type { CommitTerminalInput, PluginRecord, SwitchSupplierInput } from "@gateway/ledger";
 import { createKey } from "@gateway/runtime";
 import { getBuiltinProvider } from "@gateway/plugin-engine";
@@ -277,10 +277,10 @@ test("cross-protocol bridge routes settle identical normalized usage and cost at
   expect(viaChat.settledUsages).toEqual([expectedUsage]);
   expect(viaResponses.settledUsages).toEqual([expectedUsage]);
 
-  const pricing = { currency: "USD", rates };
-  const nativeAtoms = calculateCost(nativeMessages.settledUsages[0]!, pricing);
-  expect(calculateCost(viaChat.settledUsages[0]!, pricing)).toBe(nativeAtoms);
-  expect(calculateCost(viaResponses.settledUsages[0]!, pricing)).toBe(nativeAtoms);
+  const compiled = compilePricing({ currency: "USD", rates });
+  const nativeAtoms = calculateCompiledCostAtoms(nativeMessages.settledUsages[0]!, compiled);
+  expect(calculateCompiledCostAtoms(viaChat.settledUsages[0]!, compiled)).toBe(nativeAtoms);
+  expect(calculateCompiledCostAtoms(viaResponses.settledUsages[0]!, compiled)).toBe(nativeAtoms);
 });
 
 test("mid-stream Anthropic disconnect preserves input/cache counts, tool-only disconnect estimates output, and stream errors mark UNKNOWN without estimation", async () => {

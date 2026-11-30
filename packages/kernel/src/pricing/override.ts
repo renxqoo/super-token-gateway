@@ -2,7 +2,7 @@ import type { Pricing } from "../values.ts";
 import { scaleRatesExact } from "./rational.ts";
 import type { AccountPricingOverrideCandidate, OverridePriceLookup } from "./types.ts";
 
-export type ResolvedAccountOverride =
+type ResolvedAccountOverride =
   | { kind: "NONE" }
   | {
       kind: "EXACT_PRICE";

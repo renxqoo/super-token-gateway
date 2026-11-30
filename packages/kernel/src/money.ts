@@ -3,13 +3,13 @@ export const ATOMS_PER_UNIT = 10n ** 18n;
 
 const MAX_ATOMS = 10n ** 38n - 1n;
 
-export type ParseDecimalOptions = {
+type ParseDecimalOptions = {
   allowNegative?: boolean;
   allowZero?: boolean;
   decimals?: number;
 };
 
-export type FormatAtomsOptions = {
+type FormatAtomsOptions = {
   decimals?: number;
   fixedDecimals?: number;
   minDecimals?: number;

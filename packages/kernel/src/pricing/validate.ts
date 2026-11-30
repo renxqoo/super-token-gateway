@@ -309,7 +309,7 @@ export function validateRateCard(card: RateCard, options?: { requireCeilings?: b
   }
 }
 
-export function validateTimeWindow(window: TimeWindow): void {
+function validateTimeWindow(window: TimeWindow): void {
   if (!isValidIanaTimeZone(window.timezone)) {
     throw new TypeError(`Invalid IANA timezone: ${String(window.timezone)}`);
   }

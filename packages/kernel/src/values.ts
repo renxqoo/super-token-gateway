@@ -1,4 +1,4 @@
-export const providerKinds = [
+const providerKinds = [
   "openai",
   "anthropic",
   "gemini",
@@ -64,7 +64,6 @@ export const dimensions = [
 ] as const;
 export type Dimension = (typeof dimensions)[number];
 export type Usage = Partial<Record<Dimension | "reasoning_tokens", string>>;
-export type Finality = "FINAL" | "PARTIAL" | "UNKNOWN" | "ESTIMATED";
 
 export interface Pricing {
   currency: string;

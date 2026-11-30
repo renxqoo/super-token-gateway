@@ -11,6 +11,7 @@ import {
   sha256Hex,
   toWalletRow,
   computeFreezeReason,
+  leaseAdjustedWallet,
   flushDirtyWallets,
   insertJournalLines,
   sortLots,
@@ -18,6 +19,8 @@ import {
   type JournalLine,
   expireLotsInMemory,
   flushDirtyLots,
+  walletColumns,
+  lotColumns,
 } from "./funds.ts";
 import { DomainError } from "@gateway/kernel";
 import { collectDebtInTx } from "./wallet-debt.ts";
@@ -77,10 +80,7 @@ export function createWalletAdministration({
           }
         }
         const wRows = await tx`
-          SELECT id, billing_account_id, currency, policy,
-            available_atoms::text, reserved_atoms::text, spent_atoms::text, expired_atoms::text,
-            debt_atoms::text, credit_limit_atoms::text, credit_reserved_atoms::text,
-            credit_policy_version::text, manual_frozen, evidence_disputed, freeze_reason
+          SELECT ${walletColumns(tx)}
           FROM public.wallets
           WHERE billing_account_id = ${input.billing_account_id}::uuid AND currency = ${input.currency}
           FOR NO KEY UPDATE
@@ -122,6 +122,34 @@ export function createWalletAdministration({
         }
 
         const opId = crypto.randomUUID();
+        const recordAdjustment = async (
+          receipt: Omit<AdjustWalletResult, "operation_id" | "replayed" | "debt_collected_charges">,
+          debtCollectedCharges: number,
+        ): Promise<AdjustWalletResult> => {
+          const payload = {
+            actor: input.actor ?? null,
+            billing_account_id: input.billing_account_id,
+            lot_kind: lotKind,
+            force_debt: delta < 0n && forceDebt,
+          };
+          await tx`
+            INSERT INTO public.funding_operations (
+              id, side, entity_id, kind, external_ref, fingerprint,
+              amount_atoms, currency, reason, payload, receipt
+            )
+            VALUES (
+              ${opId}::uuid, 'CUSTOMER', ${wallet.id}::uuid, 'ADJUST',
+              ${input.external_ref}, ${fingerprint}, ${delta.toString()}::numeric,
+              ${wallet.currency}, ${input.reason}, ${payload}::jsonb, ${receipt}::jsonb
+            )
+          `;
+          return {
+            operation_id: opId,
+            replayed: false,
+            ...receipt,
+            debt_collected_charges: debtCollectedCharges,
+          };
+        };
         if (delta > 0n) {
           const lotId = crypto.randomUUID();
           await tx`
@@ -185,36 +213,7 @@ export function createWalletAdministration({
             debt_atoms: String(refreshed!.debt_atoms),
             freeze_reason: refreshed!.freeze_reason,
           };
-          const payload = {
-            actor: input.actor ?? null,
-            billing_account_id: input.billing_account_id,
-            lot_kind: lotKind,
-            force_debt: false,
-          };
-          await tx`
-            INSERT INTO public.funding_operations (
-              id, side, entity_id, kind, external_ref, fingerprint,
-              amount_atoms, currency, reason, payload, receipt
-            )
-            VALUES (
-              ${opId}::uuid, 'CUSTOMER', ${wallet.id}::uuid, 'ADJUST',
-              ${input.external_ref}, ${fingerprint}, ${delta.toString()}::numeric,
-              ${wallet.currency}, ${input.reason}, ${payload}::jsonb, ${receipt}::jsonb
-            )
-          `;
-          return {
-            operation_id: opId,
-            wallet_id: wallet.id,
-            replayed: false,
-            delta_atoms: delta.toString(),
-            lot_id: lotId,
-            funded_atoms: delta.toString(),
-            debt_delta_atoms: "0",
-            available_atoms: receipt.available_atoms,
-            debt_atoms: receipt.debt_atoms,
-            freeze_reason: receipt.freeze_reason,
-            debt_collected_charges: collected,
-          };
+          return recordAdjustment(receipt, collected);
         }
 
         if (pendingLeaseSpend.length > 0) {
@@ -223,8 +222,7 @@ export function createWalletAdministration({
 
         const amount = -delta;
         const lotRowsRaw = await tx`
-          SELECT id, wallet_id, kind, priority, models, operations, expires_at, created_at,
-            issued_atoms::text, available_atoms::text, reserved_atoms::text, spent_atoms::text, expired_atoms::text
+          SELECT ${lotColumns(tx)}
           FROM public.wallet_lots
           WHERE wallet_id = ${wallet.id}::uuid AND available_atoms > 0
           ORDER BY id
@@ -311,36 +309,7 @@ export function createWalletAdministration({
           debt_atoms: wallet.debt_atoms.toString(),
           freeze_reason: wallet.freeze_reason,
         };
-        const payload = {
-          actor: input.actor ?? null,
-          billing_account_id: input.billing_account_id,
-          lot_kind: lotKind,
-          force_debt: forceDebt,
-        };
-        await tx`
-          INSERT INTO public.funding_operations (
-            id, side, entity_id, kind, external_ref, fingerprint,
-            amount_atoms, currency, reason, payload, receipt
-          )
-          VALUES (
-            ${opId}::uuid, 'CUSTOMER', ${wallet.id}::uuid, 'ADJUST',
-            ${input.external_ref}, ${fingerprint}, ${delta.toString()}::numeric,
-            ${wallet.currency}, ${input.reason}, ${payload}::jsonb, ${receipt}::jsonb
-          )
-        `;
-        return {
-          operation_id: opId,
-          wallet_id: wallet.id,
-          replayed: false,
-          delta_atoms: delta.toString(),
-          lot_id: null,
-          funded_atoms: fundedPart.toString(),
-          debt_delta_atoms: shortfall.toString(),
-          available_atoms: receipt.available_atoms,
-          debt_atoms: receipt.debt_atoms,
-          freeze_reason: receipt.freeze_reason,
-          debt_collected_charges: 0,
-        };
+        return recordAdjustment(receipt, 0);
       });
     },
 
@@ -348,10 +317,7 @@ export function createWalletAdministration({
       invalidateWallet(input.billing_account_id, input.currency);
       return db.begin(async (tx) => {
         const rows = await tx`
-          SELECT id, billing_account_id, currency, policy,
-            available_atoms::text, reserved_atoms::text, spent_atoms::text, expired_atoms::text,
-            debt_atoms::text, credit_limit_atoms::text, credit_reserved_atoms::text,
-            credit_policy_version::text, manual_frozen, evidence_disputed, freeze_reason
+          SELECT ${walletColumns(tx)}
           FROM public.wallets
           WHERE billing_account_id = ${input.billing_account_id}::uuid AND currency = ${input.currency}
           FOR NO KEY UPDATE
@@ -366,29 +332,7 @@ export function createWalletAdministration({
               freeze_reason = ${w.freeze_reason}
           WHERE id = ${w.id}::uuid
         `;
-        const [leaseSpend] = await tx<{ spent: string }[]>`
-          SELECT coalesce(sum(spent_atoms), 0)::text AS spent
-          FROM public.wallet_leases
-          WHERE wallet_id = ${w.id}::uuid AND state = 'ACTIVE'
-        `;
-        const deferredSpent = BigInt(leaseSpend?.spent ?? "0");
-        return {
-          id: w.id,
-          billing_account_id: w.billing_account_id,
-          currency: w.currency,
-          policy: w.policy,
-          available_atoms: w.available_atoms.toString(),
-          reserved_atoms: (w.reserved_atoms - deferredSpent).toString(),
-          spent_atoms: (w.spent_atoms + deferredSpent).toString(),
-          expired_atoms: w.expired_atoms.toString(),
-          debt_atoms: w.debt_atoms.toString(),
-          credit_limit_atoms: w.credit_limit_atoms.toString(),
-          credit_reserved_atoms: w.credit_reserved_atoms.toString(),
-          credit_policy_version: w.credit_policy_version.toString(),
-          manual_frozen: w.manual_frozen,
-          evidence_disputed: w.evidence_disputed,
-          freeze_reason: w.freeze_reason,
-        };
+        return leaseAdjustedWallet(tx, w);
       });
     },
 

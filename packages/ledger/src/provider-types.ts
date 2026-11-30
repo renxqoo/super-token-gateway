@@ -137,7 +137,7 @@ export function supportsProviderTaskQuery(
 export type MediaStreamTerminalRule =
   { event: string } | { path: string; equals: string | number | boolean };
 
-export type MediaStreamImageRule = { event: string; data_path?: string };
+type MediaStreamImageRule = { event: string; data_path?: string };
 
 export type DeclarativeProviderConfig = {
   base_dialect: WireDialect;

@@ -28,6 +28,59 @@ test("symptom: exponent notation changes the numeric ID used for provider task q
   expect(byNumber("1.0000000000000001e16")).toBe("10000000000000001");
 });
 
+test("symptom: an exactly representable task ID at or above 1e21 is queried in exponent form", () => {
+  const byNumber = (number: string) =>
+    extractUpstreamTaskId(
+      parseProviderJson(`{"task_id":${number}}`) as Record<string, unknown>,
+      null,
+    );
+  expect(byNumber("1000000000000000000000")).toBe("1000000000000000000000");
+  expect(byNumber("2e22")).toBe("20000000000000000000000");
+  const failed = parseProviderJson('{"status":"failed","error_code":3e24}') as Record<
+    string,
+    unknown
+  >;
+  expect(
+    interpretAsyncTaskPoll(failed, {
+      query_path: "/video/status",
+      refundable_system_error_codes: ["3000000000000000000000000"],
+    }),
+  ).toEqual({ status: "FAILED", evidence: "system_error", code: "3000000000000000000000000" });
+});
+
+test("symptom: configured exponent error codes stop matching their exact numeric task errors", () => {
+  const numeric = parseProviderJson('{"status":"failed","error_code":3e24}') as Record<
+    string,
+    unknown
+  >;
+  const refund = { query_path: "/video/status", refundable_system_error_codes: ["3e+24"] };
+  expect(interpretAsyncTaskPoll(numeric, refund)).toEqual({
+    status: "FAILED",
+    evidence: "system_error",
+    code: "3000000000000000000000000",
+  });
+  expect(
+    interpretAsyncTaskPoll(numeric, {
+      ...refund,
+      non_refundable_error_codes: ["3e+24"],
+      refundable_system_error_codes: ["3000000000000000000000000"],
+    }),
+  ).toEqual({ status: "FAILED", evidence: "policy_or_client_error" });
+  expect(
+    interpretAsyncTaskPoll({ status: "failed", error_code: "3000000000000000000000000" }, refund),
+  ).toEqual({ status: "FAILED", evidence: "unknown" });
+  expect(
+    interpretAsyncTaskPoll(numeric, { ...refund, refundable_system_error_codes: ["3E24"] }),
+  ).toEqual({ status: "FAILED", evidence: "unknown" });
+  const rounded = parseProviderJson(
+    '{"status":"failed","error_code":2999999999999999999999999}',
+  ) as Record<string, unknown>;
+  expect(interpretAsyncTaskPoll(rounded, refund)).toEqual({
+    status: "FAILED",
+    evidence: "unknown",
+  });
+});
+
 test("provider task polling interprets configured states and distinguishes billing evidence", () => {
   const config = {
     query_path: "/video/status",

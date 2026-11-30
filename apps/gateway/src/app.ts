@@ -66,7 +66,7 @@ class FastInferenceContext implements InferenceContext {
   }
 }
 
-export type GatewayRuntimeOptions = {
+type GatewayRuntimeOptions = {
   config: GatewayConfig;
   db?: SQL;
   wasmExecutor?: WasmRuntimeExecutor | null;

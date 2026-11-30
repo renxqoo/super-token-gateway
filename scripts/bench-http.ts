@@ -4,6 +4,7 @@ import { get as httpGet, request as httpRequest, type Agent } from "node:http";
 import { arch, cpus, platform, release, totalmem } from "node:os";
 import { join } from "node:path";
 import type { SQL } from "bun";
+import { SSEParser } from "@gateway/protocol";
 
 export type BenchTarget = { host: string; port: number };
 
@@ -27,6 +28,36 @@ export function benchmarkConcurrency(raw: string | undefined, fallback: number[]
     throw new Error("BENCH_JSON_CONCURRENCY requires comma-separated integers from 1 to 16384");
   }
   return values;
+}
+
+const MAX_FIXTURE_WIRE_BYTES = 16_384;
+
+function matchesChatFixture(body: Buffer, stream: boolean, expectedText: string): boolean {
+  if (body.includes("alice@example.com")) return false;
+  try {
+    if (!stream) {
+      const { choices } = JSON.parse(body.toString("utf8"));
+      return (
+        Array.isArray(choices) &&
+        choices.length === 1 &&
+        choices[0]?.message?.content === expectedText
+      );
+    }
+    let text = "";
+    const events = new SSEParser().feed(body, true);
+    if (events.at(-1)?.data !== "[DONE]") return false;
+    for (const event of events.slice(0, -1)) {
+      const { choices } = JSON.parse(event.data);
+      if (!Array.isArray(choices) || choices.length > 1) return false;
+      const content = choices[0]?.delta?.content;
+      if (content === undefined || content === null) continue;
+      if (typeof content !== "string") return false;
+      text += content;
+    }
+    return text === expectedText;
+  } catch {
+    return false;
+  }
 }
 
 export function postJsonKeepAlive(
@@ -56,25 +87,30 @@ export function postJsonKeepAlive(
         const status = res.statusCode ?? 0;
         let sawDone = !expectDone;
         let tail = "";
-        let fixtureBody = "";
+        let fixtureBytes = 0;
+        const fixtureChunks: Buffer[] = [];
         const errChunks: Buffer[] = [];
         res.on("data", (chunk: Buffer) => {
-          if (expectedText && fixtureBody.length < 16384) fixtureBody += chunk.toString("utf8");
           if (status !== 200 && errChunks.length < 4) errChunks.push(chunk);
-          if (!sawDone && status === 200) {
+          if (status !== 200) return;
+          if (expectedText !== undefined) {
+            if (fixtureBytes > MAX_FIXTURE_WIRE_BYTES) return;
+            fixtureBytes += chunk.byteLength;
+            if (fixtureBytes <= MAX_FIXTURE_WIRE_BYTES) fixtureChunks.push(chunk);
+          } else if (!sawDone) {
             const next = tail + chunk.toString("utf8");
-            const terminal = "data: [DONE]\n\n";
-            sawDone = next.includes(terminal);
-            tail = next.slice(1 - terminal.length);
+            sawDone = next.includes(DONE_MARKER);
+            tail = next.slice(1 - DONE_MARKER.length);
           }
         });
         res.on("end", () =>
           resolveDone({
             ok:
               status === 200 &&
-              sawDone &&
-              (expectedText === undefined ||
-                (fixtureBody.includes(expectedText) && !fixtureBody.includes("alice@example.com"))),
+              (expectedText === undefined
+                ? sawDone
+                : fixtureBytes <= MAX_FIXTURE_WIRE_BYTES &&
+                  matchesChatFixture(Buffer.concat(fixtureChunks), expectDone, expectedText)),
             status,
             ...(status !== 200
               ? { errText: Buffer.concat(errChunks).toString("utf8").slice(0, 160) }
@@ -85,7 +121,7 @@ export function postJsonKeepAlive(
       },
     );
     req.on("error", (e) => resolveDone({ ok: false, status: 0, errText: e.message }));
-    req.setTimeout(expectedText ? 15_000 : 360_000, () =>
+    req.setTimeout(expectedText !== undefined ? 15_000 : 360_000, () =>
       req.destroy(new Error("Benchmark HTTP request timed out")),
     );
     req.end(payload);
@@ -129,11 +165,8 @@ const LINE_SEP = Buffer.from("\r\n");
 const DONE_MARKER = "data: [DONE]\n\n";
 
 type FastExchange = {
-  expectDone: boolean;
-  expectedText: string | undefined;
   sawDone: boolean;
   tail: string;
-  fixtureBody: string;
   errText: string;
   headersParsed: boolean;
   headerBuf: Buffer | null;
@@ -217,12 +250,7 @@ export function createFastHttp1BenchClient(
       ex.resolve({ ok: false, status: ex.status, errText: errMsg });
       return;
     }
-    const ok =
-      ex.status === 200 &&
-      ex.sawDone &&
-      (ex.expectedText === undefined ||
-        (ex.fixtureBody.includes(ex.expectedText) &&
-          !ex.fixtureBody.includes("alice@example.com")));
+    const ok = ex.status === 200 && ex.sawDone;
     ex.resolve(
       ex.status !== 200
         ? { ok, status: ex.status, errText: ex.errText.slice(0, 160) }
@@ -271,9 +299,6 @@ export function createFastHttp1BenchClient(
     if (slice.byteLength === 0) return;
     if (ex.status !== 200 && ex.errText.length < 160) {
       ex.errText += slice.toString("utf8");
-    }
-    if (ex.expectedText !== undefined && ex.fixtureBody.length < 16384) {
-      ex.fixtureBody += slice.toString("utf8");
     }
     if (!ex.sawDone && ex.status === 200) {
       const next = ex.tail + slice.toString("utf8");
@@ -477,8 +502,6 @@ export function createFastHttp1BenchClient(
     targetIdx: number,
     rawRequest: string,
     expectDone: boolean,
-    expectedText?: string,
-    timeoutMs = 30_000,
   ): Promise<BenchResponse> {
     if (closed) return Promise.resolve({ ok: false, status: 0, errText: "client closed" });
     return new Promise((resolve) => {
@@ -492,11 +515,8 @@ export function createFastHttp1BenchClient(
         }
       }
       const ex: FastExchange = {
-        expectDone,
-        expectedText,
         sawDone: !expectDone,
         tail: "",
-        fixtureBody: "",
         errText: "",
         headersParsed: false,
         headerBuf: null,
@@ -508,7 +528,7 @@ export function createFastHttp1BenchClient(
         chunkState: "size",
         chunkRemaining: 0,
         pendingWrite: null,
-        deadlineAt: performance.now() + timeoutMs,
+        deadlineAt: performance.now() + 30_000,
         done: false,
         resolve,
       };
@@ -552,11 +572,8 @@ export function createFastHttp1BenchClient(
             Array.from({ length: need }, () => {
               return new Promise<BenchResponse>((resolve) => {
                 const ex: FastExchange = {
-                  expectDone: false,
-                  expectedText: undefined,
                   sawDone: true,
                   tail: "",
-                  fixtureBody: "",
                   errText: "",
                   headersParsed: false,
                   headerBuf: null,

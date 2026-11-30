@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { requestPolicySchema } from "@gateway/contracts";
+import { DEFAULT_WEBHOOK_BUFFER_BYTES } from "@gateway/plugin-engine";
 import {
   headerNameSchema,
   headerValueSchema,
@@ -21,6 +22,15 @@ const webhookConfigSchema = z
     window_chars: z.number().int().min(1).max(4096).optional(),
     window_ms: z.number().int().min(10).max(5_000).optional(),
     max_buffer_bytes: z.number().int().min(64).max(16384).optional(),
+    overlap_bytes: z
+      .number()
+      .int()
+      .min(0)
+      .max(8192)
+      .describe(
+        "UTF-8 overlap for HOLD_UNTIL_APPROVED with on_stream_chunk. Defaults to zero and must be at most half of max_buffer_bytes.",
+      )
+      .optional(),
     max_concurrency: z.number().int().min(1).max(256).optional(),
     max_response_bytes: z
       .number()
@@ -33,7 +43,22 @@ const webhookConfigSchema = z
     circuit_failure_threshold: z.number().int().min(1).max(100).optional(),
     circuit_open_ms: z.number().int().min(1000).max(300_000).optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    ({ overlap_bytes, stream_mode }) => !overlap_bytes || stream_mode !== "STREAM_AND_CUTOFF",
+    {
+      path: ["overlap_bytes"],
+      message: "overlap_bytes requires HOLD_UNTIL_APPROVED",
+    },
+  )
+  .refine(
+    ({ overlap_bytes = 0, max_buffer_bytes = DEFAULT_WEBHOOK_BUFFER_BYTES }) =>
+      overlap_bytes * 2 <= max_buffer_bytes,
+    {
+      path: ["overlap_bytes"],
+      message: "overlap_bytes must not exceed half of max_buffer_bytes",
+    },
+  );
 
 export const pluginCapabilities = ["CONTENT", "PROVIDER", "TOKENIZER"] as const;
 

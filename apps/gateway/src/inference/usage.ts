@@ -82,6 +82,28 @@ function completeUnrequestedHostedToolUsage(
   return usage;
 }
 
+type HoldSide = {
+  basis: PriceVersionRecord["basis"] | undefined;
+  pricing: Pricing;
+  snapshot: PricingSnapshot | undefined;
+  held: bigint;
+};
+
+function usageFitsHolds(usage: Usage, holds: readonly HoldSide[]): boolean {
+  try {
+    for (const hold of holds) {
+      if (hold.basis !== "PROVIDER_USAGE") continue;
+      const atoms = hold.snapshot
+        ? evaluateSnapshotAtoms(hold.snapshot, usage)
+        : pricedSettlementCost(usage, hold.pricing);
+      if (atoms > hold.held) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function buildUsageForOperation(
   operation: Operation,
   customerPrice: PriceVersionRecord,
@@ -397,25 +419,21 @@ export function buildModerationUsageFallback(
     const supplierSnapshot = options.supplierSnapshot;
     const heldCustomerAtoms = options.heldCustomerAtoms;
     const heldSupplierAtoms = options.heldSupplierAtoms;
-    const fitsHold = (usage: Usage): boolean => {
-      try {
-        if (customerBasis === "PROVIDER_USAGE") {
-          const custAtoms = customerSnapshot
-            ? evaluateSnapshotAtoms(customerSnapshot, usage)
-            : pricedSettlementCost(usage, customerPricing);
-          if (custAtoms > heldCustomerAtoms) return false;
-        }
-        if (supplierBasis === "PROVIDER_USAGE") {
-          const supAtoms = supplierSnapshot
-            ? evaluateSnapshotAtoms(supplierSnapshot, usage)
-            : pricedSettlementCost(usage, supplierPricing);
-          if (supAtoms > heldSupplierAtoms) return false;
-        }
-        return true;
-      } catch {
-        return false;
-      }
-    };
+    const holds: HoldSide[] = [
+      {
+        basis: customerBasis,
+        pricing: customerPricing,
+        snapshot: customerSnapshot,
+        held: heldCustomerAtoms,
+      },
+      {
+        basis: supplierBasis,
+        pricing: supplierPricing,
+        snapshot: supplierSnapshot,
+        held: heldSupplierAtoms,
+      },
+    ];
+    const fitsHold = (usage: Usage): boolean => usageFitsHolds(usage, holds);
     return fitEstimatedUsage(
       assemble,
       { input: estInput, output: estOutput },
@@ -604,25 +622,21 @@ export function buildEstimatedStreamUsage(input: {
     }
   }
 
-  const fitsHold = (usage: Usage): boolean => {
-    try {
-      if (customerBasis === "PROVIDER_USAGE") {
-        const custAtoms = customerSnapshot
-          ? evaluateSnapshotAtoms(customerSnapshot, usage)
-          : pricedSettlementCost(usage, customerPricing);
-        if (custAtoms > heldCustomerAtoms) return false;
-      }
-      if (supplierBasis === "PROVIDER_USAGE") {
-        const supAtoms = supplierSnapshot
-          ? evaluateSnapshotAtoms(supplierSnapshot, usage)
-          : pricedSettlementCost(usage, supplierPricing);
-        if (supAtoms > heldSupplierAtoms) return false;
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  };
+  const holds: HoldSide[] = [
+    {
+      basis: customerBasis,
+      pricing: customerPricing,
+      snapshot: customerSnapshot,
+      held: heldCustomerAtoms,
+    },
+    {
+      basis: supplierBasis,
+      pricing: supplierPricing,
+      snapshot: supplierSnapshot,
+      held: heldSupplierAtoms,
+    },
+  ];
+  const fitsHold = (usage: Usage): boolean => usageFitsHolds(usage, holds);
 
   const build = (usage: Usage) =>
     buildUsageForOperation(

@@ -8,6 +8,7 @@ import type { SQL } from "bun";
 import { createDatabase } from "@gateway/ledger";
 import { auditConservation } from "../packages/ledger/src/conservation.ts";
 import {
+  benchmarkWebhookOverlap,
   runMixedSoak,
   verifyMixedCharges,
   verifyMixedBalances,
@@ -87,6 +88,8 @@ if (
 ) {
   throw new Error("Mixed soak requires positive integer duration, rate and concurrency");
 }
+
+const webhookOverlapBytes = benchmarkWebhookOverlap(isMixed);
 
 const limitConcurrency = benchmarkConcurrency(process.env.BENCH_JSON_CONCURRENCY, [512, 1024]);
 
@@ -368,6 +371,7 @@ try {
     longStreamMs,
     isMixed,
     billingAccountCount,
+    webhookOverlapBytes,
   });
 
   await Bun.sleep(withRedis ? 250 : 2200);
@@ -470,6 +474,7 @@ try {
             seconds: soakSeconds,
             targetRps: soakRps,
             concurrency: soakConcurrency,
+            webhookExpected: mixedPlugins.webhookExpected,
             processes: {
               client: process.pid,
               mock: mockProcs[0]!.pid!,
@@ -697,6 +702,7 @@ try {
             sync_standby: syncStandby,
             verify_outbox_ack: verifyOutboxAck,
             tenant_affinity: tenantAffinity,
+            webhook_overlap_bytes: webhookOverlapBytes,
             db_max_connections_per_gateway: Number(baseEnv.DB_MAX_CONNECTIONS),
             ingress: ingressEnv,
           },

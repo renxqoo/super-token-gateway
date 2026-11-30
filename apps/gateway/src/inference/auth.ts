@@ -9,6 +9,7 @@ import {
 } from "@gateway/runtime";
 import type { GatewayConfig } from "../config.ts";
 import { ProxyRuntimeState } from "../proxy-state.ts";
+import type { SnapshotManager } from "../snapshot.ts";
 import type { InferenceContext } from "./types.ts";
 
 function extractApiKey(c: InferenceContext, operation?: Operation): string | null {
@@ -31,6 +32,20 @@ function extractApiKey(c: InferenceContext, operation?: Operation): string | nul
 
 export function billingAccountQuotaScope(id: string): string {
   return `billing-account:${id}`;
+}
+
+export function currentSnapshot(snapshot: SnapshotManager): ConfigSnapshot {
+  if (snapshot.isDiverged()) {
+    throw new GatewayError(
+      503,
+      "config_diverged",
+      "Gateway configuration epoch diverged from database lineage",
+    );
+  }
+  if (!snapshot.isFresh()) {
+    throw new GatewayError(503, "config_unavailable", "Gateway configuration is stale");
+  }
+  return snapshot.get();
 }
 
 export function authenticateRequest(

@@ -10,19 +10,18 @@ type WebhookCircuitState = {
   inFlight: number;
 };
 
-export type WebhookFastResponse = {
+type WebhookFastResponse = {
   fast: true;
   status: number;
   headers: Headers | Record<string, string>;
   body: Uint8Array;
 };
 
-export type WebhookFetchResult =
-  Response | WebhookFastResponse | { fast: false; response: Response };
+type WebhookFetchResult = Response | WebhookFastResponse | { fast: false; response: Response };
 
-export type WebhookFetchFn = (url: string, init: RequestInit) => Promise<WebhookFetchResult>;
+type WebhookFetchFn = (url: string, init: RequestInit) => Promise<WebhookFetchResult>;
 
-export type WebhookPluginStats = {
+type WebhookPluginStats = {
   inFlight: number;
   failures: number;
   open: boolean;

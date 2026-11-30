@@ -66,6 +66,7 @@ export async function invokeInference(
     emitTiming = "none",
     streamBody = false,
     streamChunks,
+    cancelAfterChunks,
     upstreamKind,
     upstreamConfig,
     upstreamModel,
@@ -112,6 +113,7 @@ export async function invokeInference(
     emitTiming?: "none" | "pre_dispatch" | "connection_ready" | "response_headers";
     streamBody?: boolean;
     streamChunks?: readonly Uint8Array[];
+    cancelAfterChunks?: number;
     upstreamKind?: "openai" | "anthropic" | "gemini";
     upstreamConfig?: DeclarativeProviderConfig;
     upstreamModel?: string;
@@ -375,6 +377,28 @@ export async function invokeInference(
   } as unknown as ProxyDependencies["ledger"];
   const contentType = responseContentType ?? (stream ? "text/event-stream" : "application/json");
   const bytes = new TextEncoder().encode(body);
+  const upstreamClosed = Promise.withResolvers<void>();
+  let upstreamCancelled = false;
+  const disconnectingUpstream = (chunks: readonly Uint8Array[], limit: number) => {
+    let sent = 0;
+    return new ReadableStream<Uint8Array>(
+      {
+        async pull(source) {
+          if (sent < limit) {
+            source.enqueue(chunks[sent++]!);
+            return;
+          }
+          controller.abort(new Error("Client disconnected between upstream chunks"));
+          await upstreamClosed.promise;
+        },
+        cancel() {
+          upstreamCancelled = true;
+          upstreamClosed.resolve();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+  };
   const fetchFast: typeof deps.transport.fetchFast = async (_url, init) => {
     dispatches++;
     if (typeof init.body === "string") {
@@ -385,12 +409,14 @@ export async function invokeInference(
     if (stream && !fast) {
       const response = new Response(
         streamChunks
-          ? new ReadableStream({
-              start(controller) {
-                for (const chunk of streamChunks) controller.enqueue(chunk);
-                controller.close();
-              },
-            })
+          ? cancelAfterChunks === undefined
+            ? new ReadableStream({
+                start(controller) {
+                  for (const chunk of streamChunks) controller.enqueue(chunk);
+                  controller.close();
+                },
+              })
+            : disconnectingUpstream(streamChunks, cancelAfterChunks)
           : bytes,
         { headers: { "content-type": contentType } },
       );
@@ -496,8 +522,12 @@ export async function invokeInference(
       operation,
     );
     const wire = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await response.arrayBuffer());
+    const drained =
+      cancelAfterChunks === undefined ? undefined : await deps.lifecycle.drain(2000, 0);
     return {
       status: response.status,
+      drained,
+      upstreamCancelled,
       responseHeaders: response.headers,
       wire,
       finalized,

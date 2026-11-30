@@ -45,7 +45,7 @@ export type ToolResultBlock =
   | { type: "text"; text: string }
   | { type: "image"; url: string; mime: string; detail?: "low" | "high" };
 
-export type ToolResultContent =
+type ToolResultContent =
   { content: unknown; blocks?: never } | { blocks: ToolResultBlock[]; content?: never };
 
 export type Part =

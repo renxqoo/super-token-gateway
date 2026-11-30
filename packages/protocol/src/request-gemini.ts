@@ -7,7 +7,7 @@ import {
 } from "./request-reasoning.ts";
 import type { ConversionMode, Part, Tool } from "./request-policy.ts";
 
-export interface GeminiDecodeHelpers {
+interface GeminiDecodeHelpers {
   mode: ConversionMode;
   recordDrop: (field: string) => void;
   unsupported: (field: string) => never;

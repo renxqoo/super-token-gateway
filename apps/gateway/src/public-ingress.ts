@@ -28,7 +28,7 @@ export type DeferredIngressIp = {
   flushEarly(): Promise<void>;
 };
 
-export type DeferredIngressPrep =
+type DeferredIngressPrep =
   | { kind: "deny"; response: Response }
   | { kind: "allow"; declaredSize: number | undefined }
   | { kind: "fallback" }

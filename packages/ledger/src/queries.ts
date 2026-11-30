@@ -17,6 +17,15 @@ function requestIdBoundary(time: Date): string {
   return `${hex.slice(0, 8)}-${hex.slice(8)}-7000-8000-000000000000`;
 }
 
+type DimensionRow = {
+  key: string;
+  currency: string;
+  charge_count: number;
+  customer_billed_atoms: string;
+  customer_refunded_atoms: string;
+  supplier_cost_atoms: string;
+};
+
 export function createLedgerQueries(db: SQL) {
   const orm = createDrizzle(db);
 
@@ -164,26 +173,21 @@ export function createLedgerQueries(db: SQL) {
       const from = input.from ?? null;
       const to = input.to ?? null;
 
+      const scope = db`
+        FROM public.funding_operations f
+        LEFT JOIN public.wallets w ON f.side = 'CUSTOMER' AND w.id = f.entity_id
+        LEFT JOIN public.billing_charges bc ON f.side = 'CUSTOMER' AND bc.id = f.entity_id
+        WHERE (${side}::text IS NULL OR f.side = ${side}::text)
+          AND (${entityId}::uuid IS NULL OR f.entity_id = ${entityId}::uuid)
+          AND (${billingAccountId}::uuid IS NULL OR coalesce(w.billing_account_id, bc.billing_account_id) = ${billingAccountId}::uuid)
+          AND (${accountId}::uuid IS NULL OR (f.side = 'SUPPLIER' AND f.entity_id = ${accountId}::uuid))
+          AND (${kind}::text IS NULL OR f.kind = ${kind}::text)
+          AND (${currency}::text IS NULL OR f.currency = ${currency}::text)
+          AND (${from}::timestamptz IS NULL OR f.created_at >= ${from}::timestamptz)
+          AND (${to}::timestamptz IS NULL OR f.created_at < ${to}::timestamptz)
+      `;
       const [rows, countRows] = await Promise.all([
-        db<
-          {
-            id: string;
-            side: "CUSTOMER" | "SUPPLIER";
-            entity_id: string;
-            billing_account_id: string | null;
-            wallet_id: string | null;
-            charge_id: string | null;
-            account_id: string | null;
-            kind: "CREDIT" | "REFUND" | "ADJUST" | "SUPPLIER_RECHARGE" | "SUPPLIER_ADJUST";
-            external_ref: string;
-            amount_atoms: string;
-            currency: string;
-            reason: string;
-            payload: Record<string, unknown>;
-            receipt: Record<string, unknown>;
-            created_at: Date | string;
-          }[]
-        >`
+        db<(Omit<FundingOperationRecord, "created_at"> & { created_at: Date | string })[]>`
           SELECT
             f.id::text AS id,
             f.side,
@@ -200,35 +204,12 @@ export function createLedgerQueries(db: SQL) {
             f.payload,
             f.receipt,
             f.created_at
-          FROM public.funding_operations f
-          LEFT JOIN public.wallets w ON f.side = 'CUSTOMER' AND w.id = f.entity_id
-          LEFT JOIN public.billing_charges bc ON f.side = 'CUSTOMER' AND bc.id = f.entity_id
-          WHERE (${side}::text IS NULL OR f.side = ${side}::text)
-            AND (${entityId}::uuid IS NULL OR f.entity_id = ${entityId}::uuid)
-            AND (${billingAccountId}::uuid IS NULL OR coalesce(w.billing_account_id, bc.billing_account_id) = ${billingAccountId}::uuid)
-            AND (${accountId}::uuid IS NULL OR (f.side = 'SUPPLIER' AND f.entity_id = ${accountId}::uuid))
-            AND (${kind}::text IS NULL OR f.kind = ${kind}::text)
-            AND (${currency}::text IS NULL OR f.currency = ${currency}::text)
-            AND (${from}::timestamptz IS NULL OR f.created_at >= ${from}::timestamptz)
-            AND (${to}::timestamptz IS NULL OR f.created_at < ${to}::timestamptz)
+          ${scope}
           ORDER BY f.created_at DESC, f.id DESC
           LIMIT ${limit}
           OFFSET ${offset}
         `,
-        db<{ total: number }[]>`
-          SELECT count(*)::int AS total
-          FROM public.funding_operations f
-          LEFT JOIN public.wallets w ON f.side = 'CUSTOMER' AND w.id = f.entity_id
-          LEFT JOIN public.billing_charges bc ON f.side = 'CUSTOMER' AND bc.id = f.entity_id
-          WHERE (${side}::text IS NULL OR f.side = ${side}::text)
-            AND (${entityId}::uuid IS NULL OR f.entity_id = ${entityId}::uuid)
-            AND (${billingAccountId}::uuid IS NULL OR coalesce(w.billing_account_id, bc.billing_account_id) = ${billingAccountId}::uuid)
-            AND (${accountId}::uuid IS NULL OR (f.side = 'SUPPLIER' AND f.entity_id = ${accountId}::uuid))
-            AND (${kind}::text IS NULL OR f.kind = ${kind}::text)
-            AND (${currency}::text IS NULL OR f.currency = ${currency}::text)
-            AND (${from}::timestamptz IS NULL OR f.created_at >= ${from}::timestamptz)
-            AND (${to}::timestamptz IS NULL OR f.created_at < ${to}::timestamptz)
-        `,
+        db<{ total: number }[]>`SELECT count(*)::int AS total ${scope}`,
       ]);
 
       return {
@@ -267,6 +248,46 @@ export function createLedgerQueries(db: SQL) {
       const billingAccountId = input.billing_account_id ?? null;
       const currency = input.currency ?? null;
 
+      const supplierCost = db`
+        coalesce(sum(CASE
+          WHEN supplier_currency IS NULL OR supplier_currency = currency THEN supplier_cost_atoms
+          WHEN pricing_snapshot->'customer'->>'base_currency' = supplier_currency
+            AND (pricing_snapshot->'customer'->'fx_rate'->>'numerator') ~ '^[1-9][0-9]*$'
+            AND (pricing_snapshot->'customer'->'fx_rate'->>'denominator') ~ '^[1-9][0-9]*$'
+          THEN div(
+            supplier_cost_atoms * (pricing_snapshot->'customer'->'fx_rate'->>'numerator')::numeric
+              + (pricing_snapshot->'customer'->'fx_rate'->>'denominator')::numeric - 1,
+            (pricing_snapshot->'customer'->'fx_rate'->>'denominator')::numeric
+          )
+          ELSE 0
+        END), 0)
+      `;
+      const charges = db`
+        FROM public.billing_charges
+        WHERE (${billingAccountId}::uuid IS NULL OR billing_account_id = ${billingAccountId}::uuid)
+          AND (${currency}::text IS NULL OR currency = ${currency}::text)
+          AND (${from}::timestamptz IS NULL OR created_at >= ${from}::timestamptz)
+          AND (${to}::timestamptz IS NULL OR created_at < ${to}::timestamptz)
+      `;
+      const dimension = (
+        key: SQL.Query<unknown>,
+        group: SQL.Query<unknown>,
+        order: SQL.Query<unknown>,
+      ) =>
+        db<DimensionRow[]>`
+          SELECT
+            ${key} AS key,
+            currency,
+            count(*)::int AS charge_count,
+            coalesce(sum(customer_atoms), 0)::text AS customer_billed_atoms,
+            coalesce(sum(refunded_atoms), 0)::text AS customer_refunded_atoms,
+            ${supplierCost}::text AS supplier_cost_atoms
+          ${charges}
+          GROUP BY ${group}, currency
+          ORDER BY ${order}
+          LIMIT 50
+        `;
+
       const [chargeByCurr, fundingByCurr, modelRows, billingAccountRows, channelRows] =
         await Promise.all([
           db<
@@ -281,34 +302,19 @@ export function createLedgerQueries(db: SQL) {
               supplier_cost_atoms: string;
             }[]
           >`
-          SELECT
-            currency,
-            count(*)::int AS charge_count,
-            count(*) FILTER (WHERE outcome = 'MODERATION_BLOCKED' AND customer_atoms = 0)::int AS moderation_absorbed_count,
-            coalesce(sum(customer_atoms), 0)::text AS customer_billed_atoms,
-            coalesce(sum(funded_atoms), 0)::text AS customer_funded_atoms,
-            coalesce(sum(debt_atoms), 0)::text AS customer_debt_atoms,
-            coalesce(sum(refunded_atoms), 0)::text AS customer_refunded_atoms,
-            coalesce(sum(CASE
-              WHEN supplier_currency IS NULL OR supplier_currency = currency THEN supplier_cost_atoms
-              WHEN pricing_snapshot->'customer'->>'base_currency' = supplier_currency
-                AND (pricing_snapshot->'customer'->'fx_rate'->>'numerator') ~ '^[1-9][0-9]*$'
-                AND (pricing_snapshot->'customer'->'fx_rate'->>'denominator') ~ '^[1-9][0-9]*$'
-              THEN div(
-                supplier_cost_atoms * (pricing_snapshot->'customer'->'fx_rate'->>'numerator')::numeric
-                  + (pricing_snapshot->'customer'->'fx_rate'->>'denominator')::numeric - 1,
-                (pricing_snapshot->'customer'->'fx_rate'->>'denominator')::numeric
-              )
-              ELSE 0
-            END), 0)::text AS supplier_cost_atoms
-          FROM public.billing_charges
-          WHERE (${billingAccountId}::uuid IS NULL OR billing_account_id = ${billingAccountId}::uuid)
-            AND (${currency}::text IS NULL OR currency = ${currency}::text)
-            AND (${from}::timestamptz IS NULL OR created_at >= ${from}::timestamptz)
-            AND (${to}::timestamptz IS NULL OR created_at < ${to}::timestamptz)
-          GROUP BY currency
-          ORDER BY currency ASC
-        `,
+            SELECT
+              currency,
+              count(*)::int AS charge_count,
+              count(*) FILTER (WHERE outcome = 'MODERATION_BLOCKED' AND customer_atoms = 0)::int AS moderation_absorbed_count,
+              coalesce(sum(customer_atoms), 0)::text AS customer_billed_atoms,
+              coalesce(sum(funded_atoms), 0)::text AS customer_funded_atoms,
+              coalesce(sum(debt_atoms), 0)::text AS customer_debt_atoms,
+              coalesce(sum(refunded_atoms), 0)::text AS customer_refunded_atoms,
+              ${supplierCost}::text AS supplier_cost_atoms
+            ${charges}
+            GROUP BY currency
+            ORDER BY currency ASC
+          `,
           db<
             {
               currency: string;
@@ -355,128 +361,17 @@ export function createLedgerQueries(db: SQL) {
           GROUP BY f.currency
           ORDER BY f.currency ASC
         `,
-          db<
-            {
-              key: string;
-              currency: string;
-              charge_count: number;
-              customer_billed_atoms: string;
-              customer_refunded_atoms: string;
-              supplier_cost_atoms: string;
-            }[]
-          >`
-          SELECT
-            model AS key,
-            currency,
-            count(*)::int AS charge_count,
-            coalesce(sum(customer_atoms), 0)::text AS customer_billed_atoms,
-            coalesce(sum(refunded_atoms), 0)::text AS customer_refunded_atoms,
-            coalesce(sum(CASE
-              WHEN supplier_currency IS NULL OR supplier_currency = currency THEN supplier_cost_atoms
-              WHEN pricing_snapshot->'customer'->>'base_currency' = supplier_currency
-                AND (pricing_snapshot->'customer'->'fx_rate'->>'numerator') ~ '^[1-9][0-9]*$'
-                AND (pricing_snapshot->'customer'->'fx_rate'->>'denominator') ~ '^[1-9][0-9]*$'
-              THEN div(
-                supplier_cost_atoms * (pricing_snapshot->'customer'->'fx_rate'->>'numerator')::numeric
-                  + (pricing_snapshot->'customer'->'fx_rate'->>'denominator')::numeric - 1,
-                (pricing_snapshot->'customer'->'fx_rate'->>'denominator')::numeric
-              )
-              ELSE 0
-            END), 0)::text AS supplier_cost_atoms
-          FROM public.billing_charges
-          WHERE (${billingAccountId}::uuid IS NULL OR billing_account_id = ${billingAccountId}::uuid)
-            AND (${currency}::text IS NULL OR currency = ${currency}::text)
-            AND (${from}::timestamptz IS NULL OR created_at >= ${from}::timestamptz)
-            AND (${to}::timestamptz IS NULL OR created_at < ${to}::timestamptz)
-          GROUP BY model, currency
-          ORDER BY sum(customer_atoms) DESC, model ASC
-          LIMIT 50
-        `,
-          db<
-            {
-              key: string;
-              currency: string;
-              charge_count: number;
-              customer_billed_atoms: string;
-              customer_refunded_atoms: string;
-              supplier_cost_atoms: string;
-            }[]
-          >`
-          SELECT
-            billing_account_id::text AS key,
-            currency,
-            count(*)::int AS charge_count,
-            coalesce(sum(customer_atoms), 0)::text AS customer_billed_atoms,
-            coalesce(sum(refunded_atoms), 0)::text AS customer_refunded_atoms,
-            coalesce(sum(CASE
-              WHEN supplier_currency IS NULL OR supplier_currency = currency THEN supplier_cost_atoms
-              WHEN pricing_snapshot->'customer'->>'base_currency' = supplier_currency
-                AND (pricing_snapshot->'customer'->'fx_rate'->>'numerator') ~ '^[1-9][0-9]*$'
-                AND (pricing_snapshot->'customer'->'fx_rate'->>'denominator') ~ '^[1-9][0-9]*$'
-              THEN div(
-                supplier_cost_atoms * (pricing_snapshot->'customer'->'fx_rate'->>'numerator')::numeric
-                  + (pricing_snapshot->'customer'->'fx_rate'->>'denominator')::numeric - 1,
-                (pricing_snapshot->'customer'->'fx_rate'->>'denominator')::numeric
-              )
-              ELSE 0
-            END), 0)::text AS supplier_cost_atoms
-          FROM public.billing_charges
-          WHERE (${billingAccountId}::uuid IS NULL OR billing_account_id = ${billingAccountId}::uuid)
-            AND (${currency}::text IS NULL OR currency = ${currency}::text)
-            AND (${from}::timestamptz IS NULL OR created_at >= ${from}::timestamptz)
-            AND (${to}::timestamptz IS NULL OR created_at < ${to}::timestamptz)
-          GROUP BY billing_account_id, currency
-          ORDER BY sum(customer_atoms) DESC, billing_account_id ASC
-          LIMIT 50
-        `,
-          db<
-            {
-              key: string;
-              currency: string;
-              charge_count: number;
-              customer_billed_atoms: string;
-              customer_refunded_atoms: string;
-              supplier_cost_atoms: string;
-            }[]
-          >`
-          SELECT
-            coalesce(channel_id::text, 'unknown') AS key,
-            currency,
-            count(*)::int AS charge_count,
-            coalesce(sum(customer_atoms), 0)::text AS customer_billed_atoms,
-            coalesce(sum(refunded_atoms), 0)::text AS customer_refunded_atoms,
-            coalesce(sum(CASE
-              WHEN supplier_currency IS NULL OR supplier_currency = currency THEN supplier_cost_atoms
-              WHEN pricing_snapshot->'customer'->>'base_currency' = supplier_currency
-                AND (pricing_snapshot->'customer'->'fx_rate'->>'numerator') ~ '^[1-9][0-9]*$'
-                AND (pricing_snapshot->'customer'->'fx_rate'->>'denominator') ~ '^[1-9][0-9]*$'
-              THEN div(
-                supplier_cost_atoms * (pricing_snapshot->'customer'->'fx_rate'->>'numerator')::numeric
-                  + (pricing_snapshot->'customer'->'fx_rate'->>'denominator')::numeric - 1,
-                (pricing_snapshot->'customer'->'fx_rate'->>'denominator')::numeric
-              )
-              ELSE 0
-            END), 0)::text AS supplier_cost_atoms
-          FROM public.billing_charges
-          WHERE (${billingAccountId}::uuid IS NULL OR billing_account_id = ${billingAccountId}::uuid)
-            AND (${currency}::text IS NULL OR currency = ${currency}::text)
-            AND (${from}::timestamptz IS NULL OR created_at >= ${from}::timestamptz)
-            AND (${to}::timestamptz IS NULL OR created_at < ${to}::timestamptz)
-          GROUP BY channel_id, currency
-          ORDER BY coalesce(sum(CASE
-              WHEN supplier_currency IS NULL OR supplier_currency = currency THEN supplier_cost_atoms
-              WHEN pricing_snapshot->'customer'->>'base_currency' = supplier_currency
-                AND (pricing_snapshot->'customer'->'fx_rate'->>'numerator') ~ '^[1-9][0-9]*$'
-                AND (pricing_snapshot->'customer'->'fx_rate'->>'denominator') ~ '^[1-9][0-9]*$'
-              THEN div(
-                supplier_cost_atoms * (pricing_snapshot->'customer'->'fx_rate'->>'numerator')::numeric
-                  + (pricing_snapshot->'customer'->'fx_rate'->>'denominator')::numeric - 1,
-                (pricing_snapshot->'customer'->'fx_rate'->>'denominator')::numeric
-              )
-              ELSE 0
-            END), 0) DESC, key ASC
-          LIMIT 50
-        `,
+          dimension(db`model`, db`model`, db`sum(customer_atoms) DESC, model ASC`),
+          dimension(
+            db`billing_account_id::text`,
+            db`billing_account_id`,
+            db`sum(customer_atoms) DESC, billing_account_id ASC`,
+          ),
+          dimension(
+            db`coalesce(channel_id::text, 'unknown')`,
+            db`channel_id`,
+            db`${supplierCost} DESC, key ASC`,
+          ),
         ]);
 
       const currencies = new Set<string>([
@@ -512,14 +407,7 @@ export function createLedgerQueries(db: SQL) {
         };
       });
 
-      const toDimRow = (r: {
-        key: string;
-        currency: string;
-        charge_count: number;
-        customer_billed_atoms: string;
-        customer_refunded_atoms: string;
-        supplier_cost_atoms: string;
-      }): FinanceSummaryDimensionRow => {
+      const toDimRow = (r: DimensionRow): FinanceSummaryDimensionRow => {
         const billed = BigInt(r.customer_billed_atoms);
         const refunded = BigInt(r.customer_refunded_atoms);
         const sup = BigInt(r.supplier_cost_atoms);

@@ -15,7 +15,7 @@ export interface StreamDelta {
 
 export type StreamTool = { id: string; name: string; args: string };
 
-export interface StreamEncodeState {
+interface StreamEncodeState {
   id: string;
   target: Protocol;
   model: string;

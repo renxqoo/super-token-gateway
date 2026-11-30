@@ -97,7 +97,7 @@ export function maskSecret(secret: string): string {
   return `${trimmed.slice(0, 6)}***${trimmed.slice(-4)}`;
 }
 
-export function normalizeIpAddress(raw: string): string {
+function normalizeIpAddress(raw: string): string {
   const trimmed = raw
     .trim()
     .toLowerCase()
@@ -171,7 +171,7 @@ for (const [address, prefix] of [
 const globalV6 = new BlockList();
 globalV6.addSubnet("2000::", 3, "ipv6");
 
-export function isPublicIpAddress(raw: string): boolean {
+function isPublicIpAddress(raw: string): boolean {
   const address = normalizeIpAddress(raw);
   const family = isIP(address);
   if (family === 4) return !blockedV4.check(address, "ipv4");
@@ -181,7 +181,7 @@ export function isPublicIpAddress(raw: string): boolean {
 
 const cidrMatcherCache = new Map<string, BlockList>();
 
-export function inCidrList(rawAddress: string, cidrs: readonly string[]): boolean {
+function inCidrList(rawAddress: string, cidrs: readonly string[]): boolean {
   const address = normalizeIpAddress(rawAddress);
   const family = isIP(address);
   if (family === 0 || cidrs.length === 0) return false;

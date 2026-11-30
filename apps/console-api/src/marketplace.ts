@@ -21,7 +21,7 @@ export type MarketplacePriceSnapshot = {
   rates: Pricing["rates"];
 };
 
-export type EffectiveMarketplacePricing = {
+type EffectiveMarketplacePricing = {
   currency: string;
   list_rates: Pricing["rates"];
   effective_rates: Pricing["rates"];

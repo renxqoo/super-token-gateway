@@ -4,12 +4,17 @@ import {
   ATOMS_PER_UNIT,
   DomainError,
   calculateCompiledCostAtoms,
-  calculateCost,
   compilePricing,
   formatAtomsToDecimal,
   parseDecimalToAtoms,
   quoteReservation,
+  type Pricing,
+  type Usage,
 } from "../index.ts";
+
+function cost(usage: Usage, pricing: Pricing): string {
+  return calculateCompiledCostAtoms(usage, compilePricing(pricing)).toString();
+}
 
 test("property: fractional dimensions share a single atom ceiling across exact denominators and quantities", () => {
   const divisors = [3n, 4n, 5n, 12n];
@@ -19,7 +24,7 @@ test("property: fractional dimensions share a single atom ceiling across exact d
       for (const input of quantities) {
         for (const output of quantities) {
           const capacity = input * (60n / inputDivisor) + output * (60n / outputDivisor);
-          const charge = calculateCost(
+          const charge = cost(
             { input_tokens: String(input), output_tokens: String(output) },
             {
               currency: "USD",
@@ -39,7 +44,7 @@ test("property: fractional dimensions share a single atom ceiling across exact d
 });
 test("125 music milliseconds at eight atoms per second cost exactly one atom", () => {
   expect(
-    calculateCost(
+    cost(
       { music_ms: "125" },
       { currency: "USD", rates: { music_ms: { numerator: "8", denominator: "1000" } } },
     ),
@@ -47,12 +52,12 @@ test("125 music milliseconds at eight atoms per second cost exactly one atom", (
 });
 test("large quantities stay exact and fractional music milliseconds are rejected", () => {
   expect(
-    calculateCost(
+    cost(
       { music_ms: "9007199254740993" },
       { currency: "USD", rates: { music_ms: { numerator: "1", denominator: "1" } } },
     ),
   ).toBe("9007199254740993");
-  expect(() => calculateCost({ music_ms: "0.125" }, { currency: "USD", rates: {} })).toThrow();
+  expect(() => cost({ music_ms: "0.125" }, { currency: "USD", rates: {} })).toThrow();
 });
 test("music reservations enforce an explicit music ceiling and request rate", () => {
   expect(
@@ -144,7 +149,7 @@ test("text reservations bound estimated input by the highest priced input dimens
 
 test("integral tariff terms and fractional duration share one final rounding", () => {
   expect(
-    calculateCost(
+    cost(
       { input_tokens: "1", output_tokens: "2", audio_seconds: "0.125" },
       {
         currency: "USD",
@@ -191,7 +196,7 @@ test("18-decimal fixed-point parsing and formatting preserve exact financial pre
   expect(formatAtomsToDecimal("12345678900000000000", { fixedDecimals: 4 })).toBe("12.3456");
 });
 
-test("compilePricing and calculateCompiledCostAtoms match calculateCost across fast-path, BigInt, multi-dimension, zero-rate, and NUMERIC(38,0) boundaries", () => {
+test("calculateCompiledCostAtoms stays exact across fast-path, BigInt, multi-dimension, zero-rate, and NUMERIC(38,0) boundaries", () => {
   const fastPricing = {
     currency: "USD",
     rates: {
@@ -204,15 +209,9 @@ test("compilePricing and calculateCompiledCostAtoms match calculateCost across f
 
   const fastEdgeUsage = { input_tokens: "999999", output_tokens: "999999" };
   expect(calculateCompiledCostAtoms(fastEdgeUsage, compiledFast)).toBe(999999000000000n);
-  expect(calculateCompiledCostAtoms(fastEdgeUsage, compiledFast).toString()).toBe(
-    calculateCost(fastEdgeUsage, fastPricing),
-  );
 
   const overflowFastLenUsage = { input_tokens: "1000000", output_tokens: "1" };
   expect(calculateCompiledCostAtoms(overflowFastLenUsage, compiledFast)).toBe(500000500000000n);
-  expect(calculateCompiledCostAtoms(overflowFastLenUsage, compiledFast).toString()).toBe(
-    calculateCost(overflowFastLenUsage, fastPricing),
-  );
 
   const slowRatePricing = {
     currency: "USD",
@@ -245,9 +244,7 @@ test("compilePricing and calculateCompiledCostAtoms match calculateCost across f
     music_ms: "375",
     requests: "1",
   };
-  expect(calculateCompiledCostAtoms(multiDimUsage, compiledSlow).toString()).toBe(
-    calculateCost(multiDimUsage, slowRatePricing),
-  );
+  expect(calculateCompiledCostAtoms(multiDimUsage, compiledSlow)).toBe(50000000369n);
 
   const zeroPricing = {
     currency: "USD",
@@ -260,7 +257,6 @@ test("compilePricing and calculateCompiledCostAtoms match calculateCost across f
     input_tokens: "1000000000000000000000000000000",
     output_tokens: "1000000000000000000000000000000",
   };
-  expect(calculateCost(hugeUsage, zeroPricing)).toBe("0");
   expect(calculateCompiledCostAtoms(hugeUsage, compilePricing(zeroPricing))).toBe(0n);
 
   const maxPricing = {
@@ -269,7 +265,6 @@ test("compilePricing and calculateCompiledCostAtoms match calculateCost across f
   } as const;
   const compiledMax = compilePricing(maxPricing);
   const maxAtomsStr = "9".repeat(38);
-  expect(calculateCost({ input_tokens: maxAtomsStr }, maxPricing)).toBe(maxAtomsStr);
   expect(calculateCompiledCostAtoms({ input_tokens: maxAtomsStr }, compiledMax).toString()).toBe(
     maxAtomsStr,
   );
@@ -280,11 +275,10 @@ test("compilePricing and calculateCompiledCostAtoms match calculateCost across f
   } as const;
   const compiledOverflow = compilePricing(overflowPricing);
   const justOverUsage = { input_tokens: `1${"0".repeat(37)}` };
-  expect(() => calculateCost(justOverUsage, overflowPricing)).toThrow(RangeError);
   expect(() => calculateCompiledCostAtoms(justOverUsage, compiledOverflow)).toThrow(RangeError);
 });
 
-test("symptom: kernel calculateCost and calculateCompiledCostAtoms accept mismatched partial cache write partitions and reasoning_tokens above output_tokens", () => {
+test("symptom: kernel cost calculation accepts mismatched partial cache write partitions and reasoning_tokens above output_tokens", () => {
   const pricing = {
     currency: "USD",
     rates: {
@@ -301,29 +295,25 @@ test("symptom: kernel calculateCost and calculateCompiledCostAtoms accept mismat
     { cache_write_tokens: "10", cache_write_1h_tokens: "11" },
     { cache_write_tokens: "9007199254740992", cache_write_1h_tokens: "9007199254740993" },
   ]) {
-    expect(() => calculateCost(invalidCacheUsage, pricing)).toThrow(
-      "Provider cache write partitions disagree",
-    );
     expect(() => calculateCompiledCostAtoms(invalidCacheUsage, compiled)).toThrow(
       "Provider cache write partitions disagree",
     );
   }
 
-  expect(calculateCost({ cache_write_tokens: "10", cache_write_5m_tokens: "10" }, pricing)).toBe(
-    "20",
-  );
+  expect(
+    calculateCompiledCostAtoms({ cache_write_tokens: "10", cache_write_5m_tokens: "10" }, compiled),
+  ).toBe(20n);
   expect(
     calculateCompiledCostAtoms({ cache_write_tokens: "10", cache_write_1h_tokens: "4" }, compiled),
   ).toBe(12n);
 
   const badReasoning = { output_tokens: "5", reasoning_tokens: "6" };
-  expect(() => calculateCost(badReasoning, pricing)).toThrow(
-    "Reasoning usage exceeds total output",
-  );
   expect(() => calculateCompiledCostAtoms(badReasoning, compiled)).toThrow(
     "Reasoning usage exceeds total output",
   );
-  expect(calculateCost({ output_tokens: "5", reasoning_tokens: "5" }, pricing)).toBe("5");
+  expect(calculateCompiledCostAtoms({ output_tokens: "5", reasoning_tokens: "5" }, compiled)).toBe(
+    5n,
+  );
   expect(calculateCompiledCostAtoms({ reasoning_tokens: "5" }, compiled)).toBe(0n);
 });
 
@@ -454,9 +444,7 @@ test("symptom: calculateCompiledCostAtoms fast-path loses float64 precision acro
     }
   }
   const pricing = { currency: "USD", rates };
-  const exact = calculateCost(usage, pricing);
   const compiled = compilePricing(pricing);
   expect(compiled.allUnitSafe).toBe(false);
-  expect(calculateCompiledCostAtoms(usage, compiled).toString()).toBe(exact);
-  expect(exact).toBe("9499990500000002");
+  expect(calculateCompiledCostAtoms(usage, compiled)).toBe(9499990500000002n);
 });

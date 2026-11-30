@@ -15,7 +15,9 @@ import {
   expireLotsInMemory,
   withPgConcurrencyRetry,
   classifyLedgerStatementCancellation,
+  fundStateUpdates,
   type JournalLine,
+  journalInsert,
 } from "./funds.ts";
 import { priceSettlement } from "./settlement-pricing.ts";
 import { flushDirtyKeySpends } from "./key-spend.ts";
@@ -600,76 +602,8 @@ export async function applyDirectSettlements(
   ) {
     await tx`
       WITH
-        upd_w AS (
-          UPDATE public.wallets AS w SET
-            available_atoms = u.available_atoms,
-            reserved_atoms = u.reserved_atoms,
-            spent_atoms = u.spent_atoms,
-            expired_atoms = u.expired_atoms,
-            debt_atoms = u.debt_atoms,
-            credit_reserved_atoms = u.credit_reserved_atoms,
-            freeze_reason = u.freeze_reason
-          FROM unnest(
-            ${dirtyWallets.map((w) => w.id)}::uuid[],
-            ${dirtyWallets.map((w) => w.available_atoms.toString())}::numeric[],
-            ${dirtyWallets.map((w) => w.reserved_atoms.toString())}::numeric[],
-            ${dirtyWallets.map((w) => w.spent_atoms.toString())}::numeric[],
-            ${dirtyWallets.map((w) => w.expired_atoms.toString())}::numeric[],
-            ${dirtyWallets.map((w) => w.debt_atoms.toString())}::numeric[],
-            ${dirtyWallets.map((w) => w.credit_reserved_atoms.toString())}::numeric[],
-            ${dirtyWallets.map((w) => w.freeze_reason)}::text[]
-          ) AS u(id, available_atoms, reserved_atoms, spent_atoms, expired_atoms, debt_atoms, credit_reserved_atoms, freeze_reason)
-          WHERE w.id = u.id
-        ),
-        upd_l AS (
-          UPDATE public.wallet_lots AS l SET
-            available_atoms = u.available_atoms,
-            reserved_atoms = u.reserved_atoms,
-            spent_atoms = u.spent_atoms,
-            expired_atoms = u.expired_atoms
-          FROM unnest(
-            ${dirtyLots.map((l) => l.id)}::uuid[],
-            ${dirtyLots.map((l) => l.available_atoms.toString())}::numeric[],
-            ${dirtyLots.map((l) => l.reserved_atoms.toString())}::numeric[],
-            ${dirtyLots.map((l) => l.spent_atoms.toString())}::numeric[],
-            ${dirtyLots.map((l) => l.expired_atoms.toString())}::numeric[]
-          ) AS u(id, available_atoms, reserved_atoms, spent_atoms, expired_atoms)
-          WHERE l.id = u.id
-        ),
-        upd_c AS (
-          UPDATE public.supplier_cells AS c SET
-            balance_atoms = u.balance_atoms,
-            reserved_atoms = u.reserved_atoms,
-            spent_atoms = u.spent_atoms,
-            revision = u.revision
-          FROM unnest(
-            ${dirtyCells.map((c) => c.account_id)}::uuid[],
-            ${dirtyCells.map((c) => c.currency)}::text[],
-            ${dirtyCells.map((c) => c.cell)}::smallint[],
-            ${dirtyCells.map((c) => c.balance_atoms.toString())}::numeric[],
-            ${dirtyCells.map((c) => c.reserved_atoms.toString())}::numeric[],
-            ${dirtyCells.map((c) => c.spent_atoms.toString())}::numeric[],
-            ${dirtyCells.map((c) => c.revision.toString())}::bigint[]
-          ) AS u(account_id, currency, cell, balance_atoms, reserved_atoms, spent_atoms, revision)
-          WHERE c.account_id = u.account_id AND c.currency = u.currency AND c.cell = u.cell
-        ),
-        ins_le AS (
-          INSERT INTO public.ledger_entries (
-            journal_id, ordinal, side, entity_id, request_id, reference, kind, currency, account, atoms
-          )
-          SELECT * FROM unnest(
-            ${journals.map((l) => l.journal_id)}::uuid[],
-            ${journals.map((l) => l.ordinal)}::smallint[],
-            ${journals.map((l) => l.side)}::text[],
-            ${journals.map((l) => l.entity_id)}::uuid[],
-            ${journals.map((l) => l.request_id)}::uuid[],
-            ${journals.map((l) => l.reference)}::text[],
-            ${journals.map((l) => l.kind)}::text[],
-            ${journals.map((l) => l.currency)}::text[],
-            ${journals.map((l) => l.account)}::text[],
-            ${journals.map((l) => l.atoms.toString())}::numeric[]
-          )
-        ),
+        ${fundStateUpdates(tx, dirtyWallets, dirtyLots, dirtyCells)},
+        ins_le AS (${journalInsert(tx, journals)}),
         upd_h AS (
           UPDATE public.billing_holds AS h SET
             state = u.state,

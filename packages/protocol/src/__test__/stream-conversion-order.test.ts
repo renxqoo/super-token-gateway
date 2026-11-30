@@ -3,7 +3,7 @@ import { SSEParser, StreamTranslator } from "../index.ts";
 
 function convertEvents(
   source: "gemini" | "messages",
-  target: "chat" | "gemini" | "messages",
+  target: "chat" | "gemini" | "messages" | "responses",
   frames: Record<string, unknown>[],
 ) {
   const translator = new StreamTranslator(
@@ -144,6 +144,35 @@ test.each(["chat", "gemini"] as const)(
   },
 );
 
+test("symptom: Gemini text after a tool is merged into an earlier Responses message item", () => {
+  const events = convertEvents("gemini", "responses", [
+    {
+      candidates: [
+        { index: 0, content: { role: "model", parts: [{ text: "first" }, geminiCallPart] } },
+      ],
+    },
+    {
+      ...geminiToolFinish,
+      candidates: [
+        { index: 0, content: { role: "model", parts: [{ text: "last" }] }, finishReason: "STOP" },
+      ],
+    },
+  ]);
+  expect(
+    events
+      .filter((event) => event.type === "response.output_item.done")
+      .sort((a, b) => a.output_index - b.output_index)
+      .map(({ output_index, item }) => [
+        output_index,
+        item.type === "message" ? item.content[0].text : item.call_id,
+      ]),
+  ).toEqual([
+    [0, "first"],
+    [1, "call_q"],
+    [2, "last"],
+  ]);
+});
+
 function receive(translator: StreamTranslator, body: Record<string, unknown>) {
   const chunks = translator.consume({
     event: typeof body.type === "string" ? body.type : "message",
@@ -153,6 +182,30 @@ function receive(translator: StreamTranslator, body: Record<string, unknown>) {
   }).chunks;
   return new SSEParser().feed(Buffer.concat(chunks), true).map((event) => JSON.parse(event.data));
 }
+
+test.each(["", "x"])(
+  "symptom: fragmented Chat reasoning and content exhaust Responses item indexes (content=%j)",
+  (content) => {
+    const translator = new StreamTranslator("chat", "responses", "openai", "model");
+    const emit = (delta: Record<string, unknown>) =>
+      receive(translator, { choices: [{ index: 0, delta, finish_reason: null }] });
+    for (let i = 0; i < 70; i++) emit({ reasoning_content: "r", content });
+    emit({ content: "answer" });
+    receive(translator, {
+      choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+      usage: { prompt_tokens: 3, completion_tokens: 80, total_tokens: 83 },
+    });
+    translator.consume({ event: "message", id: "", wire: "", data: "[DONE]" });
+    const terminal = new SSEParser()
+      .feed(Buffer.concat(translator.finalize()), true)
+      .map((event) => JSON.parse(event.data))
+      .find((event) => event.type === "response.completed");
+    expect(terminal?.response.output).toMatchObject([
+      { type: "reasoning", summary: [{ type: "summary_text", text: "r".repeat(70) }] },
+      { type: "message", content: [{ type: "output_text", text: content.repeat(70) + "answer" }] },
+    ]);
+  },
+);
 
 test("symptom: a complete Gemini tool defers unrelated following text until settlement", () => {
   const translator = new StreamTranslator("gemini", "messages", "gemini", "model");

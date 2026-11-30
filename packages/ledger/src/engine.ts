@@ -11,7 +11,7 @@ import { createEvidenceReconciliation } from "./reconciliation-evidence.ts";
 import { createOutbox } from "./outbox.ts";
 import { auditConservation } from "./conservation.ts";
 
-export type LedgerOptions = LeaseOptions & {
+type LedgerOptions = LeaseOptions & {
   batchWindowMs?: number;
   maxBatchSize?: number;
   maxBatchConcurrency?: number;

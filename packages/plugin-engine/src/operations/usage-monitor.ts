@@ -47,14 +47,14 @@ export type UsageMonitorSample = {
 type SampleReference = Pick<UsageMonitorSample, "event_id" | "request_id" | "charge_id"> & {
   value: string;
 };
-export type TokenStats = {
+type TokenStats = {
   measured: number;
   missing: number;
   invalid: number;
   p95: string | null;
   max: string | null;
 };
-export type ScopeStats = {
+type ScopeStats = {
   scope_key: string;
   samples: number;
   customer_atoms: string;

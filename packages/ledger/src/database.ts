@@ -174,7 +174,7 @@ export async function prepareLedgerMonth(db: SQL, month: string): Promise<void> 
   await db`SELECT public.prepare_ledger_month(${month + "-01"}::date)`;
 }
 
-export type ArchiveManifest = {
+type ArchiveManifest = {
   month: string;
   schema_version: number;
   exported_at: string;

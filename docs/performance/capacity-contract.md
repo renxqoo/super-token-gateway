@@ -25,25 +25,25 @@
 
 ### 脚本与参数
 
-| 脚本 / 命令                                             | 适用场景                                                                                                       | 关键环境变量 / 标志                                                                                                                                                                                                          |
-| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bun run bench:single`（`scripts/bench-single.ts`）     | 单网关节点极限吞吐、真实上游时延、HTTPS TLS + DNS、访问日志开销                                                | `BENCH_PROJECTS`、`BENCH_JSON_CONCURRENCY`、`BENCH_SECONDS`、`BENCH_MAX_IN_FLIGHT`、`BENCH_UPSTREAM_DELAY_MS`、`BENCH_UPSTREAM_TLS`、`BENCH_ACCESS_LOG`、`BENCH_GW_LOG`、`BENCH_FAST_CLIENT`                                 |
-| `bun run bench:prod --limit`（`scripts/bench-prod.ts`） | 多网关 + Worker + Redis 7.4 + PG 17 极限吞吐与同步备库压测                                                     | `BENCH_GATEWAY_NODES`（1–8）、`BENCH_MOCK_NODES`（1–8）、`BENCH_PROJECTS`（1–5000）、`BENCH_JSON_CONCURRENCY`、`BENCH_LIMIT_SECONDS`、`BENCH_TENANT_AFFINITY`、`BENCH_SYNC_STANDBY`、`BENCH_VERIFY_OUTBOX_ACK`、`--no-redis` |
-| `bun run bench:prod --mixed-soak`                       | 固定到达率混合负载（JSON 50% + SSE 25% + Wasm 插件 12.5% + Webhook 插件 12.5%）与逐笔账务/余额/Outbox ACK 验收 | `BENCH_PROJECTS=1000`、`BENCH_SOAK_SECONDS`、`BENCH_SOAK_RPS=3000`、`BENCH_SOAK_CONCURRENCY`、`BENCH_VERIFY_OUTBOX_ACK=1`、`BENCH_SYNC_STANDBY`                                                                              |
-| `bun run bench:prod --sse-burst` / `--sse-burst-fresh`  | 高并发 SSE 突发、客户端取消、Redis 并发租约回收与活跃租约归零                                                  | 需要 Redis，自动校验 `stg_bench:rl:conc:*` 归零                                                                                                                                                                              |
+| 脚本 / 命令                                             | 适用场景                                                                                                       | 关键环境变量 / 标志                                                                                                                                                                                                                  |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `bun run bench:single`（`scripts/bench-single.ts`）     | 单网关节点极限吞吐、真实上游时延、HTTPS TLS + DNS、访问日志开销                                                | `BENCH_BILLING_ACCOUNTS`、`BENCH_JSON_CONCURRENCY`、`BENCH_SECONDS`、`BENCH_MAX_IN_FLIGHT`、`BENCH_UPSTREAM_DELAY_MS`、`BENCH_UPSTREAM_TLS`、`BENCH_ACCESS_LOG`、`BENCH_GW_LOG`、`BENCH_FAST_CLIENT`                                 |
+| `bun run bench:prod --limit`（`scripts/bench-prod.ts`） | 多网关 + Worker + Redis 7.4 + PG 17 极限吞吐与同步备库压测                                                     | `BENCH_GATEWAY_NODES`（1–8）、`BENCH_MOCK_NODES`（1–8）、`BENCH_BILLING_ACCOUNTS`（1–5000）、`BENCH_JSON_CONCURRENCY`、`BENCH_LIMIT_SECONDS`、`BENCH_TENANT_AFFINITY`、`BENCH_SYNC_STANDBY`、`BENCH_VERIFY_OUTBOX_ACK`、`--no-redis` |
+| `bun run bench:prod --mixed-soak`                       | 固定到达率混合负载（JSON 50% + SSE 25% + Wasm 插件 12.5% + Webhook 插件 12.5%）与逐笔账务/余额/Outbox ACK 验收 | `BENCH_BILLING_ACCOUNTS=1000`、`BENCH_SOAK_SECONDS`、`BENCH_SOAK_RPS=3000`、`BENCH_SOAK_CONCURRENCY`、`BENCH_VERIFY_OUTBOX_ACK=1`、`BENCH_SYNC_STANDBY`、`BENCH_WEBHOOK_OVERLAP_BYTES`（0–256，见“Webhook 分窗与重叠实测”）          |
+| `bun run bench:prod --sse-burst` / `--sse-burst-fresh`  | 高并发 SSE 突发、客户端取消、Redis 并发租约回收与活跃租约归零                                                  | 需要 Redis，自动校验 `stg_bench:rl:conc:*` 归零                                                                                                                                                                                      |
 
 ## 验收门槛
 
 ### 1. 均匀 1000 钱包混合固定到达验收（3000 RPS）
 
-- 负载：均匀 1000 钱包（`BENCH_PROJECTS=1000`）、正费率混合工作负载（JSON + SSE + Wasm + Webhook）、外部消费者在线调用 `/internal/v1/events/claim` 与 `/internal/v1/events/ack`（`BENCH_VERIFY_OUTBOX_ACK=1`）。
+- 负载：均匀 1000 钱包（`BENCH_BILLING_ACCOUNTS=1000`）、正费率混合工作负载（JSON + SSE + Wasm + Webhook）、外部消费者在线调用 `/internal/v1/events/claim` 与 `/internal/v1/events/ack`（`BENCH_VERIFY_OUTBOX_ACK=1`）。
 - 门槛：
   - 目标到达率 `≥ 3000 RPS`，`errors = 0`，`unsent = 0`。
   - 无延迟上游下端到端 `P99 ≤ 1500 ms`（含调度滞后与服务耗时）。
   - `exact_ledger` 全部模型 `wrong_atoms_or_usage = 0`、`wrong_plugin = 0`；`exact_balances` 三项偏差均为 `0`；`conservation.ok = true`。
   - `outbox_ack.acked_events` 覆盖全部结算事件且 `backlog_after_drain = 0`。
   - 停发后活跃租约在 `5000 ms` 预算内归零，整轮排空在 `120 s` 内完成。
-- 60 分钟持续验收：在独立压测环境先连续两轮通过 60 s 同口径验收，再执行 `BENCH_SOAK_SECONDS=3600`；运行前按实测 WAL 速率（约 3.7–4.3 KiB/req）预检磁盘余量，并全量记录每分钟窗口与 `pg_checkpointer_delta`。禁止用缩短时长替代 60 分钟长测结论。
+- 60 分钟持续验收：在独立压测环境先连续两轮通过 60 s 同口径验收，再执行 `BENCH_SOAK_SECONDS=3600`；运行前按实测 WAL 速率（2026-11-30 契约口径约 6.2 KiB/req，见下方同步备库两轮实测）预检磁盘余量，并全量记录每分钟窗口与 `pg_checkpointer_delta`。禁止用缩短时长替代 60 分钟长测结论。
 
 ### 2. 真实上游时延与长流验收
 
@@ -95,6 +95,50 @@
 | HTTPS TLS 复用池 + `localhost` DNS 缓存（F7）   | `BENCH_UPSTREAM_TLS=1 BENCH_JSON_CONCURRENCY=128,512`                                                                        | 128c：**20,307.4 RPS**（P99 14.34 ms）；512c：**25,123.7 RPS**（P50 19.96 ms，P99 28.31 ms，RSS 248.9 MB）                                         | 全部通过，达到明文 HTTP 同档吞吐的 **~95–99%** |
 | 访问日志落盘（F7）                              | `BENCH_ACCESS_LOG=1 BENCH_GW_LOG=... BENCH_JSON_CONCURRENCY=512`                                                             | 512c：**23,996.4 RPS**（P50 20.70 ms，P99 34.08 ms）                                                                                               | 全部通过，开销约 5–8%                          |
 | 租户亲和路由对照（3 节点）                      | `BENCH_TENANT_AFFINITY=1 BENCH_GATEWAY_NODES=3` @ 1024c                                                                      | +Redis：**30,000.7 RPS**（P99 **59.96 ms**，较轮询 97.95 ms 降低 39%）；`--no-redis`：**35,469.5 RPS**（P99 **49.66 ms**）                         | 全部通过，显著降低跨节点行锁尾延迟             |
+
+### 同步备库两轮 60 s 实测（2026-11-30）
+
+构建 `7dd5c64`，`dist/manifest.json` SHA-256 前缀 `e9c34f807ebb`，Bun 1.4.6，Apple M6 12 核 24 GiB 单机。PostgreSQL 17.12 由压测脚本新建主库与同步备库，`sync_state = sync`，`fsync`、`synchronous_commit`、`full_page_writes` 均开启，Redis 7.4 开启。
+
+```bash
+BENCH_SYNC_STANDBY=1 BENCH_BILLING_ACCOUNTS=1000 BENCH_GATEWAY_NODES=2 \
+BENCH_SOAK_SECONDS=60 BENCH_SOAK_RPS=3000 BENCH_VERIFY_OUTBOX_ACK=1 \
+bun run bench:prod --mixed-soak
+```
+
+| 轮次 | 计划 / 完成       | 错误 | 未发出 |     RPS | P99 ms（服务） | 调度滞后 P99 | 最大欠账 | 排空 ms | 结算 / ACK        | 租约归零 ms | WAL / 请求 |
+| ---- | ----------------- | ---: | -----: | ------: | -------------- | -----------: | -------: | ------: | ----------------- | ----------: | ---------: |
+| R1   | 180,000 / 180,000 |    0 |      0 | 2,997.8 | 35（34）       |         2 ms |       39 |    41.5 | 180,200 / 180,200 |     2,687.5 |   6.19 KiB |
+| R2   | 180,000 / 180,000 |    0 |      0 | 2,998.8 | 32（31）       |         2 ms |       15 |    21.8 | 180,200 / 180,200 |     2,686.7 |   6.19 KiB |
+
+两轮逐笔用量、金额与插件审计误差均为 0，钱包与供应资金单元无差异，守恒通过，重复扣款、排空后在途和空闲活跃租约均为 0，Outbox 积压为 0。两个窗口内均未发生检查点（`pg_checkpointer_delta` 全零），本组不覆盖检查点与窗口重叠的情形。原始报告位于本机 `.local/capacity/mixed-soak-sync-20261130/`。
+
+本组满足 §1 “连续两轮 60 s 同口径”的前置条件，60 分钟长测仍未执行。按本组每请求 6.19 KiB WAL、库大小约 4.4 KB（790 MB / 180,200 笔，含夹具，作上限估计）推算，3000 RPS 一小时约 1,080 万笔，主备各约 47 GB，加 WAL 后本机 114 GiB 可用空间仅余约 15 GB，且契约要求独立压测环境。
+
+### Webhook 分窗与重叠实测（2026-11-30）
+
+默认混合负载的 Webhook 只订阅 `on_stream_end`，不经过分窗送审。设置 `BENCH_WEBHOOK_OVERLAP_BYTES` 后，Webhook 链路改为同时订阅 `on_stream_chunk` 和 `on_stream_end`，并使用 `window_chars = 128`、`max_buffer_bytes = 512` 和指定的 `overlap_bytes`；设为 0 时分窗但不重叠。不设置时，负载与原来相同。
+
+每条流有 8 段正文，每段 128 个 ASCII 字符，各含一个邮箱，Webhook 将其替换为等长的 `*`。网关对每个 SSE 事件只推送一次，所以每条流应送审 8 次。验收逐笔要求 `plugin_audit` 中有 `hook = on_stream_chunk`、`action = TRANSFORM`、`executions = 8` 的记录，否则计入 `wrong_plugin`，整轮失败。反向验证把该链路改回只做终审：5 秒共 15,000 个请求全部成功，输出也正确，但 1,875 笔 Webhook 结算全部计入 `wrong_plugin`，压测以非零状态退出。
+
+当前压测解析 JSON 或 SSE 后，比对重组的完整正文。Webhook 分窗场景逐字符核对 8 段脱敏结果，SSE 分帧位置可以随重叠长度变化。
+
+下表除构建和新变量外，参数与上一节相同。基于 `7dd5c64` 加未提交改动构建，`dist/manifest.json` SHA-256 前缀为 `21d85584fde3`，按 0、64、64、0、0、64 的顺序各跑 60 秒：
+
+| 重叠字节 | 总体 P99 ms | Webhook P99 ms | SSE P99 ms | JSON P99 ms |
+| -------: | ----------- | -------------- | ---------- | ----------- |
+|        0 | 31、31、30  | 35、34、33     | 35、34、33 | 14、14、13  |
+|       64 | 29、33、31  | 32、37、34     | 32、37、34 | 12、17、14  |
+
+六轮各完成 180,000 个请求，错误和未发出均为 0，各有 180,200 笔结算并获 ACK，期间没有检查点。逐笔账务、插件审计和余额误差均为 0，守恒通过。共 135,000 笔 Webhook 结算，每笔都送审 8 次。两组结果范围重叠，没有观察到明显的重叠开销，但每组只有三轮，无法分辨很小的差异。
+
+适用范围：两组的送审次数相同，只比较每次多送 64 字节和延后发出末尾文字的影响。本组没有覆盖单次推送超过窗口上限的情况，此时重叠会减少每窗的新文字并增加请求次数；也没有覆盖其他重叠长度、多字节文字、真实 Webhook 的网络时延和 60 分钟长测。测试使用本机模拟 Webhook，不能据此推算线上时延。
+
+**后续修改：** 上述测试完成后，重叠实现和压测客户端都有修改。开启重叠的插件改为各自独立成阶段；流结束时若有新文字，先经过分片钩子，再交给终态钩子；越界的重叠配置会直接结束流；压测客户端改为比对完整正文。因此，上表、反向验证和下一节的对照只代表修改前的版本，**修改后没有重测 60 秒性能，也没有重跑反向验证**。修改后的构建（`dist/manifest.json` SHA-256 前缀 `e6796b4d4b1d`）只做了两轮 5 秒、3000 RPS 检查，默认负载和 64 字节重叠各一轮。两轮各完成 15,000 个请求，错误和未发出均为 0，Webhook 逐笔账务和插件审计误差均为 0，守恒通过。
+
+### 重叠改动前后对照（2026-11-30）
+
+默认负载曾有一轮总体 P99 为 39 ms，高于此前的 30 至 35 ms。为检查是否由重叠改动引起，从同一份源码构建两个版本，除 `manifest.json` 外只有 `gateway/main.js` 不同。用同一套脚本，按前、后、后、前、前、后的顺序各跑 60 秒。改动前的总体 P99 为 31、29、29 ms，改动后三轮均为 29 ms，其他验收项全部通过。39 ms 没有复现，没有证据表明重叠改动增加了默认负载的延迟，那一轮升高的原因未知。第二、三轮使用同一改动后构建，连续通过 60 秒验收；测试在开发机上进行，不代替独立压测环境的验收和 60 分钟长测。
 
 ## 未执行项与局限
 

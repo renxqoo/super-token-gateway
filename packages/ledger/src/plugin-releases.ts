@@ -4,9 +4,9 @@ import type { PluginReleaseChange, PluginReleaseTarget } from "./types.ts";
 
 import { createConfigReleaseStore, type ConfigReleaseRecord } from "./config-releases.ts";
 
-export type PluginReleaseRecord = ConfigReleaseRecord<PluginReleaseChange>;
+type PluginReleaseRecord = ConfigReleaseRecord<PluginReleaseChange>;
 
-export type PluginRevocationRecord = {
+type PluginRevocationRecord = {
   plugin_id: string;
   actor: string;
   reason: string;

@@ -1,7 +1,7 @@
 import { quoteReservation } from "@gateway/kernel";
 import { requestCharacters } from "../characters.ts";
 import { expect, test } from "bun:test";
-import { calculateCost } from "@gateway/kernel";
+import { calculateCompiledCostAtoms, compilePricing } from "@gateway/kernel";
 import {
   extractUsage,
   parseClientJson,
@@ -52,14 +52,17 @@ test("mixed cache TTLs retain separately priced quantities instead of collapsing
     cache_write_1h_tokens: "100",
   });
   expect(
-    calculateCost(usage!, {
-      currency: "USD",
-      rates: {
-        cache_write_5m_tokens: { numerator: "5", denominator: "4" },
-        cache_write_1h_tokens: { numerator: "2", denominator: "1" },
-      },
-    }),
-  ).toBe("325");
+    calculateCompiledCostAtoms(
+      usage!,
+      compilePricing({
+        currency: "USD",
+        rates: {
+          cache_write_5m_tokens: { numerator: "5", denominator: "4" },
+          cache_write_1h_tokens: { numerator: "2", denominator: "1" },
+        },
+      }),
+    ),
+  ).toBe(325n);
 });
 
 test("new aggregate cache snapshots cannot reuse stale TTL quantities or invent missing quantities", () => {
@@ -105,15 +108,15 @@ test("inconsistent cache partitions and duplicate aggregate pricing cannot produ
     ),
   ).toThrow("cache write");
   expect(() =>
-    calculateCost(
+    calculateCompiledCostAtoms(
       { cache_write_tokens: "2", cache_write_5m_tokens: "1", cache_write_1h_tokens: "1" },
-      {
+      compilePricing({
         currency: "USD",
         rates: {
           cache_write_tokens: { numerator: "1", denominator: "1" },
           cache_write_5m_tokens: { numerator: "1", denominator: "1" },
         },
-      },
+      }),
     ),
   ).toThrow("cache write");
 });

@@ -3,7 +3,38 @@ import { dimensions } from "./values.ts";
 import type { Pricing, Usage } from "./values.ts";
 
 const pricedDimensions = new Set<string>(dimensions);
-const integer = /^(0|[1-9][0-9]{0,37})$/;
+
+function isNonNegativeIntString(value: string): boolean {
+  const len = value.length;
+  if (len === 0 || len > 38) return false;
+  const c0 = value.charCodeAt(0);
+  if (c0 === 48) return len === 1;
+  if (c0 < 49 || c0 > 57) return false;
+  for (let i = 1; i < len; i++) {
+    const c = value.charCodeAt(i);
+    if (c < 48 || c > 57) return false;
+  }
+  return true;
+}
+
+function isDecimalDurationString(value: string): boolean {
+  const dot = value.indexOf(".");
+  if (dot < 0) return isNonNegativeIntString(value);
+  if (!isNonNegativeIntString(value.slice(0, dot))) return false;
+  const fLen = value.length - dot - 1;
+  if (fLen === 0 || fLen > 18) return false;
+  for (let i = dot + 1; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    if (c < 48 || c > 57) return false;
+  }
+  return true;
+}
+
+export function count(value: unknown): string | undefined {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return String(value);
+  if (typeof value === "string" && isNonNegativeIntString(value)) return value;
+  return undefined;
+}
 
 export function cacheWritePartitionMatches(
   total: string | undefined,
@@ -49,13 +80,16 @@ export function completeCacheWriteUsage(
 }
 
 export function validateUsage(usage: Usage): void {
-  for (const [key, value] of Object.entries(usage)) {
+  const obj = usage as Record<string, unknown>;
+  for (const key in obj) {
+    if (!Object.hasOwn(obj, key)) continue;
+    const value = obj[key];
     if (key !== "reasoning_tokens" && !pricedDimensions.has(key))
       throw new TypeError("Unknown usage dimension");
     const decimal = key === "audio_seconds" || key === "video_seconds";
     if (
       typeof value !== "string" ||
-      !(decimal ? /^(0|[1-9][0-9]{0,37})(\.[0-9]{1,18})?$/ : integer).test(value)
+      !(decimal ? isDecimalDurationString(value) : isNonNegativeIntString(value))
     )
       throw new TypeError("Usage counters must be exact nonnegative integers or decimal durations");
   }
@@ -80,8 +114,11 @@ export function validatePricing(pricing: Pricing): void {
     if (
       !pricedDimensions.has(key) ||
       !rate ||
-      !integer.test(rate.numerator) ||
-      !/^[1-9][0-9]{0,37}$/.test(rate.denominator)
+      typeof rate.numerator !== "string" ||
+      typeof rate.denominator !== "string" ||
+      !isNonNegativeIntString(rate.numerator) ||
+      rate.denominator === "0" ||
+      !isNonNegativeIntString(rate.denominator)
     )
       throw new TypeError("Invalid exact rational rate");
   }

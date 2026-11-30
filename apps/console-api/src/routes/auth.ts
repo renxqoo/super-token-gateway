@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type MiddlewareHandler } from "hono";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
@@ -266,6 +266,70 @@ async function loginWithPassword(
   return result;
 }
 
+function registerSessionRoutes(
+  app: Hono<ConsoleEnv>,
+  deps: ConsoleDeps,
+  scope: "CLIENT" | "ADMIN",
+  guard: MiddlewareHandler<ConsoleEnv>,
+  changePasswordAction: string,
+) {
+  app.post("/login", async (c) => {
+    const body = await parseJsonBody(c, loginSchema);
+    return c.json(
+      await loginWithPassword(
+        deps,
+        scope,
+        body.email.trim().toLowerCase(),
+        body.password,
+        c.req.header("user-agent") ?? null,
+        getClientIp(deps, c),
+      ),
+    );
+  });
+
+  app.post("/refresh", async (c) => {
+    const body = await parseJsonBody(c, refreshSchema);
+    const rotated = await rotateSession(
+      deps,
+      body.refresh_token,
+      scope,
+      c.req.header("user-agent") ?? null,
+      getClientIp(deps, c),
+    );
+    return c.json({
+      user: {
+        id: rotated.user.id,
+        email: rotated.user.email,
+        display_name: rotated.user.displayName,
+        is_platform_admin: scope === "ADMIN",
+      },
+      ...rotated.next,
+    });
+  });
+
+  app.post("/logout", guard, async (c) => {
+    const user = c.get("user");
+    await deps.orm
+      .update(sessions)
+      .set({ revokedAt: sql`now()` })
+      .where(and(eq(sessions.id, user.sessionId), eq(sessions.scope, scope)));
+    return c.json({ ok: true });
+  });
+
+  app.post("/change-password", guard, async (c) => {
+    const user = c.get("user");
+    const body = await parseJsonBody(c, changePasswordSchema);
+    await changeUserPassword(
+      deps,
+      user,
+      body.current_password,
+      body.new_password,
+      changePasswordAction,
+    );
+    return c.json({ ok: true });
+  });
+}
+
 export function createClientAuthRoutes(deps: ConsoleDeps) {
   const app = new Hono<ConsoleEnv>();
   const auth = requireClientAuth(deps);
@@ -373,49 +437,6 @@ export function createClientAuthRoutes(deps: ConsoleDeps) {
     );
   });
 
-  app.post("/login", async (c) => {
-    const body = await parseJsonBody(c, loginSchema);
-    return c.json(
-      await loginWithPassword(
-        deps,
-        "CLIENT",
-        body.email.trim().toLowerCase(),
-        body.password,
-        c.req.header("user-agent") ?? null,
-        getClientIp(deps, c),
-      ),
-    );
-  });
-
-  app.post("/refresh", async (c) => {
-    const body = await parseJsonBody(c, refreshSchema);
-    const rotated = await rotateSession(
-      deps,
-      body.refresh_token,
-      "CLIENT",
-      c.req.header("user-agent") ?? null,
-      getClientIp(deps, c),
-    );
-    return c.json({
-      user: {
-        id: rotated.user.id,
-        email: rotated.user.email,
-        display_name: rotated.user.displayName,
-        is_platform_admin: false,
-      },
-      ...rotated.next,
-    });
-  });
-
-  app.post("/logout", auth, async (c) => {
-    const user = c.get("user");
-    await deps.orm
-      .update(sessions)
-      .set({ revokedAt: sql`now()` })
-      .where(and(eq(sessions.id, user.sessionId), eq(sessions.scope, "CLIENT")));
-    return c.json({ ok: true });
-  });
-
   app.get("/me", auth, async (c) => {
     const user = c.get("user");
     const memberships = await deps.orm
@@ -441,18 +462,7 @@ export function createClientAuthRoutes(deps: ConsoleDeps) {
     });
   });
 
-  app.post("/change-password", auth, async (c) => {
-    const user = c.get("user");
-    const body = await parseJsonBody(c, changePasswordSchema);
-    await changeUserPassword(
-      deps,
-      user,
-      body.current_password,
-      body.new_password,
-      "auth.change_password",
-    );
-    return c.json({ ok: true });
-  });
+  registerSessionRoutes(app, deps, "CLIENT", auth, "auth.change_password");
 
   return app;
 }
@@ -563,49 +573,6 @@ export function createAdminAuthRoutes(deps: ConsoleDeps) {
     );
   });
 
-  app.post("/login", async (c) => {
-    const body = await parseJsonBody(c, loginSchema);
-    return c.json(
-      await loginWithPassword(
-        deps,
-        "ADMIN",
-        body.email.trim().toLowerCase(),
-        body.password,
-        c.req.header("user-agent") ?? null,
-        getClientIp(deps, c),
-      ),
-    );
-  });
-
-  app.post("/refresh", async (c) => {
-    const body = await parseJsonBody(c, refreshSchema);
-    const rotated = await rotateSession(
-      deps,
-      body.refresh_token,
-      "ADMIN",
-      c.req.header("user-agent") ?? null,
-      getClientIp(deps, c),
-    );
-    return c.json({
-      user: {
-        id: rotated.user.id,
-        email: rotated.user.email,
-        display_name: rotated.user.displayName,
-        is_platform_admin: true,
-      },
-      ...rotated.next,
-    });
-  });
-
-  app.post("/logout", adminOnly, async (c) => {
-    const user = c.get("user");
-    await deps.orm
-      .update(sessions)
-      .set({ revokedAt: sql`now()` })
-      .where(and(eq(sessions.id, user.sessionId), eq(sessions.scope, "ADMIN")));
-    return c.json({ ok: true });
-  });
-
   app.get("/me", adminOnly, (c) => {
     const user = c.get("user");
     return c.json({
@@ -618,18 +585,7 @@ export function createAdminAuthRoutes(deps: ConsoleDeps) {
     });
   });
 
-  app.post("/change-password", adminOnly, async (c) => {
-    const user = c.get("user");
-    const body = await parseJsonBody(c, changePasswordSchema);
-    await changeUserPassword(
-      deps,
-      user,
-      body.current_password,
-      body.new_password,
-      "admin.auth.change_password",
-    );
-    return c.json({ ok: true });
-  });
+  registerSessionRoutes(app, deps, "ADMIN", adminOnly, "admin.auth.change_password");
 
   return app;
 }

@@ -1,0 +1,107 @@
+import type {
+  apiKeys,
+  billingAccountPricingOverrides,
+  billingAccounts,
+  channels,
+  routes,
+  upstreamAccounts,
+} from "./schema.ts";
+import type {
+  ApiKeyRecord,
+  BillingAccountPricingOverrideRecord,
+  BillingAccountRecord,
+  ChannelRecord,
+  RouteRecord,
+  UpstreamAccountRecord,
+} from "./types.ts";
+
+export function billingAccountRecord(r: typeof billingAccounts.$inferSelect): BillingAccountRecord {
+  return {
+    id: r.id,
+    external_ref: r.externalRef,
+    ...(r.customerGroupId !== null ? { customer_group_id: r.customerGroupId } : {}),
+    name: r.name,
+    currency: r.currency,
+    rpm: r.rpm,
+    tpm: r.tpm,
+    concurrency: r.concurrency,
+    enabled: r.enabled,
+  };
+}
+
+export function apiKeyRecord(r: typeof apiKeys.$inferSelect): ApiKeyRecord {
+  return {
+    id: r.id,
+    billing_account_id: r.billingAccountId,
+    name: r.name,
+    verifier: r.verifier,
+    prefix: r.prefix,
+    role: r.role,
+    allowed_cidrs: r.allowedCidrs,
+    models: r.models,
+    operations: r.operations,
+    enabled: r.enabled,
+    expires_at: r.expiresAt?.toISOString() ?? null,
+    spend_limit_atoms: r.spendLimitAtoms,
+    spend_limit_window: r.spendLimitWindow,
+  };
+}
+
+export function channelRecord(r: typeof channels.$inferSelect): ChannelRecord {
+  return {
+    id: r.id,
+    account_id: r.accountId,
+    name: r.name,
+    kind: r.kind,
+    provider_plugin_id: r.providerPluginId,
+    base_url: r.baseUrl,
+    secret_ciphertext: r.secretCiphertext,
+    rpm: r.rpm,
+    concurrency: r.concurrency,
+    enabled: r.enabled,
+    routing_policy: r.routingPolicy,
+    adapter_config: r.adapterConfig,
+    config_revision: r.configRevision,
+  };
+}
+
+export function routeRecord(r: typeof routes.$inferSelect): RouteRecord {
+  return {
+    id: r.id,
+    model_name: r.modelName,
+    channel_id: r.channelId,
+    upstream_model: r.upstreamModel,
+    operations: r.operations,
+    priority: r.priority,
+    weight: r.weight,
+    billing_price_id: r.billingPriceId,
+    cost_version_id: r.costVersionId,
+    request_policy: r.requestPolicy,
+    adapter_overrides: r.adapterOverrides,
+    plugin_pipeline: r.pluginPipeline,
+    retry_policy: r.retryPolicy,
+    enabled: r.enabled,
+  };
+}
+
+export function pricingOverrideRecord(
+  r: typeof billingAccountPricingOverrides.$inferSelect,
+): BillingAccountPricingOverrideRecord {
+  return {
+    id: r.id,
+    billing_account_id: r.billingAccountId,
+    model_name: r.modelName,
+    operation: r.operation,
+    override_kind: r.overrideKind,
+    billing_price_id: r.billingPriceId,
+    multiplier_numerator: r.multiplierNumerator,
+    multiplier_denominator: r.multiplierDenominator,
+    enabled: r.enabled,
+  };
+}
+
+export function upstreamAccountRecord(
+  r: typeof upstreamAccounts.$inferSelect,
+): UpstreamAccountRecord {
+  return { id: r.id, name: r.name, state: r.state, revision: r.revision };
+}

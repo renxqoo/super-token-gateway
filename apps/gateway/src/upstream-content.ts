@@ -7,10 +7,31 @@ function copyRequestObject(value: unknown): Record<string, unknown> {
   return copyExact(source, { ...source });
 }
 
+type TextTransform = (text: string) => Promise<{ blocked: boolean; text: string }>;
+
+async function transformTextParts(
+  source: unknown[],
+  transform: TextTransform,
+): Promise<{ blocked: true } | { blocked: false; parts: Record<string, unknown>[] | null }> {
+  const parts = source.map(copyRequestObject);
+  let changed = false;
+  for (const part of parts) {
+    if (typeof part.text === "string" && part.text.length > 0) {
+      const res = await transform(part.text);
+      if (res.blocked) return { blocked: true };
+      if (res.text !== part.text) {
+        part.text = res.text;
+        changed = true;
+      }
+    }
+  }
+  return { blocked: false, parts: changed ? parts : null };
+}
+
 export async function transformRequestTexts(
   body: Record<string, unknown>,
   operation: Operation,
-  transform: (text: string) => Promise<{ blocked: boolean; text: string }>,
+  transform: TextTransform,
 ): Promise<{ blocked: boolean; body: Record<string, unknown> }> {
   if (operation === "messages" || (operation === "chat" && Array.isArray(body.messages))) {
     let changed = false;
@@ -23,20 +44,10 @@ export async function transformRequestTexts(
         changed = true;
       }
     } else if (operation === "messages" && Array.isArray(body.system)) {
-      const sysParts = body.system.map(copyRequestObject);
-      let sysChanged = false;
-      for (const part of sysParts) {
-        if (typeof part.text === "string" && part.text.length > 0) {
-          const res = await transform(part.text);
-          if (res.blocked) return { blocked: true, body };
-          if (res.text !== part.text) {
-            part.text = res.text;
-            sysChanged = true;
-          }
-        }
-      }
-      if (sysChanged) {
-        nextSystem = sysParts;
+      const sys = await transformTextParts(body.system, transform);
+      if (sys.blocked) return { blocked: true, body };
+      if (sys.parts) {
+        nextSystem = sys.parts;
         changed = true;
       }
     }
@@ -51,20 +62,10 @@ export async function transformRequestTexts(
             changed = true;
           }
         } else if (Array.isArray(msg.content)) {
-          const parts = msg.content.map(copyRequestObject);
-          let partChanged = false;
-          for (const part of parts) {
-            if (typeof part.text === "string" && part.text.length > 0) {
-              const res = await transform(part.text);
-              if (res.blocked) return { blocked: true, body };
-              if (res.text !== part.text) {
-                part.text = res.text;
-                partChanged = true;
-              }
-            }
-          }
-          if (partChanged) {
-            msg.content = parts;
+          const transformed = await transformTextParts(msg.content, transform);
+          if (transformed.blocked) return { blocked: true, body };
+          if (transformed.parts) {
+            msg.content = transformed.parts;
             changed = true;
           }
         }
@@ -114,20 +115,10 @@ export async function transformRequestTexts(
             inputChanged = true;
           }
         } else if (Array.isArray(content)) {
-          const parts = content.map(copyRequestObject);
-          let partChanged = false;
-          for (const part of parts) {
-            if (typeof part.text === "string" && part.text.length > 0) {
-              const res = await transform(part.text);
-              if (res.blocked) return { blocked: true, body };
-              if (res.text !== part.text) {
-                part.text = res.text;
-                partChanged = true;
-              }
-            }
-          }
-          if (partChanged) {
-            item[field] = parts;
+          const transformed = await transformTextParts(content, transform);
+          if (transformed.blocked) return { blocked: true, body };
+          if (transformed.parts) {
+            item[field] = transformed.parts;
             inputChanged = true;
           }
         }
@@ -153,20 +144,10 @@ export async function transformRequestTexts(
     let nextSystemInstruction = body.systemInstruction;
     const sysObj = optionalObject(body.systemInstruction);
     if (Array.isArray(sysObj.parts)) {
-      const sysParts = sysObj.parts.map(copyRequestObject);
-      let sysChanged = false;
-      for (const part of sysParts) {
-        if (typeof part.text === "string" && part.text.length > 0) {
-          const res = await transform(part.text);
-          if (res.blocked) return { blocked: true, body };
-          if (res.text !== part.text) {
-            part.text = res.text;
-            sysChanged = true;
-          }
-        }
-      }
-      if (sysChanged) {
-        nextSystemInstruction = copyExact(sysObj, { ...sysObj, parts: sysParts });
+      const sys = await transformTextParts(sysObj.parts, transform);
+      if (sys.blocked) return { blocked: true, body };
+      if (sys.parts) {
+        nextSystemInstruction = copyExact(sysObj, { ...sysObj, parts: sys.parts });
         changed = true;
       }
     }
@@ -174,20 +155,10 @@ export async function transformRequestTexts(
     if (contents) {
       for (const c of contents) {
         if (Array.isArray(c.parts)) {
-          const parts = c.parts.map(copyRequestObject);
-          let partChanged = false;
-          for (const part of parts) {
-            if (typeof part.text === "string" && part.text.length > 0) {
-              const res = await transform(part.text);
-              if (res.blocked) return { blocked: true, body };
-              if (res.text !== part.text) {
-                part.text = res.text;
-                partChanged = true;
-              }
-            }
-          }
-          if (partChanged) {
-            c.parts = parts;
+          const transformed = await transformTextParts(c.parts, transform);
+          if (transformed.blocked) return { blocked: true, body };
+          if (transformed.parts) {
+            c.parts = transformed.parts;
             changed = true;
           }
         }

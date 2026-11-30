@@ -11,6 +11,7 @@ export async function seedProductionBenchmarkCatalog({
   longStreamMs,
   isMixed,
   billingAccountCount,
+  webhookOverlapBytes,
 }: {
   internalPorts: number[];
   adminHeaders: { authorization: string; "content-type": string };
@@ -22,6 +23,7 @@ export async function seedProductionBenchmarkCatalog({
   longStreamMs: 5000 | 2500;
   isMixed: boolean;
   billingAccountCount: number;
+  webhookOverlapBytes: number | null;
 }) {
   const callInternal = async (method: string, path: string, body?: unknown) => {
     const res = await fetch(`http://127.0.0.1:${internalPorts[0]}${path}`, {
@@ -182,6 +184,7 @@ export async function seedProductionBenchmarkCatalog({
         channelId: chPrimary.id,
         billingPriceId: custPrice.id,
         costVersionId: supPrice.id,
+        webhookOverlapBytes,
       })
     : null;
 

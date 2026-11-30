@@ -31,7 +31,7 @@ export type RouteReleaseInput = z.output<typeof routeReleaseSchema>;
 export type RouteRollbackInput = z.output<typeof routeRollbackSchema>;
 export type RouteReleaseIntent = RouteReleaseInput | (RouteRollbackInput & { rollback_of: string });
 
-export type RoutingDeployment = {
+type RoutingDeployment = {
   id: string;
   channel_id: string;
   upstream_model: string;

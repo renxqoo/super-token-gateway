@@ -100,19 +100,7 @@ export class DeadlineWheel {
         clearTimeout(handle);
       };
     }
-    const entry: CoarseDeadline = {
-      deadlineMs: performance.now() + timeoutMs,
-      fired: false,
-      cancelled: false,
-      onExpire,
-    };
-    this.coarse.add(entry);
-    this.ensureTimer();
-    return () => {
-      if (entry.cancelled) return;
-      entry.cancelled = true;
-      this.coarse.delete(entry);
-    };
+    return this.scheduleCoarse(timeoutMs, onExpire);
   }
 
   scheduleCoarse(timeoutMs: number, onExpire: () => void): () => void {
@@ -215,28 +203,13 @@ export class ProxyRuntimeState {
       this.quoteCacheEpoch = snapEpoch;
       this.quoteCache.clear();
     }
-    const cacheable = price.basis === "PROVIDER_USAGE" && measurement.images === undefined;
-    if (cacheable) {
-      const ck = `${cacheKey ?? price.id}:${outputBound}:${measurement.estimatedInputTokens ?? ""}`;
+    const ck =
+      price.basis === "PROVIDER_USAGE" && measurement.images === undefined
+        ? `${cacheKey ?? price.id}:${outputBound}:${measurement.estimatedInputTokens ?? ""}`
+        : null;
+    if (ck !== null) {
       const hit = this.quoteCache.get(ck);
       if (hit !== undefined) return hit;
-      const quote = quoteReservation(
-        [
-          {
-            provider_id: price.id,
-            id: price.id,
-            currency: price.currency,
-            rates: price.rates,
-            ceilings: price.ceilings as Usage,
-            basis: price.basis,
-          },
-        ],
-        price.currency,
-        measurement,
-        outputBound,
-      );
-      this.quoteCache.set(ck, quote.amount_atoms);
-      return quote.amount_atoms;
     }
     const quote = quoteReservation(
       [
@@ -253,6 +226,7 @@ export class ProxyRuntimeState {
       measurement,
       outputBound,
     );
+    if (ck !== null) this.quoteCache.set(ck, quote.amount_atoms);
     return quote.amount_atoms;
   }
 

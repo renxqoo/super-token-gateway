@@ -4,7 +4,7 @@ import { sha256 } from "./crypto.ts";
 import type { ProviderKind } from "@gateway/kernel";
 import { isValidHttpHeaderValue, readBounded, safeFetch } from "./network.ts";
 
-export interface AwsCredentials {
+interface AwsCredentials {
   accessKeyId: string;
   secretAccessKey: string;
   region: string;
@@ -12,14 +12,14 @@ export interface AwsCredentials {
 }
 const invalid = () =>
   new GatewayError(422, "invalid_cloud_credentials", "Cloud credential configuration is invalid");
-export function cloudCredentials(secret: string): Record<string, unknown> {
+function cloudCredentials(secret: string): Record<string, unknown> {
   try {
     return providerObject(JSON.parse(secret));
   } catch {
     throw invalid();
   }
 }
-export function awsCredentials(secret: string): AwsCredentials {
+function awsCredentials(secret: string): AwsCredentials {
   const value = cloudCredentials(secret);
   if (
     !/^[A-Za-z0-9]{1,128}$/.test(text(value.accessKeyId)) ||
@@ -35,7 +35,7 @@ export function awsCredentials(secret: string): AwsCredentials {
     ...(value.sessionToken ? { sessionToken: text(value.sessionToken) } : {}),
   };
 }
-export type HostAuthScheme =
+type HostAuthScheme =
   | { scheme: "none" }
   | { scheme: "bearer" }
   | { scheme: "header"; header_name: string; prefix?: string }
@@ -52,7 +52,7 @@ export type HostAuthScheme =
       encoding?: "hex" | "base64";
     };
 
-export function azureCredentials(
+function azureCredentials(
   secret: string,
   defaultApiVersion = "2024-10-21",
 ): { key: string; version: string } {
@@ -64,7 +64,7 @@ export function azureCredentials(
   return { key, version };
 }
 
-export function hmacCredentials(secret: string): { keyId?: string; secretKey: string } {
+function hmacCredentials(secret: string): { keyId?: string; secretKey: string } {
   if (secret.startsWith("{")) {
     const value = cloudCredentials(secret);
     const secretKey = text(value.secretKey);
@@ -206,7 +206,7 @@ const uriEncode = (value: string) =>
     /[!'()*]/g,
     (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
   );
-export type AwsSigningScope = {
+type AwsSigningScope = {
   accessKeyId: string;
   sessionToken?: string | undefined;
   region: string;

@@ -6,6 +6,7 @@ import {
   copyExact,
   numberLiteral,
   readUsageQuantity,
+  retainGeminiInputs,
   setExactProperty,
   trackExactChild,
   validateUsageObject,
@@ -583,5 +584,5 @@ export function mergeUsageSources(baseUsage?: Usage, aliasUsage?: Usage): Usage 
     }
     merged[k] = v;
   }
-  return validateUsageObject(merged);
+  return retainGeminiInputs(baseUsage, validateUsageObject(merged));
 }

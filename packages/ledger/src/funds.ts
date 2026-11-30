@@ -1,6 +1,6 @@
 import type { SQL } from "bun";
 import { canonical } from "@gateway/kernel";
-import type { WalletPolicy } from "./types.ts";
+import type { WalletPolicy, WalletSnapshot } from "./types.ts";
 
 export const MAX_ATOMS = 10n ** 38n - 1n;
 export const CELL_COUNT = 16;
@@ -78,6 +78,76 @@ export type SupplierCellRow = {
   revision: bigint;
   dirty: boolean;
 };
+
+function lotUpdates(tx: SQL, lots: readonly LotRow[]) {
+  return tx`
+    UPDATE public.wallet_lots AS l SET
+      available_atoms = u.available_atoms,
+      reserved_atoms = u.reserved_atoms,
+      spent_atoms = u.spent_atoms,
+      expired_atoms = u.expired_atoms
+    FROM unnest(
+      ${lots.map((l) => l.id)}::uuid[],
+      ${lots.map((l) => l.available_atoms.toString())}::numeric[],
+      ${lots.map((l) => l.reserved_atoms.toString())}::numeric[],
+      ${lots.map((l) => l.spent_atoms.toString())}::numeric[],
+      ${lots.map((l) => l.expired_atoms.toString())}::numeric[]
+    ) AS u(id, available_atoms, reserved_atoms, spent_atoms, expired_atoms)
+    WHERE l.id = u.id
+  `;
+}
+
+function cellUpdates(tx: SQL, cells: readonly SupplierCellRow[]) {
+  return tx`
+    UPDATE public.supplier_cells AS c SET
+      balance_atoms = u.balance_atoms,
+      reserved_atoms = u.reserved_atoms,
+      spent_atoms = u.spent_atoms,
+      revision = u.revision
+    FROM unnest(
+      ${cells.map((c) => c.account_id)}::uuid[],
+      ${cells.map((c) => c.currency)}::text[],
+      ${cells.map((c) => c.cell)}::smallint[],
+      ${cells.map((c) => c.balance_atoms.toString())}::numeric[],
+      ${cells.map((c) => c.reserved_atoms.toString())}::numeric[],
+      ${cells.map((c) => c.spent_atoms.toString())}::numeric[],
+      ${cells.map((c) => c.revision.toString())}::numeric[]
+    ) AS u(account_id, currency, cell, balance_atoms, reserved_atoms, spent_atoms, revision)
+    WHERE c.account_id = u.account_id AND c.currency = u.currency AND c.cell = u.cell
+  `;
+}
+
+export function fundStateUpdates(
+  tx: SQL,
+  wallets: readonly WalletRow[],
+  lots: readonly LotRow[],
+  cells: readonly SupplierCellRow[],
+) {
+  return tx`
+    upd_w AS (
+      UPDATE public.wallets AS w SET
+        available_atoms = u.available_atoms,
+        reserved_atoms = u.reserved_atoms,
+        spent_atoms = u.spent_atoms,
+        expired_atoms = u.expired_atoms,
+        debt_atoms = u.debt_atoms,
+        credit_reserved_atoms = u.credit_reserved_atoms,
+        freeze_reason = u.freeze_reason
+      FROM unnest(
+        ${wallets.map((w) => w.id)}::uuid[],
+        ${wallets.map((w) => w.available_atoms.toString())}::numeric[],
+        ${wallets.map((w) => w.reserved_atoms.toString())}::numeric[],
+        ${wallets.map((w) => w.spent_atoms.toString())}::numeric[],
+        ${wallets.map((w) => w.expired_atoms.toString())}::numeric[],
+        ${wallets.map((w) => w.debt_atoms.toString())}::numeric[],
+        ${wallets.map((w) => w.credit_reserved_atoms.toString())}::numeric[],
+        ${wallets.map((w) => w.freeze_reason)}::text[]
+      ) AS u(id, available_atoms, reserved_atoms, spent_atoms, expired_atoms, debt_atoms, credit_reserved_atoms, freeze_reason)
+      WHERE w.id = u.id
+    ),
+    upd_l AS (${lotUpdates(tx, lots)}),
+    upd_c AS (${cellUpdates(tx, cells)})`;
+}
 
 export type JournalLine = {
   journal_id: string;
@@ -406,6 +476,32 @@ export function supplierKey(accountId: string, currency: string): string {
   return `${accountId}:${currency}`;
 }
 
+export async function leaseAdjustedWallet(tx: SQL, w: WalletRow): Promise<WalletSnapshot> {
+  const [leaseSpend] = await tx<{ spent: string }[]>`
+    SELECT coalesce(sum(spent_atoms), 0)::text AS spent
+    FROM public.wallet_leases
+    WHERE wallet_id = ${w.id}::uuid AND state = 'ACTIVE'
+  `;
+  const deferredSpent = BigInt(leaseSpend?.spent ?? "0");
+  return {
+    id: w.id,
+    billing_account_id: w.billing_account_id,
+    currency: w.currency,
+    policy: w.policy,
+    available_atoms: w.available_atoms.toString(),
+    reserved_atoms: (w.reserved_atoms - deferredSpent).toString(),
+    spent_atoms: (w.spent_atoms + deferredSpent).toString(),
+    expired_atoms: w.expired_atoms.toString(),
+    debt_atoms: w.debt_atoms.toString(),
+    credit_limit_atoms: w.credit_limit_atoms.toString(),
+    credit_reserved_atoms: w.credit_reserved_atoms.toString(),
+    credit_policy_version: w.credit_policy_version.toString(),
+    manual_frozen: w.manual_frozen,
+    evidence_disputed: w.evidence_disputed,
+    freeze_reason: w.freeze_reason,
+  };
+}
+
 export function toWalletRow(r: Record<string, unknown>): WalletRow {
   return {
     id: String(r.id),
@@ -459,33 +555,62 @@ export function toCellRow(r: Record<string, unknown>): SupplierCellRow {
   };
 }
 
-export async function insertJournalLines(tx: SQL, lines: JournalLine[]): Promise<void> {
-  if (!lines.length) return;
-  const journalIds = lines.map((l) => l.journal_id);
-  const ordinals = lines.map((l) => l.ordinal);
-  const sides = lines.map((l) => l.side);
-  const entities = lines.map((l) => l.entity_id);
-  const requests = lines.map((l) => l.request_id);
-  const references = lines.map((l) => l.reference);
-  const kinds = lines.map((l) => l.kind);
-  const currencies = lines.map((l) => l.currency);
-  const accounts = lines.map((l) => l.account);
-  const atoms = lines.map((l) => l.atoms.toString());
-  await tx`
-    INSERT INTO public.ledger_entries (journal_id, ordinal, side, entity_id, request_id, reference, kind, currency, account, atoms)
+export function journalInsert(tx: SQL, lines: readonly JournalLine[]) {
+  return tx`
+    INSERT INTO public.ledger_entries (
+      journal_id, ordinal, side, entity_id, request_id, reference, kind, currency, account, atoms
+    )
     SELECT * FROM unnest(
-      ${journalIds}::uuid[],
-      ${ordinals}::smallint[],
-      ${sides}::text[],
-      ${entities}::uuid[],
-      ${requests}::uuid[],
-      ${references}::text[],
-      ${kinds}::text[],
-      ${currencies}::text[],
-      ${accounts}::text[],
-      ${atoms}::numeric[]
+      ${lines.map((l) => l.journal_id)}::uuid[],
+      ${lines.map((l) => l.ordinal)}::smallint[],
+      ${lines.map((l) => l.side)}::text[],
+      ${lines.map((l) => l.entity_id)}::uuid[],
+      ${lines.map((l) => l.request_id)}::uuid[],
+      ${lines.map((l) => l.reference)}::text[],
+      ${lines.map((l) => l.kind)}::text[],
+      ${lines.map((l) => l.currency)}::text[],
+      ${lines.map((l) => l.account)}::text[],
+      ${lines.map((l) => l.atoms.toString())}::numeric[]
     )
   `;
+}
+
+export async function insertJournalLines(tx: SQL, lines: JournalLine[]): Promise<void> {
+  if (!lines.length) return;
+  await journalInsert(tx, lines);
+}
+
+export function lotColumns(tx: SQL) {
+  return tx`
+    id, wallet_id, kind, priority, models, operations, expires_at, created_at,
+    issued_atoms::text, available_atoms::text, reserved_atoms::text, spent_atoms::text, expired_atoms::text
+  `;
+}
+
+export function walletColumns(tx: SQL) {
+  return tx`
+    id, billing_account_id, currency, policy,
+    available_atoms::text, reserved_atoms::text, spent_atoms::text, expired_atoms::text,
+    debt_atoms::text, credit_limit_atoms::text, credit_reserved_atoms::text,
+    credit_policy_version::text, manual_frozen, evidence_disputed, freeze_reason
+  `;
+}
+
+export async function lockLotsById(
+  tx: SQL,
+  lotIds: readonly string[],
+): Promise<Map<string, LotRow>> {
+  const lotsById = new Map<string, LotRow>();
+  if (!lotIds.length) return lotsById;
+  const rows = await tx`
+    SELECT ${lotColumns(tx)}
+    FROM public.wallet_lots WHERE id = ANY(${lotIds}::uuid[]) ORDER BY id FOR NO KEY UPDATE
+  `;
+  for (const r of rows) {
+    const l = toLotRow(r);
+    lotsById.set(l.id, l);
+  }
+  return lotsById;
 }
 
 export async function flushDirtyWallets(tx: SQL, walletRows: Iterable<WalletRow>): Promise<void> {
@@ -519,43 +644,13 @@ export async function flushDirtyWallets(tx: SQL, walletRows: Iterable<WalletRow>
 export async function flushDirtyLots(tx: SQL, lots: Iterable<LotRow>): Promise<void> {
   const dirty = [...lots].filter((l) => l.dirty);
   if (!dirty.length) return;
-  await tx`
-    UPDATE public.wallet_lots AS l SET
-      available_atoms = u.available_atoms,
-      reserved_atoms = u.reserved_atoms,
-      spent_atoms = u.spent_atoms,
-      expired_atoms = u.expired_atoms
-    FROM unnest(
-      ${dirty.map((l) => l.id)}::uuid[],
-      ${dirty.map((l) => l.available_atoms.toString())}::numeric[],
-      ${dirty.map((l) => l.reserved_atoms.toString())}::numeric[],
-      ${dirty.map((l) => l.spent_atoms.toString())}::numeric[],
-      ${dirty.map((l) => l.expired_atoms.toString())}::numeric[]
-    ) AS u(id, available_atoms, reserved_atoms, spent_atoms, expired_atoms)
-    WHERE l.id = u.id
-  `;
+  await lotUpdates(tx, dirty);
 }
 
 export async function flushDirtyCells(tx: SQL, cells: Iterable<SupplierCellRow>): Promise<void> {
   const dirty = [...cells].filter((c) => c.dirty);
   if (!dirty.length) return;
-  await tx`
-    UPDATE public.supplier_cells AS c SET
-      balance_atoms = u.balance_atoms,
-      reserved_atoms = u.reserved_atoms,
-      spent_atoms = u.spent_atoms,
-      revision = u.revision
-    FROM unnest(
-      ${dirty.map((c) => c.account_id)}::uuid[],
-      ${dirty.map((c) => c.currency)}::text[],
-      ${dirty.map((c) => c.cell)}::smallint[],
-      ${dirty.map((c) => c.balance_atoms.toString())}::numeric[],
-      ${dirty.map((c) => c.reserved_atoms.toString())}::numeric[],
-      ${dirty.map((c) => c.spent_atoms.toString())}::numeric[],
-      ${dirty.map((c) => c.revision.toString())}::numeric[]
-    ) AS u(account_id, currency, cell, balance_atoms, reserved_atoms, spent_atoms, revision)
-    WHERE c.account_id = u.account_id AND c.currency = u.currency AND c.cell = u.cell
-  `;
+  await cellUpdates(tx, dirty);
 }
 
 export function expireLotsInMemory(

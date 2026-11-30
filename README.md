@@ -40,7 +40,7 @@
 3. **企业级内容处理与风控插件（`packages/plugin-engine` + 内置 `pii-guard`）**：
    - WASM 插件唯一运行于原生 Rust `wasmtime` FFI 池化沙箱（零 Host Import、`catch_unwind` FFI 边界、紧致 `PoolingAllocationConfig`、精确指令级 Fuel 与 `ResourceLimiter` 内存硬上限、`sha256` 完整性 + Ed25519 签名缓存校验；生产模式强制要求 `PLUGIN_SIGNING_PUBLIC_KEY_PEM` 并启动自检）。内容与渠道插件使用双隔离执行池、租户公平 `egress > ingress` 队列与长文本动态 Fuel/分段滑窗扫描。
    - **内置完整可用插件 `pii-guard` v1.0.1**（`native/builtin-pii-guard` 以 `opt-level = 3` 编译为零导入 `.wasm`）：覆盖 `on_request` / `on_response` / `on_stream_chunk` / `on_stream_end` 全生命周期，单趟扫描阻断 PEM 私钥泄露与 Prompt 注入，原位脱敏 API Key（`sk_*`、`sk-*`）、AWS Key（`AKIA*`）、GitHub Token（`ghp_`/`gho_`/`ghu_`/`ghs_`）、邮箱、中国 18 位身份证（GB 11643-1999 校验码）、中国 11 位手机号、美国 SSN 与 Luhn 有效银行卡号；支持 `/internal/v1/plugins/builtins` 发现、`POST /internal/v1/plugins/builtins/pii-guard/install` 创建草稿、`GET /internal/v1/plugins` 列表及 `POST /internal/v1/plugins/:id/test` 沙箱试跑。
-   - 外部 HTTP Webhook 风控支持 `HOLD_UNTIL_APPROVED`（零违规字节泄漏）与 `STREAM_AND_CUTOFF`（边推边检异步截断上游并精确按策略结算），支持 `manifest.hooks` 精准过滤、单插件并发上限、有界响应体上限、`HALF_OPEN` 单探针熔断恢复、注册与调用全链路 SSRF/DNS-Pinning 校验及 `FAIL_CLOSED` / `FAIL_OPEN` 降级策略。
+   - 外部 HTTP Webhook 风控支持 `HOLD_UNTIL_APPROVED`（未获放行的窗口不会发出；默认窗口不重叠，跨窗口的违禁词会漏出，可按插件设置 `overlap_bytes`，防止不超过该长度的固定词因跨窗口漏出，条件见 ADR 0009 第 5.3 节）与 `STREAM_AND_CUTOFF`（边推边检异步截断上游并精确按策略结算），支持 `manifest.hooks` 精准过滤、单插件并发上限、有界响应体上限、`HALF_OPEN` 单探针熔断恢复、注册与调用全链路 SSRF/DNS-Pinning 校验及 `FAIL_CLOSED` / `FAIL_OPEN` 降级策略。
    - 显式三分故障分类（`content_decision` / `plugin_fault` / `host_capacity`）：内容拦截按路由/插件配置执行 `CHARGE_CUSTOMER`（默认）或 `PLATFORM_ABSORB`；插件故障或容量耗尽在 `FAIL_CLOSED` 下绝不向客户扣费（上游后置场景自动 `PLATFORM_ABSORB` 且受每租户预算保护）且绝不触发上游渠道熔断；`FAIL_OPEN` 放行正文时正常计费并写入 `fail_open: true` 审计与指标。流式和非流式审计都写入 `billing_charges.plugin_audit`。
 
 4. **上游渠道插件与不可变修订（`ADR 0012`）**

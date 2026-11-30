@@ -13,6 +13,8 @@ import {
   type SupplierCellRow,
   toCellRow,
   supplierKey,
+  walletColumns,
+  lotColumns,
 } from "./funds.ts";
 import type { SupplierHoldEntry, AcquireHoldInput } from "./types.ts";
 import type { SQL } from "bun";
@@ -81,10 +83,7 @@ export async function lockTransactionalHoldState({
   }
 
   const lockedWallets = await tx`
-        SELECT id, billing_account_id, currency, policy,
-          available_atoms::text, reserved_atoms::text, spent_atoms::text, expired_atoms::text,
-          debt_atoms::text, credit_limit_atoms::text, credit_reserved_atoms::text,
-          credit_policy_version::text, manual_frozen, evidence_disputed, freeze_reason
+        SELECT ${walletColumns(tx)}
         FROM public.wallets
         WHERE billing_account_id = ANY(${billingAccountIds}::uuid[])
         ORDER BY id
@@ -101,8 +100,7 @@ export async function lockTransactionalHoldState({
   const walletIds = [...walletsById.keys()];
   const lotRowsRaw = walletIds.length
     ? await tx`
-            SELECT id, wallet_id, kind, priority, models, operations, expires_at, created_at,
-              issued_atoms::text, available_atoms::text, reserved_atoms::text, spent_atoms::text, expired_atoms::text
+            SELECT ${lotColumns(tx)}
             FROM public.wallet_lots
             WHERE wallet_id = ANY(${walletIds}::uuid[]) AND available_atoms > 0
             ORDER BY id
@@ -144,77 +142,41 @@ export async function lockTransactionalHoldState({
     (lane) => (cellOffsets[lane]! + cursor) % SUPPLIER_CELLS_PER_LANE,
   );
   const lockLaneCells = async (skipLocked: boolean) =>
-    skipLocked
-      ? tx`
-          SELECT c.account_id, c.currency, c.cell, c.balance_atoms::text, c.reserved_atoms::text, c.spent_atoms::text, c.revision::text
-          FROM (
-            SELECT DISTINCT account_id, currency
-            FROM public.supplier_cells
-            WHERE account_id = ANY(${supplierAccounts}::uuid[])
-            ORDER BY account_id, currency
-          ) pairs
-          CROSS JOIN unnest(${neededLanes}::smallint[], ${laneOffsets}::smallint[]) AS ln(lane, cell_offset)
-          CROSS JOIN LATERAL (
-            SELECT c.account_id, c.currency, c.cell, c.balance_atoms, c.reserved_atoms, c.spent_atoms, c.revision
-            FROM public.supplier_cells c
-            WHERE c.account_id = pairs.account_id
-              AND c.currency = pairs.currency
-              AND c.cell >= ln.lane * ${SUPPLIER_CELLS_PER_LANE}
-              AND c.cell < (ln.lane + 1) * ${SUPPLIER_CELLS_PER_LANE}
-            ORDER BY
-              (c.balance_atoms - c.reserved_atoms <= 0),
-              (
-                SELECT count(*)
-                FROM public.supplier_leases sl
-                WHERE sl.account_id = c.account_id
-                  AND sl.currency = c.currency
-                  AND sl.cell = c.cell
-                  AND sl.state = 'ACTIVE'
-                  AND sl.expires_at > clock_timestamp()
-              ) ASC,
-              (c.reserved_atoms > 0) ASC,
-              c.revision ASC,
-              (((c.cell % ${SUPPLIER_CELLS_PER_LANE}) - ln.cell_offset + ${SUPPLIER_CELLS_PER_LANE}) % ${SUPPLIER_CELLS_PER_LANE}) ASC
-            LIMIT 1
-            FOR NO KEY UPDATE OF c SKIP LOCKED
-          ) c
-          ORDER BY c.account_id, c.currency, c.cell
-        `
-      : tx`
-          SELECT c.account_id, c.currency, c.cell, c.balance_atoms::text, c.reserved_atoms::text, c.spent_atoms::text, c.revision::text
-          FROM (
-            SELECT DISTINCT account_id, currency
-            FROM public.supplier_cells
-            WHERE account_id = ANY(${supplierAccounts}::uuid[])
-            ORDER BY account_id, currency
-          ) pairs
-          CROSS JOIN unnest(${neededLanes}::smallint[], ${laneOffsets}::smallint[]) AS ln(lane, cell_offset)
-          CROSS JOIN LATERAL (
-            SELECT c.account_id, c.currency, c.cell, c.balance_atoms, c.reserved_atoms, c.spent_atoms, c.revision
-            FROM public.supplier_cells c
-            WHERE c.account_id = pairs.account_id
-              AND c.currency = pairs.currency
-              AND c.cell >= ln.lane * ${SUPPLIER_CELLS_PER_LANE}
-              AND c.cell < (ln.lane + 1) * ${SUPPLIER_CELLS_PER_LANE}
-            ORDER BY
-              (c.balance_atoms - c.reserved_atoms <= 0),
-              (
-                SELECT count(*)
-                FROM public.supplier_leases sl
-                WHERE sl.account_id = c.account_id
-                  AND sl.currency = c.currency
-                  AND sl.cell = c.cell
-                  AND sl.state = 'ACTIVE'
-                  AND sl.expires_at > clock_timestamp()
-              ) ASC,
-              (c.reserved_atoms > 0) ASC,
-              c.revision ASC,
-              (((c.cell % ${SUPPLIER_CELLS_PER_LANE}) - ln.cell_offset + ${SUPPLIER_CELLS_PER_LANE}) % ${SUPPLIER_CELLS_PER_LANE}) ASC
-            LIMIT 1
-            FOR NO KEY UPDATE OF c
-          ) c
-          ORDER BY c.account_id, c.currency, c.cell
-        `;
+    tx`
+      SELECT c.account_id, c.currency, c.cell, c.balance_atoms::text, c.reserved_atoms::text, c.spent_atoms::text, c.revision::text
+      FROM (
+        SELECT DISTINCT account_id, currency
+        FROM public.supplier_cells
+        WHERE account_id = ANY(${supplierAccounts}::uuid[])
+        ORDER BY account_id, currency
+      ) pairs
+      CROSS JOIN unnest(${neededLanes}::smallint[], ${laneOffsets}::smallint[]) AS ln(lane, cell_offset)
+      CROSS JOIN LATERAL (
+        SELECT c.account_id, c.currency, c.cell, c.balance_atoms, c.reserved_atoms, c.spent_atoms, c.revision
+        FROM public.supplier_cells c
+        WHERE c.account_id = pairs.account_id
+          AND c.currency = pairs.currency
+          AND c.cell >= ln.lane * ${SUPPLIER_CELLS_PER_LANE}
+          AND c.cell < (ln.lane + 1) * ${SUPPLIER_CELLS_PER_LANE}
+        ORDER BY
+          (c.balance_atoms - c.reserved_atoms <= 0),
+          (
+            SELECT count(*)
+            FROM public.supplier_leases sl
+            WHERE sl.account_id = c.account_id
+              AND sl.currency = c.currency
+              AND sl.cell = c.cell
+              AND sl.state = 'ACTIVE'
+              AND sl.expires_at > clock_timestamp()
+          ) ASC,
+          (c.reserved_atoms > 0) ASC,
+          c.revision ASC,
+          (((c.cell % ${SUPPLIER_CELLS_PER_LANE}) - ln.cell_offset + ${SUPPLIER_CELLS_PER_LANE}) % ${SUPPLIER_CELLS_PER_LANE}) ASC
+        LIMIT 1
+        FOR NO KEY UPDATE OF c ${skipLocked ? tx`SKIP LOCKED` : tx``}
+      ) c
+      ORDER BY c.account_id, c.currency, c.cell
+    `;
   let cellRowsRaw;
   if (retryContended) {
     cellRowsRaw = await lockFundedSupplierCell(tx, parsed[0]!.item, parsed[0]!.supplierAtoms);

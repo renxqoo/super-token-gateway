@@ -51,7 +51,7 @@ export type PluginCapability = "CONTENT" | "PROVIDER" | "TOKENIZER";
 
 export type PluginKind = "WASM" | "WEBHOOK" | "DECLARATIVE";
 
-export type PluginAction = "PASS" | "TRANSFORM" | "BLOCK";
+type PluginAction = "PASS" | "TRANSFORM" | "BLOCK";
 
 export type BillingAccountRecord = {
   id: string;
@@ -261,6 +261,7 @@ export type WebhookPluginConfig = {
   window_chars?: number;
   window_ms?: number;
   max_buffer_bytes?: number;
+  overlap_bytes?: number;
   max_concurrency?: number;
   max_response_bytes?: number;
   failure_policy?: "FAIL_CLOSED" | "FAIL_OPEN";

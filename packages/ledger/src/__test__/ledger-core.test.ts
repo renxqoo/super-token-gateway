@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import {
   calculateCompiledCostAtoms,
-  calculateCost,
   canonical,
   compilePricing,
   type Pricing,
@@ -103,7 +102,7 @@ test("symptom: an idle request waits behind the prior batch's timer", async () =
   expect(flushed).toEqual([[1], [2], [3]]);
 });
 
-test("compilePricing and calculateCompiledCostAtoms match calculateCost across safe, large, fractional, and duration usage", () => {
+test("calculateCompiledCostAtoms prices safe, large, fractional, and duration usage exactly", () => {
   const pricingInt: Pricing = {
     currency: "USD",
     rates: {
@@ -113,15 +112,16 @@ test("compilePricing and calculateCompiledCostAtoms match calculateCost across s
     },
   };
   const compiledInt = compilePricing(pricingInt);
-  const usages: Usage[] = [
-    { input_tokens: "7", cached_input_tokens: "3", output_tokens: "5" },
-    { input_tokens: "0", output_tokens: "0" },
-    { input_tokens: "123456789012345678901", output_tokens: "999999999999999" },
+  const cases: [Usage, bigint][] = [
+    [{ input_tokens: "7", cached_input_tokens: "3", output_tokens: "5" }, 185n],
+    [{ input_tokens: "0", output_tokens: "0" }, 0n],
+    [
+      { input_tokens: "123456789012345678901", output_tokens: "999999999999999" },
+      1234587890123456788990n,
+    ],
   ];
-  for (const u of usages) {
-    expect(calculateCompiledCostAtoms(u, compiledInt).toString()).toBe(
-      calculateCost(u, pricingInt),
-    );
+  for (const [u, expected] of cases) {
+    expect(calculateCompiledCostAtoms(u, compiledInt)).toBe(expected);
   }
 
   const pricingFrac: Pricing = {
@@ -134,9 +134,7 @@ test("compilePricing and calculateCompiledCostAtoms match calculateCost across s
   };
   const compiledFrac = compilePricing(pricingFrac);
   const uFrac: Usage = { input_tokens: "1", output_tokens: "1", audio_seconds: "1.25" };
-  expect(calculateCompiledCostAtoms(uFrac, compiledFrac).toString()).toBe(
-    calculateCost(uFrac, pricingFrac),
-  );
+  expect(calculateCompiledCostAtoms(uFrac, compiledFrac)).toBe(6n);
 
   expect(() => calculateCompiledCostAtoms({ input_tokens: "-5" } as Usage, compiledInt)).toThrow();
   expect(() =>

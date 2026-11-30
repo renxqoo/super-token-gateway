@@ -3,6 +3,7 @@ export * from "./wasm-host.ts";
 export { verifyCachedPluginIntegrity } from "./wasm-integrity.ts";
 export * from "./webhook.ts";
 export * from "./pipeline.ts";
+export { DEFAULT_WEBHOOK_BUFFER_BYTES } from "./pipeline-stream.ts";
 export {
   canRenderProviderTaskId,
   extractUpstreamTaskId,

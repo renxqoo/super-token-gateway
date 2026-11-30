@@ -11,7 +11,7 @@ export type ExactRational = {
 };
 
 export type PricingSide = "CUSTOMER" | "SUPPLIER";
-export type PricingBasis = "PROVIDER_USAGE" | "INPUT_CHARACTERS" | "REQUEST_COMPLETION";
+type PricingBasis = "PROVIDER_USAGE" | "INPUT_CHARACTERS" | "REQUEST_COMPLETION";
 export type ExecutionMode = "SYNC" | "BATCH";
 export type AttrValue = string | number | boolean;
 
@@ -20,7 +20,7 @@ export type Quantizer = {
   step?: string;
 };
 
-export type CliffTier = {
+type CliffTier = {
   min_driver: string;
   rates: Partial<Record<Dimension, Rational>>;
   reasoning_rate?: Rational;

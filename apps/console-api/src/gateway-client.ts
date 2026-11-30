@@ -2,16 +2,16 @@ import { GatewayError } from "@gateway/contracts";
 import type { AdaptiveRoutingSetting, Pricing } from "@gateway/kernel";
 import type { GatewayRoleTokens } from "./config.ts";
 
-export type GatewayInternalRole = "catalog" | "security" | "finance" | "auditor" | "ops" | "events";
+type GatewayInternalRole = "catalog" | "security" | "finance" | "auditor" | "ops" | "events";
 
-export type GatewayClientOptions = {
+type GatewayClientOptions = {
   baseUrl: string;
   tokens: GatewayRoleTokens;
   fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   timeoutMs?: number;
 };
 
-export type GatewayUpstreamAccountView = {
+type GatewayUpstreamAccountView = {
   id: string;
   name: string;
   state: "ACTIVE" | "DISABLED" | "RECONCILE_REQUIRED";
@@ -19,7 +19,7 @@ export type GatewayUpstreamAccountView = {
   source_revision: number;
 };
 
-export type GatewayPriceVersionView = {
+type GatewayPriceVersionView = {
   id: string;
   side: "CUSTOMER" | "SUPPLIER";
   currency: string;

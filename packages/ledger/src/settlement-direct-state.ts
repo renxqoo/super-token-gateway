@@ -10,6 +10,8 @@ import {
   cellKey,
   type SupplierCellRow,
   toCellRow,
+  walletColumns,
+  lotColumns,
 } from "./funds.ts";
 import type { SQL } from "bun";
 
@@ -215,10 +217,7 @@ export async function loadDirectSettlementState({
 
   const lockedWallets = walletIds.length
     ? await tx`
-            SELECT id, billing_account_id, currency, policy,
-              available_atoms::text, reserved_atoms::text, spent_atoms::text, expired_atoms::text,
-              debt_atoms::text, credit_limit_atoms::text, credit_reserved_atoms::text,
-              credit_policy_version::text, manual_frozen, evidence_disputed, freeze_reason
+            SELECT ${walletColumns(tx)}
             FROM public.wallets
             WHERE id = ANY(${walletIds}::uuid[])
             ORDER BY id
@@ -233,8 +232,7 @@ export async function loadDirectSettlementState({
 
   const lotRowsRaw = walletIds.length
     ? await tx`
-            SELECT id, wallet_id, kind, priority, models, operations, expires_at, created_at,
-              issued_atoms::text, available_atoms::text, reserved_atoms::text, spent_atoms::text, expired_atoms::text
+            SELECT ${lotColumns(tx)}
             FROM public.wallet_lots
             WHERE wallet_id = ANY(${walletIds}::uuid[]) AND (available_atoms > 0 OR reserved_atoms > 0)
             ORDER BY id

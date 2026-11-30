@@ -28,7 +28,7 @@ export function sliceTailForMaxBytes(
   return { head: text.slice(0, cut), tail: text.slice(cut) };
 }
 
-export function safeSliceBoundary(text: string, targetIndex: number): number {
+function safeSliceBoundary(text: string, targetIndex: number): number {
   let idx = Math.max(0, Math.min(text.length, targetIndex));
   if (idx > 0 && idx < text.length) {
     const code = text.charCodeAt(idx - 1);
