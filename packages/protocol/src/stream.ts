@@ -81,6 +81,7 @@ export class StreamTranslator {
       expectedCandidates?: number;
       cachePartition?: UsageCachePartition | undefined;
       reasoningPath?: readonly string[] | undefined;
+      eagerInputTools?: ReadonlySet<string> | undefined;
     } = {},
   ) {
     this.maxAggregate = options.maxAggregate ?? 1_048_576;
@@ -627,7 +628,10 @@ export class StreamTranslator {
       return [encodeChatStreamDelta(delta, this.id, this.model, false, undefined)];
     const ordered =
       this.target === "messages" || this.target === "gemini"
-        ? (this.orderedOutput ??= new OrderedStreamOutput(this.target))
+        ? (this.orderedOutput ??= new OrderedStreamOutput(
+            this.target,
+            this.options.eagerInputTools,
+          ))
         : undefined;
     const deferTool =
       this.source === "chat" && this.target === "responses" && delta.type === "tool";

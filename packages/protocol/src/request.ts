@@ -568,6 +568,7 @@ export function decodeRequest(
             "parameters",
             "input_schema",
             "strict",
+            ...(source === "messages" ? ["eager_input_streaming"] : []),
             ...(source === "messages" && mode === "compat" ? ["cache_control"] : []),
           ],
           "tool",
@@ -576,6 +577,9 @@ export function decodeRequest(
           unsupported("hosted tools");
         if (source === "messages" && tool.type !== undefined && tool.type !== "custom")
           unsupported("versioned tool");
+        const eager = fn.eager_input_streaming;
+        if (eager !== undefined && typeof eager !== "boolean")
+          unsupported("tool.eager_input_streaming");
         const strict = fn.strict ?? (source === "chat" ? false : undefined);
         if (strict !== undefined && typeof strict !== "boolean") unsupported("tool.strict");
         if (strict === true && source === "messages") unsupported("strict tool validation");
@@ -595,6 +599,7 @@ export function decodeRequest(
               ? { type: "object", properties: {}, required: [], additionalProperties: false }
               : optionalObject(schema),
           ...(typeof strict === "boolean" ? { strict } : {}),
+          ...(typeof eager === "boolean" ? { eagerInputStreaming: eager } : {}),
         });
       }
     }

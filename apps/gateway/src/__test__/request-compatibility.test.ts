@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { getBuiltinProvider } from "@gateway/plugin-engine";
 import type { PricingModifierRecord } from "@gateway/ledger";
+import { jsonFrames, sourceFrames } from "./conversation-moderation-fixture.ts";
 import {
   geminiOkBody,
   invokeInference,
@@ -364,6 +365,53 @@ test("a WASM adapter can consume client fields before shared encoding and still 
   expect(denied.dispatches).toBe(0);
   expect(denied.finalized).toEqual(["RELEASED"]);
 });
+
+test.each([false, true])(
+  "Messages returns eager tool arguments in separate fragments from a Responses provider (fast=%s)",
+  async (fast) => {
+    const item = { type: "function_call", name: "lookup", call_id: "call_a" };
+    const pieces = ['{"note":', '"hello"}'];
+    const wire = sourceFrames([
+      { type: "response.output_item.added", output_index: 0, item },
+      ...pieces.map((delta) => ({
+        type: "response.function_call_arguments.delta",
+        output_index: 0,
+        delta,
+      })),
+      {
+        type: "response.output_item.done",
+        output_index: 0,
+        item: { ...item, arguments: pieces.join("") },
+      },
+      {
+        type: "response.completed",
+        response: { status: "completed", usage: { input_tokens: 5, output_tokens: 8 } },
+      },
+    ]);
+    const res = await invokeInference(wire, {
+      stream: true,
+      fast,
+      operation: "messages",
+      upstreamConfig: {
+        base_dialect: "openai_responses",
+        usage_dialect: "openai",
+        auth: { scheme: "none" },
+        endpoints: { messages: { path: "/example/responses" } },
+      },
+      fields: {
+        max_tokens: 32,
+        tools: [{ name: "lookup", input_schema: { type: "object" }, eager_input_streaming: true }],
+      },
+    });
+    expect(res.status).toBe(200);
+    expect(res.finalized).toEqual(["SETTLED"]);
+    const frames = jsonFrames(res.wire);
+    expect(
+      frames.filter((e) => e.delta?.type === "input_json_delta").map((e) => e.delta.partial_json),
+    ).toEqual(pieces);
+    expect(frames.at(-2)?.delta.stop_reason).toBe("tool_use");
+  },
+);
 
 test("Chat function validation semantics reach a native Responses provider in the wire body", async () => {
   const nonStrictSchema = { type: "object", properties: { note: { type: "string" } } };

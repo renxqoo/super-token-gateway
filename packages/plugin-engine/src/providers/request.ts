@@ -395,10 +395,15 @@ export function prepareProviderPayload(options: {
   canMutateClientBody?: boolean;
   onFieldDropped?: (source: Protocol, target: Protocol, field: string) => void;
   onFieldRejected?: (source: Protocol, target: Protocol, field: string) => void;
-}): { payload: Record<string, unknown>; droppedFields: string[] } {
+}): {
+  payload: Record<string, unknown>;
+  droppedFields: string[];
+  eagerInputTools?: ReadonlySet<string>;
+} {
   const { resolved, merged, operation, upstreamProtocol, upstreamModel, clientBody, isStream } =
     options;
   const droppedFields: string[] = [];
+  let eagerInputTools: Set<string> | undefined;
   let payload: Record<string, unknown>;
   const clientWire = usesClientRequestInput(resolved);
   if (!clientWire && isConversationalOperation(operation) && upstreamProtocol) {
@@ -420,6 +425,11 @@ export function prepareProviderPayload(options: {
       const normalized = decodeRequest(clientBody, operation, conversion);
       normalized.stream = isStream;
       payload = encodeRequest(normalized, upstreamProtocol, upstreamModel, conversion);
+      if (isStream && operation === "messages" && upstreamProtocol === "responses") {
+        for (const tool of normalized.tools) {
+          if (tool.eagerInputStreaming) (eagerInputTools ??= new Set()).add(tool.name);
+        }
+      }
     }
   } else {
     payload = options.canMutateClientBody ? clientBody : copyExact(clientBody, { ...clientBody });
@@ -469,7 +479,7 @@ export function prepareProviderPayload(options: {
   if (!clientWire && options.outputBound !== undefined && operation === "completions") {
     capCompletionOutput(payload, options.outputBound);
   }
-  return { payload, droppedFields };
+  return { payload, droppedFields, ...(eagerInputTools && { eagerInputTools }) };
 }
 
 export function prepareWasmProviderPayload(

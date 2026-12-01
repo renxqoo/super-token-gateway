@@ -482,7 +482,11 @@ export function planDeclarativeRequest(
     staticEndpoints.set(endpointKey, url);
   }
 
-  const { payload, droppedFields } = prepareJsonPayload(options, plan, upstreamProtocol);
+  const { payload, droppedFields, eagerInputTools } = prepareJsonPayload(
+    options,
+    plan,
+    upstreamProtocol,
+  );
   validatePreparedPayload(payload, plan, upstreamProtocol, options);
 
   const headers: Record<string, string> = {};
@@ -520,6 +524,7 @@ export function planDeclarativeRequest(
     resolvedProvider: resolved,
     mergedOverrides,
     droppedFields,
+    ...(eagerInputTools && { eagerInputTools }),
   };
   if (auth.scheme === "none" || auth.scheme === "bearer" || auth.scheme === "header")
     return request;
@@ -621,7 +626,11 @@ export async function prepareUpstreamRequest(
   }
 
   headers.set("content-type", "application/json");
-  const { payload, droppedFields } = prepareJsonPayload(options, plan, upstreamProtocol);
+  const { payload, droppedFields, eagerInputTools } = prepareJsonPayload(
+    options,
+    plan,
+    upstreamProtocol,
+  );
 
   if (resolved.kind !== "WASM")
     throw new GatewayError(502, "provider_adapter_failed", "Missing declarative request plan");
@@ -704,6 +713,7 @@ export async function prepareUpstreamRequest(
     resolvedProvider: resolved,
     mergedOverrides,
     droppedFields,
+    ...(eagerInputTools && { eagerInputTools }),
   };
 }
 

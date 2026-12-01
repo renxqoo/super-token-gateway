@@ -120,6 +120,7 @@ export interface Tool {
   description: string;
   schema: Record<string, unknown>;
   strict?: boolean;
+  eagerInputStreaming?: boolean;
 }
 
 export interface NormalRequest {

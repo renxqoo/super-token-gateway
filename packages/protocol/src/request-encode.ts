@@ -327,6 +327,13 @@ export function encodeRequest(
   }
   if (request.tools.length) {
     for (const tool of request.tools) {
+      if (
+        request.stream &&
+        tool.eagerInputStreaming &&
+        target !== "responses" &&
+        target !== "messages"
+      )
+        unsupported("tool.eager_input_streaming");
       if (tool.strict === true && target !== "chat" && target !== "responses") {
         unsupported("strict tool validation");
       }
@@ -356,6 +363,9 @@ export function encodeRequest(
                 name: t.name,
                 description: t.description,
                 input_schema: t.schema,
+                ...(t.eagerInputStreaming !== undefined
+                  ? { eager_input_streaming: t.eagerInputStreaming }
+                  : {}),
               }))
             : [
                 {

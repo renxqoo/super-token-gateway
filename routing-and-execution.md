@@ -19,6 +19,8 @@
 
 ## 协议与请求策略
 
+Messages 客户端可在自定义工具上设置布尔字段 `eager_input_streaming`。使用 Responses 上游时，网关将已开启工具的参数分片转换为 `input_json_delta`，客户端可以在参数 JSON 完整前收到分片。并行调用按 Messages 内容块顺序交付。未开启的工具仍在参数收齐并通过 JSON 校验后交付。非流式请求忽略该设置。Chat 和 Gemini 上游的流式转换暂不支持开启此选项。
+
 Provider 计划在出站编码前解析目标协议和型号能力，并按当前目录快照复用。声明式 `model_profiles` 以实际 `upstream_model` 选择配置，`*` 声明该插件的通用配置。优先级依次是插件通用配置、插件型号配置、渠道 `adapter_config.model_profile`、路由 `adapter_overrides.model_profile`。`reasoning` 整体替换，`parameters` 与 `conditional_parameters` 按出站协议覆盖。两者使用与路由出站策略相同的字段与数值约束。条件规则通过 `path` 和 `values` 匹配最终载荷，再执行 `policy`，例如 GPT‑5.2 开启思考时拒绝采样参数。已发布的插件和渠道绑定继续走现有目录发布流程。预览校验入站和出站请求，可传 `output_bound` 和 `request_policy`。发布预检从绑定的型号和路由取得这些约束，并检查声明式对话路由允许的普通和流式模式。预览与发布样例保留精确数字。
 
 已声明出站协议的 WASM 插件可设置 `request_input: "client"`，直接接收客户端协议的请求体并自行编码。配置的 `request_transforms` 作用于该插件返回的出站载荷。宿主按声明的出站协议检查最终请求、限制输出 token 并负责鉴权、传输与结算。已有 WASM 修订继续接收转换后的请求体。

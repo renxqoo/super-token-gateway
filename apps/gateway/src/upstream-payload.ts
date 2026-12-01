@@ -183,6 +183,7 @@ export type PreparedUpstreamRequest = {
   resolvedProvider: PinnedProvider;
   mergedOverrides: MergedProviderOverrides;
   droppedFields: string[];
+  eagerInputTools?: ReadonlySet<string>;
 };
 
 export async function encodeMultipartWithModel(

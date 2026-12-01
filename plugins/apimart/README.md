@@ -2,10 +2,10 @@
 
 通过网关内部 API 登记的声明式 Provider 插件，上游为 [APIMart](https://docs.apimart.ai/en)。
 
-| 文件 | 插件名 | 协议 | 上游端点 |
-| --- | --- | --- | --- |
-| `apimart.plugin.json` | `apimart` | `openai_chat`，chat 与 responses 原生透传 | `/v1/chat/completions`、`/v1/responses` |
-| `apimart-gemini.plugin.json` | `apimart-gemini` | `gemini` | `/v1beta/models/{model}:generateContent`、`:streamGenerateContent?alt=sse` |
+| 文件                         | 插件名           | 协议                                      | 上游端点                                                                   |
+| ---------------------------- | ---------------- | ----------------------------------------- | -------------------------------------------------------------------------- |
+| `apimart.plugin.json`        | `apimart`        | `openai_chat`，chat 与 responses 原生透传 | `/v1/chat/completions`、`/v1/responses`                                    |
+| `apimart-gemini.plugin.json` | `apimart-gemini` | `gemini`                                  | `/v1beta/models/{model}:generateContent`、`:streamGenerateContent?alt=sse` |
 
 Claude 模型使用内置 `anthropic` 预设，渠道 `kind` 设为 `anthropic` 且不传 `provider_plugin_id`。
 

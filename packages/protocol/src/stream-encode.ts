@@ -140,26 +140,30 @@ export function encodeMessagesStreamDelta(delta: StreamDelta, first: boolean): U
   return chunks;
 }
 
+export function encodeMessagesToolStart(index: number, tool: StreamTool): Uint8Array {
+  return encodeSSE(
+    {
+      type: "content_block_start",
+      index,
+      content_block: { type: "tool_use", id: tool.id, name: tool.name, input: {} },
+    },
+    "content_block_start",
+  );
+}
+
+export function encodeMessagesToolArguments(index: number, args: string): Uint8Array {
+  return encodeSSE(
+    { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: args } },
+    "content_block_delta",
+  );
+}
+
 export function encodeMessagesStreamTool(index: number, tool: StreamTool): Uint8Array[] {
   const rawArgs = tool.args.trim() ? tool.args : "{}";
   providerObject(parseProviderJson(rawArgs));
   return [
-    encodeSSE(
-      {
-        type: "content_block_start",
-        index,
-        content_block: { type: "tool_use", id: tool.id, name: tool.name, input: {} },
-      },
-      "content_block_start",
-    ),
-    encodeSSE(
-      {
-        type: "content_block_delta",
-        index,
-        delta: { type: "input_json_delta", partial_json: rawArgs },
-      },
-      "content_block_delta",
-    ),
+    encodeMessagesToolStart(index, tool),
+    encodeMessagesToolArguments(index, rawArgs),
     encodeSSE({ type: "content_block_stop", index }, "content_block_stop"),
   ];
 }
