@@ -1,0 +1,249 @@
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { Link, getRouteApi } from '@tanstack/react-router'
+import { enterpriseApi, financeApi, upstreamApi } from '@/api'
+import { type SummaryCurrency } from '@/api/finance'
+import { cn } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
+import { Amount } from '@/components/display/amount'
+import { DetailList } from '@/components/display/detail-list'
+import { StatCard } from '@/components/display/stat-card'
+import { PageLayout } from '@/components/page/page-layout'
+import { QueryContent } from '@/components/page/query-content'
+import { SectionCard } from '@/components/page/section-card'
+import { FilterBar, type FilterField } from '@/components/resource-table'
+import {
+  useBillingAccounts,
+  useChannels,
+} from '@/features/shared/entity-options'
+import { RevenueBreakdown } from './revenue-breakdown'
+import {
+  activeRange,
+  summaryRanges,
+  toSummaryQuery,
+  type SummaryRange,
+} from './summary'
+
+const route = getRouteApi('/_authenticated/')
+
+const rangeLabels: Record<SummaryRange, string> = {
+  '24h': '近 24 小时',
+  '7d': '近 7 天',
+  '30d': '近 30 天',
+  all: '全部',
+}
+
+const filters: FilterField[] = [
+  { key: 'from', label: '开始时间', type: 'datetime' },
+  { key: 'to', label: '结束时间', type: 'datetime' },
+  { key: 'billing_account_id', label: '计费账户 ID' },
+  { key: 'currency', label: '币种' },
+]
+
+function SystemStatus() {
+  const health = useQuery({
+    queryKey: ['channel-health'],
+    queryFn: upstreamApi.getChannelHealth,
+    refetchInterval: 30_000,
+  })
+  const sync = useQuery({
+    queryKey: ['organization-sync'],
+    queryFn: enterpriseApi.getOrganizationSync,
+  })
+  return (
+    <div className='grid gap-4 sm:grid-cols-2'>
+      <QueryContent query={health}>
+        {({ channels }) => (
+          <StatCard
+            label='未正常运行的渠道'
+            value={
+              channels.filter((channel) => channel.state !== 'CLOSED').length
+            }
+            hint={
+              <Link to='/channels' className='underline underline-offset-4'>
+                共 {channels.length} 个渠道，查看详情
+              </Link>
+            }
+          />
+        )}
+      </QueryContent>
+      <QueryContent query={sync}>
+        {({ pending }) => (
+          <StatCard
+            label='待同步到网关的组织'
+            value={pending}
+            hint={
+              <Link to='/sync' className='underline underline-offset-4'>
+                查看同步状态
+              </Link>
+            }
+          />
+        )}
+      </QueryContent>
+    </div>
+  )
+}
+
+function CurrencySummary({ summary }: { summary: SummaryCurrency }) {
+  const { currency } = summary
+  const amountOf = (atoms: string) => (
+    <Amount atoms={atoms} currency={currency} className='whitespace-normal' />
+  )
+  return (
+    <>
+      <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
+        <StatCard
+          label='净收入'
+          value={amountOf(summary.net_customer_revenue_atoms)}
+        />
+        <StatCard
+          label='上游成本'
+          value={amountOf(summary.supplier_cost_atoms)}
+        />
+        <StatCard label='毛利' value={amountOf(summary.gross_margin_atoms)} />
+        <StatCard
+          label='费用笔数'
+          value={summary.charge_count}
+          hint={`其中平台承担审核费用 ${summary.moderation_absorbed_count} 笔`}
+        />
+      </div>
+      <SectionCard title='资金汇总'>
+        <DetailList
+          className='xl:grid-cols-4'
+          items={[
+            {
+              label: '客户账单',
+              value: amountOf(summary.customer_billed_atoms),
+            },
+            {
+              label: '客户退款',
+              value: amountOf(summary.customer_refunded_atoms),
+            },
+            {
+              label: '客户已支付',
+              value: amountOf(summary.customer_funded_atoms),
+            },
+            { label: '客户欠款', value: amountOf(summary.customer_debt_atoms) },
+            { label: '现金充值', value: amountOf(summary.cash_topup_atoms) },
+            { label: '发放赠金', value: amountOf(summary.grant_issued_atoms) },
+            {
+              label: '客户调账净额',
+              value: amountOf(summary.customer_adjustment_net_atoms),
+            },
+            {
+              label: '上游充值',
+              value: amountOf(summary.supplier_recharge_atoms),
+            },
+            {
+              label: '上游调账净额',
+              value: amountOf(summary.supplier_adjustment_net_atoms),
+            },
+          ]}
+        />
+      </SectionCard>
+    </>
+  )
+}
+
+export function OverviewPage() {
+  const search = route.useSearch()
+  const navigate = route.useNavigate()
+  const accounts = useBillingAccounts()
+  const channels = useChannels()
+  const range = activeRange(search)
+  const query = useQuery({
+    queryKey: ['summary', search],
+    queryFn: () => financeApi.getSummary(toSummaryQuery(search, new Date())),
+    placeholderData: keepPreviousData,
+  })
+  const labelFrom =
+    (options: { value: string; label: string }[]) => (key: string) =>
+      options.find(({ value }) => value === key)?.label ?? key
+
+  return (
+    <PageLayout
+      title='经营概览'
+      description='按客户币种分别统计，不跨币种相加。上游成本按计费时的汇率换算。缺少汇率的成本按 0 计，因此毛利可能偏高。'
+    >
+      <div className='flex flex-wrap items-end gap-3'>
+        <div
+          className='flex flex-wrap gap-2'
+          role='group'
+          aria-label='时间范围'
+        >
+          {summaryRanges.map((option) => (
+            <Button
+              key={option}
+              size='sm'
+              variant={range === option ? 'secondary' : 'outline'}
+              aria-pressed={range === option}
+              onClick={() =>
+                void navigate({
+                  search: (previous) => ({
+                    ...previous,
+                    range: option,
+                    from: undefined,
+                    to: undefined,
+                  }),
+                })
+              }
+            >
+              {rangeLabels[option]}
+            </Button>
+          ))}
+        </div>
+        <FilterBar
+          fields={filters}
+          value={search}
+          onApply={(patch) =>
+            void navigate({
+              search: (previous) => ({ ...previous, ...patch }),
+            })
+          }
+        />
+      </div>
+      <SystemStatus />
+      <QueryContent query={query}>
+        {(summary) => (
+          <div
+            className={cn('space-y-8', query.isPlaceholderData && 'opacity-60')}
+          >
+            {summary.by_currency.length === 0 && (
+              <p className='text-sm text-muted-foreground'>
+                所选范围内没有账务数据。
+              </p>
+            )}
+            {summary.by_currency.map((item) => (
+              <section key={item.currency} className='space-y-4'>
+                <h2 className='text-lg font-semibold'>{item.currency}</h2>
+                <CurrencySummary summary={item} />
+                <div className='grid items-start gap-4 xl:grid-cols-3'>
+                  <RevenueBreakdown
+                    title='模型'
+                    rows={summary.by_model}
+                    currency={item.currency}
+                    labelOf={(key) => key}
+                  />
+                  <RevenueBreakdown
+                    title='计费账户'
+                    rows={summary.by_billing_account}
+                    currency={item.currency}
+                    labelOf={labelFrom(accounts.options)}
+                  />
+                  <RevenueBreakdown
+                    title='渠道'
+                    rows={summary.by_channel}
+                    currency={item.currency}
+                    labelOf={labelFrom([
+                      ...channels.options,
+                      { value: 'unknown', label: '未知渠道' },
+                    ])}
+                  />
+                </div>
+              </section>
+            ))}
+          </div>
+        )}
+      </QueryContent>
+    </PageLayout>
+  )
+}

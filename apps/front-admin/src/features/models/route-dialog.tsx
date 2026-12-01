@@ -1,0 +1,181 @@
+import { z } from 'zod'
+import { catalogApi } from '@/api'
+import { type ModelRoute } from '@/api/catalog'
+import { prettyJson } from '@/lib/json'
+import {
+  integer,
+  jsonObjectText,
+  modelNameSchema,
+  operationsSchema,
+  requiredText,
+  uuidSchema,
+  weightSchema,
+} from '@/lib/validation'
+import {
+  ComboboxField,
+  FormDialog,
+  MultiSelectField,
+  NumberField,
+  SwitchField,
+  TextField,
+  TextareaField,
+} from '@/components/form'
+import {
+  useChannels,
+  useModels,
+  usePricingTemplates,
+} from '@/features/shared/entity-options'
+import { operationOptions } from '@/features/shared/options'
+
+const schema = z.object({
+  model_name: modelNameSchema,
+  channel_id: uuidSchema,
+  upstream_model: requiredText('上游模型', 200),
+  operations: operationsSchema,
+  priority: integer('优先级', 0, 1000),
+  weight: weightSchema,
+  billing_price_id: uuidSchema,
+  cost_version_id: uuidSchema,
+  request_policy: jsonObjectText,
+  adapter_overrides: jsonObjectText,
+  retry_policy: jsonObjectText,
+  enabled: z.boolean(),
+})
+
+type RouteDialogProps = { route?: ModelRoute; onClose: () => void }
+
+export function RouteDialog({ route, onClose }: RouteDialogProps) {
+  const models = useModels()
+  const channels = useChannels()
+  const customerPrices = usePricingTemplates('CUSTOMER')
+  const supplierPrices = usePricingTemplates('SUPPLIER')
+
+  return (
+    <FormDialog
+      title={route ? '编辑路由' : '新建路由'}
+      description='价格选项是各模板的当前版本，也可以直接填写其他价格版本 ID。模板更新后，已有路由仍使用原版本。'
+      wide
+      schema={schema}
+      defaultValues={{
+        model_name: route?.modelName ?? '',
+        channel_id: route?.channelId ?? '',
+        upstream_model: route?.upstreamModel ?? '',
+        operations: route?.operations ?? ['chat'],
+        priority: route?.priority ?? 0,
+        weight: route?.weight ?? 1,
+        billing_price_id: route?.billingPriceId ?? '',
+        cost_version_id: route?.costVersionId ?? '',
+        request_policy: prettyJson(route?.requestPolicy),
+        adapter_overrides: prettyJson(route?.adapterOverrides),
+        retry_policy: prettyJson(route?.retryPolicy),
+        enabled: route?.enabled ?? true,
+      }}
+      successText='路由已保存'
+      refresh={['routes', 'routing']}
+      onSubmit={({
+        model_name,
+        billing_price_id,
+        cost_version_id,
+        ...values
+      }) => {
+        if (!route)
+          return catalogApi.createRoute({
+            ...values,
+            model_name,
+            billing_price_id,
+            cost_version_id,
+          })
+        return catalogApi.updateRoute(route.id, {
+          ...values,
+          ...(billing_price_id === route.billingPriceId
+            ? {}
+            : { billing_price_id }),
+          ...(cost_version_id === route.costVersionId
+            ? {}
+            : { cost_version_id }),
+        })
+      }}
+      onClose={onClose}
+    >
+      {({ control }) => (
+        <>
+          <ComboboxField
+            control={control}
+            name='model_name'
+            label='模型'
+            options={models.options}
+            loading={models.loading}
+            disabled={!!route}
+          />
+          <ComboboxField
+            control={control}
+            name='channel_id'
+            label='渠道'
+            options={channels.options}
+            loading={channels.loading}
+          />
+          <TextField
+            control={control}
+            name='upstream_model'
+            label='上游模型名称'
+          />
+          <MultiSelectField
+            control={control}
+            name='operations'
+            label='支持的操作'
+            options={operationOptions}
+          />
+          <ComboboxField
+            control={control}
+            name='billing_price_id'
+            label='客户价格版本'
+            options={customerPrices.priceOptions}
+            loading={customerPrices.loading}
+          />
+          <ComboboxField
+            control={control}
+            name='cost_version_id'
+            label='上游成本版本'
+            options={supplierPrices.priceOptions}
+            loading={supplierPrices.loading}
+          />
+          <NumberField control={control} name='priority' label='优先级' />
+          <NumberField
+            control={control}
+            name='weight'
+            label='权重'
+            step='any'
+          />
+          <div className='full'>
+            <SwitchField control={control} name='enabled' label='启用路由' />
+          </div>
+          <div className='full'>
+            <TextareaField
+              control={control}
+              name='request_policy'
+              label='请求参数策略（JSON）'
+              description='支持 allowed_parameters、blocked_parameters、parameter_ranges、conversion_mode 和 upstream。'
+              rows={6}
+              code
+            />
+          </div>
+          <TextareaField
+            control={control}
+            name='retry_policy'
+            label='重试策略（JSON）'
+            description='支持 max_attempts、retry_on_ambiguous 和 attempt_timeout_ms。'
+            rows={6}
+            code
+          />
+          <TextareaField
+            control={control}
+            name='adapter_overrides'
+            label='适配器覆盖配置（JSON）'
+            rows={6}
+            code
+          />
+        </>
+      )}
+    </FormDialog>
+  )
+}

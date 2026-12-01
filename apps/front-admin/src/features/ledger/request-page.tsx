@@ -1,0 +1,190 @@
+import { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { Link, getRouteApi } from '@tanstack/react-router'
+import { type ColumnDef } from '@tanstack/react-table'
+import { financeApi } from '@/api'
+import { type Hold, type SupplierHold } from '@/api/finance'
+import { formatDateTime } from '@/lib/datetime'
+import { Button } from '@/components/ui/button'
+import { Amount } from '@/components/display/amount'
+import { CopyableText } from '@/components/display/copyable-text'
+import { DetailList } from '@/components/display/detail-list'
+import { StatusBadge } from '@/components/display/status-badge'
+import { PageLayout } from '@/components/page/page-layout'
+import { QueryContent } from '@/components/page/query-content'
+import { SectionCard } from '@/components/page/section-card'
+import { DataGrid } from '@/components/resource-table'
+import {
+  BillingAccountName,
+  ChannelName,
+  UpstreamAccountName,
+} from '@/features/shared/entity-name'
+import { ChargeDetails } from './charges-page'
+import { ledgerEntryColumns, ledgerEntryId } from './entry-columns'
+import { canResolveAttempt, canResolveRequest } from './resolution'
+import { ResolveAttemptDialog, ResolveRequestDialog } from './resolve-dialogs'
+
+const route = getRouteApi('/_authenticated/requests/$requestId')
+
+function HoldSection({ hold }: { hold: Hold }) {
+  const [resolving, setResolving] = useState(false)
+  const [attempt, setAttempt] = useState<SupplierHold | null>(null)
+
+  const columns: ColumnDef<SupplierHold>[] = [
+    {
+      accessorKey: 'attempt_id',
+      header: '调用 ID',
+      cell: ({ row }) => <CopyableText value={row.original.attempt_id} />,
+    },
+    {
+      accessorKey: 'account_id',
+      header: '上游账户',
+      cell: ({ row }) => <UpstreamAccountName id={row.original.account_id} />,
+    },
+    {
+      accessorKey: 'channel_id',
+      header: '渠道',
+      cell: ({ row }) => <ChannelName id={row.original.channel_id} />,
+    },
+    {
+      accessorKey: 'held_atoms',
+      header: '预扣金额',
+      cell: ({ row: { original } }) => (
+        <Amount atoms={original.held_atoms} currency={original.currency} />
+      ),
+    },
+    {
+      accessorKey: 'state',
+      header: '状态',
+      cell: ({ row }) => (
+        <StatusBadge domain='hold' value={row.original.state} />
+      ),
+    },
+    {
+      accessorKey: 'provider_request_id',
+      header: '上游请求 ID',
+      cell: ({ row }) => (
+        <CopyableText value={row.original.provider_request_id} />
+      ),
+    },
+    {
+      id: 'actions',
+      cell: ({ row }) => (
+        <Button
+          size='sm'
+          variant='outline'
+          disabled={!canResolveAttempt(hold, row.original)}
+          onClick={() => setAttempt(row.original)}
+        >
+          处理
+        </Button>
+      ),
+    },
+  ]
+
+  return (
+    <SectionCard
+      title='资金预扣'
+      description='仅预扣中或结果未知的请求可以整体处理。结果未知的上游调用可以单独处理，但请求仍在预扣中或由租约管理时除外。'
+      actions={
+        <Button
+          disabled={!canResolveRequest(hold)}
+          onClick={() => setResolving(true)}
+        >
+          处理请求
+        </Button>
+      }
+    >
+      <DetailList
+        items={[
+          {
+            label: '状态',
+            value: <StatusBadge domain='hold' value={hold.state} />,
+          },
+          {
+            label: '计费账户',
+            value: <BillingAccountName id={hold.billing_account_id} />,
+          },
+          { label: '模型', value: hold.model },
+          { label: '操作类型', value: hold.operation },
+          { label: '预扣金额', value: <Amount atoms={hold.heldAtoms} /> },
+          {
+            label: '其中信用额度',
+            value: <Amount atoms={hold.creditAtoms} />,
+          },
+          { label: '创建时间', value: formatDateTime(hold.createdAt) },
+          { label: '过期时间', value: formatDateTime(hold.expiresAt) },
+          { label: '关闭时间', value: formatDateTime(hold.closedAt) },
+          {
+            label: '对账开始时间',
+            value: formatDateTime(hold.reconciliationStartedAt),
+          },
+        ]}
+      />
+      <DataGrid
+        rows={hold.supplierHolds ?? []}
+        columns={columns}
+        getRowId={(item) => item.attempt_id}
+        emptyText='没有上游预扣'
+      />
+      {resolving && (
+        <ResolveRequestDialog hold={hold} onClose={() => setResolving(false)} />
+      )}
+      {attempt && (
+        <ResolveAttemptDialog
+          requestId={hold.requestId}
+          attempt={attempt}
+          onClose={() => setAttempt(null)}
+        />
+      )}
+    </SectionCard>
+  )
+}
+
+export function RequestPage() {
+  const { requestId } = route.useParams()
+  const query = useQuery({
+    queryKey: ['request', requestId],
+    queryFn: () => financeApi.getRequest(requestId),
+  })
+  return (
+    <PageLayout
+      title='请求账务详情'
+      description={`请求 ID：${requestId}`}
+      actions={
+        <Button variant='outline' asChild>
+          <Link to='/requests'>查询其他请求</Link>
+        </Button>
+      }
+    >
+      <QueryContent query={query}>
+        {({ hold, charge, entries }) => (
+          <>
+            {hold ? (
+              <HoldSection key={requestId} hold={hold} />
+            ) : (
+              <SectionCard title='资金预扣'>
+                <p className='text-sm text-muted-foreground'>没有预扣记录。</p>
+              </SectionCard>
+            )}
+            <SectionCard title='费用'>
+              {charge ? (
+                <ChargeDetails charge={charge} />
+              ) : (
+                <p className='text-sm text-muted-foreground'>没有费用记录。</p>
+              )}
+            </SectionCard>
+            <SectionCard title='账本分录'>
+              <DataGrid
+                rows={entries}
+                columns={ledgerEntryColumns}
+                getRowId={ledgerEntryId}
+                emptyText='没有账本分录'
+              />
+            </SectionCard>
+          </>
+        )}
+      </QueryContent>
+    </PageLayout>
+  )
+}

@@ -6,5 +6,11 @@
     "eqeqeq": "error",
     "max-lines": ["error", { "max": 800, "skipBlankLines": false, "skipComments": false }]
   },
-  "ignorePatterns": [".local/**", "dist/**", "node_modules/**", "docs/design-2026-11-08/**"]
+  "ignorePatterns": [
+    ".local/**",
+    "dist/**",
+    "node_modules/**",
+    "docs/design-2026-11-08/**",
+    "apps/front-admin/**"
+  ]
 }
