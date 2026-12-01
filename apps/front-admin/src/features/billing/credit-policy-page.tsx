@@ -31,6 +31,7 @@ import { SectionCard } from '@/components/page/section-card'
 import { DataGrid } from '@/components/resource-table'
 import { useBillingAccounts, useUsers } from '@/features/shared/entity-options'
 import { optionLabel, walletPolicyOptions } from '@/features/shared/options'
+import { freezeReasonLabel } from './freeze-reason'
 
 const policySchema = z.enum(['GIFT_FIRST', 'CASH_FIRST', 'EARLIEST_EXPIRY'])
 
@@ -213,7 +214,11 @@ const resultColumns: ColumnDef<CreditBatchItem>[] = [
       if (will_freeze_due_to_debt)
         return <Badge variant='destructive'>欠款超额，将冻结</Badge>
       if (freeze_reason)
-        return <Badge variant='destructive'>{freeze_reason}</Badge>
+        return (
+          <Badge variant='destructive'>
+            {freezeReasonLabel(freeze_reason)}
+          </Badge>
+        )
       return ok ? '已更新' : '可以更新'
     },
   },

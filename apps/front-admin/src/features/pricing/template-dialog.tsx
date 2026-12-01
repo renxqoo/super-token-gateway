@@ -3,6 +3,7 @@ import { catalogApi } from '@/api'
 import { type PricingTemplate } from '@/api/catalog'
 import {
   ceilingRowsSchema,
+  missingCeilings,
   quantitiesToRows,
   rateRowsSchema,
   ratesToRows,
@@ -10,6 +11,7 @@ import {
   rowsToRates,
 } from '@/lib/pricing'
 import { currencySchema, requiredText } from '@/lib/validation'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
   CeilingsField,
   FormDialog,
@@ -27,6 +29,19 @@ const schema = z.object({
   rates: rateRowsSchema,
   ceilings: ceilingRowsSchema,
 })
+
+function MissingCeilings({ dimensions }: { dimensions: string[] }) {
+  if (dimensions.length === 0) return null
+  return (
+    <Alert className='full'>
+      <AlertTitle>{dimensions.join('、')} 没有填写预扣用量上限</AlertTitle>
+      <AlertDescription>
+        使用该价格的路由会因此拒绝请求，请填写大于 0
+        的上限。如果该价格只用于模型市场展示，可以不填。
+      </AlertDescription>
+    </Alert>
+  )
+}
 
 type TemplateDialogProps = { template?: PricingTemplate; onClose: () => void }
 
@@ -63,7 +78,7 @@ export function TemplateDialog({ template, onClose }: TemplateDialogProps) {
       }}
       onClose={onClose}
     >
-      {({ control }) => (
+      {({ control, watch }) => (
         <>
           <TextField control={control} name='name' label='模板名称' />
           <SelectField
@@ -93,9 +108,16 @@ export function TemplateDialog({ template, onClose }: TemplateDialogProps) {
               control={control}
               name='ceilings'
               label='预扣用量上限'
-              description='预扣费用时，各计量项使用的最大用量。'
+              description='预扣费用时，各计量项使用的最大用量。output_tokens 的上限不能小于请求的最大输出 Token；请求没有指定时，按模型的最大输出 Token 计算。'
             />
           </div>
+          <MissingCeilings
+            dimensions={missingCeilings(
+              watch('basis'),
+              watch('rates'),
+              watch('ceilings')
+            )}
+          />
         </>
       )}
     </FormDialog>

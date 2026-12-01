@@ -53,6 +53,23 @@ export function rowsToQuantities(rows: QuantityRow[]) {
   )
 }
 
+export function missingCeilings(
+  basis: string,
+  rates: readonly RateRow[],
+  ceilings: readonly QuantityRow[]
+) {
+  const required = ['requests', 'output_tokens']
+  if (basis === 'INPUT_CHARACTERS') required.push('characters')
+  return required.filter(
+    (name) =>
+      rates.some(({ dimension }) => dimension === name) &&
+      !ceilings.some(
+        ({ dimension, quantity }) =>
+          dimension === name && /[1-9]/.test(quantity)
+      )
+  )
+}
+
 function hasDuplicates(values: string[]) {
   return new Set(values).size !== values.length
 }

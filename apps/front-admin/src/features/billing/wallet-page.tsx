@@ -18,6 +18,7 @@ import { SectionCard } from '@/components/page/section-card'
 import { DataGrid } from '@/components/resource-table'
 import { useBillingAccounts } from '@/features/shared/entity-options'
 import { optionLabel, walletPolicyOptions } from '@/features/shared/options'
+import { walletRestrictions } from './freeze-reason'
 import {
   CreditDialog,
   FreezeDialog,
@@ -129,8 +130,7 @@ function WalletContent({
 }) {
   const [active, setActive] = useState<DialogName | null>(null)
   const ActiveDialog = active && dialogs[active]
-  const frozen =
-    wallet.manual_frozen || wallet.evidence_disputed || wallet.freeze_reason
+  const restrictions = walletRestrictions(wallet)
   const { currency } = wallet
 
   return (
@@ -144,18 +144,10 @@ function WalletContent({
           </AlertDescription>
         </Alert>
       )}
-      {frozen && (
+      {restrictions.length > 0 && (
         <Alert variant='destructive'>
           <AlertTitle>钱包使用受限</AlertTitle>
-          <AlertDescription>
-            {[
-              wallet.manual_frozen && '已人工冻结',
-              wallet.evidence_disputed && '存在争议',
-              wallet.freeze_reason,
-            ]
-              .filter(Boolean)
-              .join('；')}
-          </AlertDescription>
+          <AlertDescription>{restrictions.join('；')}</AlertDescription>
         </Alert>
       )}
       <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>

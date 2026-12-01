@@ -9,6 +9,7 @@ import {
 } from '@/api'
 import { fetchAll, type OffsetPage, type PageQuery } from '@/api/pagination'
 import { type PluginCapability } from '@/api/plugins'
+import { priceVersionOptions, templateLabel } from './price-source'
 
 type Option = { value: string; label: string }
 
@@ -62,7 +63,7 @@ const modelOption = (row: Rows<typeof loadModels>) => ({
 })
 const templateOption = (row: Rows<typeof loadTemplates>) => ({
   value: row.id,
-  label: `${row.name}（${row.currency}）`,
+  label: templateLabel(row),
 })
 const routeOption = (row: Rows<typeof loadRoutes>) => ({
   value: row.id,
@@ -103,20 +104,12 @@ export function usePricingTemplates(side: 'CUSTOMER' | 'SUPPLIER') {
     templateOption
   )
   return useMemo(() => {
-    const matching = rows.filter((row) => row.side === side)
+    const templates = rows.filter((row) => row.side === side)
     return {
       loading,
-      options: matching.map(templateOption),
-      priceOptions: matching.flatMap((row) =>
-        row.currentPriceVersionId
-          ? [
-              {
-                value: row.currentPriceVersionId,
-                label: templateOption(row).label,
-              },
-            ]
-          : []
-      ),
+      templates,
+      options: templates.map(templateOption),
+      priceOptions: priceVersionOptions(templates),
     }
   }, [rows, loading, side])
 }

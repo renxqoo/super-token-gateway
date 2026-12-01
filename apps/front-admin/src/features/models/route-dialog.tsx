@@ -26,6 +26,12 @@ import {
   usePricingTemplates,
 } from '@/features/shared/entity-options'
 import { operationOptions } from '@/features/shared/options'
+import {
+  customerPriceInput,
+  priceSourceOptions,
+  priceSourceSchema,
+  supplierPriceInput,
+} from '@/features/shared/price-source'
 
 const schema = z.object({
   model_name: modelNameSchema,
@@ -34,8 +40,8 @@ const schema = z.object({
   operations: operationsSchema,
   priority: integer('优先级', 0, 1000),
   weight: weightSchema,
-  billing_price_id: uuidSchema,
-  cost_version_id: uuidSchema,
+  customer_price: priceSourceSchema,
+  supplier_price: priceSourceSchema,
   request_policy: jsonObjectText,
   adapter_overrides: jsonObjectText,
   retry_policy: jsonObjectText,
@@ -53,7 +59,7 @@ export function RouteDialog({ route, onClose }: RouteDialogProps) {
   return (
     <FormDialog
       title={route ? '编辑路由' : '新建路由'}
-      description='价格选项是各模板的当前版本，也可以直接填写其他价格版本 ID。模板更新后，已有路由仍使用原版本。'
+      description='选择价格模板会使用模板的最新价格；如果最新价格无法同步到网关，保存会失败。也可以直接填写价格版本 ID。模板更新后，已有路由仍使用原价格，需要重新选择模板。'
       wide
       schema={schema}
       defaultValues={{
@@ -63,8 +69,8 @@ export function RouteDialog({ route, onClose }: RouteDialogProps) {
         operations: route?.operations ?? ['chat'],
         priority: route?.priority ?? 0,
         weight: route?.weight ?? 1,
-        billing_price_id: route?.billingPriceId ?? '',
-        cost_version_id: route?.costVersionId ?? '',
+        customer_price: route?.billingPriceId ?? '',
+        supplier_price: route?.costVersionId ?? '',
         request_policy: prettyJson(route?.requestPolicy),
         adapter_overrides: prettyJson(route?.adapterOverrides),
         retry_policy: prettyJson(route?.retryPolicy),
@@ -72,27 +78,22 @@ export function RouteDialog({ route, onClose }: RouteDialogProps) {
       }}
       successText='路由已保存'
       refresh={['routes', 'routing']}
-      onSubmit={({
-        model_name,
-        billing_price_id,
-        cost_version_id,
-        ...values
-      }) => {
+      onSubmit={({ model_name, customer_price, supplier_price, ...values }) => {
         if (!route)
           return catalogApi.createRoute({
             ...values,
             model_name,
-            billing_price_id,
-            cost_version_id,
+            ...customerPriceInput(customer_price),
+            ...supplierPriceInput(supplier_price),
           })
         return catalogApi.updateRoute(route.id, {
           ...values,
-          ...(billing_price_id === route.billingPriceId
+          ...(customer_price === route.billingPriceId
             ? {}
-            : { billing_price_id }),
-          ...(cost_version_id === route.costVersionId
+            : customerPriceInput(customer_price)),
+          ...(supplier_price === route.costVersionId
             ? {}
-            : { cost_version_id }),
+            : supplierPriceInput(supplier_price)),
         })
       }}
       onClose={onClose}
@@ -127,16 +128,22 @@ export function RouteDialog({ route, onClose }: RouteDialogProps) {
           />
           <ComboboxField
             control={control}
-            name='billing_price_id'
-            label='客户价格版本'
-            options={customerPrices.priceOptions}
+            name='customer_price'
+            label='客户价格'
+            options={priceSourceOptions(
+              customerPrices.templates,
+              route?.billingPriceId
+            )}
             loading={customerPrices.loading}
           />
           <ComboboxField
             control={control}
-            name='cost_version_id'
-            label='上游成本版本'
-            options={supplierPrices.priceOptions}
+            name='supplier_price'
+            label='上游成本'
+            options={priceSourceOptions(
+              supplierPrices.templates,
+              route?.costVersionId
+            )}
             loading={supplierPrices.loading}
           />
           <NumberField control={control} name='priority' label='优先级' />

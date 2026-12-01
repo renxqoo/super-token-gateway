@@ -15,6 +15,11 @@ import {
   usePricingTemplates,
 } from '@/features/shared/entity-options'
 import { operationOptions } from '@/features/shared/options'
+import {
+  customerPriceInput,
+  priceSourceOptions,
+  priceSourceSchema,
+} from '@/features/shared/price-source'
 import { overrideKindOptions } from './pricing-options'
 
 const multiplierPattern = /^[1-9][0-9]{0,12}$/
@@ -25,7 +30,7 @@ const schema = z
     model_name: z.string().trim().min(1, '请选择模型'),
     operation: z.string().min(1, '请选择操作类型'),
     override_kind: z.enum(['EXACT_PRICE', 'MULTIPLIER']),
-    billing_price_id: z.string(),
+    customer_price: z.string(),
     multiplier_numerator: z.string().trim(),
     multiplier_denominator: z.string().trim(),
     enabled: z.boolean(),
@@ -36,8 +41,8 @@ const schema = z
     if (value.override_kind === 'EXACT_PRICE') {
       if (value.model_name === '*')
         issue('model_name', '指定价格时必须选择具体模型')
-      if (!z.uuid().safeParse(value.billing_price_id).success)
-        issue('billing_price_id', '请选择价格')
+      const price = priceSourceSchema.safeParse(value.customer_price)
+      if (!price.success) issue('customer_price', price.error.issues[0].message)
       return
     }
     if (!multiplierPattern.test(value.multiplier_numerator))
@@ -67,7 +72,7 @@ export function OverrideDialog({ override, onClose }: OverrideDialogProps) {
         model_name: override?.modelName ?? '',
         operation: override?.operation ?? '*',
         override_kind: override?.overrideKind ?? 'MULTIPLIER',
-        billing_price_id: override?.billingPriceId ?? '',
+        customer_price: override?.billingPriceId ?? '',
         multiplier_numerator: override?.multiplierNumerator ?? '1',
         multiplier_denominator: override?.multiplierDenominator ?? '1',
         enabled: override?.enabled ?? true,
@@ -75,7 +80,7 @@ export function OverrideDialog({ override, onClose }: OverrideDialogProps) {
       successText='客户专属价已保存'
       refresh={['pricing-overrides']}
       onSubmit={({
-        billing_price_id,
+        customer_price,
         multiplier_numerator,
         multiplier_denominator,
         ...values
@@ -83,7 +88,7 @@ export function OverrideDialog({ override, onClose }: OverrideDialogProps) {
         catalogApi.savePricingOverride({
           ...values,
           ...(values.override_kind === 'EXACT_PRICE'
-            ? { billing_price_id }
+            ? customerPriceInput(customer_price)
             : { multiplier_numerator, multiplier_denominator }),
         })
       }
@@ -124,9 +129,13 @@ export function OverrideDialog({ override, onClose }: OverrideDialogProps) {
             <div className='full'>
               <ComboboxField
                 control={control}
-                name='billing_price_id'
-                label='客户价格版本'
-                options={prices.priceOptions}
+                name='customer_price'
+                label='客户价格'
+                description='选择价格模板会使用模板的最新价格；如果最新价格无法同步到网关，保存会失败。也可以直接填写价格版本 ID。'
+                options={priceSourceOptions(
+                  prices.templates,
+                  override?.billingPriceId
+                )}
                 loading={prices.loading}
               />
             </div>
