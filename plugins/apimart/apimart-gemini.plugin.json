@@ -1,0 +1,21 @@
+{
+  "name": "apimart-gemini",
+  "version": "1.0.0",
+  "capability": "PROVIDER",
+  "kind": "DECLARATIVE",
+  "provider_config": {
+    "base_dialect": "gemini",
+    "usage_dialect": "gemini",
+    "stream_framing": "sse",
+    "auth": { "scheme": "bearer" },
+    "model_field": null,
+    "stream_field": null,
+    "endpoints": {
+      "default": {
+        "path": "/v1beta/models/${encoded_model}:generateContent",
+        "stream_path": "/v1beta/models/${encoded_model}:streamGenerateContent",
+        "stream_query": { "alt": "sse" }
+      }
+    }
+  }
+}
