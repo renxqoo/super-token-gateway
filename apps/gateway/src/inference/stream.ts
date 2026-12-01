@@ -1,6 +1,6 @@
 import { enableStreamTokenizer } from "./stream-tokenizer.ts";
 import { isConversationalOperation } from "@gateway/plugin-engine";
-import { GatewayError } from "@gateway/contracts";
+import { GatewayError, optionalObject } from "@gateway/contracts";
 import type { Protocol } from "@gateway/kernel";
 import { formatProtocolSseError, SSEParser, StreamTranslator } from "@gateway/protocol";
 import type { SSEEvent } from "@gateway/protocol";
@@ -27,7 +27,7 @@ async function respondToFastBufferedSse(
   takeProbe: () => symbol | undefined,
 ): Promise<Response> {
   const {
-    request: { c, deps, requestId, operation, model },
+    request: { c, deps, requestId, operation, model, clientBody },
     resources,
     telemetry,
     accounting,
@@ -92,6 +92,7 @@ async function respondToFastBufferedSse(
         reasoningPath: prepared.mergedOverrides.chatReasoningPath,
         eagerInputTools: prepared.eagerInputTools,
         thinkingDisplay: prepared.thinkingDisplay,
+        includeChatUsage: optionalObject(clientBody.stream_options).include_usage === true,
       },
     );
     if (cand.route.adapter_overrides?.tokenizer)
@@ -142,12 +143,6 @@ async function respondToFastBufferedSse(
       translator,
       streamAliasUsage,
     );
-    const finalized = translator.finalize(combinedStreamUsage);
-    for (let j = 0; j < finalized.length; j++) {
-      const chunk = finalized[j]!;
-      terminalChunks.push(chunk);
-      terminalBytes += chunk.byteLength;
-    }
     const settledUsage = await resolveStreamUsage(
       context,
       { usage: combinedStreamUsage, finalOutputUsage },
@@ -176,6 +171,12 @@ async function respondToFastBufferedSse(
         ),
         { status: 200, headers },
       );
+    }
+    const finalized = translator.finalize(operation === "chat" ? usage : combinedStreamUsage);
+    for (let j = 0; j < finalized.length; j++) {
+      const chunk = finalized[j]!;
+      terminalChunks.push(chunk);
+      terminalBytes += chunk.byteLength;
     }
     if (pluginSignal.aborted) {
       await accounting.finalizeHold("unknown");

@@ -165,6 +165,7 @@ test.each([false, true])(
       stream: true,
       fast,
       upstreamConfig: configs.anthropic,
+      fields: { stream_options: { include_usage: true } },
     });
     expect(result.finalized, result.wire).toEqual(["SETTLED"]);
     expect(result.settledUsages[0]?.reasoning_tokens).toBe("6");

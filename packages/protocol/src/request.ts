@@ -374,13 +374,7 @@ export function decodeRequest(
     if (!["user", "assistant", "system", "developer", "model", "tool"].includes(text(role)))
       unsupported("message role");
     const normalized = (
-      role === "developer"
-        ? "system"
-        : role === "model"
-          ? "assistant"
-          : role === "tool"
-            ? "user"
-            : role
+      role === "model" ? "assistant" : role === "tool" ? "user" : role
     ) as Message["role"];
     for (const part of parts) {
       if (part.type === "call") calls.set(part.id, part.name);
@@ -715,52 +709,58 @@ export function decodeRequest(
     unsupported("response_format");
   }
   const format = optionalObject(rawFormat);
-  onlyKeys(format, ["type", "json_schema", "name", "schema", "strict"], "format");
-  if (
-    format.json_schema !== undefined &&
-    format.json_schema !== null &&
-    (typeof format.json_schema !== "object" || Array.isArray(format.json_schema))
-  ) {
-    unsupported("format.json_schema");
-  }
-  const schemaFormat = optionalObject(format.json_schema);
-  onlyKeys(schemaFormat, ["name", "description", "schema", "strict"], "format.json_schema");
-  if (format.strict === true || schemaFormat.strict === true)
-    unsupported("strict output validation");
-  if (Object.keys(format).length > 0) {
-    if (format.type === "json_object") {
-      result.jsonSchema = { type: "object" };
-    } else if (format.type === "json_schema") {
-      const rawSchema =
-        format.json_schema !== undefined && format.json_schema !== null
-          ? schemaFormat.schema
-          : format.schema;
-      if (
-        rawSchema === undefined ||
-        rawSchema === null ||
-        typeof rawSchema !== "object" ||
-        Array.isArray(rawSchema)
-      ) {
-        unsupported("format.schema");
-      }
-      result.jsonSchema = rawSchema as Record<string, unknown>;
-    } else if (format.type !== "text") {
-      unsupported("response_format");
-    }
+  onlyKeys(
+    format,
+    source === "chat"
+      ? ["type", "json_schema"]
+      : ["type", "name", "description", "schema", "strict"],
+    "format",
+  );
+  if (format.type === "json_schema") {
+    if (
+      source === "chat" &&
+      (!format.json_schema ||
+        typeof format.json_schema !== "object" ||
+        Array.isArray(format.json_schema))
+    )
+      unsupported("format.json_schema");
+    const details = source === "chat" ? optionalObject(format.json_schema) : format;
+    if (source === "chat")
+      onlyKeys(details, ["name", "description", "schema", "strict"], "format.json_schema");
+    const { schema, name, description, strict } = details;
+    if (!schema || typeof schema !== "object" || Array.isArray(schema))
+      unsupported("format.schema");
+    if (name !== null && name !== undefined && (typeof name !== "string" || !name))
+      unsupported("format.name");
+    if (description !== null && description !== undefined && typeof description !== "string")
+      unsupported("format.description");
+    if (strict !== null && strict !== undefined && typeof strict !== "boolean")
+      unsupported("format.strict");
+    result.outputFormat = {
+      type: "json_schema",
+      schema: schema as Record<string, unknown>,
+      ...(typeof name === "string" ? { name } : {}),
+      ...(typeof description === "string" ? { description } : {}),
+      ...(typeof strict === "boolean" ? { strict } : {}),
+    };
+  } else if (Object.keys(format).length > 0) {
+    onlyKeys(format, ["type"], "format");
+    if (format.type === "json_object") result.outputFormat = { type: "json_object" };
+    else if (format.type !== "text") unsupported("response_format");
   }
   const geminiMime = config.responseMimeType ?? config.response_mime_type;
   const geminiJsonSchema = config.responseJsonSchema ?? config.response_json_schema;
   const geminiSchema = config.responseSchema ?? config.response_schema;
   if (geminiMime !== undefined && geminiMime !== null) {
     if (geminiMime === "application/json") {
-      result.jsonSchema = { type: "object" };
+      result.outputFormat = { type: "json_object" };
     } else if (geminiMime !== "text/plain") {
       unsupported("generationConfig.responseMimeType");
     }
   }
   const rawGeminiSchema = geminiJsonSchema ?? geminiSchema;
   if (rawGeminiSchema !== undefined && rawGeminiSchema !== null) {
-    result.jsonSchema = object(rawGeminiSchema);
+    result.outputFormat = { type: "json_schema", schema: object(rawGeminiSchema) };
   }
   if (dropped) result.droppedFields = [...dropped];
   return result;

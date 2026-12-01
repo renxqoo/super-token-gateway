@@ -4,9 +4,19 @@ import { stringifyExact, parseProviderJson, trackExactChild } from "./json.ts";
 import { finishReason, blockedPrompt, responsesIncompleteFinish } from "./finish.ts";
 import type { Protocol, UsageDialect, Usage } from "@gateway/kernel";
 import type { Part, ThinkingDisplay } from "./request.ts";
+import { signedGeminiCallId } from "./gemini-call-id.ts";
+import {
+  chatCitation,
+  offsetCitation,
+  readChatCitations,
+  readUrlCitation,
+} from "./response-citations.ts";
 
 type TextOutputPart = Extract<Part, { type: "text" }> & { annotations?: unknown[] };
-type OutputPart = Exclude<Part, { type: "text" }> | TextOutputPart;
+type OutputPart =
+  | Extract<Part, { type: "reasoning" | "call" }>
+  | TextOutputPart
+  | { type: "refusal"; text: string };
 
 export interface Completion {
   id: string;
@@ -69,6 +79,10 @@ export function decodeResponse(
     if (typeof value === "string" && value.length > 0)
       result.parts.push({ type: "text", text: value });
   };
+  const addRefusal = (value: unknown) => {
+    if (typeof value === "string" && value.length > 0)
+      result.parts.push({ type: "refusal", text: value });
+  };
   const addReasoning = (value: unknown, signature?: unknown) => {
     if (thinkingDisplay !== "omitted" && typeof value === "string" && value.length > 0) {
       result.parts.push({
@@ -94,11 +108,24 @@ export function decodeResponse(
       );
     const choice = object(body.choices[0]);
     const message = object(choice.message);
-    for (const key of ["refusal", "audio", "function_call"])
+    for (const key of ["audio", "function_call"])
       if (message[key])
         throw new GatewayError(502, "conversion_loss", `Conversion cannot preserve ${key}`);
     addReasoning(readChatReasoning(message, reasoningPath, true));
-    for (const value of readChatContent(message.content)) addText(value);
+    const chatContent = readChatContent(message.content);
+    const citations = readChatCitations(message.annotations);
+    if (citations.length) {
+      const content = chatContent.join("");
+      const length = [...content].length;
+      result.parts.push({
+        type: "text",
+        text: content,
+        annotations: citations.map((citation) => offsetCitation(citation, 0, length)),
+      });
+    } else {
+      for (const value of chatContent) addText(value);
+    }
+    addRefusal(message.refusal);
     if (Array.isArray(message.tool_calls))
       for (const raw of message.tool_calls) {
         const call = object(raw);
@@ -132,6 +159,10 @@ export function decodeResponse(
       } else if (item.type === "message" && Array.isArray(item.content))
         for (const rawPart of item.content) {
           const part = object(rawPart);
+          if (part.type === "refusal") {
+            addRefusal(part.refusal);
+            continue;
+          }
           if (part.type !== "output_text")
             throw new GatewayError(502, "conversion_loss", "Unsupported Responses output part");
           if (part.annotations !== undefined && !Array.isArray(part.annotations))
@@ -178,7 +209,12 @@ export function decodeResponse(
         if (typeof part.text === "string") addText(part.text);
         else if (part.functionCall) {
           const call = object(part.functionCall);
-          addCall(call.id, call.name, call.args);
+          const id = text(call.id);
+          addCall(
+            signedGeminiCallId(id, part.thoughtSignature ?? part.thought_signature) ?? id,
+            call.name,
+            call.args,
+          );
         } else throw new GatewayError(502, "conversion_loss", "Unsupported Gemini response part");
       }
     result.finish = finishReason("gemini", candidate.finishReason) ?? result.finish;
@@ -243,36 +279,8 @@ function encodeChatAnnotations(parts: readonly OutputPart[]): Record<string, unk
     if (part.type !== "text") continue;
     let length = 0;
     for (const _ of part.text) length++;
-    for (const raw of part.annotations ?? []) {
-      const { type, start_index, end_index, title, url } = object(raw);
-      if (type !== "url_citation")
-        throw new GatewayError(
-          502,
-          "conversion_loss",
-          "Chat cannot preserve the Responses annotation",
-        );
-      if (
-        typeof start_index !== "number" ||
-        typeof end_index !== "number" ||
-        !Number.isSafeInteger(start_index) ||
-        !Number.isSafeInteger(end_index) ||
-        start_index < 0 ||
-        end_index < start_index ||
-        end_index > length ||
-        typeof title !== "string" ||
-        typeof url !== "string"
-      )
-        throw new GatewayError(502, "invalid_upstream", "Invalid Responses URL citation");
-      annotations.push({
-        type,
-        url_citation: {
-          start_index: offset + start_index,
-          end_index: offset + end_index,
-          title,
-          url,
-        },
-      });
-    }
+    for (const raw of part.annotations ?? [])
+      annotations.push(chatCitation(offsetCitation(readUrlCitation(raw), offset, length)));
     offset += length;
   }
   return annotations;
@@ -282,11 +290,15 @@ export function encodeResponse(
   result: Completion,
   target: Protocol,
   model: string,
+  created = Math.floor(Date.now() / 1000),
 ): Record<string, unknown> {
   const parts = result.parts;
   const hasAnnotations = parts.some((part) => part.type === "text" && part.annotations?.length);
   if (hasAnnotations && target !== "chat" && target !== "responses")
     throw new GatewayError(502, "conversion_loss", "Target cannot preserve Responses annotations");
+  const refusal = parts.flatMap((part) => (part.type === "refusal" ? [part.text] : [])).join("");
+  if (refusal && target !== "chat" && target !== "responses")
+    throw new GatewayError(502, "conversion_loss", "Target cannot preserve model refusal");
   const calls = parts.flatMap((p) =>
     p.type === "call"
       ? [{ id: p.id, type: "function", function: { name: p.name, arguments: p.arguments } }]
@@ -299,7 +311,7 @@ export function encodeResponse(
     return {
       id: result.id,
       object: "chat.completion",
-      created: Math.floor(Date.now() / 1000),
+      created,
       model,
       choices: [
         {
@@ -307,6 +319,7 @@ export function encodeResponse(
           message: {
             role: "assistant",
             content: content || null,
+            ...(refusal ? { refusal } : {}),
             ...(hasAnnotations ? { annotations: encodeChatAnnotations(parts) } : {}),
             ...(reasoning ? { reasoning_content: reasoning } : {}),
             ...(calls.length ? { tool_calls: calls } : {}),
@@ -320,7 +333,7 @@ export function encodeResponse(
     return {
       id: result.id,
       object: "response",
-      created_at: Math.floor(Date.now() / 1000),
+      created_at: created,
       model,
       status: ["length", "content_filter"].includes(result.finish) ? "incomplete" : "completed",
       incomplete_details:
@@ -351,11 +364,13 @@ export function encodeResponse(
                 role: "assistant",
                 status: "completed",
                 content: [
-                  {
-                    type: "output_text",
-                    text: part.type === "text" ? part.text : "",
-                    annotations: part.type === "text" ? (part.annotations ?? []) : [],
-                  },
+                  part.type === "refusal"
+                    ? { type: "refusal", refusal: part.text }
+                    : {
+                        type: "output_text",
+                        text: part.text,
+                        annotations: part.annotations ?? [],
+                      },
                 ],
               },
       ),

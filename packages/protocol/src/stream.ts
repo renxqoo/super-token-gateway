@@ -1,5 +1,8 @@
 import { GatewayError, providerObject as object, optionalObject, text } from "@gateway/contracts";
 import { encodeSSE, hasChatToolDelta } from "./sse.ts";
+import { signedGeminiCallId } from "./gemini-call-id.ts";
+import { citationBytes, readChatCitations, type UrlCitation } from "./response-citations.ts";
+import { ResponsesChatContent } from "./stream-responses-content.ts";
 import { StreamUsage } from "./stream-usage.ts";
 import { OrderedStreamOutput } from "./stream-ordered-output.ts";
 import {
@@ -20,7 +23,9 @@ import {
 } from "./finish.ts";
 import { newCallId, readChatContent, readChatReasoning, type Completion } from "./response.ts";
 import {
+  encodeChatStreamChunk,
   encodeChatStreamDelta,
+  encodeResponsesStreamDelta,
   encodeStreamComplete,
   encodeStreamStart,
   type StreamDelta,
@@ -60,6 +65,9 @@ export class StreamTranslator {
   private tools: Map<number, { id: string; name: string; args: string }> | undefined;
   private textBlocks: Map<number, string> | undefined;
   private reasoningBlocks: Map<number, string> | undefined;
+  private refusalBlocks: Map<number, string> | undefined;
+  private responseCitations: UrlCitation[] | undefined;
+  private responsesChatContent: ResponsesChatContent | undefined;
   private openBlocks: Set<number> | undefined;
   private accumulatedBytes = 0;
   holdTerminal = false;
@@ -71,9 +79,14 @@ export class StreamTranslator {
   private responsesToolArguments: ResponsesToolArguments | undefined;
   private geminiCompleted: Set<number> | undefined;
   private geminiCalls: Map<string, { index: number; args: string; name: string }> | undefined;
-  private cachedId: string | undefined;
-  private get id(): string {
-    return (this.cachedId ??= `gen_${crypto.randomUUID()}`);
+  private streamIdentity: Parameters<typeof encodeChatStreamChunk>[0] | undefined;
+  private get identity() {
+    return (this.streamIdentity ??= {
+      id: `gen_${crypto.randomUUID()}`,
+      model: this.model,
+      created: Math.floor(Date.now() / 1000),
+      includeChatUsage: this.options.includeChatUsage === true,
+    });
   }
   private readonly maxAggregate: number;
 
@@ -89,6 +102,7 @@ export class StreamTranslator {
       reasoningPath?: readonly string[] | undefined;
       eagerInputTools?: ReadonlySet<string> | undefined;
       thinkingDisplay?: ThinkingDisplay | undefined;
+      includeChatUsage?: boolean;
     } = {},
   ) {
     this.maxAggregate = options.maxAggregate ?? 1_048_576;
@@ -176,7 +190,7 @@ export class StreamTranslator {
         rawType,
         body,
         responsesTerminal,
-        this.target !== this.source,
+        this.target !== this.source && this.target !== "chat",
       );
       if (error) {
         this.streamFailed = true;
@@ -284,8 +298,23 @@ export class StreamTranslator {
         }
         if (!sameProtocol) {
           const delta = optionalObject(choice.delta);
-          if (delta.refusal || delta.audio || delta.function_call)
+          if (delta.audio || delta.function_call || (delta.refusal && this.target !== "responses"))
             throw new GatewayError(502, "conversion_loss", "Unsupported stream delta");
+          if (typeof delta.refusal === "string")
+            pushDelta({ type: "refusal", index: 0, text: delta.refusal });
+          const citations = readChatCitations(delta.annotations);
+          if (citations.length) {
+            if (this.target !== "responses")
+              throw new GatewayError(
+                502,
+                "conversion_loss",
+                "Target cannot preserve Chat citations",
+              );
+            for (const citation of citations) {
+              this.retainBytes(citationBytes(citation));
+              (this.responseCitations ??= []).push(citation);
+            }
+          }
           if (reasoningDelta) pushDelta({ type: "reasoning", index: 0, text: reasoningDelta });
           for (const value of readChatContent(delta.content))
             pushDelta({ type: "text", index: 0, text: value });
@@ -306,10 +335,27 @@ export class StreamTranslator {
       }
     } else if (this.source === "responses") {
       const index = Number(body.output_index ?? 0);
+      const chatContent =
+        this.target === "chat"
+          ? (this.responsesChatContent ??= new ResponsesChatContent(this.maxAggregate))
+          : undefined;
       if (rawType === "response.output_text.delta") {
         const deltaStr = observeResponsesTextDelta(this.observedOutput, body, "text", index);
         hasSourceText = deltaStr.length > 0;
+        chatContent?.observeText(index, Number(body.content_index ?? 0), deltaStr);
         pushDelta({ type: "text", index, text: deltaStr });
+      }
+      if (chatContent) {
+        chatContent.consume(rawType, body, index, responsesTerminal, (delta) => {
+          hasSourceText = true;
+          observePlaintext(
+            this.observedOutput,
+            delta.text,
+            delta.type === "refusal" ? "refusal" : "text",
+            delta.index,
+          );
+          pushDelta(delta);
+        });
       } else if (
         rawType === "response.refusal.delta" &&
         typeof body.delta === "string" &&
@@ -479,7 +525,8 @@ export class StreamTranslator {
               const call = object(part.functionCall);
               const args = stringifyExact(call.args ?? {});
               const calls = (this.geminiCalls ??= new Map());
-              const id = text(call.id) || newCallId();
+              const nativeId = text(call.id);
+              const id = nativeId || newCallId();
               const identity = `${Number(candidate.index ?? 0)}:${id}`;
               const prior = calls.get(identity);
               if (prior) {
@@ -500,7 +547,12 @@ export class StreamTranslator {
                 type: "tool",
                 index: callIndex,
                 text: args,
-                id,
+                id: sameProtocol
+                  ? id
+                  : (signedGeminiCallId(
+                      nativeId,
+                      part.thoughtSignature ?? part.thought_signature,
+                    ) ?? id),
                 name: callName,
               });
             } else {
@@ -560,7 +612,10 @@ export class StreamTranslator {
         for (const delta of deltas) {
           const rendered = this.delta(delta);
           chunks.push(...rendered);
-          hasTargetText ||= rendered.length > 0 && delta.type === "text" && delta.text.length > 0;
+          hasTargetText ||=
+            rendered.length > 0 &&
+            (delta.type === "text" || delta.type === "refusal") &&
+            delta.text.length > 0;
         }
       if (
         this.orderedOutput &&
@@ -614,18 +669,22 @@ export class StreamTranslator {
   private start(): Uint8Array[] {
     this.started = true;
     return encodeStreamStart({
-      id: this.id,
+      ...this.identity,
       target: this.target,
-      model: this.model,
       finish: this.finish,
       usage: this.usage,
       nextEvent: (type, body) => this.event(type, body),
     });
   }
 
+  private retainBytes(bytes: number): void {
+    if ((this.accumulatedBytes += bytes) > this.maxAggregate)
+      throw new GatewayError(502, "conversion_limit", "Converted response aggregate exceeds limit");
+  }
+
   private delta(delta: StreamDelta): Uint8Array[] {
     if (this.target === "chat" && delta.type !== "tool")
-      return [encodeChatStreamDelta(delta, this.id, this.model, false, undefined)];
+      return [encodeChatStreamDelta(this.identity, delta, false, undefined)];
     const ordered =
       this.target === "messages" || this.target === "gemini"
         ? (this.orderedOutput ??= new OrderedStreamOutput(
@@ -651,21 +710,14 @@ export class StreamTranslator {
     if (positionalBlocks && (delta.type !== "tool" || firstSourceBlock))
       this.lastInputBlock = sourceIndex;
     delta = { ...delta, index: targetIndex };
-    const chunks: Uint8Array[] = [];
     if (this.nextTargetIndex + this.deferredResponseToolCount > 128)
       throw new GatewayError(502, "invalid_upstream", "Stream block index is out of range");
     if (this.target === "responses" || delta.type === "tool") {
-      this.accumulatedBytes += streamEncoder.encode(delta.text).byteLength;
+      this.retainBytes(Buffer.byteLength(delta.text));
       if (delta.type === "tool") {
-        if (delta.name) this.accumulatedBytes += streamEncoder.encode(delta.name).byteLength;
-        if (delta.id) this.accumulatedBytes += streamEncoder.encode(delta.id).byteLength;
+        if (delta.name) this.retainBytes(Buffer.byteLength(delta.name));
+        if (delta.id) this.retainBytes(Buffer.byteLength(delta.id));
       }
-      if (this.accumulatedBytes > this.maxAggregate)
-        throw new GatewayError(
-          502,
-          "conversion_limit",
-          "Converted response aggregate exceeds limit",
-        );
     }
     if (delta.type === "tool") {
       const tools = (this.tools ??= new Map());
@@ -681,7 +733,9 @@ export class StreamTranslator {
       const blocks =
         delta.type === "text"
           ? (this.textBlocks ??= new Map())
-          : (this.reasoningBlocks ??= new Map());
+          : delta.type === "refusal"
+            ? (this.refusalBlocks ??= new Map())
+            : (this.reasoningBlocks ??= new Map());
       blocks.set(delta.index, (blocks.get(delta.index) ?? "") + delta.text);
     }
     if (deferTool) return [];
@@ -697,73 +751,11 @@ export class StreamTranslator {
     }
     const openBlocks = (this.openBlocks ??= new Set());
     const first = !openBlocks.has(delta.index);
-    if (this.target === "chat") {
-      chunks.push(
-        encodeChatStreamDelta(delta, this.id, this.model, first, this.tools?.get(delta.index)?.id),
-      );
-    } else if (this.target === "responses") {
-      if (first) {
-        chunks.push(
-          this.event("response.output_item.added", {
-            output_index: delta.index,
-            item:
-              delta.type === "text"
-                ? {
-                    id: `msg_${delta.index}`,
-                    type: "message",
-                    role: "assistant",
-                    content: [],
-                    status: "in_progress",
-                  }
-                : delta.type === "reasoning"
-                  ? {
-                      id: `rs_${delta.index}`,
-                      type: "reasoning",
-                      summary: [],
-                      status: "in_progress",
-                    }
-                  : {
-                      id: `fc_${delta.index}`,
-                      type: "function_call",
-                      call_id: this.tools?.get(delta.index)?.id,
-                      name: this.tools?.get(delta.index)?.name,
-                      arguments: "",
-                      status: "in_progress",
-                    },
-          }),
-        );
-        if (delta.type === "text")
-          chunks.push(
-            this.event("response.content_part.added", {
-              output_index: delta.index,
-              item_id: `msg_${delta.index}`,
-              content_index: 0,
-              part: { type: "output_text", text: "", annotations: [] },
-            }),
-          );
-      }
-      chunks.push(
-        this.event(
-          delta.type === "text"
-            ? "response.output_text.delta"
-            : delta.type === "reasoning"
-              ? "response.reasoning_summary_text.delta"
-              : "response.function_call_arguments.delta",
-          {
-            output_index: delta.index,
-            item_id: `${delta.type === "text" ? "msg" : delta.type === "reasoning" ? "rs" : "fc"}_${delta.index}`,
-            ...(delta.type === "text"
-              ? { content_index: 0 }
-              : delta.type === "reasoning"
-                ? { summary_index: 0 }
-                : {}),
-            delta: delta.text,
-          },
-        ),
-      );
-    }
     openBlocks.add(delta.index);
-    return chunks;
+    const tool = this.tools?.get(delta.index);
+    if (this.target === "chat")
+      return [encodeChatStreamDelta(this.identity, delta, first, tool?.id)];
+    return encodeResponsesStreamDelta(delta, first, tool, (type, body) => this.event(type, body));
   }
 
   private complete(usage: Usage | undefined): Uint8Array[] {
@@ -780,11 +772,12 @@ export class StreamTranslator {
       this.deferredResponseToolCount = 0;
     }
     if (this.orderedOutput) chunks.push(...this.orderedOutput.finish(this.tools));
+    const annotations = this.responsesChatContent?.chatCitations();
+    if (annotations?.length) chunks.push(encodeChatStreamChunk(this.identity, { annotations }));
     chunks.push(
       ...encodeStreamComplete({
-        id: this.id,
+        ...this.identity,
         target: this.target,
-        model: this.model,
         finish: this.tools?.size && this.finish === "stop" ? "tool_calls" : this.finish,
         usage,
         nextEvent: (type, body) => this.event(type, body),
@@ -793,6 +786,8 @@ export class StreamTranslator {
         tools: this.tools,
         textBlocks: this.textBlocks,
         reasoningBlocks: this.reasoningBlocks,
+        refusalBlocks: this.refusalBlocks,
+        responseCitations: this.responseCitations,
       }),
     );
     return chunks;

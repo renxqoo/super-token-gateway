@@ -303,7 +303,7 @@ export async function setup(
   const chat = (
     stream = false,
     signal?: AbortSignal,
-    options?: { key?: string; message?: string },
+    options?: { key?: string; message?: string; includeUsage?: boolean },
   ) =>
     runtime.publicApp.fetch(
       new Request("http://gateway.local/v1/chat/completions", {
@@ -318,6 +318,7 @@ export async function setup(
           model,
           stream,
           messages: [{ role: "user", content: options?.message ?? "hi" }],
+          ...(options?.includeUsage ? { stream_options: { include_usage: true } } : {}),
           max_tokens: 20,
         }),
       }),

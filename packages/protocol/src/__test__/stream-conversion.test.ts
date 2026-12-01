@@ -673,7 +673,9 @@ test("Gemini stream functionCall STOP, trailing usageMetadata absorption, and tr
       target === "chat" ? '"finish_reason":"tool_calls"' : '"stop_reason":"tool_use"',
     );
 
-    const usageTranslator = new StreamTranslator("gemini", target, "gemini", "m1");
+    const usageTranslator = new StreamTranslator("gemini", target, "gemini", "m1", {
+      includeChatUsage: true,
+    });
     const usageChunks = [
       ...usageTranslator.consume({
         event: "message",

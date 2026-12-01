@@ -112,7 +112,7 @@ export type Part =
   | ({ type: "result"; id: string; name: string } & ToolResultContent);
 
 export interface Message {
-  role: "system" | "user" | "assistant";
+  role: "system" | "developer" | "user" | "assistant";
   parts: Part[];
 }
 
@@ -123,6 +123,16 @@ export interface Tool {
   strict?: boolean;
   eagerInputStreaming?: boolean;
 }
+
+type OutputFormat =
+  | { type: "json_object" }
+  | {
+      type: "json_schema";
+      schema: Record<string, unknown>;
+      name?: string;
+      description?: string;
+      strict?: boolean;
+    };
 
 export interface NormalRequest {
   messages: Message[];
@@ -141,6 +151,6 @@ export interface NormalRequest {
   thinkingDisplay?: ThinkingDisplay;
   geminiThinking?: GeminiThinkingConfig;
   toolChoice?: "auto" | "none" | "required" | { name: string };
-  jsonSchema?: Record<string, unknown>;
+  outputFormat?: OutputFormat;
   droppedFields?: string[];
 }

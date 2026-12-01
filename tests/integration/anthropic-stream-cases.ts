@@ -461,7 +461,7 @@ export function registerAnthropicStreamCases() {
           prices: "prices" in scenario ? scenario.prices : ttlPrices,
         });
         try {
-          const response = await fixture.chat(true);
+          const response = await fixture.chat(true, undefined, { includeUsage: true });
           expect(response.status).toBe(200);
           const wire = await response.text();
           expect(wire).toContain('"content":"anthropic answer"');

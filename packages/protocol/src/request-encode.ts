@@ -2,6 +2,7 @@ import { GatewayError, object } from "@gateway/contracts";
 import { stringifyExact, parseClientJson, trackExactChild } from "./json.ts";
 import type { Protocol } from "@gateway/kernel";
 import { encodeRequestReasoning } from "./request-reasoning.ts";
+import { readSignedGeminiCallId } from "./gemini-call-id.ts";
 import { encodeSamplingParameters } from "./request-sampling.ts";
 import type {
   NormalRequest,
@@ -92,7 +93,10 @@ export function encodeRequest(
   };
   let sawConversation = false;
   for (const message of request.messages) {
-    if (message.role === "system" && (target === "messages" || target === "gemini")) {
+    if (
+      (message.role === "system" || message.role === "developer") &&
+      (target === "messages" || target === "gemini")
+    ) {
       if (sawConversation || message.parts.some((p) => p.type !== "text"))
         unsupported("non-prefix system message");
       system.push(...message.parts.flatMap((p) => (p.type === "text" ? [p.text] : [])));
@@ -225,6 +229,7 @@ export function encodeRequest(
         } else if (part.type === "call") {
           const parsedArgs = object(parseClientJson(part.arguments.trim() ? part.arguments : "{}"));
           trackExactChild(body, parsedArgs);
+          const signedCall = target === "gemini" ? readSignedGeminiCallId(part.id) : undefined;
           parts.push(
             target === "messages"
               ? {
@@ -235,15 +240,17 @@ export function encodeRequest(
                 }
               : {
                   functionCall: {
-                    id: part.id,
+                    id: signedCall ? signedCall.id : part.id,
                     name: part.name,
                     args: parsedArgs,
                   },
+                  ...(signedCall ? { thoughtSignature: signedCall.signature } : {}),
                 },
           );
         } else {
           if (target === "gemini" && !part.name) unsupported("tool result without function name");
           if (target === "gemini" && part.blocks) unsupported("structured function_call_output");
+          const signedCall = target === "gemini" ? readSignedGeminiCallId(part.id) : undefined;
           parts.push(
             target === "messages"
               ? {
@@ -259,7 +266,7 @@ export function encodeRequest(
                 }
               : {
                   functionResponse: {
-                    id: part.id,
+                    id: signedCall ? signedCall.id : part.id,
                     name: part.name,
                     response:
                       typeof part.content === "object" &&
@@ -313,30 +320,41 @@ export function encodeRequest(
       if (mode === "compat") recordDrop("parallel_tool_calls");
       else unsupported("parallel_tool_calls");
     }
-    samplingConfig = {
-      ...(request.maxTokens !== undefined ? { maxOutputTokens: request.maxTokens } : {}),
-      ...(request.jsonSchema
-        ? { responseMimeType: "application/json", responseJsonSchema: request.jsonSchema }
-        : {}),
-    };
+    samplingConfig = request.maxTokens === undefined ? {} : { maxOutputTokens: request.maxTokens };
     body.generationConfig = samplingConfig;
   }
   encodeRequestReasoning(request, target, samplingConfig, options, mode, recordDrop, unsupported);
   encodeSamplingParameters(request, target, body, samplingConfig, mode, recordDrop, unsupported);
-  if (request.jsonSchema) trackExactChild(body, request.jsonSchema);
-  if (request.jsonSchema && target !== "gemini") {
-    const format = { type: "json_schema", name: "response", schema: request.jsonSchema };
-    if (target === "chat")
-      body.response_format = {
-        type: "json_schema",
-        json_schema: { name: "response", schema: request.jsonSchema },
-      };
-    if (target === "responses") body.text = { format };
-    if (target === "messages")
+  const format = request.outputFormat;
+  if (format) {
+    if (format.type === "json_schema") {
+      trackExactChild(body, format.schema);
+      if (format.strict === true && target !== "chat" && target !== "responses")
+        unsupported("strict output validation");
+    }
+    if (target === "chat" || target === "responses") {
+      const { type } = format;
+      if (type === "json_object") {
+        if (target === "chat") body.response_format = { type };
+        else body.text = { format: { type } };
+      } else {
+        const { type: _type, name = "response", ...details } = format;
+        const jsonSchema = { name, ...details };
+        if (target === "chat") body.response_format = { type, json_schema: jsonSchema };
+        else body.text = { format: { type, ...jsonSchema } };
+      }
+    } else if (target === "gemini") {
+      samplingConfig.responseMimeType = "application/json";
+      if (format.type === "json_schema") samplingConfig.responseJsonSchema = format.schema;
+    } else {
       body.output_config = {
         ...(body.output_config as Record<string, unknown> | undefined),
-        format: { type: "json_schema", schema: request.jsonSchema },
+        format: {
+          type: "json_schema",
+          schema: format.type === "json_schema" ? format.schema : { type: "object" },
+        },
       };
+    }
   }
   if (request.tools.length) {
     for (const tool of request.tools) {

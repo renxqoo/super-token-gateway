@@ -166,10 +166,13 @@ test.each([
       ]),
       { ...options, upstreamConfig: responsesUpstream },
     );
-    expect(result.wire).toContain("conversion_loss");
-    expect(result.wire).not.toContain("[DONE]");
-    expect(result.finalized).toEqual(["UNKNOWN"]);
-    expect(result.settledUsages).toEqual([]);
+    expect(result.wire).toContain("[DONE]");
+    const refusals = jsonFrames(result.wire).flatMap(
+      (frame) => frame.choices?.[0]?.delta?.refusal ?? [],
+    );
+    expect(refusals.join("")).toBe(part.refusal);
+    expect(result.finalized).toEqual(["SETTLED"]);
+    expect(result.settledUsages).toEqual([{ input_tokens: "3", output_tokens: "6" }]);
   },
 );
 

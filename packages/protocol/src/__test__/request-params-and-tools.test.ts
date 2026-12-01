@@ -395,15 +395,17 @@ test("symptom: response_format and Gemini responseMimeType silently accept inval
     { messages: [{ role: "user", content: "hi" }], response_format: { type: "json_object" } },
     "chat",
   );
-  expect(validJsonObj.jsonSchema).toEqual({ type: "object" });
+  expect(encodeRequest(validJsonObj, "responses", "m").text).toEqual({
+    format: { type: "json_object" },
+  });
   expect(
     decodeRequest(
       { messages: [{ role: "user", content: "hi" }], response_format: { type: "text" } },
       "chat",
-    ).jsonSchema,
+    ).outputFormat,
   ).toBeUndefined();
   expect(
-    decodeRequest({ input: "hi", text: { format: { type: "text" } } }, "responses").jsonSchema,
+    decodeRequest({ input: "hi", text: { format: { type: "text" } } }, "responses").outputFormat,
   ).toBeUndefined();
   expect(
     decodeRequest(
@@ -412,21 +414,8 @@ test("symptom: response_format and Gemini responseMimeType silently accept inval
         generationConfig: { responseMimeType: "text/plain" },
       },
       "gemini",
-    ).jsonSchema,
+    ).outputFormat,
   ).toBeUndefined();
-
-  expect(() =>
-    decodeRequest(
-      {
-        messages: [{ role: "user", content: "hi" }],
-        response_format: {
-          type: "json_schema",
-          json_schema: { name: "ans", schema: { type: "object" }, strict: true },
-        },
-      },
-      "chat",
-    ),
-  ).toThrow("strict output validation");
 
   for (const [source, body] of [
     ["chat", { messages: [{ role: "user", content: "hi" }], response_format: "json" }],
@@ -476,7 +465,7 @@ test("symptom: decodeRequest rejects JSON null optional parameters and silently 
   expect(chatNulls.stop).toBeUndefined();
   expect(chatNulls.parallelToolCalls).toBeUndefined();
   expect(chatNulls.toolChoice).toBeUndefined();
-  expect(chatNulls.jsonSchema).toBeUndefined();
+  expect(chatNulls.outputFormat).toBeUndefined();
 
   const responsesNulls = decodeRequest(
     {

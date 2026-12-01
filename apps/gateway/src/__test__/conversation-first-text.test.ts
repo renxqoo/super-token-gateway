@@ -43,6 +43,7 @@ for (const coalesced of [false, true]) {
             operation: "messages",
             requestId: "mock_trace",
             model: { name: "m" },
+            clientBody: {},
           },
           candidate: { route: { plugin_pipeline: [] }, costPrice: price },
           customer: { price },

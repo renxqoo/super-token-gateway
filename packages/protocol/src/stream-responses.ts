@@ -37,7 +37,7 @@ export function responsesStreamError(
   type: string,
   body: Record<string, unknown>,
   terminal: boolean,
-  converting: boolean,
+  rejectRefusal: boolean,
 ): GatewayError | undefined {
   const { status, error } = optionalObject(body.response);
   if (error || status === "failed" || status === "cancelled")
@@ -45,7 +45,7 @@ export function responsesStreamError(
   const expectedStatus = type === "response.completed" ? "completed" : "incomplete";
   if (terminal && status !== undefined && status !== expectedStatus)
     return new GatewayError(502, "invalid_upstream", "Inconsistent Responses terminal status");
-  if (converting && hasResponsesRefusal(type, body, terminal))
+  if (rejectRefusal && hasResponsesRefusal(type, body, terminal))
     return new GatewayError(502, "conversion_loss", "Unsupported Responses refusal");
   return undefined;
 }

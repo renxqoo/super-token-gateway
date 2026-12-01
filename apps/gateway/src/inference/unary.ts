@@ -1,3 +1,7 @@
+import {
+  mapChatResponseCitationTitles,
+  mapResponsesCitationTitles,
+} from "../citation-moderation.ts";
 import { isConversationalOperation } from "@gateway/plugin-engine";
 import { GatewayError, object } from "@gateway/contracts";
 import type { Usage } from "@gateway/kernel";
@@ -379,20 +383,33 @@ export async function handleUnaryResponse(
         operation,
         prepared.mergedOverrides.chatReasoningPath,
       );
-      const postRes = await deps.pluginEngine.runUnary(
-        "on_response",
-        cand.route.plugin_pipeline,
-        snap.plugins,
-        {
-          request_id: requestId,
-          billing_account_id: billingAccount.id,
-          model: model.name,
-          operation,
-        },
-        respText,
-        getPostResponseSignal(),
-      );
-      allAudit = [...preRequestAudit, ...postRes.audit];
+      const review = (text: string) =>
+        deps.pluginEngine.runUnary(
+          "on_response",
+          cand.route.plugin_pipeline,
+          snap.plugins,
+          {
+            request_id: requestId,
+            billing_account_id: billingAccount.id,
+            model: model.name,
+            operation,
+          },
+          text,
+          getPostResponseSignal(),
+        );
+      const reviewBody = await review(respText);
+      const mapTitles =
+        operation === "chat"
+          ? mapChatResponseCitationTitles
+          : operation === "responses"
+            ? mapResponsesCitationTitles
+            : undefined;
+      const titles = new Set<string>();
+      if (!reviewBody.blocked) mapTitles?.(clientJson, (title) => (titles.add(title), title));
+      const citationText = [...titles].join("\n");
+      const reviewTitles = citationText ? await review(citationText) : undefined;
+      const postRes = reviewTitles?.blocked ? reviewTitles : reviewBody;
+      allAudit = [...preRequestAudit, ...reviewBody.audit, ...(reviewTitles?.audit ?? [])];
       if (postRes.blocked) {
         const decision = classifyPluginBlock(
           postRes.outcome_kind,
@@ -414,6 +431,10 @@ export async function handleUnaryResponse(
           requestId,
           prepared.mergedOverrides.chatReasoningPath,
         );
+        responseModified = true;
+      }
+      if (reviewTitles && !postRes.blocked && reviewTitles.text !== citationText && mapTitles) {
+        clientJson = mapTitles(clientJson, () => "");
         responseModified = true;
       }
     }

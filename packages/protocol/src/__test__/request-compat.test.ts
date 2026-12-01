@@ -462,9 +462,9 @@ test("symptom: Gemini snake_case request fields fail decoding and duplicate came
   expect(decoded.stop).toEqual(["END"]);
   expect(decoded.tools.map((t) => t.name)).toEqual(["lookup"]);
   expect(decoded.toolChoice).toEqual({ name: "lookup" });
-  expect(decoded.jsonSchema).toEqual({
-    type: "object",
-    properties: { ok: { type: "boolean" } },
+  expect(decoded.outputFormat).toEqual({
+    type: "json_schema",
+    schema: { type: "object", properties: { ok: { type: "boolean" } } },
   });
 
   const chat = encodeRequest(decoded, "chat", "gpt-5", { mode: "compat" });

@@ -373,6 +373,7 @@ function mapResponsesBody(body: JsonObject, map: MapText): JsonObject {
     if (part.type === "output_text" && typeof part.text === "string") {
       source += part.text;
       approved += String(result.text);
+      if (result.text !== part.text && Array.isArray(part.annotations)) result.annotations = [];
     }
     return withoutTokenScores(copyExact(result, { ...result }));
   };
