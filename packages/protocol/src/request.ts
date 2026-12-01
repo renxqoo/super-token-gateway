@@ -23,6 +23,7 @@ export type {
   ConversionMode,
   DecodeRequestOptions,
   EncodeRequestOptions,
+  ThinkingDisplay,
   Part,
   Message,
   Tool,
@@ -303,19 +304,20 @@ export function decodeRequest(
       }
       result.reasoningEffort = "none";
       result.reasoningEffortField = "thinking";
-    } else if (thinking.type === "adaptive") {
-      onlyKeys(thinking, ["type"], "thinking");
+    } else if (thinking.type === "adaptive" || thinking.type === "enabled") {
+      onlyKeys(
+        thinking,
+        thinking.type === "enabled" ? ["type", "budget_tokens", "display"] : ["type", "display"],
+        "thinking",
+      );
       if (result.reasoningEffort === "none") {
         unsupported("thinking");
       }
-      if (result.reasoningEffort === undefined) {
-        result.reasoningEffort = "medium";
-        result.reasoningEffortField = "thinking";
-      }
-    } else if (thinking.type === "enabled") {
-      onlyKeys(thinking, ["type", "budget_tokens"], "thinking");
-      if (result.reasoningEffort === "none") {
-        unsupported("thinking");
+      const display = thinking.display;
+      if (display === "summarized" || display === "omitted") {
+        result.thinkingDisplay = display;
+      } else if (display !== undefined && display !== null) {
+        unsupported("thinking.display");
       }
       const budget = thinking.budget_tokens;
       if (budget !== undefined) {
@@ -325,7 +327,9 @@ export function decodeRequest(
         if (mode !== "compat") unsupported("thinking.budget_tokens");
         recordDrop("thinking.budget_tokens");
       }
-      if (result.reasoningEffort === undefined) {
+      if (thinking.type === "adaptive") {
+        result.adaptiveThinking = true;
+      } else if (result.reasoningEffort === undefined) {
         result.reasoningEffort =
           typeof budget === "number"
             ? budget <= 2048

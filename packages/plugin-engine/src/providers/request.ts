@@ -13,6 +13,7 @@ import {
   validateRequestPolicy,
   type ConversionMode,
   type EncodeRequestOptions,
+  type ThinkingDisplay,
 } from "@gateway/protocol";
 import {
   applyBodyTransforms,
@@ -399,11 +400,13 @@ export function prepareProviderPayload(options: {
   payload: Record<string, unknown>;
   droppedFields: string[];
   eagerInputTools?: ReadonlySet<string>;
+  thinkingDisplay?: ThinkingDisplay;
 } {
   const { resolved, merged, operation, upstreamProtocol, upstreamModel, clientBody, isStream } =
     options;
   const droppedFields: string[] = [];
   let eagerInputTools: Set<string> | undefined;
+  let thinkingDisplay: ThinkingDisplay | undefined;
   let payload: Record<string, unknown>;
   const clientWire = usesClientRequestInput(resolved);
   if (!clientWire && isConversationalOperation(operation) && upstreamProtocol) {
@@ -425,6 +428,7 @@ export function prepareProviderPayload(options: {
       const normalized = decodeRequest(clientBody, operation, conversion);
       normalized.stream = isStream;
       payload = encodeRequest(normalized, upstreamProtocol, upstreamModel, conversion);
+      thinkingDisplay = normalized.thinkingDisplay;
       if (isStream && operation === "messages" && upstreamProtocol === "responses") {
         for (const tool of normalized.tools) {
           if (tool.eagerInputStreaming) (eagerInputTools ??= new Set()).add(tool.name);
@@ -479,7 +483,12 @@ export function prepareProviderPayload(options: {
   if (!clientWire && options.outputBound !== undefined && operation === "completions") {
     capCompletionOutput(payload, options.outputBound);
   }
-  return { payload, droppedFields, ...(eagerInputTools && { eagerInputTools }) };
+  return {
+    payload,
+    droppedFields,
+    ...(eagerInputTools && { eagerInputTools }),
+    ...(thinkingDisplay && { thinkingDisplay }),
+  };
 }
 
 export function prepareWasmProviderPayload(

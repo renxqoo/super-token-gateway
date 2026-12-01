@@ -10,14 +10,16 @@ export type ParameterPolicy = {
 
 export type ReasoningProfile =
   | { kind: "unsupported" }
-  | { kind: "effort"; values?: string[] | undefined; adaptive?: boolean | undefined }
-  | { kind: "level"; values: string[] }
-  | {
-      kind: "budget";
-      minimum: number;
-      can_disable: boolean;
-      budgets?: Record<string, number> | undefined;
-    };
+  | ({ adaptive_by_default?: boolean | undefined } & (
+      | { kind: "effort"; values?: string[] | undefined; adaptive?: boolean | undefined }
+      | { kind: "level"; values: string[] }
+      | {
+          kind: "budget";
+          minimum: number;
+          can_disable: boolean;
+          budgets?: Record<string, number> | undefined;
+        }
+    ));
 
 export type ProviderModelProfile = {
   reasoning?: ReasoningProfile | undefined;

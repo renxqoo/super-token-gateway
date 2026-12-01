@@ -142,6 +142,23 @@ test("route reasoning profiles replace channel settings before encoding a custom
   ).toEqual({ thinkingConfig: { thinkingBudget: 3072 } });
 });
 
+test("symptom: the channel or route's adaptive default is ignored in favor of a fixed level", () => {
+  const model = "gemini-3.8-flash";
+  const body = { ...conversation, thinking: { type: "adaptive" } };
+  const channel = {
+    model_profile: { reasoning: { kind: "level", values: ["low"], adaptive_by_default: true } },
+  } satisfies AdapterOverrides;
+  const route = {
+    model_profile: { reasoning: { kind: "level", values: ["low"], adaptive_by_default: false } },
+  } satisfies AdapterOverrides;
+  expect(prepare("gemini", model, "messages", body, "strict", channel).generationConfig).toEqual(
+    {},
+  );
+  expect(() => prepare("gemini", model, "messages", body, "strict", channel, route)).toThrow(
+    "thinking.type",
+  );
+});
+
 test.each(["gemini", "anthropic"] as const)(
   "a %s reasoning budget leaves capacity for at least one answer token",
   (provider) => {

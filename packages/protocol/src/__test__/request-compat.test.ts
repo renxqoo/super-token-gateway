@@ -229,13 +229,6 @@ test("symptom: Anthropic thinking parameter fails cross-protocol conversion", ()
     ).reasoningEffort,
   ).toBe("none");
 
-  expect(
-    decodeRequest(
-      { messages: [{ role: "user", content: "hi" }], thinking: { type: "adaptive" } },
-      "messages",
-    ).reasoningEffort,
-  ).toBe("medium");
-
   expect(() =>
     decodeRequest(
       {

@@ -301,11 +301,13 @@ const reasoningProfileSchema = z.discriminatedUnion("kind", [
       kind: z.literal("effort"),
       values: z.array(effortNameSchema).max(32).optional(),
       adaptive: z.boolean().optional(),
+      adaptive_by_default: z.boolean().optional(),
     })
     .strict(),
   z
     .object({
       kind: z.literal("level"),
+      adaptive_by_default: z.boolean().optional(),
       values: z
         .array(z.enum(["minimal", "low", "medium", "high", "xhigh"]))
         .min(1)
@@ -315,6 +317,7 @@ const reasoningProfileSchema = z.discriminatedUnion("kind", [
   z
     .object({
       kind: z.literal("budget"),
+      adaptive_by_default: z.boolean().optional(),
       minimum: z.number().int().min(1).max(2_147_483_647),
       can_disable: z.boolean(),
       budgets: z

@@ -2749,6 +2749,9 @@
                                   },
                                   "adaptive": {
                                     "type": "boolean"
+                                  },
+                                  "adaptive_by_default": {
+                                    "type": "boolean"
                                   }
                                 },
                                 "required": ["kind"],
@@ -2760,6 +2763,9 @@
                                   "kind": {
                                     "type": "string",
                                     "const": "level"
+                                  },
+                                  "adaptive_by_default": {
+                                    "type": "boolean"
                                   },
                                   "values": {
                                     "minItems": 1,
@@ -2780,6 +2786,9 @@
                                   "kind": {
                                     "type": "string",
                                     "const": "budget"
+                                  },
+                                  "adaptive_by_default": {
+                                    "type": "boolean"
                                   },
                                   "minimum": {
                                     "type": "integer",
@@ -4792,6 +4801,9 @@
                                   },
                                   "adaptive": {
                                     "type": "boolean"
+                                  },
+                                  "adaptive_by_default": {
+                                    "type": "boolean"
                                   }
                                 },
                                 "required": ["kind"],
@@ -4803,6 +4815,9 @@
                                   "kind": {
                                     "type": "string",
                                     "const": "level"
+                                  },
+                                  "adaptive_by_default": {
+                                    "type": "boolean"
                                   },
                                   "values": {
                                     "minItems": 1,
@@ -4823,6 +4838,9 @@
                                   "kind": {
                                     "type": "string",
                                     "const": "budget"
+                                  },
+                                  "adaptive_by_default": {
+                                    "type": "boolean"
                                   },
                                   "minimum": {
                                     "type": "integer",
@@ -6020,6 +6038,9 @@
                                             },
                                             "adaptive": {
                                               "type": "boolean"
+                                            },
+                                            "adaptive_by_default": {
+                                              "type": "boolean"
                                             }
                                           },
                                           "required": ["kind"],
@@ -6031,6 +6052,9 @@
                                             "kind": {
                                               "type": "string",
                                               "const": "level"
+                                            },
+                                            "adaptive_by_default": {
+                                              "type": "boolean"
                                             },
                                             "values": {
                                               "minItems": 1,
@@ -6057,6 +6081,9 @@
                                             "kind": {
                                               "type": "string",
                                               "const": "budget"
+                                            },
+                                            "adaptive_by_default": {
+                                              "type": "boolean"
                                             },
                                             "minimum": {
                                               "type": "integer",
@@ -6896,6 +6923,9 @@
                                             },
                                             "adaptive": {
                                               "type": "boolean"
+                                            },
+                                            "adaptive_by_default": {
+                                              "type": "boolean"
                                             }
                                           },
                                           "required": ["kind"],
@@ -6907,6 +6937,9 @@
                                             "kind": {
                                               "type": "string",
                                               "const": "level"
+                                            },
+                                            "adaptive_by_default": {
+                                              "type": "boolean"
                                             },
                                             "values": {
                                               "minItems": 1,
@@ -6933,6 +6966,9 @@
                                             "kind": {
                                               "type": "string",
                                               "const": "budget"
+                                            },
+                                            "adaptive_by_default": {
+                                              "type": "boolean"
                                             },
                                             "minimum": {
                                               "type": "integer",
@@ -9051,6 +9087,9 @@
                                     },
                                     "adaptive": {
                                       "type": "boolean"
+                                    },
+                                    "adaptive_by_default": {
+                                      "type": "boolean"
                                     }
                                   },
                                   "required": ["kind"],
@@ -9062,6 +9101,9 @@
                                     "kind": {
                                       "type": "string",
                                       "const": "level"
+                                    },
+                                    "adaptive_by_default": {
+                                      "type": "boolean"
                                     },
                                     "values": {
                                       "minItems": 1,
@@ -9082,6 +9124,9 @@
                                     "kind": {
                                       "type": "string",
                                       "const": "budget"
+                                    },
+                                    "adaptive_by_default": {
+                                      "type": "boolean"
                                     },
                                     "minimum": {
                                       "type": "integer",
@@ -10054,6 +10099,9 @@
                                   },
                                   "adaptive": {
                                     "type": "boolean"
+                                  },
+                                  "adaptive_by_default": {
+                                    "type": "boolean"
                                   }
                                 },
                                 "required": ["kind"],
@@ -10065,6 +10113,9 @@
                                   "kind": {
                                     "type": "string",
                                     "const": "level"
+                                  },
+                                  "adaptive_by_default": {
+                                    "type": "boolean"
                                   },
                                   "values": {
                                     "minItems": 1,
@@ -10085,6 +10136,9 @@
                                   "kind": {
                                     "type": "string",
                                     "const": "budget"
+                                  },
+                                  "adaptive_by_default": {
+                                    "type": "boolean"
                                   },
                                   "minimum": {
                                     "type": "integer",
@@ -10848,6 +10902,9 @@
                                   },
                                   "adaptive": {
                                     "type": "boolean"
+                                  },
+                                  "adaptive_by_default": {
+                                    "type": "boolean"
                                   }
                                 },
                                 "required": ["kind"],
@@ -10859,6 +10916,9 @@
                                   "kind": {
                                     "type": "string",
                                     "const": "level"
+                                  },
+                                  "adaptive_by_default": {
+                                    "type": "boolean"
                                   },
                                   "values": {
                                     "minItems": 1,
@@ -10879,6 +10939,9 @@
                                   "kind": {
                                     "type": "string",
                                     "const": "budget"
+                                  },
+                                  "adaptive_by_default": {
+                                    "type": "boolean"
                                   },
                                   "minimum": {
                                     "type": "integer",

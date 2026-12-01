@@ -37,6 +37,10 @@ Responses 工具结果跨协议转换时需要可关联的 `call_id` 和 `output
 
 Chat 或 Responses 的推理等级 `none` 转换为 Messages 的 `thinking.type: disabled`。若路由目标模型不支持关闭思考，可在 `upstream.messages.parameter_values` 为 `thinking.type` 声明该模型接受的值。
 
+Messages 的 `thinking.type: "adaptive"` 省略 `output_config.effort` 时，网关不会为跨协议请求补写推理等级。已验证上游默认会进行自适应推理的部署可设置 `reasoning.adaptive_by_default: true`。该设置放在插件的 `model_profiles.<upstream_model>`、渠道的 `adapter_config.model_profile` 或路由的 `adapter_overrides.model_profile` 中，并沿用推理配置的整体覆盖顺序。没有声明时，严格模式拒绝不能保留显式自适应启用语义的候选，兼容模式采用上游默认并将 `thinking.type` 记入 `x-gateway-dropped-fields`。原生 Messages 路由透传显式的 `adaptive`。客户端既未指定思考模式也未指定等级时，网关沿用上游默认。
+
+Messages 的 `thinking.display` 单独控制推理摘要是否可见。`summarized` 请求 Responses 的 `reasoning.summary: "auto"` 或 Gemini 的 `includeThoughts: true`，可独立于等级或预算发送。`omitted` 通过网关的共享 JSON 和 SSE 转换器隐藏上游发回的推理内容，结算使用原始用量。Responses 省略 `reasoning.summary`，已有 Gemini 推理配置时显式发送 `includeThoughts: false`。Chat 可以通过网关隐藏推理内容，显式 `summarized` 需要支持摘要的上游。若渠道支持 Responses，可在 Messages 路由的 `adapter_overrides` 中设置 `path_override: "/v1/responses"` 和 `upstream_protocol: "responses"`。原生 Messages 路由透传该字段。
+
 转发至 Gemini 时，Gemini 3 和 4 的插件模型配置声明 `thinkingLevel`，Gemini 2.5 的配置声明 `thinkingBudget`。预算型模型通过 `reasoning.budgets` 指定可转换的等级，`minimal` 默认取该配置的最低预算。正数预算至少留出一个 token 给回答，适配器改写造成预算占满最终输出上限时拒绝该候选。`none` 可用于 2.5 Flash 和 2.5 Flash-Lite。不支持的型号、等级或关闭思考请求返回 `422/conversion_loss`。反向转换保留 Gemini 的明确等级和零预算，兼容模式会报告省略无法转换的正数预算。Responses 可以通过 `reasoning.summary` 表达 Gemini 的摘要请求。
 
 Chat 转 Responses 时，函数工具的 `strict: true` 和 `strict: false` 随 schema 一并保留。Chat 省略 `strict` 时，转换后写入 `strict: false`，保留 Chat 的默认行为。Responses 转 Chat 时保留显式的布尔值。转换到无法落实严格校验的目标协议时返回 `422/conversion_loss`。

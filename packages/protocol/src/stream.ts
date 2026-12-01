@@ -5,6 +5,7 @@ import { OrderedStreamOutput } from "./stream-ordered-output.ts";
 import { parseProviderJson, copyExact, stringifyExact } from "./json.ts";
 import type { Protocol, Usage, UsageCachePartition, UsageDialect } from "@gateway/kernel";
 import type { SSEEvent } from "./sse.ts";
+import type { ThinkingDisplay } from "./request.ts";
 import {
   finishReason,
   blockedPrompt,
@@ -22,6 +23,7 @@ import {
 import {
   observeChatContent,
   observePlaintext,
+  observeResponsesTextDelta,
   observeToolPlaintext,
   type PlaintextStats,
 } from "./plaintext.ts";
@@ -82,6 +84,7 @@ export class StreamTranslator {
       cachePartition?: UsageCachePartition | undefined;
       reasoningPath?: readonly string[] | undefined;
       eagerInputTools?: ReadonlySet<string> | undefined;
+      thinkingDisplay?: ThinkingDisplay | undefined;
     } = {},
   ) {
     this.maxAggregate = options.maxAggregate ?? 1_048_576;
@@ -203,6 +206,7 @@ export class StreamTranslator {
     const previousOutputChunks = this.observedOutput.chunks;
     let deltas: StreamDelta[] | undefined;
     const pushDelta = (d: StreamDelta) => {
+      if (d.type === "reasoning" && this.options.thinkingDisplay === "omitted") return;
       (deltas ??= []).push(d);
     };
     if (this.source === "chat") {
@@ -298,17 +302,8 @@ export class StreamTranslator {
       const type = text(body.type, event.event);
       const index = Number(body.output_index ?? 0);
       if (type === "response.output_text.delta") {
-        const deltaStr = text(body.delta);
-        if (deltaStr.length > 0) {
-          hasSourceText = true;
-          observePlaintext(
-            this.observedOutput,
-            deltaStr,
-            "text",
-            index,
-            Number(body.content_index ?? 0),
-          );
-        }
+        const deltaStr = observeResponsesTextDelta(this.observedOutput, body, "text", index);
+        hasSourceText = deltaStr.length > 0;
         pushDelta({ type: "text", index, text: deltaStr });
       } else if (
         type === "response.refusal.delta" &&
@@ -318,28 +313,18 @@ export class StreamTranslator {
         if (!sameProtocol)
           throw new GatewayError(502, "conversion_loss", "Unsupported Responses refusal delta");
         hasSourceText = true;
-        observePlaintext(
-          this.observedOutput,
-          body.delta,
-          "refusal",
-          index,
-          Number(body.content_index ?? 0),
-        );
+        observeResponsesTextDelta(this.observedOutput, body, "refusal", index);
       }
       if (
         type === "response.reasoning_summary_text.delta" ||
         type === "response.reasoning_text.delta"
       ) {
-        const deltaStr = text(body.delta);
+        const summary = type === "response.reasoning_summary_text.delta";
+        const kind = summary ? "reasoning_summary" : "reasoning";
+        const deltaStr = observeResponsesTextDelta(this.observedOutput, body, kind, index);
         addsThought = deltaStr.length > 0;
-        observePlaintext(
-          this.observedOutput,
-          deltaStr,
-          type === "response.reasoning_text.delta" ? "reasoning" : "reasoning_summary",
-          index,
-          Number(body.summary_index ?? body.content_index ?? 0),
-        );
-        pushDelta({ type: "reasoning", index, text: deltaStr });
+        if (summary || this.options.thinkingDisplay !== "summarized")
+          pushDelta({ type: "reasoning", index, text: deltaStr });
       }
       if (type === "response.output_item.added") {
         const item = optionalObject(body.item);

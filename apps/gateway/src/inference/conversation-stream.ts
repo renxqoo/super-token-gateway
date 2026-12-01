@@ -84,6 +84,7 @@ export async function relayConversationStream(
           cachePartition: prepared.mergedOverrides.usage_cache_partition,
           reasoningPath: prepared.mergedOverrides.chatReasoningPath,
           eagerInputTools: prepared.eagerInputTools,
+          thinkingDisplay: prepared.thinkingDisplay,
         },
       );
   if (translator && cand.route.adapter_overrides?.tokenizer)

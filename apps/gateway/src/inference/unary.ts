@@ -327,6 +327,7 @@ export async function handleUnaryResponse(
         prepared.usageDialect,
         rawUsage ?? null,
         prepared.mergedOverrides.chatReasoningPath,
+        prepared.thinkingDisplay,
       );
       clientJson = encodeResponse(completion, operation, model.name);
       responseModified = true;

@@ -3,7 +3,7 @@ import { extractUsage } from "./usage.ts";
 import { stringifyExact, parseProviderJson, trackExactChild } from "./json.ts";
 import { finishReason, blockedPrompt, responsesIncompleteFinish } from "./finish.ts";
 import type { Protocol, UsageDialect, Usage } from "@gateway/kernel";
-import type { Part } from "./request.ts";
+import type { Part, ThinkingDisplay } from "./request.ts";
 
 export interface Completion {
   id: string;
@@ -53,6 +53,7 @@ export function decodeResponse(
   kind: UsageDialect,
   usage: Usage | null | undefined = extractUsage(value, kind),
   reasoningPath?: readonly string[],
+  thinkingDisplay?: ThinkingDisplay,
 ): Completion {
   const body = object(value);
   const result: Completion = {
@@ -65,7 +66,7 @@ export function decodeResponse(
     if (typeof value === "string") result.parts.push({ type: "text", text: value });
   };
   const addReasoning = (value: unknown, signature?: unknown) => {
-    if (typeof value === "string" && value.length > 0) {
+    if (thinkingDisplay !== "omitted" && typeof value === "string" && value.length > 0) {
       result.parts.push({
         type: "reasoning",
         text: value,
@@ -112,12 +113,12 @@ export function decodeResponse(
         const item = object(raw);
         if (item.type === "function_call") addCall(item.call_id, item.name, item.arguments);
         else if (item.type === "reasoning") {
+          if (thinkingDisplay === "omitted") continue;
+          const summary = Array.isArray(item.summary) ? item.summary : [];
           const summaryList =
-            Array.isArray(item.summary) && item.summary.length > 0
-              ? item.summary
-              : Array.isArray(item.content)
-                ? item.content
-                : [];
+            summary.length === 0 && thinkingDisplay !== "summarized" && Array.isArray(item.content)
+              ? item.content
+              : summary;
           const texts: string[] = [];
           for (const rawSummary of summaryList) {
             const s = optionalObject(rawSummary);

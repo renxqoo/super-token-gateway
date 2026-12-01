@@ -91,6 +91,7 @@ async function respondToFastBufferedSse(
         cachePartition: prepared.mergedOverrides.usage_cache_partition,
         reasoningPath: prepared.mergedOverrides.chatReasoningPath,
         eagerInputTools: prepared.eagerInputTools,
+        thinkingDisplay: prepared.thinkingDisplay,
       },
     );
     if (cand.route.adapter_overrides?.tokenizer)

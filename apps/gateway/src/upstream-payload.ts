@@ -1,4 +1,4 @@
-import { hasPositivePromptCache } from "@gateway/protocol";
+import { hasPositivePromptCache, type ThinkingDisplay } from "@gateway/protocol";
 import type { Operation, Protocol, Usage, UsageDialect } from "@gateway/kernel";
 import type { DeclarativeProviderConfig, UsageAliasRule } from "@gateway/ledger";
 import { GatewayError } from "@gateway/contracts";
@@ -184,6 +184,7 @@ export type PreparedUpstreamRequest = {
   mergedOverrides: MergedProviderOverrides;
   droppedFields: string[];
   eagerInputTools?: ReadonlySet<string>;
+  thinkingDisplay?: ThinkingDisplay;
 };
 
 export async function encodeMultipartWithModel(

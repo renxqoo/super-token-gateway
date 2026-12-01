@@ -482,7 +482,7 @@ export function planDeclarativeRequest(
     staticEndpoints.set(endpointKey, url);
   }
 
-  const { payload, droppedFields, eagerInputTools } = prepareJsonPayload(
+  const { payload, droppedFields, eagerInputTools, thinkingDisplay } = prepareJsonPayload(
     options,
     plan,
     upstreamProtocol,
@@ -525,6 +525,7 @@ export function planDeclarativeRequest(
     mergedOverrides,
     droppedFields,
     ...(eagerInputTools && { eagerInputTools }),
+    ...(thinkingDisplay && { thinkingDisplay }),
   };
   if (auth.scheme === "none" || auth.scheme === "bearer" || auth.scheme === "header")
     return request;
@@ -626,7 +627,7 @@ export async function prepareUpstreamRequest(
   }
 
   headers.set("content-type", "application/json");
-  const { payload, droppedFields, eagerInputTools } = prepareJsonPayload(
+  const { payload, droppedFields, eagerInputTools, thinkingDisplay } = prepareJsonPayload(
     options,
     plan,
     upstreamProtocol,
@@ -714,6 +715,7 @@ export async function prepareUpstreamRequest(
     mergedOverrides,
     droppedFields,
     ...(eagerInputTools && { eagerInputTools }),
+    ...(thinkingDisplay && { thinkingDisplay }),
   };
 }
 

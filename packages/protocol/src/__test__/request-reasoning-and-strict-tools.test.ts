@@ -43,6 +43,94 @@ test("Gemini thinking levels and summary requests map to Responses", () => {
   );
 });
 
+test.each([
+  ["summarized", true],
+  ["omitted", false],
+] as const)(
+  "symptom: Messages thinking.display=%s is rejected instead of mapping to Gemini",
+  (display, includeThoughts) => {
+    const request = decodeRequest(
+      {
+        ...conversation,
+        thinking: { type: "adaptive", display },
+        output_config: { effort: "low" },
+      },
+      "messages",
+    );
+    expect(
+      encodeRequest(request, "gemini", "gemini", {
+        reasoningProfile: { kind: "level", values: ["low"] },
+      }).generationConfig,
+    ).toMatchObject({ thinkingConfig: { thinkingLevel: "LOW", includeThoughts } });
+    if (display === "summarized") {
+      expect(() => encodeRequest(request, "chat", "gpt")).toThrow(
+        expect.objectContaining({
+          status: 422,
+          code: "conversion_loss",
+          message: expect.stringContaining("thinking.display"),
+        }),
+      );
+    } else {
+      expect(encodeRequest(request, "chat", "gpt").reasoning_effort).toBe("low");
+    }
+  },
+);
+
+test.each([
+  [null, undefined, undefined],
+  ["omitted", undefined, undefined],
+  ["summarized", { summary: "auto" }, { includeThoughts: true }],
+] as const)(
+  "symptom: adaptive Messages injects a reasoning level into Responses or Gemini when display=%s",
+  (display, reasoning, thinkingConfig) => {
+    const request = decodeRequest(
+      { ...conversation, thinking: { type: "adaptive", display } },
+      "messages",
+    );
+    const droppedFields: string[] = [];
+    expect(
+      encodeRequest(request, "responses", "gpt", { mode: "compat", droppedFields }).reasoning,
+    ).toEqual(reasoning);
+    expect(droppedFields).toEqual(["thinking.type"]);
+    expect(encodeRequest(request, "gemini", "gemini", { mode: "compat" }).generationConfig).toEqual(
+      thinkingConfig ? { thinkingConfig } : {},
+    );
+  },
+);
+
+test("symptom: Messages thinking.display is rejected after compat can convert a manual budget", () => {
+  const fields = {
+    ...conversation,
+    thinking: { type: "enabled", budget_tokens: 6000, display: "omitted" },
+  };
+  expect(() => decodeRequest(fields, "messages")).toThrow("thinking.budget_tokens");
+  const request = decodeRequest(fields, "messages", { mode: "compat" });
+  const droppedFields: string[] = [];
+  const payload = encodeRequest(request, "responses", "gpt", { mode: "compat", droppedFields });
+  expect(payload.reasoning).toEqual({ effort: "medium" });
+  expect(droppedFields).toEqual(["thinking.budget_tokens"]);
+});
+
+test.each(["updates", "hidden", false])(
+  "unsupported Messages thinking.display=%j is rejected in compat",
+  (display) => {
+    expect(() =>
+      decodeRequest({ ...conversation, thinking: { type: "adaptive", display } }, "messages", {
+        mode: "compat",
+      }),
+    ).toThrow("thinking.display");
+  },
+);
+
+test("Messages thinking.display is invalid when thinking is disabled", () => {
+  expect(() =>
+    decodeRequest(
+      { ...conversation, thinking: { type: "disabled", display: "omitted" } },
+      "messages",
+    ),
+  ).toThrow("thinking.display");
+});
+
 test("Gemini zero budget maps to none and compat reports dropping an exact positive budget", () => {
   const decode = (thinkingBudget: number) =>
     decodeRequest(

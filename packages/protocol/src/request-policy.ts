@@ -2,6 +2,7 @@ import type { Protocol, ReasoningProfile } from "@gateway/kernel";
 import type { GeminiThinkingConfig } from "./request-reasoning.ts";
 
 export type ConversionMode = "strict" | "compat";
+export type ThinkingDisplay = "summarized" | "omitted";
 
 export const requestFields: Record<Protocol, ReadonlySet<string>> = {
   chat: new Set([
@@ -136,6 +137,8 @@ export interface NormalRequest {
   promptCacheKey?: string | null;
   reasoningEffort?: string;
   reasoningEffortField?: string;
+  adaptiveThinking?: true;
+  thinkingDisplay?: ThinkingDisplay;
   geminiThinking?: GeminiThinkingConfig;
   toolChoice?: "auto" | "none" | "required" | { name: string };
   jsonSchema?: Record<string, unknown>;

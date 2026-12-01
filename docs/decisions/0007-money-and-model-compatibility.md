@@ -14,6 +14,8 @@ Gateway 是技术钱包，启用币种以已配置的对应币种费率为准，
 
 Provider 执行器选择协议和目标型号配置，再调用共享编解码器。OpenAI、Claude 和 Gemini 的内置型号能力归属 Provider 适配层。插件修订可通过 `model_profiles` 为上游型号声明推理映射和按出站协议约束的参数。渠道和路由的 `model_profile` 按优先级覆盖这些配置。模型能力随修订固定。Gemini 和 Vertex 内置修订声明型号与资源名，已有自定义配置通过修订迁移固化原默认语义。普通请求复用同步计划，私有协议和需接管完整客户端请求的插件使用 WASM。新增线协议须覆盖响应、流终态和计量验收。
 
+Messages 显式指定 `adaptive` 时，推理等级仍可交由上游决定。共享跨协议转换在 `reasoning.adaptive_by_default` 已确认目标行为时保留默认推理模式，否则严格模式拒绝候选，兼容模式报告省略 `thinking.type` 后采用上游默认。摘要显示和实际推理用量独立处理。配置位置见[路由与执行](../../routing-and-execution.md#协议与请求策略)。
+
 路由 `request_policy` 的顶层字段约束使用客户端协议。`request_policy.upstream` 可以按出站协议声明目标模型的 `allowed_parameters`、`blocked_parameters`、`parameter_ranges` 和 `parameter_values`，在供应商载荷改写后检查。模型版本、部署与地域用独立路由管理，策略变更审计沿用配置审计。仅按指定字段路径执行检查。空策略保留原生透传，具体型号的兼容性以已验证的路由配置和联调结果为准。
 
 跨协议转换只能处理已声明的字段及嵌套语义，不可表达的 effort、严格模式、缓存控制、未知嵌套字段及非图片媒体返回 422/conversion_loss。原生请求保留符合计量限制的扩展字段。在线推理对客户端请求及适配后载荷校验计量限制。同步准备的候选在预扣前检查适配后载荷，动态适配在发送前按已声明的目标协议检查最终载荷。签名插件使用私有线协议时负责其转发参数的语义。请求多个候选或包含多份旧版 Completions 提示词时返回 `422/billing_ceiling`。Responses 的托管会话、存储条目或模板引用，Gemini 的托管缓存及 Anthropic 的容器续用返回 `422/unmetered_context`。无计量维度的服务端工具返回 `422/unmetered_tool`。同步准备路径在候选预留报价和 PG 预扣前完成转换与策略校验，动态准备路径在派发前校验并释放不兼容候选的预扣或切换备选。故障切换复用本次路由快照。

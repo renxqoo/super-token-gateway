@@ -164,7 +164,7 @@ export async function previewProviderRequest(options: {
     headers.set(k, v);
   }
 
-  const { payload } = prepareProviderPayload({
+  const { payload, thinkingDisplay } = prepareProviderPayload({
     resolved,
     merged,
     operation: options.operation,
@@ -337,6 +337,7 @@ export async function previewProviderRequest(options: {
             resolved.config.usage_dialect,
             usage,
             merged.chatReasoningPath,
+            thinkingDisplay,
           );
           clientBodyOut = encodeResponse(
             completion,
