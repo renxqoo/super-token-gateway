@@ -4,9 +4,14 @@ import { adaptiveOrdering } from "../inference/adaptive-routing.ts";
 import type { HydratedCandidate } from "../proxy-state.ts";
 import { makeSnapshot } from "./proxy-fixture.ts";
 
-test("symptom: adaptive stream ranking treats distinct upstream protocols as equivalent", () => {
+test.each([
+  ["/v1/chat/completions", "/v1/responses"],
+  ["/v1/responses", "/v1/chat/completions"],
+  ["/v1/chat/completions", "/v1/chat/completions"],
+  ["/v1/responses", "/v1/responses"],
+])("adaptive ranking checks the actual streaming protocols (%s and %s)", (first, second) => {
   const snapshot = makeSnapshot(1, [], []);
-  const candidates = ["/v1/chat/completions", "/v1/responses"].map((stream_path, i) => {
+  const candidates = [first, second].map((stream_path, i) => {
     const id = `candidate-${i}`;
     snapshot.plugins.set(id, {
       id,
@@ -89,7 +94,11 @@ test("symptom: adaptive stream ranking treats distinct upstream protocols as equ
     factors: new Map(candidates.map((c) => [c.id, 1])),
     observations: ["applied"],
   });
-  expect(rank(true)).toEqual({ factors: undefined, observations: ["incompatible"] });
+  expect(rank(true)).toEqual(
+    first === second
+      ? { factors: new Map(candidates.map((c) => [c.id, 1])), observations: ["applied"] }
+      : { factors: undefined, observations: ["incompatible"] },
+  );
 });
 
 test("local waits that can overlap arrival do not manufacture a fast or slow latency sample", () => {

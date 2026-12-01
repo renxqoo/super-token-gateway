@@ -9,28 +9,33 @@ import {
   validateAuthCredentials,
 } from "../cloud-auth.ts";
 
-test.each([
-  ["", undefined, null],
-  ["", "2025-01-01-preview", "2025-01-01-preview"],
-  ["?api-version=2025-04-01", "2025-01-01-preview", "2025-04-01"],
-] as const)(
-  "Azure request version comes from the selected URL or plugin (%s, %s)",
-  async (query, version, expected) => {
-    const url = new URL("https://fixture.example.test/invoke" + query);
-    const headers = new Headers();
-    await applyAuthToRequest({
-      auth: { scheme: "azure_key", ...(version ? { default_api_version: version } : {}) },
-      url,
-      headers,
-      secret: "test-key",
-      body: new Uint8Array(),
-      vertexTokens: new VertexTokens(),
-      signal: new AbortController().signal,
-    });
-    expect(url.searchParams.get("api-version")).toBe(expected);
-    expect(headers.get("api-key")).toBe("test-key");
-  },
-);
+test("Azure API version follows URL, credential and plugin precedence for every presence combination", async () => {
+  for (const urlVersion of [undefined, "2025-04-01"]) {
+    for (const credential of [undefined, "2025-03-01"]) {
+      for (const plugin of [undefined, "2025-01-01-preview"]) {
+        const url = new URL("https://fixture.example.test/invoke?region=north");
+        if (urlVersion) url.searchParams.set("api-version", urlVersion);
+        const headers = new Headers();
+        await applyAuthToRequest({
+          auth: { scheme: "azure_key", ...(plugin ? { default_api_version: plugin } : {}) },
+          url,
+          headers,
+          secret: credential
+            ? JSON.stringify({ apiKey: "test-key", apiVersion: credential })
+            : "test-key",
+          body: new Uint8Array(),
+          vertexTokens: new VertexTokens(),
+          signal: new AbortController().signal,
+        });
+        expect(url.searchParams.get("api-version")).toBe(
+          urlVersion ?? credential ?? plugin ?? null,
+        );
+        expect(url.searchParams.get("region")).toBe("north");
+        expect(headers.get("api-key")).toBe("test-key");
+      }
+    }
+  }
+});
 test("Vertex signs service-account assertions and coalesces refresh before token expiry", async () => {
   const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const secret = JSON.stringify({

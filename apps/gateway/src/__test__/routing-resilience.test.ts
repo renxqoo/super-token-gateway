@@ -694,3 +694,17 @@ test("symptom: parseRetryAfterMs treats negative and non-HTTP-date numeric heade
   expect(futureMs).toBeGreaterThan(0);
   expect(futureMs).toBeLessThanOrEqual(16_000);
 });
+
+test("property: supported decimal Retry-After seconds always produce finite milliseconds", () => {
+  for (let exponent = 0; exponent <= 310; exponent++) {
+    const seconds = "1" + "0".repeat(exponent);
+    const delay = parseRetryAfterMs(seconds);
+    if (exponent > 305) {
+      expect(delay, seconds).toBeUndefined();
+    } else {
+      expect(typeof delay, seconds).toBe("number");
+      expect(Number.isFinite(delay), seconds).toBe(true);
+      if (exponent <= 12) expect(delay).toBe(10 ** (exponent + 3));
+    }
+  }
+});

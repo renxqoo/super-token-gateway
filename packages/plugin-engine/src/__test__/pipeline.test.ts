@@ -533,3 +533,84 @@ test("Invalid plugin http_status is clamped to 400 and WeakMap integrity cache r
     rule_code: "plugin_digest_mismatch",
   });
 });
+
+test.each(["HOLD to WASM", "WASM to WASM", "WASM to HOLD"] as const)(
+  "%s passes end-of-stream text through the following transform exactly once",
+  async (order) => {
+    const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+    const wasm: PluginRecord = {
+      id: "wasm",
+      name: "wasm",
+      version: "1",
+      kind: "WASM",
+      capability: "CONTENT",
+      provider_config: null,
+      digest: new Bun.CryptoHasher("sha256").update(bytes).digest("hex"),
+      wasm_bytes: bytes,
+      webhook_config: null,
+      signature: null,
+      signing_key_id: null,
+      manifest: { hooks: ["on_stream_chunk"] },
+      enabled: true,
+    };
+    const finishWasm: PluginRecord = {
+      ...wasm,
+      id: "footer",
+      manifest: { hooks: ["on_stream_end"] },
+    };
+    const hold: PluginRecord = {
+      ...wasm,
+      id: "hold",
+      kind: "WEBHOOK",
+      wasm_bytes: null,
+      webhook_config: {
+        url: "https://review.invalid/finish",
+        stream_mode: "HOLD_UNTIL_APPROVED",
+        max_buffer_bytes: 64,
+      },
+      manifest: { hooks: ["on_stream_end"] },
+    };
+    for (const parts of [["oak"], ["早", "bl", "ue"], ["a".repeat(56), "b"]]) {
+      const plugins =
+        order === "HOLD to WASM"
+          ? [hold, wasm]
+          : order === "WASM to HOLD"
+            ? [finishWasm, hold]
+            : [finishWasm, wasm];
+      const footer = "-end";
+      const engine = new PluginPipelineEngine({
+        wasmExecutor: makeMockWasmExecutor((hook, text) => ({
+          action: "TRANSFORM",
+          text: hook === "on_stream_end" ? text + footer : text.toUpperCase(),
+        })),
+        webhookExecutor: new WebhookPluginExecutor({
+          fetchImpl: async (_url, init) => {
+            const { text } = JSON.parse(String(init.body)) as { text: string };
+            return Response.json(
+              order === "WASM to HOLD"
+                ? { action: "TRANSFORM", text: text.toUpperCase() }
+                : { action: "PASS" },
+            );
+          },
+        }),
+      });
+      const session = engine.createStreamSession(
+        plugins.map((plugin, priority) => ({ plugin_id: plugin.id, priority })),
+        new Map(plugins.map((plugin) => [plugin.id, plugin])),
+        { request_id: "tail", billing_account_id: "account", model: "m", operation: "chat" },
+        () => undefined,
+      );
+      try {
+        let head = "";
+        for (const part of parts) head += (await session.push(part)).emit;
+        const end = await session.finalize();
+        expect(end.blocked).toBe(false);
+        expect(head).toBe(order === "WASM to WASM" ? parts.join("").toUpperCase() : "");
+        const wanted = parts.join("") + (order === "HOLD to WASM" ? "" : footer);
+        expect(head + end.emit).toBe(wanted.toUpperCase());
+      } finally {
+        await session.cancelPending();
+      }
+    }
+  },
+);

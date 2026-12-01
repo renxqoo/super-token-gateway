@@ -411,7 +411,7 @@ export function createInternalApi(deps: InternalApiDeps) {
     const existing = snap?.channels.get(id);
     const providerPluginId = body.provider_plugin_id ?? existing?.provider_plugin_id;
     let resolved = resolveProviderPlugin(kind, providerPluginId, snap);
-    if (!resolved && body.provider_plugin_id) {
+    if (!resolved && body.id && body.source_revision !== undefined && body.provider_plugin_id) {
       const replacement = await deps.catalog.getProviderReplacement(body.provider_plugin_id);
       if (replacement) resolved = resolveProviderPlugin(kind, replacement, snap);
     }

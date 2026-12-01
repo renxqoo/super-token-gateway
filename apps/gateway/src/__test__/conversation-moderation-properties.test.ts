@@ -360,33 +360,30 @@ test("symptom: Chat moderation replays stale token probabilities with approved t
   expect(frames.every((entry) => entry.choices[0].logprobs === undefined)).toBe(true);
 });
 
-test("symptom: Gemini moderation erases signatures on text and empty text parts", async () => {
-  const body = sourceFrames([
-    gemini(
-      [
-        { text: "signed", thoughtSignature: "A1" },
-        { text: "ordinary" },
-        { text: "", thoughtSignature: "A2" },
-      ],
-      "STOP",
-    ),
-  ]);
-  const result = await invokeInference(body, {
-    ...options,
-    ...policy,
-    operation: "gemini",
-    fields: geminiFields,
-    transformStreamContent: (text) => text.toUpperCase(),
-  });
-  expect(result.finalized).toEqual(["SETTLED"]);
-  expect(
-    jsonFrames(result.wire).flatMap((frame) => frame.candidates[0].content?.parts ?? []),
-  ).toEqual([
-    { text: "SIGNED", thoughtSignature: "A1" },
-    { text: "ORDINARY" },
-    { text: "", thoughtSignature: "A2" },
-  ]);
-});
+test.each([0, 1, 2])(
+  "property: Gemini review preserves signed and empty parts in rotation %i",
+  async (offset) => {
+    const original = [
+      { text: "signed", thoughtSignature: "A1" },
+      { text: "ordinary" },
+      { text: "", thoughtSignature: "A2" },
+    ];
+    const parts = [...original.slice(offset), ...original.slice(0, offset)];
+    for (const rewrite of [(text: string) => text, (text: string) => text.toUpperCase()]) {
+      const result = await invokeInference(sourceFrames([gemini(parts, "STOP")]), {
+        ...options,
+        ...policy,
+        operation: "gemini",
+        fields: geminiFields,
+        transformStreamContent: rewrite,
+      });
+      expect(result.finalized).toEqual(["SETTLED"]);
+      expect(
+        jsonFrames(result.wire).flatMap((frame) => frame.candidates[0].content?.parts ?? []),
+      ).toEqual(parts.map((part) => ({ ...part, text: rewrite(part.text) })));
+    }
+  },
+);
 
 test("symptom: many valid Messages text blocks hit a lower limit only when reviewed", async () => {
   const blocks = Array.from({ length: 65 }, (_, index) => textBlock(index, `part${index}`)).flat();

@@ -537,3 +537,78 @@ test("a full window that includes held overlap text is reviewed without waiting 
   ]);
   expect(emit + (await session.finalize()).emit).toBe(source);
 });
+
+test("a later HOLD rewrite leaves the earlier reviewer's own overlap intact", async () => {
+  for (const firstOverlap of [4, 8]) {
+    for (const laterOverlap of [4, 8]) {
+      for (const width of [1, 5, 9]) {
+        const first = streamWebhook("original", {}, "HOLD_UNTIL_APPROVED");
+        const later = streamWebhook("capitalise", {}, "HOLD_UNTIL_APPROVED");
+        Object.assign(first.webhook_config!, { overlap_bytes: firstOverlap, window_chars: 5 });
+        Object.assign(later.webhook_config!, { overlap_bytes: laterOverlap, window_chars: 7 });
+        const { session, reviewed } = reviewHeld([first, later], (path, text) =>
+          path === "/capitalise"
+            ? { action: "TRANSFORM", text: text.toUpperCase() }
+            : { action: "PASS" },
+        );
+        const source = "amber.pearl.cedar.blue";
+        let delivered = "";
+        try {
+          for (let at = 0; at < source.length; at += width) {
+            delivered += (await session.push(source.slice(at, at + width))).emit;
+          }
+          const end = await session.finalize();
+          expect(end.blocked).toBe(false);
+          expect(delivered + end.emit).toBe(source.toUpperCase());
+          const upstream = reviewed
+            .filter(({ path }) => path === "/original")
+            .map(({ text }) => text);
+          expect(upstream.length).toBeGreaterThan(1);
+          for (const text of upstream) expect(source).toContain(text);
+          for (let at = 1; at < source.length; at++) {
+            const neighbours = source.slice(at - 1, at + 1);
+            expect(
+              upstream.some((text) => text.includes(neighbours)),
+              neighbours,
+            ).toBe(true);
+          }
+        } finally {
+          await session.cancelPending();
+        }
+      }
+    }
+  }
+});
+
+test("HOLD text expanded at EOF reaches a later overlapping reviewer across each UTF-8 split", async () => {
+  const marker = "Maple🌿";
+  for (const bytes of [64, 96]) {
+    for (const overlap of [12, 20]) {
+      for (let cut = 1; cut < Buffer.byteLength(marker); cut++) {
+        const first = streamWebhook("expand", { hooks: ["on_stream_end"] }, "HOLD_UNTIL_APPROVED");
+        const second = streamWebhook("read", {}, "HOLD_UNTIL_APPROVED");
+        Object.assign(second.webhook_config!, { max_buffer_bytes: bytes, overlap_bytes: overlap });
+        const expanded = "x".repeat(bytes - cut) + marker + " fallen leaves";
+        const { session, reviewed } = reviewHeld([first, second], (path, text) =>
+          path === "/expand" && text === "ready"
+            ? { action: "TRANSFORM", text: expanded }
+            : { action: "PASS" },
+        );
+        try {
+          expect((await session.push("rea")).emit).toBe("");
+          expect((await session.push("dy")).emit).toBe("");
+          expect(await session.finalize()).toMatchObject({ blocked: false, emit: expanded });
+          const samples = reviewed.filter(({ path }) => path === "/read");
+          expect(samples.length).toBeGreaterThan(1);
+          expect(samples.some(({ text }) => text.includes(marker))).toBe(true);
+          for (const { text } of samples) {
+            expect(text.isWellFormed()).toBe(true);
+            expect(Buffer.byteLength(text)).toBeLessThanOrEqual(bytes);
+          }
+        } finally {
+          await session.cancelPending();
+        }
+      }
+    }
+  }
+});

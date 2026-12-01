@@ -15,6 +15,56 @@ import {
   buildWasiImportWasm,
 } from "./wasm-fixtures.ts";
 
+test.each(["active", "queued", "close"] as const)(
+  "an interrupted %s Wasmtime invocation releases the correct callers and capacity",
+  async (interrupted) => {
+    const executor = createWasmtimeExecutor({
+      poolSize: 1,
+      maxPending: 1,
+      minTimeoutMs: 500,
+      maxTimeoutMs: 2000,
+    });
+    const reply = { action: "TRANSFORM", text: "alpha returned" };
+    const bytes = buildSubstringWasm({ hooks: ["on_request"], needle: "alpha", matchReply: reply });
+    const digest = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+    const invoke = (signal?: AbortSignal) =>
+      executor
+        .invoke(digest, "on_request", new TextEncoder().encode("alpha"), {
+          maxMemoryBytes: 4 * 1024 * 1024,
+          fuelBudget: 1_500_000,
+          ...(signal ? { signal } : {}),
+        })
+        .then((value) => JSON.parse(new TextDecoder().decode(value)) as typeof reply);
+    try {
+      executor.compile(digest, digest, bytes);
+      const controller = new AbortController();
+      const requests = Promise.allSettled([
+        invoke(interrupted === "active" ? controller.signal : undefined),
+        invoke(interrupted === "queued" ? controller.signal : undefined),
+      ]);
+      expect(executor.stats?.()).toMatchObject({ active: 1, queued: 1 });
+      await Promise.resolve();
+      const reason = new Error("caller cancelled");
+      if (interrupted === "close") executor.close?.();
+      else controller.abort(reason);
+      const results = await requests;
+      if (interrupted === "close") {
+        for (const result of results)
+          expect(result).toMatchObject({ status: "rejected", reason: { code: "wasm_queue_full" } });
+        expect(executor.acceptsEgress?.()).toBe(false);
+      } else {
+        const index = interrupted === "active" ? 0 : 1;
+        expect(results[index]).toEqual({ status: "rejected", reason });
+        expect(results[1 - index]).toEqual({ status: "fulfilled", value: reply });
+        expect(await invoke()).toEqual(reply);
+      }
+      expect(executor.stats?.()).toMatchObject({ queued: 0 });
+    } finally {
+      executor.close?.();
+    }
+  },
+);
+
 test("WASM invocations expire while waiting behind a busy worker and reject missing native library", async () => {
   expect(() =>
     createWasmtimeExecutor({ wasmtimeLibraryPath: "/nonexistent/libstg_plugin_wasmtime.so" }),

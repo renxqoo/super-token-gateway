@@ -67,19 +67,25 @@ test("symptom: non-fast chunked unary body read settles within grace window and 
   expect(cappedByAttempt.transportCancelled).toBe(true);
 });
 
-test("symptom: unary hold expires_at covers full effectiveAttemptMs even when unaryClientAbortGraceMs is shorter", async () => {
-  const beforeMs = Date.now();
-  const response = await invokeInference(jsonBody, {
-    configOverrides: {
-      holdTtlMs: 30_000,
-      attemptTimeoutMs: 300_000,
-      unaryClientAbortGraceMs: 60_000,
-    },
-  });
-  expect(response.status).toBe(200);
-  const ttlMs = new Date(response.holdExpiresAt!).getTime() - beforeMs;
-  expect(ttlMs).toBeGreaterThanOrEqual(325_000);
-});
+test.each([
+  [30000, 300000, 60000, 330000],
+  [120000, 6000, 3000, 120000],
+  [30000, 300000, 0, 30000],
+  [30000, 5000, 60000, 35000],
+])(
+  "symptom: unary hold expires_at must cover the effective attempt for base %i, attempt %i, grace %i",
+  async (holdTtlMs, attemptTimeoutMs, unaryClientAbortGraceMs, expectedTtl) => {
+    const before = Date.now();
+    const response = await invokeInference(jsonBody, {
+      configOverrides: { holdTtlMs, attemptTimeoutMs, unaryClientAbortGraceMs },
+    });
+    const after = Date.now();
+    expect(response.status).toBe(200);
+    const expires = new Date(response.holdExpiresAt!).getTime();
+    expect(expires).toBeGreaterThanOrEqual(before + expectedTtl);
+    expect(expires).toBeLessThanOrEqual(after + expectedTtl + 100);
+  },
+);
 
 test("symptom: non-Anthropic route with cache_write_tokens pricing falls back to ceiling reservation", async () => {
   const response = await invokeInference(jsonBody, {

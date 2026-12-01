@@ -94,83 +94,118 @@ test.each([255, 256, 257, 513])(
 );
 
 test("symptom: multiline Bedrock payloads lose fields when forwarded as SSE", () => {
-  const data = '{\n  "type": "image_generation.completed",\n  "count": 9007199254740993\n}';
-  const decoder = getProviderStreamFraming("bedrock_eventstream").createDecoder();
-  const [frame] = decoder.feed(encodeBedrockEventFrame(data));
-  const delivered = new SSEParser().feed(enc.encode(frame!.wire), true);
-  expect(delivered).toMatchObject([{ event: "image_generation.completed", data }]);
+  for (const newline of ["\n", "\r\n"]) {
+    for (const indent of ["", "  ", "\t"]) {
+      const data = [
+        "{",
+        indent + '"type": "image_generation.completed",',
+        indent + '"count": 9007199254740993',
+        "}",
+      ].join(newline);
+      const bytes = encodeBedrockEventFrame(data);
+      for (let cut = 0; cut <= bytes.length; cut++) {
+        const decoder = getProviderStreamFraming("bedrock_eventstream").createDecoder();
+        const frames = [
+          ...decoder.feed(bytes.subarray(0, cut)),
+          ...decoder.feed(bytes.subarray(cut)),
+        ];
+        const delivered = new SSEParser().feed(
+          enc.encode(frames.map((frame) => frame.wire).join("")),
+          true,
+        );
+        expect(delivered, `cut=${cut} indent=${indent.length}`).toMatchObject([
+          { event: "image_generation.completed", data: data.replaceAll("\r\n", "\n") },
+        ]);
+      }
+    }
+  }
 });
 
-test("symptom: streaming multipart requests select the unary endpoint and mismatched frame decoder", async () => {
-  const preset = getBuiltinProvider("bedrock")!;
-  const snapshot = makeSnapshot(1, [], []);
-  snapshot.plugins.set("multipart-provider", {
-    ...preset,
-    id: "multipart-provider",
-    capability: "PROVIDER",
-    kind: "DECLARATIVE",
-    wasm_bytes: null,
-    webhook_config: null,
-    signature: null,
-    signing_key_id: null,
-    manifest: {},
-    enabled: true,
-    provider_config: {
-      ...preset.provider_config,
-      auth: { scheme: "none" },
-      endpoints: {
-        image_edits: { path: "/unary", stream_path: "/stream", stream_query: { format: "binary" } },
+test.each([false, true])(
+  "property: multipart keeps endpoint and framing consistent with stream=%s",
+  async (isStream) => {
+    const preset = getBuiltinProvider("bedrock")!;
+    const snapshot = makeSnapshot(1, [], []);
+    snapshot.plugins.set("multipart-provider", {
+      ...preset,
+      id: "multipart-provider",
+      capability: "PROVIDER",
+      kind: "DECLARATIVE",
+      wasm_bytes: null,
+      webhook_config: null,
+      signature: null,
+      signing_key_id: null,
+      manifest: {},
+      enabled: true,
+      provider_config: {
+        ...preset.provider_config,
+        auth: { scheme: "none" },
+        endpoints: {
+          image_edits: {
+            path: "/unary",
+            stream_path: "/stream",
+            stream_query: { format: "binary" },
+          },
+        },
       },
-    },
-  });
-  const prepared = await prepareUpstreamRequest({
-    snapshot,
-    channel: {
-      id: "multipart-channel",
-      name: "multipart-channel",
-      kind: "custom-provider",
-      account_id: "supplier",
-      provider_plugin_id: "multipart-provider",
-      base_url: "https://provider.invalid",
-      secret_ciphertext: "",
-      adapter_config: {},
-      rpm: 10,
-      concurrency: 1,
-      enabled: true,
-      routing_policy: {},
-      config_revision: 1,
-    },
-    route: {
-      id: "multipart-route",
-      model_name: "image-edit",
-      channel_id: "multipart-channel",
-      upstream_model: "image-edit",
-      operations: ["image_edits"],
-      billing_price_id: "customer-price",
-      cost_version_id: "supplier-price",
-      priority: 1,
-      weight: 1,
-      enabled: true,
-      retry_policy: {},
-      request_policy: {},
-      plugin_pipeline: [],
-      adapter_overrides: {},
-    },
-    operation: "image_edits",
-    clientBody: {},
-    multipartEntries: [["image", new File(["image"], "source.png")]],
-    isStream: true,
-    secret: "",
-    vertexTokens: new VertexTokens(),
-    wasmExecutor: null,
-    signal: new AbortController().signal,
-  });
-  expect(prepared.url.toString()).toBe("https://provider.invalid/stream?format=binary");
-  expect(new Headers(prepared.headers).get("accept")).toBe("application/vnd.amazon.eventstream");
-  const event = { type: "image_edit.completed", b64_json: "QUJD" };
-  const frames = prepared.streamFraming.createDecoder().feed(encodeBedrockEventFrame(event));
-  expect(frames).toMatchObject([{ event: "image_edit.completed", data: JSON.stringify(event) }]);
-});
+    });
+    const prepared = await prepareUpstreamRequest({
+      snapshot,
+      channel: {
+        id: "multipart-channel",
+        name: "multipart-channel",
+        kind: "custom-provider",
+        account_id: "supplier",
+        provider_plugin_id: "multipart-provider",
+        base_url: "https://provider.invalid",
+        secret_ciphertext: "",
+        adapter_config: {},
+        rpm: 10,
+        concurrency: 1,
+        enabled: true,
+        routing_policy: {},
+        config_revision: 1,
+      },
+      route: {
+        id: "multipart-route",
+        model_name: "image-edit",
+        channel_id: "multipart-channel",
+        upstream_model: "image-edit",
+        operations: ["image_edits"],
+        billing_price_id: "customer-price",
+        cost_version_id: "supplier-price",
+        priority: 1,
+        weight: 1,
+        enabled: true,
+        retry_policy: {},
+        request_policy: {},
+        plugin_pipeline: [],
+        adapter_overrides: {},
+      },
+      operation: "image_edits",
+      clientBody: {},
+      multipartEntries: [["image", new File(["image"], "source.png")]],
+      isStream,
+      secret: "",
+      vertexTokens: new VertexTokens(),
+      wasmExecutor: null,
+      signal: new AbortController().signal,
+    });
+    expect(prepared.url.toString()).toBe(
+      isStream ? "https://provider.invalid/stream?format=binary" : "https://provider.invalid/unary",
+    );
+    if (!isStream) {
+      expect(new Headers(prepared.headers).get("accept")).not.toBe(
+        "application/vnd.amazon.eventstream",
+      );
+      return;
+    }
+    expect(new Headers(prepared.headers).get("accept")).toBe("application/vnd.amazon.eventstream");
+    const event = { type: "image_edit.completed", b64_json: "QUJD" };
+    const frames = prepared.streamFraming.createDecoder().feed(encodeBedrockEventFrame(event));
+    expect(frames).toMatchObject([{ event: "image_edit.completed", data: JSON.stringify(event) }]);
+  },
+);
 
 test("Bedrock EventStream settles final message_delta output_tokens over provisional message_start and stops reading upstream on client cancel", async () => {
   const billingAccount = makeBillingAccount(crypto.randomUUID(), 10);

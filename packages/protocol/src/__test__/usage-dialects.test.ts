@@ -56,3 +56,46 @@ test("symptom: a declared nested cache-hit counter leaves all prompt tokens in t
     }),
   ).toEqual({ input_tokens: "40", cached_input_tokens: "60", output_tokens: "9" });
 });
+
+test("foreign cache, reasoning and hosted-tool counters do not change the bill across provider dialects", () => {
+  for (const value of [0, 17, "9007199254740993", "unavailable"]) {
+    const foreign = {
+      cache_creation_input_tokens: value,
+      server_tool_use: { web_search_requests: value },
+      thoughtsTokenCount: value,
+      cache_read_input_tokens: value,
+    };
+    expect(
+      extractUsage({ usage: { prompt_tokens: 7, completion_tokens: 3, ...foreign } }, "openai"),
+    ).toEqual({ input_tokens: "7", output_tokens: "3" });
+    const details = { cached_tokens: value, reasoning_tokens: value };
+    expect(
+      extractUsage(
+        {
+          usage: {
+            input_tokens: 7,
+            output_tokens: 3,
+            prompt_tokens_details: details,
+            output_tokens_details: details,
+            thoughtsTokenCount: value,
+          },
+        },
+        "anthropic",
+      ),
+    ).toEqual({ input_tokens: "7", output_tokens: "3" });
+    expect(
+      extractUsage(
+        {
+          usageMetadata: {
+            promptTokenCount: 7,
+            candidatesTokenCount: 3,
+            output_tokens_details: details,
+            cache_read_input_tokens: value,
+            server_tool_use: foreign.server_tool_use,
+          },
+        },
+        "gemini",
+      ),
+    ).toEqual({ input_tokens: "7", output_tokens: "3" });
+  }
+});

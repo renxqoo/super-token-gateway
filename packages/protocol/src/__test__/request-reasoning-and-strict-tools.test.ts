@@ -135,47 +135,81 @@ test("strict function schema numbers retain their exact values in the wire body"
 test.each(["gemini", "messages", "responses"] as const)(
   "symptom: converted %s output schema rounds exact numerical constraints",
   (target) => {
-    const body = parseClientJson(
-      '{"messages":[{"role":"user","content":"Go"}],"response_format":{"type":"json_schema","json_schema":{"name":"result","schema":{"type":"object","properties":{"n":{"type":"integer","minimum":9007199254740993}}}}}}',
-    ) as Record<string, unknown>;
-    expect(stringifyExact(encodeRequest(decodeRequest(body, "chat"), target, "fixture"))).toContain(
-      '"minimum":9007199254740993',
-    );
+    for (const keyword of ["minimum", "maximum", "multipleOf"]) {
+      for (const literal of [
+        "9007199254740993",
+        "9007199254740997",
+        "12345678901234567890123456789",
+      ]) {
+        const schema = {
+          type: "object",
+          properties: { n: { type: "integer", [keyword]: "REPLACE_INTEGER" } },
+        };
+        const json = JSON.stringify({
+          messages: [{ role: "user", content: "Go" }],
+          response_format: { type: "json_schema", json_schema: { name: "result", schema } },
+        }).replace('"REPLACE_INTEGER"', literal);
+        const body = parseClientJson(json) as Record<string, unknown>;
+        expect(
+          stringifyExact(encodeRequest(decodeRequest(body, "chat"), target, "fixture")),
+        ).toContain(`"${keyword}":${literal}`);
+      }
+    }
   },
 );
 
-test("symptom: Gemini minimal reasoning is rejected before a custom Messages budget can map it", () => {
-  const normalized = decodeRequest(
-    {
-      ...geminiConversation,
-      generationConfig: { thinkingConfig: { thinkingLevel: "MINIMAL" } },
-    },
-    "gemini",
-  );
-  expect(
-    encodeRequest(normalized, "messages", "fixture", {
-      reasoningProfile: { kind: "budget", minimum: 1024, can_disable: false },
-    }).thinking,
-  ).toEqual({ type: "enabled", budget_tokens: 1024 });
-  expect(() => encodeRequest(normalized, "messages", "fixture")).toThrow(loss);
-});
+test.each([127, 1024, 2048])(
+  "Gemini minimal reasoning uses the custom Messages minimum of %i",
+  (minimum) => {
+    const normalized = decodeRequest(
+      {
+        ...geminiConversation,
+        generationConfig: { thinkingConfig: { thinkingLevel: "MINIMAL" } },
+      },
+      "gemini",
+    );
+    expect(
+      encodeRequest(normalized, "messages", "fixture", {
+        reasoningProfile: { kind: "budget", minimum, can_disable: false },
+      }).thinking,
+    ).toEqual({ type: "enabled", budget_tokens: minimum });
+    expect(() => encodeRequest(normalized, "messages", "fixture")).toThrow(loss);
+  },
+);
 
 test.each(["gemini", "messages"] as const)(
-  "symptom: an undeclared high effort gets assigned a fixed reasoning budget on %s",
+  "symptom: undeclared reasoning efforts get assigned fixed budgets on %s",
   (target) => {
-    const request = decodeRequest(
-      { ...conversation, max_completion_tokens: 8192, reasoning_effort: "high" },
-      "chat",
-    );
-    expect(() =>
-      encodeRequest(request, target, "fixture", {
-        reasoningProfile: {
-          kind: "budget",
-          minimum: 128,
-          can_disable: false,
-          budgets: { low: 3072 },
-        },
-      }),
-    ).toThrow(loss);
+    const efforts = ["low", "medium", "high", "xhigh"];
+    const allowance = [257, 513, 1025, 2049];
+    for (let mask = 0; mask < 2 ** efforts.length; mask++) {
+      const budgets: Record<string, number> = {};
+      for (const [i, effort] of efforts.entries())
+        if ((mask & (1 << i)) !== 0) budgets[effort] = allowance[i]!;
+      const reasoningProfile = {
+        kind: "budget",
+        minimum: 128,
+        can_disable: false,
+        budgets,
+      } as const;
+      for (const [i, effort] of efforts.entries()) {
+        const request = decodeRequest(
+          { ...conversation, max_completion_tokens: 8192, reasoning_effort: effort },
+          "chat",
+        );
+        const convert = () => encodeRequest(request, target, "fixture", { reasoningProfile });
+        const label = `${target} / ${effort} / profile ${mask}`;
+        if ((mask & (1 << i)) === 0) expect(convert, label).toThrow(loss);
+        else if (target === "gemini")
+          expect(convert().generationConfig, label).toMatchObject({
+            thinkingConfig: { thinkingBudget: allowance[i] },
+          });
+        else
+          expect(convert().thinking, label).toEqual({
+            type: "enabled",
+            budget_tokens: allowance[i],
+          });
+      }
+    }
   },
 );

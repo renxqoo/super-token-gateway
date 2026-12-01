@@ -87,15 +87,38 @@ test("symptom: invalid UTF-8 in an upstream JSON response returns internal_error
   expect(result.billing).toMatchObject({ hold: { state: "UNKNOWN" }, charge: null });
 });
 
-test("symptom: non-streaming chat returns SSE and settles when upstream ignores the stream flag", async () => {
-  const result = await chatWithUpstream(
-    () => new Response(sse, { headers: { "content-type": "text/event-stream" } }),
-  );
-  expect(result.status).toBe(502);
-  expect(result.contentType).toStartWith("application/json");
-  expect(JSON.parse(result.wire)).toMatchObject({ error: { code: "invalid_upstream" } });
-  expect(result.billing).toMatchObject({ hold: { state: "UNKNOWN" }, charge: null });
-});
+test.each(["¢", "界", "😀"])(
+  "symptom: truncated UTF-8 in an upstream JSON string returns internal_error (%s)",
+  async (value) => {
+    const bytes = new TextEncoder().encode(value);
+    const prefix = Buffer.from('{"choices":[{"message":{"content":"');
+    const suffix = Buffer.from('"}}]}');
+    for (let kept = 1; kept < bytes.length; kept++) {
+      const result = await chatWithUpstream(
+        () =>
+          new Response(Buffer.concat([prefix, bytes.subarray(0, kept), suffix]), {
+            headers: { "content-type": "application/json" },
+          }),
+      );
+      expect(result.status).toBe(502);
+      expect(JSON.parse(result.wire)).toMatchObject({ error: { code: "invalid_upstream_json" } });
+      expect(result.billing).toMatchObject({ hold: { state: "UNKNOWN" }, charge: null });
+    }
+  },
+);
+
+test.each(["text/event-stream", "text/event-stream; charset=UTF-8", "Text/Event-Stream"])(
+  "symptom: non-streaming chat returns SSE and settles when upstream ignores the stream flag (%s)",
+  async (contentType) => {
+    const result = await chatWithUpstream(
+      () => new Response(sse, { headers: { "content-type": contentType } }),
+    );
+    expect(result.status).toBe(502);
+    expect(result.contentType).toStartWith("application/json");
+    expect(JSON.parse(result.wire)).toMatchObject({ error: { code: "invalid_upstream" } });
+    expect(result.billing).toMatchObject({ hold: { state: "UNKNOWN" }, charge: null });
+  },
+);
 
 test("chat closes an unexpected upstream SSE body before it ends", async () => {
   let upstreamCancelled = false;

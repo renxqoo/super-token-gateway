@@ -1,6 +1,11 @@
 import { GatewayError, optionalObject } from "@gateway/contracts";
 import type { Protocol, Usage, UsageCachePartition, UsageDialect } from "@gateway/kernel";
-import { extractUsage, hasPositivePromptCache, readUsageQuantity } from "./usage.ts";
+import {
+  extractStreamUsage,
+  extractUsage,
+  hasPositivePromptCache,
+  readUsageQuantity,
+} from "./usage.ts";
 
 const FINAL_USAGE_FRAME = { finalUsageFrame: true } as const;
 const FINAL_OUTPUT_FRAME = { finalUsageFrame: true, finalOutputUsageFrame: true } as const;
@@ -12,6 +17,7 @@ export class StreamUsage {
   private lastReportedOutput: string | undefined;
   private inlineChatOutputUsage: string | undefined;
   private geminiThoughtUsagePending = false;
+  private pendingFinalCandidates: string | undefined;
   private chatCompletedMask = 0;
   private chatCompletedCount = 0;
   private chatCompleted: Set<number> | undefined;
@@ -51,14 +57,14 @@ export class StreamUsage {
       this.confirmFinalOutput(this.inlineChatOutputUsage, chunks, "inline");
   }
 
-  resetOutput(retainReasoning: boolean): void {
+  resetOutput(addsThought: boolean): void {
     this.outputUsageFinality = undefined;
     this.inlineChatOutputUsage = undefined;
-    const tracksGeminiThought = this.source === "gemini" && this.kind === "gemini";
-    if (tracksGeminiThought && !retainReasoning) this.geminiThoughtUsagePending = true;
+    this.pendingFinalCandidates = undefined;
+    if (this.kind === "gemini" && addsThought) this.geminiThoughtUsagePending = true;
     if (!this.usage) return;
     delete this.usage.output_tokens;
-    if (!tracksGeminiThought) delete this.usage.reasoning_tokens;
+    if (this.kind !== "gemini") delete this.usage.reasoning_tokens;
   }
 
   consume(
@@ -70,7 +76,6 @@ export class StreamUsage {
       outputChunks: number;
       reportChatOutputSample: boolean;
     },
-    nested?: Record<string, unknown>,
   ):
     | {
         finalUsageFrame?: true;
@@ -79,11 +84,13 @@ export class StreamUsage {
         chatOutputSample?: string;
       }
     | undefined {
-    const nestedUsage = nested
-      ? extractUsage(nested, this.kind, this.usage, this.options.cachePartition)
-      : undefined;
-    const reported =
-      nestedUsage ?? extractUsage(body, this.kind, this.usage, this.options.cachePartition);
+    const { payload, usage: reported } = extractStreamUsage(
+      body,
+      this.source,
+      this.kind,
+      this.usage,
+      this.options.cachePartition,
+    );
     if (event.ignoreOutputUsage && reported) {
       delete reported.output_tokens;
       delete reported.reasoning_tokens;
@@ -94,7 +101,6 @@ export class StreamUsage {
       event.terminal ||
       event.messageStopUsage ||
       (this.allChatChoicesFinished && choices?.length === 0);
-    const payload = nestedUsage ? nested! : body;
     const hasFinalUsage = finalUsageFrame || inlineChatUsageFrame;
     const fresh =
       hasFinalUsage || event.reportChatOutputSample
@@ -180,12 +186,27 @@ export class StreamUsage {
     inlineChatFrame = false,
   ): boolean {
     if (!reported) return false;
+    let hasFreshOutput = fresh?.output_tokens !== undefined;
     if (this.kind === "gemini") {
       const raw = optionalObject(payload.usageMetadata);
-      this.observeReportedOutput(readUsageQuantity(raw, "candidatesTokenCount", "output_tokens"));
+      const candidates = readUsageQuantity(raw, "candidatesTokenCount", "output_tokens");
+      this.observeReportedOutput(candidates);
       const thoughtUsage = readUsageQuantity(raw, "thoughtsTokenCount", "reasoning_tokens");
-      if (thoughtUsage !== undefined) this.geminiThoughtUsagePending = false;
-      if (this.geminiThoughtUsagePending) delete reported.output_tokens;
+      if (thoughtUsage !== undefined) {
+        this.geminiThoughtUsagePending = false;
+        if (candidates === undefined && this.pendingFinalCandidates !== undefined) {
+          reported.output_tokens = (
+            BigInt(this.pendingFinalCandidates) + BigInt(thoughtUsage)
+          ).toString();
+          hasFreshOutput = true;
+        }
+        this.pendingFinalCandidates = undefined;
+      }
+      if (this.geminiThoughtUsagePending) {
+        if ((finalUsageFrame || inlineChatFrame) && candidates !== undefined)
+          this.pendingFinalCandidates = candidates;
+        delete reported.output_tokens;
+      }
     } else {
       this.observeReportedOutput(reported.output_tokens);
     }
@@ -195,7 +216,7 @@ export class StreamUsage {
       fresh?.input_tokens !== "0"
     )
       delete reported.input_tokens;
-    const freshOutput = fresh?.output_tokens === undefined ? undefined : reported.output_tokens;
+    const freshOutput = hasFreshOutput ? reported.output_tokens : undefined;
     if (freshOutput !== undefined) {
       if (finalUsageFrame) this.confirmFinalOutput(freshOutput, chunks, "explicit");
       else if (inlineChatFrame) this.inlineChatOutputUsage = freshOutput;

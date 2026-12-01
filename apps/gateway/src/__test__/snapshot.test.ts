@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import type { ConfigSnapshot, PluginRecord } from "@gateway/ledger";
 import { loadConfigFromEnv } from "../config.ts";
 import { SnapshotManager } from "../snapshot.ts";
@@ -211,3 +211,104 @@ test("Request helpers scan Anthropic array system and Gemini systemInstruction",
   );
   expect(JSON.stringify(gemRes.body)).toContain("[REDACTED]");
 });
+
+function snapshotSource(initial: ConfigSnapshot) {
+  const source = { snapshot: initial, readStamp: true, readSnapshot: true };
+  const manager = new SnapshotManager(
+    {
+      getEpoch: async () => source.snapshot.epoch,
+      getEpochStamp: async () => {
+        if (!source.readStamp) throw new Error("catalog unavailable");
+        return { version: source.snapshot.epoch, lineageToken: source.snapshot.lineageToken! };
+      },
+      loadSnapshot: async () => {
+        if (!source.readSnapshot) throw new Error("snapshot unavailable");
+        return source.snapshot;
+      },
+    },
+    "ab".repeat(32),
+    0,
+    {
+      id: "freshness-test",
+      repository: { report: async () => {}, stop: async () => {}, pruneStaleNodes: async () => 0 },
+    },
+  );
+  return { source, manager };
+}
+
+test("successful catalog verification renews the six-second snapshot window across epoch changes and outages", async () => {
+  const { source, manager } = snapshotSource(emptySnapshot(4, "original", ["p1"]));
+  let now = 10_000;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  try {
+    expect(manager.isFresh()).toBe(false);
+    await manager.load();
+    const startingTime = manager.verifiedAtSeconds();
+    for (const [age, fresh] of [
+      [5999, true],
+      [6000, true],
+      [6001, false],
+    ] as const) {
+      now = 10_000 + age;
+      expect(manager.isFresh(), `verified age ${age} ms`).toBe(fresh);
+    }
+    source.readStamp = false;
+    await manager.pollEpoch();
+    expect(manager.isFresh()).toBe(false);
+    expect(manager.verifiedAtSeconds()).toBe(startingTime);
+
+    source.readStamp = true;
+    await manager.pollEpoch();
+    const refreshedTime = manager.verifiedAtSeconds();
+    expect(manager.isFresh()).toBe(true);
+    expect(refreshedTime - startingTime).toBeCloseTo(6.001, 3);
+
+    now += 6001;
+    source.snapshot = emptySnapshot(7, "after-publish", ["p1", "p2"]);
+    source.readSnapshot = false;
+    await manager.pollEpoch();
+    expect(manager.isFresh()).toBe(false);
+    expect(manager.verifiedAtSeconds()).toBe(refreshedTime);
+    expect(manager.get().epoch).toBe(4);
+    source.readSnapshot = true;
+    await manager.pollEpoch();
+    expect(manager.isFresh()).toBe(true);
+    expect(manager.get().epoch).toBe(7);
+    expect(manager.get().revokedPlugins).toEqual(new Set(["p1", "p2"]));
+  } finally {
+    clock.mockRestore();
+    await manager.stop();
+  }
+});
+
+test.each(["load", "pollEpoch"] as const)(
+  "%s latches rollback, same-epoch lineage forks and revocation loss even after a later healthy publication",
+  async (entry) => {
+    const original = emptySnapshot(8, "original", ["p1", "p2"]);
+    const cases = [
+      [emptySnapshot(6, "prior", ["p1", "p2"]), "epoch moved backwards"],
+      [emptySnapshot(8, "fork", ["p1", "p2"]), "epoch lineage diverged"],
+      [emptySnapshot(11, "next", ["p2", "p3"]), "revocation history regressed"],
+    ] as const;
+    for (const [next, error] of cases) {
+      const { source, manager } = snapshotSource(original);
+      try {
+        await manager.load();
+        source.snapshot = next;
+        if (entry === "load") await expect(manager.load()).rejects.toThrow(error);
+        else await manager.pollEpoch();
+        expect(manager.isDiverged(), error).toBe(true);
+        expect(manager.isFresh(), error).toBe(false);
+        source.snapshot = emptySnapshot(15, "restored", ["p1", "p2", "p3"]);
+        await manager.pollEpoch();
+        await expect(manager.load()).rejects.toThrow("epoch lineage diverged");
+        expect(manager.get().epoch).toBe(8);
+        expect(manager.get().lineageToken).toBe("original");
+        expect(manager.get().revokedPlugins).toEqual(new Set(["p1", "p2"]));
+        expect(manager.isFresh()).toBe(false);
+      } finally {
+        await manager.stop();
+      }
+    }
+  },
+);

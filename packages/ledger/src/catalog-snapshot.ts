@@ -17,7 +17,7 @@ import type {
   RouteRecord,
   BillingAccountPricingOverrideRecord,
 } from "./types.ts";
-import { catalogDigest, bumpEpoch } from "./catalog-epoch.ts";
+import { catalogDigest, bumpEpoch, pluginRegistrationDigest } from "./catalog-epoch.ts";
 import { canonical, DomainError } from "@gateway/kernel";
 import {
   plugins,
@@ -124,17 +124,15 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
       const signingKeyId = input.signing_key_id ?? null;
       const digest = wasmBytes
         ? catalogDigest(wasmBytes)
-        : catalogDigest(
-            canonical({
-              name: input.name,
-              version: input.version,
-              capability,
-              kind: input.kind,
-              webhook_config: webhookConfig,
-              provider_config: providerConfig,
-              manifest,
-            }),
-          );
+        : pluginRegistrationDigest({
+            name: input.name,
+            version: input.version,
+            capability,
+            kind: input.kind,
+            webhook_config: webhookConfig,
+            provider_config: providerConfig,
+            manifest,
+          });
       return orm.transaction(async (tx) => {
         const rows = await tx
           .insert(plugins)

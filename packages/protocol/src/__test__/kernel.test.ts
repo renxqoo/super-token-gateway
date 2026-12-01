@@ -131,10 +131,17 @@ describe("bounded SSE parser", () => {
     }
   });
   test("never turns incomplete EOF into a completed event", () => {
-    const parser = new SSEParser();
-    expect(parser.feed(new TextEncoder().encode("data: [DONE]\n"))).toEqual([]);
-    expect(parser.feed(new Uint8Array(), true)).toEqual([]);
-    expect(parser.incomplete).toBe(true);
+    for (const sep of ["\n", "\r", "\r\n"]) {
+      const partial = new TextEncoder().encode(`event: message${sep}data: [DONE]${sep}`);
+      for (let cut = 0; cut <= partial.byteLength; cut++) {
+        const parser = new SSEParser();
+        expect(parser.feed(partial.subarray(0, cut))).toEqual([]);
+        expect(parser.feed(partial.subarray(cut), true)).toEqual([]);
+        expect(parser.incomplete).toBe(true);
+      }
+      const complete = new SSEParser().feed(Buffer.concat([partial, Buffer.from(sep)]), true);
+      expect(complete.map((event) => event.data)).toEqual(["[DONE]"]);
+    }
     expect(() =>
       new SSEParser(16).feed(new TextEncoder().encode(`data: ${"x".repeat(40)}`)),
     ).toThrow();

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Super Token Gateway",
-    "version": "2026120101",
+    "version": "2026120102",
     "description": "Public and internal routes use separate listeners. Inference payloads and success responses depend on the endpoint protocol and provider adapter."
   },
   "paths": {
@@ -2529,7 +2529,7 @@
                               "stream_path": {
                                 "type": "string",
                                 "minLength": 1,
-                                "maxLength": 512
+                                "maxLength": 667
                               }
                             },
                             "required": ["path"],
@@ -4572,7 +4572,7 @@
                               "stream_path": {
                                 "type": "string",
                                 "minLength": 1,
-                                "maxLength": 512
+                                "maxLength": 667
                               }
                             },
                             "required": ["path"],
@@ -5762,7 +5762,7 @@
                                     "stream_path": {
                                       "type": "string",
                                       "minLength": 1,
-                                      "maxLength": 512
+                                      "maxLength": 667
                                     },
                                     "stream_protocol": {
                                       "type": "string",
@@ -8793,7 +8793,7 @@
                             "stream_path": {
                               "type": "string",
                               "minLength": 1,
-                              "maxLength": 512
+                              "maxLength": 667
                             },
                             "stream_protocol": {
                               "type": "string",
@@ -9834,7 +9834,7 @@
                               "stream_path": {
                                 "type": "string",
                                 "minLength": 1,
-                                "maxLength": 512
+                                "maxLength": 667
                               }
                             },
                             "required": ["path"],
@@ -10628,7 +10628,7 @@
                               "stream_path": {
                                 "type": "string",
                                 "minLength": 1,
-                                "maxLength": 512
+                                "maxLength": 667
                               }
                             },
                             "required": ["path"],

@@ -305,6 +305,24 @@ test("symptom: kernel cost calculation accepts mismatched partial cache write pa
     calculateCompiledCostAtoms({ cache_write_tokens: "10", cache_write_1h_tokens: "4" }, compiled),
   ).toBe(12n);
 
+  for (const aggregate of [0n, 1n, 10n, 9007199254740992n]) {
+    for (const detail of [0n, aggregate, aggregate + 1n]) {
+      for (const dimension of ["cache_write_5m_tokens", "cache_write_1h_tokens"] as const) {
+        const received = { cache_write_tokens: String(aggregate), [dimension]: String(detail) };
+        const price = () => calculateCompiledCostAtoms(received, compiled);
+        if (detail > aggregate) expect(price).toThrow("Provider cache write partitions disagree");
+        else expect(price()).toBe(detail * (dimension === "cache_write_5m_tokens" ? 2n : 3n));
+      }
+      const price = () =>
+        calculateCompiledCostAtoms(
+          { output_tokens: String(aggregate), reasoning_tokens: String(detail) },
+          compiled,
+        );
+      if (detail > aggregate) expect(price).toThrow("Reasoning usage exceeds total output");
+      else expect(price()).toBe(aggregate);
+    }
+  }
+
   const badReasoning = { output_tokens: "5", reasoning_tokens: "6" };
   expect(() => calculateCompiledCostAtoms(badReasoning, compiled)).toThrow(
     "Reasoning usage exceeds total output",
@@ -441,8 +459,62 @@ test("symptom: calculateCompiledCostAtoms fast-path loses float64 precision acro
       usage[dim] = "1";
     }
   }
+  for (const size of [17, 18, 19, 20, 21]) {
+    for (const remainder of [1n, 2n, 3n]) {
+      const dims = unitDims.slice(0, size);
+      const scale = 500000000n;
+      const count = 999999n;
+      const variantRates = Object.fromEntries(
+        dims.map((dim, index) => [
+          dim,
+          { numerator: String(index === size - 1 ? 1n : scale), denominator: "1" },
+        ]),
+      );
+      const variantUsage = Object.fromEntries(
+        dims.map((dim, index) => [dim, String(index === size - 1 ? remainder : count)]),
+      );
+      const amount = cost(variantUsage, { currency: "USD", rates: variantRates });
+      expect(amount, `size=${size} remainder=${remainder}`).toBe(
+        String(BigInt(size - 1) * scale * count + remainder),
+      );
+    }
+  }
   const pricing = { currency: "USD", rates };
   const compiled = compilePricing(pricing);
   expect(compiled.allUnitSafe).toBe(false);
   expect(calculateCompiledCostAtoms(usage, compiled)).toBe(9499990500000002n);
+});
+
+test("music reservations at a measured ceiling equal the exact per-millisecond plus request cost", () => {
+  for (const ms of [0n, 1n, 124n, 125n, 126n, 1000n, 9007199254740993n]) {
+    for (const rate of [1n, 8n, 17n]) {
+      const rates = {
+        music_ms: { numerator: String(rate), denominator: "1000" },
+        requests: { numerator: "1", denominator: "3" },
+      };
+      const atoms = BigInt(
+        cost({ music_ms: String(ms), requests: "1" }, { currency: "USD", rates }),
+      );
+      const numerator = 3n * ms * rate + 1000n;
+      expect(atoms * 3000n >= numerator && (atoms - 1n) * 3000n < numerator).toBe(true);
+      expect(
+        quoteReservation(
+          [
+            {
+              provider_id: "music",
+              id: "tariff",
+              currency: "USD",
+              basis: "PROVIDER_USAGE",
+              rates,
+              ceilings: { music_ms: String(ms), requests: "1" },
+            },
+          ],
+          "USD",
+          {},
+          0,
+        ),
+      ).toMatchObject({ amount_atoms: String(atoms), prices: { music: "tariff" } });
+      expect(() => cost({ music_ms: ms + ".5" }, { currency: "USD", rates })).toThrow();
+    }
+  }
 });

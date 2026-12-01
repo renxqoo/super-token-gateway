@@ -306,25 +306,6 @@ test("same idempotency key and body are independent across members while each al
   expect(own.data.items).toHaveLength(1);
   expect(own.data.items[0]).toMatchObject({ member_id: memberA, spent_atoms: atoms(20) });
   const account = `/api/v1/billing-accounts/${enterprise.billing_account_id}`;
-  const otherRequestId = second.headers.get("x-request-id");
-  expect(
-    (
-      await h.clientApi(
-        "GET",
-        `${account}/charges/by-request/${otherRequestId}`,
-        a.user.accessToken,
-      )
-    ).status,
-  ).toBe(404);
-  expect(
-    (
-      await h.clientApi(
-        "GET",
-        `${account}/charges/by-request/${otherRequestId}`,
-        enterprise.owner.accessToken,
-      )
-    ).status,
-  ).toBe(200);
   const memberWallet = await h.clientApi("GET", `${account}/wallet`, a.user.accessToken);
   expect(memberWallet.data).toMatchObject({
     member_available_atoms: atoms(25),
@@ -337,29 +318,39 @@ test("same idempotency key and body are independent across members while each al
       `${account}/charges`,
       accessToken,
     );
-  const ownCharges = await charges(a.user.accessToken);
-  expect(ownCharges).toMatchObject({
-    status: 200,
-    data: {
-      total: 1,
-      items: [expect.objectContaining({ request_id: first.headers.get("x-request-id") })],
-    },
-  });
-  const financialCharges = async (token: string) => {
+  const firstId = first.headers.get("x-request-id")!;
+  const secondId = second.headers.get("x-request-id")!;
+  const checkVisibleCharges = async (
+    token: string,
+    expectedIds: readonly string[],
+    role: string,
+  ) => {
     const result = await charges(token);
-    expect(result.status).toBe(200);
-    expect(result.data.total).toBe(2);
-    expect(result.data.items.map((item) => item.request_id).sort()).toEqual(
-      [first.headers.get("x-request-id")!, otherRequestId!].sort(),
+    expect(result.status, role).toBe(200);
+    expect(result.data.total, role).toBe(expectedIds.length);
+    expect(result.data.items.map((item) => item.request_id).sort(), role).toEqual(
+      [...expectedIds].sort(),
     );
+    for (const id of [firstId, secondId]) {
+      const detail = await h.clientApi("GET", `${account}/charges/by-request/${id}`, token);
+      expect(detail.status, `${role} ${id}`).toBe(expectedIds.includes(id) ? 200 : 404);
+    }
   };
-  await financialCharges(enterprise.owner.accessToken);
+  await checkVisibleCharges(a.user.accessToken, [firstId], "original member");
+  await checkVisibleCharges(enterprise.owner.accessToken, [firstId, secondId], "original owner");
   const membership = `/api/v1/orgs/${enterprise.organization_id}/members/${memberB}`;
-  expect(
-    (await h.clientApi("PATCH", membership, enterprise.owner.accessToken, { role: "FINANCE" }))
-      .status,
-  ).toBe(200);
-  await financialCharges(b.user.accessToken);
+  for (const [role, visible] of [
+    ["FINANCE", [firstId, secondId]],
+    ["ADMIN", [secondId]],
+    ["OWNER", [firstId, secondId]],
+    ["VIEWER", [secondId]],
+    ["DEVELOPER", [secondId]],
+    ["FINANCE", [firstId, secondId]],
+  ] as const) {
+    const changed = await h.clientApi("PATCH", membership, enterprise.owner.accessToken, { role });
+    expect(changed.status, role).toBe(200);
+    await checkVisibleCharges(b.user.accessToken, visible, role);
+  }
   await h.consoleRuntime.pullOutboxOnce();
   const aggregate = await h.clientApi<{ items: { user_id: string }[] }>(
     "GET",

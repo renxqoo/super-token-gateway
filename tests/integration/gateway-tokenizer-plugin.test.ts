@@ -1,3 +1,4 @@
+import { captureProviderChat } from "../fixtures/provider-billing/capture.ts";
 import { expect, test } from "bun:test";
 import { resolveWasmtimeLibraryPath } from "@gateway/plugin-engine";
 import { encodeSSE } from "@gateway/protocol";
@@ -291,3 +292,29 @@ test("a published tokenizer fills missing output once after cancellation and fal
     { wasmLibPath: wasmLibPath!, streamEstimatedSettlement: true },
   );
 });
+
+test.each(["minimax", "deepseek"] as const)(
+  "official %s replay captures the same reasoning and visible sequences across Chat deltas",
+  (provider) => {
+    for (const deltas of [
+      [{ reasoning_content: "先想" }, { content: "再答" }],
+      [{ reasoning_content: "先" }, { reasoning_content: "想", content: "再" }, { content: "答" }],
+      [{ reasoning_content: "先想", content: "再答" }],
+    ]) {
+      const frames = [
+        ...deltas.map((delta) => ({ choices: [{ index: 0, delta }] })),
+        { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+      ];
+      const wire =
+        frames.map((frame) => "data: " + JSON.stringify(frame) + "\n\n").join("") +
+        "data: [DONE]\n\n";
+      const { capture, translator } = captureProviderChat(provider, new TextEncoder().encode(wire));
+      translator.assertComplete();
+      expect(capture.output()).toEqual([
+        { kind: "reasoning", index: 0, part: 0, text: "先想" },
+        { kind: "text", index: 0, part: 0, text: "再答" },
+      ]);
+      expect(capture.chatFinishReasons()).toEqual([{ index: 0, reason: "stop" }]);
+    }
+  },
+);

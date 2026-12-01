@@ -345,3 +345,52 @@ test("symptom: sent tool suffixes keep charging bytes against the next conversio
     expect(emitted.flatMap((event) => event.candidates[0].content.parts).at(-1)).toEqual({ text });
   }
 });
+
+test.each(["before next call", "after both start", "later call first"] as const)(
+  "released output stops consuming conversion capacity when calls finish %s",
+  (completion) => {
+    for (const word of ["ab", "茶", "🌿"]) {
+      const translator = new StreamTranslator("responses", "gemini", "openai", "model", {
+        maxAggregate: 480,
+      });
+      for (let wave = 0; wave < 6; wave++) {
+        const first = 4 * wave;
+        const second = first + 2;
+        const start = (index: number) => {
+          expect(receive(translator, responseCall(index))).toEqual([]);
+          const value = word.repeat(22) + "-" + index;
+          expect(
+            receive(translator, {
+              type: "response.output_text.delta",
+              output_index: index + 1,
+              delta: value,
+            }),
+          ).toEqual([]);
+          return [
+            { functionCall: { id: "call_" + index, name: "tool", args: {} } },
+            { text: value },
+          ];
+        };
+        const close = (index: number) =>
+          receive(translator, responseCallDone(index)).flatMap(
+            (event) => event.candidates[0].content.parts,
+          );
+        const firstOutput = start(first);
+        if (completion === "before next call") {
+          expect(close(first)).toEqual(firstOutput);
+          const secondOutput = start(second);
+          expect(close(second)).toEqual(secondOutput);
+        } else {
+          const secondOutput = start(second);
+          if (completion === "later call first") {
+            expect(close(second)).toEqual([]);
+            expect(close(first)).toEqual([...firstOutput, ...secondOutput]);
+          } else {
+            expect(close(first)).toEqual(firstOutput);
+            expect(close(second)).toEqual(secondOutput);
+          }
+        }
+      }
+    }
+  },
+);

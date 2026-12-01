@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { SSEParser, StreamTranslator, TokenizerOutputCapture } from "@gateway/protocol";
+import { captureProviderChat } from "../../../../tests/fixtures/provider-billing/capture.ts";
 import conversations from "../../../../tests/fixtures/provider-billing/conversations.json";
 import { waitFor } from "../../../../tests/integration/adversarial-billing-fixture.ts";
 import { withBuiltinProviderFixture } from "../../../../tests/integration/gateway-builtin-provider-fixture.ts";
@@ -54,10 +54,7 @@ test.each([
     const raw = await Bun.file(
       new URL(`../../../../tests/fixtures/provider-billing/${provider}.sse`, import.meta.url),
     ).bytes();
-    const translator = new StreamTranslator("chat", "chat", "openai", provider);
-    const capture = new TokenizerOutputCapture("chat");
-    translator.observedOutput.capture = capture;
-    for (const frame of new SSEParser().feed(raw, true)) translator.consume(frame);
+    const { translator, capture } = captureProviderChat(provider, raw);
     translator.assertComplete();
     const outputSequences = capture.output()!;
     const sample = {

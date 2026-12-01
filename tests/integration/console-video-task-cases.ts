@@ -41,6 +41,74 @@ async function submitFundedVideo(name: string, externalRef: string) {
 }
 
 export function registerVideoTaskCases() {
+  test.each([true, false])(
+    "video cancellation and an in-flight refundable poll settle once (cancel first=%s)",
+    async (cancelFirst) => {
+      const { accountId, headers, taskId, upstreamId } = await submitFundedVideo(
+        "Concurrent video",
+        `concurrent-video-${cancelFirst}`,
+      );
+      const task = (await getAsyncTaskFixture(h.gwDb, taskId))!;
+      const url = `${h.gatewayPublicUrl}/v1/videos/${taskId}`;
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const body = { status: "Fail", error_code: 5001 };
+      h.videoStates.set(upstreamId, {
+        body,
+        respond: () =>
+          new Response(
+            new ReadableStream({
+              async start(source) {
+                started.resolve();
+                await release.promise;
+                source.enqueue(new TextEncoder().encode(JSON.stringify(body)));
+                source.close();
+              },
+            }),
+            { headers: { "content-type": "application/json" } },
+          ),
+      });
+      const poll = fetch(url, { headers });
+      const cancel = () => fetch(url + "/cancel", { method: "POST", headers });
+      try {
+        await Promise.race([
+          started.promise,
+          poll.then(() => {
+            throw new Error("Poll ended before reaching the upstream");
+          }),
+        ]);
+        if (cancelFirst) {
+          expect((await cancel()).status).toBe(200);
+        }
+        release.resolve();
+        expect((await poll).status).toBe(200);
+        if (!cancelFirst) expect((await cancel()).status).toBe(200);
+        for (let i = 0; i < 2; i++) {
+          expect(await (await fetch(url, { headers })).json()).toMatchObject({
+            status: cancelFirst ? "CANCELLED" : "FAILED",
+            refund_eligibility: cancelFirst ? "DENIED_USER_CANCELLED" : "AUTO_REFUNDED",
+          });
+        }
+        const current = (await getAsyncTaskFixture(h.gwDb, taskId))!;
+        const refunds = await h.gwDb`SELECT billing_account_id, payload->>'operation_id' AS id
+        FROM public.outbox_events WHERE request_id=${task.request_id} AND kind='billing.refunded'`;
+        expect(refunds).toEqual(
+          cancelFirst ? [] : [{ billing_account_id: accountId, id: current.refund_id }],
+        );
+        const wallet = await h.clientApi(
+          "GET",
+          `/api/v1/billing-accounts/${accountId}/wallet`,
+          customerAccess,
+        );
+        expect(wallet.data.available_atoms).toBe(cancelFirst ? "5000" : "10000");
+      } finally {
+        release.resolve();
+        await poll;
+        h.videoStates.delete(upstreamId);
+      }
+    },
+  );
+
   test("symptom: a failed video task refund write leaves a committed refund without a receipt", async () => {
     const { accountId, headers, taskId, upstreamId } = await submitFundedVideo(
       "Video Refund Write",

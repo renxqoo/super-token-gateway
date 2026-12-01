@@ -322,14 +322,14 @@ export async function setup(
         }),
       }),
     );
-  const speech = () =>
+  const speech = (input = "Read this text") =>
     runtime.fetchPublic(
       new Request("http://gateway.local/v1/audio/speech", {
         method: "POST",
         headers: { authorization: `Bearer ${key.key}`, "content-type": "application/json" },
         body: JSON.stringify({
           model,
-          input: "Read this text",
+          input,
           voice: "alloy",
           stream_format: "sse",
         }),

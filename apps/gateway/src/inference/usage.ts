@@ -7,6 +7,7 @@ import {
   evaluateSnapshotAtoms,
   resolveSnapshotCliffTier,
   hasPricedTokenUsage,
+  hasCompleteSnapshotUsage,
   type Dimension,
   type HostedToolDimension,
   type Operation,
@@ -402,7 +403,19 @@ export function buildModerationUsageFallback(
   ) {
     return null;
   }
-  if (!estimateInput && !estimateOutput) return candidate;
+  if (!estimateInput && !estimateOutput) {
+    if (
+      customerSnapshot?.basis === "PROVIDER_USAGE" &&
+      !hasCompleteSnapshotUsage(customerSnapshot, candidate)
+    )
+      return null;
+    if (
+      supplierSnapshot?.basis === "PROVIDER_USAGE" &&
+      !hasCompleteSnapshotUsage(supplierSnapshot, candidate)
+    )
+      return null;
+    return candidate;
+  }
   const holds: HoldSide[] = [
     {
       basis: customerBasis,

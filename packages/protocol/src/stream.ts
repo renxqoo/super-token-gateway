@@ -74,7 +74,7 @@ export class StreamTranslator {
   constructor(
     readonly source: Protocol,
     readonly target: Protocol,
-    kind: UsageDialect,
+    private readonly kind: UsageDialect,
     readonly model: string,
     private readonly options: {
       maxAggregate?: number;
@@ -114,7 +114,7 @@ export class StreamTranslator {
     if (this.terminal) {
       if (!event.data) return { chunks: [], terminal: true };
       const late = parsedBody ?? object(parseProviderJson(event.data));
-      if (this.source !== "gemini" || !isConversationTrailer(this.source, late)) {
+      if (this.source !== "gemini" || !isConversationTrailer(this.source, late, this.kind)) {
         this.streamFailed = true;
         throw new GatewayError(
           502,
@@ -168,9 +168,6 @@ export class StreamTranslator {
     const responsesTerminal =
       this.source === "responses" &&
       (rawType === "response.completed" || rawType === "response.incomplete");
-    const hasNestedMessage =
-      body.message !== null && typeof body.message === "object" && !Array.isArray(body.message);
-    const nested = hasNestedMessage ? (body.message as Record<string, unknown>) : undefined;
     if (body.error || event.event === "error") this.failProviderStream();
     if (body.type === "error" || body.type === "response.failed") this.failProviderStream();
     if (this.source === "gemini" && Array.isArray(body.candidates))
@@ -201,7 +198,7 @@ export class StreamTranslator {
     let hasSourceText = false;
     let hasChatTool = false;
     let addsOutput = false;
-    let addsGeminiThought = false;
+    let addsThought = false;
     const previousOutputChunks = this.observedOutput.chunks;
     let deltas: StreamDelta[] | undefined;
     const pushDelta = (d: StreamDelta) => {
@@ -228,6 +225,7 @@ export class StreamTranslator {
           if (trackSourceContent && !hasChatTool) hasChatTool = hasChatToolDelta(d);
           reasoningDelta = readChatReasoning(d, this.options.reasoningPath, !sameProtocol);
           if (reasoningDelta) {
+            addsThought = true;
             observePlaintext(this.observedOutput, reasoningDelta, "reasoning", index);
           }
           if (observeChatContent(this.observedOutput, d.content, index)) hasSourceText = true;
@@ -332,6 +330,7 @@ export class StreamTranslator {
         type === "response.reasoning_text.delta"
       ) {
         const deltaStr = text(body.delta);
+        addsThought = deltaStr.length > 0;
         observePlaintext(
           this.observedOutput,
           deltaStr,
@@ -397,6 +396,7 @@ export class StreamTranslator {
           typeof block.thinking === "string" &&
           block.thinking.length > 0
         ) {
+          addsThought = true;
           observePlaintext(this.observedOutput, block.thinking, "reasoning", index);
           pushDelta({ type: "reasoning", index, text: block.thinking });
         } else if (block.type !== "text" && block.type !== "thinking") {
@@ -416,6 +416,7 @@ export class StreamTranslator {
           pushDelta({ type: "text", index, text: dt });
         } else if (delta.type === "thinking_delta") {
           const dt = text(delta.thinking);
+          addsThought = dt.length > 0;
           observePlaintext(this.observedOutput, dt, "reasoning", index);
           pushDelta({ type: "reasoning", index, text: dt });
         } else if (delta.type === "signature_delta") {
@@ -451,7 +452,7 @@ export class StreamTranslator {
             if (typeof part.text !== "string" || part.text.length > 0) addsOutput = true;
             if (part.thought === true && typeof part.text === "string") {
               if (part.text.length > 0) {
-                addsGeminiThought = true;
+                addsThought = true;
                 observePlaintext(
                   this.observedOutput,
                   part.text,
@@ -517,20 +518,15 @@ export class StreamTranslator {
     const ignoreOutputUsage = this.source === "messages" && rawType === "message_start";
     const replaceOutputUsage =
       addsOutput || this.observedOutput.chunks !== previousOutputChunks || responsesTerminal;
-    if (replaceOutputUsage)
-      this.metering.resetOutput(this.source === "gemini" && !addsGeminiThought);
-    const metering = this.metering.consume(
-      body,
-      {
-        terminal: terminalNow,
-        messageStopUsage:
-          this.source === "messages" && rawType === "message_delta" && this.holdTerminal,
-        ignoreOutputUsage,
-        outputChunks: this.observedOutput.chunks,
-        reportChatOutputSample,
-      },
-      nested,
-    );
+    if (replaceOutputUsage) this.metering.resetOutput(addsThought);
+    const metering = this.metering.consume(body, {
+      terminal: terminalNow,
+      messageStopUsage:
+        this.source === "messages" && rawType === "message_delta" && this.holdTerminal,
+      ignoreOutputUsage,
+      outputChunks: this.observedOutput.chunks,
+      reportChatOutputSample,
+    });
     let hasTargetText = false;
     if (sameProtocol) {
       let modified = Boolean(this.publicId && this.source === "responses");
@@ -538,7 +534,8 @@ export class StreamTranslator {
         body.model = this.model;
         modified = true;
       }
-      if (nested && typeof nested.model === "string" && nested.model !== this.model) {
+      const nested = optionalObject(body.message);
+      if (typeof nested.model === "string" && nested.model !== this.model) {
         body.message = copyExact(nested, { ...nested, model: this.model });
         modified = true;
       }

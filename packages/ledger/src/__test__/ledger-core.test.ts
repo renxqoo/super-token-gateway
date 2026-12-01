@@ -53,54 +53,64 @@ test("adaptive MicroBatchQueue flushes immediately when idle and batches concurr
   await queue.drain();
 });
 
-test("symptom: separate arrivals in a sustained burst each open a durable batch", async () => {
-  const batches: number[][] = [];
-  const queue = new MicroBatchQueue<number, number>(
-    async (items) => {
-      batches.push(items);
-      return items;
-    },
-    64,
-    250,
-    1,
-    "collect-bursts",
-  );
-  expect(await queue.enqueue(1)).toBe(1);
-  await Promise.resolve();
-  const second = queue.enqueue(2);
-  await Bun.sleep(5);
-  const third = queue.enqueue(3);
-  expect(await Promise.all([second, third])).toEqual([2, 3]);
-  expect(batches).toEqual([[1], [2, 3]]);
-  await queue.drain();
-});
+test.each([2, 3, 5])(
+  "property: separate arrivals in a sustained burst share a durable batch of %i",
+  async (size) => {
+    const batches: number[][] = [];
+    const queue = new MicroBatchQueue<number, number>(
+      async (items) => {
+        batches.push(items);
+        return items;
+      },
+      size,
+      60000,
+      1,
+      "collect-bursts",
+    );
+    expect(await queue.enqueue(1)).toBe(1);
+    await Promise.resolve();
+    const ids = Array.from({ length: size }, (_, i) => i + 2);
+    const results: Promise<number>[] = [];
+    for (const id of ids) {
+      results.push(queue.enqueue(id));
+      await Promise.resolve();
+      if (results.length < size) expect(batches).toEqual([[1]]);
+    }
+    expect(await Promise.all(results)).toEqual(ids);
+    expect(batches).toEqual([[1], ids]);
+    await queue.drain();
+  },
+);
 
-test("symptom: an idle request waits behind the prior batch's timer", async () => {
-  const batches: number[][] = [];
-  const first = Promise.withResolvers<void>();
-  const queue = new MicroBatchQueue<number, number>(
-    async (items) => {
-      batches.push(items);
-      if (items.includes(1)) await first.promise;
-      return items;
-    },
-    64,
-    250,
-    2,
-  );
-  const a = queue.enqueue(1);
-  await Bun.sleep(0);
-  const b = queue.enqueue(2);
-  first.resolve();
-  await Promise.all([a, b]);
-  await Promise.resolve();
-  const c = queue.enqueue(3);
-  await Bun.sleep(5);
-  const flushed = batches.slice();
-  await queue.drain();
-  expect(await c).toBe(3);
-  expect(flushed).toEqual([[1], [2], [3]]);
-});
+test.each([2, 3, 5])(
+  "property: idle work after an in-flight commit with concurrency %i skips the former batch timer",
+  async (concurrency) => {
+    const batches: number[][] = [];
+    const first = Promise.withResolvers<void>();
+    const queue = new MicroBatchQueue<number, number>(
+      async (items) => {
+        batches.push(items);
+        if (items.includes(1)) await first.promise;
+        return items;
+      },
+      64,
+      60000,
+      concurrency,
+    );
+    const a = queue.enqueue(1);
+    await Promise.resolve();
+    const b = queue.enqueue(2);
+    first.resolve();
+    await Promise.all([a, b]);
+    await Promise.resolve();
+    const c = queue.enqueue(3);
+    await Promise.resolve();
+    const flushed = batches.slice();
+    await queue.drain();
+    expect(await c).toBe(3);
+    expect(flushed).toEqual([[1], [2], [3]]);
+  },
+);
 
 test("calculateCompiledCostAtoms prices safe, large, fractional, and duration usage exactly", () => {
   const pricingInt: Pricing = {
@@ -246,6 +256,40 @@ test("symptom: settlement charges only the input when supplier-priced output evi
     supplier_currency: "USD",
     usage: { input_tokens: "3" },
   } satisfies CommitTerminalInput;
+  for (const input of [0n, 1n, 101n]) {
+    for (const output of [0n, 2n, 503n]) {
+      for (const swap of [false, true]) {
+        const priced = swap
+          ? {
+              ...item,
+              billing_pricing: item.supplier_pricing,
+              supplier_pricing: item.billing_pricing,
+            }
+          : item;
+        const both = { input_tokens: String(input), output_tokens: String(output) };
+        const customer = swap ? output * 4n : input * 2n;
+        const supplier = swap ? input * 2n : output * 4n;
+        expect(priceSettlement({ ...priced, usage: both })).toEqual({
+          customerAtoms: customer,
+          supplierAtoms: supplier,
+        });
+        for (const side of ["billing", "supplier"] as const) {
+          const usage = { ...both };
+          const missing = (side === "billing") === swap ? "output_tokens" : "input_tokens";
+          const partial: Usage = usage;
+          delete partial[missing];
+          expect(() => priceSettlement({ ...priced, usage: partial })).toThrow(
+            "Upstream omitted token usage required by pricing",
+          );
+          if (side === "supplier") {
+            expect(
+              priceSettlement({ ...priced, usage: partial, supplier_cost_atoms_override: "19" }),
+            ).toEqual({ customerAtoms: customer, supplierAtoms: 19n });
+          }
+        }
+      }
+    }
+  }
   expect(() => priceSettlement(item)).toThrow("Upstream omitted token usage required by pricing");
   expect(priceSettlement({ ...item, usage: { input_tokens: "3", output_tokens: "0" } })).toEqual({
     customerAtoms: 6n,
@@ -406,3 +450,39 @@ test("2-lane sharding partitions 16 cells evenly and walletAdmissionError accoun
     message: "Wallet has a negative settled balance",
   });
 });
+
+test.each([2, 3, 7])(
+  "property: a busy ledger queue returns exactly one ordered result per item in batches of at most %i",
+  async (capacity) => {
+    for (const mode of ["immediate", "collect-bursts"] as const) {
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const batches: number[][] = [];
+      const queue = new MicroBatchQueue<number, string>(
+        async (items) => {
+          batches.push(items);
+          if (items.includes(0)) {
+            started.resolve();
+            await release.promise;
+          }
+          return items.map((n) => "receipt-" + n);
+        },
+        capacity,
+        60_000,
+        1,
+        mode,
+      );
+      const first = queue.enqueue(0);
+      await started.promise;
+      const ids = Array.from({ length: 2 * capacity + 1 }, (_, n) => n + 1);
+      const requests = ids.map((id) => queue.enqueue(id));
+      release.resolve();
+      await queue.drain();
+      const receipts: string[] = await Promise.all([first, ...requests]);
+      expect(receipts).toEqual([0, ...ids].map((n) => "receipt-" + n));
+      expect(batches[0]).toEqual([0]);
+      expect(batches.slice(1).map((batch) => batch.length)).toEqual([capacity, capacity, 1]);
+      expect(batches.flat()).toEqual([0, ...ids]);
+    }
+  },
+);

@@ -1,6 +1,6 @@
 import { GatewayError, optionalObject } from "@gateway/contracts";
 import type { Operation, Usage, UsageDialect } from "@gateway/kernel";
-import { extractUsage } from "@gateway/protocol";
+import { extractStreamUsage } from "@gateway/protocol";
 import type { SSEEvent } from "@gateway/protocol";
 import { getAtPath, matchesMediaStreamTerminal, mergeUsageWithAliases } from "./executor.ts";
 import type { MergedProviderOverrides } from "./request.ts";
@@ -69,10 +69,9 @@ export function createProviderMediaStream(
           operation === "messages" &&
           (body.type === "message_start" || event.event === "message_start");
         if (usageDialect !== "custom") {
-          const nested = messageStart
-            ? extractUsage(body.message, usageDialect, usage, usage_cache_partition)
-            : undefined;
-          usage = nested ?? extractUsage(body, usageDialect, usage, usage_cache_partition) ?? usage;
+          usage =
+            extractStreamUsage(body, operation, usageDialect, usage, usage_cache_partition).usage ??
+            usage;
         }
         usage = mergeUsageWithAliases(usage, body, overrides.usage_aliases);
         if (messageStart && usage) {

@@ -38,7 +38,7 @@ export type ReplayConversation = {
 };
 
 type RecordValue = Record<string, unknown>;
-type TextPart = { kind: "text" | "thought"; value: string };
+type TextPart = { kind: "text" | "thought"; value: string; signature?: string };
 type ToolCall = { callId: string; name: string; arguments: string };
 type WirePart = TextPart | (ReplayTool & ToolCall);
 
@@ -182,16 +182,22 @@ function responsesParts(events: RecordValue[]): ObservedPart[] {
 
 function anthropicReplayParts(events: RecordValue[]): ObservedPart[] {
   if (events.at(-1)?.type !== "message_stop") throw new Error("Messages replay did not complete");
-  const active = new Map<unknown, { block: RecordValue; value: string }>();
+  const active = new Map<unknown, { block: RecordValue; value: string; signature: string }>();
   const parts: ObservedPart[] = [];
   for (const event of events) {
     if (event.type === "content_block_start") {
-      active.set(event.index, { block: event.content_block as RecordValue, value: "" });
+      const block = event.content_block as RecordValue;
+      active.set(event.index, {
+        block,
+        value: "",
+        signature: typeof block.signature === "string" ? block.signature : "",
+      });
     } else if (event.type === "content_block_delta") {
       const current = active.get(event.index);
       if (!current) throw new Error("Messages replay received a delta without an open block");
       const delta = event.delta as RecordValue;
-      current.value += String(delta.text ?? delta.thinking ?? delta.partial_json ?? "");
+      if (delta.type === "signature_delta") current.signature += String(delta.signature);
+      else current.value += String(delta.text ?? delta.thinking ?? delta.partial_json ?? "");
     } else if (event.type === "content_block_stop") {
       const current = active.get(event.index);
       if (!current) throw new Error("Messages replay closed an unknown block");
@@ -204,8 +210,10 @@ function anthropicReplayParts(events: RecordValue[]): ObservedPart[] {
           name: String(block.name),
           arguments: value,
         });
+      } else if (block.type === "thinking") {
+        parts.push({ kind: "thought", value, signature: current.signature });
       } else {
-        parts.push({ kind: block.type === "thinking" ? "thought" : "text", value });
+        parts.push({ kind: "text", value });
       }
     }
   }
@@ -359,7 +367,7 @@ function messagesPart(part: WirePart): RecordValue {
     };
   }
   return part.kind === "thought"
-    ? { type: "thinking", thinking: part.value, signature: "fixture-signature" }
+    ? { type: "thinking", thinking: part.value, signature: part.signature }
     : { type: "text", text: part.value };
 }
 
@@ -414,11 +422,16 @@ function messageEvents(
       events.push({ type: "content_block_delta", index, delta: { type, [field]: delta } });
     }
     if (part.kind === "thought") {
-      events.push({
-        type: "content_block_delta",
-        index,
-        delta: { type: "signature_delta", signature: "fixture-signature" },
-      });
+      if (!part.signature) throw new Error("Missing upstream thinking signature");
+      const cut = (round + index) % part.signature.length;
+      for (const signature of [part.signature.slice(0, cut), part.signature.slice(cut)]) {
+        if (signature)
+          events.push({
+            type: "content_block_delta",
+            index,
+            delta: { type: "signature_delta", signature },
+          });
+      }
     }
     events.push({ type: "content_block_stop", index });
   }

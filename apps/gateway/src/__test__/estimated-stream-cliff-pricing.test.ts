@@ -100,30 +100,60 @@ test("symptom: interrupted and moderated streams miss affordable usage above a p
   }
 });
 
-test("symptom: a missing cache-write cliff driver throws instead of deferring stream settlement", () => {
-  const observedUsage = { input_tokens: "1", cache_write_tokens: "4" };
-  const options = {
-    customerPrice,
-    supplierPrice,
-    customerPricing,
-    supplierPricing,
-    customerSnapshot: cliffSnapshot(customerPrice, "cache_write_5m_tokens", 4),
-    heldCustomerAtoms: 200n,
-    heldSupplierAtoms: 1000n,
-    preparedBody: "{}",
-    outputStats: { asciiChars: 400, nonAsciiChars: 0, chunks: 1 },
-  };
-  expect(
-    buildEstimatedStreamUsage({
-      ...options,
-      operation: "messages",
-      observedUsage,
-      inputChars: undefined,
-      streamCompleted: false,
-    }),
-  ).toBeNull();
-  expect(buildModerationUsageFallback(observedUsage, 2, 400, options)).toBeNull();
-});
+test.each([1, 3, 4, 5, 51])(
+  "property: an ambiguous cache write total of %i cannot price a missing TTL driver",
+  (aggregate) => {
+    const observedUsage = { input_tokens: "1", cache_write_tokens: String(aggregate) };
+    const options = {
+      customerPrice,
+      supplierPrice,
+      customerPricing,
+      supplierPricing,
+      customerSnapshot: cliffSnapshot(customerPrice, "cache_write_5m_tokens", 4),
+      heldCustomerAtoms: 200n,
+      heldSupplierAtoms: 1000n,
+      preparedBody: "{}",
+      outputStats: { asciiChars: 400, nonAsciiChars: 0, chunks: 1 },
+    };
+    expect(
+      buildEstimatedStreamUsage({
+        ...options,
+        operation: "messages",
+        observedUsage,
+        inputChars: undefined,
+        streamCompleted: false,
+      }),
+    ).toBeNull();
+    expect(buildModerationUsageFallback(observedUsage, 2, 400, options)).toBeNull();
+  },
+);
+
+test.each(["CUSTOMER", "SUPPLIER"] as const)(
+  "exact moderation usage requires every %s cliff driver even when both token totals are observed",
+  (side) => {
+    const card = side === "SUPPLIER" ? supplierPrice : customerPrice;
+    const snapshot = cliffSnapshot(card, "cache_write_5m_tokens", 4);
+    snapshot.side = side;
+    snapshot.effective_card.side = side;
+    const options = {
+      customerPrice,
+      supplierPrice,
+      customerPricing,
+      supplierPricing,
+      ...(side === "CUSTOMER" ? { customerSnapshot: snapshot } : { supplierSnapshot: snapshot }),
+      heldCustomerAtoms: 0n,
+      heldSupplierAtoms: 0n,
+      preparedBody: "{}",
+      outputStats: { asciiChars: 12, nonAsciiChars: 0, chunks: 1 },
+    };
+    for (const output of ["0", "3", "17"]) {
+      const observed = { input_tokens: "1", output_tokens: output, cache_write_tokens: "4" };
+      expect(buildModerationUsageFallback(observed, 2, 12, options)).toBeNull();
+      const disambiguated = { ...observed, cache_write_5m_tokens: "4" };
+      expect(buildModerationUsageFallback(disambiguated, 2, 12, options)).toEqual(disambiguated);
+    }
+  },
+);
 
 test("symptom: estimated prompt total counted the observed cache partition twice", () => {
   for (const cacheRead of [0, 1, 40, 100]) {

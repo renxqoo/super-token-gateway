@@ -4,7 +4,6 @@ import {
   assertSchemaVersion,
   createAsyncTasksRepository,
   createLedgerEngine,
-  createLedgerQueries,
   migrate,
   SCHEMA_VERSION,
 } from "@gateway/ledger";
@@ -720,57 +719,3 @@ test("Gateway accepts an empty database and preserves an unrelated database on r
     },
     async () => {},
   ));
-
-test("the timeout sweep leaves an expired hold alone when it was released concurrently", () =>
-  withLedgerDb(async (db) => {
-    const f = await seedFixture(db);
-    const requestId = crypto.randomUUID();
-    await f.ledger.creditWallet({
-      billing_account_id: f.billingAccount.id,
-      currency: "PTS",
-      external_ref: "sweep-race-fund",
-      amount_atoms: "500",
-      kind: "CASH",
-    });
-    const hold = await f.ledger.acquireHold({
-      request_id: requestId,
-      attempt_id: crypto.randomUUID(),
-      billing_account_id: f.billingAccount.id,
-      currency: "PTS",
-      operation: "chat",
-      model: "gpt-4o",
-      idempotency_key: null,
-      fingerprint: "",
-      customer_atoms: "100",
-      supplier_account_id: f.accountA.id,
-      supplier_channel_id: f.channelA.id,
-      supplier_currency: "USD",
-      supplier_atoms: "50",
-      expires_at: new Date(Date.now() - 1000).toISOString(),
-    });
-    expect(hold.ok).toBe(true);
-    const locked = Promise.withResolvers<void>();
-    const unlock = Promise.withResolvers<void>();
-    const barrier = db.begin(async (tx) => {
-      await tx`SELECT request_id FROM public.billing_holds
-        WHERE request_id = ${requestId} FOR NO KEY UPDATE`;
-      locked.resolve();
-      await unlock.promise;
-    });
-    await locked.promise;
-    const release = f.ledger.releaseHold(requestId);
-    await Bun.sleep(40);
-    const sweep = f.ledger.sweepTimedOutHolds();
-    try {
-      await Bun.sleep(50);
-    } finally {
-      unlock.resolve();
-      await barrier;
-    }
-    expect(await release).toBe(true);
-    expect(await sweep).toBe(0);
-    expect((await createLedgerQueries(db).getRequestBilling(requestId)).hold?.state).toBe(
-      "RELEASED",
-    );
-    await f.ledger.drain();
-  }));

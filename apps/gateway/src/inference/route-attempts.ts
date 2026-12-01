@@ -5,7 +5,7 @@ import { UpstreamPreDispatchError } from "@gateway/runtime";
 import type { EffectiveCustomerPrice } from "../pricing.ts";
 import { fastUuid } from "../proxy-state.ts";
 import type { HydratedCandidate } from "../proxy-state.ts";
-import type { PreparedUpstreamRequest } from "../upstream-payload.ts";
+import type { UpstreamRequestPlan } from "../upstream.ts";
 import type { InferenceRequest } from "./types.ts";
 import { createRouteInput, createRouteOutputAdmission } from "./policy.ts";
 import type { RouteInput } from "./policy.ts";
@@ -65,7 +65,7 @@ export async function routeInference(
           index: number;
           attemptId: string;
           input: RouteInput;
-          prepared: PreparedUpstreamRequest | null;
+          prepared: UpstreamRequestPlan | null;
           customer: EffectiveCustomerPrice;
         }
       | undefined;
@@ -97,7 +97,7 @@ export async function routeInference(
         return await rejectOutputPolicy(unavailablePolicy);
       }
       let customer: EffectiveCustomerPrice;
-      let prepared: PreparedUpstreamRequest | null;
+      let prepared: UpstreamRequestPlan | null;
       let quote: ReturnType<InferenceAccounting["quote"]>;
       try {
         customer = accounting.customerPrice(cand, preparedInput.body);
@@ -272,7 +272,7 @@ export async function routeInference(
       const { body: attemptBody, measurement: inputMeasurement, pluginSignal } = attemptInput;
       pluginSignal.throwIfAborted();
       let candBilling: EffectiveCustomerPrice;
-      let preparedAttempt: PreparedUpstreamRequest | null;
+      let preparedAttempt: UpstreamRequestPlan | null;
       try {
         candBilling = firstAttempt?.customer ?? accounting.customerPrice(cand, attemptBody);
         const effectiveCustomerPrice = candBilling.customerSnapshot

@@ -1,7 +1,7 @@
 import { writeLocalInternalAuth } from "./local-internal-auth.ts";
 import { spawn } from "node:child_process";
 import { openSync, closeSync } from "node:fs";
-import { cp, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { Agent } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -12,6 +12,7 @@ import {
   benchmarkIngressEnvironment,
   buildPostRequest,
   collectProvenance,
+  stageBenchmarkDistribution,
   createFastHttp1BenchClient,
   diffCheckpointerStats,
   postJsonKeepAlive,
@@ -131,7 +132,7 @@ let fastClient: ReturnType<typeof createFastHttp1BenchClient> | undefined;
 let gwLogFd: number | undefined;
 
 try {
-  await cp(distSrc, join(tempDir, "dist"), { recursive: true });
+  const manifestDigest = await stageBenchmarkDistribution(distSrc, tempDir);
   await adminDb.unsafe(`CREATE DATABASE ${dbName}`);
 
   const tlsCert = upstreamTls ? await generateLocalTlsCert(tempDir) : null;
@@ -476,7 +477,7 @@ try {
     : undefined;
 
   try {
-    const provenance = await collectProvenance(db, distSrc);
+    const provenance = await collectProvenance(db, manifestDigest);
     const ckptBefore = await readCheckpointerStats(db);
     const warmup = await runPhase("warmup", keys, Math.min(128, ...jsonConcurrency), 2, false);
 

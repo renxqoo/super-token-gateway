@@ -50,10 +50,14 @@ test.each(["grant", "revoke"] as const)(
   },
 );
 
-test.each(["activation", "enterprise-owner"] as const)(
-  "symptom: ordinary registration makes an unexpired %s invitation unclaimable",
-  async (kind) => {
-    const email = `ordinary-registration-${kind}@test.invalid`;
+test.each([
+  ["activation", "available"],
+  ["enterprise-owner", "available"],
+  ["enterprise-owner", "delayed"],
+] as const)(
+  "symptom: ordinary registration makes an unexpired %s invitation unclaimable (Gateway %s)",
+  async (kind, availability) => {
+    const email = `ordinary-registration-${kind}-${availability}@test.invalid`;
     const id = crypto.randomUUID();
     const displayName = "Activation claimant";
     const registered = await h.adminApi<{ registration_token: string }>(
@@ -87,15 +91,52 @@ test.each(["activation", "enterprise-owner"] as const)(
       status: 409,
       data: { error: { code: "activation_required" } },
     });
-    const accepted = await h.clientApi("POST", "/api/v1/auth/user-invitations/accept", undefined, {
-      ...user,
-      invitation_token: await latestMailToken(email),
-      ...(kind === "enterprise-owner" ? { confirm_enterprise_owner: true } : {}),
-    });
-    expect(accepted.status).toBe(201);
+    const readOpening = () =>
+      h.adminApi<{ id: string; status: string }>(
+        "GET",
+        `/admin/v1/enterprise-openings/${id}`,
+        adminAccess,
+      );
+    if (availability === "delayed")
+      h.setGatewayInterceptor((url, init, forward) =>
+        init?.method === "PUT" && url.includes("/enterprise/members/")
+          ? Promise.resolve(
+              Response.json(
+                { error: { code: "upstream_unavailable", message: "Member sync pending" } },
+                { status: 503 },
+              ),
+            )
+          : forward(),
+      );
+    try {
+      const accepted = await h.clientApi(
+        "POST",
+        "/api/v1/auth/user-invitations/accept",
+        undefined,
+        {
+          ...user,
+          invitation_token: await latestMailToken(email),
+          ...(kind === "enterprise-owner" ? { confirm_enterprise_owner: true } : {}),
+        },
+      );
+      expect(accepted.status).toBe(201);
+      if (availability === "delayed")
+        expect(await readOpening()).toMatchObject({ status: 200, data: { id, status: "OPENING" } });
+    } finally {
+      if (availability === "delayed") h.setGatewayInterceptor(null);
+    }
     if (kind === "enterprise-owner") {
-      const opening = await h.adminApi("GET", `/admin/v1/enterprise-openings/${id}`, adminAccess);
-      expect(opening).toMatchObject({ status: 200, data: { status: "OPEN" } });
+      let opening = await readOpening();
+      const deadline = performance.now() + 4000;
+      while (
+        opening.status === 200 &&
+        opening.data.status === "OPENING" &&
+        performance.now() < deadline
+      ) {
+        await Bun.sleep(20);
+        opening = await readOpening();
+      }
+      expect(opening).toMatchObject({ status: 200, data: { id, status: "OPEN" } });
     }
   },
 );

@@ -152,35 +152,48 @@ test("symptom: preview rejects an exact mock usage count above the JavaScript sa
   const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
   try {
     await runtime.start();
-    const response = await internalCall(
-      runtime.internalApp,
-      "POST",
-      "/internal/v1/providers/preview",
-      {
-        provider: "openai",
-        upstream_model: "fixture",
-        base_url: "https://example.invalid",
-        client_body: { messages: [{ role: "user", content: "hi" }] },
-        mock_upstream_response: {
-          body: {
-            id: "chat-usage",
-            model: "fixture",
-            choices: [
-              { index: 0, finish_reason: "stop", message: { role: "assistant", content: "hello" } },
-            ],
-            usage: { prompt_tokens: 9007199254740992, completion_tokens: 2 },
+    const { rawJSON } = JSON as JSON & { rawJSON(source: string): unknown };
+    for (const literal of [
+      "0",
+      "9007199254740991",
+      "9007199254740992",
+      "9007199254740993",
+      "1".padEnd(38, "9"),
+    ]) {
+      const response = await internalCall(
+        runtime.internalApp,
+        "POST",
+        "/internal/v1/providers/preview",
+        {
+          provider: "openai",
+          upstream_model: "fixture",
+          base_url: "https://example.invalid",
+          client_body: { messages: [{ role: "user", content: "hi" }] },
+          mock_upstream_response: {
+            body: {
+              id: "chat-usage",
+              model: "fixture",
+              choices: [
+                {
+                  index: 0,
+                  finish_reason: "stop",
+                  message: { role: "assistant", content: "hello" },
+                },
+              ],
+              usage: { prompt_tokens: rawJSON(literal), completion_tokens: 2 },
+            },
           },
         },
-      },
-    );
-    expect(response).toMatchObject({
-      status: 200,
-      data: {
-        decoded_response: {
-          extracted_usage: { input_tokens: "9007199254740992", output_tokens: "2" },
+      );
+      expect(response).toMatchObject({
+        status: 200,
+        data: {
+          decoded_response: {
+            extracted_usage: { input_tokens: literal, output_tokens: "2" },
+          },
         },
-      },
-    });
+      });
+    }
   } finally {
     await runtime.close();
   }
@@ -325,13 +338,71 @@ test.each(["generated", "generated-messages", "unary-only", "numeric-sample"] as
         });
       const accepted = await validate(mode.startsWith("generated") ? undefined : sample);
       expect(accepted.status, JSON.stringify(accepted.data)).toBe(200);
-      if (mode === "numeric-sample") {
-        const rawJson = (JSON as JSON & { rawJSON: (source: string) => unknown }).rawJSON;
-        expect(
-          await validate({ ...sample, temperature: rawJson("0.10000000000000001") }),
-        ).toMatchObject({ status: 422, data: { error: { code: "unsupported_capability" } } });
-      }
       expect(upstream.calls()).toBe(0);
+      if (mode === "numeric-sample") {
+        const key = await internalCall(runtime.internalApp, "PUT", "/internal/v1/api-keys", {
+          billing_account_id: f.billingAccountId,
+          name: "preflight-live",
+        });
+        expect(key.status).toBe(200);
+        const release = await internalCall(
+          runtime.internalApp,
+          "POST",
+          "/internal/v1/plugin-releases",
+          {
+            id: crypto.randomUUID(),
+            expected_epoch: runtime.snapshot.get().epoch,
+            targets: [{ channel_id: f.channels[0]!.id, provider_plugin_id: draft.data.id }],
+            samples: { [String(draft.data.id)]: { request: sample } },
+          },
+        );
+        expect(release.status, JSON.stringify(release.data)).toBe(200);
+        const rawJson = (JSON as JSON & { rawJSON: (source: string) => unknown }).rawJSON;
+        for (const [literal, allowed] of [
+          ["0", true],
+          ["0.09999999999999999", true],
+          ["0.1", true],
+          ["0.10000000000000001", false],
+          ["0.100001", false],
+        ] as const) {
+          const input = { ...sample, temperature: rawJson(literal) };
+          const before = upstream.calls();
+          const preview = await internalCall(
+            runtime.internalApp,
+            "POST",
+            "/internal/v1/providers/preview",
+            {
+              provider: "openai",
+              provider_plugin_id: draft.data.id,
+              upstream_model: "m",
+              base_url: upstream.url,
+              request_policy: policy,
+              client_body: input,
+            },
+          );
+          const checked = await validate(input);
+          expect(preview.status, JSON.stringify(preview.data)).toBe(allowed ? 200 : 422);
+          expect(checked.status, JSON.stringify(checked.data)).toBe(allowed ? 200 : 422);
+          expect(upstream.calls()).toBe(before);
+          const live = await runtime.publicApp.fetch(
+            new Request("http://gateway.local/v1/chat/completions", {
+              method: "POST",
+              headers: {
+                authorization: `Bearer ${key.data.key}`,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ ...input, model: f.model }),
+            }),
+          );
+          const reply = (await live.json()) as { error?: { code: string } };
+          expect(live.status, JSON.stringify(reply)).toBe(allowed ? 200 : 422);
+          if (!allowed) {
+            expect(checked.data).toMatchObject({ error: { code: "unsupported_capability" } });
+            expect(reply.error).toBeDefined();
+          }
+          expect(upstream.calls()).toBe(before + Number(allowed));
+        }
+      }
     } finally {
       await runtime.close();
       await upstream.server.stop(true);

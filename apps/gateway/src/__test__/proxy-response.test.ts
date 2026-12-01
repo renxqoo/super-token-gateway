@@ -1,3 +1,11 @@
+import {
+  chat,
+  chatUsage,
+  jsonFrames,
+  options,
+  sourceFrames,
+  usage,
+} from "./conversation-moderation-fixture.ts";
 import { expect, test } from "bun:test";
 import { GatewayError } from "@gateway/contracts";
 import type { AdapterOverrides } from "@gateway/ledger";
@@ -51,20 +59,44 @@ test("symptom: a charged JSON response passes an upstream BOM to strict clients"
   });
 });
 
-test("symptom: a later SSE error in the same upstream read drops already validated text", async () => {
-  const response = await invokeInference(
-    'data: {"choices":[{"index":0,"delta":{"content":"valid answer prefix"}}]}\n\n' +
-      'event: error\ndata: {"error":{"message":"Provider failed"}}\n\n',
-    { stream: true },
-  );
-  expect(response.status, response.wire).toBe(200);
-  expect(response.finalized).toEqual(["UNKNOWN"]);
-  expect(response.wire).toContain("provider_stream_error");
-  expect(response.wire).toContain("valid answer prefix");
-  expect(response.wire.indexOf("valid answer prefix")).toBeLessThan(
-    response.wire.indexOf("event: error"),
-  );
-});
+test.each(["buffered", "single-read", "event-boundaries", "split-utf8"])(
+  "Chat preserves every complete text delta before the provider error across %s framing",
+  async (framing) => {
+    const text = ["one界", "two", "three", "four", "five"];
+    for (const length of [1, 3, 5]) {
+      const prefix = text.slice(0, length);
+      const parts = prefix.map((content) => sourceFrames([chat({ content })]));
+      for (const success of [false, true]) {
+        const termination = success
+          ? sourceFrames([{ ...chat({}, "stop"), usage: chatUsage }], true)
+          : 'event: error\ndata: {"error":{"message":"Provider failed"}}\n\n';
+        const body = parts.join("") + termination;
+        const bytes = Buffer.from(body);
+        const split = bytes.indexOf("界") + 1;
+        const chunks =
+          framing === "event-boundaries"
+            ? [...parts, termination].map((part) => Buffer.from(part))
+            : framing === "split-utf8"
+              ? [bytes.subarray(0, split), bytes.subarray(split)]
+              : undefined;
+        const result = await invokeInference(body, {
+          ...options,
+          fast: framing === "buffered",
+          ...(chunks ? { streamChunks: chunks } : {}),
+        });
+        expect(result.status, result.wire).toBe(200);
+        const events = jsonFrames(result.wire).map(
+          (frame) =>
+            frame.error?.code ?? frame.choices[0].delta.content ?? frame.choices[0].finish_reason,
+        );
+        expect(events).toEqual([...prefix, success ? "stop" : "provider_stream_error"]);
+        expect(result.finalized).toEqual([success ? "SETTLED" : "UNKNOWN"]);
+        expect(result.settledUsages).toEqual(success ? [usage] : []);
+        expect(result.wire.includes("data: [DONE]")).toBe(success);
+      }
+    }
+  },
+);
 
 test("fast-buffered SSE settles exact usage and returns complete SSE frames", async () => {
   const sseBody =
@@ -135,21 +167,6 @@ test("fast-buffered SSE settles via plaintext estimate when usage metadata is mi
   expect(strict.wire).not.toContain("data: [DONE]");
 });
 
-test("symptom: fast-buffered SSE drops already validated text when a later event errors", async () => {
-  const response = await invokeInference(
-    'data: {"choices":[{"index":0,"delta":{"content":"valid fast prefix"}}]}\n\n' +
-      'event: error\ndata: {"error":{"message":"Provider failed"}}\n\n',
-    { stream: true, fast: true },
-  );
-  expect(response.status, response.wire).toBe(200);
-  expect(response.finalized).toEqual(["UNKNOWN"]);
-  expect(response.wire).toContain("provider_stream_error");
-  expect(response.wire).toContain("valid fast prefix");
-  expect(response.wire.indexOf("valid fast prefix")).toBeLessThan(
-    response.wire.indexOf("event: error"),
-  );
-});
-
 test.each([
   { operation: "chat" as const, fields: { n: 2 }, code: "billing_ceiling" },
   {
@@ -195,18 +212,25 @@ test.each([
   },
 );
 
-test("symptom: a route transform adds a hosted tool after client validation", async () => {
-  const response = await invokeInference(jsonBody, {
-    overrides: {
-      request_transforms: [{ op: "force_set", path: "web_search_options", value: {} }],
-    },
-  });
-  expect(response.dispatches, response.wire).toBe(0);
-  expect(response.status, response.wire).toBe(422);
-  expect(JSON.parse(response.wire)).toMatchObject({ error: { code: "unmetered_tool" } });
-  expect(response.holds).toBe(0);
-  expect(response.finalized).toEqual([]);
-});
+test.each(["original", "transformed", "both"])(
+  "property: an unpriced hosted tool is rejected before any hold regardless of origin %s",
+  async (origin) => {
+    const response = await invokeInference(jsonBody, {
+      fields: origin === "transformed" ? {} : { web_search_options: {} },
+      overrides:
+        origin === "original"
+          ? {}
+          : {
+              request_transforms: [{ op: "force_set", path: "web_search_options", value: {} }],
+            },
+    });
+    expect(response.dispatches, response.wire).toBe(0);
+    expect(response.status, response.wire).toBe(422);
+    expect(JSON.parse(response.wire)).toMatchObject({ error: { code: "unmetered_tool" } });
+    expect(response.holds).toBe(0);
+    expect(response.finalized).toEqual([]);
+  },
+);
 
 test("symptom: JSON settles when the provider omits metered output tokens", async () => {
   const response = await invokeInference(jsonBody.replace(',"completion_tokens":2', ""));

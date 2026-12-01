@@ -43,29 +43,57 @@ export function upstreamProtocolFor(
 ): Protocol | null {
   if (!isConversationalOperation(clientOp)) return null;
   if (protocolOverride) return protocolOverride;
-  if (resolved.kind === "DECLARATIVE") {
-    const { endpoints } = resolved.config;
-    const endpoint = endpoints[clientOp] ?? endpoints.default;
-    const protocol = isStream
-      ? (endpoint?.stream_protocol ?? (endpoint?.stream_path ? undefined : endpoint?.protocol))
-      : endpoint?.protocol;
-    const pathOptions = { operation: clientOp, upstreamModel, isStream };
-    if (
-      protocol &&
-      (pathOverride === undefined ||
-        endpointPathname(resolveEndpointPath(endpoint, { ...pathOptions, pathOverride })) ===
-          endpointPathname(resolveEndpointPath(endpoint, pathOptions)))
-    )
-      return protocol;
-  }
   const dialect = resolved.config.base_dialect;
-  if (dialect === "anthropic_messages") return "messages";
-  if (dialect === "gemini") return "gemini";
-  if (dialect === "openai_chat" || dialect === "openai_responses") {
-    if (resolved.kind === "DECLARATIVE") {
-      const { endpoints } = resolved.config;
+  if (resolved.kind === "DECLARATIVE") {
+    const { config } = resolved;
+    const { endpoints } = config;
+    const endpoint = endpoints[clientOp] ?? endpoints.default;
+    function address(
+      operation: Operation,
+      streaming: boolean,
+      override?: AdapterOverrides["path_override"],
+      preserveSelectors = false,
+    ) {
+      const url = renderEndpointUrl({
+        baseUrl: "https://provider.invalid",
+        config,
+        operation,
+        upstreamModel,
+        isStream: streaming,
+        pathOverride: override,
+      });
+      for (const [key, value] of Object.entries(extraQuery ?? {})) {
+        if (!preserveSelectors || !url.searchParams.has(key)) url.searchParams.set(key, value);
+      }
+      url.searchParams.sort();
+      return url.pathname + url.search;
+    }
+    function matchesDeclaredAddress(actual: string, operation: Operation, streaming: boolean) {
+      try {
+        return actual === address(operation, streaming, undefined, true);
+      } catch {
+        return false;
+      }
+    }
+    function declaredProtocol(template: typeof endpoint, streaming: boolean) {
+      return streaming
+        ? (template?.stream_protocol ?? (template?.stream_path ? undefined : template?.protocol))
+        : template?.protocol;
+    }
+    const protocol = declaredProtocol(endpoint, isStream);
+    if (pathOverride !== undefined || Object.keys(extraQuery ?? {}).length) {
+      const actual = address(clientOp, isStream, pathOverride);
+      if (protocol && matchesDeclaredAddress(actual, clientOp, isStream)) return protocol;
+      for (const operation of ["chat", "responses", "messages", "gemini"] as const) {
+        for (const streaming of [isStream, !isStream]) {
+          const candidate = declaredProtocol(endpoints[operation], streaming);
+          if (candidate && matchesDeclaredAddress(actual, operation, streaming)) return candidate;
+        }
+      }
+    } else if (protocol) return protocol;
+    if (dialect === "openai_chat" || dialect === "openai_responses") {
       const path = endpointPathname(
-        resolveEndpointPath(endpoints[clientOp] ?? endpoints.default, {
+        resolveEndpointPath(endpoint, {
           operation: clientOp,
           upstreamModel,
           isStream,
@@ -75,35 +103,22 @@ export function upstreamProtocolFor(
       if (path && /\/responses\/?$/.test(path)) return "responses";
       if (path && /\/chat\/completions\/?$/.test(path)) return "chat";
       if (dialect === "openai_chat" && clientOp === "responses" && endpoints.responses) {
-        const chatEndpoint = endpoints.chat ?? endpoints.default;
-        if (chatEndpoint) {
-          const address = (operation: "chat" | "responses", streaming: boolean) => {
-            const url = renderEndpointUrl({
-              baseUrl: "https://provider.invalid",
-              config: resolved.config,
-              operation,
-              upstreamModel,
-              isStream: streaming,
-              ...(operation === "responses" && pathOverride !== undefined ? { pathOverride } : {}),
-              ...(extraQuery ? { extraQuery } : {}),
-            });
-            url.searchParams.sort();
-            return url.pathname + url.search;
-          };
-          const responses = address("responses", isStream);
-          for (const streaming of [false, true]) {
-            try {
-              if (responses === address("chat", streaming)) return "chat";
-            } catch {
-              continue;
-            }
-          }
+        if (endpoints.chat ?? endpoints.default) {
+          const responses = address(clientOp, isStream, pathOverride);
+          if (
+            matchesDeclaredAddress(responses, "chat", false) ||
+            matchesDeclaredAddress(responses, "chat", true)
+          )
+            return "chat";
         }
         return "responses";
       }
     }
-    return dialect === "openai_responses" ? "responses" : "chat";
   }
+  if (dialect === "anthropic_messages") return "messages";
+  if (dialect === "gemini") return "gemini";
+  if (dialect === "openai_chat") return "chat";
+  if (dialect === "openai_responses") return "responses";
   return null;
 }
 

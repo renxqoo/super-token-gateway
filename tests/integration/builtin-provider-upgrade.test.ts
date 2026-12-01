@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import type { SQL } from "bun";
+import { createGatewayRuntime } from "@gateway/gateway";
+import { internalCall, makeConfig } from "./gateway-fixture.ts";
 import {
   assertSchemaVersion,
   createCatalogRepository,
@@ -33,11 +35,11 @@ const newGemini = builtinProviderRevisionId(getBuiltinProvider("gemini")!.digest
 const oldMiniMax = "1f6add9d-08fb-5ed2-8da3-fa160682728c";
 const newMiniMax = builtinProviderRevisionId(getBuiltinProvider("minimax")!.digest);
 
-async function migrateGatewayThrough(db: SQL, version: number): Promise<void> {
+async function migrateGatewayThrough(db: SQL, version: number, afterVersion = 0): Promise<void> {
   const root = new URL("../../packages/ledger/src/database.ts", import.meta.url);
   await db.begin(async (tx) => {
     for (const migration of gatewayManifest.migrations.filter(
-      (entry) => entry.version <= version,
+      (entry) => entry.version > afterVersion && entry.version <= version,
     )) {
       for (const { path } of migration.files)
         await tx.unsafe(await Bun.file(new URL(path, root)).text());
@@ -49,6 +51,134 @@ async function migrateGatewayThrough(db: SQL, version: number): Promise<void> {
     }
   });
 }
+
+test("migrated declarative revisions accept identical registration and reject changed content", () =>
+  withLedgerDb(
+    async (db) => {
+      const catalog = createCatalogRepository(db);
+      const original = await catalog.upsertPlugin({
+        name: "upgrade-replay",
+        version: "v1",
+        capability: "PROVIDER",
+        kind: "DECLARATIVE",
+        provider_config: {
+          base_dialect: "openai_chat",
+          usage_dialect: "openai",
+          auth: { scheme: "azure_key" },
+          endpoints: { default: { path: "/query" } },
+        },
+      });
+      await migrateGatewayThrough(db, 2026120101, 2026113002);
+      const id = await catalog.getProviderReplacement(original.id);
+      await migrate(db);
+      await migrate(db);
+      if (!id) throw new Error("Missing replacement");
+      const replacement = await catalog.getPlugin(id);
+      if (!replacement?.provider_config) throw new Error("Missing replacement configuration");
+      const epoch = (await catalog.loadSnapshot()).epoch;
+      for (const explicitId of [false, true]) {
+        const input = {
+          ...(explicitId ? { id } : {}),
+          name: replacement.name,
+          version: replacement.version,
+          kind: replacement.kind,
+          capability: replacement.capability,
+          provider_config: replacement.provider_config,
+          manifest: replacement.manifest,
+        };
+        expect(await catalog.upsertPlugin(input)).toMatchObject({
+          id,
+          digest: replacement.digest,
+          config_epoch: epoch,
+        });
+        await expect(
+          catalog.upsertPlugin({ ...input, manifest: { window_bytes: 17 } }),
+        ).rejects.toMatchObject({ code: "plugin_revision_conflict" });
+      }
+      expect((await catalog.loadSnapshot()).epoch).toBe(epoch);
+      await expect(
+        db`UPDATE public.plugins SET version = 'unexpected' WHERE id = ${id}::uuid`,
+      ).rejects.toMatchObject({ errno: "23514" });
+    },
+    (db) => migrateGatewayThrough(db, 2026113002),
+  ));
+
+test("maximum-size historical profiles, budgets and expanded stream paths survive a Gateway catalog write", () =>
+  withLedgerDb(
+    async (db, url) => {
+      const catalog = createCatalogRepository(db);
+      const profile = {
+        reasoning: {
+          kind: "budget" as const,
+          minimum: 1,
+          can_disable: false,
+          budgets: Object.fromEntries(Array.from({ length: 32 }, (_, i) => [`effort${i}`, i + 1])),
+        },
+      };
+      const models = Object.fromEntries(
+        Array.from({ length: 128 }, (_, i) => [`custom-${i}`, profile]),
+      );
+      const path = "/" + "${stream_action}".repeat(31) + "x".repeat(15);
+      const plugin = await catalog.upsertPlugin({
+        name: "upgrade-limits",
+        version: "v1",
+        kind: "DECLARATIVE",
+        capability: "PROVIDER",
+        provider_config: {
+          base_dialect: "gemini",
+          usage_dialect: "gemini",
+          auth: { scheme: "none" },
+          endpoints: { default: { path } },
+          model_profiles: models,
+        },
+      });
+      await db`UPDATE public.plugins SET enabled = true WHERE id = ${plugin.id}`;
+      const account = await catalog.upsertUpstreamAccount({ name: "limits" });
+      const channel = await catalog.upsertChannel({
+        name: "limits",
+        kind: "custom",
+        account_id: account.id,
+        base_url: "https://provider.invalid",
+        rpm: 20,
+        concurrency: 2,
+        secret_ciphertext: "fixture",
+        provider_plugin_id: plugin.id,
+        adapter_config: { model_profile: profile, path_override: path },
+      });
+      await migrate(db);
+      const runtime = createGatewayRuntime({ db, config: { ...makeConfig(), databaseUrl: url } });
+      try {
+        await runtime.start();
+        const snapshot = runtime.snapshot.get();
+        const migrated = snapshot.channels.get(channel.id)!;
+        const provider = snapshot.plugins.get(migrated.provider_plugin_id!)!;
+        const registered = await internalCall(runtime.internalApp, "PUT", "/internal/v1/plugins", {
+          name: "copied-limits",
+          version: "1",
+          kind: "DECLARATIVE",
+          capability: "PROVIDER",
+          provider_config: provider.provider_config,
+        });
+        expect(registered.status, JSON.stringify(registered.data.error)).toBe(200);
+        const saved = await internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
+          id: channel.id,
+          name: channel.name,
+          kind: channel.kind,
+          account_id: account.id,
+          base_url: channel.base_url,
+          adapter_config: migrated.adapter_config,
+          provider_plugin_id: migrated.provider_plugin_id,
+          rpm: 21,
+          concurrency: 2,
+        });
+        expect(saved.status, JSON.stringify(saved.data.error)).toBe(200);
+        expect(saved.data.adapter_config).toEqual(migrated.adapter_config);
+      } finally {
+        await runtime.close();
+      }
+    },
+    (db) => migrateGatewayThrough(db, 2026113002),
+  ));
 
 test("upgrading pinned providers preserves explicit model and cache behavior in new revisions", () =>
   withLedgerDb(
@@ -151,7 +281,7 @@ test("upgrading pinned providers preserves explicit model and cache behavior in 
       await migrate(db);
       await migrate(db);
       const after = await catalog.loadSnapshot();
-      expect(after.epoch).toBe(epoch + 1);
+      expect(after.epoch).toBe(epoch + 2);
       const bindings = Array.from(after.channels.values()).sort((a, b) =>
         a.name.localeCompare(b.name),
       );

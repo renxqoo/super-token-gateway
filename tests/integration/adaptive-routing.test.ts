@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
-import { canonical, type AdaptiveRoutingPolicy } from "@gateway/kernel";
+import type { AdaptiveRoutingPolicy } from "@gateway/kernel";
 import {
   db,
   fakeUpstream,
@@ -89,10 +89,10 @@ test("symptom: a historical flat price blocks unrelated pricing simulation after
       ceilings: { requests: "1", input_tokens: "100", metadata_units: "8" },
     };
     const id = crypto.randomUUID();
-    const digest = new Bun.CryptoHasher("sha256").update(canonical(legacy)).digest("hex");
+    const historicalDigest = "24a79adc77626683446623c873199e5191e02bb7fcc3062417e7f4867b7d89a3";
     await db`INSERT INTO public.price_versions (id, side, currency, basis, rates, ceilings, source_digest)
       VALUES (${id}, ${legacy.side}, ${legacy.currency}, ${legacy.basis},
-        ${JSON.stringify(legacy.rates)}::text::jsonb, ${JSON.stringify(legacy.ceilings)}::text::jsonb, ${digest})`;
+        ${JSON.stringify(legacy.rates)}::text::jsonb, ${JSON.stringify(legacy.ceilings)}::text::jsonb, ${historicalDigest})`;
     await runtime.start();
     const f = await setup(runtime, [upstream]);
     const simulate = () =>
@@ -108,12 +108,40 @@ test("symptom: a historical flat price blocks unrelated pricing simulation after
     expect(unrelated.status, JSON.stringify(unrelated.data)).toBe(200);
     expect(unrelated.data.customer_breakdown).toMatchObject({ total_atoms: "14" });
 
-    const replay = await internalCall(runtime.internalApp, "POST", "/internal/v1/prices", {
-      id,
+    const register = (price: typeof legacy) =>
+      internalCall(runtime.internalApp, "POST", "/internal/v1/prices", { id, ...price });
+    const reordered = {
       ...legacy,
-    });
+      rates: { input_tokens: legacy.rates.input_tokens, requests: legacy.rates.requests },
+    };
+    const replay = await register(reordered);
     expect(replay.status, JSON.stringify(replay.data)).toBe(200);
-    expect(replay.data).toMatchObject({ id, replayed: true, ceilings: legacy.ceilings });
+    expect(replay.data).toMatchObject({
+      id,
+      replayed: true,
+      source_digest: historicalDigest,
+      ceilings: legacy.ceilings,
+    });
+    for (const conflicting of [
+      { ...legacy, side: "SUPPLIER" },
+      { ...legacy, rates: { ...legacy.rates, requests: { numerator: "5", denominator: "1" } } },
+      { ...legacy, ceilings: { ...legacy.ceilings, metadata_units: "9" } },
+    ]) {
+      expect(await register(conflicting)).toMatchObject({
+        status: 409,
+        data: { error: { code: "price_version_conflict" } },
+      });
+    }
+    expect(await register(legacy)).toMatchObject({
+      status: 200,
+      data: {
+        id,
+        replayed: true,
+        source_digest: historicalDigest,
+        rates: legacy.rates,
+        ceilings: legacy.ceilings,
+      },
+    });
 
     const route = await internalCall(runtime.internalApp, "PUT", "/internal/v1/routes", {
       id: f.routes[0]!.id,

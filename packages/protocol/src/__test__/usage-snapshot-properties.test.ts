@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Usage } from "@gateway/kernel";
-import { extractUsage, parseProviderJson } from "../index.ts";
+import { extractStreamUsage, extractUsage, parseProviderJson } from "../index.ts";
 
 const SEED = 20261130;
 type Rng = () => number;
@@ -67,7 +67,7 @@ function put(rng: Rng, fields: Fields, keys: string[], key: string, value: bigin
   }
 }
 
-function encode(dialect: Dialect, rng: Rng, fields: Fields): unknown {
+function encode(dialect: Dialect, rng: Rng, fields: Fields): Record<string, unknown> {
   const nested = new Map<string, string[]>();
   const flat: string[] = [];
   for (const [path, value] of fields) {
@@ -77,10 +77,11 @@ function encode(dialect: Dialect, rng: Rng, fields: Fields): unknown {
   }
   for (const [key, children] of nested) flat.push(`"${key}":{${children.join(",")}}`);
   const usage = `{${flat.join(",")}}`;
-  if (dialect === "gemini") return parseProviderJson(`{"usageMetadata":${usage}}`);
+  if (dialect === "gemini")
+    return parseProviderJson(`{"usageMetadata":${usage}}`) as Record<string, unknown>;
   return parseProviderJson(
     dialect === "openai" && rng() < 0.4 ? `{"response":{"usage":${usage}}}` : `{"usage":${usage}}`,
-  );
+  ) as Record<string, unknown>;
 }
 
 function scenario(dialect: Dialect, rng: Rng) {
@@ -167,7 +168,10 @@ test.each(["openai", "anthropic", "gemini"] as const)(
       const { frames, expected } = scenario(dialect, rng);
       let usage: Usage | undefined;
       for (const frame of frames) {
-        usage = extractUsage(encode(dialect, rng, frame), dialect, usage) ?? usage;
+        const wire =
+          dialect === "openai" ? "responses" : dialect === "anthropic" ? "messages" : "gemini";
+        usage =
+          extractStreamUsage(encode(dialect, rng, frame), wire, dialect, usage).usage ?? usage;
       }
       if (frames.filter((frame) => frame.size > 0).length > 1) split++;
       expect(usage, `case ${i}: ${show(frames)}`).toEqual(expected);

@@ -5,21 +5,13 @@ import {
   invokeTokenizer,
   type TokenizerInput,
 } from "@gateway/plugin-engine";
-import { SSEParser, StreamTranslator, TokenizerOutputCapture } from "@gateway/protocol";
+import { captureProviderChat } from "../tests/fixtures/provider-billing/capture.ts";
 import cancellations from "../tests/fixtures/provider-billing/cancellations.json";
 import minimaxCalibration from "../tests/fixtures/provider-billing/minimax-input-calibration.json";
 import conversations from "../tests/fixtures/provider-billing/conversations.json";
 
 const [deepseek, minimax] = process.argv.slice(2);
 if (!deepseek || !minimax) throw new Error("Pass the DeepSeek and MiniMax WASM paths");
-
-function captureChat(provider: string, bytes: Uint8Array) {
-  const capture = new TokenizerOutputCapture("chat");
-  const translator = new StreamTranslator("chat", "chat", "openai", provider);
-  translator.observedOutput.capture = capture;
-  for (const event of new SSEParser().feed(bytes, true)) translator.consume(event);
-  return { capture, translator };
-}
 
 const executor = createWasmtimeExecutor({
   poolSize: 1,
@@ -65,7 +57,7 @@ try {
     const body = await Bun.file(
       new URL(`../tests/fixtures/provider-billing/${provider}.sse`, import.meta.url),
     ).bytes();
-    const { capture, translator } = captureChat(provider, body);
+    const { capture, translator } = captureProviderChat(provider, body);
     translator.assertComplete();
 
     const request = JSON.stringify({
@@ -129,7 +121,7 @@ try {
     const recorded = await Bun.file(
       new URL(`../tests/fixtures/provider-billing/${provider}-cancelled.sse`, import.meta.url),
     ).bytes();
-    const interrupted = captureChat(provider, recorded);
+    const interrupted = captureProviderChat(provider, recorded);
     deepStrictEqual(interrupted.translator.usage, undefined);
     deepStrictEqual(interrupted.capture.chatFinishReasons(), []);
     deepStrictEqual(

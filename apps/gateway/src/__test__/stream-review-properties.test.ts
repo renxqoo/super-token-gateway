@@ -388,11 +388,24 @@ test.each([
 test.each(rawStreams.flatMap((item) => hooks.map((hook) => ({ ...item, hook }))))(
   "property: a $name stream holds unapproved text when settlement fails ($hook)",
   async ({ request, body, hook }) => {
-    const result = await review(body, { ...request, outputPolicy: hook, failSettlement: true });
-    expect(result.finalized, result.wire).toEqual(["UNKNOWN"]);
-    expect(result.wire).not.toContain('"stop"');
-    expect(result.wire).not.toContain("[DONE]");
-    if (hook === "on_stream_end") expect(result.wire).not.toContain("fine");
+    for (const allowText of [true, false]) {
+      let reviewed = "";
+      const result = await review(body, {
+        ...request,
+        outputPolicy: hook,
+        failSettlement: true,
+        transformStreamContent(text) {
+          reviewed += text;
+          return allowText ? text : null;
+        },
+      });
+      expect(reviewed).toContain("fine");
+      expect(result.finalized, result.wire).toEqual(["UNKNOWN"]);
+      expect(result.settledInputs).toEqual([]);
+      expect(result.wire).not.toContain('"stop"');
+      expect(result.wire).not.toContain("[DONE]");
+      if (hook === "on_stream_end" || !allowText) expect(result.wire).not.toContain("fine");
+    }
   },
 );
 
@@ -412,17 +425,20 @@ test.each(rawStreams)(
   },
 );
 
-test("symptom: a non-streaming Completions request accepts an event stream without review", async () => {
-  const request = { ...completions, stream: false, outputPolicy: "on_response" } as const;
-  const result = await review(completionStream(completion("a secret")), {
-    ...request,
-    responseContentType: "text/event-stream",
-  });
-  expect(result.status, result.wire).toBe(502);
-  expect(result.wire).toContain("invalid_upstream");
-  expect(result.wire).not.toContain("secret");
-  expect(result.finalized).toEqual(["UNKNOWN"]);
-});
+test.each(["text/event-stream", "text/event-stream; charset=utf-8"])(
+  "property: unary Completions detects an event stream labeled %s",
+  async (mime) => {
+    const request = { ...completions, stream: false, outputPolicy: "on_response" } as const;
+    const result = await review(completionStream(completion("a secret")), {
+      ...request,
+      responseContentType: mime,
+    });
+    expect(result.status, result.wire).toBe(502);
+    expect(result.wire).toContain("invalid_upstream");
+    expect(result.wire).not.toContain("secret");
+    expect(result.finalized).toEqual(["UNKNOWN"]);
+  },
+);
 
 test.each([
   { operation: "completions", fields: { prompt: "Hi" }, body: rawStreams[0]!.body },

@@ -179,6 +179,15 @@
           "checksum": "d0dc86570349f67ff6f3104360c58d6c954b68d03aa077b4f0f732e624718d1f"
         }
       ]
+    },
+    {
+      "version": 2026120102,
+      "files": [
+        {
+          "path": "./migrations/0020_provider_revision_digests.ts",
+          "checksum": "8acccb99af6a5c65c7410ff37aa4424868e7993a04562b7718838a5cc05207c9"
+        }
+      ]
     }
   ]
 }

@@ -207,60 +207,61 @@ console.log(JSON.stringify(out));
   }
 });
 
-test("symptom: a stalled TLS address prevents dispatch to a healthy DNS answer", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "stg-tls-addresses-"));
-  const certPath = join(dir, "cert.pem");
-  const keyPath = join(dir, "key.pem");
-  const generated = spawnSync("openssl", [
-    "req",
-    "-x509",
-    "-newkey",
-    "rsa:2048",
-    "-nodes",
-    "-days",
-    "1",
-    "-subj",
-    "/CN=fallback.example",
-    "-addext",
-    "subjectAltName=DNS:fallback.example",
-    "-keyout",
-    keyPath,
-    "-out",
-    certPath,
-  ]);
-  expect(generated.status).toBe(0);
-  const sockets = new Set<import("node:net").Socket>();
-  let hellos = 0;
-  const stalled = createServer((socket) => {
-    sockets.add(socket);
-    socket.once("close", () => sockets.delete(socket));
-    socket.once("data", () => {
-      hellos++;
+test.each([false, true])(
+  "a healthy TLS answer receives each body once regardless of DNS order (healthy first=%s)",
+  async (healthyFirst) => {
+    const dir = mkdtempSync(join(tmpdir(), "stg-tls-addresses-"));
+    const certPath = join(dir, "cert.pem");
+    const keyPath = join(dir, "key.pem");
+    const generated = spawnSync("openssl", [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-days",
+      "1",
+      "-subj",
+      "/CN=fallback.example",
+      "-addext",
+      "subjectAltName=DNS:fallback.example",
+      "-keyout",
+      keyPath,
+      "-out",
+      certPath,
+    ]);
+    expect(generated.status).toBe(0);
+    const sockets = new Set<import("node:net").Socket>();
+    let hellos = 0;
+    const stalled = createServer((socket) => {
+      sockets.add(socket);
+      socket.once("close", () => sockets.delete(socket));
+      socket.once("data", () => {
+        hellos++;
+      });
     });
-  });
-  await new Promise<void>((resolve) => stalled.listen(0, "127.0.0.1", resolve));
-  const address = stalled.address();
-  if (!address || typeof address === "string") throw new Error("TLS fixture did not bind");
-  const requests: { host: string | null; payload: string }[] = [];
-  const healthy = Bun.serve({
-    hostname: "::1",
-    port: address.port,
-    tls: { key: readFileSync(keyPath), cert: readFileSync(certPath) },
-    async fetch(request) {
-      requests.push({ host: request.headers.get("host"), payload: await request.text() });
-      return new Response("ok", { headers: { connection: "close" } });
-    },
-  });
-  try {
-    const run = join(dir, "probe.ts");
-    const networkMod = new URL("../network.ts", import.meta.url).pathname;
-    writeFileSync(
-      run,
-      `
+    await new Promise<void>((resolve) => stalled.listen(0, "127.0.0.1", resolve));
+    const address = stalled.address();
+    if (!address || typeof address === "string") throw new Error("TLS fixture did not bind");
+    const requests: { host: string | null; payload: string }[] = [];
+    const healthy = Bun.serve({
+      hostname: "::1",
+      port: address.port,
+      tls: { key: readFileSync(keyPath), cert: readFileSync(certPath) },
+      async fetch(request) {
+        requests.push({ host: request.headers.get("host"), payload: await request.text() });
+        return new Response("ok", { headers: { connection: "close" } });
+      },
+    });
+    try {
+      const run = join(dir, "probe.ts");
+      const networkMod = new URL("../network.ts", import.meta.url).pathname;
+      writeFileSync(
+        run,
+        `
 import { createTransport } from ${JSON.stringify(networkMod)};
-const t = createTransport(2, { dial: { concurrency: 1, maxQueueWaitMs: 150 }, dnsLookup: async () => [
-  { address: "127.0.0.1", family: 4 }, { address: "::1", family: 6 },
-] });
+const addresses = [{ address: "127.0.0.1", family: 4 }, { address: "::1", family: 6 }];
+const t = createTransport(2, { dial: { concurrency: 1, maxQueueWaitMs: 150 }, dnsLookup: async () => ${healthyFirst ? "addresses.toReversed()" : "addresses"} });
 const url = new URL("https://fallback.example:${address.port}/");
 try {
   const prepared = await t.prepareDispatch(url, 8, {}, true);
@@ -278,36 +279,37 @@ try {
   } finally { reserved.release(); }
 } finally { t.close(); }
 `,
-    );
-    const child = Bun.spawn([process.execPath, run], {
-      env: { ...process.env, NODE_EXTRA_CA_CERTS: certPath },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const [code, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    expect({ code, stdout, stderr }).toEqual({
-      code: 0,
-      stdout: "200\nok\n200\n200\n",
-      stderr: "",
-    });
-    expect(hellos).toBe(3);
-    expect(requests).toEqual([
-      { host: `fallback.example:${address.port}`, payload: "prepared" },
-      { host: `fallback.example:${address.port}`, payload: "streamed" },
-      { host: `fallback.example:${address.port}`, payload: "buffered" },
-      { host: `fallback.example:${address.port}`, payload: "queued" },
-    ]);
-  } finally {
-    await healthy.stop(true);
-    for (const socket of sockets) socket.destroy();
-    await new Promise<void>((resolve) => stalled.close(() => resolve()));
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
+      );
+      const child = Bun.spawn([process.execPath, run], {
+        env: { ...process.env, NODE_EXTRA_CA_CERTS: certPath },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [code, stdout, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      expect({ code, stdout, stderr }).toEqual({
+        code: 0,
+        stdout: "200\nok\n200\n200\n",
+        stderr: "",
+      });
+      if (!healthyFirst) expect(hellos).toBe(3);
+      expect(requests).toEqual([
+        { host: `fallback.example:${address.port}`, payload: "prepared" },
+        { host: `fallback.example:${address.port}`, payload: "streamed" },
+        { host: `fallback.example:${address.port}`, payload: "buffered" },
+        { host: `fallback.example:${address.port}`, payload: "queued" },
+      ]);
+    } finally {
+      await healthy.stop(true);
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => stalled.close(() => resolve()));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
 
 test("symptom: transient single-address TLS handshake reset fails without a safe pre-dispatch retry", async () => {
   const dir = mkdtempSync(join(tmpdir(), "stg-tls-retry-"));

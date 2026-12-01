@@ -444,19 +444,22 @@ function validatePreparedPayload(
   }
 }
 
-export function tryPrepareUpstreamRequestSync(
+export type UpstreamRequestPlan =
+  | PreparedUpstreamRequest
+  | (Pick<PreparedUpstreamRequest, "usageDialect" | "estimatedInputTokens"> & {
+      authorize(signal: AbortSignal): Promise<PreparedUpstreamRequest>;
+    });
+
+export function planDeclarativeRequest(
   options: Omit<PrepareUpstreamOptions, "signal">,
-): PreparedUpstreamRequest | null {
+): UpstreamRequestPlan | null {
   const { channel, route, snapshot, secret, operation, clientBody, multipartEntries, isStream } =
     options;
-  if (multipartEntries) return null;
+  if (multipartEntries && isMultipartOperation(operation)) return null;
   const plan = getProviderPlan(snapshot, channel, route);
   const { resolved, overrides: mergedOverrides, extraHeaderEntries, staticEndpoints } = plan;
   if (resolved.kind !== "DECLARATIVE") return null;
   const auth = resolved.config.auth;
-  if (auth.scheme !== "none" && auth.scheme !== "bearer" && auth.scheme !== "header") {
-    return null;
-  }
 
   if (plan.requestPolicy) validateRequestPolicy(clientBody, plan.requestPolicy);
 
@@ -505,7 +508,7 @@ export function tryPrepareUpstreamRequestSync(
   const estimatedInputTokens = options.estimateInputTokens
     ? estimateTextInputForProtocol(upstreamProtocol, usageDialect, payload, body)
     : undefined;
-  return {
+  const request: PreparedUpstreamRequest = {
     url,
     headers,
     headersValidated: extraHeaderEntries.length === 0 && auth.scheme !== "header" && secretValid,
@@ -517,6 +520,33 @@ export function tryPrepareUpstreamRequestSync(
     resolvedProvider: resolved,
     mergedOverrides,
     droppedFields,
+  };
+  if (auth.scheme === "none" || auth.scheme === "bearer" || auth.scheme === "header")
+    return request;
+  return {
+    usageDialect,
+    ...(estimatedInputTokens !== undefined ? { estimatedInputTokens } : {}),
+    async authorize(signal) {
+      const signedUrl = new URL(request.url.href);
+      const signedHeaders = new Headers(headers);
+      const bytes = encoder.encode(body);
+      await applyAuthToRequest({
+        auth,
+        secret,
+        url: signedUrl,
+        headers: signedHeaders,
+        body: bytes,
+        vertexTokens: options.vertexTokens,
+        signal,
+      });
+      return {
+        ...request,
+        url: signedUrl,
+        headers: signedHeaders,
+        headersValidated: false,
+        body: bytes,
+      };
+    },
   };
 }
 
@@ -539,6 +569,8 @@ export async function prepareUpstreamRequest(
     signal,
   } = options;
 
+  const declarative = planDeclarativeRequest(options);
+  if (declarative) return "authorize" in declarative ? declarative.authorize(signal) : declarative;
   const plan = getProviderPlan(snapshot, channel, route);
   if (plan.requestPolicy) validateRequestPolicy(clientBody, plan.requestPolicy);
 
@@ -591,79 +623,65 @@ export async function prepareUpstreamRequest(
   headers.set("content-type", "application/json");
   const { payload, droppedFields } = prepareJsonPayload(options, plan, upstreamProtocol);
 
-  let url: URL;
-  let bodyBytes: Uint8Array;
-
-  if (resolved.kind === "DECLARATIVE") {
-    url = renderDeclarativeEndpoint(
-      channel,
-      route,
-      resolved.config,
-      mergedOverrides,
-      operation,
-      isStream,
+  if (resolved.kind !== "WASM")
+    throw new GatewayError(502, "provider_adapter_failed", "Missing declarative request plan");
+  let wasmOut: Awaited<ReturnType<typeof invokeWasmProviderRequest>>;
+  try {
+    wasmOut = await invokeWasmProviderRequest({
+      executor: wasmExecutor,
+      plugin: resolved.plugin,
+      config: resolved.config,
+      ...(options.tenantId ? { tenantId: options.tenantId } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(signingPublicKeyPem ? { signingPublicKeyPem } : {}),
+      input: {
+        operation,
+        upstream_model: route.upstream_model,
+        stream: isStream,
+        client_protocol: isConversationalOperation(operation) ? operation : null,
+        body: payload,
+        headers: sanitizeProviderHeaders(mergedOverrides.extra_headers),
+      },
+    });
+  } catch (err) {
+    if (err instanceof WasmCapacityError) {
+      throw new GatewayError(503, "provider_capacity_unavailable", err.message);
+    }
+    if (err instanceof WasmPluginFaultError) {
+      throw new GatewayError(502, "provider_plugin_fault", err.message);
+    }
+    if (err instanceof GatewayError) throw err;
+    throw new GatewayError(
+      502,
+      "provider_adapter_failed",
+      err instanceof Error ? err.message : "WASM provider adapt_request failed",
     );
-    validatePreparedPayload(payload, plan, upstreamProtocol, options);
-    bodyBytes = encoder.encode(stringifyExact(payload));
-  } else {
-    let wasmOut: Awaited<ReturnType<typeof invokeWasmProviderRequest>>;
-    try {
-      wasmOut = await invokeWasmProviderRequest({
-        executor: wasmExecutor,
-        plugin: resolved.plugin,
-        config: resolved.config,
-        ...(options.tenantId ? { tenantId: options.tenantId } : {}),
-        ...(options.signal ? { signal: options.signal } : {}),
-        ...(signingPublicKeyPem ? { signingPublicKeyPem } : {}),
-        input: {
-          operation,
-          upstream_model: route.upstream_model,
-          stream: isStream,
-          client_protocol: isConversationalOperation(operation) ? operation : null,
-          body: payload,
-          headers: sanitizeProviderHeaders(mergedOverrides.extra_headers),
-        },
-      });
-    } catch (err) {
-      if (err instanceof WasmCapacityError) {
-        throw new GatewayError(503, "provider_capacity_unavailable", err.message);
-      }
-      if (err instanceof WasmPluginFaultError) {
-        throw new GatewayError(502, "provider_plugin_fault", err.message);
-      }
-      if (err instanceof GatewayError) throw err;
-      throw new GatewayError(
-        502,
-        "provider_adapter_failed",
-        err instanceof Error ? err.message : "WASM provider adapt_request failed",
-      );
-    }
-    url = joinBase(
-      channel.base_url,
-      selectEndpointPath(mergedOverrides.path_override, isStream) ?? wasmOut.path,
-    );
-    for (const [k, v] of Object.entries(wasmOut.query ?? {})) {
-      url.searchParams.set(k, v);
-    }
-    for (const [k, v] of Object.entries(mergedOverrides.query_params)) {
-      url.searchParams.set(k, v);
-    }
-    for (const [k, v] of Object.entries(wasmOut.headers ?? {})) {
-      headers.set(k, v);
-    }
-    const finalBody = prepareWasmProviderPayload(
-      resolved,
-      mergedOverrides,
-      wasmOut.body,
-      operation,
-      upstreamProtocol,
-      options.outputBound,
-    );
-    if (resolved.config.base_dialect !== "passthrough") {
-      validatePreparedPayload(finalBody, plan, upstreamProtocol, options);
-    }
-    bodyBytes = encoder.encode(stringifyExact(finalBody));
   }
+  const url = joinBase(
+    channel.base_url,
+    selectEndpointPath(mergedOverrides.path_override, isStream) ?? wasmOut.path,
+  );
+  for (const [k, v] of Object.entries(wasmOut.query ?? {})) {
+    url.searchParams.set(k, v);
+  }
+  for (const [k, v] of Object.entries(mergedOverrides.query_params)) {
+    url.searchParams.set(k, v);
+  }
+  for (const [k, v] of Object.entries(wasmOut.headers ?? {})) {
+    headers.set(k, v);
+  }
+  const finalBody = prepareWasmProviderPayload(
+    resolved,
+    mergedOverrides,
+    wasmOut.body,
+    operation,
+    upstreamProtocol,
+    options.outputBound,
+  );
+  if (resolved.config.base_dialect !== "passthrough") {
+    validatePreparedPayload(finalBody, plan, upstreamProtocol, options);
+  }
+  const bodyBytes = encoder.encode(stringifyExact(finalBody));
 
   assertProviderDestination(channel.base_url, url);
   await applyAuthToRequest({
@@ -696,9 +714,8 @@ export function parseRetryAfterMs(header: string | null): number | undefined {
   if (!header) return undefined;
   const trimmed = header.trim();
   if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
-    const seconds = Number(trimmed);
-    if (!Number.isFinite(seconds)) return undefined;
-    return Math.max(0, Math.round(seconds * 1000));
+    const milliseconds = Number(trimmed) * 1000;
+    return Number.isFinite(milliseconds) ? Math.round(milliseconds) : undefined;
   }
   if (!RETRY_AFTER_HTTP_DATE.test(trimmed)) return undefined;
   const ts = Date.parse(trimmed);

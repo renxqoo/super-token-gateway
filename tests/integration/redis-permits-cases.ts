@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { once } from "node:events";
+import { registerPermitLifecycleCases } from "./redis-permit-lifecycle-cases.ts";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { ClusterCoordinator } from "@gateway/runtime";
 import {
@@ -14,8 +14,6 @@ import {
   makeConfig,
   redisUrl,
   waitForRedisState,
-  redisProc,
-  startEphemeralRedis,
 } from "./cluster-and-media-fixture.ts";
 
 async function expectPermitReleased(redis: Bun.RedisClient, key: string) {
@@ -133,79 +131,7 @@ export function registerPermitCases() {
     }
   });
 
-  test("transient Redis socket drop preserves live permits, flushes offline releases on reconnect, and revokes permits before expiry if Redis stays down", async () => {
-    const admin = new Bun.RedisClient(redisUrl, { autoReconnect: false });
-    const namespace = `resilience-${crypto.randomUUID()}`;
-    const coordA = new ClusterCoordinator({ redisUrl, namespace });
-    const coordB = new ClusterCoordinator({ redisUrl, namespace });
-    const limits = { rpm: 10_000, tpm: 10_000, concurrency: 2 };
-    try {
-      await Promise.all([coordA.start(), coordB.start(), admin.connect()]);
-      const live = await coordA.acquireRateLimit("stream-key", limits, 1, 10_000);
-      const releasedOffline = await coordA.acquireRateLimit("stream-key", limits, 1, 10_000);
-      if (!live.ok || !releasedOffline.ok) throw new Error("Initial permits failed");
-      expect(await coordB.acquireRateLimit("stream-key", limits, 1, 10_000)).toEqual({
-        ok: false,
-        reason: "concurrency",
-      });
-
-      await admin.send("CLIENT", ["KILL", "TYPE", "normal", "SKIPME", "yes"]);
-      await waitForRedisState(false, coordA);
-      expect(live.signal?.aborted).toBe(false);
-      releasedOffline.release();
-
-      await waitForRedisState(true, coordA, coordB);
-      expect(live.signal?.aborted).toBe(false);
-      const concKey = `${namespace}:rl:conc:stream-key`;
-      expect(Number(await admin.send("ZCARD", [concKey]))).toBe(1);
-      const reopened = await coordB.acquireRateLimit("stream-key", limits, 1, 10_000);
-      expect(reopened.ok).toBe(true);
-      if (reopened.ok) reopened.release();
-      live.release();
-
-      const batchPermits = await Promise.all(
-        Array.from({ length: 300 }, (_, i) =>
-          coordA.acquireRateLimit(
-            `batch-${i % 10}`,
-            { rpm: 10_000, tpm: 10_000, concurrency: 100 },
-            1,
-            1200,
-          ),
-        ),
-      );
-      expect(batchPermits.every((p) => p.ok)).toBe(true);
-      await Bun.sleep(1500);
-      for (const p of batchPermits) {
-        if (p.ok) expect(p.signal?.aborted).toBe(false);
-      }
-      for (const p of batchPermits) {
-        if (p.ok) p.release();
-      }
-
-      const shortPermit = await coordA.acquireRateLimit(
-        "expiry-cutoff",
-        { rpm: 100, tpm: 100, concurrency: 1 },
-        1,
-        450,
-      );
-      if (!shortPermit.ok) throw new Error("Short permit failed");
-      const redisExited = once(redisProc!, "exit");
-      redisProc!.kill("SIGTERM");
-      await redisExited;
-      await waitForRedisState(false, coordA);
-      const abortDeadline = Date.now() + 900;
-      while (!shortPermit.signal?.aborted && Date.now() < abortDeadline) {
-        await Bun.sleep(15);
-      }
-      expect(shortPermit.signal?.aborted).toBe(true);
-
-      await startEphemeralRedis(Number(new URL(redisUrl).port));
-      await waitForRedisState(true, coordA, coordB);
-    } finally {
-      admin.close();
-      await Promise.all([coordA.close(), coordB.close()]);
-    }
-  });
+  registerPermitLifecycleCases();
 
   test("symptom: a timed-out Redis acquire creates a leaked permit after the first cleanup", async () => {
     const admin = new Bun.RedisClient(redisUrl, { autoReconnect: false });

@@ -13,7 +13,7 @@ import { createInferenceResources } from "../inference/resources.ts";
 import { createInferenceTelemetry } from "../inference/telemetry.ts";
 import type { InferenceRequest, ProxyDependencies } from "../inference/types.ts";
 import { MeteredRequestError } from "../request-metering.ts";
-import { tryPrepareUpstreamRequestSync } from "../upstream.ts";
+import { planDeclarativeRequest } from "../upstream.ts";
 import {
   makeApiKey,
   makeBillingAccount,
@@ -440,7 +440,7 @@ test("WebhookPluginExecutor fast buffered response enforces status, size limits,
   }
 });
 
-test("tryPrepareUpstreamRequestSync validates direct callers and re-validates after request_transforms even with alreadyValidated", () => {
+test("planDeclarativeRequest validates direct callers and re-validates after request_transforms even with alreadyValidated", () => {
   const provider = getBuiltinProvider("openai")!;
   const pluginId = crypto.randomUUID();
   const snap = {
@@ -508,7 +508,7 @@ test("tryPrepareUpstreamRequestSync validates direct callers and re-validates af
   const vertexTokens = new VertexTokens(async () => new Response("{}"));
 
   expect(() =>
-    tryPrepareUpstreamRequestSync({
+    planDeclarativeRequest({
       channel,
       route: plainRoute,
       snapshot: snap,
@@ -522,7 +522,7 @@ test("tryPrepareUpstreamRequestSync validates direct callers and re-validates af
   ).toThrow(MeteredRequestError);
 
   expect(() =>
-    tryPrepareUpstreamRequestSync({
+    planDeclarativeRequest({
       channel,
       route: transformRoute,
       snapshot: snap,
@@ -540,7 +540,7 @@ test("tryPrepareUpstreamRequestSync validates direct callers and re-validates af
     model: "gpt-4o",
     messages: [{ role: "user", content: "hi" }],
   };
-  const prepared = tryPrepareUpstreamRequestSync({
+  const prepared = planDeclarativeRequest({
     channel,
     route: plainRoute,
     snapshot: snap,
@@ -554,10 +554,11 @@ test("tryPrepareUpstreamRequestSync validates direct callers and re-validates af
     vertexTokens,
     wasmExecutor: null,
   });
-  expect(prepared).not.toBeNull();
+  if (!prepared || "authorize" in prepared)
+    throw new Error("Expected immediately available headers");
   expect(clientBody.model).toBe("gpt-4o-up");
   expect(clientBody.max_completion_tokens).toBe(50);
-  expect(JSON.parse(String(prepared!.body))).toMatchObject({
+  expect(JSON.parse(String(prepared.body))).toMatchObject({
     model: "gpt-4o-up",
     max_completion_tokens: 50,
   });

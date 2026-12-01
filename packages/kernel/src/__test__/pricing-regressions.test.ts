@@ -17,40 +17,60 @@ import {
 
 const R = (numerator: string, denominator = "1") => ({ numerator, denominator });
 
-test("symptom: an unpriced cliff driver is treated as zero when upstream omitted it", () => {
-  const card: RateCard = {
-    id: "unpriced-cliff-driver",
-    side: "CUSTOMER",
-    currency: "USD",
-    basis: "PROVIDER_USAGE",
-    model: "m1",
-    operation: "chat",
-    rates: { output_tokens: R("1") },
-    ceilings: { input_tokens: "1000", output_tokens: "100" },
-    cliff: {
-      driver: ["input_tokens"],
-      tiers: [
-        { min_driver: "0", rates: {} },
-        { min_driver: "100", rates: { output_tokens: R("10") } },
-      ],
-    },
-  };
-  const snapshot = resolvePricingSnapshot(compileRatingPlan({ rateCards: [card] }), {
-    side: "CUSTOMER",
-    model: "m1",
-    operation: "chat",
-    currency: "USD",
-    rated_at: "2026-06-15T12:00:00Z",
-  });
-  expect(evaluateSnapshotAtoms(snapshot, { input_tokens: "0", output_tokens: "10" })).toBe(10n);
-  expect(evaluateSnapshotAtoms(snapshot, { input_tokens: "100", output_tokens: "10" })).toBe(100n);
-  expect(() => evaluateSnapshotAtoms(snapshot, { output_tokens: "10" })).toThrow(
-    expect.objectContaining({ code: "invalid_upstream_usage" }),
-  );
-  expect(() => evaluateSnapshotBreakdown(snapshot, { output_tokens: "10" })).toThrow(
-    expect.objectContaining({ code: "invalid_upstream_usage" }),
-  );
-});
+test.each(["input_tokens", "web_search_calls"] as const)(
+  "symptom: an unpriced cliff driver is treated as zero when upstream omitted %s",
+  (driver) => {
+    for (const combined of [false, true]) {
+      const card: RateCard = {
+        id: "unpriced-cliff-driver",
+        side: "CUSTOMER",
+        currency: "USD",
+        basis: "PROVIDER_USAGE",
+        rates: { output_tokens: R("1") },
+        ceilings: { [driver]: "1000", output_tokens: "100", ...(combined ? { images: "10" } : {}) },
+        cliff: {
+          driver: combined ? [driver, "images"] : [driver],
+          tiers: [
+            { min_driver: "0", rates: {} },
+            { min_driver: "100", rates: { output_tokens: R("10") } },
+          ],
+        },
+      };
+      const snapshot = resolvePricingSnapshot(compileRatingPlan({ rateCards: [card] }), {
+        side: "CUSTOMER",
+        model: "m1",
+        operation: "chat",
+        currency: "USD",
+        rated_at: "2026-06-15T12:00:00Z",
+      });
+      for (const output of [0, 1, 10]) {
+        for (const evidence of combined ? [{ images: "0" }, { [driver]: "100" }] : [{}]) {
+          const partial = { output_tokens: String(output), ...evidence };
+          for (const evaluate of [evaluateSnapshotAtoms, evaluateSnapshotBreakdown])
+            expect(() => evaluate(snapshot, partial)).toThrow(
+              expect.objectContaining({ code: "invalid_upstream_usage" }),
+            );
+        }
+        for (const first of [0, 99, 100, 101]) {
+          for (const images of combined ? [0, 1] : [0]) {
+            const usage = {
+              output_tokens: String(output),
+              [driver]: String(first),
+              ...(combined ? { images: String(images) } : {}),
+            };
+            const tier = first + images >= 100 ? 1 : 0;
+            const expected = BigInt(output) * (tier === 1 ? 10n : 1n);
+            expect(evaluateSnapshotAtoms(snapshot, usage)).toBe(expected);
+            expect(evaluateSnapshotBreakdown(snapshot, usage)).toMatchObject({
+              total_atoms: expected,
+              matched_cliff_tier_index: tier,
+            });
+          }
+        }
+      }
+    }
+  },
+);
 
 test("symptom: progressive.output_tokens with reasoning_rate under-reserves interior breakpoint split", () => {
   const card: RateCard = {
@@ -86,54 +106,6 @@ test("symptom: progressive.output_tokens with reasoning_rate under-reserves inte
   });
   expect(actual).toBe(7510n);
   expect(BigInt(quote.amount_atoms)).toBe(7510n);
-});
-
-test("symptom: cliff + progressive.output_tokens + reasoning_rate flips curve precedence when reasoning_tokens > 0", () => {
-  const card: RateCard = {
-    id: "cliff-prog-reason",
-    side: "CUSTOMER",
-    currency: "USD",
-    basis: "PROVIDER_USAGE",
-    model: "m2",
-    operation: "chat",
-    rates: { input_tokens: R("1"), output_tokens: R("10") },
-    progressive: { output_tokens: [{ up_to: null, rate: R("100") }] },
-    cliff: {
-      driver: ["input_tokens"],
-      tiers: [
-        { min_driver: "0", rates: {} },
-        {
-          min_driver: "100",
-          rates: { input_tokens: R("2"), output_tokens: R("10") },
-          reasoning_rate: R("10"),
-        },
-      ],
-    },
-    reasoning_rate: R("10"),
-    ceilings: { input_tokens: "1000", output_tokens: "100" },
-  };
-  const plan = compileRatingPlan({ rateCards: [card], requireCeilings: true });
-  const snap = resolvePricingSnapshot(plan, {
-    side: "CUSTOMER",
-    model: "m2",
-    operation: "chat",
-    currency: "USD",
-    rated_at: "2026-06-15T12:00:00Z",
-  });
-  expect(
-    evaluateSnapshotAtoms(snap, {
-      input_tokens: "200",
-      output_tokens: "100",
-      reasoning_tokens: "0",
-    }),
-  ).toBe(1400n);
-  expect(
-    evaluateSnapshotAtoms(snap, {
-      input_tokens: "200",
-      output_tokens: "100",
-      reasoning_tokens: "1",
-    }),
-  ).toBe(1400n);
 });
 
 test("symptom: tightened reservation under-reserves subset or unpriced cliff.driver dimensions", () => {

@@ -4,6 +4,7 @@ import {
   count,
   dimensions,
   type Dimension,
+  type Operation,
   type UsageDialect,
   type UsageCachePartition,
   type Usage,
@@ -204,6 +205,26 @@ function asRecord(v: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+export function extractStreamUsage(
+  body: Record<string, unknown>,
+  operation: Operation,
+  kind: UsageDialect,
+  previous?: Usage,
+  cachePartition?: UsageCachePartition,
+) {
+  const nested =
+    operation === "responses"
+      ? asRecord(body.response)
+      : operation === "messages"
+        ? asRecord(body.message)
+        : undefined;
+  if (nested) {
+    const usage = extractUsage(nested, kind, previous, cachePartition);
+    if (usage) return { payload: nested, usage };
+  }
+  return { payload: body, usage: extractUsage(body, kind, previous, cachePartition) };
+}
+
 export function extractUsage(
   body: unknown,
   kind: UsageDialect,
@@ -213,13 +234,7 @@ export function extractUsage(
   if (kind === "custom") return undefined;
   const value = asRecord(body);
   if (!value) return undefined;
-  const raw = asRecord(
-    kind === "gemini"
-      ? value.usageMetadata
-      : kind === "openai"
-        ? (value.usage ?? asRecord(value.response)?.usage)
-        : value.usage,
-  );
+  const raw = asRecord(kind === "gemini" ? value.usageMetadata : value.usage);
   if (!raw) return undefined;
   const rawExact = hasExactLiterals(raw);
   const prompt =
@@ -305,14 +320,7 @@ export function extractUsage(
   const videoDuration = measureDuration(usage, raw, "video_seconds", "video_ms", false, rawExact);
   const serverToolUse = kind === "anthropic" ? asRecord(raw.server_tool_use) : undefined;
   const serverToolUseExact = serverToolUse ? hasExactLiterals(serverToolUse) : false;
-  const outputArray =
-    kind === "openai"
-      ? Array.isArray(value.output)
-        ? value.output
-        : Array.isArray(asRecord(value.response)?.output)
-          ? (asRecord(value.response)!.output as unknown[])
-          : undefined
-      : undefined;
+  const outputArray = kind === "openai" && Array.isArray(value.output) ? value.output : undefined;
   let outputWebSearchCount = 0;
   let outputCodeInterpreterCount = 0;
   let outputFileSearchCount = 0;

@@ -27,11 +27,11 @@ const safeFieldPathSchema = z
     }
   });
 
-const endpointPathSchema = (allowed?: ReadonlySet<string>) =>
+const endpointPathSchema = (allowed?: ReadonlySet<string>, maxLength = 512) =>
   z
     .string()
     .min(1)
-    .max(512)
+    .max(maxLength)
     .superRefine((val, ctx) => {
       try {
         assertSafeEndpointTemplate(val, allowed);
@@ -44,6 +44,7 @@ const endpointPathSchema = (allowed?: ReadonlySet<string>) =>
     });
 
 const safeEndpointPathSchema = endpointPathSchema();
+const streamEndpointPathSchema = endpointPathSchema(undefined, 667);
 const asyncTaskQueryPathSchema = endpointPathSchema(new Set(["task_id"])).refine(
   (path) => !path.includes("#"),
   "Task query paths cannot contain fragments",
@@ -239,7 +240,7 @@ const endpointTemplateSchema = z
   .object({
     path: safeEndpointPathSchema,
     protocol: z.enum(protocols).optional(),
-    stream_path: safeEndpointPathSchema.optional(),
+    stream_path: streamEndpointPathSchema.optional(),
     stream_protocol: z.enum(protocols).optional(),
     query: z.record(z.string().min(1).max(64), z.string().max(256)).optional(),
     stream_query: z.record(z.string().min(1).max(64), z.string().max(256)).optional(),
@@ -318,7 +319,7 @@ const reasoningProfileSchema = z.discriminatedUnion("kind", [
       can_disable: z.boolean(),
       budgets: z
         .record(effortNameSchema, z.number().int().min(1).max(2_147_483_647))
-        .refine((values) => Object.keys(values).length <= 32 && !Object.hasOwn(values, "none"))
+        .refine((values) => Object.keys(values).length <= 35 && !Object.hasOwn(values, "none"))
         .optional(),
     })
     .strict()
@@ -357,7 +358,10 @@ export const adapterOverridesSchema = z
       .union([
         safeEndpointPathSchema,
         z
-          .object({ path: safeEndpointPathSchema, stream_path: safeEndpointPathSchema.optional() })
+          .object({
+            path: safeEndpointPathSchema,
+            stream_path: streamEndpointPathSchema.optional(),
+          })
           .strict(),
       ])
       .optional(),
@@ -452,7 +456,7 @@ const endpointKeySet = new Set<string>([...operations, "default"]);
 
 const modelProfilesSchema = z
   .record(z.string().regex(/^(?:\*|[A-Za-z0-9][A-Za-z0-9_./:@-]{0,199})$/), modelProfileSchema)
-  .refine((values) => Object.keys(values).length <= 128);
+  .refine((values) => Object.keys(values).length <= 160);
 
 export const declarativeProviderConfigSchema = z
   .object({

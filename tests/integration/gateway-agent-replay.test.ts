@@ -24,11 +24,17 @@ import { db, internalCall, makeConfig, registerGatewayFixture } from "./gateway-
 registerGatewayFixture();
 
 const builtin = { responses: "openai", messages: "anthropic", gemini: "gemini" } as const;
-const rates = {
+const customerRates = {
   input_tokens: { numerator: "2", denominator: "1" },
   cached_input_tokens: { numerator: "3", denominator: "1" },
   cache_write_tokens: { numerator: "5", denominator: "1" },
   output_tokens: { numerator: "7", denominator: "1" },
+};
+const supplierRates = {
+  input_tokens: { numerator: "1", denominator: "1" },
+  cached_input_tokens: { numerator: "2", denominator: "1" },
+  cache_write_tokens: { numerator: "3", denominator: "1" },
+  output_tokens: { numerator: "4", denominator: "1" },
 };
 const ceilings = {
   input_tokens: "1000000",
@@ -48,7 +54,10 @@ function normalizeResponseId(event: Record<string, unknown>): Record<string, unk
   return { ...event, response: { ...event.response, id: "public-response-id" } };
 }
 
-function quote(protocol: ReplayProtocol, usage: RecordedUsage): { usage: Usage; total: string } {
+function quote(
+  protocol: ReplayProtocol,
+  usage: RecordedUsage,
+): { usage: Usage; customer: string; supplier: string } {
   const uncached = protocol === "messages" ? usage.input : usage.input - usage.cached;
   const write = usage.write ?? 0;
   return {
@@ -61,7 +70,8 @@ function quote(protocol: ReplayProtocol, usage: RecordedUsage): { usage: Usage; 
       ...(usage.write5m === undefined ? {} : { cache_write_5m_tokens: String(usage.write5m) }),
       ...(usage.write1h === undefined ? {} : { cache_write_1h_tokens: String(usage.write1h) }),
     },
-    total: String(uncached * 2 + usage.cached * 3 + write * 5 + usage.output * 7),
+    customer: String(uncached * 2 + usage.cached * 3 + write * 5 + usage.output * 7),
+    supplier: String(uncached + usage.cached * 2 + write * 3 + usage.output * 4),
   };
 }
 
@@ -91,6 +101,7 @@ async function withReplay(
   let next: ReplayDispatch | undefined;
   let sentEvents: Record<string, unknown>[] | undefined;
   const expectedResults: { callId: string; images: number }[] = [];
+  const expectedSignatures: string[] = [];
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -101,13 +112,24 @@ async function withReplay(
       const scripted = next;
       next = undefined;
       const received = replayRequestEvidence(protocol, body);
+      const signatures =
+        protocol === "messages"
+          ? (body.messages as { content: { type: string; signature?: string }[] }[]).flatMap(
+              ({ content }) =>
+                content.filter((part) => part.type === "thinking").map((part) => part.signature),
+            )
+          : [];
       if (
+        JSON.stringify(signatures) !== JSON.stringify(expectedSignatures) ||
         !scripted ||
         received.inputImages !== selected.inputImages ||
         JSON.stringify(received.toolResults) !== JSON.stringify(expectedResults)
       ) {
         return Response.json(
-          { error: "Replay request does not match the expected images or streamed tool results" },
+          {
+            error:
+              "Replay request does not match the expected images, thinking signatures or streamed tool results",
+          },
           { status: 422 },
         );
       }
@@ -116,6 +138,13 @@ async function withReplay(
         scripted.index,
         () => `call_${crypto.randomUUID()}`,
       );
+      if (protocol === "messages") {
+        for (const part of parts) {
+          if (part.kind !== "thought") continue;
+          part.signature = Buffer.from(crypto.randomUUID()).toString("base64");
+          expectedSignatures.push(part.signature);
+        }
+      }
       if (scripted.complete !== false) {
         expectedResults.push(
           ...parts
@@ -172,13 +201,13 @@ async function withReplay(
     const customer = await runtime.catalog.createPriceVersion({
       side: "CUSTOMER",
       currency: "USD",
-      rates,
+      rates: customerRates,
       ceilings,
     });
     const cost = await runtime.catalog.createPriceVersion({
       side: "SUPPLIER",
       currency: "USD",
-      rates,
+      rates: supplierRates,
       ceilings,
     });
     const channel = await put("channels", {
@@ -251,8 +280,8 @@ async function assertChargedRound(
     hold: { state: "SETTLED" },
     charge: {
       outcome: "SETTLED",
-      customerAtoms: expected.total,
-      supplierCostAtoms: expected.total,
+      customerAtoms: expected.customer,
+      supplierCostAtoms: expected.supplier,
     },
   });
   expect(billed.charge?.usage).toEqual(expected.usage);

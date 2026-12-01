@@ -308,46 +308,41 @@ test("Gemini empty STOP completes cleanly while MALFORMED_FUNCTION_CALL rejects 
     ).toThrow(expect.objectContaining({ status: 502, code: "conversion_loss" }));
   }
 });
-test("symptom: a configured upstream reasoning path is ignored during conversion", () => {
-  const body = {
-    choices: [
-      {
-        message: {
-          content: "answer",
-          trace: { thought: "plugin thought" },
-          reasoning_content: "other thought",
-        },
-        finish_reason: "stop",
-      },
-    ],
-  };
-  expect(decodeResponse(body, "chat", "openai", null, ["trace", "thought"]).parts).toEqual([
-    { type: "reasoning", text: "plugin thought" },
-    { type: "text", text: "answer" },
-  ]);
-});
-test("symptom: a converted stream silently drops a malformed configured reasoning field", () => {
-  const translator = new StreamTranslator("chat", "messages", "openai", "model", {
-    reasoningPath: ["trace", "thought"],
-  });
-  const body = {
-    choices: [{ delta: { trace: { thought: 42 }, content: "answer" }, finish_reason: null }],
-  };
-  expect(() =>
-    translator.consume({ event: "message", data: JSON.stringify(body), id: "", wire: "" }),
-  ).toThrow(expect.objectContaining({ status: 502, code: "conversion_loss" }));
-});
-
-test("symptom: a private Chat reasoning field is decoded without the configured field", () => {
-  const body = {
-    choices: [{ message: { content: "answer", reasoning_content: "private trace" } }],
-  };
-  for (const reasoningPath of [undefined, ["trace", "thought"]]) {
-    expect(decodeResponse(body, "chat", "openai", null, reasoningPath).parts).toEqual([
+test.each([["thought"], ["trace", "thought"], ["private", "v2", "trace", "thought"]])(
+  "property: only the declared Chat reasoning path supplies converted thought content (%j)",
+  (...segments) => {
+    const path = segments as string[];
+    function message(value: unknown) {
+      const nested = path.reduceRight<unknown>((field, key) => ({ [key]: field }), value);
+      return {
+        content: "answer",
+        reasoning_content: "other thought",
+        ...(nested as Record<string, unknown>),
+      };
+    }
+    const body = { choices: [{ message: message("plugin thought"), finish_reason: "stop" }] };
+    expect(decodeResponse(body, "chat", "openai", null, path).parts).toEqual([
+      { type: "reasoning", text: "plugin thought" },
       { type: "text", text: "answer" },
     ]);
-  }
-});
+    for (const absent of [undefined, [...path, "missing"]]) {
+      expect(decodeResponse(body, "chat", "openai", null, absent).parts).toEqual([
+        { type: "text", text: "answer" },
+      ]);
+    }
+    for (const malformed of [42, true, ["thought"], { text: "thought" }]) {
+      const translator = new StreamTranslator("chat", "messages", "openai", "model", {
+        reasoningPath: path,
+      });
+      const data = JSON.stringify({
+        choices: [{ delta: message(malformed), finish_reason: null }],
+      });
+      expect(() => translator.consume({ event: "message", data, id: "", wire: "" })).toThrow(
+        expect.objectContaining({ status: 502, code: "conversion_loss" }),
+      );
+    }
+  },
+);
 
 test("symptom: Gemini frames discard final output reported in the configured OpenAI usage dialect", () => {
   const translator = new StreamTranslator("gemini", "gemini", "openai", "fixture");
