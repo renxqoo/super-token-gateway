@@ -88,6 +88,7 @@ try {
     ALLOW_PRIVATE_UPSTREAMS: "true",
     ACCESS_LOG: "false",
     HOLD_TTL_MS: "1500",
+    ATTEMPT_TIMEOUT_MS: "5000",
     UNARY_CLIENT_ABORT_GRACE_MS: "0",
     WORKER_SWEEP_MS: "300",
     GATEWAY_HOST: "127.0.0.1",
@@ -248,7 +249,7 @@ try {
     gwProc.kill("SIGKILL");
     await Promise.allSettled(inflightPromises);
 
-    const sweepDeadline = Date.now() + 20_000;
+    const sweepDeadline = Date.now() + 45_000;
     while (Date.now() < sweepDeadline) {
       const [hRows, lRows] = await Promise.all([
         checkDb`SELECT count(*)::int AS n FROM public.billing_holds WHERE state = 'UNKNOWN'`,

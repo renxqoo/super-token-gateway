@@ -403,11 +403,19 @@ test("cross-protocol reasoning parts convert cleanly in responses and streams wi
     },
     "messages",
   );
-  const encodedChat = encodeRequest(fromAnthropicHistory, "chat", "m1");
-  expect(JSON.stringify(encodedChat)).not.toContain("private thought");
-  expect(JSON.stringify(encodedChat)).toContain("hello");
-  const encodedAnthropicUnsigned = encodeRequest(fromAnthropicHistory, "messages", "m1");
-  expect(JSON.stringify(encodedAnthropicUnsigned)).not.toContain("private thought");
+  for (const target of ["chat", "messages"] as const) {
+    expect(() => encodeRequest(fromAnthropicHistory, target, "m1")).toThrow(
+      expect.objectContaining({ status: 422, code: "conversion_loss" }),
+    );
+    const droppedFields: string[] = [];
+    const encoded = encodeRequest(fromAnthropicHistory, target, "m1", {
+      mode: "compat",
+      droppedFields,
+    });
+    expect(JSON.stringify(encoded)).not.toContain("private thought");
+    expect(JSON.stringify(encoded)).toContain("hello");
+    expect(droppedFields).toEqual(["reasoning_history"]);
+  }
 });
 
 test("compat reports dropped cache hints and preserves parallel tool choices while strict rejects cache hints", () => {

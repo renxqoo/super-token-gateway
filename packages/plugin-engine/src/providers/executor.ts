@@ -34,8 +34,8 @@ export {
   invokeWasmProviderStreamEvent,
 } from "./wasm-executor.ts";
 
-type RegisteredProvider<T extends "db_pinned" | "db_override"> = {
-  source: T;
+export type PinnedProvider = {
+  source: "db_pinned";
   name: string;
   version: string;
   plugin_id: string;
@@ -45,11 +45,8 @@ type RegisteredProvider<T extends "db_pinned" | "db_override"> = {
   | { kind: "WASM"; config: WasmProviderConfig }
 );
 
-export type PinnedProvider = RegisteredProvider<"db_pinned">;
-
 export type ResolvedProvider =
   | PinnedProvider
-  | RegisteredProvider<"db_override">
   | {
       source: "builtin";
       name: string;
@@ -60,13 +57,10 @@ export type ResolvedProvider =
       preset: BuiltinProviderPreset;
     };
 
-function resolveRegisteredProvider<T extends "db_pinned" | "db_override">(
-  plugin: PluginRecord | undefined,
-  source: T,
-): RegisteredProvider<T> | null {
+function resolveRegisteredProvider(plugin: PluginRecord | undefined): PinnedProvider | null {
   if (!plugin?.enabled || plugin.capability !== "PROVIDER" || !plugin.provider_config) return null;
   const revision = {
-    source,
+    source: "db_pinned" as const,
     name: plugin.name,
     version: plugin.version,
     plugin_id: plugin.id,
@@ -89,20 +83,15 @@ export function resolvePinnedProviderPlugin(
   providerPluginId: string,
   snapshot: Pick<ConfigSnapshot, "plugins"> | null,
 ): PinnedProvider | null {
-  return resolveRegisteredProvider(snapshot?.plugins.get(providerPluginId), "db_pinned");
+  return resolveRegisteredProvider(snapshot?.plugins.get(providerPluginId));
 }
 
 export function resolveProviderPlugin(
   channelKind: string,
   providerPluginId: string | null | undefined,
-  snapshot: Pick<ConfigSnapshot, "plugins" | "providerPluginsByName"> | null,
+  snapshot: Pick<ConfigSnapshot, "plugins"> | null,
 ): ResolvedProvider | null {
   if (providerPluginId) return resolvePinnedProviderPlugin(providerPluginId, snapshot);
-  const registered = resolveRegisteredProvider(
-    snapshot?.providerPluginsByName.get(channelKind),
-    "db_override",
-  );
-  if (registered) return registered;
 
   const builtin = getBuiltinProviderReadonly(channelKind);
   if (!builtin) return null;
@@ -520,12 +509,13 @@ export function evaluateErrorRules(
     const raVal = rule.retry_after_path
       ? getAtPath(body, assertSafeFieldPath(rule.retry_after_path))
       : undefined;
-    const retryAfterMs =
+    const rawMs =
       typeof raVal === "number" && Number.isFinite(raVal) && raVal >= 0
         ? Math.round(raVal * 1000)
         : typeof raVal === "string" && /^\d+(?:\.\d+)?$/.test(raVal.trim())
           ? Math.round(Number(raVal.trim()) * 1000)
           : undefined;
+    const retryAfterMs = rawMs !== undefined && Number.isFinite(rawMs) ? rawMs : undefined;
     const evidenceParent = typeof val === "number" ? getAtPath(body, path.slice(0, -1)) : null;
     const exactEvidence =
       typeof val !== "number" ||

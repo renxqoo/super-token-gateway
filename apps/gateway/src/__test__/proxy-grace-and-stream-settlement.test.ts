@@ -70,7 +70,7 @@ test("symptom: non-fast chunked unary body read settles within grace window and 
 test.each([
   [30000, 300000, 60000, 330000],
   [120000, 6000, 3000, 120000],
-  [30000, 300000, 0, 30000],
+  [30000, 1800000, 0, 1830000],
   [30000, 5000, 60000, 35000],
 ])(
   "symptom: unary hold expires_at must cover the effective attempt for base %i, attempt %i, grace %i",
@@ -86,6 +86,22 @@ test.each([
     expect(expires).toBeLessThanOrEqual(after + expectedTtl + 100);
   },
 );
+
+test("symptom: a long upstream attempt can expire the hold before the stream has time to finish", async () => {
+  const before = Date.now();
+  const response = await invokeInference("", {
+    stream: true,
+    responseContentType: "text/event-stream",
+    configOverrides: {
+      holdTtlMs: 60_000,
+      attemptTimeoutMs: 1_800_000,
+      streamMaxDurationMs: 1_800_000,
+    },
+  });
+  expect(response.holdExpiresAt).toBeDefined();
+  const expires = Date.parse(response.holdExpiresAt!);
+  expect(expires).toBeGreaterThanOrEqual(before + 3_630_000);
+});
 
 test("symptom: non-Anthropic route with cache_write_tokens pricing falls back to ceiling reservation", async () => {
   const response = await invokeInference(jsonBody, {

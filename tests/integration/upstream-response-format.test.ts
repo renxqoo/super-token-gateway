@@ -22,6 +22,7 @@ async function chatWithUpstream(
   reply: () => Response,
   stream = false,
   inspectResponse?: (response: Response) => Promise<void>,
+  gatewayIdleTimeout = 10,
 ) {
   const requestedModes: boolean[] = [];
   const upstream = Bun.serve({
@@ -33,7 +34,11 @@ async function chatWithUpstream(
       return reply();
     },
   });
-  const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
+  const runtime = createGatewayRuntime({
+    config: makeConfig({ streamIdleTimeoutMs: 8000 }),
+    db,
+    wasmExecutor: null,
+  });
   let gateway: ReturnType<typeof Bun.serve> | undefined;
   try {
     await runtime.start();
@@ -55,8 +60,13 @@ async function chatWithUpstream(
     gateway = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
+      idleTimeout: gatewayIdleTimeout,
       fetch(req, server) {
-        return runtime.fetchPublic(req, { getPeerAddress: () => server.requestIP(req)?.address });
+        return runtime.fetchPublic(
+          req,
+          { getPeerAddress: () => server.requestIP(req)?.address },
+          { server, idleTimeoutSeconds: gatewayIdleTimeout },
+        );
       },
     });
     const path = new URL("/v1/chat/completions", gateway.url);
@@ -157,3 +167,35 @@ test("chat with stream enabled delivers the same SSE and settles the reported us
     charge: { customerAtoms: "10" },
   });
 });
+
+test("symptom: an SSE pause below the inference deadline must survive the public socket idle timeout", async () => {
+  const result = await chatWithUpstream(
+    () => {
+      const firstFrameEnd = sse.indexOf("\n\n") + 2;
+      const bytes = new TextEncoder();
+      let cancelled = false;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(bytes.encode(sse.slice(0, firstFrameEnd)));
+            await Bun.sleep(5200);
+            if (cancelled) return;
+            controller.enqueue(bytes.encode(sse.slice(firstFrameEnd)));
+            controller.close();
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    },
+    true,
+    undefined,
+    1,
+  );
+  expect(result.status).toBe(200);
+  expect(result.wire).toContain("completed output");
+  expect(result.wire.trimEnd()).toEndWith("data: [DONE]");
+  expect(result.billing).toMatchObject({ hold: { state: "SETTLED" } });
+}, 12000);

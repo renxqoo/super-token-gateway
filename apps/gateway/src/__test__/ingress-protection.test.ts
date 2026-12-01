@@ -75,6 +75,14 @@ test("Gateway startup requires a role credentials file", () => {
   );
 });
 
+test("Gateway defaults to 30 minutes for upstream attempts, client first byte and active streams", () => {
+  expect(loadConfigFromEnv(baseEnv, [])).toMatchObject({
+    attemptTimeoutMs: 1_800_000,
+    firstByteTimeoutMs: 1_800_000,
+    streamMaxDurationMs: 1_800_000,
+  });
+});
+
 test("video concurrency reads the billing account environment setting", () => {
   const config = loadConfigFromEnv(
     { ...baseEnv, MAX_ACTIVE_ASYNC_TASKS_PER_BILLING_ACCOUNT: "5" },

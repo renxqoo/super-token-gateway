@@ -103,8 +103,8 @@ test("G7.2 all 15 built-in provider presets are exposed cleanly and match protoc
   );
 });
 
-test("Provider resolution follows strict 3-level priority: db_pinned > db_override > builtin", () => {
-  const dbOverride: PluginRecord = {
+test("Provider resolution follows strict 2-level priority: explicit db_pinned > builtin without implicit name override", () => {
+  const customSameName: PluginRecord = {
     id: "00000000-0000-0000-0000-000000000001",
     name: "deepseek",
     version: "2.0.0",
@@ -123,9 +123,10 @@ test("Provider resolution follows strict 3-level priority: db_pinned > db_overri
     signing_key_id: null,
     manifest: {},
     enabled: true,
+    builtin: false,
   };
   const dbPinned: PluginRecord = {
-    ...dbOverride,
+    ...customSameName,
     id: "00000000-0000-0000-0000-000000000002",
     version: "1.5.0",
     provider_config: {
@@ -137,10 +138,9 @@ test("Provider resolution follows strict 3-level priority: db_pinned > db_overri
   };
   const snap = {
     plugins: new Map<string, PluginRecord>([
-      [dbOverride.id, dbOverride],
+      [customSameName.id, customSameName],
       [dbPinned.id, dbPinned],
     ]),
-    providerPluginsByName: new Map<string, PluginRecord>([["deepseek", dbOverride]]),
   };
 
   const r1 = resolveProviderPlugin("deepseek", dbPinned.id, snap);
@@ -148,8 +148,8 @@ test("Provider resolution follows strict 3-level priority: db_pinned > db_overri
   expect(r1?.version).toBe("1.5.0");
 
   const r2 = resolveProviderPlugin("deepseek", null, snap);
-  expect(r2?.source).toBe("db_override");
-  expect(r2?.version).toBe("2.0.0");
+  expect(r2?.source).toBe("builtin");
+  expect(r2?.name).toBe("deepseek");
 
   const r3 = resolveProviderPlugin("openai", null, snap);
   expect(r3?.source).toBe("builtin");

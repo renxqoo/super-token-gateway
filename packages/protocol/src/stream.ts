@@ -2,6 +2,11 @@ import { GatewayError, providerObject as object, optionalObject, text } from "@g
 import { encodeSSE, hasChatToolDelta } from "./sse.ts";
 import { StreamUsage } from "./stream-usage.ts";
 import { OrderedStreamOutput } from "./stream-ordered-output.ts";
+import {
+  readResponsesToolFrame,
+  responsesStreamError,
+  ResponsesToolArguments,
+} from "./stream-responses.ts";
 import { parseProviderJson, copyExact, stringifyExact } from "./json.ts";
 import type { Protocol, Usage, UsageCachePartition, UsageDialect } from "@gateway/kernel";
 import type { SSEEvent } from "./sse.ts";
@@ -58,13 +63,12 @@ export class StreamTranslator {
   private openBlocks: Set<number> | undefined;
   private accumulatedBytes = 0;
   holdTerminal = false;
-  remoteId: string | undefined;
-  publicId: string | undefined;
   private targetIndices: Map<string, number> | undefined;
   private nextTargetIndex = 0;
   private deferredResponseToolCount = 0;
   private lastInputBlock: string | undefined;
   private orderedOutput: OrderedStreamOutput | undefined;
+  private responsesToolArguments: ResponsesToolArguments | undefined;
   private geminiCompleted: Set<number> | undefined;
   private geminiCalls: Map<string, { index: number; args: string; name: string }> | undefined;
   private cachedId: string | undefined;
@@ -156,13 +160,6 @@ export class StreamTranslator {
       };
     }
     const body = parsedBody ?? object(parseProviderJson(event.data));
-    if (this.source === "responses") {
-      const response = optionalObject(body.response);
-      if (typeof response.id === "string") this.remoteId = response.id;
-      if (this.publicId && typeof response.id === "string")
-        body.response = copyExact(response, { ...response, id: this.publicId });
-      if (this.publicId && typeof body.response_id === "string") body.response_id = this.publicId;
-    }
     if (
       (this.source === "chat" || this.source === "messages") &&
       hasConversationCompletion(this.source, body)
@@ -174,6 +171,18 @@ export class StreamTranslator {
       (rawType === "response.completed" || rawType === "response.incomplete");
     if (body.error || event.event === "error") this.failProviderStream();
     if (body.type === "error" || body.type === "response.failed") this.failProviderStream();
+    if (this.source === "responses") {
+      const error = responsesStreamError(
+        rawType,
+        body,
+        responsesTerminal,
+        this.target !== this.source,
+      );
+      if (error) {
+        this.streamFailed = true;
+        throw error;
+      }
+    }
     if (this.source === "gemini" && Array.isArray(body.candidates))
       for (const raw of body.candidates) {
         const candidate = optionalObject(raw);
@@ -197,7 +206,6 @@ export class StreamTranslator {
       terminalNow = true;
       this.finish = "content_filter";
     }
-    this.terminal = terminalNow;
     const sameProtocol = this.source === this.target;
     let hasSourceText = false;
     let hasChatTool = false;
@@ -207,6 +215,7 @@ export class StreamTranslator {
     let deltas: StreamDelta[] | undefined;
     const pushDelta = (d: StreamDelta) => {
       if (d.type === "reasoning" && this.options.thinkingDisplay === "omitted") return;
+      if (d.type !== "tool" && d.text.length === 0) return;
       (deltas ??= []).push(d);
     };
     if (this.source === "chat") {
@@ -275,7 +284,7 @@ export class StreamTranslator {
         }
         if (!sameProtocol) {
           const delta = optionalObject(choice.delta);
-          if (delta.refusal || delta.audio)
+          if (delta.refusal || delta.audio || delta.function_call)
             throw new GatewayError(502, "conversion_loss", "Unsupported stream delta");
           if (reasoningDelta) pushDelta({ type: "reasoning", index: 0, text: reasoningDelta });
           for (const value of readChatContent(delta.content))
@@ -294,66 +303,75 @@ export class StreamTranslator {
             }
           this.finish = finishReason("chat", choice.finish_reason) ?? this.finish;
         }
-        if (choice.finish_reason === "length") this.finish = "length";
-        if (choice.finish_reason === "tool_calls") this.finish = "tool_calls";
-        if (choice.finish_reason === "content_filter") this.finish = "content_filter";
       }
     } else if (this.source === "responses") {
-      const type = text(body.type, event.event);
       const index = Number(body.output_index ?? 0);
-      if (type === "response.output_text.delta") {
+      if (rawType === "response.output_text.delta") {
         const deltaStr = observeResponsesTextDelta(this.observedOutput, body, "text", index);
         hasSourceText = deltaStr.length > 0;
         pushDelta({ type: "text", index, text: deltaStr });
       } else if (
-        type === "response.refusal.delta" &&
+        rawType === "response.refusal.delta" &&
         typeof body.delta === "string" &&
         body.delta.length > 0
       ) {
-        if (!sameProtocol)
-          throw new GatewayError(502, "conversion_loss", "Unsupported Responses refusal delta");
         hasSourceText = true;
         observeResponsesTextDelta(this.observedOutput, body, "refusal", index);
       }
       if (
-        type === "response.reasoning_summary_text.delta" ||
-        type === "response.reasoning_text.delta"
+        rawType === "response.reasoning_summary_text.delta" ||
+        rawType === "response.reasoning_text.delta"
       ) {
-        const summary = type === "response.reasoning_summary_text.delta";
+        const summary = rawType === "response.reasoning_summary_text.delta";
         const kind = summary ? "reasoning_summary" : "reasoning";
         const deltaStr = observeResponsesTextDelta(this.observedOutput, body, kind, index);
         addsThought = deltaStr.length > 0;
         if (summary || this.options.thinkingDisplay !== "summarized")
           pushDelta({ type: "reasoning", index, text: deltaStr });
       }
-      if (type === "response.output_item.added") {
-        const item = optionalObject(body.item);
-        if (item.type === "function_call") {
-          const callName = text(item.name);
-          observePlaintext(this.observedOutput, callName, "tool_name", index);
+      const toolFrame = readResponsesToolFrame(rawType, body);
+      if (toolFrame) {
+        const argumentsByIndex = (this.responsesToolArguments ??= new ResponsesToolArguments(
+          this.maxAggregate,
+        ));
+        const { addition, full, startsTool } = argumentsByIndex.observe(
+          index,
+          toolFrame,
+          !sameProtocol,
+        );
+        if (startsTool)
+          observePlaintext(this.observedOutput, toolFrame.name ?? "", "tool_name", index);
+        const hasTool = this.targetIndices?.has(`tool:${index}`);
+        observePlaintext(this.observedOutput, addition, "tool_arguments", index);
+        if (startsTool || (hasTool && addition)) {
           pushDelta({
             type: "tool",
             index,
-            text: "",
-            id: text(item.call_id),
-            name: callName,
+            text: hasTool ? addition : full,
+            ...(!hasTool && toolFrame.id !== undefined ? { id: toolFrame.id } : {}),
+            ...(!hasTool && toolFrame.name !== undefined ? { name: toolFrame.name } : {}),
           });
-        } else if (item.type !== "message" && item.type !== "reasoning") {
+        }
+      } else if (rawType === "response.output_item.added") {
+        const item = optionalObject(body.item);
+        if (item.type !== "message" && item.type !== "reasoning") {
           this.observedOutput.capture?.invalidate();
           if (!sameProtocol)
             throw new GatewayError(502, "conversion_loss", "Unsupported response output item");
         }
       }
-      if (type === "response.function_call_arguments.delta") {
-        const deltaStr = text(body.delta);
-        observePlaintext(this.observedOutput, deltaStr, "tool_arguments", index);
-        pushDelta({ type: "tool", index, text: deltaStr });
-      }
-      if (type === "response.completed" || type === "response.incomplete") {
-        terminalNow = true;
-        if (type === "response.incomplete")
-          this.finish = responsesIncompleteFinish(body, this.target !== this.source);
-      }
+      if (
+        responsesTerminal &&
+        !sameProtocol &&
+        this.responsesToolArguments?.hasToolWithoutIdentity()
+      )
+        throw new GatewayError(
+          502,
+          "conversion_loss",
+          "Responses tool arguments are missing their tool call",
+        );
+      if (rawType === "response.incomplete")
+        this.finish = responsesIncompleteFinish(body, !sameProtocol);
     } else if (this.source === "messages") {
       const type = text(body.type, event.event);
       const index = Number(body.index ?? 0);
@@ -421,10 +439,7 @@ export class StreamTranslator {
         const reason = optionalObject(body.delta).stop_reason;
         if (this.target !== this.source)
           this.finish = finishReason("messages", reason) ?? this.finish;
-        if (reason === "max_tokens") this.finish = "length";
-        if (reason === "tool_use") this.finish = "tool_calls";
       }
-      if (type === "message_stop") terminalNow = true;
     } else {
       const candidates = Array.isArray(body.candidates) ? body.candidates : [];
       if (this.target !== this.source && candidates.length > 1)
@@ -497,7 +512,6 @@ export class StreamTranslator {
         if (candidate.finishReason) {
           if (this.target !== this.source)
             this.finish = finishReason("gemini", candidate.finishReason) ?? this.finish;
-          if (candidate.finishReason === "MAX_TOKENS") this.finish = "length";
         }
       }
     }
@@ -515,7 +529,7 @@ export class StreamTranslator {
     });
     let hasTargetText = false;
     if (sameProtocol) {
-      let modified = Boolean(this.publicId && this.source === "responses");
+      let modified = false;
       if (typeof body.model === "string" && body.model !== this.model) {
         body.model = this.model;
         modified = true;
@@ -583,6 +597,7 @@ export class StreamTranslator {
   }
 
   assertComplete(): void {
+    this.metering.assertFinalUsage();
     if (!this.terminal || this.failed)
       throw new GatewayError(502, "stream_truncated", "Cannot finalize incomplete stream");
   }

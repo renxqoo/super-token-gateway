@@ -5,18 +5,22 @@ const config = loadConfigFromEnv();
 const runtime = createGatewayRuntime({ config });
 await runtime.start();
 
+const publicIdleTimeout = 120;
 const publicServer = Bun.serve({
   hostname: config.host,
   port: config.port,
-  idleTimeout: 120,
+  idleTimeout: publicIdleTimeout,
   ...(config.reusePort ? { reusePort: true } : {}),
   fetch(req, server) {
+    const socket = { server, idleTimeoutSeconds: publicIdleTimeout };
     if (config.ingressIp) {
-      return runtime.fetchPublic(req, server.requestIP(req)?.address);
+      return runtime.fetchPublic(req, server.requestIP(req)?.address, socket);
     }
-    return runtime.fetchPublic(req, {
-      getPeerAddress: () => server.requestIP(req)?.address,
-    });
+    return runtime.fetchPublic(
+      req,
+      { getPeerAddress: () => server.requestIP(req)?.address },
+      socket,
+    );
   },
 });
 

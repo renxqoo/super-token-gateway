@@ -35,7 +35,6 @@ test("symptom: planDeclarativeRequest never marks unsafe bearer secrets headersV
     builtin: true,
   };
   snap.plugins.set(pluginId, pluginRecord);
-  snap.providerPluginsByName.set("openai", pluginRecord);
   const channel: ChannelRecord = {
     id: "33333333-3333-4333-8333-333333333333",
     account_id: "44444444-4444-4444-8444-444444444444",
@@ -157,7 +156,6 @@ test("failover skips newly-OPEN backup channels without redundant switchSupplier
     builtin: true,
   };
   snap.plugins.set(pluginId, pluginRecord);
-  snap.providerPluginsByName.set("openai", pluginRecord);
 
   const billingPrice = {
     id: "66666666-6666-4666-8666-666666666666",
@@ -416,7 +414,6 @@ test("proxy retries transient hold finalization failures and preserves upstream 
     builtin: true,
   };
   snap.plugins.set(pluginId, pluginRecord);
-  snap.providerPluginsByName.set("openai", pluginRecord);
   const billingPrice = {
     id: "66666666-6666-4666-8666-666666666699",
     side: "CUSTOMER" as const,
@@ -638,7 +635,6 @@ test("symptom: WASM adapt_response non-client logical errors expose unsanitized 
     enabled: true,
   };
   snap.plugins.set(pluginId, plugin);
-  snap.providerPluginsByName.set(plugin.name, plugin);
   const billingPrice = {
     id: "66666666-6666-4666-8666-666666666688",
     side: "CUSTOMER" as const,

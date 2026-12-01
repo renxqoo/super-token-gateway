@@ -1,5 +1,5 @@
 import { GatewayError, object, optionalObject, text } from "@gateway/contracts";
-import { stringifyExact } from "./json.ts";
+import { numberLiteral, stringifyExact } from "./json.ts";
 import type { Protocol } from "@gateway/kernel";
 import { decodeSamplingParameters } from "./request-sampling.ts";
 import {
@@ -69,7 +69,10 @@ export function decodeRequest(
       return unsupported("image media type");
     return mime;
   };
-  const imageFromData = (data: unknown, mime: unknown): Part => {
+  const imageFromData = (
+    data: unknown,
+    mime: unknown,
+  ): Extract<ToolResultBlock, { type: "image" }> => {
     if (typeof data !== "string" || typeof mime !== "string") return unsupported("image source");
     return { type: "image", url: `data:${imageMime(mime)};base64,${data}`, mime };
   };
@@ -112,21 +115,35 @@ export function decodeRequest(
       return unsupported(`content type ${text(part.type)}`);
     });
   };
+  const isValidToolResultImageUrl = (url: string): boolean =>
+    /^https?:\/\/[^\s/]+(?:[/?#][^\s]*)?$/i.test(url) ||
+    /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(url);
   const toolResultContent = (output: unknown) => {
     if (!Array.isArray(output)) return { content: output };
     const blocks = openaiParts(output, true);
     if (blocks.some((part) => part.type === "image")) {
       for (const part of blocks) {
-        if (
-          part.type === "image" &&
-          !/^https?:\/\/[^\s/]+(?:[/?#][^\s]*)?$/i.test(part.url) &&
-          !/^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(part.url)
-        )
+        if (part.type === "image" && !isValidToolResultImageUrl(part.url))
           unsupported("tool result image source");
       }
       return { blocks };
     }
     return { content: blocks.map((part) => (part.type === "text" ? part.text : "")).join("\n") };
+  };
+  const decodeAnthropicImage = (
+    rawSource: unknown,
+  ): Extract<ToolResultBlock, { type: "image" }> => {
+    const sourceObj = object(rawSource);
+    onlyKeys(sourceObj, ["type", "data", "media_type", "url"], "image.source");
+    if (sourceObj.type === "base64") {
+      return imageFromData(sourceObj.data, sourceObj.media_type);
+    }
+    if (sourceObj.type === "url") {
+      const url = typeof sourceObj.url === "string" ? sourceObj.url : "";
+      if (!url) return unsupported("image source");
+      return { type: "image", url, mime: "image/jpeg" };
+    }
+    return unsupported("image source");
   };
   const anthropicParts = (content: unknown): Part[] => {
     if (typeof content === "string") return [{ type: "text", text: content }];
@@ -162,15 +179,7 @@ export function decodeRequest(
           else unsupported("content type redacted_thinking");
           break;
         case "image": {
-          const sourceObj = object(part.source);
-          onlyKeys(sourceObj, ["type", "data", "media_type", "url"], "image.source");
-          if (sourceObj.type === "base64") {
-            parts.push(imageFromData(sourceObj.data, sourceObj.media_type));
-          } else if (sourceObj.type === "url") {
-            parts.push({ type: "image", url: text(sourceObj.url), mime: "image/jpeg" });
-          } else {
-            unsupported("image source");
-          }
+          parts.push(decodeAnthropicImage(part.source));
           break;
         }
         case "tool_use":
@@ -190,25 +199,38 @@ export function decodeRequest(
             else unsupported("error or structured tool result");
           }
           let resultContent = "";
+          let resultBlocks: ToolResultBlock[] | undefined;
           if (typeof part.content === "string") {
             resultContent = part.content;
           } else if (part.content === undefined) {
             resultContent = "";
           } else if (Array.isArray(part.content)) {
-            const textBlocks: string[] = [];
+            const parsedBlocks: ToolResultBlock[] = [];
+            let hasImage = false;
             for (const subEntry of part.content) {
               const sub = object(subEntry);
-              if (sub.type !== "text" || typeof sub.text !== "string") {
-                unsupported("error or structured tool result");
-              }
               if (sub.cache_control !== undefined) {
                 if (mode === "compat") recordDrop("content.cache_control");
                 else unsupported("cache_control");
               }
-              onlyKeys(sub, ["type", "text", "cache_control"], "content");
-              textBlocks.push(sub.text as string);
+              if (sub.type === "text" && typeof sub.text === "string") {
+                onlyKeys(sub, ["type", "text", "cache_control"], "content");
+                parsedBlocks.push({ type: "text", text: sub.text });
+              } else if (sub.type === "image") {
+                onlyKeys(sub, ["type", "source", "cache_control"], "content");
+                const img = decodeAnthropicImage(sub.source);
+                if (!isValidToolResultImageUrl(img.url)) unsupported("tool result image source");
+                hasImage = true;
+                parsedBlocks.push(img);
+              } else {
+                unsupported("error or structured tool result");
+              }
             }
-            resultContent = textBlocks.join("\n");
+            if (hasImage) resultBlocks = parsedBlocks;
+            else
+              resultContent = parsedBlocks
+                .map((block) => (block.type === "text" ? block.text : ""))
+                .join("\n");
           } else {
             unsupported("error or structured tool result");
           }
@@ -216,7 +238,7 @@ export function decodeRequest(
             type: "result",
             id: text(part.tool_use_id),
             name: "",
-            content: resultContent,
+            ...(resultBlocks ? { blocks: resultBlocks } : { content: resultContent }),
           });
           break;
         }
@@ -320,24 +342,26 @@ export function decodeRequest(
         unsupported("thinking.display");
       }
       const budget = thinking.budget_tokens;
-      if (budget !== undefined) {
-        if (typeof budget !== "number" || !Number.isSafeInteger(budget) || budget <= 0) {
+      if (thinking.type === "enabled") {
+        if (
+          typeof budget !== "number" ||
+          !Number.isSafeInteger(budget) ||
+          budget <= 0 ||
+          numberLiteral(thinking, "budget_tokens") !== undefined
+        ) {
           unsupported("thinking.budget_tokens");
         }
         if (mode !== "compat") unsupported("thinking.budget_tokens");
         recordDrop("thinking.budget_tokens");
+      } else if (budget !== undefined) {
+        unsupported("thinking.budget_tokens");
       }
       if (thinking.type === "adaptive") {
         result.adaptiveThinking = true;
       } else if (result.reasoningEffort === undefined) {
+        const numericBudget = budget as number;
         result.reasoningEffort =
-          typeof budget === "number"
-            ? budget <= 2048
-              ? "low"
-              : budget <= 8192
-                ? "medium"
-                : "high"
-            : "medium";
+          numericBudget <= 2048 ? "low" : numericBudget <= 8192 ? "medium" : "high";
         result.reasoningEffortField = "thinking";
       }
     } else {
@@ -483,17 +507,14 @@ export function decodeRequest(
           );
         } else if (item.type === "reasoning") {
           const texts: string[] = [];
-          const summaryList =
-            Array.isArray(item.summary) && item.summary.length > 0
-              ? item.summary
-              : Array.isArray(item.content)
-                ? item.content
-                : [];
-          for (const entry of summaryList) {
-            const summaryObj = optionalObject(entry);
-            if (typeof summaryObj.text === "string" && summaryObj.text.length > 0) {
-              texts.push(summaryObj.text);
+          for (const segments of [item.summary, item.content]) {
+            if (!Array.isArray(segments)) continue;
+            for (const entry of segments) {
+              const segment = optionalObject(entry);
+              if (typeof segment.text === "string" && segment.text.length > 0)
+                texts.push(segment.text);
             }
+            if (texts.length > 0) break;
           }
           if (texts.length > 0) {
             add("assistant", [{ type: "reasoning", text: texts.join("") }], "assistant");
@@ -530,7 +551,10 @@ export function decodeRequest(
     source === "gemini" ? extractGeminiGenerationConfig(body, mode, recordDrop, unsupported) : body;
   if (source === "gemini") {
     const thinking = decodeGeminiThinking(config, unsupported, onlyKeys);
-    if (thinking !== undefined) result.geminiThinking = thinking;
+    if (thinking !== undefined) {
+      result.geminiThinking = thinking;
+      if (thinking.includeThoughts === false) result.thinkingDisplay = "omitted";
+    }
   }
   if (
     source === "chat" &&
@@ -613,7 +637,9 @@ export function decodeRequest(
   if (typeof choice === "string") {
     if (!["auto", "none", "required"].includes(choice)) unsupported("tool_choice");
     result.toolChoice = choice as "auto" | "none" | "required";
-  } else if (choice && Object.keys(optionalObject(choice)).length) {
+  } else if (choice !== undefined && choice !== null) {
+    if (typeof choice !== "object" || Array.isArray(choice) || !Object.keys(choice).length)
+      unsupported("tool_choice");
     const c = object(choice);
     onlyKeys(
       c,

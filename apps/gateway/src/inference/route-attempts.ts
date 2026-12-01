@@ -496,7 +496,6 @@ export async function routeInference(
           preparedAttempt,
           attemptInput,
           candBilling,
-          hasIdempotencyKey: idempotency !== null,
         },
       );
       if (result instanceof Response) return result;

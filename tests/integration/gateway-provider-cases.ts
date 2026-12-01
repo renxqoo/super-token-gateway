@@ -654,7 +654,7 @@ export function registerGatewayProviderCases() {
         },
       );
       expect(prev1Status).toBe(200);
-      expect((prev1.resolved_provider as { source: string }).source).toBe("db_override");
+      expect((prev1.resolved_provider as { source: string }).source).toBe("builtin");
       expect(
         (prev1.prepared_request as { headers: Record<string, string> }).headers.authorization,
       ).toBe("Bearer <REDACTED>");

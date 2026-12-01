@@ -444,7 +444,7 @@ export function registerVideoTaskCases() {
     }
   });
 
-  test("video admission stays occupied when the upstream creation result is uncertain", async () => {
+  test("an uncertain video creation holds its admission slot for two hours under a 30-minute submission budget", async () => {
     const accountId = await createTeamBillingAccount("Uncertain Video", "uncertain-video");
     const topup = await h.adminApi(
       "POST",
@@ -461,7 +461,12 @@ export function registerVideoTaskCases() {
     );
     expect(key.status).toBe(201);
     const gateway = createGatewayRuntime({
-      config: { ...h.gatewayConfig, maxActiveAsyncTasksPerBillingAccount: 1 },
+      config: {
+        ...h.gatewayConfig,
+        maxActiveAsyncTasksPerBillingAccount: 1,
+        attemptTimeoutMs: 1_800_000,
+        firstByteTimeoutMs: 1_800_000,
+      },
       db: h.gwDb,
       wasmExecutor: null,
     });
@@ -482,6 +487,12 @@ export function registerVideoTaskCases() {
       const [hold] =
         await h.gwDb`SELECT state FROM public.billing_holds WHERE request_id = ${receipt.error.request_id}`;
       expect(hold?.state).toBe("UNKNOWN");
+      const [admission] = await h.gwDb`
+        SELECT extract(epoch FROM expires_at - statement_timestamp())::int AS seconds_left
+        FROM public.async_task_admissions WHERE request_id = ${receipt.error.request_id}
+      `;
+      expect(admission?.seconds_left).toBeGreaterThanOrEqual(7140);
+      expect(admission?.seconds_left).toBeLessThanOrEqual(7200);
 
       h.setVideoCreateStatus(200);
       const denied = await submit();
@@ -489,6 +500,59 @@ export function registerVideoTaskCases() {
       expect(await denied.json()).toMatchObject({ error: { code: "rate_limit_async_tasks" } });
     } finally {
       h.setVideoCreateStatus(200);
+      await gateway.close();
+    }
+  });
+
+  test("symptom: a disconnected video status caller retains its permit until the shared provider poll ends", async () => {
+    const { headers, taskId, upstreamId } = await submitFundedVideo(
+      "Poll disconnect",
+      "poll-disconnect",
+    );
+    const config = h.gatewayConfig;
+    const gateway = createGatewayRuntime({ config, db: h.gwDb, wasmExecutor: null });
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const client = new AbortController();
+    const body = { status: "Success", file_id: "video-after-disconnect" };
+    h.videoStates.set(upstreamId, {
+      body,
+      respond() {
+        const stream = new ReadableStream<Uint8Array>({
+          async start(source) {
+            started.resolve();
+            await finish.promise;
+            source.enqueue(new TextEncoder().encode(JSON.stringify(body)));
+            source.close();
+          },
+        });
+        return new Response(stream);
+      },
+    });
+    const status = (signal?: AbortSignal) =>
+      gateway.fetchPublic(
+        new Request(`http://fixture.test/v1/videos/${taskId}`, { headers, signal: signal ?? null }),
+      );
+    let first: Promise<Response> | undefined;
+    try {
+      await gateway.start();
+      first = Promise.resolve(status(client.signal));
+      await Promise.race([
+        started.promise,
+        first.then(() => {
+          throw new Error("Status request ended before dispatch");
+        }),
+      ]);
+      client.abort();
+      const disconnected = await Promise.race([first, Bun.sleep(1000).then(() => undefined)]);
+      expect(disconnected?.status).toBe(499);
+      const reconnect = status();
+      finish.resolve();
+      expect(await (await reconnect).json()).toMatchObject({ status: "SUCCEEDED" });
+    } finally {
+      finish.resolve();
+      await first;
+      h.videoStates.delete(upstreamId);
       await gateway.close();
     }
   });

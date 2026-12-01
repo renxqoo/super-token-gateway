@@ -360,7 +360,6 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
       }
 
       const pluginMap = new Map<string, PluginRecord>();
-      const providerPluginsByName = new Map<string, PluginRecord>();
       for (const r of pluginMetaRows) {
         const cachedBytes =
           r.kind === "WASM" && !wasmBytesById.has(r.id)
@@ -368,9 +367,6 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
             : (wasmBytesById.get(r.id) ?? null);
         const rec: PluginRecord = { ...pluginMetaRecord(r), wasm_bytes: cachedBytes };
         pluginMap.set(rec.id, rec);
-        if (rec.capability === "PROVIDER" && !r.builtin && !providerPluginsByName.has(rec.name)) {
-          providerPluginsByName.set(rec.name, rec);
-        }
       }
 
       const pricingOverridesByBillingAccount = new Map<
@@ -426,7 +422,6 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
         routesByModel,
         plugins: pluginMap,
         revokedPlugins: new Set(revokedRows.map(({ id }) => id)),
-        providerPluginsByName,
       };
     },
   };

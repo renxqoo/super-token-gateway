@@ -18,10 +18,25 @@ export class StreamUsage {
   private inlineChatOutputUsage: string | undefined;
   private geminiThoughtUsagePending = false;
   private pendingFinalCandidates: string | undefined;
+  private pendingGeminiTotal: string | undefined;
+  private geminiTotalConflict = false;
   private chatCompletedMask = 0;
   private chatCompletedCount = 0;
   private chatCompleted: Set<number> | undefined;
-  failed = false;
+  private usageFailed = false;
+
+  get failed(): boolean {
+    return this.usageFailed || this.geminiTotalConflict;
+  }
+
+  assertFinalUsage(): void {
+    if (this.geminiTotalConflict)
+      throw new GatewayError(
+        502,
+        "usage_alias_conflict",
+        "Gemini cumulative usage disagrees with total",
+      );
+  }
 
   readonly expectedCandidates: number;
 
@@ -42,7 +57,7 @@ export class StreamUsage {
 
   finishChat(chunks: number, hasExplicitAliasedOutput: boolean): void {
     if (!this.allChatChoicesFinished) {
-      this.failed = true;
+      this.usageFailed = true;
       throw new GatewayError(
         502,
         "stream_truncated",
@@ -61,6 +76,8 @@ export class StreamUsage {
     this.outputUsageFinality = undefined;
     this.inlineChatOutputUsage = undefined;
     this.pendingFinalCandidates = undefined;
+    this.pendingGeminiTotal = undefined;
+    this.geminiTotalConflict = false;
     if (this.kind === "gemini" && addsThought) this.geminiThoughtUsagePending = true;
     if (!this.usage) return;
     delete this.usage.output_tokens;
@@ -151,7 +168,7 @@ export class StreamUsage {
       prior !== undefined &&
       (output.length < prior.length || (output.length === prior.length && output < prior))
     ) {
-      this.failed = true;
+      this.usageFailed = true;
       throw new GatewayError(
         502,
         "usage_alias_conflict",
@@ -167,7 +184,7 @@ export class StreamUsage {
     finality: "explicit" | "inline",
   ): void {
     if (output === "0" && chunks > 0) {
-      this.failed = true;
+      this.usageFailed = true;
       throw new GatewayError(
         502,
         "usage_alias_conflict",
@@ -183,15 +200,35 @@ export class StreamUsage {
     fresh: Usage | undefined,
     finalUsageFrame: boolean,
     chunks: number,
-    inlineChatFrame = false,
+    inlineChatFrame: boolean,
   ): boolean {
+    const gemini = this.kind === "gemini" ? optionalObject(payload.usageMetadata) : undefined;
+    const candidateCount = gemini
+      ? readUsageQuantity(gemini, "candidatesTokenCount", "output_tokens")
+      : undefined;
+    if (gemini && finalUsageFrame) {
+      this.pendingGeminiTotal =
+        candidateCount === undefined
+          ? (readUsageQuantity(gemini, "totalTokenCount", "output_tokens") ??
+            this.pendingGeminiTotal)
+          : undefined;
+    }
     if (!reported) return false;
     let hasFreshOutput = fresh?.output_tokens !== undefined;
-    if (this.kind === "gemini") {
-      const raw = optionalObject(payload.usageMetadata);
-      const candidates = readUsageQuantity(raw, "candidatesTokenCount", "output_tokens");
+    if (gemini) {
+      const input =
+        reported.input_tokens === undefined
+          ? undefined
+          : BigInt(reported.input_tokens) + BigInt(reported.cached_input_tokens ?? "0");
+      const total = this.pendingGeminiTotal;
+      const reasoning = reported.reasoning_tokens ?? "0";
+      const inferredZero =
+        total !== undefined && input !== undefined && BigInt(total) === input + BigInt(reasoning);
+      const candidates = candidateCount ?? (inferredZero ? "0" : undefined);
+      if (inferredZero) reported.output_tokens = reasoning;
       this.observeReportedOutput(candidates);
-      const thoughtUsage = readUsageQuantity(raw, "thoughtsTokenCount", "reasoning_tokens");
+      hasFreshOutput = (finalUsageFrame || inlineChatFrame) && candidates !== undefined;
+      const thoughtUsage = readUsageQuantity(gemini, "thoughtsTokenCount", "reasoning_tokens");
       if (thoughtUsage !== undefined) {
         this.geminiThoughtUsagePending = false;
         if (candidates === undefined && this.pendingFinalCandidates !== undefined) {
@@ -207,6 +244,13 @@ export class StreamUsage {
           this.pendingFinalCandidates = candidates;
         delete reported.output_tokens;
       }
+      if (finalUsageFrame)
+        this.geminiTotalConflict =
+          candidates === undefined &&
+          total !== undefined &&
+          input !== undefined &&
+          reported.output_tokens !== undefined &&
+          BigInt(total) !== input + BigInt(reported.output_tokens);
     } else {
       this.observeReportedOutput(reported.output_tokens);
     }

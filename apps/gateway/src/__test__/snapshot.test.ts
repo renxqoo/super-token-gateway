@@ -26,7 +26,6 @@ function emptySnapshot(
     routesByModel: new Map(),
     plugins: new Map(plugins.map((p) => [p.id, p])),
     revokedPlugins: new Set(revoked),
-    providerPluginsByName: new Map(),
   };
 }
 

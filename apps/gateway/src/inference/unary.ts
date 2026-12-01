@@ -317,6 +317,7 @@ export async function handleUnaryResponse(
 
     let clientJson: Record<string, unknown>;
     if (
+      wasmResponse?.body === undefined &&
       isConversationalOperation(operation) &&
       prepared.upstreamProtocol &&
       prepared.upstreamProtocol !== operation
@@ -373,7 +374,11 @@ export async function handleUnaryResponse(
       isReviewedOperation(operation) &&
       deps.pluginEngine.hasActiveHook("on_response", cand.route.plugin_pipeline, snap.plugins)
     ) {
-      const respText = extractResponseText(clientJson, operation);
+      const respText = extractResponseText(
+        clientJson,
+        operation,
+        prepared.mergedOverrides.chatReasoningPath,
+      );
       const postRes = await deps.pluginEngine.runUnary(
         "on_response",
         cand.route.plugin_pipeline,
@@ -401,7 +406,14 @@ export async function handleUnaryResponse(
         };
         if (decision.isContentDecision) telemetry.moderationBlocked();
       } else if (postRes.text !== respText) {
-        clientJson = replaceResponseText(clientJson, operation, respText, postRes.text, requestId);
+        clientJson = replaceResponseText(
+          clientJson,
+          operation,
+          respText,
+          postRes.text,
+          requestId,
+          prepared.mergedOverrides.chatReasoningPath,
+        );
         responseModified = true;
       }
     }

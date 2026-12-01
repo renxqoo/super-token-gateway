@@ -234,6 +234,37 @@ async function respondToFastBufferedSse(
     if (estimatedSettlement) telemetry.noteEstimatedUsage();
     streamProbeDone = true;
     observeAttemptSuccess(latencyMs);
+    if (pluginSignal.aborted) {
+      telemetry.emitAccessLog(503, "plugin_revoked");
+      return new Response(
+        buildErrorBody(
+          formatProtocolSseError(
+            operation,
+            503,
+            "plugin_revoked",
+            pluginSignal.reason.message,
+            requestId,
+          ),
+        ),
+        { status: 200, headers },
+      );
+    }
+    if (resources.serverInterrupted(true)) {
+      const quotaLost = resources.quotaLost(true);
+      telemetry.emitAccessLog(503, quotaLost ? "rate_limit_unavailable" : "stream_interrupted");
+      return new Response(
+        buildErrorBody(
+          formatProtocolSseError(
+            operation,
+            503,
+            quotaLost ? "rate_limit_unavailable" : "stream_interrupted",
+            quotaLost ? "Shared concurrency permit was revoked" : "Gateway interrupted the stream",
+            requestId,
+          ),
+        ),
+        { status: 200, headers },
+      );
+    }
     const totalBytes = nonTerminalBytes + terminalBytes;
     const totalChunks = nonTerminalChunks.length + terminalChunks.length;
     let body: Uint8Array;
@@ -272,7 +303,12 @@ async function respondToFastBufferedSse(
       if (!settled) {
         await accounting.finalizeHold("unknown");
       }
-      if (!abortedByClient && !pluginSignal.aborted && code !== "ledger_commit_failed") {
+      if (
+        !abortedByClient &&
+        !pluginSignal.aborted &&
+        !resources.serverInterrupted(true) &&
+        code !== "ledger_commit_failed"
+      ) {
         const details =
           code === "provider_stream_error" && translating
             ? (describeEventFailure?.(translating.data) ?? describeFailure?.())

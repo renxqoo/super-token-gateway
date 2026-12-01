@@ -230,6 +230,9 @@ export async function invokeInference(
     if (rates.cache_write_5m_tokens) ceilings.cache_write_5m_tokens = "1000";
     if (rates.cache_write_1h_tokens) ceilings.cache_write_1h_tokens = "1000";
     if (rates.cached_input_tokens) ceilings.cached_input_tokens = "1000";
+    if (rates.web_search_calls) ceilings.web_search_calls = "10";
+    if (rates.code_interpreter_sessions) ceilings.code_interpreter_sessions = "10";
+    if (rates.file_search_calls) ceilings.file_search_calls = "10";
     const price = {
       id: crypto.randomUUID(),
       side,

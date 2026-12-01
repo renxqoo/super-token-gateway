@@ -149,3 +149,16 @@ export function sanitizeHttpErrorStatus(status: number | undefined, fallback = 4
     ? status
     : fallback;
 }
+
+export function parseGeminiActionPath(action: string): { model: string; stream: boolean } | null {
+  const colon = action.lastIndexOf(":");
+  if (colon <= 0) return null;
+  const method = action.slice(colon + 1);
+  if (method !== "generateContent" && method !== "streamGenerateContent") return null;
+  try {
+    const model = decodeURIComponent(action.slice(0, colon));
+    return model ? { model, stream: method === "streamGenerateContent" } : null;
+  } catch {
+    return null;
+  }
+}

@@ -32,6 +32,7 @@ import {
   validateUsageObject,
 } from "@gateway/protocol";
 import { joinBase } from "./upstream-payload.ts";
+import { assertProviderDestination } from "./upstream.ts";
 import {
   inspectMeteredRequestSignals,
   resolveOutputBound,
@@ -109,7 +110,7 @@ export async function previewProviderRequest(options: {
     headers?: Record<string, string> | undefined;
     body: Record<string, unknown>;
   };
-  snapshot: Pick<ConfigSnapshot, "plugins" | "providerPluginsByName">;
+  snapshot: Pick<ConfigSnapshot, "plugins">;
   wasmExecutor: WasmRuntimeExecutor | null;
   signingPublicKeyPem?: string;
 }): Promise<ProviderRequestPreview> {
@@ -227,13 +228,18 @@ export async function previewProviderRequest(options: {
     );
   }
 
+  assertProviderDestination(options.baseUrl, url);
   validateProviderPayload(
     finalBody,
     upstreamProtocol,
     merged.modelProfile,
     options.requestPolicy?.upstream,
   );
-  if (resolved.kind !== "WASM" || resolved.config.base_dialect !== "passthrough") {
+  if (
+    resolved.kind !== "WASM" ||
+    upstreamProtocol !== null ||
+    resolved.config.base_dialect !== "passthrough"
+  ) {
     const signals = inspectMeteredRequestSignals(clientBody, operation);
     validateMeteredRequest(finalBody, upstreamProtocol ?? options.operation, {
       ...(signals.serviceTier ? { requiredServiceTier: signals.serviceTier } : {}),
@@ -281,26 +287,55 @@ export async function previewProviderRequest(options: {
           body: mockResp.body,
         },
       });
-      const extractedUsage = wasmResp.usage
-        ? validateUsageObject(wasmResp.usage)
-        : resolved.config.usage_dialect !== "custom"
-          ? (extractUsage(
-              mockResp.body,
-              resolved.config.usage_dialect,
-              undefined,
-              merged.usage_cache_partition,
-            ) ?? null)
-          : null;
-      result.decoded_response = {
-        status: wasmResp.status ?? mockResp.status,
-        retry_kind: wasmResp.retry_kind ?? null,
-        ...(wasmResp.error_message ? { error_message: wasmResp.error_message } : {}),
-        ...(wasmResp.retry_after_ms !== undefined
-          ? { retry_after_ms: wasmResp.retry_after_ms }
-          : {}),
-        body: wasmResp.body ?? mockResp.body,
-        extracted_usage: extractedUsage,
-      };
+      if (wasmResp.retry_kind) {
+        result.decoded_response = {
+          status: wasmResp.status ?? mockResp.status,
+          retry_kind: wasmResp.retry_kind,
+          ...(wasmResp.error_message ? { error_message: wasmResp.error_message } : {}),
+          ...(wasmResp.retry_after_ms !== undefined
+            ? { retry_after_ms: wasmResp.retry_after_ms }
+            : {}),
+          extracted_usage: null,
+        };
+      } else {
+        const extractedUsage = wasmResp.usage
+          ? validateUsageObject(wasmResp.usage)
+          : resolved.config.usage_dialect !== "custom"
+            ? (extractUsage(
+                mockResp.body,
+                resolved.config.usage_dialect,
+                undefined,
+                merged.usage_cache_partition,
+              ) ?? null)
+            : null;
+        let responseBody = wasmResp.body ?? mockResp.body;
+        if (
+          wasmResp.body === undefined &&
+          isConversationalOperation(options.operation) &&
+          upstreamProtocol &&
+          upstreamProtocol !== options.operation
+        ) {
+          const completion = decodeResponse(
+            mockResp.body,
+            upstreamProtocol,
+            resolved.config.usage_dialect,
+            extractedUsage,
+            merged.chatReasoningPath,
+            thinkingDisplay,
+          );
+          responseBody = encodeResponse(completion, options.operation, options.upstreamModel);
+        }
+        result.decoded_response = {
+          status: wasmResp.status ?? mockResp.status,
+          retry_kind: null,
+          ...(wasmResp.error_message ? { error_message: wasmResp.error_message } : {}),
+          ...(wasmResp.retry_after_ms !== undefined
+            ? { retry_after_ms: wasmResp.retry_after_ms }
+            : {}),
+          body: responseBody,
+          extracted_usage: extractedUsage,
+        };
+      }
     } else {
       const matched = evaluateErrorRules(mockResp.status, mockResp.body, merged.error_rules);
       if (matched) {

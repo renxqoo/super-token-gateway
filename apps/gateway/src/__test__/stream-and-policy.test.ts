@@ -465,7 +465,6 @@ test("planDeclarativeRequest validates direct callers and re-validates after req
         },
       ],
     ]),
-    providerPluginsByName: new Map(),
   };
   const channel = {
     id: crypto.randomUUID(),

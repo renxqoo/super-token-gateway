@@ -261,6 +261,7 @@ export function extractUsage(
           quantity(raw, "output_tokens", rawExact),
           kind === "openai" ? quantity(raw, "completion_tokens", rawExact) : undefined,
         );
+  const totalTokens = kind === "gemini" ? quantity(raw, "totalTokenCount", rawExact) : undefined;
   const observedCached =
     kind === "openai"
       ? agree(
@@ -453,13 +454,21 @@ export function extractUsage(
       );
     cacheMissEvidence.set(usage, observedMiss);
   }
+  const derivedZeroOutput =
+    kind === "gemini" &&
+    output === undefined &&
+    totalTokens !== undefined &&
+    input !== undefined &&
+    BigInt(totalTokens) === BigInt(input) + BigInt(reasoning ?? "0");
   const candidateOutput =
     output ??
-    (kind === "gemini" && previous?.output_tokens !== undefined
-      ? previous.reasoning_tokens === undefined
-        ? previous.output_tokens
-        : (BigInt(previous.output_tokens) - BigInt(previous.reasoning_tokens)).toString()
-      : undefined);
+    (derivedZeroOutput
+      ? "0"
+      : kind === "gemini" && previous?.output_tokens !== undefined
+        ? previous.reasoning_tokens === undefined
+          ? previous.output_tokens
+          : (BigInt(previous.output_tokens) - BigInt(previous.reasoning_tokens)).toString()
+        : undefined);
   if (totalInput !== undefined || input !== undefined) {
     const total = totalInput ?? input ?? "0";
     if (kind === "anthropic" || cached === undefined || cached === "0") {

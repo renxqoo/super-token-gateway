@@ -94,7 +94,6 @@ export function makeSnapshot(
     routesByModel: new Map(),
     plugins: new Map(),
     revokedPlugins: new Set(),
-    providerPluginsByName: new Map(),
   };
 }
 

@@ -110,11 +110,11 @@ export function buildUsageForOperation(
   customerPrice: PriceVersionRecord,
   supplierPrice: PriceVersionRecord,
   rawUsage: Usage | undefined,
-  deliveredImages?: number,
-  authorizedImages?: number,
-  customerSnapshot?: PricingSnapshot,
-  supplierSnapshot?: PricingSnapshot,
-  authorizedHostedTools?: ReadonlySet<HostedToolDimension> | null,
+  deliveredImages: number | undefined,
+  authorizedImages: number | undefined,
+  customerSnapshot: PricingSnapshot | undefined,
+  supplierSnapshot: PricingSnapshot | undefined,
+  authorizedHostedTools: ReadonlySet<HostedToolDimension> | null | undefined,
 ): Usage | null {
   if (
     rawUsage &&

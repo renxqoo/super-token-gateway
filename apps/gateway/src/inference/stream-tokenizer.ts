@@ -33,6 +33,17 @@ export function enableStreamTokenizer(context: AttemptResponse, stats: Plaintext
     stats.capture = new TokenizerOutputCapture(context.prepared.upstreamProtocol ?? undefined);
 }
 
+const utf8Decoder = new TextDecoder();
+
+function readPreparedBodyText(
+  body: string | Uint8Array,
+  isMultipartOp: boolean,
+): string | undefined {
+  if (typeof body === "string") return body;
+  if (!isMultipartOp && body instanceof Uint8Array) return utf8Decoder.decode(body);
+  return undefined;
+}
+
 export function estimateStreamTokens(
   context: AttemptResponse,
   stats: PlaintextStats,
@@ -62,8 +73,11 @@ export function estimateStreamTokens(
   )
     return;
   const usable = streamUsageForSettlement(observed, finalOutput);
-  const estimateInput =
-    (shadow || usable?.input_tokens === undefined) && typeof context.prepared.body === "string";
+  const requestText =
+    shadow || usable?.input_tokens === undefined
+      ? readPreparedBodyText(context.prepared.body, context.request.isMultipartOp)
+      : undefined;
+  const estimateInput = requestText !== undefined;
   const output =
     shadow || usable?.output_tokens === undefined ? stats.capture?.output() : undefined;
   const chatFinish = output?.length ? stats.capture?.chatFinishReasons() : undefined;
@@ -81,9 +95,7 @@ export function estimateStreamTokens(
     plugin,
     {
       scope,
-      ...(estimateInput && typeof context.prepared.body === "string"
-        ? { request: context.prepared.body }
-        : {}),
+      ...(requestText !== undefined ? { request: requestText } : {}),
       ...(output?.length ? { output_sequences: output } : {}),
       ...(chatFinish?.length ? { chat_finish_reasons: chatFinish } : {}),
     },

@@ -198,7 +198,12 @@ export function validateProviderPayload(
     const maximum = generation.maxOutputTokens ?? generation.max_output_tokens;
     const budget = thinking?.thinkingBudget;
     if (profile?.reasoning)
-      validateGeminiReasoning(thinking?.thinkingLevel, budget, profile.reasoning);
+      validateGeminiReasoning(
+        thinking?.thinkingLevel,
+        budget,
+        thinking?.includeThoughts,
+        profile.reasoning,
+      );
     if (
       typeof maximum === "number" &&
       typeof budget === "number" &&
@@ -238,6 +243,7 @@ function rejectGeminiField(field: string): never {
 function validateGeminiReasoning(
   level: string | undefined,
   budget: number | undefined,
+  includeThoughts: boolean | undefined,
   profile: ReasoningProfile,
 ): void {
   if (
@@ -263,7 +269,10 @@ function validateGeminiReasoning(
       "Target model cannot accept the requested Gemini thinking parameters",
     );
   }
-  if (profile.kind === "unsupported" && (level !== undefined || budget !== undefined)) {
+  if (
+    (profile.kind === "unsupported" || profile.kind === "effort") &&
+    (level !== undefined || budget !== undefined || includeThoughts === true)
+  ) {
     throw new GatewayError(
       422,
       "unsupported_capability",
@@ -277,11 +286,12 @@ function validateWireEffort(
   protocol: Exclude<Protocol, "gemini">,
   profile: ReasoningProfile,
 ): void {
+  const reasoning = protocol === "responses" ? optionalObject(body.reasoning) : undefined;
   const effort =
     protocol === "chat"
       ? body.reasoning_effort
       : protocol === "responses"
-        ? optionalObject(body.reasoning).effort
+        ? reasoning?.effort
         : optionalObject(body.output_config).effort;
   const thinking = protocol === "messages" ? optionalObject(body.thinking) : undefined;
   const mode = thinking?.type;
@@ -292,6 +302,7 @@ function validateWireEffort(
     effort !== null &&
     (profile.kind === "unsupported" ||
       profile.kind === "budget" ||
+      profile.kind === "level" ||
       (protocol === "messages" && effort === "none") ||
       (values && (typeof effort !== "string" || !values.includes(effort))))
   ) {
@@ -310,8 +321,22 @@ function validateWireEffort(
     );
   }
   if (
+    protocol === "responses" &&
+    (profile.kind === "unsupported" || profile.kind === "level") &&
+    reasoning?.summary !== undefined &&
+    reasoning.summary !== null
+  ) {
+    throw new GatewayError(
+      422,
+      "unsupported_capability",
+      "Target model cannot accept the requested reasoning.summary",
+    );
+  }
+  if (
     mode === "disabled" &&
-    ((values && !values.includes("none")) || (profile.kind === "budget" && !profile.can_disable))
+    ((values && !values.includes("none")) ||
+      (profile.kind === "budget" && !profile.can_disable) ||
+      profile.kind === "level")
   ) {
     const alternative =
       profile.kind === "effort" && profile.adaptive ? " or use thinking.type=adaptive" : "";
@@ -322,7 +347,9 @@ function validateWireEffort(
     );
   }
   if (
-    (profile.kind === "unsupported" && (mode === "adaptive" || mode === "enabled")) ||
+    ((profile.kind === "unsupported" || profile.kind === "level") &&
+      (mode === "adaptive" || mode === "enabled")) ||
+    (profile.kind === "effort" && mode === "adaptive" && profile.adaptive === false) ||
     (profile.kind === "budget" &&
       (mode === "adaptive" ||
         (mode === "enabled" &&
@@ -437,6 +464,31 @@ export function prepareProviderPayload(options: {
     }
   } else {
     payload = options.canMutateClientBody ? clientBody : copyExact(clientBody, { ...clientBody });
+    if (
+      clientWire &&
+      isConversationalOperation(operation) &&
+      upstreamProtocol &&
+      operation !== upstreamProtocol
+    ) {
+      if (operation === "messages") {
+        const display = optionalObject(clientBody.thinking).display;
+        if (display === "summarized" || display === "omitted") thinkingDisplay = display;
+        if (isStream && upstreamProtocol === "responses" && Array.isArray(clientBody.tools)) {
+          for (const rawTool of clientBody.tools) {
+            const tool = optionalObject(rawTool);
+            if (tool.eager_input_streaming === true && typeof tool.name === "string" && tool.name) {
+              (eagerInputTools ??= new Set()).add(tool.name);
+            }
+          }
+        }
+      } else if (operation === "gemini") {
+        const gen = optionalObject(clientBody.generationConfig ?? clientBody.generation_config);
+        const tc = optionalObject(gen.thinkingConfig ?? gen.thinking_config);
+        if (tc.includeThoughts === false || tc.include_thoughts === false) {
+          thinkingDisplay = "omitted";
+        }
+      }
+    }
   }
 
   const hasTransforms = merged.request_transforms.length > 0;

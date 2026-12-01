@@ -39,6 +39,11 @@ export function encodeRequest(
       `Cross-protocol conversion cannot preserve ${field}`,
     );
   };
+  const dropReasoningHistory = (part: Extract<Part, { type: "reasoning" }>) => {
+    if (!part.text && !part.signature) return;
+    if (mode === "strict") unsupported("reasoning_history");
+    recordDrop("reasoning_history");
+  };
   const imageSource = (part: Extract<Part, { type: "image" }>): unknown => {
     const detail = part.detail ? { detail: part.detail } : undefined;
     if (target === "chat") return { type: "image_url", image_url: { url: part.url, ...detail } };
@@ -110,7 +115,10 @@ export function encodeRequest(
         calls = [];
       };
       for (const part of message.parts) {
-        if (part.type === "reasoning") continue;
+        if (part.type === "reasoning") {
+          dropReasoningHistory(part);
+          continue;
+        }
         if (calls.length && (part.type === "text" || part.type === "image")) {
           if (mode === "strict") unsupported("tool_calls.content_order");
           recordDrop("tool_calls.content_order");
@@ -162,7 +170,10 @@ export function encodeRequest(
         content = [];
       };
       for (const part of message.parts) {
-        if (part.type === "reasoning") continue;
+        if (part.type === "reasoning") {
+          dropReasoningHistory(part);
+          continue;
+        }
         if (part.type === "text")
           content.push({
             type: message.role === "assistant" ? "output_text" : "input_text",
@@ -200,6 +211,8 @@ export function encodeRequest(
         if (part.type === "reasoning") {
           if (target === "messages" && part.signature) {
             parts.push({ type: "thinking", thinking: part.text, signature: part.signature });
+          } else {
+            dropReasoningHistory(part);
           }
           continue;
         }

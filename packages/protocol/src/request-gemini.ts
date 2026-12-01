@@ -163,6 +163,9 @@ export function decodeGeminiMessages(
       } else if (functionResponse) {
         const response = object(functionResponse);
         onlyKeys(response, ["id", "name", "response"], "functionResponse");
+        const result = response.response;
+        if (!result || typeof result !== "object" || Array.isArray(result))
+          unsupported("functionResponse.response");
         const id = text(response.id);
         const name = text(response.name);
         let index = unanswered.findIndex((call) =>
@@ -176,7 +179,7 @@ export function decodeGeminiMessages(
           type: "result",
           id: answered?.id ?? id,
           name,
-          content: response.response,
+          content: result,
         });
       } else {
         unsupported("Gemini part");
@@ -364,9 +367,9 @@ export function extractGeminiToolChoice(
   body: Record<string, unknown>,
   onlyKeys: (value: Record<string, unknown>, allowed: readonly string[], path: string) => void,
   unsupported: (field: string) => never,
-): Record<string, unknown> {
+): Record<string, unknown> | undefined {
   const toolConfigRaw = pickAlias(body, "toolConfig", "tool_config", "toolConfig", unsupported);
-  if (!toolConfigRaw) return {};
+  if (!toolConfigRaw) return undefined;
   const toolConfig = object(toolConfigRaw);
   onlyKeys(toolConfig, ["functionCallingConfig", "function_calling_config"], "toolConfig");
   const fcc = pickAlias(
@@ -376,5 +379,5 @@ export function extractGeminiToolChoice(
     "toolConfig.functionCallingConfig",
     unsupported,
   );
-  return optionalObject(fcc);
+  return fcc === undefined ? undefined : object(fcc);
 }

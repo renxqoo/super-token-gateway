@@ -330,7 +330,6 @@ export type ConfigSnapshot = {
   routesByModel: Map<string, RouteRecord[]>;
   plugins: Map<string, PluginRecord>;
   revokedPlugins: ReadonlySet<string>;
-  providerPluginsByName: Map<string, PluginRecord>;
 };
 
 export type HoldLotAllocation = {

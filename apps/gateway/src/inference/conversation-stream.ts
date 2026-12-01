@@ -219,7 +219,7 @@ export async function relayConversationStream(
         }
         wasmLastReportedOutput = validated.output_tokens;
       }
-      wasmUsage = merged;
+      wasmUsage = validateUsageObject(merged);
       if (out.done && validated.output_tokens !== undefined) wasmFinalOutputUsage = true;
     }
     for (const chunkObj of out.chunks ?? []) {
@@ -237,7 +237,8 @@ export async function relayConversationStream(
         }
       }
       const evName =
-        clientProtocol === "messages" && typeof chunkObj.type === "string"
+        (clientProtocol === "messages" || clientProtocol === "responses") &&
+        typeof chunkObj.type === "string"
           ? chunkObj.type
           : undefined;
       const encoded = encodeSSE(chunkObj, evName);

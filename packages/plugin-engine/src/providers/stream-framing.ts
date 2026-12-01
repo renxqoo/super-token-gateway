@@ -2,7 +2,70 @@ import { GatewayError } from "@gateway/contracts";
 import type { StreamFraming } from "@gateway/ledger";
 import { SSEParser, type SSEEvent } from "@gateway/protocol";
 
-const decoder = new TextDecoder();
+const decoder = new TextDecoder("utf-8", { fatal: true });
+const base64Pattern = /^[A-Za-z0-9+/]*={0,2}$/;
+
+function parseEventStreamHeaders(bytes: Uint8Array): Map<string, string> {
+  const headers = new Map<string, string>();
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let pos = 0;
+  while (pos < bytes.byteLength) {
+    const nameLen = bytes[pos++]!;
+    if (nameLen === 0 || pos + nameLen + 1 > bytes.byteLength) {
+      throw new Error("Invalid Bedrock event stream header");
+    }
+    const name = decoder.decode(bytes.subarray(pos, pos + nameLen));
+    pos += nameLen;
+    const type = bytes[pos++]!;
+    switch (type) {
+      case 0:
+      case 1:
+        break;
+      case 2:
+        pos += 1;
+        break;
+      case 3:
+        pos += 2;
+        break;
+      case 4:
+        pos += 4;
+        break;
+      case 5:
+      case 8:
+        pos += 8;
+        break;
+      case 9:
+        pos += 16;
+        break;
+      case 6:
+      case 7: {
+        if (pos + 2 > bytes.byteLength) throw new Error("Invalid Bedrock event stream header");
+        const valLen = view.getUint16(pos, false);
+        pos += 2;
+        if (pos + valLen > bytes.byteLength) throw new Error("Invalid Bedrock event stream header");
+        if (type === 7) headers.set(name, decoder.decode(bytes.subarray(pos, pos + valLen)));
+        pos += valLen;
+        break;
+      }
+      default:
+        throw new Error("Invalid Bedrock event stream header");
+    }
+    if (pos > bytes.byteLength) throw new Error("Invalid Bedrock event stream header");
+  }
+  return headers;
+}
+
+function formatSseEvent(eventType: string, data: string): SSEEvent {
+  if (/[\r\n\0]/.test(eventType)) {
+    throw new Error("Invalid Bedrock event name");
+  }
+  return {
+    event: eventType,
+    data,
+    id: "",
+    wire: `event: ${eventType}\ndata: ${data.replace(/\r\n?|\n/g, "\ndata: ")}\n\n`,
+  };
+}
 
 class BedrockEventStreamDecoder {
   private buffer = new Uint8Array(0);
@@ -23,29 +86,60 @@ class BedrockEventStreamDecoder {
       const view = new DataView(merged.buffer, merged.byteOffset + offset, merged.length - offset);
       const totalLen = view.getUint32(0, false);
       const headersLen = view.getUint32(4, false);
-      if (totalLen < 16 || totalLen > 4 * 1024 * 1024) {
+      if (totalLen < 16 || totalLen > 4 * 1024 * 1024 || headersLen > totalLen - 16) {
         throw new GatewayError(502, "invalid_upstream", "Invalid Bedrock event stream frame");
       }
       if (merged.length - offset < totalLen) break;
-      const payloadStart = offset + 12 + headersLen;
+      const headersStart = offset + 12;
+      const payloadStart = headersStart + headersLen;
       const payloadEnd = offset + totalLen - 4;
+      const headerBytes = merged.subarray(headersStart, payloadStart);
       const payloadBytes = merged.subarray(payloadStart, payloadEnd);
       offset += totalLen;
       try {
-        const wrapper = JSON.parse(decoder.decode(payloadBytes)) as { bytes?: string };
+        const headers = headersLen > 0 ? parseEventStreamHeaders(headerBytes) : null;
+        const messageType = headers?.get(":message-type");
+        const payloadText = decoder.decode(payloadBytes);
+        if (messageType === "exception" || messageType === "error") {
+          const parsedError = payloadText
+            ? (JSON.parse(payloadText) as Record<string, unknown>)
+            : {};
+          const errorType =
+            headers?.get(":exception-type") ?? headers?.get(":error-code") ?? "bedrock_exception";
+          const message =
+            typeof parsedError.message === "string"
+              ? parsedError.message
+              : (headers?.get(":error-message") ?? "Bedrock stream exception");
+          events.push(
+            formatSseEvent(
+              "error",
+              JSON.stringify({
+                type: "error",
+                error: { ...parsedError, type: errorType, message },
+              }),
+            ),
+          );
+          continue;
+        }
+        const wrapper = JSON.parse(payloadText) as Record<string, unknown>;
         if (typeof wrapper.bytes === "string") {
-          const decoded = Buffer.from(wrapper.bytes, "base64").toString("utf8");
+          if (wrapper.bytes.length % 4 !== 0 || !base64Pattern.test(wrapper.bytes)) {
+            throw new Error("Invalid Bedrock base64 payload");
+          }
+          const decoded = decoder.decode(Buffer.from(wrapper.bytes, "base64"));
           const parsed = JSON.parse(decoded) as { type?: string };
           const eventType = typeof parsed.type === "string" ? parsed.type : "message";
-          if (/[\r\n\0]/.test(eventType)) {
-            throw new Error("Invalid Bedrock event name");
-          }
-          events.push({
-            event: eventType,
-            data: decoded,
-            id: "",
-            wire: `event: ${eventType}\ndata: ${decoded.replace(/\r\n?|\n/g, "\ndata: ")}\n\n`,
-          });
+          events.push(formatSseEvent(eventType, decoded));
+        } else {
+          events.push(
+            formatSseEvent(
+              "error",
+              JSON.stringify({
+                type: "error",
+                error: wrapper,
+              }),
+            ),
+          );
         }
       } catch {
         throw new GatewayError(502, "invalid_upstream", "Malformed Bedrock event payload");

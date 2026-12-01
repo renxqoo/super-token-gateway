@@ -27,7 +27,11 @@ Provider 计划在出站编码前解析目标协议和型号能力，并按当�
 
 协议转换覆盖 Chat、Responses、Messages 和 Gemini 已支持的文本、图像、工具、采样和结构化输出字段。严格模式拒绝不可表达的语义，兼容模式按字段策略标记省略。原生请求继续服从上游字段和计量规则。Messages 格式可用于 Bedrock 适配，Vertex 使用 Gemini 适配。当前可用协议和公开路径见 [API 契约](api-contracts.md)。
 
-Responses 的工具结果可同时携带文本和图片。转换到 Messages 时，文本和图片仍在对应调用的 `tool_result` 内。Messages 无法表达显式的 `low` 或 `high` 图片细节，`compat` 会保留图片并标记细节省略。转换到 Chat 时，`compat` 在连续工具结果之后附加带来源说明的图片用户消息，并用 `function_call_output.image_role` 标记语义变化。目标模型需要支持图片输入。严格模式保留对这一 Chat 转换的拒绝。原生 Responses 保留客户端工具结果。Gemini 的跨协议图片工具结果返回 `conversion_loss`。OpenAI 兼容渠道使用生效的普通、流式或覆盖地址判定标准 Chat 和 Responses 路径。
+跨协议请求无法保留非空推理历史时，严格模式返回 `422/conversion_loss`，兼容模式报告 `reasoning_history`。目标为 Messages 时可保留带签名的思考块。跨协议解码 Gemini 工具结果时必须提供对象形态的 `functionResponse.response`。Responses 非流式转换要求上游提供 `output` 数组。转成 Chat 时，URL 引用随正文保留并按合并后的正文调整字符位置。目标协议无法表达的引用返回 `502/conversion_loss`。正文被审核改写时移除原引用位置。
+
+Responses 工具参数的完整快照只补充未收到的后缀，已收到的增量只计量一次。Gemini 省略值为零的候选 token 数时，使用同次响应已收到的输入和思考计数以及终态总量核对零值。总量与思考计数可分别出现在终止帧和用量尾帧。
+
+Responses 和 Messages 的工具结果均可同时携带文本和图片。转换到 Messages 或 Responses 时，文本和图片均保留在对应工具结果块内。Messages 无法表达显式的 `low` 或 `high` 图片细节，`compat` 会保留图片并标记细节省略。转换到 Chat 时，`compat` 在连续工具结果之后附加带来源说明的图片用户消息，并用 `function_call_output.image_role` 标记语义变化。目标模型需要支持图片输入。严格模式保留对这一 Chat 转换的拒绝。原生 Responses 和 Messages 保留客户端工具结果。Gemini 的跨协议图片工具结果返回 `conversion_loss`。OpenAI 兼容渠道使用生效的普通、流式或覆盖地址判定标准 Chat 和 Responses 路径。
 
 Responses 工具结果跨协议转换时需要可关联的 `call_id` 和 `output`，缺失时返回 `422/conversion_loss`。自定义 Chat 和 Responses 地址只有在路径及有效查询参数相同的情况下才视为同一端点。原生和插件生成的 Gemini 请求禁止同时设置 `thinkingLevel` 与 `thinkingBudget`，预算必须是精确的 32 位整数。Gemini 4 使用级别，Claude Opus 5.5 使用自适应推理。
 
@@ -39,13 +43,13 @@ Chat 或 Responses 的推理等级 `none` 转换为 Messages 的 `thinking.type:
 
 Messages 的 `thinking.type: "adaptive"` 省略 `output_config.effort` 时，网关不会为跨协议请求补写推理等级。已验证上游默认会进行自适应推理的部署可设置 `reasoning.adaptive_by_default: true`。该设置放在插件的 `model_profiles.<upstream_model>`、渠道的 `adapter_config.model_profile` 或路由的 `adapter_overrides.model_profile` 中，并沿用推理配置的整体覆盖顺序。没有声明时，严格模式拒绝不能保留显式自适应启用语义的候选，兼容模式采用上游默认并将 `thinking.type` 记入 `x-gateway-dropped-fields`。原生 Messages 路由透传显式的 `adaptive`。客户端既未指定思考模式也未指定等级时，网关沿用上游默认。
 
-Messages 的 `thinking.display` 单独控制推理摘要是否可见。`summarized` 请求 Responses 的 `reasoning.summary: "auto"` 或 Gemini 的 `includeThoughts: true`，可独立于等级或预算发送。`omitted` 通过网关的共享 JSON 和 SSE 转换器隐藏上游发回的推理内容，结算使用原始用量。Responses 省略 `reasoning.summary`，已有 Gemini 推理配置时显式发送 `includeThoughts: false`。Chat 可以通过网关隐藏推理内容，显式 `summarized` 需要支持摘要的上游。若渠道支持 Responses，可在 Messages 路由的 `adapter_overrides` 中设置 `path_override: "/v1/responses"` 和 `upstream_protocol: "responses"`。原生 Messages 路由透传该字段。
+Messages 的 `thinking.display` 单独控制推理摘要是否可见。`summarized` 请求 Responses 的 `reasoning.summary: "auto"` 或 Gemini 的 `includeThoughts: true`，可独立于等级或预算发送。`omitted`（以及 Gemini 显式 `includeThoughts: false`）通过网关的共享 JSON 和 SSE 转换器隐藏上游发回的推理内容，结算使用原始用量。Responses 省略 `reasoning.summary`，已有 Gemini 推理配置时显式发送 `includeThoughts: false`。Chat 可以通过网关隐藏推理内容，显式 `summarized` 需要支持摘要的上游；Chat 启用内容审核时，`reasoning_content` 与已声明的 `reasoning_field` 会一并经过一元与流式审核。若渠道支持 Responses，可在 Messages 路由的 `adapter_overrides` 中设置 `path_override: "/v1/responses"` 和 `upstream_protocol: "responses"`。原生 Messages 路由透传该字段；声明 `request_input: "client"` 的跨协议 WASM 插件也会由宿主保留该显示选项和 `eager_input_streaming`。
 
 转发至 Gemini 时，Gemini 3 和 4 的插件模型配置声明 `thinkingLevel`，Gemini 2.5 的配置声明 `thinkingBudget`。预算型模型通过 `reasoning.budgets` 指定可转换的等级，`minimal` 默认取该配置的最低预算。正数预算至少留出一个 token 给回答，适配器改写造成预算占满最终输出上限时拒绝该候选。`none` 可用于 2.5 Flash 和 2.5 Flash-Lite。不支持的型号、等级或关闭思考请求返回 `422/conversion_loss`。反向转换保留 Gemini 的明确等级和零预算，兼容模式会报告省略无法转换的正数预算。Responses 可以通过 `reasoning.summary` 表达 Gemini 的摘要请求。
 
 Chat 转 Responses 时，函数工具的 `strict: true` 和 `strict: false` 随 schema 一并保留。Chat 省略 `strict` 时，转换后写入 `strict: false`，保留 Chat 的默认行为。Responses 转 Chat 时保留显式的布尔值。转换到无法落实严格校验的目标协议时返回 `422/conversion_loss`。
 
-Chat 和 Responses 之间转换会保留 `prompt_cache_key`。目标协议无法表示该提示时，严格模式拒绝字符串值，兼容模式记录字段省略。Chat 的 `tool_calls` 独立于消息正文。源协议在工具调用之后插入同一回合的文字或图片时，严格模式返回 `422/conversion_loss`，兼容模式在转换记录中标出 `tool_calls.content_order`。来源为 Responses 的拒绝正文跨协议流式输出时返回 `conversion_loss`，原生 Responses 流保留该事件。
+Chat 和 Responses 之间转换会保留 `prompt_cache_key`。目标协议无法表示该提示时，严格模式拒绝字符串值，兼容模式记录字段省略。Chat 的 `tool_calls` 独立于消息正文。源协议在工具调用之后插入同一回合的文字或图片时，严格模式返回 `422/conversion_loss`，兼容模式在转换记录中标出 `tool_calls.content_order`。来源为 Responses 的拒绝正文跨协议流式输出时返回 `conversion_loss`，原生 Responses 流保留该事件。 拒绝正文出现在增量、内容块或完成快照时执行同一规则。Responses 成功终止帧提供嵌套状态时，该状态必须与帧类型一致，嵌套失败状态或错误会终止请求。
 
 声明式插件可为端点指定 `protocol`，另有流式路径时可用 `stream_protocol` 声明它的协议。渠道或路由覆盖路径时，可通过 `upstream_protocol` 明确指定协议。升级会将已登记的旧 MiniMax Chat 端点和路径覆盖转换为显式配置。供应商的模型能力由插件 `model_profiles` 声明。Gemini 和 Vertex 内置插件均声明已支持的型号及资源名，名称相同的自定义插件使用自己的配置。供应商额外报告缓存命中与未命中量时，可用 `usage_cache_partition` 声明用量对象内的字段名。解析器校验完整分项与总量，即使三项来自不同流帧。DeepSeek 内置插件声明其缓存分项字段。已有自定义插件或渠道仅在显式声明缓存分项或旧命中别名时识别该私有格式，依赖历史隐式识别的渠道需要补齐配置以沿用原计费分项。Chat 上游可以通过 `reasoning_field` 声明消息和增量内的推理文本路径，客户端协议使用自己的标准字段。Chat 历史中的私有 `reasoning` 若交给共享跨协议转换器，会收到 `422/conversion_loss`。自定义用量方言只采用插件提供的用量。Azure 请求的 API 版本取出站 URL、渠道凭证或插件配置。
 

@@ -348,14 +348,13 @@ export type WasmProviderConfig = {
 
 ## 6. 核心运行流程、解析顺序与故障恢复
 
-### 6.1 Provider Plugin 解析优先级（确定性、支持在线热覆盖）
+### 6.1 Provider Plugin 解析优先级（显式版本绑定）
 
-当渠道 `ch` 发起一次上游请求时，按以下 3 级优先级从当前 `ConfigSnapshot` 内存解析 `ProviderPlugin`（O(1) Map 查找，零 DB IO）：
+ADR 0012 阶段 4 已清理历史同名热覆盖（`providerPluginsByName` / `db_override`）。当前按以下 2 级优先级从 `ConfigSnapshot` 解析 `ProviderPlugin`（O(1) Map 查找，零 DB IO）：
 
-1. **精确锁版本**：若 `ch.provider_plugin_id !== null`，查 `snapshot.plugins.get(ch.provider_plugin_id)`；若未找到、未启用或 `capability !== "PROVIDER"`，返回 `503 provider_plugin_unavailable`（并触发 `SmartRouter` 跳过该渠道）。
-2. **DB 同名热覆盖**：若 `ch.provider_plugin_id === null`，查 `snapshot.providerPluginsByName.get(ch.kind)`（取同 `name` 下最新启用的 DB `PROVIDER` 插件，允许运营在不改渠道、不重启的情况下在线覆盖内置预设规则）。
-3. **内置预设回退**：查内置预设表 `BUILTIN_PROVIDERS.get(ch.kind)`。
-4. 若三者均未命中：在 `PUT /internal/v1/channels` 注册期即拒绝 `400 unknown_provider`；若运行期因插件被禁用导致缺失，记录告警并跳过该候选路由。
+1. **精确锁版本（`db_pinned`）**：数据面请求和显式指定 `provider_plugin_id` 的管理预览/渠道操作只查 `snapshot.plugins.get(provider_plugin_id)`；若未找到、未启用或 `capability !== "PROVIDER"`，返回 `503 provider_plugin_unavailable`（并触发 `SmartRouter` 跳过该渠道）。
+2. **内置预设（`builtin`）**：仅在新建渠道按预设名称选择内置定义或未指定 `provider_plugin_id` 的内置预览时，查内置预设表 `BUILTIN_PROVIDERS.get(ch.kind)`，落库时立即固化为对应的内置修订 UUID，不会被同名自定义插件静默劫持。
+3. 若两者均未命中：在 `PUT /internal/v1/channels` 注册期即拒绝 `400 unknown_provider`；若运行期因插件被禁用导致缺失，记录告警并跳过该候选路由。
 
 ### 6.2 请求执行与 SmartRouter Failover 时序（含合并优先级）
 

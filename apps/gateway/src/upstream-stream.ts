@@ -174,6 +174,7 @@ export function createConversationModeration(
   openSession: () => Session,
   requestId: string,
   model: string,
+  reasoningPath?: readonly string[],
 ) {
   const lanes: Lane[] = [];
   const pending: Queued[] = [];
@@ -184,7 +185,12 @@ export function createConversationModeration(
   let citationSession: Session | undefined;
   let blockedCitation: FinalResult | undefined;
   let tailLane: Lane | undefined;
-  let chatField: "content" | "parts" | "refusal" | "transcript" | undefined;
+  let chatField:
+    "reasoning" | "custom_reasoning" | "content" | "parts" | "refusal" | "transcript" | undefined;
+  const customReasoningKey =
+    reasoningPath?.length === 1 && reasoningPath[0] !== "reasoning_content"
+      ? reasoningPath[0]
+      : undefined;
   let pendingBytes = 0;
   let sourceText = "";
   let sourceBytes = 0;
@@ -457,6 +463,12 @@ export function createConversationModeration(
         const delta = optionalObject(choice.delta);
         identity ??= typeof body.id === "string" ? body : undefined;
         const boundary = hasChatToolDelta(delta);
+        const reasoning =
+          typeof delta.reasoning_content === "string" ? delta.reasoning_content : "";
+        const customReasoning =
+          customReasoningKey && typeof delta[customReasoningKey] === "string"
+            ? (delta[customReasoningKey] as string)
+            : "";
         const refusal = typeof delta.refusal === "string" ? delta.refusal : "";
         const audio = optionalObject(delta.audio);
         const transcript = typeof audio.transcript === "string" ? audio.transcript : "";
@@ -464,6 +476,8 @@ export function createConversationModeration(
         if (
           typeof delta.content !== "string" &&
           !Array.isArray(delta.content) &&
+          !reasoning &&
+          !customReasoning &&
           !refusal &&
           !transcript &&
           !sound
@@ -479,6 +493,8 @@ export function createConversationModeration(
         } else {
           const remaining: ObjectValue = copyExact(delta, { ...delta });
           delete remaining.content;
+          if (reasoning) delete remaining.reasoning_content;
+          if (customReasoning && customReasoningKey) delete remaining[customReasoningKey];
           if (refusal) delete remaining.refusal;
           if (remaining.role !== undefined) {
             publish(chatDelta(body, choice, { role: remaining.role }), false);
@@ -496,6 +512,18 @@ export function createConversationModeration(
             if (text) chatField = field;
             await review(text, render);
           };
+          if (reasoning) {
+            await reviewField("reasoning", reasoning, (approved) =>
+              chatDelta(body, choice, { reasoning_content: approved }),
+            );
+            if (blocked) return result();
+          }
+          if (customReasoning && customReasoningKey) {
+            await reviewField("custom_reasoning", customReasoning, (approved) =>
+              chatDelta(body, choice, { [customReasoningKey]: approved }),
+            );
+            if (blocked) return result();
+          }
           if (typeof delta.content === "string") {
             await reviewField("content", delta.content, (approved) =>
               chatDelta(body, choice, { content: approved }),

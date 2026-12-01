@@ -185,6 +185,14 @@ export function createCatalogRepository(db: SQL) {
       });
     },
 
+    async getChannelProviderId(id: string): Promise<string | null | undefined> {
+      const [row] = await orm
+        .select({ providerId: channels.providerPluginId })
+        .from(channels)
+        .where(eq(channels.id, id));
+      return row ? row.providerId : undefined;
+    },
+
     async upsertChannel(input: {
       id?: string;
       account_id: string;
@@ -242,12 +250,12 @@ export function createCatalogRepository(db: SQL) {
         const requestedProvider = input.provider_plugin_id ?? existing?.providerId;
         const providerWhere = requestedProvider
           ? eq(plugins.id, requestedProvider)
-          : eq(plugins.name, input.kind);
+          : and(eq(plugins.name, input.kind), eq(plugins.builtin, true));
         const [provider] = await tx
           .select({ id: plugins.id })
           .from(plugins)
           .where(and(providerWhere, eq(plugins.capability, "PROVIDER"), eq(plugins.enabled, true)))
-          .orderBy(asc(plugins.builtin), desc(plugins.createdAt), asc(plugins.id))
+          .orderBy(desc(plugins.createdAt), asc(plugins.id))
           .limit(1)
           .for("share");
         if ((enabled || input.provider_plugin_id) && !provider) {

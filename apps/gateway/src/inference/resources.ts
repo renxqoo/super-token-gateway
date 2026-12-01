@@ -184,6 +184,7 @@ export class InferenceResources {
     private readonly deps: ProxyDependencies,
     private readonly state: ProxyRuntimeState,
     private readonly requestSignal: AbortSignal,
+    private readonly restoreSocketTimeout?: () => void,
   ) {}
 
   enter(): void {
@@ -359,6 +360,7 @@ export class InferenceResources {
   }
 
   private readonly dispose = (): Promise<void> | undefined => {
+    this.restoreSocketTimeout?.();
     this.activeAttempt?.dispose();
     this.activeAttempt = undefined;
     this.activeAbortNotify = null;
@@ -398,6 +400,7 @@ export function createInferenceResources(
   deps: ProxyDependencies,
   state: ProxyRuntimeState,
   requestSignal: AbortSignal,
+  restoreSocketTimeout?: () => void,
 ): InferenceResources {
-  return new InferenceResources(deps, state, requestSignal);
+  return new InferenceResources(deps, state, requestSignal, restoreSocketTimeout);
 }

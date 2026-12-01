@@ -180,7 +180,7 @@ const retryPolicySchema = z
   .object({
     max_attempts: z.number().int().min(1).max(10).optional(),
     retry_on_ambiguous: z.boolean().optional(),
-    attempt_timeout_ms: z.number().int().min(100).max(300_000).optional(),
+    attempt_timeout_ms: z.number().int().min(100).max(1_800_000).optional(),
   })
   .strict();
 

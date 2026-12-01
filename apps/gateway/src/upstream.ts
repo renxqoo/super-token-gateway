@@ -269,7 +269,7 @@ export type PrepareUpstreamOptions = {
   signal: AbortSignal;
 };
 
-function assertProviderDestination(baseUrl: string, url: URL): void {
+export function assertProviderDestination(baseUrl: string, url: URL): void {
   if (url.origin !== new URL(baseUrl).origin) {
     throw new GatewayError(
       502,
@@ -688,7 +688,7 @@ export async function prepareUpstreamRequest(
     upstreamProtocol,
     options.outputBound,
   );
-  if (resolved.config.base_dialect !== "passthrough") {
+  if (upstreamProtocol !== null || resolved.config.base_dialect !== "passthrough") {
     validatePreparedPayload(finalBody, plan, upstreamProtocol, options);
   }
   const bodyBytes = encoder.encode(stringifyExact(finalBody));
