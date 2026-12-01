@@ -1,0 +1,33 @@
+{
+  "model": "gemini-4-neon",
+  "protocol": "gemini",
+  "inputImages": 0,
+  "rounds": [
+    {
+      "parts": [
+        { "kind": "text" },
+        {
+          "kind": "tool",
+          "id": 1,
+          "operation": "generate_image",
+          "result": "image",
+          "resultOrder": 1
+        }
+      ]
+    },
+    {
+      "parts": [
+        { "kind": "text" },
+        {
+          "kind": "tool",
+          "id": 2,
+          "operation": "generate_image",
+          "result": "image",
+          "resultOrder": 2
+        }
+      ]
+    },
+    { "parts": [{ "kind": "text" }] },
+    { "parts": [{ "kind": "text" }] }
+  ]
+}

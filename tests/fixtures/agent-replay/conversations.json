@@ -1,0 +1,1514 @@
+[
+  {
+    "model": "gpt-6.2-sol",
+    "protocol": "responses",
+    "inputImages": 1,
+    "rounds": [
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "tool",
+            "id": 1,
+            "result": "text",
+            "resultOrder": 1
+          }
+        ],
+        "usage": {
+          "input": 203294,
+          "cached": 202752,
+          "output": 413,
+          "reasoning": 262
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "tool",
+            "id": 2,
+            "result": "text",
+            "resultOrder": 2
+          }
+        ],
+        "usage": {
+          "input": 203774,
+          "cached": 203008,
+          "output": 101,
+          "reasoning": 0
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "tool",
+            "id": 3,
+            "result": "text",
+            "resultOrder": 3
+          }
+        ],
+        "usage": {
+          "input": 203916,
+          "cached": 203520,
+          "output": 157,
+          "reasoning": 14
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "custom",
+            "id": 4,
+            "result": "text",
+            "resultOrder": 4
+          }
+        ],
+        "usage": {
+          "input": 204102,
+          "cached": 203776,
+          "output": 268,
+          "reasoning": 64
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "tool",
+            "id": 5,
+            "result": "text",
+            "resultOrder": 5
+          }
+        ],
+        "usage": {
+          "input": 204400,
+          "cached": 204032,
+          "output": 28,
+          "reasoning": 0
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "tool",
+            "id": 6,
+            "result": "text",
+            "resultOrder": 6
+          }
+        ],
+        "usage": {
+          "input": 204569,
+          "cached": 204288,
+          "output": 60,
+          "reasoning": 0
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "tool",
+            "id": 7,
+            "result": "text",
+            "resultOrder": 7
+          }
+        ],
+        "usage": {
+          "input": 204857,
+          "cached": 204288,
+          "output": 117,
+          "reasoning": 44
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "tool",
+            "id": 8,
+            "result": "text",
+            "resultOrder": 8
+          }
+        ],
+        "usage": {
+          "input": 205003,
+          "cached": 204544,
+          "output": 72,
+          "reasoning": 0
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "tool",
+            "id": 9,
+            "result": "text",
+            "resultOrder": 9
+          }
+        ],
+        "usage": {
+          "input": 205132,
+          "cached": 204800,
+          "output": 84,
+          "reasoning": 0
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "tool",
+            "id": 10,
+            "result": "text",
+            "resultOrder": 10
+          }
+        ],
+        "usage": {
+          "input": 205299,
+          "cached": 205056,
+          "output": 101,
+          "reasoning": 0
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "tool",
+            "id": 11,
+            "result": "text",
+            "resultOrder": 11
+          }
+        ],
+        "usage": {
+          "input": 206472,
+          "cached": 205056,
+          "output": 521,
+          "reasoning": 405
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "tool",
+            "id": 12,
+            "result": "text",
+            "resultOrder": 12
+          }
+        ],
+        "usage": {
+          "input": 207066,
+          "cached": 206080,
+          "output": 140,
+          "reasoning": 68
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "tool",
+            "id": 13,
+            "result": "text",
+            "resultOrder": 13
+          }
+        ],
+        "usage": {
+          "input": 207268,
+          "cached": 206976,
+          "output": 105,
+          "reasoning": 0
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "tool",
+            "id": 14,
+            "result": "text",
+            "resultOrder": 14
+          }
+        ],
+        "usage": {
+          "input": 207510,
+          "cached": 206976,
+          "output": 135,
+          "reasoning": 0
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "tool",
+            "id": 15,
+            "result": "text",
+            "resultOrder": 15
+          }
+        ],
+        "usage": {
+          "input": 207762,
+          "cached": 207232,
+          "output": 502,
+          "reasoning": 307
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "tool",
+            "id": 16,
+            "result": "text",
+            "resultOrder": 16
+          }
+        ],
+        "usage": {
+          "input": 208418,
+          "cached": 207488,
+          "output": 136,
+          "reasoning": 50
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "tool",
+            "id": 17,
+            "result": "text",
+            "resultOrder": 17
+          }
+        ],
+        "usage": {
+          "input": 208640,
+          "cached": 208256,
+          "output": 73,
+          "reasoning": 0
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "custom",
+            "id": 18,
+            "result": "text",
+            "resultOrder": 18
+          }
+        ],
+        "usage": {
+          "input": 208754,
+          "cached": 208512,
+          "output": 436,
+          "reasoning": 104
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "custom",
+            "id": 19,
+            "result": "text",
+            "resultOrder": 19
+          }
+        ],
+        "usage": {
+          "input": 219189,
+          "cached": 208512,
+          "output": 102,
+          "reasoning": 11
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "custom",
+            "id": 20,
+            "operation": "generate_image",
+            "result": "image",
+            "resultOrder": 20
+          }
+        ],
+        "usage": {
+          "input": 220131,
+          "cached": 219008,
+          "output": 364,
+          "reasoning": 0
+        }
+      },
+      {
+        "parts": [],
+        "usage": {
+          "input": 222545,
+          "cached": 219776,
+          "output": 1,
+          "reasoning": 0
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "custom",
+            "id": 21,
+            "result": "text",
+            "resultOrder": 21
+          }
+        ],
+        "usage": {
+          "input": 222557,
+          "cached": 221952,
+          "output": 539,
+          "reasoning": 401
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "custom",
+            "id": 22,
+            "operation": "generate_image",
+            "result": "image",
+            "resultOrder": 22
+          }
+        ],
+        "usage": {
+          "input": 224980,
+          "cached": 221952,
+          "output": 365,
+          "reasoning": 0
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "custom",
+            "id": 23,
+            "result": "text",
+            "resultOrder": 23
+          }
+        ],
+        "usage": {
+          "input": 227385,
+          "cached": 224640,
+          "output": 505,
+          "reasoning": 26
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "custom",
+            "id": 24,
+            "result": "text",
+            "resultOrder": 24
+          }
+        ],
+        "usage": {
+          "input": 229013,
+          "cached": 227200,
+          "output": 975,
+          "reasoning": 299
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "tool",
+            "id": 25,
+            "result": "text",
+            "resultOrder": 25
+          }
+        ],
+        "usage": {
+          "input": 230018,
+          "cached": 228736,
+          "output": 28,
+          "reasoning": 0
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "custom",
+            "id": 26,
+            "result": "text",
+            "resultOrder": 26
+          }
+        ],
+        "usage": {
+          "input": 230149,
+          "cached": 229888,
+          "output": 319,
+          "reasoning": 0
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "custom",
+            "id": 27,
+            "result": "text",
+            "resultOrder": 27
+          }
+        ],
+        "usage": {
+          "input": 231290,
+          "cached": 229888,
+          "output": 1009,
+          "reasoning": 179
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "tool",
+            "id": 28,
+            "result": "text",
+            "resultOrder": 28
+          }
+        ],
+        "usage": {
+          "input": 232329,
+          "cached": 231040,
+          "output": 28,
+          "reasoning": 0
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "custom",
+            "id": 29,
+            "result": "text",
+            "resultOrder": 29
+          }
+        ],
+        "usage": {
+          "input": 232415,
+          "cached": 232064,
+          "output": 156,
+          "reasoning": 97
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "tool",
+            "id": 30,
+            "result": "text",
+            "resultOrder": 30
+          }
+        ],
+        "usage": {
+          "input": 232601,
+          "cached": 232320,
+          "output": 28,
+          "reasoning": 0
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "tool",
+            "id": 31,
+            "result": "text",
+            "resultOrder": 31
+          }
+        ],
+        "usage": {
+          "input": 232659,
+          "cached": 232320,
+          "output": 28,
+          "reasoning": 0
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "custom",
+            "id": 32,
+            "result": "text",
+            "resultOrder": 32
+          }
+        ],
+        "usage": {
+          "input": 232752,
+          "cached": 232576,
+          "output": 547,
+          "reasoning": 23
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "text"
+          }
+        ],
+        "usage": {
+          "input": 233410,
+          "cached": 232576,
+          "output": 208,
+          "reasoning": 98
+        }
+      }
+    ]
+  },
+  {
+    "model": "gpt-6.1-sol",
+    "protocol": "responses",
+    "inputImages": 1,
+    "rounds": [
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "custom",
+            "id": 1,
+            "result": "text",
+            "resultOrder": 1
+          }
+        ],
+        "usage": {
+          "input": 60752,
+          "cached": 58496,
+          "output": 498,
+          "reasoning": 353
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "custom",
+            "id": 2,
+            "operation": "generate_image",
+            "result": "image",
+            "resultOrder": 2
+          }
+        ],
+        "usage": {
+          "input": 63134,
+          "cached": 61056,
+          "output": 650,
+          "reasoning": 0
+        }
+      },
+      {
+        "parts": [
+          {
+            "kind": "text"
+          }
+        ],
+        "usage": {
+          "input": 65873,
+          "cached": 63744,
+          "output": 50,
+          "reasoning": 0
+        }
+      }
+    ]
+  },
+  {
+    "model": "claude-opus-5-5",
+    "protocol": "messages",
+    "inputImages": 1,
+    "rounds": [
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "tool",
+            "id": 1,
+            "result": "text",
+            "resultOrder": 1
+          }
+        ],
+        "usage": {
+          "input": 4,
+          "cached": 25740,
+          "output": 5470,
+          "write": 207544,
+          "write5m": 0,
+          "write1h": 207544
+        },
+        "stop": "tool_use"
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "tool",
+            "id": 2,
+            "result": "text",
+            "resultOrder": 2
+          }
+        ],
+        "usage": {
+          "input": 2,
+          "cached": 233284,
+          "output": 8547,
+          "write": 9316,
+          "write5m": 0,
+          "write1h": 9316
+        },
+        "stop": "tool_use"
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "tool",
+            "id": 3,
+            "result": "text",
+            "resultOrder": 3
+          }
+        ],
+        "usage": {
+          "input": 2,
+          "cached": 242600,
+          "output": 785,
+          "write": 10736,
+          "write5m": 0,
+          "write1h": 10736
+        },
+        "stop": "tool_use"
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "tool",
+            "id": 4,
+            "result": "text",
+            "resultOrder": 4
+          }
+        ],
+        "usage": {
+          "input": 2,
+          "cached": 253336,
+          "output": 18450,
+          "write": 3548,
+          "write5m": 0,
+          "write1h": 3548
+        },
+        "stop": "tool_use"
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "tool",
+            "id": 5,
+            "result": "text",
+            "resultOrder": 5,
+            "error": true
+          }
+        ],
+        "usage": {
+          "input": 2,
+          "cached": 256884,
+          "output": 9889,
+          "write": 19824,
+          "write5m": 0,
+          "write1h": 19824
+        },
+        "stop": "tool_use"
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "tool",
+            "id": 6,
+            "result": "text",
+            "resultOrder": 6
+          }
+        ],
+        "usage": {
+          "input": 2,
+          "cached": 276708,
+          "output": 749,
+          "write": 10144,
+          "write5m": 0,
+          "write1h": 10144
+        },
+        "stop": "tool_use"
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "tool",
+            "id": 7,
+            "result": "text",
+            "resultOrder": 7
+          }
+        ],
+        "usage": {
+          "input": 2,
+          "cached": 286852,
+          "output": 841,
+          "write": 1101,
+          "write5m": 0,
+          "write1h": 1101
+        },
+        "stop": "tool_use"
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "tool",
+            "id": 8,
+            "result": "text",
+            "resultOrder": 8
+          }
+        ],
+        "usage": {
+          "input": 2,
+          "cached": 287953,
+          "output": 832,
+          "write": 1108,
+          "write5m": 0,
+          "write1h": 1108
+        },
+        "stop": "tool_use"
+      },
+      {
+        "parts": [
+          {
+            "kind": "tool",
+            "id": 9,
+            "result": "text",
+            "resultOrder": 9
+          }
+        ],
+        "usage": {
+          "input": 2,
+          "cached": 289061,
+          "output": 445,
+          "write": 1114,
+          "write5m": 0,
+          "write1h": 1114
+        },
+        "stop": "tool_use"
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "tool",
+            "id": 10,
+            "result": "text",
+            "resultOrder": 10
+          }
+        ],
+        "usage": {
+          "input": 2,
+          "cached": 290175,
+          "output": 345,
+          "write": 519,
+          "write5m": 0,
+          "write1h": 519
+        },
+        "stop": "tool_use"
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "tool",
+            "id": 11,
+            "result": "text",
+            "resultOrder": 11
+          }
+        ],
+        "usage": {
+          "input": 2,
+          "cached": 290694,
+          "output": 439,
+          "write": 566,
+          "write5m": 0,
+          "write1h": 566
+        },
+        "stop": "tool_use"
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "tool",
+            "id": 12,
+            "result": "text",
+            "resultOrder": 12
+          }
+        ],
+        "usage": {
+          "input": 2,
+          "cached": 291260,
+          "output": 673,
+          "write": 606,
+          "write5m": 0,
+          "write1h": 606
+        },
+        "stop": "tool_use"
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "tool",
+            "id": 13,
+            "result": "text",
+            "resultOrder": 13
+          }
+        ],
+        "usage": {
+          "input": 2,
+          "cached": 291866,
+          "output": 3405,
+          "write": 718,
+          "write5m": 0,
+          "write1h": 718
+        },
+        "stop": "tool_use"
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "tool",
+            "id": 14,
+            "result": "image",
+            "resultOrder": 14
+          },
+          {
+            "kind": "tool",
+            "id": 15,
+            "result": "image",
+            "resultOrder": 15
+          }
+        ],
+        "usage": {
+          "input": 2,
+          "cached": 292584,
+          "output": 991,
+          "write": 4496,
+          "write5m": 0,
+          "write1h": 4496
+        },
+        "stop": "tool_use"
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "tool",
+            "id": 16,
+            "result": "image",
+            "resultOrder": 16
+          },
+          {
+            "kind": "tool",
+            "id": 17,
+            "result": "image",
+            "resultOrder": 17
+          },
+          {
+            "kind": "tool",
+            "id": 18,
+            "result": "image",
+            "resultOrder": 18
+          }
+        ],
+        "usage": {
+          "input": 2,
+          "cached": 297080,
+          "output": 625,
+          "write": 4489,
+          "write5m": 0,
+          "write1h": 4489
+        },
+        "stop": "tool_use"
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "tool",
+            "id": 19,
+            "result": "text",
+            "resultOrder": 19
+          }
+        ],
+        "usage": {
+          "input": 2,
+          "cached": 301569,
+          "output": 3362,
+          "write": 3907,
+          "write5m": 0,
+          "write1h": 3907
+        },
+        "stop": "tool_use"
+      },
+      {
+        "parts": [
+          {
+            "kind": "tool",
+            "id": 20,
+            "result": "image",
+            "resultOrder": 20
+          },
+          {
+            "kind": "tool",
+            "id": 21,
+            "result": "image",
+            "resultOrder": 21
+          }
+        ],
+        "usage": {
+          "input": 2,
+          "cached": 305476,
+          "output": 240,
+          "write": 3641,
+          "write5m": 0,
+          "write1h": 3641
+        },
+        "stop": "tool_use"
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "tool",
+            "id": 22,
+            "result": "text",
+            "resultOrder": 22
+          }
+        ],
+        "usage": {
+          "input": 2,
+          "cached": 309117,
+          "output": 773,
+          "write": 2456,
+          "write5m": 0,
+          "write1h": 2456
+        },
+        "stop": "tool_use"
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "tool",
+            "id": 23,
+            "result": "text",
+            "resultOrder": 23
+          }
+        ],
+        "usage": {
+          "input": 2,
+          "cached": 311573,
+          "output": 574,
+          "write": 4582,
+          "write5m": 0,
+          "write1h": 4582
+        },
+        "stop": "tool_use"
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "tool",
+            "id": 24,
+            "result": "text",
+            "resultOrder": 24
+          }
+        ],
+        "usage": {
+          "input": 2,
+          "cached": 316155,
+          "output": 4960,
+          "write": 3197,
+          "write5m": 0,
+          "write1h": 3197
+        },
+        "stop": "tool_use"
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "text"
+          }
+        ],
+        "usage": {
+          "input": 4,
+          "cached": 319352,
+          "output": 4495,
+          "write": 5537,
+          "write5m": 0,
+          "write1h": 5537
+        },
+        "stop": "end_turn"
+      }
+    ]
+  },
+  {
+    "model": "claude-haiku-5-5",
+    "protocol": "messages",
+    "inputImages": 0,
+    "rounds": [
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "tool",
+            "id": 1,
+            "result": "text",
+            "resultOrder": 8
+          },
+          {
+            "kind": "tool",
+            "id": 2,
+            "result": "text",
+            "resultOrder": 4
+          },
+          {
+            "kind": "tool",
+            "id": 3,
+            "result": "text",
+            "resultOrder": 7
+          },
+          {
+            "kind": "tool",
+            "id": 4,
+            "result": "text",
+            "resultOrder": 1,
+            "error": true
+          },
+          {
+            "kind": "tool",
+            "id": 5,
+            "result": "text",
+            "resultOrder": 5
+          },
+          {
+            "kind": "tool",
+            "id": 6,
+            "result": "text",
+            "resultOrder": 6
+          },
+          {
+            "kind": "tool",
+            "id": 7,
+            "result": "text",
+            "resultOrder": 2
+          },
+          {
+            "kind": "tool",
+            "id": 8,
+            "result": "text",
+            "resultOrder": 3
+          }
+        ],
+        "usage": {
+          "input": 2,
+          "cached": 0,
+          "output": 1308,
+          "write": 4486,
+          "write5m": 4486,
+          "write1h": 0
+        },
+        "stop": "tool_use"
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "tool",
+            "id": 9,
+            "result": "text",
+            "resultOrder": 9
+          }
+        ],
+        "usage": {
+          "input": 2,
+          "cached": 4486,
+          "output": 1413,
+          "write": 47017,
+          "write5m": 47017,
+          "write1h": 0
+        },
+        "stop": "tool_use"
+      },
+      {
+        "parts": [
+          {
+            "kind": "thought"
+          },
+          {
+            "kind": "text"
+          }
+        ],
+        "usage": {
+          "input": 2,
+          "cached": 51503,
+          "output": 3144,
+          "write": 6649,
+          "write5m": 6649,
+          "write1h": 0
+        },
+        "stop": "end_turn"
+      }
+    ],
+    "earlierContextBytes": 100000
+  },
+  {
+    "model": "gemini-4-neon",
+    "protocol": "gemini",
+    "inputImages": 0,
+    "rounds": [
+      {
+        "parts": [
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "tool",
+            "id": 1,
+            "result": "text",
+            "resultOrder": 1
+          },
+          {
+            "kind": "tool",
+            "id": 2,
+            "result": "text",
+            "resultOrder": 2
+          }
+        ]
+      },
+      {
+        "parts": [
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "tool",
+            "id": 3,
+            "result": "text",
+            "resultOrder": 3
+          },
+          {
+            "kind": "tool",
+            "id": 4,
+            "result": "text",
+            "resultOrder": 4
+          },
+          {
+            "kind": "tool",
+            "id": 5,
+            "result": "text",
+            "resultOrder": 5
+          }
+        ]
+      },
+      {
+        "parts": [
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "tool",
+            "id": 6,
+            "result": "text",
+            "resultOrder": 6
+          },
+          {
+            "kind": "tool",
+            "id": 7,
+            "result": "text",
+            "resultOrder": 7
+          }
+        ]
+      },
+      {
+        "parts": [
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "tool",
+            "id": 8,
+            "result": "text",
+            "resultOrder": 8
+          },
+          {
+            "kind": "tool",
+            "id": 9,
+            "result": "text",
+            "resultOrder": 9
+          }
+        ]
+      },
+      {
+        "parts": [
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "tool",
+            "id": 10,
+            "result": "text",
+            "resultOrder": 10,
+            "operation": "read_image"
+          }
+        ]
+      },
+      {
+        "parts": [
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "tool",
+            "id": 11,
+            "result": "text",
+            "resultOrder": 11
+          }
+        ]
+      },
+      {
+        "parts": [
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "tool",
+            "id": 12,
+            "result": "text",
+            "resultOrder": 12
+          }
+        ]
+      },
+      {
+        "parts": [
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "tool",
+            "id": 13,
+            "result": "text",
+            "resultOrder": 13
+          }
+        ]
+      },
+      {
+        "parts": [
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "tool",
+            "id": 14,
+            "result": "text",
+            "resultOrder": 14
+          }
+        ]
+      },
+      {
+        "parts": [
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "tool",
+            "id": 15,
+            "result": "text",
+            "resultOrder": 15
+          }
+        ]
+      },
+      {
+        "parts": [
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "tool",
+            "id": 16,
+            "result": "text",
+            "resultOrder": 16
+          }
+        ]
+      },
+      {
+        "parts": [
+          {
+            "kind": "text"
+          }
+        ]
+      },
+      {
+        "parts": [
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "tool",
+            "id": 17,
+            "result": "text",
+            "resultOrder": 17
+          },
+          {
+            "kind": "tool",
+            "id": 18,
+            "result": "text",
+            "resultOrder": 18
+          }
+        ]
+      },
+      {
+        "parts": [
+          {
+            "kind": "text"
+          },
+          {
+            "kind": "tool",
+            "id": 19,
+            "result": "text",
+            "resultOrder": 19
+          }
+        ]
+      },
+      {
+        "parts": [
+          {
+            "kind": "text"
+          }
+        ]
+      }
+    ]
+  }
+]
