@@ -63,6 +63,7 @@ export async function invokeInference(
     customerBasis = "PROVIDER_USAGE",
     supplierBasis = "PROVIDER_USAGE",
     skipPrepareDispatch = false,
+    upstreamServer,
     emitTiming = "none",
     streamBody = false,
     streamBodyEnd,
@@ -70,6 +71,7 @@ export async function invokeInference(
     circuitFailures,
     streamChunks,
     cancelAfterChunks,
+    cancelResponseReader = false,
     upstreamKind,
     upstreamConfig,
     upstreamModel,
@@ -115,6 +117,7 @@ export async function invokeInference(
     customerBasis?: "PROVIDER_USAGE" | "INPUT_CHARACTERS" | "REQUEST_COMPLETION";
     supplierBasis?: "PROVIDER_USAGE" | "INPUT_CHARACTERS" | "REQUEST_COMPLETION";
     skipPrepareDispatch?: boolean;
+    upstreamServer?: { baseUrl: string; secret: string };
     emitTiming?: "none" | "pre_dispatch" | "connection_ready" | "response_headers";
     streamBody?: boolean;
     streamBodyEnd?: Error | "stall";
@@ -122,6 +125,7 @@ export async function invokeInference(
     circuitFailures?: number;
     streamChunks?: readonly Uint8Array[];
     cancelAfterChunks?: number;
+    cancelResponseReader?: boolean;
     upstreamKind?: "openai" | "anthropic" | "gemini";
     upstreamConfig?: DeclarativeProviderConfig;
     upstreamModel?: string;
@@ -190,7 +194,7 @@ export async function invokeInference(
     name: "chat-channel",
     kind,
     provider_plugin_id: pluginId,
-    base_url: "http://127.0.0.1",
+    base_url: upstreamServer?.baseUrl ?? "http://127.0.0.1",
     secret_ciphertext: "",
     adapter_config: {},
     rpm: 1000,
@@ -226,6 +230,9 @@ export async function invokeInference(
     if (rates.cache_write_5m_tokens) ceilings.cache_write_5m_tokens = "1000";
     if (rates.cache_write_1h_tokens) ceilings.cache_write_1h_tokens = "1000";
     if (rates.cached_input_tokens) ceilings.cached_input_tokens = "1000";
+    if (rates.web_search_calls) ceilings.web_search_calls = "10";
+    if (rates.code_interpreter_sessions) ceilings.code_interpreter_sessions = "10";
+    if (rates.file_search_calls) ceilings.file_search_calls = "10";
     const price = {
       id: crypto.randomUUID(),
       side,
@@ -350,6 +357,7 @@ export async function invokeInference(
       },
     });
   }
+  if (upstreamServer) deps.snapshot.decryptChannelSecret = () => upstreamServer.secret;
   if (checkConsoleAdmission) deps.checkConsoleAdmission = checkConsoleAdmission;
   const controller = new AbortController();
   let transportCancelled = false;
@@ -359,6 +367,7 @@ export async function invokeInference(
   let dispatches = 0;
   let holds = 0;
   let requestedCustomerAtoms: string | undefined;
+  let checkedIdentity: { account: string; fingerprint: string } | undefined;
   let holdExpiresAt: string | undefined;
   const dispatchedBodies: string[] = [];
   deps.ledger = {
@@ -371,7 +380,13 @@ export async function invokeInference(
       }
       return { ok: true, replayed: false, request_id: "req", held_atoms: heldAtoms };
     },
-    async findIdempotentHold() {
+    async findIdempotentHold(
+      account: string,
+      _operation: string,
+      _key: string,
+      fingerprint: string,
+    ) {
+      checkedIdentity = { account, fingerprint };
       return null;
     },
     async commitTerminal(input: CommitTerminalInput) {
@@ -391,6 +406,7 @@ export async function invokeInference(
   const contentType = responseContentType ?? (stream ? "text/event-stream" : "application/json");
   const bytes = new TextEncoder().encode(body);
   const upstreamClosed = Promise.withResolvers<void>();
+  const atDisconnect = Promise.withResolvers<void>();
   let upstreamCancelled = false;
   const disconnectingUpstream = (chunks: readonly Uint8Array[], limit: number) => {
     let sent = 0;
@@ -401,7 +417,8 @@ export async function invokeInference(
             source.enqueue(chunks[sent++]!);
             return;
           }
-          controller.abort(new Error("Client disconnected between upstream chunks"));
+          if (cancelResponseReader) atDisconnect.resolve();
+          else controller.abort(new Error("Client disconnected between upstream chunks"));
           await upstreamClosed.promise;
         },
         cancel() {
@@ -492,13 +509,13 @@ export async function invokeInference(
       detach?.();
     }
   };
-  if (!skipPrepareDispatch) {
+  if (!upstreamServer && !skipPrepareDispatch) {
     deps.transport.prepareDispatch = async (url) => ({
       fetchFast: (init) => fetchFast(url, init, true),
       release() {},
     });
   }
-  deps.transport.fetchFast = fetchFast;
+  if (!upstreamServer) deps.transport.fetchFast = fetchFast;
   const path = {
     chat: "/v1/chat/completions",
     completions: "/v1/completions",
@@ -542,7 +559,29 @@ export async function invokeInference(
       deps,
       operation,
     );
-    const wire = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await response.arrayBuffer());
+    let wire = "";
+    if (cancelResponseReader && response.body) {
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+      const read = async () => {
+        for (;;) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          wire += decoder.decode(chunk.value, { stream: true });
+        }
+        wire += decoder.decode();
+      };
+      const consumed = read();
+      try {
+        await Promise.race([atDisconnect.promise, consumed]);
+        await reader.cancel("downstream closed");
+        await consumed;
+      } finally {
+        reader.releaseLock();
+      }
+    } else {
+      wire = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await response.arrayBuffer());
+    }
     const drained =
       cancelAfterChunks === undefined ? undefined : await deps.lifecycle.drain(2000, 0);
     return {
@@ -558,6 +597,7 @@ export async function invokeInference(
       dispatches,
       holds,
       requestedCustomerAtoms,
+      checkedIdentity,
       holdExpiresAt,
       dispatchedBodies,
       estimatedStreamSettlements: deps.metrics.estimatedStreamSettlements,

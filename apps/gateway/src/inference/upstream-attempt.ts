@@ -9,7 +9,7 @@ import {
 import type { HydratedCandidate } from "../proxy-state.ts";
 import { MeteredRequestError, type MeteredValidationOptions } from "../request-metering.ts";
 import { createTransportTiming } from "../first-text-trace.ts";
-import { tryPrepareUpstreamRequestSync } from "../upstream.ts";
+import { planDeclarativeRequest, type UpstreamRequestPlan } from "../upstream.ts";
 import type { PreparedUpstreamRequest } from "../upstream-payload.ts";
 import type { PrepareUpstreamOptions } from "../upstream.ts";
 import type { InferenceRequest } from "./types.ts";
@@ -84,14 +84,9 @@ export function createUpstreamPreparation(request: InferenceRequest) {
     supplierPrice: PriceVersionRecord = cand.costPrice,
     canMutateClientBody = false,
     meteredValidation?: MeteredValidationOptions,
-  ): PreparedUpstreamRequest | null {
+  ): UpstreamRequestPlan | null {
     try {
-      const opts = upstreamOptions(
-        cand,
-        body,
-        canMutateClientBody,
-        meteredValidation,
-      ) as Parameters<typeof tryPrepareUpstreamRequestSync>[0];
+      const opts = upstreamOptions(cand, body, canMutateClientBody, meteredValidation);
       opts.estimateInputTokens =
         (operation === "chat" ||
           operation === "responses" ||
@@ -99,7 +94,7 @@ export function createUpstreamPreparation(request: InferenceRequest) {
           operation === "gemini") &&
         (hasPricedDimensionInPriceVersion(customerPrice, "input_tokens") ||
           hasPricedDimensionInPriceVersion(supplierPrice, "input_tokens"));
-      const prepared = tryPrepareUpstreamRequestSync(opts);
+      const prepared = planDeclarativeRequest(opts);
       if (
         prepared &&
         prepared.estimatedInputTokens !== undefined &&
@@ -130,10 +125,10 @@ export function createDispatchReservation(
   let activeDispatchTiming: ReturnType<typeof createTransportTiming> | undefined;
   const reserveDispatch = (
     candidate: HydratedCandidate,
-    prepared: PreparedUpstreamRequest | null,
+    prepared: UpstreamRequestPlan | null,
     pluginSignal: AbortSignal,
   ): void | Promise<void> => {
-    if (!prepared) return;
+    if (!prepared || "authorize" in prepared) return;
     if (
       !c.req.raw.signal.aborted &&
       !pluginSignal.aborted &&

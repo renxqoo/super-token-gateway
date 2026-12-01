@@ -497,9 +497,7 @@ export function registerInternalPluginRoutes({
     "catalog",
     previewProviderSchema,
     async (c, body) => {
-      const snap = deps.snapshot.isLoaded()
-        ? deps.snapshot.get()
-        : { plugins: new Map(), providerPluginsByName: new Map() };
+      const snap = deps.snapshot.isLoaded() ? deps.snapshot.get() : { plugins: new Map() };
       const preview = await previewProviderRequest({
         provider: body.provider,
         ...(body.provider_plugin_id !== undefined
@@ -557,11 +555,13 @@ export function registerInternalPluginRoutes({
           404,
         );
       }
-      if (plugin.capability === "TOKENIZER")
+      if (plugin.capability !== "CONTENT")
         throw new GatewayError(
           422,
           "validation_error",
-          "Use tokenizer samples in plugin release validation",
+          plugin.capability === "TOKENIZER"
+            ? "Use tokenizer samples in plugin release validation"
+            : "Use provider preview or release validation for PROVIDER plugins",
         );
       const res = await deps.pluginEngine.runUnary(
         body.hook as PluginHook,

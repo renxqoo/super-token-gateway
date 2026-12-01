@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { cp, readFile } from "node:fs/promises";
 import { get as httpGet, request as httpRequest, type Agent } from "node:http";
 import { arch, cpus, platform, release, totalmem } from "node:os";
 import { join } from "node:path";
@@ -40,6 +40,7 @@ function matchesChatFixture(body: Buffer, stream: boolean, expectedText: string)
       return (
         Array.isArray(choices) &&
         choices.length === 1 &&
+        (choices[0]?.index === undefined || choices[0].index === 0) &&
         choices[0]?.message?.content === expectedText
       );
     }
@@ -49,7 +50,9 @@ function matchesChatFixture(body: Buffer, stream: boolean, expectedText: string)
     for (const event of events.slice(0, -1)) {
       const { choices } = JSON.parse(event.data);
       if (!Array.isArray(choices) || choices.length > 1) return false;
-      const content = choices[0]?.delta?.content;
+      const choice = choices[0];
+      if (choice?.index !== undefined && choice.index !== 0) return false;
+      const content = choice?.delta?.content;
       if (content === undefined || content === null) continue;
       if (typeof content !== "string") return false;
       text += content;
@@ -714,7 +717,22 @@ export function diffCheckpointerStats(
   };
 }
 
-export async function collectProvenance(db: SQL, distDir: string) {
+export async function stageBenchmarkDistribution(
+  sourceDir: string,
+  runDir: string,
+): Promise<string> {
+  const distDir = join(runDir, "dist");
+  await cp(sourceDir, distDir, { recursive: true });
+  try {
+    const raw = await readFile(join(distDir, "manifest.json"));
+    return createHash("sha256").update(raw).digest("hex");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "unknown";
+    throw error;
+  }
+}
+
+export async function collectProvenance(db: SQL, distManifestSha256: string) {
   let gitCommit = "unknown";
   try {
     const proc = Bun.spawn(["git", "rev-parse", "--short", "HEAD"], {
@@ -723,14 +741,6 @@ export async function collectProvenance(db: SQL, distDir: string) {
     });
     const txt = (await new Response(proc.stdout).text()).trim();
     if ((await proc.exited) === 0 && txt) gitCommit = txt;
-  } catch {
-    void 0;
-  }
-
-  let distManifestSha256 = "unknown";
-  try {
-    const raw = await readFile(join(distDir, "manifest.json"));
-    distManifestSha256 = createHash("sha256").update(raw).digest("hex");
   } catch {
     void 0;
   }

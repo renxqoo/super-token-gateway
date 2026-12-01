@@ -21,6 +21,7 @@ import {
   readBounded,
   type ClusterCoordinator,
   type createTransport,
+  type Lifecycle,
   type VertexTokens,
 } from "@gateway/runtime";
 import type { GatewayConfig } from "./config.ts";
@@ -33,6 +34,7 @@ import {
 } from "./inference/auth.ts";
 import type { InferenceContext } from "./inference/types.ts";
 import type { ProxyRuntimeState } from "./proxy-state.ts";
+import { suspendPublicRequestIdleTimeout } from "./public-request-socket.ts";
 import type { SnapshotManager } from "./snapshot.ts";
 
 export type AsyncTaskHandlerDeps = {
@@ -46,19 +48,62 @@ export type AsyncTaskHandlerDeps = {
   cluster: ClusterCoordinator;
   transport: ReturnType<typeof createTransport>;
   vertexTokens: VertexTokens;
+  lifecycle?: Lifecycle;
   state?: ProxyRuntimeState;
 };
 
 const utf8FatalDecoder = new TextDecoder("utf-8", { fatal: true });
-const inFlightPollsByRepo = new WeakMap<object, Map<string, Promise<AsyncTaskRecord>>>();
+type TaskPollResult = { task: AsyncTaskRecord } | { error: unknown };
+type TaskPollListener = (result: TaskPollResult) => void;
+const inFlightPollsByRepo = new WeakMap<object, Map<string, Set<TaskPollListener>>>();
 
-function getPollCoalescer(repo: object): Map<string, Promise<AsyncTaskRecord>> {
+function getPollCoalescer(repo: object): Map<string, Set<TaskPollListener>> {
   let map = inFlightPollsByRepo.get(repo);
   if (!map) {
     map = new Map();
     inFlightPollsByRepo.set(repo, map);
   }
   return map;
+}
+
+function waitForTaskPoll(
+  deps: AsyncTaskHandlerDeps,
+  snap: ConfigSnapshot,
+  task: AsyncTaskRecord,
+  signal: AbortSignal,
+): Promise<AsyncTaskRecord> {
+  const disconnected = () => new GatewayError(499, "client_aborted", "Client disconnected");
+  if (signal.aborted) throw disconnected();
+  const coalescer = getPollCoalescer(deps.asyncTasks);
+  let listeners = coalescer.get(task.id);
+  if (!listeners) {
+    const active = new Set<TaskPollListener>();
+    coalescer.set(task.id, active);
+    listeners = active;
+    const finish = (result: TaskPollResult) => {
+      coalescer.delete(task.id);
+      for (const listener of active) listener(result);
+      active.clear();
+    };
+    void pollUpstreamTaskOnce(deps, snap, task).then(
+      (result) => finish({ task: result }),
+      (error: unknown) => finish({ error }),
+    );
+  }
+  const subscribers = listeners;
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      subscribers.delete(onResult);
+      reject(disconnected());
+    };
+    const onResult = (result: TaskPollResult) => {
+      signal.removeEventListener("abort", onAbort);
+      if ("error" in result) reject(result.error);
+      else resolve(result.task);
+    };
+    subscribers.add(onResult);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function buildAsyncQueryUrl(
@@ -367,8 +412,11 @@ async function handleTaskStatusRequest(
   }) => Promise<Response>,
 ): Promise<Response> {
   const requestId = crypto.randomUUID();
+  const restoreSocketTimeout = suspendPublicRequestIdleTimeout(c.req.raw);
+  let entered: { release: () => void } | null = null;
   let releaseLimit: (() => void) | null = null;
   try {
+    entered = deps.lifecycle ? deps.lifecycle.enterCallback(() => undefined) : null;
     const snap = currentSnapshot(deps.snapshot);
     const { key, billingAccount } = authenticateRequest(
       c,
@@ -385,7 +433,9 @@ async function handleTaskStatusRequest(
   } catch (err) {
     return taskErrorResponse(c, err, requestId);
   } finally {
+    restoreSocketTimeout?.();
     releaseLimit?.();
+    entered?.release();
   }
 }
 
@@ -413,15 +463,7 @@ export async function handleGetAsyncTask(
         return c.json(formatTaskPayload(task), 200, { "x-request-id": requestId });
       }
 
-      const coalescer = getPollCoalescer(deps.asyncTasks);
-      let inflight = coalescer.get(task.id);
-      if (!inflight) {
-        inflight = pollUpstreamTaskOnce(deps, snap, task).finally(() => {
-          if (coalescer.get(task.id) === inflight) coalescer.delete(task.id);
-        });
-        coalescer.set(task.id, inflight);
-      }
-      const result = await inflight;
+      const result = await waitForTaskPoll(deps, snap, task, c.req.raw.signal);
       return c.json(formatTaskPayload(result), 200, { "x-request-id": requestId });
     },
   );

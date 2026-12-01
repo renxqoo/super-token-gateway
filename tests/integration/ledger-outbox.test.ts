@@ -153,42 +153,54 @@ test("check_ledger_journal_balance rejects unbalanced journals even after GUC ma
 test("concurrent Outbox claims and acknowledgements preserve the active shard lease", () =>
   withLedgerDb(async (db) => {
     const ledger = createLedgerEngine(db, { enableLeases: false });
-    const proj = "00000000-0000-4000-8000-000000000004";
-    await db.unsafe(
-      "INSERT INTO public.outbox_events (event_id, kind, payload) VALUES (gen_random_uuid(), 'billing.settled', '{}')",
-    );
+    const expected = [crypto.randomUUID()];
+    await db`INSERT INTO public.outbox_events(event_id, kind, payload)
+      VALUES (${expected[0]}::uuid, 'billing.settled', '{}'::jsonb)`;
     const active = await ledger.claimOutboxEvents("active-consumer");
-    expect(active.events).toHaveLength(1);
+    expect(active.events.map((event) => event.event_id)).toEqual(expected);
     expect((await ledger.claimOutboxEvents("active-consumer")).events).toEqual([]);
     expect(
       await ledger.ackOutboxEvents("active-consumer", active.lease_token, active.events[0]!.seq),
     ).toBe(true);
     expect((await ledger.claimOutboxEvents("active-consumer")).events).toEqual([]);
 
-    for (let i = 0; i < 20; i++) {
-      await db`
-        INSERT INTO public.outbox_events(event_id, kind, billing_account_id, payload)
-        VALUES (${crypto.randomUUID()}::uuid, 'billing.settled', ${proj}::uuid, '{}'::jsonb)
-      `;
+    const accounts = [
+      "00000000-0000-4000-8000-000000000001",
+      "00000000-0000-4000-8000-000000000002",
+    ];
+    for (let i = 0; i < 7; i++) {
+      const id = crypto.randomUUID();
+      expected.push(id);
+      await db`INSERT INTO public.outbox_events(event_id, kind, billing_account_id, payload)
+        VALUES (${id}::uuid, 'billing.settled', ${accounts[i % 2]}::uuid, '{}'::jsonb)`;
     }
-    const consumer = "concurrent-ack-claim";
-    for (let round = 0; round < 10; round++) {
-      const batch = await ledger.claimOutboxEvents(consumer, 2);
-      if (batch.events.length === 0) break;
-      const lastSeq = batch.events.at(-1)!.seq;
-      const [ackRes, competingClaim] = await Promise.all([
-        ledger.ackOutboxEvents(consumer, batch.lease_token, lastSeq),
-        ledger.claimOutboxEvents(consumer, 2),
-      ]);
-      expect(ackRes).toBe(true);
-      expect(Array.isArray(competingClaim.events)).toBe(true);
-      if (competingClaim.events.length > 0) {
-        await ledger.ackOutboxEvents(
-          consumer,
-          competingClaim.lease_token,
-          competingClaim.events.at(-1)!.seq,
+    for (const limit of [1, 2, 3]) {
+      const consumer = `concurrent-ack-claim-${limit}`;
+      const stale = await ledger.claimOutboxEvents(consumer, limit);
+      await db`UPDATE public.outbox_consumer_shards SET leased_until = now() - interval '1 second'
+        WHERE name = ${consumer} AND lease_token = ${stale.lease_token}::uuid`;
+      let batch = await ledger.claimOutboxEvents(consumer, limit);
+      expect(batch.events).toEqual(stale.events);
+      expect(
+        await ledger.ackOutboxEvents(consumer, stale.lease_token, stale.events.at(-1)!.seq),
+      ).toBe(false);
+      let next = 0;
+      while (next < expected.length) {
+        expect(batch.events.map((event) => event.event_id)).toEqual(
+          expected.slice(next, next + limit),
         );
+        const take = Math.min(batch.events.length, 1 + (next % limit));
+        const [acked, concurrent] = await Promise.all([
+          ledger.ackOutboxEvents(consumer, batch.lease_token, batch.events[take - 1]!.seq),
+          ledger.claimOutboxEvents(consumer, limit),
+        ]);
+        expect(acked).toBe(true);
+        next += take;
+        batch = concurrent.events.length
+          ? concurrent
+          : await ledger.claimOutboxEvents(consumer, limit);
       }
+      expect(batch.events).toEqual([]);
     }
   }));
 
@@ -274,73 +286,95 @@ test("configuration snapshots cannot label stale billingAccount state with the n
     );
   }));
 
-test("funds recovery continues while the business webhook is waiting for a response", () =>
-  withLedgerDb(async (db) => {
-    const f = await seedFixture(db);
-    const entered = Promise.withResolvers<void>();
-    const resume = Promise.withResolvers<void>();
-    const webhook = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      async fetch() {
-        entered.resolve();
-        await resume.promise;
-        return new Response(null, { status: 204 });
-      },
-    });
-    const worker = createWorkerRunner({
-      db,
-      businessWebhookUrl: `http://127.0.0.1:${webhook.port}`,
-      outboxIntervalMs: 10,
-      sweepIntervalMs: 100,
-    });
-    try {
-      await db`INSERT INTO public.outbox_events(event_id, kind, payload)
+test.each([1, 5, 6])(
+  "funds recovery selects only expired holds while the business webhook waits (expiry mask %i)",
+  (expiredMask) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const webhook = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        async fetch() {
+          entered.resolve();
+          await resume.promise;
+          return new Response(null, { status: 204 });
+        },
+      });
+      const worker = createWorkerRunner({
+        db,
+        businessWebhookUrl: `http://127.0.0.1:${webhook.port}`,
+        outboxIntervalMs: 10,
+        sweepIntervalMs: 100,
+      });
+      try {
+        await db`INSERT INTO public.outbox_events(event_id, kind, payload)
         VALUES(${crypto.randomUUID()}, 'billing.settled', '{}'::jsonb)`;
-      await worker.start();
-      await entered.promise;
-      await f.ledger.creditWallet({
-        billing_account_id: f.billingAccount.id,
-        currency: "PTS",
-        external_ref: "sweep-independent-fund",
-        amount_atoms: "500",
-        kind: "CASH",
-      });
-      const requestId = crypto.randomUUID();
-      const hold = await f.ledger.acquireHold({
-        request_id: requestId,
-        attempt_id: crypto.randomUUID(),
-        billing_account_id: f.billingAccount.id,
-        currency: "PTS",
-        operation: "chat",
-        model: "gpt-4o",
-        idempotency_key: null,
-        fingerprint: "",
-        customer_atoms: "100",
-        supplier_account_id: f.accountA.id,
-        supplier_channel_id: f.channelA.id,
-        supplier_currency: "USD",
-        supplier_atoms: "50",
-        expires_at: new Date(Date.now() - 100).toISOString(),
-      });
-      expect(hold.ok).toBe(true);
-      const queries = createLedgerQueries(db);
-      const until = performance.now() + 1000;
-      let state: string | undefined;
-      while (performance.now() < until) {
-        state = (await queries.getRequestBilling(requestId)).hold?.state;
-        if (state === "UNKNOWN") break;
-        await Bun.sleep(30);
+        await worker.start();
+        await entered.promise;
+        await f.ledger.creditWallet({
+          billing_account_id: f.billingAccount.id,
+          currency: "PTS",
+          external_ref: "sweep-independent-fund",
+          amount_atoms: "500",
+          kind: "CASH",
+        });
+        const requests: { requestId: string; expired: boolean }[] = [];
+        for (let index = 0; index < 3; index++) {
+          const requestId = crypto.randomUUID();
+          const expired = Boolean(expiredMask & (1 << index));
+          const hold = await f.ledger.acquireHold({
+            request_id: requestId,
+            attempt_id: crypto.randomUUID(),
+            billing_account_id: f.billingAccount.id,
+            currency: "PTS",
+            operation: "chat",
+            model: "gpt-4o",
+            idempotency_key: null,
+            fingerprint: "",
+            customer_atoms: String((index + 1) * 25),
+            supplier_account_id: f.accountA.id,
+            supplier_channel_id: f.channelA.id,
+            supplier_currency: "USD",
+            supplier_atoms: "50",
+            expires_at: new Date(Date.now() + (expired ? -100 : 60_000)).toISOString(),
+          });
+          expect(hold.ok).toBe(true);
+          requests.push({ requestId, expired });
+        }
+        const queries = createLedgerQueries(db);
+        const readStates = () =>
+          Promise.all(
+            requests.map(
+              async ({ requestId }) => (await queries.getRequestBilling(requestId)).hold?.state,
+            ),
+          );
+        const expected = requests.map(({ expired }) => (expired ? "UNKNOWN" : "HELD"));
+        const until = performance.now() + 3000;
+        let states = await readStates();
+        while (
+          performance.now() < until &&
+          requests.some(({ expired }, i) => expired && states[i] !== "UNKNOWN")
+        ) {
+          await Bun.sleep(20);
+          states = await readStates();
+        }
+        expect(states).toEqual(expected);
+        for (const { requestId } of requests)
+          expect(await f.ledger.releaseHold(requestId)).toBe(true);
+        expect(await f.ledger.getWallet(f.billingAccount.id, "PTS")).toMatchObject({
+          available_atoms: "500",
+          reserved_atoms: "0",
+        });
+      } finally {
+        resume.resolve();
+        await worker.stop();
+        await f.ledger.drain();
+        await webhook.stop(true);
       }
-      expect(state).toBe("UNKNOWN");
-      expect(await f.ledger.releaseHold(requestId)).toBe(true);
-    } finally {
-      resume.resolve();
-      await worker.stop();
-      await f.ledger.drain();
-      await webhook.stop(true);
-    }
-  }));
+    }),
+);
 
 test("publish_outbox_batch preserves strict monotonic seq under concurrent same-shard batches without skipping late commits", () =>
   withLedgerDb(async (db) => {

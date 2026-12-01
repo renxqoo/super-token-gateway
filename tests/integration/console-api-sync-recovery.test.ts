@@ -70,37 +70,48 @@ test("adaptive model settings reconcile after failure and preserve an explicit d
   expect(await read()).toEqual({ policy: null, revision: 6 });
 });
 
-test("reconcile completes with a two-connection pool instead of waiting for its own connection", async () => {
-  const db = createConsoleDatabase(h.conDbUrl, 2);
-  const runtime = createConsoleRuntime({ config: h.consoleConfig, db });
-  const id = crypto.randomUUID();
-  await h.conDb`
-    INSERT INTO public.upstream_accounts (id, name, sync_status)
-    VALUES (${id}, 'Small pool recovery', 'PENDING')
-  `;
-  const work = runtime.sync.reconcilePending();
-  try {
-    const result = await Promise.race([work, Bun.sleep(1500).then(() => null)]);
-    expect(result).toEqual({ synced: 1, failed: 0 });
-    const rows = await h.gwDb`SELECT name FROM public.upstream_accounts WHERE id = ${id}`;
-    expect(rows[0]?.name).toBe("Small pool recovery");
-  } finally {
-    await db.close({ timeout: 0 });
-    await work.catch(() => undefined);
-    await h.conDb`DELETE FROM public.upstream_accounts WHERE id = ${id}`;
-  }
-});
-
-test("a read-only Console database remains live but is not ready for traffic", async () => {
-  const db = new SQL(h.conDbUrl, { connection: { default_transaction_read_only: "on" } });
-  try {
+test.each([2, 3])(
+  "reconcile with %i connections completes without waiting for its own connection",
+  async (connections) => {
+    const db = createConsoleDatabase(h.conDbUrl, connections);
     const runtime = createConsoleRuntime({ config: h.consoleConfig, db });
-    expect((await runtime.fetchClient(new Request("http://console.test/livez"))).status).toBe(200);
-    expect((await runtime.fetchClient(new Request("http://console.test/readyz"))).status).toBe(503);
-  } finally {
-    await db.close();
-  }
-});
+    const id = crypto.randomUUID();
+    const name = "Small pool recovery " + connections;
+    await h.conDb`
+    INSERT INTO public.upstream_accounts (id, name, sync_status)
+    VALUES (${id}, ${name}, 'PENDING')
+  `;
+    const work = runtime.sync.reconcilePending();
+    try {
+      const result = await Promise.race([work, Bun.sleep(1500).then(() => null)]);
+      expect(result).toEqual({ synced: 1, failed: 0 });
+      const rows = await h.gwDb`SELECT name FROM public.upstream_accounts WHERE id = ${id}`;
+      expect(rows[0]?.name).toBe(name);
+    } finally {
+      await db.close({ timeout: 0 });
+      await work.catch(() => undefined);
+      await h.conDb`DELETE FROM public.upstream_accounts WHERE id = ${id}`;
+    }
+  },
+);
+
+test.each(["on", "off"])(
+  "Console liveness survives read-only=%s and readiness requires writes",
+  async (readOnly) => {
+    const db = new SQL(h.conDbUrl, { connection: { default_transaction_read_only: readOnly } });
+    try {
+      const runtime = createConsoleRuntime({ config: h.consoleConfig, db });
+      expect((await runtime.fetchClient(new Request("http://console.test/livez"))).status).toBe(
+        200,
+      );
+      expect((await runtime.fetchClient(new Request("http://console.test/readyz"))).status).toBe(
+        readOnly === "on" ? 503 : 200,
+      );
+    } finally {
+      await db.close();
+    }
+  },
+);
 
 test("Console initializes an empty database and rejects an incompatible target", async () => {
   const databaseName = "stg_console_fresh_" + crypto.randomUUID().replaceAll("-", "");
@@ -260,27 +271,46 @@ test("API key expires_at serializes UTC ISO cleanly across create, patch, and re
   expect(revoked.status).toBe(200);
 });
 
-test("concurrent API key rotation issues one successor and keeps a disabled key disabled", async () => {
-  const path = `/api/v1/billing-accounts/${billingAccountId}/api-keys`;
-  const created = await h.clientApi<{ id: string }>("POST", path, customerAccess, {
-    name: "Rotation once",
-  });
-  expect(created.status).toBe(201);
-  const original = `${path}/${created.data.id}`;
-  expect((await h.clientApi("PATCH", original, customerAccess, { enabled: false })).status).toBe(
-    200,
-  );
-  const results = await Promise.all([
-    h.clientApi("POST", `${original}/rotate`, customerAccess),
-    h.clientApi("POST", `${original}/rotate`, customerAccess),
-  ]);
-  expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
-  const issued = results.find((r) => r.status === 201)!;
-  expect(issued.data).toMatchObject({ enabled: false, rotated_from: created.data.id });
-  const [key] =
-    await h.gwDb`SELECT enabled FROM public.api_keys WHERE id = ${String(issued.data.id)}`;
-  expect(key?.enabled).toBe(false);
-});
+test.each([
+  { enabled: false, callers: 2 },
+  { enabled: true, callers: 2 },
+  { enabled: false, callers: 3 },
+  { enabled: true, callers: 3 },
+])(
+  "$callers concurrent API key rotations preserve enabled=$enabled on the only surviving successor",
+  async ({ enabled, callers }) => {
+    const path = `/api/v1/billing-accounts/${billingAccountId}/api-keys`;
+    const created = await h.clientApi<{ id: string }>("POST", path, customerAccess, {
+      name: "Rotation once",
+    });
+    expect(created.status).toBe(201);
+    const original = `${path}/${created.data.id}`;
+    expect((await h.clientApi("PATCH", original, customerAccess, { enabled })).status).toBe(200);
+    const results = await Promise.all(
+      Array.from({ length: callers }, () =>
+        h.clientApi("POST", `${original}/rotate`, customerAccess),
+      ),
+    );
+    const accepted = results.filter((result) => result.status === 201);
+    expect(accepted).toHaveLength(1);
+    for (const rejected of results.filter((result) => result.status !== 201)) {
+      expect(rejected.status).toBe(409);
+      expect(["key_revoked", "key_changed"]).toContain(
+        (rejected.data.error as { code: string }).code,
+      );
+    }
+    const issued = accepted[0]!.data;
+    expect(issued).toMatchObject({ enabled, rotated_from: created.data.id });
+    await h.consoleRuntime.sync.reconcilePending();
+    expect(
+      await h.conDb`SELECT id, enabled FROM public.api_key_records
+    WHERE rotated_from_key_id = ${created.data.id} AND revoked_at IS NULL`,
+    ).toEqual([{ id: issued.id, enabled }]);
+    expect(
+      await h.gwDb`SELECT enabled FROM public.api_keys WHERE id = ${String(issued.id)}`,
+    ).toEqual([{ enabled }]);
+  },
+);
 
 test("a rejected key update preserves a concurrent revocation for reconciliation", async () => {
   const keys = `/api/v1/billing-accounts/${billingAccountId}/api-keys`;

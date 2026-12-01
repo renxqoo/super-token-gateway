@@ -2,6 +2,7 @@ import type { Protocol, ReasoningProfile } from "@gateway/kernel";
 import type { GeminiThinkingConfig } from "./request-reasoning.ts";
 
 export type ConversionMode = "strict" | "compat";
+export type ThinkingDisplay = "summarized" | "omitted";
 
 export const requestFields: Record<Protocol, ReadonlySet<string>> = {
   chat: new Set([
@@ -76,7 +77,6 @@ export const COMPAT_DROP_TOP_LEVEL: Record<Protocol, ReadonlySet<string>> = {
     "service_tier",
     "frequency_penalty",
     "presence_penalty",
-    "reasoning_split",
   ]),
   responses: new Set(["metadata", "user", "service_tier", "truncation", "include"]),
   messages: new Set(["metadata", "service_tier", "cache_control"]),
@@ -107,12 +107,13 @@ type ToolResultContent =
 
 export type Part =
   | ToolResultBlock
+  | { type: "refusal"; text: string }
   | { type: "reasoning"; text: string; signature?: string }
   | { type: "call"; id: string; name: string; arguments: string }
   | ({ type: "result"; id: string; name: string } & ToolResultContent);
 
 export interface Message {
-  role: "system" | "user" | "assistant";
+  role: "system" | "developer" | "user" | "assistant";
   parts: Part[];
 }
 
@@ -121,7 +122,18 @@ export interface Tool {
   description: string;
   schema: Record<string, unknown>;
   strict?: boolean;
+  eagerInputStreaming?: boolean;
 }
+
+type OutputFormat =
+  | { type: "json_object" }
+  | {
+      type: "json_schema";
+      schema: Record<string, unknown>;
+      name?: string;
+      description?: string;
+      strict?: boolean;
+    };
 
 export interface NormalRequest {
   messages: Message[];
@@ -136,8 +148,10 @@ export interface NormalRequest {
   promptCacheKey?: string | null;
   reasoningEffort?: string;
   reasoningEffortField?: string;
+  adaptiveThinking?: true;
+  thinkingDisplay?: ThinkingDisplay;
   geminiThinking?: GeminiThinkingConfig;
   toolChoice?: "auto" | "none" | "required" | { name: string };
-  jsonSchema?: Record<string, unknown>;
+  outputFormat?: OutputFormat;
   droppedFields?: string[];
 }

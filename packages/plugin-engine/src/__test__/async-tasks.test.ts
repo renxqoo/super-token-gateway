@@ -117,6 +117,28 @@ test("provider task polling interprets configured states and distinguishes billi
   });
 });
 
+test("refund evidence depends on the declared error field and retains billed precedence", () => {
+  for (const code of [1000, "E_REFUND"]) {
+    for (const declared of [false, true]) {
+      for (const billed of [false, true]) {
+        const body = { status: "failed", billed, base_resp: { status_code: code } };
+        const config = {
+          query_path: "/video/status",
+          refundable_system_error_codes: [code],
+          billed_indicator_path: "billed",
+          ...(declared ? { error_code_path: "base_resp.status_code" } : {}),
+        };
+        const expected = billed
+          ? { evidence: "billed" as const }
+          : declared
+            ? { evidence: "system_error" as const, code: String(code) }
+            : { evidence: "unknown" as const };
+        expect(interpretAsyncTaskPoll(body, config)).toEqual({ status: "FAILED", ...expected });
+      }
+    }
+  }
+});
+
 test("symptom: a non-scalar upstream error code prevents the failed task from being handled", () => {
   const body = { status: "failed", error_code: { toString: null } };
   expect(interpretAsyncTaskPoll(body, { query_path: "/video/status" })).toEqual({

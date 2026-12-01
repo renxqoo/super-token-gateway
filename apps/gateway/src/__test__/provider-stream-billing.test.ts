@@ -1,3 +1,4 @@
+import { chat, options, sourceFrames } from "./conversation-moderation-fixture.ts";
 import { expect, test } from "bun:test";
 import { invokeInference, jsonBody } from "./proxy-response-harness.ts";
 
@@ -383,29 +384,46 @@ test("symptom: crossed-source Chat alias verification misreads a partial alterna
 });
 
 test.each([false, true])(
-  "symptom: a configured alias treats a provisional zero Chat input as final before cache details arrive (buffered=%s)",
+  "Chat partitioned cache usage after an opening zero settles independently of report placement (buffered=%s)",
   async (fast) => {
-    const input = [
-      { choices: [{ index: 0, delta: { role: "assistant" } }], usage: { prompt_tokens: 0 } },
-      {
-        choices: [{ index: 0, delta: { content: "answer" } }],
-        usage: { prompt_tokens_details: { cached_tokens: 3 }, completion_tokens: 3 },
-      },
-      { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
-      { choices: [], usage: { prompt_tokens: 7, completion_tokens: 5 } },
-    ];
-    const wire =
-      input.map((body) => `data: ${JSON.stringify(body)}\n\n`).join("") + "data: [DONE]\n\n";
-    const result = await invokeInference(wire, {
-      stream: true,
-      fast,
-      overrides: { usage_aliases: [{ source_path: "billing.output", target: "output_tokens" }] },
-      configOverrides: { streamEstimatedSettlement: false },
-    });
-    expect(result.finalized).toEqual(["SETTLED"]);
-    expect(result.settledUsages).toEqual([
-      { input_tokens: "4", cached_input_tokens: "3", output_tokens: "5" },
-    ]);
-    expect(result.wire).toContain("[DONE]");
+    for (const [total, cached, uncached] of [
+      [7, 0, 7],
+      [7, 3, 4],
+      [7, 7, 0],
+    ] as const) {
+      const cache = { prompt_tokens_details: { cached_tokens: cached } };
+      const final = { prompt_tokens: total, completion_tokens: 5 };
+      for (const placement of ["content", "finish", "with-total", "after-total"]) {
+        const frames: Record<string, unknown>[] = [
+          { ...chat({ role: "assistant" }), usage: { prompt_tokens: 0 } },
+          {
+            ...chat({ content: "answer" }),
+            usage: {
+              completion_tokens: 3,
+              ...(placement === "content" ? cache : {}),
+            },
+          },
+          { ...chat({}, "stop"), ...(placement === "finish" ? { usage: cache } : {}) },
+          { choices: [], usage: { ...final, ...(placement === "with-total" ? cache : {}) } },
+        ];
+        if (placement === "after-total") frames.push({ choices: [], usage: cache });
+        const result = await invokeInference(sourceFrames(frames, true), {
+          ...options,
+          fast,
+          overrides: {
+            usage_aliases: [{ source_path: "billing.output", target: "output_tokens" }],
+          },
+        });
+        expect(result.finalized, `cached=${cached} placement=${placement}`).toEqual(["SETTLED"]);
+        expect(result.settledUsages).toEqual([
+          {
+            input_tokens: String(uncached),
+            cached_input_tokens: String(cached),
+            output_tokens: "5",
+          },
+        ]);
+        expect(result.wire).toContain("[DONE]");
+      }
+    }
   },
 );

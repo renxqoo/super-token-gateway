@@ -25,9 +25,9 @@
 
 1. **彻底移除代码与数据库中的厂商硬编码**：全仓零双轨代码，删掉 `channels.kind` 厂商枚举与 `upstream.ts` 的 `switch (channel.kind)`，**一切上游渠道皆为 Provider Plugin（渠道插件）**。
 2. **双形态统一插件体系**：在统一 `plugins` 表与 `config_epoch` + Redis Pub/Sub 集群热更新底座上，同时支持：
-   - **`DECLARATIVE` 声明式渠道插件**（覆盖 ~85–90% 兼容/半兼容厂商）：零代码在线新增、热覆盖内置预设、内存预编译执行 **< 5 µs**，保住单机 **≥ 12,000 RPS**（当前基线 12,930 RPS）。
+   - **`DECLARATIVE` 声明式渠道插件**（覆盖 ~85–90% 兼容/半兼容厂商）：零代码在线新增和切换渠道修订，内存预编译执行 **< 5 µs**，保住单机 **≥ 12,000 RPS**（当前基线 12,930 RPS）。
    - **`WASM` 可编程渠道插件**（覆盖 ~10–15% 私有/非标协议）：复用现有 Rust `wasmtime` FFI / Bun Worker 隔离沙箱，在线上传即可适配任意未知协议（请求、非流式响应、逐帧流式 SSE）。
-3. **内置 15 个开箱即用预设渠道插件**：原 9 个核心厂商全部迁移为预设插件（零行为回退），额外内置 6 个国内及海外热门厂商预设（`qwen`、`volcengine`、`zhipu`、`moonshot`、`minimax`、`openrouter`），且支持在线同名热覆盖。
+3. **内置 15 个开箱即用预设渠道插件**：原 9 个核心厂商全部迁移为预设插件（零行为回退），额外内置 6 个国内及海外热门厂商预设（`qwen`、`volcengine`、`zhipu`、`moonshot`、`minimax`、`openrouter`）。渠道可显式绑定基于预设定制的修订。
 4. **两级覆盖（渠道预设 + 模型路由覆盖）**：`Channel` 绑定厂商级 `Provider Plugin`，`Route` 支持模型级 `adapter_overrides`，确保同一渠道下不同模型（如 `gpt-4o` 与 `o3`）及 `SmartRouter` 跨渠道 Failover 互不污染。
 5. **在线调试预览闭环**：提供 `POST /internal/v1/providers/preview`（以及扩展 `POST /internal/v1/plugins/:pluginId/test`），上线前 1 ms 预览脱敏后的实际发包 URL/Header/Body 与样例响应解析结果。
 
@@ -297,7 +297,7 @@ export type WasmProviderConfig = {
 };
 ```
 
-> **路径语法安全约束**：`BodyTransformRule` / `ErrorMatchRule` / `UsageAliasRule` 中的 `path` 仅允许有限点分字段路径 `^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+){0,7}$`（禁止 `__proto__`、`constructor`、`prototype` 防止原型污染），并在配置写入期通过 Zod 强校验。模板变量仅允许 `${model}`、`${encoded_model}`、`${operation}`、`${stream_action}`，绝不解析任意表达式。`ErrorMatchRule.regex` 长度限制 ≤ 128 字符，禁止嵌套量词防止 ReDoS。
+> **路径语法安全约束**：`BodyTransformRule` / `ErrorMatchRule` / `UsageAliasRule` 中的 `path` 仅允许有限点分字段路径 `^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+){0,7}$`（禁止 `__proto__`、`constructor`、`prototype` 防止原型污染），并在配置写入期通过 Zod 强校验。模板变量仅允许 `${model}`、`${encoded_model}`、`${operation}`，绝不解析任意表达式。插件通过 `path` 和 `stream_path` 声明不同端点，渠道和路由的 `path_override` 也可使用同样的路径对。`ErrorMatchRule.regex` 长度限制 ≤ 128 字符，禁止嵌套量词防止 ReDoS。
 
 ### 4.3 WASM `PROVIDER` 插件 Guest ABI 规范（与现有 `wasmtime` / Bun Worker 100% 复用）
 
@@ -322,7 +322,7 @@ export type WasmProviderConfig = {
 
 ## 5. 15 个内置预设渠道插件完整矩阵
 
-所有 15 个预设均定义为标准 `DeclarativeProviderConfig` 数据对象，存放于 `packages/plugin-engine/src/providers/builtins.ts`，通过 `GET /internal/v1/plugins/builtins` 统一暴露，无需数据库预置即可直接使用，也可通过 `PUT /internal/v1/plugins` 上传同名 `capability: "PROVIDER"` 插件在运行期热覆盖。
+所有 15 个预设均定义为标准 `DeclarativeProviderConfig` 数据对象，由 `packages/plugin-engine/src/providers/builtins.ts` 汇集，通过 `GET /internal/v1/plugins/builtins` 暴露。可通过 `PUT /internal/v1/plugins` 登记同名自定义修订，发布后由渠道显式绑定修订 UUID。发布和回滚流程见 [ADR 0012](0012-plugin-revisions-and-provider-verification.md#已交付的管理操作)。
 
 | #   | 预设名 (`kind`)     | `base_dialect`                                             | `usage_dialect` | `auth.scheme`                                 | 端点模板要点                                                                                                                                                                                                            | 预设参数/Header/错误/Usage 规则要点                                                                                                                                                         |
 | --- | ------------------- | ---------------------------------------------------------- | --------------- | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -333,7 +333,7 @@ export type WasmProviderConfig = {
 | 5   | `azure`             | `openai_chat`                                              | `openai`        | `azure_key` (`api-key` + `api-version` query) | `/openai/deployments/${encoded_model}/chat/completions`（含 `embeddings`/`completions`）                                                                                                                                | 从凭证 JSON/字符串解析 `apiKey` 与 `apiVersion`                                                                                                                                             |
 | 6   | `bedrock`           | `anthropic_messages`                                       | `anthropic`     | `aws_sigv4` (`service: "bedrock"`)            | `/model/${encoded_model}/invoke` / 流式 `invoke-with-response-stream`                                                                                                                                                   | `stream_framing: "bedrock_eventstream"`；`force_set: { anthropic_version: "bedrock-2023-05-31" }`；`drop: ["model", "stream"]`                                                              |
 | 7   | `vertex`            | `gemini`                                                   | `gemini`        | `gcp_vertex_oauth`                            | `/models/${encoded_model}:generateContent` / 流式 `:streamGenerateContent?alt=sse`                                                                                                                                      | `model_field: null`, `stream_field: null`                                                                                                                                                   |
-| 8   | `deepseek`          | `openai_chat`                                              | `openai`        | `bearer`                                      | `/v1/chat/completions`, `/v1/completions`                                                                                                                                                                               | `rename: max_completion_tokens → max_tokens`；`reasoning_field: "reasoning_content"`；`usage_aliases: prompt_cache_hit_tokens → cached_input_tokens`                                        |
+| 8   | `deepseek`          | `openai_chat`                                              | `openai`        | `bearer`                                      | `/v1/chat/completions`, `/v1/completions`                                                                                                                                                                               | `rename: max_completion_tokens → max_tokens`；`reasoning_field: "reasoning_content"`；`usage_cache_partition` 声明缓存命中及未命中字段                                                      |
 | 9   | `ollama`            | `openai_chat`                                              | `openai`        | `bearer`（密钥可空）                          | `/v1/chat/completions`, `/v1/embeddings`, `/v1/completions`                                                                                                                                                             | `rename: max_completion_tokens → max_tokens`                                                                                                                                                |
 | 10  | `qwen`              | `openai_chat`                                              | `openai`        | `bearer`                                      | `/compatible-mode/v1/chat/completions`, `/compatible-mode/v1/embeddings`                                                                                                                                                | `rename: max_completion_tokens → max_tokens`；`reasoning_field: "reasoning_content"`；支持伪 200 错误规则与 `usage.prompt_tokens_details.cached_tokens`                                     |
 | 11  | `volcengine`        | `openai_chat`                                              | `openai`        | `bearer`                                      | `/api/v3/chat/completions`, `/api/v3/embeddings`                                                                                                                                                                        | `rename: max_completion_tokens → max_tokens`；`reasoning_field: "reasoning_content"`                                                                                                        |
@@ -348,14 +348,13 @@ export type WasmProviderConfig = {
 
 ## 6. 核心运行流程、解析顺序与故障恢复
 
-### 6.1 Provider Plugin 解析优先级（确定性、支持在线热覆盖）
+### 6.1 Provider Plugin 解析优先级（显式版本绑定）
 
-当渠道 `ch` 发起一次上游请求时，按以下 3 级优先级从当前 `ConfigSnapshot` 内存解析 `ProviderPlugin`（O(1) Map 查找，零 DB IO）：
+ADR 0012 阶段 4 已清理历史同名热覆盖（`providerPluginsByName` / `db_override`）。当前按以下 2 级优先级从 `ConfigSnapshot` 解析 `ProviderPlugin`（O(1) Map 查找，零 DB IO）：
 
-1. **精确锁版本**：若 `ch.provider_plugin_id !== null`，查 `snapshot.plugins.get(ch.provider_plugin_id)`；若未找到、未启用或 `capability !== "PROVIDER"`，返回 `503 provider_plugin_unavailable`（并触发 `SmartRouter` 跳过该渠道）。
-2. **DB 同名热覆盖**：若 `ch.provider_plugin_id === null`，查 `snapshot.providerPluginsByName.get(ch.kind)`（取同 `name` 下最新启用的 DB `PROVIDER` 插件，允许运营在不改渠道、不重启的情况下在线覆盖内置预设规则）。
-3. **内置预设回退**：查内置预设表 `BUILTIN_PROVIDERS.get(ch.kind)`。
-4. 若三者均未命中：在 `PUT /internal/v1/channels` 注册期即拒绝 `400 unknown_provider`；若运行期因插件被禁用导致缺失，记录告警并跳过该候选路由。
+1. **精确锁版本（`db_pinned`）**：数据面和显式指定 `provider_plugin_id` 的管理写入或预览，均按修订 UUID 解析已启用的 `PROVIDER` 插件。
+2. **内置预设（`builtin`）**：仅在新建渠道按预设名称选择内置定义或未指定 `provider_plugin_id` 的内置预览时，查内置预设表 `BUILTIN_PROVIDERS.get(ch.kind)`，落库时立即固化为对应的内置修订 UUID，不会被同名自定义插件静默劫持。
+3. 解析失败时，渠道创建返回 `400 unknown_provider`，预览返回 `404 unknown_provider`。运行时会跳过不可用的候选路由，构建上游请求时发现绑定不可用则返回 `503 provider_plugin_unavailable`。
 
 ### 6.2 请求执行与 SmartRouter Failover 时序（含合并优先级）
 
@@ -450,10 +449,12 @@ sequenceDiagram
         "message_path": "err_msg"
       }
     ],
-    "usage_aliases": [{ "target": "cached_input_tokens", "source_path": "usage.cache_hit_tokens" }]
+    "usage_cache_partition": { "hit_field": "cache_hit_tokens" }
   }
 }
 ```
+
+当上游的输入总量已包含缓存命中量时，用 `usage_cache_partition` 声明 `usage` 内的命中字段及可选的未命中字段，字段支持点分路径。`usage_aliases` 适合独立的归一化计量值。
 
 - **在线安装 WASM 渠道插件示例**：
 
@@ -492,7 +493,8 @@ sequenceDiagram
 
 - `PUT /internal/v1/channels`：
   - `kind` 由硬编码枚举改为任意合法 provider 标识 `^[a-z0-9][a-z0-9_-]{1,63}$`；
-  - 新增可选 `provider_plugin_id?: uuid` 与 `adapter_config?: AdapterOverrides`；
+  - 新建自定义渠道时传入已发布修订的 `provider_plugin_id`。内置预设支持省略该字段，写入时固化预设修订 UUID；
+  - 已有渠道的 Provider 修订通过发布接口切换。渠道级参数覆盖使用可选的 `adapter_config`；
   - 写入前自动解析目标 `ProviderPlugin`，若不存在返回 `400 unknown_provider`，并按该 Provider 的 `auth.scheme` 执行 `validateAuthCredentials(auth.scheme, api_key)`（取代原先按厂商名硬编码的凭证校验）。
 - `PUT /internal/v1/routes`：
   - 新增可选 `adapter_overrides?: AdapterOverrides`（与 `request_policy` 互补：`request_policy` 管客户端入口校验，`adapter_overrides` 管发往该上游模型的参数转换）。
@@ -561,12 +563,12 @@ sequenceDiagram
 
 ## 8. 方案取舍与重评条件
 
-| 关键决策           | 最终采用方案                                                                             | 舍弃备选                              | 取舍依据                                                               | 重评触发条件                                                                           |
-| ------------------ | ---------------------------------------------------------------------------------------- | ------------------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| **渠道适配架构**   | 双层统一 `PROVIDER` 插件（`DECLARATIVE` + `WASM`），删光内核硬编码                       | 纯硬编码 / 全量走 WASM                | 兼顾 90% 厂商零代码热配 + 12,930 RPS 原生性能 + 10% 私有协议无限扩展   | 仅当未来出现超越 JSON/SSE 的双向长连接（如 WebSocket Realtime 音频）时需扩展协议层     |
-| **渠道与插件绑定** | `channels.kind` 自由标识（DB 插件优先 → 内置预设回退）+ 可选 `provider_plugin_id` 锁版本 | 强制所有渠道必须先建 DB 插件再填 UUID | 兼容现有全部调用方，支持一键热覆盖内置预设，同时允许高敏生产渠道锁版本 | 无                                                                                     |
-| **秘钥与签名边界** | **秘钥永不进 WASM 沙箱**；宿主内置 7 种标准鉴权 + 通用 `hmac_sha256` 签名器              | 允许签名 WASM 读取渠道秘钥            | 杜绝插件越权或通过输出外泄上游秘钥，满足企业安全审计底线               | 若确实遇到无法被 `hmac_sha256` 表达的罕见非对称/自定义云签名，再在宿主新增受控签名原语 |
-| **WASM 流式适配**  | 无状态单帧 `adapt_stream_event` + 有界 `state`（≤ 4 KB）                                 | 每条流常驻 1 个 WASM 实例             | 长流零占槽，万级并发 SSE 内存有界，与内容插件架构一致                  | 单帧转换延迟在极端大帧下超过 5 ms 时可引入 Rust 异步线程池通道                         |
+| 关键决策           | 最终采用方案                                                                | 舍弃备选                   | 取舍依据                                                             | 重评触发条件                                                                           |
+| ------------------ | --------------------------------------------------------------------------- | -------------------------- | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| **渠道适配架构**   | 双层统一 `PROVIDER` 插件（`DECLARATIVE` + `WASM`），删光内核硬编码          | 纯硬编码 / 全量走 WASM     | 兼顾 90% 厂商零代码热配 + 12,930 RPS 原生性能 + 10% 私有协议无限扩展 | 仅当未来出现超越 JSON/SSE 的双向长连接（如 WebSocket Realtime 音频）时需扩展协议层     |
+| **渠道与插件绑定** | 渠道固定修订 UUID，内置预设可按 `kind` 初始化，自定义修订显式绑定           | 按同名插件自动选择修订     | 新建内置渠道可沿用预设名称，渠道切换可通过发布和回滚审计             | 无                                                                                     |
+| **秘钥与签名边界** | **秘钥永不进 WASM 沙箱**；宿主内置 7 种标准鉴权 + 通用 `hmac_sha256` 签名器 | 允许签名 WASM 读取渠道秘钥 | 杜绝插件越权或通过输出外泄上游秘钥，满足企业安全审计底线             | 若确实遇到无法被 `hmac_sha256` 表达的罕见非对称/自定义云签名，再在宿主新增受控签名原语 |
+| **WASM 流式适配**  | 无状态单帧 `adapt_stream_event` + 有界 `state`（≤ 4 KB）                    | 每条流常驻 1 个 WASM 实例  | 长流零占槽，万级并发 SSE 内存有界，与内容插件架构一致                | 单帧转换延迟在极端大帧下超过 5 ms 时可引入 Rust 异步线程池通道                         |
 
 ---
 
@@ -598,7 +600,7 @@ sequenceDiagram
 | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | **G7.1 零硬编码与架构门禁**                              | 扫描全仓源码、Drizzle Schema 与 SQL 基线                                                                                                                                                                                                                           | `channels.kind` 无厂商枚举 `CHECK`；上游及内部管理模块无渠道厂商枚举或按 `channel.kind` 的厂商分支；workspace 依赖 DAG 保持无环且 `G1.6` 1:1 零漂移通过                                                                                          | 静态架构测试 + Drizzle/PG 反射比对                                        | `tests/unit/architecture.test.ts` + `tests/integration/ledger-settlement.test.ts` (`G1.6`)              |
 | **G7.2 15 个内置预设与兼容零回归**                       | 分别通过内置预设注册 `openai`/`anthropic`/`gemini`/`azure`/`bedrock`/`vertex`/`deepseek`/`ollama`/`qwen`/`volcengine`/`zhipu`/`moonshot`/`minimax`/`openrouter` 并执行请求/预览                                                                                    | 15 个预设均出现在 `GET /internal/v1/plugins/builtins?capability=PROVIDER`；全部原有集成测试（含跨协议 Anthropic/Gemini/Bedrock/Vertex）100% 通过；`deepseek`/`qwen`/`zhipu`/`moonshot`/`minimax` 参数改名、钳位、Header 与路径模板精确生效       | 预编译声明式执行器 + 现有全量集成套件                                     | `packages/plugin-engine/src/__test__/providers.test.ts` + 全部既有测试                                  |
-| **G7.3 在线新增未知厂商 & 热覆盖内置预设**               | 网关运行期间（不重启），调用 `PUT /internal/v1/plugins` 注册全新 `DECLARATIVE` 厂商 `"acme-llm"` 与覆盖内置 `"deepseek"` 规则，再发推理请求                                                                                                                        | 1) `"acme-llm"` 立即可建渠道并成功转发自定义路径/Header/Body/Usage 映射；2) `"deepseek"` 立即应用新规则（DB 同名插件优先于内置预设）；3) Redis 双节点场景下节点 B 自动同步生效                                                                   | `config_epoch` 递增 + Redis Pub/Sub + 3 级解析优先级                      | `tests/integration/gateway-v4.test.ts` (`G7`) + `cluster-and-media.test.ts`                             |
+| **G7.3 在线发布与渠道修订绑定**                          | 发布 `acme-llm` 和同名 `deepseek` 定制修订。分别以只传 `kind` 和显式传 `provider_plugin_id` 的 JSON 创建渠道，再发推理请求                                                                                                                                         | `acme-llm` 缺 ID 返回 `400 unknown_provider`，显式绑定后应用自定义路径、鉴权、请求和用量映射。`deepseek` 按 `kind` 绑定内置修订，按 UUID 绑定定制修订后发出定制请求头。已有渠道通过发布切换、通过回滚恢复，双节点同步应用发布结果                | `config_epoch` 递增 + Redis Pub/Sub + 修订 UUID 绑定                      | `tests/integration/gateway-v4.test.ts` (`G7`) + `cluster-and-media.test.ts`                             |
 | **G7.4 模型级覆盖与 SmartRouter Failover 零污染**        | 同模型配置主路由（`adapter_overrides` 删 `temperature` + 注入 `a_flag`）与备路由（`rename max_completion_tokens → max_tokens` + 注入 `b_flag`）；主上游返回 503                                                                                                    | 主上游收到无 `temperature` 且带 `a_flag` 的请求；故障切换后备上游收到保留 `temperature`、无 `a_flag`、带 `b_flag` 且已转为 `max_tokens` 的请求；客户仅扣款 1 次，账本守恒                                                                        | 每 Attempt 独立克隆转换                                                   | `tests/integration/gateway-v4.test.ts` (`G7`)                                                           |
 | **G7.5 伪 HTTP 200 错误识别触发切换**                    | 主上游（如 MiniMax / 自定义厂商）返回 HTTP `200` 但响应体为 `{"base_resp":{"status_code":1002,"status_msg":"rate limit"}}`                                                                                                                                         | 网关识别为 `rate_limit`，写入主渠道冷却态，无缝切换备渠道返回正确 `200`；主渠道供应商预扣原子释放，客户按备渠道精确计费 1 次                                                                                                                     | `error_rules` 匹配 + SmartRouter 熔断冷却                                 | `tests/integration/gateway-v4.test.ts` (`G7`)                                                           |
 | **G7.6 真实 WASM 私有协议渠道插件（全周期 + 安全红线）** | 编译真实 Rust `.wasm` 私有协议渠道插件（非 OpenAI JSON 入参/出参 + 非标 SSE 帧 + 跨帧 `state` + `usage` 提取），在线上传并挂渠道；同时测试：1) 试图改写 `path: "http://evil.com/"` 或 `Host` 头；2) 未获 `extract_usage` 授权返回 `usage`；3) 返回非法负数 `usage` | 1) 正常私有协议非流式与流式均无损转回标准 OpenAI 响应并精确扣款；2) WASM 输入中 **0 秘钥**；3) 路径逃逸/`Host` 覆盖被宿主拒绝；4) 无授权或非法 `usage` 返回 `502` 并挂 `UNKNOWN`，绝不静默 0 扣费；5) 死循环 WASM 渠道插件被 Fuel 抢占，宿主存活 | 零 Host Import + 宿主机鉴权/SSRF 边界 + `grants` 授权 + `BigInt` 计量校验 | `packages/plugin-engine/src/__test__/providers.test.ts` + `tests/integration/gateway-v4.test.ts` (`G7`) |
@@ -611,7 +613,7 @@ sequenceDiagram
 
 - **当前无阻塞未决项**（预设清单、解析优先级、零密钥入沙箱、流式与试跑设计均已实施并验收通过）。
 - **非阻塞假设**：
-  - 6 个新增国内/海外预设（`qwen`、`volcengine`、`zhipu`、`moonshot`、`minimax`、`openrouter`）采用各厂商当前公开的 OpenAI 兼容端点与参数规范作为默认值；因全部支持通过 `PUT /internal/v1/plugins` 同名热覆盖及 `channels.base_url` / `routes.adapter_overrides` 微调，厂商后续接口微调无需改动网关代码。
+  - 6 个新增国内/海外预设（`qwen`、`volcengine`、`zhipu`、`moonshot`、`minimax`、`openrouter`）采用各厂商公开的 OpenAI 兼容端点与参数规范作为默认值。厂商接口可通过发布并绑定自定义修订适配，也可通过 `channels.base_url` 和 `routes.adapter_overrides` 配置渠道地址和路由参数。
   - `hmac_sha256` 通用宿主签名器默认采用 `canonical = "${method}\n${path}${query}\n${timestamp}\n${sha256(body)}"` 标准模板（凭证 JSON 可配置 `keyId` 与 `secretKey`），满足常规 AK/SK 动态签名需求。
 - **验收记录（Bun 1.4.4 + PostgreSQL 17 `fsync=on / synchronous_commit=on / full_page_writes=on`）**：
   - `bun run fmt:check` / `bun run check` / `bun run lint`：全部通过（97 文件零类型错误，98 文件零告警零错误）。

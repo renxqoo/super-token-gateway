@@ -4,6 +4,8 @@ import { validateCidr, type TransportOptions } from "@gateway/runtime";
 import { loadInternalCredentials, type InternalCredentials } from "./internal-auth.ts";
 import type { TraceExportConfig } from "./trace-queue.ts";
 
+export const DEFAULT_INFERENCE_TIMEOUT_MS = 30 * 60 * 1_000;
+
 export type GatewayConfig = {
   mode: "all-in-one" | "gateway";
   host: string;
@@ -299,6 +301,7 @@ export function loadConfigFromEnv(
     throw new Error("PLATFORM_ABSORB_MAX_ATOMS_PER_MINUTE must be a positive integer");
   }
   const maxBodyBytes = intFromEnv(env, "MAX_BODY_BYTES", 10 * 1024 * 1024);
+  const attemptTimeoutMs = intFromEnv(env, "ATTEMPT_TIMEOUT_MS", DEFAULT_INFERENCE_TIMEOUT_MS);
   const traceExport = loadTraceExport(env, databaseUrl);
   const routingObservationModels = new Set(
     env.ROUTING_OBSERVATION_MODELS?.split(",")
@@ -369,10 +372,8 @@ export function loadConfigFromEnv(
       : {}),
     ...(env.GATEWAY_REUSE_PORT === "true" ? { reusePort: true } : {}),
     holdTtlMs: intFromEnv(env, "HOLD_TTL_MS", 60_000),
-    attemptTimeoutMs: intFromEnv(env, "ATTEMPT_TIMEOUT_MS", 30_000),
-    ...(env.FIRST_BYTE_TIMEOUT_MS !== undefined
-      ? { firstByteTimeoutMs: intFromEnv(env, "FIRST_BYTE_TIMEOUT_MS", 15_000) }
-      : {}),
+    attemptTimeoutMs,
+    firstByteTimeoutMs: intFromEnv(env, "FIRST_BYTE_TIMEOUT_MS", DEFAULT_INFERENCE_TIMEOUT_MS),
     unaryClientAbortGraceMs: intFromEnv(env, "UNARY_CLIENT_ABORT_GRACE_MS", 600_000, 0),
     streamEstimatedSettlement: env.STREAM_ESTIMATED_SETTLEMENT !== "false",
     ...(env.MAX_AMBIGUOUS_RETRIES_PER_MINUTE !== undefined
@@ -381,9 +382,9 @@ export function loadConfigFromEnv(
         }
       : {}),
     ...(env.STREAM_IDLE_TIMEOUT_MS !== undefined
-      ? { streamIdleTimeoutMs: intFromEnv(env, "STREAM_IDLE_TIMEOUT_MS", 30_000) }
+      ? { streamIdleTimeoutMs: intFromEnv(env, "STREAM_IDLE_TIMEOUT_MS", attemptTimeoutMs) }
       : {}),
-    streamMaxDurationMs: intFromEnv(env, "STREAM_MAX_DURATION_MS", 300_000),
+    streamMaxDurationMs: intFromEnv(env, "STREAM_MAX_DURATION_MS", DEFAULT_INFERENCE_TIMEOUT_MS),
     snapshotPollMs: intFromEnv(env, "SNAPSHOT_POLL_MS", 2000, production ? 1 : 0),
     microBatchWindowMs: intFromEnv(env, "MICRO_BATCH_WINDOW_MS", 3, 0),
     microBatchMaxSize: intFromEnv(env, "MICRO_BATCH_MAX_SIZE", 256),

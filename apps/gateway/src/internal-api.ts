@@ -407,10 +407,24 @@ export function createInternalApi(deps: InternalApiDeps) {
       deps.config.allowPrivateUpstreams,
       deps.config.privateUpstreamCidrs,
     );
-    const snap = deps.snapshot.isLoaded() ? deps.snapshot.get() : null;
+    let snap = deps.snapshot.isLoaded() ? deps.snapshot.get() : null;
     const existing = snap?.channels.get(id);
-    const providerPluginId = body.provider_plugin_id ?? existing?.provider_plugin_id;
-    const resolved = resolveProviderPlugin(kind, providerPluginId, snap);
+    const existingProviderId =
+      existing !== undefined
+        ? existing.provider_plugin_id
+        : body.id && deps.catalog.getChannelProviderId
+          ? await deps.catalog.getChannelProviderId(id)
+          : undefined;
+    const providerPluginId = body.provider_plugin_id ?? existingProviderId;
+    let resolved = resolveProviderPlugin(kind, providerPluginId, snap);
+    if (!resolved && body.id && providerPluginId && deps.snapshot.load) {
+      snap = await deps.snapshot.load();
+      resolved = resolveProviderPlugin(kind, providerPluginId, snap);
+    }
+    if (!resolved && body.id && body.source_revision !== undefined && body.provider_plugin_id) {
+      const replacement = await deps.catalog.getProviderReplacement(body.provider_plugin_id);
+      if (replacement) resolved = resolveProviderPlugin(kind, replacement, snap);
+    }
     if (!resolved) {
       throw new GatewayError(400, "unknown_provider", `Unknown provider plugin: ${kind}`);
     }
@@ -421,18 +435,30 @@ export function createInternalApi(deps: InternalApiDeps) {
     } else if (!body.id) {
       validateAuthCredentials(resolved.config.auth, "");
       secretCiphertext = encrypt("", deps.config.encryptionKey, id);
-    } else if (!existing && resolved.config.auth.scheme === "none") {
+    } else if (
+      !existing &&
+      existingProviderId === undefined &&
+      resolved.config.auth.scheme === "none"
+    ) {
       secretCiphertext = encrypt("", deps.config.encryptionKey, id);
     }
+    const preserveExistingProvider =
+      body.id !== undefined &&
+      body.provider_plugin_id === undefined &&
+      existingProviderId !== undefined;
     const rec = await deps.catalog.upsertChannel({
       id,
       account_id: body.account_id,
       name: body.name,
       kind,
-      provider_plugin_id:
-        resolved.source === "builtin"
-          ? builtinProviderRevisionId(resolved.preset.digest)
-          : resolved.plugin_id,
+      ...(preserveExistingProvider
+        ? {}
+        : {
+            provider_plugin_id:
+              resolved.source === "builtin"
+                ? builtinProviderRevisionId(resolved.preset.digest)
+                : resolved.plugin_id,
+          }),
       base_url: body.base_url,
       ...(secretCiphertext !== undefined ? { secret_ciphertext: secretCiphertext } : {}),
       rpm: body.rpm,
@@ -547,6 +573,7 @@ export function createInternalApi(deps: InternalApiDeps) {
               true,
               overrides?.path_override,
               overrides?.query_params,
+              overrides?.upstream_protocol,
             ) === profile.protocol,
         )
       ) {

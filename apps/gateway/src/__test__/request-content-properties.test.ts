@@ -12,7 +12,7 @@ const requestCases = [
   ],
   [
     "messages",
-    '{"system":[{"type":"text","text":"@one","extension":9007199254740993}],"messages":[{"role":"user","extension":9007199254740993,"content":[{"type":"text","text":"@two"},{"type":"tool_result","tool_use_id":"one","content":"@opaque","extension":9007199254740993}]},{"role":"assistant","content":[{"type":"text","text":"@three"}]}]}',
+    '{"system":[{"type":"text","text":"@one","extension":9007199254740993}],"messages":[{"role":"user","extension":9007199254740993,"content":[{"type":"text","text":"@two"},{"type":"tool_result","tool_use_id":"one","content":"@three","extension":9007199254740993}]},{"role":"assistant","content":[{"type":"tool_use","id":"one","name":"run","input":{"arg":"@opaque"}}]}]}',
   ],
   [
     "responses",

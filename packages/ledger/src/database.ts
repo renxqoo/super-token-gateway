@@ -1,14 +1,14 @@
 import { SQL } from "bun";
 import { and, asc, getTableColumns, gte, lt, sql } from "drizzle-orm";
 import { createHash } from "node:crypto";
-import { createGzip, createGunzip } from "node:zlib";
+import { createGzip } from "node:zlib";
 import { createReadStream, createWriteStream } from "node:fs";
 import { lstat, mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { createInterface } from "node:readline";
 import manifest from "./migrations/manifest.json";
+import { repairProviderRevisionDigests } from "./migrations/0020_provider_revision_digests.ts";
 import { billingCharges, createDrizzle, ledgerEntries } from "./schema.ts";
 
 const databases = new WeakMap<SQL, string>();
@@ -163,14 +163,18 @@ export async function migrate(db: SQL): Promise<void> {
       if (objects.length) throw new Error("Refusing to initialize a nonempty database");
     }
     for (const entry of plan.slice(applied)) {
-      for (const file of entry.files) await tx.unsafe(file.source);
+      for (const file of entry.files) {
+        if (file.path === "./migrations/0020_provider_revision_digests.ts")
+          await repairProviderRevisionDigests(tx);
+        else await tx.unsafe(file.source);
+      }
       await tx`INSERT INTO public.schema_migrations(version,checksum,manifest) VALUES(${entry.migration.version},${entry.checksum},${entry.migration}::jsonb)`;
     }
   });
 }
 
 export async function prepareLedgerMonth(db: SQL, month: string): Promise<void> {
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new Error("Expected YYYY-MM month");
+  if (!archiveMonth.test(month)) throw new Error("Expected YYYY-MM month");
   await db`SELECT public.prepare_ledger_month(${month + "-01"}::date)`;
 }
 
@@ -182,17 +186,13 @@ type ArchiveManifest = {
 };
 
 const archivePageSize = 1000;
+const archiveMonth = /^\d{4}-(0[1-9]|1[0-2])$/;
 
-async function* archivePages<T extends { cursorTime: string }>(
-  load: (cursor?: T) => Promise<T[]>,
-): AsyncGenerator<Omit<T, "cursorTime">> {
+async function* archivePages<T>(load: (cursor?: T) => Promise<T[]>): AsyncGenerator<T> {
   let cursor: T | undefined;
   for (;;) {
     const rows = await load(cursor);
-    for (const { cursorTime, ...row } of rows) {
-      void cursorTime;
-      yield row;
-    }
+    yield* rows;
     if (rows.length < archivePageSize) return;
     cursor = rows.at(-1);
   }
@@ -246,7 +246,7 @@ export async function exportLedgerArchive(
   month: string,
   directory: string,
 ): Promise<string> {
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new Error("Expected YYYY-MM month");
+  if (!archiveMonth.test(month)) throw new Error("Expected YYYY-MM month");
   const startIso = `${month}-01T00:00:00.000Z`;
   const next = new Date(startIso);
   next.setUTCMonth(next.getUTCMonth() + 1);
@@ -283,51 +283,49 @@ export async function exportLedgerArchive(
     const doc = await db.begin("isolation level repeatable read read only", async (tx) => {
       const version = await assertSchemaVersion(tx);
       const orm = createDrizzle(tx);
-      const charges = archivePages(
-        (cursor?: typeof billingCharges.$inferSelect & { cursorTime: string }) =>
-          orm
-            .select({
-              ...getTableColumns(billingCharges),
-              cursorTime: sql<string>`${billingCharges.createdAt}::text`,
-            })
-            .from(billingCharges)
-            .where(
-              and(
-                gte(billingCharges.createdAt, startIso),
-                lt(billingCharges.createdAt, endIso),
-                cursor
-                  ? sql`(${billingCharges.createdAt}, ${billingCharges.id})
-              > (${cursor.cursorTime}::timestamptz, ${cursor.id}::uuid)`
-                  : undefined,
-              ),
-            )
-            .orderBy(asc(billingCharges.createdAt), asc(billingCharges.id))
-            .limit(archivePageSize),
+      const charges = archivePages((cursor?: typeof billingCharges.$inferSelect) =>
+        orm
+          .select({
+            ...getTableColumns(billingCharges),
+            createdAt: sql<string>`to_char(${billingCharges.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+          })
+          .from(billingCharges)
+          .where(
+            and(
+              gte(billingCharges.createdAt, startIso),
+              lt(billingCharges.createdAt, endIso),
+              cursor
+                ? sql`(${billingCharges.createdAt}, ${billingCharges.id})
+              > (${cursor.createdAt}::timestamptz, ${cursor.id}::uuid)`
+                : undefined,
+            ),
+          )
+          .orderBy(asc(billingCharges.createdAt), asc(billingCharges.id))
+          .limit(archivePageSize),
       );
-      const entries = archivePages(
-        (cursor?: typeof ledgerEntries.$inferSelect & { cursorTime: string }) =>
-          orm
-            .select({
-              ...getTableColumns(ledgerEntries),
-              cursorTime: sql<string>`${ledgerEntries.createdAt}::text`,
-            })
-            .from(ledgerEntries)
-            .where(
-              and(
-                gte(ledgerEntries.createdAt, startIso),
-                lt(ledgerEntries.createdAt, endIso),
-                cursor
-                  ? sql`(${ledgerEntries.createdAt}, ${ledgerEntries.journalId}, ${ledgerEntries.ordinal})
-              > (${cursor.cursorTime}::timestamptz, ${cursor.journalId}::uuid, ${cursor.ordinal}::int)`
-                  : undefined,
-              ),
-            )
-            .orderBy(
-              asc(ledgerEntries.createdAt),
-              asc(ledgerEntries.journalId),
-              asc(ledgerEntries.ordinal),
-            )
-            .limit(archivePageSize),
+      const entries = archivePages((cursor?: typeof ledgerEntries.$inferSelect) =>
+        orm
+          .select({
+            ...getTableColumns(ledgerEntries),
+            createdAt: sql<string>`to_char(${ledgerEntries.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+          })
+          .from(ledgerEntries)
+          .where(
+            and(
+              gte(ledgerEntries.createdAt, startIso),
+              lt(ledgerEntries.createdAt, endIso),
+              cursor
+                ? sql`(${ledgerEntries.createdAt}, ${ledgerEntries.journalId}, ${ledgerEntries.ordinal})
+              > (${cursor.createdAt}::timestamptz, ${cursor.journalId}::uuid, ${cursor.ordinal}::int)`
+                : undefined,
+            ),
+          )
+          .orderBy(
+            asc(ledgerEntries.createdAt),
+            asc(ledgerEntries.journalId),
+            asc(ledgerEntries.ordinal),
+          )
+          .limit(archivePageSize),
       );
       return {
         month,
@@ -348,26 +346,60 @@ export async function exportLedgerArchive(
   }
 }
 
+async function countArchiveRows(path: string, month: string): Promise<number> {
+  const text = Bun.file(path)
+    .stream()
+    .pipeThrough(new DecompressionStream("gzip"))
+    .pipeThrough(new TextDecoderStream());
+  let count = 0;
+  let pieces: string[] = [];
+  function consume(line: string) {
+    if (!line.trim()) return;
+    const row = JSON.parse(line);
+    const timestamp = row?.createdAt ?? row?.created_at;
+    const instant = typeof timestamp === "string" ? Date.parse(timestamp) : NaN;
+    if (!Number.isFinite(instant) || new Date(instant).toISOString().slice(0, 7) !== month) {
+      throw new Error(`Record outside archive month in ${path}`);
+    }
+    count++;
+  }
+  for await (const chunk of text) {
+    const lines = chunk.split("\n");
+    const tail = lines.pop()!;
+    for (const line of lines) {
+      pieces.push(line);
+      consume(pieces.join(""));
+      pieces = [];
+    }
+    if (tail) pieces.push(tail);
+  }
+  if (pieces.length) consume(pieces.join(""));
+  return count;
+}
+
 export async function verifyLedgerArchive(manifestPath: string): Promise<ArchiveManifest> {
   const doc = (await Bun.file(manifestPath).json()) as ArchiveManifest;
+  if (typeof doc?.month !== "string" || !archiveMonth.test(doc.month)) {
+    throw new Error("Invalid archive month");
+  }
+  const files = Array.isArray(doc.files) ? doc.files : [];
+  const charges = files.find((entry) => entry?.kind === "charges")?.file;
+  const entries = files.find((entry) => entry?.kind === "entries")?.file;
+  if (
+    files.length !== 2 ||
+    typeof charges !== "string" ||
+    !/^charges(?:-[\w-]+)?\.ndjson\.gz$/.test(charges) ||
+    entries !== `entries${charges.slice("charges".length)}`
+  ) {
+    throw new Error("Archive evidence must contain charges and entries from the same export");
+  }
   const directory = dirname(manifestPath);
-  for (const entry of doc.files) {
-    if (entry.file !== basename(entry.file) || !entry.file.endsWith(".ndjson.gz")) {
-      throw new Error("Invalid archive file path");
-    }
+  for (const entry of files) {
     const filePath = join(directory, entry.file);
     if ((await fileDigest(filePath)) !== entry.sha256) {
       throw new Error(`Archive checksum mismatch: ${entry.file}`);
     }
-    let count = 0;
-    await pipeline(createReadStream(filePath), createGunzip(), async (input) => {
-      const lines = createInterface({ input: Readable.from(input), crlfDelay: Infinity });
-      for await (const line of lines) {
-        if (!line.trim()) continue;
-        JSON.parse(line);
-        count++;
-      }
-    });
+    const count = await countArchiveRows(filePath, doc.month);
     if (count !== entry.rows) throw new Error(`Archive row count mismatch: ${entry.file}`);
   }
   return doc;

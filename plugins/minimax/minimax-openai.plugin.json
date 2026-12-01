@@ -1,6 +1,6 @@
 {
   "name": "minimax-openai",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "capability": "PROVIDER",
   "kind": "DECLARATIVE",
   "provider_config": {
@@ -11,6 +11,7 @@
       "scheme": "bearer"
     },
     "include_stream_usage_option": true,
+    "reasoning_field": "reasoning_content",
     "error_rules": [
       {
         "when_http_status": [200],
@@ -71,7 +72,8 @@
     ],
     "async_task_config": {
       "query_path": "/v2/query/video_generation/${task_id}",
-      "status_path": "task.status"
+      "status_path": "task.status",
+      "error_code_path": "base_resp.status_code"
     },
     "endpoints": {
       "chat": {

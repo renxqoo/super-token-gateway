@@ -103,8 +103,8 @@ test("G7.2 all 15 built-in provider presets are exposed cleanly and match protoc
   );
 });
 
-test("Provider resolution follows strict 3-level priority: db_pinned > db_override > builtin", () => {
-  const dbOverride: PluginRecord = {
+test("Provider resolution follows strict 2-level priority: explicit db_pinned > builtin without implicit name override", () => {
+  const customSameName: PluginRecord = {
     id: "00000000-0000-0000-0000-000000000001",
     name: "deepseek",
     version: "2.0.0",
@@ -123,9 +123,10 @@ test("Provider resolution follows strict 3-level priority: db_pinned > db_overri
     signing_key_id: null,
     manifest: {},
     enabled: true,
+    builtin: false,
   };
   const dbPinned: PluginRecord = {
-    ...dbOverride,
+    ...customSameName,
     id: "00000000-0000-0000-0000-000000000002",
     version: "1.5.0",
     provider_config: {
@@ -137,10 +138,9 @@ test("Provider resolution follows strict 3-level priority: db_pinned > db_overri
   };
   const snap = {
     plugins: new Map<string, PluginRecord>([
-      [dbOverride.id, dbOverride],
+      [customSameName.id, customSameName],
       [dbPinned.id, dbPinned],
     ]),
-    providerPluginsByName: new Map<string, PluginRecord>([["deepseek", dbOverride]]),
   };
 
   const r1 = resolveProviderPlugin("deepseek", dbPinned.id, snap);
@@ -148,8 +148,8 @@ test("Provider resolution follows strict 3-level priority: db_pinned > db_overri
   expect(r1?.version).toBe("1.5.0");
 
   const r2 = resolveProviderPlugin("deepseek", null, snap);
-  expect(r2?.source).toBe("db_override");
-  expect(r2?.version).toBe("2.0.0");
+  expect(r2?.source).toBe("builtin");
+  expect(r2?.name).toBe("deepseek");
 
   const r3 = resolveProviderPlugin("openai", null, snap);
   expect(r3?.source).toBe("builtin");
@@ -538,41 +538,61 @@ test("G7.6 Real compiled Rust WASM proprietary provider passes full lifecycle an
   }
 });
 
-test("a failed WASM revision cannot leave its previous revision unavailable in a worker slot", async () => {
-  const previous = new Uint8Array(
-    await Bun.file(
-      resolve(import.meta.dir, "../../../../tests/fixtures/example-provider.wasm"),
-    ).arrayBuffer(),
-  );
-  const different = getBuiltinPlugin("pii-guard");
-  if (different?.capability !== "CONTENT") throw new Error("Missing content WASM fixture");
-  const previousDigest = new Bun.CryptoHasher("sha256").update(previous).digest("hex");
-  const executor = createWasmtimeExecutor({
-    poolSize: 1,
-    minTimeoutMs: 2_000,
-  });
-  const input = new TextEncoder().encode(
-    JSON.stringify({ operation: "chat", upstream_model: "fixture", body: {} }),
-  );
-  const invokeRequest = async () => {
-    const result = await executor.invoke("fixture", "adapt_request", input, {
-      fuelBudget: 5_000_000,
-      maxMemoryBytes: 16 * 1024 * 1024,
-    });
-    return JSON.parse(new TextDecoder().decode(result));
-  };
-  try {
-    executor.compile("fixture", previousDigest, previous);
-    expect((await invokeRequest()).path).toBe("/v9/proprietary/generate");
-    executor.compile("fixture", different.digest, different.wasm_bytes);
-    const failure = await invokeRequest().catch((err: Error) => err.message);
-    expect(failure).toContain("missing exported hook");
-    executor.compile("fixture", previousDigest, previous);
-    expect((await invokeRequest()).path).toBe("/v9/proprietary/generate");
-  } finally {
-    executor.close();
-  }
-});
+test.each(["compile", "hook"] as const)(
+  "a previous WASM revision serves new requests after repeated %s failures in the same slot",
+  async (failure) => {
+    const previous = new Uint8Array(
+      await Bun.file(
+        resolve(import.meta.dir, "../../../../tests/fixtures/example-provider.wasm"),
+      ).arrayBuffer(),
+    );
+    const content = getBuiltinPlugin("pii-guard");
+    if (content?.capability !== "CONTENT") throw new Error("Missing content WASM fixture");
+    const unsupportedVersion = Uint8Array.of(0, 97, 115, 109, 2, 0, 0, 0);
+    const candidate = failure === "compile" ? unsupportedVersion : content.wasm_bytes;
+    const digest = (bytes: Uint8Array) =>
+      new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+    const executor = createWasmtimeExecutor({ poolSize: 1, minTimeoutMs: 2_000 });
+    const invokeRequest = async (model: string, stream: boolean) => {
+      const input = new TextEncoder().encode(
+        JSON.stringify({ operation: "chat", upstream_model: model, stream, body: {} }),
+      );
+      const result = await executor.invoke("fixture", "adapt_request", input, {
+        fuelBudget: 5_000_000,
+        maxMemoryBytes: 16 * 1024 * 1024,
+      });
+      return JSON.parse(new TextDecoder().decode(result));
+    };
+    try {
+      executor.compile("fixture", digest(previous), previous);
+      expect(await invokeRequest("before", false)).toMatchObject({
+        path: "/v9/proprietary/generate",
+        body: { target_engine: "before", streaming: false },
+      });
+      for (const attempts of [1, 2]) {
+        executor.compile("fixture", digest(candidate), candidate);
+        for (let i = 0; i < attempts; i++) {
+          const result = await invokeRequest("candidate", false).catch((error: unknown) => error);
+          expect(result).toMatchObject({
+            code: failure === "compile" ? "wasm_compile_failed" : "wasm_execution_failed",
+            message: expect.stringContaining(
+              failure === "compile" ? "WASM compile failed" : "missing exported hook",
+            ),
+          });
+        }
+        executor.compile("fixture", digest(previous), previous);
+        const stream = attempts === 1;
+        const model = `restored-${attempts}`;
+        expect(await invokeRequest(model, stream)).toMatchObject({
+          path: stream ? "/v9/proprietary/stream" : "/v9/proprietary/generate",
+          body: { target_engine: model, streaming: stream },
+        });
+      }
+    } finally {
+      executor.close();
+    }
+  },
+);
 
 test("two different values for the same provider usage alias cannot silently replace one another", () => {
   expect(() =>
@@ -583,17 +603,37 @@ test("two different values for the same provider usage alias cannot silently rep
   ).toThrow("Provider usage alias conflict on input_tokens");
 });
 
-test("renaming an upstream usage field preserves its original decimal precision", () => {
-  const raw = parseProviderJson('{"vendor":{"duration":0.123456789012345678}}') as Record<
+test.each([
+  ["0.123456789012345678", "0.123456789012345677"],
+  ["1.000000000000000001", "1.000000000000000002"],
+  ["9007199254740992.1", "9007199254740992.2"],
+])("renamed provider durations %s and %s remain distinct at billing precision", (audio, video) => {
+  const raw = parseProviderJson(`{"vendor":{"duration":${audio}},"video":${video}}`) as Record<
     string,
     unknown
   >;
-  const adapted = applyResponseTransforms(raw, [
-    { op: "rename", from: "vendor.duration", to: "usage.duration" },
-  ]);
-  expect(
-    extractUsageAliases(adapted, [{ target: "audio_seconds", source_path: "usage.duration" }]),
-  ).toEqual({ audio_seconds: "0.123456789012345678" });
+  const sources = [
+    { target: "audio_seconds", source_path: "vendor.duration" },
+    { target: "video_seconds", source_path: "video" },
+  ] as const;
+  const destinations = [
+    { target: "audio_seconds", source_path: "usage.duration" },
+    { target: "video_seconds", source_path: "usage.media.video" },
+  ] as const;
+  for (const viaIntermediate of [false, true]) {
+    const adapted = applyResponseTransforms(raw, [
+      ...(viaIntermediate
+        ? [{ op: "rename" as const, from: "vendor.duration", to: "seconds" }]
+        : []),
+      { op: "rename", from: viaIntermediate ? "seconds" : "vendor.duration", to: "usage.duration" },
+      { op: "rename", from: "video", to: "usage.media.video" },
+    ]);
+    expect(extractUsageAliases(adapted, destinations)).toEqual({
+      audio_seconds: audio,
+      video_seconds: video,
+    });
+    expect(extractUsageAliases(adapted, sources)).toBeNull();
+  }
 });
 
 test("malformed JSON returned by WASM provider adapt_response throws WasmPluginFaultError instead of blaming upstream", async () => {

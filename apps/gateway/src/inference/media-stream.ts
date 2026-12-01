@@ -8,6 +8,7 @@ import {
 import type { MatchedProviderError } from "@gateway/plugin-engine";
 import {
   encodeSSE,
+  formatProtocolSseError,
   hasConversationCompletion,
   hasChoiceFinishReason,
   parseProviderJson,
@@ -75,13 +76,19 @@ export async function relayMediaStream(
     const body =
       event.data === "[DONE]" ? event.data : (parsed ?? object(parseProviderJson(event.data)));
     if (typeof body !== "string" && isReviewedOperation(operation))
-      observeClientChunkPlaintext(outputStats, operation, body);
+      observeClientChunkPlaintext(
+        outputStats,
+        operation,
+        body,
+        prepared.mergedOverrides.chatReasoningPath,
+      );
     const name = event.event === "message" ? undefined : event.event;
     const result = await moderation.consume(encodeSSE(body, name), holdingResults);
     outputChars += result.chars;
     if (result.blocked) blockedEarly = true;
     else for (const frame of result.output) await controller.enqueue(frame.chunk, frame.hasText);
   }
+  let failureRecorded = false;
   const processEvent = (event: SSEEvent) => {
     if (sawDone && event.data) {
       throw new GatewayError(
@@ -121,6 +128,7 @@ export async function relayMediaStream(
           providerError?.retry_kind ?? "protocol",
           describeFailure?.(parsed),
         );
+        failureRecorded = true;
         if (providerError) failure.provider = providerError;
         throw new GatewayError(
           providerError?.http_status ??
@@ -209,20 +217,22 @@ export async function relayMediaStream(
       authorizedImages,
       candBilling.customerSnapshot,
       candBilling.supplierSnapshot,
+      candBilling.meteredAllowedHostedTools,
     );
     if (!usage) {
       await accounting.finalizeHold("unknown");
+      telemetry.recordAttemptFailure("invalid_upstream_usage", "protocol");
+      deps.metrics.recordUpstreamError(cand.channel.name, "invalid_upstream_usage");
+      markProbeDone();
+      observeAttemptFailure("retryable", undefined, latencyMs);
       telemetry.emitAccessLog(502, "invalid_upstream_usage");
       await controller.enqueue(
-        encodeSSE(
-          {
-            error: {
-              code: "invalid_upstream_usage",
-              message: "Media stream completed without usage",
-              request_id: requestId,
-            },
-          },
-          "error",
+        formatProtocolSseError(
+          operation,
+          502,
+          "invalid_upstream_usage",
+          "Media stream completed without usage",
+          requestId,
         ),
       );
       controller.close();
@@ -242,32 +252,28 @@ export async function relayMediaStream(
   } catch (err) {
     await review?.cancelPending();
     const abortedByClient = clientCancelled();
+    if (accounting.isSettled) {
+      if (abortedByClient) telemetry.emitAccessLog(499, "client_aborted");
+      return;
+    }
     await accounting.finalizeHold("unknown");
     if (abortedByClient) {
       telemetry.emitAccessLog(499, "client_aborted");
       return;
     }
+    const status = err instanceof GatewayError ? err.status : 502;
     const code = err instanceof GatewayError ? err.code : "stream_interrupted";
     const kind = failure.provider?.retry_kind ?? "retryable";
     if (code !== "ledger_commit_failed" && !streamSignal.aborted && kind !== "client_error") {
-      telemetry.recordAttemptFailure(code);
+      if (!failureRecorded) telemetry.recordAttemptFailure(code);
       deps.metrics.recordUpstreamError(cand.channel.name, "media_stream_error");
       markProbeDone();
       observeAttemptFailure(kind, failure.provider?.retry_after_ms, performance.now() - startedAt);
     }
-    telemetry.emitAccessLog(err instanceof GatewayError ? err.status : 502, code);
+    telemetry.emitAccessLog(status, code);
     try {
       await controller.enqueue(
-        encodeSSE(
-          {
-            error: {
-              code,
-              message: streamFailureMessage(err),
-              request_id: requestId,
-            },
-          },
-          "error",
-        ),
+        formatProtocolSseError(operation, status, code, streamFailureMessage(err), requestId),
       );
       controller.close();
     } catch {

@@ -17,7 +17,7 @@ import type {
   RouteRecord,
   BillingAccountPricingOverrideRecord,
 } from "./types.ts";
-import { catalogDigest, bumpEpoch } from "./catalog-epoch.ts";
+import { catalogDigest, bumpEpoch, pluginRegistrationDigest } from "./catalog-epoch.ts";
 import { canonical, DomainError } from "@gateway/kernel";
 import {
   plugins,
@@ -33,6 +33,7 @@ import {
   billingAccountPricingOverrides,
   routes,
   pluginRevocations,
+  providerRevisionReplacements,
   type LedgerDrizzle,
 } from "./schema.ts";
 import { and, eq, asc, desc, inArray } from "drizzle-orm";
@@ -92,6 +93,14 @@ function pluginRecord(row: typeof plugins.$inferSelect): PluginRecord {
 
 export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
   return {
+    async getProviderReplacement(id: string): Promise<string | undefined> {
+      const [replacement] = await orm
+        .select({ id: providerRevisionReplacements.newId })
+        .from(providerRevisionReplacements)
+        .where(eq(providerRevisionReplacements.oldId, id));
+      return replacement?.id;
+    },
+
     async upsertPlugin(input: {
       id?: string;
       name: string;
@@ -115,17 +124,15 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
       const signingKeyId = input.signing_key_id ?? null;
       const digest = wasmBytes
         ? catalogDigest(wasmBytes)
-        : catalogDigest(
-            canonical({
-              name: input.name,
-              version: input.version,
-              capability,
-              kind: input.kind,
-              webhook_config: webhookConfig,
-              provider_config: providerConfig,
-              manifest,
-            }),
-          );
+        : pluginRegistrationDigest({
+            name: input.name,
+            version: input.version,
+            capability,
+            kind: input.kind,
+            webhook_config: webhookConfig,
+            provider_config: providerConfig,
+            manifest,
+          });
       return orm.transaction(async (tx) => {
         const rows = await tx
           .insert(plugins)
@@ -353,7 +360,6 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
       }
 
       const pluginMap = new Map<string, PluginRecord>();
-      const providerPluginsByName = new Map<string, PluginRecord>();
       for (const r of pluginMetaRows) {
         const cachedBytes =
           r.kind === "WASM" && !wasmBytesById.has(r.id)
@@ -361,9 +367,6 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
             : (wasmBytesById.get(r.id) ?? null);
         const rec: PluginRecord = { ...pluginMetaRecord(r), wasm_bytes: cachedBytes };
         pluginMap.set(rec.id, rec);
-        if (rec.capability === "PROVIDER" && !r.builtin && !providerPluginsByName.has(rec.name)) {
-          providerPluginsByName.set(rec.name, rec);
-        }
       }
 
       const pricingOverridesByBillingAccount = new Map<
@@ -419,7 +422,6 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
         routesByModel,
         plugins: pluginMap,
         revokedPlugins: new Set(revokedRows.map(({ id }) => id)),
-        providerPluginsByName,
       };
     },
   };

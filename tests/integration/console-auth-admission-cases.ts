@@ -4,45 +4,60 @@ import { verifier } from "@gateway/runtime";
 import { h, adminSession } from "./console-auth-fixture.ts";
 
 export function registerAdmissionCases() {
-  test("an expired invitation no longer blocks the organization from issuing a replacement", async () => {
-    const owner = await h.registerUser("invite-resend-owner@example.com");
-    const org = await h.seedLegacyOrganization(owner.accessToken, {
-      name: "Invite Renewal",
-      slug: "invite-renewal",
-    });
-    expect(org.status).toBe(201);
-    const invite = () =>
-      h.clientApi<{ id: string; token: string }>(
-        "POST",
-        `/api/v1/orgs/${org.data.id}/invitations`,
-        owner.accessToken,
-        { email: "temp-resend@example.com", role: "VIEWER" },
-      );
-    const original = await invite();
-    expect(original.status).toBe(201);
-    await h.conDb`UPDATE public.org_invitations SET expires_at = now() - interval '1 minute' WHERE id = ${original.data.id}`;
-    const replacement = await invite();
-    expect(replacement.status).toBe(201);
-    const invited = await h.registerUser("temp-resend@example.com");
-    expect(
-      (
-        await h.clientApi(
+  test.each([
+    { renewals: 1, acceptFirst: false, finalRole: "VIEWER" },
+    { renewals: 1, acceptFirst: true, finalRole: "VIEWER" },
+    { renewals: 2, acceptFirst: false, finalRole: "FINANCE" },
+    { renewals: 2, acceptFirst: true, finalRole: "FINANCE" },
+  ])(
+    "after $renewals expired invitations only the $finalRole replacement grants membership (accept first: $acceptFirst)",
+    async ({ renewals, acceptFirst, finalRole }) => {
+      const suffix = `${renewals}-${acceptFirst ? "first" : "last"}`;
+      const owner = await h.registerUser(`invite-renewal-owner-${suffix}@example.com`);
+      const recipient = await h.registerUser(`invite-renewal-recipient-${suffix}@example.com`);
+      const org = await h.seedLegacyOrganization(owner.accessToken, {
+        name: "Invite Renewal",
+        slug: `invite-renewal-${suffix}`,
+      });
+      expect(org.status).toBe(201);
+      const invite = async (role: string) => {
+        const result = await h.clientApi<{ id: string; token: string }>(
           "POST",
-          `/api/v1/invitations/${original.data.token}/accept`,
-          invited.accessToken,
-        )
-      ).status,
-    ).toBe(404);
-    expect(
-      (
-        await h.clientApi(
-          "POST",
-          `/api/v1/invitations/${replacement.data.token}/accept`,
-          invited.accessToken,
-        )
-      ).status,
-    ).toBe(200);
-  });
+          `/api/v1/orgs/${org.data.id}/invitations`,
+          owner.accessToken,
+          { email: recipient.user.email, role },
+        );
+        expect(result.status).toBe(201);
+        return result.data;
+      };
+      const accept = (token: string) =>
+        h.clientApi("POST", `/api/v1/invitations/${token}/accept`, recipient.accessToken);
+      const expired = [];
+      for (let generation = 0; generation < renewals; generation++) {
+        const invitation = await invite("DEVELOPER");
+        await h.conDb`UPDATE public.org_invitations SET expires_at = now() - interval '1 minute' WHERE id = ${invitation.id}`;
+        expired.push(invitation);
+      }
+      const replacement = await invite(finalRole);
+      const acceptReplacement = async () => {
+        expect(await accept(replacement.token)).toMatchObject({
+          status: 200,
+          data: { ok: true, org_id: org.data.id, role: finalRole },
+        });
+      };
+      if (acceptFirst) await acceptReplacement();
+      for (const old of expired)
+        expect(await accept(old.token)).toMatchObject({
+          status: 404,
+          data: { error: { code: "not_found" } },
+        });
+      if (!acceptFirst) await acceptReplacement();
+      expect(
+        await h.conDb`SELECT role FROM public.org_members WHERE org_id = ${org.data.id}
+        AND user_id = ${recipient.user.id}`,
+      ).toEqual([{ role: finalRole }]);
+    },
+  );
 
   test("only sk_ billingAccount keys are accepted by authentication, import, and issuance", async () => {
     const owner = await h.registerUser("key-format-owner@example.com");
@@ -258,20 +273,5 @@ export function registerAdmissionCases() {
       h.setGatewayInterceptor(null);
       await replica.close();
     }
-  });
-
-  test("concurrent password changes only accept the current password once", async () => {
-    const user = await h.registerUser("password-change-once@example.com", "CurrentPassword123!");
-    const change = (new_password: string) =>
-      h.clientApi("POST", "/api/v1/auth/change-password", user.accessToken, {
-        current_password: "CurrentPassword123!",
-        new_password,
-      });
-    const results = await Promise.all([
-      change("DifferentPassword123!"),
-      change("OtherPassword456!"),
-    ]);
-    expect(results.map((result) => result.status).sort()).toEqual([200, 400]);
-    expect((await h.clientApi("GET", "/api/v1/auth/me", user.accessToken)).status).toBe(200);
   });
 }

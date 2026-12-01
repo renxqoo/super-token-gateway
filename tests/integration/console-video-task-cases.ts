@@ -41,6 +41,74 @@ async function submitFundedVideo(name: string, externalRef: string) {
 }
 
 export function registerVideoTaskCases() {
+  test.each([true, false])(
+    "video cancellation and an in-flight refundable poll settle once (cancel first=%s)",
+    async (cancelFirst) => {
+      const { accountId, headers, taskId, upstreamId } = await submitFundedVideo(
+        "Concurrent video",
+        `concurrent-video-${cancelFirst}`,
+      );
+      const task = (await getAsyncTaskFixture(h.gwDb, taskId))!;
+      const url = `${h.gatewayPublicUrl}/v1/videos/${taskId}`;
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const body = { status: "Fail", error_code: 5001 };
+      h.videoStates.set(upstreamId, {
+        body,
+        respond: () =>
+          new Response(
+            new ReadableStream({
+              async start(source) {
+                started.resolve();
+                await release.promise;
+                source.enqueue(new TextEncoder().encode(JSON.stringify(body)));
+                source.close();
+              },
+            }),
+            { headers: { "content-type": "application/json" } },
+          ),
+      });
+      const poll = fetch(url, { headers });
+      const cancel = () => fetch(url + "/cancel", { method: "POST", headers });
+      try {
+        await Promise.race([
+          started.promise,
+          poll.then(() => {
+            throw new Error("Poll ended before reaching the upstream");
+          }),
+        ]);
+        if (cancelFirst) {
+          expect((await cancel()).status).toBe(200);
+        }
+        release.resolve();
+        expect((await poll).status).toBe(200);
+        if (!cancelFirst) expect((await cancel()).status).toBe(200);
+        for (let i = 0; i < 2; i++) {
+          expect(await (await fetch(url, { headers })).json()).toMatchObject({
+            status: cancelFirst ? "CANCELLED" : "FAILED",
+            refund_eligibility: cancelFirst ? "DENIED_USER_CANCELLED" : "AUTO_REFUNDED",
+          });
+        }
+        const current = (await getAsyncTaskFixture(h.gwDb, taskId))!;
+        const refunds = await h.gwDb`SELECT billing_account_id, payload->>'operation_id' AS id
+        FROM public.outbox_events WHERE request_id=${task.request_id} AND kind='billing.refunded'`;
+        expect(refunds).toEqual(
+          cancelFirst ? [] : [{ billing_account_id: accountId, id: current.refund_id }],
+        );
+        const wallet = await h.clientApi(
+          "GET",
+          `/api/v1/billing-accounts/${accountId}/wallet`,
+          customerAccess,
+        );
+        expect(wallet.data.available_atoms).toBe(cancelFirst ? "5000" : "10000");
+      } finally {
+        release.resolve();
+        await poll;
+        h.videoStates.delete(upstreamId);
+      }
+    },
+  );
+
   test("symptom: a failed video task refund write leaves a committed refund without a receipt", async () => {
     const { accountId, headers, taskId, upstreamId } = await submitFundedVideo(
       "Video Refund Write",
@@ -376,7 +444,7 @@ export function registerVideoTaskCases() {
     }
   });
 
-  test("video admission stays occupied when the upstream creation result is uncertain", async () => {
+  test("an uncertain video creation holds its admission slot for two hours under a 30-minute submission budget", async () => {
     const accountId = await createTeamBillingAccount("Uncertain Video", "uncertain-video");
     const topup = await h.adminApi(
       "POST",
@@ -393,7 +461,12 @@ export function registerVideoTaskCases() {
     );
     expect(key.status).toBe(201);
     const gateway = createGatewayRuntime({
-      config: { ...h.gatewayConfig, maxActiveAsyncTasksPerBillingAccount: 1 },
+      config: {
+        ...h.gatewayConfig,
+        maxActiveAsyncTasksPerBillingAccount: 1,
+        attemptTimeoutMs: 1_800_000,
+        firstByteTimeoutMs: 1_800_000,
+      },
       db: h.gwDb,
       wasmExecutor: null,
     });
@@ -414,6 +487,12 @@ export function registerVideoTaskCases() {
       const [hold] =
         await h.gwDb`SELECT state FROM public.billing_holds WHERE request_id = ${receipt.error.request_id}`;
       expect(hold?.state).toBe("UNKNOWN");
+      const [admission] = await h.gwDb`
+        SELECT extract(epoch FROM expires_at - statement_timestamp())::int AS seconds_left
+        FROM public.async_task_admissions WHERE request_id = ${receipt.error.request_id}
+      `;
+      expect(admission?.seconds_left).toBeGreaterThanOrEqual(7140);
+      expect(admission?.seconds_left).toBeLessThanOrEqual(7200);
 
       h.setVideoCreateStatus(200);
       const denied = await submit();
@@ -421,6 +500,59 @@ export function registerVideoTaskCases() {
       expect(await denied.json()).toMatchObject({ error: { code: "rate_limit_async_tasks" } });
     } finally {
       h.setVideoCreateStatus(200);
+      await gateway.close();
+    }
+  });
+
+  test("symptom: a disconnected video status caller retains its permit until the shared provider poll ends", async () => {
+    const { headers, taskId, upstreamId } = await submitFundedVideo(
+      "Poll disconnect",
+      "poll-disconnect",
+    );
+    const config = h.gatewayConfig;
+    const gateway = createGatewayRuntime({ config, db: h.gwDb, wasmExecutor: null });
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const client = new AbortController();
+    const body = { status: "Success", file_id: "video-after-disconnect" };
+    h.videoStates.set(upstreamId, {
+      body,
+      respond() {
+        const stream = new ReadableStream<Uint8Array>({
+          async start(source) {
+            started.resolve();
+            await finish.promise;
+            source.enqueue(new TextEncoder().encode(JSON.stringify(body)));
+            source.close();
+          },
+        });
+        return new Response(stream);
+      },
+    });
+    const status = (signal?: AbortSignal) =>
+      gateway.fetchPublic(
+        new Request(`http://fixture.test/v1/videos/${taskId}`, { headers, signal: signal ?? null }),
+      );
+    let first: Promise<Response> | undefined;
+    try {
+      await gateway.start();
+      first = Promise.resolve(status(client.signal));
+      await Promise.race([
+        started.promise,
+        first.then(() => {
+          throw new Error("Status request ended before dispatch");
+        }),
+      ]);
+      client.abort();
+      const disconnected = await Promise.race([first, Bun.sleep(1000).then(() => undefined)]);
+      expect(disconnected?.status).toBe(499);
+      const reconnect = status();
+      finish.resolve();
+      expect(await (await reconnect).json()).toMatchObject({ status: "SUCCEEDED" });
+    } finally {
+      finish.resolve();
+      await first;
+      h.videoStates.delete(upstreamId);
       await gateway.close();
     }
   });

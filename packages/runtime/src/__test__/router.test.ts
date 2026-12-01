@@ -25,15 +25,19 @@ function makeCandidate(
   };
 }
 
-test("symptom: late failures from one burst keep extending an open circuit", () => {
-  const durations: number[] = [];
-  const router = new SmartRouter({
-    now: () => 100,
-    onStateChange: (event) => durations.push(event.open_duration_ms),
-  });
-  for (let i = 0; i < 6; i++) router.recordFailure("burst", "retryable");
-  expect(durations).toEqual([15_000]);
-});
+test.each([1, 2, 3, 7])(
+  "late failures after the threshold of %i do not extend the current open circuit",
+  (failureThreshold) => {
+    const durations: number[] = [];
+    const router = new SmartRouter({
+      now: () => 100,
+      failureThreshold,
+      onStateChange: (event) => durations.push(event.open_duration_ms),
+    });
+    for (let i = 0; i < 2 * failureThreshold + 3; i++) router.recordFailure("burst", "retryable");
+    expect(durations).toEqual([15_000]);
+  },
+);
 
 test("symptom: an expired newer remote OPEN leaves the channel blocked by an older deadline", () => {
   let clock = 100_000;
@@ -241,59 +245,66 @@ test("shadow first-choice metrics use the live draw instead of an unrelated rand
   }
 });
 
-test("symptom: expired probe results can release a successor and close the newer circuit", () => {
-  let clock = 1000;
-  const events: CircuitTransition[] = [];
-  const router = new SmartRouter({
-    now: () => clock,
-    failureThreshold: 2,
-    baseOpenMs: 5_000,
-    probeTimeoutMs: 10_000,
-    onStateChange: (event) => events.push(event),
-  });
+test.each([1, 37, 10_000])(
+  "late completions cannot release a successor after a %i ms probe lease",
+  (probeTimeoutMs) => {
+    let clock = 1000;
+    const events: CircuitTransition[] = [];
+    const router = new SmartRouter({
+      now: () => clock,
+      failureThreshold: 2,
+      baseOpenMs: 5_000,
+      probeTimeoutMs,
+      onStateChange: (event) => events.push(event),
+    });
 
-  const prior = router.beginAttempt("ch1");
-  router.recordFailure("ch1", "retryable");
-  router.recordFailure("ch1", "retryable");
-  router.recordSuccess("ch1", 50, prior);
-  expect(router.isAvailable("ch1")).toEqual({ available: false });
+    const prior = router.beginAttempt("ch1");
+    router.recordFailure("ch1", "retryable");
+    router.recordFailure("ch1", "retryable");
+    router.recordSuccess("ch1", 50, prior);
+    expect(router.isAvailable("ch1")).toEqual({ available: false });
 
-  clock += 5_001;
-  const first = router.isAvailable("ch1").probe!;
-  const firstAttempt = router.beginAttempt("ch1", first);
-  expect(router.isAvailable("ch1")).toEqual({ available: false });
+    clock += 5_001;
+    const first = router.isAvailable("ch1").probe!;
+    const firstAttempt = router.beginAttempt("ch1", first);
+    expect(router.isAvailable("ch1")).toEqual({ available: false });
 
-  clock += 10_001;
-  const successor = router.isAvailable("ch1").probe;
-  expect(successor).toBeDefined();
-  expect(successor).not.toBe(first);
-  router.releaseProbe("ch1", first);
-  router.recordSuccess("ch1", 50, firstAttempt);
-  expect(router.isAvailable("ch1")).toEqual({ available: false });
-  expect(router.peekAvailable("ch1", successor)).toBe(true);
+    clock += probeTimeoutMs + 1;
+    const successor = router.isAvailable("ch1").probe;
+    expect(successor).toBeDefined();
+    expect(successor).not.toBe(first);
+    router.releaseProbe("ch1", first);
+    router.recordSuccess("ch1", 50, firstAttempt);
+    expect(router.isAvailable("ch1")).toEqual({ available: false });
+    expect(router.peekAvailable("ch1", successor)).toBe(true);
 
-  router.applyRemoteEvent({ ...events[0]!, state: "CLOSED", open_duration_ms: 0 });
-  expect(router.snapshot().find((c) => c.channel_id === "ch1")).toMatchObject({
-    state: "CLOSED",
-    backoff_level: 0,
-    probe_in_flight: false,
-    consecutive_failures: 0,
-  });
-});
+    router.applyRemoteEvent({ ...events[0]!, state: "CLOSED", open_duration_ms: 0 });
+    expect(router.snapshot().find((c) => c.channel_id === "ch1")).toMatchObject({
+      state: "CLOSED",
+      backoff_level: 0,
+      probe_in_flight: false,
+      consecutive_failures: 0,
+    });
+  },
+);
 
-test("symptom: local connection failures can make the same route unavailable on another node", () => {
-  let clock = 10;
-  const peer = new SmartRouter({ now: () => clock });
-  const local = new SmartRouter({
-    now: () => clock,
-    onStateChange: (event) => peer.applyRemoteEvent(event),
-  });
-  for (let i = 0; i < 3; i++) local.recordDialFailure("channel", local.beginAttempt("channel"));
-  expect(local.peekAvailable("channel")).toBe(false);
-  expect(peer.peekAvailable("channel")).toBe(true);
-  clock += 251;
-  expect(local.peekAvailable("channel")).toBe(true);
-});
+test.each([3, 4, 8])(
+  "a burst of %i local connection failures only cools the observing node",
+  (burst) => {
+    let clock = 10;
+    const peer = new SmartRouter({ now: () => clock });
+    const local = new SmartRouter({
+      now: () => clock,
+      onStateChange: (event) => peer.applyRemoteEvent(event),
+    });
+    for (let i = 0; i < burst; i++)
+      local.recordDialFailure("channel", local.beginAttempt("channel"));
+    expect(local.peekAvailable("channel")).toBe(false);
+    expect(peer.peekAvailable("channel")).toBe(true);
+    clock += 251;
+    expect(local.peekAvailable("channel")).toBe(true);
+  },
+);
 
 test("symptom: reordered circuit events make peers disagree or reopen a completed probe", () => {
   const at = Date.now();
@@ -435,4 +446,53 @@ test("SmartRouter peekAvailable reflects live OPEN, cooldown, and HALF_OPEN owne
   clock += 4_001;
   expect(router.peekAvailable("ch-1")).toBe(true);
   expect(router.peekAvailable("ch-1", probe)).toBe(false);
+});
+
+test.each([1, 3, 17])(
+  "local admission windows reset at sixty seconds independently for keys first used %i ms apart",
+  (offset) => {
+    let now = 491;
+    const firstStart = now;
+    const limiter = new LocalRateLimiter(() => now);
+    const limits = { rpm: 1, tpm: 5, concurrency: 1 };
+    const take = (key: string) => {
+      const permit = limiter.acquire(key, limits, 5);
+      if (!permit.ok) throw new Error(key + " should have a full request and token allowance");
+      permit.release();
+    };
+    take("first");
+    now += offset;
+    take("second");
+    now = firstStart + 59_999;
+    expect(limiter.acquire("first", limits, 0)).toEqual({ ok: false, reason: "rpm" });
+    now++;
+    take("first");
+    expect(limiter.acquire("second", limits, 0)).toEqual({ ok: false, reason: "rpm" });
+    now += offset;
+    take("second");
+    expect(limiter.acquire("first", limits, 0)).toEqual({ ok: false, reason: "rpm" });
+  },
+);
+
+test("local admission retains active permits across a window rollover and releases only the owning permit once", () => {
+  let now = 300;
+  const limiter = new LocalRateLimiter(() => now);
+  const limits = { rpm: 2, tpm: 8, concurrency: 2 };
+  const acquire = (tokens: number) => limiter.acquire("account", limits, tokens);
+  const first = acquire(3);
+  const retained = acquire(5);
+  if (!first.ok || !retained.ok) throw new Error("Both initial permits should fit");
+  first.release();
+  now += 60_001;
+  const next = acquire(8);
+  if (!next.ok) throw new Error("A released slot should admit the new window's full allowance");
+  first.release();
+  expect(acquire(0)).toEqual({ ok: false, reason: "concurrency" });
+  retained.release();
+  expect(acquire(1)).toEqual({ ok: false, reason: "tpm" });
+  const zero = acquire(0);
+  if (!zero.ok) throw new Error("Refused requests should leave one request allowance available");
+  zero.release();
+  next.release();
+  expect(acquire(0)).toEqual({ ok: false, reason: "rpm" });
 });

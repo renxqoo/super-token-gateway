@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { createConnection } from "node:net";
 import { createKey } from "@gateway/runtime";
 import type { GatewayConfig } from "../config.ts";
@@ -268,29 +268,35 @@ test("F8 symptom: distinct runtime instances isolate auth caches instead of shar
   }
 });
 
-test("F8: ProxyRuntimeState LRU evicts least-recently-used key instead of wiping entire cache", () => {
-  const proj = makeBillingAccount("11111111-1111-4111-8111-111111111111", 10);
-  const key0 = createKey();
-  const key1 = createKey();
-  const key2 = createKey();
-  const k0 = makeApiKey(key0, proj.id);
-  const k1 = makeApiKey(key1, proj.id);
-  const k2 = makeApiKey(key2, proj.id);
-  const snap = makeSnapshot(1, [proj], [k0, k1, k2]);
-  const state = new ProxyRuntimeState(2);
-  try {
-    expect(state.lookupVerifiedKey(key0, snap, TEST_PEPPER)?.id).toBe(k0.id);
-    expect(state.lookupVerifiedKey(key1, snap, TEST_PEPPER)?.id).toBe(k1.id);
-    expect(state.lookupVerifiedKey(key0, snap, TEST_PEPPER)?.id).toBe(k0.id);
-    expect(state.lookupVerifiedKey(key2, snap, TEST_PEPPER)?.id).toBe(k2.id);
-    snap.keysByVerifier.clear();
-    expect(state.lookupVerifiedKey(key0, snap, TEST_PEPPER)?.id).toBe(k0.id);
-    expect(state.lookupVerifiedKey(key2, snap, TEST_PEPPER)?.id).toBe(k2.id);
-    expect(state.lookupVerifiedKey(key1, snap, TEST_PEPPER)).toBeUndefined();
-  } finally {
-    state.close();
-  }
-});
+test.each([0, 1, 2, 4, 5, 8])(
+  "valid keys reuse the last %i distinct verifications through warm-up and eviction",
+  (capacity) => {
+    const account = makeBillingAccount("tenant", 10);
+    const rawKeys = Array.from({ length: Math.max(2, capacity + 1) }, () => createKey());
+    const records = rawKeys.map((key) => makeApiKey(key, account.id));
+    const snap = makeSnapshot(1, [account], records);
+    const reads = spyOn(snap.keysByVerifier, "get");
+    const state = new ProxyRuntimeState(capacity);
+    try {
+      const indices = rawKeys.map((_, index) => index);
+      const trace = [0, 1, 0, ...indices.slice(2), 0, ...indices.toReversed(), ...indices];
+      for (const [step, index] of trace.entries()) {
+        const prefix = trace.slice(0, step);
+        const previous = prefix.lastIndexOf(index);
+        const reuseDistance = new Set(prefix.slice(previous + 1)).size;
+        const cached = previous >= 0 && reuseDistance < capacity;
+        const before = reads.mock.calls.length;
+        expect(state.lookupVerifiedKey(rawKeys[index]!, snap, TEST_PEPPER)?.id).toBe(
+          records[index]!.id,
+        );
+        expect(reads.mock.calls.length === before, `step=${step} key=${index}`).toBe(cached);
+      }
+    } finally {
+      reads.mockRestore();
+      state.close();
+    }
+  },
+);
 
 test("symptom: native HTTP mid-body drain leaves stalled keep-alive upload open without connection close", async () => {
   const proj = makeBillingAccount("11111111-1111-4111-8111-111111111111", 4);

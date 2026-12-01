@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import type { SQL } from "bun";
+import { createGatewayRuntime } from "@gateway/gateway";
+import { internalCall, makeConfig } from "./gateway-fixture.ts";
 import {
   assertSchemaVersion,
   createCatalogRepository,
@@ -12,7 +14,14 @@ import {
   migrateConsoleDb,
   CONSOLE_SCHEMA_VERSION,
 } from "@gateway/console-api";
-import { builtinProviderRevisionId, getBuiltinProvider } from "@gateway/plugin-engine";
+import {
+  builtinProviderRevisionId,
+  getBuiltinProvider,
+  mergeOverridesForResolved,
+  renderEndpointUrl,
+  resolvePinnedProviderPlugin,
+  upstreamProtocolFor,
+} from "@gateway/plugin-engine";
 import gatewayManifest from "../../packages/ledger/src/migrations/manifest.json";
 import consoleManifest from "../../apps/console-api/src/db/migrations/manifest.json";
 import { withLedgerDb } from "./ledger-fixture.ts";
@@ -21,12 +30,16 @@ const oldOpenai = "4f08eb09-7967-5719-8323-10e3d951253b";
 const oldAnthropic = "6ca156f2-6757-5490-8efd-90aa65c438fe";
 const newOpenai = builtinProviderRevisionId(getBuiltinProvider("openai")!.digest);
 const newAnthropic = builtinProviderRevisionId(getBuiltinProvider("anthropic")!.digest);
+const oldGemini = "db2b9ec8-ec60-5fca-8a06-5890e0070e8d";
+const newGemini = builtinProviderRevisionId(getBuiltinProvider("gemini")!.digest);
+const oldMiniMax = "1f6add9d-08fb-5ed2-8da3-fa160682728c";
+const newMiniMax = builtinProviderRevisionId(getBuiltinProvider("minimax")!.digest);
 
-async function migrateGatewayThrough(db: SQL, version: number): Promise<void> {
+async function migrateGatewayThrough(db: SQL, version: number, afterVersion = 0): Promise<void> {
   const root = new URL("../../packages/ledger/src/database.ts", import.meta.url);
   await db.begin(async (tx) => {
     for (const migration of gatewayManifest.migrations.filter(
-      (entry) => entry.version <= version,
+      (entry) => entry.version > afterVersion && entry.version <= version,
     )) {
       for (const { path } of migration.files)
         await tx.unsafe(await Bun.file(new URL(path, root)).text());
@@ -38,6 +51,342 @@ async function migrateGatewayThrough(db: SQL, version: number): Promise<void> {
     }
   });
 }
+
+test("migrated declarative revisions accept identical registration and reject changed content", () =>
+  withLedgerDb(
+    async (db) => {
+      const catalog = createCatalogRepository(db);
+      const original = await catalog.upsertPlugin({
+        name: "upgrade-replay",
+        version: "v1",
+        capability: "PROVIDER",
+        kind: "DECLARATIVE",
+        provider_config: {
+          base_dialect: "openai_chat",
+          usage_dialect: "openai",
+          auth: { scheme: "azure_key" },
+          endpoints: { default: { path: "/query" } },
+        },
+      });
+      await migrateGatewayThrough(db, 2026120101, 2026113002);
+      const id = await catalog.getProviderReplacement(original.id);
+      await migrate(db);
+      await migrate(db);
+      if (!id) throw new Error("Missing replacement");
+      const replacement = await catalog.getPlugin(id);
+      if (!replacement?.provider_config) throw new Error("Missing replacement configuration");
+      const epoch = (await catalog.loadSnapshot()).epoch;
+      for (const explicitId of [false, true]) {
+        const input = {
+          ...(explicitId ? { id } : {}),
+          name: replacement.name,
+          version: replacement.version,
+          kind: replacement.kind,
+          capability: replacement.capability,
+          provider_config: replacement.provider_config,
+          manifest: replacement.manifest,
+        };
+        expect(await catalog.upsertPlugin(input)).toMatchObject({
+          id,
+          digest: replacement.digest,
+          config_epoch: epoch,
+        });
+        await expect(
+          catalog.upsertPlugin({ ...input, manifest: { window_bytes: 17 } }),
+        ).rejects.toMatchObject({ code: "plugin_revision_conflict" });
+      }
+      expect((await catalog.loadSnapshot()).epoch).toBe(epoch);
+      await expect(
+        db`UPDATE public.plugins SET version = 'unexpected' WHERE id = ${id}::uuid`,
+      ).rejects.toMatchObject({ errno: "23514" });
+    },
+    (db) => migrateGatewayThrough(db, 2026113002),
+  ));
+
+test("maximum-size historical profiles, budgets and expanded stream paths survive a Gateway catalog write", () =>
+  withLedgerDb(
+    async (db, url) => {
+      const catalog = createCatalogRepository(db);
+      const profile = {
+        reasoning: {
+          kind: "budget" as const,
+          minimum: 1,
+          can_disable: false,
+          budgets: Object.fromEntries(Array.from({ length: 32 }, (_, i) => [`effort${i}`, i + 1])),
+        },
+      };
+      const models = Object.fromEntries(
+        Array.from({ length: 128 }, (_, i) => [`custom-${i}`, profile]),
+      );
+      const path = "/" + "${stream_action}".repeat(31) + "x".repeat(15);
+      const plugin = await catalog.upsertPlugin({
+        name: "upgrade-limits",
+        version: "v1",
+        kind: "DECLARATIVE",
+        capability: "PROVIDER",
+        provider_config: {
+          base_dialect: "gemini",
+          usage_dialect: "gemini",
+          auth: { scheme: "none" },
+          endpoints: { default: { path } },
+          model_profiles: models,
+        },
+      });
+      await db`UPDATE public.plugins SET enabled = true WHERE id = ${plugin.id}`;
+      const account = await catalog.upsertUpstreamAccount({ name: "limits" });
+      const channel = await catalog.upsertChannel({
+        name: "limits",
+        kind: "custom",
+        account_id: account.id,
+        base_url: "https://provider.invalid",
+        rpm: 20,
+        concurrency: 2,
+        secret_ciphertext: "fixture",
+        provider_plugin_id: plugin.id,
+        adapter_config: { model_profile: profile, path_override: path },
+      });
+      await migrate(db);
+      const runtime = createGatewayRuntime({ db, config: { ...makeConfig(), databaseUrl: url } });
+      try {
+        await runtime.start();
+        const snapshot = runtime.snapshot.get();
+        const migrated = snapshot.channels.get(channel.id)!;
+        const provider = snapshot.plugins.get(migrated.provider_plugin_id!)!;
+        const registered = await internalCall(runtime.internalApp, "PUT", "/internal/v1/plugins", {
+          name: "copied-limits",
+          version: "1",
+          kind: "DECLARATIVE",
+          capability: "PROVIDER",
+          provider_config: provider.provider_config,
+        });
+        expect(registered.status, JSON.stringify(registered.data.error)).toBe(200);
+        const saved = await internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
+          id: channel.id,
+          name: channel.name,
+          kind: channel.kind,
+          account_id: account.id,
+          base_url: channel.base_url,
+          adapter_config: migrated.adapter_config,
+          provider_plugin_id: migrated.provider_plugin_id,
+          rpm: 21,
+          concurrency: 2,
+        });
+        expect(saved.status, JSON.stringify(saved.data.error)).toBe(200);
+        expect(saved.data.adapter_config).toEqual(migrated.adapter_config);
+      } finally {
+        await runtime.close();
+      }
+    },
+    (db) => migrateGatewayThrough(db, 2026113002),
+  ));
+
+test("upgrading pinned providers preserves explicit model and cache behavior in new revisions", () =>
+  withLedgerDb(
+    async (db) => {
+      const catalog = createCatalogRepository(db);
+      const supplier = await catalog.upsertUpstreamAccount({ name: "provider-specializations" });
+      const customGemini = await catalog.upsertPlugin({
+        name: "custom-gemini",
+        version: "1.0.0",
+        capability: "PROVIDER",
+        kind: "DECLARATIVE",
+        provider_config: {
+          base_dialect: "gemini",
+          usage_dialect: "gemini",
+          auth: { scheme: "none" },
+          endpoints: { default: { path: "/custom/${encoded_model}:${stream_action}" } },
+          model_profiles: {
+            "custom-budget": {
+              reasoning: {
+                kind: "budget",
+                minimum: 128,
+                budgets: { low: 768 },
+                can_disable: false,
+              },
+            },
+            "*": { reasoning: { kind: "level", values: ["low"] } },
+            "gemini-4-carbon": { reasoning: { kind: "level", values: ["high"] } },
+          },
+        },
+      });
+      const legacyAzure = await catalog.upsertPlugin({
+        name: "custom-azure",
+        version: "1.0.0",
+        capability: "PROVIDER",
+        kind: "DECLARATIVE",
+        provider_config: {
+          base_dialect: "openai_chat",
+          usage_dialect: "openai",
+          auth: { scheme: "azure_key" },
+          endpoints: { default: { path: "/custom" } },
+          async_task_config: { query_path: "/jobs/${task_id}" },
+        },
+      });
+      const legacyUsage = await catalog.upsertPlugin({
+        name: "custom-cache",
+        version: "1.0.0",
+        capability: "PROVIDER",
+        kind: "DECLARATIVE",
+        provider_config: {
+          base_dialect: "openai_chat",
+          usage_dialect: "openai",
+          auth: { scheme: "none" },
+          endpoints: {
+            chat: { path: "/v1/text/chatcompletion_v2" },
+            responses: { path: "/v1/text/chatcompletion_v2?client=alternate" },
+          },
+          usage_aliases: [
+            { target: "cached_input_tokens", source_path: "usage.prompt_cache_hit_tokens" },
+          ],
+        },
+      });
+      await db`UPDATE public.plugins SET enabled = true WHERE id IN (${customGemini.id}, ${legacyUsage.id}, ${legacyAzure.id})`;
+      const channels = await Promise.all(
+        [oldGemini, customGemini.id, legacyUsage.id, legacyAzure.id, oldMiniMax].map(
+          (provider_plugin_id, index) =>
+            catalog.upsertChannel({
+              account_id: supplier.id,
+              name: "upgrade-" + index,
+              kind: "custom",
+              provider_plugin_id,
+              base_url: "https://provider.invalid",
+              secret_ciphertext: "encrypted-fixture",
+              rpm: 25,
+              concurrency: 2,
+              ...(index === 1 || index === 2
+                ? { adapter_config: { path_override: "/v1/text/chatcompletion_v2#legacy" } }
+                : index === 0
+                  ? {
+                      adapter_config: {
+                        path_override: "/gateway/${encoded_model}:${stream_action}",
+                      },
+                    }
+                  : {}),
+            }),
+        ),
+      );
+      const owner = await catalog.upsertBillingAccount({
+        name: "provider-upgrade-owner",
+        currency: "USD",
+        rpm: 10,
+        tpm: 100,
+        concurrency: 2,
+      });
+      await db`INSERT INTO public.async_tasks
+        (id, request_id, billing_account_id, channel_id, provider_plugin_id, model, operation, upstream_task_id, status)
+        VALUES
+          ('legacy-queued', gen_random_uuid(), ${owner.id}, ${channels[3]!.id}, ${legacyAzure.id}, 'video', 'videos', 'job-1', 'QUEUED'),
+          ('legacy-done', gen_random_uuid(), ${owner.id}, ${channels[3]!.id}, ${legacyAzure.id}, 'video', 'videos', 'job-2', 'SUCCEEDED')`;
+      const epoch = (await catalog.loadSnapshot()).epoch;
+      await migrate(db);
+      await migrate(db);
+      const after = await catalog.loadSnapshot();
+      expect(after.epoch).toBe(epoch + 2);
+      const bindings = Array.from(after.channels.values()).sort((a, b) =>
+        a.name.localeCompare(b.name),
+      );
+      for (const [index, expected] of [
+        [1, "gemini"],
+        [2, "chat"],
+      ] as const) {
+        const channel = bindings[index]!;
+        const provider = resolvePinnedProviderPlugin(channel.provider_plugin_id!, after)!;
+        const overrides = mergeOverridesForResolved(provider, "fixture", channel.adapter_config);
+        expect(
+          upstreamProtocolFor(
+            provider,
+            "responses",
+            "fixture",
+            false,
+            overrides.path_override,
+            overrides.query_params,
+            overrides.upstream_protocol,
+          ),
+        ).toBe(expected);
+      }
+      for (const [index, prefix] of [
+        [0, "/gateway"],
+        [1, "/custom"],
+      ] as const) {
+        const channel = bindings[index]!;
+        const provider = resolvePinnedProviderPlugin(channel.provider_plugin_id!, after);
+        if (provider?.kind !== "DECLARATIVE") throw new Error("Expected declarative provider");
+        for (const [isStream, method] of [
+          [false, "generateContent"],
+          [true, "streamGenerateContent"],
+        ] as const) {
+          const url = renderEndpointUrl({
+            baseUrl: "https://provider.invalid",
+            config: provider.config,
+            operation: "gemini",
+            upstreamModel: "fixture",
+            isStream,
+            ...(index === 0 ? { pathOverride: channel.adapter_config.path_override } : {}),
+          });
+          expect(url.pathname).toBe(`${prefix}/fixture:${method}`);
+        }
+      }
+      const bound = bindings.map((channel) => after.plugins.get(channel.provider_plugin_id!));
+      expect(bound[0]?.id).toBe(newGemini);
+      expect(bound[0]?.provider_config).toMatchObject({
+        model_profiles: {
+          "models/gemini-2.5-pro": {
+            reasoning: {
+              kind: "budget",
+              minimum: 128,
+              can_disable: false,
+              budgets: { low: 1024, medium: 2048, high: 4096 },
+            },
+          },
+        },
+      });
+      expect(bound[1]?.id).not.toBe(customGemini.id);
+      expect(bound[1]?.provider_config).toMatchObject({
+        model_profiles: {
+          "gemini-4-carbon": { reasoning: { kind: "level", values: ["high"] } },
+          "models/gemini-4-carbon": { reasoning: { kind: "level", values: ["low"] } },
+          "custom-budget": { reasoning: { budgets: { low: 768, medium: 2048, high: 4096 } } },
+        },
+      });
+      expect(bound[2]?.id).not.toBe(legacyUsage.id);
+      expect(after.revokedPlugins.has(legacyUsage.id)).toBe(true);
+      expect(await catalog.getProviderReplacement(legacyUsage.id)).toBe(bound[2]?.id);
+      expect(bound[3]?.provider_config).toMatchObject({
+        auth: { scheme: "azure_key", default_api_version: "2024-10-21" },
+        async_task_config: { query_path: "/jobs/${task_id}" },
+      });
+      expect(bound[4]?.id).toBe(newMiniMax);
+      expect(bound[4]?.provider_config).toMatchObject({ reasoning_field: "reasoning_content" });
+      expect(
+        await db`SELECT id, provider_plugin_id, status FROM public.async_tasks ORDER BY id`,
+      ).toEqual([
+        { id: "legacy-done", provider_plugin_id: legacyAzure.id, status: "SUCCEEDED" },
+        { id: "legacy-queued", provider_plugin_id: bound[3]?.id, status: "QUEUED" },
+      ]);
+      expect(bound[2]?.provider_config).toMatchObject({
+        endpoints: { responses: { protocol: "chat" } },
+        usage_cache_partition: {
+          hit_field: "prompt_cache_hit_tokens",
+          miss_field: "prompt_cache_miss_tokens",
+        },
+      });
+      expect((await catalog.getPlugin(customGemini.id))?.provider_config).toEqual(
+        customGemini.provider_config,
+      );
+      const events =
+        await db`SELECT payload FROM public.outbox_events WHERE kind = 'catalog.channel_bindings_changed' ORDER BY seq DESC LIMIT 1`;
+      expect(events[0]?.payload.bindings).toEqual(
+        expect.arrayContaining(
+          bindings.map((channel, index) => ({
+            id: channels[index]!.id,
+            provider_plugin_id: channel.provider_plugin_id,
+            config_revision: channels[index]!.config_revision + 1,
+          })),
+        ),
+      );
+    },
+    (db) => migrateGatewayThrough(db, 2026113002),
+  ));
 
 test("symptom: upgrading channels with no binding event leaves the Console projection without a baseline", () =>
   withLedgerDb(
@@ -219,9 +568,9 @@ test.each([2026112902, 2026112903])(
         expect(
           await db`SELECT id FROM public.plugins WHERE id IN (${oldOpenai}, ${oldAnthropic})`,
         ).toEqual([]);
-        expect(await db`SELECT plugin_id, actor, reason FROM public.plugin_revocations`).toEqual([
-          { plugin_id: oldAnthropic, actor: "operator", reason: "fixture revoke" },
-        ]);
+        expect(
+          await db`SELECT plugin_id, actor, reason FROM public.plugin_revocations WHERE plugin_id IN (${oldOpenai}, ${oldAnthropic})`,
+        ).toEqual([{ plugin_id: oldAnthropic, actor: "operator", reason: "fixture revoke" }]);
         await expect(
           createPluginReleaseRepository(db).revoke(oldAnthropic, "another-operator", "retry"),
         ).resolves.toMatchObject({
@@ -252,7 +601,7 @@ test.each([2026112902, 2026112903])(
           /plugin revision does not exist/i,
         );
         const [after] = await db`SELECT version::int, lineage_token FROM public.config_epoch`;
-        expect(after!.version).toBe(before!.version + 1);
+        expect(after!.version).toBe(before!.version + 2);
         expect(after!.lineage_token).not.toBe(before!.lineage_token);
         await migrate(db);
         expect(await db`SELECT version::int, lineage_token FROM public.config_epoch`).toEqual([

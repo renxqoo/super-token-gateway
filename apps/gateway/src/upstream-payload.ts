@@ -1,6 +1,6 @@
-import { hasPositivePromptCache } from "@gateway/protocol";
-import type { Operation, Protocol, Usage } from "@gateway/kernel";
-import type { DeclarativeProviderConfig, UsageAliasRule, UsageDialect } from "@gateway/ledger";
+import { hasPositivePromptCache, type ThinkingDisplay } from "@gateway/protocol";
+import type { Operation, Protocol, Usage, UsageDialect } from "@gateway/kernel";
+import type { DeclarativeProviderConfig, UsageAliasRule } from "@gateway/ledger";
 import { GatewayError } from "@gateway/contracts";
 import {
   mergeUsageSources,
@@ -26,7 +26,7 @@ export function isMultipartOperation(
 export function declaresProviderOperation(
   config: DeclarativeProviderConfig,
   operation: Operation,
-  pathOverride?: string | null,
+  pathOverride?: MergedProviderOverrides["path_override"] | null,
 ): boolean {
   return Boolean(
     config.endpoints[operation] ||
@@ -183,6 +183,8 @@ export type PreparedUpstreamRequest = {
   resolvedProvider: PinnedProvider;
   mergedOverrides: MergedProviderOverrides;
   droppedFields: string[];
+  eagerInputTools?: ReadonlySet<string>;
+  thinkingDisplay?: ThinkingDisplay;
 };
 
 export async function encodeMultipartWithModel(

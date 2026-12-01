@@ -3,7 +3,7 @@ import type { BuiltinProviderDefinition } from "./types.ts";
 
 export const deepseek = {
   name: "deepseek",
-  version: "1.0.0",
+  version: "1.1.0",
   description:
     "DeepSeek provider converting max_completion_tokens to max_tokens with cache hit usage mapping.",
   provider_config: {
@@ -17,9 +17,10 @@ export const deepseek = {
       { op: "rename", from: "max_completion_tokens", to: "max_tokens", overwrite: false },
       { op: "drop", path: "max_completion_tokens" },
     ],
-    usage_aliases: [
-      { target: "cached_input_tokens", source_path: "usage.prompt_cache_hit_tokens" },
-    ],
+    usage_cache_partition: {
+      hit_field: "prompt_cache_hit_tokens",
+      miss_field: "prompt_cache_miss_tokens",
+    },
     endpoints: OPENAI_CHAT_ENDPOINTS,
   },
 } satisfies BuiltinProviderDefinition;

@@ -1,6 +1,6 @@
 import { writeLocalInternalAuth } from "./local-internal-auth.ts";
 import { spawn } from "node:child_process";
-import { appendFile, cp, mkdtemp, rm } from "node:fs/promises";
+import { appendFile, mkdtemp, rm } from "node:fs/promises";
 import { Agent } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -18,6 +18,7 @@ import {
   benchmarkConcurrency,
   benchmarkIngressEnvironment,
   collectProvenance,
+  stageBenchmarkDistribution,
   createFastHttp1BenchClient,
   diffCheckpointerStats,
   readCheckpointerStats,
@@ -160,7 +161,7 @@ const agent = new Agent(agentOptions);
 let fastClient: ReturnType<typeof createFastHttp1BenchClient> | undefined;
 
 try {
-  await cp(distSrc, join(tempDir, "dist"), { recursive: true });
+  const manifestDigest = await stageBenchmarkDistribution(distSrc, tempDir);
 
   if (syncStandby) {
     const [primaryPort, standbyPort] = await Promise.all([findFreePort(), findFreePort()]);
@@ -443,7 +444,7 @@ try {
   };
 
   try {
-    const provenance = await collectProvenance(db, distSrc);
+    const provenance = await collectProvenance(db, manifestDigest);
     const ckptBefore = await readCheckpointerStats(db);
 
     let outboxError: unknown = null;

@@ -323,30 +323,33 @@ test("property: Chat conversion identifies content reordered across a tool call"
   }
 });
 
-test("extending Gemini history with a colliding explicit ID retains the encoded prefix", () => {
-  const contents = [
-    { role: "model", parts: [{ functionCall: { name: "a" } }] },
-    { role: "user", parts: [{ functionResponse: { name: "a", response: { value: "a" } } }] },
-  ];
-  const convert = (value: unknown[]) =>
-    encodeRequest(decodeRequest({ contents: value }, "gemini"), "chat", "m").messages as Json[];
-  const prefix = convert(contents);
-  const [call] = prefix[0]!.tool_calls as { id: string }[];
-  const rest = [
-    { role: "model", parts: [{ functionCall: { id: call!.id, name: "b" } }] },
-    {
-      role: "user",
-      parts: [{ functionResponse: { id: call!.id, name: "b", response: { value: "b" } } }],
-    },
-  ];
-  const full = convert([...contents, ...rest]);
-  expect(full.slice(0, prefix.length)).toEqual(prefix);
-  expect(
-    readRequest("chat", { messages: full })
-      .filter((e) => e.kind === "result")
-      .map((e) => e.index),
-  ).toEqual([0, 1]);
-});
+test.each([1, 2, 5])(
+  "extending %i turns with a colliding explicit ID retains the encoded prefix",
+  (turns) => {
+    const contents = Array.from({ length: turns }, (_, i) => [
+      { role: "model", parts: [{ functionCall: { name: "a" + i } }] },
+      { role: "user", parts: [{ functionResponse: { name: "a" + i, response: { value: "a" } } }] },
+    ]).flat();
+    const convert = (value: unknown[]) =>
+      encodeRequest(decodeRequest({ contents: value }, "gemini"), "chat", "m").messages as Json[];
+    const prefix = convert(contents);
+    const [call] = prefix[2 * (turns - 1)]!.tool_calls as { id: string }[];
+    const rest = [
+      { role: "model", parts: [{ functionCall: { id: call!.id, name: "b" } }] },
+      {
+        role: "user",
+        parts: [{ functionResponse: { id: call!.id, name: "b", response: { value: "b" } } }],
+      },
+    ];
+    const full = convert([...contents, ...rest]);
+    expect(full.slice(0, prefix.length)).toEqual(prefix);
+    expect(
+      readRequest("chat", { messages: full })
+        .filter((e) => e.kind === "result")
+        .map((e) => e.index),
+    ).toEqual(Array.from({ length: turns + 1 }, (_, i) => i));
+  },
+);
 
 test("Gemini results cannot answer an already consumed call a second time", () => {
   const parts = [

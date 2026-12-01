@@ -158,10 +158,19 @@ type IdleWatch = {
 const activeIdleWatches = new Set<IdleWatch>();
 let idleWatchTimer: ReturnType<typeof setInterval> | undefined;
 
+function stopIdleWatchTimerIfEmpty(): void {
+  if (activeIdleWatches.size > 0 || !idleWatchTimer) return;
+  clearInterval(idleWatchTimer);
+  idleWatchTimer = undefined;
+}
+
 function ensureIdleWatchTimer(): void {
   if (idleWatchTimer) return;
   idleWatchTimer = setInterval(() => {
-    if (activeIdleWatches.size === 0) return;
+    if (activeIdleWatches.size === 0) {
+      stopIdleWatchTimerIfEmpty();
+      return;
+    }
     const now = performance.now();
     for (const watch of activeIdleWatches) {
       if (now >= watch.deadlineMs) {
@@ -169,6 +178,7 @@ function ensureIdleWatchTimer(): void {
         watch.onTimeout();
       }
     }
+    stopIdleWatchTimerIfEmpty();
   }, 250);
   idleWatchTimer.unref();
 }
@@ -183,7 +193,6 @@ export function createStreamChunkReader(
   signal.addEventListener("abort", abort, { once: true });
   const useSweep = timeoutMs >= 1500;
   const watch: IdleWatch | null = useSweep ? { deadlineMs: Infinity, onTimeout } : null;
-  if (watch) ensureIdleWatchTimer();
 
   return {
     async read() {
@@ -191,12 +200,14 @@ export function createStreamChunkReader(
       if (watch) {
         watch.deadlineMs = performance.now() + timeoutMs;
         activeIdleWatches.add(watch);
+        ensureIdleWatchTimer();
         try {
           const next = await reader.read();
           signal.throwIfAborted();
           return next;
         } finally {
           activeIdleWatches.delete(watch);
+          stopIdleWatchTimerIfEmpty();
         }
       }
       const timer = setTimeout(onTimeout, timeoutMs);
@@ -210,7 +221,10 @@ export function createStreamChunkReader(
       }
     },
     dispose() {
-      if (watch) activeIdleWatches.delete(watch);
+      if (watch) {
+        activeIdleWatches.delete(watch);
+        stopIdleWatchTimerIfEmpty();
+      }
       signal.removeEventListener("abort", abort);
     },
   };

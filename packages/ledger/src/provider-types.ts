@@ -1,9 +1,13 @@
-import type { Operation, ProviderModelProfile } from "@gateway/kernel";
+import type {
+  Operation,
+  Protocol,
+  ProviderModelProfile,
+  UsageCachePartition,
+  UsageDialect,
+} from "@gateway/kernel";
 
 export type WireDialect =
   "openai_chat" | "openai_responses" | "anthropic_messages" | "gemini" | "passthrough";
-
-export type UsageDialect = "openai" | "anthropic" | "gemini" | "custom";
 
 export type StreamFraming = "sse" | "bedrock_eventstream";
 
@@ -93,7 +97,9 @@ export type UsageAliasRule = {
 
 export type EndpointTemplate = {
   path: string;
+  protocol?: Protocol;
   stream_path?: string;
+  stream_protocol?: Protocol;
   query?: Record<string, string>;
   stream_query?: Record<string, string>;
 };
@@ -155,6 +161,7 @@ export type DeclarativeProviderConfig = {
   error_rules?: ErrorMatchRule[];
   error_diagnostics?: ProviderErrorDiagnostics;
   usage_aliases?: UsageAliasRule[];
+  usage_cache_partition?: UsageCachePartition;
   media_stream_terminal?: MediaStreamTerminalRule;
   media_stream_image?: MediaStreamImageRule;
   reasoning_field?: string;
@@ -170,6 +177,7 @@ export type WasmProviderConfig = {
   error_diagnostics?: ProviderErrorDiagnostics;
   hooks: ("adapt_request" | "adapt_response" | "adapt_stream_event")[];
   request_input?: "client";
+  model_profiles?: Record<string, ProviderModelProfile>;
   async_task_config?: AsyncTaskProviderConfig;
   grants?: "extract_usage"[];
   fuel_budget?: number;
@@ -185,13 +193,15 @@ export type AdapterOverrides = {
   reconciliation_response_id_header?: string;
   extra_headers?: Record<string, string>;
   query_params?: Record<string, string>;
-  path_override?: string;
+  path_override?: string | Pick<EndpointTemplate, "path" | "stream_path">;
+  upstream_protocol?: Protocol | { protocol: Protocol; declarative_base_dialects: WireDialect[] };
   request_transforms?: BodyTransformRule[];
   model_profile?: ProviderModelProfile;
   response_transforms?: ResponseTransformRule[];
   error_rules?: ErrorMatchRule[];
   error_diagnostics?: ProviderErrorDiagnostics;
   usage_aliases?: UsageAliasRule[];
+  usage_cache_partition?: UsageCachePartition;
   media_stream_terminal?: MediaStreamTerminalRule;
   media_stream_image?: MediaStreamImageRule;
 };

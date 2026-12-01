@@ -8,9 +8,8 @@ import type { EffectiveCustomerPrice } from "../pricing.ts";
 import {
   parseRetryAfterMs,
   prepareUpstreamRequest,
-  tryPrepareUpstreamRequestSync,
+  type UpstreamRequestPlan,
 } from "../upstream.ts";
-import type { PreparedUpstreamRequest } from "../upstream-payload.ts";
 import { isReviewedOperation } from "../upstream-stream.ts";
 import type { InferenceRequest } from "./types.ts";
 import {
@@ -55,10 +54,9 @@ export async function dispatchInferenceAttempt(
     attemptNumber: number;
     attemptTimeoutMs: number;
     baseAttemptTimeoutMs: number;
-    preparedAttempt: PreparedUpstreamRequest | null;
+    preparedAttempt: UpstreamRequestPlan | null;
     attemptInput: RouteInput;
     candBilling: EffectiveCustomerPrice;
-    hasIdempotencyKey: boolean;
   },
 ): Promise<Response | RetryAttempt> {
   const { c, deps, operation, requestId, trace, isStream, isMultipartOp, routing } = request;
@@ -72,7 +70,6 @@ export async function dispatchInferenceAttempt(
     preparedAttempt,
     attemptInput,
     candBilling,
-    hasIdempotencyKey,
   } = options;
   const {
     body: attemptBody,
@@ -135,13 +132,12 @@ export async function dispatchInferenceAttempt(
     pluginSignal.throwIfAborted();
     if (resources.interrupted(true)) throw resources.admissionError(resources.quotaLost(true));
     if (preparedAttempt) {
-      prepared = preparedAttempt;
+      prepared =
+        "authorize" in preparedAttempt
+          ? await preparedAttempt.authorize(attempt.signal())
+          : preparedAttempt;
     } else {
-      const canMutateClientBody =
-        singleRoute &&
-        cand.route.plugin_pipeline.length === 0 &&
-        !hasIdempotencyKey &&
-        !isMultipartOp;
+      const canMutateClientBody = singleRoute && !isMultipartOp;
       const meteredValidation =
         candBilling.meteredAllowedServiceTier || candBilling.meteredAllowedHostedTools
           ? {
@@ -154,9 +150,7 @@ export async function dispatchInferenceAttempt(
             }
           : undefined;
       const options = upstreamOptions(cand, attemptBody, canMutateClientBody, meteredValidation);
-      prepared =
-        tryPrepareUpstreamRequestSync(options) ??
-        (await prepareUpstreamRequest({ ...options, signal: attempt.signal() }));
+      prepared = await prepareUpstreamRequest({ ...options, signal: attempt.signal() });
     }
     const admission = deps.checkConsoleAdmission(request.billingAccount, request.key);
     if (admission) await admission;

@@ -1,6 +1,7 @@
 import { GatewayError, object } from "@gateway/contracts";
 import type { Operation } from "@gateway/kernel";
 import { copyExact, numberLiteral, parseClientJson, requestCharacters } from "@gateway/protocol";
+import { DEFAULT_INFERENCE_TIMEOUT_MS } from "../config.ts";
 import { declaredRequestSize } from "../public-ingress.ts";
 import { ProxyRuntimeState } from "../proxy-state.ts";
 import type { TraceContext } from "../observability.ts";
@@ -295,10 +296,10 @@ export async function admitInferenceRequest(
         billingAccount.concurrency,
         deps.config.maxActiveAsyncTasksPerBillingAccount ?? 10,
       );
-      const leaseMs = Math.max(
-        2 * 3_600_000,
-        Math.max(deps.config.holdTtlMs, deps.config.attemptTimeoutMs, 300_000) * 10 + 120_000,
-      );
+      const submitBudgetMs =
+        deps.config.firstByteTimeoutMs ??
+        Math.max(deps.config.holdTtlMs, deps.config.attemptTimeoutMs, 300_000) * 10;
+      const leaseMs = Math.max(2 * 3_600_000, submitBudgetMs + 120_000);
       const admitted = await asyncTasks.reserveTaskSlot({
         requestId,
         billingAccountId: billingAccount.id,
@@ -315,7 +316,7 @@ export async function admitInferenceRequest(
       }
       resources.setVideoAdmission(() => asyncTasks.releaseTaskSlot(requestId, billingAccount.id));
     }
-    const maxStreamDurationMs = deps.config.streamMaxDurationMs ?? 300_000;
+    const maxStreamDurationMs = deps.config.streamMaxDurationMs ?? DEFAULT_INFERENCE_TIMEOUT_MS;
     const firstByteDeadlineMs =
       deps.config.firstByteTimeoutMs !== undefined
         ? requestStart + deps.config.firstByteTimeoutMs

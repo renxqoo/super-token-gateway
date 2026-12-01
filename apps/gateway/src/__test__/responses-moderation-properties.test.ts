@@ -543,48 +543,51 @@ test.each(["one tool delta", "many tool deltas", "over limit"] as const)(
   },
 );
 
-test("symptom: a large approved multibyte delta fails after a deferred Responses tool completion", async () => {
-  const text = "expand";
-  const expanded = "界".repeat(360_000);
-  const tool = toolItem(0, '{"q":1}', "completed");
-  const message = { id: "msg_expand", type: "message", content: [] };
-  const part = { output_index: 1, content_index: 0, item_id: message.id };
-  const wire = numberedFrames([
-    ["response.created", { response: { id: "resp_expand", output: [] } }],
-    ["response.output_item.added", { output_index: 0, item: toolItem(0, "", "in_progress") }],
-    ["response.output_item.done", { output_index: 0, item: tool }],
-    ["response.output_item.added", { output_index: 1, item: message }],
-    ["response.output_text.delta", { ...part, delta: text }],
-    ["response.output_text.done", { ...part, text }],
-    [
-      "response.completed",
-      {
-        response: {
-          id: "resp_expand",
-          status: "completed",
-          output: [tool, { ...message, content: [{ type: "output_text", text }] }],
-          usage: { input_tokens: 7, output_tokens: 5 },
+test.each(["界", "A", "𝄞"])(
+  "property: deferred Responses tools preserve expanded text of different UTF-8 widths (%s)",
+  async (symbol) => {
+    const text = "expand";
+    const expanded = symbol.repeat(360_000);
+    const tool = toolItem(0, '{"q":1}', "completed");
+    const message = { id: "msg_expand", type: "message", content: [] };
+    const part = { output_index: 1, content_index: 0, item_id: message.id };
+    const wire = numberedFrames([
+      ["response.created", { response: { id: "resp_expand", output: [] } }],
+      ["response.output_item.added", { output_index: 0, item: toolItem(0, "", "in_progress") }],
+      ["response.output_item.done", { output_index: 0, item: tool }],
+      ["response.output_item.added", { output_index: 1, item: message }],
+      ["response.output_text.delta", { ...part, delta: text }],
+      ["response.output_text.done", { ...part, text }],
+      [
+        "response.completed",
+        {
+          response: {
+            id: "resp_expand",
+            status: "completed",
+            output: [tool, { ...message, content: [{ type: "output_text", text }] }],
+            usage: { input_tokens: 7, output_tokens: 5 },
+          },
         },
-      },
-    ],
-  ]);
-  const result = await invokeInference(wire, {
-    ...stream,
-    outputPolicy: "on_stream_chunk",
-    transformStreamContent: (content) => (content === text ? expanded : content),
-  });
-  const delivered = readResponses(result.wire, 2 * 1024 * 1024);
-  expect(delivered.filter(({ kind }) => kind === "error")).toEqual([]);
-  expect(result.finalized).toEqual(["SETTLED"]);
-  expect(result.settledUsages).toEqual([{ input_tokens: "7", output_tokens: "5" }]);
-  const deltas = delivered.filter(({ kind }) => kind === "response.output_text.delta");
-  expect(deltas.map(({ body }) => body.delta).join("") === expanded).toBe(true);
-  expect(
-    delivered.find(({ kind }) => kind === "response.output_text.done")?.body.text === expanded,
-  ).toBe(true);
-  expect(delivered.at(-1)?.body.response.output[1].content[0].text === expanded).toBe(true);
-  expect(delivered.every(({ body }, index) => body.sequence_number === index + 30)).toBe(true);
-});
+      ],
+    ]);
+    const result = await invokeInference(wire, {
+      ...stream,
+      outputPolicy: "on_stream_chunk",
+      transformStreamContent: (content) => (content === text ? expanded : content),
+    });
+    const delivered = readResponses(result.wire, 2 * 1024 * 1024);
+    expect(delivered.filter(({ kind }) => kind === "error")).toEqual([]);
+    expect(result.finalized).toEqual(["SETTLED"]);
+    expect(result.settledUsages).toEqual([{ input_tokens: "7", output_tokens: "5" }]);
+    const deltas = delivered.filter(({ kind }) => kind === "response.output_text.delta");
+    expect(deltas.map(({ body }) => body.delta).join("") === expanded).toBe(true);
+    expect(
+      delivered.find(({ kind }) => kind === "response.output_text.done")?.body.text === expanded,
+    ).toBe(true);
+    expect(delivered.at(-1)?.body.response.output[1].content[0].text === expanded).toBe(true);
+    expect(delivered.every(({ body }, index) => body.sequence_number === index + 30)).toBe(true);
+  },
+);
 
 const toolDeltas = [
   { kind: "response.function_call_arguments", field: "arguments" },

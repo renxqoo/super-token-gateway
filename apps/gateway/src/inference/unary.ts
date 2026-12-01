@@ -1,3 +1,8 @@
+import {
+  createCitationTitleRewrites,
+  mapChatResponseCitationTitles,
+  mapResponsesCitationTitles,
+} from "../citation-moderation.ts";
 import { isConversationalOperation } from "@gateway/plugin-engine";
 import { GatewayError, object } from "@gateway/contracts";
 import type { Usage } from "@gateway/kernel";
@@ -298,7 +303,12 @@ export async function handleUnaryResponse(
       if (wasmResponse?.usage !== undefined) {
         rawUsage = validateUsageObject(wasmResponse.usage);
       } else if (prepared.usageDialect !== "custom") {
-        rawUsage = extractUsage(wasmResponse ? rawJson : adaptedJson, prepared.usageDialect);
+        rawUsage = extractUsage(
+          wasmResponse ? rawJson : adaptedJson,
+          prepared.usageDialect,
+          undefined,
+          prepared.mergedOverrides.usage_cache_partition,
+        );
       }
       if (!wasmResponse && usage_aliases.length > 0) {
         rawUsage = mergeUsageWithAliases(rawUsage, adaptedJson, usage_aliases);
@@ -312,6 +322,7 @@ export async function handleUnaryResponse(
 
     let clientJson: Record<string, unknown>;
     if (
+      wasmResponse?.body === undefined &&
       isConversationalOperation(operation) &&
       prepared.upstreamProtocol &&
       prepared.upstreamProtocol !== operation
@@ -321,6 +332,8 @@ export async function handleUnaryResponse(
         prepared.upstreamProtocol,
         prepared.usageDialect,
         rawUsage ?? null,
+        prepared.mergedOverrides.chatReasoningPath,
+        prepared.thinkingDisplay,
       );
       clientJson = encodeResponse(completion, operation, model.name);
       responseModified = true;
@@ -366,21 +379,67 @@ export async function handleUnaryResponse(
       isReviewedOperation(operation) &&
       deps.pluginEngine.hasActiveHook("on_response", cand.route.plugin_pipeline, snap.plugins)
     ) {
-      const respText = extractResponseText(clientJson, operation);
-      const postRes = await deps.pluginEngine.runUnary(
-        "on_response",
-        cand.route.plugin_pipeline,
-        snap.plugins,
-        {
-          request_id: requestId,
-          billing_account_id: billingAccount.id,
-          model: model.name,
-          operation,
-        },
-        respText,
-        getPostResponseSignal(),
+      const respText = extractResponseText(
+        clientJson,
+        operation,
+        prepared.mergedOverrides.chatReasoningPath,
       );
-      allAudit = [...preRequestAudit, ...postRes.audit];
+      const review = (text: string) =>
+        deps.pluginEngine.runUnary(
+          "on_response",
+          cand.route.plugin_pipeline,
+          snap.plugins,
+          {
+            request_id: requestId,
+            billing_account_id: billingAccount.id,
+            model: model.name,
+            operation,
+          },
+          text,
+          getPostResponseSignal(),
+        );
+      let postRes = await review(respText);
+      const audit = [...preRequestAudit, ...postRes.audit];
+      const mapTitles =
+        operation === "chat"
+          ? mapChatResponseCitationTitles
+          : operation === "responses"
+            ? mapResponsesCitationTitles
+            : undefined;
+      const titleRewrites = createCitationTitleRewrites();
+      const titles = new Set<string>();
+      if (!postRes.blocked) mapTitles?.(clientJson, (title) => (titles.add(title), title));
+      if (!postRes.blocked && postRes.text !== respText) {
+        clientJson = replaceResponseText(
+          clientJson,
+          operation,
+          respText,
+          postRes.text,
+          requestId,
+          prepared.mergedOverrides.chatReasoningPath,
+        );
+        responseModified = true;
+      }
+      let titleGrowthLimit: number | undefined;
+      for (const title of titles) {
+        const reviewed = await review(title);
+        audit.push(...reviewed.audit);
+        if (reviewed.blocked) {
+          postRes = reviewed;
+          break;
+        }
+        if (reviewed.text !== title) {
+          if (titleGrowthLimit === undefined) {
+            mapTitles?.(clientJson, titleRewrites.collect);
+            titleGrowthLimit = Math.max(
+              0,
+              deps.config.maxBodyBytes - Buffer.byteLength(stringifyExact(clientJson)),
+            );
+          }
+          titleRewrites.approve(title, reviewed.text, titleGrowthLimit);
+        }
+      }
+      allAudit = audit;
       if (postRes.blocked) {
         const decision = classifyPluginBlock(
           postRes.outcome_kind,
@@ -393,8 +452,9 @@ export async function handleUnaryResponse(
           chargePolicy: decision.isContentDecision ? postRes.charge_policy : "PLATFORM_ABSORB",
         };
         if (decision.isContentDecision) telemetry.moderationBlocked();
-      } else if (postRes.text !== respText) {
-        clientJson = replaceResponseText(clientJson, operation, respText, postRes.text, requestId);
+      }
+      if (!postRes.blocked && titleRewrites.changed && mapTitles) {
+        clientJson = mapTitles(clientJson, titleRewrites.replace);
         responseModified = true;
       }
     }

@@ -14,7 +14,6 @@ import type {
 import type { SpendLimitWindow, AdapterOverrides, ProviderPluginConfig } from "./provider-types.ts";
 export type {
   WireDialect,
-  UsageDialect,
   StreamFraming,
   AuthSchemeConfig,
   BodyTransformRule,
@@ -331,7 +330,6 @@ export type ConfigSnapshot = {
   routesByModel: Map<string, RouteRecord[]>;
   plugins: Map<string, PluginRecord>;
   revokedPlugins: ReadonlySet<string>;
-  providerPluginsByName: Map<string, PluginRecord>;
 };
 
 export type HoldLotAllocation = {

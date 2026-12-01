@@ -45,12 +45,16 @@ test("symptom: TTL-only cliff driver under-reserves an aggregate cache write rat
   expect(() => evaluateSnapshotAtoms(snapshot, { cache_write_tokens: "10" })).toThrow(
     "Upstream omitted cache write usage required by pricing",
   );
-  expect(
-    evaluateSnapshotAtoms(snapshot, { cache_write_tokens: "10", cache_write_1h_tokens: "1" }),
-  ).toBe(100n);
-  expect(
-    evaluateSnapshotAtoms(snapshot, { cache_write_tokens: "10", cache_write_5m_tokens: "0" }),
-  ).toBe(10n);
+  for (let total = 0; total <= 10; total++) {
+    for (let short = 0; short <= total; short++) {
+      const expected = BigInt(total * (short < 5 ? 1 : 10));
+      for (const usage of [
+        { cache_write_tokens: String(total), cache_write_1h_tokens: String(total - short) },
+        { cache_write_tokens: String(total), cache_write_5m_tokens: String(short) },
+      ])
+        expect(evaluateSnapshotAtoms(snapshot, usage)).toBe(expected);
+    }
+  }
 });
 
 test("symptom: unmatched matrix rejects a valid base reasoning rate", () => {
@@ -64,15 +68,29 @@ test("symptom: unmatched matrix rejects a valid base reasoning rate", () => {
     ceilings: { output_tokens: "10" },
     matrix: [{ match: { mode: "premium" }, rates: {}, reasoning_rate: R("9") }],
   };
-  const snapshot = resolvePricingSnapshot(compileRatingPlan({ rateCards: [card] }), {
-    side: "CUSTOMER",
-    currency: "USD",
-    model: "reasoning-model",
-    operation: "chat",
-    rated_at: "2026-06-15T12:00:00Z",
-    attrs: { mode: "standard" },
-  });
-  expect(evaluateSnapshotAtoms(snapshot, { output_tokens: "5", reasoning_tokens: "2" })).toBe(8n);
+  for (const [mode, rate] of [
+    ["standard", 4],
+    ["premium", 9],
+  ] as const) {
+    const snapshot = resolvePricingSnapshot(compileRatingPlan({ rateCards: [card] }), {
+      side: "CUSTOMER",
+      currency: "USD",
+      model: "reasoning-model",
+      operation: "chat",
+      rated_at: "2026-06-15T12:00:00Z",
+      attrs: { mode },
+    });
+    for (let output = 0; output <= 10; output++) {
+      for (let thought = 0; thought <= output; thought++) {
+        expect(
+          evaluateSnapshotAtoms(snapshot, {
+            output_tokens: String(output),
+            reasoning_tokens: String(thought),
+          }),
+        ).toBe(BigInt(thought * rate));
+      }
+    }
+  }
 });
 
 test.each(["reasoning_tokens", "web_search_calls"] as const)(

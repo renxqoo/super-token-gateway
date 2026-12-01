@@ -106,37 +106,44 @@ test("bun HTTP/1.1 transport rejects conflicting framing headers and invalid res
   }
 });
 
-test("bun HTTP/1.1 transport tears down socket and releases slot when cancelling compressed stream", async () => {
-  let reqNum = 0;
-  const part = gzipSync(Buffer.from("hello compressed stream"));
-  const server = createServer((socket) => {
-    socket.once("data", () => {
-      reqNum++;
-      if (reqNum === 1) {
-        socket.write(
-          `HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ${part.byteLength + 100}\r\n\r\n`,
-        );
-        socket.write(part.subarray(0, 10));
-      } else {
-        socket.end("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
-      }
+test.each(["only HTTP headers", "gzip header", "gzip payload"])(
+  "bun HTTP/1.1 transport releases the sole slot on cancellation after %s",
+  async (phase) => {
+    let reqNum = 0;
+    const part = gzipSync(Buffer.from("hello compressed stream"));
+    const received =
+      phase === "only HTTP headers" ? 0 : phase === "gzip header" ? 10 : part.byteLength - 8;
+    const server = createServer((socket) => {
+      socket.once("data", () => {
+        reqNum++;
+        if (reqNum === 1) {
+          socket.write(
+            `HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ${part.byteLength}\r\n\r\n`,
+          );
+          if (received > 0) socket.write(part.subarray(0, received));
+        } else {
+          socket.end("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        }
+      });
     });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  const port = typeof address === "object" && address ? address.port : 0;
-  const transport = createTransport(1);
-  try {
-    const url = new URL(`http://127.0.0.1:${port}/`);
-    const res1 = await transport.fetch(url, { signal: AbortSignal.timeout(1500) }, true);
-    await res1.body?.cancel();
-    const res2 = await transport.fetch(url, { signal: AbortSignal.timeout(1500) }, true);
-    expect(await res2.text()).toBe("ok");
-  } finally {
-    transport.close();
-    server.close();
-  }
-});
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    const transport = createTransport(1);
+    try {
+      const url = new URL(`http://127.0.0.1:${port}/`);
+      const res1 = await transport.fetch(url, { signal: AbortSignal.timeout(1500) }, true);
+      expect(res1.status).toBe(200);
+      expect(res1.body).not.toBeNull();
+      await res1.body!.cancel();
+      const res2 = await transport.fetch(url, { signal: AbortSignal.timeout(1500) }, true);
+      expect(await res2.text()).toBe("ok");
+    } finally {
+      transport.close();
+      server.close();
+    }
+  },
+);
 
 test("bun HTTP/1.1 fetchFast buffers single-packet chunked and Content-Length SSE while streaming incremental chunks", async () => {
   const sseChunk1 = 'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n';

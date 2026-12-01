@@ -8,6 +8,7 @@ import type {
 } from "@gateway/ledger";
 import { computeSpendWindowStartMs, rolloverKeySpendInMemory } from "@gateway/ledger";
 import { resolveEffectiveCustomerPrice, snapshotSupportsHostedTools } from "../pricing.ts";
+import { ProxyRuntimeState } from "../proxy-state.ts";
 
 function makeBasePrice(id: string, currency = "USD"): PriceVersionRecord {
   return {
@@ -46,7 +47,6 @@ function makeSnap(
     routesByModel: new Map(),
     plugins: new Map(),
     revokedPlugins: new Set(),
-    providerPluginsByName: new Map(),
   };
 }
 
@@ -557,4 +557,57 @@ test("symptom: snapshotSupportsHostedTools fails closed on passthrough, custom/m
     grants: ["extract_usage"],
   });
   expect(snapshotSupportsHostedTools(wasmFullSnap, "m-ws", "responses", tools, true)).toBe(true);
+});
+
+test("published multiplier changes take effect in reservation quotes while in-flight snapshots retain their price", () => {
+  const account = "rated-account";
+  const base = makeBasePrice("base-price");
+  const versions = [
+    { epoch: 3, numerator: "1", denominator: "2", atoms: "55" },
+    { epoch: 4, numerator: "3", denominator: "2", atoms: "165" },
+    { epoch: 7, numerator: "1", denominator: "1", atoms: "110" },
+  ].map(({ epoch, numerator, denominator, atoms }) => ({
+    snapshot: {
+      ...makeSnap(
+        [base],
+        [
+          {
+            id: "account-adjustment",
+            billing_account_id: account,
+            model_name: "*",
+            operation: "*",
+            override_kind: "MULTIPLIER",
+            billing_price_id: null,
+            multiplier_numerator: numerator,
+            multiplier_denominator: denominator,
+            enabled: true,
+          },
+        ],
+      ),
+      epoch,
+    },
+    atoms,
+  }));
+  const state = new ProxyRuntimeState();
+  try {
+    for (const index of [0, 1, 0, 2, 1, 2]) {
+      const { snapshot, atoms } = versions[index]!;
+      for (const [id, expected] of [
+        [account, atoms],
+        ["at-list-price", "110"],
+      ] as const) {
+        const effective = resolveEffectiveCustomerPrice(snapshot, id, "m1", "chat", base);
+        const quote = state.quoteForPrice(
+          snapshot.epoch,
+          effective.price,
+          { estimatedInputTokens: 2 },
+          3,
+          effective.cacheKey,
+        );
+        expect(quote, `epoch=${snapshot.epoch} account=${id}`).toBe(expected);
+      }
+    }
+  } finally {
+    state.close();
+  }
 });

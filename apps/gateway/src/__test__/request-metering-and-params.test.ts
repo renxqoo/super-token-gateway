@@ -36,7 +36,7 @@ const imagesOkBody = JSON.stringify({
 });
 
 test("symptom: non-default service_tier bypasses billing ceiling instead of returning 422 before hold", async () => {
-  for (const tier of ["priority", "flex", "scale", 123, true]) {
+  for (const tier of ["priority", "flex", "scale", "standard_only", 123, true]) {
     const res = await invokeInference(jsonBody, {
       operation: "chat",
       fields: { service_tier: tier },
@@ -47,7 +47,7 @@ test("symptom: non-default service_tier bypasses billing ceiling instead of retu
     expect(res.dispatches).toBe(0);
   }
 
-  for (const tier of ["auto", "default", "standard_only", null]) {
+  for (const tier of ["auto", "default", null]) {
     const res = await invokeInference(jsonBody, {
       operation: "chat",
       fields: { service_tier: tier },
@@ -55,6 +55,12 @@ test("symptom: non-default service_tier bypasses billing ceiling instead of retu
     expect(res.status, String(tier)).toBe(200);
     expect(res.finalized).toEqual(["SETTLED"]);
   }
+
+  const standardMessages = await invokeInference(messagesOkBody, {
+    operation: "messages",
+    fields: { max_tokens: 32, service_tier: "standard_only" },
+  });
+  expect(standardMessages.status).toBe(200);
 
   const msgPriority = await invokeInference(messagesOkBody, {
     operation: "messages",

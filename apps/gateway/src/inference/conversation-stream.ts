@@ -47,7 +47,7 @@ export async function relayConversationStream(
 ) {
   const {
     context: {
-      request: { deps, operation, requestId, billingAccount, model },
+      request: { deps, operation, requestId, billingAccount, model, clientBody },
       accounting,
       telemetry,
       resources,
@@ -68,6 +68,8 @@ export async function relayConversationStream(
     confirmStreamProbe,
     markProbeDone,
   } = stream;
+  const includeChatUsage =
+    clientProtocol === "chat" && optionalObject(clientBody.stream_options).include_usage === true;
   const provider = prepared.resolvedProvider;
   const wasmProvider =
     provider.kind === "WASM" && provider.config.hooks.includes("adapt_stream_event")
@@ -80,6 +82,13 @@ export async function relayConversationStream(
         clientProtocol,
         prepared.usageDialect,
         model.name,
+        {
+          cachePartition: prepared.mergedOverrides.usage_cache_partition,
+          reasoningPath: prepared.mergedOverrides.chatReasoningPath,
+          eagerInputTools: prepared.eagerInputTools,
+          thinkingDisplay: prepared.thinkingDisplay,
+          includeChatUsage,
+        },
       );
   if (translator && cand.route.adapter_overrides?.tokenizer)
     enableStreamTokenizer(stream.context, translator.observedOutput);
@@ -171,7 +180,11 @@ export async function relayConversationStream(
     }
     let outputChanged = false;
     for (const chunk of out.chunks ?? []) {
-      if (observeClientChunkPlaintext(wasmObservedOutput, clientProtocol, chunk))
+      if (
+        observeClientChunkPlaintext(wasmObservedOutput, clientProtocol, chunk, [
+          "reasoning_content",
+        ])
+      )
         outputChanged = true;
     }
     if (outputChanged && wasmUsage) {
@@ -209,7 +222,7 @@ export async function relayConversationStream(
         }
         wasmLastReportedOutput = validated.output_tokens;
       }
-      wasmUsage = merged;
+      wasmUsage = validateUsageObject(merged);
       if (out.done && validated.output_tokens !== undefined) wasmFinalOutputUsage = true;
     }
     for (const chunkObj of out.chunks ?? []) {
@@ -227,7 +240,8 @@ export async function relayConversationStream(
         }
       }
       const evName =
-        clientProtocol === "messages" && typeof chunkObj.type === "string"
+        (clientProtocol === "messages" || clientProtocol === "responses") &&
+        typeof chunkObj.type === "string"
           ? chunkObj.type
           : undefined;
       const encoded = encodeSSE(chunkObj, evName);
@@ -412,15 +426,30 @@ export async function relayConversationStream(
       }
     }
     const { usage: combinedStreamUsage, finalOutputUsage } = readBillingEvidence();
+    let pendingUsage: ReturnType<typeof resolveStreamUsage> | undefined;
+    const settlementUsage = () =>
+      (pendingUsage ??= resolveStreamUsage(
+        stream.context,
+        { usage: combinedStreamUsage, finalOutputUsage },
+        translator?.observedOutput ?? wasmObservedOutput,
+        true,
+      ));
+    const publicUsage = async () =>
+      includeChatUsage && translator?.source !== "chat"
+        ? (await settlementUsage())?.usage
+        : combinedStreamUsage;
     if (moderation && !holdResponsesTerminal && !blockedEarly && !moderation.isBlocked()) {
       const frames =
-        translator?.finalize(combinedStreamUsage) ??
+        translator?.finalize(await publicUsage()) ??
         (clientProtocol === "chat" ? [encodeSSE("[DONE]")] : []);
       for (const frame of frames) {
         await handleStreamChunk(frame, true);
         if (blockedEarly) break;
       }
     }
+
+    if (holdResponsesTerminal && translator && !blockedEarly && !moderation?.isBlocked())
+      holdResponsesTerminal(...translator.finalize(combinedStreamUsage));
 
     if (moderation) {
       const finalMod = await moderation.finalize();
@@ -436,11 +465,10 @@ export async function relayConversationStream(
       }
     }
 
-    if (!moderation || holdResponsesTerminal) {
+    if (!moderation) {
       if (translator) {
-        const finalFrames = translator.finalize(combinedStreamUsage);
-        if (holdResponsesTerminal) holdResponsesTerminal(...finalFrames);
-        else heldTerminalChunks.push(...finalFrames);
+        const finalFrames = translator.finalize(await publicUsage());
+        heldTerminalChunks.push(...finalFrames);
       } else if (clientProtocol === "chat") {
         heldTerminalChunks.push(encodeSSE("[DONE]"));
       }
@@ -448,12 +476,7 @@ export async function relayConversationStream(
 
     const moderatedTerminal = moderation?.prepareTerminal();
 
-    const settledUsage = await resolveStreamUsage(
-      stream.context,
-      { usage: combinedStreamUsage, finalOutputUsage },
-      translator?.observedOutput ?? wasmObservedOutput,
-      true,
-    );
+    const settledUsage = await settlementUsage();
     const usage = settledUsage?.usage;
     const estimatedSettlement = settledUsage?.estimated;
     if (!usage) {

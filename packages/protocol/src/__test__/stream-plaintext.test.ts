@@ -14,7 +14,9 @@ function feedEvents(translator: StreamTranslator, raw: string) {
 }
 
 test("StreamTranslator counts ASCII, CJK, reasoning, and tool deltas across chat, responses, messages, and gemini", () => {
-  const chat = new StreamTranslator("chat", "chat", "openai", "m");
+  const chat = new StreamTranslator("chat", "chat", "openai", "m", {
+    reasoningPath: ["reasoning_content"],
+  });
   feedEvents(
     chat,
     'data: {"choices":[{"index":0,"delta":{"reasoning_content":"思考","content":"hello"}}]}\n\n' +
@@ -109,7 +111,9 @@ test("interleaved text and tools keep their sequence identities for every delta 
   const args = '{"x":42}';
   for (let textSplit = 0; textSplit <= text.length; textSplit++) {
     for (let argSplit = 0; argSplit <= args.length; argSplit++) {
-      const translator = new StreamTranslator("chat", "chat", "openai", "m");
+      const translator = new StreamTranslator("chat", "chat", "openai", "m", {
+        reasoningPath: ["reasoning_content"],
+      });
       const capture = new TokenizerOutputCapture();
       translator.observedOutput.capture = capture;
       for (const delta of [
@@ -139,7 +143,9 @@ test("interleaved text and tools keep their sequence identities for every delta 
 
 test("capture drops partial sequences after overflowing or receiving an unsupported audio delta", () => {
   for (const invalid of [{ audio: { data: "a" } }, { content: "x".repeat(128 * 1024) }]) {
-    const translator = new StreamTranslator("chat", "chat", "openai", "m");
+    const translator = new StreamTranslator("chat", "chat", "openai", "m", {
+      reasoningPath: ["reasoning_content"],
+    });
     const capture = new TokenizerOutputCapture();
     translator.observedOutput.capture = capture;
     const frame = (delta: Record<string, unknown>) =>
@@ -161,7 +167,9 @@ test("Chat finish evidence is explicit and discards contradicted stop or length 
     ["length", "stop", "stop"],
   ]) {
     const capture = new TokenizerOutputCapture();
-    const translator = new StreamTranslator("chat", "chat", "openai", "m");
+    const translator = new StreamTranslator("chat", "chat", "openai", "m", {
+      reasoningPath: ["reasoning_content"],
+    });
     translator.observedOutput.capture = capture;
     feedEvents(translator, 'data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}\n\n');
     for (const reason of reasons) {
@@ -177,7 +185,9 @@ test("Chat finish evidence is explicit and discards contradicted stop or length 
 
 test("symptom: Chat content after stop leaves stale finish evidence for token counting", () => {
   const capture = new TokenizerOutputCapture();
-  const translator = new StreamTranslator("chat", "chat", "openai", "m");
+  const translator = new StreamTranslator("chat", "chat", "openai", "m", {
+    reasoningPath: ["reasoning_content"],
+  });
   translator.observedOutput.capture = capture;
   feedEvents(
     translator,
@@ -191,7 +201,9 @@ test("symptom: Chat content after stop leaves stale finish evidence for token co
 
 test("Chat reasoning after visible text discards sequences that cannot be reconstructed", () => {
   const capture = new TokenizerOutputCapture("chat");
-  const translator = new StreamTranslator("chat", "chat", "openai", "m");
+  const translator = new StreamTranslator("chat", "chat", "openai", "m", {
+    reasoningPath: ["reasoning_content"],
+  });
   translator.observedOutput.capture = capture;
   feedEvents(
     translator,
@@ -203,7 +215,9 @@ test("Chat reasoning after visible text discards sequences that cannot be recons
 
 test("Chat meters reasoning before text when both arrive in one frame", () => {
   const capture = new TokenizerOutputCapture("chat");
-  const translator = new StreamTranslator("chat", "chat", "openai", "m");
+  const translator = new StreamTranslator("chat", "chat", "openai", "m", {
+    reasoningPath: ["reasoning_content"],
+  });
   translator.observedOutput.capture = capture;
   feedEvents(
     translator,

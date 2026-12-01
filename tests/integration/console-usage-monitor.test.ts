@@ -1,3 +1,4 @@
+import { listUsageFindings as list } from "./helpers/console-usage-findings.ts";
 import { SQL, type TransactionSQL } from "bun";
 import { expect, test } from "bun:test";
 import {
@@ -26,22 +27,6 @@ const finalGrace = 5000;
 const path = "/admin/v1/usage-monitor/findings";
 
 type Harness = Awaited<ReturnType<typeof createConsoleTestHarness>>;
-type Finding = {
-  id: string;
-  policy_version: string;
-  channel_id: string;
-  rule_key: string;
-  matched: boolean;
-  disposition: string;
-  revision: number;
-  evidence: {
-    observed: string;
-    reference: string;
-    sample_count: number;
-    samples: { event_id: string; request_id: string; charge_id: string; value: string }[];
-  };
-};
-
 function scope(rules: Partial<UsageMonitorScope>): UsageMonitorScope {
   return {
     channel_id: crypto.randomUUID(),
@@ -102,139 +87,140 @@ function replayFirstWindow(h: Harness, token: string, version: string) {
   });
 }
 
-function list(h: Harness, token?: string, query = "") {
-  return h.adminApi<{ data: Finding[]; next_cursor: Record<string, string> | null }>(
-    "GET",
-    path + query,
-    token,
-  );
-}
-
-test("precise settled usage creates one platform finding and late replay preserves operator disposition", async () => {
-  const target = scope({ max_output_tokens: "9007199254740992" });
-  const h = await harnessWith(policyFor([target]));
-  try {
-    const { accessToken } = await h.bootstrapAdmin();
-    const tenant = await h.registerUser("monitor-tenant@example.test");
-    const extreme = settlement(target, 0, "9007199254740993");
-    const atLimit = settlement(target, 0, "9007199254740992");
-    expect(
-      await push(h, [
+test.each([1, 3, 6])(
+  "precise settled usage preserves findings and operator disposition when replayed in batches of %i",
+  async (batchSize) => {
+    const target = scope({ max_output_tokens: "9007199254740992" });
+    const h = await harnessWith(policyFor([target]));
+    try {
+      const { accessToken } = await h.bootstrapAdmin();
+      const tenant = await h.registerUser("monitor-tenant@example.test");
+      const extreme = settlement(target, 0, "9007199254740993");
+      const atLimit = settlement(target, 0, "9007199254740992");
+      const events = [
         extreme,
         atLimit,
         settlement(target, 0, "0"),
         settlement(target, 0),
         settlement(target, 0, null),
         extreme,
-      ]),
-    ).toMatchObject({ status: 200, data: { ingested: 5 } });
-    expect(await h.consoleRuntime.flushUsageMonitorOnce(epoch + width + initialGrace)).toBe(
-      "evaluated",
-    );
-    const response = await list(h, accessToken);
-    expect(response.status).toBe(200);
-    expect(response.data.data).toHaveLength(1);
-    const [finding] = response.data.data;
-    expect(finding).toMatchObject({
-      rule_key: "MAX_OUTPUT",
-      channel_id: target.channel_id,
-      disposition: "OPEN",
-      evidence: {
-        observed: "9007199254740993",
-        reference: "9007199254740992",
-        sample_count: 1,
-        samples: [
-          {
-            event_id: extreme.event_id,
-            request_id: extreme.request_id,
-            charge_id: extreme.payload.charge_id,
-            value: "9007199254740993",
-          },
-        ],
-      },
-    });
-    expect((await list(h)).status).toBe(401);
-    expect((await list(h, tenant.accessToken)).status).toBe(401);
-    expect((await h.clientApi("GET", path, accessToken)).status).toBe(404);
-    const metrics = await fetch(h.adminUrlHttp + "/metrics").then((res) => res.text());
-    expect(metrics).toContain('stg_console_usage_monitor_open_findings{rule="MAX_OUTPUT"} 1');
-    expect(metrics).not.toContain(extreme.request_id);
+      ];
+      if (batchSize === 3) events.reverse();
+      let ingested = 0;
+      for (let offset = 0; offset < events.length; offset += batchSize) {
+        const batch = await push(h, events.slice(offset, offset + batchSize));
+        expect(batch.status).toBe(200);
+        ingested += Number(batch.data.ingested);
+      }
+      expect(ingested).toBe(5);
+      expect(await h.consoleRuntime.flushUsageMonitorOnce(epoch + width + initialGrace)).toBe(
+        "evaluated",
+      );
+      const response = await list(h, accessToken);
+      expect(response.status).toBe(200);
+      expect(response.data.data).toHaveLength(1);
+      const [finding] = response.data.data;
+      expect(finding).toMatchObject({
+        rule_key: "MAX_OUTPUT",
+        channel_id: target.channel_id,
+        disposition: "OPEN",
+        evidence: {
+          observed: "9007199254740993",
+          reference: "9007199254740992",
+          sample_count: 1,
+          samples: [
+            {
+              event_id: extreme.event_id,
+              request_id: extreme.request_id,
+              charge_id: extreme.payload.charge_id,
+              value: "9007199254740993",
+            },
+          ],
+        },
+      });
+      expect((await list(h)).status).toBe(401);
+      expect((await list(h, tenant.accessToken)).status).toBe(401);
+      expect((await h.clientApi("GET", path, accessToken)).status).toBe(404);
+      const metrics = await fetch(h.adminUrlHttp + "/metrics").then((res) => res.text());
+      expect(metrics).toContain('stg_console_usage_monitor_open_findings{rule="MAX_OUTPUT"} 1');
+      expect(metrics).not.toContain(extreme.request_id);
 
-    const [quality] =
-      await h.conDb`SELECT evaluated->'output' AS output FROM usage_monitor_window_stats`;
-    expect(quality?.output).toMatchObject({
-      measured: 3,
-      missing: 1,
-      invalid: 1,
-      max: "9007199254740993",
-    });
-    expect(
-      await h.adminApi("PATCH", path + "/" + finding!.id, accessToken, {
-        revision: finding!.revision,
-        disposition: "ACKNOWLEDGED",
-        reason: "Reviewing usage",
-      }),
-    ).toMatchObject({ status: 200, data: { disposition: "ACKNOWLEDGED" } });
-    expect(
-      await h.adminApi("PATCH", path + "/" + finding!.id, accessToken, {
-        revision: finding!.revision,
-        disposition: "ACKNOWLEDGED",
-        reason: "Stale change",
-      }),
-    ).toMatchObject({ status: 409 });
-
-    const later = settlement(target, 0, "9007199254740994");
-    expect((await push(h, [later, extreme])).data.ingested).toBe(1);
-    await h.consoleRuntime.close();
-    const restarted = createConsoleRuntime({ config: h.consoleConfig, db: h.conDb });
-    try {
-      await restarted.start();
-      expect(await restarted.flushUsageMonitorOnce(epoch + width + finalGrace)).toBe("evaluated");
-      const final = await list(h, accessToken);
-      expect(final.data.data).toHaveLength(1);
-      const [resolved] = final.data.data;
-      expect(resolved).toMatchObject({
-        id: finding!.id,
-        disposition: "ACKNOWLEDGED",
-        evidence: { observed: "9007199254740994", sample_count: 2 },
+      const [quality] =
+        await h.conDb`SELECT evaluated->'output' AS output FROM usage_monitor_window_stats`;
+      expect(quality?.output).toMatchObject({
+        measured: 3,
+        missing: 1,
+        invalid: 1,
+        max: "9007199254740993",
       });
       expect(
-        (
-          await h.adminApi("PATCH", path + "/" + finding!.id, accessToken, {
-            revision: resolved!.revision,
-            disposition: "RESOLVED",
-            reason: "Evidence reviewed",
-          })
-        ).status,
-      ).toBe(200);
-      const lateAfterFinal = settlement(target, 0, "9007199254740995");
-      expect((await push(h, [lateAfterFinal])).data.ingested).toBe(1);
-      expect(await replayFirstWindow(h, accessToken, finding!.policy_version)).toMatchObject({
-        status: 202,
-        data: { scheduled: 1 },
-      });
-      expect(await restarted.flushUsageMonitorOnce(epoch + width + finalGrace)).toBe("evaluated");
-      expect((await list(h, accessToken)).data.data).toEqual([
-        expect.objectContaining({
-          id: finding!.id,
-          disposition: "RESOLVED",
-          evidence: expect.objectContaining({ observed: "9007199254740995", sample_count: 3 }),
+        await h.adminApi("PATCH", path + "/" + finding!.id, accessToken, {
+          revision: finding!.revision,
+          disposition: "ACKNOWLEDGED",
+          reason: "Reviewing usage",
         }),
-      ]);
-      const audit = await h.conDb`SELECT action FROM console_audit_logs
+      ).toMatchObject({ status: 200, data: { disposition: "ACKNOWLEDGED" } });
+      expect(
+        await h.adminApi("PATCH", path + "/" + finding!.id, accessToken, {
+          revision: finding!.revision,
+          disposition: "ACKNOWLEDGED",
+          reason: "Stale change",
+        }),
+      ).toMatchObject({ status: 409 });
+
+      const later = settlement(target, 0, "9007199254740994");
+      expect((await push(h, [later, extreme])).data.ingested).toBe(1);
+      await h.consoleRuntime.close();
+      const restarted = createConsoleRuntime({ config: h.consoleConfig, db: h.conDb });
+      try {
+        await restarted.start();
+        expect(await restarted.flushUsageMonitorOnce(epoch + width + finalGrace)).toBe("evaluated");
+        const final = await list(h, accessToken);
+        expect(final.data.data).toHaveLength(1);
+        const [resolved] = final.data.data;
+        expect(resolved).toMatchObject({
+          id: finding!.id,
+          disposition: "ACKNOWLEDGED",
+          evidence: { observed: "9007199254740994", sample_count: 2 },
+        });
+        expect(
+          (
+            await h.adminApi("PATCH", path + "/" + finding!.id, accessToken, {
+              revision: resolved!.revision,
+              disposition: "RESOLVED",
+              reason: "Evidence reviewed",
+            })
+          ).status,
+        ).toBe(200);
+        const lateAfterFinal = settlement(target, 0, "9007199254740995");
+        expect((await push(h, [lateAfterFinal])).data.ingested).toBe(1);
+        expect(await replayFirstWindow(h, accessToken, finding!.policy_version)).toMatchObject({
+          status: 202,
+          data: { scheduled: 1 },
+        });
+        expect(await restarted.flushUsageMonitorOnce(epoch + width + finalGrace)).toBe("evaluated");
+        expect((await list(h, accessToken)).data.data).toEqual([
+          expect.objectContaining({
+            id: finding!.id,
+            disposition: "RESOLVED",
+            evidence: expect.objectContaining({ observed: "9007199254740995", sample_count: 3 }),
+          }),
+        ]);
+        const audit = await h.conDb`SELECT action FROM console_audit_logs
         WHERE action LIKE 'admin.usage_monitor.%' ORDER BY created_at`;
-      expect(audit).toEqual([
-        { action: "admin.usage_monitor.disposition" },
-        { action: "admin.usage_monitor.disposition" },
-        { action: "admin.usage_monitor.replay" },
-      ]);
+        expect(audit).toEqual([
+          { action: "admin.usage_monitor.disposition" },
+          { action: "admin.usage_monitor.disposition" },
+          { action: "admin.usage_monitor.replay" },
+        ]);
+      } finally {
+        await restarted.close();
+      }
     } finally {
-      await restarted.close();
+      await h.close();
     }
-  } finally {
-    await h.close();
-  }
-});
+  },
+);
 
 test("trend findings require enough samples in consecutive windows for the same scope", async () => {
   const target = scope({

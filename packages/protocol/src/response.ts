@@ -2,12 +2,28 @@ import { GatewayError, providerObject as object, optionalObject, text } from "@g
 import { extractUsage } from "./usage.ts";
 import { stringifyExact, parseProviderJson, trackExactChild } from "./json.ts";
 import { finishReason, blockedPrompt, responsesIncompleteFinish } from "./finish.ts";
-import type { Protocol, ProviderKind, Usage } from "@gateway/kernel";
-import type { Part } from "./request.ts";
+import type { Protocol, UsageDialect, Usage } from "@gateway/kernel";
+import type { Part, ThinkingDisplay } from "./request.ts";
+import { signedGeminiCallId } from "./gemini-call-id.ts";
+import {
+  chatCitation,
+  offsetCitation,
+  readChatCitations,
+  readUrlCitation,
+} from "./response-citations.ts";
+
+type TextOutputPart = Extract<Part, { type: "text" }> & { annotations?: unknown[] };
+type OutputPart = Extract<Part, { type: "reasoning" | "call" | "refusal" }> | TextOutputPart;
+
+export function readUpstreamRefusal(value: unknown): string {
+  if (typeof value !== "string")
+    throw new GatewayError(502, "invalid_upstream", "Invalid upstream refusal");
+  return value;
+}
 
 export interface Completion {
   id: string;
-  parts: Part[];
+  parts: OutputPart[];
   finish: "stop" | "length" | "tool_calls" | "content_filter";
   usage: Usage | undefined;
 }
@@ -27,11 +43,33 @@ export function readChatContent(content: unknown): string[] {
   });
 }
 
+export function readChatReasoning(
+  message: Record<string, unknown>,
+  path?: readonly string[],
+  requireText = false,
+): string | undefined {
+  let configured: unknown;
+  if (path) {
+    configured = message;
+    for (const part of path) {
+      const record = optionalObject(configured);
+      configured = Object.hasOwn(record, part) ? record[part] : undefined;
+      if (configured === undefined) break;
+    }
+  }
+  if (typeof configured === "string") return configured;
+  if (requireText && configured !== undefined && configured !== null)
+    throw new GatewayError(502, "conversion_loss", "Conversion cannot preserve upstream reasoning");
+  return undefined;
+}
+
 export function decodeResponse(
   value: unknown,
   source: Protocol,
-  kind: ProviderKind | "custom",
+  kind: UsageDialect,
   usage: Usage | null | undefined = extractUsage(value, kind),
+  reasoningPath?: readonly string[],
+  thinkingDisplay?: ThinkingDisplay,
 ): Completion {
   const body = object(value);
   const result: Completion = {
@@ -41,10 +79,15 @@ export function decodeResponse(
     usage: usage ?? undefined,
   };
   const addText = (value: unknown) => {
-    if (typeof value === "string") result.parts.push({ type: "text", text: value });
+    if (typeof value === "string" && value.length > 0)
+      result.parts.push({ type: "text", text: value });
+  };
+  const addRefusal = (value: unknown) => {
+    const refusal = readUpstreamRefusal(value);
+    if (refusal) result.parts.push({ type: "refusal", text: refusal });
   };
   const addReasoning = (value: unknown, signature?: unknown) => {
-    if (typeof value === "string" && value.length > 0) {
+    if (thinkingDisplay !== "omitted" && typeof value === "string" && value.length > 0) {
       result.parts.push({
         type: "reasoning",
         text: value,
@@ -68,20 +111,24 @@ export function decodeResponse(
       );
     const choice = object(body.choices[0]);
     const message = object(choice.message);
-    for (const key of ["refusal", "audio"])
+    for (const key of ["audio", "function_call"])
       if (message[key])
         throw new GatewayError(502, "conversion_loss", `Conversion cannot preserve ${key}`);
-    const reasoningRaw = message.reasoning_content ?? message.reasoning;
-    if (reasoningRaw !== undefined && reasoningRaw !== null) {
-      if (typeof reasoningRaw !== "string")
-        throw new GatewayError(
-          502,
-          "conversion_loss",
-          "Conversion cannot preserve reasoning_content",
-        );
-      addReasoning(reasoningRaw);
+    addReasoning(readChatReasoning(message, reasoningPath, true));
+    const chatContent = readChatContent(message.content);
+    const citations = readChatCitations(message.annotations);
+    if (citations.length) {
+      const content = chatContent.join("");
+      const length = [...content].length;
+      result.parts.push({
+        type: "text",
+        text: content,
+        annotations: citations.map((citation) => offsetCitation(citation, 0, length)),
+      });
+    } else {
+      for (const value of chatContent) addText(value);
     }
-    for (const value of readChatContent(message.content)) addText(value);
+    if (message.refusal !== undefined && message.refusal !== null) addRefusal(message.refusal);
     if (Array.isArray(message.tool_calls))
       for (const raw of message.tool_calls) {
         const call = object(raw);
@@ -89,38 +136,51 @@ export function decodeResponse(
         addCall(call.id, fn.name, fn.arguments);
       }
     result.finish = finishReason("chat", choice.finish_reason) ?? result.finish;
-    if (choice.finish_reason === "length") result.finish = "length";
-    if (choice.finish_reason === "content_filter") result.finish = "content_filter";
-    if (choice.finish_reason === "tool_calls") result.finish = "tool_calls";
   } else if (source === "responses") {
-    if (body.status === "failed" || body.error)
+    if (body.status === "failed" || body.status === "cancelled" || body.error)
       throw new GatewayError(502, "provider_failed", "Provider response failed");
-    if (Array.isArray(body.output))
-      for (const raw of body.output) {
-        const item = object(raw);
-        if (item.type === "function_call") addCall(item.call_id, item.name, item.arguments);
-        else if (item.type === "reasoning") {
-          const summaryList =
-            Array.isArray(item.summary) && item.summary.length > 0
-              ? item.summary
-              : Array.isArray(item.content)
-                ? item.content
-                : [];
-          const texts: string[] = [];
-          for (const rawSummary of summaryList) {
-            const s = optionalObject(rawSummary);
-            if (typeof s.text === "string") texts.push(s.text);
+    if (body.status !== undefined && body.status !== "completed" && body.status !== "incomplete")
+      throw new GatewayError(502, "invalid_upstream", "Provider response is not completed");
+    if (!Array.isArray(body.output))
+      throw new GatewayError(502, "invalid_upstream", "Missing Responses output array");
+    for (const raw of body.output) {
+      const item = object(raw);
+      if (item.type === "function_call") addCall(item.call_id, item.name, item.arguments);
+      else if (item.type === "reasoning") {
+        if (thinkingDisplay === "omitted") continue;
+        const summary = Array.isArray(item.summary) ? item.summary : [];
+        const summaryList =
+          summary.length === 0 && thinkingDisplay !== "summarized" && Array.isArray(item.content)
+            ? item.content
+            : summary;
+        const texts: string[] = [];
+        for (const rawSummary of summaryList) {
+          const s = optionalObject(rawSummary);
+          if (typeof s.text === "string") texts.push(s.text);
+        }
+        addReasoning(texts.join(""));
+      } else if (item.type === "message" && Array.isArray(item.content))
+        for (const rawPart of item.content) {
+          const part = object(rawPart);
+          if (part.type === "refusal") {
+            addRefusal(part.refusal);
+            continue;
           }
-          addReasoning(texts.join(""));
-        } else if (item.type === "message" && Array.isArray(item.content))
-          for (const rawPart of item.content) {
-            const part = object(rawPart);
-            if (part.type !== "output_text")
-              throw new GatewayError(502, "conversion_loss", "Unsupported Responses output part");
+          if (part.type !== "output_text")
+            throw new GatewayError(502, "conversion_loss", "Unsupported Responses output part");
+          if (part.annotations !== undefined && !Array.isArray(part.annotations))
+            throw new GatewayError(502, "invalid_upstream", "Invalid Responses annotations");
+          const annotations = part.annotations;
+          if (annotations?.length) {
+            if (typeof part.text !== "string" || !part.text)
+              throw new GatewayError(502, "invalid_upstream", "Missing annotated Responses text");
+            result.parts.push({ type: "text", text: part.text, annotations });
+          } else {
             addText(part.text);
           }
-        else throw new GatewayError(502, "conversion_loss", "Unsupported Responses output item");
-      }
+        }
+      else throw new GatewayError(502, "conversion_loss", "Unsupported Responses output item");
+    }
     if (body.status === "incomplete") result.finish = responsesIncompleteFinish(body, true);
   } else if (source === "messages") {
     if (!Array.isArray(body.content))
@@ -133,9 +193,6 @@ export function decodeResponse(
       else throw new GatewayError(502, "conversion_loss", "Unsupported Anthropic response block");
     }
     result.finish = finishReason("messages", body.stop_reason) ?? result.finish;
-    if (body.stop_reason === "max_tokens") result.finish = "length";
-    if (body.stop_reason === "tool_use") result.finish = "tool_calls";
-    if (body.stop_reason === "refusal") result.finish = "content_filter";
   } else {
     if (blockedPrompt(body)) {
       result.finish = "content_filter";
@@ -155,17 +212,15 @@ export function decodeResponse(
         if (typeof part.text === "string") addText(part.text);
         else if (part.functionCall) {
           const call = object(part.functionCall);
-          addCall(call.id, call.name, call.args);
+          const id = text(call.id);
+          addCall(
+            signedGeminiCallId(id, part.thoughtSignature ?? part.thought_signature) ?? id,
+            call.name,
+            call.args,
+          );
         } else throw new GatewayError(502, "conversion_loss", "Unsupported Gemini response part");
       }
     result.finish = finishReason("gemini", candidate.finishReason) ?? result.finish;
-    if (candidate.finishReason === "MAX_TOKENS") result.finish = "length";
-    if (
-      ["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT"].includes(
-        text(candidate.finishReason),
-      )
-    )
-      result.finish = "content_filter";
   }
   if (result.parts.some((p) => p.type === "call") && result.finish === "stop")
     result.finish = "tool_calls";
@@ -220,12 +275,33 @@ export function publicUsage(usage: Usage | undefined, target: Protocol): Record<
   };
 }
 
+function encodeChatAnnotations(parts: readonly OutputPart[]): Record<string, unknown>[] {
+  const annotations: Record<string, unknown>[] = [];
+  let offset = 0;
+  for (const part of parts) {
+    if (part.type !== "text") continue;
+    let length = 0;
+    for (const _ of part.text) length++;
+    for (const raw of part.annotations ?? [])
+      annotations.push(chatCitation(offsetCitation(readUrlCitation(raw), offset, length)));
+    offset += length;
+  }
+  return annotations;
+}
+
 export function encodeResponse(
   result: Completion,
   target: Protocol,
   model: string,
+  created = Math.floor(Date.now() / 1000),
 ): Record<string, unknown> {
   const parts = result.parts;
+  const hasAnnotations = parts.some((part) => part.type === "text" && part.annotations?.length);
+  if (hasAnnotations && target !== "chat" && target !== "responses")
+    throw new GatewayError(502, "conversion_loss", "Target cannot preserve Responses annotations");
+  const refusal = parts.flatMap((part) => (part.type === "refusal" ? [part.text] : [])).join("");
+  if (refusal && target !== "chat" && target !== "responses")
+    throw new GatewayError(502, "conversion_loss", "Target cannot preserve model refusal");
   const calls = parts.flatMap((p) =>
     p.type === "call"
       ? [{ id: p.id, type: "function", function: { name: p.name, arguments: p.arguments } }]
@@ -238,7 +314,7 @@ export function encodeResponse(
     return {
       id: result.id,
       object: "chat.completion",
-      created: Math.floor(Date.now() / 1000),
+      created,
       model,
       choices: [
         {
@@ -246,6 +322,8 @@ export function encodeResponse(
           message: {
             role: "assistant",
             content: content || null,
+            ...(refusal ? { refusal } : {}),
+            ...(hasAnnotations ? { annotations: encodeChatAnnotations(parts) } : {}),
             ...(reasoning ? { reasoning_content: reasoning } : {}),
             ...(calls.length ? { tool_calls: calls } : {}),
           },
@@ -258,7 +336,7 @@ export function encodeResponse(
     return {
       id: result.id,
       object: "response",
-      created_at: Math.floor(Date.now() / 1000),
+      created_at: created,
       model,
       status: ["length", "content_filter"].includes(result.finish) ? "incomplete" : "completed",
       incomplete_details:
@@ -289,11 +367,13 @@ export function encodeResponse(
                 role: "assistant",
                 status: "completed",
                 content: [
-                  {
-                    type: "output_text",
-                    text: part.type === "text" ? part.text : "",
-                    annotations: [],
-                  },
+                  part.type === "refusal"
+                    ? { type: "refusal", refusal: part.text }
+                    : {
+                        type: "output_text",
+                        text: part.text,
+                        annotations: part.annotations ?? [],
+                      },
                 ],
               },
       ),

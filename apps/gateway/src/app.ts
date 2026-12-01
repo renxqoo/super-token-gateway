@@ -42,8 +42,10 @@ import { createInternalApi } from "./internal-api.ts";
 import { GatewayMetrics } from "./observability.ts";
 import { createTraceQueue } from "./trace-queue.ts";
 import { authenticateRequest } from "./inference/auth.ts";
+import { parseGeminiActionPath } from "./inference/http.ts";
 import type { InferenceContext, ProxyDependencies } from "./inference/types.ts";
 import { handleInferenceRequest } from "./proxy.ts";
+import { registerPublicRequestSocket, type PublicRequestSocket } from "./public-request-socket.ts";
 import { ProxyRuntimeState } from "./proxy-state.ts";
 import { createBodyBufferBudget, createPublicIngress } from "./public-ingress.ts";
 import { createPressureMonitor } from "./resource-pressure.ts";
@@ -394,6 +396,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     cluster,
     transport,
     vertexTokens,
+    lifecycle,
     state: proxyState,
   };
 
@@ -584,9 +587,8 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     handleCancelAsyncTask(c, asyncTaskDeps, c.req.param("taskId"), peerOf(c)),
   );
   publicApp.post("/v1beta/models/:action", async (c) => {
-    const action = c.req.param("action");
-    const colon = action.lastIndexOf(":");
-    if (colon <= 0) {
+    const parsed = parseGeminiActionPath(c.req.param("action"));
+    if (!parsed) {
       return c.json(
         formatProtocolError(
           "gemini",
@@ -598,10 +600,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
         400,
       );
     }
-    const model = decodeURIComponent(action.slice(0, colon));
-    const method = action.slice(colon + 1);
-    const stream = method === "streamGenerateContent";
-    return handleInferenceRequest(c, proxyDeps, "gemini", { model, stream }, peerOf(c));
+    return handleInferenceRequest(c, proxyDeps, "gemini", parsed, peerOf(c));
   });
 
   const {
@@ -651,10 +650,10 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     ["/v1/music/generations", "music"],
     ["/v1/videos", "videos"],
   ]);
-
   function fetchPublic(
     req: Request,
     env?: string | { peerAddress?: string; getPeerAddress?: () => string | undefined },
+    socket?: PublicRequestSocket,
   ): Response | Promise<Response> {
     const url = req.url;
     const scheme = url.indexOf("://");
@@ -666,6 +665,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     if (pathname === "/livez" || pathname === "/readyz" || pathname === "/metrics") {
       return publicApp.fetch(req, typeof env === "string" ? { peerAddress: env } : env);
     }
+    if (socket) registerPublicRequestSocket(req, socket);
     const operation = req.method === "POST" ? staticInferenceRoutes.get(pathname) : undefined;
     const peer = typeof env === "string" ? env : (env?.peerAddress ?? env?.getPeerAddress);
     const requestPeer = config.ingressIp && typeof peer === "function" ? peer() : peer;

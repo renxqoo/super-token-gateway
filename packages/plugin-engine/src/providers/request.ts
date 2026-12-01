@@ -13,9 +13,11 @@ import {
   validateRequestPolicy,
   type ConversionMode,
   type EncodeRequestOptions,
+  type ThinkingDisplay,
 } from "@gateway/protocol";
 import {
   applyBodyTransforms,
+  assertSafeFieldPath,
   mergeAdapterOverrides,
   renderEndpointUrl,
   resolveEndpointPath,
@@ -36,18 +38,63 @@ export function upstreamProtocolFor(
   clientOp: Operation,
   upstreamModel: string,
   isStream = false,
-  pathOverride?: string,
+  pathOverride?: AdapterOverrides["path_override"],
   extraQuery?: Record<string, string>,
+  protocolOverride?: Protocol,
 ): Protocol | null {
   if (!isConversationalOperation(clientOp)) return null;
+  if (protocolOverride) return protocolOverride;
   const dialect = resolved.config.base_dialect;
-  if (dialect === "anthropic_messages") return "messages";
-  if (dialect === "gemini") return "gemini";
-  if (dialect === "openai_chat" || dialect === "openai_responses") {
-    if (resolved.kind === "DECLARATIVE") {
-      const { endpoints } = resolved.config;
+  if (resolved.kind === "DECLARATIVE") {
+    const { config } = resolved;
+    const { endpoints } = config;
+    const endpoint = endpoints[clientOp] ?? endpoints.default;
+    function address(
+      operation: Operation,
+      streaming: boolean,
+      override?: AdapterOverrides["path_override"],
+      preserveSelectors = false,
+    ) {
+      const url = renderEndpointUrl({
+        baseUrl: "https://provider.invalid",
+        config,
+        operation,
+        upstreamModel,
+        isStream: streaming,
+        pathOverride: override,
+      });
+      for (const [key, value] of Object.entries(extraQuery ?? {})) {
+        if (!preserveSelectors || !url.searchParams.has(key)) url.searchParams.set(key, value);
+      }
+      url.searchParams.sort();
+      return url.pathname + url.search;
+    }
+    function matchesDeclaredAddress(actual: string, operation: Operation, streaming: boolean) {
+      try {
+        return actual === address(operation, streaming, undefined, true);
+      } catch {
+        return false;
+      }
+    }
+    function declaredProtocol(template: typeof endpoint, streaming: boolean) {
+      return streaming
+        ? (template?.stream_protocol ?? (template?.stream_path ? undefined : template?.protocol))
+        : template?.protocol;
+    }
+    const protocol = declaredProtocol(endpoint, isStream);
+    if (pathOverride !== undefined || Object.keys(extraQuery ?? {}).length) {
+      const actual = address(clientOp, isStream, pathOverride);
+      if (protocol && matchesDeclaredAddress(actual, clientOp, isStream)) return protocol;
+      for (const operation of ["chat", "responses", "messages", "gemini"] as const) {
+        for (const streaming of [isStream, !isStream]) {
+          const candidate = declaredProtocol(endpoints[operation], streaming);
+          if (candidate && matchesDeclaredAddress(actual, operation, streaming)) return candidate;
+        }
+      }
+    } else if (protocol) return protocol;
+    if (dialect === "openai_chat" || dialect === "openai_responses") {
       const path = endpointPathname(
-        resolveEndpointPath(endpoints[clientOp] ?? endpoints.default, {
+        resolveEndpointPath(endpoint, {
           operation: clientOp,
           upstreamModel,
           isStream,
@@ -55,42 +102,30 @@ export function upstreamProtocolFor(
         }),
       );
       if (path && /\/responses\/?$/.test(path)) return "responses";
-      if (path && /(?:\/chat\/completions|\/chatcompletion_v2)\/?$/.test(path)) return "chat";
+      if (path && /\/chat\/completions\/?$/.test(path)) return "chat";
       if (dialect === "openai_chat" && clientOp === "responses" && endpoints.responses) {
-        const chatEndpoint = endpoints.chat ?? endpoints.default;
-        if (chatEndpoint) {
-          const address = (operation: "chat" | "responses", streaming: boolean) => {
-            const url = renderEndpointUrl({
-              baseUrl: "https://provider.invalid",
-              config: resolved.config,
-              operation,
-              upstreamModel,
-              isStream: streaming,
-              ...(operation === "responses" && pathOverride !== undefined ? { pathOverride } : {}),
-              ...(extraQuery ? { extraQuery } : {}),
-            });
-            url.searchParams.sort();
-            return url.pathname + url.search;
-          };
-          const responses = address("responses", isStream);
-          for (const streaming of [false, true]) {
-            try {
-              if (responses === address("chat", streaming)) return "chat";
-            } catch {
-              continue;
-            }
-          }
+        if (endpoints.chat ?? endpoints.default) {
+          const responses = address(clientOp, isStream, pathOverride);
+          if (
+            matchesDeclaredAddress(responses, "chat", false) ||
+            matchesDeclaredAddress(responses, "chat", true)
+          )
+            return "chat";
         }
         return "responses";
       }
     }
-    return dialect === "openai_responses" ? "responses" : "chat";
   }
+  if (dialect === "anthropic_messages") return "messages";
+  if (dialect === "gemini") return "gemini";
+  if (dialect === "openai_chat") return "chat";
+  if (dialect === "openai_responses") return "responses";
   return null;
 }
 
 export type MergedProviderOverrides = ReturnType<typeof mergeAdapterOverrides> & {
   modelProfile?: ProviderModelProfile;
+  chatReasoningPath?: readonly string[];
 };
 
 export function mergeOverridesForResolved(
@@ -118,9 +153,12 @@ export function mergeOverridesForResolved(
     base,
     channelConfig,
     routeOverrides,
+    resolved.kind === "DECLARATIVE",
   );
   const modelProfile = resolveModelProfile(resolved, upstreamModel, channelConfig, routeOverrides);
   if (modelProfile !== undefined) merged.modelProfile = modelProfile;
+  if (base.reasoning_field !== undefined)
+    merged.chatReasoningPath = assertSafeFieldPath(base.reasoning_field);
   return merged;
 }
 
@@ -160,7 +198,12 @@ export function validateProviderPayload(
     const maximum = generation.maxOutputTokens ?? generation.max_output_tokens;
     const budget = thinking?.thinkingBudget;
     if (profile?.reasoning)
-      validateGeminiReasoning(thinking?.thinkingLevel, budget, profile.reasoning);
+      validateGeminiReasoning(
+        thinking?.thinkingLevel,
+        budget,
+        thinking?.includeThoughts,
+        profile.reasoning,
+      );
     if (
       typeof maximum === "number" &&
       typeof budget === "number" &&
@@ -200,6 +243,7 @@ function rejectGeminiField(field: string): never {
 function validateGeminiReasoning(
   level: string | undefined,
   budget: number | undefined,
+  includeThoughts: boolean | undefined,
   profile: ReasoningProfile,
 ): void {
   if (
@@ -225,7 +269,10 @@ function validateGeminiReasoning(
       "Target model cannot accept the requested Gemini thinking parameters",
     );
   }
-  if (profile.kind === "unsupported" && (level !== undefined || budget !== undefined)) {
+  if (
+    (profile.kind === "unsupported" || profile.kind === "effort") &&
+    (level !== undefined || budget !== undefined || includeThoughts === true)
+  ) {
     throw new GatewayError(
       422,
       "unsupported_capability",
@@ -239,11 +286,12 @@ function validateWireEffort(
   protocol: Exclude<Protocol, "gemini">,
   profile: ReasoningProfile,
 ): void {
+  const reasoning = protocol === "responses" ? optionalObject(body.reasoning) : undefined;
   const effort =
     protocol === "chat"
       ? body.reasoning_effort
       : protocol === "responses"
-        ? optionalObject(body.reasoning).effort
+        ? reasoning?.effort
         : optionalObject(body.output_config).effort;
   const thinking = protocol === "messages" ? optionalObject(body.thinking) : undefined;
   const mode = thinking?.type;
@@ -254,6 +302,7 @@ function validateWireEffort(
     effort !== null &&
     (profile.kind === "unsupported" ||
       profile.kind === "budget" ||
+      profile.kind === "level" ||
       (protocol === "messages" && effort === "none") ||
       (values && (typeof effort !== "string" || !values.includes(effort))))
   ) {
@@ -272,8 +321,22 @@ function validateWireEffort(
     );
   }
   if (
+    protocol === "responses" &&
+    (profile.kind === "unsupported" || profile.kind === "level") &&
+    reasoning?.summary !== undefined &&
+    reasoning.summary !== null
+  ) {
+    throw new GatewayError(
+      422,
+      "unsupported_capability",
+      "Target model cannot accept the requested reasoning.summary",
+    );
+  }
+  if (
     mode === "disabled" &&
-    ((values && !values.includes("none")) || (profile.kind === "budget" && !profile.can_disable))
+    ((values && !values.includes("none")) ||
+      (profile.kind === "budget" && !profile.can_disable) ||
+      profile.kind === "level")
   ) {
     const alternative =
       profile.kind === "effort" && profile.adaptive ? " or use thinking.type=adaptive" : "";
@@ -284,7 +347,9 @@ function validateWireEffort(
     );
   }
   if (
-    (profile.kind === "unsupported" && (mode === "adaptive" || mode === "enabled")) ||
+    ((profile.kind === "unsupported" || profile.kind === "level") &&
+      (mode === "adaptive" || mode === "enabled")) ||
+    (profile.kind === "effort" && mode === "adaptive" && profile.adaptive === false) ||
     (profile.kind === "budget" &&
       (mode === "adaptive" ||
         (mode === "enabled" &&
@@ -358,10 +423,17 @@ export function prepareProviderPayload(options: {
   canMutateClientBody?: boolean;
   onFieldDropped?: (source: Protocol, target: Protocol, field: string) => void;
   onFieldRejected?: (source: Protocol, target: Protocol, field: string) => void;
-}): { payload: Record<string, unknown>; droppedFields: string[] } {
+}): {
+  payload: Record<string, unknown>;
+  droppedFields: string[];
+  eagerInputTools?: ReadonlySet<string>;
+  thinkingDisplay?: ThinkingDisplay;
+} {
   const { resolved, merged, operation, upstreamProtocol, upstreamModel, clientBody, isStream } =
     options;
   const droppedFields: string[] = [];
+  let eagerInputTools: Set<string> | undefined;
+  let thinkingDisplay: ThinkingDisplay | undefined;
   let payload: Record<string, unknown>;
   const clientWire = usesClientRequestInput(resolved);
   if (!clientWire && isConversationalOperation(operation) && upstreamProtocol) {
@@ -383,9 +455,40 @@ export function prepareProviderPayload(options: {
       const normalized = decodeRequest(clientBody, operation, conversion);
       normalized.stream = isStream;
       payload = encodeRequest(normalized, upstreamProtocol, upstreamModel, conversion);
+      thinkingDisplay = normalized.thinkingDisplay;
+      if (isStream && operation === "messages" && upstreamProtocol === "responses") {
+        for (const tool of normalized.tools) {
+          if (tool.eagerInputStreaming) (eagerInputTools ??= new Set()).add(tool.name);
+        }
+      }
     }
   } else {
     payload = options.canMutateClientBody ? clientBody : copyExact(clientBody, { ...clientBody });
+    if (
+      clientWire &&
+      isConversationalOperation(operation) &&
+      upstreamProtocol &&
+      operation !== upstreamProtocol
+    ) {
+      if (operation === "messages") {
+        const display = optionalObject(clientBody.thinking).display;
+        if (display === "summarized" || display === "omitted") thinkingDisplay = display;
+        if (isStream && upstreamProtocol === "responses" && Array.isArray(clientBody.tools)) {
+          for (const rawTool of clientBody.tools) {
+            const tool = optionalObject(rawTool);
+            if (tool.eager_input_streaming === true && typeof tool.name === "string" && tool.name) {
+              (eagerInputTools ??= new Set()).add(tool.name);
+            }
+          }
+        }
+      } else if (operation === "gemini") {
+        const gen = optionalObject(clientBody.generationConfig ?? clientBody.generation_config);
+        const tc = optionalObject(gen.thinkingConfig ?? gen.thinking_config);
+        if (tc.includeThoughts === false || tc.include_thoughts === false) {
+          thinkingDisplay = "omitted";
+        }
+      }
+    }
   }
 
   const hasTransforms = merged.request_transforms.length > 0;
@@ -432,7 +535,12 @@ export function prepareProviderPayload(options: {
   if (!clientWire && options.outputBound !== undefined && operation === "completions") {
     capCompletionOutput(payload, options.outputBound);
   }
-  return { payload, droppedFields };
+  return {
+    payload,
+    droppedFields,
+    ...(eagerInputTools && { eagerInputTools }),
+    ...(thinkingDisplay && { thinkingDisplay }),
+  };
 }
 
 export function prepareWasmProviderPayload(

@@ -3,6 +3,7 @@ import { requestCharacters } from "../characters.ts";
 import { expect, test } from "bun:test";
 import { calculateCompiledCostAtoms, compilePricing } from "@gateway/kernel";
 import {
+  extractStreamUsage,
   extractUsage,
   parseClientJson,
   parseProviderJson,
@@ -22,12 +23,18 @@ test.each([
   );
 });
 
-test("oversized raw upstream integer usage retains its 502 numeric limit error", () => {
-  const body = parseProviderJson(`{"usage":{"input_tokens":${"1".repeat(201)}}}`);
-  expect(() => extractUsage(body, "openai")).toThrow(
-    expect.objectContaining({ status: 502, code: "numeric_limit" }),
-  );
-});
+test.each(["input_tokens", "output_tokens"] as const)(
+  "oversized raw upstream integer %s retains its 502 numeric limit error",
+  (field) => {
+    const read = (literal: string) =>
+      extractUsage(parseProviderJson(`{"usage":{"${field}":${literal}}}`), "openai");
+    expect(read("1" + "0".repeat(37))).toEqual({ [field]: "1" + "0".repeat(37) });
+    for (const length of [201, 202, 250])
+      expect(() => read("1".repeat(length))).toThrow(
+        expect.objectContaining({ status: 502, code: "numeric_limit" }),
+      );
+  },
+);
 
 test("exact upstream fractional seconds retain milliseconds without rounding", () => {
   expect(extractUsage({ usage: { audio_seconds: "0.125" } }, "openai")).toEqual({
@@ -90,7 +97,7 @@ test("new aggregate cache snapshots cannot reuse stale TTL quantities or invent 
       {
         usage: { cache_creation: { ephemeral_5m_input_tokens: 12, ephemeral_1h_input_tokens: 3 } },
       },
-      "bedrock",
+      "anthropic",
     ),
   ).toEqual({ cache_write_tokens: "15", cache_write_5m_tokens: "12", cache_write_1h_tokens: "3" });
 });
@@ -301,7 +308,7 @@ test("Gemini tool-use prompt tokens are billed as input instead of being dropped
   expect(
     extractUsage(
       { usageMetadata: { toolUsePromptTokenCount: 6, candidatesTokenCount: 3 } },
-      "vertex",
+      "gemini",
     ),
   ).toEqual({ output_tokens: "3" });
   const opening = extractUsage({ usageMetadata: { promptTokenCount: 10 } }, "gemini");
@@ -515,7 +522,7 @@ test("Anthropic message_start zero/placeholder output and message_delta usage me
   });
 
   expect(
-    extractUsage(
+    extractStreamUsage(
       {
         response: {
           usage: {
@@ -526,8 +533,9 @@ test("Anthropic message_start zero/placeholder output and message_delta usage me
           },
         },
       },
+      "responses",
       "openai",
-    ),
+    ).usage,
   ).toEqual({
     input_tokens: "60",
     cached_input_tokens: "40",
@@ -535,34 +543,38 @@ test("Anthropic message_start zero/placeholder output and message_delta usage me
     reasoning_tokens: "12",
   });
 
-  expect(() =>
-    extractUsage(
-      {
-        response: {
-          usage: {
-            input_tokens: 100,
-            input_tokens_details: { cached_tokens: 101 },
-            output_tokens: 10,
+  expect(
+    () =>
+      extractStreamUsage(
+        {
+          response: {
+            usage: {
+              input_tokens: 100,
+              input_tokens_details: { cached_tokens: 101 },
+              output_tokens: 10,
+            },
           },
         },
-      },
-      "openai",
-    ),
+        "responses",
+        "openai",
+      ).usage,
   ).toThrow("Provider cached usage exceeds total input");
 
-  expect(() =>
-    extractUsage(
-      {
-        response: {
-          usage: {
-            input_tokens: 100,
-            output_tokens: 10,
-            output_tokens_details: { reasoning_tokens: 11 },
+  expect(
+    () =>
+      extractStreamUsage(
+        {
+          response: {
+            usage: {
+              input_tokens: 100,
+              output_tokens: 10,
+              output_tokens_details: { reasoning_tokens: 11 },
+            },
           },
         },
-      },
-      "openai",
-    ),
+        "responses",
+        "openai",
+      ).usage,
   ).toThrow("Reasoning usage exceeds total output");
 
   expect(() =>
@@ -576,6 +588,8 @@ test("Anthropic message_start zero/placeholder output and message_delta usage me
         },
       },
       "openai",
+      undefined,
+      partitionFields,
     ),
   ).toThrow("Provider cache partition does not equal prompt usage");
 });
@@ -708,6 +722,27 @@ test("symptom: hosted tool counts are extracted from OpenAI Responses output[] a
   ).toThrow("Provider code execution usage aliases disagree");
 });
 
+test("symptom: an OpenAI-compatible response applies undeclared DeepSeek cache fields", () => {
+  expect(
+    extractUsage(
+      {
+        usage: {
+          prompt_tokens: 100,
+          completion_tokens: 5,
+          prompt_cache_hit_tokens: 40,
+          prompt_cache_miss_tokens: 50,
+        },
+      },
+      "openai",
+    ),
+  ).toEqual({ input_tokens: "100", output_tokens: "5" });
+});
+
+const partitionFields = {
+  hit_field: "prompt_cache_hit_tokens",
+  miss_field: "prompt_cache_miss_tokens",
+};
+
 test("property: DeepSeek cache partition evidence agrees across every ordering of split frames", () => {
   for (const [miss, valid] of [
     [60, true],
@@ -728,7 +763,8 @@ test("property: DeepSeek cache partition evidence agrees across every ordering o
     ]) {
       const run = () => {
         let usage: ReturnType<typeof extractUsage>;
-        for (const i of order) usage = extractUsage({ usage: fields[i] }, "openai", usage) ?? usage;
+        for (const i of order)
+          usage = extractUsage({ usage: fields[i] }, "openai", usage, partitionFields) ?? usage;
         return usage;
       };
       if (valid) expect(run()).toEqual({ input_tokens: "60", cached_input_tokens: "40" });

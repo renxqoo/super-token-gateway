@@ -4,6 +4,8 @@ import {
   encodeGeminiStreamTool,
   encodeMessagesStreamDelta,
   encodeMessagesStreamTool,
+  encodeMessagesToolStart,
+  encodeMessagesToolArguments,
   type StreamDelta,
   type StreamTool,
 } from "./stream-encode.ts";
@@ -17,7 +19,10 @@ export class OrderedStreamOutput {
   private messageOpen: number | undefined;
   bufferedBytes = 0;
 
-  constructor(private readonly target: "messages" | "gemini") {}
+  constructor(
+    private readonly target: "messages" | "gemini",
+    private readonly eagerInputTools?: ReadonlySet<string>,
+  ) {}
 
   emit(
     delta: StreamDelta,
@@ -26,7 +31,11 @@ export class OrderedStreamOutput {
     toolComplete: boolean,
   ): Uint8Array[] {
     if (delta.type === "tool") {
-      if (!firstToolDelta) return [];
+      if (!firstToolDelta) {
+        return this.messageOpen === delta.index && delta.text
+          ? [encodeMessagesToolArguments(delta.index, delta.text)]
+          : [];
+      }
       if (!toolComplete) this.incompleteTools.add(delta.index);
     }
     if (this.incompleteTools.size === 0) return this.render(delta, tools);
@@ -41,6 +50,8 @@ export class OrderedStreamOutput {
       previous.delta.text += delta.text;
       previous.bytes += bytes;
     } else this.incoming.push({ delta, bytes });
+    if (delta.type === "tool" && this.incoming.length === 1 && this.eagerInputTools?.size)
+      return this.flush(tools).chunks;
     return [];
   }
 
@@ -63,8 +74,20 @@ export class OrderedStreamOutput {
     let consumed = 0;
     for (const entry of this.incoming) {
       const { delta, bytes } = entry;
-      if (delta.type === "tool" && this.incompleteTools.has(delta.index)) break;
-      chunks.push(...this.render(delta, tools));
+      const tool = delta.type === "tool" ? tools?.get(delta.index) : undefined;
+      if (tool && this.target === "messages" && this.eagerInputTools?.has(tool.name)) {
+        if (this.messageOpen !== delta.index) {
+          this.closeMessageBlock(chunks);
+          chunks.push(encodeMessagesToolStart(delta.index, tool));
+          if (tool.args) chunks.push(encodeMessagesToolArguments(delta.index, tool.args));
+          this.messageOpen = delta.index;
+        }
+        if (this.incompleteTools.has(delta.index)) break;
+        this.closeMessageBlock(chunks);
+      } else {
+        if (delta.type === "tool" && this.incompleteTools.has(delta.index)) break;
+        chunks.push(...this.render(delta, tools));
+      }
       hasText ||= delta.type === "text" && delta.text.length > 0;
       this.bufferedBytes -= bytes;
       consumed++;

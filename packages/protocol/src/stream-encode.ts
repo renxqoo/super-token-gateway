@@ -1,12 +1,12 @@
-import { providerObject } from "@gateway/contracts";
+import { GatewayError, providerObject } from "@gateway/contracts";
 import { encodeSSE } from "./sse.ts";
 import { parseProviderJson, trackExactChild } from "./json.ts";
 import { encodeResponse, publicUsage, type Completion } from "./response.ts";
 import type { Protocol, Usage } from "@gateway/kernel";
-import type { Part } from "./request.ts";
+import { offsetCitation, type UrlCitation } from "./response-citations.ts";
 
 export interface StreamDelta {
-  type: "text" | "reasoning" | "tool";
+  type: "text" | "reasoning" | "tool" | "refusal";
   index: number;
   text: string;
   id?: string;
@@ -15,10 +15,10 @@ export interface StreamDelta {
 
 export type StreamTool = { id: string; name: string; args: string };
 
-interface StreamEncodeState {
-  id: string;
+type StreamIdentity = { id: string; model: string; created: number; includeChatUsage: boolean };
+
+interface StreamEncodeState extends StreamIdentity {
   target: Protocol;
-  model: string;
   finish: Completion["finish"];
   usage: Usage | undefined;
   nextEvent: (type: string, body: Record<string, unknown>) => Uint8Array;
@@ -27,18 +27,12 @@ interface StreamEncodeState {
   tools?: Map<number, StreamTool> | undefined;
   textBlocks?: Map<number, string> | undefined;
   reasoningBlocks?: Map<number, string> | undefined;
+  refusalBlocks?: Map<number, string> | undefined;
+  responseCitations?: readonly UrlCitation[] | undefined;
 }
 
 export function encodeStreamStart(state: StreamEncodeState): Uint8Array[] {
-  if (state.target === "chat")
-    return [
-      encodeSSE({
-        id: state.id,
-        object: "chat.completion.chunk",
-        model: state.model,
-        choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }],
-      }),
-    ];
+  if (state.target === "chat") return [encodeChatStreamChunk(state, { role: "assistant" })];
   if (state.target === "messages")
     return [
       encodeSSE(
@@ -63,6 +57,7 @@ export function encodeStreamStart(state: StreamEncodeState): Uint8Array[] {
         response: {
           id: state.id,
           object: "response",
+          created_at: state.created,
           model: state.model,
           status: "in_progress",
           output: [],
@@ -72,36 +67,122 @@ export function encodeStreamStart(state: StreamEncodeState): Uint8Array[] {
   return [];
 }
 
-export function encodeChatStreamDelta(
-  delta: StreamDelta,
-  id: string,
-  model: string,
-  first: boolean,
-  toolId: string | undefined,
+export function encodeChatStreamChunk(
+  { id, model, created, includeChatUsage }: StreamIdentity,
+  delta: Record<string, unknown>,
+  finish: Completion["finish"] | null = null,
 ): Uint8Array {
-  const change =
-    delta.type === "text"
-      ? { content: delta.text }
-      : delta.type === "reasoning"
-        ? { reasoning_content: delta.text }
-        : {
-            tool_calls: [
-              {
-                index: delta.index,
-                ...(first ? { id: toolId, type: "function" } : {}),
-                function: {
-                  ...(delta.name ? { name: delta.name } : {}),
-                  arguments: delta.text,
-                },
-              },
-            ],
-          };
   return encodeSSE({
     id,
     object: "chat.completion.chunk",
     model,
-    choices: [{ index: 0, delta: change, finish_reason: null }],
+    created,
+    choices: [{ index: 0, delta, finish_reason: finish }],
+    ...(includeChatUsage ? { usage: null } : {}),
   });
+}
+
+export function encodeChatStreamDelta(
+  identity: StreamIdentity,
+  delta: StreamDelta,
+  first: boolean,
+  toolId: string | undefined,
+): Uint8Array {
+  switch (delta.type) {
+    case "text":
+      return encodeChatStreamChunk(identity, { content: delta.text });
+    case "reasoning":
+      return encodeChatStreamChunk(identity, { reasoning_content: delta.text });
+    case "refusal":
+      return encodeChatStreamChunk(identity, { refusal: delta.text });
+    case "tool":
+      return encodeChatStreamChunk(identity, {
+        tool_calls: [
+          {
+            index: delta.index,
+            ...(first ? { id: toolId, type: "function" } : {}),
+            function: {
+              ...(delta.name ? { name: delta.name } : {}),
+              arguments: delta.text,
+            },
+          },
+        ],
+      });
+  }
+}
+
+export function encodeResponsesStreamDelta(
+  delta: StreamDelta,
+  first: boolean,
+  tool: StreamTool | undefined,
+  nextEvent: StreamEncodeState["nextEvent"],
+): Uint8Array[] {
+  const chunks: Uint8Array[] = [];
+  const messagePart = delta.type === "text" || delta.type === "refusal";
+  if (first) {
+    chunks.push(
+      nextEvent("response.output_item.added", {
+        output_index: delta.index,
+        item: messagePart
+          ? {
+              id: `msg_${delta.index}`,
+              type: "message",
+              role: "assistant",
+              content: [],
+              status: "in_progress",
+            }
+          : delta.type === "reasoning"
+            ? {
+                id: `rs_${delta.index}`,
+                type: "reasoning",
+                summary: [],
+                status: "in_progress",
+              }
+            : {
+                id: `fc_${delta.index}`,
+                type: "function_call",
+                call_id: tool?.id,
+                name: tool?.name,
+                arguments: "",
+                status: "in_progress",
+              },
+      }),
+    );
+    if (messagePart)
+      chunks.push(
+        nextEvent("response.content_part.added", {
+          output_index: delta.index,
+          item_id: `msg_${delta.index}`,
+          content_index: 0,
+          part:
+            delta.type === "refusal"
+              ? { type: "refusal", refusal: "" }
+              : { type: "output_text", text: "", annotations: [] },
+        }),
+      );
+  }
+  chunks.push(
+    nextEvent(
+      delta.type === "text"
+        ? "response.output_text.delta"
+        : delta.type === "refusal"
+          ? "response.refusal.delta"
+          : delta.type === "reasoning"
+            ? "response.reasoning_summary_text.delta"
+            : "response.function_call_arguments.delta",
+      {
+        output_index: delta.index,
+        item_id: `${messagePart ? "msg" : delta.type === "reasoning" ? "rs" : "fc"}_${delta.index}`,
+        ...(messagePart
+          ? { content_index: 0 }
+          : delta.type === "reasoning"
+            ? { summary_index: 0 }
+            : {}),
+        delta: delta.text,
+      },
+    ),
+  );
+  return chunks;
 }
 
 export function encodeGeminiStreamDelta(delta: StreamDelta): Uint8Array {
@@ -140,26 +221,30 @@ export function encodeMessagesStreamDelta(delta: StreamDelta, first: boolean): U
   return chunks;
 }
 
+export function encodeMessagesToolStart(index: number, tool: StreamTool): Uint8Array {
+  return encodeSSE(
+    {
+      type: "content_block_start",
+      index,
+      content_block: { type: "tool_use", id: tool.id, name: tool.name, input: {} },
+    },
+    "content_block_start",
+  );
+}
+
+export function encodeMessagesToolArguments(index: number, args: string): Uint8Array {
+  return encodeSSE(
+    { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: args } },
+    "content_block_delta",
+  );
+}
+
 export function encodeMessagesStreamTool(index: number, tool: StreamTool): Uint8Array[] {
   const rawArgs = tool.args.trim() ? tool.args : "{}";
   providerObject(parseProviderJson(rawArgs));
   return [
-    encodeSSE(
-      {
-        type: "content_block_start",
-        index,
-        content_block: { type: "tool_use", id: tool.id, name: tool.name, input: {} },
-      },
-      "content_block_start",
-    ),
-    encodeSSE(
-      {
-        type: "content_block_delta",
-        index,
-        delta: { type: "input_json_delta", partial_json: rawArgs },
-      },
-      "content_block_delta",
-    ),
+    encodeMessagesToolStart(index, tool),
+    encodeMessagesToolArguments(index, rawArgs),
     encodeSSE({ type: "content_block_stop", index }, "content_block_stop"),
   ];
 }
@@ -187,20 +272,14 @@ export function encodeGeminiStreamTool(tool: StreamTool): Uint8Array {
 export function encodeStreamComplete(state: StreamEncodeState): Uint8Array[] {
   const chunks: Uint8Array[] = [];
   if (state.target === "chat") {
-    chunks.push(
-      encodeSSE({
-        id: state.id,
-        object: "chat.completion.chunk",
-        model: state.model,
-        choices: [{ index: 0, delta: {}, finish_reason: state.finish }],
-      }),
-    );
-    if (state.usage)
+    chunks.push(encodeChatStreamChunk(state, {}, state.finish));
+    if (state.usage && state.includeChatUsage)
       chunks.push(
         encodeSSE({
           id: state.id,
           object: "chat.completion.chunk",
           model: state.model,
+          created: state.created,
           choices: [],
           usage: publicUsage(state.usage, "chat"),
         }),
@@ -229,7 +308,7 @@ export function encodeStreamComplete(state: StreamEncodeState): Uint8Array[] {
     );
     chunks.push(encodeSSE({ type: "message_stop" }, "message_stop"));
   } else if (state.target === "responses") {
-    const parts: Part[] = [];
+    const parts: Completion["parts"] = [];
     const sortedBlocks = state.openBlocks ? [...state.openBlocks].sort((a, b) => a - b) : [];
     for (const index of sortedBlocks) {
       const tool = state.tools?.get(index);
@@ -278,30 +357,46 @@ export function encodeStreamComplete(state: StreamEncodeState): Uint8Array[] {
           }),
         );
       } else {
-        const value = state.textBlocks?.get(index) ?? "";
-        parts.push({ type: "text", text: value });
-        chunks.push(
-          state.nextEvent("response.output_text.done", {
-            output_index: index,
-            item_id: `msg_${index}`,
-            content_index: 0,
-            text: value,
-          }),
-        );
-        chunks.push(
-          state.nextEvent("response.content_part.done", {
-            output_index: index,
-            item_id: `msg_${index}`,
-            content_index: 0,
-            part: { type: "output_text", text: value, annotations: [] },
-          }),
-        );
+        const locator = { output_index: index, item_id: `msg_${index}`, content_index: 0 };
+        const refusal = state.refusalBlocks?.get(index);
+        let part: Record<string, unknown>;
+        if (refusal !== undefined) {
+          parts.push({ type: "refusal", text: refusal });
+          part = { type: "refusal", refusal };
+          chunks.push(state.nextEvent("response.refusal.done", { ...locator, refusal }));
+        } else {
+          const value = state.textBlocks?.get(index) ?? "";
+          const annotations = [];
+          if (state.responseCitations?.length) {
+            let length = 0;
+            for (const _ of value) length++;
+            for (const citation of state.responseCitations)
+              annotations.push(offsetCitation(citation, 0, length));
+          }
+          parts.push({ type: "text", text: value, ...(annotations.length ? { annotations } : {}) });
+          part = { type: "output_text", text: value, annotations };
+          annotations.forEach((annotation, annotation_index) =>
+            chunks.push(
+              state.nextEvent("response.output_text.annotation.added", {
+                ...locator,
+                annotation_index,
+                annotation,
+              }),
+            ),
+          );
+          chunks.push(state.nextEvent("response.output_text.done", { ...locator, text: value }));
+        }
+        chunks.push(state.nextEvent("response.content_part.done", { ...locator, part }));
       }
     }
+    if (state.responseCitations?.length && !state.textBlocks?.size)
+      throw new GatewayError(502, "invalid_upstream", "Chat citations require output text");
+
     const response = encodeResponse(
       { id: state.id, parts, finish: state.finish, usage: state.usage },
       "responses",
       state.model,
+      state.created,
     );
     const output = Array.isArray(response.output) ? response.output : [];
     for (let i = 0; i < output.length; i++)

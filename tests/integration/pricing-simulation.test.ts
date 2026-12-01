@@ -117,17 +117,47 @@ test("symptom: character-only simulation cannot quote a character price beside a
         },
       },
     });
-    const quote = await internalCall(runtime.internalApp, "POST", "/internal/v1/pricing/simulate", {
-      model: fixture.model,
-      operation: "speech",
-      currency: "USD",
-      input_characters: "8",
-    });
-    expect(quote.status).toBe(200);
-    expect(quote.data.customer_breakdown).toMatchObject({ total_atoms: "24" });
-    expect(quote.data.customer_reservation).toMatchObject({ amount_atoms: "24" });
-    expect(quote.data.supplier_breakdown).toBeUndefined();
-    expect(quote.data.margin).toBeUndefined();
+    for (const [input, count] of [
+      ["A", 1],
+      ["abcdefgh", 8],
+      ["界😀a", 3],
+    ] as const) {
+      const amount = String(count * 3);
+      const quote = await internalCall(
+        runtime.internalApp,
+        "POST",
+        "/internal/v1/pricing/simulate",
+        {
+          model: fixture.model,
+          operation: "speech",
+          currency: "USD",
+          input_characters: String(count),
+        },
+      );
+      expect(quote.status).toBe(200);
+      expect(quote.data.customer_breakdown).toMatchObject({ total_atoms: amount });
+      expect(quote.data.customer_reservation).toMatchObject({ amount_atoms: amount });
+      expect(quote.data.supplier_breakdown).toBeUndefined();
+      expect(quote.data.margin).toBeUndefined();
+      upstream.set({
+        streamFrames:
+          'data: {"type":"speech.audio.delta","audio":"YWJj"}\n\ndata: {"usage":{"audio_seconds":2}}\n\nevent: speech.audio.done\ndata: {"type":"speech.audio.done"}\n\n',
+      });
+      const response = await fixture.speech(input);
+      expect(response.status).toBe(200);
+      const wire = await response.text();
+      expect(wire).toContain("speech.audio.done");
+      const billing = await internalCall(
+        runtime.internalApp,
+        "GET",
+        "/internal/v1/requests/" + response.headers.get("x-request-id"),
+      );
+      expect(billing.status).toBe(200);
+      expect(billing.data).toMatchObject({
+        hold: { state: "SETTLED" },
+        charge: { customerAtoms: amount, supplierCostAtoms: "8" },
+      });
+    }
     const incomplete = await internalCall(
       runtime.internalApp,
       "POST",

@@ -4,7 +4,7 @@ import { createKey, SmartRouter, VertexTokens } from "@gateway/runtime";
 import { getBuiltinProvider } from "@gateway/plugin-engine";
 import type { ProxyDependencies } from "../inference/types.ts";
 import { handleInferenceRequest } from "../proxy.ts";
-import { tryPrepareUpstreamRequestSync } from "../upstream.ts";
+import { planDeclarativeRequest } from "../upstream.ts";
 import {
   makeBillingAccount,
   makeSnapshot,
@@ -13,7 +13,7 @@ import {
   makeFakeDeps,
 } from "./proxy-fixture.ts";
 
-test("symptom: tryPrepareUpstreamRequestSync never marks unsafe bearer secrets headersValidated and preserves content-type", () => {
+test("symptom: planDeclarativeRequest never marks unsafe bearer secrets headersValidated and preserves content-type", () => {
   const proj = makeBillingAccount("11111111-1111-4111-8111-111111111111", 10);
   const snap = makeSnapshot(1, [proj], []);
   const preset = getBuiltinProvider("openai")!;
@@ -35,7 +35,6 @@ test("symptom: tryPrepareUpstreamRequestSync never marks unsafe bearer secrets h
     builtin: true,
   };
   snap.plugins.set(pluginId, pluginRecord);
-  snap.providerPluginsByName.set("openai", pluginRecord);
   const channel: ChannelRecord = {
     id: "33333333-3333-4333-8333-333333333333",
     account_id: "44444444-4444-4444-8444-444444444444",
@@ -70,7 +69,7 @@ test("symptom: tryPrepareUpstreamRequestSync never marks unsafe bearer secrets h
   const baseBody = { model: "gpt-4o", messages: [{ role: "user", content: "hi" }] };
   const vertexTokens = new VertexTokens();
 
-  const withExtra = tryPrepareUpstreamRequestSync({
+  const withExtra = planDeclarativeRequest({
     snapshot: snap,
     channel,
     route,
@@ -81,13 +80,14 @@ test("symptom: tryPrepareUpstreamRequestSync never marks unsafe bearer secrets h
     vertexTokens,
     wasmExecutor: null,
   });
-  expect(withExtra).not.toBeNull();
-  const extraHeaders = withExtra!.headers as Record<string, string>;
+  if (!withExtra || "authorize" in withExtra)
+    throw new Error("Expected immediately available headers");
+  const extraHeaders = withExtra.headers as Record<string, string>;
   expect(extraHeaders["content-type"]).toBe("application/json");
-  expect(withExtra!.headersValidated).toBe(false);
+  expect(withExtra.headersValidated).toBe(false);
 
   const cleanChannel: ChannelRecord = { ...channel, adapter_config: {} };
-  const crlfSecret = tryPrepareUpstreamRequestSync({
+  const crlfSecret = planDeclarativeRequest({
     snapshot: snap,
     channel: cleanChannel,
     route,
@@ -98,10 +98,11 @@ test("symptom: tryPrepareUpstreamRequestSync never marks unsafe bearer secrets h
     vertexTokens,
     wasmExecutor: null,
   });
-  expect(crlfSecret).not.toBeNull();
-  expect(crlfSecret!.headersValidated).toBe(false);
+  if (!crlfSecret || "authorize" in crlfSecret)
+    throw new Error("Expected immediately available headers");
+  expect(crlfSecret.headersValidated).toBe(false);
 
-  const unicodeSecret = tryPrepareUpstreamRequestSync({
+  const unicodeSecret = planDeclarativeRequest({
     snapshot: snap,
     channel: cleanChannel,
     route,
@@ -112,10 +113,11 @@ test("symptom: tryPrepareUpstreamRequestSync never marks unsafe bearer secrets h
     vertexTokens,
     wasmExecutor: null,
   });
-  expect(unicodeSecret).not.toBeNull();
-  expect(unicodeSecret!.headersValidated).toBe(false);
+  if (!unicodeSecret || "authorize" in unicodeSecret)
+    throw new Error("Expected immediately available headers");
+  expect(unicodeSecret.headersValidated).toBe(false);
 
-  const cleanSecret = tryPrepareUpstreamRequestSync({
+  const cleanSecret = planDeclarativeRequest({
     snapshot: snap,
     channel: cleanChannel,
     route,
@@ -126,8 +128,9 @@ test("symptom: tryPrepareUpstreamRequestSync never marks unsafe bearer secrets h
     vertexTokens,
     wasmExecutor: null,
   });
-  expect(cleanSecret).not.toBeNull();
-  expect(cleanSecret!.headersValidated).toBe(true);
+  if (!cleanSecret || "authorize" in cleanSecret)
+    throw new Error("Expected immediately available headers");
+  expect(cleanSecret.headersValidated).toBe(true);
 });
 
 test("failover skips newly-OPEN backup channels without redundant switchSupplierAttempt or upstream dispatch, and honors firstByteTimeoutMs and maxAmbiguousRetriesPerMinute", async () => {
@@ -153,7 +156,6 @@ test("failover skips newly-OPEN backup channels without redundant switchSupplier
     builtin: true,
   };
   snap.plugins.set(pluginId, pluginRecord);
-  snap.providerPluginsByName.set("openai", pluginRecord);
 
   const billingPrice = {
     id: "66666666-6666-4666-8666-666666666666",
@@ -412,7 +414,6 @@ test("proxy retries transient hold finalization failures and preserves upstream 
     builtin: true,
   };
   snap.plugins.set(pluginId, pluginRecord);
-  snap.providerPluginsByName.set("openai", pluginRecord);
   const billingPrice = {
     id: "66666666-6666-4666-8666-666666666699",
     side: "CUSTOMER" as const,
@@ -634,7 +635,6 @@ test("symptom: WASM adapt_response non-client logical errors expose unsanitized 
     enabled: true,
   };
   snap.plugins.set(pluginId, plugin);
-  snap.providerPluginsByName.set(plugin.name, plugin);
   const billingPrice = {
     id: "66666666-6666-4666-8666-666666666688",
     side: "CUSTOMER" as const,

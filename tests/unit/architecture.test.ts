@@ -72,7 +72,7 @@ test("apps keep strict responsibility boundaries and never reference legacy arti
   }
 });
 
-test("ledger schema baseline has checksummed single-owner manifest and matches disk SQL", async () => {
+test("ledger schema baseline has a checksummed single-owner manifest for every SQL and data migration", async () => {
   const root = "packages/ledger/src/";
   const manifest = (await Bun.file(`${root}migrations/manifest.json`).json()) as {
     migrations: { version: number; files: { path: string; checksum: string }[] }[];
@@ -86,8 +86,11 @@ test("ledger schema baseline has checksummed single-owner manifest and matches d
     ).text();
     expect(new Bun.CryptoHasher("sha256").update(source).digest("hex")).toBe(entry.checksum);
   }
-  const sqlFiles = await Array.fromAsync(new Bun.Glob("**/*.sql").scan(root));
-  expect(sqlFiles.map((p) => `./${p}`).sort()).toEqual([...reachable].sort());
+  const migrations = [
+    ...(await Array.fromAsync(new Bun.Glob("**/*.sql").scan(root))),
+    ...(await Array.fromAsync(new Bun.Glob("migrations/**/*.ts").scan(root))),
+  ];
+  expect(migrations.map((p) => `./${p}`).sort()).toEqual([...reachable].sort());
 });
 
 test("console-api schema baseline has checksummed single-owner manifest and matches disk SQL", async () => {

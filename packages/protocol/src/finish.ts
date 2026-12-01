@@ -1,5 +1,5 @@
 import { GatewayError, optionalObject } from "@gateway/contracts";
-import type { Protocol } from "@gateway/kernel";
+import type { Protocol, UsageDialect } from "@gateway/kernel";
 type Finish = "stop" | "length" | "tool_calls" | "content_filter";
 export function finishReason(protocol: Protocol, reason: unknown): Finish | undefined {
   if (reason === null || reason === undefined || reason === "") return undefined;
@@ -73,7 +73,11 @@ export function hasConversationCompletion(
   return body.type === "response.completed" || body.type === "response.incomplete";
 }
 
-export function isConversationTrailer(protocol: Protocol, body: Record<string, unknown>): boolean {
+export function isConversationTrailer(
+  protocol: Protocol,
+  body: Record<string, unknown>,
+  dialect?: UsageDialect,
+): boolean {
   if (protocol === "chat")
     return !body.error && (!Array.isArray(body.choices) || body.choices.length === 0);
   if (protocol === "messages")
@@ -85,7 +89,7 @@ export function isConversationTrailer(protocol: Protocol, body: Record<string, u
   return (
     protocol === "gemini" &&
     !body.error &&
-    Boolean(body.usageMetadata) &&
+    Boolean(dialect === "openai" || dialect === "anthropic" ? body.usage : body.usageMetadata) &&
     (!Array.isArray(body.candidates) ||
       !body.candidates.some((entry) => optionalObject(entry).content))
   );

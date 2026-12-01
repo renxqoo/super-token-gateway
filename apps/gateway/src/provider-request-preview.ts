@@ -10,6 +10,7 @@ import {
   renderEndpointUrl,
   resolveProviderPlugin,
   sanitizeProviderHeaders,
+  selectEndpointPath,
   type MatchedProviderError,
   type ResolvedProvider,
   type WasmRuntimeExecutor,
@@ -31,6 +32,7 @@ import {
   validateUsageObject,
 } from "@gateway/protocol";
 import { joinBase } from "./upstream-payload.ts";
+import { assertProviderDestination } from "./upstream.ts";
 import {
   inspectMeteredRequestSignals,
   resolveOutputBound,
@@ -52,8 +54,8 @@ function applyRedactedAuthPreview(auth: AuthSchemeConfig, url: URL, headers: Hea
       url.searchParams.set(auth.param_name, "<REDACTED>");
       return;
     case "azure_key":
-      if (!url.searchParams.has("api-version")) {
-        url.searchParams.set("api-version", auth.default_api_version ?? "2024-10-21");
+      if (auth.default_api_version !== undefined && !url.searchParams.has("api-version")) {
+        url.searchParams.set("api-version", auth.default_api_version);
       }
       headers.set("api-key", "<REDACTED>");
       return;
@@ -108,7 +110,7 @@ export async function previewProviderRequest(options: {
     headers?: Record<string, string> | undefined;
     body: Record<string, unknown>;
   };
-  snapshot: Pick<ConfigSnapshot, "plugins" | "providerPluginsByName">;
+  snapshot: Pick<ConfigSnapshot, "plugins">;
   wasmExecutor: WasmRuntimeExecutor | null;
   signingPublicKeyPem?: string;
 }): Promise<ProviderRequestPreview> {
@@ -137,6 +139,7 @@ export async function previewProviderRequest(options: {
     options.stream,
     merged.path_override,
     merged.query_params,
+    merged.upstream_protocol,
   );
   const operation = options.operation;
   const clientBody =
@@ -162,7 +165,7 @@ export async function previewProviderRequest(options: {
     headers.set(k, v);
   }
 
-  const { payload } = prepareProviderPayload({
+  const { payload, thinkingDisplay } = prepareProviderPayload({
     resolved,
     merged,
     operation: options.operation,
@@ -202,7 +205,10 @@ export async function previewProviderRequest(options: {
         headers: sanitizeProviderHeaders(merged.extra_headers),
       },
     });
-    url = joinBase(options.baseUrl, merged.path_override ?? wasmOut.path);
+    url = joinBase(
+      options.baseUrl,
+      selectEndpointPath(merged.path_override, options.stream) ?? wasmOut.path,
+    );
     for (const [k, v] of Object.entries(wasmOut.query ?? {})) {
       url.searchParams.set(k, v);
     }
@@ -222,13 +228,18 @@ export async function previewProviderRequest(options: {
     );
   }
 
+  assertProviderDestination(options.baseUrl, url);
   validateProviderPayload(
     finalBody,
     upstreamProtocol,
     merged.modelProfile,
     options.requestPolicy?.upstream,
   );
-  if (resolved.kind !== "WASM" || resolved.config.base_dialect !== "passthrough") {
+  if (
+    resolved.kind !== "WASM" ||
+    upstreamProtocol !== null ||
+    resolved.config.base_dialect !== "passthrough"
+  ) {
     const signals = inspectMeteredRequestSignals(clientBody, operation);
     validateMeteredRequest(finalBody, upstreamProtocol ?? options.operation, {
       ...(signals.serviceTier ? { requiredServiceTier: signals.serviceTier } : {}),
@@ -276,21 +287,55 @@ export async function previewProviderRequest(options: {
           body: mockResp.body,
         },
       });
-      const extractedUsage = wasmResp.usage
-        ? validateUsageObject(wasmResp.usage)
-        : resolved.config.usage_dialect !== "custom"
-          ? (extractUsage(mockResp.body, resolved.config.usage_dialect) ?? null)
-          : null;
-      result.decoded_response = {
-        status: wasmResp.status ?? mockResp.status,
-        retry_kind: wasmResp.retry_kind ?? null,
-        ...(wasmResp.error_message ? { error_message: wasmResp.error_message } : {}),
-        ...(wasmResp.retry_after_ms !== undefined
-          ? { retry_after_ms: wasmResp.retry_after_ms }
-          : {}),
-        body: wasmResp.body ?? mockResp.body,
-        extracted_usage: extractedUsage,
-      };
+      if (wasmResp.retry_kind) {
+        result.decoded_response = {
+          status: wasmResp.status ?? mockResp.status,
+          retry_kind: wasmResp.retry_kind,
+          ...(wasmResp.error_message ? { error_message: wasmResp.error_message } : {}),
+          ...(wasmResp.retry_after_ms !== undefined
+            ? { retry_after_ms: wasmResp.retry_after_ms }
+            : {}),
+          extracted_usage: null,
+        };
+      } else {
+        const extractedUsage = wasmResp.usage
+          ? validateUsageObject(wasmResp.usage)
+          : resolved.config.usage_dialect !== "custom"
+            ? (extractUsage(
+                mockResp.body,
+                resolved.config.usage_dialect,
+                undefined,
+                merged.usage_cache_partition,
+              ) ?? null)
+            : null;
+        let responseBody = wasmResp.body ?? mockResp.body;
+        if (
+          wasmResp.body === undefined &&
+          isConversationalOperation(options.operation) &&
+          upstreamProtocol &&
+          upstreamProtocol !== options.operation
+        ) {
+          const completion = decodeResponse(
+            mockResp.body,
+            upstreamProtocol,
+            resolved.config.usage_dialect,
+            extractedUsage,
+            merged.chatReasoningPath,
+            thinkingDisplay,
+          );
+          responseBody = encodeResponse(completion, options.operation, options.upstreamModel);
+        }
+        result.decoded_response = {
+          status: wasmResp.status ?? mockResp.status,
+          retry_kind: null,
+          ...(wasmResp.error_message ? { error_message: wasmResp.error_message } : {}),
+          ...(wasmResp.retry_after_ms !== undefined
+            ? { retry_after_ms: wasmResp.retry_after_ms }
+            : {}),
+          body: responseBody,
+          extracted_usage: extractedUsage,
+        };
+      }
     } else {
       const matched = evaluateErrorRules(mockResp.status, mockResp.body, merged.error_rules);
       if (matched) {
@@ -308,7 +353,12 @@ export async function previewProviderRequest(options: {
         const baseUsage =
           resolved.config.usage_dialect === "custom"
             ? undefined
-            : extractUsage(transformed, resolved.config.usage_dialect);
+            : extractUsage(
+                transformed,
+                resolved.config.usage_dialect,
+                undefined,
+                merged.usage_cache_partition,
+              );
         const usage = mergeUsageWithAliases(baseUsage, transformed, merged.usage_aliases) ?? null;
         let clientBodyOut = transformed;
         if (
@@ -321,6 +371,8 @@ export async function previewProviderRequest(options: {
             upstreamProtocol,
             resolved.config.usage_dialect,
             usage,
+            merged.chatReasoningPath,
+            thinkingDisplay,
           );
           clientBodyOut = encodeResponse(
             completion,

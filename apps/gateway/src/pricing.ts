@@ -29,7 +29,7 @@ import {
 import { resolvePinnedProviderPlugin } from "@gateway/plugin-engine";
 import { LruMap, type HydratedCandidate } from "./proxy-state.ts";
 import { MeteredRequestError, type MeteredRequestSignals } from "./request-metering.ts";
-import { upstreamProtocolFor } from "@gateway/plugin-engine";
+import { mergeOverridesForResolved, upstreamProtocolFor } from "@gateway/plugin-engine";
 
 export type EffectiveCustomerPrice = {
   price: PriceVersionRecord;
@@ -253,19 +253,21 @@ function routeExtractsHostedTool(
       resolved.config.hooks.includes("adapt_stream_event")
     );
   }
-  const aliases = [
-    ...(resolved.config.usage_aliases ?? []),
-    ...(channel.adapter_config.usage_aliases ?? []),
-    ...(route.adapter_overrides.usage_aliases ?? []),
-  ];
-  if (aliases.some((alias) => alias.target === toolDim)) return true;
+  const overrides = mergeOverridesForResolved(
+    resolved,
+    route.upstream_model,
+    channel.adapter_config,
+    route.adapter_overrides,
+  );
+  if (overrides.usage_aliases.some((alias) => alias.target === toolDim)) return true;
   const upstreamProto = upstreamProtocolFor(
     resolved,
     operation,
     route.upstream_model,
     isStream,
-    route.adapter_overrides.path_override ?? channel.adapter_config.path_override,
-    { ...channel.adapter_config.query_params, ...route.adapter_overrides.query_params },
+    overrides.path_override,
+    overrides.query_params,
+    overrides.upstream_protocol,
   );
   const usageDialect = resolved.config.usage_dialect;
   if (upstreamProto === "responses" && usageDialect === "openai") return true;

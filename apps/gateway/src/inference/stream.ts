@@ -1,6 +1,6 @@
 import { enableStreamTokenizer } from "./stream-tokenizer.ts";
 import { isConversationalOperation } from "@gateway/plugin-engine";
-import { GatewayError } from "@gateway/contracts";
+import { GatewayError, optionalObject } from "@gateway/contracts";
 import type { Protocol } from "@gateway/kernel";
 import { formatProtocolSseError, SSEParser, StreamTranslator } from "@gateway/protocol";
 import type { SSEEvent } from "@gateway/protocol";
@@ -27,7 +27,7 @@ async function respondToFastBufferedSse(
   takeProbe: () => symbol | undefined,
 ): Promise<Response> {
   const {
-    request: { c, deps, requestId, operation, model },
+    request: { c, deps, requestId, operation, model, clientBody },
     resources,
     telemetry,
     accounting,
@@ -87,6 +87,13 @@ async function respondToFastBufferedSse(
       operation as Protocol,
       prepared.usageDialect,
       model.name,
+      {
+        cachePartition: prepared.mergedOverrides.usage_cache_partition,
+        reasoningPath: prepared.mergedOverrides.chatReasoningPath,
+        eagerInputTools: prepared.eagerInputTools,
+        thinkingDisplay: prepared.thinkingDisplay,
+        includeChatUsage: optionalObject(clientBody.stream_options).include_usage === true,
+      },
     );
     if (cand.route.adapter_overrides?.tokenizer)
       enableStreamTokenizer(context, translator.observedOutput);
@@ -136,12 +143,6 @@ async function respondToFastBufferedSse(
       translator,
       streamAliasUsage,
     );
-    const finalized = translator.finalize(combinedStreamUsage);
-    for (let j = 0; j < finalized.length; j++) {
-      const chunk = finalized[j]!;
-      terminalChunks.push(chunk);
-      terminalBytes += chunk.byteLength;
-    }
     const settledUsage = await resolveStreamUsage(
       context,
       { usage: combinedStreamUsage, finalOutputUsage },
@@ -170,6 +171,12 @@ async function respondToFastBufferedSse(
         ),
         { status: 200, headers },
       );
+    }
+    const finalized = translator.finalize(operation === "chat" ? usage : combinedStreamUsage);
+    for (let j = 0; j < finalized.length; j++) {
+      const chunk = finalized[j]!;
+      terminalChunks.push(chunk);
+      terminalBytes += chunk.byteLength;
     }
     if (pluginSignal.aborted) {
       await accounting.finalizeHold("unknown");
@@ -228,6 +235,37 @@ async function respondToFastBufferedSse(
     if (estimatedSettlement) telemetry.noteEstimatedUsage();
     streamProbeDone = true;
     observeAttemptSuccess(latencyMs);
+    if (pluginSignal.aborted) {
+      telemetry.emitAccessLog(503, "plugin_revoked");
+      return new Response(
+        buildErrorBody(
+          formatProtocolSseError(
+            operation,
+            503,
+            "plugin_revoked",
+            pluginSignal.reason.message,
+            requestId,
+          ),
+        ),
+        { status: 200, headers },
+      );
+    }
+    if (resources.serverInterrupted(true)) {
+      const quotaLost = resources.quotaLost(true);
+      telemetry.emitAccessLog(503, quotaLost ? "rate_limit_unavailable" : "stream_interrupted");
+      return new Response(
+        buildErrorBody(
+          formatProtocolSseError(
+            operation,
+            503,
+            quotaLost ? "rate_limit_unavailable" : "stream_interrupted",
+            quotaLost ? "Shared concurrency permit was revoked" : "Gateway interrupted the stream",
+            requestId,
+          ),
+        ),
+        { status: 200, headers },
+      );
+    }
     const totalBytes = nonTerminalBytes + terminalBytes;
     const totalChunks = nonTerminalChunks.length + terminalChunks.length;
     let body: Uint8Array;
@@ -266,7 +304,12 @@ async function respondToFastBufferedSse(
       if (!settled) {
         await accounting.finalizeHold("unknown");
       }
-      if (!abortedByClient && !pluginSignal.aborted && code !== "ledger_commit_failed") {
+      if (
+        !abortedByClient &&
+        !pluginSignal.aborted &&
+        !resources.serverInterrupted(true) &&
+        code !== "ledger_commit_failed"
+      ) {
         const details =
           code === "provider_stream_error" && translating
             ? (describeEventFailure?.(translating.data) ?? describeFailure?.())

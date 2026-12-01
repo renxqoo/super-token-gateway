@@ -1,3 +1,4 @@
+import { mapChatCitationTitle } from "./citation-moderation.ts";
 import { GatewayError, optionalObject } from "@gateway/contracts";
 import type { Operation, Protocol } from "@gateway/kernel";
 import { isConversationalOperation } from "@gateway/plugin-engine";
@@ -41,7 +42,7 @@ function messagesText(index: number, text: string): Uint8Array {
 function choiceFrame(body: ObjectValue, choice: ObjectValue, output: ObjectValue): Uint8Array {
   const part = copyExact(choice, { ...choice, ...output, finish_reason: null });
   const packet: ObjectValue = copyExact(body, { ...body, choices: [part] });
-  delete packet.usage;
+  if (packet.usage !== null) delete packet.usage;
   return encodeSSE(packet);
 }
 
@@ -174,22 +175,31 @@ export function createConversationModeration(
   openSession: () => Session,
   requestId: string,
   model: string,
+  reasoningPath?: readonly string[],
 ) {
   const lanes: Lane[] = [];
   const pending: Queued[] = [];
   const messageLanes = new Map<number, Lane>();
   const heldAudio: Uint8Array[] = [];
+  const heldChatAnnotations: Uint8Array[] = [];
   const citationAudit: FinalResult["audit"] = [];
   let session: Session | undefined;
   let citationSession: Session | undefined;
   let blockedCitation: FinalResult | undefined;
   let tailLane: Lane | undefined;
-  let chatField: "content" | "parts" | "refusal" | "transcript" | undefined;
+  let chatField:
+    "reasoning" | "custom_reasoning" | "content" | "parts" | "refusal" | "transcript" | undefined;
+  const customReasoningKey =
+    reasoningPath?.length === 1 && reasoningPath[0] !== "reasoning_content"
+      ? reasoningPath[0]
+      : undefined;
   let pendingBytes = 0;
   let sourceText = "";
   let sourceBytes = 0;
   let approvedText = "";
   let approvedBytes = 0;
+  let chatSourceContent = "";
+  let chatApprovedContent = "";
   let deliveredChars = 0;
   let heldTextBytes = 0;
   let highestMessageIndex = -1;
@@ -271,17 +281,20 @@ export function createConversationModeration(
     if (count > 0) pending.splice(0, count);
   }
 
-  async function reviewCitation(raw: unknown): Promise<unknown> {
+  async function reviewCitation(
+    raw: unknown,
+    field: "cited_text" | "title" = "cited_text",
+  ): Promise<unknown> {
     const citation = optionalObject(raw);
-    if (blockedCitation || typeof citation.cited_text !== "string" || !citation.cited_text)
-      return raw;
+    const text = citation[field];
+    if (blockedCitation || typeof text !== "string" || !text) return raw;
     citationSession = openSession();
-    const { emit } = await citationSession.push(citation.cited_text);
+    const { emit } = await citationSession.push(text);
     const result = await citationSession.finalize();
     citationSession = undefined;
     citationAudit.push(...result.audit);
     if (result.blocked) blockedCitation = result;
-    return copyExact(citation, { ...citation, cited_text: emit + result.emit });
+    return copyExact(citation, { ...citation, [field]: emit + result.emit });
   }
 
   function noticeFrames(): Uint8Array[] {
@@ -454,9 +467,38 @@ export function createConversationModeration(
       if (protocol === "chat") {
         const source = singleCandidate(body.choices);
         const choice = withoutChoiceSourceText(source);
-        const delta = optionalObject(choice.delta);
+        const originalDelta = optionalObject(choice.delta);
+        const { annotations, ...remainingDelta } = originalDelta;
+        const delta =
+          annotations === undefined ? originalDelta : copyExact(originalDelta, remainingDelta);
+        if (annotations !== undefined) {
+          choice.delta = delta;
+          if (Array.isArray(annotations) && annotations.length) {
+            const reviewed: unknown[] = [];
+            for (const raw of annotations) {
+              const annotation = optionalObject(raw);
+              const citation = optionalObject(annotation.url_citation);
+              if (annotation.type === "url_citation" && typeof citation.title === "string") {
+                const approved = optionalObject(await reviewCitation(citation, "title"));
+                if (blockedCitation) return { chars: 0, blocked: true, output: [] };
+                reviewed.push(mapChatCitationTitle(annotation, () => String(approved.title ?? "")));
+              } else reviewed.push(raw);
+            }
+            const annotationFrame = chatDelta(body, choice, { annotations: reviewed });
+            heldChatAnnotations.push(annotationFrame);
+            pendingBytes += annotationFrame.byteLength;
+            assertBudget();
+          }
+        }
         identity ??= typeof body.id === "string" ? body : undefined;
         const boundary = hasChatToolDelta(delta);
+        const usage = body.usage !== null && body.usage !== undefined;
+        const reasoning =
+          typeof delta.reasoning_content === "string" ? delta.reasoning_content : "";
+        const customReasoning =
+          customReasoningKey && typeof delta[customReasoningKey] === "string"
+            ? (delta[customReasoningKey] as string)
+            : "";
         const refusal = typeof delta.refusal === "string" ? delta.refusal : "";
         const audio = optionalObject(delta.audio);
         const transcript = typeof audio.transcript === "string" ? audio.transcript : "";
@@ -464,21 +506,33 @@ export function createConversationModeration(
         if (
           typeof delta.content !== "string" &&
           !Array.isArray(delta.content) &&
+          !reasoning &&
+          !customReasoning &&
           !refusal &&
           !transcript &&
           !sound
         ) {
           if (completion || terminal || boundary) closeTail();
-          publish(
-            source.logprobs || source.message
-              ? encodeSSE(copyExact(body, { ...body, choices: [choice] }))
-              : chunk,
-            undefined,
-            completion,
-          );
+          if (
+            annotations === undefined ||
+            Object.keys(delta).length ||
+            completion ||
+            terminal ||
+            usage
+          ) {
+            publish(
+              source.logprobs || source.message || annotations !== undefined
+                ? encodeSSE(copyExact(body, { ...body, choices: [choice] }))
+                : chunk,
+              undefined,
+              completion,
+            );
+          }
         } else {
           const remaining: ObjectValue = copyExact(delta, { ...delta });
           delete remaining.content;
+          if (reasoning) delete remaining.reasoning_content;
+          if (customReasoning && customReasoningKey) delete remaining[customReasoningKey];
           if (refusal) delete remaining.refusal;
           if (remaining.role !== undefined) {
             publish(chatDelta(body, choice, { role: remaining.role }), false);
@@ -494,8 +548,26 @@ export function createConversationModeration(
           const reviewField = async (field: typeof chatField, text: string, render: Render) => {
             if (text && chatField !== field) closeTail();
             if (text) chatField = field;
-            await review(text, render);
+            if (field === "content" || field === "parts") {
+              chatSourceContent += text;
+              await review(text, (approved) => {
+                chatApprovedContent += approved;
+                return render(approved);
+              });
+            } else await review(text, render);
           };
+          if (reasoning) {
+            await reviewField("reasoning", reasoning, (approved) =>
+              chatDelta(body, choice, { reasoning_content: approved }),
+            );
+            if (blocked) return result();
+          }
+          if (customReasoning && customReasoningKey) {
+            await reviewField("custom_reasoning", customReasoning, (approved) =>
+              chatDelta(body, choice, { [customReasoningKey]: approved }),
+            );
+            if (blocked) return result();
+          }
           if (typeof delta.content === "string") {
             await reviewField("content", delta.content, (approved) =>
               chatDelta(body, choice, { content: approved }),
@@ -526,7 +598,7 @@ export function createConversationModeration(
           );
           if (blocked) return result();
           if (completion || terminal || boundary) closeTail();
-          if (Object.keys(remaining).length || completion || body.usage !== undefined) {
+          if (Object.keys(remaining).length || completion || usage) {
             const residual = copyExact(choice, { ...choice, delta: remaining });
             publish(
               encodeSSE(copyExact(body, { ...body, choices: [residual] })),
@@ -621,6 +693,7 @@ export function createConversationModeration(
         ? (position: number) => position
         : textBoundaryMap(sourceText, approvedText);
       let audio = sourceText === approvedText ? heldAudio : [];
+      let annotations = heldChatAnnotations;
       for (const entry of pending) {
         if ("lane" in entry) {
           const text = readApproved(offset(entry.lane.end!));
@@ -629,7 +702,9 @@ export function createConversationModeration(
           if (entry.completion) {
             if (notice) result.push(...noticeFrames());
             notice = "";
+            if (chatSourceContent === chatApprovedContent) result.push(...annotations);
             result.push(...audio);
+            annotations = [];
             audio = [];
           }
           result.push(entry.chunk);

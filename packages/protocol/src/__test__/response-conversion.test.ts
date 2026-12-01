@@ -308,3 +308,82 @@ test("Gemini empty STOP completes cleanly while MALFORMED_FUNCTION_CALL rejects 
     ).toThrow(expect.objectContaining({ status: 502, code: "conversion_loss" }));
   }
 });
+test.each([["thought"], ["trace", "thought"], ["private", "v2", "trace", "thought"]])(
+  "property: only the declared Chat reasoning path supplies converted thought content (%j)",
+  (...segments) => {
+    const path = segments as string[];
+    function message(value: unknown) {
+      const nested = path.reduceRight<unknown>((field, key) => ({ [key]: field }), value);
+      return {
+        content: "answer",
+        reasoning_content: "other thought",
+        ...(nested as Record<string, unknown>),
+      };
+    }
+    const body = { choices: [{ message: message("plugin thought"), finish_reason: "stop" }] };
+    expect(decodeResponse(body, "chat", "openai", null, path).parts).toEqual([
+      { type: "reasoning", text: "plugin thought" },
+      { type: "text", text: "answer" },
+    ]);
+    for (const absent of [undefined, [...path, "missing"]]) {
+      expect(decodeResponse(body, "chat", "openai", null, absent).parts).toEqual([
+        { type: "text", text: "answer" },
+      ]);
+    }
+    for (const malformed of [42, true, ["thought"], { text: "thought" }]) {
+      const translator = new StreamTranslator("chat", "messages", "openai", "model", {
+        reasoningPath: path,
+      });
+      const data = JSON.stringify({
+        choices: [{ delta: message(malformed), finish_reason: null }],
+      });
+      expect(() => translator.consume({ event: "message", data, id: "", wire: "" })).toThrow(
+        expect.objectContaining({ status: 502, code: "conversion_loss" }),
+      );
+    }
+  },
+);
+
+test("symptom: Gemini frames discard final output reported in the configured OpenAI usage dialect", () => {
+  const translator = new StreamTranslator("gemini", "gemini", "openai", "fixture");
+  const frame = {
+    candidates: [
+      {
+        index: 0,
+        content: {
+          role: "model",
+          parts: [{ thought: true, text: "thinking" }, { text: "answer" }],
+        },
+        finishReason: "STOP",
+      },
+    ],
+    usage: { input_tokens: 12, output_tokens: 8, output_tokens_details: { reasoning_tokens: 5 } },
+  };
+  translator.consume({ event: "message", data: JSON.stringify(frame), id: "", wire: "" });
+  translator.assertComplete();
+  expect(translator.usage).toEqual({
+    input_tokens: "12",
+    output_tokens: "8",
+    reasoning_tokens: "5",
+  });
+  expect(translator.finalOutputUsage).toBe(true);
+});
+
+test("symptom: combining the Chat wire with Gemini metering waits for a nonexistent thought count", () => {
+  const translator = new StreamTranslator("chat", "chat", "gemini", "fixture");
+  for (const data of [
+    JSON.stringify({
+      choices: [{ index: 0, delta: { content: "answer" }, finish_reason: "stop" }],
+    }),
+    JSON.stringify({
+      choices: [],
+      usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 8 },
+    }),
+    "[DONE]",
+  ]) {
+    translator.consume({ event: "message", data, id: "", wire: "" });
+  }
+  translator.assertComplete();
+  expect(translator.usage).toEqual({ input_tokens: "12", output_tokens: "8" });
+  expect(translator.finalOutputUsage).toBe(true);
+});

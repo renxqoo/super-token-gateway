@@ -26,7 +26,7 @@ export class LruMap<K, V> {
   get(key: K): V | undefined {
     const val = this.map.get(key);
     if (val === undefined) return undefined;
-    if (this.map.size > this.maxEntries >>> 1) {
+    if (this.map.size > 1) {
       this.map.delete(key);
       this.map.set(key, val);
     }
@@ -34,6 +34,7 @@ export class LruMap<K, V> {
   }
 
   set(key: K, value: V): void {
+    if (this.maxEntries <= 0) return;
     if (this.map.has(key)) {
       this.map.delete(key);
     } else if (this.map.size >= this.maxEntries) {

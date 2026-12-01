@@ -302,103 +302,144 @@ test("platform default credit policy and batch unified credit updates work with 
   expect(extraWallet.data.credit_limit_decimal).toBe("0.000000000000000000");
 });
 
-test("a lost default-credit response leaves billingAccount initialization retryable and applies the policy once", async () => {
-  const defaults = await h.adminApi("PUT", "/admin/v1/finance/credit-policy/default", adminAccess, {
-    default_credit_limit_decimal: "3",
-    default_wallet_policy: "CASH_FIRST",
-  });
-  expect(defaults.status).toBe(200);
-  const team = await h.seedLegacyOrganization(customerAccess, {
-    name: "Retried Default Credit",
-    slug: "retry-default-credit",
-  });
-  expect(team.status).toBe(201);
-  const id = team.data.default_billing_account_id;
-  const path = `/internal/v1/wallets/${id}/credit-policy`;
-  let committedStatus = 0;
-  h.setGatewayInterceptor(async (url, init, forward) => {
-    if (init?.method === "POST" && new URL(url).pathname === path) {
-      const response = await forward();
-      committedStatus = response.status;
-      await response.body?.cancel();
-      return new Response("temporarily unavailable", { status: 503 });
-    }
-    return forward();
-  });
-  try {
-    const first = await h.consoleRuntime.sync.admission
-      .ensureBillingAccountSynced(id)
-      .catch((err: unknown) => err);
-    expect(committedStatus).toBe(200);
-    expect(first).toMatchObject({ status: 503 });
-  } finally {
-    h.setGatewayInterceptor(null);
-  }
-  expect(await h.consoleRuntime.sync.admission.ensureBillingAccountSynced(id)).toMatchObject({
-    gatewaySynced: true,
-  });
-  const wallet = await h.adminApi(
-    "GET",
-    `/admin/v1/finance/billing-accounts/${id}/wallet`,
-    adminAccess,
-  );
-  expect(wallet.data).toMatchObject({
-    credit_limit_decimal: "3.000000000000000000",
-    credit_policy_version: "1",
-    policy: "CASH_FIRST",
-  });
-  await h.adminApi("PUT", "/admin/v1/finance/credit-policy/default", adminAccess, {
-    default_credit_limit_decimal: "0",
-    default_wallet_policy: "GIFT_FIRST",
-  });
-});
-
-test("credit policy preview reports an unavailable wallet instead of assuming zero debt", async () => {
-  h.setGatewayInterceptor(async (url, init, forward) => {
-    if (
-      init?.method === "GET" &&
-      new URL(url).pathname === `/internal/v1/wallets/${billingAccountId}`
-    ) {
-      return new Response("unavailable", { status: 503 });
-    }
-    return forward();
-  });
-  try {
-    const preview = await h.adminApi("POST", "/admin/v1/finance/credit-policy/batch", adminAccess, {
-      scope: "BILLING_ACCOUNTS",
-      billing_account_ids: [billingAccountId],
-      credit_limit_decimal: "0",
-      dry_run: true,
-      reason: "Preview billingAccount credit policy",
+test.each(["before", "after"] as const)(
+  "property: failure %s default-credit commit leaves initialization retryable with exactly one applied version",
+  async (stage) => {
+    const defaults = await h.adminApi(
+      "PUT",
+      "/admin/v1/finance/credit-policy/default",
+      adminAccess,
+      {
+        default_credit_limit_decimal: "3",
+        default_wallet_policy: "CASH_FIRST",
+      },
+    );
+    expect(defaults.status).toBe(200);
+    const team = await h.seedLegacyOrganization(customerAccess, {
+      name: "Retried Default Credit",
+      slug: "retry-default-credit-" + stage,
     });
-    expect(preview.status).toBe(200);
-    expect(preview.data).toMatchObject({
-      failed_count: 1,
-      items: [{ billing_account_id: billingAccountId, ok: false }],
+    expect(team.status).toBe(201);
+    const id = team.data.default_billing_account_id;
+    const path = `/internal/v1/wallets/${id}/credit-policy`;
+    let committedStatus = 0;
+    h.setGatewayInterceptor(async (url, init, forward) => {
+      if (init?.method === "POST" && new URL(url).pathname === path) {
+        if (stage === "before") return new Response("temporarily unavailable", { status: 503 });
+        const response = await forward();
+        committedStatus = response.status;
+        await response.body?.cancel();
+        return new Response("temporarily unavailable", { status: 503 });
+      }
+      return forward();
     });
-  } finally {
-    h.setGatewayInterceptor(null);
-  }
-});
+    try {
+      const first = await h.consoleRuntime.sync.admission
+        .ensureBillingAccountSynced(id)
+        .catch((err: unknown) => err);
+      expect(committedStatus).toBe(stage === "after" ? 200 : 0);
+      expect(first).toMatchObject({ status: 503 });
+    } finally {
+      h.setGatewayInterceptor(null);
+    }
+    for (let retry = 0; retry < 2; retry++)
+      expect(await h.consoleRuntime.sync.admission.ensureBillingAccountSynced(id)).toMatchObject({
+        gatewaySynced: true,
+      });
+    const wallet = await h.adminApi(
+      "GET",
+      `/admin/v1/finance/billing-accounts/${id}/wallet`,
+      adminAccess,
+    );
+    expect(wallet.data).toMatchObject({
+      credit_limit_decimal: "3.000000000000000000",
+      credit_policy_version: "1",
+      policy: "CASH_FIRST",
+    });
+    await h.adminApi("PUT", "/admin/v1/finance/credit-policy/default", adminAccess, {
+      default_credit_limit_decimal: "0",
+      default_wallet_policy: "GIFT_FIRST",
+    });
+  },
+);
 
-test("batch credit updates reject a scope larger than the supported batch instead of silently truncating", async () => {
+test.each([502, 503, 504])(
+  "credit preview marks the account failed when its wallet replies %i",
+  async (upstreamStatus) => {
+    h.setGatewayInterceptor(async (url, init, forward) => {
+      if (
+        init?.method === "GET" &&
+        new URL(url).pathname === `/internal/v1/wallets/${billingAccountId}`
+      ) {
+        return new Response("unavailable", { status: upstreamStatus });
+      }
+      return forward();
+    });
+    try {
+      const preview = await h.adminApi(
+        "POST",
+        "/admin/v1/finance/credit-policy/batch",
+        adminAccess,
+        {
+          scope: "BILLING_ACCOUNTS",
+          billing_account_ids: [billingAccountId],
+          credit_limit_decimal: "0",
+          dry_run: true,
+          reason: "Preview billingAccount credit policy",
+        },
+      );
+      expect(preview.status).toBe(200);
+      expect(preview.data).toMatchObject({
+        failed_count: 1,
+        items: [{ billing_account_id: billingAccountId, ok: false }],
+      });
+    } finally {
+      h.setGatewayInterceptor(null);
+    }
+  },
+);
+
+test("credit previews include every organization account up to the limit and reject the first excess account", async () => {
   const user = await h.registerUser("wide-credit-scope@example.com");
+  const accounts = async () =>
+    (
+      await h.conDb<
+        { id: string }[]
+      >`SELECT id FROM public.billing_accounts WHERE org_id = ${user.defaultOrgId}`
+    ).map((row) => row.id);
+  const existing = await accounts();
+  expect(existing.length).toBeGreaterThan(0);
   try {
-    await h.conDb`
+    for (const count of [499, 500, 501]) {
+      const before = await accounts();
+      await h.conDb`
       INSERT INTO public.billing_accounts (id, gateway_billing_account_id, org_id, name)
-      SELECT id, id, ${user.defaultOrgId}, 'Credit scope ' || n::text
-      FROM (SELECT n, gen_random_uuid() AS id FROM generate_series(1, 500) AS n) fixtures
-    `;
-    const preview = await h.adminApi("POST", "/admin/v1/finance/credit-policy/batch", adminAccess, {
-      scope: "ORGANIZATION",
-      org_id: user.defaultOrgId,
-      credit_limit_atoms: "0",
-      dry_run: true,
-      reason: "Oversized credit scope",
-    });
-    expect(preview.status).toBe(400);
+      SELECT id, id, ${user.defaultOrgId}, 'Credit scope ' || id::text
+      FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, ${count - before.length}::int)) fixtures`;
+      const expected = await accounts();
+      expect(expected).toHaveLength(count);
+      const preview = await h.adminApi<{
+        items: { billing_account_id: string }[];
+        error?: { code: string };
+      }>("POST", "/admin/v1/finance/credit-policy/batch", adminAccess, {
+        scope: "ORGANIZATION",
+        org_id: user.defaultOrgId,
+        credit_limit_atoms: "0",
+        dry_run: true,
+        reason: "Organization credit boundary",
+      });
+      if (count <= 500) {
+        expect(preview.status).toBe(200);
+        expect(preview.data.items.map((row) => row.billing_account_id).sort()).toEqual(
+          expected.sort(),
+        );
+      } else {
+        expect(preview.status).toBe(400);
+        expect(preview.data.error?.code).toBe("validation_error");
+      }
+    }
   } finally {
-    await h.conDb`DELETE FROM public.billing_accounts WHERE org_id = ${user.defaultOrgId}`;
+    await h.conDb`DELETE FROM public.billing_accounts WHERE org_id = ${user.defaultOrgId} AND NOT (id = ANY(${h.conDb.array(existing, "UUID")}))`;
   }
 });
 

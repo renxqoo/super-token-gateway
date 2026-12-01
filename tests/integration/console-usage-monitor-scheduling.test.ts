@@ -4,6 +4,7 @@ import {
   versionUsageMonitorPolicy,
 } from "../../apps/console-api/src/usage-monitor/policy.ts";
 import { createConsoleTestHarness } from "./helpers/console-harness.ts";
+import { listUsageFindings } from "./helpers/console-usage-findings.ts";
 
 const width = 60_000;
 const windowStart = Math.ceil((Date.now() + 30_000) / width) * width;
@@ -87,6 +88,12 @@ test.each([
     expect(await findings()).toEqual([
       { model: "ordinary", value: "30" },
       { model: "replay-target", value: "20" },
+    ]);
+    const published = await listUsageFindings(h, accessToken);
+    expect(published.status).toBe(200);
+    expect(published.data.data.map((item) => [item.model, item.evidence.observed]).sort()).toEqual([
+      ["ordinary", "30"],
+      ["replay-target", "20"],
     ]);
   } finally {
     await h.close();

@@ -41,7 +41,13 @@ export function openStreamReview(
     );
   if (operation === "responses") return createResponsesModeration(openSession, requestId);
   return {
-    ...createConversationModeration(operation, openSession, requestId, model.name),
+    ...createConversationModeration(
+      operation,
+      openSession,
+      requestId,
+      model.name,
+      context.prepared.mergedOverrides.chatReasoningPath,
+    ),
     holdTerminal: undefined,
   };
 }

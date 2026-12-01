@@ -13,7 +13,7 @@ const PROTECTED_HEADER_NAMES = new Set([
   "x-goog-api-key",
 ]);
 
-const ALLOWED_TEMPLATE_VARS = new Set(["model", "encoded_model", "operation", "stream_action"]);
+const ALLOWED_TEMPLATE_VARS = new Set(["model", "encoded_model", "operation"]);
 
 export function assertSafeFieldPath(path: string): string[] {
   if (!SAFE_PATH_RE.test(path)) {

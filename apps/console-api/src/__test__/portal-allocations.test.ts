@@ -60,3 +60,60 @@ test.each(["grant", "revoke"] as const)(
     expect(operations().pending()).toBeUndefined();
   },
 );
+
+test.each(["post acknowledgment", "status acknowledgment", "definitive rejection"] as const)(
+  "property: an older allocation's delayed %s preserves the next pending intent across portal views",
+  async (lateResult) => {
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+    };
+    const account = "/billing-accounts/example";
+    const second = {
+      path: account + "/member-allocations/lot/revoke",
+      note: "second",
+      body: { operation_id: "second", amount_atoms: "7" },
+    };
+    const first = {
+      path: account + "/member-allocations",
+      note: "first",
+      body: { operation_id: "first", amount_atoms: "31" },
+    };
+    const release = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const pendingView = () =>
+      createPortalAllocationOperations(storage, "owner", account, async () => ({}));
+    const delayed = createPortalAllocationOperations(
+      storage,
+      "owner",
+      account,
+      async (_, method) => {
+        if (lateResult === "status acknowledgment" && method) return { status: "PENDING" };
+        started.resolve();
+        await release.promise;
+        if (lateResult === "definitive rejection")
+          throw Object.assign(new Error("Conflicting intent"), { status: 409 });
+        return { operation_id: "first", status: "APPLIED" };
+      },
+    );
+    expect((await pendingView().submit(first)).status).toBe("PENDING");
+    const retry = delayed.submit();
+    await started.promise;
+    try {
+      const confirmed = createPortalAllocationOperations(storage, "owner", account, async () => ({
+        operation_id: "first",
+        status: "APPLIED",
+      }));
+      expect((await confirmed.submit()).status).toBe("APPLIED");
+      expect((await pendingView().submit(second)).status).toBe("PENDING");
+    } finally {
+      release.resolve();
+    }
+    if (lateResult === "definitive rejection")
+      await expect(retry).rejects.toThrow("Conflicting intent");
+    else expect((await retry).status).toBe("APPLIED");
+    expect(pendingView().pending()).toEqual(second);
+  },
+);

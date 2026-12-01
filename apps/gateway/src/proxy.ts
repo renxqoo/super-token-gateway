@@ -2,6 +2,7 @@ import { GatewayError } from "@gateway/contracts";
 import type { Operation } from "@gateway/kernel";
 import { fastUuid } from "./proxy-state.ts";
 import { parseOrCreateTrace } from "./observability.ts";
+import { suspendPublicRequestIdleTimeout } from "./public-request-socket.ts";
 import type {
   InferenceContext,
   InferenceFastHandoff,
@@ -28,7 +29,12 @@ export async function handleInferenceRequest(
   const requestStart = performance.now();
   deps.metrics.requestsTotal++;
   const telemetry = createInferenceTelemetry(deps, operation, requestId, trace, requestStart);
-  const resources = createInferenceResources(deps, state, c.req.raw.signal);
+  const resources = createInferenceResources(
+    deps,
+    state,
+    c.req.raw.signal,
+    suspendPublicRequestIdleTimeout(c.req.raw),
+  );
   try {
     const request = await admitInferenceRequest(
       c,

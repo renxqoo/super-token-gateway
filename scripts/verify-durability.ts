@@ -88,6 +88,7 @@ try {
     ALLOW_PRIVATE_UPSTREAMS: "true",
     ACCESS_LOG: "false",
     HOLD_TTL_MS: "1500",
+    ATTEMPT_TIMEOUT_MS: "5000",
     UNARY_CLIENT_ABORT_GRACE_MS: "0",
     WORKER_SWEEP_MS: "300",
     GATEWAY_HOST: "127.0.0.1",
@@ -248,7 +249,7 @@ try {
     gwProc.kill("SIGKILL");
     await Promise.allSettled(inflightPromises);
 
-    const sweepDeadline = Date.now() + 20_000;
+    const sweepDeadline = Date.now() + 45_000;
     while (Date.now() < sweepDeadline) {
       const [hRows, lRows] = await Promise.all([
         checkDb`SELECT count(*)::int AS n FROM public.billing_holds WHERE state = 'UNKNOWN'`,
@@ -282,23 +283,42 @@ try {
       throw new Error(`Expected ${IN_FLIGHT} UNKNOWN holds via API, got ${items.length}`);
     }
 
-    for (let i = 0; i < items.length; i++) {
-      const reqId = items[i]!.requestId;
-      if (i % 2 === 0) {
-        await callInternal("POST", `/internal/v1/requests/${reqId}/resolve`, {
-          action: "RELEASE",
-          reason: "sigkill_verified_unbilled",
-        });
-      } else {
-        await callInternal("POST", `/internal/v1/requests/${reqId}/resolve`, {
-          action: "SETTLE",
-          billing_price_id: custPrice.id,
-          usage: { input_tokens: "10", output_tokens: "5" },
-          supplier_cost_atoms: "40",
-          reason: "sigkill_verified_billed",
-        });
+    const resolutions = items
+      .sort((a, b) => a.requestId.localeCompare(b.requestId))
+      .map(({ requestId }, index) => {
+        const settle = index % 2 === 1;
+        const input = index + 1;
+        const output = 2;
+        const supplier = settle ? input : 0;
+        const customer = settle ? input * 10 + output * 20 : 0;
+        const body = settle
+          ? {
+              action: "SETTLE",
+              billing_price_id: custPrice.id,
+              usage: { input_tokens: String(input), output_tokens: String(output) },
+              supplier_cost_atoms: String(supplier),
+              reason: "sigkill_verified_billed",
+            }
+          : { action: "RELEASE", reason: "sigkill_verified_unbilled" };
+        return { requestId, body, customer, supplier, state: settle ? "SETTLED" : "RELEASED" };
+      });
+    for (const item of [...resolutions, ...resolutions.toReversed()]) {
+      await callInternal("POST", `/internal/v1/requests/${item.requestId}/resolve`, item.body);
+    }
+    async function verifyRecoveredRequests(db: ReturnType<typeof createDatabase>) {
+      for (const { requestId, customer, supplier, state } of resolutions) {
+        const [row] = await db`SELECT h.state, coalesce(c.customer_atoms,0)::text AS customer,
+          coalesce(c.supplier_cost_atoms,0)::text AS supplier FROM public.billing_holds h
+          LEFT JOIN public.billing_charges c ON c.request_id=h.request_id WHERE h.request_id=${requestId}::uuid`;
+        if (
+          row?.state !== state ||
+          row.customer !== String(customer) ||
+          row.supplier !== String(supplier)
+        )
+          throw new Error(`Recovered amounts differ for ${requestId}: ${JSON.stringify(row)}`);
       }
     }
+    await verifyRecoveredRequests(checkDb);
 
     const committedModel = "dur-commit-replay";
     await callInternal("PUT", "/internal/v1/models", {
@@ -354,7 +374,7 @@ try {
     );
     if (
       walletOrig.reserved_atoms !== "0" ||
-      walletOrig.spent_atoms !== String(8 * (10 * 10 + 5 * 20) + 185)
+      walletOrig.spent_atoms !== String(resolutions.reduce((sum, item) => sum + item.customer, 185))
     ) {
       throw new Error(
         `Unexpected wallet state after SIGKILL recovery: ${JSON.stringify(walletOrig)}`,
@@ -382,6 +402,7 @@ try {
 
     const restoredDb = createDatabase(restoredUrl.toString(), 4);
     try {
+      await verifyRecoveredRequests(restoredDb);
       const restoredLedger = createLedgerEngine(restoredDb);
       const restoredAudit = await restoredLedger.auditConservation();
       const restoredWallet = await restoredLedger.getWallet(String(billingAccount.id), "USD");

@@ -1,5 +1,5 @@
 import { GatewayError } from "@gateway/contracts";
-import type { Usage } from "@gateway/kernel";
+import type { Protocol, Usage, UsageCachePartition } from "@gateway/kernel";
 import {
   clearExactProperty,
   compareExactNumber,
@@ -34,8 +34,8 @@ export {
   invokeWasmProviderStreamEvent,
 } from "./wasm-executor.ts";
 
-type RegisteredProvider<T extends "db_pinned" | "db_override"> = {
-  source: T;
+export type PinnedProvider = {
+  source: "db_pinned";
   name: string;
   version: string;
   plugin_id: string;
@@ -45,11 +45,8 @@ type RegisteredProvider<T extends "db_pinned" | "db_override"> = {
   | { kind: "WASM"; config: WasmProviderConfig }
 );
 
-export type PinnedProvider = RegisteredProvider<"db_pinned">;
-
 export type ResolvedProvider =
   | PinnedProvider
-  | RegisteredProvider<"db_override">
   | {
       source: "builtin";
       name: string;
@@ -60,13 +57,10 @@ export type ResolvedProvider =
       preset: BuiltinProviderPreset;
     };
 
-function resolveRegisteredProvider<T extends "db_pinned" | "db_override">(
-  plugin: PluginRecord | undefined,
-  source: T,
-): RegisteredProvider<T> | null {
+function resolveRegisteredProvider(plugin: PluginRecord | undefined): PinnedProvider | null {
   if (!plugin?.enabled || plugin.capability !== "PROVIDER" || !plugin.provider_config) return null;
   const revision = {
-    source,
+    source: "db_pinned" as const,
     name: plugin.name,
     version: plugin.version,
     plugin_id: plugin.id,
@@ -89,20 +83,15 @@ export function resolvePinnedProviderPlugin(
   providerPluginId: string,
   snapshot: Pick<ConfigSnapshot, "plugins"> | null,
 ): PinnedProvider | null {
-  return resolveRegisteredProvider(snapshot?.plugins.get(providerPluginId), "db_pinned");
+  return resolveRegisteredProvider(snapshot?.plugins.get(providerPluginId));
 }
 
 export function resolveProviderPlugin(
   channelKind: string,
   providerPluginId: string | null | undefined,
-  snapshot: Pick<ConfigSnapshot, "plugins" | "providerPluginsByName"> | null,
+  snapshot: Pick<ConfigSnapshot, "plugins"> | null,
 ): ResolvedProvider | null {
   if (providerPluginId) return resolvePinnedProviderPlugin(providerPluginId, snapshot);
-  const registered = resolveRegisteredProvider(
-    snapshot?.providerPluginsByName.get(channelKind),
-    "db_override",
-  );
-  if (registered) return registered;
 
   const builtin = getBuiltinProviderReadonly(channelKind);
   if (!builtin) return null;
@@ -217,15 +206,18 @@ export function mergeAdapterOverrides(
   base: DeclarativeProviderConfig,
   channelConfig?: AdapterOverrides,
   routeOverrides?: AdapterOverrides,
+  declarative = true,
 ): {
   extra_headers: Record<string, string>;
   query_params: Record<string, string>;
-  path_override?: string;
+  path_override?: AdapterOverrides["path_override"];
+  upstream_protocol?: Protocol;
   request_transforms: BodyTransformRule[];
   response_transforms: ResponseTransformRule[];
   error_rules: ErrorMatchRule[];
   error_diagnostics?: ProviderErrorDiagnostics;
   usage_aliases: UsageAliasRule[];
+  usage_cache_partition?: UsageCachePartition;
   media_stream_terminal?: MediaStreamTerminal;
   media_stream_image?: { event: string; parts?: string[] };
 } {
@@ -239,6 +231,15 @@ export function mergeAdapterOverrides(
     ...routeOverrides?.query_params,
   };
   const path_override = routeOverrides?.path_override ?? channelConfig?.path_override;
+  const configuredProtocol =
+    routeOverrides?.upstream_protocol ??
+    (routeOverrides?.path_override === undefined ? channelConfig?.upstream_protocol : undefined);
+  const upstreamProtocol =
+    typeof configuredProtocol === "string"
+      ? configuredProtocol
+      : declarative && configuredProtocol?.declarative_base_dialects.includes(base.base_dialect)
+        ? configuredProtocol.protocol
+        : undefined;
   const request_transforms: BodyTransformRule[] = [
     ...(base.request_transforms ?? []),
     ...(channelConfig?.request_transforms ?? []),
@@ -261,6 +262,12 @@ export function mergeAdapterOverrides(
     ...(channelConfig?.usage_aliases ?? []),
     ...(routeOverrides?.usage_aliases ?? []),
   ];
+  const cachePartition =
+    base.usage_dialect === "openai"
+      ? (routeOverrides?.usage_cache_partition ??
+        channelConfig?.usage_cache_partition ??
+        base.usage_cache_partition)
+      : undefined;
   const mediaTerminal =
     routeOverrides?.media_stream_terminal ??
     channelConfig?.media_stream_terminal ??
@@ -273,11 +280,13 @@ export function mergeAdapterOverrides(
     extra_headers,
     query_params,
     ...(path_override ? { path_override } : {}),
+    ...(upstreamProtocol ? { upstream_protocol: upstreamProtocol } : {}),
     request_transforms,
     response_transforms,
     error_rules,
     ...(errorDiagnostics ? { error_diagnostics: errorDiagnostics } : {}),
     usage_aliases,
+    ...(cachePartition ? { usage_cache_partition: cachePartition } : {}),
     ...(mediaTerminal
       ? {
           media_stream_terminal:
@@ -383,23 +392,31 @@ export function applyResponseTransforms(
   return out;
 }
 
+export function selectEndpointPath(
+  path: AdapterOverrides["path_override"],
+  isStream: boolean,
+): string | undefined {
+  return typeof path === "string"
+    ? path
+    : ((isStream ? path?.stream_path : undefined) ?? path?.path);
+}
+
 export function resolveEndpointPath(
   template: EndpointTemplate | undefined,
   options: {
     operation: string;
     upstreamModel: string;
     isStream: boolean;
-    pathOverride?: string | undefined;
+    pathOverride?: AdapterOverrides["path_override"];
   },
 ): string | undefined {
   const { operation, upstreamModel, isStream, pathOverride } = options;
-  const path = pathOverride ?? ((isStream && template?.stream_path) || template?.path);
+  const path = selectEndpointPath(pathOverride ?? template, isStream);
   if (!path?.includes("${")) return path;
   const vars: Record<string, string> = {
     model: upstreamModel,
     encoded_model: encodeURIComponent(upstreamModel),
     operation,
-    stream_action: isStream ? "streamGenerateContent" : "generateContent",
   };
   return path.replace(/\$\{([a-z_]+)\}/g, (_, key: string) => {
     if (!Object.hasOwn(vars, key))
@@ -414,7 +431,7 @@ export function renderEndpointUrl(options: {
   operation: string;
   upstreamModel: string;
   isStream: boolean;
-  pathOverride?: string;
+  pathOverride?: AdapterOverrides["path_override"];
   extraQuery?: Record<string, string>;
 }): URL {
   const tpl =
@@ -492,12 +509,13 @@ export function evaluateErrorRules(
     const raVal = rule.retry_after_path
       ? getAtPath(body, assertSafeFieldPath(rule.retry_after_path))
       : undefined;
-    const retryAfterMs =
+    const rawMs =
       typeof raVal === "number" && Number.isFinite(raVal) && raVal >= 0
         ? Math.round(raVal * 1000)
         : typeof raVal === "string" && /^\d+(?:\.\d+)?$/.test(raVal.trim())
           ? Math.round(Number(raVal.trim()) * 1000)
           : undefined;
+    const retryAfterMs = rawMs !== undefined && Number.isFinite(rawMs) ? rawMs : undefined;
     const evidenceParent = typeof val === "number" ? getAtPath(body, path.slice(0, -1)) : null;
     const exactEvidence =
       typeof val !== "number" ||

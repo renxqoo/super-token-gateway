@@ -220,16 +220,23 @@ test("failover switchSupplier tops up only when backup route is pricier and rele
   }
 });
 
-test("symptom: a hold that closed during failover is reported to the client as a 400 request error", async () => {
-  const rejected = await runFailover({
-    primaryOutputRate: "1",
-    backupOutputRate: "1",
-    switchError: { code: "hold_not_active", message: "Billing hold is no longer active" },
-  });
-  expect(rejected.status, rejected.body).toBe(503);
-  expect(JSON.parse(rejected.body)).toMatchObject({ error: { code: "hold_not_active" } });
-  expect(rejected.attemptCount).toBe(1);
-});
+test.each([
+  ["1", "1"],
+  ["1", "9"],
+  ["9", "1"],
+])(
+  "symptom: a hold that closed during failover is reported to the client as a 400 request error at rates %s and %s",
+  async (primaryOutputRate, backupOutputRate) => {
+    const rejected = await runFailover({
+      primaryOutputRate,
+      backupOutputRate,
+      switchError: { code: "hold_not_active", message: "Billing hold is no longer active" },
+    });
+    expect(rejected.status, rejected.body).toBe(503);
+    expect(JSON.parse(rejected.body)).toMatchObject({ error: { code: "hold_not_active" } });
+    expect(rejected.attemptCount).toBe(1);
+  },
+);
 
 test("cross-protocol bridge routes settle identical normalized usage and cost atoms for the same upstream Anthropic response", async () => {
   const anthropicRichBody = JSON.stringify({

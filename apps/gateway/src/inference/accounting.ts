@@ -151,14 +151,13 @@ export class InferenceAccounting {
 
   private holdExpiresAt(candidate: HydratedCandidate): string {
     const { deps, state, isStream, maxStreamDurationMs } = this.request;
-    const unaryGraceMs = !isStream ? (deps.config.unaryClientAbortGraceMs ?? 600_000) : 0;
     const effectiveAttemptMs = routeAttemptTimeoutMs(
       candidate.route.retry_policy,
       deps.config.attemptTimeoutMs,
     );
-    const minUnaryHoldMs = unaryGraceMs > 0 ? effectiveAttemptMs + 30_000 : 0;
     return state.cachedExpiresAt(
-      Math.max(deps.config.holdTtlMs, minUnaryHoldMs) + (isStream ? maxStreamDurationMs : 0),
+      Math.max(deps.config.holdTtlMs, effectiveAttemptMs + 30_000) +
+        (isStream ? maxStreamDurationMs : 0),
     );
   }
 

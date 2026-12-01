@@ -1,7 +1,62 @@
 import { expect, test } from "bun:test";
+import { builtinProviderRevisionId, getBuiltinProvider } from "@gateway/plugin-engine";
 import { accountId, adminAccess, h } from "./console-sync-fixture.ts";
 
 export function registerChannelBindingCases() {
+  test("an explicit retired provider pin is rejected on ordinary writes and recoverable on first sync retries", async () => {
+    const oldProvider = "3a663e13-dc03-5610-84cf-f3183e22f0c3";
+    const replacement = builtinProviderRevisionId(getBuiltinProvider("deepseek")!.digest);
+    const base = {
+      id: crypto.randomUUID(),
+      account_id: accountId,
+      name: "retired-provider-pin",
+      kind: "deepseek",
+      base_url: h.mockUrl,
+      api_key: "fixture-key",
+      provider_plugin_id: oldProvider,
+    };
+    const write = (body: typeof base & { source_revision?: number }) =>
+      h.gatewayInternalApi("PUT", "/internal/v1/channels", body);
+    for (const exists of [false, true]) {
+      const refused = await write(base);
+      expect(refused.status).toBe(400);
+      expect(refused.data.error).toMatchObject({ code: "unknown_provider" });
+      expect(h.gateway.snapshot.get().channels.get(base.id)?.provider_plugin_id).toBe(
+        exists ? replacement : undefined,
+      );
+      const synced = await write({ ...base, source_revision: 2 });
+      expect(synced.status).toBe(200);
+      expect(synced.data.provider_plugin_id).toBe(replacement);
+    }
+    const pinned = await write({ ...base, provider_plugin_id: replacement });
+    expect(pinned.status).toBe(200);
+    expect(pinned.data.provider_plugin_id).toBe(replacement);
+  });
+
+  test("a pending channel can complete its first Gateway sync with a replaced Provider revision", async () => {
+    const oldProvider = "3a663e13-dc03-5610-84cf-f3183e22f0c3";
+    const replacement = builtinProviderRevisionId(getBuiltinProvider("deepseek")!.digest);
+    const id = crypto.randomUUID();
+    await h.conDb`
+      INSERT INTO public.channels (id, account_id, name, kind, base_url, provider_plugin_id,
+        secret_sync_pending, sync_status)
+      VALUES (${id}, ${accountId}, 'pending-provider-upgrade', 'deepseek', ${h.mockUrl},
+        ${oldProvider}, true, 'PENDING')
+    `;
+    const patched = await h.adminApi<{ providerPluginId: string; syncedRevision: number }>(
+      "PATCH",
+      "/admin/v1/channels/" + id,
+      adminAccess,
+      { api_key: "fixture-key" },
+    );
+    expect(patched.status, JSON.stringify(patched.data)).toBe(200);
+    expect(patched.data).toMatchObject({
+      providerPluginId: replacement,
+      syncedRevision: 2,
+      syncStatus: "SYNCED",
+    });
+  });
+
   test.each([
     "unavailable readback",
     "lost publish response",

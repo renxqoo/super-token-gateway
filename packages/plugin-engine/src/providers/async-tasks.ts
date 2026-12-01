@@ -5,7 +5,7 @@ const FORBIDDEN_SEGMENTS = new Set(["__proto__", "constructor", "prototype"]);
 const DEFAULT_SUCCEEDED = ["success", "succeeded", "completed"];
 const DEFAULT_FAILED = ["fail", "failed", "error"];
 const DEFAULT_TASK_ID_PATHS = ["task_id", "id", "data.task_id"];
-const DEFAULT_ERROR_CODE_PATHS = ["error_code", "error.code", "base_resp.status_code"];
+const DEFAULT_ERROR_CODE_PATHS = ["error_code", "error.code"];
 
 function findPathField(obj: Record<string, unknown>, path: string) {
   const parts = path.split(".");

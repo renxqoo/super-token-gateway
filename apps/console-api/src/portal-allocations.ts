@@ -25,7 +25,11 @@ export function createPortalAllocationOperations(
     const previous = pending();
     const operation = previous ?? intent;
     if (!operation) return { status: "ABSENT" as const };
-    storage.setItem(key, JSON.stringify(operation));
+    const saved = JSON.stringify(operation);
+    storage.setItem(key, saved);
+    function clearIfCurrent() {
+      if (storage.getItem(key) === saved) storage.removeItem(key);
+    }
     const id = operation.body.operation_id;
     let receipt: AllocationReceipt | undefined;
     try {
@@ -39,7 +43,7 @@ export function createPortalAllocationOperations(
         error.status < 500 &&
         (!previous || [400, 409, 422].includes(error.status))
       ) {
-        storage.removeItem(key);
+        clearIfCurrent();
         throw error;
       }
     }
@@ -52,7 +56,7 @@ export function createPortalAllocationOperations(
       if (receipt.status !== "APPLIED" || receipt.operation_id !== id)
         return { status: "PENDING" as const, operation };
     }
-    storage.removeItem(key);
+    clearIfCurrent();
     return { status: "APPLIED" as const, operation };
   }
   return { pending, submit };

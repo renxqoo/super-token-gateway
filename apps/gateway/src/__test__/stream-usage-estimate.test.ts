@@ -277,46 +277,40 @@ test("buildEstimatedStreamUsage validates cache write TTL partitions, supplier c
   ).toBeNull();
 });
 
-test("symptom: an insufficient hold can reduce provider-reported Gemini reasoning usage", () => {
-  const customerPrice = makePrice("CUSTOMER");
-  const supplierPrice = makePrice("SUPPLIER");
-  const body = JSON.stringify({ contents: [{ parts: [{ text: "Hi" }] }] });
-
-  const lifted = buildEstimatedStreamUsage({
-    operation: "gemini",
-    customerPrice,
-    supplierPrice,
-    customerPricing: pricingOf(customerPrice),
-    supplierPricing: pricingOf(supplierPrice),
-    observedUsage: { input_tokens: "10", reasoning_tokens: "40" },
-    preparedBody: body,
-    inputChars: undefined,
-    outputStats: { asciiChars: 8, nonAsciiChars: 0, chunks: 1 },
-    streamCompleted: true,
-    heldCustomerAtoms: 100n,
-    heldSupplierAtoms: 100n,
-  });
-  expect(lifted).toEqual({
-    usage: { input_tokens: "10", output_tokens: "40", reasoning_tokens: "40" },
-    estimated: true,
-  });
-
-  const clamped = buildEstimatedStreamUsage({
-    operation: "gemini",
-    customerPrice,
-    supplierPrice,
-    customerPricing: pricingOf(customerPrice),
-    supplierPricing: pricingOf(supplierPrice),
-    observedUsage: { input_tokens: "10", reasoning_tokens: "40" },
-    preparedBody: body,
-    inputChars: undefined,
-    outputStats: { asciiChars: 8, nonAsciiChars: 0, chunks: 1 },
-    streamCompleted: true,
-    heldCustomerAtoms: 30n,
-    heldSupplierAtoms: 100n,
-  });
-  expect(clamped).toBeNull();
-});
+test.each([4, 11, 40, 81])(
+  "symptom: an insufficient hold can reduce provider-reported Gemini reasoning usage of %i",
+  (reasoning) => {
+    const customerPrice = makePrice("CUSTOMER");
+    const supplierPrice = makePrice("SUPPLIER");
+    const input = 10;
+    const budget = BigInt(input + reasoning);
+    const estimate = (heldCustomerAtoms: bigint, heldSupplierAtoms: bigint) =>
+      buildEstimatedStreamUsage({
+        operation: "gemini",
+        customerPrice,
+        supplierPrice,
+        customerPricing: pricingOf(customerPrice),
+        supplierPricing: pricingOf(supplierPrice),
+        observedUsage: { input_tokens: String(input), reasoning_tokens: String(reasoning) },
+        preparedBody: JSON.stringify({ contents: [{ parts: [{ text: "Hi" }] }] }),
+        inputChars: undefined,
+        outputStats: { asciiChars: 8, nonAsciiChars: 0, chunks: 1 },
+        streamCompleted: true,
+        heldCustomerAtoms,
+        heldSupplierAtoms,
+      });
+    expect(estimate(budget, budget)).toEqual({
+      usage: {
+        input_tokens: String(input),
+        output_tokens: String(reasoning),
+        reasoning_tokens: String(reasoning),
+      },
+      estimated: true,
+    });
+    expect(estimate(budget - 1n, budget)).toBeNull();
+    expect(estimate(budget, budget - 1n)).toBeNull();
+  },
+);
 
 test("symptom: moderation estimation miscounts CJK text or reduces provider-reported reasoning usage", () => {
   const customerPrice = makePrice(

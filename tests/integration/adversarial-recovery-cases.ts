@@ -14,82 +14,110 @@ import {
 } from "./adversarial-billing-fixture.ts";
 
 export function registerRecoveryCases() {
-  test("symptom: replaying the same Idempotency-Key returns one charge, not two", async () => {
-    const mock = createMockApp("adv-ctrl");
-    const mockServer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: mock.app.fetch });
-    const runtime = createGatewayRuntime({ config: makeConfig(), db });
-    try {
-      await runtime.start();
-      const { billingAccountId, key, channel, customer, supplier, call } = await seed(
-        runtime,
-        mockServer.url.origin,
-      );
-      const model = `adv-idem-${crypto.randomUUID().slice(0, 6)}`;
-      await call("PUT", "/internal/v1/models", {
-        name: model,
-        operations: ["chat"],
-        max_output_tokens: 50,
+  test.each([1, 2, 4])(
+    "symptom: replaying the same Idempotency-Key with %i in-flight duplicates creates one charge",
+    async (duplicates) => {
+      const mock = createMockApp("adv-ctrl");
+      const entered = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      let dispatched = 0;
+      const mockServer = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        async fetch(request) {
+          if (
+            request.method === "POST" &&
+            new URL(request.url).pathname.endsWith("/chat/completions")
+          ) {
+            dispatched++;
+            entered.resolve();
+            await finish.promise;
+          }
+          return mock.app.fetch(request);
+        },
       });
-      await call("PUT", "/internal/v1/routes", {
-        model_name: model,
-        channel_id: channel.id,
-        upstream_model: "adv-idem",
-        operations: ["chat"],
-        billing_price_id: customer.id,
-        cost_version_id: supplier.id,
-      });
-      const before = await wallet(runtime, billingAccountId);
-      const idem = crypto.randomUUID();
-      const send = () =>
-        runtime.publicApp.fetch(
-          new Request("http://gateway.local/v1/chat/completions", {
-            method: "POST",
-            headers: {
-              authorization: `Bearer ${key}`,
-              "content-type": "application/json",
-              "idempotency-key": idem,
-            },
-            body: JSON.stringify({
-              model,
-              stream: false,
-              messages: [{ role: "user", content: "replay" }],
-              max_tokens: 20,
+      const runtime = createGatewayRuntime({ config: makeConfig(), db });
+      try {
+        await runtime.start();
+        const { billingAccountId, key, channel, customer, supplier, call } = await seed(
+          runtime,
+          mockServer.url.origin,
+        );
+        const model = `adv-idem-${crypto.randomUUID().slice(0, 6)}`;
+        await call("PUT", "/internal/v1/models", {
+          name: model,
+          operations: ["chat"],
+          max_output_tokens: 50,
+        });
+        await call("PUT", "/internal/v1/routes", {
+          model_name: model,
+          channel_id: channel.id,
+          upstream_model: "adv-idem",
+          operations: ["chat"],
+          billing_price_id: customer.id,
+          cost_version_id: supplier.id,
+        });
+        const before = await wallet(runtime, billingAccountId);
+        const idem = crypto.randomUUID();
+        const send = () =>
+          runtime.publicApp.fetch(
+            new Request("http://gateway.local/v1/chat/completions", {
+              method: "POST",
+              signal: AbortSignal.timeout(5000),
+              headers: {
+                authorization: `Bearer ${key}`,
+                "content-type": "application/json",
+                "idempotency-key": idem,
+              },
+              body: JSON.stringify({
+                model,
+                stream: false,
+                messages: [{ role: "user", content: "replay" }],
+                max_tokens: 20,
+              }),
             }),
+          );
+        const first = Promise.resolve(send());
+        await Promise.race([
+          entered.promise,
+          first.then(() => {
+            throw new Error("Initial request ended before upstream dispatch");
           }),
+        ]);
+        const rejected = await Promise.all(Array.from({ length: duplicates }, send));
+        for (const r of rejected) {
+          expect(r.status).toBe(409);
+          expect(await r.json()).toMatchObject({ error: { code: "idempotency_in_progress" } });
+        }
+        finish.resolve();
+        const accepted = await first;
+        expect(accepted.status).toBe(200);
+        await accepted.text();
+        const replay = await send();
+        expect(replay.status).toBe(409);
+        expect(((await replay.json()) as { error: { code: string } }).error.code).toBe(
+          "idempotency_replayed",
         );
-      const responses = await Promise.all([send(), send(), send(), send(), send()]);
-      const ok = responses.filter((r) => r.status === 200);
-      const rejected = responses.filter((r) => r.status === 409);
-      expect(ok.length).toBe(1);
-      expect(rejected.length).toBe(4);
-      for (const r of rejected) {
-        expect(((await r.json()) as { error: { code: string } }).error.code).toBe(
-          "idempotency_in_progress",
+        expect(dispatched).toBe(1);
+        const charges =
+          await db`SELECT count(*)::int AS n, count(DISTINCT request_id)::int AS u FROM public.billing_charges WHERE api_key_id = (SELECT id FROM public.api_keys WHERE billing_account_id = ${billingAccountId})`;
+        expect(charges[0]!.n).toBe(1);
+        expect(charges[0]!.u).toBe(1);
+        const after = await wallet(runtime, billingAccountId);
+        expect(BigInt(after.reserved_atoms)).toBe(BigInt(before.reserved_atoms));
+        const audit = await internalCall(
+          runtime.internalApp,
+          "GET",
+          "/internal/v1/audit/conservation",
         );
+        expect(audit.data.ok).toBe(true);
+      } finally {
+        finish.resolve();
+        await runtime.close();
+        await mockServer.stop(true);
       }
-      await Promise.all(ok.map((r) => r.text()));
-      const replay = await send();
-      expect(replay.status).toBe(409);
-      expect(((await replay.json()) as { error: { code: string } }).error.code).toBe(
-        "idempotency_replayed",
-      );
-      const charges =
-        await db`SELECT count(*)::int AS n, count(DISTINCT request_id)::int AS u FROM public.billing_charges WHERE api_key_id = (SELECT id FROM public.api_keys WHERE billing_account_id = ${billingAccountId})`;
-      expect(charges[0]!.n).toBe(1);
-      expect(charges[0]!.u).toBe(1);
-      const after = await wallet(runtime, billingAccountId);
-      expect(BigInt(after.reserved_atoms)).toBe(BigInt(before.reserved_atoms));
-      const audit = await internalCall(
-        runtime.internalApp,
-        "GET",
-        "/internal/v1/audit/conservation",
-      );
-      expect(audit.data.ok).toBe(true);
-    } finally {
-      await runtime.close();
-      await mockServer.stop(true);
-    }
-  });
+    },
+  );
 
   test.each([
     ["changing routes", "idempotency_replayed"],

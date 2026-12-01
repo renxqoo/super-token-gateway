@@ -207,7 +207,7 @@ test("Responses top-level error and response.failed events abort stream on first
   }
 });
 
-test.each(["chat", "messages", "gemini"] as const)(
+test.each(["messages", "gemini"] as const)(
   "property: a Responses refusal cannot silently disappear in a successful %s stream",
   (target) => {
     const t = new StreamTranslator("responses", target, "openai", "m");

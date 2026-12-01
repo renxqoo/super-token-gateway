@@ -11,14 +11,6 @@ export type GeminiThinkingConfig = {
   includeThoughts?: boolean;
 };
 
-const lowBudget = 1024;
-const mediumBudget = 2048;
-const effortBudgets = new Map([
-  ["low", lowBudget],
-  ["medium", mediumBudget],
-  ["high", 4096],
-]);
-
 function encodeGeminiThinking(
   profile: ReasoningProfile | undefined,
   effort: string,
@@ -46,7 +38,7 @@ function encodeThinkingBudget(
       ? profile.budgets[effort]
       : effort === "minimal"
         ? profile.minimum
-        : effortBudgets.get(effort);
+        : undefined;
   if (requested === undefined) return reject();
   const thinkingBudget = Math.min(requested, outputLimit - 1);
   if (thinkingBudget < profile.minimum) return reject();
@@ -72,9 +64,7 @@ function convertGeminiThinking(
   const field = `${geminiThinkingPath}.thinkingBudget`;
   if (mode === "strict") return unsupported(field);
   recordDrop(field);
-  if (budget === -1) return undefined;
-  if (budget <= lowBudget) return "low";
-  return budget <= mediumBudget ? "medium" : "high";
+  return undefined;
 }
 
 export function encodeRequestReasoning(
@@ -86,19 +76,55 @@ export function encodeRequestReasoning(
   recordDrop: (field: string) => void,
   unsupported: (field: string) => never,
 ): void {
-  if (request.reasoningEffort === undefined && request.geminiThinking === undefined) return;
+  if (
+    request.reasoningEffort === undefined &&
+    request.geminiThinking === undefined &&
+    request.thinkingDisplay === undefined &&
+    !request.adaptiveThinking
+  )
+    return;
   const profile = options.reasoningProfile;
-  const field = request.reasoningEffortField ?? "reasoning_effort";
+  const display = request.thinkingDisplay;
+  const adaptiveMessages = target === "messages" && profile?.kind === "effort" && profile.adaptive;
+  if (request.adaptiveThinking && request.reasoningEffort === undefined) {
+    if (adaptiveMessages) {
+      payload.thinking = { type: "adaptive", ...(display !== undefined && { display }) };
+      return;
+    }
+    if (profile?.kind === "unsupported" || profile?.adaptive_by_default !== true) {
+      if (mode === "strict") unsupported("thinking.type");
+      recordDrop("thinking.type");
+    }
+  }
+  if (
+    !request.geminiThinking &&
+    ((target === "chat" && display === "summarized") ||
+      (target === "messages" && display !== undefined && !adaptiveMessages))
+  ) {
+    unsupported("thinking.display");
+  }
+  const field =
+    request.reasoningEffortField ??
+    (display === "summarized" ? "thinking.display" : "reasoning_effort");
   const reject = () => unsupported(field);
   if (target === "gemini") {
-    payload.thinkingConfig =
+    const thinking =
       request.geminiThinking ??
-      encodeGeminiThinking(
-        profile,
-        request.reasoningEffort!,
-        Math.min(request.maxTokens ?? Infinity, options.defaultMaxTokens ?? Infinity),
-        reject,
-      );
+      (request.reasoningEffort === undefined
+        ? undefined
+        : encodeGeminiThinking(
+            profile,
+            request.reasoningEffort,
+            Math.min(request.maxTokens ?? Infinity, options.defaultMaxTokens ?? Infinity),
+            reject,
+          ));
+    if (display === "summarized") {
+      if (profile?.kind === "unsupported") unsupported("thinking.display");
+      payload.thinkingConfig = { ...thinking, includeThoughts: true };
+    } else if (thinking) {
+      payload.thinkingConfig =
+        display === "omitted" ? { ...thinking, includeThoughts: false } : thinking;
+    }
     return;
   }
 
@@ -110,7 +136,7 @@ export function encodeRequestReasoning(
     effort !== "none" &&
     (request.geminiThinking
       ? request.geminiThinking.includeThoughts === true
-      : effort !== undefined);
+      : display === "summarized" || (effort !== undefined && display === undefined));
   if (effort === undefined && !summarize) return;
   if (
     target === "messages" &&
@@ -122,12 +148,10 @@ export function encodeRequestReasoning(
   }
   if (
     profile?.kind === "unsupported" ||
-    profile?.kind === "level" ||
-    (profile?.kind === "budget" && target !== "messages") ||
-    (profile?.kind === "effort" &&
-      profile.values &&
-      effort !== undefined &&
-      !profile.values.includes(effort))
+    (effort !== undefined &&
+      (profile?.kind === "level" ||
+        (profile?.kind === "budget" && target !== "messages") ||
+        (profile?.kind === "effort" && profile.values && !profile.values.includes(effort))))
   ) {
     reject();
   }
@@ -139,18 +163,18 @@ export function encodeRequestReasoning(
       ...(summarize ? { summary: "auto" } : {}),
     };
   } else if (profile?.kind === "budget") {
-    const budget = encodeThinkingBudget(
-      profile,
-      effort!,
-      Math.min(request.maxTokens ?? Infinity, options.defaultMaxTokens ?? 32768),
-      reject,
-    );
+    const outputLimit =
+      request.maxTokens !== undefined
+        ? Math.min(request.maxTokens, options.defaultMaxTokens ?? Infinity)
+        : (options.defaultMaxTokens ?? 32768);
+    const budget = encodeThinkingBudget(profile, effort!, outputLimit, reject);
     payload.thinking =
       budget === 0 ? { type: "disabled" } : { type: "enabled", budget_tokens: budget };
   } else if (effort === "none") {
     payload.thinking = { type: "disabled" };
   } else {
     payload.output_config = { effort };
-    if (profile?.kind === "effort" && profile.adaptive) payload.thinking = { type: "adaptive" };
+    if (adaptiveMessages)
+      payload.thinking = { type: "adaptive", ...(display !== undefined && { display }) };
   }
 }

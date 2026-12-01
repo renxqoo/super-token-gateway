@@ -34,7 +34,7 @@ export async function inspectStreamPrelude(
   | RetryAttempt
 > {
   const {
-    request: { deps, operation, billingAccount, routing },
+    request: { deps, operation, billingAccount },
     resources,
     telemetry,
     accounting,
@@ -58,10 +58,8 @@ export async function inspectStreamPrelude(
   const mediaTerminal = prepared.mergedOverrides.media_stream_terminal;
   const needsPrelude =
     (isWasmStreamProvider ||
-      prepared.mergedOverrides.error_rules.some(
-        (rule) =>
-          !routing.failover.requireExecutionEvidence ||
-          (rule.when_http_status ?? [200]).includes(upstreamStatus),
+      prepared.mergedOverrides.error_rules.some((rule) =>
+        (rule.when_http_status ?? [200]).includes(upstreamStatus),
       )) &&
     (isUpstreamSse || prepared.streamFraming.binary);
   if (fastResult.fast && isUpstreamSse && !prepared.streamFraming.binary && !needsPrelude) {
@@ -173,6 +171,10 @@ export async function inspectStreamPrelude(
           ),
         };
       }
+      telemetry.recordAttemptFailure("upstream_stream_error");
+      deps.metrics.recordUpstreamError(cand.channel.name, "stream_prelude_error");
+      observeAttemptFailure("retryable", undefined, performance.now() - startedAt);
+      completeProbe();
       throw new GatewayError(
         502,
         "upstream_stream_error",
@@ -208,7 +210,11 @@ export async function inspectStreamPrelude(
         outcome,
         error: new GatewayError(
           logicalError.http_status ?? (logicalError.retry_kind === "rate_limit" ? 429 : 502),
-          logicalError.retry_kind === "rate_limit" ? "upstream_rate_limited" : "upstream_error",
+          logicalError.retry_kind === "rate_limit"
+            ? "upstream_rate_limited"
+            : logicalError.retry_kind === "auth_error"
+              ? "upstream_auth_error"
+              : "upstream_error",
           logicalError.message ?? "Upstream stream rejected the request",
         ),
       };

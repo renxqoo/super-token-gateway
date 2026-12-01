@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createWorkerRunner } from "@gateway/worker";
-import { createLedgerEngine } from "@gateway/ledger";
+import { createLedgerEngine, createLedgerQueries } from "@gateway/ledger";
 import { withLedgerDb, seedFixture } from "./ledger-fixture.ts";
 
 test("same-account confirmed-FAILED switchSupplierAttempt preserves active leases for fast settle and release, and cross-account targeted cell switch conserves funds", () =>
@@ -229,8 +229,22 @@ test("same-account confirmed-FAILED switchSupplierAttempt preserves active lease
     });
   }));
 
-test("sweepTimedOutHolds detaches active wallet and supplier leases so swept UNKNOWN holds remain self-contained and reconcilable", () =>
-  withLedgerDb(async (db) => {
+test.each([
+  ["200", "100", "200", "100"],
+  ["137", "83", "219", "57"],
+  ["219", "57", "137", "83"],
+] as const)(
+  "sweepTimedOutHolds detaches %s/%s while the %s/%s hold can settle",
+  verifyLeaseDetachment,
+);
+
+function verifyLeaseDetachment(
+  expiredCustomer: string,
+  expiredSupplier: string,
+  liveCustomer: string,
+  liveSupplier: string,
+) {
+  return withLedgerDb(async (db) => {
     const f = await seedFixture(db);
     await f.ledger.creditWallet({
       billing_account_id: f.billingAccount.id,
@@ -274,8 +288,20 @@ test("sweepTimedOutHolds detaches active wallet and supplier leases so swept UNK
       await Promise.all(warmup.map((w) => nodeLedger.releaseHold(w.request_id)));
 
       const [h1, h2] = await Promise.all([
-        nodeLedger.acquireHold({ ...baseHold, request_id: reqExpired, attempt_id: attExpired }),
-        nodeLedger.acquireHold({ ...baseHold, request_id: reqLive, attempt_id: attLive }),
+        nodeLedger.acquireHold({
+          ...baseHold,
+          request_id: reqExpired,
+          attempt_id: attExpired,
+          customer_atoms: expiredCustomer,
+          supplier_atoms: expiredSupplier,
+        }),
+        nodeLedger.acquireHold({
+          ...baseHold,
+          request_id: reqLive,
+          attempt_id: attLive,
+          customer_atoms: liveCustomer,
+          supplier_atoms: liveSupplier,
+        }),
       ]);
       expect(h1.ok).toBe(true);
       expect(h2.ok).toBe(true);
@@ -287,6 +313,16 @@ test("sweepTimedOutHolds detaches active wallet and supplier leases so swept UNK
       expect(before?.state).toBe("HELD");
       expect(before?.wallet_lease_id).not.toBeNull();
       expect(before?.supplier_lease_id).not.toBeNull();
+
+      const leaseBalances = async () => {
+        const [row] = await db<{ wallet: string; supplier: string }[]>`
+          SELECT w.remaining_atoms::text AS wallet, s.remaining_atoms::text AS supplier
+          FROM public.wallet_leases w CROSS JOIN public.supplier_leases s
+          WHERE w.id = ${before!.wallet_lease_id} AND s.id = ${before!.supplier_lease_id}
+        `;
+        return row!;
+      };
+      const reserved = await leaseBalances();
 
       await db`
         UPDATE public.billing_holds
@@ -306,7 +342,11 @@ test("sweepTimedOutHolds detaches active wallet and supplier leases so swept UNK
       expect(after?.supplier_lease_id).toBeNull();
       const allocs = (after?.lot_allocations ?? []) as { amount_atoms: string }[];
       const allocSum = allocs.reduce((s, a) => s + BigInt(a.amount_atoms), 0n);
-      expect(allocSum).toBe(200n);
+      expect(allocSum).toBe(BigInt(expiredCustomer));
+      const detached = await leaseBalances();
+      expect(BigInt(reserved.wallet) - BigInt(detached.wallet)).toBe(BigInt(expiredCustomer));
+      expect(BigInt(reserved.supplier) - BigInt(detached.supplier)).toBe(BigInt(expiredSupplier));
+      expect(await workerLedger.sweepTimedOutHolds(1)).toBe(0);
 
       const liveCommit = await nodeLedger.commitTerminal({
         request_id: reqLive,
@@ -343,6 +383,16 @@ test("sweepTimedOutHolds detaches active wallet and supplier leases so swept UNK
 
       expect(await nodeLedger.markUnknown(reqExpired)).toBe(false);
       await nodeLedger.releaseIdleLeases();
+      expect(await workerLedger.getWallet(f.billingAccount.id, "PTS")).toMatchObject({
+        available_atoms: "99950",
+        reserved_atoms: "0",
+        spent_atoms: "50",
+      });
+      expect(await workerLedger.getSupplierBalance(f.accountA.id, "USD")).toEqual({
+        balance_atoms: "999975",
+        reserved_atoms: "0",
+        spent_atoms: "25",
+      });
       expect(await workerLedger.auditConservation()).toEqual({
         ok: true,
         unbalanced_journals: 0,
@@ -358,7 +408,8 @@ test("sweepTimedOutHolds detaches active wallet and supplier leases so swept UNK
       await nodeLedger.drain();
       await workerLedger.drain();
     }
-  }));
+  });
+}
 
 test("worker periodic sweep drains a large expired-hold backlog in one tick instead of capping at 200 holds per interval", () =>
   withLedgerDb(async (db) => {
@@ -397,9 +448,27 @@ test("worker periodic sweep drains a large expired-hold backlog in one tick inst
     );
     expect(acquired.every((r) => r.ok)).toBe(true);
 
-    const bounded = await f.ledger.sweepTimedOutHolds(50);
-    expect(bounded).toBe(50);
-    const remaining = total - bounded;
+    let remaining = total;
+    for (const limit of [1, 18, 100]) {
+      expect(await f.ledger.sweepTimedOutHolds(limit)).toBe(limit);
+      remaining -= limit;
+      const [counts] = await db`SELECT
+        count(*) FILTER (WHERE state = 'HELD')::int AS held,
+        count(*) FILTER (WHERE state = 'UNKNOWN')::int AS unknown
+        FROM public.billing_holds`;
+      expect(counts).toEqual({ held: remaining, unknown: total - remaining });
+    }
+    const liveRequests = [crypto.randomUUID(), crypto.randomUUID()];
+    for (const requestId of liveRequests) {
+      expect(
+        await f.ledger.acquireHold({
+          ...base,
+          request_id: requestId,
+          attempt_id: crypto.randomUUID(),
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+        }),
+      ).toMatchObject({ ok: true });
+    }
 
     const worker = createWorkerRunner({
       db,
@@ -417,13 +486,22 @@ test("worker periodic sweep drains a large expired-hold backlog in one tick inst
       expect(worker.status().last_successful_sweep).not.toBeNull();
       const audit = await f.ledger.auditConservation();
       expect(audit.ok).toBe(true);
-      expect(audit.open_holds).toBe(0);
+      expect(audit.open_holds).toBe(liveRequests.length);
       expect(audit.unknown_holds).toBe(total);
       expect(worker.metrics()).toContain(`stg_worker_swept_holds_total ${remaining}\n`);
     } finally {
       await worker.stop();
-      await f.ledger.drain();
     }
+    expect(await f.ledger.sweepTimedOutHolds(1)).toBe(0);
+    for (const [index, requestId] of liveRequests.entries()) {
+      const activated = await db`UPDATE public.billing_holds SET expires_at = now()
+        WHERE request_id = ${requestId} AND state = 'HELD' RETURNING request_id`;
+      expect(activated).toHaveLength(1);
+      expect(await f.ledger.sweepTimedOutHolds(index + 1)).toBe(1);
+      expect(await f.ledger.sweepTimedOutHolds(index + 1)).toBe(0);
+      expect(await f.ledger.releaseHold(requestId)).toBe(true);
+    }
+    await f.ledger.drain();
   }));
 
 test("symptom: a stale lease owner settles a supplier attempt replaced by another ledger engine", () =>
@@ -519,3 +597,97 @@ test("symptom: a stale lease owner settles a supplier attempt replaced by anothe
       await Promise.all([f.ledger.drain(), switchingLedger.drain()]);
     }
   }));
+
+test.each(["release", "sweep"] as const)(
+  "the timeout sweep and manual release return expired funds once with %s first",
+  verifyReleaseOrder,
+);
+
+function verifyReleaseOrder(first: "release" | "sweep") {
+  return withLedgerDb(async (db) => {
+    const f = await seedFixture(db);
+    const requestId = crypto.randomUUID();
+    await f.ledger.creditWallet({
+      billing_account_id: f.billingAccount.id,
+      currency: "PTS",
+      external_ref: "sweep-race-fund",
+      amount_atoms: "500",
+      kind: "CASH",
+    });
+    const hold = await f.ledger.acquireHold({
+      request_id: requestId,
+      attempt_id: crypto.randomUUID(),
+      billing_account_id: f.billingAccount.id,
+      currency: "PTS",
+      operation: "chat",
+      model: "gpt-4o",
+      idempotency_key: null,
+      fingerprint: "",
+      customer_atoms: "100",
+      supplier_account_id: f.accountA.id,
+      supplier_channel_id: f.channelA.id,
+      supplier_currency: "USD",
+      supplier_atoms: "50",
+      expires_at: new Date(Date.now() - 1000).toISOString(),
+    });
+    expect(hold.ok).toBe(true);
+    await db.unsafe(`
+      CREATE FUNCTION pause_hold_transition() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN PERFORM pg_advisory_xact_lock(7369); RETURN NEW; END $$;
+      CREATE TRIGGER pause_hold_transition AFTER UPDATE OF state ON public.billing_holds
+        FOR EACH ROW WHEN (OLD.state = 'HELD' AND NEW.state IN ('RELEASED', 'UNKNOWN'))
+        EXECUTE FUNCTION pause_hold_transition()
+    `);
+    async function waiterOf(pid: number) {
+      const deadline = performance.now() + 2000;
+      while (performance.now() < deadline) {
+        const [waiting] = await db<{ pid: number }[]>`
+          SELECT pid FROM pg_stat_activity WHERE datname = current_database()
+          AND ${pid}::int = ANY(pg_blocking_pids(pid))
+        `;
+        if (waiting) return waiting.pid;
+        await Bun.sleep(5);
+      }
+      throw new Error(`No hold transition waited for backend ${pid}`);
+    }
+    let release: Promise<boolean> | undefined;
+    let sweep: Promise<number> | undefined;
+    try {
+      await db.begin(async (gate) => {
+        const [owner] = await gate`SELECT pg_advisory_xact_lock(7369), pg_backend_pid() AS pid`;
+        if (first === "release") {
+          release = f.ledger.releaseHold(requestId);
+          await waiterOf(owner!.pid);
+          sweep = f.ledger.sweepTimedOutHolds();
+          expect(await Promise.race([sweep, Bun.sleep(2000).then(() => null)])).toBe(0);
+        } else {
+          sweep = f.ledger.sweepTimedOutHolds();
+          const sweeper = await waiterOf(owner!.pid);
+          release = f.ledger.releaseHold(requestId);
+          await waiterOf(sweeper);
+        }
+      });
+      expect(await release).toBe(true);
+      expect(await sweep).toBe(first === "release" ? 0 : 1);
+      expect(await f.ledger.releaseHold(requestId)).toBe(true);
+      expect(await f.ledger.sweepTimedOutHolds()).toBe(0);
+      expect(await createLedgerQueries(db).getRequestBilling(requestId)).toMatchObject({
+        hold: { state: "RELEASED" },
+        charge: null,
+      });
+      expect(await f.ledger.getWallet(f.billingAccount.id, "PTS")).toMatchObject({
+        available_atoms: "500",
+        reserved_atoms: "0",
+        spent_atoms: "0",
+      });
+      expect(await f.ledger.getSupplierBalance(f.accountA.id, "USD")).toMatchObject({
+        balance_atoms: "1000000",
+        reserved_atoms: "0",
+        spent_atoms: "0",
+      });
+    } finally {
+      await Promise.allSettled([release, sweep]);
+      await f.ledger.drain();
+    }
+  });
+}

@@ -130,6 +130,39 @@ test.each([
   expect(convertResult(image, target)).toEqual(expected);
 });
 
+test("symptom: a Messages tool result with an image also carries a plaintext content field", () => {
+  const request = decodeRequest(
+    {
+      messages: [
+        {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "t1", name: "lookup", input: {} }],
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "t1",
+              content: [
+                { type: "image", source: { type: "base64", media_type: "image/png", data: PNG } },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    "messages",
+  );
+  const result = request.messages.at(-1)?.parts[0];
+  expect(result).toMatchObject({
+    type: "result",
+    id: "t1",
+    blocks: [{ type: "image", url: `data:image/png;base64,${PNG}`, mime: "image/png" }],
+  });
+  expect(result).not.toHaveProperty("content");
+});
+
 const audio = {
   content: [{ type: "input_audio", input_audio: { data: "AA==", format: "wav" } }],
 };

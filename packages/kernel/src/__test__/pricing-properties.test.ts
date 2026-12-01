@@ -447,3 +447,59 @@ test.each([
     }
   },
 );
+
+test.each([10, 13])(
+  "symptom: progressive output overrides a selected cliff with reasoning rate %i",
+  (tierReasoningRate) => {
+    const rate = (amount: number) => ({ numerator: String(amount), denominator: "1" });
+    const card: RateCard = {
+      id: "cliff-prog-reason",
+      side: "CUSTOMER",
+      currency: "USD",
+      basis: "PROVIDER_USAGE",
+      model: "m2",
+      operation: "chat",
+      rates: { input_tokens: rate(1), output_tokens: rate(10) },
+      progressive: { output_tokens: [{ up_to: null, rate: rate(100) }] },
+      cliff: {
+        driver: ["input_tokens"],
+        tiers: [
+          { min_driver: "0", rates: {} },
+          {
+            min_driver: "100",
+            rates: { input_tokens: rate(2), output_tokens: rate(10) },
+            reasoning_rate: rate(tierReasoningRate),
+          },
+        ],
+      },
+      reasoning_rate: rate(10),
+      ceilings: { input_tokens: "1000", output_tokens: "100" },
+    };
+    const plan = compileRatingPlan({ rateCards: [card], requireCeilings: true });
+    const snap = resolvePricingSnapshot(plan, {
+      side: "CUSTOMER",
+      model: "m2",
+      operation: "chat",
+      currency: "USD",
+      rated_at: "2026-06-15T12:00:00Z",
+    });
+    for (const [input, inputRate, visibleRate, thoughtRate] of [
+      [99, 1, 100, 10],
+      [100, 2, 10, tierReasoningRate],
+      [200, 2, 10, tierReasoningRate],
+    ] as const) {
+      for (const output of [0, 1, 7, 100]) {
+        for (let thought = 0; thought <= output; thought++) {
+          const usage = {
+            input_tokens: String(input),
+            output_tokens: String(output),
+            reasoning_tokens: String(thought),
+          };
+          const expected =
+            input * inputRate + (output - thought) * visibleRate + thought * thoughtRate;
+          expect(evaluateSnapshotAtoms(snap, usage), JSON.stringify(usage)).toBe(BigInt(expected));
+        }
+      }
+    }
+  },
+);

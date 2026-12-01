@@ -425,176 +425,187 @@ test("Chat and Responses streams preserve full text, tools, content_filter incom
 });
 
 test("symptom: fragmented streamed tool function names overwrite earlier fragments across protocols", () => {
-  const frames = [
-    {
-      choices: [
+  for (const cutA of [1, 2]) {
+    for (let cutB = 1; cutB < "multiply".length; cutB++) {
+      const frames = [
         {
-          index: 0,
-          delta: {
-            role: "assistant",
-            tool_calls: [
-              {
-                index: 0,
-                id: "call-add",
-                type: "function",
-                function: { name: "ad", arguments: "" },
+          choices: [
+            {
+              index: 0,
+              delta: {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call-add",
+                    type: "function",
+                    function: { name: "add".slice(0, cutA), arguments: "" },
+                  },
+                  {
+                    index: 1,
+                    id: "call-multiply",
+                    type: "function",
+                    function: { name: "multiply".slice(0, cutB), arguments: "" },
+                  },
+                ],
               },
-              {
-                index: 1,
-                id: "call-multiply",
-                type: "function",
-                function: { name: "multi", arguments: "" },
-              },
-            ],
-          },
-          finish_reason: null,
-        },
-      ],
-    },
-    {
-      choices: [
-        {
-          index: 0,
-          delta: {
-            tool_calls: [
-              { index: 1, function: { name: "ply", arguments: '{"x":3,' } },
-              { index: 0, function: { arguments: '{"x":1,' } },
-            ],
-          },
-          finish_reason: null,
-        },
-      ],
-    },
-    {
-      choices: [
-        {
-          index: 0,
-          delta: {
-            tool_calls: [
-              { index: 0, function: { name: "d", arguments: '"y":2}' } },
-              { index: 1, function: { arguments: '"y":4}' } },
-            ],
-          },
-          finish_reason: null,
-        },
-      ],
-    },
-    {
-      choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
-      usage: { prompt_tokens: 5, completion_tokens: 6, total_tokens: 11 },
-    },
-  ];
-
-  for (const target of ["messages", "responses", "gemini"] as const) {
-    const translator = new StreamTranslator("chat", target, "openai", "logical-model");
-    const chunks: Uint8Array[] = [];
-    for (const frame of frames) {
-      chunks.push(
-        ...translator.consume({
-          event: "message",
-          id: "",
-          wire: "",
-          data: JSON.stringify(frame),
-        }).chunks,
-      );
-    }
-    chunks.push(
-      ...translator.consume({ event: "message", id: "", wire: "", data: "[DONE]" }).chunks,
-      ...translator.finalize(),
-    );
-    const events = parseTranslatedSse(chunks);
-    if (target === "messages") {
-      const starts = events
-        .filter((e) => e.event === "content_block_start")
-        .map(
-          (e) =>
-            JSON.parse(e.data) as { index: number; content_block: { id: string; name: string } },
-        );
-      const deltas = events
-        .filter((e) => e.event === "content_block_delta")
-        .map((e) => JSON.parse(e.data) as { index: number; delta: { partial_json: string } });
-      expect(starts.map((s) => ({ id: s.content_block.id, name: s.content_block.name }))).toEqual([
-        { id: "call-add", name: "add" },
-        { id: "call-multiply", name: "multiply" },
-      ]);
-      expect(
-        JSON.parse(
-          deltas
-            .filter((d) => d.index === 0)
-            .map((d) => d.delta.partial_json)
-            .join(""),
-        ),
-      ).toEqual({
-        x: 1,
-        y: 2,
-      });
-      expect(
-        JSON.parse(
-          deltas
-            .filter((d) => d.index === 1)
-            .map((d) => d.delta.partial_json)
-            .join(""),
-        ),
-      ).toEqual({
-        x: 3,
-        y: 4,
-      });
-    } else if (target === "responses") {
-      const started = events
-        .filter((event) => event.event === "response.output_item.added")
-        .map((event) => JSON.parse(event.data)) as Array<{
-        output_index: number;
-        item: { id: string; call_id: string; name: string };
-      }>;
-      expect(started).toMatchObject([
-        { output_index: 0, item: { id: "fc_0", call_id: "call-add", name: "add" } },
-        { output_index: 1, item: { id: "fc_1", call_id: "call-multiply", name: "multiply" } },
-      ]);
-      for (const { output_index, item } of started) {
-        const args = events
-          .filter((event) => event.event === "response.function_call_arguments.delta")
-          .map((event) => JSON.parse(event.data))
-          .filter((event) => event.item_id === item.id && event.output_index === output_index)
-          .map((event) => event.delta)
-          .join("");
-        expect(args).toBe(output_index === 0 ? '{"x":1,"y":2}' : '{"x":3,"y":4}');
-      }
-      const completed = events.find((e) => e.event === "response.completed");
-      const output = (
-        JSON.parse(completed!.data) as { response: { output: Array<Record<string, unknown>> } }
-      ).response.output;
-      expect(output).toMatchObject([
-        { type: "function_call", call_id: "call-add", name: "add", arguments: '{"x":1,"y":2}' },
-        {
-          type: "function_call",
-          call_id: "call-multiply",
-          name: "multiply",
-          arguments: '{"x":3,"y":4}',
-        },
-      ]);
-    } else {
-      const calls = events
-        .map(
-          (e) =>
-            JSON.parse(e.data) as {
-              candidates?: Array<{
-                content?: { parts?: Array<{ functionCall?: Record<string, unknown> }> };
-              }>;
+              finish_reason: null,
             },
-        )
-        .flatMap((b) => b.candidates?.[0]?.content?.parts ?? [])
-        .map((p) => p.functionCall)
-        .filter(Boolean);
-      expect(calls).toEqual([
-        { id: "call-add", name: "add", args: { x: 1, y: 2 } },
-        { id: "call-multiply", name: "multiply", args: { x: 3, y: 4 } },
-      ]);
+          ],
+        },
+        {
+          choices: [
+            {
+              index: 0,
+              delta: {
+                tool_calls: [
+                  { index: 1, function: { name: "multiply".slice(cutB), arguments: '{"x":3,' } },
+                  { index: 0, function: { arguments: '{"x":1,' } },
+                ],
+              },
+              finish_reason: null,
+            },
+          ],
+        },
+        {
+          choices: [
+            {
+              index: 0,
+              delta: {
+                tool_calls: [
+                  { index: 0, function: { name: "add".slice(cutA), arguments: '"y":2}' } },
+                  { index: 1, function: { arguments: '"y":4}' } },
+                ],
+              },
+              finish_reason: null,
+            },
+          ],
+        },
+        {
+          choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+          usage: { prompt_tokens: 5, completion_tokens: 6, total_tokens: 11 },
+        },
+      ];
+
+      for (const target of ["messages", "responses", "gemini"] as const) {
+        const translator = new StreamTranslator("chat", target, "openai", "logical-model");
+        const chunks: Uint8Array[] = [];
+        for (const frame of frames) {
+          chunks.push(
+            ...translator.consume({
+              event: "message",
+              id: "",
+              wire: "",
+              data: JSON.stringify(frame),
+            }).chunks,
+          );
+        }
+        chunks.push(
+          ...translator.consume({ event: "message", id: "", wire: "", data: "[DONE]" }).chunks,
+          ...translator.finalize(),
+        );
+        const events = parseTranslatedSse(chunks);
+        if (target === "messages") {
+          const starts = events
+            .filter((e) => e.event === "content_block_start")
+            .map(
+              (e) =>
+                JSON.parse(e.data) as {
+                  index: number;
+                  content_block: { id: string; name: string };
+                },
+            );
+          const deltas = events
+            .filter((e) => e.event === "content_block_delta")
+            .map((e) => JSON.parse(e.data) as { index: number; delta: { partial_json: string } });
+          expect(
+            starts.map((s) => ({ id: s.content_block.id, name: s.content_block.name })),
+          ).toEqual([
+            { id: "call-add", name: "add" },
+            { id: "call-multiply", name: "multiply" },
+          ]);
+          expect(
+            JSON.parse(
+              deltas
+                .filter((d) => d.index === 0)
+                .map((d) => d.delta.partial_json)
+                .join(""),
+            ),
+          ).toEqual({
+            x: 1,
+            y: 2,
+          });
+          expect(
+            JSON.parse(
+              deltas
+                .filter((d) => d.index === 1)
+                .map((d) => d.delta.partial_json)
+                .join(""),
+            ),
+          ).toEqual({
+            x: 3,
+            y: 4,
+          });
+        } else if (target === "responses") {
+          const started = events
+            .filter((event) => event.event === "response.output_item.added")
+            .map((event) => JSON.parse(event.data)) as Array<{
+            output_index: number;
+            item: { id: string; call_id: string; name: string };
+          }>;
+          expect(started).toMatchObject([
+            { output_index: 0, item: { id: "fc_0", call_id: "call-add", name: "add" } },
+            { output_index: 1, item: { id: "fc_1", call_id: "call-multiply", name: "multiply" } },
+          ]);
+          for (const { output_index, item } of started) {
+            const args = events
+              .filter((event) => event.event === "response.function_call_arguments.delta")
+              .map((event) => JSON.parse(event.data))
+              .filter((event) => event.item_id === item.id && event.output_index === output_index)
+              .map((event) => event.delta)
+              .join("");
+            expect(args).toBe(output_index === 0 ? '{"x":1,"y":2}' : '{"x":3,"y":4}');
+          }
+          const completed = events.find((e) => e.event === "response.completed");
+          const output = (
+            JSON.parse(completed!.data) as { response: { output: Array<Record<string, unknown>> } }
+          ).response.output;
+          expect(output).toMatchObject([
+            { type: "function_call", call_id: "call-add", name: "add", arguments: '{"x":1,"y":2}' },
+            {
+              type: "function_call",
+              call_id: "call-multiply",
+              name: "multiply",
+              arguments: '{"x":3,"y":4}',
+            },
+          ]);
+        } else {
+          const calls = events
+            .map(
+              (e) =>
+                JSON.parse(e.data) as {
+                  candidates?: Array<{
+                    content?: { parts?: Array<{ functionCall?: Record<string, unknown> }> };
+                  }>;
+                },
+            )
+            .flatMap((b) => b.candidates?.[0]?.content?.parts ?? [])
+            .map((p) => p.functionCall)
+            .filter(Boolean);
+          expect(calls).toEqual([
+            { id: "call-add", name: "add", args: { x: 1, y: 2 } },
+            { id: "call-multiply", name: "multiply", args: { x: 3, y: 4 } },
+          ]);
+        }
+      }
     }
   }
 });
 
 test("symptom: fragmented tool names can exceed the response conversion byte budget", () => {
-  const translator = new StreamTranslator("chat", "responses", "openai", "model", 5);
+  const translator = new StreamTranslator("chat", "responses", "openai", "model", {
+    maxAggregate: 5,
+  });
   const consume = (name: string) =>
     translator.consume({
       event: "message",
@@ -662,7 +673,9 @@ test("Gemini stream functionCall STOP, trailing usageMetadata absorption, and tr
       target === "chat" ? '"finish_reason":"tool_calls"' : '"stop_reason":"tool_use"',
     );
 
-    const usageTranslator = new StreamTranslator("gemini", target, "gemini", "m1");
+    const usageTranslator = new StreamTranslator("gemini", target, "gemini", "m1", {
+      includeChatUsage: true,
+    });
     const usageChunks = [
       ...usageTranslator.consume({
         event: "message",

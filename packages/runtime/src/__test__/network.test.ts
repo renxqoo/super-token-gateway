@@ -4,164 +4,126 @@ import { validateAuthCredentials } from "../cloud-auth.ts";
 import { isPublicAddress, validateBaseUrl } from "../ip.ts";
 import { createTransport, safeFetch } from "../network.ts";
 
-test("symptom: fast handshakes can start a new dial burst before the rate budget refills", async () => {
-  const arrivals: number[] = [];
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch() {
-      arrivals.push(performance.now());
-      return new Response("ok", { headers: { connection: "close" } });
-    },
-  });
-  const transport = createTransport(8, {
-    dial: { concurrency: 1, startsPerSecond: 10, maxQueueWaitMs: 1000 },
-  });
-  try {
-    const replies = await Promise.all(
-      Array.from({ length: 3 }, () => transport.fetch(server.url, {}, true)),
-    );
-    expect(await Promise.all(replies.map((response) => response.text()))).toEqual([
-      "ok",
-      "ok",
-      "ok",
-    ]);
-    expect(arrivals[2]! - arrivals[0]!).toBeGreaterThanOrEqual(160);
-  } finally {
-    transport.close();
-    server.stop(true);
-  }
-});
-
-test("symptom: streamed request bodies can bypass the upstream dial rate limit", async () => {
-  const arrivals: number[] = [];
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(request) {
-      arrivals.push(performance.now());
-      return new Response(await request.text(), { headers: { connection: "close" } });
-    },
-  });
-  const transport = createTransport(4, {
-    dial: { concurrency: 1, startsPerSecond: 10, maxQueueWaitMs: 1000 },
-  });
-  try {
-    const calls = Array.from({ length: 3 }, () =>
-      transport.fetch(
-        server.url,
-        {
-          method: "POST",
-          body: new Blob(["upload"]).stream(),
-        },
-        true,
-      ),
-    );
-    expect(await Promise.all(calls.map(async (call) => (await call).text()))).toEqual([
-      "upload",
-      "upload",
-      "upload",
-    ]);
-    expect(arrivals[2]! - arrivals[0]!).toBeGreaterThanOrEqual(160);
-  } finally {
-    transport.close();
-    server.stop(true);
-  }
-});
-
-test("symptom: buffered and streamed upstream requests to the same host split dial concurrency and rate caps", async () => {
-  const arrivals: number[] = [];
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(request) {
-      arrivals.push(performance.now());
-      return new Response(await request.text(), { headers: { connection: "close" } });
-    },
-  });
-  const transport = createTransport(4, {
-    dial: { concurrency: 1, startsPerSecond: 10, maxQueueWaitMs: 1000 },
-  });
-  try {
-    const calls = [
-      transport.fetch(server.url, { method: "POST", body: "buffered-1" }, true),
-      transport.fetch(
-        server.url,
-        { method: "POST", body: new Blob(["streamed-1"]).stream() },
-        true,
-      ),
-      transport.fetch(server.url, { method: "POST", body: "buffered-2" }, true),
-    ];
-    expect(await Promise.all(calls.map(async (call) => (await call).text()))).toEqual([
-      "buffered-1",
-      "streamed-1",
-      "buffered-2",
-    ]);
-    expect(arrivals[1]! - arrivals[0]!).toBeGreaterThanOrEqual(80);
-    expect(arrivals[2]! - arrivals[0]!).toBeGreaterThanOrEqual(160);
-  } finally {
-    transport.close();
-    server.stop(true);
-  }
-});
-
-test("symptom: an ordinary exchange can block a prepared dispatch while holding its pool slot", async () => {
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch: () => new Response("ok", { headers: { connection: "close" } }),
-  });
-  const transport = createTransport(1, {
-    dial: { concurrency: 1, startsPerSecond: 1000, maxQueueWaitMs: 100 },
-  });
-  try {
-    const prepared = await transport.prepareDispatch(server.url, 0, {}, true);
-    const ordinary = transport.fetch(server.url, {}, true);
-    await Bun.sleep(5);
-    const replies = await Promise.all([prepared.fetchFast({}), ordinary]);
-    expect(
-      replies.map((reply) => ("status" in reply ? reply.status : reply.response.status)),
-    ).toEqual([200, 200]);
-  } finally {
-    transport.close();
-    server.stop(true);
-  }
-});
-
-test("symptom: a queued preflight times out despite a reusable upstream socket returning", async () => {
-  const entered = Promise.withResolvers<void>();
-  const returnFirst = Promise.withResolvers<void>();
-  let arrivals = 0;
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch() {
-      if (++arrivals === 1) {
-        entered.resolve();
-        await returnFirst.promise;
+test.each([10, 20])(
+  "property: buffered, streamed and empty requests share one dial budget of %i starts per second",
+  async (startsPerSecond) => {
+    const arrivals: number[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        arrivals.push(performance.now());
+        return new Response((await request.text()) || "GET", { headers: { connection: "close" } });
+      },
+    });
+    try {
+      for (const sequence of ["ggg", "bbb", "sss", "bsb", "sbs"]) {
+        arrivals.length = 0;
+        const transport = createTransport(4, {
+          dial: { concurrency: 1, startsPerSecond, maxQueueWaitMs: 1500 },
+        });
+        try {
+          const expected = Array.from(sequence, (kind, i) => (kind === "g" ? "GET" : kind + i));
+          const calls = Array.from(sequence, (kind, i) =>
+            transport.fetch(
+              server.url,
+              kind === "g"
+                ? {}
+                : {
+                    method: "POST",
+                    body: kind === "s" ? new Blob([expected[i]!]).stream() : expected[i]!,
+                  },
+              true,
+            ),
+          );
+          expect(
+            await Promise.all(calls.map(async (response) => (await response).text())),
+            sequence,
+          ).toEqual(expected);
+          expect(arrivals).toHaveLength(sequence.length);
+          const interval = 1000 / startsPerSecond;
+          for (let i = 1; i < arrivals.length; i++) {
+            expect(arrivals[i]! - arrivals[0]!, sequence).toBeGreaterThanOrEqual(
+              0.8 * interval * i,
+            );
+          }
+        } finally {
+          transport.close();
+        }
       }
-      return new Response("ok");
-    },
-  });
-  const transport = createTransport(4, {
-    dial: { concurrency: 1, startsPerSecond: 1, maxQueueWaitMs: 200 },
-  });
-  try {
-    const first = transport.fetch(server.url, {}, true);
-    await entered.promise;
-    const second = transport.prepareDispatch(server.url, 0, {}, true);
-    await Bun.sleep(10);
-    returnFirst.resolve();
-    expect(await (await first).text()).toBe("ok");
-    const ready = await second;
-    expect(await ready.fetchFast({})).toMatchObject({ fast: true, status: 200 });
-    expect(arrivals).toBe(2);
-  } finally {
-    returnFirst.resolve();
-    transport.close();
-    server.stop(true);
-  }
-});
+    } finally {
+      await server.stop(true);
+    }
+  },
+);
+
+test.each(["GET", "POST"])(
+  "a prepared dispatch and ordinary %s exchange both complete with a single transport slot",
+  async (method) => {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response("ok", { headers: { connection: "close" } }),
+    });
+    const transport = createTransport(1, {
+      dial: { concurrency: 1, startsPerSecond: 1000, maxQueueWaitMs: 100 },
+    });
+    try {
+      const prepared = await transport.prepareDispatch(server.url, 0, {}, true);
+      const ordinary = transport.fetch(
+        server.url,
+        method === "GET" ? {} : { method, body: "ordinary body" },
+        true,
+      );
+      await Bun.sleep(5);
+      const replies = await Promise.all([prepared.fetchFast({}), ordinary]);
+      expect(
+        replies.map((reply) => ("status" in reply ? reply.status : reply.response.status)),
+      ).toEqual([200, 200]);
+    } finally {
+      transport.close();
+      server.stop(true);
+    }
+  },
+);
+
+test.each([1, 2])(
+  "a queued preflight reuses the returning socket at a dial budget of %i/s",
+  async (startsPerSecond) => {
+    const entered = Promise.withResolvers<void>();
+    const returnFirst = Promise.withResolvers<void>();
+    let arrivals = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch() {
+        if (++arrivals === 1) {
+          entered.resolve();
+          await returnFirst.promise;
+        }
+        return new Response("ok");
+      },
+    });
+    const transport = createTransport(4, {
+      dial: { concurrency: 1, startsPerSecond, maxQueueWaitMs: 200 },
+    });
+    try {
+      const first = transport.fetch(server.url, {}, true);
+      await entered.promise;
+      const second = transport.prepareDispatch(server.url, 0, {}, true);
+      await Bun.sleep(10);
+      returnFirst.resolve();
+      expect(await (await first).text()).toBe("ok");
+      const ready = await second;
+      expect(await ready.fetchFast({})).toMatchObject({ fast: true, status: 200 });
+      expect(arrivals).toBe(2);
+    } finally {
+      returnFirst.resolve();
+      transport.close();
+      server.stop(true);
+    }
+  },
+);
 
 test("rejects private, mapped, metadata, reserved and ambiguous destinations", () => {
   for (const address of [

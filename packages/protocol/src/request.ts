@@ -1,7 +1,9 @@
 import { GatewayError, object, optionalObject, text } from "@gateway/contracts";
-import { stringifyExact } from "./json.ts";
+import { numberLiteral, stringifyExact } from "./json.ts";
 import type { Protocol } from "@gateway/kernel";
 import { decodeSamplingParameters } from "./request-sampling.ts";
+import { decodeOutputFormat } from "./request-output-format.ts";
+import { isUrlCitation } from "./response-citations.ts";
 import {
   decodeGeminiMessages,
   decodeGeminiThinking,
@@ -23,6 +25,7 @@ export type {
   ConversionMode,
   DecodeRequestOptions,
   EncodeRequestOptions,
+  ThinkingDisplay,
   Part,
   Message,
   Tool,
@@ -68,7 +71,10 @@ export function decodeRequest(
       return unsupported("image media type");
     return mime;
   };
-  const imageFromData = (data: unknown, mime: unknown): Part => {
+  const imageFromData = (
+    data: unknown,
+    mime: unknown,
+  ): Extract<ToolResultBlock, { type: "image" }> => {
     if (typeof data !== "string" || typeof mime !== "string") return unsupported("image source");
     return { type: "image", url: `data:${imageMime(mime)};base64,${data}`, mime };
   };
@@ -111,21 +117,60 @@ export function decodeRequest(
       return unsupported(`content type ${text(part.type)}`);
     });
   };
+  const openaiMessageParts = (content: unknown, role: unknown): Part[] => {
+    if (role !== "assistant" || !Array.isArray(content)) return openaiParts(content);
+    const result: Part[] = [];
+    for (const entry of content) {
+      const part = object(entry);
+      if (part.type === "refusal") {
+        onlyKeys(part, ["type", "refusal"], "content");
+        if (typeof part.refusal !== "string") return unsupported("content.refusal");
+        result.push({ type: "refusal", text: part.refusal });
+      } else if (source === "responses" && part.type === "output_text") {
+        onlyKeys(part, ["type", "text", "annotations", "logprobs"], "content");
+        if (
+          part.annotations !== undefined &&
+          (!Array.isArray(part.annotations) || !part.annotations.every(isUrlCitation))
+        )
+          return unsupported("content.annotations");
+        if (part.logprobs !== undefined && !Array.isArray(part.logprobs))
+          return unsupported("content.logprobs");
+        result.push({ type: "text", text: text(part.text) });
+      } else {
+        result.push(...openaiParts([part]));
+      }
+    }
+    return result;
+  };
+  const isValidToolResultImageUrl = (url: string): boolean =>
+    /^https?:\/\/[^\s/]+(?:[/?#][^\s]*)?$/i.test(url) ||
+    /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(url);
   const toolResultContent = (output: unknown) => {
     if (!Array.isArray(output)) return { content: output };
     const blocks = openaiParts(output, true);
     if (blocks.some((part) => part.type === "image")) {
       for (const part of blocks) {
-        if (
-          part.type === "image" &&
-          !/^https?:\/\/[^\s/]+(?:[/?#][^\s]*)?$/i.test(part.url) &&
-          !/^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(part.url)
-        )
+        if (part.type === "image" && !isValidToolResultImageUrl(part.url))
           unsupported("tool result image source");
       }
       return { blocks };
     }
     return { content: blocks.map((part) => (part.type === "text" ? part.text : "")).join("\n") };
+  };
+  const decodeAnthropicImage = (
+    rawSource: unknown,
+  ): Extract<ToolResultBlock, { type: "image" }> => {
+    const sourceObj = object(rawSource);
+    onlyKeys(sourceObj, ["type", "data", "media_type", "url"], "image.source");
+    if (sourceObj.type === "base64") {
+      return imageFromData(sourceObj.data, sourceObj.media_type);
+    }
+    if (sourceObj.type === "url") {
+      const url = typeof sourceObj.url === "string" ? sourceObj.url : "";
+      if (!url) return unsupported("image source");
+      return { type: "image", url, mime: "image/jpeg" };
+    }
+    return unsupported("image source");
   };
   const anthropicParts = (content: unknown): Part[] => {
     if (typeof content === "string") return [{ type: "text", text: content }];
@@ -161,15 +206,7 @@ export function decodeRequest(
           else unsupported("content type redacted_thinking");
           break;
         case "image": {
-          const sourceObj = object(part.source);
-          onlyKeys(sourceObj, ["type", "data", "media_type", "url"], "image.source");
-          if (sourceObj.type === "base64") {
-            parts.push(imageFromData(sourceObj.data, sourceObj.media_type));
-          } else if (sourceObj.type === "url") {
-            parts.push({ type: "image", url: text(sourceObj.url), mime: "image/jpeg" });
-          } else {
-            unsupported("image source");
-          }
+          parts.push(decodeAnthropicImage(part.source));
           break;
         }
         case "tool_use":
@@ -189,25 +226,38 @@ export function decodeRequest(
             else unsupported("error or structured tool result");
           }
           let resultContent = "";
+          let resultBlocks: ToolResultBlock[] | undefined;
           if (typeof part.content === "string") {
             resultContent = part.content;
           } else if (part.content === undefined) {
             resultContent = "";
           } else if (Array.isArray(part.content)) {
-            const textBlocks: string[] = [];
+            const parsedBlocks: ToolResultBlock[] = [];
+            let hasImage = false;
             for (const subEntry of part.content) {
               const sub = object(subEntry);
-              if (sub.type !== "text" || typeof sub.text !== "string") {
-                unsupported("error or structured tool result");
-              }
               if (sub.cache_control !== undefined) {
                 if (mode === "compat") recordDrop("content.cache_control");
                 else unsupported("cache_control");
               }
-              onlyKeys(sub, ["type", "text", "cache_control"], "content");
-              textBlocks.push(sub.text as string);
+              if (sub.type === "text" && typeof sub.text === "string") {
+                onlyKeys(sub, ["type", "text", "cache_control"], "content");
+                parsedBlocks.push({ type: "text", text: sub.text });
+              } else if (sub.type === "image") {
+                onlyKeys(sub, ["type", "source", "cache_control"], "content");
+                const img = decodeAnthropicImage(sub.source);
+                if (!isValidToolResultImageUrl(img.url)) unsupported("tool result image source");
+                hasImage = true;
+                parsedBlocks.push(img);
+              } else {
+                unsupported("error or structured tool result");
+              }
             }
-            resultContent = textBlocks.join("\n");
+            if (hasImage) resultBlocks = parsedBlocks;
+            else
+              resultContent = parsedBlocks
+                .map((block) => (block.type === "text" ? block.text : ""))
+                .join("\n");
           } else {
             unsupported("error or structured tool result");
           }
@@ -215,7 +265,7 @@ export function decodeRequest(
             type: "result",
             id: text(part.tool_use_id),
             name: "",
-            content: resultContent,
+            ...(resultBlocks ? { blocks: resultBlocks } : { content: resultContent }),
           });
           break;
         }
@@ -303,37 +353,42 @@ export function decodeRequest(
       }
       result.reasoningEffort = "none";
       result.reasoningEffortField = "thinking";
-    } else if (thinking.type === "adaptive") {
-      onlyKeys(thinking, ["type"], "thinking");
+    } else if (thinking.type === "adaptive" || thinking.type === "enabled") {
+      onlyKeys(
+        thinking,
+        thinking.type === "enabled" ? ["type", "budget_tokens", "display"] : ["type", "display"],
+        "thinking",
+      );
       if (result.reasoningEffort === "none") {
         unsupported("thinking");
       }
-      if (result.reasoningEffort === undefined) {
-        result.reasoningEffort = "medium";
-        result.reasoningEffortField = "thinking";
-      }
-    } else if (thinking.type === "enabled") {
-      onlyKeys(thinking, ["type", "budget_tokens"], "thinking");
-      if (result.reasoningEffort === "none") {
-        unsupported("thinking");
+      const display = thinking.display;
+      if (display === "summarized" || display === "omitted") {
+        result.thinkingDisplay = display;
+      } else if (display !== undefined && display !== null) {
+        unsupported("thinking.display");
       }
       const budget = thinking.budget_tokens;
-      if (budget !== undefined) {
-        if (typeof budget !== "number" || !Number.isSafeInteger(budget) || budget <= 0) {
+      if (thinking.type === "enabled") {
+        if (
+          typeof budget !== "number" ||
+          !Number.isSafeInteger(budget) ||
+          budget <= 0 ||
+          numberLiteral(thinking, "budget_tokens") !== undefined
+        ) {
           unsupported("thinking.budget_tokens");
         }
         if (mode !== "compat") unsupported("thinking.budget_tokens");
         recordDrop("thinking.budget_tokens");
+      } else if (budget !== undefined) {
+        unsupported("thinking.budget_tokens");
       }
-      if (result.reasoningEffort === undefined) {
+      if (thinking.type === "adaptive") {
+        result.adaptiveThinking = true;
+      } else if (result.reasoningEffort === undefined) {
+        const numericBudget = budget as number;
         result.reasoningEffort =
-          typeof budget === "number"
-            ? budget <= 2048
-              ? "low"
-              : budget <= 8192
-                ? "medium"
-                : "high"
-            : "medium";
+          numericBudget <= 2048 ? "low" : numericBudget <= 8192 ? "medium" : "high";
         result.reasoningEffortField = "thinking";
       }
     } else {
@@ -346,13 +401,7 @@ export function decodeRequest(
     if (!["user", "assistant", "system", "developer", "model", "tool"].includes(text(role)))
       unsupported("message role");
     const normalized = (
-      role === "developer"
-        ? "system"
-        : role === "model"
-          ? "assistant"
-          : role === "tool"
-            ? "user"
-            : role
+      role === "model" ? "assistant" : role === "tool" ? "user" : role
     ) as Message["role"];
     for (const part of parts) {
       if (part.type === "call") calls.set(part.id, part.name);
@@ -388,22 +437,24 @@ export function decodeRequest(
   if (source === "chat") {
     for (const entry of list(body.messages)) {
       const message = object(entry);
-      for (const key of Object.keys(message))
-        if (
-          ![
-            "role",
-            "content",
-            "tool_calls",
-            "tool_call_id",
-            "name",
-            "reasoning_content",
-            "reasoning",
-          ].includes(key)
-        )
-          unsupported(`message.${key}`);
+      const keys = ["role", "content", "tool_calls", "tool_call_id", "name", "reasoning_content"];
+      if (message.role === "assistant") keys.push("refusal", "annotations");
+      onlyKeys(message, keys, "message");
+      if (
+        message.annotations !== undefined &&
+        (!Array.isArray(message.annotations) ||
+          message.annotations.some((raw) => {
+            const annotation = optionalObject(raw);
+            return !isUrlCitation({
+              ...optionalObject(annotation.url_citation),
+              type: annotation.type,
+            });
+          }))
+      )
+        unsupported("message.annotations");
       if (message.name && message.role !== "tool") unsupported("message.name");
       const parts: Part[] = [];
-      const reasoningRaw = message.reasoning_content ?? message.reasoning;
+      const reasoningRaw = message.reasoning_content;
       if (reasoningRaw !== undefined && reasoningRaw !== null) {
         if (typeof reasoningRaw !== "string") unsupported("message.reasoning_content");
         if ((reasoningRaw as string).length > 0) {
@@ -418,7 +469,12 @@ export function decodeRequest(
           ...toolResultContent(message.content ?? ""),
         });
       } else {
-        parts.push(...openaiParts(message.content));
+        parts.push(...openaiMessageParts(message.content, message.role));
+        const refusal = message.refusal;
+        if (refusal !== undefined && refusal !== null) {
+          if (typeof refusal !== "string") unsupported("message.refusal");
+          else if (refusal) parts.push({ type: "refusal", text: refusal });
+        }
       }
       if (message.tool_calls)
         for (const raw of list(message.tool_calls)) {
@@ -450,7 +506,9 @@ export function decodeRequest(
               ? ["type", "id", "call_id", "output", "status"]
               : item.type === "reasoning"
                 ? ["type", "id", "summary", "content", "status"]
-                : ["type", "id", "role", "content", "status"],
+                : item.role === "assistant"
+                  ? ["type", "id", "role", "content", "status", "phase"]
+                  : ["type", "id", "role", "content", "status"],
           "input",
         );
         if (item.type === "function_call")
@@ -485,28 +543,33 @@ export function decodeRequest(
           );
         } else if (item.type === "reasoning") {
           const texts: string[] = [];
-          const summaryList =
-            Array.isArray(item.summary) && item.summary.length > 0
-              ? item.summary
-              : Array.isArray(item.content)
-                ? item.content
-                : [];
-          for (const entry of summaryList) {
-            const summaryObj = optionalObject(entry);
-            if (typeof summaryObj.text === "string" && summaryObj.text.length > 0) {
-              texts.push(summaryObj.text);
+          for (const segments of [item.summary, item.content]) {
+            if (!Array.isArray(segments)) continue;
+            for (const entry of segments) {
+              const segment = optionalObject(entry);
+              if (typeof segment.text === "string" && segment.text.length > 0)
+                texts.push(segment.text);
             }
+            if (texts.length > 0) break;
           }
           if (texts.length > 0) {
             add("assistant", [{ type: "reasoning", text: texts.join("") }], "assistant");
           }
-        } else if (!item.type || item.type === "message")
+        } else if (!item.type || item.type === "message") {
+          const phase = item.phase;
+          if (
+            phase !== undefined &&
+            phase !== null &&
+            phase !== "commentary" &&
+            phase !== "final_answer"
+          )
+            unsupported("input.phase");
           add(
             item.role,
-            openaiParts(item.content),
+            openaiMessageParts(item.content, item.role),
             item.role === "assistant" ? "assistant" : undefined,
           );
-        else unsupported(`input type ${text(item.type)}`);
+        } else unsupported(`input type ${text(item.type)}`);
       }
   } else if (source === "messages") {
     if (body.system) add("system", anthropicParts(body.system));
@@ -532,7 +595,10 @@ export function decodeRequest(
     source === "gemini" ? extractGeminiGenerationConfig(body, mode, recordDrop, unsupported) : body;
   if (source === "gemini") {
     const thinking = decodeGeminiThinking(config, unsupported, onlyKeys);
-    if (thinking !== undefined) result.geminiThinking = thinking;
+    if (thinking !== undefined) {
+      result.geminiThinking = thinking;
+      if (thinking.includeThoughts === false) result.thinkingDisplay = "omitted";
+    }
   }
   if (
     source === "chat" &&
@@ -574,6 +640,7 @@ export function decodeRequest(
             "parameters",
             "input_schema",
             "strict",
+            ...(source === "messages" ? ["eager_input_streaming"] : []),
             ...(source === "messages" && mode === "compat" ? ["cache_control"] : []),
           ],
           "tool",
@@ -582,6 +649,9 @@ export function decodeRequest(
           unsupported("hosted tools");
         if (source === "messages" && tool.type !== undefined && tool.type !== "custom")
           unsupported("versioned tool");
+        const eager = fn.eager_input_streaming;
+        if (eager !== undefined && typeof eager !== "boolean")
+          unsupported("tool.eager_input_streaming");
         const strict = fn.strict ?? (source === "chat" ? false : undefined);
         if (strict !== undefined && typeof strict !== "boolean") unsupported("tool.strict");
         if (strict === true && source === "messages") unsupported("strict tool validation");
@@ -601,6 +671,7 @@ export function decodeRequest(
               ? { type: "object", properties: {}, required: [], additionalProperties: false }
               : optionalObject(schema),
           ...(typeof strict === "boolean" ? { strict } : {}),
+          ...(typeof eager === "boolean" ? { eagerInputStreaming: eager } : {}),
         });
       }
     }
@@ -610,7 +681,9 @@ export function decodeRequest(
   if (typeof choice === "string") {
     if (!["auto", "none", "required"].includes(choice)) unsupported("tool_choice");
     result.toolChoice = choice as "auto" | "none" | "required";
-  } else if (choice && Object.keys(optionalObject(choice)).length) {
+  } else if (choice !== undefined && choice !== null) {
+    if (typeof choice !== "object" || Array.isArray(choice) || !Object.keys(choice).length)
+      unsupported("tool_choice");
     const c = object(choice);
     onlyKeys(
       c,
@@ -672,67 +745,8 @@ export function decodeRequest(
       if (names.length === 1) result.toolChoice = { name: String(names[0]) };
     }
   }
-  const rawFormat =
-    source === "responses"
-      ? optionalObject(body.text).format
-      : source === "messages"
-        ? optionalObject(body.output_config).format
-        : body.response_format;
-  if (
-    rawFormat !== undefined &&
-    rawFormat !== null &&
-    (typeof rawFormat !== "object" || Array.isArray(rawFormat))
-  ) {
-    unsupported("response_format");
-  }
-  const format = optionalObject(rawFormat);
-  onlyKeys(format, ["type", "json_schema", "name", "schema", "strict"], "format");
-  if (
-    format.json_schema !== undefined &&
-    format.json_schema !== null &&
-    (typeof format.json_schema !== "object" || Array.isArray(format.json_schema))
-  ) {
-    unsupported("format.json_schema");
-  }
-  const schemaFormat = optionalObject(format.json_schema);
-  onlyKeys(schemaFormat, ["name", "description", "schema", "strict"], "format.json_schema");
-  if (format.strict === true || schemaFormat.strict === true)
-    unsupported("strict output validation");
-  if (Object.keys(format).length > 0) {
-    if (format.type === "json_object") {
-      result.jsonSchema = { type: "object" };
-    } else if (format.type === "json_schema") {
-      const rawSchema =
-        format.json_schema !== undefined && format.json_schema !== null
-          ? schemaFormat.schema
-          : format.schema;
-      if (
-        rawSchema === undefined ||
-        rawSchema === null ||
-        typeof rawSchema !== "object" ||
-        Array.isArray(rawSchema)
-      ) {
-        unsupported("format.schema");
-      }
-      result.jsonSchema = rawSchema as Record<string, unknown>;
-    } else if (format.type !== "text") {
-      unsupported("response_format");
-    }
-  }
-  const geminiMime = config.responseMimeType ?? config.response_mime_type;
-  const geminiJsonSchema = config.responseJsonSchema ?? config.response_json_schema;
-  const geminiSchema = config.responseSchema ?? config.response_schema;
-  if (geminiMime !== undefined && geminiMime !== null) {
-    if (geminiMime === "application/json") {
-      result.jsonSchema = { type: "object" };
-    } else if (geminiMime !== "text/plain") {
-      unsupported("generationConfig.responseMimeType");
-    }
-  }
-  const rawGeminiSchema = geminiJsonSchema ?? geminiSchema;
-  if (rawGeminiSchema !== undefined && rawGeminiSchema !== null) {
-    result.jsonSchema = object(rawGeminiSchema);
-  }
+  const outputFormat = decodeOutputFormat(body, source, config, unsupported, onlyKeys);
+  if (outputFormat) result.outputFormat = outputFormat;
   if (dropped) result.droppedFields = [...dropped];
   return result;
 }

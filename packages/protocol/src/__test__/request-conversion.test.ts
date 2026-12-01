@@ -59,7 +59,7 @@ test("symptom: cross-protocol chat conversion rejects reasoning_effort instead o
     model: "gpt-6-2-sol",
     stream: true,
     reasoning: { effort: "high", summary: "auto" },
-    text: { format: { type: "json_schema", name: "response", schema: { type: "object" } } },
+    text: { format: { type: "json_schema", name: "answer", schema: { type: "object" } } },
   });
   expect(
     encodeRequest(
@@ -236,7 +236,7 @@ test("Responses to Chat request conversion preserves developer role, scalar inpu
   );
   expect(historyChat.messages).toEqual([
     { role: "system", content: [{ type: "text", text: "top instruction" }] },
-    { role: "system", content: [{ type: "text", text: "dev rule" }] },
+    { role: "developer", content: [{ type: "text", text: "dev rule" }] },
     { role: "user", content: [{ type: "text", text: "check weather" }] },
     {
       role: "assistant",

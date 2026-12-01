@@ -144,64 +144,72 @@ test("routing cost reports supplier expense in the original request window and u
   }
 });
 
-test("the routing cost report includes supplier exposure when timeout marks the hold unknown", async () => {
-  const upstream = fakeUpstream("expired-hold-cost");
-  const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
-  try {
-    await runtime.start();
-    const fixture = await setup(runtime, [upstream]);
-    const from = new Date(Date.now() - 1000);
-    const requestId = fastUuid();
-    const channel = fixture.channels[0]!;
-    const held = await runtime.ledger.acquireHold({
-      request_id: requestId,
-      attempt_id: fastUuid(),
-      billing_account_id: fixture.billingAccountId,
-      model: fixture.model,
-      operation: "chat",
-      currency: "USD",
-      idempotency_key: null,
-      fingerprint: "",
-      customer_atoms: "20",
-      supplier_account_id: String(channel.account_id),
-      supplier_channel_id: String(channel.id),
-      supplier_currency: "USD",
-      supplier_atoms: "7",
-      expires_at: new Date(Date.now() - 1).toISOString(),
-    });
-    expect(held).toMatchObject({ ok: true, request_id: requestId });
-    const range = { model: fixture.model, from, to: new Date(Date.now() + 1000) };
-    const queries = createLedgerQueries(db);
-    expect(await queries.getRoutingCostReport(range)).toEqual({
-      cohort_requests: 1,
-      currencies: [],
-    });
-    expect(await runtime.ledger.sweepTimedOutHolds()).toBe(1);
-    const [hold] = await db`
-      SELECT state, supplier_holds->0->>'state' AS attempt_state
-      FROM public.billing_holds WHERE request_id = ${requestId}
-    `;
-    expect(hold).toEqual({ state: "UNKNOWN", attempt_state: "HELD" });
-    const report = await queries.getRoutingCostReport(range);
-    expect(report).toMatchObject({
-      cohort_requests: 1,
-      currencies: [
-        {
+test.each([1, 2, 3])(
+  "the routing cost report includes every pending supplier exposure when %i holds time out",
+  async (count) => {
+    const upstream = fakeUpstream("expired-hold-cost");
+    const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
+    try {
+      await runtime.start();
+      const fixture = await setup(runtime, [upstream]);
+      const from = new Date(Date.now() - 1000);
+      const channel = fixture.channels[0]!;
+      const reserves = [7, 3, 11].slice(0, count);
+      const requests: string[] = [];
+      for (const reserve of reserves) {
+        const requestId = fastUuid();
+        const held = await runtime.ledger.acquireHold({
+          request_id: requestId,
+          attempt_id: fastUuid(),
+          billing_account_id: fixture.billingAccountId,
+          model: fixture.model,
+          operation: "chat",
           currency: "USD",
-          supplier_cost_atoms: "0",
-          unknown_reserved_atoms: "7",
-          unknown_attempts: 1,
-          unknown_attempts_without_reconciliation_start: 0,
-          oldest_unknown_reconciliation_age_ms: expect.any(Number),
-        },
-      ],
-    });
-    await fixture.resolveUnknownHolds();
-  } finally {
-    await runtime.close();
-    upstream.server.stop(true);
-  }
-});
+          idempotency_key: null,
+          fingerprint: "",
+          customer_atoms: "20",
+          supplier_account_id: String(channel.account_id),
+          supplier_channel_id: String(channel.id),
+          supplier_currency: "USD",
+          supplier_atoms: String(reserve),
+          expires_at: new Date(Date.now() - 1).toISOString(),
+        });
+        expect(held).toMatchObject({ ok: true, request_id: requestId });
+        requests.push(requestId);
+      }
+      const range = { model: fixture.model, from, to: new Date(Date.now() + 1000) };
+      const queries = createLedgerQueries(db);
+      expect(await queries.getRoutingCostReport(range)).toEqual({
+        cohort_requests: count,
+        currencies: [],
+      });
+      expect(await runtime.ledger.sweepTimedOutHolds()).toBe(count);
+      const holds = await db`
+      SELECT state, supplier_holds->0->>'state' AS attempt_state
+      FROM public.billing_holds WHERE request_id = ANY(${requests}::uuid[])
+    `;
+      expect(holds).toEqual(reserves.map(() => ({ state: "UNKNOWN", attempt_state: "HELD" })));
+      const report = await queries.getRoutingCostReport(range);
+      expect(report).toMatchObject({
+        cohort_requests: count,
+        currencies: [
+          {
+            currency: "USD",
+            supplier_cost_atoms: "0",
+            unknown_reserved_atoms: String(reserves.reduce((total, reserve) => total + reserve, 0)),
+            unknown_attempts: count,
+            unknown_attempts_without_reconciliation_start: 0,
+            oldest_unknown_reconciliation_age_ms: expect.any(Number),
+          },
+        ],
+      });
+      await fixture.resolveUnknownHolds();
+    } finally {
+      await runtime.close();
+      upstream.server.stop(true);
+    }
+  },
+);
 
 test("routing observation counts a normal SSE terminator with missing usage as a failed upstream attempt", async () => {
   const models = new Set<string>();

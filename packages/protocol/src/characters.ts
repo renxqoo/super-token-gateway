@@ -83,7 +83,11 @@ export function requestCharacters(
       const messages = sumCharacters(body.messages, (value) => {
         const message = optionalObject(value);
         if (typeof message.role !== "string") return undefined;
-        return contentCharacters(message.content ?? "");
+        const content = contentCharacters(message.content ?? "");
+        if (content === undefined || operation !== "chat" || message.role !== "assistant")
+          return content;
+        const refusal = textCharacters(message.refusal ?? "");
+        return refusal === undefined ? undefined : content + refusal;
       });
       return system === undefined || messages === undefined ? undefined : system + messages;
     }

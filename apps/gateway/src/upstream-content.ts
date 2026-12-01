@@ -12,6 +12,46 @@ function copyRequestObject(value: unknown): Record<string, unknown> {
 
 type TextTransform = (text: string) => Promise<{ blocked: boolean; text: string }>;
 
+async function transformJsonValueTexts(
+  value: unknown,
+  transform: TextTransform,
+): Promise<{ blocked: true } | { blocked: false; changed: boolean; value: unknown }> {
+  if (typeof value === "string") {
+    if (!value) return { blocked: false, changed: false, value };
+    const res = await transform(value);
+    if (res.blocked) return { blocked: true };
+    return { blocked: false, changed: res.text !== value, value: res.text };
+  }
+  if (Array.isArray(value)) {
+    const next = copyExact(value, [...value]);
+    let changed = false;
+    for (let i = 0; i < next.length; i++) {
+      const child = await transformJsonValueTexts(next[i], transform);
+      if (child.blocked) return { blocked: true };
+      if (child.changed) {
+        next[i] = child.value;
+        changed = true;
+      }
+    }
+    return { blocked: false, changed, value: changed ? next : value };
+  }
+  if (value !== null && typeof value === "object") {
+    const source = value as Record<string, unknown>;
+    const next = copyExact(source, { ...source });
+    let changed = false;
+    for (const [k, v] of Object.entries(next)) {
+      const child = await transformJsonValueTexts(v, transform);
+      if (child.blocked) return { blocked: true };
+      if (child.changed) {
+        next[k] = child.value;
+        changed = true;
+      }
+    }
+    return { blocked: false, changed, value: changed ? next : value };
+  }
+  return { blocked: false, changed: false, value };
+}
+
 async function transformTextParts(
   source: unknown[],
   transform: TextTransform,
@@ -19,12 +59,46 @@ async function transformTextParts(
   const parts = source.map(copyRequestObject);
   let changed = false;
   for (const part of parts) {
-    if (typeof part.text === "string" && part.text.length > 0) {
-      const res = await transform(part.text);
-      if (res.blocked) return { blocked: true };
-      if (res.text !== part.text) {
-        part.text = res.text;
-        changed = true;
+    const fields = part.type === "refusal" ? ["text", "refusal"] : ["text"];
+    for (const field of fields) {
+      const sourceText = part[field];
+      if (typeof sourceText === "string" && sourceText.length > 0) {
+        const res = await transform(sourceText);
+        if (res.blocked) return { blocked: true };
+        if (res.text !== sourceText) {
+          part[field] = res.text;
+          changed = true;
+        }
+      } else if (part.type === "tool_result") {
+        if (typeof part.content === "string" && part.content.length > 0) {
+          const res = await transform(part.content);
+          if (res.blocked) return { blocked: true };
+          if (res.text !== part.content) {
+            part.content = res.text;
+            changed = true;
+          }
+        } else if (Array.isArray(part.content)) {
+          const nested = await transformTextParts(part.content, transform);
+          if (nested.blocked) return { blocked: true };
+          if (nested.parts) {
+            part.content = nested.parts;
+            changed = true;
+          }
+        }
+      }
+    }
+    for (const fnKey of ["functionResponse", "function_response"] as const) {
+      const rawFn = part[fnKey];
+      if (rawFn !== null && typeof rawFn === "object" && !Array.isArray(rawFn)) {
+        const fnObj = rawFn as Record<string, unknown>;
+        if (fnObj.response !== undefined) {
+          const transformed = await transformJsonValueTexts(fnObj.response, transform);
+          if (transformed.blocked) return { blocked: true };
+          if (transformed.changed) {
+            part[fnKey] = copyExact(fnObj, { ...fnObj, response: transformed.value });
+            changed = true;
+          }
+        }
       }
     }
   }
@@ -73,6 +147,19 @@ export async function transformRequestTexts(
           if (transformed.blocked) return { blocked: true, body };
           if (transformed.parts) {
             msg.content = transformed.parts;
+            changed = true;
+          }
+        }
+        if (
+          operation === "chat" &&
+          msg.role === "assistant" &&
+          typeof msg.refusal === "string" &&
+          msg.refusal
+        ) {
+          const res = await transform(msg.refusal);
+          if (res.blocked) return { blocked: true, body };
+          if (res.text !== msg.refusal) {
+            msg.refusal = res.text;
             changed = true;
           }
         }
@@ -148,14 +235,16 @@ export async function transformRequestTexts(
 
   if (operation === "gemini") {
     let changed = false;
-    let nextSystemInstruction = body.systemInstruction;
-    const sysObj = optionalObject(body.systemInstruction);
-    if (Array.isArray(sysObj.parts)) {
-      const sys = await transformTextParts(sysObj.parts, transform);
-      if (sys.blocked) return { blocked: true, body };
-      if (sys.parts) {
-        nextSystemInstruction = copyExact(sysObj, { ...sysObj, parts: sys.parts });
-        changed = true;
+    const systemUpdates: Record<string, unknown> = {};
+    for (const key of ["systemInstruction", "system_instruction"] as const) {
+      const sysObj = optionalObject(body[key]);
+      if (Array.isArray(sysObj.parts)) {
+        const sys = await transformTextParts(sysObj.parts, transform);
+        if (sys.blocked) return { blocked: true, body };
+        if (sys.parts) {
+          systemUpdates[key] = copyExact(sysObj, { ...sysObj, parts: sys.parts });
+          changed = true;
+        }
       }
     }
     const contents = Array.isArray(body.contents) ? body.contents.map(copyRequestObject) : null;
@@ -176,9 +265,7 @@ export async function transformRequestTexts(
       blocked: false,
       body: copyExact(body, {
         ...body,
-        ...(nextSystemInstruction !== body.systemInstruction
-          ? { systemInstruction: nextSystemInstruction }
-          : {}),
+        ...systemUpdates,
         ...(contents ? { contents } : {}),
       }),
     };
@@ -192,7 +279,7 @@ export async function transformRequestTexts(
     );
   }
   let next = body;
-  for (const field of ["prompt", "suffix", "input"]) {
+  for (const field of ["prompt", "suffix", "input", "text", "lyrics"]) {
     const value = body[field];
     const texts: unknown[] = Array.isArray(value) ? copyExact(value, [...value]) : [value];
     let changed = false;
@@ -229,16 +316,30 @@ function mapText(source: JsonObject, field: string, map: MapText): JsonObject {
     : source;
 }
 
-function mapChatChoice(choice: JsonObject, map: MapText): JsonObject {
+function mapChatChoice(
+  choice: JsonObject,
+  map: MapText,
+  reasoningPath?: readonly string[],
+): JsonObject {
   const result: JsonObject = copyExact(choice, { ...choice });
   delete result.logprobs;
+  const reasoningKey =
+    reasoningPath?.length === 1 && reasoningPath[0] !== "reasoning_content"
+      ? reasoningPath[0]
+      : undefined;
   const [message] = mapObjects([choice.message], (source) => {
-    const content = Array.isArray(source.content)
-      ? copyExact(source, {
-          ...source,
-          content: mapObjects(source.content, (part) => mapText(part, "text", map)),
+    const withStandardReasoning = mapText(source, "reasoning_content", map);
+    const withReasoning = reasoningKey
+      ? mapText(withStandardReasoning, reasoningKey, map)
+      : withStandardReasoning;
+    const content: JsonObject = Array.isArray(withReasoning.content)
+      ? copyExact(withReasoning, {
+          ...withReasoning,
+          content: mapObjects(withReasoning.content, (part) => mapText(part, "text", map)),
         })
-      : mapText(source, "content", map);
+      : mapText(withReasoning, "content", map);
+    if (typeof withReasoning.content === "string" && content.content !== withReasoning.content)
+      delete content.annotations;
     const spoken = mapText(content, "refusal", map);
     const [audio] = mapObjects([spoken.audio], (sound) => {
       const transcribed = mapText(sound, "transcript", map);
@@ -289,6 +390,7 @@ function mapResponsesBody(body: JsonObject, map: MapText): JsonObject {
     if (part.type === "output_text" && typeof part.text === "string") {
       source += part.text;
       approved += String(result.text);
+      if (result.text !== part.text && Array.isArray(part.annotations)) result.annotations = [];
     }
     return withoutTokenScores(copyExact(result, { ...result }));
   };
@@ -308,25 +410,38 @@ function mapResponseTexts(
   body: JsonObject,
   operation: ReviewedOperation,
   map: MapText,
+  reasoningPath?: readonly string[],
 ): JsonObject {
   if (operation === "responses") return mapResponsesBody(body, map);
   if (operation === "messages")
     return copyExact(body, { ...body, content: mapMessagesContent(body.content, map) });
   if (operation === "chat" || operation === "completions") {
-    const mapChoice = operation === "chat" ? mapChatChoice : mapCompletionChoice;
-    const choices = mapObjects(body.choices, (choice) => mapChoice(choice, map));
+    const choices = mapObjects(body.choices, (choice) =>
+      operation === "chat"
+        ? mapChatChoice(choice, map, reasoningPath)
+        : mapCompletionChoice(choice, map),
+    );
     return copyExact(body, { ...body, choices });
   }
   const candidates = mapObjects(body.candidates, (entry) => mapGeminiCandidate(entry, map));
   return copyExact(body, { ...body, candidates });
 }
 
-export function extractResponseText(body: JsonObject, operation: ReviewedOperation): string {
+export function extractResponseText(
+  body: JsonObject,
+  operation: ReviewedOperation,
+  reasoningPath?: readonly string[],
+): string {
   const texts: string[] = [];
-  mapResponseTexts(body, operation, (text) => {
-    texts.push(text);
-    return text;
-  });
+  mapResponseTexts(
+    body,
+    operation,
+    (text) => {
+      texts.push(text);
+      return text;
+    },
+    reasoningPath,
+  );
   return texts.join("");
 }
 
@@ -369,8 +484,9 @@ export function replaceResponseText(
   source: string,
   approved: string,
   requestId: string,
+  reasoningPath?: readonly string[],
 ): JsonObject {
   return source
-    ? mapResponseTexts(body, operation, splitApprovedText(source, approved))
+    ? mapResponseTexts(body, operation, splitApprovedText(source, approved), reasoningPath)
     : appendResponseText(body, operation, approved, requestId);
 }

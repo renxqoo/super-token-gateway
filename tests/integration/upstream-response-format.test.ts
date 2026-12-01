@@ -22,6 +22,7 @@ async function chatWithUpstream(
   reply: () => Response,
   stream = false,
   inspectResponse?: (response: Response) => Promise<void>,
+  gatewayIdleTimeout = 10,
 ) {
   const requestedModes: boolean[] = [];
   const upstream = Bun.serve({
@@ -33,7 +34,11 @@ async function chatWithUpstream(
       return reply();
     },
   });
-  const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
+  const runtime = createGatewayRuntime({
+    config: makeConfig({ streamIdleTimeoutMs: 8000 }),
+    db,
+    wasmExecutor: null,
+  });
   let gateway: ReturnType<typeof Bun.serve> | undefined;
   try {
     await runtime.start();
@@ -55,8 +60,13 @@ async function chatWithUpstream(
     gateway = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
+      idleTimeout: gatewayIdleTimeout,
       fetch(req, server) {
-        return runtime.fetchPublic(req, { getPeerAddress: () => server.requestIP(req)?.address });
+        return runtime.fetchPublic(
+          req,
+          { getPeerAddress: () => server.requestIP(req)?.address },
+          { server, idleTimeoutSeconds: gatewayIdleTimeout },
+        );
       },
     });
     const path = new URL("/v1/chat/completions", gateway.url);
@@ -87,15 +97,38 @@ test("symptom: invalid UTF-8 in an upstream JSON response returns internal_error
   expect(result.billing).toMatchObject({ hold: { state: "UNKNOWN" }, charge: null });
 });
 
-test("symptom: non-streaming chat returns SSE and settles when upstream ignores the stream flag", async () => {
-  const result = await chatWithUpstream(
-    () => new Response(sse, { headers: { "content-type": "text/event-stream" } }),
-  );
-  expect(result.status).toBe(502);
-  expect(result.contentType).toStartWith("application/json");
-  expect(JSON.parse(result.wire)).toMatchObject({ error: { code: "invalid_upstream" } });
-  expect(result.billing).toMatchObject({ hold: { state: "UNKNOWN" }, charge: null });
-});
+test.each(["¢", "界", "😀"])(
+  "symptom: truncated UTF-8 in an upstream JSON string returns internal_error (%s)",
+  async (value) => {
+    const bytes = new TextEncoder().encode(value);
+    const prefix = Buffer.from('{"choices":[{"message":{"content":"');
+    const suffix = Buffer.from('"}}]}');
+    for (let kept = 1; kept < bytes.length; kept++) {
+      const result = await chatWithUpstream(
+        () =>
+          new Response(Buffer.concat([prefix, bytes.subarray(0, kept), suffix]), {
+            headers: { "content-type": "application/json" },
+          }),
+      );
+      expect(result.status).toBe(502);
+      expect(JSON.parse(result.wire)).toMatchObject({ error: { code: "invalid_upstream_json" } });
+      expect(result.billing).toMatchObject({ hold: { state: "UNKNOWN" }, charge: null });
+    }
+  },
+);
+
+test.each(["text/event-stream", "text/event-stream; charset=UTF-8", "Text/Event-Stream"])(
+  "symptom: non-streaming chat returns SSE and settles when upstream ignores the stream flag (%s)",
+  async (contentType) => {
+    const result = await chatWithUpstream(
+      () => new Response(sse, { headers: { "content-type": contentType } }),
+    );
+    expect(result.status).toBe(502);
+    expect(result.contentType).toStartWith("application/json");
+    expect(JSON.parse(result.wire)).toMatchObject({ error: { code: "invalid_upstream" } });
+    expect(result.billing).toMatchObject({ hold: { state: "UNKNOWN" }, charge: null });
+  },
+);
 
 test("chat closes an unexpected upstream SSE body before it ends", async () => {
   let upstreamCancelled = false;
@@ -134,3 +167,35 @@ test("chat with stream enabled delivers the same SSE and settles the reported us
     charge: { customerAtoms: "10" },
   });
 });
+
+test("symptom: an SSE pause below the inference deadline must survive the public socket idle timeout", async () => {
+  const result = await chatWithUpstream(
+    () => {
+      const firstFrameEnd = sse.indexOf("\n\n") + 2;
+      const bytes = new TextEncoder();
+      let cancelled = false;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(bytes.encode(sse.slice(0, firstFrameEnd)));
+            await Bun.sleep(5200);
+            if (cancelled) return;
+            controller.enqueue(bytes.encode(sse.slice(firstFrameEnd)));
+            controller.close();
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    },
+    true,
+    undefined,
+    1,
+  );
+  expect(result.status).toBe(200);
+  expect(result.wire).toContain("completed output");
+  expect(result.wire.trimEnd()).toEndWith("data: [DONE]");
+  expect(result.billing).toMatchObject({ hold: { state: "SETTLED" } });
+}, 12000);

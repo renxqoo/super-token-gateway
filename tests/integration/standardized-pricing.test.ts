@@ -509,13 +509,13 @@ test("Standardized pricing E2E: Media MATRIX + Quantizer + min_charge_atoms + un
 });
 
 test("Standardized pricing E2E: Modifiers (TOU + service_tier + customer_group_id + EXCLUSIVE) and hosted web_search_calls", async () => {
+  let searchCalls = 0;
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(req) {
-      const url = new URL(req.url);
       await req.text();
-      if (url.pathname.endsWith("/responses")) {
+      if (new URL(req.url).pathname.endsWith("/responses")) {
         return Response.json({
           id: "resp_ws_1",
           object: "response",
@@ -527,7 +527,7 @@ test("Standardized pricing E2E: Modifiers (TOU + service_tier + customer_group_i
               content: [{ type: "output_text", text: "searched result" }],
             },
           ],
-          usage: { input_tokens: 100, output_tokens: 50, web_search_calls: 2 },
+          usage: { input_tokens: 100, output_tokens: 50, web_search_calls: searchCalls },
         });
       }
       return Response.json({
@@ -696,20 +696,38 @@ test("Standardized pricing E2E: Modifiers (TOU + service_tier + customer_group_i
     );
     expect(unpricedTierRes.status).toBe(422);
 
-    const webSearchRes = await runtime.publicApp.fetch(
-      new Request("http://public.local/v1/responses", {
-        method: "POST",
-        headers: { authorization: `Bearer ${key.key}`, "content-type": "application/json" },
-        body: JSON.stringify({
-          model: "gpt-mod",
-          input: "latest news",
-          tools: [{ type: "web_search_preview" }],
-          max_output_tokens: 100,
-        }),
-      }),
-    );
-    expect(webSearchRes.status).toBe(200);
-    const webSearchReqId = webSearchRes.headers.get("x-request-id")!;
+    for (const calls of [0, 1, 2, 5]) {
+      for (const tier of ["default", "priority"] as const) {
+        searchCalls = calls;
+        const webSearchRes = await runtime.publicApp.fetch(
+          new Request("http://public.local/v1/responses", {
+            method: "POST",
+            headers: { authorization: `Bearer ${key.key}`, "content-type": "application/json" },
+            body: JSON.stringify({
+              model: "gpt-mod",
+              input: "latest news",
+              tools: [{ type: "web_search_preview" }],
+              service_tier: tier,
+              max_output_tokens: 100,
+            }),
+          }),
+        );
+        const scenario = `calls=${calls} tier=${tier}`;
+        expect(webSearchRes.status, scenario).toBe(200);
+        const requestId = webSearchRes.headers.get("x-request-id");
+        expect(requestId, scenario).toBeTruthy();
+        const charges = await db<{ customer: string; supplier: string }[]>`
+          SELECT customer_atoms::text AS customer, supplier_cost_atoms::text AS supplier
+          FROM public.billing_charges WHERE request_id = ${requestId}::uuid`;
+        const standardCharge = 1500 + 3750 * calls;
+        expect([...charges], scenario).toEqual([
+          {
+            customer: String(tier === "priority" ? 2 * standardCharge : standardCharge),
+            supplier: String(1000 + 2500 * calls),
+          },
+        ]);
+      }
+    }
 
     const unpricedToolRes = await runtime.publicApp.fetch(
       new Request("http://public.local/v1/responses", {
@@ -766,12 +784,10 @@ test("Standardized pricing E2E: Modifiers (TOU + service_tier + customer_group_i
     >`
       SELECT request_id::text, customer_atoms::text, supplier_cost_atoms::text
       FROM public.billing_charges
-      WHERE request_id = ANY(${[priorityReqId, webSearchReqId, exclusiveReqId]}::uuid[])
+      WHERE request_id = ANY(${[priorityReqId, exclusiveReqId]}::uuid[])
     `;
     const byReq = new Map(rows.map((r) => [r.request_id, r]));
     expect(byReq.get(priorityReqId)!.customer_atoms).toBe("2700");
-    expect(byReq.get(webSearchReqId)!.customer_atoms).toBe("9000");
-    expect(byReq.get(webSearchReqId)!.supplier_cost_atoms).toBe("6000");
     expect(byReq.get(exclusiveReqId)!.customer_atoms).toBe("540");
     expect(byReq.get(exclusiveReqId)!.supplier_cost_atoms).toBe("1000");
 

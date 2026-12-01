@@ -639,7 +639,7 @@ test("Redis cluster syncs rate limits, circuit breaker OPEN state, and config ep
 
     await Bun.sleep(100);
     expect(nodeB.snapshot.get().models.has("cluster-gpt")).toBe(true);
-    expect(nodeB.snapshot.get().providerPluginsByName.has("redis-sync-vendor")).toBe(true);
+    expect(nodeB.snapshot.get().plugins.has(String(syncedRevision.id))).toBe(true);
 
     const originalPublish = nodeA.cluster.publishConfigEpoch.bind(nodeA.cluster);
     nodeA.cluster.publishConfigEpoch = () => undefined;

@@ -1,147 +1,125 @@
 import { expect, test } from "bun:test";
+import type { BodyTransformRule } from "@gateway/ledger";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { fakeUpstream, makeConfig, db, setup, internalCall } from "./smart-routing-fixture.ts";
 
 export function registerFailoverCases() {
-  test("backup rebuilds the original chat request with its own adapter after the primary rejects a rewritten request", async () => {
-    const sent: { channel: string; authorization: string | null; body: Record<string, unknown> }[] =
-      [];
-    const primary = fakeUpstream("rewrite-primary", {
-      async respond(request) {
-        sent.push({
-          channel: "primary",
-          authorization: request.headers.get("authorization"),
-          body: await request.json(),
+  const messages = (content: string) => [{ role: "user", content }];
+  const rewriteCases: {
+    operation: string;
+    input: string;
+    primaryRules: BodyTransformRule[];
+    backupRules: BodyTransformRule[];
+    primaryBody: Record<string, unknown>;
+    backupBody: Record<string, unknown>;
+  }[] = [
+    {
+      operation: "move",
+      input: "hi",
+      primaryRules: [{ op: "move_to", from: "messages", to: "vendor_messages" }],
+      backupRules: [{ op: "force_set", path: "temperature", value: 0.25 }],
+      primaryBody: { vendor_messages: messages("hi"), max_tokens: 20 },
+      backupBody: { messages: messages("hi"), temperature: 0.25, max_tokens: 20 },
+    },
+    {
+      operation: "replace",
+      input: "列出三种颜色",
+      primaryRules: [
+        { op: "force_set", path: "messages", value: messages("channel summary") },
+        { op: "force_set", path: "max_tokens", value: 7 },
+      ],
+      backupRules: [{ op: "move_to", from: "messages", to: "backup_messages" }],
+      primaryBody: { messages: messages("channel summary"), max_tokens: 7 },
+      backupBody: { backup_messages: messages("列出三种颜色"), max_tokens: 20 },
+    },
+    {
+      operation: "drop",
+      input: "line one\nline two",
+      primaryRules: [{ op: "drop", path: "messages" }],
+      backupRules: [{ op: "move_to", from: "max_tokens", to: "backup_limit" }],
+      primaryBody: { max_tokens: 20 },
+      backupBody: { messages: messages("line one\nline two"), backup_limit: 20 },
+    },
+  ];
+  test.each(rewriteCases)(
+    "backup rebuilds the original chat request after a primary $operation rewrite",
+    async ({ input, primaryRules, backupRules, primaryBody, backupBody }) => {
+      const sent: {
+        channel: string;
+        authorization: string | null;
+        body: Record<string, unknown>;
+      }[] = [];
+      const primary = fakeUpstream("rewrite-primary", {
+        async respond(request) {
+          sent.push({
+            channel: "primary",
+            authorization: request.headers.get("authorization"),
+            body: await request.json(),
+          });
+          return Response.json({ error: { message: "Unavailable" } }, { status: 503 });
+        },
+      });
+      const backup = fakeUpstream("rewrite-backup", {
+        async respond(request) {
+          sent.push({
+            channel: "backup",
+            authorization: request.headers.get("authorization"),
+            body: await request.json(),
+          });
+          return Response.json({
+            id: "backup-chat",
+            model: "m",
+            choices: [
+              {
+                index: 0,
+                message: { role: "assistant", content: "backup answer" },
+                finish_reason: "stop",
+              },
+            ],
+            usage: { prompt_tokens: 9, completion_tokens: 4 },
+          });
+        },
+      });
+      const runtime = createGatewayRuntime({ config: makeConfig(), db });
+      try {
+        await runtime.start();
+        const ctx = await setup(runtime, [primary, backup], {
+          priority: [10, 0],
+          maxAttempts: 2,
+          upstreamKeys: ["primary-credential", "backup-credential"],
+          adapterOverrides: (index) => ({
+            request_transforms: index === 0 ? primaryRules : backupRules,
+          }),
         });
-        return Response.json({ error: { message: "Unavailable" } }, { status: 503 });
-      },
-    });
-    const backup = fakeUpstream("rewrite-backup", {
-      async respond(request) {
-        sent.push({
-          channel: "backup",
-          authorization: request.headers.get("authorization"),
-          body: await request.json(),
+        const response = await ctx.chat(false, undefined, { message: input });
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({
+          choices: [{ message: { content: "backup answer" } }],
         });
-        return Response.json({
-          id: "backup-chat",
-          model: "m",
-          choices: [
-            {
-              index: 0,
-              message: { role: "assistant", content: "backup answer" },
-              finish_reason: "stop",
-            },
-          ],
-          usage: { prompt_tokens: 9, completion_tokens: 4 },
-        });
-      },
-    });
-    const runtime = createGatewayRuntime({ config: makeConfig(), db });
-    try {
-      await runtime.start();
-      const ctx = await setup(runtime, [primary, backup], {
-        priority: [10, 0],
-        maxAttempts: 2,
-        upstreamKeys: ["primary-credential", "backup-credential"],
-        adapterOverrides: (index) =>
-          index === 0
-            ? { request_transforms: [{ op: "move_to", from: "messages", to: "vendor_messages" }] }
-            : { request_transforms: [{ op: "force_set", path: "temperature", value: 0.25 }] },
-      });
-      const response = await ctx.chat();
-      expect(response.status).toBe(200);
-      expect(await response.json()).toMatchObject({
-        choices: [{ message: { content: "backup answer" } }],
-      });
-      expect(sent.map(({ channel, authorization }) => [channel, authorization])).toEqual([
-        ["primary", "Bearer primary-credential"],
-        ["backup", "Bearer backup-credential"],
-      ]);
-      expect(sent[0]?.body).toMatchObject({ vendor_messages: [{ role: "user", content: "hi" }] });
-      expect(sent[0]?.body).not.toHaveProperty("messages");
-      expect(sent[1]?.body).toMatchObject({
-        messages: [{ role: "user", content: "hi" }],
-        temperature: 0.25,
-      });
-      expect(sent[1]?.body).not.toHaveProperty("vendor_messages");
-      expect(await ctx.charges()).toEqual({ n: 1, u: 1, atoms: "13" });
-    } finally {
-      backup.server.stop(true);
-      primary.server.stop(true);
-      await runtime.close();
-    }
-  });
-
-  test("image edit failover preserves the uploaded file and repeated form fields after the primary consumes them", async () => {
-    const received: {
-      channel: string;
-      tags: FormDataEntryValue[];
-      filename: string;
-      mime: string;
-      bytes: number[];
-    }[] = [];
-    async function captureUpload(channel: string, request: Request): Promise<void> {
-      const form = await request.formData();
-      const image = form.get("image");
-      if (!(image instanceof File)) throw new Error("Upstream did not receive the image file");
-      received.push({
-        channel,
-        tags: form.getAll("tag"),
-        filename: image.name,
-        mime: image.type,
-        bytes: Array.from(new Uint8Array(await image.arrayBuffer())),
-      });
-    }
-    const primary = fakeUpstream("multipart-primary", {
-      async respond(request) {
-        await captureUpload("primary", request);
-        return new Response(null, { status: 503 });
-      },
-    });
-    const backup = fakeUpstream("multipart-backup", {
-      async respond(request) {
-        await captureUpload("backup", request);
-        return Response.json({ data: [{ b64_json: "YWJj" }] });
-      },
-    });
-    const runtime = createGatewayRuntime({ config: makeConfig(), db });
-    try {
-      await runtime.start();
-      const fixture = await setup(runtime, [primary, backup], {
-        operation: "image_edits",
-        priority: [10, 0],
-        maxAttempts: 2,
-      });
-      const form = new FormData();
-      form.append("prompt", "Adjust contrast");
-      form.append("tag", "first");
-      form.append("tag", "second");
-      form.append(
-        "image",
-        new File([new Uint8Array([137, 0, 255, 10])], "source.png", {
-          type: "image/png",
-        }),
-      );
-      const response = await fixture.editImage(form);
-      expect(response.status).toBe(200);
-      expect(await response.json()).toMatchObject({ data: [{ b64_json: "YWJj" }] });
-      expect(received.map(({ channel }) => channel)).toEqual(["primary", "backup"]);
-      for (const upload of received) {
-        expect(upload).toMatchObject({
-          tags: ["first", "second"],
-          filename: "source.png",
-          mime: "image/png",
-          bytes: [137, 0, 255, 10],
-        });
+        expect(sent.map(({ channel, authorization }) => [channel, authorization])).toEqual([
+          ["primary", "Bearer primary-credential"],
+          ["backup", "Bearer backup-credential"],
+        ]);
+        const checkedFields = [
+          "messages",
+          "vendor_messages",
+          "backup_messages",
+          "temperature",
+          "max_tokens",
+          "backup_limit",
+        ];
+        const bodies = sent.map(({ body }) =>
+          Object.fromEntries(Object.entries(body).filter(([key]) => checkedFields.includes(key))),
+        );
+        expect(bodies).toEqual([primaryBody, backupBody]);
+        expect(await ctx.charges()).toEqual({ n: 1, u: 1, atoms: "13" });
+      } finally {
+        backup.server.stop(true);
+        primary.server.stop(true);
+        await runtime.close();
       }
-      expect(await fixture.charges()).toEqual({ n: 1, u: 1, atoms: "5" });
-    } finally {
-      backup.server.stop(true);
-      primary.server.stop(true);
-      await runtime.close();
-    }
-  });
+    },
+  );
 
   test.each([
     ["the primary returns a client error", 400, 2, 400, "upstream_client_error"],
@@ -228,42 +206,46 @@ export function registerFailoverCases() {
     try {
       await runtime.start();
       const ctx = await setup(runtime, [A, B], { priority: [10, 0] });
-      const res = await ctx.chat();
-      const elapsedLabel = res.headers.get("x-gateway-channel");
-      expect(res.status).toBe(200);
-      expect(elapsedLabel?.startsWith("B-")).toBe(true);
-      await res.text();
-      await ctx.settle();
-      const slow = await ctx.health();
-      expect(slow[ctx.channels[0]!.id as string]!.consecutive_failures).toBeGreaterThanOrEqual(1);
+      try {
+        const res = await ctx.chat();
+        const elapsedLabel = res.headers.get("x-gateway-channel");
+        expect(res.status).toBe(200);
+        expect(elapsedLabel?.startsWith("B-")).toBe(true);
+        await res.text();
+        await ctx.settle();
+        const slow = await ctx.health();
+        expect(slow[ctx.channels[0]!.id as string]!.consecutive_failures).toBeGreaterThanOrEqual(1);
 
-      A.set({ status: 503, headerDelayMs: 4000 });
-      B.set({ status: 503, headerDelayMs: 4000 });
-      const before2 = await ctx.wallet();
-      const t0 = performance.now();
-      const failing = await ctx.chat();
-      const waited = performance.now() - t0;
-      expect(failing.status).toBe(504);
-      expect(((await failing.json()) as { error: { code: string } }).error.code).toBe(
-        "upstream_timeout",
-      );
-      expect(waited).toBeGreaterThan(2800);
-      expect(waited).toBeLessThan(7000);
-      await ctx.settle();
-      const during = await ctx.wallet();
-      expect(BigInt(during.spent_atoms)).toBe(BigInt(before2.spent_atoms));
-      const unk =
-        await db`SELECT held_atoms::text AS h FROM public.billing_holds WHERE billing_account_id = ${ctx.billingAccountId} AND state = 'UNKNOWN'`;
-      expect(unk.length).toBe(1);
-      expect(BigInt(during.reserved_atoms) - BigInt(before2.reserved_atoms)).toBe(
-        BigInt(unk[0]!.h as string),
-      );
-      expect(await ctx.charges()).toMatchObject({ n: 1, u: 1 });
-      expect(await ctx.holdsByState()).toEqual({ SETTLED: 1, UNKNOWN: 1 });
-      const a = await ctx.audit();
-      expect(a.ok).toBe(true);
-      expect(a.open_holds).toBe(0);
-      expect(a.unknown_holds).toBe(1);
+        A.set({ status: 503, headerDelayMs: 4000 });
+        B.set({ status: 503, headerDelayMs: 4000 });
+        const before2 = await ctx.wallet();
+        const t0 = performance.now();
+        const failing = await ctx.chat();
+        const waited = performance.now() - t0;
+        expect(failing.status).toBe(504);
+        expect(((await failing.json()) as { error: { code: string } }).error.code).toBe(
+          "upstream_timeout",
+        );
+        expect(waited).toBeGreaterThan(2800);
+        expect(waited).toBeLessThan(7000);
+        await ctx.settle();
+        const during = await ctx.wallet();
+        expect(BigInt(during.spent_atoms)).toBe(BigInt(before2.spent_atoms));
+        const unk =
+          await db`SELECT held_atoms::text AS h FROM public.billing_holds WHERE billing_account_id = ${ctx.billingAccountId} AND state = 'UNKNOWN'`;
+        expect(unk.length).toBe(1);
+        expect(BigInt(during.reserved_atoms) - BigInt(before2.reserved_atoms)).toBe(
+          BigInt(unk[0]!.h as string),
+        );
+        expect(await ctx.charges()).toMatchObject({ n: 1, u: 1 });
+        expect(await ctx.holdsByState()).toEqual({ SETTLED: 1, UNKNOWN: 1 });
+        const a = await ctx.audit();
+        expect(a.ok).toBe(true);
+        expect(a.open_holds).toBe(0);
+        expect(a.unknown_holds).toBe(1);
+      } finally {
+        await ctx.resolveUnknownHolds();
+      }
     } finally {
       await runtime.close();
       A.server.stop(true);

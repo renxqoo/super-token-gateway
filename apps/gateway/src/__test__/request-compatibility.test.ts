@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
+import { getBuiltinProvider } from "@gateway/plugin-engine";
 import type { PricingModifierRecord } from "@gateway/ledger";
+import { jsonFrames, sourceFrames } from "./conversation-moderation-fixture.ts";
 import {
   geminiOkBody,
   invokeInference,
@@ -7,16 +9,24 @@ import {
   messagesOkBody,
 } from "./proxy-response-harness.ts";
 
-test("symptom: unsupported cross-protocol parameters acquire a hold before rejection", async () => {
-  const res = await invokeInference(messagesOkBody, {
-    upstreamKind: "anthropic",
-    fields: { logprobs: true },
-  });
-  expect(res.status).toBe(422);
-  expect(res.wire).toContain("conversion_loss");
-  expect(res.holds).toBe(0);
-  expect(res.dispatches).toBe(0);
-});
+test.each([{ scheme: "none" }, { scheme: "query", param_name: "api_key" }] as const)(
+  "unsupported cross-protocol parameters acquire a hold before rejection under %j",
+  async (auth) => {
+    const options = {
+      upstreamKind: "anthropic" as const,
+      upstreamConfig: { ...getBuiltinProvider("anthropic")!.provider_config, auth },
+    };
+    const control = await invokeInference(messagesOkBody, options);
+    expect([control.status, control.holds, control.dispatches]).toEqual([200, 1, 1]);
+    const result = await invokeInference(messagesOkBody, {
+      ...options,
+      fields: { logprobs: true },
+    });
+    expect(result.status).toBe(422);
+    expect(result.wire).toContain("conversion_loss");
+    expect([result.holds, result.dispatches]).toEqual([0, 0]);
+  },
+);
 
 test.each([127, 128, 129, 255, 256, 257])(
   "property: Gemini Pro high effort leaves room for an answer within the selected cap of %i",
@@ -356,6 +366,53 @@ test("a WASM adapter can consume client fields before shared encoding and still 
   expect(denied.finalized).toEqual(["RELEASED"]);
 });
 
+test.each([false, true])(
+  "Messages returns eager tool arguments in separate fragments from a Responses provider (fast=%s)",
+  async (fast) => {
+    const item = { type: "function_call", name: "lookup", call_id: "call_a" };
+    const pieces = ['{"note":', '"hello"}'];
+    const wire = sourceFrames([
+      { type: "response.output_item.added", output_index: 0, item },
+      ...pieces.map((delta) => ({
+        type: "response.function_call_arguments.delta",
+        output_index: 0,
+        delta,
+      })),
+      {
+        type: "response.output_item.done",
+        output_index: 0,
+        item: { ...item, arguments: pieces.join("") },
+      },
+      {
+        type: "response.completed",
+        response: { status: "completed", usage: { input_tokens: 5, output_tokens: 8 } },
+      },
+    ]);
+    const res = await invokeInference(wire, {
+      stream: true,
+      fast,
+      operation: "messages",
+      upstreamConfig: {
+        base_dialect: "openai_responses",
+        usage_dialect: "openai",
+        auth: { scheme: "none" },
+        endpoints: { messages: { path: "/example/responses" } },
+      },
+      fields: {
+        max_tokens: 32,
+        tools: [{ name: "lookup", input_schema: { type: "object" }, eager_input_streaming: true }],
+      },
+    });
+    expect(res.status).toBe(200);
+    expect(res.finalized).toEqual(["SETTLED"]);
+    const frames = jsonFrames(res.wire);
+    expect(
+      frames.filter((e) => e.delta?.type === "input_json_delta").map((e) => e.delta.partial_json),
+    ).toEqual(pieces);
+    expect(frames.at(-2)?.delta.stop_reason).toBe("tool_use");
+  },
+);
+
 test("Chat function validation semantics reach a native Responses provider in the wire body", async () => {
   const nonStrictSchema = { type: "object", properties: { note: { type: "string" } } };
   const strictSchema = { ...nonStrictSchema, required: ["note"], additionalProperties: false };
@@ -542,48 +599,55 @@ test("symptom: conflicting Gemini tier aliases bypass preservation of the priced
   });
 });
 
-test("symptom: a converted sampling value rounds across the target model's range", async () => {
-  const requestPolicy = {
-    upstream: { gemini: { parameter_ranges: { "generationConfig.topP": { maximum: 1 } } } },
-  };
-  const invoke = (literal: string) =>
-    invokeInference(geminiOkBody, {
-      upstreamKind: "gemini",
-      requestPolicy,
-      rawJsonBody: `{"model":"test-chat","messages":[{"role":"user","content":"hi"}],"top_p":${literal}}`,
-    });
+test.each([2, 16, 19, 31, 63])(
+  "symptom: a converted sampling value rounds across the target model's range at precision %i",
+  async (precision) => {
+    const requestPolicy = {
+      upstream: { gemini: { parameter_ranges: { "generationConfig.topP": { maximum: 1 } } } },
+    };
+    const invoke = (literal: string) =>
+      invokeInference(geminiOkBody, {
+        upstreamKind: "gemini",
+        requestPolicy,
+        rawJsonBody: `{"model":"test-chat","messages":[{"role":"user","content":"hi"}],"top_p":${literal}}`,
+      });
 
-  const wrong = await invoke("1.0000000000000000001");
-  expect(wrong.status).toBe(422);
-  expect(wrong.wire).toContain("generationConfig.topP");
-  expect(wrong.holds).toBe(0);
-  expect(wrong.dispatches).toBe(0);
+    const wrong = await invoke("1." + "0".repeat(precision - 1) + "1");
+    expect(wrong.status).toBe(422);
+    expect(wrong.wire).toContain("generationConfig.topP");
+    expect(wrong.holds).toBe(0);
+    expect(wrong.dispatches).toBe(0);
 
-  const supported = await invoke("0.9999999999999999999");
-  expect(supported.status).toBe(200);
-  expect(supported.dispatchedBodies).toHaveLength(1);
-  expect(supported.dispatchedBodies[0]).toContain('"topP":0.9999999999999999999');
-});
+    const literal = "0." + "9".repeat(precision);
+    const supported = await invoke(literal);
+    expect(supported.status).toBe(200);
+    expect(supported.dispatchedBodies).toHaveLength(1);
+    expect(supported.dispatchedBodies[0]).toContain('"topP":' + literal);
+  },
+);
 
-test("symptom: a fractional top_k rounds to a valid integer during conversion", async () => {
-  const invoke = (literal: string) =>
-    invokeInference(geminiOkBody, {
-      operation: "messages",
-      upstreamKind: "gemini",
-      rawJsonBody: `{"model":"test-chat","messages":[{"role":"user","content":"hi"}],"max_tokens":32,"top_k":${literal}}`,
-    });
+test.each([1, 3, 11, 31])(
+  "symptom: a fractional top_k rounds to a valid integer during conversion near %i",
+  async (integer) => {
+    const invoke = (literal: string) =>
+      invokeInference(geminiOkBody, {
+        operation: "messages",
+        upstreamKind: "gemini",
+        rawJsonBody: `{"model":"test-chat","messages":[{"role":"user","content":"hi"}],"max_tokens":32,"top_k":${literal}}`,
+      });
 
-  const wrong = await invoke("1.0000000000000000001");
-  expect(wrong.status).toBe(422);
-  expect(wrong.wire).toContain("top_k");
-  expect(wrong.holds).toBe(0);
-  expect(wrong.dispatches).toBe(0);
+    const wrong = await invoke(integer + "." + "0".repeat(18 + integer) + "1");
+    expect(wrong.status).toBe(422);
+    expect(wrong.wire).toContain("top_k");
+    expect(wrong.holds).toBe(0);
+    expect(wrong.dispatches).toBe(0);
 
-  const supported = await invoke("1.0");
-  expect(supported.status).toBe(200);
-  expect(supported.dispatchedBodies).toHaveLength(1);
-  expect(JSON.parse(supported.dispatchedBodies[0]!).generationConfig.topK).toBe(1);
-});
+    const supported = await invoke(integer + ".00");
+    expect(supported.status).toBe(200);
+    expect(supported.dispatchedBodies).toHaveLength(1);
+    expect(JSON.parse(supported.dispatchedBodies[0]!).generationConfig.topK).toBe(integer);
+  },
+);
 
 const toolResultImage = "data:image/png;base64,aW1hZ2U=";
 const imageToolHistory = [

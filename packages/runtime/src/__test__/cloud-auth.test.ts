@@ -2,11 +2,40 @@ import { expect, test } from "bun:test";
 import { generateKeyPairSync, verify } from "node:crypto";
 import {
   VertexTokens,
+  applyAuthToRequest,
   awsAmzDate,
   awsSigningKey,
   signAwsRequest,
-  validateCloudCredentials,
+  validateAuthCredentials,
 } from "../cloud-auth.ts";
+
+test("Azure API version follows URL, credential and plugin precedence for every presence combination", async () => {
+  for (const urlVersion of [undefined, "2025-04-01"]) {
+    for (const credential of [undefined, "2025-03-01"]) {
+      for (const plugin of [undefined, "2025-01-01-preview"]) {
+        const url = new URL("https://fixture.example.test/invoke?region=north");
+        if (urlVersion) url.searchParams.set("api-version", urlVersion);
+        const headers = new Headers();
+        await applyAuthToRequest({
+          auth: { scheme: "azure_key", ...(plugin ? { default_api_version: plugin } : {}) },
+          url,
+          headers,
+          secret: credential
+            ? JSON.stringify({ apiKey: "test-key", apiVersion: credential })
+            : "test-key",
+          body: new Uint8Array(),
+          vertexTokens: new VertexTokens(),
+          signal: new AbortController().signal,
+        });
+        expect(url.searchParams.get("api-version")).toBe(
+          urlVersion ?? credential ?? plugin ?? null,
+        );
+        expect(url.searchParams.get("region")).toBe("north");
+        expect(headers.get("api-key")).toBe("test-key");
+      }
+    }
+  }
+});
 test("Vertex signs service-account assertions and coalesces refresh before token expiry", async () => {
   const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const secret = JSON.stringify({
@@ -55,14 +84,14 @@ test("Vertex signs service-account assertions and coalesces refresh before token
 
 test("Vertex rejects expired access tokens and malformed service-account credentials", () => {
   expect(() =>
-    validateCloudCredentials(
-      "vertex",
+    validateAuthCredentials(
+      { scheme: "gcp_vertex_oauth" },
       JSON.stringify({ access_token: "expired", expires_at: "2000-01-01" }),
     ),
   ).toThrow();
   expect(() =>
-    validateCloudCredentials(
-      "vertex",
+    validateAuthCredentials(
+      { scheme: "gcp_vertex_oauth" },
       JSON.stringify({ type: "service_account", client_email: "invalid", private_key: "invalid" }),
     ),
   ).toThrow();

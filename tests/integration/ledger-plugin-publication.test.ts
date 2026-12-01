@@ -94,6 +94,62 @@ test("symptom: concurrent channel edit and provider publication deadlock over th
         SELECT event_id FROM public.outbox_events WHERE kind = 'catalog.channel_bindings_changed'
       `;
       expect(events).toHaveLength(1);
+
+      const originalProvider = await catalog.getPlugin(target.provider_plugin_id);
+      const replacement = await catalog.upsertPlugin({
+        name: "fixture-provider-replacement",
+        version: "1",
+        capability: "PROVIDER",
+        kind: "DECLARATIVE",
+        provider_config: originalProvider!.provider_config,
+      });
+      const [prior] =
+        await db`SELECT config_revision::int AS revision FROM public.channels WHERE id = ${input.id}`;
+      await verifyEditBeforeRelease(
+        db,
+        url,
+        "public.channels",
+        [
+          {
+            before: target,
+            after: { ...target, provider_plugin_id: replacement.id },
+          },
+        ],
+        (writer) => createCatalogRepository(writer).upsertChannel({ ...input, rpm: 53 }),
+        async (published) => {
+          const revision = Number(prior!.revision) + (published ? 2 : 1);
+          const [binding] =
+            await db`SELECT rpm, provider_plugin_id, config_revision::int AS revision
+          FROM public.channels WHERE id = ${input.id}`;
+          expect(binding).toEqual({
+            rpm: 53,
+            provider_plugin_id: published ? replacement.id : target.provider_plugin_id,
+            revision,
+          });
+          expect((await catalog.getPlugin(replacement.id))?.enabled).toBe(published);
+          const updates = await db`SELECT payload FROM public.outbox_events
+          WHERE kind = 'catalog.channel_bindings_changed'
+          AND payload->'bindings'->0->>'id' = ${input.id}
+          AND payload->'bindings'->0->>'provider_plugin_id' = ${replacement.id}`;
+          expect(updates).toEqual(
+            published
+              ? [
+                  {
+                    payload: {
+                      bindings: [
+                        {
+                          id: input.id,
+                          provider_plugin_id: replacement.id,
+                          config_revision: revision,
+                        },
+                      ],
+                    },
+                  },
+                ]
+              : [],
+          );
+        },
+      );
     } finally {
       await Promise.all([publishDb, editDb, gateDb].map((connection) => connection.close()));
     }
@@ -136,6 +192,17 @@ test("symptom: route content and tokenizer bindings deadlock against concurrent 
       await releases.publish(releaseAt(await catalog.getEpoch(), changes(false)));
       const command = releaseAt(await catalog.getEpoch(), changes(true));
       const routeId = crypto.randomUUID();
+      const input = {
+        id: routeId,
+        model_name: model,
+        upstream_model: model,
+        operations: ["chat"] as ["chat"],
+        channel_id: channelA.id,
+        billing_price_id: billingPrice.id,
+        cost_version_id: costPrice.id,
+        plugin_pipeline: [{ plugin_id: content, priority: 0 }],
+        adapter_overrides: { tokenizer: { plugin_id: tokenizer, mode: "shadow" as const } },
+      };
       const [publisher, editor, gate] = await Promise.all([
         backendId(publishDb),
         backendId(editDb),
@@ -147,17 +214,7 @@ test("symptom: route content and tokenizer bindings deadlock against concurrent 
         const publish = releases.publish(command);
         void publish.catch(() => undefined);
         await waitForBlock(db, publisher, gate);
-        const edit = createCatalogRepository(editDb).upsertRoute({
-          id: routeId,
-          model_name: model,
-          upstream_model: model,
-          operations: ["chat"],
-          channel_id: channelA.id,
-          billing_price_id: billingPrice.id,
-          cost_version_id: costPrice.id,
-          plugin_pipeline: [{ plugin_id: content, priority: 0 }],
-          adapter_overrides: { tokenizer: { plugin_id: tokenizer, mode: "shadow" } },
-        });
+        const edit = createCatalogRepository(editDb).upsertRoute(input);
         done = Promise.allSettled([publish, edit]);
         await waitForBlock(db, editor, publisher);
       });
@@ -170,16 +227,50 @@ test("symptom: route content and tokenizer bindings deadlock against concurrent 
         plugin_pipeline: [{ plugin_id: content, priority: 0 }],
         adapter_overrides: { tokenizer: { plugin_id: tokenizer, mode: "shadow" } },
       });
+
+      const staged = await catalog.upsertPlugin({
+        name: "fixture-staged-content",
+        version: "1",
+        capability: "CONTENT",
+        kind: "WASM",
+        wasm_bytes: wasm,
+      });
+      await verifyEditBeforeRelease(
+        db,
+        url,
+        "public.plugins",
+        [
+          ...changes(true),
+          {
+            before: { plugin_id: staged.id, available: false },
+            after: { plugin_id: staged.id, available: true },
+          },
+        ],
+        (writer) => createCatalogRepository(writer).upsertRoute({ ...input, priority: 53 }),
+        async (published) => {
+          expect((await catalog.getPlugin(staged.id))?.enabled).toBe(published);
+          expect(
+            await db`SELECT priority, plugin_pipeline, adapter_overrides FROM public.routes WHERE id = ${routeId}`,
+          ).toEqual([
+            {
+              priority: 53,
+              plugin_pipeline: input.plugin_pipeline,
+              adapter_overrides: input.adapter_overrides,
+            },
+          ]);
+        },
+      );
     } finally {
       await Promise.all([publishDb, editDb, gateDb].map((connection) => connection.close()));
     }
   }));
 
-async function overlapCatalogCreates<T, U>(
+async function overlapCatalogWrites<T, U>(
   db: SQL,
   url: string,
-  first: (catalog: ReturnType<typeof createCatalogRepository>) => Promise<T>,
-  second: (catalog: ReturnType<typeof createCatalogRepository>) => Promise<U>,
+  first: (connection: SQL) => Promise<T>,
+  second: (connection: SQL) => Promise<U>,
+  publicationTarget?: "public.channels" | "public.plugins",
 ): Promise<[PromiseSettledResult<T>, PromiseSettledResult<U>]> {
   const connections = [
     createDatabase(url, 1),
@@ -192,17 +283,61 @@ async function overlapCatalogCreates<T, U>(
     let completed: Promise<[PromiseSettledResult<T>, PromiseSettledResult<U>]> | undefined;
     await gateDb.begin(async (tx) => {
       await tx`SELECT id FROM public.config_epoch WHERE id = 1 FOR NO KEY UPDATE`;
-      const winner = first(createCatalogRepository(firstDb));
+      const winner = first(firstDb);
       void winner.catch(() => undefined);
       await waitForBlock(db, firstPid!, gatePid!);
-      const contender = second(createCatalogRepository(secondDb));
+      const contender = second(secondDb);
       completed = Promise.allSettled([winner, contender]);
       await waitForBlock(db, secondPid!, firstPid!);
+      if (publicationTarget) {
+        const [locks] = await db`SELECT
+          bool_or(relation = ${publicationTarget}::regclass AND mode IN ('RowShareLock', 'RowExclusiveLock')) AS target,
+          bool_or(relation = 'public.config_epoch'::regclass AND mode = 'RowExclusiveLock') AS writing_epoch
+          FROM pg_locks WHERE pid = ${secondPid!} AND granted AND relation IS NOT NULL`;
+        expect(locks).toEqual({ target: true, writing_epoch: false });
+      }
     });
     return await completed!;
   } finally {
     await Promise.all(connections.map((connection) => connection.close({ timeout: 1 })));
   }
+}
+
+async function verifyEditBeforeRelease(
+  db: SQL,
+  url: string,
+  publicationTarget: "public.channels" | "public.plugins",
+  changes: PluginReleaseChange[],
+  edit: (writer: SQL) => Promise<{ config_epoch: number }>,
+  verifyBindings: (published: boolean) => Promise<void>,
+) {
+  const catalog = createCatalogRepository(db);
+  const releases = createPluginReleaseRepository(db);
+  const before = await catalog.getEpoch();
+  const stale = releaseAt(before, changes);
+  const [edited, rejected] = await overlapCatalogWrites(
+    db,
+    url,
+    edit,
+    (writer) => createPluginReleaseRepository(writer).publish(stale),
+    publicationTarget,
+  );
+  expect(edited).toMatchObject({ status: "fulfilled", value: { config_epoch: before + 1 } });
+  expect(rejected).toMatchObject({
+    status: "rejected",
+    reason: { code: "plugin_release_conflict" },
+  });
+  expect(await releases.get(stale.id)).toBeNull();
+  expect(await catalog.getEpoch()).toBe(before + 1);
+  await verifyBindings(false);
+
+  const fresh = releaseAt(await catalog.getEpoch(), changes);
+  const accepted = await releases.publish(fresh);
+  expect(accepted).toMatchObject({ id: fresh.id, config_epoch: before + 2, changes });
+  expect(await releases.publish(fresh)).toEqual(accepted);
+  expect(await releases.get(fresh.id)).toEqual(accepted);
+  expect(await catalog.getEpoch()).toBe(before + 2);
+  await verifyBindings(true);
 }
 
 test.each(["stale_revision", "invalid_plugin_binding"] as const)(
@@ -223,18 +358,18 @@ test.each(["stale_revision", "invalid_plugin_binding"] as const)(
         billing_price_id: billingPrice.id,
         cost_version_id: costPrice.id,
       };
-      const [created, raced] = await overlapCatalogCreates(
+      const [created, raced] = await overlapCatalogWrites(
         db,
         url,
-        (repo) =>
-          repo.upsertRoute({
+        (connection) =>
+          createCatalogRepository(connection).upsertRoute({
             ...input,
             enabled: !invalidPipeline,
             plugin_pipeline: pipeline,
             source_revision: 7,
           }),
-        (repo) =>
-          repo.upsertRoute({
+        (connection) =>
+          createCatalogRepository(connection).upsertRoute({
             ...input,
             upstream_model: "second-model",
             enabled: true,
@@ -273,19 +408,19 @@ test.each(["stale_revision", "binding_event", "invalid_channel_secret"] as const
         rpm: 10,
         concurrency: 2,
       };
-      const [created, raced] = await overlapCatalogCreates(
+      const [created, raced] = await overlapCatalogWrites(
         db,
         url,
-        (repo) =>
-          repo.upsertChannel({
+        (connection) =>
+          createCatalogRepository(connection).upsertChannel({
             ...common,
             kind: firstBound ? "openai" : "unbound-fixture",
             base_url: "https://one.invalid/v1",
             enabled: firstBound,
             source_revision: 7,
           }),
-        (repo) =>
-          repo.upsertChannel({
+        (connection) =>
+          createCatalogRepository(connection).upsertChannel({
             ...common,
             id: id.toUpperCase(),
             kind: "openai",

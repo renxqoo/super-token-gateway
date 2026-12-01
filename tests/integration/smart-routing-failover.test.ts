@@ -10,114 +10,152 @@ import { registerAnthropicStreamCases } from "./anthropic-stream-cases.ts";
 registerRoutingFixture();
 registerAnthropicStreamCases();
 
-test("a failed SSE releases the only billing account slot while its hold awaits reconciliation", async () => {
-  const source = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
-  const encoder = new TextEncoder();
-  const upstream = fakeUpstream("single-stream-slot", {
-    streamFrames: new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(
-          encoder.encode(
-            'data: {"id":"slot","choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":null}]}\n\n',
-          ),
-        );
-        source.resolve(controller);
-      },
-    }),
-  });
-  const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  try {
-    await runtime.start();
-    const fixture = await setup(runtime, [upstream], { billingConcurrency: 1 });
+test.each([1, 2, 4])(
+  "a failed SSE releases its billing account slot while other slots remain occupied (capacity %i)",
+  async (capacity) => {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const upstream = fakeUpstream("single-stream-slot");
+    const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
+    const streams: {
+      reader: ReadableStreamDefaultReader<Uint8Array>;
+      controller: ReadableStreamDefaultController<Uint8Array>;
+    }[] = [];
     try {
-      const active = await fixture.chat(true);
-      expect(active.status).toBe(200);
-      reader = active.body!.getReader();
-      const decoder = new TextDecoder();
-      expect(decoder.decode((await reader.read()).value)).toContain('"content":"partial"');
-
-      const rejected = await fixture.chat();
-      expect(rejected.status).toBe(429);
-      expect(await rejected.json()).toMatchObject({ error: { code: "rate_limit_concurrency" } });
-      expect(upstream.calls()).toBe(1);
-      expect(await fixture.holdsByState()).toEqual({ HELD: 1 });
-
-      const controller = await source.promise;
-      controller.enqueue(
-        encoder.encode('event: error\ndata: {"error":{"message":"interrupted"}}\n\n'),
-      );
-      controller.close();
-      let terminal = "";
-      for (let result = await reader.read(); !result.done; result = await reader.read()) {
-        terminal += decoder.decode(result.value, { stream: true });
+      await runtime.start();
+      const fixture = await setup(runtime, [upstream], { billingConcurrency: capacity });
+      try {
+        for (let i = 0; i < capacity; i++) {
+          const started = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+          upstream.set({
+            streamFrames: new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(
+                  encoder.encode(
+                    'data: {"id":"slot","choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":null}]}\n\n',
+                  ),
+                );
+                started.resolve(controller);
+              },
+            }),
+          });
+          const active = await fixture.chat(true);
+          expect(active.status).toBe(200);
+          const reader = active.body!.getReader();
+          streams.push({ reader, controller: await started.promise });
+          expect(decoder.decode((await reader.read()).value)).toContain('"content":"partial"');
+        }
+        const rejected = await fixture.chat();
+        expect(rejected.status).toBe(429);
+        expect(await rejected.json()).toMatchObject({ error: { code: "rate_limit_concurrency" } });
+        expect(upstream.calls()).toBe(capacity);
+        expect(await fixture.holdsByState()).toEqual({ HELD: capacity });
+        upstream.set({});
+        for (const [index, { controller, reader }] of [...streams].reverse().entries()) {
+          controller.enqueue(
+            encoder.encode('event: error\ndata: {"error":{"message":"interrupted"}}\n\n'),
+          );
+          controller.close();
+          let terminal = "";
+          for (let result = await reader.read(); !result.done; result = await reader.read())
+            terminal += decoder.decode(result.value, { stream: true });
+          expect(terminal).toContain("provider_stream_error");
+          expect(terminal).not.toContain("data: [DONE]");
+          const remaining = capacity - index - 1;
+          const deadline = performance.now() + 2000;
+          while (runtime.lifecycle.size > remaining && performance.now() < deadline)
+            await Bun.sleep(5);
+          expect(runtime.lifecycle.size).toBe(remaining);
+          const retry = await fixture.chat();
+          expect(retry.status).toBe(200);
+          expect(await retry.json()).toMatchObject({
+            choices: [{ message: { content: "single-stream-slot" } }],
+          });
+          const closed = index + 1;
+          expect(upstream.calls()).toBe(capacity + closed);
+          expect(await fixture.charges()).toEqual({
+            n: closed,
+            u: closed,
+            atoms: String(15 * closed),
+          });
+          expect(await fixture.holdsByState()).toEqual({
+            ...(capacity > closed ? { HELD: capacity - closed } : {}),
+            SETTLED: closed,
+            UNKNOWN: closed,
+          });
+        }
+      } finally {
+        for (const { reader } of streams) {
+          await reader.cancel().catch(() => undefined);
+          reader.releaseLock();
+        }
+        await fixture.resolveUnknownHolds();
       }
-      expect(terminal).toContain("provider_stream_error");
-      expect(terminal).not.toContain("data: [DONE]");
-      await fixture.settle();
-      expect(await fixture.holdsByState()).toEqual({ UNKNOWN: 1 });
-
-      upstream.set({});
-      const retry = await fixture.chat();
-      expect(retry.status).toBe(200);
-      expect(await retry.json()).toMatchObject({
-        choices: [{ message: { content: "single-stream-slot" } }],
-      });
-      expect(upstream.calls()).toBe(2);
-      expect(await fixture.charges()).toEqual({ n: 1, u: 1, atoms: "15" });
-      expect(await fixture.holdsByState()).toEqual({ SETTLED: 1, UNKNOWN: 1 });
     } finally {
-      await reader?.cancel().catch(() => undefined);
-      reader?.releaseLock();
-      await fixture.resolveUnknownHolds();
+      upstream.server.stop(true);
+      await runtime.close();
     }
-  } finally {
-    upstream.server.stop(true);
-    await runtime.close();
-  }
-});
+  },
+);
 
-test("media SSE previously exposed success on incomplete or unmetered streams", async () => {
-  const up = fakeUpstream("media-terminal");
+const speechDelta = 'data: {"type":"speech.audio.delta","audio":"YWJj"}\n\n';
+const speechUsage = 'data: {"usage":{"prompt_tokens":10,"completion_tokens":5}}\n\n';
+const speechDone = "data: [DONE]\n\n";
+const speechAudioDone = 'event: speech.audio.done\ndata: {"type":"speech.audio.done"}\n\n';
+
+test.each([
+  [
+    "with metered speech.audio.done settles once",
+    speechUsage + speechAudioDone,
+    { terminal: speechAudioDone },
+  ],
+  ["with metered [DONE] settles once", speechUsage + speechDone, { terminal: speechDone }],
+  ["without usage fails without charging", speechDone, { error: "invalid_upstream_usage" }],
+  [
+    "with only a segment terminal fails without charging",
+    speechUsage + 'data: {"type":"speech.segment.done"}\n\n',
+    { error: "stream_interrupted" },
+  ],
+  [
+    "with an empty error event before [DONE] fails without charging",
+    speechUsage + "event: error\n\n" + speechDone,
+    { error: "upstream_stream_error" },
+  ],
+  [
+    "with an error event carrying [DONE] fails without charging",
+    speechUsage + "event: error\n" + speechDone,
+    { error: "upstream_stream_error" },
+  ],
+] as const)("speech SSE %s", async (_scenario, framesAfterDelta, expected) => {
+  const up = fakeUpstream("media-terminal", { streamFrames: speechDelta + framesAfterDelta });
   const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
   try {
     await runtime.start();
     const { speech, charges, holdsByState, resolveUnknownHolds } = await setup(runtime, [up], {
       operation: "speech",
     });
-    const delta = 'data: {"type":"speech.audio.delta","audio":"YWJj"}\n\n';
-    const usage = 'data: {"usage":{"prompt_tokens":10,"completion_tokens":5}}\n\n';
-    up.set({
-      streamFrames:
-        delta + usage + 'event: speech.audio.done\ndata: {"type":"speech.audio.done"}\n\n',
-    });
-    const complete = await speech();
-    expect(complete.status).toBe(200);
-    const completedWire = await complete.text();
-    expect(completedWire).toContain("event: speech.audio.done");
-    expect(completedWire).not.toContain("event: error");
-    up.set({ streamFrames: delta + usage + "data: [DONE]\n\n" });
-    const done = await speech();
-    expect((await done.text()).trimEnd()).toEndWith("data: [DONE]");
-    for (const [frames, code] of [
-      [delta + "data: [DONE]\n\n", "invalid_upstream_usage"],
-      [delta + usage + 'data: {"type":"speech.segment.done"}\n\n', "stream_interrupted"],
-      [delta + usage + "event: error\n\ndata: [DONE]\n\n", "upstream_stream_error"],
-      [delta + usage + "event: error\ndata: [DONE]\n\n", "upstream_stream_error"],
-    ] as const) {
-      up.set({ streamFrames: frames });
+    try {
       const response = await speech();
-      expect(response.status).toBe(200);
       const wire = await response.text();
+      expect(response.status, wire).toBe(200);
+      expect(up.calls()).toBe(1);
       expect(wire).toContain("speech.audio.delta");
-      expect(wire).toContain("event: error");
-      expect(wire).toContain(code);
-      expect(wire).not.toContain("[DONE]");
+      if ("error" in expected) {
+        expect(wire).toContain("event: error");
+        expect(wire).toContain(expected.error);
+        expect(wire).not.toContain("[DONE]");
+        expect(wire).not.toContain("event: speech.audio.done");
+        expect(await charges()).toEqual({ n: 0, u: 0, atoms: "0" });
+        expect(await holdsByState()).toEqual({ UNKNOWN: 1 });
+      } else {
+        expect(wire.trimEnd()).toEndWith(expected.terminal.trimEnd());
+        expect(wire).not.toContain("event: error");
+        expect(await charges()).toEqual({ n: 1, u: 1, atoms: "15" });
+        expect(await holdsByState()).toEqual({ SETTLED: 1 });
+      }
+    } finally {
+      await resolveUnknownHolds();
     }
-    expect(await charges()).toEqual({ n: 2, u: 2, atoms: "30" });
-    expect(await holdsByState()).toEqual({ SETTLED: 2, UNKNOWN: 4 });
-    expect(up.calls()).toBe(6);
-    await resolveUnknownHolds();
   } finally {
     await runtime.close();
     await up.server.stop(true);

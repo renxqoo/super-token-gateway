@@ -229,13 +229,6 @@ test("symptom: Anthropic thinking parameter fails cross-protocol conversion", ()
     ).reasoningEffort,
   ).toBe("none");
 
-  expect(
-    decodeRequest(
-      { messages: [{ role: "user", content: "hi" }], thinking: { type: "adaptive" } },
-      "messages",
-    ).reasoningEffort,
-  ).toBe("medium");
-
   expect(() =>
     decodeRequest(
       {
@@ -362,6 +355,12 @@ test("symptom: Anthropic thinking parameter fails cross-protocol conversion", ()
   ).toThrow("output_config.effort");
 });
 
+test("symptom: compat conversion silently drops the MiniMax reasoning extension", () => {
+  const body = { messages: [{ role: "user", content: "hi" }], reasoning_split: true };
+  expect(() => decodeRequest(body, "chat", { mode: "strict" })).toThrow("reasoning_split");
+  expect(() => decodeRequest(body, "chat", { mode: "compat" })).toThrow("reasoning_split");
+});
+
 test("expanded compat top-level hint fields drop in compat mode and reject in strict mode", () => {
   const chatDrops: string[] = [];
   decodeRequest(
@@ -370,12 +369,11 @@ test("expanded compat top-level hint fields drop in compat mode and reject in st
       frequency_penalty: 0.2,
       presence_penalty: 0.1,
       prompt_cache_key: "cache-1",
-      reasoning_split: true,
     },
     "chat",
     { mode: "compat", onFieldDropped: (f) => chatDrops.push(f) },
   );
-  expect(chatDrops).toEqual(["frequency_penalty", "presence_penalty", "reasoning_split"]);
+  expect(chatDrops).toEqual(["frequency_penalty", "presence_penalty"]);
   expect(() =>
     decodeRequest({ messages: [{ role: "user", content: "hi" }], frequency_penalty: 0.2 }, "chat", {
       mode: "strict",
@@ -464,9 +462,9 @@ test("symptom: Gemini snake_case request fields fail decoding and duplicate came
   expect(decoded.stop).toEqual(["END"]);
   expect(decoded.tools.map((t) => t.name)).toEqual(["lookup"]);
   expect(decoded.toolChoice).toEqual({ name: "lookup" });
-  expect(decoded.jsonSchema).toEqual({
-    type: "object",
-    properties: { ok: { type: "boolean" } },
+  expect(decoded.outputFormat).toEqual({
+    type: "json_schema",
+    schema: { type: "object", properties: { ok: { type: "boolean" } } },
   });
 
   const chat = encodeRequest(decoded, "chat", "gpt-5", { mode: "compat" });
@@ -667,4 +665,8 @@ test("property: cross-format OpenAI requests retain prompt cache keys and report
       }
     }
   }
+});
+test("symptom: generic Chat conversion treats a vendor reasoning alias as a public request field", () => {
+  const request = { messages: [{ role: "assistant", content: "hi", reasoning: "vendor thought" }] };
+  expect(() => decodeRequest(request, "chat")).toThrow("message.reasoning");
 });

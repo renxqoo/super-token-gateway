@@ -38,10 +38,19 @@ test("symptom: modifying a completed stream's bytes corrupts subsequent DONE fra
   }
 });
 
-test("cross-protocol conversion rejects effort instead of silently dropping it", () => {
-  const body = { messages: [{ role: "user", content: "solve" }], output_config: { effort: "low" } };
-  expect(() => convert(body, "messages", "gemini")).toThrow("output_config.effort");
-});
+test.each(["low", "medium", "high", "xhigh"])(
+  "Messages effort %s requires a supported Gemini target profile",
+  (effort) => {
+    const body = { messages: [{ role: "user", content: "solve" }], output_config: { effort } };
+    const normalized = decodeRequest(body, "messages");
+    expect(() => encodeRequest(normalized, "gemini", "target")).toThrow("output_config.effort");
+    expect(
+      encodeRequest(normalized, "gemini", "target", {
+        reasoningProfile: { kind: "level", values: [effort] },
+      }).generationConfig,
+    ).toMatchObject({ thinkingConfig: { thinkingLevel: effort.toUpperCase() } });
+  },
+);
 
 test("cross-protocol conversion rejects audio and video instead of sending them as images", () => {
   for (const mimeType of ["audio/wav", "video/mp4"]) {
@@ -87,13 +96,28 @@ test("cross-protocol conversion rejects strict output and nested tool controls i
   ).toThrow("cache_control");
 });
 
-test("cross-protocol conversion rejects versioned Anthropic tools instead of weakening their contracts", () => {
-  const body = {
-    messages: [{ role: "user", content: "run" }],
-    tools: [{ type: "bash_20250124", name: "bash" }],
-  };
-  expect(() => convert(body, "messages", "chat")).toThrow("versioned tool");
-});
+test.each(["chat", "responses", "gemini"] as const)(
+  "versioned Messages tools cannot be converted into custom functions on %s",
+  (target) => {
+    for (const [name, version] of [
+      ["bash", "bash_20250124"],
+      ["web_search", "web_search_20250305"],
+      ["computer", "computer_20250124"],
+    ]) {
+      const withTool = (type: string) =>
+        convert(
+          {
+            messages: [{ role: "user", content: "Run it" }],
+            tools: [{ type, name, input_schema: { type: "object" } }],
+          },
+          "messages",
+          target,
+        );
+      expect(JSON.stringify(withTool("custom"))).toContain(JSON.stringify(name));
+      expect(() => withTool(version!)).toThrow("versioned tool");
+    }
+  },
+);
 
 test("cross-protocol requests preserve zero, ordered tools and results", () => {
   const request = decodeRequest(
@@ -275,6 +299,8 @@ test("cross-protocol reasoning parts convert cleanly in responses and streams wi
     },
     "chat",
     "openai",
+    undefined,
+    ["reasoning_content"],
   );
   expect(fromChat.parts).toEqual([
     { type: "reasoning", text: "step by step" },
@@ -321,7 +347,9 @@ test("cross-protocol reasoning parts convert cleanly in responses and streams wi
   });
 
   for (const target of ["messages", "responses", "gemini"] as const) {
-    const translator = new StreamTranslator("chat", target, "openai", "m1");
+    const translator = new StreamTranslator("chat", target, "openai", "m1", {
+      reasoningPath: ["reasoning_content"],
+    });
     const chunks = [
       ...translator.consume({
         event: "message",
@@ -375,11 +403,19 @@ test("cross-protocol reasoning parts convert cleanly in responses and streams wi
     },
     "messages",
   );
-  const encodedChat = encodeRequest(fromAnthropicHistory, "chat", "m1");
-  expect(JSON.stringify(encodedChat)).not.toContain("private thought");
-  expect(JSON.stringify(encodedChat)).toContain("hello");
-  const encodedAnthropicUnsigned = encodeRequest(fromAnthropicHistory, "messages", "m1");
-  expect(JSON.stringify(encodedAnthropicUnsigned)).not.toContain("private thought");
+  for (const target of ["chat", "messages"] as const) {
+    expect(() => encodeRequest(fromAnthropicHistory, target, "m1")).toThrow(
+      expect.objectContaining({ status: 422, code: "conversion_loss" }),
+    );
+    const droppedFields: string[] = [];
+    const encoded = encodeRequest(fromAnthropicHistory, target, "m1", {
+      mode: "compat",
+      droppedFields,
+    });
+    expect(JSON.stringify(encoded)).not.toContain("private thought");
+    expect(JSON.stringify(encoded)).toContain("hello");
+    expect(droppedFields).toEqual(["reasoning_history"]);
+  }
 });
 
 test("compat reports dropped cache hints and preserves parallel tool choices while strict rejects cache hints", () => {
@@ -563,7 +599,9 @@ test("compat reports dropped cache hints and preserves parallel tool choices whi
   );
   expect(noneChoiceMsg.tool_choice).toEqual({ type: "none" });
 
-  const interleaved = new StreamTranslator("chat", "messages", "openai", "m1");
+  const interleaved = new StreamTranslator("chat", "messages", "openai", "m1", {
+    reasoningPath: ["reasoning_content"],
+  });
   const interChunks = [
     ...interleaved.consume({
       event: "message",
@@ -644,3 +682,62 @@ test("symptom: SSEParser strips mid-stream U+FEFF at chunk boundaries while pres
   expect(midSplit).toHaveLength(1);
   expect(midSplit[0]!.data).toBe("a\uFEFF中b");
 });
+
+test.each(["messages", "responses"] as const)(
+  "tool-only Chat streams retain contiguous %s block identities across interleaved calls",
+  (target) => {
+    for (const count of [1, 2, 4]) {
+      const indexes = Array.from({ length: count }, (_, i) => i);
+      const events = [
+        ...[indexes, indexes.toReversed()].map((order, step) => ({
+          choices: [
+            {
+              index: 0,
+              delta: {
+                tool_calls: order.map((i) => ({
+                  index: i,
+                  ...(step === 0 ? { id: "call-" + i, type: "function" } : {}),
+                  function:
+                    step === 0
+                      ? { name: "lookup" + i, arguments: '{"n":' }
+                      : { arguments: i + "}" },
+                })),
+              },
+            },
+          ],
+        })),
+        { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+      ];
+      const translator = new StreamTranslator("chat", target, "openai", "m");
+      const chunks = [...events.map((event) => JSON.stringify(event)), "[DONE]"].flatMap(
+        (data) => translator.consume({ data, wire: "", id: "", event: "message" }).chunks,
+      );
+      const frames = new SSEParser()
+        .feed(Buffer.concat([...chunks, ...translator.finalize()]), true)
+        .filter((event) => event.data !== "[DONE]")
+        .map((event) => JSON.parse(event.data));
+      const starts = frames.filter((f) =>
+        target === "messages"
+          ? f.type === "content_block_start"
+          : f.type === "response.output_item.added",
+      );
+      expect(
+        starts.map((f) =>
+          target === "messages" ? [f.index, f.content_block.id] : [f.output_index, f.item.call_id],
+        ),
+      ).toEqual(indexes.map((i) => [i, "call-" + i]));
+      for (const i of indexes) {
+        const payload = frames.filter((f) =>
+          target === "messages"
+            ? f.type === "content_block_delta" && f.index === i
+            : f.type === "response.function_call_arguments.delta" &&
+              f.output_index === i &&
+              f.item_id === starts[i].item.id,
+        );
+        expect(
+          payload.map((f) => (target === "messages" ? f.delta.partial_json : f.delta)).join(""),
+        ).toBe('{"n":' + i + "}");
+      }
+    }
+  },
+);

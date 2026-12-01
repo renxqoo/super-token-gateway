@@ -1,10 +1,64 @@
 import { expect, test } from "bun:test";
+import { chat, usage } from "./conversation-moderation-fixture.ts";
 import { invokeInference } from "./proxy-response-harness.ts";
 
 type Kind = "meta" | "text" | "final";
 type Frame = { kind: Kind; wire: string };
 
 const encoder = new TextEncoder();
+
+test.each([false, true])(
+  "cancelled WASM streams settle only the complete plugin report (reader=%s)",
+  async (cancelResponseReader) => {
+    for (const finished of [false, true]) {
+      const streamChunks = [encoder.encode('data: {"text":"answer"}\n\n')];
+      if (finished) streamChunks.push(encoder.encode('data: {"finish":true}\n\n'));
+      const result = await invokeInference("", {
+        stream: true,
+        streamChunks,
+        cancelAfterChunks: streamChunks.length,
+        cancelResponseReader,
+        configOverrides: { streamEstimatedSettlement: false },
+        wasmStreamEvent: (raw) =>
+          JSON.parse(raw).finish
+            ? { done: true, usage, chunks: [chat({}, "stop")] }
+            : { chunks: [chat({ content: "answer" })] },
+      });
+      expect(result.drained).toBe(true);
+      expect(result.upstreamCancelled).toBe(true);
+      expect(result.finalized, result.wire).toEqual([finished ? "SETTLED" : "UNKNOWN"]);
+      expect(result.settledUsages).toEqual(finished ? [usage] : []);
+    }
+  },
+);
+
+test.each([false, true])(
+  "cancellation while an image result awaits its terminal event frees the stream once (reader=%s)",
+  async (cancelResponseReader) => {
+    for (const hasImage of [false, true]) {
+      const streamChunks = [encoder.encode('event: progress\ndata: {"step":1}\n\n')];
+      if (hasImage)
+        streamChunks.push(encoder.encode('event: image_ready\ndata: {"b64_json":"QUJD"}\n\n'));
+      const result = await invokeInference("", {
+        operation: "images",
+        fields: { prompt: "sample", stream: true, n: 1 },
+        stream: true,
+        streamChunks,
+        cancelAfterChunks: streamChunks.length,
+        cancelResponseReader,
+        overrides: {
+          media_stream_image: { event: "image_ready" },
+          media_stream_terminal: { event: "render_finished" },
+        },
+      });
+      expect(result.drained).toBe(true);
+      expect(result.upstreamCancelled).toBe(true);
+      expect(result.finalized, result.wire).toEqual(["UNKNOWN"]);
+      expect(result.settledUsages).toEqual([]);
+      expect(result.wire).not.toContain("QUJD");
+    }
+  },
+);
 const words = ["alpha ", "beta ", "gamma ", "delta "];
 
 const data = (kind: Kind, body: unknown): Frame => ({
@@ -186,9 +240,24 @@ const protocols = [
   },
 ];
 
-test.each(protocols.flatMap((item) => [true, false].map((estimates) => ({ ...item, estimates }))))(
-  "property: a $name disconnect anywhere in any frame ends the hold once with the received evidence (estimates=$estimates)",
-  async ({ name, operation, frames, earlyInput, sampled, final, estimates }) => {
+test.each(
+  protocols.flatMap((item) =>
+    [true, false].flatMap((estimates) =>
+      [false, true].map((cancelResponseReader) => ({ ...item, estimates, cancelResponseReader })),
+    ),
+  ),
+)(
+  "property: a $name disconnect anywhere in any frame ends the hold once with the received evidence (estimates=$estimates, reader=$cancelResponseReader)",
+  async ({
+    name,
+    operation,
+    frames,
+    earlyInput,
+    sampled,
+    final,
+    estimates,
+    cancelResponseReader,
+  }) => {
     let previousOutput = 0n;
     const outcomes = { unknown: 0, partial: 0, exact: 0 };
     for (let complete = 0; complete <= frames.length; complete++) {
@@ -203,6 +272,7 @@ test.each(protocols.flatMap((item) => [true, false].map((estimates) => ({ ...ite
           stream: true,
           streamChunks: chunks,
           cancelAfterChunks: chunks.length,
+          cancelResponseReader,
           configOverrides: { streamEstimatedSettlement: estimates },
           ...(operation === "gemini"
             ? { fields: { contents: [{ role: "user", parts: [{ text: "Hi" }] }] } }

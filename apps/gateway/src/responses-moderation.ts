@@ -1,3 +1,4 @@
+import { createCitationTitleRewrites, mapResponsesCitationTitles } from "./citation-moderation.ts";
 import { GatewayError } from "@gateway/contracts";
 import type { PluginPipelineEngine } from "@gateway/plugin-engine";
 import {
@@ -18,6 +19,7 @@ const toolInputDeltas = new Set([
   "response.custom_tool_call_input.delta",
   "response.code_interpreter_call_code.delta",
 ]);
+const annotationAdded = "response.output_text.annotation.added";
 const deferredKinds = new Set([
   "response.output_text.done",
   "response.refusal.done",
@@ -126,6 +128,7 @@ type Lane = {
   session: Session;
   item: ParsedFrame;
   text: string;
+  source: string;
   trailing?: ParsedFrame;
 };
 
@@ -148,13 +151,16 @@ export function createResponsesModeration(openSession: () => Session, requestId:
   const pendingBytes = { completion: 0, approved: 0, passthrough: 0 };
   type PendingKind = keyof typeof pendingBytes;
   const pending: { chunk: Uint8Array; kind: PendingKind }[] = [];
+  const annotations = new Map<string, ParsedFrame[]>();
+  const titleRewrites = createCitationTitleRewrites();
   let approvedChars = 0;
+  let sourceChars = 0;
   let lastSequence = -1;
   let notice = "";
   const approved = (output: number, content: number, kind: string, complete: boolean) =>
     complete ? (lanes.get(address(output, content, kind))?.text ?? "") : "";
 
-  function hold(chunk: Uint8Array, kind: PendingKind): void {
+  function reserve(chunk: Uint8Array, kind: PendingKind): void {
     pendingBytes[kind] += chunk.byteLength;
     const limit = kind === "passthrough" ? ORDERED_PASSTHROUGH_BYTES : STREAM_TERMINAL_BUFFER_BYTES;
     if (pendingBytes[kind] > limit) {
@@ -166,7 +172,30 @@ export function createResponsesModeration(openSession: () => Session, requestId:
           : "Upstream terminal frames exceed limit",
       );
     }
+  }
+
+  function hold(chunk: Uint8Array, kind: PendingKind): void {
+    reserve(chunk, kind);
     pending.push({ chunk, kind });
+  }
+
+  function annotationAddress(parsed: ParsedFrame): string {
+    return address(
+      Number(parsed.body.output_index ?? 0),
+      Number(parsed.body.content_index ?? 0),
+      "response.output_text.delta",
+    );
+  }
+
+  function deferAnnotation(parsed: ParsedFrame): void {
+    const key = annotationAddress(parsed);
+    const events = annotations.get(key);
+    if (events) events.push(parsed);
+    else annotations.set(key, [parsed]);
+  }
+
+  function applyApprovedTitles(body: ObjectValue): ObjectValue {
+    return titleRewrites.changed ? mapResponsesCitationTitles(body, titleRewrites.replace) : body;
   }
 
   function orderSequence(body: ObjectValue): number | undefined {
@@ -212,7 +241,15 @@ export function createResponsesModeration(openSession: () => Session, requestId:
     if (!value) return part;
     if (typeof value.text === "string") {
       const text = approved(output, content, "response.output_text.delta", complete);
-      return withoutTokenScores(copyExact(value, { ...value, text }));
+      return withoutTokenScores(
+        copyExact(value, {
+          ...value,
+          text,
+          ...((!complete || text !== value.text) && Array.isArray(value.annotations)
+            ? { annotations: [] }
+            : {}),
+        }),
+      );
     }
     if (typeof value.refusal === "string") {
       const refusal = approved(output, content, "response.refusal.delta", complete);
@@ -271,12 +308,47 @@ export function createResponsesModeration(openSession: () => Session, requestId:
     return safe;
   }
 
+  function remainingTitleGrowth(): number {
+    let bytes = 0;
+    const measure = (parsed: ParsedFrame, body: ObjectValue, completion = true) => {
+      mapResponsesCitationTitles(body, titleRewrites.collect);
+      if (!completion || bytes >= STREAM_TERMINAL_BUFFER_BYTES) return;
+      bytes += encodeFrame(parsed, body).byteLength;
+      if (typeof body.sequence_number === "number") {
+        bytes += Math.max(
+          0,
+          String(Number.MAX_SAFE_INTEGER).length - String(body.sequence_number).length,
+        );
+      }
+    };
+    const measureAnnotation = (parsed: ParsedFrame) => {
+      const lane = lanes.get(annotationAddress(parsed));
+      if (lane && lane.source === lane.text) measure(parsed, parsed.body);
+    };
+    for (const events of annotations.values()) for (const event of events) measureAnnotation(event);
+    for (const { chunk, kind } of pending) {
+      if (kind === "approved") continue;
+      const parsed = parseFrame(chunk);
+      if (!parsed) {
+        if (kind === "completion") bytes += chunk.byteLength;
+      } else if (parsed.kind === annotationAdded) measureAnnotation(parsed);
+      else
+        measure(parsed, rewriteBody(parsed, deferredKinds.has(parsed.kind)), kind === "completion");
+    }
+    return Math.max(0, STREAM_TERMINAL_BUFFER_BYTES - bytes);
+  }
+
   return {
     async consume(
       chunk: Uint8Array,
       isTerminal: boolean,
     ): Promise<{ chars: number; blocked: boolean; output: ReviewedFrame[] }> {
       const parsed = parseFrame(chunk);
+      if (parsed?.kind === annotationAdded) {
+        reserve(chunk, "completion");
+        deferAnnotation(parsed);
+        return { chars: 0, blocked: false, output: [] };
+      }
       const completion = isTerminal || (parsed !== undefined && deferredKinds.has(parsed.kind));
       const deferred = completion || pending.length > 0;
       if (
@@ -306,9 +378,13 @@ export function createResponsesModeration(openSession: () => Session, requestId:
             "Moderated response exceeds part limit",
           );
         }
-        lane = { output, content, session: openSession(), item: parsed, text: "" };
+        lane = { output, content, session: openSession(), item: parsed, text: "", source: "" };
         lanes.set(key, lane);
       }
+      sourceChars += delta.length;
+      if (sourceChars > 1024 * 1024)
+        throw new GatewayError(502, "stream_interrupted", "Moderated response exceeds text limit");
+      lane.source += delta;
       lane.item = parsed;
       const decision = await lane.session.push(delta);
       if (decision.blocked || !decision.emit) {
@@ -336,20 +412,52 @@ export function createResponsesModeration(openSession: () => Session, requestId:
       for (const chunk of chunks) hold(chunk, "completion");
     },
     async finalize(): Promise<FinalResult> {
-      if (!lanes.size) {
-        const result = await openSession().finalize();
-        if (!result.blocked) notice = result.emit;
-        return { ...result, emit: "" };
-      }
-      const audit: FinalResult["audit"] = [];
       let decision: FinalResult | undefined;
+      const audit: FinalResult["audit"] = [];
       for (const lane of lanes.values()) {
         const result = await lane.session.finalize();
         audit.push(...result.audit);
         if (!decision || (!decision.blocked && result.blocked)) decision = result;
         if (!result.blocked && result.emit) lane.trailing = approvedDelta(lane, result.emit);
       }
-      return { ...decision!, audit, emit: "" };
+      if (!decision) {
+        decision = await openSession().finalize();
+        audit.push(...decision.audit);
+        if (!decision.blocked) notice = decision.emit;
+      }
+      if (!decision.blocked) {
+        const titles = new Set<string>();
+        const collect = (title: string) => (titles.add(title), title);
+        for (const events of annotations.values()) {
+          for (const { body } of events) mapResponsesCitationTitles(body, collect);
+        }
+        for (const { chunk, kind } of pending) {
+          if (kind === "approved") continue;
+          const parsed = parseFrame(chunk);
+          if (parsed) mapResponsesCitationTitles(parsed.body, collect);
+        }
+        let growthLimit: number | undefined;
+        for (const title of titles) {
+          const session = openSession();
+          try {
+            const { emit } = await session.push(title);
+            const result = await session.finalize();
+            audit.push(...result.audit);
+            if (result.blocked) {
+              decision = result;
+              break;
+            }
+            const replacement = emit + result.emit;
+            if (replacement !== title) {
+              growthLimit ??= remainingTitleGrowth();
+              titleRewrites.approve(title, replacement, growthLimit);
+            }
+          } finally {
+            await session.cancelPending();
+          }
+        }
+      }
+      return { ...decision, audit, emit: "" };
     },
     prepareTerminal() {
       const result = createTerminalBuffer(
@@ -357,11 +465,20 @@ export function createResponsesModeration(openSession: () => Session, requestId:
       );
       let found = false;
       const flushLanes = (completion?: ParsedFrame) => {
-        for (const lane of lanes.values()) {
-          if (!lane.trailing || (completion && !completesLane(completion, lane))) continue;
-          const frame = lane.trailing;
-          result.push(encodeOrdered(frame, frame.body));
-          delete lane.trailing;
+        for (const [key, lane] of lanes) {
+          if (completion && !completesLane(completion, lane)) continue;
+          if (lane.trailing) {
+            const frame = lane.trailing;
+            result.push(encodeOrdered(frame, frame.body));
+            delete lane.trailing;
+          }
+          const events = annotations.get(key);
+          if (!events) continue;
+          if (lane.source === lane.text) {
+            for (const event of events)
+              result.push(encodeOrdered(event, applyApprovedTitles(event.body)));
+          }
+          annotations.delete(key);
         }
       };
       for (const { chunk, kind } of pending) {
@@ -373,9 +490,14 @@ export function createResponsesModeration(openSession: () => Session, requestId:
           result.push(chunk);
           continue;
         }
+        if (parsed.kind === annotationAdded) {
+          deferAnnotation(parsed);
+          continue;
+        }
         const completes = deferredKinds.has(parsed.kind);
         if (completes) flushLanes(parsed);
-        const safe = kind === "approved" ? parsed.body : rewriteBody(parsed, completes);
+        const safe =
+          kind === "approved" ? parsed.body : applyApprovedTitles(rewriteBody(parsed, completes));
         if (terminalKinds.has(parsed.kind)) {
           if (found) {
             throw new GatewayError(

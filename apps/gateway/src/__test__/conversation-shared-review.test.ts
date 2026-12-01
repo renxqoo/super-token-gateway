@@ -134,29 +134,33 @@ test("symptom: an explicit null Chat function_call breaks an ordinary text strea
   expect(reviews).toHaveLength(1);
 });
 
-test("symptom: a Messages block decision is masked by later discarded approval output", async () => {
-  const input = [
-    start,
-    ...textBlock(0, "stop"),
-    ...Array.from({ length: 12 }, (_, index) => textBlock(index + 1, "later")).flat(),
-    ...messageEnd,
-  ];
-  const seen: string[] = [];
-  const large = "x".repeat(800_000);
-  const result = await invokeInference(sourceFrames(input), {
-    ...options,
-    ...policy,
-    operation: "messages",
-    transformStreamContent: (text) => {
-      seen.push(text);
-      return text.startsWith("stop") ? null : large;
-    },
-  });
-  expect(seen).toEqual(["stop" + "later".repeat(12)]);
-  expect(result.wire).toContain("content_blocked");
-  expect(result.wire).not.toContain("message_stop");
-  expect(result.settledInputs).toEqual([expect.objectContaining({ moderation_blocked: true })]);
-});
+test.each([0, 1, 6, 12])(
+  "property: Messages review retains its block decision at text position %i",
+  async (position) => {
+    const input = [
+      start,
+      ...Array.from({ length: 13 }, (_, index) =>
+        textBlock(index, index === position ? "stop" : "later"),
+      ).flat(),
+      ...messageEnd,
+    ];
+    const seen: string[] = [];
+    const large = "x".repeat(800_000);
+    const result = await invokeInference(sourceFrames(input), {
+      ...options,
+      ...policy,
+      operation: "messages",
+      transformStreamContent: (text) => {
+        seen.push(text);
+        return text.includes("stop") ? null : large;
+      },
+    });
+    expect(seen).toEqual(["later".repeat(position) + "stop" + "later".repeat(12 - position)]);
+    expect(result.wire).toContain("content_blocked");
+    expect(result.wire).not.toContain("message_stop");
+    expect(result.settledInputs).toEqual([expect.objectContaining({ moderation_blocked: true })]);
+  },
+);
 
 test.each(["chat", "gemini", "messages"] as const)(
   "symptom: %s structural boundaries split a single response review",
@@ -362,64 +366,70 @@ test.each(["chat", "gemini"] as const)(
   },
 );
 
-test("symptom: a WASM Messages adapter emits a contradictory use after message_stop", async () => {
-  const result = await invokeInference(sourceFrames([{ adapter_done: true }]), {
-    ...options,
-    operation: "messages",
-    wasmStreamEvent: () => ({
-      done: true,
-      usage,
-      chunks: [
-        start,
-        ...textBlock(0, "answer"),
-        ...messageEnd,
-        {
-          type: "message_delta",
-          delta: { stop_reason: "max_tokens" },
-          usage: { output_tokens: 9 },
-        },
-      ],
-    }),
-  });
-  expect(result.finalized).toEqual(["UNKNOWN"]);
-  expect(result.wire).toContain("unexpected_trailing_event");
-  expect(jsonFrames(result.wire).some((frame) => frame.type === "message_stop")).toBe(false);
-});
-
-test("symptom: a converted text frame within the approval budget exceeds the raw frame parser limit", async () => {
-  const chunk = "\u0001".repeat(10_000);
-  const body = sourceFrames(
-    [
-      chat({
-        tool_calls: [
+test.each(["end_turn", "max_tokens", "stop_sequence"])(
+  "property: a trailing Messages stop reason %s cannot replace the committed tool stop",
+  async (reason) => {
+    const result = await invokeInference(sourceFrames([{ adapter_done: true }]), {
+      ...options,
+      operation: "messages",
+      wasmStreamEvent: () => ({
+        done: true,
+        usage,
+        chunks: [
+          start,
+          ...textBlock(0, "answer"),
+          ...messageEnd,
           {
-            index: 0,
-            id: "call_x",
-            type: "function",
-            function: { name: "lookup", arguments: "{}" },
+            type: "message_delta",
+            delta: { stop_reason: reason },
+            usage: { output_tokens: 9 },
           },
         ],
       }),
-      ...Array.from({ length: 40 }, () => chat({ content: chunk })),
-      { ...chat({}, "tool_calls"), usage: chatUsage },
-    ],
-    true,
-  );
-  const result = await invokeInference(body, {
-    ...options,
-    operation: "messages",
-    upstreamKind: "openai",
-    outputPolicy: "on_stream_chunk",
-    transformStreamContent: (text) => text,
-  });
-  expect(result.finalized).toEqual(["SETTLED"]);
-  expect(result.settledUsages).toEqual([usage]);
-  const frames = jsonFrames(result.wire, 8 * 1024 * 1024);
-  expect(
-    frames
-      .filter((frame) => frame.delta?.type === "text_delta")
-      .map((frame) => frame.delta.text)
-      .join("") === chunk.repeat(40),
-  ).toBe(true);
-  expect(frames.at(-1)?.type).toBe("message_stop");
-});
+    });
+    expect(result.finalized).toEqual(["UNKNOWN"]);
+    expect(result.wire).toContain("unexpected_trailing_event");
+    expect(jsonFrames(result.wire).some((frame) => frame.type === "message_stop")).toBe(false);
+  },
+);
+
+test.each(["A", "界", "\u0001"])(
+  "property: equal byte budgets of approved Messages text survives different JSON encoding widths (%j)",
+  async (symbol) => {
+    const chunk = symbol.repeat(Math.floor(10_000 / Buffer.byteLength(symbol)));
+    const body = sourceFrames(
+      [
+        chat({
+          tool_calls: [
+            {
+              index: 0,
+              id: "call_x",
+              type: "function",
+              function: { name: "lookup", arguments: "{}" },
+            },
+          ],
+        }),
+        ...Array.from({ length: 40 }, () => chat({ content: chunk })),
+        { ...chat({}, "tool_calls"), usage: chatUsage },
+      ],
+      true,
+    );
+    const result = await invokeInference(body, {
+      ...options,
+      operation: "messages",
+      upstreamKind: "openai",
+      outputPolicy: "on_stream_chunk",
+      transformStreamContent: (text) => text,
+    });
+    expect(result.finalized).toEqual(["SETTLED"]);
+    expect(result.settledUsages).toEqual([usage]);
+    const frames = jsonFrames(result.wire, 8 * 1024 * 1024);
+    expect(
+      frames
+        .filter((frame) => frame.delta?.type === "text_delta")
+        .map((frame) => frame.delta.text)
+        .join("") === chunk.repeat(40),
+    ).toBe(true);
+    expect(frames.at(-1)?.type).toBe("message_stop");
+  },
+);
