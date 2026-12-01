@@ -170,6 +170,15 @@
           "checksum": "ade281d352df371dd4ce6387b95f9a78ccd4c823bb567ec27938adbe54a1a900"
         }
       ]
+    },
+    {
+      "version": 2026120101,
+      "files": [
+        {
+          "path": "./migrations/0019_explicit_provider_specializations.sql",
+          "checksum": "d0dc86570349f67ff6f3104360c58d6c954b68d03aa077b4f0f732e624718d1f"
+        }
+      ]
     }
   ]
 }

@@ -251,7 +251,17 @@ test.each(routes)(
         output: reasoning + pick(500),
       };
       const body = buildResponse(source, segments, finish, tokens);
-      const encoded = encodeResponse(decodeResponse(body, source, kinds[source]), target, "model");
+      const encoded = encodeResponse(
+        decodeResponse(
+          body,
+          source,
+          kinds[source],
+          undefined,
+          source === "chat" ? ["reasoning_content"] : undefined,
+        ),
+        target,
+        "model",
+      );
       const label = `round ${round}: ${JSON.stringify(body)} -> ${JSON.stringify(encoded)}`;
       expect(readSegments(target, encoded), label).toEqual(
         expectedSegments(source, target, segments),

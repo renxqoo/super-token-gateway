@@ -20,7 +20,6 @@ const textChatFields = new Set([
   "tool_choice",
   "parallel_tool_calls",
   "reasoning_effort",
-  "reasoning_split",
   "response_format",
   "user",
 ]);

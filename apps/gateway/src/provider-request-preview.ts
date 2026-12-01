@@ -10,6 +10,7 @@ import {
   renderEndpointUrl,
   resolveProviderPlugin,
   sanitizeProviderHeaders,
+  selectEndpointPath,
   type MatchedProviderError,
   type ResolvedProvider,
   type WasmRuntimeExecutor,
@@ -52,8 +53,8 @@ function applyRedactedAuthPreview(auth: AuthSchemeConfig, url: URL, headers: Hea
       url.searchParams.set(auth.param_name, "<REDACTED>");
       return;
     case "azure_key":
-      if (!url.searchParams.has("api-version")) {
-        url.searchParams.set("api-version", auth.default_api_version ?? "2024-10-21");
+      if (auth.default_api_version !== undefined && !url.searchParams.has("api-version")) {
+        url.searchParams.set("api-version", auth.default_api_version);
       }
       headers.set("api-key", "<REDACTED>");
       return;
@@ -137,6 +138,7 @@ export async function previewProviderRequest(options: {
     options.stream,
     merged.path_override,
     merged.query_params,
+    merged.upstream_protocol,
   );
   const operation = options.operation;
   const clientBody =
@@ -202,7 +204,10 @@ export async function previewProviderRequest(options: {
         headers: sanitizeProviderHeaders(merged.extra_headers),
       },
     });
-    url = joinBase(options.baseUrl, merged.path_override ?? wasmOut.path);
+    url = joinBase(
+      options.baseUrl,
+      selectEndpointPath(merged.path_override, options.stream) ?? wasmOut.path,
+    );
     for (const [k, v] of Object.entries(wasmOut.query ?? {})) {
       url.searchParams.set(k, v);
     }
@@ -279,7 +284,12 @@ export async function previewProviderRequest(options: {
       const extractedUsage = wasmResp.usage
         ? validateUsageObject(wasmResp.usage)
         : resolved.config.usage_dialect !== "custom"
-          ? (extractUsage(mockResp.body, resolved.config.usage_dialect) ?? null)
+          ? (extractUsage(
+              mockResp.body,
+              resolved.config.usage_dialect,
+              undefined,
+              merged.usage_cache_partition,
+            ) ?? null)
           : null;
       result.decoded_response = {
         status: wasmResp.status ?? mockResp.status,
@@ -308,7 +318,12 @@ export async function previewProviderRequest(options: {
         const baseUsage =
           resolved.config.usage_dialect === "custom"
             ? undefined
-            : extractUsage(transformed, resolved.config.usage_dialect);
+            : extractUsage(
+                transformed,
+                resolved.config.usage_dialect,
+                undefined,
+                merged.usage_cache_partition,
+              );
         const usage = mergeUsageWithAliases(baseUsage, transformed, merged.usage_aliases) ?? null;
         let clientBodyOut = transformed;
         if (
@@ -321,6 +336,7 @@ export async function previewProviderRequest(options: {
             upstreamProtocol,
             resolved.config.usage_dialect,
             usage,
+            merged.chatReasoningPath,
           );
           clientBodyOut = encodeResponse(
             completion,

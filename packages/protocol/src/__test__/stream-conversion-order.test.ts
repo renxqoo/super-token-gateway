@@ -186,7 +186,9 @@ function receive(translator: StreamTranslator, body: Record<string, unknown>) {
 test.each(["", "x"])(
   "symptom: fragmented Chat reasoning and content exhaust Responses item indexes (content=%j)",
   (content) => {
-    const translator = new StreamTranslator("chat", "responses", "openai", "model");
+    const translator = new StreamTranslator("chat", "responses", "openai", "model", {
+      reasoningPath: ["reasoning_content"],
+    });
     const emit = (delta: Record<string, unknown>) =>
       receive(translator, { choices: [{ index: 0, delta, finish_reason: null }] });
     for (let i = 0; i < 70; i++) emit({ reasoning_content: "r", content });
@@ -326,7 +328,9 @@ test("symptom: a pending later tool holds a complete earlier tool and its text",
 });
 
 test("symptom: sent tool suffixes keep charging bytes against the next conversion buffer", () => {
-  const translator = new StreamTranslator("responses", "gemini", "openai", "model", 150);
+  const translator = new StreamTranslator("responses", "gemini", "openai", "model", {
+    maxAggregate: 150,
+  });
   const text = "a".repeat(50);
   for (const index of [0, 2, 4]) {
     receive(translator, responseCall(index));

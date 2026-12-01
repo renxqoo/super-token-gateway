@@ -165,7 +165,7 @@ export async function exerciseProviderPluginReleases({
           { op: "clamp", path: "temperature", min: 0, max: 1 },
           { op: "set_default", path: "thinking_mode", value: "auto" },
         ],
-        usage_aliases: [{ target: "cached_input_tokens", source_path: "usage.cache_hit_tokens" }],
+        usage_cache_partition: { hit_field: "acme_metrics.cache_hit_tokens" },
       },
     },
   );
@@ -255,9 +255,11 @@ export async function exerciseProviderPluginReleases({
     "GET",
     `/internal/v1/requests/${acmeReqId}`,
   );
-  expect((acmeBilling.charge as { usage: Record<string, string> }).usage.cached_input_tokens).toBe(
-    "4",
-  );
+  expect((acmeBilling.charge as { usage: Record<string, string> }).usage).toEqual({
+    input_tokens: "6",
+    cached_input_tokens: "4",
+    output_tokens: "5",
+  });
 
   const draftRevision = await internalCall(runtime.internalApp, "PUT", "/internal/v1/plugins", {
     name: "acme-llm",

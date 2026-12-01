@@ -87,6 +87,10 @@ async function respondToFastBufferedSse(
       operation as Protocol,
       prepared.usageDialect,
       model.name,
+      {
+        cachePartition: prepared.mergedOverrides.usage_cache_partition,
+        reasoningPath: prepared.mergedOverrides.chatReasoningPath,
+      },
     );
     if (cand.route.adapter_overrides?.tokenizer)
       enableStreamTokenizer(context, translator.observedOutput);

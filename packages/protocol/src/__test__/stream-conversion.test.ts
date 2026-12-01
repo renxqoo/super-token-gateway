@@ -594,7 +594,9 @@ test("symptom: fragmented streamed tool function names overwrite earlier fragmen
 });
 
 test("symptom: fragmented tool names can exceed the response conversion byte budget", () => {
-  const translator = new StreamTranslator("chat", "responses", "openai", "model", 5);
+  const translator = new StreamTranslator("chat", "responses", "openai", "model", {
+    maxAggregate: 5,
+  });
   const consume = (name: string) =>
     translator.consume({
       event: "message",

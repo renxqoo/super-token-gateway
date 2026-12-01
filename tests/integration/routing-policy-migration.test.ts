@@ -52,7 +52,7 @@ test("Gateway upgrades stored model policies without rewriting revisions or swit
       expect(await assertSchemaVersion(db)).toBe(SCHEMA_VERSION);
       const [after] =
         await db`SELECT version::float8 AS version, lineage_token FROM public.config_epoch`;
-      expect(after!.version).toBe(before!.version + 1);
+      expect(after!.version).toBe(before!.version + 2);
       expect(after!.lineage_token).not.toBe(before!.lineage_token);
       expect(
         await db`

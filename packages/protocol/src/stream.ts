@@ -3,7 +3,7 @@ import { encodeSSE, hasChatToolDelta } from "./sse.ts";
 import { StreamUsage } from "./stream-usage.ts";
 import { OrderedStreamOutput } from "./stream-ordered-output.ts";
 import { parseProviderJson, copyExact, stringifyExact } from "./json.ts";
-import type { Protocol, ProviderKind, Usage } from "@gateway/kernel";
+import type { Protocol, Usage, UsageCachePartition, UsageDialect } from "@gateway/kernel";
 import type { SSEEvent } from "./sse.ts";
 import {
   finishReason,
@@ -12,7 +12,7 @@ import {
   isConversationTrailer,
   responsesIncompleteFinish,
 } from "./finish.ts";
-import { newCallId, readChatContent, type Completion } from "./response.ts";
+import { newCallId, readChatContent, readChatReasoning, type Completion } from "./response.ts";
 import {
   encodeChatStreamDelta,
   encodeStreamComplete,
@@ -69,15 +69,22 @@ export class StreamTranslator {
   private get id(): string {
     return (this.cachedId ??= `gen_${crypto.randomUUID()}`);
   }
+  private readonly maxAggregate: number;
+
   constructor(
     readonly source: Protocol,
     readonly target: Protocol,
-    readonly kind: ProviderKind | "custom",
+    kind: UsageDialect,
     readonly model: string,
-    private readonly maxAggregate = 1_048_576,
-    private readonly expectedCandidates = 1,
+    private readonly options: {
+      maxAggregate?: number;
+      expectedCandidates?: number;
+      cachePartition?: UsageCachePartition | undefined;
+      reasoningPath?: readonly string[] | undefined;
+    } = {},
   ) {
-    this.metering = new StreamUsage(source, kind, expectedCandidates);
+    this.maxAggregate = options.maxAggregate ?? 1_048_576;
+    this.metering = new StreamUsage(source, kind, options);
   }
 
   private failProviderStream(): never {
@@ -170,7 +177,7 @@ export class StreamTranslator {
       for (const raw of body.candidates) {
         const candidate = optionalObject(raw);
         const index = Number(candidate.index ?? 0);
-        if (!Number.isSafeInteger(index) || index < 0 || index >= this.expectedCandidates)
+        if (!Number.isSafeInteger(index) || index < 0 || index >= this.metering.expectedCandidates)
           throw new GatewayError(
             502,
             "invalid_upstream",
@@ -184,7 +191,7 @@ export class StreamTranslator {
         : this.source === "messages"
           ? rawType === "message_stop"
           : this.source === "gemini" &&
-            (this.geminiCompleted?.size ?? 0) === this.expectedCandidates;
+            (this.geminiCompleted?.size ?? 0) === this.metering.expectedCandidates;
     if (this.source === "gemini" && blockedPrompt(body)) {
       terminalNow = true;
       this.finish = "content_filter";
@@ -211,17 +218,17 @@ export class StreamTranslator {
       for (const raw of choices) {
         const choice = object(raw);
         const index = Number(choice.index ?? 0);
-        if (!Number.isSafeInteger(index) || index < 0 || index >= this.expectedCandidates)
+        if (!Number.isSafeInteger(index) || index < 0 || index >= this.metering.expectedCandidates)
           throw new GatewayError(502, "invalid_upstream", "Choice index exceeds requested count");
         const rawDelta = choice.delta;
+        let reasoningDelta: string | undefined;
         if (rawDelta !== null && typeof rawDelta === "object" && !Array.isArray(rawDelta)) {
           const d = rawDelta as Record<string, unknown>;
           if (d.audio) this.observedOutput.capture?.invalidate();
           if (trackSourceContent && !hasChatTool) hasChatTool = hasChatToolDelta(d);
-          if (typeof d.reasoning_content === "string" && d.reasoning_content.length > 0) {
-            observePlaintext(this.observedOutput, d.reasoning_content, "reasoning", index);
-          } else if (typeof d.reasoning === "string" && d.reasoning.length > 0) {
-            observePlaintext(this.observedOutput, d.reasoning, "reasoning", index);
+          reasoningDelta = readChatReasoning(d, this.options.reasoningPath, !sameProtocol);
+          if (reasoningDelta) {
+            observePlaintext(this.observedOutput, reasoningDelta, "reasoning", index);
           }
           if (observeChatContent(this.observedOutput, d.content, index)) hasSourceText = true;
           if (typeof d.refusal === "string" && d.refusal.length > 0) {
@@ -249,8 +256,7 @@ export class StreamTranslator {
           }
           if (
             hasSourceText ||
-            d.reasoning_content ||
-            d.reasoning ||
+            reasoningDelta ||
             d.audio ||
             d.function_call ||
             (Array.isArray(d.tool_calls) && d.tool_calls.length > 0)
@@ -268,9 +274,7 @@ export class StreamTranslator {
           const delta = optionalObject(choice.delta);
           if (delta.refusal || delta.audio)
             throw new GatewayError(502, "conversion_loss", "Unsupported stream delta");
-          const reasoningDelta = delta.reasoning_content ?? delta.reasoning;
-          if (typeof reasoningDelta === "string" && reasoningDelta.length > 0)
-            pushDelta({ type: "reasoning", index: 0, text: reasoningDelta });
+          if (reasoningDelta) pushDelta({ type: "reasoning", index: 0, text: reasoningDelta });
           for (const value of readChatContent(delta.content))
             pushDelta({ type: "text", index: 0, text: value });
           if (Array.isArray(delta.tool_calls))

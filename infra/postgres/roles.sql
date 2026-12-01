@@ -31,6 +31,7 @@ GRANT SELECT ON public.config_epoch, public.billing_accounts, public.api_keys, p
   public.plugins, public.channels, public.models, public.price_versions, public.billing_account_pricing_overrides,
   public.pricing_modifiers, public.fx_rate_versions, public.routes TO stg_data, stg_control;
 GRANT SELECT ON public.console_organization_admission TO stg_data, stg_control;
+GRANT SELECT ON public.provider_revision_replacements TO stg_control;
 GRANT INSERT, UPDATE ON public.console_organization_admission TO stg_control;
 GRANT SELECT, INSERT, UPDATE ON public.async_tasks TO stg_data, stg_worker;
 GRANT SELECT, UPDATE ON public.async_tasks TO stg_control;

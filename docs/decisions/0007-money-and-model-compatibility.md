@@ -12,7 +12,7 @@ Gateway 是技术钱包，启用币种以已配置的对应币种费率为准，
 
 ## 适配与扩展
 
-Provider 执行器选择协议和目标型号配置，再调用共享编解码器。OpenAI、Claude 和 Gemini 的内置型号能力归属 Provider 适配层。插件修订可通过 `model_profiles` 为上游型号声明推理映射和按出站协议约束的参数。渠道和路由的 `model_profile` 按优先级覆盖这些配置。现有冻结修订复用宿主的内置型号默认值，已经配置的模型规则随修订固定。普通请求复用同步计划，私有协议和需接管完整客户端请求的插件使用 WASM。新增线协议须覆盖响应、流终态和计量验收。
+Provider 执行器选择协议和目标型号配置，再调用共享编解码器。OpenAI、Claude 和 Gemini 的内置型号能力归属 Provider 适配层。插件修订可通过 `model_profiles` 为上游型号声明推理映射和按出站协议约束的参数。渠道和路由的 `model_profile` 按优先级覆盖这些配置。模型能力随修订固定。Gemini 和 Vertex 内置修订声明型号与资源名，已有自定义配置通过修订迁移固化原默认语义。普通请求复用同步计划，私有协议和需接管完整客户端请求的插件使用 WASM。新增线协议须覆盖响应、流终态和计量验收。
 
 路由 `request_policy` 的顶层字段约束使用客户端协议。`request_policy.upstream` 可以按出站协议声明目标模型的 `allowed_parameters`、`blocked_parameters`、`parameter_ranges` 和 `parameter_values`，在供应商载荷改写后检查。模型版本、部署与地域用独立路由管理，策略变更审计沿用配置审计。仅按指定字段路径执行检查。空策略保留原生透传，具体型号的兼容性以已验证的路由配置和联调结果为准。
 

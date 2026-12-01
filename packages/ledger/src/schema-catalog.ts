@@ -258,6 +258,16 @@ export const plugins = pgTable(
   (t) => [unique("plugins_name_version_key").on(t.name, t.version)],
 );
 
+export const providerRevisionReplacements = pgTable("provider_revision_replacements", {
+  oldId: uuid("old_id")
+    .primaryKey()
+    .references(() => plugins.id),
+  newId: uuid("new_id")
+    .notNull()
+    .unique()
+    .references(() => plugins.id),
+});
+
 export const configReleases = pgTable("config_releases", {
   id: uuid("id").primaryKey(),
   requestDigest: text("request_digest").notNull(),

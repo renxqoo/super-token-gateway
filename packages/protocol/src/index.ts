@@ -1,6 +1,12 @@
 export * from "./request.ts";
 export { decodeGeminiThinking, readGeminiGenerationConfig } from "./request-gemini.ts";
-export { decodeResponse, encodeResponse, publicUsage, type Completion } from "./response.ts";
+export {
+  decodeResponse,
+  encodeResponse,
+  publicUsage,
+  readChatReasoning,
+  type Completion,
+} from "./response.ts";
 export * from "./stream.ts";
 export * from "./errors.ts";
 export * from "./finish.ts";

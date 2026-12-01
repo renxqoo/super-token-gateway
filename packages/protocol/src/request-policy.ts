@@ -76,7 +76,6 @@ export const COMPAT_DROP_TOP_LEVEL: Record<Protocol, ReadonlySet<string>> = {
     "service_tier",
     "frequency_penalty",
     "presence_penalty",
-    "reasoning_split",
   ]),
   responses: new Set(["metadata", "user", "service_tier", "truncation", "include"]),
   messages: new Set(["metadata", "service_tier", "cache_control"]),

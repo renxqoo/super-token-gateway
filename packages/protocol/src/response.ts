@@ -2,7 +2,7 @@ import { GatewayError, providerObject as object, optionalObject, text } from "@g
 import { extractUsage } from "./usage.ts";
 import { stringifyExact, parseProviderJson, trackExactChild } from "./json.ts";
 import { finishReason, blockedPrompt, responsesIncompleteFinish } from "./finish.ts";
-import type { Protocol, ProviderKind, Usage } from "@gateway/kernel";
+import type { Protocol, UsageDialect, Usage } from "@gateway/kernel";
 import type { Part } from "./request.ts";
 
 export interface Completion {
@@ -27,11 +27,32 @@ export function readChatContent(content: unknown): string[] {
   });
 }
 
+export function readChatReasoning(
+  message: Record<string, unknown>,
+  path?: readonly string[],
+  requireText = false,
+): string | undefined {
+  let configured: unknown;
+  if (path) {
+    configured = message;
+    for (const part of path) {
+      const record = optionalObject(configured);
+      configured = Object.hasOwn(record, part) ? record[part] : undefined;
+      if (configured === undefined) break;
+    }
+  }
+  if (typeof configured === "string") return configured;
+  if (requireText && configured !== undefined && configured !== null)
+    throw new GatewayError(502, "conversion_loss", "Conversion cannot preserve upstream reasoning");
+  return undefined;
+}
+
 export function decodeResponse(
   value: unknown,
   source: Protocol,
-  kind: ProviderKind | "custom",
+  kind: UsageDialect,
   usage: Usage | null | undefined = extractUsage(value, kind),
+  reasoningPath?: readonly string[],
 ): Completion {
   const body = object(value);
   const result: Completion = {
@@ -71,16 +92,7 @@ export function decodeResponse(
     for (const key of ["refusal", "audio"])
       if (message[key])
         throw new GatewayError(502, "conversion_loss", `Conversion cannot preserve ${key}`);
-    const reasoningRaw = message.reasoning_content ?? message.reasoning;
-    if (reasoningRaw !== undefined && reasoningRaw !== null) {
-      if (typeof reasoningRaw !== "string")
-        throw new GatewayError(
-          502,
-          "conversion_loss",
-          "Conversion cannot preserve reasoning_content",
-        );
-      addReasoning(reasoningRaw);
-    }
+    addReasoning(readChatReasoning(message, reasoningPath, true));
     for (const value of readChatContent(message.content)) addText(value);
     if (Array.isArray(message.tool_calls))
       for (const raw of message.tool_calls) {

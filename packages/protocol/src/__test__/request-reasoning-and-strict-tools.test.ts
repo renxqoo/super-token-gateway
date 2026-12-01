@@ -10,7 +10,12 @@ test("Gemini thinking budget leaves room for an answer within the selected outpu
     { ...conversation, max_completion_tokens: 200, reasoning_effort: "high" },
     "chat",
   );
-  const reasoningProfile = { kind: "budget", minimum: 128, can_disable: false } as const;
+  const reasoningProfile = {
+    kind: "budget",
+    minimum: 128,
+    can_disable: false,
+    budgets: { high: 4096 },
+  } as const;
   expect(
     encodeRequest(request, "gemini", "same-model", { defaultMaxTokens: 130, reasoningProfile })
       .generationConfig,
@@ -38,7 +43,7 @@ test("Gemini thinking levels and summary requests map to Responses", () => {
   );
 });
 
-test("Gemini zero budget maps to none and an exact positive budget requires compat to approximate", () => {
+test("Gemini zero budget maps to none and compat reports dropping an exact positive budget", () => {
   const decode = (thinkingBudget: number) =>
     decodeRequest(
       {
@@ -52,7 +57,7 @@ test("Gemini zero budget maps to none and an exact positive budget requires comp
   const droppedFields: string[] = [];
   expect(
     encodeRequest(decode(1800), "chat", "gpt", { mode: "compat", droppedFields }).reasoning_effort,
-  ).toBe("medium");
+  ).toBeUndefined();
   expect(droppedFields).toEqual(["generationConfig.thinkingConfig.thinkingBudget"]);
 });
 
@@ -154,3 +159,23 @@ test("symptom: Gemini minimal reasoning is rejected before a custom Messages bud
   ).toEqual({ type: "enabled", budget_tokens: 1024 });
   expect(() => encodeRequest(normalized, "messages", "fixture")).toThrow(loss);
 });
+
+test.each(["gemini", "messages"] as const)(
+  "symptom: an undeclared high effort gets assigned a fixed reasoning budget on %s",
+  (target) => {
+    const request = decodeRequest(
+      { ...conversation, max_completion_tokens: 8192, reasoning_effort: "high" },
+      "chat",
+    );
+    expect(() =>
+      encodeRequest(request, target, "fixture", {
+        reasoningProfile: {
+          kind: "budget",
+          minimum: 128,
+          can_disable: false,
+          budgets: { low: 3072 },
+        },
+      }),
+    ).toThrow(loss);
+  },
+);

@@ -7,18 +7,14 @@ type Rng = () => number;
 type Fields = Map<string, string>;
 type Dialect = "openai" | "anthropic" | "gemini";
 
-const promptKeys = ["prompt_tokens", "input_tokens", "promptTokenCount"];
-const outputKeys = ["completion_tokens", "output_tokens", "candidatesTokenCount"];
-const cachedKeys = [
-  "cache_read_input_tokens",
-  "cachedContentTokenCount",
-  "prompt_cache_hit_tokens",
-];
+const promptKeys = ["prompt_tokens", "input_tokens"];
+const outputKeys = ["completion_tokens", "output_tokens"];
+const cachedKeys = ["prompt_tokens_details/cached_tokens", "input_tokens_details/cached_tokens"];
 const native: Record<Dialect, { prompt: string; output: string; cached: string }> = {
   openai: {
     prompt: "prompt_tokens",
     output: "completion_tokens",
-    cached: "prompt_cache_hit_tokens",
+    cached: "prompt_tokens_details/cached_tokens",
   },
   anthropic: {
     prompt: "input_tokens",
@@ -91,10 +87,11 @@ function scenario(dialect: Dialect, rng: Rng) {
   const frames: Fields[] = Array.from({ length: int(rng, 1, 5) }, () => new Map());
   const anyFrame = () => frames[int(rng, 0, frames.length - 1)]!;
   const keys = native[dialect];
+  const openaiAliases = (aliases: string[]) => (dialect === "openai" ? aliases : []);
   const expected: Usage = {};
 
   const prompt = quantity(rng);
-  put(rng, anyFrame(), promptKeys, keys.prompt, prompt);
+  put(rng, anyFrame(), openaiAliases(promptKeys), keys.prompt, prompt);
   let input = prompt;
   if (dialect === "gemini" && rng() < 0.6) {
     const tool = quantity(rng);
@@ -103,18 +100,14 @@ function scenario(dialect: Dialect, rng: Rng) {
   }
   if (rng() < 0.7) {
     const cached = upTo(rng, prompt);
-    const frame = anyFrame();
-    if (dialect === "openai" && rng() < 0.6) {
-      const details = ["prompt_tokens_details", "input_tokens_details", "input_token_details"];
-      frame.set(`${details[int(rng, 0, 2)]}/cached_tokens`, literal(rng, cached));
-    } else put(rng, frame, cachedKeys, keys.cached, cached);
+    put(rng, anyFrame(), openaiAliases(cachedKeys), keys.cached, cached);
     expected.cached_input_tokens = cached.toString();
     if (dialect !== "anthropic") input -= cached;
   }
   expected.input_tokens = input.toString();
 
   let output = quantity(rng);
-  const reasoning = rng() < 0.6 ? upTo(rng, output) : undefined;
+  const reasoning = dialect !== "anthropic" && rng() < 0.6 ? upTo(rng, output) : undefined;
   if (reasoning !== undefined) {
     anyFrame().set(
       dialect === "gemini"
@@ -125,11 +118,11 @@ function scenario(dialect: Dialect, rng: Rng) {
     expected.reasoning_tokens = reasoning.toString();
   }
   const first = int(rng, 0, frames.length - 1);
-  put(rng, frames[first]!, outputKeys, keys.output, output);
+  put(rng, frames[first]!, openaiAliases(outputKeys), keys.output, output);
   for (const frame of frames.slice(first + 1)) {
     if (rng() < 0.4) {
       output += BigInt(int(rng, 0, 1000));
-      put(rng, frame, outputKeys, keys.output, output);
+      put(rng, frame, openaiAliases(outputKeys), keys.output, output);
     }
   }
   expected.output_tokens = (
@@ -187,31 +180,34 @@ test.each([
   { name: "prompt", keys: promptKeys },
   { name: "output", keys: outputKeys },
   { name: "cached", keys: cachedKeys },
+  {
+    name: "reasoning",
+    keys: ["output_tokens_details/reasoning_tokens", "completion_tokens_details/reasoning_tokens"],
+  },
 ])(
-  "property: every pair of $name aliases is accepted when equal and rejected when one unit apart",
+  "property: native OpenAI $name aliases is accepted when equal and rejected when one unit apart",
   ({ keys }) => {
-    for (const dialect of ["openai", "anthropic", "gemini"] as const) {
-      for (const value of [1n, 9007199254740992n, 10n ** 30n]) {
-        for (const left of keys) {
-          for (const right of keys.filter((key) => key !== left)) {
-            const read = (other: bigint) =>
-              extractUsage(
-                encode(
-                  dialect,
-                  () => 0.99,
-                  new Map([
-                    [left, value.toString()],
-                    [right, other.toString()],
-                  ]),
-                ),
+    const dialect = "openai";
+    for (const value of [1n, 9007199254740992n, 10n ** 30n]) {
+      for (const left of keys) {
+        for (const right of keys.filter((key) => key !== left)) {
+          const read = (other: bigint) =>
+            extractUsage(
+              encode(
                 dialect,
-              );
-            const label = `${dialect} ${left}=${value} ${right}`;
-            expect(Object.values(read(value) ?? {}), label).toContain(value.toString());
-            expect(() => read(value + 1n), label).toThrow(
-              expect.objectContaining({ status: 502, code: "usage_alias_conflict" }),
+                () => 0.99,
+                new Map([
+                  [left, value.toString()],
+                  [right, other.toString()],
+                ]),
+              ),
+              dialect,
             );
-          }
+          const label = `${dialect} ${left}=${value} ${right}`;
+          expect(Object.values(read(value) ?? {}), label).toContain(value.toString());
+          expect(() => read(value + 1n), label).toThrow(
+            expect.objectContaining({ status: 502, code: "usage_alias_conflict" }),
+          );
         }
       }
     }

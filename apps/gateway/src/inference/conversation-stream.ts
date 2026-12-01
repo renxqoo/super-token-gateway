@@ -80,6 +80,10 @@ export async function relayConversationStream(
         clientProtocol,
         prepared.usageDialect,
         model.name,
+        {
+          cachePartition: prepared.mergedOverrides.usage_cache_partition,
+          reasoningPath: prepared.mergedOverrides.chatReasoningPath,
+        },
       );
   if (translator && cand.route.adapter_overrides?.tokenizer)
     enableStreamTokenizer(stream.context, translator.observedOutput);
@@ -171,7 +175,11 @@ export async function relayConversationStream(
     }
     let outputChanged = false;
     for (const chunk of out.chunks ?? []) {
-      if (observeClientChunkPlaintext(wasmObservedOutput, clientProtocol, chunk))
+      if (
+        observeClientChunkPlaintext(wasmObservedOutput, clientProtocol, chunk, [
+          "reasoning_content",
+        ])
+      )
         outputChanged = true;
     }
     if (outputChanged && wasmUsage) {

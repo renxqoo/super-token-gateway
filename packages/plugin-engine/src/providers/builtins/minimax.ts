@@ -2,7 +2,7 @@ import type { BuiltinProviderDefinition } from "./types.ts";
 
 export const minimax = {
   name: "minimax",
-  version: "1.0.0",
+  version: "1.1.0",
   description: "MiniMax chatcompletion_v2 provider with base_resp.status_code error detection.",
   provider_config: {
     base_dialect: "openai_chat",
@@ -10,6 +10,7 @@ export const minimax = {
     stream_framing: "sse",
     auth: { scheme: "bearer" },
     include_stream_usage_option: false,
+    reasoning_field: "reasoning_content",
     request_transforms: [
       { op: "rename", from: "max_completion_tokens", to: "max_tokens", overwrite: false },
       { op: "drop", path: "max_completion_tokens" },

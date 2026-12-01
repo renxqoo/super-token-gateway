@@ -275,6 +275,8 @@ test("cross-protocol reasoning parts convert cleanly in responses and streams wi
     },
     "chat",
     "openai",
+    undefined,
+    ["reasoning_content"],
   );
   expect(fromChat.parts).toEqual([
     { type: "reasoning", text: "step by step" },
@@ -321,7 +323,9 @@ test("cross-protocol reasoning parts convert cleanly in responses and streams wi
   });
 
   for (const target of ["messages", "responses", "gemini"] as const) {
-    const translator = new StreamTranslator("chat", target, "openai", "m1");
+    const translator = new StreamTranslator("chat", target, "openai", "m1", {
+      reasoningPath: ["reasoning_content"],
+    });
     const chunks = [
       ...translator.consume({
         event: "message",
@@ -563,7 +567,9 @@ test("compat reports dropped cache hints and preserves parallel tool choices whi
   );
   expect(noneChoiceMsg.tool_choice).toEqual({ type: "none" });
 
-  const interleaved = new StreamTranslator("chat", "messages", "openai", "m1");
+  const interleaved = new StreamTranslator("chat", "messages", "openai", "m1", {
+    reasoningPath: ["reasoning_content"],
+  });
   const interChunks = [
     ...interleaved.consume({
       event: "message",

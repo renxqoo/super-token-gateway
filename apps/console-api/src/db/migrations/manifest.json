@@ -44,6 +44,11 @@
       "version": 2026113001,
       "path": "./migrations/0008_enterprise_workspace.sql",
       "checksum": "ac6b155e51027b1d0cc5a1aab6f419837199b69cb6e4df971688b93b2bada99f"
+    },
+    {
+      "version": 2026120101,
+      "path": "./migrations/0009_provider_specialization_bindings.sql",
+      "checksum": "661c38a8169953c0d94ed5a0536bd259b1aab84ab0cc0b27847b9ae3e2c6b504"
     }
   ]
 }

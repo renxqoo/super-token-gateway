@@ -156,11 +156,27 @@ export function registerGatewayPolicyAccountingCases() {
         external_ref: "hardened-sup",
         amount_atoms: "1000000",
       });
+      const provider = await internalCall(runtime.internalApp, "PUT", "/internal/v1/plugins", {
+        name: "fixture-chat-reasoning",
+        version: "1.0.0",
+        capability: "PROVIDER",
+        kind: "DECLARATIVE",
+        provider_config: {
+          base_dialect: "openai_chat",
+          usage_dialect: "openai",
+          auth: { scheme: "bearer" },
+          reasoning_field: "reasoning_content",
+          endpoints: { default: { path: "/v1/chat/completions" } },
+        },
+      });
+      expect(provider.status).toBe(200);
+      await publishPlugins(runtime, [[provider.data.id]]);
       const channel = (
         await internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
           account_id: account.id,
           name: "openai-reason-ch",
-          kind: "openai",
+          kind: "fixture-chat-reasoning",
+          provider_plugin_id: provider.data.id,
           base_url: `http://127.0.0.1:${upstream.port}`,
           api_key: "sk-test",
         })

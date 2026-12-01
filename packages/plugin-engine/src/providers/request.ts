@@ -16,6 +16,7 @@ import {
 } from "@gateway/protocol";
 import {
   applyBodyTransforms,
+  assertSafeFieldPath,
   mergeAdapterOverrides,
   renderEndpointUrl,
   resolveEndpointPath,
@@ -36,10 +37,27 @@ export function upstreamProtocolFor(
   clientOp: Operation,
   upstreamModel: string,
   isStream = false,
-  pathOverride?: string,
+  pathOverride?: AdapterOverrides["path_override"],
   extraQuery?: Record<string, string>,
+  protocolOverride?: Protocol,
 ): Protocol | null {
   if (!isConversationalOperation(clientOp)) return null;
+  if (protocolOverride) return protocolOverride;
+  if (resolved.kind === "DECLARATIVE") {
+    const { endpoints } = resolved.config;
+    const endpoint = endpoints[clientOp] ?? endpoints.default;
+    const protocol = isStream
+      ? (endpoint?.stream_protocol ?? (endpoint?.stream_path ? undefined : endpoint?.protocol))
+      : endpoint?.protocol;
+    const pathOptions = { operation: clientOp, upstreamModel, isStream };
+    if (
+      protocol &&
+      (pathOverride === undefined ||
+        endpointPathname(resolveEndpointPath(endpoint, { ...pathOptions, pathOverride })) ===
+          endpointPathname(resolveEndpointPath(endpoint, pathOptions)))
+    )
+      return protocol;
+  }
   const dialect = resolved.config.base_dialect;
   if (dialect === "anthropic_messages") return "messages";
   if (dialect === "gemini") return "gemini";
@@ -55,7 +73,7 @@ export function upstreamProtocolFor(
         }),
       );
       if (path && /\/responses\/?$/.test(path)) return "responses";
-      if (path && /(?:\/chat\/completions|\/chatcompletion_v2)\/?$/.test(path)) return "chat";
+      if (path && /\/chat\/completions\/?$/.test(path)) return "chat";
       if (dialect === "openai_chat" && clientOp === "responses" && endpoints.responses) {
         const chatEndpoint = endpoints.chat ?? endpoints.default;
         if (chatEndpoint) {
@@ -91,6 +109,7 @@ export function upstreamProtocolFor(
 
 export type MergedProviderOverrides = ReturnType<typeof mergeAdapterOverrides> & {
   modelProfile?: ProviderModelProfile;
+  chatReasoningPath?: readonly string[];
 };
 
 export function mergeOverridesForResolved(
@@ -118,9 +137,12 @@ export function mergeOverridesForResolved(
     base,
     channelConfig,
     routeOverrides,
+    resolved.kind === "DECLARATIVE",
   );
   const modelProfile = resolveModelProfile(resolved, upstreamModel, channelConfig, routeOverrides);
   if (modelProfile !== undefined) merged.modelProfile = modelProfile;
+  if (base.reasoning_field !== undefined)
+    merged.chatReasoningPath = assertSafeFieldPath(base.reasoning_field);
   return merged;
 }
 

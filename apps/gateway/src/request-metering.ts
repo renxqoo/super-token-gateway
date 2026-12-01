@@ -16,7 +16,7 @@ const clientGeminiTools = new Set([
   "computerUse",
   "computer_use",
 ]);
-const standardServiceTiers = new Set(["auto", "default", "standard_only"]);
+const standardServiceTiers = new Set(["auto", "default"]);
 const standardGeminiServiceTiers = new Set([
   "standard",
   "STANDARD",
@@ -226,7 +226,7 @@ export function inspectMeteredRequestSignals(
       hasInvalidServiceTier = true;
       break;
     }
-    if (allowedServiceTiers.has(tier)) {
+    if (allowedServiceTiers.has(tier) || (operation === "messages" && tier === "standard_only")) {
       hasStandardServiceTier = true;
       continue;
     }

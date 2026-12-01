@@ -11,14 +11,6 @@ export type GeminiThinkingConfig = {
   includeThoughts?: boolean;
 };
 
-const lowBudget = 1024;
-const mediumBudget = 2048;
-const effortBudgets = new Map([
-  ["low", lowBudget],
-  ["medium", mediumBudget],
-  ["high", 4096],
-]);
-
 function encodeGeminiThinking(
   profile: ReasoningProfile | undefined,
   effort: string,
@@ -46,7 +38,7 @@ function encodeThinkingBudget(
       ? profile.budgets[effort]
       : effort === "minimal"
         ? profile.minimum
-        : effortBudgets.get(effort);
+        : undefined;
   if (requested === undefined) return reject();
   const thinkingBudget = Math.min(requested, outputLimit - 1);
   if (thinkingBudget < profile.minimum) return reject();
@@ -72,9 +64,7 @@ function convertGeminiThinking(
   const field = `${geminiThinkingPath}.thinkingBudget`;
   if (mode === "strict") return unsupported(field);
   recordDrop(field);
-  if (budget === -1) return undefined;
-  if (budget <= lowBudget) return "low";
-  return budget <= mediumBudget ? "medium" : "high";
+  return undefined;
 }
 
 export function encodeRequestReasoning(

@@ -19,7 +19,7 @@
 
 ## 协议与请求策略
 
-Provider 计划在出站编码前解析目标协议和型号能力，并按当前目录快照复用。声明式 `model_profiles` 以实际 `upstream_model` 选择配置，`*` 声明该插件的通用配置。优先级依次是内置能力、插件通用配置、插件型号配置、渠道 `adapter_config.model_profile`、路由 `adapter_overrides.model_profile`。`reasoning` 整体替换，`parameters` 与 `conditional_parameters` 按出站协议覆盖。两者使用与路由出站策略相同的字段与数值约束。条件规则通过 `path` 和 `values` 匹配最终载荷，再执行 `policy`，例如 GPT‑5.2 开启思考时拒绝采样参数。已发布的插件和渠道绑定继续走现有目录发布流程。预览校验入站和出站请求，可传 `output_bound` 和 `request_policy`。发布预检从绑定的型号和路由取得这些约束，并检查声明式对话路由允许的普通和流式模式。预览与发布样例保留精确数字。
+Provider 计划在出站编码前解析目标协议和型号能力，并按当前目录快照复用。声明式 `model_profiles` 以实际 `upstream_model` 选择配置，`*` 声明该插件的通用配置。优先级依次是插件通用配置、插件型号配置、渠道 `adapter_config.model_profile`、路由 `adapter_overrides.model_profile`。`reasoning` 整体替换，`parameters` 与 `conditional_parameters` 按出站协议覆盖。两者使用与路由出站策略相同的字段与数值约束。条件规则通过 `path` 和 `values` 匹配最终载荷，再执行 `policy`，例如 GPT‑5.2 开启思考时拒绝采样参数。已发布的插件和渠道绑定继续走现有目录发布流程。预览校验入站和出站请求，可传 `output_bound` 和 `request_policy`。发布预检从绑定的型号和路由取得这些约束，并检查声明式对话路由允许的普通和流式模式。预览与发布样例保留精确数字。
 
 已声明出站协议的 WASM 插件可设置 `request_input: "client"`，直接接收客户端协议的请求体并自行编码。配置的 `request_transforms` 作用于该插件返回的出站载荷。宿主按声明的出站协议检查最终请求、限制输出 token 并负责鉴权、传输与结算。已有 WASM 修订继续接收转换后的请求体。
 
@@ -35,10 +35,14 @@ Responses 工具结果跨协议转换时需要可关联的 `call_id` 和 `output
 
 Chat 或 Responses 的推理等级 `none` 转换为 Messages 的 `thinking.type: disabled`。若路由目标模型不支持关闭思考，可在 `upstream.messages.parameter_values` 为 `thinking.type` 声明该模型接受的值。
 
-转发至 Gemini 时，已有型号能力定义的 Gemini 3 和 4 使用 `generationConfig.thinkingConfig.thinkingLevel`，Gemini 2.5 使用 `thinkingBudget`。2.5 系列的等级按型号最低预算和固定预算值转换。正数预算至少留出一个 token 给回答，适配器改写造成预算占满最终输出上限时拒绝该候选。`none` 可用于 2.5 Flash 和 2.5 Flash-Lite。不支持的型号、等级或关闭思考请求返回 `422/conversion_loss`。反向转换可保留 Gemini 的明确等级和零预算，其他预算在兼容模式中可按等级近似或报告省略。Responses 可以通过 `reasoning.summary` 表达 Gemini 的摘要请求。
+转发至 Gemini 时，Gemini 3 和 4 的插件模型配置声明 `thinkingLevel`，Gemini 2.5 的配置声明 `thinkingBudget`。预算型模型通过 `reasoning.budgets` 指定可转换的等级，`minimal` 默认取该配置的最低预算。正数预算至少留出一个 token 给回答，适配器改写造成预算占满最终输出上限时拒绝该候选。`none` 可用于 2.5 Flash 和 2.5 Flash-Lite。不支持的型号、等级或关闭思考请求返回 `422/conversion_loss`。反向转换保留 Gemini 的明确等级和零预算，兼容模式会报告省略无法转换的正数预算。Responses 可以通过 `reasoning.summary` 表达 Gemini 的摘要请求。
 
 Chat 转 Responses 时，函数工具的 `strict: true` 和 `strict: false` 随 schema 一并保留。Chat 省略 `strict` 时，转换后写入 `strict: false`，保留 Chat 的默认行为。Responses 转 Chat 时保留显式的布尔值。转换到无法落实严格校验的目标协议时返回 `422/conversion_loss`。
 
 Chat 和 Responses 之间转换会保留 `prompt_cache_key`。目标协议无法表示该提示时，严格模式拒绝字符串值，兼容模式记录字段省略。Chat 的 `tool_calls` 独立于消息正文。源协议在工具调用之后插入同一回合的文字或图片时，严格模式返回 `422/conversion_loss`，兼容模式在转换记录中标出 `tool_calls.content_order`。来源为 Responses 的拒绝正文跨协议流式输出时返回 `conversion_loss`，原生 Responses 流保留该事件。
 
+声明式插件可为端点指定 `protocol`，另有流式路径时可用 `stream_protocol` 声明它的协议。渠道或路由覆盖路径时，可通过 `upstream_protocol` 明确指定协议。升级会将已登记的旧 MiniMax Chat 端点和路径覆盖转换为显式配置。供应商的模型能力由插件 `model_profiles` 声明。Gemini 和 Vertex 内置插件均声明已支持的型号及资源名，名称相同的自定义插件使用自己的配置。供应商额外报告缓存命中与未命中量时，可用 `usage_cache_partition` 声明用量对象内的字段名。解析器校验完整分项与总量，即使三项来自不同流帧。DeepSeek 内置插件声明其缓存分项字段。已有自定义插件或渠道仅在显式声明缓存分项或旧命中别名时识别该私有格式，依赖历史隐式识别的渠道需要补齐配置以沿用原计费分项。Chat 上游可以通过 `reasoning_field` 声明消息和增量内的推理文本路径，客户端协议使用自己的标准字段。Chat 历史中的私有 `reasoning` 若交给共享跨协议转换器，会收到 `422/conversion_loss`。自定义用量方言只采用插件提供的用量。Azure 请求的 API 版本取出站 URL、渠道凭证或插件配置。
+
 MiniMax 提供 [Messages 渠道配置](plugins/minimax/minimax-anthropic.plugin.json) 和 [OpenAI 兼容文本及媒体渠道配置](plugins/minimax/minimax-openai.plugin.json)。两个配置均可直接登记为声明式供应商插件。渠道地址、型号、价格及 API Key 由目录单独管理。真实接口、缓存分项和账本算例见 [2026-12-01 验证记录](docs/reviews/2026-12-01-minimax-gateway.md)。
+
+旧版 MiniMax Chat 端点 `/v1/text/chatcompletion_v2` 由插件的 `openai_chat` 方言和端点配置决定。`reasoning_split` 可随原生 Chat 请求透传，含该扩展的请求跳过通用文本输入估算。跨协议请求若交给共享转换器处理该扩展，会收到 `422/conversion_loss`。依赖 `base_resp.status_code` 判定视频失败类别的插件须在 `async_task_config.error_code_path` 中声明该字段。

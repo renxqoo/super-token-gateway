@@ -410,7 +410,11 @@ export function createInternalApi(deps: InternalApiDeps) {
     const snap = deps.snapshot.isLoaded() ? deps.snapshot.get() : null;
     const existing = snap?.channels.get(id);
     const providerPluginId = body.provider_plugin_id ?? existing?.provider_plugin_id;
-    const resolved = resolveProviderPlugin(kind, providerPluginId, snap);
+    let resolved = resolveProviderPlugin(kind, providerPluginId, snap);
+    if (!resolved && body.provider_plugin_id) {
+      const replacement = await deps.catalog.getProviderReplacement(body.provider_plugin_id);
+      if (replacement) resolved = resolveProviderPlugin(kind, replacement, snap);
+    }
     if (!resolved) {
       throw new GatewayError(400, "unknown_provider", `Unknown provider plugin: ${kind}`);
     }
@@ -547,6 +551,7 @@ export function createInternalApi(deps: InternalApiDeps) {
               true,
               overrides?.path_override,
               overrides?.query_params,
+              overrides?.upstream_protocol,
             ) === profile.protocol,
         )
       ) {

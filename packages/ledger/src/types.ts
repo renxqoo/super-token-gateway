@@ -14,7 +14,6 @@ import type {
 import type { SpendLimitWindow, AdapterOverrides, ProviderPluginConfig } from "./provider-types.ts";
 export type {
   WireDialect,
-  UsageDialect,
   StreamFraming,
   AuthSchemeConfig,
   BodyTransformRule,

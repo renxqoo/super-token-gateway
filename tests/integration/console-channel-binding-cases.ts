@@ -1,7 +1,32 @@
 import { expect, test } from "bun:test";
+import { builtinProviderRevisionId, getBuiltinProvider } from "@gateway/plugin-engine";
 import { accountId, adminAccess, h } from "./console-sync-fixture.ts";
 
 export function registerChannelBindingCases() {
+  test("a pending channel can complete its first Gateway sync with a replaced Provider revision", async () => {
+    const oldProvider = "3a663e13-dc03-5610-84cf-f3183e22f0c3";
+    const replacement = builtinProviderRevisionId(getBuiltinProvider("deepseek")!.digest);
+    const id = crypto.randomUUID();
+    await h.conDb`
+      INSERT INTO public.channels (id, account_id, name, kind, base_url, provider_plugin_id,
+        secret_sync_pending, sync_status)
+      VALUES (${id}, ${accountId}, 'pending-provider-upgrade', 'deepseek', ${h.mockUrl},
+        ${oldProvider}, true, 'PENDING')
+    `;
+    const patched = await h.adminApi<{ providerPluginId: string; syncedRevision: number }>(
+      "PATCH",
+      "/admin/v1/channels/" + id,
+      adminAccess,
+      { api_key: "fixture-key" },
+    );
+    expect(patched.status, JSON.stringify(patched.data)).toBe(200);
+    expect(patched.data).toMatchObject({
+      providerPluginId: replacement,
+      syncedRevision: 2,
+      syncStatus: "SYNCED",
+    });
+  });
+
   test.each([
     "unavailable readback",
     "lost publish response",

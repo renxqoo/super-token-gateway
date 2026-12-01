@@ -85,6 +85,90 @@ test.each(["event", "type"] as const)(
 );
 
 const rate = { numerator: "1", denominator: "1" };
+
+test.each([false, true])(
+  "configured cache partitions are checked before successful stream settlement (buffered=%s)",
+  async (fast) => {
+    for (const miss of [6, 5]) {
+      const wire = sourceFrames(
+        [
+          { ...chat({ content: "answer" }), usage: { prompt_tokens: 10 } },
+          { ...chat({}), usage: { vendor_hit: 4 } },
+          { ...chat({}, "stop"), usage: { completion_tokens: 3, vendor_miss: miss } },
+        ],
+        true,
+      );
+      const rates = { input_tokens: rate, output_tokens: rate, cached_input_tokens: rate };
+      const result = await invokeInference(wire, {
+        ...options,
+        fast,
+        upstreamConfig: {
+          base_dialect: "openai_chat",
+          usage_dialect: "openai",
+          auth: { scheme: "none" },
+          endpoints: { default: { path: "/chat" } },
+          usage_cache_partition: { hit_field: "vendor_hit", miss_field: "vendor_miss" },
+        },
+        customerRates: rates,
+        supplierRates: rates,
+      });
+      expect(result.finalized, result.wire).toEqual([miss === 6 ? "SETTLED" : "UNKNOWN"]);
+      if (miss === 6) {
+        expect(result.settledUsages[0]).toMatchObject({
+          input_tokens: "6",
+          cached_input_tokens: "4",
+          output_tokens: "3",
+        });
+      } else {
+        expect(result.wire).toContain("usage_alias_conflict");
+        expect(result.wire).not.toContain("[DONE]");
+      }
+    }
+  },
+);
+
+test.each([false, true])(
+  "custom usage and reasoning fields reach the client and ledger without reading OpenAI usage (buffered=%s)",
+  async (fast) => {
+    const result = await invokeInference(
+      sourceFrames(
+        [
+          chat({ reasoning: "ignored", trace: { thought: "declared thought" } }),
+          chat({ content: "answer" }),
+          {
+            ...chat({}, "stop"),
+            usage: { prompt_tokens: 99, completion_tokens: 90 },
+            metering: { sent: 7, generated: 3 },
+          },
+        ],
+        true,
+      ),
+      {
+        ...options,
+        operation: "responses",
+        fields: { input: "hello" },
+        fast,
+        upstreamConfig: {
+          base_dialect: "openai_chat",
+          usage_dialect: "custom",
+          auth: { scheme: "none" },
+          endpoints: { default: { path: "/chat" } },
+          reasoning_field: "trace.thought",
+          usage_aliases: [
+            { target: "input_tokens", source_path: "metering.sent" },
+            { target: "output_tokens", source_path: "metering.generated" },
+          ],
+        },
+      },
+    );
+    expect(result.finalized, result.wire).toEqual(["SETTLED"]);
+    expect(result.settledUsages[0]).toMatchObject({ input_tokens: "7", output_tokens: "3" });
+    expect(result.wire).toContain("declared thought");
+    expect(result.wire).not.toContain("ignored");
+    expect(result.wire).toContain("response.completed");
+  },
+);
+
 test.each([false, true])(
   "property: nonzero cache writes substantiate zero uncached Messages input (buffered=%s)",
   async (fast) => {

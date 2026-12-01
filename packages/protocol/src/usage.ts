@@ -4,7 +4,8 @@ import {
   count,
   dimensions,
   type Dimension,
-  type ProviderKind,
+  type UsageDialect,
+  type UsageCachePartition,
   type Usage,
 } from "@gateway/kernel";
 import { GatewayError } from "@gateway/contracts";
@@ -140,46 +141,28 @@ function quantity(
   return value;
 }
 
-function alias3(
-  source: Record<string, unknown>,
-  k0: string,
-  k1: string,
-  k2: string,
-  exact: boolean,
-): string | undefined {
-  let selected: string | undefined;
-  const v0 = source[k0];
-  if (v0 !== undefined && v0 !== null) {
-    selected =
-      typeof v0 === "number" && !exact && Number.isSafeInteger(v0) && v0 >= 0
-        ? String(v0)
-        : quantity(source, k0, exact);
+function agree(first?: string, second?: string): string | undefined {
+  if (first !== undefined && second !== undefined && first !== second)
+    throw new GatewayError(502, "usage_alias_conflict", "Provider usage aliases disagree");
+  return first ?? second;
+}
+
+function detail(object: Record<string, unknown>, field: string, name: string): string | undefined {
+  const details = asRecord(object[field]);
+  return details ? quantity(details, name, hasExactLiterals(details)) : undefined;
+}
+
+function partitionQuantity(raw: Record<string, unknown>, path?: string): string | undefined {
+  if (path === undefined) return undefined;
+  let owner = raw;
+  const parts = path.split(".");
+  const key = parts.pop()!;
+  for (const part of parts) {
+    const next = Object.hasOwn(owner, part) ? asRecord(owner[part]) : undefined;
+    if (!next) return undefined;
+    owner = next;
   }
-  const v1 = source[k1];
-  if (v1 !== undefined && v1 !== null) {
-    const val =
-      typeof v1 === "number" && !exact && Number.isSafeInteger(v1) && v1 >= 0
-        ? String(v1)
-        : quantity(source, k1, exact);
-    if (val !== undefined) {
-      if (selected !== undefined && selected !== val)
-        throw new GatewayError(502, "usage_alias_conflict", "Provider usage aliases disagree");
-      selected = val;
-    }
-  }
-  const v2 = source[k2];
-  if (v2 !== undefined && v2 !== null) {
-    const val =
-      typeof v2 === "number" && !exact && Number.isSafeInteger(v2) && v2 >= 0
-        ? String(v2)
-        : quantity(source, k2, exact);
-    if (val !== undefined) {
-      if (selected !== undefined && selected !== val)
-        throw new GatewayError(502, "usage_alias_conflict", "Provider usage aliases disagree");
-      selected = val;
-    }
-  }
-  return selected;
+  return Object.hasOwn(owner, key) ? quantity(owner, key, hasExactLiterals(owner)) : undefined;
 }
 
 function measureDuration(
@@ -223,24 +206,29 @@ function asRecord(v: unknown): Record<string, unknown> | undefined {
 
 export function extractUsage(
   body: unknown,
-  kind: ProviderKind | "custom",
+  kind: UsageDialect,
   previous?: Usage,
+  cachePartition?: UsageCachePartition,
 ): Usage | undefined {
-  if (kind === "bedrock") kind = "anthropic";
-  if (kind === "vertex") kind = "gemini";
-  if (kind === "custom") kind = "openai";
+  if (kind === "custom") return undefined;
   const value = asRecord(body);
   if (!value) return undefined;
-  const rawCandidate =
-    kind === "gemini" ? value.usageMetadata : (value.usage ?? asRecord(value.response)?.usage);
-  const raw = asRecord(rawCandidate);
+  const raw = asRecord(
+    kind === "gemini"
+      ? value.usageMetadata
+      : kind === "openai"
+        ? (value.usage ?? asRecord(value.response)?.usage)
+        : value.usage,
+  );
   if (!raw) return undefined;
   const rawExact = hasExactLiterals(raw);
-  const details = asRecord(
-    raw.prompt_tokens_details ?? raw.input_tokens_details ?? raw.input_token_details,
-  );
-  const outputDetails = asRecord(raw.completion_tokens_details ?? raw.output_tokens_details);
-  const prompt = alias3(raw, "prompt_tokens", "input_tokens", "promptTokenCount", rawExact);
+  const prompt =
+    kind === "gemini"
+      ? quantity(raw, "promptTokenCount", rawExact)
+      : agree(
+          quantity(raw, "input_tokens", rawExact),
+          kind === "openai" ? quantity(raw, "prompt_tokens", rawExact) : undefined,
+        );
   const toolUse =
     kind === "gemini" ? quantity(raw, "toolUsePromptTokenCount", rawExact) : undefined;
   const previousGeminiInput =
@@ -251,32 +239,30 @@ export function extractUsage(
     kind === "gemini" && geminiPrompt !== undefined && geminiTool !== undefined
       ? (BigInt(geminiPrompt) + BigInt(geminiTool)).toString()
       : geminiPrompt;
-  const output = alias3(
-    raw,
-    "completion_tokens",
-    "output_tokens",
-    "candidatesTokenCount",
-    rawExact,
-  );
-  const cachedDetails =
-    details && details.cached_tokens !== undefined
-      ? quantity(details, "cached_tokens", hasExactLiterals(details))
-      : undefined;
-  const cachedRaw = alias3(
-    raw,
-    "cache_read_input_tokens",
-    "cachedContentTokenCount",
-    "prompt_cache_hit_tokens",
-    rawExact,
-  );
-  if (cachedDetails !== undefined && cachedRaw !== undefined && cachedDetails !== cachedRaw)
-    throw new GatewayError(502, "usage_alias_conflict", "Provider cache usage aliases disagree");
-  const observedCached = cachedDetails ?? cachedRaw;
+  const output =
+    kind === "gemini"
+      ? quantity(raw, "candidatesTokenCount", rawExact)
+      : agree(
+          quantity(raw, "output_tokens", rawExact),
+          kind === "openai" ? quantity(raw, "completion_tokens", rawExact) : undefined,
+        );
+  const observedCached =
+    kind === "openai"
+      ? agree(
+          agree(
+            detail(raw, "prompt_tokens_details", "cached_tokens"),
+            detail(raw, "input_tokens_details", "cached_tokens"),
+          ),
+          partitionQuantity(raw, cachePartition?.hit_field),
+        )
+      : quantity(
+          raw,
+          kind === "gemini" ? "cachedContentTokenCount" : "cache_read_input_tokens",
+          rawExact,
+        );
   const cacheMiss =
-    raw.prompt_cache_miss_tokens !== undefined
-      ? quantity(raw, "prompt_cache_miss_tokens", rawExact)
-      : undefined;
-  const creation = asRecord(raw.cache_creation);
+    kind === "openai" ? partitionQuantity(raw, cachePartition?.miss_field) : undefined;
+  const creation = kind === "anthropic" ? asRecord(raw.cache_creation) : undefined;
   const creationExact = creation ? hasExactLiterals(creation) : false;
   const write5m =
     creation && creation.ephemeral_5m_input_tokens !== undefined
@@ -286,7 +272,8 @@ export function extractUsage(
     creation && creation.ephemeral_1h_input_tokens !== undefined
       ? quantity(creation, "ephemeral_1h_input_tokens", creationExact)
       : undefined;
-  const reportedWrite = quantity(raw, "cache_creation_input_tokens", rawExact);
+  const reportedWrite =
+    kind === "anthropic" ? quantity(raw, "cache_creation_input_tokens", rawExact) : undefined;
   const write =
     reportedWrite ??
     (write5m !== undefined && write1h !== undefined
@@ -298,16 +285,25 @@ export function extractUsage(
   )
     throw new GatewayError(502, "usage_alias_conflict", "Provider cache write partitions disagree");
   const observedReasoning =
-    (outputDetails && outputDetails.reasoning_tokens !== undefined
-      ? quantity(outputDetails, "reasoning_tokens", hasExactLiterals(outputDetails))
-      : undefined) ??
-    (raw.thoughtsTokenCount !== undefined
+    kind === "gemini"
       ? quantity(raw, "thoughtsTokenCount", rawExact)
-      : undefined);
+      : kind === "openai"
+        ? agree(
+            detail(raw, "completion_tokens_details", "reasoning_tokens"),
+            detail(raw, "output_tokens_details", "reasoning_tokens"),
+          )
+        : undefined;
   const usage: Usage = previous ? { ...previous } : {};
-  const audioDuration = measureDuration(usage, raw, "audio_seconds", "audio_ms", true, rawExact);
+  const audioDuration = measureDuration(
+    usage,
+    raw,
+    "audio_seconds",
+    "audio_ms",
+    kind === "openai",
+    rawExact,
+  );
   const videoDuration = measureDuration(usage, raw, "video_seconds", "video_ms", false, rawExact);
-  const serverToolUse = asRecord(raw.server_tool_use);
+  const serverToolUse = kind === "anthropic" ? asRecord(raw.server_tool_use) : undefined;
   const serverToolUseExact = serverToolUse ? hasExactLiterals(serverToolUse) : false;
   const outputArray =
     kind === "openai"

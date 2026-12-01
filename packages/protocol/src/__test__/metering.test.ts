@@ -90,7 +90,7 @@ test("new aggregate cache snapshots cannot reuse stale TTL quantities or invent 
       {
         usage: { cache_creation: { ephemeral_5m_input_tokens: 12, ephemeral_1h_input_tokens: 3 } },
       },
-      "bedrock",
+      "anthropic",
     ),
   ).toEqual({ cache_write_tokens: "15", cache_write_5m_tokens: "12", cache_write_1h_tokens: "3" });
 });
@@ -301,7 +301,7 @@ test("Gemini tool-use prompt tokens are billed as input instead of being dropped
   expect(
     extractUsage(
       { usageMetadata: { toolUsePromptTokenCount: 6, candidatesTokenCount: 3 } },
-      "vertex",
+      "gemini",
     ),
   ).toEqual({ output_tokens: "3" });
   const opening = extractUsage({ usageMetadata: { promptTokenCount: 10 } }, "gemini");
@@ -576,6 +576,8 @@ test("Anthropic message_start zero/placeholder output and message_delta usage me
         },
       },
       "openai",
+      undefined,
+      partitionFields,
     ),
   ).toThrow("Provider cache partition does not equal prompt usage");
 });
@@ -708,6 +710,27 @@ test("symptom: hosted tool counts are extracted from OpenAI Responses output[] a
   ).toThrow("Provider code execution usage aliases disagree");
 });
 
+test("symptom: an OpenAI-compatible response applies undeclared DeepSeek cache fields", () => {
+  expect(
+    extractUsage(
+      {
+        usage: {
+          prompt_tokens: 100,
+          completion_tokens: 5,
+          prompt_cache_hit_tokens: 40,
+          prompt_cache_miss_tokens: 50,
+        },
+      },
+      "openai",
+    ),
+  ).toEqual({ input_tokens: "100", output_tokens: "5" });
+});
+
+const partitionFields = {
+  hit_field: "prompt_cache_hit_tokens",
+  miss_field: "prompt_cache_miss_tokens",
+};
+
 test("property: DeepSeek cache partition evidence agrees across every ordering of split frames", () => {
   for (const [miss, valid] of [
     [60, true],
@@ -728,7 +751,8 @@ test("property: DeepSeek cache partition evidence agrees across every ordering o
     ]) {
       const run = () => {
         let usage: ReturnType<typeof extractUsage>;
-        for (const i of order) usage = extractUsage({ usage: fields[i] }, "openai", usage) ?? usage;
+        for (const i of order)
+          usage = extractUsage({ usage: fields[i] }, "openai", usage, partitionFields) ?? usage;
         return usage;
       };
       if (valid) expect(run()).toEqual({ input_tokens: "60", cached_input_tokens: "40" });

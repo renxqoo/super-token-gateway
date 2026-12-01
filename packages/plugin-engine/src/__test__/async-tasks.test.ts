@@ -117,6 +117,15 @@ test("provider task polling interprets configured states and distinguishes billi
   });
 });
 
+test("symptom: an undeclared MiniMax error field makes a failed task refundable", () => {
+  const body = { status: "failed", base_resp: { status_code: 1000 } };
+  const config = { query_path: "/video/status", refundable_system_error_codes: [1000] };
+  expect(interpretAsyncTaskPoll(body, config)).toEqual({ status: "FAILED", evidence: "unknown" });
+  expect(
+    interpretAsyncTaskPoll(body, { ...config, error_code_path: "base_resp.status_code" }),
+  ).toEqual({ status: "FAILED", evidence: "system_error", code: "1000" });
+});
+
 test("symptom: a non-scalar upstream error code prevents the failed task from being handled", () => {
   const body = { status: "failed", error_code: { toString: null } };
   expect(interpretAsyncTaskPoll(body, { query_path: "/video/status" })).toEqual({

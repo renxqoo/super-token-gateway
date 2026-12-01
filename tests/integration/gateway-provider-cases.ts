@@ -55,7 +55,12 @@ export function registerGatewayProviderCases() {
                 finish_reason: "stop",
               },
             ],
-            usage: { prompt_tokens: 10, completion_tokens: 5, cache_hit_tokens: 4 },
+            usage: {
+              prompt_tokens: 10,
+              completion_tokens: 5,
+              acme_metrics: { cache_hit_tokens: 4 },
+              cache_creation_input_tokens: 3,
+            },
           });
         }
 

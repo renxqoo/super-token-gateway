@@ -75,7 +75,12 @@ export async function relayMediaStream(
     const body =
       event.data === "[DONE]" ? event.data : (parsed ?? object(parseProviderJson(event.data)));
     if (typeof body !== "string" && isReviewedOperation(operation))
-      observeClientChunkPlaintext(outputStats, operation, body);
+      observeClientChunkPlaintext(
+        outputStats,
+        operation,
+        body,
+        prepared.mergedOverrides.chatReasoningPath,
+      );
     const name = event.event === "message" ? undefined : event.event;
     const result = await moderation.consume(encodeSSE(body, name), holdingResults);
     outputChars += result.chars;

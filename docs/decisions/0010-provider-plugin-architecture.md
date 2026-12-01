@@ -297,7 +297,7 @@ export type WasmProviderConfig = {
 };
 ```
 
-> **路径语法安全约束**：`BodyTransformRule` / `ErrorMatchRule` / `UsageAliasRule` 中的 `path` 仅允许有限点分字段路径 `^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+){0,7}$`（禁止 `__proto__`、`constructor`、`prototype` 防止原型污染），并在配置写入期通过 Zod 强校验。模板变量仅允许 `${model}`、`${encoded_model}`、`${operation}`、`${stream_action}`，绝不解析任意表达式。`ErrorMatchRule.regex` 长度限制 ≤ 128 字符，禁止嵌套量词防止 ReDoS。
+> **路径语法安全约束**：`BodyTransformRule` / `ErrorMatchRule` / `UsageAliasRule` 中的 `path` 仅允许有限点分字段路径 `^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+){0,7}$`（禁止 `__proto__`、`constructor`、`prototype` 防止原型污染），并在配置写入期通过 Zod 强校验。模板变量仅允许 `${model}`、`${encoded_model}`、`${operation}`，绝不解析任意表达式。插件通过 `path` 和 `stream_path` 声明不同端点，渠道和路由的 `path_override` 也可使用同样的路径对。`ErrorMatchRule.regex` 长度限制 ≤ 128 字符，禁止嵌套量词防止 ReDoS。
 
 ### 4.3 WASM `PROVIDER` 插件 Guest ABI 规范（与现有 `wasmtime` / Bun Worker 100% 复用）
 
@@ -333,7 +333,7 @@ export type WasmProviderConfig = {
 | 5   | `azure`             | `openai_chat`                                              | `openai`        | `azure_key` (`api-key` + `api-version` query) | `/openai/deployments/${encoded_model}/chat/completions`（含 `embeddings`/`completions`）                                                                                                                                | 从凭证 JSON/字符串解析 `apiKey` 与 `apiVersion`                                                                                                                                             |
 | 6   | `bedrock`           | `anthropic_messages`                                       | `anthropic`     | `aws_sigv4` (`service: "bedrock"`)            | `/model/${encoded_model}/invoke` / 流式 `invoke-with-response-stream`                                                                                                                                                   | `stream_framing: "bedrock_eventstream"`；`force_set: { anthropic_version: "bedrock-2023-05-31" }`；`drop: ["model", "stream"]`                                                              |
 | 7   | `vertex`            | `gemini`                                                   | `gemini`        | `gcp_vertex_oauth`                            | `/models/${encoded_model}:generateContent` / 流式 `:streamGenerateContent?alt=sse`                                                                                                                                      | `model_field: null`, `stream_field: null`                                                                                                                                                   |
-| 8   | `deepseek`          | `openai_chat`                                              | `openai`        | `bearer`                                      | `/v1/chat/completions`, `/v1/completions`                                                                                                                                                                               | `rename: max_completion_tokens → max_tokens`；`reasoning_field: "reasoning_content"`；`usage_aliases: prompt_cache_hit_tokens → cached_input_tokens`                                        |
+| 8   | `deepseek`          | `openai_chat`                                              | `openai`        | `bearer`                                      | `/v1/chat/completions`, `/v1/completions`                                                                                                                                                                               | `rename: max_completion_tokens → max_tokens`；`reasoning_field: "reasoning_content"`；`usage_cache_partition` 声明缓存命中及未命中字段                                                      |
 | 9   | `ollama`            | `openai_chat`                                              | `openai`        | `bearer`（密钥可空）                          | `/v1/chat/completions`, `/v1/embeddings`, `/v1/completions`                                                                                                                                                             | `rename: max_completion_tokens → max_tokens`                                                                                                                                                |
 | 10  | `qwen`              | `openai_chat`                                              | `openai`        | `bearer`                                      | `/compatible-mode/v1/chat/completions`, `/compatible-mode/v1/embeddings`                                                                                                                                                | `rename: max_completion_tokens → max_tokens`；`reasoning_field: "reasoning_content"`；支持伪 200 错误规则与 `usage.prompt_tokens_details.cached_tokens`                                     |
 | 11  | `volcengine`        | `openai_chat`                                              | `openai`        | `bearer`                                      | `/api/v3/chat/completions`, `/api/v3/embeddings`                                                                                                                                                                        | `rename: max_completion_tokens → max_tokens`；`reasoning_field: "reasoning_content"`                                                                                                        |
@@ -450,10 +450,12 @@ sequenceDiagram
         "message_path": "err_msg"
       }
     ],
-    "usage_aliases": [{ "target": "cached_input_tokens", "source_path": "usage.cache_hit_tokens" }]
+    "usage_cache_partition": { "hit_field": "cache_hit_tokens" }
   }
 }
 ```
+
+当上游的输入总量已包含缓存命中量时，用 `usage_cache_partition` 声明 `usage` 内的命中字段及可选的未命中字段，字段支持点分路径。`usage_aliases` 适合独立的归一化计量值。
 
 - **在线安装 WASM 渠道插件示例**：
 

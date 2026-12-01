@@ -1,5 +1,5 @@
 import { GatewayError, optionalObject } from "@gateway/contracts";
-import type { Protocol, ProviderKind, Usage } from "@gateway/kernel";
+import type { Protocol, Usage, UsageCachePartition, UsageDialect } from "@gateway/kernel";
 import { extractUsage, hasPositivePromptCache, readUsageQuantity } from "./usage.ts";
 
 const FINAL_USAGE_FRAME = { finalUsageFrame: true } as const;
@@ -17,11 +17,18 @@ export class StreamUsage {
   private chatCompleted: Set<number> | undefined;
   failed = false;
 
+  readonly expectedCandidates: number;
+
   constructor(
     private readonly source: Protocol,
-    private readonly kind: ProviderKind | "custom",
-    private readonly expectedCandidates: number,
-  ) {}
+    private readonly kind: UsageDialect,
+    private readonly options: {
+      expectedCandidates?: number;
+      cachePartition?: UsageCachePartition | undefined;
+    },
+  ) {
+    this.expectedCandidates = options.expectedCandidates ?? 1;
+  }
 
   get allChatChoicesFinished(): boolean {
     return this.source === "chat" && this.chatCompletedCount === this.expectedCandidates;
@@ -47,10 +54,11 @@ export class StreamUsage {
   resetOutput(retainReasoning: boolean): void {
     this.outputUsageFinality = undefined;
     this.inlineChatOutputUsage = undefined;
-    if (this.source === "gemini" && !retainReasoning) this.geminiThoughtUsagePending = true;
+    const tracksGeminiThought = this.source === "gemini" && this.kind === "gemini";
+    if (tracksGeminiThought && !retainReasoning) this.geminiThoughtUsagePending = true;
     if (!this.usage) return;
     delete this.usage.output_tokens;
-    if (!retainReasoning && this.source !== "gemini") delete this.usage.reasoning_tokens;
+    if (!tracksGeminiThought) delete this.usage.reasoning_tokens;
   }
 
   consume(
@@ -71,8 +79,11 @@ export class StreamUsage {
         chatOutputSample?: string;
       }
     | undefined {
-    const nestedUsage = nested ? extractUsage(nested, this.kind, this.usage) : undefined;
-    const reported = nestedUsage ?? extractUsage(body, this.kind, this.usage);
+    const nestedUsage = nested
+      ? extractUsage(nested, this.kind, this.usage, this.options.cachePartition)
+      : undefined;
+    const reported =
+      nestedUsage ?? extractUsage(body, this.kind, this.usage, this.options.cachePartition);
     if (event.ignoreOutputUsage && reported) {
       delete reported.output_tokens;
       delete reported.reasoning_tokens;
@@ -86,7 +97,9 @@ export class StreamUsage {
     const payload = nestedUsage ? nested! : body;
     const hasFinalUsage = finalUsageFrame || inlineChatUsageFrame;
     const fresh =
-      hasFinalUsage || event.reportChatOutputSample ? extractUsage(payload, this.kind) : undefined;
+      hasFinalUsage || event.reportChatOutputSample
+        ? extractUsage(payload, this.kind, undefined, this.options.cachePartition)
+        : undefined;
     const confirmsOutput = this.observeUsage(
       reported,
       payload,
@@ -167,7 +180,7 @@ export class StreamUsage {
     inlineChatFrame = false,
   ): boolean {
     if (!reported) return false;
-    if (this.source === "gemini") {
+    if (this.kind === "gemini") {
       const raw = optionalObject(payload.usageMetadata);
       this.observeReportedOutput(readUsageQuantity(raw, "candidatesTokenCount", "output_tokens"));
       const thoughtUsage = readUsageQuantity(raw, "thoughtsTokenCount", "reasoning_tokens");

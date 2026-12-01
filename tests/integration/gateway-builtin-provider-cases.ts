@@ -158,7 +158,14 @@ export function registerGatewayBuiltinProviderCases() {
         client_body: { ...preview.client_body, max_completion_tokens: 512 },
         output_bound: 2048,
         adapter_overrides: {
-          model_profile: { reasoning: { kind: "budget", minimum: 128, can_disable: false } },
+          model_profile: {
+            reasoning: {
+              kind: "budget",
+              minimum: 128,
+              can_disable: false,
+              budgets: { high: 4096 },
+            },
+          },
           request_transforms: [
             { op: "force_set", path: "generationConfig.maxOutputTokens", value: 768 },
           ],

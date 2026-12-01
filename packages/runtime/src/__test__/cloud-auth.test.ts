@@ -2,11 +2,35 @@ import { expect, test } from "bun:test";
 import { generateKeyPairSync, verify } from "node:crypto";
 import {
   VertexTokens,
+  applyAuthToRequest,
   awsAmzDate,
   awsSigningKey,
   signAwsRequest,
-  validateCloudCredentials,
+  validateAuthCredentials,
 } from "../cloud-auth.ts";
+
+test.each([
+  ["", undefined, null],
+  ["", "2025-01-01-preview", "2025-01-01-preview"],
+  ["?api-version=2025-04-01", "2025-01-01-preview", "2025-04-01"],
+] as const)(
+  "Azure request version comes from the selected URL or plugin (%s, %s)",
+  async (query, version, expected) => {
+    const url = new URL("https://fixture.example.test/invoke" + query);
+    const headers = new Headers();
+    await applyAuthToRequest({
+      auth: { scheme: "azure_key", ...(version ? { default_api_version: version } : {}) },
+      url,
+      headers,
+      secret: "test-key",
+      body: new Uint8Array(),
+      vertexTokens: new VertexTokens(),
+      signal: new AbortController().signal,
+    });
+    expect(url.searchParams.get("api-version")).toBe(expected);
+    expect(headers.get("api-key")).toBe("test-key");
+  },
+);
 test("Vertex signs service-account assertions and coalesces refresh before token expiry", async () => {
   const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const secret = JSON.stringify({
@@ -55,14 +79,14 @@ test("Vertex signs service-account assertions and coalesces refresh before token
 
 test("Vertex rejects expired access tokens and malformed service-account credentials", () => {
   expect(() =>
-    validateCloudCredentials(
-      "vertex",
+    validateAuthCredentials(
+      { scheme: "gcp_vertex_oauth" },
       JSON.stringify({ access_token: "expired", expires_at: "2000-01-01" }),
     ),
   ).toThrow();
   expect(() =>
-    validateCloudCredentials(
-      "vertex",
+    validateAuthCredentials(
+      { scheme: "gcp_vertex_oauth" },
       JSON.stringify({ type: "service_account", client_email: "invalid", private_key: "invalid" }),
     ),
   ).toThrow();

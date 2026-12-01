@@ -1,7 +1,6 @@
 import { createHmac, createPrivateKey, sign } from "node:crypto";
 import { GatewayError, providerObject, text } from "@gateway/contracts";
 import { sha256 } from "./crypto.ts";
-import type { ProviderKind } from "@gateway/kernel";
 import { isValidHttpHeaderValue, readBounded, safeFetch } from "./network.ts";
 
 interface AwsCredentials {
@@ -54,12 +53,15 @@ type HostAuthScheme =
 
 function azureCredentials(
   secret: string,
-  defaultApiVersion = "2024-10-21",
-): { key: string; version: string } {
+  defaultApiVersion?: string,
+): { key: string; version: string | undefined } {
   const value = secret.startsWith("{") ? cloudCredentials(secret) : { apiKey: secret };
   const key = text(value.apiKey);
-  const version = text(value.apiVersion, defaultApiVersion);
-  if (!/^[\x21-\x7e]{1,4096}$/.test(key) || !/^\d{4}-\d{2}-\d{2}(?:-preview)?$/.test(version))
+  const version = typeof value.apiVersion === "string" ? value.apiVersion : defaultApiVersion;
+  if (
+    !/^[\x21-\x7e]{1,4096}$/.test(key) ||
+    (version !== undefined && !/^\d{4}-\d{2}-\d{2}(?:-preview)?$/.test(version))
+  )
     throw invalid();
   return { key, version };
 }
@@ -94,7 +96,7 @@ export function validateAuthCredentials(auth: HostAuthScheme, secret: string): v
     return;
   }
   if (auth.scheme === "gcp_vertex_oauth") {
-    validateCloudCredentials("vertex", secret);
+    vertexCredentials(secret);
   }
 }
 
@@ -123,7 +125,7 @@ export async function applyAuthToRequest(options: {
       return;
     case "azure_key": {
       const az = azureCredentials(secret, auth.default_api_version);
-      if (!url.searchParams.has("api-version")) {
+      if (az.version !== undefined && !url.searchParams.has("api-version")) {
         url.searchParams.set("api-version", az.version);
       }
       headers.set("api-key", az.key);
@@ -177,29 +179,26 @@ export async function applyAuthToRequest(options: {
   }
 }
 
-export function validateCloudCredentials(kind: ProviderKind, secret: string): void {
-  if (kind === "azure") azureCredentials(secret);
-  if (kind === "bedrock") awsCredentials(secret);
-  if (kind === "vertex") {
-    const value = cloudCredentials(secret);
-    if (value.type === "service_account") {
-      if (
-        !/^[^\s@]+@[^\s@]+$/.test(text(value.client_email)) ||
-        (value.token_uri !== undefined && value.token_uri !== "https://oauth2.googleapis.com/token")
-      )
-        throw invalid();
-      try {
-        if (createPrivateKey(text(value.private_key)).asymmetricKeyType !== "rsa") throw invalid();
-      } catch {
-        throw invalid();
-      }
-    } else if (
-      !text(value.access_token) ||
-      !Number.isFinite(Date.parse(text(value.expires_at))) ||
-      Date.parse(text(value.expires_at)) <= Date.now()
+function vertexCredentials(secret: string): Record<string, unknown> {
+  const value = cloudCredentials(secret);
+  if (value.type === "service_account") {
+    if (
+      !/^[^\s@]+@[^\s@]+$/.test(text(value.client_email)) ||
+      (value.token_uri !== undefined && value.token_uri !== "https://oauth2.googleapis.com/token")
     )
       throw invalid();
-  }
+    try {
+      if (createPrivateKey(text(value.private_key)).asymmetricKeyType !== "rsa") throw invalid();
+    } catch {
+      throw invalid();
+    }
+  } else if (
+    !text(value.access_token) ||
+    !Number.isFinite(Date.parse(text(value.expires_at))) ||
+    Date.parse(text(value.expires_at)) <= Date.now()
+  )
+    throw invalid();
+  return value;
 }
 const uriEncode = (value: string) =>
   encodeURIComponent(value).replace(
@@ -282,8 +281,7 @@ export class VertexTokens {
     private readonly clock = Date.now,
   ) {}
   async get(secret: string, signal: AbortSignal): Promise<string> {
-    validateCloudCredentials("vertex", secret);
-    const value = cloudCredentials(secret);
+    const value = vertexCredentials(secret);
     if (value.type !== "service_account") {
       if (Date.parse(text(value.expires_at)) <= this.clock() + 1000) throw invalid();
       return text(value.access_token);

@@ -32,6 +32,12 @@ test("estimateTextChatInput bounds ASCII and UTF-8 bytes, honors pre-serialized 
   ).toBeUndefined();
 });
 
+test("symptom: Chat text estimation accepts a payload with the MiniMax reasoning extension", () => {
+  const payload = { model: "m", messages: [{ role: "user", content: "hi" }] };
+  expect(estimateTextChatInput(payload)).toBeGreaterThan(0);
+  expect(estimateTextChatInput({ ...payload, reasoning_split: true })).toBeUndefined();
+});
+
 test("estimateTextResponsesInput bounds text, tools, and function call outputs while rejecting multimodal or stateful fields", () => {
   expect(estimateTextResponsesInput({ model: "m", input: "ab" })).toBe(186);
   expect(estimateTextResponsesInput({ model: "m", input: "你好" })).toBe(190);

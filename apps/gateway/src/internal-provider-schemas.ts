@@ -230,10 +230,17 @@ const usageAliasRuleSchema = z
   })
   .strict();
 
+const usageCachePartitionSchema = z
+  .object({ hit_field: safeFieldPathSchema, miss_field: safeFieldPathSchema.optional() })
+  .strict()
+  .refine((fields) => fields.hit_field !== fields.miss_field);
+
 const endpointTemplateSchema = z
   .object({
     path: safeEndpointPathSchema,
+    protocol: z.enum(protocols).optional(),
     stream_path: safeEndpointPathSchema.optional(),
+    stream_protocol: z.enum(protocols).optional(),
     query: z.record(z.string().min(1).max(64), z.string().max(256)).optional(),
     stream_query: z.record(z.string().min(1).max(64), z.string().max(256)).optional(),
   })
@@ -346,13 +353,43 @@ export const adapterOverridesSchema = z
   .object({
     extra_headers: z.record(headerNameSchema, headerValueSchema).optional(),
     query_params: z.record(z.string().min(1).max(64), z.string().max(256)).optional(),
-    path_override: safeEndpointPathSchema.optional(),
+    path_override: z
+      .union([
+        safeEndpointPathSchema,
+        z
+          .object({ path: safeEndpointPathSchema, stream_path: safeEndpointPathSchema.optional() })
+          .strict(),
+      ])
+      .optional(),
+    upstream_protocol: z
+      .union([
+        z.enum(protocols),
+        z
+          .object({
+            protocol: z.enum(protocols),
+            declarative_base_dialects: z
+              .array(
+                z.enum([
+                  "openai_chat",
+                  "openai_responses",
+                  "anthropic_messages",
+                  "gemini",
+                  "passthrough",
+                ]),
+              )
+              .min(1)
+              .max(5),
+          })
+          .strict(),
+      ])
+      .optional(),
     request_transforms: z.array(bodyTransformRuleSchema).max(64).optional(),
     model_profile: modelProfileSchema.optional(),
     response_transforms: z.array(responseTransformRuleSchema).max(64).optional(),
     error_rules: z.array(errorMatchRuleSchema).max(64).optional(),
     error_diagnostics: providerErrorDiagnosticsSchema.optional(),
     usage_aliases: z.array(usageAliasRuleSchema).max(32).optional(),
+    usage_cache_partition: usageCachePartitionSchema.optional(),
     media_stream_terminal: mediaStreamTerminalSchema.optional(),
     media_stream_image: mediaStreamImageSchema.optional(),
     reconciliation_evidence_required: z.boolean().optional(),
@@ -413,6 +450,10 @@ const asyncTaskProviderConfigSchema = z
 
 const endpointKeySet = new Set<string>([...operations, "default"]);
 
+const modelProfilesSchema = z
+  .record(z.string().regex(/^(?:\*|[A-Za-z0-9][A-Za-z0-9_./:@-]{0,199})$/), modelProfileSchema)
+  .refine((values) => Object.keys(values).length <= 128);
+
 export const declarativeProviderConfigSchema = z
   .object({
     base_dialect: wireDialectSchema,
@@ -432,14 +473,12 @@ export const declarativeProviderConfigSchema = z
     stream_field: safeFieldPathSchema.nullable().optional(),
     include_stream_usage_option: z.boolean().optional(),
     request_transforms: z.array(bodyTransformRuleSchema).max(64).optional(),
-    model_profiles: z
-      .record(z.string().regex(/^(?:\*|[A-Za-z0-9][A-Za-z0-9_./:@-]{0,199})$/), modelProfileSchema)
-      .refine((values) => Object.keys(values).length <= 128)
-      .optional(),
+    model_profiles: modelProfilesSchema.optional(),
     response_transforms: z.array(responseTransformRuleSchema).max(64).optional(),
     error_rules: z.array(errorMatchRuleSchema).max(64).optional(),
     error_diagnostics: providerErrorDiagnosticsSchema.optional(),
     usage_aliases: z.array(usageAliasRuleSchema).max(32).optional(),
+    usage_cache_partition: usageCachePartitionSchema.optional(),
     media_stream_terminal: mediaStreamTerminalSchema.optional(),
     media_stream_image: mediaStreamImageSchema.optional(),
     reasoning_field: safeFieldPathSchema.optional(),
@@ -456,6 +495,7 @@ export const wasmProviderConfigSchema = z
     extra_headers: z.record(headerNameSchema, headerValueSchema).optional(),
     error_diagnostics: providerErrorDiagnosticsSchema.optional(),
     request_input: z.literal("client").optional(),
+    model_profiles: modelProfilesSchema.optional(),
     async_task_config: asyncTaskProviderConfigSchema.optional(),
     hooks: z
       .array(z.enum(["adapt_request", "adapt_response", "adapt_stream_event"]))

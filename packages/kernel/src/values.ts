@@ -1,14 +1,5 @@
-const providerKinds = [
-  "openai",
-  "anthropic",
-  "gemini",
-  "deepseek",
-  "ollama",
-  "azure",
-  "bedrock",
-  "vertex",
-] as const;
-export type ProviderKind = (typeof providerKinds)[number];
+export type UsageDialect = "openai" | "anthropic" | "gemini" | "custom";
+export type UsageCachePartition = { hit_field: string; miss_field?: string };
 export const protocols = ["chat", "responses", "messages", "gemini"] as const;
 export type Protocol = (typeof protocols)[number];
 export const operations = [

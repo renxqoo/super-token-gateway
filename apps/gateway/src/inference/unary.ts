@@ -298,7 +298,12 @@ export async function handleUnaryResponse(
       if (wasmResponse?.usage !== undefined) {
         rawUsage = validateUsageObject(wasmResponse.usage);
       } else if (prepared.usageDialect !== "custom") {
-        rawUsage = extractUsage(wasmResponse ? rawJson : adaptedJson, prepared.usageDialect);
+        rawUsage = extractUsage(
+          wasmResponse ? rawJson : adaptedJson,
+          prepared.usageDialect,
+          undefined,
+          prepared.mergedOverrides.usage_cache_partition,
+        );
       }
       if (!wasmResponse && usage_aliases.length > 0) {
         rawUsage = mergeUsageWithAliases(rawUsage, adaptedJson, usage_aliases);
@@ -321,6 +326,7 @@ export async function handleUnaryResponse(
         prepared.upstreamProtocol,
         prepared.usageDialect,
         rawUsage ?? null,
+        prepared.mergedOverrides.chatReasoningPath,
       );
       clientJson = encodeResponse(completion, operation, model.name);
       responseModified = true;

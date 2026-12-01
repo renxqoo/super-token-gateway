@@ -3,6 +3,7 @@ import { evaluateErrorRules } from "@gateway/plugin-engine";
 import {
   copyExact,
   observeChatContent,
+  readChatReasoning,
   observePlaintext,
   observeToolPlaintext,
   stringifyExact,
@@ -75,6 +76,7 @@ export function observeClientChunkPlaintext(
   stats: PlaintextStats,
   protocol: ReviewedOperation,
   chunk: Record<string, unknown>,
+  reasoningPath?: readonly string[],
 ): boolean {
   const initialChunks = stats.chunks;
   if (protocol === "completions") {
@@ -92,9 +94,8 @@ export function observeClientChunkPlaintext(
       const delta = optionalObject(optionalObject(rawChoice).delta);
       observeChatContent(stats, delta.content);
       if (typeof delta.refusal === "string") observePlaintext(stats, delta.refusal);
-      if (typeof delta.reasoning_content === "string")
-        observePlaintext(stats, delta.reasoning_content);
-      else if (typeof delta.reasoning === "string") observePlaintext(stats, delta.reasoning);
+      const reasoning = readChatReasoning(delta, reasoningPath);
+      if (typeof reasoning === "string") observePlaintext(stats, reasoning);
       observeToolPlaintext(stats, optionalObject(delta.function_call), 0, 0);
       if (Array.isArray(delta.tool_calls)) {
         for (const rawCall of delta.tool_calls) {

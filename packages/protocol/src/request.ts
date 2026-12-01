@@ -390,20 +390,14 @@ export function decodeRequest(
       const message = object(entry);
       for (const key of Object.keys(message))
         if (
-          ![
-            "role",
-            "content",
-            "tool_calls",
-            "tool_call_id",
-            "name",
-            "reasoning_content",
-            "reasoning",
-          ].includes(key)
+          !["role", "content", "tool_calls", "tool_call_id", "name", "reasoning_content"].includes(
+            key,
+          )
         )
           unsupported(`message.${key}`);
       if (message.name && message.role !== "tool") unsupported("message.name");
       const parts: Part[] = [];
-      const reasoningRaw = message.reasoning_content ?? message.reasoning;
+      const reasoningRaw = message.reasoning_content;
       if (reasoningRaw !== undefined && reasoningRaw !== null) {
         if (typeof reasoningRaw !== "string") unsupported("message.reasoning_content");
         if ((reasoningRaw as string).length > 0) {

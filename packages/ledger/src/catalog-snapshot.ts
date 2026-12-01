@@ -33,6 +33,7 @@ import {
   billingAccountPricingOverrides,
   routes,
   pluginRevocations,
+  providerRevisionReplacements,
   type LedgerDrizzle,
 } from "./schema.ts";
 import { and, eq, asc, desc, inArray } from "drizzle-orm";
@@ -92,6 +93,14 @@ function pluginRecord(row: typeof plugins.$inferSelect): PluginRecord {
 
 export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
   return {
+    async getProviderReplacement(id: string): Promise<string | undefined> {
+      const [replacement] = await orm
+        .select({ id: providerRevisionReplacements.newId })
+        .from(providerRevisionReplacements)
+        .where(eq(providerRevisionReplacements.oldId, id));
+      return replacement?.id;
+    },
+
     async upsertPlugin(input: {
       id?: string;
       name: string;

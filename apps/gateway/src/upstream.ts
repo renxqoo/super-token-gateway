@@ -20,6 +20,7 @@ import {
   renderEndpointUrl,
   resolvePinnedProviderPlugin,
   sanitizeProviderHeaders,
+  selectEndpointPath,
   verifyPluginIntegrity,
   WasmCapacityError,
   WasmPluginFaultError,
@@ -152,6 +153,7 @@ function getPlannedProtocol(
     isStream,
     plan.overrides.path_override,
     plan.overrides.query_params,
+    plan.overrides.upstream_protocol,
   );
   plan.upstreamProtocols.set(key, protocol);
   return protocol;
@@ -211,6 +213,7 @@ export function adaptiveRouteProfile(
           modelProfile: overrides.modelProfile ?? null,
           responseTransforms: overrides.response_transforms,
           usageAliases: overrides.usage_aliases,
+          usageCachePartition: overrides.usage_cache_partition ?? null,
           requestPolicy: route.request_policy,
           pipeline: route.plugin_pipeline
             .filter((step) => step.enabled !== false)
@@ -326,7 +329,10 @@ function renderMultipartEndpoint(
       isStream,
     );
   }
-  return joinBase(channel.base_url, overrides.path_override ?? multipartPaths[operation]);
+  return joinBase(
+    channel.base_url,
+    selectEndpointPath(overrides.path_override, isStream) ?? multipartPaths[operation],
+  );
 }
 
 export function validateRouteAdapter(
@@ -367,7 +373,10 @@ export function validateRouteAdapter(
       throw new Error("Provider endpoint is not declared");
     }
     const endpoint = resolved.config.endpoints[operation] ?? resolved.config.endpoints.default;
-    for (const isStream of endpoint?.stream_path ? [false, true] : [false]) {
+    const override = overrides.path_override;
+    const canStream =
+      endpoint?.stream_path || (typeof override === "object" && override.stream_path);
+    for (const isStream of canStream ? [false, true] : [false]) {
       const url = renderDeclarativeEndpoint(
         channel,
         route,
@@ -629,7 +638,10 @@ export async function prepareUpstreamRequest(
         err instanceof Error ? err.message : "WASM provider adapt_request failed",
       );
     }
-    url = joinBase(channel.base_url, mergedOverrides.path_override ?? wasmOut.path);
+    url = joinBase(
+      channel.base_url,
+      selectEndpointPath(mergedOverrides.path_override, isStream) ?? wasmOut.path,
+    );
     for (const [k, v] of Object.entries(wasmOut.query ?? {})) {
       url.searchParams.set(k, v);
     }
