@@ -186,19 +186,31 @@ export async function exerciseProviderPluginReleases({
   expect(immutableRevision.status).toBe(409);
   expect(immutableRevision.data.error).toMatchObject({ code: "plugin_revision_conflict" });
 
+  const acmeChannel = {
+    account_id: acc.id,
+    name: "acme-ch",
+    kind: "acme-llm",
+    base_url: `http://127.0.0.1:${upstream.port}`,
+    api_key: "sk-acme-secret-1",
+  };
+  const acmeWithoutPin = await internalCall(
+    runtime.internalApp,
+    "PUT",
+    "/internal/v1/channels",
+    acmeChannel,
+  );
+  expect(acmeWithoutPin.status, "A published custom Provider still requires a revision ID").toBe(
+    400,
+  );
+  expect(acmeWithoutPin.data.error).toMatchObject({ code: "unknown_provider" });
   const { status: acmeChStatus, data: chAcme } = await internalCall(
     runtime.internalApp,
     "PUT",
     "/internal/v1/channels",
-    {
-      account_id: acc.id,
-      name: "acme-ch",
-      kind: "acme-llm",
-      base_url: `http://127.0.0.1:${upstream.port}`,
-      api_key: "sk-acme-secret-1",
-    },
+    { ...acmeChannel, provider_plugin_id: acmePlugin.id },
   );
-  expect(acmeChStatus).toBe(200);
+  expect(acmeChStatus, JSON.stringify(chAcme.error)).toBe(200);
+  expect(chAcme.provider_plugin_id).toBe(acmePlugin.id);
   await internalCall(runtime.internalApp, "PUT", "/internal/v1/models", {
     name: "acme-model",
     operations: ["chat"],
@@ -400,13 +412,47 @@ export async function exerciseProviderPluginReleases({
   );
   expect(dsInstallStatus).toBe(200);
   await publishPlugins(runtime, [[deepseekPlugin.id]]);
-  const { data: chDs } = await internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
+  const deepseekChannel = {
     account_id: acc.id,
     name: "ds-hot-ch",
     kind: "deepseek",
     base_url: `http://127.0.0.1:${upstream.port}`,
     api_key: "sk-ds-hot",
-  });
+  };
+  const defaultDeepSeekChannel = await internalCall(
+    runtime.internalApp,
+    "PUT",
+    "/internal/v1/channels",
+    { ...deepseekChannel, name: "ds-builtin-ch" },
+  );
+  expect(defaultDeepSeekChannel.status, JSON.stringify(defaultDeepSeekChannel.data.error)).toBe(
+    200,
+  );
+  const providerRevisions = await internalCall(
+    runtime.internalApp,
+    "GET",
+    "/internal/v1/plugins?capability=PROVIDER",
+  );
+  expect(providerRevisions.status).toBe(200);
+  expect(
+    providerRevisions.data.items,
+    "kind-only DeepSeek selects the built-in revision",
+  ).toContainEqual(
+    expect.objectContaining({
+      id: defaultDeepSeekChannel.data.provider_plugin_id,
+      name: "deepseek",
+      builtin: true,
+      enabled: true,
+    }),
+  );
+  const { status: dsChStatus, data: chDs } = await internalCall(
+    runtime.internalApp,
+    "PUT",
+    "/internal/v1/channels",
+    { ...deepseekChannel, provider_plugin_id: deepseekPlugin.id },
+  );
+  expect(dsChStatus, JSON.stringify(chDs.error)).toBe(200);
+  expect(chDs.provider_plugin_id).toBe(deepseekPlugin.id);
   await internalCall(runtime.internalApp, "PUT", "/internal/v1/models", {
     name: "ds-hot-model",
     operations: ["chat"],
@@ -437,7 +483,7 @@ export async function exerciseProviderPluginReleases({
   expect(dsHotCap.body.custom_hot_flag).toBe("live");
   expect(dsHotCap.body.max_tokens).toBe(40);
 
-  const { data: hmacPlugin } = await internalCall(
+  const { status: hmacPluginStatus, data: hmacPlugin } = await internalCall(
     runtime.internalApp,
     "PUT",
     "/internal/v1/plugins",
@@ -461,14 +507,23 @@ export async function exerciseProviderPluginReleases({
       },
     },
   );
+  expect(hmacPluginStatus, JSON.stringify(hmacPlugin.error)).toBe(200);
   await publishPlugins(runtime, [[hmacPlugin.id]]);
-  const { data: chHmac } = await internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
-    account_id: acc.id,
-    name: "hmac-ch",
-    kind: "hmac-vendor",
-    base_url: `http://127.0.0.1:${upstream.port}`,
-    api_key: JSON.stringify({ keyId: "ak-99", secretKey: "hmac-secret-xyz" }),
-  });
+  const { status: hmacChStatus, data: chHmac } = await internalCall(
+    runtime.internalApp,
+    "PUT",
+    "/internal/v1/channels",
+    {
+      account_id: acc.id,
+      name: "hmac-ch",
+      kind: "hmac-vendor",
+      provider_plugin_id: hmacPlugin.id,
+      base_url: `http://127.0.0.1:${upstream.port}`,
+      api_key: JSON.stringify({ keyId: "ak-99", secretKey: "hmac-secret-xyz" }),
+    },
+  );
+  expect(hmacChStatus, JSON.stringify(chHmac.error)).toBe(200);
+  expect(chHmac.provider_plugin_id).toBe(hmacPlugin.id);
   await internalCall(runtime.internalApp, "PUT", "/internal/v1/models", {
     name: "hmac-model",
     operations: ["chat"],

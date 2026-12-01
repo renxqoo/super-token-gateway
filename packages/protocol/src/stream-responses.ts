@@ -1,7 +1,8 @@
 import { GatewayError, optionalObject, text } from "@gateway/contracts";
+import { readUpstreamRefusal } from "./response.ts";
 
 function hasRefusalText(value: unknown): boolean {
-  return typeof value === "string" && value.length > 0;
+  return readUpstreamRefusal(value).length > 0;
 }
 
 function hasResponsesRefusalPart(raw: unknown): boolean {

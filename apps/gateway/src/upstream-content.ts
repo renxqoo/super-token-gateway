@@ -59,27 +59,31 @@ async function transformTextParts(
   const parts = source.map(copyRequestObject);
   let changed = false;
   for (const part of parts) {
-    if (typeof part.text === "string" && part.text.length > 0) {
-      const res = await transform(part.text);
-      if (res.blocked) return { blocked: true };
-      if (res.text !== part.text) {
-        part.text = res.text;
-        changed = true;
-      }
-    } else if (part.type === "tool_result") {
-      if (typeof part.content === "string" && part.content.length > 0) {
-        const res = await transform(part.content);
+    const fields = part.type === "refusal" ? ["text", "refusal"] : ["text"];
+    for (const field of fields) {
+      const sourceText = part[field];
+      if (typeof sourceText === "string" && sourceText.length > 0) {
+        const res = await transform(sourceText);
         if (res.blocked) return { blocked: true };
-        if (res.text !== part.content) {
-          part.content = res.text;
+        if (res.text !== sourceText) {
+          part[field] = res.text;
           changed = true;
         }
-      } else if (Array.isArray(part.content)) {
-        const nested = await transformTextParts(part.content, transform);
-        if (nested.blocked) return { blocked: true };
-        if (nested.parts) {
-          part.content = nested.parts;
-          changed = true;
+      } else if (part.type === "tool_result") {
+        if (typeof part.content === "string" && part.content.length > 0) {
+          const res = await transform(part.content);
+          if (res.blocked) return { blocked: true };
+          if (res.text !== part.content) {
+            part.content = res.text;
+            changed = true;
+          }
+        } else if (Array.isArray(part.content)) {
+          const nested = await transformTextParts(part.content, transform);
+          if (nested.blocked) return { blocked: true };
+          if (nested.parts) {
+            part.content = nested.parts;
+            changed = true;
+          }
         }
       }
     }
@@ -143,6 +147,19 @@ export async function transformRequestTexts(
           if (transformed.blocked) return { blocked: true, body };
           if (transformed.parts) {
             msg.content = transformed.parts;
+            changed = true;
+          }
+        }
+        if (
+          operation === "chat" &&
+          msg.role === "assistant" &&
+          typeof msg.refusal === "string" &&
+          msg.refusal
+        ) {
+          const res = await transform(msg.refusal);
+          if (res.blocked) return { blocked: true, body };
+          if (res.text !== msg.refusal) {
+            msg.refusal = res.text;
             changed = true;
           }
         }

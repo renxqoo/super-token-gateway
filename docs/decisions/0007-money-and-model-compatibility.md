@@ -22,6 +22,12 @@ Messages 显式指定 `adaptive` 时，推理等级仍可交由上游决定。�
 
 Chat 与 Responses 之间保留 `developer` 角色、JSON 模式以及目标可表达的 schema 名称、描述和严格性。模型是否支持这些字段由出站路由的能力和参数策略约束。Responses 和 Chat 的原生拒答以及 URL 引用按目标协议编码。流式引用使用目标文本的字符位置，并在内容被审核改写时清除过期位置。已配置输出审核时，引用标题也经过审核。
 
+Gemini 跨协议请求可读取 `generationConfig.responseFormat.text` 以及原有的 MIME 与 schema 字段。JSON MIME 需配合唯一的 schema，以保留顶层值类型。旧版 `responseSchema` 的类型枚举、可空类型和 ProtoJSON 整数计数转换为标准 JSON Schema，同时识别驼峰和蛇形字段名。旧版 `propertyOrdering` 需要目标支持特定字段顺序，跨协议时返回 `422/conversion_loss`。向 Gemini 转换 `json_object` 时，使用兼容的 MIME 与对象 schema 约束顶层对象。向 Claude Messages 转换时，`json_object` 缺少目标所需的字段 schema，返回 `422/conversion_loss`。模型或渠道的额外限制仍由 Provider 配置和路由策略声明。
+
+重放 Chat 和 Responses 助手历史时保留拒答类型及正文，拒答文字纳入输入审核和字符计量。转换为 Chat 时，单独的拒答使用 `content` 中的拒答片段。兼容模式下同一助手轮的拒答、正文和工具调用一起编码，调用结果紧跟调用。其他消息打断同一批调用结果时返回 `422/conversion_loss`。跨协议读取合法的历史 URL 引用、词元分数和助手阶段时，保留正文和拒答，省略这些响应元数据。畸形的上游拒答导致转换失败。
+
+固定回归样例取自 OpenAI OpenAPI 2.3.0、Gemini v1beta Discovery 修订 20261130，并以 Claude 的结构化输出文档为依据验证其对象限制。运行测试不访问供应商，样例涵盖 JSON 对象、schema、历史重放和 SSE。 [固定样例](../../tests/fixtures/protocol-json.json) · [OpenAI OpenAPI](https://github.com/openai/openai-openapi) · [Gemini Discovery](https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta) · [Claude 结构化输出](https://platform.claude.com/docs/en/build-with-claude/structured-outputs#objects-with-arbitrary-keys)
+
 转换工具调用时，结果必须对应到原调用：
 
 - **请求中的 ID**：Gemini 调用缺少 ID 时，按出现顺序生成请求内唯一的 ID，保持历史前缀稳定。显式 ID 与已分配的出站 ID 冲突时，只重命名后来的调用及其结果。结果优先按源 ID 匹配。没有 ID 时先匹配最早一个同样省略 ID 的未应答同名调用，其次按原来的同名顺序匹配。仍无 ID 的结果转换到 Chat、Messages 或 Responses 时返回 `422/conversion_loss`。

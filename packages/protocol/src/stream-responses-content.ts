@@ -1,6 +1,7 @@
 import { createHash, type Hash } from "node:crypto";
 import type { StreamDelta } from "./stream-encode.ts";
 import { GatewayError, optionalObject } from "@gateway/contracts";
+import { readUpstreamRefusal } from "./response.ts";
 import {
   chatCitation,
   citationBytes,
@@ -138,11 +139,12 @@ export class ResponsesChatContent {
   private refusal(
     output: number,
     content: number,
-    value: unknown,
+    raw: unknown,
     snapshot: boolean,
     onContent: (delta: StreamDelta) => void,
   ): void {
-    if (typeof value !== "string" || !value) return;
+    const value = readUpstreamRefusal(raw);
+    if (!value && !snapshot) return;
     const lane = this.lane(output, content);
     if (snapshot && !value.startsWith(lane.refusal))
       throw new GatewayError(502, "conversion_loss", "Responses refusal changed after streaming");

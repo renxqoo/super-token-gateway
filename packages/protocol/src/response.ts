@@ -13,10 +13,13 @@ import {
 } from "./response-citations.ts";
 
 type TextOutputPart = Extract<Part, { type: "text" }> & { annotations?: unknown[] };
-type OutputPart =
-  | Extract<Part, { type: "reasoning" | "call" }>
-  | TextOutputPart
-  | { type: "refusal"; text: string };
+type OutputPart = Extract<Part, { type: "reasoning" | "call" | "refusal" }> | TextOutputPart;
+
+export function readUpstreamRefusal(value: unknown): string {
+  if (typeof value !== "string")
+    throw new GatewayError(502, "invalid_upstream", "Invalid upstream refusal");
+  return value;
+}
 
 export interface Completion {
   id: string;
@@ -80,8 +83,8 @@ export function decodeResponse(
       result.parts.push({ type: "text", text: value });
   };
   const addRefusal = (value: unknown) => {
-    if (typeof value === "string" && value.length > 0)
-      result.parts.push({ type: "refusal", text: value });
+    const refusal = readUpstreamRefusal(value);
+    if (refusal) result.parts.push({ type: "refusal", text: refusal });
   };
   const addReasoning = (value: unknown, signature?: unknown) => {
     if (thinkingDisplay !== "omitted" && typeof value === "string" && value.length > 0) {
@@ -125,7 +128,7 @@ export function decodeResponse(
     } else {
       for (const value of chatContent) addText(value);
     }
-    addRefusal(message.refusal);
+    if (message.refusal !== undefined && message.refusal !== null) addRefusal(message.refusal);
     if (Array.isArray(message.tool_calls))
       for (const raw of message.tool_calls) {
         const call = object(raw);

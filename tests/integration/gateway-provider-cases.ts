@@ -8,7 +8,7 @@ import {
 import { makeConfig, db, internalCall, publishPlugins, textSample } from "./gateway-fixture.ts";
 
 export function registerGatewayProviderCases() {
-  test("G7.2-G7.7 Provider Plugin Architecture: 15 builtins, online unknown vendor, hot-override, fallback enforces its own input policy and output ceiling, fake-200 and SSE first-frame failover, real WASM proprietary provider, HMAC auth, and dry-run preview", async () => {
+  test("G7.2-G7.7 Provider Plugin Architecture: 15 builtins, explicit custom revision bindings, fallback enforces its own input policy and output ceiling, fake-200 and SSE first-frame failover, real WASM proprietary provider, HMAC auth, and dry-run preview", async () => {
     const { createHmac } = await import("node:crypto");
     const { resolve } = await import("node:path");
     const wasmFixturePath = resolve(import.meta.dir, "../fixtures/example-provider.wasm");

@@ -4,6 +4,35 @@ import { copyExact } from "@gateway/protocol";
 type JsonObject = Record<string, unknown>;
 type MapTitle = (title: string) => string;
 
+export function createCitationTitleRewrites() {
+  const occurrences = new Map<string, number>();
+  const replacements = new Map<string, string>();
+  let growth = 0;
+
+  return {
+    collect(title: string): string {
+      occurrences.set(title, (occurrences.get(title) ?? 0) + 1);
+      return title;
+    },
+    approve(title: string, replacement: string, growthLimit: number): void {
+      const count = occurrences.get(title);
+      if (title === replacement || count === undefined) return;
+      const bytes =
+        Buffer.byteLength(JSON.stringify(replacement)) - Buffer.byteLength(JSON.stringify(title));
+      const additionalBytes = Math.max(0, bytes) * count;
+      if (growth + additionalBytes > growthLimit) replacements.set(title, "");
+      else {
+        growth += additionalBytes;
+        replacements.set(title, replacement);
+      }
+    },
+    replace: (title: string) => replacements.get(title) ?? title,
+    get changed() {
+      return replacements.size > 0;
+    },
+  };
+}
+
 function mapObjectField(value: JsonObject, field: string, map: (entry: JsonObject) => JsonObject) {
   const entry = optionalObject(value[field]);
   const mapped = map(entry);

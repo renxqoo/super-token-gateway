@@ -1,4 +1,4 @@
-import { GatewayError, object } from "@gateway/contracts";
+import { GatewayError, object, optionalObject } from "@gateway/contracts";
 import { stringifyExact, parseClientJson, trackExactChild } from "./json.ts";
 import type { Protocol } from "@gateway/kernel";
 import { encodeRequestReasoning } from "./request-reasoning.ts";
@@ -108,27 +108,43 @@ export function encodeRequest(
     if (target === "chat") {
       let content: unknown[] = [];
       let calls: unknown[] = [];
+      let refusal: string | undefined;
       const flush = () => {
-        if (content.length || calls.length)
+        if (refusal !== undefined && !content.length && !calls.length) {
+          messages.push({ role: message.role, content: [{ type: "refusal", refusal }] });
+        } else if (content.length || calls.length) {
           messages.push({
             role: message.role,
             content: content.length ? content : null,
+            ...(refusal !== undefined ? { refusal } : {}),
             ...(calls.length ? { tool_calls: calls } : {}),
           });
+        }
         content = [];
         calls = [];
+        refusal = undefined;
       };
       for (const part of message.parts) {
         if (part.type === "reasoning") {
           dropReasoningHistory(part);
           continue;
         }
-        if (calls.length && (part.type === "text" || part.type === "image")) {
+        if (
+          calls.length &&
+          (part.type === "text" || part.type === "image" || part.type === "refusal")
+        ) {
           if (mode === "strict") unsupported("tool_calls.content_order");
           recordDrop("tool_calls.content_order");
         }
         if (part.type !== "result" && toolResultCount) flushToolImages();
+        if (
+          !calls.length &&
+          refusal !== undefined &&
+          (part.type === "text" || part.type === "image")
+        )
+          flush();
         if (part.type === "text") content.push({ type: "text", text: part.text });
+        if (part.type === "refusal") refusal = (refusal ?? "") + part.text;
         if (part.type === "image") content.push(imageSource(part));
         if (part.type === "call")
           calls.push({
@@ -170,7 +186,21 @@ export function encodeRequest(
     } else if (target === "responses") {
       let content: unknown[] = [];
       const flush = () => {
-        if (content.length) messages.push({ type: "message", role: message.role, content });
+        if (content.some((part) => optionalObject(part).type === "refusal")) {
+          const output = content.map((part) => {
+            const value = optionalObject(part);
+            if (value.type === "output_text") return { ...value, annotations: [] };
+            if (value.type === "refusal") return value;
+            return unsupported("assistant refusal with non-text content");
+          });
+          messages.push({
+            id: `msg_${messages.length}`,
+            status: "completed",
+            type: "message",
+            role: "assistant",
+            content: output,
+          });
+        } else if (content.length) messages.push({ type: "message", role: message.role, content });
         content = [];
       };
       for (const part of message.parts) {
@@ -183,6 +213,7 @@ export function encodeRequest(
             type: message.role === "assistant" ? "output_text" : "input_text",
             text: part.text,
           });
+        if (part.type === "refusal") content.push({ type: "refusal", refusal: part.text });
         if (part.type === "image") content.push(imageSource(part));
         if (part.type === "call") {
           flush();
@@ -212,6 +243,7 @@ export function encodeRequest(
     } else {
       const parts: unknown[] = [];
       for (const part of message.parts) {
+        if (part.type === "refusal") return unsupported("assistant refusal");
         if (part.type === "reasoning") {
           if (target === "messages" && part.signature) {
             parts.push({ type: "thinking", thinking: part.text, signature: part.signature });
@@ -297,6 +329,18 @@ export function encodeRequest(
   if (toolImages) flushToolImages();
   let samplingConfig = body;
   if (target === "chat") {
+    const pendingCalls = new Set<unknown>();
+    for (const raw of messages) {
+      const message = optionalObject(raw);
+      if (message.role === "tool") {
+        if (pendingCalls.size && !pendingCalls.delete(message.tool_call_id))
+          return unsupported("tool_calls.result_order");
+      } else {
+        if (pendingCalls.size) return unsupported("tool_calls.result_order");
+        if (Array.isArray(message.tool_calls))
+          for (const call of message.tool_calls) pendingCalls.add(optionalObject(call).id);
+      }
+    }
     body.messages = messages;
     if (request.maxTokens !== undefined) body.max_completion_tokens = request.maxTokens;
     if (request.stream) body.stream_options = { include_usage: true };
@@ -345,13 +389,15 @@ export function encodeRequest(
       }
     } else if (target === "gemini") {
       samplingConfig.responseMimeType = "application/json";
-      if (format.type === "json_schema") samplingConfig.responseJsonSchema = format.schema;
+      samplingConfig.responseJsonSchema =
+        format.type === "json_schema" ? format.schema : { type: "object" };
     } else {
+      if (format.type === "json_object") return unsupported("json_object output without a schema");
       body.output_config = {
         ...(body.output_config as Record<string, unknown> | undefined),
         format: {
           type: "json_schema",
-          schema: format.type === "json_schema" ? format.schema : { type: "object" },
+          schema: format.schema,
         },
       };
     }

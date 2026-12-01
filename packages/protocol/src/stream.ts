@@ -1,5 +1,5 @@
 import { GatewayError, providerObject as object, optionalObject, text } from "@gateway/contracts";
-import { encodeSSE, hasChatToolDelta } from "./sse.ts";
+import { encodeSSE, hasChatToolDelta, type SSEEvent } from "./sse.ts";
 import { signedGeminiCallId } from "./gemini-call-id.ts";
 import { citationBytes, readChatCitations, type UrlCitation } from "./response-citations.ts";
 import { ResponsesChatContent } from "./stream-responses-content.ts";
@@ -12,7 +12,6 @@ import {
 } from "./stream-responses.ts";
 import { parseProviderJson, copyExact, stringifyExact } from "./json.ts";
 import type { Protocol, Usage, UsageCachePartition, UsageDialect } from "@gateway/kernel";
-import type { SSEEvent } from "./sse.ts";
 import type { ThinkingDisplay } from "./request.ts";
 import {
   finishReason,
@@ -21,7 +20,13 @@ import {
   isConversationTrailer,
   responsesIncompleteFinish,
 } from "./finish.ts";
-import { newCallId, readChatContent, readChatReasoning, type Completion } from "./response.ts";
+import {
+  newCallId,
+  readChatContent,
+  readChatReasoning,
+  readUpstreamRefusal,
+  type Completion,
+} from "./response.ts";
 import {
   encodeChatStreamChunk,
   encodeChatStreamDelta,
@@ -298,10 +303,10 @@ export class StreamTranslator {
         }
         if (!sameProtocol) {
           const delta = optionalObject(choice.delta);
-          if (delta.audio || delta.function_call || (delta.refusal && this.target !== "responses"))
+          const refusal = readUpstreamRefusal(delta.refusal ?? "");
+          if (delta.audio || delta.function_call || (refusal && this.target !== "responses"))
             throw new GatewayError(502, "conversion_loss", "Unsupported stream delta");
-          if (typeof delta.refusal === "string")
-            pushDelta({ type: "refusal", index: 0, text: delta.refusal });
+          if (refusal) pushDelta({ type: "refusal", index: 0, text: refusal });
           const citations = readChatCitations(delta.annotations);
           if (citations.length) {
             if (this.target !== "responses")

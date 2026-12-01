@@ -206,42 +206,46 @@ export function registerFailoverCases() {
     try {
       await runtime.start();
       const ctx = await setup(runtime, [A, B], { priority: [10, 0] });
-      const res = await ctx.chat();
-      const elapsedLabel = res.headers.get("x-gateway-channel");
-      expect(res.status).toBe(200);
-      expect(elapsedLabel?.startsWith("B-")).toBe(true);
-      await res.text();
-      await ctx.settle();
-      const slow = await ctx.health();
-      expect(slow[ctx.channels[0]!.id as string]!.consecutive_failures).toBeGreaterThanOrEqual(1);
+      try {
+        const res = await ctx.chat();
+        const elapsedLabel = res.headers.get("x-gateway-channel");
+        expect(res.status).toBe(200);
+        expect(elapsedLabel?.startsWith("B-")).toBe(true);
+        await res.text();
+        await ctx.settle();
+        const slow = await ctx.health();
+        expect(slow[ctx.channels[0]!.id as string]!.consecutive_failures).toBeGreaterThanOrEqual(1);
 
-      A.set({ status: 503, headerDelayMs: 4000 });
-      B.set({ status: 503, headerDelayMs: 4000 });
-      const before2 = await ctx.wallet();
-      const t0 = performance.now();
-      const failing = await ctx.chat();
-      const waited = performance.now() - t0;
-      expect(failing.status).toBe(504);
-      expect(((await failing.json()) as { error: { code: string } }).error.code).toBe(
-        "upstream_timeout",
-      );
-      expect(waited).toBeGreaterThan(2800);
-      expect(waited).toBeLessThan(7000);
-      await ctx.settle();
-      const during = await ctx.wallet();
-      expect(BigInt(during.spent_atoms)).toBe(BigInt(before2.spent_atoms));
-      const unk =
-        await db`SELECT held_atoms::text AS h FROM public.billing_holds WHERE billing_account_id = ${ctx.billingAccountId} AND state = 'UNKNOWN'`;
-      expect(unk.length).toBe(1);
-      expect(BigInt(during.reserved_atoms) - BigInt(before2.reserved_atoms)).toBe(
-        BigInt(unk[0]!.h as string),
-      );
-      expect(await ctx.charges()).toMatchObject({ n: 1, u: 1 });
-      expect(await ctx.holdsByState()).toEqual({ SETTLED: 1, UNKNOWN: 1 });
-      const a = await ctx.audit();
-      expect(a.ok).toBe(true);
-      expect(a.open_holds).toBe(0);
-      expect(a.unknown_holds).toBe(1);
+        A.set({ status: 503, headerDelayMs: 4000 });
+        B.set({ status: 503, headerDelayMs: 4000 });
+        const before2 = await ctx.wallet();
+        const t0 = performance.now();
+        const failing = await ctx.chat();
+        const waited = performance.now() - t0;
+        expect(failing.status).toBe(504);
+        expect(((await failing.json()) as { error: { code: string } }).error.code).toBe(
+          "upstream_timeout",
+        );
+        expect(waited).toBeGreaterThan(2800);
+        expect(waited).toBeLessThan(7000);
+        await ctx.settle();
+        const during = await ctx.wallet();
+        expect(BigInt(during.spent_atoms)).toBe(BigInt(before2.spent_atoms));
+        const unk =
+          await db`SELECT held_atoms::text AS h FROM public.billing_holds WHERE billing_account_id = ${ctx.billingAccountId} AND state = 'UNKNOWN'`;
+        expect(unk.length).toBe(1);
+        expect(BigInt(during.reserved_atoms) - BigInt(before2.reserved_atoms)).toBe(
+          BigInt(unk[0]!.h as string),
+        );
+        expect(await ctx.charges()).toMatchObject({ n: 1, u: 1 });
+        expect(await ctx.holdsByState()).toEqual({ SETTLED: 1, UNKNOWN: 1 });
+        const a = await ctx.audit();
+        expect(a.ok).toBe(true);
+        expect(a.open_holds).toBe(0);
+        expect(a.unknown_holds).toBe(1);
+      } finally {
+        await ctx.resolveUnknownHolds();
+      }
     } finally {
       await runtime.close();
       A.server.stop(true);

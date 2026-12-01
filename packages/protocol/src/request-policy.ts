@@ -107,6 +107,7 @@ type ToolResultContent =
 
 export type Part =
   | ToolResultBlock
+  | { type: "refusal"; text: string }
   | { type: "reasoning"; text: string; signature?: string }
   | { type: "call"; id: string; name: string; arguments: string }
   | ({ type: "result"; id: string; name: string } & ToolResultContent);

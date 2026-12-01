@@ -1,4 +1,5 @@
 import {
+  createCitationTitleRewrites,
   mapChatResponseCitationTitles,
   mapResponsesCitationTitles,
 } from "../citation-moderation.ts";
@@ -397,19 +398,48 @@ export async function handleUnaryResponse(
           text,
           getPostResponseSignal(),
         );
-      const reviewBody = await review(respText);
+      let postRes = await review(respText);
+      const audit = [...preRequestAudit, ...postRes.audit];
       const mapTitles =
         operation === "chat"
           ? mapChatResponseCitationTitles
           : operation === "responses"
             ? mapResponsesCitationTitles
             : undefined;
+      const titleRewrites = createCitationTitleRewrites();
       const titles = new Set<string>();
-      if (!reviewBody.blocked) mapTitles?.(clientJson, (title) => (titles.add(title), title));
-      const citationText = [...titles].join("\n");
-      const reviewTitles = citationText ? await review(citationText) : undefined;
-      const postRes = reviewTitles?.blocked ? reviewTitles : reviewBody;
-      allAudit = [...preRequestAudit, ...reviewBody.audit, ...(reviewTitles?.audit ?? [])];
+      if (!postRes.blocked) mapTitles?.(clientJson, (title) => (titles.add(title), title));
+      if (!postRes.blocked && postRes.text !== respText) {
+        clientJson = replaceResponseText(
+          clientJson,
+          operation,
+          respText,
+          postRes.text,
+          requestId,
+          prepared.mergedOverrides.chatReasoningPath,
+        );
+        responseModified = true;
+      }
+      let titleGrowthLimit: number | undefined;
+      for (const title of titles) {
+        const reviewed = await review(title);
+        audit.push(...reviewed.audit);
+        if (reviewed.blocked) {
+          postRes = reviewed;
+          break;
+        }
+        if (reviewed.text !== title) {
+          if (titleGrowthLimit === undefined) {
+            mapTitles?.(clientJson, titleRewrites.collect);
+            titleGrowthLimit = Math.max(
+              0,
+              deps.config.maxBodyBytes - Buffer.byteLength(stringifyExact(clientJson)),
+            );
+          }
+          titleRewrites.approve(title, reviewed.text, titleGrowthLimit);
+        }
+      }
+      allAudit = audit;
       if (postRes.blocked) {
         const decision = classifyPluginBlock(
           postRes.outcome_kind,
@@ -422,19 +452,9 @@ export async function handleUnaryResponse(
           chargePolicy: decision.isContentDecision ? postRes.charge_policy : "PLATFORM_ABSORB",
         };
         if (decision.isContentDecision) telemetry.moderationBlocked();
-      } else if (postRes.text !== respText) {
-        clientJson = replaceResponseText(
-          clientJson,
-          operation,
-          respText,
-          postRes.text,
-          requestId,
-          prepared.mergedOverrides.chatReasoningPath,
-        );
-        responseModified = true;
       }
-      if (reviewTitles && !postRes.blocked && reviewTitles.text !== citationText && mapTitles) {
-        clientJson = mapTitles(clientJson, () => "");
+      if (!postRes.blocked && titleRewrites.changed && mapTitles) {
+        clientJson = mapTitles(clientJson, titleRewrites.replace);
         responseModified = true;
       }
     }

@@ -198,6 +198,8 @@ export function createConversationModeration(
   let sourceBytes = 0;
   let approvedText = "";
   let approvedBytes = 0;
+  let chatSourceContent = "";
+  let chatApprovedContent = "";
   let deliveredChars = 0;
   let heldTextBytes = 0;
   let highestMessageIndex = -1;
@@ -546,7 +548,13 @@ export function createConversationModeration(
           const reviewField = async (field: typeof chatField, text: string, render: Render) => {
             if (text && chatField !== field) closeTail();
             if (text) chatField = field;
-            await review(text, render);
+            if (field === "content" || field === "parts") {
+              chatSourceContent += text;
+              await review(text, (approved) => {
+                chatApprovedContent += approved;
+                return render(approved);
+              });
+            } else await review(text, render);
           };
           if (reasoning) {
             await reviewField("reasoning", reasoning, (approved) =>
@@ -685,7 +693,7 @@ export function createConversationModeration(
         ? (position: number) => position
         : textBoundaryMap(sourceText, approvedText);
       let audio = sourceText === approvedText ? heldAudio : [];
-      let annotations = sourceText === approvedText ? heldChatAnnotations : [];
+      let annotations = heldChatAnnotations;
       for (const entry of pending) {
         if ("lane" in entry) {
           const text = readApproved(offset(entry.lane.end!));
@@ -694,7 +702,8 @@ export function createConversationModeration(
           if (entry.completion) {
             if (notice) result.push(...noticeFrames());
             notice = "";
-            result.push(...annotations, ...audio);
+            if (chatSourceContent === chatApprovedContent) result.push(...annotations);
+            result.push(...audio);
             annotations = [];
             audio = [];
           }

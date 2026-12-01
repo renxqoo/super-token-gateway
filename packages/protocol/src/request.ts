@@ -2,6 +2,8 @@ import { GatewayError, object, optionalObject, text } from "@gateway/contracts";
 import { numberLiteral, stringifyExact } from "./json.ts";
 import type { Protocol } from "@gateway/kernel";
 import { decodeSamplingParameters } from "./request-sampling.ts";
+import { decodeOutputFormat } from "./request-output-format.ts";
+import { isUrlCitation } from "./response-citations.ts";
 import {
   decodeGeminiMessages,
   decodeGeminiThinking,
@@ -114,6 +116,31 @@ export function decodeRequest(
       }
       return unsupported(`content type ${text(part.type)}`);
     });
+  };
+  const openaiMessageParts = (content: unknown, role: unknown): Part[] => {
+    if (role !== "assistant" || !Array.isArray(content)) return openaiParts(content);
+    const result: Part[] = [];
+    for (const entry of content) {
+      const part = object(entry);
+      if (part.type === "refusal") {
+        onlyKeys(part, ["type", "refusal"], "content");
+        if (typeof part.refusal !== "string") return unsupported("content.refusal");
+        result.push({ type: "refusal", text: part.refusal });
+      } else if (source === "responses" && part.type === "output_text") {
+        onlyKeys(part, ["type", "text", "annotations", "logprobs"], "content");
+        if (
+          part.annotations !== undefined &&
+          (!Array.isArray(part.annotations) || !part.annotations.every(isUrlCitation))
+        )
+          return unsupported("content.annotations");
+        if (part.logprobs !== undefined && !Array.isArray(part.logprobs))
+          return unsupported("content.logprobs");
+        result.push({ type: "text", text: text(part.text) });
+      } else {
+        result.push(...openaiParts([part]));
+      }
+    }
+    return result;
   };
   const isValidToolResultImageUrl = (url: string): boolean =>
     /^https?:\/\/[^\s/]+(?:[/?#][^\s]*)?$/i.test(url) ||
@@ -410,13 +437,21 @@ export function decodeRequest(
   if (source === "chat") {
     for (const entry of list(body.messages)) {
       const message = object(entry);
-      for (const key of Object.keys(message))
-        if (
-          !["role", "content", "tool_calls", "tool_call_id", "name", "reasoning_content"].includes(
-            key,
-          )
-        )
-          unsupported(`message.${key}`);
+      const keys = ["role", "content", "tool_calls", "tool_call_id", "name", "reasoning_content"];
+      if (message.role === "assistant") keys.push("refusal", "annotations");
+      onlyKeys(message, keys, "message");
+      if (
+        message.annotations !== undefined &&
+        (!Array.isArray(message.annotations) ||
+          message.annotations.some((raw) => {
+            const annotation = optionalObject(raw);
+            return !isUrlCitation({
+              ...optionalObject(annotation.url_citation),
+              type: annotation.type,
+            });
+          }))
+      )
+        unsupported("message.annotations");
       if (message.name && message.role !== "tool") unsupported("message.name");
       const parts: Part[] = [];
       const reasoningRaw = message.reasoning_content;
@@ -434,7 +469,12 @@ export function decodeRequest(
           ...toolResultContent(message.content ?? ""),
         });
       } else {
-        parts.push(...openaiParts(message.content));
+        parts.push(...openaiMessageParts(message.content, message.role));
+        const refusal = message.refusal;
+        if (refusal !== undefined && refusal !== null) {
+          if (typeof refusal !== "string") unsupported("message.refusal");
+          else if (refusal) parts.push({ type: "refusal", text: refusal });
+        }
       }
       if (message.tool_calls)
         for (const raw of list(message.tool_calls)) {
@@ -466,7 +506,9 @@ export function decodeRequest(
               ? ["type", "id", "call_id", "output", "status"]
               : item.type === "reasoning"
                 ? ["type", "id", "summary", "content", "status"]
-                : ["type", "id", "role", "content", "status"],
+                : item.role === "assistant"
+                  ? ["type", "id", "role", "content", "status", "phase"]
+                  : ["type", "id", "role", "content", "status"],
           "input",
         );
         if (item.type === "function_call")
@@ -513,13 +555,21 @@ export function decodeRequest(
           if (texts.length > 0) {
             add("assistant", [{ type: "reasoning", text: texts.join("") }], "assistant");
           }
-        } else if (!item.type || item.type === "message")
+        } else if (!item.type || item.type === "message") {
+          const phase = item.phase;
+          if (
+            phase !== undefined &&
+            phase !== null &&
+            phase !== "commentary" &&
+            phase !== "final_answer"
+          )
+            unsupported("input.phase");
           add(
             item.role,
-            openaiParts(item.content),
+            openaiMessageParts(item.content, item.role),
             item.role === "assistant" ? "assistant" : undefined,
           );
-        else unsupported(`input type ${text(item.type)}`);
+        } else unsupported(`input type ${text(item.type)}`);
       }
   } else if (source === "messages") {
     if (body.system) add("system", anthropicParts(body.system));
@@ -695,73 +745,8 @@ export function decodeRequest(
       if (names.length === 1) result.toolChoice = { name: String(names[0]) };
     }
   }
-  const rawFormat =
-    source === "responses"
-      ? optionalObject(body.text).format
-      : source === "messages"
-        ? optionalObject(body.output_config).format
-        : body.response_format;
-  if (
-    rawFormat !== undefined &&
-    rawFormat !== null &&
-    (typeof rawFormat !== "object" || Array.isArray(rawFormat))
-  ) {
-    unsupported("response_format");
-  }
-  const format = optionalObject(rawFormat);
-  onlyKeys(
-    format,
-    source === "chat"
-      ? ["type", "json_schema"]
-      : ["type", "name", "description", "schema", "strict"],
-    "format",
-  );
-  if (format.type === "json_schema") {
-    if (
-      source === "chat" &&
-      (!format.json_schema ||
-        typeof format.json_schema !== "object" ||
-        Array.isArray(format.json_schema))
-    )
-      unsupported("format.json_schema");
-    const details = source === "chat" ? optionalObject(format.json_schema) : format;
-    if (source === "chat")
-      onlyKeys(details, ["name", "description", "schema", "strict"], "format.json_schema");
-    const { schema, name, description, strict } = details;
-    if (!schema || typeof schema !== "object" || Array.isArray(schema))
-      unsupported("format.schema");
-    if (name !== null && name !== undefined && (typeof name !== "string" || !name))
-      unsupported("format.name");
-    if (description !== null && description !== undefined && typeof description !== "string")
-      unsupported("format.description");
-    if (strict !== null && strict !== undefined && typeof strict !== "boolean")
-      unsupported("format.strict");
-    result.outputFormat = {
-      type: "json_schema",
-      schema: schema as Record<string, unknown>,
-      ...(typeof name === "string" ? { name } : {}),
-      ...(typeof description === "string" ? { description } : {}),
-      ...(typeof strict === "boolean" ? { strict } : {}),
-    };
-  } else if (Object.keys(format).length > 0) {
-    onlyKeys(format, ["type"], "format");
-    if (format.type === "json_object") result.outputFormat = { type: "json_object" };
-    else if (format.type !== "text") unsupported("response_format");
-  }
-  const geminiMime = config.responseMimeType ?? config.response_mime_type;
-  const geminiJsonSchema = config.responseJsonSchema ?? config.response_json_schema;
-  const geminiSchema = config.responseSchema ?? config.response_schema;
-  if (geminiMime !== undefined && geminiMime !== null) {
-    if (geminiMime === "application/json") {
-      result.outputFormat = { type: "json_object" };
-    } else if (geminiMime !== "text/plain") {
-      unsupported("generationConfig.responseMimeType");
-    }
-  }
-  const rawGeminiSchema = geminiJsonSchema ?? geminiSchema;
-  if (rawGeminiSchema !== undefined && rawGeminiSchema !== null) {
-    result.outputFormat = { type: "json_schema", schema: object(rawGeminiSchema) };
-  }
+  const outputFormat = decodeOutputFormat(body, source, config, unsupported, onlyKeys);
+  if (outputFormat) result.outputFormat = outputFormat;
   if (dropped) result.droppedFields = [...dropped];
   return result;
 }

@@ -145,9 +145,11 @@ async function withRecordedProvider(
       account_id: supplier.id,
       name: profile,
       kind: profile,
+      provider_plugin_id: plugin.id,
       base_url: upstream.url.origin,
       api_key: "fixture-provider-key",
     });
+    expect(channel.provider_plugin_id).toBe(plugin.id);
     const publicModel =
       scenario === "complete" ? fixture.request.model : fixture.request.model + "-" + scenario;
     await put("models", {

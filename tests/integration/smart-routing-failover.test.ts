@@ -98,47 +98,64 @@ test.each([1, 2, 4])(
   },
 );
 
-test("media SSE previously exposed success on incomplete or unmetered streams", async () => {
-  const up = fakeUpstream("media-terminal");
+const speechDelta = 'data: {"type":"speech.audio.delta","audio":"YWJj"}\n\n';
+const speechUsage = 'data: {"usage":{"prompt_tokens":10,"completion_tokens":5}}\n\n';
+const speechDone = "data: [DONE]\n\n";
+const speechAudioDone = 'event: speech.audio.done\ndata: {"type":"speech.audio.done"}\n\n';
+
+test.each([
+  [
+    "with metered speech.audio.done settles once",
+    speechUsage + speechAudioDone,
+    { terminal: speechAudioDone },
+  ],
+  ["with metered [DONE] settles once", speechUsage + speechDone, { terminal: speechDone }],
+  ["without usage fails without charging", speechDone, { error: "invalid_upstream_usage" }],
+  [
+    "with only a segment terminal fails without charging",
+    speechUsage + 'data: {"type":"speech.segment.done"}\n\n',
+    { error: "stream_interrupted" },
+  ],
+  [
+    "with an empty error event before [DONE] fails without charging",
+    speechUsage + "event: error\n\n" + speechDone,
+    { error: "upstream_stream_error" },
+  ],
+  [
+    "with an error event carrying [DONE] fails without charging",
+    speechUsage + "event: error\n" + speechDone,
+    { error: "upstream_stream_error" },
+  ],
+] as const)("speech SSE %s", async (_scenario, framesAfterDelta, expected) => {
+  const up = fakeUpstream("media-terminal", { streamFrames: speechDelta + framesAfterDelta });
   const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
   try {
     await runtime.start();
     const { speech, charges, holdsByState, resolveUnknownHolds } = await setup(runtime, [up], {
       operation: "speech",
     });
-    const delta = 'data: {"type":"speech.audio.delta","audio":"YWJj"}\n\n';
-    const usage = 'data: {"usage":{"prompt_tokens":10,"completion_tokens":5}}\n\n';
-    up.set({
-      streamFrames:
-        delta + usage + 'event: speech.audio.done\ndata: {"type":"speech.audio.done"}\n\n',
-    });
-    const complete = await speech();
-    expect(complete.status).toBe(200);
-    const completedWire = await complete.text();
-    expect(completedWire).toContain("event: speech.audio.done");
-    expect(completedWire).not.toContain("event: error");
-    up.set({ streamFrames: delta + usage + "data: [DONE]\n\n" });
-    const done = await speech();
-    expect((await done.text()).trimEnd()).toEndWith("data: [DONE]");
-    for (const [frames, code] of [
-      [delta + "data: [DONE]\n\n", "invalid_upstream_usage"],
-      [delta + usage + 'data: {"type":"speech.segment.done"}\n\n', "stream_interrupted"],
-      [delta + usage + "event: error\n\ndata: [DONE]\n\n", "upstream_stream_error"],
-      [delta + usage + "event: error\ndata: [DONE]\n\n", "upstream_stream_error"],
-    ] as const) {
-      up.set({ streamFrames: frames });
+    try {
       const response = await speech();
-      expect(response.status).toBe(200);
       const wire = await response.text();
+      expect(response.status, wire).toBe(200);
+      expect(up.calls()).toBe(1);
       expect(wire).toContain("speech.audio.delta");
-      expect(wire).toContain("event: error");
-      expect(wire).toContain(code);
-      expect(wire).not.toContain("[DONE]");
+      if ("error" in expected) {
+        expect(wire).toContain("event: error");
+        expect(wire).toContain(expected.error);
+        expect(wire).not.toContain("[DONE]");
+        expect(wire).not.toContain("event: speech.audio.done");
+        expect(await charges()).toEqual({ n: 0, u: 0, atoms: "0" });
+        expect(await holdsByState()).toEqual({ UNKNOWN: 1 });
+      } else {
+        expect(wire.trimEnd()).toEndWith(expected.terminal.trimEnd());
+        expect(wire).not.toContain("event: error");
+        expect(await charges()).toEqual({ n: 1, u: 1, atoms: "15" });
+        expect(await holdsByState()).toEqual({ SETTLED: 1 });
+      }
+    } finally {
+      await resolveUnknownHolds();
     }
-    expect(await charges()).toEqual({ n: 2, u: 2, atoms: "30" });
-    expect(await holdsByState()).toEqual({ SETTLED: 2, UNKNOWN: 4 });
-    expect(up.calls()).toBe(6);
-    await resolveUnknownHolds();
   } finally {
     await runtime.close();
     await up.server.stop(true);

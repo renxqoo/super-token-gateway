@@ -1,4 +1,4 @@
-import { GatewayError, providerObject } from "@gateway/contracts";
+import { GatewayError, optionalObject, providerObject } from "@gateway/contracts";
 
 export type UrlCitation = {
   type: "url_citation";
@@ -12,21 +12,28 @@ export function citationBytes(citation: UrlCitation): number {
   return Buffer.byteLength(citation.title) + Buffer.byteLength(citation.url) + 64;
 }
 
+export function isUrlCitation(raw: unknown): raw is UrlCitation {
+  const { type, start_index, end_index, title, url } = optionalObject(raw);
+  return (
+    type === "url_citation" &&
+    typeof start_index === "number" &&
+    typeof end_index === "number" &&
+    Number.isSafeInteger(start_index) &&
+    Number.isSafeInteger(end_index) &&
+    start_index >= 0 &&
+    end_index >= start_index &&
+    typeof title === "string" &&
+    typeof url === "string"
+  );
+}
+
 export function readUrlCitation(raw: unknown): UrlCitation {
-  const { type, start_index, end_index, title, url } = providerObject(raw);
-  if (type !== "url_citation")
+  const value = providerObject(raw);
+  if (value.type !== "url_citation")
     throw new GatewayError(502, "conversion_loss", "Unsupported response annotation");
-  if (
-    typeof start_index !== "number" ||
-    typeof end_index !== "number" ||
-    !Number.isSafeInteger(start_index) ||
-    !Number.isSafeInteger(end_index) ||
-    start_index < 0 ||
-    end_index < start_index ||
-    typeof title !== "string" ||
-    typeof url !== "string"
-  )
+  if (!isUrlCitation(value))
     throw new GatewayError(502, "invalid_upstream", "Invalid URL citation");
+  const { type, start_index, end_index, title, url } = value;
   return { type, start_index, end_index, title, url };
 }
 
