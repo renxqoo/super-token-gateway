@@ -360,11 +360,26 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
         allowZero: true,
       },
     );
+    const [existingAccount] = await deps.orm
+      .select({ gatewaySynced: billingAccounts.gatewaySynced })
+      .from(billingAccounts)
+      .where(eq(billingAccounts.id, billingAccountId))
+      .limit(1);
+    const wasSynced = existingAccount?.gatewaySynced === true;
     const billingAccount = await deps.sync.admission.ensureBillingAccountSynced(billingAccountId);
     const currency = resolveBillingAccountCurrency(body.currency, billingAccount.currency);
+    let expectedVersion = body.expected_version;
+    if (!wasSynced && expectedVersion === "0") {
+      const currentWallet = await deps.gateway
+        .getWallet(billingAccount.gatewayBillingAccountId, currency, false)
+        .catch(() => null);
+      if (currentWallet && currentWallet.credit_policy_version !== undefined) {
+        expectedVersion = String(currentWallet.credit_policy_version);
+      }
+    }
     const res = await deps.gateway.configureCreditPolicy(billingAccount.gatewayBillingAccountId, {
       currency,
-      expected_version: body.expected_version,
+      expected_version: expectedVersion,
       credit_limit_atoms: creditLimitAtoms,
       ...(body.policy ? { policy: body.policy } : {}),
     });
@@ -449,6 +464,7 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
       billing_account_id: await gatewayBillingAccountFilter(
         c,
         "api_key_id",
+        "request_id",
         "outcome",
         "from",
         "to",
@@ -456,6 +472,7 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
         "offset",
       ),
       api_key_id: c.req.query("api_key_id"),
+      request_id: c.req.query("request_id"),
       outcome: c.req.query("outcome"),
       from: c.req.query("from"),
       to: c.req.query("to"),
@@ -568,13 +585,14 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
   });
 
   app.get("/finance/holds", async (c) => {
+    const { limit, offset } = parseLimitOffset(c, 50, 200);
     const raw = (await deps.gateway.listHolds({
       state: c.req.query("state"),
       billing_account_id: await gatewayBillingAccountFilter(c, "state", "limit", "offset"),
-      limit: c.req.query("limit"),
-      offset: c.req.query("offset"),
+      limit: String(limit),
+      offset: String(offset),
     })) as { items: Record<string, unknown>[] };
-    return c.json({ ...raw, items: await mapBillingAccounts(raw.items) });
+    return c.json({ ...raw, items: await mapBillingAccounts(raw.items), limit, offset });
   });
 
   app.post("/finance/requests/:requestId/resolve", async (c) => {
@@ -607,6 +625,7 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
   });
 
   app.get("/finance/async-tasks", async (c) => {
+    const { limit, offset } = parseLimitOffset(c, 50, 200);
     const raw = (await deps.gateway.listAsyncTasks({
       billing_account_id: await gatewayBillingAccountFilter(
         c,
@@ -617,10 +636,10 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
       ),
       status: c.req.query("status"),
       refund_eligibility: c.req.query("refund_eligibility"),
-      limit: c.req.query("limit"),
-      offset: c.req.query("offset"),
+      limit: String(limit),
+      offset: String(offset),
     })) as { items: Record<string, unknown>[] };
-    return c.json({ ...raw, items: await mapBillingAccounts(raw.items) });
+    return c.json({ ...raw, items: await mapBillingAccounts(raw.items), limit, offset });
   });
 
   app.put("/finance/reconciliation/budgets/:currency", async (c) => {
@@ -758,13 +777,15 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
     const filter = await gatewayBillingAccountFilter(c, "limit", "offset");
     const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
     if (filter) query.set("billing_account_id", filter);
-    return c.json(
-      await deps.gateway.request(
-        "auditor",
-        "GET",
-        `/internal/v1/console/enterprise-overruns?${query}`,
-      ),
-    );
+    const raw = (await deps.gateway.request(
+      "auditor",
+      "GET",
+      `/internal/v1/console/enterprise-overruns?${query}`,
+    )) as { items?: Record<string, unknown>[]; total?: number; limit?: number; offset?: number };
+    return c.json({
+      ...raw,
+      items: await mapBillingAccounts(raw.items ?? []),
+    });
   });
 
   return app;

@@ -32,6 +32,7 @@ import { createEnterpriseReportingRoutes } from "./routes/enterprise-reporting.t
 import { createEnterpriseAllocationRoutes } from "./routes/enterprise-allocations.ts";
 import { createAdminAuthRoutes, createClientAuthRoutes } from "./routes/auth.ts";
 import { createMarketplaceAndBillingRoutes } from "./routes/marketplace-billing.ts";
+import { createClientParityRoutes } from "./routes/client-parity.ts";
 import { createOrgAndBillingAccountRoutes } from "./routes/orgs.ts";
 import {
   extractPgErrno,
@@ -195,6 +196,7 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
   clientApp.route("/api/v1", createEnterpriseAllocationRoutes(deps));
   clientApp.route("/api/v1", createEnterpriseReportingRoutes(deps));
   clientApp.route("/api/v1", createMarketplaceAndBillingRoutes(deps));
+  clientApp.route("/api/v1", createClientParityRoutes(deps));
 
   const adminApp = new Hono<ConsoleEnv>();
   if (config.adminCorsOrigins.length > 0) {

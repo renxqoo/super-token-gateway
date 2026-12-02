@@ -152,7 +152,9 @@ export function createAdminUserInvitationRoutes(deps: ConsoleDeps) {
       SELECT i.id, i.email, i.display_name, i.kind, i.created_at, i.expires_at, i.used_at, i.revoked_at,
         CASE WHEN i.used_at IS NOT NULL THEN 'ACTIVE' WHEN i.revoked_at IS NOT NULL THEN 'REVOKED'
           WHEN i.expires_at <= clock_timestamp() THEN 'EXPIRED' ELSE 'PENDING' END AS status,
-        CASE WHEN j.sent_at IS NOT NULL THEN 'SENT' WHEN j.ciphertext IS NOT NULL THEN 'PENDING' ELSE 'FAILED' END AS delivery_status
+        CASE WHEN j.sent_at IS NOT NULL THEN 'SENT'
+          WHEN i.revoked_at IS NOT NULL THEN 'CANCELLED'
+          WHEN j.ciphertext IS NOT NULL THEN 'PENDING' ELSE 'FAILED' END AS delivery_status
       FROM public.console_user_invitations i
       LEFT JOIN LATERAL (
         SELECT sent_at, ciphertext FROM public.console_mail_jobs

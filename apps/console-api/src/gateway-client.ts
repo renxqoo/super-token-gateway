@@ -1,4 +1,5 @@
 import { createEnterpriseGatewayClient } from "./enterprise-gateway-client.ts";
+import { createGatewayExtensionsClient } from "./gateway-extensions-client.ts";
 import { GatewayError } from "@gateway/contracts";
 import type { AdaptiveRoutingSetting, Pricing } from "@gateway/kernel";
 import type { GatewayRoleTokens } from "./config.ts";
@@ -32,6 +33,7 @@ type GatewayPriceVersionView = {
 
 export class GatewayClient {
   readonly enterprise = createEnterpriseGatewayClient(this);
+  readonly ext = createGatewayExtensionsClient(this);
   private readonly baseUrl: string;
   private readonly tokens: GatewayRoleTokens;
   private readonly fetchImpl: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;

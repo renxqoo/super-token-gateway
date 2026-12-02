@@ -5,6 +5,8 @@ import {
   routeReleaseSchema,
   routeRollbackSchema,
 } from "@gateway/contracts";
+import { eq } from "drizzle-orm";
+import { billingAccounts } from "../db/schema.ts";
 import { parseJsonBody, parseUuid, type ConsoleDeps, type ConsoleEnv } from "./shared.ts";
 
 export function createAdminRouteReleaseRoutes(deps: ConsoleDeps) {
@@ -20,9 +22,24 @@ export function createAdminRouteReleaseRoutes(deps: ConsoleDeps) {
     c.json(await onboarding.validate(await parseJsonBody(c, modelOnboardingSchema))),
   );
 
-  app.post(onboardingPath + "/preview", async (c) =>
-    c.json(await onboarding.preview(await parseJsonBody(c, modelOnboardingPreviewSchema))),
-  );
+  app.post(onboardingPath + "/preview", async (c) => {
+    const input = await parseJsonBody(c, modelOnboardingPreviewSchema);
+    let mapped = input;
+    if (input.quote.billing_account_id) {
+      const [acct] = await deps.orm
+        .select({ gatewayBillingAccountId: billingAccounts.gatewayBillingAccountId })
+        .from(billingAccounts)
+        .where(eq(billingAccounts.id, input.quote.billing_account_id))
+        .limit(1);
+      if (acct) {
+        mapped = {
+          ...input,
+          quote: { ...input.quote, billing_account_id: acct.gatewayBillingAccountId },
+        };
+      }
+    }
+    return c.json(await onboarding.preview(mapped));
+  });
 
   app.post(onboardingPath, async (c) => {
     const input = await parseJsonBody(c, modelOnboardingSchema);

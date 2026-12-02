@@ -444,6 +444,7 @@ export function sanitizeBillingAccountForClient(row: typeof billingAccounts.$inf
     concurrency: row.concurrency,
     developerKeySpendLimitAtoms: row.developerKeySpendLimitAtoms,
     developerMaxActiveKeys: row.developerMaxActiveKeys,
+    enterpriseManaged: row.enterpriseManaged,
     enabled: row.enabled,
     gatewaySynced: row.gatewaySynced,
     syncStatus: row.syncStatus,

@@ -510,6 +510,38 @@ export const platformCreditDefaults = pgTable("platform_credit_defaults", {
   updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
 });
 
+export const billingAccountPreferences = pgTable("billing_account_preferences", {
+  billingAccountId: uuid("billing_account_id")
+    .primaryKey()
+    .references(() => billingAccounts.id, { onDelete: "cascade" }),
+  defaultProviderSort: text("default_provider_sort")
+    .$type<"default" | "price" | "latency" | "throughput">()
+    .notNull()
+    .default("default"),
+  allowedProviders: text("allowed_providers").array().notNull().default([]),
+  ignoredProviders: text("ignored_providers").array().notNull().default([]),
+  fallbackModels: text("fallback_models").array().notNull().default([]),
+  zdrOnly: boolean("zdr_only").notNull().default(false),
+  playgroundPresets: jsonb("playground_presets")
+    .$type<Record<string, unknown>[]>()
+    .notNull()
+    .default([]),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+});
+
+export const orgBillingProfiles = pgTable("org_billing_profiles", {
+  orgId: uuid("org_id")
+    .primaryKey()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  legalName: text("legal_name").notNull().default(""),
+  taxId: text("tax_id").notNull().default(""),
+  billingEmail: text("billing_email").notNull().default(""),
+  addressLine1: text("address_line1").notNull().default(""),
+  city: text("city").notNull().default(""),
+  country: text("country").notNull().default(""),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+});
+
 export const consoleSchema = {
   users,
   sessions,
@@ -517,6 +549,8 @@ export const consoleSchema = {
   orgMembers,
   orgInvitations,
   billingAccounts,
+  billingAccountPreferences,
+  orgBillingProfiles,
   apiKeyRecords,
   upstreamAccounts,
   channels,

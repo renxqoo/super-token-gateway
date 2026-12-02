@@ -18,6 +18,7 @@ import {
   parseLimitOffset,
   parseUuid,
   requireClientAuth,
+  safeFormatAtoms,
   sanitizeApiKeyForClient,
   toBillingAccountScope,
   type ConsoleDeps,
@@ -401,7 +402,16 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
       .limit(1);
     if (!existing) throw new GatewayError(404, "not_found", "API key not found");
     const spend = await deps.gateway.getApiKeySpend(keyId);
-    return c.json(toBillingAccountScope(spend, billingAccountId));
+    const scoped = toBillingAccountScope(spend, billingAccountId);
+    return c.json({
+      ...scoped,
+      spent_decimal: safeFormatAtoms(spend.spent_atoms),
+      reserved_decimal: safeFormatAtoms(spend.reserved_atoms),
+      spend_limit_decimal:
+        spend.spend_limit_atoms !== null ? safeFormatAtoms(spend.spend_limit_atoms) : null,
+      remaining_decimal:
+        spend.remaining_atoms !== null ? safeFormatAtoms(spend.remaining_atoms) : null,
+    });
   });
 
   app.post("/billing-accounts/:billingAccountId/api-keys/:keyId/reset-spend", async (c) => {

@@ -52,6 +52,7 @@ import {
   parseLimitOffset,
   parseUuid,
   requireClientAuth,
+  safeFormatAtoms,
   toBillingAccountScope,
   type ConsoleDeps,
   type ConsoleEnv,
@@ -295,8 +296,8 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         billingAccount.gatewayBillingAccountId,
         full ? undefined : enterpriseMemberId,
       );
-      return c.json(
-        enrichWalletDecimals({
+      return c.json({
+        ...enrichWalletDecimals({
           ...balance,
           billing_account_id: billingAccountId,
           synced: true,
@@ -304,7 +305,11 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
           reserved_atoms: balance.member_reserved_atoms,
           spent_atoms: balance.member_spent_atoms,
         }),
-      );
+        assignable_decimal: safeFormatAtoms(balance.assignable_atoms),
+        member_available_decimal: safeFormatAtoms(balance.member_available_atoms),
+        member_reserved_decimal: safeFormatAtoms(balance.member_reserved_atoms),
+        member_spent_decimal: safeFormatAtoms(balance.member_spent_atoms),
+      });
     }
     if (!billingAccount.gatewaySynced) {
       return c.json(
@@ -389,6 +394,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
       billing_account_id: billingAccount.gatewayBillingAccountId,
       member_id: canReadEnterpriseFinance(role) ? undefined : (enterpriseMemberId ?? undefined),
       api_key_id: c.req.query("api_key_id"),
+      request_id: c.req.query("request_id"),
       outcome: c.req.query("outcome"),
       from: c.req.query("from"),
       to: c.req.query("to"),
@@ -494,10 +500,12 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
       .from(usageDailyRollups)
       .where(where);
 
+    const customerAtoms = row?.customer_atoms ?? "0";
     return c.json({
       currency: billingAccount.currency,
       request_count: Number(row?.request_count ?? 0),
-      customer_atoms: row?.customer_atoms ?? "0",
+      customer_atoms: customerAtoms,
+      customer_decimal: safeFormatAtoms(customerAtoms),
       input_tokens: Number(row?.input_tokens ?? 0),
       output_tokens: Number(row?.output_tokens ?? 0),
       cached_input_tokens: Number(row?.cached_input_tokens ?? 0),
@@ -534,6 +542,8 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
           customer_atoms: sql<string>`sum(${usageHourlyRollups.customerAtoms})::text`,
           input_tokens: sql<string>`sum(${usageHourlyRollups.inputTokens})::bigint::text`,
           output_tokens: sql<string>`sum(${usageHourlyRollups.outputTokens})::bigint::text`,
+          cached_input_tokens: sql<string>`sum(${usageHourlyRollups.cachedInputTokens})::bigint::text`,
+          reasoning_tokens: sql<string>`sum(${usageHourlyRollups.reasoningTokens})::bigint::text`,
         })
         .from(usageHourlyRollups)
         .where(and(...conds))
@@ -547,8 +557,11 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
           bucket: r.bucket.toISOString(),
           request_count: Number(r.request_count),
           customer_atoms: r.customer_atoms,
+          customer_decimal: safeFormatAtoms(r.customer_atoms),
           input_tokens: Number(r.input_tokens),
           output_tokens: Number(r.output_tokens),
+          cached_input_tokens: Number(r.cached_input_tokens),
+          reasoning_tokens: Number(r.reasoning_tokens),
         })),
       });
     }
@@ -561,6 +574,8 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         customer_atoms: sql<string>`sum(${usageDailyRollups.customerAtoms})::text`,
         input_tokens: sql<string>`sum(${usageDailyRollups.inputTokens})::bigint::text`,
         output_tokens: sql<string>`sum(${usageDailyRollups.outputTokens})::bigint::text`,
+        cached_input_tokens: sql<string>`sum(${usageDailyRollups.cachedInputTokens})::bigint::text`,
+        reasoning_tokens: sql<string>`sum(${usageDailyRollups.reasoningTokens})::bigint::text`,
       })
       .from(usageDailyRollups)
       .where(where)
@@ -574,8 +589,11 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         bucket: r.bucket,
         request_count: Number(r.request_count),
         customer_atoms: r.customer_atoms,
+        customer_decimal: safeFormatAtoms(r.customer_atoms),
         input_tokens: Number(r.input_tokens),
         output_tokens: Number(r.output_tokens),
+        cached_input_tokens: Number(r.cached_input_tokens),
+        reasoning_tokens: Number(r.reasoning_tokens),
       })),
     });
   });
@@ -591,11 +609,13 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         customer_atoms: sql<string>`sum(${usageDailyRollups.customerAtoms})::text`,
         input_tokens: sql<string>`sum(${usageDailyRollups.inputTokens})::bigint::text`,
         output_tokens: sql<string>`sum(${usageDailyRollups.outputTokens})::bigint::text`,
+        cached_input_tokens: sql<string>`sum(${usageDailyRollups.cachedInputTokens})::bigint::text`,
+        reasoning_tokens: sql<string>`sum(${usageDailyRollups.reasoningTokens})::bigint::text`,
       })
       .from(usageDailyRollups)
       .where(where)
       .groupBy(usageDailyRollups.apiKeyId)
-      .orderBy(desc(sql`sum(${usageDailyRollups.customerAtoms})`))
+      .orderBy(desc(sql`sum(${usageDailyRollups.customerAtoms})`), asc(usageDailyRollups.apiKeyId))
       .limit(limit)
       .offset(offset);
     const keyIds = rows.map((r) => r.api_key_id).filter(Boolean);
@@ -622,8 +642,11 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         api_key_id: r.api_key_id || null,
         request_count: Number(r.request_count),
         customer_atoms: r.customer_atoms,
+        customer_decimal: safeFormatAtoms(r.customer_atoms),
         input_tokens: Number(r.input_tokens),
         output_tokens: Number(r.output_tokens),
+        cached_input_tokens: Number(r.cached_input_tokens),
+        reasoning_tokens: Number(r.reasoning_tokens),
         key_name: r.api_key_id ? (keyMap.get(r.api_key_id)?.name ?? null) : null,
         key_prefix: r.api_key_id ? (keyMap.get(r.api_key_id)?.keyPrefix ?? null) : null,
       })),
@@ -644,11 +667,17 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         customer_atoms: sql<string>`sum(${usageDailyRollups.customerAtoms})::text`,
         input_tokens: sql<string>`sum(${usageDailyRollups.inputTokens})::bigint::text`,
         output_tokens: sql<string>`sum(${usageDailyRollups.outputTokens})::bigint::text`,
+        cached_input_tokens: sql<string>`sum(${usageDailyRollups.cachedInputTokens})::bigint::text`,
+        reasoning_tokens: sql<string>`sum(${usageDailyRollups.reasoningTokens})::bigint::text`,
       })
       .from(usageDailyRollups)
       .where(where)
       .groupBy(usageDailyRollups.model, usageDailyRollups.operation)
-      .orderBy(desc(sql`sum(${usageDailyRollups.customerAtoms})`))
+      .orderBy(
+        desc(sql`sum(${usageDailyRollups.customerAtoms})`),
+        asc(usageDailyRollups.model),
+        asc(usageDailyRollups.operation),
+      )
       .limit(limit)
       .offset(offset);
     return c.json({
@@ -658,8 +687,11 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         operation: r.operation,
         request_count: Number(r.request_count),
         customer_atoms: r.customer_atoms,
+        customer_decimal: safeFormatAtoms(r.customer_atoms),
         input_tokens: Number(r.input_tokens),
         output_tokens: Number(r.output_tokens),
+        cached_input_tokens: Number(r.cached_input_tokens),
+        reasoning_tokens: Number(r.reasoning_tokens),
       })),
       limit,
       offset,

@@ -501,6 +501,7 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
               parseUuid(billingAccountId, "billing_account_id"),
             ),
           )
+          .orderBy(desc(pricingOverrides.createdAt))
           .limit(limit)
           .offset(offset)
       : await deps.orm

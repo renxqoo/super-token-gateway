@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { and, asc, desc, eq, getTableColumns, sql } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
 import { syncEnterpriseMember } from "../enterprise-members.ts";
@@ -142,8 +142,14 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
     const { role } = await requireOrgMember(deps.orm, user.id, orgId);
     const [org] = await deps.orm
       .select({
-        ...getTableColumns(organizations),
+        id: organizations.id,
+        slug: organizations.slug,
+        name: organizations.name,
+        kind: organizations.kind,
+        status: organizations.status,
         default_billing_account_id: defaultBillingAccountId,
+        created_at: organizations.createdAt,
+        updated_at: organizations.updatedAt,
       })
       .from(organizations)
       .where(eq(organizations.id, orgId))
@@ -155,7 +161,7 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
   app.patch("/orgs/:orgId", async (c) => {
     const user = c.get("user");
     const orgId = parseUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.orm, user.id, orgId, ["OWNER", "ADMIN"]);
+    const { role } = await requireOrgMember(deps.orm, user.id, orgId, ["OWNER", "ADMIN"]);
     const body = await parseJsonBody(c, updateOrgSchema);
     const [updated] = await deps.orm
       .update(organizations)
@@ -164,7 +170,15 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
         updatedAt: sql`now()`,
       })
       .where(eq(organizations.id, orgId))
-      .returning();
+      .returning({
+        id: organizations.id,
+        slug: organizations.slug,
+        name: organizations.name,
+        kind: organizations.kind,
+        status: organizations.status,
+        created_at: organizations.createdAt,
+        updated_at: organizations.updatedAt,
+      });
     await recordAuditLog(deps.orm, {
       actor: user,
       orgId,
@@ -172,7 +186,7 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
       targetType: "organization",
       targetId: orgId,
     });
-    return c.json(updated);
+    return c.json({ ...updated, role });
   });
 
   app.get("/orgs/:orgId/members", async (c) => {
@@ -359,7 +373,7 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
       "OWNER",
       "ADMIN",
     ]);
-    const mail = requireMail(deps.config);
+    const mail = enterpriseManaged ? requireMail(deps.config) : deps.config.mail;
     const token = generateOpaqueToken("stg_inv_");
     const result = await deps.db.begin(async (tx) => {
       const [invitation] = await tx<
@@ -379,15 +393,17 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
       `;
       if (!invitation) throw new GatewayError(404, "not_found", "Pending invitation not found");
       await cancelInvitationMail(tx, id, "MEMBER_INVITATION");
-      await queueInvitationMail(tx, mail, {
-        kind: "MEMBER_INVITATION",
-        id,
-        email: invitation.email,
-        expiresAt: invitation.expires_at,
-        token,
-        details: inviteDetails(invitation.name, invitation.role),
-        enterpriseId: orgId,
-      });
+      if (mail) {
+        await queueInvitationMail(tx, mail, {
+          kind: "MEMBER_INVITATION",
+          id,
+          email: invitation.email,
+          expiresAt: invitation.expires_at,
+          token,
+          details: inviteDetails(invitation.name, invitation.role),
+          enterpriseId: orgId,
+        });
+      }
       await recordAuditLog(createConsoleDrizzle(tx), {
         actor,
         orgId,
@@ -402,7 +418,7 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
       email: result.email,
       role: result.role,
       expires_at: result.expires_at,
-      delivery_status: "PENDING",
+      ...(mail ? { delivery_status: "PENDING" } : { token }),
     });
   });
 

@@ -225,11 +225,15 @@ export function registerAdminCreditPolicyRoutes({
 
         const syncedAccount = await deps.sync.admission.ensureBillingAccountSynced(target.id);
         let applied: Record<string, unknown> | null = null;
+        let priorLimit = "0";
+        let priorPolicy = "GIFT_FIRST";
         for (let attempt = 0; attempt < 2; attempt++) {
           const w = await deps.gateway.getWallet(
             syncedAccount.gatewayBillingAccountId,
             syncedAccount.currency,
           );
+          priorLimit = String(w.credit_limit_atoms ?? "0");
+          priorPolicy = String(w.policy ?? "GIFT_FIRST");
           try {
             applied = await deps.gateway.configureCreditPolicy(
               syncedAccount.gatewayBillingAccountId,
@@ -249,12 +253,17 @@ export function registerAdminCreditPolicyRoutes({
           }
         }
         updatedCount++;
+        const nextPolicy = String(applied?.policy ?? body.policy ?? priorPolicy);
         items.push({
           billing_account_id: syncedAccount.id,
           org_id: syncedAccount.orgId,
           name: syncedAccount.name,
           currency: syncedAccount.currency,
           ok: true,
+          current_credit_limit_atoms: priorLimit,
+          current_credit_limit_decimal: safeFormatAtoms(priorLimit),
+          current_policy: priorPolicy,
+          next_policy: nextPolicy,
           credit_limit_atoms: String(applied?.credit_limit_atoms ?? creditLimitAtoms),
           credit_limit_decimal: safeFormatAtoms(applied?.credit_limit_atoms ?? creditLimitAtoms),
           debt_atoms: String(applied?.debt_atoms ?? "0"),

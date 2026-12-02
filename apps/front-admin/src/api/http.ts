@@ -138,6 +138,9 @@ export function createHttp({ baseURL, session, adapter }: HttpOptions) {
     async patch<T>(url: string, body: unknown) {
       return toWriteResult(await client.patch<T>(url, body))
     },
+    async delete<T>(url: string) {
+      return toWriteResult(await client.delete<T>(url))
+    },
   }
 }
 

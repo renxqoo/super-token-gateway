@@ -1,0 +1,567 @@
+import { Hono } from "hono";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  ilike,
+  isNull,
+  lte,
+  or,
+  sql,
+  type SQL as DrizzleSQL,
+} from "drizzle-orm";
+import { z } from "zod";
+import { GatewayError } from "@gateway/contracts";
+import { recordAuditLog } from "../auth.ts";
+import {
+  apiKeyRecords,
+  billingAccounts,
+  channels,
+  organizations,
+  orgMembers,
+  usageDailyRollups,
+  usageHourlyRollups,
+  users,
+} from "../db/schema.ts";
+import {
+  parseIsoDatetimeParam,
+  parseJsonBody,
+  parseLimitOffset,
+  parseUuid,
+  safeFormatAtoms,
+  type ConsoleDeps,
+  type ConsoleEnv,
+} from "./shared.ts";
+
+const jsonObjectSchema = z.record(z.string(), z.unknown());
+
+const adminUpdateApiKeySchema = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional(),
+    enabled: z.boolean().optional(),
+  })
+  .strict();
+
+const adminPlaygroundSchema = z
+  .object({
+    protocol: z.enum(["chat", "responses", "messages", "gemini"]).default("chat"),
+    model: z.string().trim().min(1).max(150),
+    api_key: z.string().trim().min(1).max(256),
+    body: z.record(z.string(), z.unknown()),
+  })
+  .strict();
+
+function playgroundEndpoint(
+  gatewayBaseUrl: string,
+  protocol: "chat" | "responses" | "messages" | "gemini",
+  model: string,
+  stream: boolean,
+): { url: string; headers: (apiKey: string) => Record<string, string> } {
+  const base = gatewayBaseUrl.replace(/\/+$/, "");
+  if (protocol === "responses") {
+    return {
+      url: `${base}/v1/responses`,
+      headers: (apiKey) => ({
+        authorization: `Bearer ${apiKey}`,
+        "content-type": "application/json",
+      }),
+    };
+  }
+  if (protocol === "messages") {
+    return {
+      url: `${base}/v1/messages`,
+      headers: (apiKey) => ({
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+      }),
+    };
+  }
+  if (protocol === "gemini") {
+    const action = stream ? "streamGenerateContent" : "generateContent";
+    const qs = stream ? "?alt=sse" : "";
+    return {
+      url: `${base}/v1beta/models/${encodeURIComponent(model)}:${action}${qs}`,
+      headers: (apiKey) => ({
+        "x-goog-api-key": apiKey,
+        "content-type": "application/json",
+      }),
+    };
+  }
+  return {
+    url: `${base}/v1/chat/completions`,
+    headers: (apiKey) => ({
+      authorization: `Bearer ${apiKey}`,
+      "content-type": "application/json",
+    }),
+  };
+}
+
+export function createAdminParityRoutes(deps: ConsoleDeps) {
+  const app = new Hono<ConsoleEnv>();
+
+  app.get("/gateway/health", async (c) => {
+    const [health, channelHealth] = await Promise.all([
+      deps.gateway.getHealth(),
+      deps.gateway.getChannelHealth().catch(() => ({ channels: [] })),
+    ]);
+    return c.json({ ...health, channels: channelHealth.channels });
+  });
+
+  app.get("/pricing-modifiers", async (c) => {
+    return c.json(await deps.gateway.ext.listPricingModifiers());
+  });
+
+  app.put("/pricing-modifiers", async (c) => {
+    const actor = c.get("user");
+    const body = await parseJsonBody(c, jsonObjectSchema);
+    const res = await deps.gateway.ext.upsertPricingModifier(body);
+    await recordAuditLog(deps.orm, {
+      actor,
+      action: "admin.pricing_modifier.upsert",
+      targetType: "pricing_modifier",
+      targetId: String(res.id ?? body.id ?? "modifier"),
+    });
+    return c.json(res);
+  });
+
+  app.get("/fx-rates", async (c) => {
+    return c.json(await deps.gateway.ext.listFxRates());
+  });
+
+  app.post("/fx-rates", async (c) => {
+    const actor = c.get("user");
+    const body = await parseJsonBody(c, jsonObjectSchema);
+    const res = await deps.gateway.ext.upsertFxRate(body);
+    await recordAuditLog(deps.orm, {
+      actor,
+      action: "admin.fx_rate.upsert",
+      targetType: "fx_rate",
+      targetId: `${String(body.base_currency ?? "")}:${String(body.quote_currency ?? "")}`,
+    });
+    return c.json(res);
+  });
+
+  app.post("/pricing/simulate", async (c) => {
+    const body = await parseJsonBody(c, jsonObjectSchema);
+    if (typeof body.billing_account_id === "string") {
+      const [acct] = await deps.orm
+        .select({ gatewayBillingAccountId: billingAccounts.gatewayBillingAccountId })
+        .from(billingAccounts)
+        .where(eq(billingAccounts.id, body.billing_account_id))
+        .limit(1);
+      if (acct) body.billing_account_id = acct.gatewayBillingAccountId;
+    }
+    return c.json(await deps.gateway.ext.simulatePricing(body));
+  });
+
+  app.post("/finance/reconciliation/receipts", async (c) => {
+    const actor = c.get("user");
+    const body = await parseJsonBody(c, jsonObjectSchema);
+    const res = await deps.gateway.ext.submitReconciliationReceipt(body);
+    await recordAuditLog(deps.orm, {
+      actor,
+      action: "admin.finance.reconciliation_receipt.submit",
+      targetType: "reconciliation_receipt",
+      targetId: String(body.attempt_id ?? "unknown"),
+    });
+    return c.json(res);
+  });
+
+  app.post("/finance/reconciliation/receipts/:attemptId/review", async (c) => {
+    const actor = c.get("user");
+    const attemptId = parseUuid(c.req.param("attemptId"), "attemptId");
+    const body = await parseJsonBody(c, jsonObjectSchema);
+    const res = await deps.gateway.ext.reviewReconciliationReceipt(attemptId, body);
+    await recordAuditLog(deps.orm, {
+      actor,
+      action: "admin.finance.reconciliation_receipt.review",
+      targetType: "reconciliation_receipt",
+      targetId: attemptId,
+    });
+    return c.json(res);
+  });
+
+  app.get("/plugin-releases/:releaseId", async (c) => {
+    const releaseId = parseUuid(c.req.param("releaseId"), "releaseId");
+    return c.json(await deps.gateway.ext.getPluginRelease(releaseId));
+  });
+
+  app.post("/plugins/:pluginId/test", async (c) => {
+    const pluginId = parseUuid(c.req.param("pluginId"), "pluginId");
+    const body = await parseJsonBody(c, jsonObjectSchema);
+    return c.json(await deps.gateway.ext.testPlugin(pluginId, body));
+  });
+
+  app.get("/orgs", async (c) => {
+    const { limit, offset } = parseLimitOffset(c, 50, 200);
+    const search = c.req.query("search")?.trim();
+    const kind = c.req.query("kind");
+    const status = c.req.query("status");
+    const conds: DrizzleSQL[] = [];
+    if (search) {
+      conds.push(
+        or(ilike(organizations.name, `%${search}%`), ilike(organizations.slug, `%${search}%`))!,
+      );
+    }
+    if (kind === "PERSONAL" || kind === "ENTERPRISE") {
+      conds.push(eq(organizations.kind, kind));
+    }
+    if (status === "ACTIVE" || status === "SUSPENDED") {
+      conds.push(eq(organizations.status, status));
+    }
+    const rows = await deps.orm
+      .select({
+        id: organizations.id,
+        slug: organizations.slug,
+        name: organizations.name,
+        kind: organizations.kind,
+        status: organizations.status,
+        owner_user_id: organizations.ownerUserId,
+        inference_sync_pending: sql<boolean>`${organizations.inferenceSyncedRevision} < ${organizations.inferenceRevision}`,
+        member_count: sql<number>`(SELECT count(*)::int FROM public.org_members WHERE org_id = ${organizations.id})`,
+        billing_account_count: sql<number>`(SELECT count(*)::int FROM public.billing_accounts WHERE org_id = ${organizations.id})`,
+        enterprise_managed: sql<boolean>`EXISTS (SELECT 1 FROM public.billing_accounts WHERE org_id = ${organizations.id} AND enterprise_managed)`,
+        created_at: organizations.createdAt,
+        updated_at: organizations.updatedAt,
+      })
+      .from(organizations)
+      .where(conds.length > 0 ? and(...conds) : undefined)
+      .orderBy(desc(organizations.createdAt))
+      .limit(limit)
+      .offset(offset);
+    return c.json({ items: rows, limit, offset });
+  });
+
+  app.get("/orgs/:orgId", async (c) => {
+    const orgId = parseUuid(c.req.param("orgId"), "orgId");
+    const [org] = await deps.orm
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, orgId))
+      .limit(1);
+    if (!org) throw new GatewayError(404, "not_found", "Organization not found");
+    const [members, accounts] = await Promise.all([
+      deps.orm
+        .select({
+          user_id: users.id,
+          member_id: orgMembers.scopeId,
+          email: users.email,
+          display_name: users.displayName,
+          role: orgMembers.role,
+          joined_at: orgMembers.createdAt,
+        })
+        .from(orgMembers)
+        .innerJoin(users, eq(users.id, orgMembers.userId))
+        .where(eq(orgMembers.orgId, orgId)),
+      deps.orm
+        .select()
+        .from(billingAccounts)
+        .where(eq(billingAccounts.orgId, orgId))
+        .orderBy(desc(billingAccounts.createdAt)),
+    ]);
+    return c.json({
+      id: org.id,
+      slug: org.slug,
+      name: org.name,
+      kind: org.kind,
+      status: org.status,
+      owner_user_id: org.ownerUserId,
+      inference_sync_pending: org.inferenceSyncedRevision < org.inferenceRevision,
+      created_at: org.createdAt,
+      updated_at: org.updatedAt,
+      members,
+      billing_accounts: accounts,
+    });
+  });
+
+  app.get("/enterprise-openings", async (c) => {
+    const { limit, offset } = parseLimitOffset(c, 50, 200);
+    const items = await deps.db`
+      SELECT p.id, p.name, p.currency, p.email, p.status, p.organization_id,
+             p.billing_account_id, p.created_at, p.completed_at,
+             i.expires_at, i.revoked_at, i.used_at
+      FROM public.pending_enterprise_openings p
+      LEFT JOIN public.console_user_invitations i ON i.id = p.id
+      ORDER BY p.created_at DESC, p.id DESC
+      LIMIT ${limit} OFFSET ${offset}
+    `;
+    return c.json({ items, limit, offset });
+  });
+
+  app.get("/api-keys", async (c) => {
+    const { limit, offset } = parseLimitOffset(c, 50, 200);
+    const billingAccountId = c.req.query("billing_account_id")?.trim();
+    const search = c.req.query("search")?.trim();
+    const conds: DrizzleSQL[] = [isNull(apiKeyRecords.revokedAt)];
+    if (billingAccountId) {
+      conds.push(
+        eq(apiKeyRecords.billingAccountId, parseUuid(billingAccountId, "billing_account_id")),
+      );
+    }
+    if (search) {
+      conds.push(
+        or(
+          ilike(apiKeyRecords.name, `%${search}%`),
+          ilike(apiKeyRecords.keyPrefix, `%${search}%`),
+        )!,
+      );
+    }
+    const rows = await deps.orm
+      .select({
+        id: apiKeyRecords.id,
+        billing_account_id: apiKeyRecords.billingAccountId,
+        billing_account_name: billingAccounts.name,
+        org_id: billingAccounts.orgId,
+        name: apiKeyRecords.name,
+        key_prefix: apiKeyRecords.keyPrefix,
+        role: apiKeyRecords.role,
+        models: apiKeyRecords.models,
+        operations: apiKeyRecords.operations,
+        enabled: apiKeyRecords.enabled,
+        expires_at: apiKeyRecords.expiresAt,
+        spend_limit_atoms: apiKeyRecords.spendLimitAtoms,
+        spend_limit_window: apiKeyRecords.spendLimitWindow,
+        sync_status: apiKeyRecords.syncStatus,
+        created_at: apiKeyRecords.createdAt,
+      })
+      .from(apiKeyRecords)
+      .innerJoin(billingAccounts, eq(billingAccounts.id, apiKeyRecords.billingAccountId))
+      .where(and(...conds))
+      .orderBy(desc(apiKeyRecords.createdAt))
+      .limit(limit)
+      .offset(offset);
+    return c.json({ items: rows, limit, offset });
+  });
+
+  app.patch("/api-keys/:keyId", async (c) => {
+    const actor = c.get("user");
+    const keyId = parseUuid(c.req.param("keyId"), "keyId");
+    const body = await parseJsonBody(c, adminUpdateApiKeySchema);
+    const [existing] = await deps.orm
+      .select()
+      .from(apiKeyRecords)
+      .where(and(eq(apiKeyRecords.id, keyId), isNull(apiKeyRecords.revokedAt)))
+      .limit(1);
+    if (!existing) throw new GatewayError(404, "not_found", "API key not found");
+    const [updated] = await deps.orm
+      .update(apiKeyRecords)
+      .set({
+        ...(body.name !== undefined ? { name: body.name } : {}),
+        ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+        desiredRevision: sql`${apiKeyRecords.desiredRevision} + 1`,
+        syncStatus: "PENDING",
+        updatedAt: sql`now()`,
+      })
+      .where(eq(apiKeyRecords.id, keyId))
+      .returning();
+    if (!updated) throw new GatewayError(404, "not_found", "API key not found");
+    const { record: synced } = await deps.sync.admission.syncApiKey(updated.id);
+    await recordAuditLog(deps.orm, {
+      actor,
+      action: "admin.api_key.update",
+      targetType: "api_key",
+      targetId: keyId,
+      metadata: { enabled: body.enabled, name: body.name },
+    });
+    return c.json({
+      id: synced.id,
+      name: synced.name,
+      enabled: synced.enabled,
+      sync_status: synced.syncStatus,
+    });
+  });
+
+  app.delete("/api-keys/:keyId", async (c) => {
+    const actor = c.get("user");
+    const keyId = parseUuid(c.req.param("keyId"), "keyId");
+    const [existing] = await deps.orm
+      .select()
+      .from(apiKeyRecords)
+      .where(and(eq(apiKeyRecords.id, keyId), isNull(apiKeyRecords.revokedAt)))
+      .limit(1);
+    if (!existing) throw new GatewayError(404, "not_found", "API key not found");
+    await deps.orm
+      .update(apiKeyRecords)
+      .set({
+        enabled: false,
+        revokedAt: sql`now()`,
+        desiredRevision: sql`${apiKeyRecords.desiredRevision} + 1`,
+        syncStatus: "PENDING",
+        updatedAt: sql`now()`,
+      })
+      .where(eq(apiKeyRecords.id, keyId));
+    await deps.sync.admission.syncApiKey(keyId);
+    await recordAuditLog(deps.orm, {
+      actor,
+      action: "admin.api_key.revoke",
+      targetType: "api_key",
+      targetId: keyId,
+    });
+    return c.json({ id: keyId, revoked: true });
+  });
+
+  app.get("/analytics/timeseries", async (c) => {
+    const granularity = c.req.query("granularity") === "hour" ? "hour" : "day";
+    const currency = c.req.query("currency")?.trim().toUpperCase();
+    const billingAccountId = c.req.query("billing_account_id")?.trim();
+    if (granularity === "hour") {
+      const from = parseIsoDatetimeParam(c.req.query("from"), "from");
+      const to = parseIsoDatetimeParam(c.req.query("to"), "to");
+      const conds: DrizzleSQL[] = [];
+      if (currency) conds.push(eq(usageHourlyRollups.currency, currency));
+      if (billingAccountId) {
+        conds.push(
+          eq(
+            usageHourlyRollups.billingAccountId,
+            parseUuid(billingAccountId, "billing_account_id"),
+          ),
+        );
+      }
+      if (from) conds.push(gte(usageHourlyRollups.bucketHour, from));
+      if (to) conds.push(lte(usageHourlyRollups.bucketHour, to));
+      const rows = await deps.orm
+        .select({
+          bucket: usageHourlyRollups.bucketHour,
+          currency: usageHourlyRollups.currency,
+          request_count: sql<string>`sum(${usageHourlyRollups.requestCount})::bigint::text`,
+          customer_atoms: sql<string>`sum(${usageHourlyRollups.customerAtoms})::text`,
+          input_tokens: sql<string>`sum(${usageHourlyRollups.inputTokens})::bigint::text`,
+          output_tokens: sql<string>`sum(${usageHourlyRollups.outputTokens})::bigint::text`,
+          cached_input_tokens: sql<string>`sum(${usageHourlyRollups.cachedInputTokens})::bigint::text`,
+          reasoning_tokens: sql<string>`sum(${usageHourlyRollups.reasoningTokens})::bigint::text`,
+        })
+        .from(usageHourlyRollups)
+        .where(conds.length > 0 ? and(...conds) : undefined)
+        .groupBy(usageHourlyRollups.bucketHour, usageHourlyRollups.currency)
+        .orderBy(asc(usageHourlyRollups.bucketHour))
+        .limit(744);
+      return c.json({
+        granularity,
+        items: rows.map((r) => ({
+          bucket: r.bucket.toISOString(),
+          currency: r.currency,
+          request_count: Number(r.request_count),
+          customer_atoms: r.customer_atoms,
+          customer_decimal: safeFormatAtoms(r.customer_atoms),
+          input_tokens: Number(r.input_tokens),
+          output_tokens: Number(r.output_tokens),
+          cached_input_tokens: Number(r.cached_input_tokens),
+          reasoning_tokens: Number(r.reasoning_tokens),
+        })),
+      });
+    }
+    const from = c.req.query("from")?.trim();
+    const to = c.req.query("to")?.trim();
+    const conds: DrizzleSQL[] = [];
+    if (currency) conds.push(eq(usageDailyRollups.currency, currency));
+    if (billingAccountId) {
+      conds.push(
+        eq(usageDailyRollups.billingAccountId, parseUuid(billingAccountId, "billing_account_id")),
+      );
+    }
+    if (from) conds.push(gte(usageDailyRollups.bucketDay, from));
+    if (to) conds.push(lte(usageDailyRollups.bucketDay, to));
+    const rows = await deps.orm
+      .select({
+        bucket: usageDailyRollups.bucketDay,
+        currency: usageDailyRollups.currency,
+        request_count: sql<string>`sum(${usageDailyRollups.requestCount})::bigint::text`,
+        customer_atoms: sql<string>`sum(${usageDailyRollups.customerAtoms})::text`,
+        input_tokens: sql<string>`sum(${usageDailyRollups.inputTokens})::bigint::text`,
+        output_tokens: sql<string>`sum(${usageDailyRollups.outputTokens})::bigint::text`,
+        cached_input_tokens: sql<string>`sum(${usageDailyRollups.cachedInputTokens})::bigint::text`,
+        reasoning_tokens: sql<string>`sum(${usageDailyRollups.reasoningTokens})::bigint::text`,
+      })
+      .from(usageDailyRollups)
+      .where(conds.length > 0 ? and(...conds) : undefined)
+      .groupBy(usageDailyRollups.bucketDay, usageDailyRollups.currency)
+      .orderBy(asc(usageDailyRollups.bucketDay))
+      .limit(366);
+    return c.json({
+      granularity,
+      items: rows.map((r) => ({
+        bucket: r.bucket,
+        currency: r.currency,
+        request_count: Number(r.request_count),
+        customer_atoms: r.customer_atoms,
+        customer_decimal: safeFormatAtoms(r.customer_atoms),
+        input_tokens: Number(r.input_tokens),
+        output_tokens: Number(r.output_tokens),
+        cached_input_tokens: Number(r.cached_input_tokens),
+        reasoning_tokens: Number(r.reasoning_tokens),
+      })),
+    });
+  });
+
+  app.post("/channels/:id/test", async (c) => {
+    const channelId = parseUuid(c.req.param("id"), "id");
+    const [ch] = await deps.orm.select().from(channels).where(eq(channels.id, channelId)).limit(1);
+    if (!ch) throw new GatewayError(404, "not_found", "Channel not found");
+    const [health, preview] = await Promise.all([
+      deps.gateway.getChannelHealth().catch(() => ({ channels: [] })),
+      deps.gateway
+        .previewProvider({
+          channel_id: ch.id,
+          operation: "chat",
+          upstream_model: "health-check-probe",
+          stream: false,
+          client_body: {
+            model: "health-check-probe",
+            messages: [{ role: "user", content: "ping" }],
+            max_tokens: 16,
+          },
+        })
+        .catch((err) => ({
+          error: err instanceof Error ? err.message : String(err),
+        })),
+    ]);
+    const healthItem =
+      (health.channels as Array<Record<string, unknown>>).find(
+        (item) => item.channel_id === ch.id,
+      ) ?? null;
+    const previewOk = !("error" in preview);
+    return c.json({
+      channel_id: ch.id,
+      channel_name: ch.name,
+      enabled: ch.enabled,
+      sync_status: ch.syncStatus,
+      ok: previewOk && (!healthItem || healthItem.state !== "OPEN"),
+      health: healthItem,
+      preview,
+    });
+  });
+
+  app.post("/playground/completions", async (c) => {
+    const input = await parseJsonBody(c, adminPlaygroundSchema);
+    const stream = input.body.stream === true;
+    const target = playgroundEndpoint(
+      deps.config.gatewayPublicUrl,
+      input.protocol,
+      input.model,
+      stream,
+    );
+    const started = performance.now();
+    const payload =
+      input.protocol === "gemini" ? input.body : { ...input.body, model: input.model };
+    const resp = await fetch(target.url, {
+      method: "POST",
+      headers: target.headers(input.api_key),
+      body: JSON.stringify(payload),
+    });
+    const contentType = resp.headers.get("content-type") ?? "application/json";
+    const headers = new Headers({
+      "content-type": contentType,
+      "x-playground-latency-ms": String(Math.round(performance.now() - started)),
+    });
+    const reqId = resp.headers.get("x-request-id");
+    if (reqId) headers.set("x-request-id", reqId);
+    const routedModel = resp.headers.get("x-gateway-routed-model");
+    if (routedModel) headers.set("x-gateway-routed-model", routedModel);
+    return new Response(resp.body, { status: resp.status, headers });
+  });
+
+  return app;
+}

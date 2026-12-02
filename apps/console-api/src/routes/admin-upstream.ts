@@ -110,7 +110,7 @@ export function registerAdminUpstreamRoutes({
     const items = localItems.map(
       ({ pendingState: _pendingState, expectedState: _expectedState, ...item }) => {
         const gw = gwMap.get(item.id);
-        return gw ? { ...item, state: gw.state, gateway_state: gw.state } : item;
+        return gw ? { ...item, gateway_state: gw.state } : item;
       },
     );
     return c.json({ items, limit, offset, gateway_state_available: gwRes !== null });
