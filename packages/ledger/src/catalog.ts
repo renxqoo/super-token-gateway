@@ -134,6 +134,37 @@ export function createCatalogRepository(db: SQL) {
               "Upstream account in RECONCILE_REQUIRED state requires explicit reconciliation",
             );
           }
+          if (existing.state !== "ACTIVE" && nextState === "ACTIVE") {
+            const roots = await tx.execute<{ currency: string; balance: string }>(sql`
+              SELECT currency, balance_atoms::text AS balance
+              FROM public.supplier_root_balances
+              WHERE account_id = ${id}::uuid
+              ORDER BY currency FOR SHARE
+            `);
+            const cells = await tx.execute<{ currency: string; free: string }>(sql`
+              SELECT currency, (balance_atoms - reserved_atoms)::text AS free
+              FROM public.supplier_cells
+              WHERE account_id = ${id}::uuid
+              ORDER BY currency, cell FOR SHARE
+            `);
+            const free = new Map(roots.map((root) => [root.currency, BigInt(root.balance)]));
+            for (const cell of cells) {
+              const amount = BigInt(cell.free);
+              if (amount < 0n) {
+                throw new DomainError(
+                  "reconcile_required_conflict",
+                  "Supplier funding does not cover its reservations",
+                );
+              }
+              free.set(cell.currency, (free.get(cell.currency) ?? 0n) + amount);
+            }
+            if ([...free.values()].some((amount) => amount < 0n)) {
+              throw new DomainError(
+                "reconcile_required_conflict",
+                "Supplier funding does not cover its reservations",
+              );
+            }
+          }
           const [r] = await tx
             .update(upstreamAccounts)
             .set({

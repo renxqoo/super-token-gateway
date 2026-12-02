@@ -42,7 +42,7 @@ GRANT SELECT ON public.async_tasks TO stg_audit;
 GRANT SELECT ON public.wallets, public.wallet_lots, public.supplier_cells, public.wallet_leases,
   public.supplier_leases, public.billing_holds, public.billing_charges, public.ledger_entries
   TO stg_data, stg_control, stg_worker;
-GRANT SELECT ON public.supplier_root_balances TO stg_control, stg_worker;
+GRANT SELECT ON public.supplier_root_balances TO stg_data, stg_control, stg_worker;
 GRANT SELECT ON public.outbox_events, public.outbox_consumers, public.outbox_consumer_shards TO stg_control, stg_worker;
 GRANT SELECT ON public.plugin_revocations TO stg_data, stg_control;
 GRANT SELECT ON public.gateway_config_nodes, public.config_release_acks TO stg_data, stg_control, stg_worker;
@@ -84,6 +84,9 @@ GRANT UPDATE (state, lot_allocations, wallet_lease_id, supplier_lease_id)
   ON public.billing_holds TO stg_worker;
 GRANT UPDATE (state, revision, updated_at) ON public.upstream_accounts TO stg_data;
 GRANT UPDATE ON public.supplier_root_balances TO stg_control, stg_worker;
+GRANT UPDATE (balance_atoms, revision) ON public.supplier_root_balances TO stg_data;
+GRANT EXECUTE ON FUNCTION public.isolate_underfunded_supplier_accounts(UUID[], TEXT[])
+  TO stg_data, stg_control, stg_worker;
 GRANT UPDATE ON public.billing_charges TO stg_control;
 GRANT UPDATE (funded_atoms, debt_atoms, lot_allocations, outcome) ON public.billing_charges TO stg_worker;
 GRANT INSERT ON public.billing_charges TO stg_data, stg_control;
@@ -146,4 +149,6 @@ GRANT UPDATE (spend_window_start, spent_atoms, monthly_window_start, monthly_spe
 GRANT INSERT ON public.billing_charges TO stg_worker;
 GRANT INSERT (event_id, kind, request_id, billing_account_id, payload) ON public.outbox_events TO stg_worker;
 GRANT USAGE ON SEQUENCE public.outbox_events_seq_seq TO stg_worker;
+GRANT INSERT ON public.inference_request_logs TO stg_data;
+GRANT SELECT ON public.inference_request_logs TO stg_control;
 COMMIT;

@@ -1,6 +1,7 @@
 import { GatewayError } from "@gateway/contracts";
 import type { Operation } from "@gateway/kernel";
 import { fastUuid } from "./proxy-state.ts";
+import { logGatewayErrorMessage } from "./inference-request-log.ts";
 import { parseOrCreateTrace } from "./observability.ts";
 import { suspendPublicRequestIdleTimeout } from "./public-request-socket.ts";
 import type {
@@ -22,11 +23,11 @@ export async function handleInferenceRequest(
   pathOverride?: { model: string; stream: boolean },
   peerAddress?: string | (() => string | undefined),
   handoff?: InferenceFastHandoff,
+  requestStart = performance.now(),
 ): Promise<Response> {
   const state = deps.state;
   const requestId = fastUuid();
   const trace = parseOrCreateTrace(c.req.raw.headers.get("traceparent") ?? undefined);
-  const requestStart = performance.now();
   deps.metrics.requestsTotal++;
   const telemetry = createInferenceTelemetry(deps, operation, requestId, trace, requestStart);
   const resources = createInferenceResources(
@@ -55,7 +56,13 @@ export async function handleInferenceRequest(
   } catch (error) {
     const status = error instanceof GatewayError ? error.status : 500;
     const code = error instanceof GatewayError ? error.code : "internal_error";
-    telemetry.emitAccessLog(status, code);
+    telemetry.emitAccessLog(
+      status,
+      code,
+      error instanceof GatewayError
+        ? logGatewayErrorMessage(error.message)
+        : "Internal gateway error",
+    );
     return errorJson(c, operation, error, requestId, trace);
   } finally {
     const released = resources.finishRequest();

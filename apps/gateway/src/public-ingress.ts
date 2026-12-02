@@ -173,12 +173,20 @@ type Denial = {
   headers?: Record<string, string>;
 };
 
+const denialDetails = new WeakMap<Response, Denial>();
+
+export function getIngressDenial(response: Response): Denial {
+  return denialDetails.get(response)!;
+}
+
 function reject(operation: Operation, denial: Denial): Response {
   const id = crypto.randomUUID();
-  return Response.json(
+  const response = Response.json(
     formatProtocolError(operation, denial.status, denial.code, denial.message, id),
     { status: denial.status, headers: { "x-request-id": id, ...denial.headers } },
   );
+  denialDetails.set(response, denial);
+  return response;
 }
 
 export function createPublicIngress(

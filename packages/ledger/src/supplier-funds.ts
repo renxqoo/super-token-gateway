@@ -1,3 +1,8 @@
+import { coverSupplierCells } from "./supplier-coverage.ts";
+import {
+  lockSupplierOverrunAdjustment,
+  supplierOverrunAdjustmentTotal,
+} from "./supplier-overrun.ts";
 import type { SQL } from "bun";
 import { DomainError } from "@gateway/kernel";
 import type {
@@ -74,9 +79,14 @@ export function createSupplierFunds(db: SQL) {
           FOR NO KEY UPDATE
         `;
         const cells: SupplierCellRow[] = cellsRaw.map((r: Record<string, unknown>) => toCellRow(r));
-        const rootBal = BigInt(String(rootRows[0]!.balance_atoms)) + atoms;
-        const perCell = rootBal / BigInt(CELL_COUNT);
-        const rem = rootBal % BigInt(CELL_COUNT);
+        const funding = coverSupplierCells(
+          cells,
+          BigInt(String(rootRows[0]!.balance_atoms)) + atoms,
+        );
+        const rootBal = funding.rootBalance;
+        const distributable = rootBal > 0n ? rootBal : 0n;
+        const perCell = distributable / BigInt(CELL_COUNT);
+        const rem = distributable % BigInt(CELL_COUNT);
         for (let i = 0; i < cells.length; i++) {
           const share = perCell + (BigInt(i) < rem ? 1n : 0n);
           cells[i]!.balance_atoms += share;
@@ -86,7 +96,7 @@ export function createSupplierFunds(db: SQL) {
         await flushDirtyCells(tx, cells);
         await tx`
           UPDATE public.supplier_root_balances
-          SET balance_atoms = 0, revision = revision + 1
+          SET balance_atoms = ${(rootBal - distributable).toString()}::numeric, revision = revision + 1
           WHERE account_id = ${input.account_id} AND currency = ${input.currency}
         `;
         const [leaseSpend] = await tx<{ spent: string }[]>`
@@ -97,7 +107,8 @@ export function createSupplierFunds(db: SQL) {
             AND state = 'ACTIVE'
         `;
         const deferredSpent = BigInt(leaseSpend?.spent ?? "0");
-        const total = cells.reduce((acc, c) => acc + c.balance_atoms, 0n) - deferredSpent;
+        const total =
+          cells.reduce((acc, c) => acc + c.balance_atoms, rootBal - distributable) - deferredSpent;
         const opId = crypto.randomUUID();
         await insertJournalLines(tx, [
           {
@@ -154,6 +165,7 @@ export function createSupplierFunds(db: SQL) {
       });
 
       return db.begin(async (tx) => {
+        const overrun = await lockSupplierOverrunAdjustment(tx, input);
         const acctRows = await tx<
           { id: string; state: "ACTIVE" | "DISABLED" | "RECONCILE_REQUIRED" }[]
         >`
@@ -194,6 +206,26 @@ export function createSupplierFunds(db: SQL) {
             account_state: rec.account_state,
           };
         }
+        if (overrun) {
+          if (overrun.state === "REVIEWED") {
+            throw new DomainError(
+              "adjustment_conflict",
+              "Supplier overrun has already been reviewed",
+            );
+          }
+          const adjusted = await supplierOverrunAdjustmentTotal(
+            tx,
+            input.account_id,
+            input.currency,
+            overrun.reference,
+          );
+          if (adjusted + delta > BigInt(overrun.supplier_cost_atoms)) {
+            throw new DomainError(
+              "adjustment_conflict",
+              "Supplier adjustment would reduce the net cost below zero",
+            );
+          }
+        }
 
         await tx`
           INSERT INTO public.supplier_root_balances (account_id, currency, balance_atoms)
@@ -225,10 +257,10 @@ export function createSupplierFunds(db: SQL) {
         let bumpedEpoch: number | undefined;
 
         if (delta > 0n) {
-          const totalToDistribute = rootBal + delta;
-          if (totalToDistribute >= 0n) {
-            const perCell = totalToDistribute / BigInt(CELL_COUNT);
-            const rem = totalToDistribute % BigInt(CELL_COUNT);
+          rootBal = coverSupplierCells(cells, rootBal + delta).rootBalance;
+          if (rootBal > 0n) {
+            const perCell = rootBal / BigInt(CELL_COUNT);
+            const rem = rootBal % BigInt(CELL_COUNT);
             for (let i = 0; i < cells.length; i++) {
               const share = perCell + (BigInt(i) < rem ? 1n : 0n);
               cells[i]!.balance_atoms += share;
@@ -236,8 +268,6 @@ export function createSupplierFunds(db: SQL) {
               cells[i]!.dirty = true;
             }
             rootBal = 0n;
-          } else {
-            rootBal = totalToDistribute;
           }
         } else {
           const amount = -delta;
@@ -320,8 +350,8 @@ export function createSupplierFunds(db: SQL) {
           });
 
         if (breached && accountState === "ACTIVE") {
-          bumpedEpoch = await isolateSupplierAccounts(tx, [input.account_id]);
-          accountState = "RECONCILE_REQUIRED";
+          bumpedEpoch = await isolateSupplierAccounts(tx, [input]);
+          if (bumpedEpoch !== undefined) accountState = "RECONCILE_REQUIRED";
         }
 
         const opId = crypto.randomUUID();
@@ -401,7 +431,9 @@ export function createSupplierFunds(db: SQL) {
         `;
         if (!cellsRaw.length) return false;
         const cells: SupplierCellRow[] = cellsRaw.map((r: Record<string, unknown>) => toCellRow(r));
-        let freePool = BigInt(String(rootRows[0]!.balance_atoms));
+        const funding = coverSupplierCells(cells, BigInt(String(rootRows[0]!.balance_atoms)));
+        if (!funding.covered) return false;
+        let freePool = funding.rootBalance;
         for (const c of cells) {
           const free = c.balance_atoms - c.reserved_atoms;
           if (free > 0n) {
@@ -410,7 +442,7 @@ export function createSupplierFunds(db: SQL) {
             c.dirty = true;
           }
         }
-        if (freePool <= 0n) return false;
+        if (freePool === 0n && !cells.some((cell) => cell.dirty)) return false;
         const perCell = freePool / BigInt(cells.length);
         const rem = freePool % BigInt(cells.length);
         for (let i = 0; i < cells.length; i++) {

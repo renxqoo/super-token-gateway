@@ -1,3 +1,7 @@
+import {
+  describeKnownInferenceError,
+  publicAdaptiveThinkingMessage,
+} from "../inference-request-log.ts";
 import { isConversationalOperation } from "@gateway/plugin-engine";
 import { GatewayError } from "@gateway/contracts";
 import { describeProviderError, evaluateErrorRules } from "@gateway/plugin-engine";
@@ -320,26 +324,39 @@ export async function dispatchInferenceAttempt(
     (upstreamStatus < 400 || upstreamStatus === 408 || upstreamStatus >= 500);
   if (videoMayHaveStarted) resources.setVideoAdmissionRetained(true);
   const upstreamHeaders = fastResult.fast ? fastResult.headers : fastResult.response.headers;
-  const diagnostics = deps.traceQueue ? prepared.mergedOverrides.error_diagnostics : undefined;
-  const describeFailure = diagnostics?.summaries
-    ? (body?: unknown) => {
-        try {
-          return describeProviderError(
-            diagnostics,
-            diagnostics.code_header
-              ? getHeaderValue(upstreamHeaders, diagnostics.code_header.toLowerCase())
-              : null,
-            body,
-          );
-        } catch {
-          deps.metrics.traceCaptureFailures++;
-          return undefined;
+  const logDiagnostics = deps.recordInferenceRequest !== undefined;
+  const diagnostics =
+    deps.traceQueue || logDiagnostics ? prepared.mergedOverrides.error_diagnostics : undefined;
+  const describeFailure =
+    diagnostics?.summaries || logDiagnostics
+      ? (body?: unknown) => {
+          try {
+            return (
+              describeProviderError(
+                diagnostics,
+                diagnostics?.code_header
+                  ? getHeaderValue(upstreamHeaders, diagnostics.code_header.toLowerCase())
+                  : null,
+                body,
+              ) ??
+              (logDiagnostics
+                ? describeKnownInferenceError(body, cand.route.upstream_model)
+                : undefined)
+            );
+          } catch {
+            deps.metrics.traceCaptureFailures++;
+            return undefined;
+          }
         }
-      }
-    : undefined;
-  const diagnosticBodyLimit = deps.config.traceExport?.errorBodyMaxBytes ?? 8192;
+      : undefined;
+  const diagnosticBodyLimit = logDiagnostics
+    ? Math.max(
+        Math.min(deps.config.maxBodyBytes, 8192),
+        deps.config.traceExport?.errorBodyMaxBytes ?? 0,
+      )
+    : (deps.config.traceExport?.errorBodyMaxBytes ?? 8192);
   const describeEventFailure =
-    describeFailure && diagnostics?.code_path
+    describeFailure && (diagnostics?.code_path || logDiagnostics)
       ? (data: string) => {
           if (data.length > diagnosticBodyLimit || Buffer.byteLength(data) > diagnosticBodyLimit)
             return describeFailure();
@@ -352,7 +369,7 @@ export async function dispatchInferenceAttempt(
       : undefined;
   telemetry.requestTrace?.observeHeaders(upstreamStatus);
   const diagnosticIdHeader = diagnostics?.request_id_header ?? providerIdHeader;
-  if (diagnosticIdHeader && deps.traceQueue) {
+  if (diagnosticIdHeader && (deps.traceQueue || logDiagnostics)) {
     const providerId = getHeaderValue(upstreamHeaders, diagnosticIdHeader.toLowerCase());
     if (
       providerId &&
@@ -386,45 +403,45 @@ export async function dispatchInferenceAttempt(
     const contentType = getHeaderValue(upstreamHeaders, "content-type") ?? "";
     const jsonError = jsonContentType.test(contentType);
     const rules = prepared.mergedOverrides.error_rules;
-    if (
+    const needsEvidence =
       (requireExecutionEvidence || requiresEvidence || videoMayHaveStarted) &&
-      jsonError &&
       rules.some(
         (rule) =>
           rule.execution === "NOT_EXECUTED" && rule.when_http_status?.includes(upstreamStatus),
-      )
-    ) {
-      const maxEvidenceBytes = Math.min(deps.config.maxBodyBytes, 8192);
+      );
+    const needsDiagnostic =
+      !detail &&
+      describeFailure &&
+      diagnosticBodyLimit > 0 &&
+      (diagnostics?.code_path !== undefined || (logDiagnostics && upstreamStatus >= 400));
+    if (jsonError && (needsEvidence || needsDiagnostic)) {
+      const evidenceLimit = Math.min(deps.config.maxBodyBytes, 8192);
+      const bodyLimit = needsEvidence ? evidenceLimit : diagnosticBodyLimit;
       try {
         const signal = attempt.signal();
         const bytes = fastResult.fast
           ? fastResult.body
           : (deps.transport.bufferedBody(fastResult.response) ??
-            (await readBounded(fastResult.response.body, maxEvidenceBytes, signal)));
+            (needsEvidence || logDiagnostics
+              ? await readBounded(
+                  fastResult.response.body,
+                  bodyLimit,
+                  needsEvidence ? signal : AbortSignal.any([signal, AbortSignal.timeout(200)]),
+                )
+              : undefined));
         signal.throwIfAborted();
-        if (bytes?.byteLength && bytes.byteLength <= maxEvidenceBytes) {
+        if (bytes?.byteLength && bytes.byteLength <= bodyLimit) {
           const body = parseProviderJson(utf8FatalDecoder.decode(bytes));
-          confirmedNotExecuted =
-            evaluateErrorRules(upstreamStatus, body, rules)?.execution === "NOT_EXECUTED";
-          detail ??= describeFailure?.(body);
+          if (needsEvidence)
+            confirmedNotExecuted =
+              evaluateErrorRules(upstreamStatus, body, rules)?.execution === "NOT_EXECUTED";
+          if (bytes.byteLength <= diagnosticBodyLimit) detail ??= describeFailure?.(body);
         }
       } catch {
         confirmedNotExecuted = false;
       }
     }
     if (videoMayHaveStarted && confirmedNotExecuted) resources.setVideoAdmissionRetained(false);
-    if (!detail && describeFailure && diagnostics?.code_path && diagnosticBodyLimit > 0) {
-      const bytes = fastResult.fast
-        ? fastResult.body
-        : deps.transport.bufferedBody(fastResult.response);
-      if (bytes?.byteLength && bytes.byteLength <= diagnosticBodyLimit && jsonError) {
-        try {
-          detail = describeFailure(JSON.parse(utf8FatalDecoder.decode(bytes)));
-        } catch {
-          detail = undefined;
-        }
-      }
-    }
     if (pluginSignal.aborted) {
       attempt.dispose();
       void upstreamResp?.body?.cancel(pluginSignal.reason).catch(() => undefined);
@@ -479,6 +496,10 @@ export async function dispatchInferenceAttempt(
     const clientStatus = sanitizeHttpErrorStatus(upstreamStatus, 502);
     const rejected = clientStatus === upstreamStatus;
     const code = rejected ? "upstream_client_error" : "upstream_error";
+    const adaptiveThinkingMessage =
+      operation === "messages" && upstreamStatus === 400
+        ? publicAdaptiveThinkingMessage(detail, cand.route.upstream_model)
+        : undefined;
     telemetry.emitAccessLog(clientStatus, code);
     return c.json(
       formatProtocolError(
@@ -486,7 +507,7 @@ export async function dispatchInferenceAttempt(
         clientStatus,
         code,
         rejected
-          ? `Upstream rejected request with HTTP ${upstreamStatus}`
+          ? (adaptiveThinkingMessage ?? `Upstream rejected request with HTTP ${upstreamStatus}`)
           : `Upstream returned HTTP ${upstreamStatus}`,
         requestId,
       ),

@@ -44,6 +44,15 @@ const multipartPaths = new Set([
   "/v1/audio/translations",
 ]);
 const queryParameters: Record<string, string[]> = {
+  "/internal/v1/request-logs": [
+    "limit",
+    "request_id",
+    "model",
+    "channel",
+    "outcome",
+    "before_started_at",
+    "before_request_id",
+  ],
   "/internal/v1/plugins": ["capability"],
   "/internal/v1/plugins/builtins": ["capability"],
   "/internal/v1/pricing-overrides": ["billing_account_id"],

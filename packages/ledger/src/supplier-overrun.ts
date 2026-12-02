@@ -1,0 +1,148 @@
+import type { SQL } from "bun";
+import { DomainError } from "@gateway/kernel";
+import { parseAtoms } from "./funds.ts";
+import type {
+  AdjustSupplierBalanceInput,
+  ResolveSupplierAttemptInput,
+  ResolveSupplierAttemptResult,
+  SupplierHoldEntry,
+} from "./types.ts";
+
+export type SupplierAttemptAction =
+  | { action: "RELEASE" }
+  | { action: "SETTLE"; supplier_cost_atoms: string }
+  | { action: "CONFIRM_OVERRUN"; supplier_cost_atoms: string };
+
+const adjustmentPrefix = "supplier-overrun:";
+const adjustmentRefPattern =
+  /^([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}):([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})(?::[1-9][0-9]*)?$/;
+
+function supplierOverrunReference(requestId: string, attemptId: string) {
+  return `${adjustmentPrefix}${requestId.toLowerCase()}:${attemptId.toLowerCase()}`;
+}
+
+async function lockSupplierHolds(tx: SQL, requestId: string) {
+  const [hold] = await tx<{ supplier_holds: SupplierHoldEntry[] }[]>`
+    SELECT supplier_holds FROM public.billing_holds
+    WHERE request_id = ${requestId}::uuid FOR NO KEY UPDATE
+  `;
+  return hold?.supplier_holds;
+}
+
+export async function lockSupplierOverrunAdjustment(tx: SQL, input: AdjustSupplierBalanceInput) {
+  if (!input.external_ref.startsWith(adjustmentPrefix)) return undefined;
+  const reference = adjustmentRefPattern.exec(input.external_ref.slice(adjustmentPrefix.length));
+  if (!reference) {
+    throw new DomainError(
+      "adjustment_conflict",
+      "Supplier overrun adjustment requires a request and attempt ID",
+    );
+  }
+  const attempts = await lockSupplierHolds(tx, reference[1]!);
+  const attempt = attempts?.find((entry) => entry.attempt_id === reference[2]);
+  if (
+    !attempt?.overrun ||
+    attempt.state !== "SETTLED" ||
+    attempt.account_id !== input.account_id.toLowerCase() ||
+    attempt.currency !== input.currency
+  ) {
+    throw new DomainError(
+      "adjustment_conflict",
+      "Supplier adjustment does not match the recorded overrun",
+    );
+  }
+  return {
+    ...attempt.overrun,
+    reference: supplierOverrunReference(reference[1]!, attempt.attempt_id),
+  };
+}
+
+export async function supplierOverrunAdjustmentTotal(
+  tx: SQL,
+  accountId: string,
+  currency: string,
+  reference: string,
+) {
+  const [adjustments] = await tx<{ delta: string }[]>`
+    SELECT coalesce(sum(amount_atoms), 0)::text AS delta FROM public.funding_operations
+    WHERE side = 'SUPPLIER' AND kind = 'SUPPLIER_ADJUST'
+      AND entity_id = ${accountId}::uuid AND currency = ${currency}
+      AND (external_ref = ${reference} OR external_ref LIKE ${reference + ":%"})
+  `;
+  return BigInt(adjustments!.delta);
+}
+
+export type SupplierOverrun = {
+  supplier_cost_atoms: string;
+  excess_atoms: string;
+} & (
+  { state: "PENDING" } | ({ state: "REVIEWED"; reviewed_at: string } & SupplierOverrunReviewRecord)
+);
+
+type SupplierOverrunReviewRecord = {
+  confirmed_cost_atoms: string;
+  evidence_ref: string;
+  reason: string;
+  actor: string;
+};
+
+export function settleSupplierAttempt(attempt: SupplierHoldEntry, cost: bigint): SupplierHoldEntry {
+  const excess = cost - BigInt(attempt.held_atoms);
+  return {
+    ...attempt,
+    state: "SETTLED",
+    ...(excess > 0n
+      ? {
+          overrun: {
+            state: "PENDING",
+            supplier_cost_atoms: cost.toString(),
+            excess_atoms: excess.toString(),
+          },
+        }
+      : {}),
+  };
+}
+
+export async function confirmSupplierOverrun(
+  tx: SQL,
+  input: Extract<ResolveSupplierAttemptInput, { action: "CONFIRM_OVERRUN" }>,
+): Promise<ResolveSupplierAttemptResult> {
+  const cost = parseAtoms(input.supplier_cost_atoms);
+  if (cost === null) return { ok: false, code: "invalid_supplier_cost" };
+  const attempts = await lockSupplierHolds(tx, input.request_id);
+  const attempt = attempts?.find((entry) => entry.attempt_id === input.attempt_id.toLowerCase());
+  if (!attempt) return { ok: false, code: "supplier_attempt_not_found" };
+  const overrun = attempt.overrun;
+  if (!overrun || attempt.state !== "SETTLED")
+    return { ok: false, code: "supplier_attempt_conflict" };
+  if (overrun.state === "REVIEWED") {
+    if (
+      overrun.confirmed_cost_atoms === cost.toString() &&
+      overrun.evidence_ref === input.evidence_ref &&
+      overrun.reason === input.reason
+    ) {
+      return { ok: true, replayed: true, state: "SETTLED" };
+    }
+    return { ok: false, code: "supplier_attempt_conflict" };
+  }
+  const delta = BigInt(overrun.supplier_cost_atoms) - cost;
+  const reference = supplierOverrunReference(input.request_id, attempt.attempt_id);
+  if (
+    (await supplierOverrunAdjustmentTotal(tx, attempt.account_id, attempt.currency, reference)) !==
+    delta
+  ) {
+    return { ok: false, code: "supplier_attempt_conflict" };
+  }
+  attempt.overrun = {
+    ...overrun,
+    state: "REVIEWED",
+    confirmed_cost_atoms: cost.toString(),
+    evidence_ref: input.evidence_ref,
+    reason: input.reason,
+    actor: input.actor,
+    reviewed_at: new Date().toISOString(),
+  };
+  await tx`UPDATE public.billing_holds SET supplier_holds = ${attempts!}::jsonb
+    WHERE request_id = ${input.request_id}::uuid`;
+  return { ok: true, replayed: false, state: "SETTLED" };
+}

@@ -47,6 +47,12 @@
 
 1. 运行 `git status --short`，识别已有修改；
 
+## 本地服务启动
+
+- 本地启动 Gateway 和 Worker 时，统一使用本机 PostgreSQL `127.0.0.1:5432` 的 `stg_local` 数据库。启动前核对仓库根目录 `.env.local` 中的 `DATABASE_URL`，以及已配置的 `INTERNAL_DATABASE_URL` 是否也指向 `stg_local`。
+- 本地管理后台使用连接这套 Gateway 的 Console API，查询生效目录和账务时以 `stg_local` 为准。Console 的账号、会话和目录投影仍通过 `CONSOLE_DATABASE_URL` 使用独立业务库。Console 和 Gateway 在 `public` schema 中有同名表，分别执行各自的迁移。
+- 日常启动使用与 `stg_local` 已应用迁移兼容的 Gateway 版本。在仓库根目录执行 `bun run gateway --mode=all-in-one` 启动 Gateway 和内置 Worker，访问 `http://127.0.0.1:8080/readyz` 确认就绪。隔离测试数据库只用于对应的测试任务。
+
 ## 变更范围与完成标准
 
 - 完成本次授权范围内的实现与验证，不以 TODO 代替应交付工作；不引入已知缺陷。任务外问题或环境阻塞须报告证据、影响和未完成检查，不越界代修，不宣称未执行的检查通过。

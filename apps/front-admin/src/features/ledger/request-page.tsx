@@ -5,6 +5,7 @@ import { type ColumnDef } from '@tanstack/react-table'
 import { financeApi } from '@/api'
 import { type Hold, type SupplierHold } from '@/api/finance'
 import { formatDateTime } from '@/lib/datetime'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
@@ -22,7 +23,11 @@ import {
 import { ChargeDetails } from './charges-page'
 import { ledgerEntryColumns, ledgerEntryId } from './entry-columns'
 import { canResolveAttempt, canResolveRequest } from './resolution'
-import { ResolveAttemptDialog, ResolveRequestDialog } from './resolve-dialogs'
+import {
+  ConfirmSupplierOverrunDialog,
+  ResolveAttemptDialog,
+  ResolveRequestDialog,
+} from './resolve-dialogs'
 
 const route = getRouteApi('/_authenticated/requests/$requestId')
 
@@ -57,8 +62,59 @@ function HoldSection({ hold }: { hold: Hold }) {
       accessorKey: 'state',
       header: '状态',
       cell: ({ row }) => (
-        <StatusBadge domain='hold' value={row.original.state} />
+        <div className='space-y-1'>
+          <StatusBadge domain='hold' value={row.original.state} />
+          {row.original.overrun && (
+            <div>
+              <Badge
+                variant={
+                  row.original.overrun.state === 'PENDING'
+                    ? 'destructive'
+                    : 'outline'
+                }
+              >
+                {row.original.overrun.state === 'PENDING'
+                  ? '超预扣待复核'
+                  : '超预扣已复核'}
+              </Badge>
+            </div>
+          )}
+        </div>
       ),
+    },
+    {
+      id: 'overrun',
+      header: '超预扣',
+      cell: ({ row: { original } }) =>
+        original.overrun ? (
+          <div>
+            <div>
+              入账{' '}
+              <Amount
+                atoms={original.overrun.supplier_cost_atoms}
+                currency={original.currency}
+              />
+            </div>
+            <div>
+              超出{' '}
+              <Amount
+                atoms={original.overrun.excess_atoms}
+                currency={original.currency}
+              />
+            </div>
+            {original.overrun.confirmed_cost_atoms !== undefined && (
+              <div>
+                复核{' '}
+                <Amount
+                  atoms={original.overrun.confirmed_cost_atoms}
+                  currency={original.currency}
+                />
+              </div>
+            )}
+          </div>
+        ) : (
+          '—'
+        ),
     },
     {
       accessorKey: 'provider_request_id',
@@ -73,10 +129,13 @@ function HoldSection({ hold }: { hold: Hold }) {
         <Button
           size='sm'
           variant='outline'
-          disabled={!canResolveAttempt(hold, row.original)}
+          disabled={
+            row.original.overrun?.state !== 'PENDING' &&
+            !canResolveAttempt(hold, row.original)
+          }
           onClick={() => setAttempt(row.original)}
         >
-          处理
+          {row.original.overrun?.state === 'PENDING' ? '复核超额' : '处理'}
         </Button>
       ),
     },
@@ -130,13 +189,21 @@ function HoldSection({ hold }: { hold: Hold }) {
       {resolving && (
         <ResolveRequestDialog hold={hold} onClose={() => setResolving(false)} />
       )}
-      {attempt && (
-        <ResolveAttemptDialog
-          requestId={hold.requestId}
-          attempt={attempt}
-          onClose={() => setAttempt(null)}
-        />
-      )}
+      {attempt &&
+        (attempt.overrun?.state === 'PENDING' ? (
+          <ConfirmSupplierOverrunDialog
+            requestId={hold.requestId}
+            attempt={attempt}
+            overrun={attempt.overrun}
+            onClose={() => setAttempt(null)}
+          />
+        ) : (
+          <ResolveAttemptDialog
+            requestId={hold.requestId}
+            attempt={attempt}
+            onClose={() => setAttempt(null)}
+          />
+        ))}
     </SectionCard>
   )
 }

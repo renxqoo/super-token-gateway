@@ -188,6 +188,33 @@
           "checksum": "8acccb99af6a5c65c7410ff37aa4424868e7993a04562b7718838a5cc05207c9"
         }
       ]
+    },
+    {
+      "version": 2026120201,
+      "files": [
+        {
+          "path": "./migrations/0021_supplier_overrun_reconciliation.sql",
+          "checksum": "f6bc6fd0b6ac48406976303e067c2075a30ee0f58395874d1b0fc0937cb27e4f"
+        }
+      ]
+    },
+    {
+      "version": 2026120202,
+      "files": [
+        {
+          "path": "./migrations/0022_inference_request_logs.sql",
+          "checksum": "fa90ff07241cc058b900664db5be57dc8d426842277a67d793cdc527ad7f510c"
+        }
+      ]
+    },
+    {
+      "version": 2026120203,
+      "files": [
+        {
+          "path": "./migrations/0023_inference_request_log_identity.sql",
+          "checksum": "28a71c47a67dc138ed4e49a1829c812b2eeddb9d891e640364b6e9e7a030489a"
+        }
+      ]
     }
   ]
 }

@@ -3,7 +3,12 @@ import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
 import { DomainError, type Operation, type Pricing, type PricingSpec } from "@gateway/kernel";
-import { createPluginReleaseRepository, getApiKeySpend, resetApiKeySpend } from "@gateway/ledger";
+import {
+  createInferenceRequestLogReader,
+  createPluginReleaseRepository,
+  getApiKeySpend,
+  resetApiKeySpend,
+} from "@gateway/ledger";
 import type {
   AdapterOverrides,
   ChannelKind,
@@ -53,6 +58,20 @@ import {
 import { billingAccountFilter } from "./internal-finance-schemas.ts";
 
 import type { InternalApiDeps } from "./internal-route-types.ts";
+
+const requestLogQuery = z
+  .strictObject({
+    limit: z.coerce.number().int().min(1).max(200).default(50),
+    request_id: z.uuid().optional(),
+    model: z.string().trim().min(1).max(150).optional(),
+    channel: z.string().trim().min(1).max(120).optional(),
+    outcome: z.enum(["success", "failed"]).optional(),
+    before_started_at: z.iso.datetime({ offset: true }).optional(),
+    before_request_id: z.uuid().optional(),
+  })
+  .refine((value) => Boolean(value.before_started_at) === Boolean(value.before_request_id), {
+    message: "Both request-log cursor fields are required",
+  });
 
 export function createInternalApi(deps: InternalApiDeps) {
   const app = new Hono<AdminEnv>();
@@ -264,6 +283,11 @@ export function createInternalApi(deps: InternalApiDeps) {
         : "internal_api_error";
     return c.json({ error: { code, message: err.message } }, status as 400);
   });
+
+  const requestLogs = createInferenceRequestLogReader(deps.db);
+  route("GET", "/internal/v1/request-logs", "auditor", async (c) =>
+    c.json(await requestLogs.list(parseBody(requestLogQuery, c.req.query()))),
+  );
 
   route("GET", "/internal/v1/health", "ops", (c) =>
     c.json({

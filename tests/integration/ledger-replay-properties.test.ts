@@ -10,7 +10,7 @@ const orders = [
   [2, 1, 0],
 ];
 const funding = 1_000_000_000_000_000_000n;
-test("partial refund permutations conserve atoms and exact terminal replays preserve supplier isolation", () =>
+test("partial refund permutations conserve atoms and terminal replays preserve one supplier overrun per request", () =>
   withLedgerDb(async (db) => {
     const f = await seedFixture(db);
     await f.ledger.creditWallet({
@@ -119,15 +119,6 @@ test("partial refund permutations conserve atoms and exact terminal replays pres
     for (const reserve of [2n, 13n, 211n]) {
       for (const diff of [-1n, 0n, 1n]) {
         const actual = reserve + diff;
-        const [current] =
-          await db`SELECT state FROM public.upstream_accounts WHERE id=${f.accountA.id}`;
-        if (current.state === "RECONCILE_REQUIRED")
-          await f.catalog.upsertUpstreamAccount({
-            id: f.accountA.id,
-            name: f.accountA.name,
-            state: "ACTIVE",
-            expected_state: "RECONCILE_REQUIRED",
-          });
         const [start] = await db`SELECT version::text AS n FROM public.config_epoch WHERE id=1`;
         const c = await charge(actual * 2n, reserve);
         const replay = await f.ledger.commitTerminal(c.terminal);
@@ -135,9 +126,14 @@ test("partial refund permutations conserve atoms and exact terminal replays pres
         assert.equal(replay.replayed, true);
         const [r] =
           await db`SELECT a.state,e.version::text AS n,(SELECT count(*)::int FROM public.billing_charges WHERE request_id=${c.request}) AS count FROM public.upstream_accounts a CROSS JOIN public.config_epoch e WHERE a.id=${f.accountA.id} AND e.id=1`;
-        assert.equal(r.state, diff > 0n ? "RECONCILE_REQUIRED" : "ACTIVE");
-        assert.equal(BigInt(r.n) - BigInt(start.n), diff > 0n ? 1n : 0n);
+        assert.equal(r.state, "ACTIVE");
+        assert.equal(r.n, start.n);
         assert.equal(r.count, 1);
+        const cases = await f.ledger.listReconciliationCases(100, 0);
+        assert.equal(
+          cases.filter((item: { request_id: string }) => item.request_id === c.request).length,
+          diff > 0n ? 1 : 0,
+        );
       }
     }
     assert.equal((await f.ledger.auditConservation()).ok, true);

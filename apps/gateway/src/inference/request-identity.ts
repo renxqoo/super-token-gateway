@@ -51,6 +51,7 @@ export function replayResponse(
   const message = inProgress
     ? "Request with this Idempotency-Key is already in progress"
     : `Request already finalized with state ${priorState ?? "UNKNOWN"}`;
+  telemetry.setBillingRequestId(priorId);
   telemetry.emitAccessLog(409, code);
   return c.json(
     formatProtocolError(operation, 409, code, message, priorId),

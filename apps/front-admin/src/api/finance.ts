@@ -198,6 +198,13 @@ export type SupplierHold = {
   cost_version_id?: string
   provider_request_id?: string
   resolution?: unknown
+  overrun?: {
+    state: 'PENDING' | 'REVIEWED'
+    supplier_cost_atoms: string
+    excess_atoms: string
+    confirmed_cost_atoms?: string
+    evidence_ref?: string
+  }
 }
 
 export type Hold = {
@@ -239,7 +246,10 @@ type ResolveRequestInput =
 type ResolveAttemptInput = {
   reason: string
   evidence_ref: string
-} & ({ action: 'RELEASE' } | { action: 'SETTLE'; supplier_cost_atoms: string })
+} & (
+  | { action: 'RELEASE' }
+  | { action: 'SETTLE' | 'CONFIRM_OVERRUN'; supplier_cost_atoms: string }
+)
 
 export type AsyncTask = {
   id: string

@@ -13,3 +13,9 @@ export * from "./engine.ts";
 export * from "./key-spend.ts";
 export * from "./async-tasks.ts";
 export { fastUuid } from "./funds.ts";
+export {
+  createInferenceRequestLogReader,
+  createInferenceRequestLogWriter,
+  type InferenceRequestAttempt,
+  type InferenceRequestLog,
+} from "./inference-request-logs.ts";

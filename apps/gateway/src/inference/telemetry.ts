@@ -1,3 +1,4 @@
+import type { ApiKeyRecord } from "@gateway/ledger";
 import { isConversationalOperation } from "@gateway/plugin-engine";
 import type { Operation, Protocol } from "@gateway/kernel";
 import { fastUuid } from "../proxy-state.ts";
@@ -9,6 +10,7 @@ import type { adaptiveOrdering } from "./adaptive-routing.ts";
 import { createRequestTrace, createTransportTiming } from "../first-text-trace.ts";
 import type { ChannelFailureKind, ChannelFailureStage, TraceAttempt } from "../trace-types.ts";
 
+import { logErrorCode } from "../inference-request-log.ts";
 import type { ProxyDependencies } from "./types.ts";
 
 export function channelFailureKind(code: string): ChannelFailureKind {
@@ -51,7 +53,10 @@ export function channelFailureKind(code: string): ChannelFailureKind {
 }
 
 export class InferenceTelemetry {
+  private logBillingRequestId: string | null = null;
   private logBillingAccountId: string | null = null;
+  private logApiKeyId: string | null = null;
+  private logEnterpriseMemberId: string | null = null;
   private logModel: string | null = null;
   private logStream = false;
   private logChannel: string | null = null;
@@ -97,8 +102,16 @@ export class InferenceTelemetry {
     return this.traceProtocol !== null;
   }
 
-  setBillingAccount(id: string): void {
-    this.logBillingAccountId = id;
+  setBillingRequestId(id: string): void {
+    this.logBillingRequestId = id;
+  }
+
+  setRequestIdentity(
+    key: Pick<ApiKeyRecord, "id" | "billing_account_id" | "enterprise_member_id">,
+  ): void {
+    this.logBillingAccountId = key.billing_account_id;
+    this.logApiKeyId = key.id;
+    this.logEnterpriseMemberId = key.enterprise_member_id ?? null;
   }
 
   setModel(model: string): void {
@@ -138,13 +151,17 @@ export class InferenceTelemetry {
       isStream && isConversationalOperation(this.operation) ? this.operation : null;
     if (
       this.deps.traceQueue ||
+      this.deps.recordInferenceRequest ||
       (this.traceProtocol &&
         (this.deps.config.traceMetrics || this.deps.metrics.isAccessLogEnabled))
     ) {
       this.requestTrace = createRequestTrace(
         this.requestStart,
         this.traceProtocol,
-        this.deps.config.traceExport?.maxAttempts,
+        Math.max(
+          this.deps.config.traceExport?.maxAttempts ?? 0,
+          this.deps.recordInferenceRequest ? 16 : 0,
+        ),
         this.stopWaitingForFirstText,
       );
       if (this.traceProtocol && this.deps.config.traceMetrics) {
@@ -329,7 +346,7 @@ export class InferenceTelemetry {
     startedAt?: number,
   ): void {
     this.deps.metrics.recordChannelFailure(channel, "pre_dispatch", kind);
-    if (!this.deps.traceQueue || !this.requestTrace) return;
+    if ((!this.deps.traceQueue && !this.deps.recordInferenceRequest) || !this.requestTrace) return;
     const at = performance.now();
     this.requestTrace.recordPreDispatchFailure(
       id ?? fastUuid(),
@@ -342,7 +359,11 @@ export class InferenceTelemetry {
     );
   }
 
-  emitAccessLog(status: number, errorCode: string | null): void {
+  emitAccessLog(
+    status: number,
+    errorCode: string | null,
+    errorMessage: string | null = null,
+  ): void {
     if (this.logged) return;
     this.logged = true;
     const ended = performance.now();
@@ -368,7 +389,8 @@ export class InferenceTelemetry {
       !errorCode &&
       !this.requestTrace &&
       !this.waitingForFirstText &&
-      !this.deps.metrics.isAccessLogEnabled
+      !this.deps.metrics.isAccessLogEnabled &&
+      !this.deps.recordInferenceRequest
     ) {
       this.deps.metrics.observeRequestFast(
         this.operation,
@@ -395,7 +417,10 @@ export class InferenceTelemetry {
         const measurement = this.requestTrace.measurement;
         if (this.traceProtocol && this.deps.config.traceMetrics)
           this.deps.metrics.observeStreamPhases(this.operation, status, measurement);
-        if (this.deps.traceQueue && this.logBillingAccountId)
+        if (this.deps.traceQueue && this.logBillingAccountId) {
+          const captured = this.requestTrace.completedAttempts;
+          const traceLimit = this.deps.config.traceExport?.maxAttempts ?? captured.attempts.length;
+          const overflow = Math.max(0, captured.attempts.length - traceLimit);
           this.deps.traceQueue.offer({
             traceId: this.trace.traceId,
             spanId: this.trace.spanId,
@@ -406,22 +431,61 @@ export class InferenceTelemetry {
             operation: this.operation,
             status,
             firstTextTracked: this.traceProtocol !== null,
-            error:
-              errorCode && /^[A-Za-z0-9_.:-]{1,80}$/.test(errorCode)
-                ? errorCode
-                : errorCode
-                  ? "request_failed"
-                  : null,
+            error: logErrorCode(errorCode),
             origin: performance.timeOrigin,
             start: this.requestStart,
             end: ended,
             ...(measurement.enqueued === undefined ? {} : { enqueued: measurement.enqueued }),
             ...(measurement.admission ? { admission: measurement.admission } : {}),
-            ...this.requestTrace.completedAttempts,
+            ...captured,
+            ...(overflow
+              ? {
+                  attempts: [
+                    ...captured.attempts.slice(0, traceLimit - 1),
+                    captured.attempts.at(-1)!,
+                  ],
+                  omittedAttempts: captured.omittedAttempts + overflow,
+                }
+              : {}),
           });
+        }
       }
     } catch {
       this.deps.metrics.traceCaptureFailures++;
+    }
+    const record = this.deps.recordInferenceRequest;
+    if (record) {
+      const attempts = this.requestTrace?.completedAttempts.attempts ?? [];
+      const lastAttempt = attempts.at(-1);
+      const channel = this.logChannel ?? lastAttempt?.channel ?? null;
+      record({
+        request_id: this.requestId,
+        billing_request_id: this.logBillingRequestId,
+        billing_account_id: this.logBillingAccountId,
+        api_key_id: this.logApiKeyId,
+        enterprise_member_id: this.logEnterpriseMemberId,
+        started_at: new Date(performance.timeOrigin + this.requestStart).toISOString(),
+        duration_ms: Math.round(durationMs),
+        operation: this.operation,
+        model: this.logModel,
+        channel,
+        status,
+        error_code: logErrorCode(errorCode),
+        error_message:
+          status >= 400 || errorCode
+            ? (errorMessage ??
+              (lastAttempt?.channel === channel
+                ? (lastAttempt?.providerError?.summary ?? null)
+                : null))
+            : null,
+        attempts: attempts.map((attempt) => ({
+          id: attempt.id,
+          channel: attempt.channel,
+          status: attempt.status ?? null,
+          error_code: logErrorCode(attempt.providerError?.code ?? attempt.error ?? null),
+          error_message: attempt.providerError?.summary ?? null,
+        })),
+      });
     }
     this.finishRoutingAttempt();
     if (!this.deps.metrics.isAccessLogEnabled) {

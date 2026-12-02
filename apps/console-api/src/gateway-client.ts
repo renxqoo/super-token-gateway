@@ -593,6 +593,14 @@ export class GatewayClient {
     );
   }
 
+  listRequestLogs(query: Record<string, string | undefined>) {
+    return this.request<Record<string, unknown>>(
+      "auditor",
+      "GET",
+      `/internal/v1/request-logs${this.queryString(query)}`,
+    );
+  }
+
   listCharges(query: Record<string, string | undefined>) {
     return this.request<Record<string, unknown>>(
       "auditor",

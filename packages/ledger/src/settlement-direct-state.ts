@@ -1,3 +1,4 @@
+import { lockSupplierFunding } from "./supplier-coverage.ts";
 import type { CommitTerminalInput, HoldLotAllocation, SupplierHoldEntry } from "./types.ts";
 import { detachHoldFromLeaseTx } from "./leases.ts";
 import { type KeySpendRow, keySpendColumns, toKeySpendRow } from "./key-spend.ts";
@@ -7,8 +8,8 @@ import {
   type LotRow,
   sortLots,
   cellKey,
-  type SupplierCellRow,
   toCellRow,
+  type SupplierCellRow,
   walletColumns,
   lockLots,
   timestampMs,
@@ -278,8 +279,9 @@ export async function loadDirectSettlementState({
       FOR NO KEY UPDATE
     `;
   }
-  const cellRowsRaw = neededCells.length
-    ? await tx`
+  const cellRowsRaw =
+    !lockAccounts && neededCells.length
+      ? await tx<Record<string, unknown>[]>`
             SELECT c.account_id, c.currency, c.cell, c.balance_atoms::text, c.reserved_atoms::text, c.spent_atoms::text, c.revision::text
             FROM public.supplier_cells c
             JOIN unnest(
@@ -291,12 +293,14 @@ export async function loadDirectSettlementState({
             ORDER BY c.account_id, c.currency, c.cell
             FOR NO KEY UPDATE
           `
-    : [];
-  const cellsByKey = new Map<string, SupplierCellRow>();
-  for (const r of cellRowsRaw) {
-    const c = toCellRow(r);
-    cellsByKey.set(cellKey(c.account_id, c.currency, c.cell), c);
-  }
+      : [];
+  const funding =
+    lockAccounts && neededCells.length
+      ? await lockSupplierFunding(tx, neededCells)
+      : { roots: [], cells: cellRowsRaw.map(toCellRow) };
+  const cellsByKey = new Map<string, SupplierCellRow>(
+    funding.cells.map((cell) => [cellKey(cell.account_id, cell.currency, cell.cell), cell]),
+  );
 
   return {
     holdsByReq,
@@ -307,5 +311,6 @@ export async function loadDirectSettlementState({
     lotsById,
     lotsByWallet,
     cellsByKey,
+    supplierRoots: funding.roots,
   };
 }

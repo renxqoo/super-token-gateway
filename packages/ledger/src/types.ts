@@ -1,3 +1,4 @@
+import type { SupplierAttemptAction, SupplierOverrun } from "./supplier-overrun.ts";
 import type {
   AdaptiveRoutingSetting,
   ModifierKind,
@@ -366,6 +367,7 @@ export type SupplierHoldEntry = {
   currency: string;
   cell: number;
   held_atoms: string;
+  overrun?: SupplierOverrun;
   state: "HELD" | "RELEASED" | "UNKNOWN" | "SETTLED";
   resolution?: {
     action: "RELEASE" | "SETTLE";
@@ -382,7 +384,7 @@ export type ResolveSupplierAttemptInput = {
   evidence_ref: string;
   reason: string;
   actor: string;
-} & ({ action: "RELEASE" } | { action: "SETTLE"; supplier_cost_atoms: string });
+} & SupplierAttemptAction;
 
 export type ResolveSupplierAttemptResult =
   | { ok: true; replayed: boolean; state: "RELEASED" | "SETTLED" }

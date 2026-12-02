@@ -35,6 +35,7 @@ import { Route as AuthenticatedPricingOverridesRouteImport } from './routes/_aut
 import { Route as AuthenticatedPricingTemplatesRouteImport } from './routes/_authenticated/pricing-templates'
 import { Route as AuthenticatedProviderPreviewRouteImport } from './routes/_authenticated/provider-preview'
 import { Route as AuthenticatedReconciliationRouteImport } from './routes/_authenticated/reconciliation'
+import { Route as AuthenticatedRequestLogsRouteImport } from './routes/_authenticated/request-logs'
 import { Route as AuthenticatedRouteReleasesRouteImport } from './routes/_authenticated/route-releases'
 import { Route as AuthenticatedSyncRouteImport } from './routes/_authenticated/sync'
 import { Route as AuthenticatedTransactionsRouteImport } from './routes/_authenticated/transactions'
@@ -190,6 +191,12 @@ const AuthenticatedReconciliationRoute =
     path: '/reconciliation',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedRequestLogsRoute =
+  AuthenticatedRequestLogsRouteImport.update({
+    id: '/request-logs',
+    path: '/request-logs',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedRouteReleasesRoute =
   AuthenticatedRouteReleasesRouteImport.update({
     id: '/route-releases',
@@ -275,6 +282,7 @@ export interface FileRoutesByFullPath {
   '/pricing-templates': typeof AuthenticatedPricingTemplatesRoute
   '/provider-preview': typeof AuthenticatedProviderPreviewRoute
   '/reconciliation': typeof AuthenticatedReconciliationRoute
+  '/request-logs': typeof AuthenticatedRequestLogsRoute
   '/route-releases': typeof AuthenticatedRouteReleasesRoute
   '/sync': typeof AuthenticatedSyncRoute
   '/transactions': typeof AuthenticatedTransactionsRoute
@@ -311,6 +319,7 @@ export interface FileRoutesByTo {
   '/pricing-templates': typeof AuthenticatedPricingTemplatesRoute
   '/provider-preview': typeof AuthenticatedProviderPreviewRoute
   '/reconciliation': typeof AuthenticatedReconciliationRoute
+  '/request-logs': typeof AuthenticatedRequestLogsRoute
   '/route-releases': typeof AuthenticatedRouteReleasesRoute
   '/sync': typeof AuthenticatedSyncRoute
   '/transactions': typeof AuthenticatedTransactionsRoute
@@ -350,6 +359,7 @@ export interface FileRoutesById {
   '/_authenticated/pricing-templates': typeof AuthenticatedPricingTemplatesRoute
   '/_authenticated/provider-preview': typeof AuthenticatedProviderPreviewRoute
   '/_authenticated/reconciliation': typeof AuthenticatedReconciliationRoute
+  '/_authenticated/request-logs': typeof AuthenticatedRequestLogsRoute
   '/_authenticated/route-releases': typeof AuthenticatedRouteReleasesRoute
   '/_authenticated/sync': typeof AuthenticatedSyncRoute
   '/_authenticated/transactions': typeof AuthenticatedTransactionsRoute
@@ -390,6 +400,7 @@ export interface FileRouteTypes {
     | '/pricing-templates'
     | '/provider-preview'
     | '/reconciliation'
+    | '/request-logs'
     | '/route-releases'
     | '/sync'
     | '/transactions'
@@ -426,6 +437,7 @@ export interface FileRouteTypes {
     | '/pricing-templates'
     | '/provider-preview'
     | '/reconciliation'
+    | '/request-logs'
     | '/route-releases'
     | '/sync'
     | '/transactions'
@@ -464,6 +476,7 @@ export interface FileRouteTypes {
     | '/_authenticated/pricing-templates'
     | '/_authenticated/provider-preview'
     | '/_authenticated/reconciliation'
+    | '/_authenticated/request-logs'
     | '/_authenticated/route-releases'
     | '/_authenticated/sync'
     | '/_authenticated/transactions'
@@ -667,6 +680,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedReconciliationRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/request-logs': {
+      id: '/_authenticated/request-logs'
+      path: '/request-logs'
+      fullPath: '/request-logs'
+      preLoaderRoute: typeof AuthenticatedRequestLogsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/route-releases': {
       id: '/_authenticated/route-releases'
       path: '/route-releases'
@@ -763,6 +783,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedPricingTemplatesRoute: typeof AuthenticatedPricingTemplatesRoute
   AuthenticatedProviderPreviewRoute: typeof AuthenticatedProviderPreviewRoute
   AuthenticatedReconciliationRoute: typeof AuthenticatedReconciliationRoute
+  AuthenticatedRequestLogsRoute: typeof AuthenticatedRequestLogsRoute
   AuthenticatedRouteReleasesRoute: typeof AuthenticatedRouteReleasesRoute
   AuthenticatedSyncRoute: typeof AuthenticatedSyncRoute
   AuthenticatedTransactionsRoute: typeof AuthenticatedTransactionsRoute
@@ -801,6 +822,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedPricingTemplatesRoute: AuthenticatedPricingTemplatesRoute,
   AuthenticatedProviderPreviewRoute: AuthenticatedProviderPreviewRoute,
   AuthenticatedReconciliationRoute: AuthenticatedReconciliationRoute,
+  AuthenticatedRequestLogsRoute: AuthenticatedRequestLogsRoute,
   AuthenticatedRouteReleasesRoute: AuthenticatedRouteReleasesRoute,
   AuthenticatedSyncRoute: AuthenticatedSyncRoute,
   AuthenticatedTransactionsRoute: AuthenticatedTransactionsRoute,

@@ -344,6 +344,8 @@ export type WasmProviderConfig = {
 
 通过内部 API 登记 [MiniMax Anthropic 插件](../../plugins/minimax/minimax-anthropic.plugin.json)，并使用插件发布将 MiniMax Messages 渠道绑定到该版本。插件以 `model_profiles` 声明 `MiniMax-M3.1-Flash` 支持的推理档位。通用校验允许省略 `thinking` 或使用 `adaptive`，并在发往上游前以 `422 unsupported_capability` 拒绝显式关闭推理的请求，提示可用的设置。
 
+KIE Anthropic 的 Opus 5.5 在部分带工具和历史的请求中会以 HTTP 400 拒绝 `thinking.type=disabled`。遇到该诊断时，KIE 建议省略 `thinking`，或改用 `thinking.type=adaptive` 并指定 `output_config.effort`。Gateway 识别这条固定的上游错误后，在 Messages 客户端的 `400 upstream_client_error` 中给出修正提示，并在预扣释放后保留请求日志和上游错误。Gateway 保留调用方提交的推理参数。
+
 ---
 
 ## 6. 核心运行流程、解析顺序与故障恢复
@@ -691,7 +693,7 @@ Worker 可启用 `WORKER_RECONCILIATION_CONNECTORS`，其值是按供应商账�
 
 所有推理协议的渠道失败使用同一个请求 ID 关联。尝试 Span 记录渠道、失败阶段、错误分类、上游状态和供应商请求 ID。预派发失败单独记录，后续切换成功时仍保留失败尝试。请求 Span 在结算已确认后记录账单选择的尝试 ID。渠道诊断只观察现有路由和账务决策。
 
-Provider、渠道和路由可配置 `error_diagnostics`，按路由、渠道、Provider 的优先级取整组配置。可以从指定响应头或 JSON 路径取供应商错误码，并通过 `summaries` 精确匹配预置的错误说明。`request_id_header` 可指定用于排障的供应商请求 ID 响应头。只保存允许的错误码、预置说明和经过格式校验的关联 ID。普通 HTTP 错误使用已缓冲的 JSON，最大解析字节数由 `TRACE_ERROR_BODY_BYTES` 控制。正文尚未缓冲时记录 HTTP 状态和可用的响应头，错误采集不增加上游等待。逻辑错误复用已解析的 JSON 或 SSE 事件。
+Provider、渠道和路由可配置 `error_diagnostics`，按路由、渠道、Provider 的优先级取整组配置。可以从指定响应头或 JSON 路径取供应商错误码，并通过 `summaries` 精确匹配预置的错误说明。`request_id_header` 可指定用于排障的供应商请求 ID 响应头。只保存允许的错误码、预置说明和经过格式校验的关联 ID。普通 HTTP 错误使用已缓冲的 JSON，最大解析字节数由 `TRACE_ERROR_BODY_BYTES` 控制。推理请求日志也记录上游诊断，可以在短时限与大小限制内读取尚未缓冲的 JSON 错误正文，仅保留允许的诊断摘要。逻辑错误复用已解析的 JSON 或 SSE 事件。
 
 `gateway_channel_failures_total` 按渠道、阶段和有限的错误分类聚合。渠道标签预算用尽后，新组合计入按阶段和分类聚合的 `gateway_channel_failure_overflow_total`。Trace 优先保留渠道失败和切换，成功请求按配置抽样。保留期、队列和降级策略沿用自有 Trace 数据库配置。看板可通过失败、超时和丢弃指标观察存储拥堵。
 

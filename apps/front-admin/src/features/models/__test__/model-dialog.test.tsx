@@ -1,0 +1,121 @@
+import { adminServer, testSession } from '@/test-utils/admin-server'
+import { pricingTemplate } from '@/test-utils/pricing-template'
+import { renderApp } from '@/test-utils/render-app'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
+import { type CatalogModel } from '@/api/catalog'
+import { useAuthStore } from '@/stores/auth-store'
+
+vi.mock('@/api/client', async () => {
+  const { http } = await import('@/test-utils/admin-server')
+  return { http }
+})
+
+const savedVersion = '10000000-0000-4000-8000-000000000001'
+const newerVersion = '10000000-0000-4000-8000-000000000002'
+const templateName = 'demo-chat · 客户售价'
+const savedRate = {
+  input_tokens: { numerator: '250000000000000000', denominator: '1000' },
+}
+
+const model: CatalogModel = {
+  name: 'demo-chat',
+  displayName: 'Demo Chat',
+  providerBrand: 'Demo',
+  description: '',
+  category: 'chat',
+  contextLength: 8192,
+  maxOutputTokens: 2048,
+  operations: ['chat'],
+  routingStrategy: 'WEIGHTED',
+  adaptiveRouting: null,
+  tags: [],
+  listPriceVersionId: null,
+  listRates: {},
+  currency: 'CNY',
+  isPublic: true,
+  enabled: true,
+  pendingReleaseId: null,
+  desiredRevision: 1,
+  syncedRevision: 1,
+  syncStatus: 'SYNCED',
+  lastSyncError: null,
+  createdAt: '2026-05-06T07:08:09.000Z',
+  updatedAt: '2026-05-06T07:08:09.000Z',
+}
+
+async function openSavedPrice(
+  price: Partial<CatalogModel>,
+  currentVersion = savedVersion
+) {
+  adminServer.on('GET /models', () => ({
+    body: { items: [{ ...model, ...price }] },
+  }))
+  adminServer.on('GET /pricing-templates', () => ({
+    body: {
+      items: [
+        pricingTemplate({
+          id: '20000000-0000-4000-8000-000000000001',
+          name: templateName,
+          side: 'CUSTOMER',
+          currency: 'CNY',
+          currentPriceVersionId: currentVersion,
+          rates: {
+            input_tokens: {
+              numerator: '9000000000000000000',
+              denominator: '1000',
+            },
+          },
+        }),
+      ],
+    },
+  }))
+  const { screen } = await renderApp('/models')
+  await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
+  await userEvent.click(screen.getByRole('menuitem', { name: '编辑' }))
+  return screen.getByRole('region', { name: '当前市场展示价' })
+}
+
+describe('saved market display price', () => {
+  beforeEach(() => {
+    adminServer.reset()
+    useAuthStore.getState().setSession(testSession)
+  })
+
+  it('shows that the display price is unset in keep mode even when a matching model template exists', async () => {
+    const summary = await openSavedPrice({})
+
+    await expect.element(summary.getByText('未设置市场展示价')).toBeVisible()
+  })
+
+  it('shows the saved fee, currency and associated template in keep mode', async () => {
+    const summary = await openSavedPrice({
+      listPriceVersionId: savedVersion,
+      listRates: savedRate,
+    })
+
+    await expect.element(summary.getByText(templateName)).toBeVisible()
+    await expect.element(summary.getByText(savedVersion)).toBeVisible()
+    await expect.element(summary.getByText('0.25 CNY / 1000')).toBeVisible()
+  })
+
+  it('shows the saved version and fee after a newer template version is published', async () => {
+    const summary = await openSavedPrice(
+      { listPriceVersionId: savedVersion, listRates: savedRate },
+      newerVersion
+    )
+
+    await expect.element(summary.getByText(savedVersion)).toBeVisible()
+    await expect.element(summary.getByText('0.25 CNY / 1000')).toBeVisible()
+    await expect
+      .element(summary.getByText(templateName))
+      .not.toBeInTheDocument()
+  })
+
+  it('identifies an existing display price entered manually', async () => {
+    const summary = await openSavedPrice({ listRates: savedRate })
+
+    await expect.element(summary.getByText('手动填写')).toBeVisible()
+    await expect.element(summary.getByText('0.25 CNY / 1000')).toBeVisible()
+  })
+})

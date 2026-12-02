@@ -6,6 +6,7 @@ import { type Conservation, type ReconciliationCase } from '@/api/finance'
 import { formatDateTime } from '@/lib/datetime'
 import { useListState } from '@/hooks/use-list-state'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Amount } from '@/components/display/amount'
@@ -66,7 +67,18 @@ const columns: ColumnDef<ReconciliationCase>[] = [
   {
     accessorKey: 'state',
     header: '状态',
-    cell: ({ row }) => <StatusBadge domain='hold' value={row.original.state} />,
+    cell: ({ row }) => (
+      <div className='space-y-1'>
+        <StatusBadge domain='hold' value={row.original.state} />
+        {row.original.supplier_holds?.some(
+          (attempt) => attempt.overrun?.state === 'PENDING'
+        ) && (
+          <div>
+            <Badge variant='destructive'>超预扣待复核</Badge>
+          </div>
+        )}
+      </div>
+    ),
   },
   {
     accessorKey: 'held_atoms',

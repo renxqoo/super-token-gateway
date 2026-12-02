@@ -1,3 +1,5 @@
+import { lockSupplierFunding, restoreSupplierCoverage } from "./supplier-coverage.ts";
+import { confirmSupplierOverrun, settleSupplierAttempt } from "./supplier-overrun.ts";
 import type { SQL } from "bun";
 import { formatRational, parseRational, type Pricing, type PricingSpec } from "@gateway/kernel";
 import type {
@@ -10,7 +12,12 @@ import type {
   SupplierHoldEntry,
 } from "./types.ts";
 import { hasPricingSpec, rateCardFromPriceVersion } from "./catalog-pricing.ts";
-import { parseAtoms, insertJournalLines, isolateSupplierAccounts } from "./funds.ts";
+import {
+  parseAtoms,
+  insertJournalLines,
+  flushDirtyCells,
+  isolateSupplierAccounts,
+} from "./funds.ts";
 import { notifyHoldRelease, releaseHoldInTx } from "./hold-transitions.ts";
 import { applyDirectSettlements } from "./settlement-direct.ts";
 import type { LeaseManager } from "./lease-manager.ts";
@@ -58,7 +65,7 @@ async function recordResolution(tx: SQL, input: ResolveRequestInput): Promise<vo
 
 export async function resolveSupplierAttemptInTx(
   tx: SQL,
-  input: ResolveSupplierAttemptInput,
+  input: Exclude<ResolveSupplierAttemptInput, { action: "CONFIRM_OVERRUN" }>,
   allowHistoricalHeld = false,
 ): Promise<ResolveSupplierAttemptResult> {
   const cost = input.action === "SETTLE" ? parseAtoms(input.supplier_cost_atoms) : 0n;
@@ -93,17 +100,19 @@ export async function resolveSupplierAttemptInTx(
       WHERE id = ${attempt.account_id}
       FOR NO KEY UPDATE
     `;
-  const [cell] = await tx`
-      UPDATE public.supplier_cells
-      SET reserved_atoms = reserved_atoms - ${attempt.held_atoms}::numeric,
-        balance_atoms = balance_atoms - ${cost.toString()}::numeric,
-        spent_atoms = spent_atoms + ${cost.toString()}::numeric,
-        revision = revision + 1
-      WHERE account_id = ${attempt.account_id} AND currency = ${attempt.currency}
-        AND cell = ${attempt.cell} AND reserved_atoms >= ${attempt.held_atoms}::numeric
-      RETURNING balance_atoms::text
-    `;
-  if (!cell) return { ok: false, code: "supplier_attempt_conflict" };
+  const { roots, cells } = await lockSupplierFunding(tx, [attempt]);
+  const cell = cells.find((row) => row.cell === attempt.cell);
+  const held = BigInt(attempt.held_atoms);
+  if (!cell || cell.reserved_atoms < held) return { ok: false, code: "supplier_attempt_conflict" };
+  cell.reserved_atoms -= held;
+  cell.balance_atoms -= cost;
+  cell.spent_atoms += cost;
+  cell.revision += 1n;
+  cell.dirty = true;
+  const underfundedAccounts =
+    cell.balance_atoms < cell.reserved_atoms ? await restoreSupplierCoverage(tx, roots, cells) : [];
+  await flushDirtyCells(tx, cells);
+  await isolateSupplierAccounts(tx, underfundedAccounts);
   if (cost > 0n) {
     const journal = {
       journal_id: crypto.randomUUID(),
@@ -119,10 +128,7 @@ export async function resolveSupplierAttemptInTx(
       { ...journal, ordinal: 1, account: "upstream:expense", atoms: cost },
     ]);
   }
-  if (cost > BigInt(attempt.held_atoms) || BigInt(String(cell.balance_atoms)) < 0n) {
-    await isolateSupplierAccounts(tx, [attempt.account_id]);
-  }
-  attempt.state = state;
+  Object.assign(attempt, state === "SETTLED" ? settleSupplierAttempt(attempt, cost) : { state });
   attempt.resolution = {
     action: input.action,
     supplier_cost_atoms: cost.toString(),
@@ -146,6 +152,7 @@ export function createReconciliation(
       input: ResolveSupplierAttemptInput,
     ): Promise<ResolveSupplierAttemptResult> {
       return db.begin(async (tx) => {
+        if (input.action === "CONFIRM_OVERRUN") return confirmSupplierOverrun(tx, input);
         await tx`SELECT request_id FROM public.billing_holds
           WHERE request_id=${input.request_id} FOR NO KEY UPDATE`;
         const [pending] = await tx`SELECT 1 FROM public.billing_reconciliation_receipts

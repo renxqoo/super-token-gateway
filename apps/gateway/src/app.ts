@@ -1,7 +1,5 @@
 import { Hono } from "hono";
-import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { SQL } from "bun";
-import type { Operation } from "@gateway/kernel";
 import {
   assertSchemaVersion,
   assertServiceRole,
@@ -9,6 +7,7 @@ import {
   createCatalogRepository,
   createDatabase,
   createGatewayConfigNodeRepository,
+  createInferenceRequestLogWriter,
   createLedgerEngine,
   createLedgerQueries,
   type ConfigSnapshot,
@@ -20,7 +19,6 @@ import {
   WebhookPluginExecutor,
   type WasmRuntimeExecutor,
 } from "@gateway/plugin-engine";
-import { formatProtocolError } from "@gateway/protocol";
 import {
   ClusterCoordinator,
   createTransport,
@@ -32,41 +30,18 @@ import {
 } from "@gateway/runtime";
 import { createWorkerRunner } from "@gateway/worker";
 import type { GatewayConfig } from "./config.ts";
-import { createConsoleAdmissionCheck, requiresConsoleAdmission } from "./console-admission.ts";
-import {
-  handleCancelAsyncTask,
-  handleGetAsyncTask,
-  type AsyncTaskHandlerDeps,
-} from "./async-tasks.ts";
+import { createConsoleAdmissionCheck } from "./console-admission.ts";
+import type { AsyncTaskHandlerDeps } from "./async-tasks.ts";
 import { createInternalApi } from "./internal-api.ts";
 import { GatewayMetrics } from "./observability.ts";
 import { createTraceQueue } from "./trace-queue.ts";
 import { authenticateRequest } from "./inference/auth.ts";
-import { parseGeminiActionPath } from "./inference/http.ts";
-import type { InferenceContext, ProxyDependencies } from "./inference/types.ts";
-import { handleInferenceRequest } from "./proxy.ts";
-import { registerPublicRequestSocket, type PublicRequestSocket } from "./public-request-socket.ts";
+import type { ProxyDependencies } from "./inference/types.ts";
 import { ProxyRuntimeState } from "./proxy-state.ts";
 import { createBodyBufferBudget, createPublicIngress } from "./public-ingress.ts";
 import { createPressureMonitor } from "./resource-pressure.ts";
+import { peerOf, registerPublicInferenceRoutes } from "./public-inference.ts";
 import { SnapshotManager } from "./snapshot.ts";
-
-class FastInferenceContext implements InferenceContext {
-  readonly req = this;
-  constructor(readonly raw: Request) {}
-  query(name: string) {
-    return new URL(this.raw.url).searchParams.get(name) ?? undefined;
-  }
-  json(data: unknown, status?: ContentfulStatusCode, headers?: Record<string, string>) {
-    return new Response(JSON.stringify(data), {
-      status: status ?? 200,
-      headers: {
-        "content-type": "application/json; charset=UTF-8",
-        ...headers,
-      },
-    });
-  }
-}
 
 type GatewayRuntimeOptions = {
   config: GatewayConfig;
@@ -97,6 +72,8 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     (snapshotDb === db ? catalog : createCatalogRepository(db)).getConsoleAdmission,
   );
   const queries = createLedgerQueries(db);
+  const requestLogDb = createDatabase(config.databaseUrl, 1);
+  const requestLogs = createInferenceRequestLogWriter(requestLogDb);
   const nodeId = crypto.randomUUID();
   const metrics = new GatewayMetrics(config.accessLog ?? false);
   const traceQueue = config.traceExport
@@ -381,6 +358,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     getTokenizerExecutor,
     lifecycle,
     metrics,
+    recordInferenceRequest: requestLogs.record,
     state: proxyState,
     ...(traceQueue ? { traceQueue } : {}),
     ...(bodyBufferBudget ? { bodyBufferBudget } : {}),
@@ -483,18 +461,13 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
       ...(pressure?.metrics() ?? []),
       ...(bodyBufferBudget?.metrics() ?? []),
       ...(traceQueue?.metrics() ?? []),
+      ...requestLogs.metrics(),
     ];
     return new Response(`${text.trimEnd()}\n${ingressMetrics.join("\n")}\n`, {
       headers: { "content-type": "text/plain; version=0.0.4; charset=utf-8" },
     });
   }
   publicApp.get("/metrics", (c) => (config.privateMetrics ? c.notFound() : metricsResponse()));
-
-  const peerOf = (c: { env?: unknown }): string | (() => string | undefined) | undefined => {
-    const env = c.env as
-      { peerAddress?: string; getPeerAddress?: () => string | undefined } | undefined;
-    return env?.peerAddress ?? env?.getPeerAddress;
-  };
 
   publicApp.get("/v1/models", async (c) => {
     try {
@@ -541,67 +514,13 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     }
   });
 
-  publicApp.post("/v1/chat/completions", (c) =>
-    handleInferenceRequest(c, proxyDeps, "chat", undefined, peerOf(c)),
+  const fetchPublic = registerPublicInferenceRoutes(
+    publicApp,
+    proxyDeps,
+    asyncTaskDeps,
+    ingress,
+    requestLogs.record,
   );
-  publicApp.post("/v1/responses", (c) =>
-    handleInferenceRequest(c, proxyDeps, "responses", undefined, peerOf(c)),
-  );
-  publicApp.post("/v1/messages", (c) =>
-    handleInferenceRequest(c, proxyDeps, "messages", undefined, peerOf(c)),
-  );
-  publicApp.post("/v1/embeddings", (c) =>
-    handleInferenceRequest(c, proxyDeps, "embeddings", undefined, peerOf(c)),
-  );
-  publicApp.post("/v1/moderations", (c) =>
-    handleInferenceRequest(c, proxyDeps, "moderations", undefined, peerOf(c)),
-  );
-  publicApp.post("/v1/completions", (c) =>
-    handleInferenceRequest(c, proxyDeps, "completions", undefined, peerOf(c)),
-  );
-  publicApp.post("/v1/images/generations", (c) =>
-    handleInferenceRequest(c, proxyDeps, "images", undefined, peerOf(c)),
-  );
-  publicApp.post("/v1/images/edits", (c) =>
-    handleInferenceRequest(c, proxyDeps, "image_edits", undefined, peerOf(c)),
-  );
-  publicApp.post("/v1/audio/speech", (c) =>
-    handleInferenceRequest(c, proxyDeps, "speech", undefined, peerOf(c)),
-  );
-  publicApp.post("/v1/audio/transcriptions", (c) =>
-    handleInferenceRequest(c, proxyDeps, "transcription", undefined, peerOf(c)),
-  );
-  publicApp.post("/v1/audio/translations", (c) =>
-    handleInferenceRequest(c, proxyDeps, "translation", undefined, peerOf(c)),
-  );
-  publicApp.post("/v1/music/generations", (c) =>
-    handleInferenceRequest(c, proxyDeps, "music", undefined, peerOf(c)),
-  );
-  publicApp.post("/v1/videos", (c) =>
-    handleInferenceRequest(c, proxyDeps, "videos", undefined, peerOf(c)),
-  );
-  publicApp.get("/v1/videos/:taskId", (c) =>
-    handleGetAsyncTask(c, asyncTaskDeps, c.req.param("taskId"), peerOf(c)),
-  );
-  publicApp.post("/v1/videos/:taskId/cancel", (c) =>
-    handleCancelAsyncTask(c, asyncTaskDeps, c.req.param("taskId"), peerOf(c)),
-  );
-  publicApp.post("/v1beta/models/:action", async (c) => {
-    const parsed = parseGeminiActionPath(c.req.param("action"));
-    if (!parsed) {
-      return c.json(
-        formatProtocolError(
-          "gemini",
-          400,
-          "invalid_request",
-          "Invalid Gemini action path",
-          crypto.randomUUID(),
-        ),
-        400,
-      );
-    }
-    return handleInferenceRequest(c, proxyDeps, "gemini", parsed, peerOf(c));
-  });
 
   const {
     app: internalApp,
@@ -634,97 +553,6 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
             : {}),
         })
       : null;
-
-  const staticInferenceRoutes = new Map<string, Operation>([
-    ["/v1/chat/completions", "chat"],
-    ["/v1/responses", "responses"],
-    ["/v1/messages", "messages"],
-    ["/v1/embeddings", "embeddings"],
-    ["/v1/moderations", "moderations"],
-    ["/v1/completions", "completions"],
-    ["/v1/images/generations", "images"],
-    ["/v1/images/edits", "image_edits"],
-    ["/v1/audio/speech", "speech"],
-    ["/v1/audio/transcriptions", "transcription"],
-    ["/v1/audio/translations", "translation"],
-    ["/v1/music/generations", "music"],
-    ["/v1/videos", "videos"],
-  ]);
-  function fetchPublic(
-    req: Request,
-    env?: string | { peerAddress?: string; getPeerAddress?: () => string | undefined },
-    socket?: PublicRequestSocket,
-  ): Response | Promise<Response> {
-    const url = req.url;
-    const scheme = url.indexOf("://");
-    const pathStart = scheme === -1 ? 0 : url.indexOf("/", scheme + 3);
-    if (pathStart === -1)
-      return publicApp.fetch(req, typeof env === "string" ? { peerAddress: env } : env);
-    const queryStart = url.indexOf("?", pathStart);
-    const pathname = queryStart === -1 ? url.slice(pathStart) : url.slice(pathStart, queryStart);
-    if (pathname === "/livez" || pathname === "/readyz" || pathname === "/metrics") {
-      return publicApp.fetch(req, typeof env === "string" ? { peerAddress: env } : env);
-    }
-    if (socket) registerPublicRequestSocket(req, socket);
-    const operation = req.method === "POST" ? staticInferenceRoutes.get(pathname) : undefined;
-    const peer = typeof env === "string" ? env : (env?.peerAddress ?? env?.getPeerAddress);
-    const requestPeer = config.ingressIp && typeof peer === "function" ? peer() : peer;
-    if (operation) {
-      const prep = ingress.tryPrepareDeferred(req, operation, requestPeer);
-      if (prep.kind === "deny") return prep.response;
-      if (prep.kind === "allow") {
-        return handleInferenceRequest(
-          new FastInferenceContext(req),
-          proxyDeps,
-          operation,
-          undefined,
-          requestPeer,
-          { declaredSize: prep.declaredSize },
-        );
-      }
-      if (prep.kind === "defer" && !snapshot.isDiverged() && snapshot.isFresh()) {
-        const ctx = new FastInferenceContext(req);
-        try {
-          const snap = snapshot.get();
-          const auth = authenticateRequest(ctx, snap, config, operation, requestPeer, proxyState);
-          if (!requiresConsoleAdmission(auth.billingAccount)) {
-            return handleInferenceRequest(ctx, proxyDeps, operation, undefined, requestPeer, {
-              preAuth: { snap, key: auth.key, billingAccount: auth.billingAccount },
-              declaredSize: prep.declaredSize,
-              deferredIngress: ingress.activateDeferred(prep.ip),
-            });
-          }
-        } catch {
-          void 0;
-        }
-      }
-    }
-    const denial = ingress.admit(
-      req,
-      operation ?? (pathname.startsWith("/v1beta/") ? "gemini" : "chat"),
-      requestPeer,
-    );
-    const dispatch = () =>
-      operation
-        ? handleInferenceRequest(
-            new FastInferenceContext(req),
-            proxyDeps,
-            operation,
-            undefined,
-            requestPeer,
-          )
-        : publicApp.fetch(
-            req,
-            typeof requestPeer === "string"
-              ? { peerAddress: requestPeer }
-              : typeof env === "string"
-                ? { peerAddress: env }
-                : env,
-          );
-    return denial instanceof Promise
-      ? denial.then((response) => response ?? dispatch())
-      : (denial ?? dispatch());
-  }
 
   return {
     db,
@@ -775,6 +603,8 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
       const draining = lifecycle.drain(drainMs);
       await draining;
       await traceQueue?.close();
+      await requestLogs.drain(drainMs);
+      await requestLogDb.close();
       proxyState.close();
       await snapshot.stop();
       await ledger.drain();

@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { financeApi } from '@/api'
 import { type Hold, type SupplierHold } from '@/api/finance'
-import { decimalToAtoms } from '@/lib/money'
+import { atomsToDecimal, decimalToAtoms } from '@/lib/money'
 import { rowsToQuantities, usageRowsSchema } from '@/lib/pricing'
 import {
   amount,
@@ -65,6 +65,12 @@ const attemptSchema = z
     reason: reasonSchema,
   })
   .superRefine(checkCost)
+
+const overrunSchema = z.object({
+  supplier_cost: costSchema,
+  evidence_ref: requiredText('凭证编号', 512),
+  reason: reasonSchema,
+})
 
 const requestActions = [
   { value: 'RELEASE', label: '释放预扣，不收费' },
@@ -196,6 +202,57 @@ type ResolveAttemptDialogProps = {
   requestId: string
   attempt: SupplierHold
   onClose: () => void
+}
+
+export function ConfirmSupplierOverrunDialog({
+  requestId,
+  attempt,
+  overrun,
+  onClose,
+}: ResolveAttemptDialogProps & {
+  overrun: NonNullable<SupplierHold['overrun']>
+}) {
+  const adjustmentRef = `supplier-overrun:${requestId}:${attempt.attempt_id}`
+  return (
+    <FormDialog
+      title='复核供应商超额'
+      description={
+        '按供应商账单填写实际金额。有差额时先登记上游调账，外部参考号使用 ' +
+        adjustmentRef +
+        '。冲正时在参考号末尾加上不同的正整数序号（例如 :1）。'
+      }
+      schema={overrunSchema}
+      defaultValues={{
+        supplier_cost: atomsToDecimal(overrun.supplier_cost_atoms),
+        evidence_ref: '',
+        reason: '',
+      }}
+      submitText='确认复核'
+      successText='供应商超额已复核'
+      refresh={refresh}
+      onSubmit={({ supplier_cost, ...values }) =>
+        financeApi.resolveAttempt(requestId, attempt.attempt_id, {
+          ...values,
+          action: 'CONFIRM_OVERRUN',
+          supplier_cost_atoms: toCostAtoms(supplier_cost),
+        })
+      }
+      onClose={onClose}
+    >
+      {({ control }) => (
+        <>
+          <TextField
+            control={control}
+            name='supplier_cost'
+            label='账单金额'
+            suffix={attempt.currency}
+          />
+          <TextField control={control} name='evidence_ref' label='凭证编号' />
+          <TextareaField control={control} name='reason' label='原因' />
+        </>
+      )}
+    </FormDialog>
+  )
 }
 
 export function ResolveAttemptDialog({

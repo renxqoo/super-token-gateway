@@ -529,6 +529,7 @@ export function createEvidenceReconciliation(
           'result', r.result, 'evidence_ref', r.evidence_ref)) FROM public.billing_reconciliation_receipts r WHERE r.request_id=h.request_id), '[]') AS receipts
         FROM public.billing_holds h LEFT JOIN public.billing_reconciliation_waivers w USING (request_id)
         WHERE (h.state='UNKNOWN' OR (h.state IN ('SETTLED','RELEASED') AND h.supplier_holds @> '[{"state":"UNKNOWN"}]')
+          OR h.supplier_holds @> '[{"overrun":{"state":"PENDING"}}]'::jsonb
           OR EXISTS (SELECT 1 FROM public.billing_reconciliation_receipts r WHERE r.request_id=h.request_id AND r.state='REVIEW'))
           AND (h.created_at <= now()-${days} * interval '1 day')
         ORDER BY h.created_at, h.request_id LIMIT ${limit}`;

@@ -1,3 +1,4 @@
+import type { RecordInferenceRequest } from "../inference-request-log.ts";
 import type { Operation } from "@gateway/kernel";
 import type {
   ApiKeyRecord,
@@ -63,6 +64,7 @@ export type ProxyDependencies = {
   lifecycle: Lifecycle;
   metrics: GatewayMetrics;
   traceQueue?: ReturnType<typeof createTraceQueue>;
+  recordInferenceRequest?: RecordInferenceRequest;
   state: ProxyRuntimeState;
   bodyBufferBudget?: { reserve(bytes: number): () => void };
 };

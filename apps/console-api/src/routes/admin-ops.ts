@@ -3,6 +3,7 @@ import { and, count, desc, eq, isNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
 import { recordAuditLog } from "../auth.ts";
+import { identifyRequestLogUsers, type GatewayRequestLogPage } from "../request-log-users.ts";
 import { syncEnterpriseMember } from "../enterprise-members.ts";
 import { consoleAuditLogs, organizations, billingAccounts, sessions, users } from "../db/schema.ts";
 import {
@@ -150,6 +151,11 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
   app.post("/providers/preview", async (c) => {
     const body = await parseJsonBody(c, jsonObjectSchema);
     return c.json(await deps.gateway.previewProvider(body));
+  });
+
+  app.get("/request-logs", async (c) => {
+    const page = (await deps.gateway.listRequestLogs(c.req.query())) as GatewayRequestLogPage;
+    return c.json({ ...page, items: await identifyRequestLogUsers(deps.db, page.items) });
   });
 
   app.get("/audit-logs", async (c) => {

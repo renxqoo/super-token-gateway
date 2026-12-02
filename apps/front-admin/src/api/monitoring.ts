@@ -35,7 +35,56 @@ export type AuditLog = {
   createdAt: string
 }
 
+export type RequestLogAttempt = {
+  id: string
+  channel: string
+  status: number | null
+  error_code: string | null
+  error_message: string | null
+}
+
+export type RequestLog = {
+  request_id: string
+  billing_request_id: string | null
+  billing_account_id: string | null
+  api_key_id: string | null
+  api_key_name: string | null
+  request_user: {
+    id: string
+    display_name: string | null
+    email: string | null
+    source: 'enterprise_member' | 'personal_key'
+  } | null
+  started_at: string
+  duration_ms: number
+  operation: string
+  model: string | null
+  channel: string | null
+  status: number
+  error_code: string | null
+  error_message: string | null
+  attempts: RequestLogAttempt[]
+}
+
+export type RequestLogCursor = {
+  before_started_at: string
+  before_request_id: string
+}
+
 export const monitoringApi = {
+  listRequestLogs: (
+    query: {
+      limit: number
+      request_id?: string
+      model?: string
+      channel?: string
+      outcome?: string
+    } & Partial<RequestLogCursor>
+  ) =>
+    http.get<{ items: RequestLog[]; next_cursor: RequestLogCursor | null }>(
+      '/request-logs',
+      query
+    ),
   listFindings: (
     query: { limit: number; disposition?: string; channel_id?: string } & (
       FindingCursor | Record<never, never>

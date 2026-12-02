@@ -113,6 +113,13 @@ export const resolveSupplierAttemptSchema = z.discriminatedUnion("action", [
       supplier_cost_atoms: nonNegativeAtomsSchema,
     })
     .strict(),
+  z
+    .object({
+      ...supplierResolutionFields,
+      action: z.literal("CONFIRM_OVERRUN"),
+      supplier_cost_atoms: nonNegativeAtomsSchema,
+    })
+    .strict(),
 ]);
 
 const reconciliationReceiptFields = {

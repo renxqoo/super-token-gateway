@@ -113,6 +113,7 @@ export const navGroups: NavGroup[] = [
     items: [
       { title: '用量监控', url: '/usage-monitor', icon: Activity },
       { title: '配置同步', url: '/sync', icon: RefreshCw },
+      { title: '请求日志', url: '/request-logs', icon: ScrollText },
       { title: '审计日志', url: '/audit-logs', icon: ScrollText },
       { title: '账号安全', url: '/account', icon: ShieldCheck },
     ],

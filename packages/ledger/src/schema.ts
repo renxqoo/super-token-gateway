@@ -20,6 +20,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import type { Usage } from "@gateway/kernel";
+import type { InferenceRequestAttempt } from "./inference-request-logs.ts";
 import type {
   ChargeLotAllocation,
   ChargePolicy,
@@ -225,6 +226,9 @@ export const billingHolds = pgTable(
     index("billing_reconciliation_unknown_idx")
       .on(t.createdAt, t.requestId)
       .where(sql`${t.state} = 'UNKNOWN'`),
+    index("billing_reconciliation_supplier_overrun_idx")
+      .on(t.createdAt, t.requestId)
+      .where(sql`${t.supplierHolds} @> '[{"overrun":{"state":"PENDING"}}]'::jsonb`),
     index("billing_reconciliation_supplier_pending_idx")
       .on(t.createdAt, t.requestId)
       .where(
@@ -286,6 +290,35 @@ export const billingCharges = pgTable(
   (t) => [
     index("billing_charges_billing_account_created_idx").on(t.billingAccountId, t.createdAt),
     index("billing_charges_wallet_debt_idx").on(t.walletId, t.createdAt),
+  ],
+);
+
+export const inferenceRequestLogs = pgTable(
+  "inference_request_logs",
+  {
+    requestId: uuid("request_id").primaryKey(),
+    billingRequestId: uuid("billing_request_id"),
+    billingAccountId: uuid("billing_account_id"),
+    startedAt: timestamp("started_at", { withTimezone: true, mode: "string" }).notNull(),
+    durationMs: integer("duration_ms").notNull(),
+    operation: text("operation").notNull(),
+    model: text("model"),
+    channel: text("channel"),
+    status: smallint("status").notNull(),
+    errorCode: text("error_code"),
+    errorMessage: text("error_message"),
+    apiKeyId: uuid("api_key_id"),
+    enterpriseMemberId: uuid("enterprise_member_id"),
+    attempts: pgJsonb<InferenceRequestAttempt[]>("attempts").notNull(),
+  },
+  (t) => [
+    check("inference_request_logs_duration_ms_check", sql`${t.durationMs} >= 0`),
+    check("inference_request_logs_status_check", sql`${t.status} BETWEEN 100 AND 599`),
+    check("inference_request_logs_attempts_check", sql`jsonb_typeof(${t.attempts}) = 'array'`),
+    index("inference_request_logs_started_idx").on(t.startedAt.desc(), t.requestId.desc()),
+    index("inference_request_logs_billing_request_idx")
+      .on(t.billingRequestId)
+      .where(sql`${t.billingRequestId} IS NOT NULL`),
   ],
 );
 
@@ -690,6 +723,7 @@ export const ledgerSchema = {
   supplierLeases,
   billingHolds,
   billingCharges,
+  inferenceRequestLogs,
   ledgerEntries,
   fundingOperations,
   billingResolutions,

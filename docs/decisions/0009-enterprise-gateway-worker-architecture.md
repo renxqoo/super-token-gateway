@@ -210,8 +210,8 @@ Redis 连接组件负责主节点发现、连接切换及健康探测。配额�
    - **冷钱包 / 授信 / 限模型 Lot / 幂等键请求**：走 2 ms 同钱包微批聚合器（`acquireQueues`，2 条 `SETTLEMENT_LANES` 分片队列），按全局升序 `FOR NO KEY UPDATE` 锁序批量完成 lot 预扣与 `billing_holds` 写入；达到热度条件后在同一事务内无缝签发 `wallet_leases` + `supplier_leases`。
    - **热钱包租赁快路径（`fastHoldQueues`，按钱包分入 2 条队列）**：先在内存中从活跃租约划拨预扣额度。普通 API Key 批次以一条 SQL 按 Key 主键顺序取得 `FOR SHARE` 并校验归属与支出限额，再调用 `public.acquire_leased_holds`。有支出限额或归属校验不匹配的项使用普通预扣，剩余项各自重新验证后尝试租约预扣。不带 Key 的批次直接调用预扣函数。租约和钱包等待行锁结束后，以锁后的时间重新校验供应商、租约、钱包及欠款覆盖。预扣持久化后才派发，单个 Key 或钱包等待行锁时，另一条队列可继续处理请求。
 2. **微批结算（`commitQueue`，`SETTLEMENT_LANES = 2` 条分片队列、每车道 `SUPPLIER_CELLS_PER_LANE = 8` 个供应商 Cell、单批上限 1024）**：
-   - 严格遵循全局锁序：`1. billing_holds → 2. wallet_leases → 3. supplier_leases → 4. api_keys → 5. wallets → 6. wallet_lots → 7. upstream_accounts → 8. supplier_cells`，全线使用 **`FOR NO KEY UPDATE`** 避免与并发 `INSERT INTO billing_holds` 外键 `FOR KEY SHARE` 产生锁冲突或死锁。
-   - **供应商超额隔离**：成本超过供应商预扣，或 Cell 余额变为负数时，同一事务提交结算、把账户置为 `RECONCILE_REQUIRED` 并递增 `config_epoch`。任一步失败则全部回滚。正常结算不锁定账户。直接结算发现超额后先回滚，再按全局锁序锁定账户和 Cell 并重做。人工对账及回执结算一开始就锁定账户。
+   - 严格遵循全局锁序：`1. billing_holds → 2. wallet_leases → 3. supplier_leases → 4. api_keys → 5. wallets → 6. wallet_lots → 7. upstream_accounts → 8. supplier_root_balances → 9. supplier_cells`，结算行使用 **`FOR NO KEY UPDATE`** 避免与并发 `INSERT INTO billing_holds` 外键 `FOR KEY SHARE` 产生锁冲突或死锁。
+   - **供应商超额与资金覆盖**：实际成本超过该次供应商预扣时，正常入账，并在对应尝试记录超额及待复核状态。结算后分片可用资金不足时，在账户、根余额、分片的锁序下重算同币种覆盖，优先用根余额和其他分片的未占用资金补缺。只有同币种合计无法覆盖已有承诺时才把账户置为 `RECONCILE_REQUIRED` 并递增 `config_epoch`。异常记录、结算及账户状态在同一事务提交。正常结算保持原锁范围；发现资金缺口时回滚并按完整锁序重试。人工和回执补结算共用该规则。
    - **单一 DB 往返 PL/pgSQL 快路径（`public.commit_leased_batch`，增量迁移 `0002_ledger_write_amp_perf.sql` / schema `2026112701`）**：当批量全部命中活跃单 Lot 租约且全部钱包 `debt_atoms = 0` 时，通过单次类型化数组参数调用 `SELECT public.commit_leased_batch(...)` 在 PG 服务端单事务内完成行锁与 `ctid` 定位更新、多表 Data-Modifying CTE（仅更新 `wallet_leases` 含延迟 `spent_atoms`/`spent_lot_id`、`supplier_leases` 含延迟 `spent_atoms`、`billing_holds`，写入 `billing_charges` 与受不可变/复式平衡触发器保护的 `ledger_entries`，跳过热路径 `wallets`/`wallet_lots`/`supplier_cells` 写放大），随后调用 `public.publish_outbox_batch` 按升序分片锁批量写入 `outbox_events`；请求/扣款/事件/分录采用 UUIDv7 保持 B-tree 右端顺序追加，遇到 `debt_atoms > 0`、多 Lot、租约不足或失效等复杂项时自动回落至同步更新 `wallets`/`wallet_lots`/`supplier_cells` 的慢路径事务。 Gateway 复用提交给 PostgreSQL 的数组生成成功回执，回落时才为慢路径组装逐笔结算数据。
 3. **异常、故障切换与 `SIGKILL` 恢复**：
    - 故障切换（`switchSupplierAttempt`）、释放（`releaseHold`）、标未明（`markUnknown`）及跨租约/过期边界请求自动调用 `detachHoldFromLeaseTx` 从租约分离并安全落回标准事务路径；
@@ -371,6 +371,8 @@ Redis 连接组件负责主节点发现、连接切换及健康探测。配额�
 ### 已终结客户请求的供应商核账
 
 客户结算可以保留先前派发结果未明的供应商预扣。运营在拿到供应商账单或明确的未消费证据后，使用 `POST /internal/v1/requests/:requestId/attempts/:attemptId/resolve` 处理该次尝试。请求必须提供 `action`、`evidence_ref`、`reason` 和 `actor`。`SETTLE` 还要求实际 `supplier_cost_atoms`。`RELEASE` 使用明确的未消费证据。供应商余额、分录、尝试状态与证据记录在同一事务内落账。相同结论重试返回重放标志，已记录的结论发生冲突时返回 409。
+
+已结算的超预扣尝试在同一个对账列表中展示，保留原费用和分录。财务凭供应商账单确认结算金额并关闭复核。如账单有差额，先登记对应的供应商调账，外部参考号使用 `supplier-overrun:<request_id>:<attempt_id>`，随后提交确认。复核前可追加冲正，参考号附加不同的正整数序号。调账与确认按同一请求串行，确认核验币种、账户和净调整差额。确认后只接受相同操作重放。充值、正向调账和分片重平衡优先恢复资金覆盖。历史隔离状态由财务确认后恢复，恢复时校验账户各币种的资金覆盖。网关数据角色通过受限的数据库函数隔离确有覆盖缺口的账户并推进配置版本。
 
 客户人工结算要求明确的供应商金额。新预扣记录该次尝试的供应商价目版本。历史预扣缺少该字段时，操作员提供 `supplier_cost_version_id`，并按实际账单确认价格。Worker 将未取得证据的超时请求置为 `UNKNOWN`。资金清扫和业务 Webhook 使用独立的执行队列，任务运行或排队时合并重复定时触发。逻辑恢复中以已有证据进行人工处置，供应商外部账单接入由各供应商契约决定。
 

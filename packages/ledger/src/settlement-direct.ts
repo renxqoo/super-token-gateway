@@ -1,3 +1,5 @@
+import { restoreSupplierCoverage } from "./supplier-coverage.ts";
+import { settleSupplierAttempt } from "./supplier-overrun.ts";
 import type { SQL } from "bun";
 import { returnClosedEnterpriseAllocations } from "./enterprise-allocations.ts";
 import { DomainError, type Usage } from "@gateway/kernel";
@@ -14,12 +16,13 @@ import {
   lotEligible,
   cellKey,
   expireLotsInMemory,
-  isolateSupplierAccounts,
   classifyLedgerStatementCancellation,
   fundStateUpdates,
   type JournalLine,
   journalInsert,
   lotExpired,
+  isolateSupplierAccounts,
+  type SupplierFundingScope,
 } from "./funds.ts";
 import { priceSettlement } from "./settlement-pricing.ts";
 import { countKeySpend, flushDirtyKeySpends } from "./key-spend.ts";
@@ -75,6 +78,7 @@ export async function applyDirectSettlements(
     lotsById,
     lotsByWallet,
     cellsByKey,
+    supplierRoots,
   } = await loadDirectSettlementState({
     tx,
     entries: directEntries,
@@ -83,7 +87,6 @@ export async function applyDirectSettlements(
   });
 
   const journals: JournalLine[] = [];
-  const overrunAccounts = new Set<string>();
   const taskRegistrations: { index: number; input: Parameters<typeof registerAdmittedTask>[1] }[] =
     [];
   const holdUpdates: {
@@ -371,10 +374,6 @@ export async function applyDirectSettlements(
           cell.spent_atoms += supplierCostAtoms;
           cell.revision += 1n;
           cell.dirty = true;
-          if (supplierCostAtoms > heldSup || cell.balance_atoms < 0n) {
-            if (!lockAccounts) throw new SupplierAccountLocksRequired();
-            overrunAccounts.add(sh.account_id);
-          }
         }
         if (supplierCostAtoms > 0n) {
           const sj = crypto.randomUUID();
@@ -406,7 +405,7 @@ export async function applyDirectSettlements(
             },
           );
         }
-        updatedSupplierHolds.push({ ...sh, state: "SETTLED" });
+        updatedSupplierHolds.push(settleSupplierAttempt(sh, supplierCostAtoms));
       } else if (sh.state === "HELD") {
         const cell = cellsByKey.get(cellKey(sh.account_id, sh.currency, sh.cell));
         if (cell) {
@@ -581,6 +580,13 @@ export async function applyDirectSettlements(
   await flushDirtyKeySpends(tx, keySpendsById.values());
   const dirtyWallets = [...walletsById.values()].filter((w) => w.dirty);
   const dirtyLots = [...lotsById.values()].filter((l) => l.dirty);
+  let underfundedAccounts: SupplierFundingScope[] = [];
+  if (
+    [...cellsByKey.values()].some((cell) => cell.dirty && cell.balance_atoms < cell.reserved_atoms)
+  ) {
+    if (!lockAccounts) throw new SupplierAccountLocksRequired();
+    underfundedAccounts = await restoreSupplierCoverage(tx, supplierRoots, cellsByKey.values());
+  }
   const dirtyCells = [...cellsByKey.values()].filter((c) => c.dirty);
   const outboxJson =
     outboxBatch.length > 0
@@ -686,6 +692,7 @@ export async function applyDirectSettlements(
       SELECT 1
     `;
   }
+  await isolateSupplierAccounts(tx, underfundedAccounts);
   for (const { index, input } of taskRegistrations) {
     const task = await registerAdmittedTask(tx, input);
     const result = results[index];
@@ -697,6 +704,5 @@ export async function applyDirectSettlements(
     ),
   ];
   await returnClosedEnterpriseAllocations(tx, enterpriseWalletIds);
-  if (overrunAccounts.size > 0) await isolateSupplierAccounts(tx, [...overrunAccounts]);
   return detachedNotifications;
 }

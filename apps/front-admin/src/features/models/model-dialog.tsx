@@ -1,5 +1,8 @@
 import { catalogApi } from '@/api'
 import { type CatalogModel } from '@/api/catalog'
+import { ratesToRows } from '@/lib/pricing'
+import { CopyableText } from '@/components/display/copyable-text'
+import { DetailList } from '@/components/display/detail-list'
 import {
   ComboboxField,
   FormDialog,
@@ -35,8 +38,56 @@ const executionPolicies = [
 
 type ModelDialogProps = { model?: CatalogModel; onClose: () => void }
 
+function SavedMarketPrice({
+  model,
+  templateName,
+}: {
+  model: CatalogModel
+  templateName?: string
+}) {
+  const rates = ratesToRows(model.listRates)
+  const version = model.listPriceVersionId
+
+  return (
+    <section
+      aria-label='当前市场展示价'
+      className='full space-y-3 rounded-md border bg-muted/30 p-4'
+    >
+      <h3 className='text-sm font-medium'>当前市场展示价</h3>
+      {rates.length === 0 ? (
+        <p className='text-sm text-muted-foreground'>未设置市场展示价</p>
+      ) : (
+        <DetailList
+          items={[
+            {
+              label: '价格来源',
+              value: version ? '已保存的价格版本' : '手动填写',
+            },
+            ...(templateName
+              ? [{ label: '关联模板', value: templateName }]
+              : []),
+            ...(version
+              ? [{ label: '价格版本', value: <CopyableText value={version} /> }]
+              : []),
+            ...rates.map(({ dimension, price, per }) => ({
+              label: dimension,
+              value: `${price} ${model.currency} / ${per}`,
+            })),
+          ]}
+        />
+      )}
+    </section>
+  )
+}
+
 export function ModelDialog({ model, onClose }: ModelDialogProps) {
   const templates = usePricingTemplates('CUSTOMER')
+  const savedVersion = model?.listPriceVersionId
+  const savedTemplate = savedVersion
+    ? templates.templates.find(
+        (template) => template.currentPriceVersionId === savedVersion
+      )
+    : undefined
   return (
     <FormDialog
       title={model ? '编辑模型' : '新建模型'}
@@ -66,6 +117,12 @@ export function ModelDialog({ model, onClose }: ModelDialogProps) {
               label='市场展示价'
               options={priceModes}
             />
+            {model && priceMode === 'KEEP' && (
+              <SavedMarketPrice
+                model={model}
+                templateName={savedTemplate?.name}
+              />
+            )}
             {priceMode === 'TEMPLATE' && (
               <div className='full'>
                 <ComboboxField

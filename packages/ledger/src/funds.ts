@@ -595,23 +595,20 @@ export async function insertJournalLines(tx: SQL, lines: JournalLine[]): Promise
   await journalInsert(tx, lines);
 }
 
+export type SupplierFundingScope = Pick<SupplierCellRow, "account_id" | "currency">;
+
 export async function isolateSupplierAccounts(
   tx: SQL,
-  accountIds: readonly string[],
+  scopes: readonly SupplierFundingScope[],
 ): Promise<number | undefined> {
-  const isolated = await tx`
-    UPDATE public.upstream_accounts
-    SET state = 'RECONCILE_REQUIRED', revision = revision + 1, updated_at = now()
-    WHERE id = ANY(${accountIds}::uuid[]) AND state = 'ACTIVE'
-    RETURNING id
+  if (!scopes.length) return undefined;
+  const [epoch] = await tx<{ version: number | null }[]>`
+    SELECT public.isolate_underfunded_supplier_accounts(
+      ${scopes.map((scope) => scope.account_id)}::uuid[],
+      ${scopes.map((scope) => scope.currency)}::text[]
+    ) AS version
   `;
-  if (!isolated.length) return undefined;
-  const [epoch] = await tx<{ version: number }[]>`
-    UPDATE public.config_epoch SET version = version + 1, updated_at = now()
-    WHERE id = 1
-    RETURNING version::int AS version
-  `;
-  return epoch?.version;
+  return epoch?.version ?? undefined;
 }
 
 export async function lockLots(tx: SQL, condition: SQL.Query<unknown>): Promise<LotRow[]> {

@@ -28,6 +28,7 @@ const PROTECTED_PREFIXES = [
   "/plugin-releases/*",
   "/providers/*",
   "/audit-logs",
+  "/request-logs",
   "/users",
   "/users/*",
   "/orgs/*",

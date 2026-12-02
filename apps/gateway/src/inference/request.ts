@@ -86,16 +86,15 @@ export async function admitInferenceRequest(
       snap = handoff.preAuth.snap;
       key = handoff.preAuth.key;
       billingAccount = handoff.preAuth.billingAccount;
-      telemetry.setBillingAccount(billingAccount.id);
     } else {
       snap = currentSnapshot(deps.snapshot);
       const auth = authenticateRequest(c, snap, deps.config, operation, peerAddress, state);
       key = auth.key;
       billingAccount = auth.billingAccount;
-      telemetry.setBillingAccount(billingAccount.id);
       const check = deps.checkConsoleAdmission(billingAccount, key);
       if (check) await check;
     }
+    telemetry.setRequestIdentity(key);
 
     const localAccountRelease = state.tryEnterBillingAccount(
       billingAccount.id,
