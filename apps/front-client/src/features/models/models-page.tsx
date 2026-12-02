@@ -1,0 +1,288 @@
+import { useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
+import { marketplaceApi } from '@/api'
+import { ArrowRight, Search, Sparkles, Terminal } from 'lucide-react'
+import { type MarketplaceModel } from '@/api/marketplace'
+import { atomsToDecimal } from '@/lib/money'
+import { useWorkspace } from '@/hooks/use-workspace'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { PageLayout } from '@/components/page/page-layout'
+import { QueryContent } from '@/components/page/query-content'
+
+function perMillionPrice(
+  model: MarketplaceModel,
+  dimension: 'input_tokens' | 'output_tokens'
+) {
+  const rate = model.pricing?.effective_rates?.[dimension]
+  if (!rate) return null
+  const perAtom = Number(atomsToDecimal(rate.numerator))
+  const den = Number(rate.denominator)
+  if (!Number.isFinite(perAtom) || !Number.isFinite(den) || den === 0) {
+    return null
+  }
+  return (perAtom / den) * 1_000_000
+}
+
+function formatPerMillion(value: number | null, currency?: string) {
+  if (value === null) return '—'
+  const num = value >= 1 ? value.toFixed(2) : value.toPrecision(3)
+  return `${num} ${currency ?? ''}/1M`.trim()
+}
+
+export function ModelsPage() {
+  const workspace = useWorkspace()
+  const [search, setSearch] = useState('')
+  const [category, setCategory] = useState('ALL')
+  const [operation, setOperation] = useState('ALL')
+  const [sortBy, setSortBy] = useState<'name' | 'price_asc' | 'context_desc'>(
+    'name'
+  )
+
+  const query = useQuery({
+    queryKey: ['client-models', workspace.billingAccountId],
+    queryFn: () =>
+      marketplaceApi.listModels({
+        billing_account_id: workspace.billingAccountId ?? undefined,
+      }),
+  })
+
+  const categories = useMemo(() => {
+    const items = query.data?.items ?? []
+    return [
+      ...new Set(items.map((item) => item.category).filter(Boolean)),
+    ].sort()
+  }, [query.data])
+
+  const operations = useMemo(() => {
+    const items = query.data?.items ?? []
+    return [...new Set(items.flatMap((item) => item.operations))].sort()
+  }, [query.data])
+
+  const filtered = useMemo(() => {
+    const term = search.trim().toLowerCase()
+    const list = (query.data?.items ?? []).filter((item) => {
+      if (category !== 'ALL' && item.category !== category) return false
+      if (operation !== 'ALL' && !item.operations.includes(operation))
+        return false
+      if (
+        term &&
+        !item.name.toLowerCase().includes(term) &&
+        !item.display_name.toLowerCase().includes(term) &&
+        !item.provider_brand.toLowerCase().includes(term) &&
+        !item.tags.some((tag) => tag.toLowerCase().includes(term))
+      ) {
+        return false
+      }
+      return true
+    })
+    return [...list].sort((a, b) => {
+      if (sortBy === 'price_asc') {
+        const pa =
+          perMillionPrice(a, 'input_tokens') ?? Number.POSITIVE_INFINITY
+        const pb =
+          perMillionPrice(b, 'input_tokens') ?? Number.POSITIVE_INFINITY
+        return pa - pb
+      }
+      if (sortBy === 'context_desc') {
+        return (b.context_length ?? 0) - (a.context_length ?? 0)
+      }
+      return a.name.localeCompare(b.name)
+    })
+  }, [query.data, search, category, operation, sortBy])
+
+  return (
+    <PageLayout
+      title='模型市场'
+      description='浏览全部在线模型、实时生效价格（含账户专属折扣）、上下文窗口与支持协议，一键进入 Playground 测试。'
+    >
+      <div className='flex flex-wrap items-center gap-3'>
+        <div className='relative min-w-64 flex-1'>
+          <Search className='absolute top-2.5 left-3 size-4 text-muted-foreground' />
+          <Input
+            placeholder='搜索模型名称、厂商或标签…'
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            className='pl-9'
+          />
+        </div>
+        <Select value={category} onValueChange={setCategory}>
+          <SelectTrigger className='w-40'>
+            <SelectValue placeholder='类别' />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value='ALL'>全部分类</SelectItem>
+            {categories.map((cat) => (
+              <SelectItem key={cat} value={cat}>
+                {cat}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select value={operation} onValueChange={setOperation}>
+          <SelectTrigger className='w-40'>
+            <SelectValue placeholder='能力/协议' />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value='ALL'>全部协议</SelectItem>
+            {operations.map((op) => (
+              <SelectItem key={op} value={op}>
+                {op}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select
+          value={sortBy}
+          onValueChange={(value) =>
+            setSortBy(value as 'name' | 'price_asc' | 'context_desc')
+          }
+        >
+          <SelectTrigger className='w-44'>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value='name'>按名称排序</SelectItem>
+            <SelectItem value='price_asc'>按输入价格从低到高</SelectItem>
+            <SelectItem value='context_desc'>按上下文长度从大到小</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+
+      <QueryContent query={query}>
+        {() =>
+          filtered.length === 0 ? (
+            <div className='rounded-lg border border-dashed p-12 text-center text-sm text-muted-foreground'>
+              没有匹配的在线模型。
+            </div>
+          ) : (
+            <div className='grid gap-4 md:grid-cols-2 xl:grid-cols-3'>
+              {filtered.map((model) => {
+                const inputP = perMillionPrice(model, 'input_tokens')
+                const outputP = perMillionPrice(model, 'output_tokens')
+                const currency = model.pricing?.currency
+                return (
+                  <Card key={model.name} className='flex flex-col'>
+                    <CardHeader className='space-y-1.5'>
+                      <div className='flex items-start justify-between gap-2'>
+                        <div className='min-w-0'>
+                          <CardTitle className='truncate text-base'>
+                            {model.display_name || model.name}
+                          </CardTitle>
+                          <CardDescription className='truncate font-mono text-xs'>
+                            {model.name}
+                          </CardDescription>
+                        </div>
+                        <Badge variant='outline' className='shrink-0'>
+                          {model.provider_brand}
+                        </Badge>
+                      </div>
+                      {model.pricing?.has_override && (
+                        <div>
+                          <Badge variant='secondary' className='gap-1'>
+                            <Sparkles className='size-3' /> 专属折扣价
+                          </Badge>
+                        </div>
+                      )}
+                    </CardHeader>
+                    <CardContent className='flex-1 space-y-3 text-sm'>
+                      {model.description && (
+                        <p className='line-clamp-2 text-xs text-muted-foreground'>
+                          {model.description}
+                        </p>
+                      )}
+                      <div className='grid grid-cols-2 gap-2 rounded-md bg-muted/40 p-2.5 text-xs'>
+                        <div>
+                          <div className='text-muted-foreground'>输入价格</div>
+                          <div className='font-mono font-medium'>
+                            {formatPerMillion(inputP, currency)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className='text-muted-foreground'>输出价格</div>
+                          <div className='font-mono font-medium'>
+                            {formatPerMillion(outputP, currency)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className='text-muted-foreground'>
+                            上下文窗口
+                          </div>
+                          <div className='font-mono'>
+                            {model.context_length
+                              ? `${Math.round(model.context_length / 1000)}K`
+                              : '—'}
+                          </div>
+                        </div>
+                        <div>
+                          <div className='text-muted-foreground'>最大输出</div>
+                          <div className='font-mono'>
+                            {model.max_output_tokens
+                              ? `${Math.round(model.max_output_tokens / 1000)}K`
+                              : '—'}
+                          </div>
+                        </div>
+                      </div>
+                      <div className='flex flex-wrap gap-1'>
+                        {model.operations.map((op) => (
+                          <Badge
+                            key={op}
+                            variant='outline'
+                            className='text-[10px]'
+                          >
+                            {op}
+                          </Badge>
+                        ))}
+                        {model.tags.slice(0, 3).map((tag) => (
+                          <Badge
+                            key={tag}
+                            variant='secondary'
+                            className='text-[10px]'
+                          >
+                            {tag}
+                          </Badge>
+                        ))}
+                      </div>
+                    </CardContent>
+                    <CardFooter className='flex justify-between gap-2 border-t pt-3'>
+                      <Button size='sm' variant='outline' asChild>
+                        <Link to='/playground' search={{ model: model.name }}>
+                          <Terminal /> 试用
+                        </Link>
+                      </Button>
+                      <Button size='sm' variant='ghost' asChild>
+                        <Link
+                          to='/models/$modelName'
+                          params={{ modelName: model.name }}
+                        >
+                          详情与 SDK <ArrowRight className='size-3.5' />
+                        </Link>
+                      </Button>
+                    </CardFooter>
+                  </Card>
+                )
+              })}
+            </div>
+          )
+        }
+      </QueryContent>
+    </PageLayout>
+  )
+}

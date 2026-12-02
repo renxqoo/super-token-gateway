@@ -16,5 +16,5 @@
     "skipLibCheck": true
   },
   "include": ["apps/**/*.ts", "packages/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts"],
-  "exclude": ["node_modules", "apps/front-admin"]
+  "exclude": ["node_modules", "apps/front-admin", "apps/front-client"]
 }

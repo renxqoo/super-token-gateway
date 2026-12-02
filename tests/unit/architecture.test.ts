@@ -4,7 +4,14 @@ import { posix } from "node:path";
 
 test("workspace dependencies remain strictly acyclic with zero legacy dual-track modules", async () => {
   const apps = (await readdir("apps")).filter((name) => !name.startsWith(".")).sort();
-  expect(apps).toEqual(["console-api", "front-admin", "gateway", "mock-providers", "worker"]);
+  expect(apps).toEqual([
+    "console-api",
+    "front-admin",
+    "front-client",
+    "gateway",
+    "mock-providers",
+    "worker",
+  ]);
 
   const packages = (await readdir("packages")).filter((name) => !name.startsWith(".")).sort();
   expect(packages).toEqual([
@@ -62,6 +69,7 @@ test("apps keep strict responsibility boundaries and never reference legacy arti
       /@gateway\/(?:console-api|gateway|protocol|plugin-engine(?!\/operations$)|storage|core-client)|drizzle-orm/,
     "mock-providers": /@gateway\//,
     "front-admin": /@gateway\/(?!kernel$)/,
+    "front-client": /@gateway\/(?!kernel$)/,
   };
   for (const [app, pattern] of Object.entries(forbidden)) {
     for await (const file of new Bun.Glob("**/*.{ts,tsx}").scan(`apps/${app}/src`)) {
@@ -73,7 +81,7 @@ test("apps keep strict responsibility boundaries and never reference legacy arti
   }
 });
 
-test("admin frontend layers only depend on the layers below them", async () => {
+test("admin and client frontend layers only depend on the layers below them", async () => {
   const forbidden: Record<string, RegExp> = {
     api: /^@\/(?:components|features|routes)(?:\/|$)/,
     lib: /^@\/(?:components|features|routes)(?:\/|$)/,
@@ -82,20 +90,22 @@ test("admin frontend layers only depend on the layers below them", async () => {
     "components/ui": /^@\/(?:api|features|routes|components\/(?!ui\/))/,
     features: /^@\/routes(?:\/|$)/,
   };
-  for (const [layer, pattern] of Object.entries(forbidden)) {
-    const root = `apps/front-admin/src/${layer}`;
-    const files = (await Array.fromAsync(new Bun.Glob("**/*.{ts,tsx}").scan(root))).filter(
-      (file) => !file.includes("__test__/"),
-    );
-    expect(files.length, layer).toBeGreaterThan(0);
-    for (const file of files) {
-      const source = await Bun.file(`${root}/${file}`).text();
-      for (const match of source.matchAll(/(?:from\s+|import\s*\(?\s*)["']([^"']+)["']/g)) {
-        const specifier = match[1] ?? "";
-        const target = specifier.startsWith(".")
-          ? `@/${posix.join(layer, posix.dirname(file), specifier)}`
-          : specifier;
-        expect(target, `${layer}/${file}`).not.toMatch(pattern);
+  for (const app of ["front-admin", "front-client"]) {
+    for (const [layer, pattern] of Object.entries(forbidden)) {
+      const root = `apps/${app}/src/${layer}`;
+      const files = (await Array.fromAsync(new Bun.Glob("**/*.{ts,tsx}").scan(root))).filter(
+        (file) => !file.includes("__test__/"),
+      );
+      expect(files.length, `${app}/${layer}`).toBeGreaterThan(0);
+      for (const file of files) {
+        const source = await Bun.file(`${root}/${file}`).text();
+        for (const match of source.matchAll(/(?:from\s+|import\s*\(?\s*)["']([^"']+)["']/g)) {
+          const specifier = match[1] ?? "";
+          const target = specifier.startsWith(".")
+            ? `@/${posix.join(layer, posix.dirname(file), specifier)}`
+            : specifier;
+          expect(target, `${app}/${layer}/${file}`).not.toMatch(pattern);
+        }
       }
     }
   }

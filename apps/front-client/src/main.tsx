@@ -1,0 +1,62 @@
+import { StrictMode } from 'react'
+import ReactDOM from 'react-dom/client'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { RouterProvider, createRouter } from '@tanstack/react-router'
+import { useAuthStore } from '@/stores/auth-store'
+import { ThemeProvider } from './context/theme-provider'
+import { routeTree } from './routeTree.gen'
+import './styles/index.css'
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: false,
+      refetchOnWindowFocus: false,
+    },
+  },
+})
+
+const router = createRouter({
+  routeTree,
+  context: { queryClient },
+  defaultPreload: 'intent',
+  defaultPreloadStaleTime: 0,
+})
+
+declare module '@tanstack/react-router' {
+  interface Register {
+    router: typeof router
+  }
+}
+
+useAuthStore.subscribe((state, previous) => {
+  if (previous.session && !state.session) {
+    queryClient.clear()
+    const path = router.state.location.pathname
+    if (
+      path !== '/sign-in' &&
+      path !== '/register' &&
+      path !== '/activate' &&
+      path !== '/join'
+    ) {
+      void router.navigate({
+        to: '/sign-in',
+        search: { redirect: router.state.location.href },
+      })
+    }
+  }
+})
+
+const rootElement = document.getElementById('root')!
+if (!rootElement.innerHTML) {
+  const root = ReactDOM.createRoot(rootElement)
+  root.render(
+    <StrictMode>
+      <QueryClientProvider client={queryClient}>
+        <ThemeProvider>
+          <RouterProvider router={router} />
+        </ThemeProvider>
+      </QueryClientProvider>
+    </StrictMode>
+  )
+}

@@ -35,21 +35,6 @@ const updateProfileSchema = z
   })
   .strict();
 
-const updateAlertSchema = z
-  .object({
-    threshold_atoms: nonNegativeAtomsSchema.optional(),
-    webhook_url: z
-      .url()
-      .max(2048)
-      .refine((v) => isSafePublicWebhookUrl(v), {
-        message: "webhook_url must be a public HTTPS URL",
-      })
-      .nullable()
-      .optional(),
-    enabled: z.boolean().optional(),
-  })
-  .strict();
-
 const preferencesSchema = z
   .object({
     default_provider_sort: z.enum(["default", "price", "latency", "throughput"]).optional(),
@@ -137,6 +122,21 @@ function playgroundTarget(
 export function createClientParityRoutes(deps: ConsoleDeps) {
   const app = new Hono<ConsoleEnv>();
   const auth = requireClientAuth(deps);
+
+  const updateAlertSchema = z
+    .object({
+      threshold_atoms: nonNegativeAtomsSchema.optional(),
+      webhook_url: z
+        .url()
+        .max(2048)
+        .refine((v) => deps.config.allowPrivateAlertWebhooks || isSafePublicWebhookUrl(v), {
+          message: "webhook_url must be a public HTTPS URL",
+        })
+        .nullable()
+        .optional(),
+      enabled: z.boolean().optional(),
+    })
+    .strict();
 
   app.get("/meta", (c) =>
     c.json({
