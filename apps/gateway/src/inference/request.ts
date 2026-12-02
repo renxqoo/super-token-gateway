@@ -198,21 +198,56 @@ export async function admitInferenceRequest(
             (item): item is string => typeof item === "string" && item.trim().length > 0,
           )
         : [];
-    const effectiveRawModel = rawModelName || rawFallbackModels[0]?.trim() || "";
-    if (!effectiveRawModel) throw new GatewayError(400, "invalid_request", "Missing model");
-    const parsedModel = parseOpenRouterModelSuffix(effectiveRawModel, snap);
-    const modelName = parsedModel.modelName;
-    if (key.models.length > 0 && !key.models.includes(modelName)) {
-      throw new GatewayError(403, "model_not_allowed", "API key cannot access this model");
+    const orderedRawCandidates: string[] = [];
+    const seenRaw = new Set<string>();
+    for (const candidate of [...(rawModelName ? [rawModelName] : []), ...rawFallbackModels]) {
+      const trimmed = candidate.trim();
+      if (trimmed && !seenRaw.has(trimmed)) {
+        seenRaw.add(trimmed);
+        orderedRawCandidates.push(trimmed);
+      }
     }
-    const model = snap.models.get(modelName);
-    if (!model || !model.enabled || !model.operations.includes(operation)) {
+    if (orderedRawCandidates.length === 0) {
+      throw new GatewayError(400, "invalid_request", "Missing model");
+    }
+    let parsedModel: ReturnType<typeof parseOpenRouterModelSuffix> | undefined;
+    let model: ReturnType<typeof snap.models.get>;
+    let chosenIndex = -1;
+    let firstForbidden = false;
+    for (let i = 0; i < orderedRawCandidates.length; i++) {
+      const parsed = parseOpenRouterModelSuffix(orderedRawCandidates[i]!, snap);
+      if (key.models.length > 0 && !key.models.includes(parsed.modelName)) {
+        if (i === 0) firstForbidden = true;
+        continue;
+      }
+      const candidateModel = snap.models.get(parsed.modelName);
+      if (
+        !candidateModel ||
+        !candidateModel.enabled ||
+        !candidateModel.operations.includes(operation)
+      ) {
+        continue;
+      }
+      parsedModel = parsed;
+      model = candidateModel;
+      chosenIndex = i;
+      break;
+    }
+    if (!model || !parsedModel) {
+      if (firstForbidden) {
+        throw new GatewayError(403, "model_not_allowed", "API key cannot access this model");
+      }
       throw new GatewayError(404, "model_not_found", "Model or operation is unavailable");
     }
+    const modelName = parsedModel.modelName;
     const providerPrefs = isMultipartOp
       ? undefined
       : parseProviderPreferences(clientBody, parsedModel.suffixSort);
-    const fallbackModels = isMultipartOp ? [] : extractFallbackModels(clientBody, model.name);
+    const remainingFallbacks = orderedRawCandidates.slice(chosenIndex + 1);
+    const fallbackModels = isMultipartOp
+      ? []
+      : extractFallbackModels({ models: remainingFallbacks }, model.name);
+    const routedFromFallback = chosenIndex > 0;
     const stickyKey = extractStickyAffinityKey(
       billingAccount.id,
       model.name,
@@ -376,6 +411,7 @@ export async function admitInferenceRequest(
       ...(providerPrefs ? { providerPrefs } : {}),
       ...(stickyKey ? { stickyKey } : {}),
       ...(fallbackModels.length > 0 ? { fallbackModels } : {}),
+      ...(routedFromFallback ? { routedFromFallback: true } : {}),
     };
   } catch (err) {
     if (deferredIngress && !ingressChecked) {

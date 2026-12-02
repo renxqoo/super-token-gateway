@@ -94,11 +94,20 @@ function pluginRecord(row: typeof plugins.$inferSelect): PluginRecord {
 export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
   return {
     async getProviderReplacement(id: string): Promise<string | undefined> {
-      const [replacement] = await orm
-        .select({ id: providerRevisionReplacements.newId })
-        .from(providerRevisionReplacements)
-        .where(eq(providerRevisionReplacements.oldId, id));
-      return replacement?.id;
+      let current = id;
+      let resolved: string | undefined;
+      const visited = new Set<string>([id]);
+      for (let hop = 0; hop < 16; hop++) {
+        const [replacement] = await orm
+          .select({ id: providerRevisionReplacements.newId })
+          .from(providerRevisionReplacements)
+          .where(eq(providerRevisionReplacements.oldId, current));
+        if (!replacement?.id || visited.has(replacement.id)) break;
+        visited.add(replacement.id);
+        resolved = replacement.id;
+        current = replacement.id;
+      }
+      return resolved;
     },
 
     async upsertPlugin(input: {

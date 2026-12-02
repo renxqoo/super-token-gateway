@@ -8,6 +8,7 @@ export type UpstreamAccount = SyncedRow & {
   id: string
   name: string
   state: UpstreamState
+  console_state?: UpstreamState
   gateway_state?: UpstreamState
 }
 

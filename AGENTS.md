@@ -7,6 +7,7 @@
   - `apps/worker` 负责选主、资金清扫、维护和业务事件投递。
   - `apps/console-api` 提供客户与平台管理 API，负责组织权限、模型市场、账务查询、用量投影和告警，使用独立 PostgreSQL 数据库。
   - `apps/front-admin` 提供平台管理前端，通过 `/admin/v1` 调用 Console 管理 API，使用独立的 Vite、Vitest、ESLint 和 Prettier 配置。
+  - `apps/front-client` 提供开发者门户前端，通过 `/api/v1` 调用 Console 客户 API，覆盖模型市场、多协议 Playground、API Key、用量、账单与组织管理，使用独立的 Vite、Vitest、ESLint 和 Prettier 配置。
   - `apps/mock-providers` 提供本地开发和测试用的上游替身。
 - `packages/` 存放共享库。
   - `packages/kernel` 负责精确计量与金额计算。

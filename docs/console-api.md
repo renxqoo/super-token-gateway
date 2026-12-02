@@ -118,6 +118,13 @@ Gateway 在一个事务写入模型、全部部署、发布记录和目录纪元
 1. 在目标 OS 和架构的构建环境执行 `bun run verify`。保留 `dist/manifest.json`、对应工件和验收结果。服务器使用已验证的工件和相同 Bun 版本。Linux Gateway 工件需要目标平台的原生 Wasmtime 库。
 2. 为 Gateway 和 Console 分别创建空数据库，由各自的迁移登录担任数据库所有者。使用各自的迁移登录运行 `dist/tools/migrate.js` 和 `dist/tools/console-migrate.js`，再应用两库角色授权。Console 使用 `CONSOLE_MIGRATION_DATABASE_URL` 指定初始化连接。使用 Compose 时执行 `docker compose -f infra/console.compose.yml run --rm console-migrate`，随后执行 `docker compose -f infra/console.compose.yml up -d console-api`。Compose 使用 `CONSOLE_ENV_FILE` 加载受保护的运行配置。
 3. 在推理入口开放前启动 Gateway、Worker 和 Console。创建个人账户并审批开通企业，分别签发 Key 并验证钱包扣费。确认组织准入同步的 `pending` 为 `0`，并检查所有节点连向已验收的新库。
+
+## 开发者门户与运营对标扩展
+
+- **独立开发者门户（`apps/front-client`）**：默认开发端口 `5174`（代理 `/api/` 至 Console 客户监听 `8092`，`/v1/` 与 `/v1beta/` 至 Gateway `8080`），100% 覆盖 66 个 `/api/v1/*` 客户接口（由 `tests/unit/client-api-coverage.test.ts` 校验）。
+- **新增客户侧接口（`routes/client-parity.ts`）**：`GET /api/v1/meta`、`PATCH /api/v1/auth/me`、`GET/DELETE /api/v1/auth/sessions`、`GET /api/v1/billing-accounts/:id/request-logs`、`GET /api/v1/orgs/:orgId/audit-logs`、`PATCH/POST .../alerts/:ruleId(/test)`、`GET/PUT .../preferences`、`GET/PUT /api/v1/orgs/:orgId/billing-profile`、`GET .../export`（CSV 导出）以及 `POST .../playground/invoke`（支持四协议流式代理与会话临时凭证自动签发）。
+- **新增管理侧接口（`routes/admin-parity.ts`）**：`GET /admin/v1/gateway/health`、`GET/PUT /admin/v1/pricing-modifiers`、`GET/POST /admin/v1/fx-rates`、`POST /admin/v1/pricing/simulate`、`POST /admin/v1/finance/reconciliation/receipts(/:attemptId/review)`、`GET /admin/v1/plugin-releases/:releaseId`、`POST /admin/v1/plugins/:pluginId/test`、`GET /admin/v1/orgs(/:orgId)`、`GET /admin/v1/enterprise-openings`、`GET/PATCH/DELETE /admin/v1/api-keys`、`GET /admin/v1/analytics/timeseries`、`POST /admin/v1/channels/:id/test` 与 `POST /admin/v1/playground/completions`。
+
 4. 设置 `CONSOLE_ACCEPTANCE_PUBLIC_URL`、`CONSOLE_ACCEPTANCE_ADMIN_URL` 和短期 `CONSOLE_ACCEPTANCE_ADMIN_TOKEN`，执行 `bun run test:console:deployment` 或 `bun --no-env-file dist/tools/verify-console-deployment.js`。验收使用正式公网 HTTPS 并验证证书，同时检查双监听健康、公网路由白名单、匿名拒绝、组织停用同步和 Gateway 管理连通性。隔离回环实验可显式设置 `CONSOLE_ACCEPTANCE_ALLOW_PUBLIC_LOOPBACK_HTTP=1`。
 5. 在隔离预发布环境运行 `bun run test:production`，验证运行账号权限、组织停用、PostgreSQL 主备切换和同集群两库 PITR。启用了 Trace 时，用实际推理请求验证新库能写入和读取 Span，核对 `billing_account_id`。验收失败时保持公开推理入口摘除。在已有环境旁新建库时，历史数据留在原库。目标环境的备份、PITR 和切换参数按实际拓扑验证。
 

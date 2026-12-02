@@ -38,7 +38,10 @@ export function UpstreamAccountsPage() {
       accessorKey: 'state',
       header: 'Console 状态',
       cell: ({ row }) => (
-        <StatusBadge domain='upstream' value={row.original.state} />
+        <StatusBadge
+          domain='upstream'
+          value={row.original.console_state ?? row.original.state}
+        />
       ),
     },
     {
@@ -48,9 +51,10 @@ export function UpstreamAccountsPage() {
         row.original.gateway_state ? (
           <div className='flex flex-wrap items-center gap-1.5'>
             <StatusBadge domain='upstream' value={row.original.gateway_state} />
-            {row.original.gateway_state !== row.original.state && (
-              <Badge variant='destructive'>状态漂移</Badge>
-            )}
+            {row.original.console_state &&
+              row.original.gateway_state !== row.original.console_state && (
+                <Badge variant='destructive'>状态漂移</Badge>
+              )}
           </div>
         ) : (
           <span className='text-muted-foreground'>无法获取</span>

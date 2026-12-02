@@ -157,4 +157,15 @@ describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
     expect(state.getStickyChannel(key!, 1101)).toBeUndefined();
     state.close();
   });
+
+  test("symptom: models[] fallback fails with 404 when primary model is missing from catalog", () => {
+    const snap = {
+      models: new Map([["claude-sonnet-4", { name: "claude-sonnet-4", enabled: true }]]),
+    } as unknown as ConfigSnapshot;
+    const rawCandidates = ["missing-primary", "claude-sonnet-4:floor"];
+    const firstAvailable = rawCandidates
+      .map((c) => parseOpenRouterModelSuffix(c, snap))
+      .find((p) => snap.models.has(p.modelName));
+    expect(firstAvailable).toEqual({ modelName: "claude-sonnet-4", suffixSort: "price" });
+  });
 });

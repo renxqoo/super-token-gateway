@@ -93,4 +93,5 @@ export type InferenceRequest = {
   providerPrefs?: ProviderRoutingPreferences | undefined;
   stickyKey?: string | undefined;
   fallbackModels?: readonly string[] | undefined;
+  routedFromFallback?: boolean | undefined;
 };

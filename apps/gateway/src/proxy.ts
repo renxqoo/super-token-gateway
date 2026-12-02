@@ -77,7 +77,13 @@ export async function handleInferenceRequest(
     );
     const primaryAccounting = createInferenceAccounting(request, telemetry);
     try {
-      return await routeInference(request, resources, telemetry, primaryAccounting);
+      const response = await routeInference(request, resources, telemetry, primaryAccounting);
+      if (request.routedFromFallback) {
+        const headers = new Headers(response.headers);
+        headers.set("x-gateway-routed-model", request.model.name);
+        return new Response(response.body, { status: response.status, headers });
+      }
+      return response;
     } catch (primaryError) {
       const fallbacks = request.fallbackModels;
       if (!fallbacks?.length || !isFallbackEligibleError(primaryError)) {

@@ -72,7 +72,7 @@ export async function startEphemeralRedis(port?: number): Promise<string> {
       "--appendonly",
       "no",
     ],
-    { stdio: "ignore" },
+    { stdio: "ignore", env: { ...process.env, LANG: "C", LC_ALL: "C" } },
   );
   const url = `redis://127.0.0.1:${port}`;
   const deadline = Date.now() + 5000;
