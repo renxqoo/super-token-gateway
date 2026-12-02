@@ -1,3 +1,4 @@
+import { normalizeRoutePricingInput } from "../upstream.ts";
 import { GatewayError } from "@gateway/contracts";
 import type { CommitTerminalInput } from "@gateway/ledger";
 import { quoteSnapshotReservation, type ReservationMeasurement } from "@gateway/kernel";
@@ -96,7 +97,15 @@ export class InferenceAccounting {
 
   customerPrice(candidate: HydratedCandidate, body?: Record<string, unknown>) {
     const { snap, billingAccount, model, operation, clientBody, isStream } = this.request;
-    const signals = inspectMeteredRequestSignals(body ?? clientBody, operation);
+    const pricingInput = normalizeRoutePricingInput(
+      snap,
+      candidate.channel,
+      candidate.route,
+      operation,
+      isStream,
+      body ?? clientBody,
+    );
+    const signals = inspectMeteredRequestSignals(pricingInput, operation);
     return resolveAttemptPricing({
       snap,
       billingAccount,

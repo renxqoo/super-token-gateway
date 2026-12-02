@@ -24,6 +24,16 @@ import {
   type ResolvedProvider,
 } from "./executor.ts";
 import { resolveModelProfile } from "./model-profiles.ts";
+import {
+  applyRequestParameterAliases,
+  captureAliasedParameters,
+  validateAliasedParameters,
+} from "./request-aliases.ts";
+
+type ParameterPreservation = {
+  reasoningOff?: true;
+  aliases?: ReturnType<typeof captureAliasedParameters>;
+};
 
 export function isConversationalOperation(op: Operation): op is Protocol {
   return op === "chat" || op === "responses" || op === "messages" || op === "gemini";
@@ -184,8 +194,12 @@ export function validateProviderPayload(
   protocol: Protocol | null,
   profile?: ProviderModelProfile,
   routePolicies?: RequestPolicy["upstream"],
+  preservation?: ParameterPreservation,
 ): void {
   if (!protocol) return;
+  const reasoningProfile = profile?.reasoning_by_protocol?.[protocol] ?? profile?.reasoning;
+  if (preservation?.reasoningOff) validateDisabledReasoning(body, protocol, reasoningProfile);
+  if (preservation?.aliases) validateAliasedParameters(body, preservation.aliases);
   const routePolicy = routePolicies?.[protocol];
   if (routePolicy) validateRequestPolicy(body, routePolicy);
   const policy = profile?.parameters?.[protocol];
@@ -197,12 +211,12 @@ export function validateProviderPayload(
     const thinking = decodeGeminiThinking(generation, rejectGeminiField);
     const maximum = generation.maxOutputTokens ?? generation.max_output_tokens;
     const budget = thinking?.thinkingBudget;
-    if (profile?.reasoning)
+    if (reasoningProfile)
       validateGeminiReasoning(
         thinking?.thinkingLevel,
         budget,
         thinking?.includeThoughts,
-        profile.reasoning,
+        reasoningProfile,
       );
     if (
       typeof maximum === "number" &&
@@ -218,7 +232,7 @@ export function validateProviderPayload(
     }
     return;
   }
-  if (profile?.reasoning) validateWireEffort(body, protocol, profile.reasoning);
+  if (reasoningProfile) validateWireEffort(body, protocol, reasoningProfile);
   if (protocol === "messages" && body.thinking) {
     const budget = optionalObject(body.thinking).budget_tokens;
     if (
@@ -233,6 +247,52 @@ export function validateProviderPayload(
         "Messages thinking.budget_tokens must leave room within the output token limit",
       );
     }
+  }
+}
+
+function supportsExplicitThinkingOff(profile: ReasoningProfile | undefined, protocol: Protocol) {
+  if (profile?.kind === "budget") {
+    return (protocol === "gemini" || protocol === "messages") && profile.can_disable;
+  }
+  return (
+    protocol !== "gemini" &&
+    profile?.kind === "effort" &&
+    (profile.can_disable === true ||
+      profile.values?.includes("none") === true ||
+      (protocol === "chat" && profile.chat_disable_via !== undefined))
+  );
+}
+
+function isUnset(value: unknown): boolean {
+  return value === undefined || value === null;
+}
+
+function validateDisabledReasoning(
+  body: Record<string, unknown>,
+  protocol: Protocol,
+  profile: ReasoningProfile | undefined,
+): void {
+  const thinking = optionalObject(body.thinking);
+  const disabled = thinking.type === "disabled" && Object.keys(thinking).length === 1;
+  let preserved: boolean;
+  if (protocol === "gemini") {
+    const config = readGeminiGenerationConfig(body, rejectGeminiField);
+    preserved = decodeGeminiThinking(config, rejectGeminiField)?.thinkingBudget === 0;
+  } else if (protocol === "responses") {
+    preserved = optionalObject(body.reasoning).effort === "none";
+  } else if (protocol === "messages") {
+    preserved = disabled && isUnset(optionalObject(body.output_config).effort);
+  } else if (profile?.kind === "effort" && profile.chat_disable_via) {
+    preserved = disabled && isUnset(body.reasoning_effort);
+  } else {
+    preserved = body.reasoning_effort === "none" && isUnset(body.thinking);
+  }
+  if (!preserved) {
+    throw new GatewayError(
+      422,
+      "conversion_loss",
+      "Provider request cannot preserve explicit thinking disable",
+    );
   }
 }
 
@@ -303,7 +363,9 @@ function validateWireEffort(
     (profile.kind === "unsupported" ||
       profile.kind === "budget" ||
       profile.kind === "level" ||
-      (protocol === "messages" && effort === "none") ||
+      (effort === "none" &&
+        (protocol === "messages" ||
+          (profile.kind === "effort" && profile.can_disable === false))) ||
       (values && (typeof effort !== "string" || !values.includes(effort))))
   ) {
     const effortField =
@@ -335,6 +397,7 @@ function validateWireEffort(
   if (
     mode === "disabled" &&
     ((values && !values.includes("none")) ||
+      (profile.kind === "effort" && profile.can_disable === false) ||
       (profile.kind === "budget" && !profile.can_disable) ||
       profile.kind === "level")
   ) {
@@ -410,6 +473,47 @@ export function capKnownOutput(
   }
 }
 
+export function normalizeProviderRequestParameters(
+  resolved: ResolvedProvider,
+  profile: ProviderModelProfile | undefined,
+  operation: Operation,
+  upstreamProtocol: Protocol | null,
+  body: Record<string, unknown>,
+  policy?: RequestPolicy,
+) {
+  if (!isConversationalOperation(operation)) return;
+  const rules = profile?.request_aliases?.[operation];
+  if (!rules?.length) return;
+  if (
+    !upstreamProtocol ||
+    usesClientRequestInput(resolved) ||
+    resolved.config.base_dialect === "passthrough"
+  ) {
+    throw new GatewayError(
+      422,
+      "unsupported_capability",
+      "Provider does not use shared request parameter aliases",
+    );
+  }
+  const normalized = applyRequestParameterAliases(body, rules);
+  if (!normalized.aliases.length) return;
+  if (policy) {
+    validateRequestPolicy(body, policy);
+    validateRequestPolicy(normalized.body, policy);
+    if (normalized.canonicalPolicyFields)
+      validateRequestPolicy(normalized.canonicalPolicyFields, policy);
+  }
+  const reasoning = profile?.reasoning_by_protocol?.[upstreamProtocol] ?? profile?.reasoning;
+  if (normalized.reasoningOff && !supportsExplicitThinkingOff(reasoning, upstreamProtocol)) {
+    throw new GatewayError(
+      422,
+      "unsupported_capability",
+      "Target model cannot accept explicit thinking disable",
+    );
+  }
+  return normalized;
+}
+
 export function prepareProviderPayload(options: {
   resolved: ResolvedProvider;
   merged: MergedProviderOverrides;
@@ -420,6 +524,7 @@ export function prepareProviderPayload(options: {
   isStream: boolean;
   outputBound?: number;
   conversionMode?: ConversionMode;
+  aliasPolicy?: RequestPolicy;
   canMutateClientBody?: boolean;
   onFieldDropped?: (source: Protocol, target: Protocol, field: string) => void;
   onFieldRejected?: (source: Protocol, target: Protocol, field: string) => void;
@@ -428,14 +533,28 @@ export function prepareProviderPayload(options: {
   droppedFields: string[];
   eagerInputTools?: ReadonlySet<string>;
   thinkingDisplay?: ThinkingDisplay;
+  aliases?: { source: string; target: string }[];
+  preservation?: ParameterPreservation;
 } {
-  const { resolved, merged, operation, upstreamProtocol, upstreamModel, clientBody, isStream } =
-    options;
+  const { resolved, merged, operation, upstreamProtocol, upstreamModel, isStream } = options;
   const droppedFields: string[] = [];
   let eagerInputTools: Set<string> | undefined;
   let thinkingDisplay: ThinkingDisplay | undefined;
   let payload: Record<string, unknown>;
   const clientWire = usesClientRequestInput(resolved);
+  const profile = merged.modelProfile;
+  const reasoningProfile =
+    (upstreamProtocol && profile?.reasoning_by_protocol?.[upstreamProtocol]) || profile?.reasoning;
+  const normalizedParameters = normalizeProviderRequestParameters(
+    resolved,
+    profile,
+    operation,
+    upstreamProtocol,
+    options.clientBody,
+    options.aliasPolicy,
+  );
+  const clientBody = normalizedParameters?.body ?? options.clientBody;
+  let reasoningOff = normalizedParameters?.reasoningOff ?? false;
   if (!clientWire && isConversationalOperation(operation) && upstreamProtocol) {
     if (operation === upstreamProtocol) {
       payload = options.canMutateClientBody ? clientBody : copyExact(clientBody, { ...clientBody });
@@ -449,12 +568,19 @@ export function prepareProviderPayload(options: {
         conversion.onFieldDropped = (field) => onFieldDropped(operation, upstreamProtocol, field);
       if (onFieldRejected)
         conversion.onFieldRejected = (field) => onFieldRejected(operation, upstreamProtocol, field);
-      if (merged.modelProfile?.reasoning)
-        conversion.reasoningProfile = merged.modelProfile.reasoning;
+      if (reasoningProfile) conversion.reasoningProfile = reasoningProfile;
       if (outputBound !== undefined) conversion.defaultMaxTokens = outputBound;
       const normalized = decodeRequest(clientBody, operation, conversion);
       normalized.stream = isStream;
       payload = encodeRequest(normalized, upstreamProtocol, upstreamModel, conversion);
+      if (
+        upstreamProtocol === "chat" &&
+        reasoningProfile?.kind === "effort" &&
+        reasoningProfile.chat_disable_via &&
+        optionalObject(payload.thinking).type === "disabled"
+      ) {
+        reasoningOff = true;
+      }
       thinkingDisplay = normalized.thinkingDisplay;
       if (isStream && operation === "messages" && upstreamProtocol === "responses") {
         for (const tool of normalized.tools) {
@@ -491,6 +617,29 @@ export function prepareProviderPayload(options: {
     }
   }
 
+  if (
+    !clientWire &&
+    upstreamProtocol === "chat" &&
+    reasoningProfile?.kind === "effort" &&
+    reasoningProfile.chat_disable_via &&
+    payload.reasoning_effort === "none"
+  ) {
+    const original = payload.thinking;
+    if (
+      !isUnset(original) &&
+      (Object.keys(optionalObject(original)).length !== 1 ||
+        optionalObject(original).type !== "disabled")
+    ) {
+      throw new GatewayError(400, "invalid_request", "Conflicting request parameter thinking");
+    }
+    delete payload.reasoning_effort;
+    payload.thinking = { type: "disabled" };
+    reasoningOff = true;
+  }
+  const aliasedValues =
+    normalizedParameters && upstreamProtocol
+      ? captureAliasedParameters(payload, upstreamProtocol, normalizedParameters.aliases)
+      : undefined;
   const hasTransforms = merged.request_transforms.length > 0;
   const protocol = upstreamProtocol ?? (isConversationalOperation(operation) ? operation : null);
   if (
@@ -540,6 +689,13 @@ export function prepareProviderPayload(options: {
     droppedFields,
     ...(eagerInputTools && { eagerInputTools }),
     ...(thinkingDisplay && { thinkingDisplay }),
+    ...(normalizedParameters && { aliases: normalizedParameters.aliases }),
+    ...((reasoningOff || aliasedValues) && {
+      preservation: {
+        ...(reasoningOff && { reasoningOff: true }),
+        ...(aliasedValues && { aliases: aliasedValues }),
+      },
+    }),
   };
 }
 

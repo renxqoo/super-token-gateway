@@ -23,6 +23,14 @@ Messages 客户端可在自定义工具上设置布尔字段 `eager_input_stream
 
 Provider 计划在出站编码前解析目标协议和型号能力，并按当前目录快照复用。声明式 `model_profiles` 以实际 `upstream_model` 选择配置，`*` 声明该插件的通用配置。优先级依次是插件通用配置、插件型号配置、渠道 `adapter_config.model_profile`、路由 `adapter_overrides.model_profile`。`reasoning` 整体替换，`parameters` 与 `conditional_parameters` 按出站协议覆盖。两者使用与路由出站策略相同的字段与数值约束。条件规则通过 `path` 和 `values` 匹配最终载荷，再执行 `policy`，例如 GPT‑5.2 开启思考时拒绝采样参数。已发布的插件和渠道绑定继续走现有目录发布流程。预览校验入站和出站请求，可传 `output_bound` 和 `request_policy`。发布预检从绑定的型号和路由取得这些约束，并检查声明式对话路由允许的普通和流式模式。预览与发布样例保留精确数字。
 
+`model_profiles.request_aliases` 按入口协议声明已知参数的别名。每条规则使用 `source` 和 `target` 复制已有标量参数，或用 `when` 和 `value` 匹配明确的值并替换。例如 Chat 的 `{"source":"thinking","target":"reasoning_effort","when":{"type":"disabled"},"value":"none"}`。对象匹配要求字段和值全部相同。首批目标为入口协议已有的采样、并行工具和推理档位标量。别名源须为扩展字段，Chat 的 `thinking` 可通过显式匹配声明。模型、输出上限、工具、会话引用和收费参数由原生协议和 Gateway 校验。
+
+服务同一系列模型的插件可以在 `model_profiles["*"]` 声明共享规则，并按上游型号覆盖例外。KIE Anthropic 的 Claude 模型共享 Chat 参数别名，推理能力仍按上游型号和协议配置。参数转换成功只说明请求保留了原语义，上游仍可能拒绝该参数值。
+
+别名在共享解码前应用。原始请求和归一化请求均受入口策略约束，入口白名单须允许原字段及对应规范字段。冲突值返回 `400 invalid_request`。已提供的别名形态不匹配规则时，按该路由原有规则处理。新增的跨协议关闭思考映射要求目标能力已显式声明。既有 `reasoning` 作为型号默认值，`reasoning_by_protocol` 可按实际出站协议覆盖；Chat 出站配置可使用 `chat_disable_via: "thinking_disabled"` 生成原生开关。别名归一化后的字段参与客户与供应商定价，最终载荷必须保留编码后的别名值。Provider Preview 使用相同的准备和校验流程，通过 `parameter_compatibility` 返回入站、出站协议、应用过的别名和兼容模式省略的字段。配置 `request_input: "client"` 的 WASM 插件负责自己的输入变换，发布预检拒绝将共享别名绑定到这类路由。
+
+插件发布可在 `samples[修订 UUID].parameter_cases` 提供按 `operation`、可选 `upstream_model` 和 `stream` 选择的请求样例。预检核对 `expected_aliases`（源字段名）和 `expected_dropped_fields`（默认空数组），并拒绝未匹配到发布目标的样例。DeepSeek 内置预设和 [KIE Claude 声明式修订](plugins/kie/kie-anthropic.plugin.json) 可作为参考，已绑定渠道通过独立的插件发布切换到新修订。
+
 已声明出站协议的 WASM 插件可设置 `request_input: "client"`，直接接收客户端协议的请求体并自行编码。配置的 `request_transforms` 作用于该插件返回的出站载荷。宿主按声明的出站协议检查最终请求、限制输出 token 并负责鉴权、传输与结算。已有 WASM 修订继续接收转换后的请求体。
 
 协议转换覆盖 Chat、Responses、Messages 和 Gemini 已支持的文本、图像、工具、采样和结构化输出字段。严格模式拒绝不可表达的语义，兼容模式按字段策略标记省略。原生请求继续服从上游字段和计量规则。Messages 格式可用于 Bedrock 适配，Vertex 使用 Gemini 适配。当前可用协议和公开路径见 [API 契约](api-contracts.md)。

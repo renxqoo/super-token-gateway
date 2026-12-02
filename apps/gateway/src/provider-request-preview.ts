@@ -78,6 +78,12 @@ type ProviderRequestPreview = {
     kind: ResolvedProvider["kind"];
     plugin_id: string | null;
   };
+  parameter_compatibility?: {
+    client_protocol: Operation;
+    upstream_protocol: Operation;
+    aliases: { source: string; target: string }[];
+    dropped_fields: string[];
+  };
   prepared_request: {
     url: string;
     headers: Record<string, string>;
@@ -165,17 +171,20 @@ export async function previewProviderRequest(options: {
     headers.set(k, v);
   }
 
-  const { payload, thinkingDisplay } = prepareProviderPayload({
-    resolved,
-    merged,
-    operation: options.operation,
-    upstreamProtocol,
-    upstreamModel: options.upstreamModel,
-    clientBody,
-    isStream: options.stream,
-    conversionMode: options.requestPolicy?.conversion_mode ?? "strict",
-    ...(outputBound !== undefined ? { outputBound } : {}),
-  });
+  const { payload, thinkingDisplay, aliases, droppedFields, preservation } = prepareProviderPayload(
+    {
+      resolved,
+      merged,
+      operation: options.operation,
+      upstreamProtocol,
+      upstreamModel: options.upstreamModel,
+      clientBody,
+      isStream: options.stream,
+      conversionMode: options.requestPolicy?.conversion_mode ?? "strict",
+      ...(options.requestPolicy && { aliasPolicy: options.requestPolicy }),
+      ...(outputBound !== undefined ? { outputBound } : {}),
+    },
+  );
 
   let url: URL;
   let finalBody: Record<string, unknown>;
@@ -234,6 +243,7 @@ export async function previewProviderRequest(options: {
     upstreamProtocol,
     merged.modelProfile,
     options.requestPolicy?.upstream,
+    preservation,
   );
   if (
     resolved.kind !== "WASM" ||
@@ -260,6 +270,14 @@ export async function previewProviderRequest(options: {
       kind: resolved.kind,
       plugin_id: resolved.plugin_id,
     },
+    ...(upstreamProtocol && {
+      parameter_compatibility: {
+        client_protocol: operation,
+        upstream_protocol: upstreamProtocol,
+        aliases: aliases ?? [],
+        dropped_fields: droppedFields,
+      },
+    }),
     prepared_request: {
       url: url.toString(),
       headers: plainHeaders,

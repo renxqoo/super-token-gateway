@@ -11,7 +11,13 @@ export type ParameterPolicy = {
 export type ReasoningProfile =
   | { kind: "unsupported" }
   | ({ adaptive_by_default?: boolean | undefined } & (
-      | { kind: "effort"; values?: string[] | undefined; adaptive?: boolean | undefined }
+      | {
+          kind: "effort";
+          values?: string[] | undefined;
+          adaptive?: boolean | undefined;
+          can_disable?: boolean | undefined;
+          chat_disable_via?: "thinking_disabled" | undefined;
+        }
       | { kind: "level"; values: string[] }
       | {
           kind: "budget";
@@ -21,8 +27,17 @@ export type ReasoningProfile =
         }
     ));
 
+type AliasValue = string | boolean | null;
+
+export type RequestParameterAlias = { source: string; target: string } & (
+  | { when?: undefined; value?: undefined }
+  | { when: AliasValue | Record<string, AliasValue>; value: AliasValue }
+);
+
 export type ProviderModelProfile = {
   reasoning?: ReasoningProfile | undefined;
+  reasoning_by_protocol?: Partial<Record<Protocol, ReasoningProfile>> | undefined;
+  request_aliases?: Partial<Record<Protocol, RequestParameterAlias[]>> | undefined;
   parameters?: Partial<Record<Protocol, ParameterPolicy>> | undefined;
   conditional_parameters?: Partial<Record<Protocol, ConditionalParameterPolicy[]>> | undefined;
 };

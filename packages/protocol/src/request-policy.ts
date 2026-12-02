@@ -83,6 +83,13 @@ export const COMPAT_DROP_TOP_LEVEL: Record<Protocol, ReadonlySet<string>> = {
   gemini: new Set(["seed", "safetySettings", "safety_settings", "serviceTier", "service_tier"]),
 };
 
+export function isKnownRequestParameter(field: string): boolean {
+  return (
+    Object.values(requestFields).some((fields) => fields.has(field)) ||
+    Object.values(COMPAT_DROP_TOP_LEVEL).some((fields) => fields.has(field))
+  );
+}
+
 export type DecodeRequestOptions = {
   mode?: ConversionMode;
   onFieldDropped?: (field: string) => void;

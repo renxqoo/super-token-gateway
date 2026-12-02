@@ -24,7 +24,7 @@ import {
   createPluginReleaseRepository,
 } from "@gateway/ledger";
 import { GatewayError, optionalObject } from "@gateway/contracts";
-import { copyExact, stringifyExact } from "@gateway/protocol";
+import { copyExact, numberLiteral, stringifyExact } from "@gateway/protocol";
 import { validateBaseUrl } from "@gateway/runtime";
 import { z } from "zod";
 import { canonical, type Operation } from "@gateway/kernel";
@@ -55,6 +55,14 @@ function restoreReleaseSampleNumbers(
     const raw = optionalObject(samples[id]);
     if (sample.request) copyExact(optionalObject(raw.request), sample.request);
     if (sample.response) copyExact(optionalObject(raw.response), sample.response);
+    if (Array.isArray(raw.parameter_cases)) {
+      for (const [index, testCase] of (sample.parameter_cases ?? []).entries()) {
+        copyExact(
+          optionalObject(optionalObject(raw.parameter_cases[index]).request),
+          testCase.request,
+        );
+      }
+    }
   }
 }
 
@@ -247,8 +255,13 @@ export function registerInternalPluginRoutes({
     return c.json({ items });
   });
 
-  function releaseDigest(value: unknown): string {
-    return new Bun.CryptoHasher("sha256").update(canonical(value)).digest("hex");
+  function releaseDigest<T extends Pick<z.output<typeof pluginReleaseSchema>, "samples">>(
+    value: T,
+  ): string {
+    const exact = Object.values(value.samples).some((sample) => sample.parameter_cases);
+    return new Bun.CryptoHasher("sha256")
+      .update(canonical(value, exact ? numberLiteral : undefined))
+      .digest("hex");
   }
 
   async function replayRelease(id: string, actor: string, digest: string) {

@@ -1,7 +1,11 @@
 import { z } from "zod";
 import { upstreamParameterPolicySchema } from "@gateway/contracts";
 import { operations, protocols } from "@gateway/kernel";
-import { assertSafeEndpointTemplate, assertSafeFieldPath } from "@gateway/plugin-engine";
+import {
+  assertSafeEndpointTemplate,
+  assertSafeFieldPath,
+  validRequestParameterAlias,
+} from "@gateway/plugin-engine";
 
 export const providerNameSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{1,63}$/);
 
@@ -301,9 +305,20 @@ const reasoningProfileSchema = z.discriminatedUnion("kind", [
       kind: z.literal("effort"),
       values: z.array(effortNameSchema).max(32).optional(),
       adaptive: z.boolean().optional(),
+      can_disable: z.boolean().optional(),
+      chat_disable_via: z.literal("thinking_disabled").optional(),
       adaptive_by_default: z.boolean().optional(),
     })
-    .strict(),
+    .strict()
+    .refine((profile) => {
+      const supportsNone = profile.values?.includes("none");
+      return (
+        (profile.can_disable === undefined ||
+          supportsNone === undefined ||
+          profile.can_disable === supportsNone) &&
+        (!profile.chat_disable_via || (profile.can_disable !== false && supportsNone !== false))
+      );
+    }),
   z
     .object({
       kind: z.literal("level"),
@@ -330,9 +345,49 @@ const reasoningProfileSchema = z.discriminatedUnion("kind", [
       Object.values(profile.budgets ?? {}).every((value) => value >= profile.minimum),
     ),
 ]);
+const aliasNameSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/);
+const aliasValueSchema = z.union([z.string().max(200), z.boolean(), z.null()]);
+const aliasEndpointFields = { source: aliasNameSchema, target: safeFieldPathSchema };
+const requestAliasSchema = z.union([
+  z.object(aliasEndpointFields).strict(),
+  z
+    .object({
+      ...aliasEndpointFields,
+      when: z.union([
+        aliasValueSchema,
+        z.record(aliasNameSchema, aliasValueSchema).refine((value) => {
+          const count = Object.keys(value).length;
+          return count >= 1 && count <= 8;
+        }),
+      ]),
+      value: aliasValueSchema,
+    })
+    .strict(),
+]);
+
+const requestAliasesSchema = z
+  .partialRecord(z.enum(protocols), z.array(requestAliasSchema).max(32))
+  .superRefine((aliases, ctx) => {
+    for (const protocol of protocols) {
+      const sources = new Set<string>();
+      for (const [index, rule] of (aliases[protocol] ?? []).entries()) {
+        if (sources.has(rule.source) || !validRequestParameterAlias(protocol, rule)) {
+          ctx.addIssue({
+            code: "custom",
+            path: [protocol, index],
+            message: "Alias source must be unique and the target must be a supported parameter",
+          });
+        }
+        sources.add(rule.source);
+      }
+    }
+  });
+
 const modelProfileSchema = z
   .object({
     reasoning: reasoningProfileSchema.optional(),
+    reasoning_by_protocol: z.partialRecord(z.enum(protocols), reasoningProfileSchema).optional(),
+    request_aliases: requestAliasesSchema.optional(),
     parameters: z.partialRecord(z.enum(protocols), upstreamParameterPolicySchema).optional(),
     conditional_parameters: z
       .partialRecord(
@@ -525,4 +580,15 @@ export const wasmProviderConfigSchema = z
   .refine((config) => config.request_input !== "client" || config.base_dialect !== "passthrough", {
     path: ["request_input"],
     message: "A client request input requires a declared upstream dialect",
-  });
+  })
+  .refine(
+    (config) =>
+      (config.request_input !== "client" && config.base_dialect !== "passthrough") ||
+      Object.values(config.model_profiles ?? {}).every((profile) =>
+        Object.values(profile.request_aliases ?? {}).every((rules) => !rules.length),
+      ),
+    {
+      path: ["model_profiles"],
+      message: "Provider request aliases require shared request conversion",
+    },
+  );

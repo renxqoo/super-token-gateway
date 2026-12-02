@@ -13,6 +13,7 @@ export * from "./providers/builtins.ts";
 export * from "./providers/executor.ts";
 export { createProviderMediaStream, countImageArtifacts } from "./providers/media.ts";
 export * from "./providers/request.ts";
+export { validRequestParameterAlias } from "./providers/request-aliases.ts";
 export {
   getProviderStreamFraming,
   type ProviderStreamFraming,

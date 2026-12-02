@@ -12,6 +12,7 @@ import {
   invokeWasmProviderRequest,
   isConversationalOperation,
   mergeOverridesForResolved,
+  normalizeProviderRequestParameters,
   prepareProviderPayload,
   prepareWasmProviderPayload,
   upstreamProtocolFor,
@@ -47,6 +48,7 @@ import {
 } from "./upstream-payload.ts";
 
 import { estimateTextInputForProtocol } from "./upstream-input-estimate.ts";
+import { annotateProviderParameterError } from "./provider-parameter-diagnostics.ts";
 
 const encoder = new TextEncoder();
 
@@ -157,6 +159,41 @@ function getPlannedProtocol(
   );
   plan.upstreamProtocols.set(key, protocol);
   return protocol;
+}
+
+export function normalizeRoutePricingInput(
+  snapshot: ConfigSnapshot,
+  channel: ChannelRecord,
+  route: RouteRecord,
+  operation: Operation,
+  stream: boolean,
+  body: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!isConversationalOperation(operation)) return body;
+  const plan = getProviderPlan(snapshot, channel, route);
+  const profile = plan.overrides.modelProfile;
+  if (!profile?.request_aliases?.[operation]?.length) return body;
+  const upstreamProtocol = getPlannedProtocol(plan, operation, route.upstream_model, stream);
+  try {
+    return (
+      normalizeProviderRequestParameters(
+        plan.resolved,
+        profile,
+        operation,
+        upstreamProtocol,
+        body,
+        plan.requestPolicy,
+      )?.body ?? body
+    );
+  } catch (error) {
+    throw annotateProviderParameterError(
+      error,
+      operation,
+      upstreamProtocol,
+      plan.resolved.plugin_id,
+      "request_prepare",
+    );
+  }
 }
 
 export function resolveRouteUpstreamProtocol(
@@ -411,12 +448,30 @@ function prepareJsonPayload(
     clientBody: options.clientBody,
     isStream: options.isStream,
     conversionMode: plan.requestPolicy?.conversion_mode ?? "strict",
+    ...(plan.requestPolicy && { aliasPolicy: plan.requestPolicy }),
   };
   if (options.canMutateClientBody) payloadOpts.canMutateClientBody = true;
   if (options.onFieldDropped) payloadOpts.onFieldDropped = options.onFieldDropped;
-  if (options.onFieldRejected) payloadOpts.onFieldRejected = options.onFieldRejected;
+  let rejectedField: string | undefined;
+  if (upstreamProtocol !== options.operation) {
+    payloadOpts.onFieldRejected = (source, target, field) => {
+      rejectedField = field;
+      options.onFieldRejected?.(source, target, field);
+    };
+  }
   if (options.outputBound !== undefined) payloadOpts.outputBound = options.outputBound;
-  return prepareProviderPayload(payloadOpts);
+  try {
+    return prepareProviderPayload(payloadOpts);
+  } catch (error) {
+    throw annotateProviderParameterError(
+      error,
+      options.operation,
+      upstreamProtocol,
+      plan.resolved.plugin_id,
+      "request_prepare",
+      rejectedField,
+    );
+  }
 }
 
 function validatePreparedPayload(
@@ -424,13 +479,25 @@ function validatePreparedPayload(
   plan: CachedProviderPlan,
   upstreamProtocol: Protocol | null,
   options: Omit<PrepareUpstreamOptions, "signal">,
+  preservation?: Parameters<typeof validateProviderPayload>[4],
 ): void {
-  validateProviderPayload(
-    payload,
-    upstreamProtocol,
-    plan.overrides.modelProfile,
-    plan.requestPolicy?.upstream,
-  );
+  try {
+    validateProviderPayload(
+      payload,
+      upstreamProtocol,
+      plan.overrides.modelProfile,
+      plan.requestPolicy?.upstream,
+      preservation,
+    );
+  } catch (error) {
+    throw annotateProviderParameterError(
+      error,
+      options.operation,
+      upstreamProtocol,
+      plan.resolved.plugin_id,
+      "outbound_validation",
+    );
+  }
   if (!(
     options.alreadyValidated &&
     plan.payloadPreservesMetering &&
@@ -482,12 +549,9 @@ export function planDeclarativeRequest(
     staticEndpoints.set(endpointKey, url);
   }
 
-  const { payload, droppedFields, eagerInputTools, thinkingDisplay } = prepareJsonPayload(
-    options,
-    plan,
-    upstreamProtocol,
-  );
-  validatePreparedPayload(payload, plan, upstreamProtocol, options);
+  const { payload, droppedFields, eagerInputTools, thinkingDisplay, preservation } =
+    prepareJsonPayload(options, plan, upstreamProtocol);
+  validatePreparedPayload(payload, plan, upstreamProtocol, options, preservation);
 
   const headers: Record<string, string> = {};
   if (options.traceparent) headers.traceparent = options.traceparent;
@@ -627,11 +691,8 @@ export async function prepareUpstreamRequest(
   }
 
   headers.set("content-type", "application/json");
-  const { payload, droppedFields, eagerInputTools, thinkingDisplay } = prepareJsonPayload(
-    options,
-    plan,
-    upstreamProtocol,
-  );
+  const { payload, droppedFields, eagerInputTools, thinkingDisplay, preservation } =
+    prepareJsonPayload(options, plan, upstreamProtocol);
 
   if (resolved.kind !== "WASM")
     throw new GatewayError(502, "provider_adapter_failed", "Missing declarative request plan");
@@ -689,7 +750,7 @@ export async function prepareUpstreamRequest(
     options.outputBound,
   );
   if (upstreamProtocol !== null || resolved.config.base_dialect !== "passthrough") {
-    validatePreparedPayload(finalBody, plan, upstreamProtocol, options);
+    validatePreparedPayload(finalBody, plan, upstreamProtocol, options, preservation);
   }
   const bodyBytes = encoder.encode(stringifyExact(finalBody));
 

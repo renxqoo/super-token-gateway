@@ -50,10 +50,21 @@ export async function validatePluginRelease(options: {
   const { snapshot, targets, executor, signingPublicKeyPem } = options;
   const routes = [...snapshot.routesByModel.values()].flat();
   const routesById = new Map(routes.map((route) => [route.id, route]));
+  const channelsWithRoutes = new Set(routes.map((route) => route.channel_id));
+  const revisionsWithBoundRoutes = new Set(
+    targets.flatMap((target) =>
+      "channel_id" in target && channelsWithRoutes.has(target.channel_id)
+        ? [target.provider_plugin_id]
+        : [],
+    ),
+  );
   const revisions = new Map(snapshot.plugins);
   const drafts = new Map<string, PluginRecord>();
   const covered = new Set<string>();
   const selectedTargets = new Set<string>();
+  const checkedParameterCases = new Set<
+    NonNullable<PluginReleaseSample["parameter_cases"]>[number]
+  >();
   const invalid = (message: string) => new GatewayError(422, "plugin_preflight_failed", message);
 
   async function getRevision(
@@ -90,6 +101,10 @@ export async function validatePluginRelease(options: {
     if (channel) validateAuthCredentials(resolved.config.auth, options.decrypt(channel));
     const consumers = channel ? routes.filter((route) => route.channel_id === channel.id) : [];
     const sample = options.samples[revisionId];
+    const parameterCases =
+      consumers.length || !revisionsWithBoundRoutes.has(revisionId)
+        ? sample?.parameter_cases
+        : undefined;
     const bindingOptions = consumers.length ? consumers : [null];
     for (const route of bindingOptions) {
       const operations: Operation[] =
@@ -101,6 +116,11 @@ export async function validatePluginRelease(options: {
               ) as Operation) ?? "chat",
             ]
           : ["chat"]);
+      if (!route && parameterCases) {
+        for (const { operation } of parameterCases) {
+          if (!operations.includes(operation)) operations.push(operation);
+        }
+      }
       for (const operation of operations) {
         if (route && operation === "videos" && !supportsProviderTaskQuery(resolved.config)) {
           throw invalid("Video adapter does not query by task ID");
@@ -191,6 +211,40 @@ export async function validatePluginRelease(options: {
           (operation === "gemini" || allowsStreamField(route.request_policy))
         ) {
           await previewProviderRequest({ ...previewOptions, stream: true });
+        }
+        for (const testCase of parameterCases ?? []) {
+          if (
+            testCase.operation !== operation ||
+            (route && testCase.upstream_model && testCase.upstream_model !== route.upstream_model)
+          )
+            continue;
+          if (
+            route &&
+            testCase.stream &&
+            operation !== "gemini" &&
+            !allowsStreamField(route.request_policy)
+          ) {
+            throw invalid("Parameter sample uses streaming on a route that does not allow it");
+          }
+          const example = await previewProviderRequest({
+            ...previewOptions,
+            upstreamModel: testCase.upstream_model ?? previewOptions.upstreamModel,
+            clientBody: testCase.request,
+            stream: testCase.stream,
+            ...(route && { requestPolicy: route.request_policy }),
+          });
+          const actualAliases =
+            example.parameter_compatibility?.aliases.map(({ source }) => source) ?? [];
+          const dropped = example.parameter_compatibility?.dropped_fields ?? [];
+          if (
+            !matchesNameSet(actualAliases, testCase.expected_aliases) ||
+            !matchesNameSet(dropped, testCase.expected_dropped_fields)
+          ) {
+            throw invalid(
+              "Provider parameter sample did not match the expected aliases or dropped fields",
+            );
+          }
+          checkedParameterCases.add(testCase);
         }
         if (
           resolved.kind === "WASM" &&
@@ -354,5 +408,18 @@ export async function validatePluginRelease(options: {
       changes.push({ before: { plugin_id: id, available: plugin.enabled }, after: target });
     }
   }
+  for (const sample of Object.values(options.samples)) {
+    if (sample.parameter_cases?.some((testCase) => !checkedParameterCases.has(testCase))) {
+      throw invalid("Parameter sample did not match a released Provider route or operation");
+    }
+  }
   return changes;
+}
+
+function matchesNameSet(actual: readonly string[], expected: readonly string[]) {
+  return (
+    actual.length === expected.length &&
+    new Set(expected).size === expected.length &&
+    expected.every((name) => actual.includes(name))
+  );
 }

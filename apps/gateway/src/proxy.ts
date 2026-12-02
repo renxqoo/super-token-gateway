@@ -2,6 +2,7 @@ import { GatewayError } from "@gateway/contracts";
 import type { Operation } from "@gateway/kernel";
 import { fastUuid } from "./proxy-state.ts";
 import { logGatewayErrorMessage } from "./inference-request-log.ts";
+import { ProviderParameterError } from "./provider-parameter-diagnostics.ts";
 import { parseOrCreateTrace } from "./observability.ts";
 import { suspendPublicRequestIdleTimeout } from "./public-request-socket.ts";
 import type {
@@ -59,9 +60,11 @@ export async function handleInferenceRequest(
     telemetry.emitAccessLog(
       status,
       code,
-      error instanceof GatewayError
-        ? logGatewayErrorMessage(error.message)
-        : "Internal gateway error",
+      error instanceof ProviderParameterError
+        ? error.diagnostic
+        : error instanceof GatewayError
+          ? logGatewayErrorMessage(error.message)
+          : "Internal gateway error",
     );
     return errorJson(c, operation, error, requestId, trace);
   } finally {

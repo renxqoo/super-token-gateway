@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { requestPolicySchema } from "@gateway/contracts";
+import { protocols } from "@gateway/kernel";
 import { DEFAULT_WEBHOOK_BUFFER_BYTES } from "@gateway/plugin-engine";
 import {
   headerNameSchema,
@@ -167,6 +168,25 @@ export const pluginReleaseSchema = z
           .object({
             request: z.record(z.string(), z.unknown()).optional(),
             response: z.record(z.string(), z.unknown()).optional(),
+            parameter_cases: z
+              .array(
+                z
+                  .object({
+                    operation: z.enum(protocols),
+                    upstream_model: z.string().min(1).max(150).optional(),
+                    stream: z.boolean().default(false),
+                    request: z.record(z.string(), z.unknown()),
+                    expected_aliases: z.array(z.string().min(1).max(64)).max(32),
+                    expected_dropped_fields: z
+                      .array(z.string().min(1).max(128))
+                      .max(32)
+                      .default([]),
+                  })
+                  .strict(),
+              )
+              .min(1)
+              .max(16)
+              .optional(),
             event: z
               .object({ name: z.string().max(256), data: z.string().max(65_536) })
               .strict()

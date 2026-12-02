@@ -1,4 +1,5 @@
 export * from "./request.ts";
+export { isKnownRequestParameter } from "./request-policy.ts";
 export { decodeGeminiThinking, readGeminiGenerationConfig } from "./request-gemini.ts";
 export {
   decodeResponse,

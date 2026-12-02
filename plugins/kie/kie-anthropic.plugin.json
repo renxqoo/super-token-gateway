@@ -1,0 +1,78 @@
+{
+  "name": "kie_anthropic",
+  "version": "1.2.0",
+  "capability": "PROVIDER",
+  "kind": "DECLARATIVE",
+  "provider_config": {
+    "base_dialect": "anthropic_messages",
+    "usage_dialect": "anthropic",
+    "stream_framing": "sse",
+    "auth": { "scheme": "bearer" },
+    "extra_headers": { "anthropic-version": "2023-06-01" },
+    "endpoints": {
+      "chat": { "path": "/anthropic/v1/messages" },
+      "gemini": { "path": "/anthropic/v1/messages" },
+      "messages": { "path": "/anthropic/v1/messages" },
+      "responses": { "path": "/anthropic/v1/messages" },
+      "default": { "path": "/anthropic/v1/messages" }
+    },
+    "error_rules": [
+      {
+        "when_http_status": [200],
+        "path": "code",
+        "in": [429],
+        "retry_kind": "rate_limit",
+        "http_status": 429,
+        "message_path": "msg"
+      },
+      {
+        "when_http_status": [200],
+        "path": "code",
+        "in": [401, 402, 403],
+        "retry_kind": "auth_error",
+        "http_status": 502,
+        "message_path": "msg"
+      },
+      {
+        "when_http_status": [200],
+        "path": "code",
+        "in": [500, 502, 503, 504],
+        "retry_kind": "retryable",
+        "http_status": 502,
+        "message_path": "msg"
+      },
+      {
+        "when_http_status": [200],
+        "path": "code",
+        "not_equals": 200,
+        "retry_kind": "client_error",
+        "http_status": 400,
+        "message_path": "msg"
+      }
+    ],
+    "model_profiles": {
+      "*": {
+        "request_aliases": {
+          "chat": [
+            {
+              "source": "thinking",
+              "target": "reasoning_effort",
+              "when": { "type": "disabled" },
+              "value": "none"
+            }
+          ]
+        }
+      },
+      "claude-haiku-4-5": {
+        "reasoning_by_protocol": {
+          "messages": { "kind": "effort", "can_disable": true }
+        }
+      },
+      "claude-opus-5-5": {
+        "reasoning_by_protocol": {
+          "messages": { "kind": "effort", "can_disable": true }
+        }
+      }
+    }
+  }
+}

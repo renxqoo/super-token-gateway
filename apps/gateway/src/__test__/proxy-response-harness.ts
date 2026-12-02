@@ -86,6 +86,7 @@ export async function invokeInference(
     transformStreamContent,
     outputCapacity = true,
     failSettlement = false,
+    recordRequest,
   }: {
     stream?: boolean;
     fast?: boolean;
@@ -126,7 +127,7 @@ export async function invokeInference(
     streamChunks?: readonly Uint8Array[];
     cancelAfterChunks?: number;
     cancelResponseReader?: boolean;
-    upstreamKind?: "openai" | "anthropic" | "gemini";
+    upstreamKind?: "openai" | "anthropic" | "gemini" | "deepseek";
     upstreamConfig?: DeclarativeProviderConfig;
     upstreamModel?: string;
     modelMaxOutputTokens?: number;
@@ -140,6 +141,7 @@ export async function invokeInference(
     transformStreamContent?: (text: string) => string | null;
     outputCapacity?: boolean;
     failSettlement?: boolean;
+    recordRequest?: ProxyDependencies["recordInferenceRequest"];
   } = {},
 ) {
   const billingAccount = makeBillingAccount(crypto.randomUUID(), 10);
@@ -312,6 +314,7 @@ export async function invokeInference(
   }
   snap.routesByModel.set(model, routes);
   const deps = makeFakeDeps(snap, { ...makeConfig(), ...configOverrides });
+  if (recordRequest) deps.recordInferenceRequest = recordRequest;
   if (circuitFailures !== undefined)
     deps.router = new SmartRouter({ failureThreshold: circuitFailures });
   if (wasmBytes) {

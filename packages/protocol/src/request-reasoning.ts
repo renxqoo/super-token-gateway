@@ -148,6 +148,7 @@ export function encodeRequestReasoning(
   }
   if (
     profile?.kind === "unsupported" ||
+    (profile?.kind === "effort" && effort === "none" && profile.can_disable === false) ||
     (effort !== undefined &&
       (profile?.kind === "level" ||
         (profile?.kind === "budget" && target !== "messages") ||
@@ -156,7 +157,11 @@ export function encodeRequestReasoning(
     reject();
   }
   if (target === "chat") {
-    payload.reasoning_effort = effort;
+    if (effort === "none" && profile?.kind === "effort" && profile.chat_disable_via) {
+      payload.thinking = { type: "disabled" };
+    } else {
+      payload.reasoning_effort = effort;
+    }
   } else if (target === "responses") {
     payload.reasoning = {
       ...(effort !== undefined ? { effort } : {}),
