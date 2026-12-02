@@ -87,6 +87,22 @@ export function formatProtocolSseError(
   requestId: string,
   extra?: Record<string, unknown>,
 ): Uint8Array {
+  if (operation === "responses") {
+    return encodeSSE(
+      {
+        type: "error",
+        code,
+        message,
+        param: null,
+        request_id: requestId,
+        ...extra,
+      },
+      "error",
+    );
+  }
+  if (operation === "gemini") {
+    return encodeSSE(formatProtocolError(operation, status, code, message, requestId, extra));
+  }
   return encodeSSE(
     formatProtocolError(operation, status, code, message, requestId, extra),
     "error",

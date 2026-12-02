@@ -465,7 +465,7 @@ export function decodeRequest(
         parts.push({
           type: "result",
           id: text(message.tool_call_id),
-          name: calls.get(text(message.tool_call_id)) ?? "",
+          name: calls.get(text(message.tool_call_id)) ?? text(message.name),
           ...toolResultContent(message.content ?? ""),
         });
       } else {
@@ -505,7 +505,7 @@ export function decodeRequest(
             : item.type === "function_call_output"
               ? ["type", "id", "call_id", "output", "status"]
               : item.type === "reasoning"
-                ? ["type", "id", "summary", "content", "status"]
+                ? ["type", "id", "summary", "content", "status", "encrypted_content"]
                 : item.role === "assistant"
                   ? ["type", "id", "role", "content", "status", "phase"]
                   : ["type", "id", "role", "content", "status"],

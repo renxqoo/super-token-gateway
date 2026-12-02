@@ -24,6 +24,13 @@ import { parseMultipartFormData } from "./multipart.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { InferenceResources } from "./resources.ts";
 import { resolveInferenceRoutingPolicy } from "./routing-policy.ts";
+import {
+  extractFallbackModels,
+  extractStickyAffinityKey,
+  parseOpenRouterModelSuffix,
+  parseProviderPreferences,
+  stripRoutingExtensionFields,
+} from "./routing-extensions.ts";
 
 function validateImageRequestCount(
   body: Record<string, unknown>,
@@ -184,14 +191,39 @@ export async function admitInferenceRequest(
         : parsedRaw;
     }
 
-    const modelName = typeof clientBody.model === "string" ? clientBody.model.trim() : "";
-    if (!modelName) throw new GatewayError(400, "invalid_request", "Missing model");
+    const rawModelName = typeof clientBody.model === "string" ? clientBody.model.trim() : "";
+    const rawFallbackModels =
+      !isMultipartOp && Array.isArray(clientBody.models)
+        ? clientBody.models.filter(
+            (item): item is string => typeof item === "string" && item.trim().length > 0,
+          )
+        : [];
+    const effectiveRawModel = rawModelName || rawFallbackModels[0]?.trim() || "";
+    if (!effectiveRawModel) throw new GatewayError(400, "invalid_request", "Missing model");
+    const parsedModel = parseOpenRouterModelSuffix(effectiveRawModel, snap);
+    const modelName = parsedModel.modelName;
     if (key.models.length > 0 && !key.models.includes(modelName)) {
       throw new GatewayError(403, "model_not_allowed", "API key cannot access this model");
     }
     const model = snap.models.get(modelName);
     if (!model || !model.enabled || !model.operations.includes(operation)) {
       throw new GatewayError(404, "model_not_found", "Model or operation is unavailable");
+    }
+    const providerPrefs = isMultipartOp
+      ? undefined
+      : parseProviderPreferences(clientBody, parsedModel.suffixSort);
+    const fallbackModels = isMultipartOp ? [] : extractFallbackModels(clientBody, model.name);
+    const stickyKey = extractStickyAffinityKey(
+      billingAccount.id,
+      model.name,
+      clientBody,
+      c.req.raw.headers,
+    );
+    if (!isMultipartOp) {
+      const cleaned = stripRoutingExtensionFields(clientBody);
+      if (cleaned !== clientBody || modelName !== rawModelName) {
+        clientBody = copyExact(clientBody, { ...cleaned, model: model.name });
+      }
     }
     telemetry.setModel(model.name);
 
@@ -341,6 +373,9 @@ export async function admitInferenceRequest(
       routing,
       maxStreamDurationMs,
       firstByteDeadlineMs,
+      ...(providerPrefs ? { providerPrefs } : {}),
+      ...(stickyKey ? { stickyKey } : {}),
+      ...(fallbackModels.length > 0 ? { fallbackModels } : {}),
     };
   } catch (err) {
     if (deferredIngress && !ingressChecked) {

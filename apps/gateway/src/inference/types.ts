@@ -25,6 +25,7 @@ import type { createTraceQueue } from "../trace-queue.ts";
 import type { SnapshotManager } from "../snapshot.ts";
 import type { DeferredIngressIp } from "../public-ingress.ts";
 import type { InferenceRoutingPolicy } from "./routing-policy.ts";
+import type { ProviderRoutingPreferences } from "./routing-extensions.ts";
 
 export type InferenceFastHandoff = {
   preAuth?: {
@@ -89,4 +90,7 @@ export type InferenceRequest = {
   routing: InferenceRoutingPolicy;
   firstByteDeadlineMs: number | null;
   maxStreamDurationMs: number;
+  providerPrefs?: ProviderRoutingPreferences | undefined;
+  stickyKey?: string | undefined;
+  fallbackModels?: readonly string[] | undefined;
 };

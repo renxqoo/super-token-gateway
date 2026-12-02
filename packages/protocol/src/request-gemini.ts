@@ -539,10 +539,25 @@ export function decodeGeminiTools(
         "tool.functionDeclarations.parametersJsonSchema",
         unsupported,
       );
+      if (isPresent(fn.parameters) && isPresent(jsonSchema))
+        unsupported("tool.functionDeclarations.parameters");
+      const schema = isPresent(jsonSchema)
+        ? outputSchemaObject(
+            jsonSchema,
+            "tool.functionDeclarations.parametersJsonSchema",
+            unsupported,
+          )
+        : isPresent(fn.parameters)
+          ? normalizeLegacyOutputSchema(
+              fn.parameters,
+              "tool.functionDeclarations.parameters",
+              unsupported,
+            )
+          : {};
       tools.push({
         name: text(fn.name),
         description: text(fn.description),
-        schema: optionalObject(fn.parameters ?? jsonSchema),
+        schema,
       });
     }
   }

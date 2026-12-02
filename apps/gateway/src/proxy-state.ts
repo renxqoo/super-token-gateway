@@ -156,6 +156,9 @@ export class ProxyRuntimeState {
   readonly adaptiveRouting = new AdaptiveRoutingStats();
   private readonly verifiedKeyCache: LruMap<string, ApiKeyRecord>;
   private readonly quoteCache: LruMap<string, string>;
+  private readonly stickyRoutes = new LruMap<string, { channelId: string; expiresAt: number }>(
+    10_000,
+  );
   private authCacheEpoch = -1;
   private authCachePepper = "";
   private quoteCacheEpoch = -1;
@@ -294,11 +297,22 @@ export class ProxyRuntimeState {
     return iso;
   }
 
+  getStickyChannel(key: string, now = Date.now()): string | undefined {
+    const hit = this.stickyRoutes.get(key);
+    if (!hit || hit.expiresAt <= now) return undefined;
+    return hit.channelId;
+  }
+
+  setStickyChannel(key: string, channelId: string, ttlMs = 5 * 60_000, now = Date.now()): void {
+    this.stickyRoutes.set(key, { channelId, expiresAt: now + ttlMs });
+  }
+
   close(): void {
     this.deadlines.close();
     this.adaptiveRouting.close();
     this.verifiedKeyCache.clear();
     this.quoteCache.clear();
+    this.stickyRoutes.clear();
     this.localBillingAccountInFlight.clear();
   }
 }

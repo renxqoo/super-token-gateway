@@ -32,6 +32,7 @@ export type GatewayConfig = {
   allowPrivateUpstreams: boolean;
   privateUpstreamCidrs: string[];
   trustedProxyCidrs: string[];
+  publicCorsOrigins?: string[];
   maxInFlight: number;
   ingressIp?: {
     mode: "observe" | "enforce";
@@ -358,6 +359,13 @@ export function loadConfigFromEnv(
     allowPrivateUpstreams: env.ALLOW_PRIVATE_UPSTREAMS === "true",
     privateUpstreamCidrs: parseCsv(env.PRIVATE_UPSTREAM_CIDRS),
     trustedProxyCidrs: parseCsv(env.TRUSTED_PROXY_CIDRS),
+    ...(env.PUBLIC_CORS_ORIGINS
+      ? {
+          publicCorsOrigins: env.PUBLIC_CORS_ORIGINS.split(",")
+            .map((v) => v.trim())
+            .filter(Boolean),
+        }
+      : {}),
     maxInFlight: intFromEnv(env, "MAX_IN_FLIGHT", 2000),
     upstreamDial: {
       concurrency: intFromEnv(env, "UPSTREAM_DIAL_CONCURRENCY", 16, 1, 65_535),

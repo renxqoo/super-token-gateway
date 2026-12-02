@@ -45,7 +45,11 @@ export function encodeStreamStart(state: StreamEncodeState): Uint8Array[] {
             model: state.model,
             content: [],
             stop_reason: null,
-            usage: publicUsage(state.usage, "messages"),
+            stop_sequence: null,
+            usage: publicUsage(
+              state.usage ?? { input_tokens: "0", output_tokens: "0" },
+              "messages",
+            ),
           },
         },
         "message_start",
@@ -301,7 +305,7 @@ export function encodeStreamComplete(state: StreamEncodeState): Uint8Array[] {
                     : "end_turn",
             stop_sequence: null,
           },
-          usage: publicUsage(state.usage, "messages"),
+          usage: publicUsage(state.usage ?? { input_tokens: "0", output_tokens: "0" }, "messages"),
         },
         "message_delta",
       ),
@@ -310,10 +314,20 @@ export function encodeStreamComplete(state: StreamEncodeState): Uint8Array[] {
   } else if (state.target === "responses") {
     const parts: Completion["parts"] = [];
     const sortedBlocks = state.openBlocks ? [...state.openBlocks].sort((a, b) => a - b) : [];
+    const blockIndicesByOutput: number[] = [];
+    let textCursor = 0;
+    const totalTextLength = sortedBlocks.reduce((sum, idx) => {
+      if (state.tools?.has(idx) || state.reasoningBlocks?.has(idx) || state.refusalBlocks?.has(idx))
+        return sum;
+      let len = 0;
+      for (const _ of state.textBlocks?.get(idx) ?? "") len++;
+      return sum + len;
+    }, 0);
     for (const index of sortedBlocks) {
       const tool = state.tools?.get(index);
       if (tool) {
         parts.push({ type: "call", id: tool.id, name: tool.name, arguments: tool.args });
+        blockIndicesByOutput.push(index);
         if (state.bufferResponseTools) {
           chunks.push(
             state.nextEvent("response.output_item.added", {
@@ -348,6 +362,7 @@ export function encodeStreamComplete(state: StreamEncodeState): Uint8Array[] {
       } else if (state.reasoningBlocks?.has(index)) {
         const value = state.reasoningBlocks.get(index) ?? "";
         parts.push({ type: "reasoning", text: value });
+        blockIndicesByOutput.push(index);
         chunks.push(
           state.nextEvent("response.reasoning_summary_text.done", {
             output_index: index,
@@ -360,18 +375,31 @@ export function encodeStreamComplete(state: StreamEncodeState): Uint8Array[] {
         const locator = { output_index: index, item_id: `msg_${index}`, content_index: 0 };
         const refusal = state.refusalBlocks?.get(index);
         let part: Record<string, unknown>;
+        blockIndicesByOutput.push(index);
         if (refusal !== undefined) {
           parts.push({ type: "refusal", text: refusal });
           part = { type: "refusal", refusal };
           chunks.push(state.nextEvent("response.refusal.done", { ...locator, refusal }));
         } else {
           const value = state.textBlocks?.get(index) ?? "";
+          let length = 0;
+          for (const _ of value) length++;
+          const blockStart = textCursor;
+          const blockEnd = blockStart + length;
+          textCursor = blockEnd;
           const annotations = [];
           if (state.responseCitations?.length) {
-            let length = 0;
-            for (const _ of value) length++;
-            for (const citation of state.responseCitations)
-              annotations.push(offsetCitation(citation, 0, length));
+            for (const citation of state.responseCitations) {
+              if (citation.end_index > totalTextLength)
+                throw new GatewayError(
+                  502,
+                  "invalid_upstream",
+                  "URL citation exceeds the associated text",
+                );
+              if (citation.start_index >= blockStart && citation.end_index <= blockEnd) {
+                annotations.push(offsetCitation(citation, -blockStart, blockEnd));
+              }
+            }
           }
           parts.push({ type: "text", text: value, ...(annotations.length ? { annotations } : {}) });
           part = { type: "output_text", text: value, annotations };
@@ -402,7 +430,7 @@ export function encodeStreamComplete(state: StreamEncodeState): Uint8Array[] {
     for (let i = 0; i < output.length; i++)
       chunks.push(
         state.nextEvent("response.output_item.done", {
-          output_index: sortedBlocks[i],
+          output_index: blockIndicesByOutput[i] ?? sortedBlocks[i] ?? i,
           item: output[i],
         }),
       );

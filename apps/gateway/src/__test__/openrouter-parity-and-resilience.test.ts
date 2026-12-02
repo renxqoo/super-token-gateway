@@ -1,0 +1,160 @@
+import { describe, expect, test } from "bun:test";
+import type { ConfigSnapshot, PriceVersionRecord } from "@gateway/ledger";
+import { SmartRouter } from "@gateway/runtime";
+import { isRetryableStatus, parseGeminiCountTokensModel } from "../inference/http.ts";
+import {
+  applyRoutingExtensions,
+  extractFallbackModels,
+  extractStickyAffinityKey,
+  parseOpenRouterModelSuffix,
+  parseProviderPreferences,
+  stripRoutingExtensionFields,
+} from "../inference/routing-extensions.ts";
+import { ProxyRuntimeState, type HydratedCandidate } from "../proxy-state.ts";
+
+function makeCandidate(
+  id: string,
+  channelName: string,
+  kind: string,
+  inputRate: string,
+  priority = 100,
+): HydratedCandidate {
+  const price: PriceVersionRecord = {
+    id: `price-${id}`,
+    side: "CUSTOMER",
+    currency: "USD",
+    basis: "PROVIDER_USAGE",
+    rates: {
+      input_tokens: { numerator: inputRate, denominator: "1" },
+      output_tokens: { numerator: inputRate, denominator: "1" },
+    },
+    ceilings: {},
+    pricing_spec: null,
+    source_digest: "digest-test",
+  };
+  return {
+    id,
+    channel_id: `ch-${id}`,
+    account_id: `acc-${id}`,
+    priority,
+    weight: 100,
+    operations: ["chat"],
+    enabled: true,
+    channel_enabled: true,
+    account_active: true,
+    same_protocol: true,
+    route: {} as HydratedCandidate["route"],
+    channel: { id: `ch-${id}`, name: channelName, kind } as HydratedCandidate["channel"],
+    account: { id: `acc-${id}`, state: "ACTIVE" } as HydratedCandidate["account"],
+    billingPrice: price,
+    costPrice: price,
+  };
+}
+
+describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
+  test("symptom: upstream HTTP 402, 408, and 520-524 did not trigger failover", () => {
+    expect(isRetryableStatus(402)).toBe("auth_error");
+    expect(isRetryableStatus(408)).toBe("retryable");
+    expect(isRetryableStatus(520)).toBe("retryable");
+    expect(isRetryableStatus(522)).toBe("retryable");
+    expect(isRetryableStatus(524)).toBe("retryable");
+    expect(isRetryableStatus(400)).toBeNull();
+  });
+
+  test("parseGeminiCountTokensModel parses encoded and plain model names", () => {
+    expect(parseGeminiCountTokensModel("gemini-2.5-flash:countTokens")).toBe("gemini-2.5-flash");
+    expect(parseGeminiCountTokensModel("google%2Fgemini-2.5-pro:countTokens")).toBe(
+      "google/gemini-2.5-pro",
+    );
+    expect(parseGeminiCountTokensModel("gemini-2.5-flash:generateContent")).toBeNull();
+  });
+
+  test("OpenRouter model suffixes :floor and :nitro resolve cleanly without overriding exact model names", () => {
+    const snap = {
+      models: new Map([
+        ["gpt-4o", { name: "gpt-4o" }],
+        ["special:floor", { name: "special:floor" }],
+      ]),
+    } as unknown as ConfigSnapshot;
+
+    expect(parseOpenRouterModelSuffix("gpt-4o:floor", snap)).toEqual({
+      modelName: "gpt-4o",
+      suffixSort: "price",
+    });
+    expect(parseOpenRouterModelSuffix("gpt-4o:nitro", snap)).toEqual({
+      modelName: "gpt-4o",
+      suffixSort: "latency",
+    });
+    expect(parseOpenRouterModelSuffix("special:floor", snap)).toEqual({
+      modelName: "special:floor",
+    });
+  });
+
+  test("provider preferences filter, order, sort by price/latency, and respect sticky channel affinity", () => {
+    const router = new SmartRouter();
+    router.recordSuccess("ch-fast", 40);
+    router.recordSuccess("ch-slow", 900);
+    const expensive = makeCandidate("fast", "openai-direct", "openai", "5000");
+    const cheap = makeCandidate("slow", "openrouter-econ", "openrouter", "500");
+
+    const byPrice = applyRoutingExtensions(
+      [expensive, cheap],
+      parseProviderPreferences({ provider: { sort: "price" } }),
+      undefined,
+      router,
+    );
+    expect(byPrice[0]?.channel_id).toBe("ch-slow");
+    expect(byPrice[0]!.priority).toBeGreaterThan(byPrice[1]!.priority);
+
+    const byLatency = applyRoutingExtensions(
+      [cheap, expensive],
+      parseProviderPreferences({}, "latency"),
+      undefined,
+      router,
+    );
+    expect(byLatency[0]?.channel_id).toBe("ch-fast");
+
+    const filtered = applyRoutingExtensions(
+      [expensive, cheap],
+      parseProviderPreferences({ provider: { only: ["openrouter"], allow_fallbacks: false } }),
+      undefined,
+      router,
+    );
+    expect(filtered.map((c) => c.channel_id)).toEqual(["ch-slow"]);
+
+    const sticky = applyRoutingExtensions([expensive, cheap], undefined, "ch-slow", router);
+    expect(sticky.find((c) => c.channel_id === "ch-slow")!.priority).toBeGreaterThan(
+      sticky.find((c) => c.channel_id === "ch-fast")!.priority,
+    );
+  });
+
+  test("extractFallbackModels deduplicates primary model and strips routing extensions", () => {
+    const body = {
+      model: "primary",
+      models: ["primary", "backup-1", "backup-2", "backup-1"],
+      route: "fallback",
+      provider: { sort: "price" },
+      messages: [{ role: "user", content: "hi" }],
+    };
+    expect(extractFallbackModels(body, "primary")).toEqual(["backup-1", "backup-2"]);
+    expect(stripRoutingExtensionFields(body)).toEqual({
+      model: "primary",
+      messages: [{ role: "user", content: "hi" }],
+    });
+  });
+
+  test("sticky affinity key and TTL cache expire cleanly", () => {
+    const key = extractStickyAffinityKey(
+      "acct-1",
+      "gpt-4o",
+      { prompt_cache_key: "agent-sess-42" },
+      new Headers(),
+    );
+    expect(key).toBe("acct-1:gpt-4o:agent-sess-42");
+    const state = new ProxyRuntimeState(64);
+    state.setStickyChannel(key!, "ch-1", 100, 1000);
+    expect(state.getStickyChannel(key!, 1050)).toBe("ch-1");
+    expect(state.getStickyChannel(key!, 1101)).toBeUndefined();
+    state.close();
+  });
+});

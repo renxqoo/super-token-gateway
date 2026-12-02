@@ -4,6 +4,7 @@ import type { HydratedCandidate } from "../proxy-state.ts";
 import { resolveRouteUpstreamProtocol } from "../upstream.ts";
 import type { InferenceRequest } from "./types.ts";
 import { adaptiveOrdering } from "./adaptive-routing.ts";
+import { applyRoutingExtensions } from "./routing-extensions.ts";
 
 export function selectInferenceRoutes(request: InferenceRequest) {
   const { deps, state, snap, model, operation, billingAccount } = request;
@@ -80,7 +81,16 @@ export function selectInferenceRoutes(request: InferenceRequest) {
     hydrated = filtered;
   }
 
-  const ordering = request.routing.ordering;
+  const stickyChannelId = request.stickyKey ? state.getStickyChannel(request.stickyKey) : undefined;
+  const extendedHydrated =
+    request.providerPrefs || stickyChannelId
+      ? applyRoutingExtensions(hydrated, request.providerPrefs, stickyChannelId, deps.router)
+      : hydrated;
+
+  const ordering =
+    request.providerPrefs?.order?.length || request.providerPrefs?.sort
+      ? undefined
+      : request.routing.ordering;
   const adaptive = ordering
     ? adaptiveOrdering(
         {
@@ -96,16 +106,19 @@ export function selectInferenceRoutes(request: InferenceRequest) {
           observe: (decision) =>
             deps.metrics.routing.observeDecision(model.name, ordering.mode, decision),
         },
-        hydrated,
+        extendedHydrated,
       )
     : undefined;
-  const selected = deps.router.selectCandidates(
+  let selected = deps.router.selectCandidates(
     model.name,
-    hydrated,
+    extendedHydrated,
     model.routing_strategy,
     operation,
     adaptive?.ordering,
   );
+  if (request.providerPrefs?.allowFallbacks === false && selected.length > 1) {
+    selected = [selected[0]!];
+  }
   if (selected.length === 0) {
     revokedRoute?.throwIfAborted();
     throw new GatewayError(503, "no_route", "No healthy channel available for this model");

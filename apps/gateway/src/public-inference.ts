@@ -11,7 +11,8 @@ import { requiresConsoleAdmission } from "./console-admission.ts";
 import { recordIngressRejection, type RecordInferenceRequest } from "./inference-request-log.ts";
 import type { InferenceContext, ProxyDependencies } from "./inference/types.ts";
 import { authenticateRequest } from "./inference/auth.ts";
-import { parseGeminiActionPath } from "./inference/http.ts";
+import { parseGeminiActionPath, parseGeminiCountTokensModel } from "./inference/http.ts";
+import { handleGeminiCountTokens } from "./public-metadata.ts";
 import { getIngressDenial, type createPublicIngress } from "./public-ingress.ts";
 import { registerPublicRequestSocket, type PublicRequestSocket } from "./public-request-socket.ts";
 import { handleInferenceRequest } from "./proxy.ts";
@@ -47,6 +48,8 @@ const staticInferenceRoutes = new Map<string, Operation>([
   ["/v1/audio/translations", "translation"],
   ["/v1/music/generations", "music"],
   ["/v1/videos", "videos"],
+  ["/v1/files", "files"],
+  ["/v1/batches", "batches"],
 ]);
 
 export const peerOf = (c: { env?: unknown }): string | (() => string | undefined) | undefined => {
@@ -77,7 +80,12 @@ export function registerPublicInferenceRoutes(
   const geminiIngressStarts = new WeakMap<Request, number>();
   publicApp.post("/v1beta/models/:action", (c) => {
     const started = geminiIngressStarts.get(c.req.raw) ?? performance.now();
-    const parsed = parseGeminiActionPath(c.req.param("action"));
+    const action = c.req.param("action");
+    const countTokensModel = parseGeminiCountTokensModel(action);
+    if (countTokensModel) {
+      return handleGeminiCountTokens(c, proxyDeps, countTokensModel);
+    }
+    const parsed = parseGeminiActionPath(action);
     if (!parsed) {
       const error = { code: "invalid_request", message: "Invalid Gemini action path" };
       const id = crypto.randomUUID();

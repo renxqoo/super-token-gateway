@@ -189,6 +189,7 @@ export function decodeResponse(
       const part = object(raw);
       if (part.type === "text") addText(part.text);
       else if (part.type === "thinking") addReasoning(part.thinking, part.signature);
+      else if (part.type === "redacted_thinking") continue;
       else if (part.type === "tool_use") addCall(part.id, part.name, part.input);
       else throw new GatewayError(502, "conversion_loss", "Unsupported Anthropic response block");
     }
@@ -218,6 +219,12 @@ export function decodeResponse(
             call.name,
             call.args,
           );
+        } else if (
+          part.thought === true ||
+          typeof part.thoughtSignature === "string" ||
+          typeof part.thought_signature === "string"
+        ) {
+          continue;
         } else throw new GatewayError(502, "conversion_loss", "Unsupported Gemini response part");
       }
     result.finish = finishReason("gemini", candidate.finishReason) ?? result.finish;
@@ -243,21 +250,46 @@ export function publicUsage(usage: Usage | undefined, target: Protocol): Record<
     write = value("cache_write_tokens"),
     reasoning = value("reasoning_tokens"),
     totalInput = input + cached + write;
-  if (target === "messages")
+  if (target === "messages") {
+    const has5m = usage.cache_write_5m_tokens !== undefined;
+    const has1h = usage.cache_write_1h_tokens !== undefined;
+    const displayWrite =
+      usage.cache_write_tokens !== undefined
+        ? write
+        : has5m || has1h
+          ? value("cache_write_5m_tokens") + value("cache_write_1h_tokens")
+          : 0n;
     return {
       input_tokens: number(input),
       output_tokens: number(output),
       cache_read_input_tokens: number(cached),
-      cache_creation_input_tokens: number(write),
+      cache_creation_input_tokens: number(displayWrite),
+      ...(has5m || has1h
+        ? {
+            cache_creation: {
+              ...(has5m
+                ? { ephemeral_5m_input_tokens: number(value("cache_write_5m_tokens")) }
+                : {}),
+              ...(has1h
+                ? { ephemeral_1h_input_tokens: number(value("cache_write_1h_tokens")) }
+                : {}),
+            },
+          }
+        : {}),
     };
-  if (target === "gemini")
+  }
+  if (target === "gemini") {
+    const partialReasoningOnly = usage.output_tokens === undefined && reasoning > 0n;
+    const candidates = partialReasoningOnly ? 0n : output - reasoning;
+    const totalOut = partialReasoningOnly ? reasoning : output;
     return {
       promptTokenCount: number(totalInput),
-      candidatesTokenCount: number(output - reasoning),
+      candidatesTokenCount: number(candidates),
       thoughtsTokenCount: number(reasoning),
       cachedContentTokenCount: number(cached),
-      totalTokenCount: number(totalInput + output),
+      totalTokenCount: number(totalInput + totalOut),
     };
+  }
   if (target === "responses")
     return {
       input_tokens: number(totalInput),

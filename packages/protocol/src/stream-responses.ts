@@ -106,7 +106,8 @@ export class ResponsesToolArguments {
     }
     const full = previous + addition;
     const startsTool =
-      frame.kind === "start" || (frame.kind === "close" && !current?.started && full.length > 0);
+      frame.kind === "start" ||
+      (frame.kind === "close" && !current?.started && (full.length > 0 || Boolean(frame.name)));
     if (converting && startsTool && !frame.name)
       throw new GatewayError(502, "conversion_loss", "Responses tool call is missing its name");
     if (frame.kind === "close") {

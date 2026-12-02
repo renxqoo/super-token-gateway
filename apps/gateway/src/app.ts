@@ -35,12 +35,12 @@ import type { AsyncTaskHandlerDeps } from "./async-tasks.ts";
 import { createInternalApi } from "./internal-api.ts";
 import { GatewayMetrics } from "./observability.ts";
 import { createTraceQueue } from "./trace-queue.ts";
-import { authenticateRequest } from "./inference/auth.ts";
 import type { ProxyDependencies } from "./inference/types.ts";
 import { ProxyRuntimeState } from "./proxy-state.ts";
 import { createBodyBufferBudget, createPublicIngress } from "./public-ingress.ts";
 import { createPressureMonitor } from "./resource-pressure.ts";
-import { peerOf, registerPublicInferenceRoutes } from "./public-inference.ts";
+import { registerPublicInferenceRoutes } from "./public-inference.ts";
+import { registerPublicMetadataRoutes } from "./public-metadata.ts";
 import { SnapshotManager } from "./snapshot.ts";
 
 type GatewayRuntimeOptions = {
@@ -379,6 +379,40 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
   };
 
   const publicApp = new Hono();
+  const corsOrigins = config.publicCorsOrigins;
+  if (corsOrigins && corsOrigins.length > 0) {
+    const allowAll = corsOrigins.includes("*");
+    const allowedSet = new Set(corsOrigins);
+    publicApp.use("*", async (c, next) => {
+      const origin = c.req.header("origin");
+      const allowedOrigin = origin && (allowAll ? "*" : allowedSet.has(origin) ? origin : null);
+      if (c.req.method === "OPTIONS") {
+        if (!allowedOrigin) return c.body(null, 403);
+        return new Response(null, {
+          status: 204,
+          headers: {
+            "access-control-allow-origin": allowedOrigin,
+            "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
+            "access-control-allow-headers":
+              "authorization, content-type, x-api-key, x-goog-api-key, anthropic-version, anthropic-beta, idempotency-key, x-session-id, x-affinity-key, http-referer, x-title, traceparent",
+            "access-control-expose-headers":
+              "x-request-id, x-trace-id, traceparent, x-gateway-channel, x-gateway-routed-model, x-gateway-dropped-fields, retry-after",
+            "access-control-max-age": "600",
+            ...(allowAll ? {} : { vary: "Origin" }),
+          },
+        });
+      }
+      await next();
+      if (allowedOrigin) {
+        c.header("access-control-allow-origin", allowedOrigin);
+        c.header(
+          "access-control-expose-headers",
+          "x-request-id, x-trace-id, traceparent, x-gateway-channel, x-gateway-routed-model, x-gateway-dropped-fields, retry-after",
+        );
+        if (!allowAll) c.header("vary", "Origin");
+      }
+    });
+  }
 
   publicApp.get("/livez", (c) => c.json({ status: "ok" }));
 
@@ -469,50 +503,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
   }
   publicApp.get("/metrics", (c) => (config.privateMetrics ? c.notFound() : metricsResponse()));
 
-  publicApp.get("/v1/models", async (c) => {
-    try {
-      const snap = snapshot.get();
-      const { key, billingAccount } = authenticateRequest(
-        c,
-        snap,
-        config,
-        undefined,
-        peerOf(c),
-        proxyState,
-      );
-      const check = checkConsoleAdmission(billingAccount, key);
-      if (check) await check;
-      const data = [...snap.models.values()]
-        .filter(
-          (m) =>
-            m.enabled &&
-            (key.models.length === 0 || key.models.includes(m.name)) &&
-            snap.routesByModel
-              .get(m.name)
-              ?.some((route) =>
-                route.operations.some((operation) => m.operations.includes(operation)),
-              ),
-        )
-        .map((m) => ({ id: m.name, object: "model", owned_by: "gateway" }));
-      return c.json({ object: "list", data });
-    } catch (err) {
-      const status =
-        err instanceof Error && "status" in err ? Number((err as { status: number }).status) : 401;
-      const code =
-        err instanceof Error && "code" in err
-          ? String((err as { code: string }).code)
-          : "unauthorized";
-      return c.json(
-        {
-          error: {
-            code,
-            message: err instanceof Error ? err.message : "Unauthorized",
-          },
-        },
-        status as 401,
-      );
-    }
-  });
+  registerPublicMetadataRoutes(publicApp, { db, queries, proxyDeps });
 
   const fetchPublic = registerPublicInferenceRoutes(
     publicApp,

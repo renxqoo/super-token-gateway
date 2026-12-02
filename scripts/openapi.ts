@@ -42,8 +42,10 @@ const multipartPaths = new Set([
   "/v1/images/edits",
   "/v1/audio/transcriptions",
   "/v1/audio/translations",
+  "/v1/files",
 ]);
 const queryParameters: Record<string, string[]> = {
+  "/v1/generation": ["id"],
   "/internal/v1/request-logs": [
     "limit",
     "request_id",
@@ -109,14 +111,39 @@ try {
     for (const { method, path } of routes) {
       if (method === "ALL" || path.endsWith("*")) continue;
       const internal = listener === "internal";
-      const inference = !internal && method === "POST" && !path.startsWith("/v1/videos/:taskId");
+      const inference =
+        !internal &&
+        method === "POST" &&
+        !path.startsWith("/v1/videos/:taskId") &&
+        path !== "/v1/messages/count_tokens" &&
+        path !== "/v1/responses/input_tokens";
+      const publicMetadataPaths = new Set([
+        "/v1/models",
+        "/v1/models/:model",
+        "/v1/key",
+        "/v1/credits",
+        "/v1/generation",
+        "/v1/generations/:id",
+        "/v1/messages/count_tokens",
+        "/v1/responses/input_tokens",
+      ]);
       const apiKeyRequired =
-        inference || path === "/v1/models" || path.startsWith("/v1/videos/:taskId");
+        inference || publicMetadataPaths.has(path) || path.startsWith("/v1/videos/:taskId");
       const security: Record<string, string[]>[] = [];
       if (internal) security.push({ internalBearer: [] });
       if (apiKeyRequired) security.push({ billingAccountBearer: [] });
-      if (path === "/v1/messages" || path === "/v1/models") security.push({ anthropicKey: [] });
-      if (path === "/v1beta/models/:action" || path === "/v1/models") {
+      if (
+        path === "/v1/messages" ||
+        path === "/v1/messages/count_tokens" ||
+        path === "/v1/models" ||
+        path === "/v1/models/:model"
+      )
+        security.push({ anthropicKey: [] });
+      if (
+        path === "/v1beta/models/:action" ||
+        path === "/v1/models" ||
+        path === "/v1/models/:model"
+      ) {
         security.push({ geminiHeaderKey: [] }, { geminiQueryKey: [] });
       }
       const parameters = [...path.matchAll(/:([\w]+)/g)].map(([, name]) => ({
@@ -128,7 +155,10 @@ try {
             ? { type: "string", format: "uuid" }
             : { type: "string" },
         ...(name === "action"
-          ? { description: "MODEL:generateContent or MODEL:streamGenerateContent" }
+          ? {
+              description:
+                "MODEL:generateContent, MODEL:streamGenerateContent, or MODEL:countTokens",
+            }
           : {}),
       }));
       if (inference) {

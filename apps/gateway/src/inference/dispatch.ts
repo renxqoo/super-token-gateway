@@ -308,8 +308,8 @@ export async function dispatchInferenceAttempt(
       releaseProbe();
     } else {
       deps.metrics.recordUpstreamError(cand.channel.name, failure.metricKind);
-      deps.router.recordDialFailure(cand.channel.id, routingAttempt);
-      releaseProbe();
+      observeAttemptFailure("retryable", undefined, performance.now() - startedAt);
+      completeProbe();
     }
     const outcome = isPreDispatch ? "FAILED" : "UNKNOWN";
     if (outcome === "UNKNOWN") accounting.noteUnknownAttempt();
@@ -319,6 +319,9 @@ export async function dispatchInferenceAttempt(
   const upstreamResp = fastResult.fast ? null : fastResult.response;
   telemetry.noteRoutingDispatch("sent");
   const upstreamStatus = fastResult.fast ? fastResult.status : fastResult.response.status;
+  if (upstreamStatus < 400 && request.stickyKey) {
+    request.state.setStickyChannel(request.stickyKey, cand.channel.id);
+  }
   const videoMayHaveStarted =
     operation === "videos" &&
     (upstreamStatus < 400 || upstreamStatus === 408 || upstreamStatus >= 500);

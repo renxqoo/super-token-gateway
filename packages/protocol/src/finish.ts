@@ -4,20 +4,23 @@ type Finish = "stop" | "length" | "tool_calls" | "content_filter";
 export function finishReason(protocol: Protocol, reason: unknown): Finish | undefined {
   if (reason === null || reason === undefined || reason === "") return undefined;
   const value = String(reason);
-  if (protocol === "chat" && ["stop", "length", "tool_calls", "content_filter"].includes(value))
-    return value as Finish;
+  if (protocol === "chat") {
+    if (["stop", "length", "tool_calls", "content_filter"].includes(value)) return value as Finish;
+    if (value === "function_call") return "tool_calls";
+  }
   if (protocol === "responses") {
     if (value === "max_output_tokens") return "length";
     if (value === "content_filter") return "content_filter";
   }
   if (protocol === "messages") {
-    if (["end_turn", "stop_sequence"].includes(value)) return "stop";
+    if (["end_turn", "stop_sequence", "pause_turn"].includes(value)) return "stop";
     if (["max_tokens", "model_context_window_exceeded"].includes(value)) return "length";
     if (value === "tool_use") return "tool_calls";
     if (value === "refusal") return "content_filter";
   }
   if (protocol === "gemini") {
-    if (value === "STOP") return "stop";
+    if (["STOP", "OTHER", "LANGUAGE", "NO_IMAGE", "FINISH_REASON_UNSPECIFIED"].includes(value))
+      return "stop";
     if (value === "MAX_TOKENS") return "length";
     if (
       [

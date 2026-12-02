@@ -256,7 +256,7 @@ test("property: Gemini public ingress returns 400 invalid_request for every malf
     "/v1beta/models/:generateContent",
     "/v1beta/models/%ZZ:generateContent",
     "/v1beta/models/%E0%A4%A:streamGenerateContent",
-    "/v1beta/models/gemini-2.5-pro:countTokens",
+    "/v1beta/models/%ZZ:countTokens",
     "/v1beta/models/gemini-2.5-pro:embedContent",
     "/v1beta/models/gemini-2.5-pro:batchEmbedContents",
     "/v1beta/models/gemini-2.5-pro:",

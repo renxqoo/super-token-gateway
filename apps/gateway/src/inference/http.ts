@@ -42,8 +42,16 @@ export function isRetryableStatus(
   status: number,
 ): "rate_limit" | "auth_error" | "retryable" | null {
   if (status === 429) return "rate_limit";
-  if (status === 401 || status === 403) return "auth_error";
-  if (status === 500 || status === 502 || status === 503 || status === 504 || status === 529) {
+  if (status === 401 || status === 402 || status === 403) return "auth_error";
+  if (
+    status === 408 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    (status >= 520 && status <= 524) ||
+    status === 529
+  ) {
     return "retryable";
   }
   return null;
@@ -129,7 +137,8 @@ export function errorJson(
   const extraHeaders: Record<string, string> =
     gw instanceof IngressDenialError
       ? { "retry-after": gw.retryAfter }
-      : gw.code === "plugin_capacity_unavailable" ||
+      : gw.status === 429 ||
+          gw.code === "plugin_capacity_unavailable" ||
           gw.code === "provider_capacity_unavailable" ||
           gw.code === "request_body_capacity_unavailable" ||
           gw.code === "upstream_capacity"
@@ -158,6 +167,18 @@ export function parseGeminiActionPath(action: string): { model: string; stream: 
   try {
     const model = decodeURIComponent(action.slice(0, colon));
     return model ? { model, stream: method === "streamGenerateContent" } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function parseGeminiCountTokensModel(action: string): string | null {
+  const colon = action.lastIndexOf(":");
+  if (colon <= 0) return null;
+  if (action.slice(colon + 1) !== "countTokens") return null;
+  try {
+    const model = decodeURIComponent(action.slice(0, colon));
+    return model || null;
   } catch {
     return null;
   }

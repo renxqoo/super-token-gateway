@@ -24,7 +24,10 @@ export class ResponsesChatContent {
   private cursor = 0;
   private retainedBytes = 0;
 
-  constructor(private readonly maxBytes: number) {}
+  constructor(
+    private readonly maxBytes: number,
+    private readonly allowAnnotations = true,
+  ) {}
 
   private retain(bytes: number): void {
     this.retainedBytes += bytes;
@@ -43,7 +46,7 @@ export class ResponsesChatContent {
     const key = `${output}:${content}`;
     const existing = this.lanes.get(key);
     if (existing) return existing;
-    this.retain(64);
+    if (this.allowAnnotations) this.retain(64);
     const lane: ResponseLane = { length: 0, spans: [], refusal: "", citations: new Map() };
     this.lanes.set(key, lane);
     return lane;
@@ -53,17 +56,19 @@ export class ResponsesChatContent {
     if (!text) return;
     const lane = this.lane(output, content);
     if (!lane.hash) {
-      this.retain(128);
+      if (this.allowAnnotations) this.retain(128);
       lane.hash = createHash("sha256");
     }
     lane.hash.update(text, "utf16le");
     let length = 0;
     for (const _ of text) length++;
-    const previous = lane.spans.at(-1);
-    if (previous && previous.offset + previous.length === this.cursor) previous.length += length;
-    else {
-      this.retain(24);
-      lane.spans.push({ offset: this.cursor, length });
+    if (this.allowAnnotations) {
+      const previous = lane.spans.at(-1);
+      if (previous && previous.offset + previous.length === this.cursor) previous.length += length;
+      else {
+        this.retain(24);
+        lane.spans.push({ offset: this.cursor, length });
+      }
     }
     lane.length += length;
     this.cursor += length;
@@ -122,6 +127,12 @@ export class ResponsesChatContent {
   }
 
   private citation(output: number, content: number, index: number, raw: unknown): void {
+    if (!this.allowAnnotations)
+      throw new GatewayError(
+        502,
+        "conversion_loss",
+        "Target cannot preserve Responses annotations",
+      );
     if (!Number.isSafeInteger(index) || index < 0)
       throw new GatewayError(502, "invalid_upstream", "Invalid Responses annotation index");
     const lane = this.lane(output, content);

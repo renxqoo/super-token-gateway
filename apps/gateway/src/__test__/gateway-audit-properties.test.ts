@@ -610,7 +610,7 @@ test("symptom: Gemini ingress throws 500 on invalid percent-encoding and misrout
   expect(badEncoding.status).toBe(400);
 
   const badMethod = await app.publicApp.fetch(
-    new Request("http://gw.local/v1beta/models/gemini-2.5-pro:countTokens", {
+    new Request("http://gw.local/v1beta/models/gemini-2.5-pro:embedContent", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }),
