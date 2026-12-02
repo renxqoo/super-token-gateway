@@ -4,6 +4,7 @@ import { ChargesPage } from '@/features/ledger/charges-page'
 
 export const Route = createFileRoute('/_authenticated/charges')({
   validateSearch: listSearch(
+    'request_id',
     'billing_account_id',
     'api_key_id',
     'outcome',

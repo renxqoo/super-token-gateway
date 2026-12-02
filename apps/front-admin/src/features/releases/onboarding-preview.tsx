@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { z } from 'zod'
 import { releasesApi } from '@/api'
 import {
@@ -120,11 +120,32 @@ function PreviewResult({ preview }: { preview: Preview }) {
   )
 }
 
+function AccountCurrencySync({
+  selectedId,
+  accounts,
+  onSync,
+}: {
+  selectedId: string
+  accounts: { id: string; gatewayBillingAccountId: string; currency: string }[]
+  onSync: (currency: string) => void
+}) {
+  useEffect(() => {
+    if (!selectedId) return
+    const matched = accounts.find(
+      (account) =>
+        account.id === selectedId ||
+        account.gatewayBillingAccountId === selectedId
+    )
+    if (matched) onSync(matched.currency)
+  }, [selectedId, accounts, onSync])
+  return null
+}
+
 export function OnboardingPreview({ release }: { release: OnboardingRelease }) {
   const accounts = useBillingAccounts()
   const [preview, setPreview] = useState<Preview | null>(null)
   const accountOptions = accounts.rows.map((account) => ({
-    value: account.gatewayBillingAccountId,
+    value: account.id,
     label: `${account.name}（${account.currency}）`,
   }))
   const routeOptions = release.deployments.map((deployment, index) => ({
@@ -174,8 +195,13 @@ export function OnboardingPreview({ release }: { release: OnboardingRelease }) {
         }}
         onDone={({ data }) => setPreview(data)}
       >
-        {({ control }) => (
+        {({ control, watch, setValue }) => (
           <>
+            <AccountCurrencySync
+              selectedId={watch('billing_account_id')}
+              accounts={accounts.rows}
+              onSync={(currency) => setValue('currency', currency)}
+            />
             <SelectField
               control={control}
               name='route_id'
@@ -196,7 +222,7 @@ export function OnboardingPreview({ release }: { release: OnboardingRelease }) {
               control={control}
               name='billing_account_id'
               label='计费账户（选填）'
-              description='选择后会应用该账户的专属价。手动填写时请使用网关账户 ID。'
+              description='选择后会自动同步币种并应用该账户的专属价。'
               options={accountOptions}
               loading={accounts.loading}
               emptyLabel='不指定'

@@ -44,6 +44,9 @@ export const modelFormSchema = z
       check('currency', currencySchema, value.currency)
       check('list_rates', rateRowsSchema, value.list_rates)
     }
+    if (value.price_mode === 'CLEAR') {
+      check('currency', currencySchema, value.currency)
+    }
     const custom =
       value.adaptive_mode === 'observe' || value.adaptive_mode === 'active'
     if (custom && (value.reserve_currency || value.reserve_limit)) {

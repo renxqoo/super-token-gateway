@@ -5,6 +5,7 @@ import {
   CircleDollarSign,
   CreditCard,
   FileClock,
+  KeyRound,
   Landmark,
   LayoutDashboard,
   Puzzle,
@@ -15,6 +16,7 @@ import {
   Server,
   ShieldCheck,
   Tags,
+  Terminal,
   Users,
   Wallet,
 } from 'lucide-react'
@@ -46,6 +48,7 @@ export const navGroups: NavGroup[] = [
         ],
       },
       { title: '计费账户', url: '/billing-accounts', icon: Wallet },
+      { title: 'API Key 治理', url: '/api-keys', icon: KeyRound },
       { title: '信用策略', url: '/credit-policy', icon: CreditCard },
     ],
   },
@@ -70,6 +73,8 @@ export const navGroups: NavGroup[] = [
         items: [
           { title: '价格模板', url: '/pricing-templates' },
           { title: '客户专属价', url: '/pricing-overrides' },
+          { title: '调价规则与试算', url: '/pricing-modifiers' },
+          { title: '汇率管理', url: '/fx-rates' },
         ],
       },
       {
@@ -111,6 +116,7 @@ export const navGroups: NavGroup[] = [
   {
     title: '运维',
     items: [
+      { title: '协议调试台', url: '/playground', icon: Terminal },
       { title: '用量监控', url: '/usage-monitor', icon: Activity },
       { title: '配置同步', url: '/sync', icon: RefreshCw },
       { title: '请求日志', url: '/request-logs', icon: ScrollText },

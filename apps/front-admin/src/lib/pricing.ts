@@ -119,8 +119,16 @@ function quantityRows(pattern: RegExp, message: string) {
         quantity: z.string().trim().regex(pattern, message),
       })
     )
-    .refine((rows) => !hasDuplicates(rows.map(({ dimension }) => dimension)), {
-      error: '计量项不能重复',
+    .superRefine((rows, ctx) => {
+      const names = rows.map(({ dimension }) => dimension)
+      if (hasDuplicates(names))
+        ctx.addIssue({ code: 'custom', message: '计量项不能重复' })
+      const conflict = findRateConflict(names)
+      if (conflict)
+        ctx.addIssue({
+          code: 'custom',
+          message: `${conflict[0].join('、')} 不能与 ${conflict[1].join('、')} 同时使用`,
+        })
     })
 }
 

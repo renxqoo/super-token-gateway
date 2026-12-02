@@ -136,12 +136,12 @@ function RequestLogDetails({ record }: { record: RequestLog }) {
           { label: '错误详情', value: record.error_message ?? '—' },
         ]}
       />
-      {record.billing_account_id && (
+      {record.billing_request_id && (
         <Button variant='outline' asChild>
           <Link
             to='/requests/$requestId'
             params={{
-              requestId: record.billing_request_id ?? record.request_id,
+              requestId: record.billing_request_id,
             }}
           >
             查看请求账务

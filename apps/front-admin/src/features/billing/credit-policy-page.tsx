@@ -64,15 +64,22 @@ const batchSchema = z
     if (value.scope === 'ORGANIZATION')
       requireId('org_id', '请填写正确的组织 ID')
     if (value.scope === 'USER') requireId('user_id', '请选择用户')
-    if (
-      value.scope === 'BILLING_ACCOUNTS' &&
-      value.billing_account_ids.length === 0
-    )
-      ctx.addIssue({
-        code: 'custom',
-        path: ['billing_account_ids'],
-        message: '请至少选择一个账户',
-      })
+    if (value.scope === 'BILLING_ACCOUNTS') {
+      if (value.billing_account_ids.length === 0)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['billing_account_ids'],
+          message: '请至少选择一个账户',
+        })
+      else if (
+        value.billing_account_ids.some((id) => !z.uuid().safeParse(id).success)
+      )
+        ctx.addIssue({
+          code: 'custom',
+          path: ['billing_account_ids'],
+          message: '所有计费账户 ID 必须是合法的 UUID',
+        })
+    }
   })
 
 const scopeOptions = [
@@ -199,8 +206,14 @@ const resultColumns: ColumnDef<CreditBatchItem>[] = [
   {
     id: 'policy',
     header: '扣款顺序',
-    cell: ({ row }) =>
-      optionLabel(walletPolicyOptions, row.original.next_policy),
+    cell: ({ row }) => {
+      const current = row.original.current_policy
+      const next = row.original.next_policy
+      if (current && next && current !== next) {
+        return `${optionLabel(walletPolicyOptions, current)} → ${optionLabel(walletPolicyOptions, next)}`
+      }
+      return optionLabel(walletPolicyOptions, next ?? current)
+    },
   },
   {
     id: 'result',
@@ -329,13 +342,15 @@ function BatchPolicyCard() {
                 ...walletPolicyOptions,
               ]}
             />
-            <div className='full'>
-              <SwitchField
-                control={control}
-                name='only_default_billing_account'
-                label='仅调整默认计费账户'
-              />
-            </div>
+            {watch('scope') === 'USER' && (
+              <div className='full'>
+                <SwitchField
+                  control={control}
+                  name='only_default_billing_account'
+                  label='仅调整默认计费账户'
+                />
+              </div>
+            )}
             <div className='full'>
               <TextareaField control={control} name='reason' label='原因' />
             </div>

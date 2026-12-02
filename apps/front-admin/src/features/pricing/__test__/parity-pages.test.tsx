@@ -1,0 +1,220 @@
+import { adminServer, testSession } from '@/test-utils/admin-server'
+import { renderApp } from '@/test-utils/render-app'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
+import { useAuthStore } from '@/stores/auth-store'
+import { listSearch } from '@/lib/list-search'
+import { usageRowsSchema } from '@/lib/pricing'
+
+vi.mock('@/api/client', async () => {
+  const { http } = await import('@/test-utils/admin-server')
+  return { http }
+})
+
+beforeEach(() => {
+  adminServer.reset()
+  useAuthStore.getState().setSession(testSession)
+})
+
+describe('front-admin bug fix regressions', () => {
+  it('coerces bare numeric query params in listSearch without dropping them', () => {
+    const schema = listSearch('limit', 'min_age_days')
+    expect(schema.parse({ limit: 200, min_age_days: 7 })).toEqual({
+      limit: '200',
+      min_age_days: '7',
+    })
+  })
+
+  it('rejects mutually exclusive usage dimensions in usageRowsSchema', () => {
+    const res = usageRowsSchema.safeParse([
+      { dimension: 'cache_write_tokens', quantity: '10' },
+      { dimension: 'cache_write_5m_tokens', quantity: '10' },
+    ])
+    expect(res.success).toBe(false)
+  })
+
+  it('symptom: hides billing link on request logs when billing_request_id is null', async () => {
+    const failedId = '77777777-7777-4777-8777-777777777777'
+    adminServer.on('GET /request-logs', () => ({
+      body: {
+        items: [
+          {
+            request_id: failedId,
+            billing_request_id: null,
+            billing_account_id: '88888888-8888-4888-8888-888888888888',
+            api_key_id: null,
+            api_key_name: null,
+            request_user: null,
+            started_at: '2026-12-02T03:51:44.000Z',
+            duration_ms: 15,
+            model: 'gpt-4o',
+            operation: 'chat',
+            status: 400,
+            channel: null,
+            error_code: 'validation_error',
+            error_message: 'bad request',
+            attempts: [],
+          },
+        ],
+        next_cursor: null,
+      },
+    }))
+    const { screen } = await renderApp('/request-logs')
+    await userEvent.click(
+      screen.getByRole('button', { name: failedId, exact: true })
+    )
+    const detail = screen.getByRole('dialog', { name: '请求日志详情' })
+    await expect.element(detail).toBeVisible()
+    await expect
+      .element(detail.getByRole('link', { name: '查看请求账务' }))
+      .not.toBeInTheDocument()
+  })
+})
+
+describe('front-admin parity pages', () => {
+  it('lists and creates FX rates on /fx-rates', async () => {
+    const rateId = '11111111-1111-4111-8111-111111111111'
+    adminServer.on('GET /fx-rates', () => ({
+      body: {
+        items: [
+          {
+            id: rateId,
+            base_currency: 'USD',
+            quote_currency: 'CNY',
+            rate_numerator: '725',
+            rate_denominator: '100',
+            effective_from: '2026-12-01T00:00:00.000Z',
+            effective_to: null,
+          },
+        ],
+      },
+    }))
+    const { screen } = await renderApp('/fx-rates')
+    await expect.element(screen.getByText('USD → CNY')).toBeVisible()
+    await expect.element(screen.getByText(/7\.25/)).toBeVisible()
+  })
+
+  it('lists platform API keys and supports emergency disable on /api-keys', async () => {
+    const keyId = '22222222-2222-4222-8222-222222222222'
+    adminServer.on('GET /api-keys', () => ({
+      body: {
+        items: [
+          {
+            id: keyId,
+            billing_account_id: '33333333-3333-4333-8333-333333333333',
+            billing_account_name: 'Acme Wallet',
+            org_id: '44444444-4444-4444-8444-444444444444',
+            name: 'Prod Key',
+            key_prefix: 'sk_live_abc',
+            role: 'DEVELOPER',
+            models: ['gpt-4o'],
+            operations: ['chat'],
+            enabled: true,
+            expires_at: null,
+            spend_limit_atoms: null,
+            spend_limit_window: 'MONTHLY',
+            sync_status: 'SYNCED',
+            created_at: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+        limit: 20,
+        offset: 0,
+      },
+    }))
+    adminServer.on(`PATCH /api-keys/${keyId}`, () => ({
+      body: {
+        id: keyId,
+        name: 'Prod Key',
+        enabled: false,
+        sync_status: 'SYNCED',
+      },
+    }))
+    const { screen } = await renderApp('/api-keys')
+    await expect.element(screen.getByText('Prod Key')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: '停用' }))
+    await userEvent.click(screen.getByRole('button', { name: '确认停用' }))
+    await vi.waitFor(() =>
+      expect(adminServer.requestsTo(`PATCH /api-keys/${keyId}`)).toHaveLength(1)
+    )
+    expect(adminServer.requestsTo(`PATCH /api-keys/${keyId}`)[0].body).toEqual({
+      enabled: false,
+    })
+  })
+
+  it('lists organizations and inspects live org detail on /enterprise-operations', async () => {
+    const orgId = '55555555-5555-4555-8555-555555555555'
+    adminServer.on('GET /orgs', () => ({
+      body: {
+        items: [
+          {
+            id: orgId,
+            slug: 'acme-corp',
+            name: 'Acme Corp',
+            kind: 'ENTERPRISE',
+            status: 'ACTIVE',
+            owner_user_id: '66666666-6666-4666-8666-666666666666',
+            inference_sync_pending: false,
+            member_count: 3,
+            billing_account_count: 1,
+            enterprise_managed: true,
+            created_at: '2026-12-01T00:00:00.000Z',
+            updated_at: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+        limit: 50,
+        offset: 0,
+      },
+    }))
+    adminServer.on(`GET /orgs/${orgId}`, () => ({
+      body: {
+        id: orgId,
+        slug: 'acme-corp',
+        name: 'Acme Corp',
+        kind: 'ENTERPRISE',
+        status: 'ACTIVE',
+        owner_user_id: '66666666-6666-4666-8666-666666666666',
+        inference_sync_pending: false,
+        member_count: 3,
+        billing_account_count: 1,
+        enterprise_managed: true,
+        created_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+        members: [],
+        billing_accounts: [],
+      },
+    }))
+    adminServer.on(`GET /enterprise/organizations/${orgId}/migration`, () => ({
+      status: 404,
+      body: { error: { code: 'not_found', message: 'No migration' } },
+    }))
+    const { screen } = await renderApp('/enterprise-operations')
+    await userEvent.click(screen.getByRole('button', { name: 'Acme Corp' }))
+    await expect.element(screen.getByText('acme-corp')).toBeVisible()
+  })
+
+  it('runs a non-streaming completion on /playground', async () => {
+    adminServer.on('GET /models', () => ({
+      body: { items: [{ name: 'gpt-4o', displayName: 'GPT-4o' }] },
+    }))
+    adminServer.on('POST /playground/completions', () => ({
+      body: {
+        id: 'chatcmpl_1',
+        choices: [
+          { message: { role: 'assistant', content: 'Hello from gateway!' } },
+        ],
+      },
+    }))
+    const { screen } = await renderApp('/playground')
+    await userEvent.fill(
+      screen.getByLabelText('模型名称（支持 :floor / :nitro）'),
+      'gpt-4o'
+    )
+    await userEvent.fill(screen.getByLabelText('推理 API Key'), 'sk_test_123')
+    await userEvent.click(screen.getByLabelText('启用流式输出（SSE）'))
+    await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
+    await expect
+      .element(screen.getByText('Hello from gateway!', { exact: true }))
+      .toBeVisible()
+  })
+})

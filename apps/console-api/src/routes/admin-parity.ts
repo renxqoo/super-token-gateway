@@ -160,12 +160,16 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
   app.post("/finance/reconciliation/receipts", async (c) => {
     const actor = c.get("user");
     const body = await parseJsonBody(c, jsonObjectSchema);
-    const res = await deps.gateway.ext.submitReconciliationReceipt(body);
+    const payload = Array.isArray(body.receipts) ? body : { receipts: [body] };
+    const res = await deps.gateway.ext.submitReconciliationReceipt(payload);
+    const first = Array.isArray(payload.receipts)
+      ? (payload.receipts[0] as Record<string, unknown> | undefined)
+      : undefined;
     await recordAuditLog(deps.orm, {
       actor,
       action: "admin.finance.reconciliation_receipt.submit",
       targetType: "reconciliation_receipt",
-      targetId: String(body.attempt_id ?? "unknown"),
+      targetId: String(first?.attempt_id ?? body.attempt_id ?? "batch"),
     });
     return c.json(res);
   });
@@ -500,11 +504,20 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
     const channelId = parseUuid(c.req.param("id"), "id");
     const [ch] = await deps.orm.select().from(channels).where(eq(channels.id, channelId)).limit(1);
     if (!ch) throw new GatewayError(404, "not_found", "Channel not found");
+    const adapterCfg =
+      ch.adapterConfig &&
+      typeof ch.adapterConfig === "object" &&
+      !Array.isArray(ch.adapterConfig) &&
+      Object.keys(ch.adapterConfig).length > 0
+        ? ch.adapterConfig
+        : undefined;
     const [health, preview] = await Promise.all([
       deps.gateway.getChannelHealth().catch(() => ({ channels: [] })),
       deps.gateway
         .previewProvider({
-          channel_id: ch.id,
+          provider: ch.kind,
+          ...(ch.providerPluginId ? { provider_plugin_id: ch.providerPluginId } : {}),
+          base_url: ch.baseUrl,
           operation: "chat",
           upstream_model: "health-check-probe",
           stream: false,
@@ -513,6 +526,7 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
             messages: [{ role: "user", content: "ping" }],
             max_tokens: 16,
           },
+          ...(adapterCfg ? { channel_adapter_config: adapterCfg } : {}),
         })
         .catch((err) => ({
           error: err instanceof Error ? err.message : String(err),

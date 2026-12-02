@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react'
 import { z } from 'zod'
-import { pluginsApi, releasesApi } from '@/api'
+import { useQuery } from '@tanstack/react-query'
+import { parityApi, pluginsApi, releasesApi } from '@/api'
 import {
   type PluginReleaseInput,
   type PluginReleaseResult,
@@ -17,9 +18,11 @@ import {
   TextareaField,
 } from '@/components/form'
 import { PageLayout } from '@/components/page/page-layout'
+import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { ReleaseSummary } from '@/features/releases/release-summary'
 import { createRollbackRequest } from '@/features/releases/rollback-request'
+import { IdLookup } from '@/features/shared/id-lookup'
 import {
   emptyTarget,
   pluginReleaseSchema,
@@ -114,12 +117,34 @@ function PublishCard({ onResult }: ResultProps) {
   )
 }
 
+function ReleaseLookupCard() {
+  const [releaseId, setReleaseId] = useState('')
+  const query = useQuery({
+    queryKey: ['plugin-release', releaseId],
+    queryFn: () => parityApi.getPluginRelease(releaseId),
+    enabled: Boolean(releaseId),
+  })
+  return (
+    <SectionCard
+      title='查询发布记录'
+      description='按发布 ID 查询插件发布详情与各节点生效状态。'
+    >
+      <IdLookup label='发布 ID' value={releaseId} onLookup={setReleaseId} />
+      {releaseId && (
+        <QueryContent query={query}>
+          {(data) => <JsonView value={data} />}
+        </QueryContent>
+      )}
+    </SectionCard>
+  )
+}
+
 function RollbackCard({ onResult }: ResultProps) {
   const [request] = useState(() => createRollbackRequest(releasesApi.getEpoch))
   return (
     <SectionCard
       title='回滚发布'
-      description='后端没有插件发布的查询接口，请填写发布时记录的 ID，也可以在审计日志中查找。'
+      description='填写要回滚的插件发布 ID 并执行预检回滚。可在上方查询发布记录或在审计日志中检索 ID。'
     >
       <ApiForm
         schema={rollbackSchema}
@@ -188,6 +213,7 @@ export function PluginReleasesPage() {
         </SectionCard>
       )}
       <PublishCard onResult={setResult} />
+      <ReleaseLookupCard />
       <RollbackCard onResult={setResult} />
     </PageLayout>
   )

@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { z } from 'zod'
 import { useQuery } from '@tanstack/react-query'
 import { authApi } from '@/api'
+import { useAuthStore } from '@/stores/auth-store'
 import { formatDateTime } from '@/lib/datetime'
 import { emailSchema, newPasswordSchema } from '@/lib/validation'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -126,6 +127,10 @@ function RegistrationTokenCard() {
 
 export function AccountPage() {
   const query = useQuery({ queryKey: ['me'], queryFn: authApi.me })
+  const setUser = useAuthStore((state) => state.setUser)
+  useEffect(() => {
+    if (query.data?.user) setUser(query.data.user)
+  }, [query.data?.user, setUser])
   return (
     <PageLayout
       title='账号安全'

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
@@ -17,10 +18,12 @@ import { QueryContent } from '@/components/page/query-content'
 import {
   DataGrid,
   FilterBar,
+  RowActions,
   type FilterField,
 } from '@/components/resource-table'
 import { BillingAccountName } from '@/features/shared/entity-name'
 import { BudgetForm, PolicyForm } from './policy-forms'
+import { ReviewReceiptDialog, SubmitReceiptDialog } from './receipt-dialogs'
 
 const filters: FilterField[] = [
   {
@@ -115,25 +118,109 @@ const columns: ColumnDef<ReconciliationCase>[] = [
   },
 ]
 
+function parseBoundedInt(
+  raw: unknown,
+  fallback: number,
+  min: number,
+  max: number
+) {
+  const num = Number(raw)
+  if (!Number.isFinite(num)) return fallback
+  const int = Math.trunc(num)
+  if (int < min) return min
+  if (int > max) return max
+  return int
+}
+
 function Cases() {
   const { search, updateSearch } = useListState()
-  const limit = Number(search.limit ?? '100')
-  const minAgeDays = Number(search.min_age_days ?? '0')
+  const [submitting, setSubmitting] = useState<
+    ReconciliationCase | true | null
+  >(null)
+  const [reviewAttemptId, setReviewAttemptId] = useState<string | null>(null)
+  const limit = parseBoundedInt(search.limit, 100, 1, 500)
+  const minAgeDays = parseBoundedInt(search.min_age_days, 0, 0, 3650)
   const query = useQuery({
     queryKey: ['reconciliation-cases', limit, minAgeDays],
     queryFn: () =>
       financeApi.listReconciliationCases({ limit, min_age_days: minAgeDays }),
     placeholderData: keepPreviousData,
   })
+  const caseColumns: ColumnDef<ReconciliationCase>[] = [
+    ...columns.map((column) =>
+      'accessorKey' in column && column.accessorKey === 'receipts'
+        ? {
+            ...column,
+            cell: ({ row }: { row: { original: ReconciliationCase } }) =>
+              row.original.receipts.length === 0 ? (
+                '—'
+              ) : (
+                <ul className='space-y-0.5 text-xs'>
+                  {row.original.receipts.map((receipt) => (
+                    <li key={`${receipt.attempt_id}:${receipt.evidence_ref}`}>
+                      {receipt.state}：{receipt.evidence_ref}
+                    </li>
+                  ))}
+                </ul>
+              ),
+          }
+        : column
+    ),
+    {
+      id: 'actions',
+      cell: ({ row }) => {
+        const pendingReceipt = row.original.receipts.find(
+          (receipt) => receipt.state === 'NEEDS_REVIEW'
+        )
+        return (
+          <RowActions
+            actions={[
+              {
+                label: '登记凭证',
+                onSelect: () => setSubmitting(row.original),
+              },
+              ...(pendingReceipt
+                ? [
+                    {
+                      label: '复核凭证',
+                      onSelect: () =>
+                        setReviewAttemptId(pendingReceipt.attempt_id),
+                    },
+                  ]
+                : []),
+            ]}
+          />
+        )
+      },
+    },
+  ]
   return (
     <div className='space-y-4'>
-      <FilterBar fields={filters} value={search} onApply={updateSearch} />
+      <div className='flex flex-wrap items-end justify-between gap-3'>
+        <FilterBar fields={filters} value={search} onApply={updateSearch} />
+        <div className='flex gap-2'>
+          <Button
+            size='sm'
+            variant='outline'
+            onClick={() => setSubmitting(true)}
+          >
+            登记凭证
+          </Button>
+          <Button
+            size='sm'
+            variant='outline'
+            onClick={() => setReviewAttemptId('')}
+          >
+            复核凭证
+          </Button>
+        </div>
+      </div>
       <QueryContent query={query}>
         {({ data }) => (
           <>
             <DataGrid
               rows={data}
-              columns={columns}
+              columns={caseColumns}
               getRowId={(item) => item.request_id}
               stale={query.isPlaceholderData}
               emptyText='没有待对账的请求'
@@ -148,6 +235,18 @@ function Cases() {
           </>
         )}
       </QueryContent>
+      {submitting !== null && (
+        <SubmitReceiptDialog
+          item={submitting === true ? undefined : submitting}
+          onClose={() => setSubmitting(null)}
+        />
+      )}
+      {reviewAttemptId !== null && (
+        <ReviewReceiptDialog
+          attemptId={reviewAttemptId}
+          onClose={() => setReviewAttemptId(null)}
+        />
+      )}
     </div>
   )
 }

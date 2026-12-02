@@ -20,6 +20,7 @@ import {
   ChannelName,
   UpstreamAccountName,
 } from '@/features/shared/entity-name'
+import { ChargeAdjustDialog, RefundDialog } from './charge-dialogs'
 import { ChargeDetails } from './charges-page'
 import { ledgerEntryColumns, ledgerEntryId } from './entry-columns'
 import { canResolveAttempt, canResolveRequest } from './resolution'
@@ -210,6 +211,9 @@ function HoldSection({ hold }: { hold: Hold }) {
 
 export function RequestPage() {
   const { requestId } = route.useParams()
+  const [chargeAction, setChargeAction] = useState<'refund' | 'adjust' | null>(
+    null
+  )
   const query = useQuery({
     queryKey: ['request', requestId],
     queryFn: () => financeApi.getRequest(requestId),
@@ -234,7 +238,29 @@ export function RequestPage() {
                 <p className='text-sm text-muted-foreground'>没有预扣记录。</p>
               </SectionCard>
             )}
-            <SectionCard title='费用'>
+            <SectionCard
+              title='费用'
+              actions={
+                charge ? (
+                  <div className='flex gap-2'>
+                    <Button
+                      size='sm'
+                      variant='outline'
+                      onClick={() => setChargeAction('adjust')}
+                    >
+                      调账
+                    </Button>
+                    <Button
+                      size='sm'
+                      variant='destructive'
+                      onClick={() => setChargeAction('refund')}
+                    >
+                      退款
+                    </Button>
+                  </div>
+                ) : undefined
+              }
+            >
               {charge ? (
                 <ChargeDetails charge={charge} />
               ) : (
@@ -249,6 +275,18 @@ export function RequestPage() {
                 emptyText='没有账本分录'
               />
             </SectionCard>
+            {charge && chargeAction === 'refund' && (
+              <RefundDialog
+                charge={charge}
+                onClose={() => setChargeAction(null)}
+              />
+            )}
+            {charge && chargeAction === 'adjust' && (
+              <ChargeAdjustDialog
+                charge={charge}
+                onClose={() => setChargeAction(null)}
+              />
+            )}
           </>
         )}
       </QueryContent>

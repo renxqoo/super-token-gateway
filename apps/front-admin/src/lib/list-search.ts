@@ -3,7 +3,11 @@ import { z } from 'zod'
 export const pageSizes = [20, 50, 100] as const
 export const defaultPageSize = pageSizes[0]
 
-export const textFilter = z.string().min(1).optional().catch(undefined)
+export const textFilter = z
+  .union([z.string(), z.number().transform(String)])
+  .pipe(z.string().min(1))
+  .optional()
+  .catch(undefined)
 
 const pagingShape = {
   page: z.number().int().min(1).optional().catch(undefined),

@@ -23,6 +23,7 @@ import { ChargeAdjustDialog, RefundDialog } from './charge-dialogs'
 type ChargeAction = { name: 'detail' | 'refund' | 'adjust'; charge: Charge }
 
 const filters: FilterField[] = [
+  { key: 'request_id', label: '请求 ID' },
   { key: 'billing_account_id', label: '计费账户 ID' },
   { key: 'api_key_id', label: 'API Key ID' },
   { key: 'outcome', label: '结果', options: statusOptions('charge') },

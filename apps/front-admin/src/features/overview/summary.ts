@@ -20,7 +20,8 @@ export function activeRange({ range, from, to }: SummaryFilters) {
 }
 
 export function toSummaryQuery(filters: SummaryFilters, now: Date) {
-  const { billing_account_id, currency, from, to } = filters
+  const { billing_account_id, from, to } = filters
+  const currency = filters.currency?.trim().toUpperCase() || undefined
   const range = activeRange(filters)
   if (range === undefined) return { billing_account_id, currency, from, to }
   if (range === 'all') return { billing_account_id, currency }

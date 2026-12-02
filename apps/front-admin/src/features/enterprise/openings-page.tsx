@@ -2,8 +2,12 @@ import { useState } from 'react'
 import { z } from 'zod'
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
-import { enterpriseApi } from '@/api'
+import { type ColumnDef } from '@tanstack/react-table'
+import { enterpriseApi, parityApi } from '@/api'
+import { type AdminEnterpriseOpeningItem } from '@/api/parity'
+import { formatDateTime } from '@/lib/datetime'
 import { currencySchema, requiredText } from '@/lib/validation'
+import { Button } from '@/components/ui/button'
 import { JsonView } from '@/components/display/json-view'
 import { StatusBadge } from '@/components/display/status-badge'
 import {
@@ -16,6 +20,7 @@ import {
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
+import { DataGrid } from '@/components/resource-table'
 import { useUsers } from '@/features/shared/entity-options'
 import { IdLookup } from '@/features/shared/id-lookup'
 import { useIntentId } from '@/features/shared/use-intent-id'
@@ -186,6 +191,62 @@ function OpeningStatus({ id }: { id: string }) {
   )
 }
 
+function OpeningsList({ onSelect }: { onSelect: (id: string) => void }) {
+  const query = useQuery({
+    queryKey: ['enterprise-openings', 'list'],
+    queryFn: () => parityApi.listEnterpriseOpenings({ limit: 50, offset: 0 }),
+  })
+  const columns: ColumnDef<AdminEnterpriseOpeningItem>[] = [
+    {
+      accessorKey: 'name',
+      header: '企业名称',
+      cell: ({ row }) => (
+        <Button
+          variant='link'
+          className='h-auto p-0 font-medium'
+          onClick={() => onSelect(row.original.id)}
+        >
+          {row.original.name}
+        </Button>
+      ),
+    },
+    { accessorKey: 'email', header: '所有者邮箱' },
+    { accessorKey: 'currency', header: '币种' },
+    {
+      accessorKey: 'status',
+      header: '状态',
+      cell: ({ row }) => (
+        <StatusBadge domain='application' value={row.original.status} />
+      ),
+    },
+    {
+      accessorKey: 'created_at',
+      header: '创建时间',
+      cell: ({ row }) => formatDateTime(row.original.created_at),
+    },
+    {
+      accessorKey: 'completed_at',
+      header: '完成时间',
+      cell: ({ row }) => formatDateTime(row.original.completed_at),
+    },
+  ]
+
+  return (
+    <SectionCard title='近期开通记录'>
+      <QueryContent query={query}>
+        {({ items }) => (
+          <DataGrid
+            rows={items}
+            columns={columns}
+            getRowId={(item) => item.id}
+            emptyText='暂无平台开通记录'
+          />
+        )}
+      </QueryContent>
+    </SectionCard>
+  )
+}
+
 export function OpeningsPage() {
   const { id } = route.useSearch()
   const navigate = route.useNavigate()
@@ -209,6 +270,7 @@ export function OpeningsPage() {
           {id && <OpeningStatus id={id} />}
         </SectionCard>
       </div>
+      <OpeningsList onSelect={open} />
     </PageLayout>
   )
 }

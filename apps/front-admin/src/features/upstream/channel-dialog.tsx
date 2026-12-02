@@ -132,7 +132,7 @@ export function ChannelDialog({ channel, onClose }: ChannelDialogProps) {
               autoComplete='new-password'
               description={
                 channel
-                  ? `当前密钥：${channel.keyHint ?? '未设置'}。留空则保持不变。`
+                  ? `当前密钥：${channel.keyHint || '未设置'}。留空则保持不变。`
                   : '提交后不会再显示完整密钥。无需认证时可留空。'
               }
             />

@@ -1,6 +1,6 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link, getRouteApi } from '@tanstack/react-router'
-import { enterpriseApi, financeApi, upstreamApi } from '@/api'
+import { enterpriseApi, financeApi, parityApi, upstreamApi } from '@/api'
 import { type SummaryCurrency } from '@/api/finance'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -22,6 +22,7 @@ import {
   toSummaryQuery,
   type SummaryRange,
 } from './summary'
+import { OverviewTimeseries } from './timeseries-chart'
 
 const route = getRouteApi('/_authenticated/')
 
@@ -45,12 +46,26 @@ function SystemStatus() {
     queryFn: upstreamApi.getChannelHealth,
     refetchInterval: 30_000,
   })
+  const gatewayHealth = useQuery({
+    queryKey: ['gateway-health'],
+    queryFn: parityApi.getGatewayHealth,
+    refetchInterval: 30_000,
+  })
   const sync = useQuery({
     queryKey: ['organization-sync'],
     queryFn: enterpriseApi.getOrganizationSync,
   })
   return (
-    <div className='grid gap-4 sm:grid-cols-2'>
+    <div className='grid gap-4 sm:grid-cols-3'>
+      <QueryContent query={gatewayHealth}>
+        {(gw) => (
+          <StatCard
+            label='网关运行状态'
+            value={gw.ok === false ? '异常' : '正常'}
+            hint={`配置纪元 #${gw.config_epoch ?? gw.epoch ?? '—'} · Redis ${gw.redis_connected === false ? '未连接' : '正常'}`}
+          />
+        )}
+      </QueryContent>
       <QueryContent query={health}>
         {({ channels }) => (
           <StatCard
@@ -202,6 +217,12 @@ export function OverviewPage() {
         />
       </div>
       <SystemStatus />
+      <OverviewTimeseries
+        currency={search.currency}
+        billingAccountId={search.billing_account_id}
+        from={toSummaryQuery(search, new Date()).from}
+        to={toSummaryQuery(search, new Date()).to}
+      />
       <QueryContent query={query}>
         {(summary) => (
           <div

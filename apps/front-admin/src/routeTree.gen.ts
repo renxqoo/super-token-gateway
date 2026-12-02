@@ -14,6 +14,7 @@ import { Route as authBootstrapRouteImport } from './routes/(auth)/bootstrap'
 import { Route as authSignInRouteImport } from './routes/(auth)/sign-in'
 import { Route as AuthenticatedIndexRouteImport } from './routes/_authenticated/index'
 import { Route as AuthenticatedAccountRouteImport } from './routes/_authenticated/account'
+import { Route as AuthenticatedApiKeysRouteImport } from './routes/_authenticated/api-keys'
 import { Route as AuthenticatedAsyncTasksRouteImport } from './routes/_authenticated/async-tasks'
 import { Route as AuthenticatedAuditLogsRouteImport } from './routes/_authenticated/audit-logs'
 import { Route as AuthenticatedChannelsRouteImport } from './routes/_authenticated/channels'
@@ -23,14 +24,17 @@ import { Route as AuthenticatedEnterpriseApplicationsRouteImport } from './route
 import { Route as AuthenticatedEnterpriseOpeningsRouteImport } from './routes/_authenticated/enterprise-openings'
 import { Route as AuthenticatedEnterpriseOperationsRouteImport } from './routes/_authenticated/enterprise-operations'
 import { Route as AuthenticatedEnterpriseOverrunsRouteImport } from './routes/_authenticated/enterprise-overruns'
+import { Route as AuthenticatedFxRatesRouteImport } from './routes/_authenticated/fx-rates'
 import { Route as AuthenticatedHoldsRouteImport } from './routes/_authenticated/holds'
 import { Route as AuthenticatedInvitationsRouteImport } from './routes/_authenticated/invitations'
 import { Route as AuthenticatedLedgerEntriesRouteImport } from './routes/_authenticated/ledger-entries'
 import { Route as AuthenticatedModelOnboardingRouteImport } from './routes/_authenticated/model-onboarding'
 import { Route as AuthenticatedModelRoutesRouteImport } from './routes/_authenticated/model-routes'
 import { Route as AuthenticatedModelsRouteImport } from './routes/_authenticated/models'
+import { Route as AuthenticatedPlaygroundRouteImport } from './routes/_authenticated/playground'
 import { Route as AuthenticatedPluginCenterRouteImport } from './routes/_authenticated/plugin-center'
 import { Route as AuthenticatedPluginReleasesRouteImport } from './routes/_authenticated/plugin-releases'
+import { Route as AuthenticatedPricingModifiersRouteImport } from './routes/_authenticated/pricing-modifiers'
 import { Route as AuthenticatedPricingOverridesRouteImport } from './routes/_authenticated/pricing-overrides'
 import { Route as AuthenticatedPricingTemplatesRouteImport } from './routes/_authenticated/pricing-templates'
 import { Route as AuthenticatedProviderPreviewRouteImport } from './routes/_authenticated/provider-preview'
@@ -69,6 +73,11 @@ const AuthenticatedIndexRoute = AuthenticatedIndexRouteImport.update({
 const AuthenticatedAccountRoute = AuthenticatedAccountRouteImport.update({
   id: '/account',
   path: '/account',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedApiKeysRoute = AuthenticatedApiKeysRouteImport.update({
+  id: '/api-keys',
+  path: '/api-keys',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedAsyncTasksRoute = AuthenticatedAsyncTasksRouteImport.update({
@@ -121,6 +130,11 @@ const AuthenticatedEnterpriseOverrunsRoute =
     path: '/enterprise-overruns',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedFxRatesRoute = AuthenticatedFxRatesRouteImport.update({
+  id: '/fx-rates',
+  path: '/fx-rates',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedHoldsRoute = AuthenticatedHoldsRouteImport.update({
   id: '/holds',
   path: '/holds',
@@ -155,6 +169,11 @@ const AuthenticatedModelsRoute = AuthenticatedModelsRouteImport.update({
   path: '/models',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedPlaygroundRoute = AuthenticatedPlaygroundRouteImport.update({
+  id: '/playground',
+  path: '/playground',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedPluginCenterRoute =
   AuthenticatedPluginCenterRouteImport.update({
     id: '/plugin-center',
@@ -165,6 +184,12 @@ const AuthenticatedPluginReleasesRoute =
   AuthenticatedPluginReleasesRouteImport.update({
     id: '/plugin-releases',
     path: '/plugin-releases',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedPricingModifiersRoute =
+  AuthenticatedPricingModifiersRouteImport.update({
+    id: '/pricing-modifiers',
+    path: '/pricing-modifiers',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedPricingOverridesRoute =
@@ -261,6 +286,7 @@ export interface FileRoutesByFullPath {
   '/bootstrap': typeof authBootstrapRoute
   '/sign-in': typeof authSignInRoute
   '/account': typeof AuthenticatedAccountRoute
+  '/api-keys': typeof AuthenticatedApiKeysRoute
   '/async-tasks': typeof AuthenticatedAsyncTasksRoute
   '/audit-logs': typeof AuthenticatedAuditLogsRoute
   '/channels': typeof AuthenticatedChannelsRoute
@@ -270,14 +296,17 @@ export interface FileRoutesByFullPath {
   '/enterprise-openings': typeof AuthenticatedEnterpriseOpeningsRoute
   '/enterprise-operations': typeof AuthenticatedEnterpriseOperationsRoute
   '/enterprise-overruns': typeof AuthenticatedEnterpriseOverrunsRoute
+  '/fx-rates': typeof AuthenticatedFxRatesRoute
   '/holds': typeof AuthenticatedHoldsRoute
   '/invitations': typeof AuthenticatedInvitationsRoute
   '/ledger-entries': typeof AuthenticatedLedgerEntriesRoute
   '/model-onboarding': typeof AuthenticatedModelOnboardingRoute
   '/model-routes': typeof AuthenticatedModelRoutesRoute
   '/models': typeof AuthenticatedModelsRoute
+  '/playground': typeof AuthenticatedPlaygroundRoute
   '/plugin-center': typeof AuthenticatedPluginCenterRoute
   '/plugin-releases': typeof AuthenticatedPluginReleasesRoute
+  '/pricing-modifiers': typeof AuthenticatedPricingModifiersRoute
   '/pricing-overrides': typeof AuthenticatedPricingOverridesRoute
   '/pricing-templates': typeof AuthenticatedPricingTemplatesRoute
   '/provider-preview': typeof AuthenticatedProviderPreviewRoute
@@ -298,6 +327,7 @@ export interface FileRoutesByTo {
   '/bootstrap': typeof authBootstrapRoute
   '/sign-in': typeof authSignInRoute
   '/account': typeof AuthenticatedAccountRoute
+  '/api-keys': typeof AuthenticatedApiKeysRoute
   '/async-tasks': typeof AuthenticatedAsyncTasksRoute
   '/audit-logs': typeof AuthenticatedAuditLogsRoute
   '/channels': typeof AuthenticatedChannelsRoute
@@ -307,14 +337,17 @@ export interface FileRoutesByTo {
   '/enterprise-openings': typeof AuthenticatedEnterpriseOpeningsRoute
   '/enterprise-operations': typeof AuthenticatedEnterpriseOperationsRoute
   '/enterprise-overruns': typeof AuthenticatedEnterpriseOverrunsRoute
+  '/fx-rates': typeof AuthenticatedFxRatesRoute
   '/holds': typeof AuthenticatedHoldsRoute
   '/invitations': typeof AuthenticatedInvitationsRoute
   '/ledger-entries': typeof AuthenticatedLedgerEntriesRoute
   '/model-onboarding': typeof AuthenticatedModelOnboardingRoute
   '/model-routes': typeof AuthenticatedModelRoutesRoute
   '/models': typeof AuthenticatedModelsRoute
+  '/playground': typeof AuthenticatedPlaygroundRoute
   '/plugin-center': typeof AuthenticatedPluginCenterRoute
   '/plugin-releases': typeof AuthenticatedPluginReleasesRoute
+  '/pricing-modifiers': typeof AuthenticatedPricingModifiersRoute
   '/pricing-overrides': typeof AuthenticatedPricingOverridesRoute
   '/pricing-templates': typeof AuthenticatedPricingTemplatesRoute
   '/provider-preview': typeof AuthenticatedProviderPreviewRoute
@@ -338,6 +371,7 @@ export interface FileRoutesById {
   '/(auth)/bootstrap': typeof authBootstrapRoute
   '/(auth)/sign-in': typeof authSignInRoute
   '/_authenticated/account': typeof AuthenticatedAccountRoute
+  '/_authenticated/api-keys': typeof AuthenticatedApiKeysRoute
   '/_authenticated/async-tasks': typeof AuthenticatedAsyncTasksRoute
   '/_authenticated/audit-logs': typeof AuthenticatedAuditLogsRoute
   '/_authenticated/channels': typeof AuthenticatedChannelsRoute
@@ -347,14 +381,17 @@ export interface FileRoutesById {
   '/_authenticated/enterprise-openings': typeof AuthenticatedEnterpriseOpeningsRoute
   '/_authenticated/enterprise-operations': typeof AuthenticatedEnterpriseOperationsRoute
   '/_authenticated/enterprise-overruns': typeof AuthenticatedEnterpriseOverrunsRoute
+  '/_authenticated/fx-rates': typeof AuthenticatedFxRatesRoute
   '/_authenticated/holds': typeof AuthenticatedHoldsRoute
   '/_authenticated/invitations': typeof AuthenticatedInvitationsRoute
   '/_authenticated/ledger-entries': typeof AuthenticatedLedgerEntriesRoute
   '/_authenticated/model-onboarding': typeof AuthenticatedModelOnboardingRoute
   '/_authenticated/model-routes': typeof AuthenticatedModelRoutesRoute
   '/_authenticated/models': typeof AuthenticatedModelsRoute
+  '/_authenticated/playground': typeof AuthenticatedPlaygroundRoute
   '/_authenticated/plugin-center': typeof AuthenticatedPluginCenterRoute
   '/_authenticated/plugin-releases': typeof AuthenticatedPluginReleasesRoute
+  '/_authenticated/pricing-modifiers': typeof AuthenticatedPricingModifiersRoute
   '/_authenticated/pricing-overrides': typeof AuthenticatedPricingOverridesRoute
   '/_authenticated/pricing-templates': typeof AuthenticatedPricingTemplatesRoute
   '/_authenticated/provider-preview': typeof AuthenticatedProviderPreviewRoute
@@ -379,6 +416,7 @@ export interface FileRouteTypes {
     | '/bootstrap'
     | '/sign-in'
     | '/account'
+    | '/api-keys'
     | '/async-tasks'
     | '/audit-logs'
     | '/channels'
@@ -388,14 +426,17 @@ export interface FileRouteTypes {
     | '/enterprise-openings'
     | '/enterprise-operations'
     | '/enterprise-overruns'
+    | '/fx-rates'
     | '/holds'
     | '/invitations'
     | '/ledger-entries'
     | '/model-onboarding'
     | '/model-routes'
     | '/models'
+    | '/playground'
     | '/plugin-center'
     | '/plugin-releases'
+    | '/pricing-modifiers'
     | '/pricing-overrides'
     | '/pricing-templates'
     | '/provider-preview'
@@ -416,6 +457,7 @@ export interface FileRouteTypes {
     | '/bootstrap'
     | '/sign-in'
     | '/account'
+    | '/api-keys'
     | '/async-tasks'
     | '/audit-logs'
     | '/channels'
@@ -425,14 +467,17 @@ export interface FileRouteTypes {
     | '/enterprise-openings'
     | '/enterprise-operations'
     | '/enterprise-overruns'
+    | '/fx-rates'
     | '/holds'
     | '/invitations'
     | '/ledger-entries'
     | '/model-onboarding'
     | '/model-routes'
     | '/models'
+    | '/playground'
     | '/plugin-center'
     | '/plugin-releases'
+    | '/pricing-modifiers'
     | '/pricing-overrides'
     | '/pricing-templates'
     | '/provider-preview'
@@ -455,6 +500,7 @@ export interface FileRouteTypes {
     | '/(auth)/bootstrap'
     | '/(auth)/sign-in'
     | '/_authenticated/account'
+    | '/_authenticated/api-keys'
     | '/_authenticated/async-tasks'
     | '/_authenticated/audit-logs'
     | '/_authenticated/channels'
@@ -464,14 +510,17 @@ export interface FileRouteTypes {
     | '/_authenticated/enterprise-openings'
     | '/_authenticated/enterprise-operations'
     | '/_authenticated/enterprise-overruns'
+    | '/_authenticated/fx-rates'
     | '/_authenticated/holds'
     | '/_authenticated/invitations'
     | '/_authenticated/ledger-entries'
     | '/_authenticated/model-onboarding'
     | '/_authenticated/model-routes'
     | '/_authenticated/models'
+    | '/_authenticated/playground'
     | '/_authenticated/plugin-center'
     | '/_authenticated/plugin-releases'
+    | '/_authenticated/pricing-modifiers'
     | '/_authenticated/pricing-overrides'
     | '/_authenticated/pricing-templates'
     | '/_authenticated/provider-preview'
@@ -531,6 +580,13 @@ declare module '@tanstack/react-router' {
       path: '/account'
       fullPath: '/account'
       preLoaderRoute: typeof AuthenticatedAccountRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/api-keys': {
+      id: '/_authenticated/api-keys'
+      path: '/api-keys'
+      fullPath: '/api-keys'
+      preLoaderRoute: typeof AuthenticatedApiKeysRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/async-tasks': {
@@ -596,6 +652,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedEnterpriseOverrunsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/fx-rates': {
+      id: '/_authenticated/fx-rates'
+      path: '/fx-rates'
+      fullPath: '/fx-rates'
+      preLoaderRoute: typeof AuthenticatedFxRatesRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/holds': {
       id: '/_authenticated/holds'
       path: '/holds'
@@ -638,6 +701,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedModelsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/playground': {
+      id: '/_authenticated/playground'
+      path: '/playground'
+      fullPath: '/playground'
+      preLoaderRoute: typeof AuthenticatedPlaygroundRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/plugin-center': {
       id: '/_authenticated/plugin-center'
       path: '/plugin-center'
@@ -650,6 +720,13 @@ declare module '@tanstack/react-router' {
       path: '/plugin-releases'
       fullPath: '/plugin-releases'
       preLoaderRoute: typeof AuthenticatedPluginReleasesRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/pricing-modifiers': {
+      id: '/_authenticated/pricing-modifiers'
+      path: '/pricing-modifiers'
+      fullPath: '/pricing-modifiers'
+      preLoaderRoute: typeof AuthenticatedPricingModifiersRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/pricing-overrides': {
@@ -762,6 +839,7 @@ declare module '@tanstack/react-router' {
 
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedAccountRoute: typeof AuthenticatedAccountRoute
+  AuthenticatedApiKeysRoute: typeof AuthenticatedApiKeysRoute
   AuthenticatedAsyncTasksRoute: typeof AuthenticatedAsyncTasksRoute
   AuthenticatedAuditLogsRoute: typeof AuthenticatedAuditLogsRoute
   AuthenticatedChannelsRoute: typeof AuthenticatedChannelsRoute
@@ -771,14 +849,17 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedEnterpriseOpeningsRoute: typeof AuthenticatedEnterpriseOpeningsRoute
   AuthenticatedEnterpriseOperationsRoute: typeof AuthenticatedEnterpriseOperationsRoute
   AuthenticatedEnterpriseOverrunsRoute: typeof AuthenticatedEnterpriseOverrunsRoute
+  AuthenticatedFxRatesRoute: typeof AuthenticatedFxRatesRoute
   AuthenticatedHoldsRoute: typeof AuthenticatedHoldsRoute
   AuthenticatedInvitationsRoute: typeof AuthenticatedInvitationsRoute
   AuthenticatedLedgerEntriesRoute: typeof AuthenticatedLedgerEntriesRoute
   AuthenticatedModelOnboardingRoute: typeof AuthenticatedModelOnboardingRoute
   AuthenticatedModelRoutesRoute: typeof AuthenticatedModelRoutesRoute
   AuthenticatedModelsRoute: typeof AuthenticatedModelsRoute
+  AuthenticatedPlaygroundRoute: typeof AuthenticatedPlaygroundRoute
   AuthenticatedPluginCenterRoute: typeof AuthenticatedPluginCenterRoute
   AuthenticatedPluginReleasesRoute: typeof AuthenticatedPluginReleasesRoute
+  AuthenticatedPricingModifiersRoute: typeof AuthenticatedPricingModifiersRoute
   AuthenticatedPricingOverridesRoute: typeof AuthenticatedPricingOverridesRoute
   AuthenticatedPricingTemplatesRoute: typeof AuthenticatedPricingTemplatesRoute
   AuthenticatedProviderPreviewRoute: typeof AuthenticatedProviderPreviewRoute
@@ -799,6 +880,7 @@ interface AuthenticatedRouteRouteChildren {
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedAccountRoute: AuthenticatedAccountRoute,
+  AuthenticatedApiKeysRoute: AuthenticatedApiKeysRoute,
   AuthenticatedAsyncTasksRoute: AuthenticatedAsyncTasksRoute,
   AuthenticatedAuditLogsRoute: AuthenticatedAuditLogsRoute,
   AuthenticatedChannelsRoute: AuthenticatedChannelsRoute,
@@ -810,14 +892,17 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedEnterpriseOperationsRoute:
     AuthenticatedEnterpriseOperationsRoute,
   AuthenticatedEnterpriseOverrunsRoute: AuthenticatedEnterpriseOverrunsRoute,
+  AuthenticatedFxRatesRoute: AuthenticatedFxRatesRoute,
   AuthenticatedHoldsRoute: AuthenticatedHoldsRoute,
   AuthenticatedInvitationsRoute: AuthenticatedInvitationsRoute,
   AuthenticatedLedgerEntriesRoute: AuthenticatedLedgerEntriesRoute,
   AuthenticatedModelOnboardingRoute: AuthenticatedModelOnboardingRoute,
   AuthenticatedModelRoutesRoute: AuthenticatedModelRoutesRoute,
   AuthenticatedModelsRoute: AuthenticatedModelsRoute,
+  AuthenticatedPlaygroundRoute: AuthenticatedPlaygroundRoute,
   AuthenticatedPluginCenterRoute: AuthenticatedPluginCenterRoute,
   AuthenticatedPluginReleasesRoute: AuthenticatedPluginReleasesRoute,
+  AuthenticatedPricingModifiersRoute: AuthenticatedPricingModifiersRoute,
   AuthenticatedPricingOverridesRoute: AuthenticatedPricingOverridesRoute,
   AuthenticatedPricingTemplatesRoute: AuthenticatedPricingTemplatesRoute,
   AuthenticatedProviderPreviewRoute: AuthenticatedProviderPreviewRoute,

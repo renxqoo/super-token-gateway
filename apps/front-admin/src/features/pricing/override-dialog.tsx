@@ -23,11 +23,16 @@ import {
 import { overrideKindOptions } from './pricing-options'
 
 const multiplierPattern = /^[1-9][0-9]{0,12}$/
+const modelNamePattern = /^(\*|[A-Za-z0-9][A-Za-z0-9_.:/-]{0,149})$/
 
 const schema = z
   .object({
     billing_account_id: uuidSchema,
-    model_name: z.string().trim().min(1, '请选择模型'),
+    model_name: z
+      .string()
+      .trim()
+      .min(1, '请选择模型')
+      .regex(modelNamePattern, '模型名称格式不正确'),
     operation: z.string().min(1, '请选择操作类型'),
     override_kind: z.enum(['EXACT_PRICE', 'MULTIPLIER']),
     customer_price: z.string(),

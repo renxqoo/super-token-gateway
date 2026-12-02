@@ -1,10 +1,14 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
-import { enterpriseApi } from '@/api'
+import { type ColumnDef } from '@tanstack/react-table'
+import { enterpriseApi, parityApi } from '@/api'
+import { type AdminOrgSummary } from '@/api/parity'
 import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
 import { JsonView } from '@/components/display/json-view'
@@ -13,7 +17,7 @@ import { ConfirmAction, ReasonDialog } from '@/components/form'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
-import { useBillingAccounts } from '@/features/shared/entity-options'
+import { DataGrid } from '@/components/resource-table'
 import { IdLookup } from '@/features/shared/id-lookup'
 import { useIntentId } from '@/features/shared/use-intent-id'
 
@@ -24,35 +28,60 @@ type OrganizationStatus = 'ACTIVE' | 'SUSPENDED'
 function OrganizationCard({ orgId }: { orgId: string }) {
   const [target, setTarget] = useState<OrganizationStatus | null>(null)
   const [result, setResult] = useState<unknown>(null)
-  const accounts = useBillingAccounts()
-  const owned = accounts.rows.filter((account) => account.orgId === orgId)
+  const detailQuery = useQuery({
+    queryKey: ['admin-org', orgId],
+    queryFn: () => parityApi.getOrg(orgId),
+  })
   const suspending = target === 'SUSPENDED'
 
   return (
     <SectionCard
-      title='组织状态'
-      description='后端没有组织查询接口，这里无法显示当前状态，只能显示本次操作的返回结果。'
+      title='组织详情与状态'
+      description='查看组织实时状态、成员与计费账户，并执行停用或恢复操作。'
     >
-      <DetailList
-        items={[
-          { label: '组织 ID', value: <CopyableText value={orgId} /> },
-          {
-            label: '计费账户',
-            value: accounts.loading
-              ? '加载中…'
-              : owned.map((account) => account.name).join('、') ||
-                '未在前 1000 个计费账户中找到',
-          },
-        ]}
-      />
-      <div className='flex gap-2'>
-        <Button variant='outline' onClick={() => setTarget('ACTIVE')}>
-          恢复组织
-        </Button>
-        <Button variant='destructive' onClick={() => setTarget('SUSPENDED')}>
-          停用组织
-        </Button>
-      </div>
+      <QueryContent query={detailQuery}>
+        {(org) => (
+          <>
+            <DetailList
+              items={[
+                { label: '组织名称', value: org.name },
+                { label: '组织标识', value: org.slug },
+                { label: '组织 ID', value: <CopyableText value={org.id} /> },
+                { label: '类型', value: org.kind },
+                {
+                  label: '当前状态',
+                  value: (
+                    <Badge
+                      variant={
+                        org.status === 'ACTIVE' ? 'secondary' : 'destructive'
+                      }
+                    >
+                      {org.status === 'ACTIVE' ? '正常' : '已停用'}
+                    </Badge>
+                  ),
+                },
+                {
+                  label: '网关同步',
+                  value: org.inference_sync_pending ? '待同步' : '已同步',
+                },
+                { label: '成员数', value: org.members.length },
+                { label: '计费账户数', value: org.billing_accounts.length },
+              ]}
+            />
+            <div className='flex gap-2'>
+              <Button variant='outline' onClick={() => setTarget('ACTIVE')}>
+                恢复组织
+              </Button>
+              <Button
+                variant='destructive'
+                onClick={() => setTarget('SUSPENDED')}
+              >
+                停用组织
+              </Button>
+            </div>
+          </>
+        )}
+      </QueryContent>
       {result !== null && <JsonView value={result} />}
       {target && (
         <ConfirmAction
@@ -66,7 +95,12 @@ function OrganizationCard({ orgId }: { orgId: string }) {
           destructive={suspending}
           successText='组织状态已更新并同步到网关'
           pendingText='组织状态已保存，正在同步到网关'
-          refresh={['organization-sync', 'enterprise-migration']}
+          refresh={[
+            'admin-org',
+            'admin-orgs',
+            'organization-sync',
+            'enterprise-migration',
+          ]}
           onConfirm={async () => {
             const response = await enterpriseApi.updateOrganization(orgId, {
               status: target,
@@ -167,25 +201,112 @@ function MigrationCard({ orgId }: { orgId: string }) {
   )
 }
 
+function OrganizationDirectory({
+  selectedId,
+  onSelect,
+}: {
+  selectedId?: string
+  onSelect: (orgId: string) => void
+}) {
+  const [search, setSearch] = useState('')
+  const query = useQuery({
+    queryKey: ['admin-orgs', search],
+    queryFn: () =>
+      parityApi.listOrgs({
+        limit: 50,
+        offset: 0,
+        ...(search.trim() ? { search: search.trim() } : {}),
+      }),
+  })
+  const columns: ColumnDef<AdminOrgSummary>[] = [
+    {
+      accessorKey: 'name',
+      header: '组织名称',
+      cell: ({ row }) => (
+        <Button
+          variant='link'
+          className='h-auto p-0 font-medium'
+          onClick={() => onSelect(row.original.id)}
+        >
+          {row.original.name}
+          {selectedId === row.original.id ? '（当前）' : ''}
+        </Button>
+      ),
+    },
+    { accessorKey: 'kind', header: '类型' },
+    {
+      accessorKey: 'status',
+      header: '状态',
+      cell: ({ row }) => (
+        <Badge
+          variant={
+            row.original.status === 'ACTIVE' ? 'secondary' : 'destructive'
+          }
+        >
+          {row.original.status === 'ACTIVE' ? '正常' : '已停用'}
+        </Badge>
+      ),
+    },
+    { accessorKey: 'member_count', header: '成员数' },
+    { accessorKey: 'billing_account_count', header: '计费账户数' },
+    {
+      accessorKey: 'enterprise_managed',
+      header: '企业托管',
+      cell: ({ row }) => (row.original.enterprise_managed ? '是' : '否'),
+    },
+    {
+      accessorKey: 'created_at',
+      header: '创建时间',
+      cell: ({ row }) => formatDateTime(row.original.created_at),
+    },
+  ]
+
+  return (
+    <SectionCard
+      title='组织目录'
+      description='点击组织名称即可查看详情、切换状态或发起迁移。'
+      actions={
+        <Input
+          placeholder='按名称或标识检索…'
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          className='h-8 w-56'
+        />
+      }
+    >
+      <QueryContent query={query}>
+        {({ items }) => (
+          <DataGrid
+            rows={items}
+            columns={columns}
+            getRowId={(item) => item.id}
+            emptyText='暂无组织'
+          />
+        )}
+      </QueryContent>
+    </SectionCard>
+  )
+}
+
 export function EnterpriseOperationsPage() {
   const { orgId } = route.useSearch()
   const navigate = route.useNavigate()
+  const selectOrg = (next: string) =>
+    void navigate({ search: { orgId: next || undefined } })
+
   return (
     <PageLayout
       title='企业状态与迁移'
-      description='组织 ID 可以在企业开通申请或计费账户中复制。'
+      description='浏览全部组织，或直接输入组织 ID 管理组织状态与企业迁移。'
     >
-      <IdLookup
-        label='组织 ID'
-        value={orgId}
-        onLookup={(next) => void navigate({ search: { orgId: next } })}
-      />
+      <IdLookup label='组织 ID' value={orgId} onLookup={selectOrg} />
       {orgId && (
         <div key={orgId} className='grid items-start gap-6 xl:grid-cols-2'>
           <OrganizationCard orgId={orgId} />
           <MigrationCard orgId={orgId} />
         </div>
       )}
+      <OrganizationDirectory selectedId={orgId} onSelect={selectOrg} />
     </PageLayout>
   )
 }

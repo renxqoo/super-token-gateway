@@ -4,6 +4,7 @@ import { upstreamApi } from '@/api'
 import { Plus } from 'lucide-react'
 import { type UpstreamAccount } from '@/api/upstream'
 import { formatDateTime } from '@/lib/datetime'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { CopyableText } from '@/components/display/copyable-text'
 import { StatusBadge } from '@/components/display/status-badge'
@@ -45,7 +46,12 @@ export function UpstreamAccountsPage() {
       header: '网关状态',
       cell: ({ row }) =>
         row.original.gateway_state ? (
-          <StatusBadge domain='upstream' value={row.original.gateway_state} />
+          <div className='flex flex-wrap items-center gap-1.5'>
+            <StatusBadge domain='upstream' value={row.original.gateway_state} />
+            {row.original.gateway_state !== row.original.state && (
+              <Badge variant='destructive'>状态漂移</Badge>
+            )}
+          </div>
         ) : (
           <span className='text-muted-foreground'>无法获取</span>
         ),

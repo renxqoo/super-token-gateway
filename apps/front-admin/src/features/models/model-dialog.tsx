@@ -1,5 +1,6 @@
 import { catalogApi } from '@/api'
 import { type CatalogModel } from '@/api/catalog'
+import { atomsToDecimal } from '@/lib/money'
 import { ratesToRows } from '@/lib/pricing'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
@@ -73,6 +74,51 @@ function SavedMarketPrice({
               label: dimension,
               value: `${price} ${model.currency} / ${per}`,
             })),
+          ]}
+        />
+      )}
+    </section>
+  )
+}
+
+function SavedAdaptiveRouting({ model }: { model: CatalogModel }) {
+  const adaptive = model.adaptiveRouting
+  return (
+    <section
+      aria-label='当前自适应路由'
+      className='full space-y-2 rounded-md border bg-muted/30 p-4'
+    >
+      <h3 className='text-sm font-medium'>当前自适应路由</h3>
+      {adaptive === null ? (
+        <p className='text-sm text-muted-foreground'>使用平台默认配置</p>
+      ) : adaptive === false ? (
+        <p className='text-sm text-muted-foreground'>已关闭</p>
+      ) : (
+        <DetailList
+          items={[
+            {
+              label: '模式',
+              value: adaptive.mode === 'active' ? '启用' : '仅观察',
+            },
+            {
+              label: '执行策略',
+              value:
+                adaptive.execution_policy === 'route'
+                  ? '沿用路由设置（route）'
+                  : '严格切换保护（protected）',
+            },
+            {
+              label: '首字延迟目标',
+              value: `${adaptive.first_content_target_ms} ms`,
+            },
+            ...(adaptive.supplier_reserve_limit
+              ? [
+                  {
+                    label: '上游预留上限',
+                    value: `${atomsToDecimal(adaptive.supplier_reserve_limit.atoms)} ${adaptive.supplier_reserve_limit.currency}`,
+                  },
+                ]
+              : []),
           ]}
         />
       )}
@@ -157,6 +203,9 @@ export function ModelDialog({ model, onClose }: ModelDialogProps) {
               description='仅对 chat 操作生效。'
               options={adaptiveModes}
             />
+            {model && adaptiveMode === 'KEEP' && (
+              <SavedAdaptiveRouting model={model} />
+            )}
             {(adaptiveMode === 'observe' || adaptiveMode === 'active') && (
               <>
                 <SelectField

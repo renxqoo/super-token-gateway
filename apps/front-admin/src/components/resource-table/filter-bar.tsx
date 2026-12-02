@@ -40,7 +40,8 @@ function toDraft(fields: FilterField[], value: Record<string, unknown>) {
 function toPatch(fields: FilterField[], draft: Record<string, string>) {
   return Object.fromEntries(
     fields.map(({ key, type }) => {
-      const current = draft[key].trim()
+      const trimmed = draft[key].trim()
+      const current = key === 'currency' ? trimmed.toUpperCase() : trimmed
       return [
         key,
         type === 'datetime' ? localInputToIso(current) : current || undefined,

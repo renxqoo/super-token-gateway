@@ -7,6 +7,7 @@ import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
 import { PageLayout } from '@/components/page/page-layout'
 import { ResourceTable, type FilterField } from '@/components/resource-table'
+import { BillingAccountName } from '@/features/shared/entity-name'
 
 const filters: FilterField[] = [
   { key: 'billing_account_id', label: '计费账户 ID' },
@@ -33,8 +34,10 @@ const columns: ColumnDef<EnterpriseOverrun>[] = [
   },
   {
     accessorKey: 'billing_account_id',
-    header: '网关计费账户 ID',
-    cell: ({ row }) => <CopyableText value={row.original.billing_account_id} />,
+    header: '计费账户',
+    cell: ({ row }) => (
+      <BillingAccountName id={row.original.billing_account_id} />
+    ),
   },
   {
     accessorKey: 'member_id',

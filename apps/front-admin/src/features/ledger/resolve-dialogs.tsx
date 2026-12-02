@@ -248,7 +248,9 @@ export function ConfirmSupplierOverrunDialog({
             suffix={attempt.currency}
           />
           <TextField control={control} name='evidence_ref' label='凭证编号' />
-          <TextareaField control={control} name='reason' label='原因' />
+          <div className='full'>
+            <TextareaField control={control} name='reason' label='原因' />
+          </div>
         </>
       )}
     </FormDialog>

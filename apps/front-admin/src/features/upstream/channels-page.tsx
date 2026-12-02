@@ -1,9 +1,12 @@
 import { useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
-import { upstreamApi } from '@/api'
+import { parityApi, upstreamApi } from '@/api'
 import { Plus } from 'lucide-react'
+import { type AdminChannelTestResult } from '@/api/parity'
 import { type Channel, type ChannelHealth } from '@/api/upstream'
+import { describeError } from '@/lib/api-error'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { CopyableText } from '@/components/display/copyable-text'
@@ -66,6 +69,28 @@ export function ChannelsPage() {
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<Channel | null>(null)
   const [detail, setDetail] = useState<Channel | null>(null)
+  const [testing, setTesting] = useState<Channel | null>(null)
+  const [testResult, setTestResult] = useState<AdminChannelTestResult | null>(
+    null
+  )
+  const [testError, setTestError] = useState<string | null>(null)
+  const testMutation = useMutation({
+    mutationFn: (channelId: string) => parityApi.testChannel(channelId),
+    onSuccess: ({ data }) => {
+      setTestResult(data)
+      setTestError(null)
+    },
+    onError: (error) => {
+      setTestResult(null)
+      setTestError(describeError(error).message)
+    },
+  })
+  const runChannelTest = (channel: Channel) => {
+    setTesting(channel)
+    setTestResult(null)
+    setTestError(null)
+    testMutation.mutate(channel.id)
+  }
   const healthQuery = useQuery({
     queryKey: ['channel-health'],
     queryFn: upstreamApi.getChannelHealth,
@@ -132,6 +157,7 @@ export function ChannelsPage() {
         <RowActions
           actions={[
             { label: '查看详情', onSelect: () => setDetail(row.original) },
+            { label: '测试连接', onSelect: () => runChannelTest(row.original) },
             { label: '编辑', onSelect: () => setEditing(row.original) },
           ]}
         />
@@ -172,6 +198,50 @@ export function ChannelsPage() {
       >
         {detail && (
           <ChannelDetails channel={detail} health={healthById.get(detail.id)} />
+        )}
+      </DetailSheet>
+      <DetailSheet
+        open={!!testing}
+        title={testing ? `测试连接：${testing.name}` : '测试连接'}
+        onClose={() => {
+          setTesting(null)
+          setTestResult(null)
+          setTestError(null)
+        }}
+      >
+        {testMutation.isPending && (
+          <p className='text-sm text-muted-foreground'>
+            正在执行适配器预览与熔断健康检查…
+          </p>
+        )}
+        {testError && (
+          <Alert variant='destructive'>
+            <AlertTitle>测试失败</AlertTitle>
+            <AlertDescription>{testError}</AlertDescription>
+          </Alert>
+        )}
+        {testResult && (
+          <div className='space-y-4'>
+            <Alert variant={testResult.ok ? 'default' : 'destructive'}>
+              <AlertTitle>
+                {testResult.ok ? '渠道检查通过' : '渠道存在异常'}
+              </AlertTitle>
+              <AlertDescription>
+                同步状态：{testResult.sync_status} · 启用：
+                {testResult.enabled ? '是' : '否'}
+              </AlertDescription>
+            </Alert>
+            {testResult.health && (
+              <div className='space-y-2'>
+                <h3 className='font-medium'>熔断器健康状态</h3>
+                <JsonView value={testResult.health} />
+              </div>
+            )}
+            <div className='space-y-2'>
+              <h3 className='font-medium'>适配器预览结果</h3>
+              <JsonView value={testResult.preview} />
+            </div>
+          </div>
         )}
       </DetailSheet>
     </PageLayout>
