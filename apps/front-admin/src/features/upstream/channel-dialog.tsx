@@ -21,7 +21,7 @@ import {
   TextareaField,
 } from '@/components/form'
 import {
-  usePlugins,
+  useBindableProviderPlugins,
   useUpstreamAccounts,
 } from '@/features/shared/entity-options'
 
@@ -43,7 +43,7 @@ type ChannelDialogProps = { channel?: Channel; onClose: () => void }
 
 export function ChannelDialog({ channel, onClose }: ChannelDialogProps) {
   const accounts = useUpstreamAccounts()
-  const plugins = usePlugins('PROVIDER')
+  const plugins = useBindableProviderPlugins()
   const needsKey =
     !!channel && (channel.secretSyncPending || channel.syncedRevision === 0)
   const editSchema = needsKey
@@ -109,8 +109,10 @@ export function ChannelDialog({ channel, onClose }: ChannelDialogProps) {
             control={control}
             name='provider_plugin_id'
             label='供应商插件'
+            description='仅列出已发布启用的插件，草稿需先在“插件发布”中发布'
             options={plugins.options}
             loading={plugins.loading}
+            allowCustom={false}
             disabled={!!channel}
             emptyLabel='不指定'
           />

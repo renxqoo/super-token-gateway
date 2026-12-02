@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
-import { createDatabase, migrate } from "@gateway/ledger";
+import { createDatabase, createLedgerQueries, migrate } from "@gateway/ledger";
 import { db, internalCall, makeConfig } from "./gateway-fixture.ts";
 
 async function adminCall(
@@ -458,6 +458,150 @@ export function registerStandardizedPricingFxRolesCases() {
       await roleDb.close({ timeout: 1 });
       await owner.unsafe(`DROP DATABASE IF EXISTS ${roleDbName} WITH (FORCE)`);
       await owner.close({ timeout: 1 });
+    }
+  });
+
+  test("symptom: finance summary counts a foreign supplier cost as zero when the customer price already matches the wallet currency", async () => {
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        await req.text();
+        return Response.json({
+          id: "chatcmpl-eur-cost",
+          object: "chat.completion",
+          model: "gpt-eur-cost",
+          choices: [
+            { index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" },
+          ],
+          usage: { prompt_tokens: 100, completion_tokens: 50 },
+        });
+      },
+    });
+    const runtime = createGatewayRuntime({ config: makeConfig(), db });
+    const queries = createLedgerQueries(db);
+    try {
+      await runtime.start();
+      await adminCall(runtime, "POST", "/internal/v1/fx-rates", {
+        id: crypto.randomUUID(),
+        base_currency: "EUR",
+        quote_currency: "CNY",
+        rate_numerator: "7831",
+        rate_denominator: "1000",
+        effective_from: "2024-01-01T00:00:00Z",
+      });
+      await adminCall(runtime, "POST", "/internal/v1/fx-rates", {
+        id: crypto.randomUUID(),
+        base_currency: "EUR",
+        quote_currency: "CNY",
+        rate_numerator: "9000",
+        rate_denominator: "1000",
+        effective_from: "2999-01-01T00:00:00Z",
+      });
+      const account = await adminCall(runtime, "PUT", "/internal/v1/billing-accounts", {
+        name: "eur-cost-cny-acct",
+        currency: "CNY",
+        rpm: 1000,
+        tpm: 10_000_000,
+        concurrency: 50,
+      });
+      await adminCall(runtime, "POST", `/internal/v1/wallets/${account.id}/credits`, {
+        currency: "CNY",
+        external_ref: "eur-cost-cny-fund",
+        amount_atoms: "100000000",
+        kind: "CASH",
+      });
+      const key = await adminCall(runtime, "PUT", "/internal/v1/api-keys", {
+        billing_account_id: account.id,
+        name: "eur-cost-cny-key",
+      });
+      const supplier = await adminCall(runtime, "PUT", "/internal/v1/upstream-accounts", {
+        name: `eur-cost-sup-${crypto.randomUUID()}`,
+      });
+      await adminCall(runtime, "POST", `/internal/v1/upstream-accounts/${supplier.id}/recharges`, {
+        currency: "EUR",
+        external_ref: "eur-cost-sup-fund",
+        amount_atoms: "100000000",
+      });
+      const channel = await adminCall(runtime, "PUT", "/internal/v1/channels", {
+        account_id: supplier.id,
+        kind: "openai",
+        name: "eur-cost-chan",
+        base_url: upstream.url.origin,
+        api_key: "sk-eur",
+      });
+      await adminCall(runtime, "PUT", "/internal/v1/models", {
+        name: "gpt-eur-cost",
+        operations: ["chat"],
+        max_output_tokens: 1000,
+      });
+      const customerCny = await adminCall(runtime, "POST", "/internal/v1/prices", {
+        side: "CUSTOMER",
+        currency: "CNY",
+        rates: {
+          input_tokens: { numerator: "100", denominator: "1" },
+          output_tokens: { numerator: "200", denominator: "1" },
+        },
+        ceilings: { input_tokens: "10000", output_tokens: "1000" },
+      });
+      const supplierEur = await adminCall(runtime, "POST", "/internal/v1/prices", {
+        side: "SUPPLIER",
+        currency: "EUR",
+        rates: {
+          input_tokens: { numerator: "3", denominator: "1" },
+          output_tokens: { numerator: "6", denominator: "1" },
+        },
+        ceilings: { input_tokens: "10000", output_tokens: "1000" },
+      });
+      await adminCall(runtime, "PUT", "/internal/v1/routes", {
+        model_name: "gpt-eur-cost",
+        channel_id: channel.id,
+        upstream_model: "gpt-eur-cost",
+        priority: 1,
+        weight: 1,
+        operations: ["chat"],
+        billing_price_id: customerCny.id,
+        cost_version_id: supplierEur.id,
+      });
+
+      const res = await runtime.publicApp.fetch(
+        new Request("http://public.local/v1/chat/completions", {
+          method: "POST",
+          headers: { authorization: `Bearer ${key.key}`, "content-type": "application/json" },
+          body: JSON.stringify({
+            model: "gpt-eur-cost",
+            messages: [{ role: "user", content: "eur cost" }],
+            max_tokens: 100,
+          }),
+        }),
+      );
+      expect(res.status).toBe(200);
+      const billing = await queries.getRequestBilling(res.headers.get("x-request-id")!);
+      expect(billing.charge?.customerAtoms).toBe("20000");
+      expect(billing.charge?.supplierCurrency).toBe("EUR");
+      expect(billing.charge?.supplierCostAtoms).toBe("600");
+
+      const summary = await queries.getFinanceSummary({
+        billing_account_id: account.id as string,
+      });
+      const cnyRow = summary.by_currency.find((row) => row.currency === "CNY");
+      expect(cnyRow).toMatchObject({
+        charge_count: 1,
+        customer_billed_atoms: "20000",
+        supplier_cost_atoms: "4699",
+        gross_margin_atoms: "15301",
+      });
+      expect(summary.by_channel).toEqual([
+        expect.objectContaining({
+          key: channel.id,
+          currency: "CNY",
+          supplier_cost_atoms: "4699",
+          gross_margin_atoms: "15301",
+        }),
+      ]);
+    } finally {
+      await runtime.close();
+      upstream.stop(true);
     }
   });
 }

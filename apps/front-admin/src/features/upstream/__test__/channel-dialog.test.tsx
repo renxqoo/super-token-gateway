@@ -1,0 +1,96 @@
+import { adminServer, testSession } from '@/test-utils/admin-server'
+import { renderApp } from '@/test-utils/render-app'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
+import { useAuthStore } from '@/stores/auth-store'
+
+vi.mock('@/api/client', async () => {
+  const { http } = await import('@/test-utils/admin-server')
+  return { http }
+})
+
+const accountId = '40000000-0000-4000-8000-000000000001'
+const publishedId = '40000000-0000-4000-8000-000000000002'
+const draftId = '40000000-0000-4000-8000-000000000003'
+const channelId = '40000000-0000-4000-8000-000000000004'
+
+const providerPlugin = (id: string, name: string, enabled: boolean) => ({
+  id,
+  name,
+  version: '1.1.0',
+  capability: 'PROVIDER',
+  kind: 'DECLARATIVE',
+  digest: 'digest',
+  enabled,
+  builtin: false,
+  manifest: {},
+  webhook_config: null,
+  provider_config: {},
+  signature: null,
+  signing_key_id: null,
+  created_at: '2026-12-01T00:00:00.000Z',
+})
+
+describe('channel provider plugin', () => {
+  beforeEach(() => {
+    adminServer.reset()
+    useAuthStore.getState().setSession(testSession)
+    adminServer.on('GET /channels', () => ({ body: { items: [], total: 0 } }))
+    adminServer.on('GET /channels/health', () => ({ body: { channels: [] } }))
+    adminServer.on('GET /upstream-accounts', () => ({
+      body: { items: [{ id: accountId, name: 'MiniMax 官方账户' }], total: 1 },
+    }))
+    adminServer.on('GET /plugins', () => ({
+      body: {
+        items: [
+          providerPlugin(publishedId, 'minimax-openai', true),
+          providerPlugin(draftId, 'minimax-anthropic', false),
+        ],
+      },
+    }))
+    adminServer.on('POST /channels', ({ body }) => ({
+      status: 201,
+      body: { id: channelId, ...(body as object) },
+    }))
+  })
+
+  it('symptom: the channel form offers unpublished draft provider plugins that the gateway rejects as unknown providers', async () => {
+    const { screen } = await renderApp('/channels')
+    await userEvent.click(screen.getByRole('button', { name: '新建渠道' }))
+    await userEvent.fill(screen.getByLabelText('渠道名称'), 'minimax-openai')
+    await userEvent.click(screen.getByLabelText('上游账户'))
+    await userEvent.click(
+      screen.getByRole('option', { name: 'MiniMax 官方账户', exact: true })
+    )
+    await userEvent.fill(screen.getByLabelText('供应商类型'), 'minimax')
+    await userEvent.click(screen.getByLabelText('供应商插件'))
+
+    const published = screen.getByRole('option', {
+      name: 'minimax-openai@1.1.0',
+      exact: true,
+    })
+    await expect.element(published).toBeVisible()
+    expect(
+      screen
+        .getByRole('option', { name: 'minimax-anthropic@1.1.0', exact: true })
+        .query()
+    ).toBeNull()
+
+    await userEvent.click(published)
+    await userEvent.fill(
+      screen.getByLabelText('上游地址'),
+      'https://api.minimax.cn'
+    )
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await vi.waitFor(() =>
+      expect(adminServer.requestsTo('POST /channels')).toHaveLength(1)
+    )
+    expect(adminServer.requestsTo('POST /channels')[0].body).toMatchObject({
+      name: 'minimax-openai',
+      account_id: accountId,
+      kind: 'minimax',
+      provider_plugin_id: publishedId,
+    })
+  })
+})

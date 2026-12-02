@@ -122,3 +122,14 @@ export function usePlugins(capability?: PluginCapability) {
     pluginOption
   )
 }
+
+export function useBindableProviderPlugins() {
+  const { rows, loading } = usePlugins('PROVIDER')
+  return useMemo(
+    () => ({
+      loading,
+      options: rows.filter((row) => row.enabled).map(pluginOption),
+    }),
+    [rows, loading]
+  )
+}

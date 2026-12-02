@@ -281,11 +281,33 @@ export function createLedgerQueries(db: SQL) {
               + (pricing_snapshot->'customer'->'fx_rate'->>'denominator')::numeric - 1,
             (pricing_snapshot->'customer'->'fx_rate'->>'denominator')::numeric
           )
+          WHEN supplier_fx.rate_numerator IS NOT NULL THEN div(
+            supplier_cost_atoms * supplier_fx.rate_numerator + supplier_fx.rate_denominator - 1,
+            supplier_fx.rate_denominator
+          )
           ELSE 0
         END), 0)
       `;
       const charges = db`
         FROM public.billing_charges
+        LEFT JOIN LATERAL (
+          SELECT fx.rate_numerator, fx.rate_denominator
+          FROM (
+            SELECT coalesce(
+              (billing_charges.pricing_snapshot->'supplier'->>'rated_at')::timestamptz,
+              (billing_charges.pricing_snapshot->'customer'->>'rated_at')::timestamptz,
+              billing_charges.created_at
+            ) AS at
+          ) rated
+          JOIN public.fx_rate_versions fx
+            ON fx.base_currency = billing_charges.supplier_currency
+            AND fx.quote_currency = billing_charges.currency
+            AND fx.effective_from <= rated.at
+            AND (fx.effective_to IS NULL OR rated.at < fx.effective_to)
+          WHERE billing_charges.supplier_currency <> billing_charges.currency
+          ORDER BY fx.effective_from DESC
+          LIMIT 1
+        ) supplier_fx ON true
         WHERE (${billingAccountId}::uuid IS NULL OR billing_account_id = ${billingAccountId}::uuid)
           AND (${currency}::text IS NULL OR currency = ${currency}::text)
           AND (${from}::timestamptz IS NULL OR created_at >= ${from}::timestamptz)
