@@ -265,19 +265,21 @@ test("upgrading pinned providers preserves explicit model and cache behavior in 
             }),
         ),
       );
-      const owner = await catalog.upsertBillingAccount({
-        name: "provider-upgrade-owner",
-        currency: "USD",
-        rpm: 10,
-        tpm: 100,
-        concurrency: 2,
-      });
+      const ownerId = crypto.randomUUID();
+      await db`
+        INSERT INTO public.billing_accounts (id, name, currency, rpm, tpm, concurrency, enabled)
+        VALUES (${ownerId}, 'provider-upgrade-owner', 'USD', 10, 100, 2, true)
+      `;
+      const owner = { id: ownerId };
       await db`INSERT INTO public.async_tasks
         (id, request_id, billing_account_id, channel_id, provider_plugin_id, model, operation, upstream_task_id, status)
         VALUES
           ('legacy-queued', gen_random_uuid(), ${owner.id}, ${channels[3]!.id}, ${legacyAzure.id}, 'video', 'videos', 'job-1', 'QUEUED'),
           ('legacy-done', gen_random_uuid(), ${owner.id}, ${channels[3]!.id}, ${legacyAzure.id}, 'video', 'videos', 'job-2', 'SUCCEEDED')`;
-      const epoch = (await catalog.loadSnapshot()).epoch;
+      const [epochRow] = await db<{ version: string | number }[]>`
+        SELECT version FROM public.config_epoch WHERE id = 1
+      `;
+      const epoch = Number(epochRow!.version);
       await migrate(db);
       await migrate(db);
       const after = await catalog.loadSnapshot();
@@ -432,13 +434,12 @@ test("Gateway upgrade records the current revision for pending video tasks and p
   withLedgerDb(
     async (db) => {
       const catalog = createCatalogRepository(db);
-      const owner = await catalog.upsertBillingAccount({
-        name: "historical-video",
-        currency: "USD",
-        rpm: 12,
-        tpm: 100,
-        concurrency: 2,
-      });
+      const ownerId = crypto.randomUUID();
+      await db`
+        INSERT INTO public.billing_accounts (id, name, currency, rpm, tpm, concurrency, enabled)
+        VALUES (${ownerId}, 'historical-video', 'USD', 12, 100, 2, true)
+      `;
+      const owner = { id: ownerId };
       const supplier = await catalog.upsertUpstreamAccount({ name: "video-supplier" });
       const channel = await catalog.upsertChannel({
         account_id: supplier.id,

@@ -12,7 +12,7 @@ BEGIN
 END;
 $$;
 
-CREATE TEMP TABLE deepseek_preset (
+CREATE TEMP TABLE deepseek_preset_v130 (
   old_id uuid,
   id uuid,
   name text,
@@ -21,7 +21,7 @@ CREATE TEMP TABLE deepseek_preset (
   config jsonb
 ) ON COMMIT DROP;
 
-INSERT INTO deepseek_preset VALUES (
+INSERT INTO deepseek_preset_v130 VALUES (
   '7e779a64-a416-5df0-807f-5fd87afbd95a'::uuid,
   '0a4114ac-742d-5a91-8d81-08c9907939dd'::uuid,
   'deepseek',
@@ -33,7 +33,7 @@ INSERT INTO deepseek_preset VALUES (
 INSERT INTO public.plugins (id, name, version, digest, provider_config, capability, kind, builtin, enabled, created_at)
 SELECT preset.id, preset.name, available.version, preset.digest, preset.config,
   'PROVIDER', 'DECLARATIVE', true, COALESCE(previous.enabled, true), 'epoch'
-FROM deepseek_preset preset
+FROM deepseek_preset_v130 preset
 LEFT JOIN public.plugins previous ON previous.id = preset.old_id
 CROSS JOIN LATERAL (
   SELECT CASE WHEN suffix = 0 THEN preset.version ELSE preset.version || '+' || suffix END AS version
@@ -49,18 +49,18 @@ CROSS JOIN LATERAL (
 
 INSERT INTO public.provider_revision_replacements (old_id, new_id)
 SELECT preset.old_id, preset.id
-FROM deepseek_preset preset
+FROM deepseek_preset_v130 preset
 JOIN public.plugins previous ON previous.id = preset.old_id;
 
 INSERT INTO public.plugin_revocations (plugin_id, actor, reason, config_epoch, created_at)
 SELECT preset.id, revoked.actor, revoked.reason, revoked.config_epoch, revoked.created_at
-FROM deepseek_preset preset
+FROM deepseek_preset_v130 preset
 JOIN public.plugin_revocations revoked ON revoked.plugin_id = preset.old_id
 ON CONFLICT (plugin_id) DO NOTHING;
 
 INSERT INTO public.plugin_revocations (plugin_id, actor, reason, config_epoch)
 SELECT preset.old_id, 'schema-migration', 'Replaced by builtin DeepSeek 1.3.0 revision', epoch.version
-FROM deepseek_preset preset
+FROM deepseek_preset_v130 preset
 JOIN public.plugins previous ON previous.id = preset.old_id
 CROSS JOIN public.config_epoch epoch
 WHERE epoch.id = 1
@@ -68,12 +68,12 @@ ON CONFLICT (plugin_id) DO NOTHING;
 
 UPDATE public.plugins plugin
 SET enabled = false
-FROM deepseek_preset preset
+FROM deepseek_preset_v130 preset
 WHERE plugin.id = preset.old_id AND plugin.enabled;
 
 UPDATE public.async_tasks task
 SET provider_plugin_id = preset.id
-FROM deepseek_preset preset
+FROM deepseek_preset_v130 preset
 WHERE task.provider_plugin_id = preset.old_id
   AND task.status IN ('QUEUED', 'PROCESSING');
 
@@ -82,7 +82,7 @@ WITH revised AS (
   SET provider_plugin_id = preset.id,
       config_revision = channel.config_revision + 1,
       updated_at = now()
-  FROM deepseek_preset preset
+  FROM deepseek_preset_v130 preset
   WHERE channel.provider_plugin_id = preset.old_id
   RETURNING channel.id, channel.provider_plugin_id, channel.config_revision
 ), batched AS (

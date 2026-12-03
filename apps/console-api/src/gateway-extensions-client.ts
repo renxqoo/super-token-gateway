@@ -92,6 +92,8 @@ export function createGatewayExtensionsClient(gateway: GatewayClient) {
         "POST",
         `/internal/v1/channels/${channelId}/probe`,
         body,
+        undefined,
+        Math.max(15_000, (body.timeout_ms ?? 10_000) + 5_000),
       );
     },
     resetChannelCircuit(channelId: string, body: { reason?: string | undefined } = {}) {

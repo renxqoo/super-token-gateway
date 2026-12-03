@@ -46,6 +46,7 @@ export class GatewayClient {
     path: string,
     body?: unknown,
     signal?: AbortSignal,
+    timeoutMs?: number,
   ): Promise<{ status: number; ok: boolean; text: string }> {
     const url = `${this.baseUrl}${path}`;
     const headers: Record<string, string> = {
@@ -56,7 +57,7 @@ export class GatewayClient {
       headers["content-type"] = "application/json";
     }
     try {
-      const timeout = AbortSignal.timeout(this.timeoutMs);
+      const timeout = AbortSignal.timeout(timeoutMs ?? this.timeoutMs);
       const resp = await this.fetchImpl(url, {
         method,
         headers,
@@ -80,8 +81,9 @@ export class GatewayClient {
     path: string,
     body?: unknown,
     signal?: AbortSignal,
+    timeoutMs?: number,
   ): Promise<T> {
-    const { status, ok, text } = await this.sendRaw(role, method, path, body, signal);
+    const { status, ok, text } = await this.sendRaw(role, method, path, body, signal, timeoutMs);
     let parsed: unknown = null;
     if (text) {
       try {

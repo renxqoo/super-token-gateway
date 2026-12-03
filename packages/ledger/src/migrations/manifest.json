@@ -230,7 +230,7 @@
       "files": [
         {
           "path": "./migrations/0025_deepseek_reasoning_backfill.sql",
-          "checksum": "f4d1918ae31ac071194bcfaafa2d9d73a75f0bff421d577e4040ce63d0d0e6e2"
+          "checksum": "66fcd8b369ec2073ac15dca1fc6970786d0f249aaad27df2213c3fa4e6c8470a"
         }
       ]
     },

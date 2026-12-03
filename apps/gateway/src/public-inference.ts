@@ -1,4 +1,4 @@
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { Operation } from "@gateway/kernel";
 import { formatProtocolError } from "@gateway/protocol";
@@ -81,10 +81,10 @@ export function registerPublicInferenceRoutes(
     handleCancelAsyncTask(c, asyncTaskDeps, c.req.param("taskId"), peerOf(c)),
   );
   const geminiIngressStarts = new WeakMap<Request, number>();
-  publicApp.post("/v1beta/models/*", (c) => {
+  const handleGeminiRoute = (c: Context, prefix: string) => {
     const started = geminiIngressStarts.get(c.req.raw) ?? performance.now();
     const pathname = new URL(c.req.raw.url).pathname;
-    const rawAction = pathname.slice("/v1beta/models/".length);
+    const rawAction = pathname.slice(prefix.length);
     const countTokensModel = parseGeminiCountTokensModel(rawAction);
     if (countTokensModel) {
       return handleGeminiCountTokens(c, proxyDeps, countTokensModel);
@@ -104,7 +104,9 @@ export function registerPublicInferenceRoutes(
       );
     }
     return handleInferenceRequest(c, proxyDeps, "gemini", parsed, peerOf(c), undefined, started);
-  });
+  };
+  publicApp.post("/v1beta/models/*", (c) => handleGeminiRoute(c, "/v1beta/models/"));
+  publicApp.post("/v1/models/*", (c) => handleGeminiRoute(c, "/v1/models/"));
 
   return function fetchPublic(
     req: Request,
@@ -123,7 +125,7 @@ export function registerPublicInferenceRoutes(
     }
     if (socket) registerPublicRequestSocket(req, socket);
     const operation = req.method === "POST" ? staticInferenceRoutes.get(pathname) : undefined;
-    const gemini = req.method === "POST" && /^\/v1beta\/models\/.+$/.test(pathname);
+    const gemini = req.method === "POST" && /^\/v1(?:beta)?\/models\/.+$/.test(pathname);
     const logOperation = operation ?? (gemini ? "gemini" : undefined);
     const started = logOperation ? performance.now() : undefined;
     if (gemini && started !== undefined) geminiIngressStarts.set(req, started);
@@ -178,11 +180,7 @@ export function registerPublicInferenceRoutes(
         }
       }
     }
-    const denial = ingress.admit(
-      req,
-      operation ?? (pathname.startsWith("/v1beta/") ? "gemini" : "chat"),
-      requestPeer,
-    );
+    const denial = ingress.admit(req, operation ?? (gemini ? "gemini" : "chat"), requestPeer);
     const dispatch = () =>
       operation
         ? handleInferenceRequest(

@@ -33,8 +33,8 @@
         "reasoning": {
           "kind": "effort",
           "adaptive": true,
-          "can_disable": true,
-          "values": ["none", "low", "medium", "high", "xhigh", "max"]
+          "can_disable": false,
+          "values": ["low", "medium", "high", "xhigh", "max"]
         }
       }
     },

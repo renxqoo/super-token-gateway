@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ConfigSnapshot, PriceVersionRecord } from "@gateway/ledger";
 import { SmartRouter } from "@gateway/runtime";
+import { createGatewayRuntime } from "../app.ts";
 import { isRetryableStatus, parseGeminiCountTokensModel } from "../inference/http.ts";
 import {
   applyMiddleOutTransform,
@@ -15,6 +16,7 @@ import {
   stripRoutingExtensionFields,
 } from "../inference/routing-extensions.ts";
 import { ProxyRuntimeState, type HydratedCandidate } from "../proxy-state.ts";
+import { makeConfig } from "./proxy-fixture.ts";
 
 function makeCandidate(
   id: string,
@@ -257,5 +259,58 @@ describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
     expect(compactedMsgs.length).toBeLessThan(longMsgs.length);
     expect(compactedMsgs[0]?.content).toBe("sys");
     expect(compactedMsgs.at(-1)?.content).toBe("latest");
+  });
+
+  test("symptom: Google GenAI SDK v3 default /v1/models/* actions return 404 instead of matching /v1beta/models/*", async () => {
+    const app = createGatewayRuntime({
+      db: {} as never,
+      config: makeConfig(),
+    });
+    try {
+      const v1BetaGenerate = await app.publicApp.fetch(
+        new Request("http://gw.local/v1beta/models/agent-pro:generateContent", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }),
+        }),
+      );
+      const v1Generate = await app.publicApp.fetch(
+        new Request("http://gw.local/v1/models/agent-pro:generateContent", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }),
+        }),
+      );
+      expect(v1Generate.status).toBe(v1BetaGenerate.status);
+      expect(v1Generate.status).not.toBe(404);
+
+      const v1BetaCount = await app.publicApp.fetch(
+        new Request("http://gw.local/v1beta/models/agent-pro:countTokens", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }),
+        }),
+      );
+      const v1Count = await app.publicApp.fetch(
+        new Request("http://gw.local/v1/models/agent-pro:countTokens", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }),
+        }),
+      );
+      expect(v1Count.status).toBe(v1BetaCount.status);
+      expect(v1Count.status).not.toBe(404);
+
+      const v1BadMethod = await app.publicApp.fetch(
+        new Request("http://gw.local/v1/models/agent-pro:embedContent", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }),
+        }),
+      );
+      expect(v1BadMethod.status).toBe(400);
+    } finally {
+      await app.close();
+    }
   });
 });

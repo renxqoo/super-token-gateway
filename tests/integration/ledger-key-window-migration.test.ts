@@ -79,13 +79,12 @@ test("property: upgrading existing Keys keeps the amount used, and a later windo
   withLedgerDb(
     async (db) => {
       const catalog = createCatalogRepository(db);
-      const account = await catalog.upsertBillingAccount({
-        name: "key-window-upgrade",
-        currency: "PTS",
-        rpm: 100,
-        tpm: 100000,
-        concurrency: 10,
-      });
+      const accountId = crypto.randomUUID();
+      await db`
+        INSERT INTO public.billing_accounts (id, name, currency, rpm, tpm, concurrency, enabled)
+        VALUES (${accountId}, 'key-window-upgrade', 'PTS', 100, 100000, 10, true)
+      `;
+      const account = { id: accountId };
       const ids = new Map<string, string>();
       for (const key of KEYS) {
         const id = crypto.randomUUID();
