@@ -1,8 +1,9 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { billingApi } from '@/api'
 import { ArrowRight, KeyRound, Sparkles, Terminal } from 'lucide-react'
+import { cn } from '@/lib/utils'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Button } from '@/components/ui/button'
 import { Amount } from '@/components/display/amount'
@@ -16,10 +17,18 @@ function isoDaysAgo(days: number) {
   return new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10)
 }
 
+function localTodayStartIso() {
+  const now = new Date()
+  now.setHours(0, 0, 0, 0)
+  return now.toISOString()
+}
+
 export function OverviewPage() {
   const workspace = useWorkspace()
   const accountId = workspace.billingAccountId
+  const [granularity, setGranularity] = useState<'hour' | 'day'>('hour')
   const from30d = useMemo(() => isoDaysAgo(30), [])
+  const fromToday = useMemo(() => localTodayStartIso(), [])
 
   const walletQuery = useQuery({
     queryKey: ['client-wallet', accountId],
@@ -31,12 +40,13 @@ export function OverviewPage() {
     queryFn: () => billingApi.getUsageSummary(accountId!, { from: from30d }),
     enabled: Boolean(accountId),
   })
+  const seriesFrom = granularity === 'hour' ? fromToday : from30d
   const seriesQuery = useQuery({
-    queryKey: ['client-usage-timeseries', accountId, 'day', from30d],
+    queryKey: ['client-usage-timeseries', accountId, granularity, seriesFrom],
     queryFn: () =>
       billingApi.getUsageTimeseries(accountId!, {
-        granularity: 'day',
-        from: from30d,
+        granularity,
+        from: seriesFrom,
       }),
     enabled: Boolean(accountId),
   })
@@ -143,13 +153,40 @@ export function OverviewPage() {
       </div>
 
       <SectionCard
-        title='近 30 天调用与消费趋势'
+        title={
+          granularity === 'hour'
+            ? '今日调用与消费趋势（0 点起）'
+            : '近 30 天调用与消费趋势'
+        }
         actions={
-          <Button size='sm' variant='ghost' asChild>
-            <Link to='/usage'>
-              详细分析 <ArrowRight className='size-4' />
-            </Link>
-          </Button>
+          <div className='flex items-center gap-2'>
+            <div
+              className='inline-flex items-center rounded-lg bg-muted p-0.5'
+              role='group'
+              aria-label='时间粒度'
+            >
+              {(['hour', 'day'] as const).map((item) => (
+                <button
+                  key={item}
+                  type='button'
+                  onClick={() => setGranularity(item)}
+                  className={cn(
+                    'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                    granularity === item
+                      ? 'bg-background text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {item === 'hour' ? '今日按小时' : '近 30 天'}
+                </button>
+              ))}
+            </div>
+            <Button size='sm' variant='ghost' asChild>
+              <Link to='/usage'>
+                详细分析 <ArrowRight className='size-4' />
+              </Link>
+            </Button>
+          </div>
         }
       >
         <QueryContent query={seriesQuery}>
@@ -157,7 +194,7 @@ export function OverviewPage() {
             <UsageChart
               items={data.items}
               currency={data.currency}
-              granularity='day'
+              granularity={granularity}
             />
           )}
         </QueryContent>
