@@ -454,6 +454,9 @@ export const adapterOverridesSchema = z
     usage_cache_partition: usageCachePartitionSchema.optional(),
     media_stream_terminal: mediaStreamTerminalSchema.optional(),
     media_stream_image: mediaStreamImageSchema.optional(),
+    backfill_missing_reasoning_on_tool_turns: z.boolean().optional(),
+    strip_custom_tool_type: z.boolean().optional(),
+    media_dialect: z.literal("minimax").optional(),
     reconciliation_evidence_required: z.boolean().optional(),
     reconciliation_response_id_header: z
       .string()
@@ -544,6 +547,9 @@ export const declarativeProviderConfigSchema = z
     media_stream_terminal: mediaStreamTerminalSchema.optional(),
     media_stream_image: mediaStreamImageSchema.optional(),
     reasoning_field: safeFieldPathSchema.optional(),
+    backfill_missing_reasoning_on_tool_turns: z.boolean().optional(),
+    strip_custom_tool_type: z.boolean().optional(),
+    media_dialect: z.literal("minimax").optional(),
     async_task_config: asyncTaskProviderConfigSchema.optional(),
   })
   .strict();

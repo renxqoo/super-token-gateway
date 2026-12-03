@@ -88,7 +88,7 @@ export function selectInferenceRoutes(request: InferenceRequest) {
       : hydrated;
 
   const ordering =
-    request.providerPrefs?.order?.length || request.providerPrefs?.sort
+    request.providerPrefs?.order?.length || request.providerPrefs?.sort || stickyChannelId
       ? undefined
       : request.routing.ordering;
   const adaptive = ordering
@@ -117,10 +117,39 @@ export function selectInferenceRoutes(request: InferenceRequest) {
     adaptive?.ordering,
   );
   if (request.providerPrefs?.allowFallbacks === false && selected.length > 1) {
+    for (let i = 1; i < selected.length; i++) {
+      const dropped = selected[i]!;
+      if (dropped.probe) deps.router.releaseProbe(dropped.route.channel_id, dropped.probe);
+    }
     selected = [selected[0]!];
   }
   if (selected.length === 0) {
     revokedRoute?.throwIfAborted();
+    if (baseHydrated.length === 0) {
+      const rawRoutes = snap.routesByModel.get(model.name) ?? [];
+      const hasMissingFx = rawRoutes.some((r) => {
+        if (!r.enabled || !r.operations.includes(operation)) return false;
+        const ch = snap.channels.get(r.channel_id);
+        const acct = ch ? snap.accounts.get(ch.account_id) : undefined;
+        const bp = snap.prices.get(r.billing_price_id);
+        const cp = snap.prices.get(r.cost_version_id);
+        return Boolean(
+          ch?.enabled &&
+          acct?.state === "ACTIVE" &&
+          bp &&
+          cp &&
+          bp.currency !== billingAccount.currency &&
+          !canRouteMatchCurrency(snap, bp.currency, billingAccount.currency, model.name, operation),
+        );
+      });
+      if (hasMissingFx) {
+        throw new GatewayError(
+          503,
+          "fx_rate_unavailable",
+          `No active FX rate available to convert model pricing to ${billingAccount.currency}`,
+        );
+      }
+    }
     throw new GatewayError(503, "no_route", "No healthy channel available for this model");
   }
   for (let i = 0; i < selected.length; i++) {

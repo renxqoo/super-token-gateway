@@ -35,6 +35,7 @@ import {
   validateCidr,
   verifier,
 } from "@gateway/runtime";
+import { probeChannelConnectivity } from "./channel-probe.ts";
 import { authenticateInternal, type InternalRole } from "./internal-auth.ts";
 import { registerInternalFinanceRoutes } from "./internal-finance-routes.ts";
 import { registerInternalEnterpriseRoutes } from "./internal-enterprise-routes.ts";
@@ -50,6 +51,7 @@ import {
   resetApiKeySpendSchema,
   upsertAccountSchema,
   upsertChannelSchema,
+  probeChannelSchema,
   upsertModelSchema,
   createPriceSchema,
   upsertPricingOverrideSchema,
@@ -63,8 +65,11 @@ const requestLogQuery = z
   .strictObject({
     limit: z.coerce.number().int().min(1).max(200).default(50),
     request_id: z.uuid().optional(),
+    billing_account_id: z.uuid().optional(),
+    enterprise_member_id: z.uuid().optional(),
     model: z.string().trim().min(1).max(150).optional(),
     channel: z.string().trim().min(1).max(120).optional(),
+    tag: z.string().trim().min(1).max(64).optional(),
     outcome: z.enum(["success", "failed"]).optional(),
     before_started_at: z.iso.datetime({ offset: true }).optional(),
     before_request_id: z.uuid().optional(),
@@ -303,6 +308,29 @@ export function createInternalApi(deps: InternalApiDeps) {
   );
 
   jsonRoute(
+    "POST",
+    "/internal/v1/channels/:id/circuit/reset",
+    "ops",
+    resetApiKeySpendSchema,
+    (c) => {
+      const channelId = parseUuid(c.req.param("id"), "id");
+      return c.json({ ok: true, channel: deps.router.resetChannel(channelId) });
+    },
+  );
+
+  jsonRoute(
+    "POST",
+    "/internal/v1/channels/:id/probe",
+    "ops",
+    probeChannelSchema,
+    async (c, body) => {
+      const channelId = parseUuid(c.req.param("id"), "id");
+      const result = await probeChannelConnectivity(deps, channelId, body);
+      return c.json(result.body, result.status);
+    },
+  );
+
+  jsonRoute(
     "PUT",
     "/internal/v1/billing-accounts",
     "catalog",
@@ -316,6 +344,9 @@ export function createInternalApi(deps: InternalApiDeps) {
         ...(body.external_ref !== undefined ? { external_ref: body.external_ref } : {}),
         ...(body.customer_group_id !== undefined
           ? { customer_group_id: body.customer_group_id }
+          : {}),
+        ...(body.routing_preferences !== undefined
+          ? { routing_preferences: body.routing_preferences }
           : {}),
         name: body.name,
         currency: body.currency,
@@ -362,6 +393,9 @@ export function createInternalApi(deps: InternalApiDeps) {
       allowed_cidrs: validatedCidrs,
       models: body.models,
       operations: body.operations,
+      ...(body.rpm !== undefined ? { rpm: body.rpm } : {}),
+      ...(body.tpm !== undefined ? { tpm: body.tpm } : {}),
+      ...(body.tags !== undefined ? { tags: body.tags } : {}),
       enabled: body.enabled,
       expires_at: body.expires_at ?? null,
       spend_limit_atoms: body.spend_limit_atoms ?? null,

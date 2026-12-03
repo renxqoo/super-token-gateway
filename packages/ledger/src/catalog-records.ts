@@ -16,10 +16,13 @@ import type {
 } from "./types.ts";
 
 export function billingAccountRecord(r: typeof billingAccounts.$inferSelect): BillingAccountRecord {
+  const prefs = r.routingPreferences;
+  const hasPrefs = prefs && typeof prefs === "object" && Object.keys(prefs).length > 0;
   return {
     id: r.id,
     external_ref: r.externalRef,
     ...(r.customerGroupId !== null ? { customer_group_id: r.customerGroupId } : {}),
+    ...(hasPrefs ? { routing_preferences: prefs } : {}),
     name: r.name,
     currency: r.currency,
     rpm: r.rpm,
@@ -41,6 +44,9 @@ export function apiKeyRecord(r: typeof apiKeys.$inferSelect): ApiKeyRecord {
     allowed_cidrs: r.allowedCidrs,
     models: r.models,
     operations: r.operations,
+    ...(r.rpm !== null && r.rpm !== undefined ? { rpm: r.rpm } : {}),
+    ...(r.tpm !== null && r.tpm !== undefined ? { tpm: r.tpm } : {}),
+    ...(r.tags && r.tags.length > 0 ? { tags: r.tags } : {}),
     enabled: r.enabled,
     expires_at: r.expiresAt?.toISOString() ?? null,
     spend_limit_atoms: r.spendLimitAtoms,

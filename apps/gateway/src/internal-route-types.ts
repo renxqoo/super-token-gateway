@@ -8,7 +8,12 @@ import type {
   createLedgerQueries,
 } from "@gateway/ledger";
 import type { PluginPipelineEngine, WasmRuntimeExecutor } from "@gateway/plugin-engine";
-import type { ClusterCoordinator, SmartRouter } from "@gateway/runtime";
+import type {
+  ClusterCoordinator,
+  createTransport,
+  SmartRouter,
+  VertexTokens,
+} from "@gateway/runtime";
 import type { GatewayConfig } from "./config.ts";
 import type { InternalRole } from "./internal-auth.ts";
 import type { SnapshotManager } from "./snapshot.ts";
@@ -35,6 +40,8 @@ export type InternalApiDeps = {
   cluster: ClusterCoordinator;
   pluginEngine: PluginPipelineEngine;
   wasmExecutor: WasmRuntimeExecutor | null;
+  transport?: ReturnType<typeof createTransport>;
+  vertexTokens?: VertexTokens;
 };
 export type InternalAuthorize = (
   method: string,

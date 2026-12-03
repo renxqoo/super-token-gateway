@@ -224,6 +224,24 @@
           "checksum": "efa794914df950ce0f80d1c90531bb6e17885ecd8481bd8c04fbd9fed4147377"
         }
       ]
+    },
+    {
+      "version": 2026120302,
+      "files": [
+        {
+          "path": "./migrations/0025_deepseek_reasoning_backfill.sql",
+          "checksum": "f4d1918ae31ac071194bcfaafa2d9d73a75f0bff421d577e4040ce63d0d0e6e2"
+        }
+      ]
+    },
+    {
+      "version": 2026120303,
+      "files": [
+        {
+          "path": "./migrations/0026_openrouter_litellm_parity.sql",
+          "checksum": "1f4f3e30e9f9a9c64b4a456186b212399653b38011f64c2942073e9aa1920135"
+        }
+      ]
     }
   ]
 }

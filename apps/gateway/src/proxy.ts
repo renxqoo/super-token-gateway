@@ -15,6 +15,7 @@ import { resolveOutputBound } from "./request-metering.ts";
 import { resolveInferenceRoutingPolicy } from "./inference/routing-policy.ts";
 import {
   extractStickyAffinityKey,
+  mergeAccountRoutingPreferences,
   parseOpenRouterModelSuffix,
 } from "./inference/routing-extensions.ts";
 import { errorJson } from "./inference/http.ts";
@@ -26,7 +27,11 @@ import { routeInference } from "./inference/route-attempts.ts";
 
 const FALLBACK_RETRYABLE_CODES = new Set([
   "no_route",
+  "fx_rate_unavailable",
   "upstream_error",
+  "upstream_failed",
+  "invalid_upstream",
+  "channel_saturated",
   "upstream_rate_limited",
   "upstream_auth_error",
   "upstream_timeout",
@@ -75,12 +80,26 @@ export async function handleInferenceRequest(
       peerAddress,
       handoff,
     );
+    if (request.cacheKey) {
+      const hit = state.getCachedResponse(request.cacheKey);
+      if (hit) {
+        telemetry.emitAccessLog(200, null);
+        const headers = new Headers(hit.headers);
+        headers.set("x-request-id", requestId);
+        headers.set("x-trace-id", trace.traceId);
+        headers.set("traceparent", trace.traceparent);
+        headers.set("x-cache", "HIT");
+        headers.set("content-type", hit.contentType);
+        return new Response(hit.body as BodyInit, { status: 200, headers });
+      }
+    }
     const primaryAccounting = createInferenceAccounting(request, telemetry);
     try {
       const response = await routeInference(request, resources, telemetry, primaryAccounting);
-      if (request.routedFromFallback) {
+      if (request.routedFromFallback || request.cacheKey) {
         const headers = new Headers(response.headers);
-        headers.set("x-gateway-routed-model", request.model.name);
+        if (request.routedFromFallback) headers.set("x-gateway-routed-model", request.model.name);
+        if (request.cacheKey && !headers.has("x-cache")) headers.set("x-cache", "MISS");
         return new Response(response.body, { status: response.status, headers });
       }
       return response;
@@ -119,19 +138,26 @@ export async function handleInferenceRequest(
           fallbackClientBody,
           c.req.raw.headers,
         );
+        const fallbackBasePrefs = parsed.suffixSort
+          ? { ...request.explicitProviderPrefs, sort: parsed.suffixSort }
+          : request.explicitProviderPrefs;
+        const fallbackProviderPrefs = mergeAccountRoutingPreferences(
+          fallbackBasePrefs,
+          request.billingAccount.routing_preferences,
+        );
         const fallbackRequest = {
           ...request,
           requestId: fallbackRequestId,
+          skipIdempotency: true,
           model: fallbackModel,
           clientBody: fallbackClientBody,
           routing: fallbackRouting,
           outputBound: fallbackOutputBound,
+          providerPrefs: fallbackProviderPrefs,
           ...(fallbackStickyKey ? { stickyKey: fallbackStickyKey } : { stickyKey: undefined }),
-          ...(parsed.suffixSort
-            ? { providerPrefs: { ...request.providerPrefs, sort: parsed.suffixSort } }
-            : {}),
         };
         telemetry.setModel(fallbackModel.name);
+        telemetry.setBillingRequestId(fallbackRequestId);
         const fallbackAccounting = createInferenceAccounting(fallbackRequest, telemetry);
         try {
           const response = await routeInference(

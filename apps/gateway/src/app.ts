@@ -532,6 +532,8 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     cluster,
     pluginEngine,
     wasmExecutor: providerWasmExecutor,
+    transport,
+    vertexTokens,
   });
 
   const worker =

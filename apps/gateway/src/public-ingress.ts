@@ -398,7 +398,8 @@ export function createPublicIngress(
       if (
         operation === "transcription" ||
         operation === "translation" ||
-        operation === "image_edits"
+        operation === "image_edits" ||
+        operation === "files"
       ) {
         const ct = req.headers.get("content-type");
         if (ct && ct.toLowerCase().includes("multipart/form-data")) return { kind: "fallback" };

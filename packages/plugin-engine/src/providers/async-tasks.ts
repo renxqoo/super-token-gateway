@@ -3,7 +3,7 @@ import { normalizedProviderNumber, numberLiteral } from "@gateway/protocol";
 
 const FORBIDDEN_SEGMENTS = new Set(["__proto__", "constructor", "prototype"]);
 const DEFAULT_SUCCEEDED = ["success", "succeeded", "completed"];
-const DEFAULT_FAILED = ["fail", "failed", "error"];
+const DEFAULT_FAILED = ["fail", "failed", "error", "cancelled", "canceled"];
 const DEFAULT_TASK_ID_PATHS = ["task_id", "id", "data.task_id"];
 const DEFAULT_ERROR_CODE_PATHS = ["error_code", "error.code"];
 

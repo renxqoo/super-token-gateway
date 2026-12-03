@@ -34,7 +34,9 @@ export async function routeInference(
 ): Promise<Response> {
   const { c, deps, operation, firstByteDeadlineMs, routing } = request;
   const { failover } = routing;
-  const key = c.req.raw.headers.get("idempotency-key")?.trim();
+  const key = request.skipIdempotency
+    ? undefined
+    : c.req.raw.headers.get("idempotency-key")?.trim();
   const idempotency = key ? await identifyRequest(request, key) : null;
   if (idempotency) {
     const prior = await findReplayResponse(request, telemetry, idempotency);

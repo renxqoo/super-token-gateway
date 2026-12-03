@@ -164,7 +164,17 @@ export function encodeResponsesStreamDelta(
               : { type: "output_text", text: "", annotations: [] },
         }),
       );
+    else if (delta.type === "reasoning")
+      chunks.push(
+        nextEvent("response.reasoning_summary_part.added", {
+          output_index: delta.index,
+          item_id: `rs_${delta.index}`,
+          summary_index: 0,
+          part: { type: "summary_text", text: "" },
+        }),
+      );
   }
+  if (delta.type === "tool" && delta.text.length === 0) return chunks;
   chunks.push(
     nextEvent(
       delta.type === "text"
@@ -369,6 +379,14 @@ export function encodeStreamComplete(state: StreamEncodeState): Uint8Array[] {
             item_id: `rs_${index}`,
             summary_index: 0,
             text: value,
+          }),
+        );
+        chunks.push(
+          state.nextEvent("response.reasoning_summary_part.done", {
+            output_index: index,
+            item_id: `rs_${index}`,
+            summary_index: 0,
+            part: { type: "summary_text", text: value },
           }),
         );
       } else {

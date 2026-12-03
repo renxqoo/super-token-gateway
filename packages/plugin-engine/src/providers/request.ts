@@ -29,6 +29,11 @@ import {
   captureAliasedParameters,
   validateAliasedParameters,
 } from "./request-aliases.ts";
+import {
+  adaptMinimaxMediaRequest,
+  backfillMissingReasoningOnToolTurns,
+  stripCustomToolType,
+} from "./compatibility.ts";
 
 type ParameterPreservation = {
   reasoningOff?: true;
@@ -570,6 +575,9 @@ export function prepareProviderPayload(options: {
         conversion.onFieldRejected = (field) => onFieldRejected(operation, upstreamProtocol, field);
       if (reasoningProfile) conversion.reasoningProfile = reasoningProfile;
       if (outputBound !== undefined) conversion.defaultMaxTokens = outputBound;
+      if (resolved.kind === "DECLARATIVE" && resolved.config.reasoning_field) {
+        conversion.reasoningField = resolved.config.reasoning_field;
+      }
       const normalized = decodeRequest(clientBody, operation, conversion);
       normalized.stream = isStream;
       payload = encodeRequest(normalized, upstreamProtocol, upstreamModel, conversion);
@@ -673,6 +681,15 @@ export function prepareProviderPayload(options: {
     }
     if (hasTransforms) {
       payload = applyBodyTransforms(payload, merged.request_transforms);
+    }
+    if (merged.backfill_missing_reasoning_on_tool_turns) {
+      backfillMissingReasoningOnToolTurns(payload, upstreamProtocol, cfg.reasoning_field);
+    }
+    if (merged.strip_custom_tool_type) {
+      stripCustomToolType(payload, upstreamProtocol);
+    }
+    if (merged.media_dialect === "minimax") {
+      adaptMinimaxMediaRequest(operation, payload);
     }
   } else if (!clientWire && hasTransforms) {
     payload = applyBodyTransforms(payload, merged.request_transforms);

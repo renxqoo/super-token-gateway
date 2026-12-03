@@ -1,0 +1,54 @@
+{
+  "name": "deepseek-anthropic",
+  "version": "1.0.0",
+  "capability": "PROVIDER",
+  "kind": "DECLARATIVE",
+  "provider_config": {
+    "base_dialect": "anthropic_messages",
+    "usage_dialect": "anthropic",
+    "stream_framing": "sse",
+    "auth": {
+      "scheme": "header",
+      "header_name": "x-api-key"
+    },
+    "extra_headers": {
+      "anthropic-version": "2023-06-01"
+    },
+    "backfill_missing_reasoning_on_tool_turns": true,
+    "strip_custom_tool_type": true,
+    "endpoints": {
+      "messages": {
+        "path": "/v1/messages"
+      },
+      "chat": {
+        "path": "/v1/messages"
+      },
+      "responses": {
+        "path": "/v1/messages"
+      },
+      "gemini": {
+        "path": "/v1/messages"
+      }
+    },
+    "model_profiles": {
+      "deepseek-flash": {
+        "reasoning": {
+          "kind": "effort",
+          "can_disable": true
+        }
+      },
+      "deepseek-chat": {
+        "reasoning": {
+          "kind": "effort",
+          "can_disable": true
+        }
+      },
+      "deepseek-reasoner": {
+        "reasoning": {
+          "kind": "effort",
+          "can_disable": false
+        }
+      }
+    }
+  }
+}

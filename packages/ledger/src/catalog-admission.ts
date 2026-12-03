@@ -1,5 +1,10 @@
 import { DomainError } from "@gateway/kernel";
-import type { BillingAccountRecord, SpendLimitWindow, ApiKeyRecord } from "./types.ts";
+import type {
+  ApiKeyRecord,
+  BillingAccountRecord,
+  BillingAccountRoutingPreferences,
+  SpendLimitWindow,
+} from "./types.ts";
 import { sql, and, eq } from "drizzle-orm";
 import { billingAccounts, wallets, apiKeys, createDrizzle, type LedgerDrizzle } from "./schema.ts";
 import { bumpEpoch } from "./catalog-epoch.ts";
@@ -81,6 +86,7 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
       id?: string;
       external_ref?: string | null;
       customer_group_id?: string | null;
+      routing_preferences?: BillingAccountRoutingPreferences;
       name: string;
       currency?: string;
       rpm: number;
@@ -93,6 +99,7 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
       const currency = input.currency ?? "USD";
       const externalRef = input.external_ref ?? null;
       const customerGroupId = input.customer_group_id ?? null;
+      const routingPreferences = input.routing_preferences;
       const enabled = input.enabled ?? true;
       const sourceRev = input.source_revision;
       const bindingChangeAllowed = sql`(${billingAccounts.externalRef} IS NULL
@@ -111,6 +118,7 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
             id,
             externalRef,
             customerGroupId,
+            ...(routingPreferences !== undefined ? { routingPreferences } : {}),
             name: input.name,
             currency,
             rpm: input.rpm,
@@ -128,6 +136,7 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
                   ? externalRef
                   : sql`CASE WHEN ${billingAccounts.externalRef} LIKE 'console:org:%' THEN ${billingAccounts.externalRef} ELSE NULL END`,
               ...(input.customer_group_id !== undefined ? { customerGroupId } : {}),
+              ...(routingPreferences !== undefined ? { routingPreferences } : {}),
               name: input.name,
               currency,
               rpm: input.rpm,
@@ -189,6 +198,9 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
       allowed_cidrs?: string[];
       models?: string[];
       operations?: string[];
+      rpm?: number | null;
+      tpm?: number | null;
+      tags?: string[];
       enabled?: boolean;
       expires_at?: string | null;
       spend_limit_atoms?: string | null;
@@ -299,6 +311,9 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
           allowedCidrs,
           models: keyModels,
           operations: keyOperations,
+          ...(input.rpm !== undefined ? { rpm: input.rpm } : {}),
+          ...(input.tpm !== undefined ? { tpm: input.tpm } : {}),
+          ...(input.tags !== undefined ? { tags: input.tags } : {}),
           enabled,
           expiresAt,
           spendLimitAtoms,

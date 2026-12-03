@@ -13,6 +13,11 @@ const mediaCompletionEvents: Partial<Record<Operation, string>> = {
 };
 
 function imageArtifact(value: unknown): string | undefined {
+  if (typeof value === "string" && URL.canParse(value)) {
+    const parsed = new URL(value);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") return parsed.href;
+    return undefined;
+  }
   const { b64_json, url } = optionalObject(value);
   if (
     typeof b64_json === "string" &&

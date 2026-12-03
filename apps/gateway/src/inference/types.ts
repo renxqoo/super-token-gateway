@@ -91,7 +91,15 @@ export type InferenceRequest = {
   firstByteDeadlineMs: number | null;
   maxStreamDurationMs: number;
   providerPrefs?: ProviderRoutingPreferences | undefined;
+  explicitProviderPrefs?: ProviderRoutingPreferences | undefined;
   stickyKey?: string | undefined;
   fallbackModels?: readonly string[] | undefined;
   routedFromFallback?: boolean | undefined;
+  includeUsageCost?: boolean | undefined;
+  cacheKey?: string | undefined;
+  cacheTtlMs?: number | undefined;
+  skipIdempotency?: boolean | undefined;
+  appReferer?: string | undefined;
+  appTitle?: string | undefined;
+  requestTags?: readonly string[] | undefined;
 };

@@ -3,11 +3,15 @@ import type { ConfigSnapshot, PriceVersionRecord } from "@gateway/ledger";
 import { SmartRouter } from "@gateway/runtime";
 import { isRetryableStatus, parseGeminiCountTokensModel } from "../inference/http.ts";
 import {
+  applyMiddleOutTransform,
   applyRoutingExtensions,
   extractFallbackModels,
+  extractRequestTags,
   extractStickyAffinityKey,
+  mergeAccountRoutingPreferences,
   parseOpenRouterModelSuffix,
   parseProviderPreferences,
+  parseUsageIncludeFlag,
   stripRoutingExtensionFields,
 } from "../inference/routing-extensions.ts";
 import { ProxyRuntimeState, type HydratedCandidate } from "../proxy-state.ts";
@@ -83,7 +87,11 @@ describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
     });
     expect(parseOpenRouterModelSuffix("gpt-4o:nitro", snap)).toEqual({
       modelName: "gpt-4o",
-      suffixSort: "latency",
+      suffixSort: "throughput",
+    });
+    expect(parseOpenRouterModelSuffix("gpt-4o:thinking", snap)).toEqual({
+      modelName: "gpt-4o",
+      enableThinking: true,
     });
     expect(parseOpenRouterModelSuffix("special:floor", snap)).toEqual({
       modelName: "special:floor",
@@ -167,5 +175,87 @@ describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
       .map((c) => parseOpenRouterModelSuffix(c, snap))
       .find((p) => snap.models.has(p.modelName));
     expect(firstAvailable).toEqual({ modelName: "claude-sonnet-4", suffixSort: "price" });
+  });
+
+  test("symptom: sticky affinity fails when preferred equal-priority channel is at index 0 or uses session_id/user", () => {
+    const router = new SmartRouter();
+    const chA = makeCandidate("a", "minimax", "minimax", "1000", 100);
+    const chB = makeCandidate("b", "deepseek", "deepseek", "1000", 100);
+    const boosted = applyRoutingExtensions([chA, chB], undefined, "ch-a", router);
+    expect(boosted.find((c) => c.channel_id === "ch-a")!.priority).toBeGreaterThan(
+      boosted.find((c) => c.channel_id === "ch-b")!.priority,
+    );
+    expect(
+      extractStickyAffinityKey("acct-1", "agent-pro", { session_id: "sess-9" }, new Headers()),
+    ).toBe("acct-1:agent-pro:sess-9");
+    expect(extractStickyAffinityKey("acct-1", "agent-pro", { user: "user-7" }, new Headers())).toBe(
+      "acct-1:agent-pro:user-7",
+    );
+  });
+
+  test("account routing preferences, ZDR, throughput sort, middle-out, usage include, and circuit reset work end-to-end", () => {
+    const router = new SmartRouter({ failureThreshold: 1 });
+    router.recordFailure("ch-zdr", "retryable");
+    expect(router.snapshot().find((s) => s.channel_id === "ch-zdr")?.state).toBe("OPEN");
+    const reset = router.resetChannel("ch-zdr");
+    expect(reset.state).toBe("CLOSED");
+
+    router.recordThroughput("ch-fast-tps", 500, 1000);
+    router.recordThroughput("ch-slow-tps", 50, 1000);
+    const fast = makeCandidate("fast-tps", "fast-provider", "openai", "2000");
+    fast.channel.routing_policy = { zdr: true, quantization: "fp16" };
+    const slow = makeCandidate("slow-tps", "slow-provider", "deepseek", "1000");
+    slow.channel.routing_policy = { zdr: false, quantization: "int8" };
+
+    const byThroughput = applyRoutingExtensions(
+      [slow, fast],
+      parseProviderPreferences({ provider: { sort: "throughput" } }),
+      undefined,
+      router,
+    );
+    expect(byThroughput[0]?.channel_id).toBe("ch-fast-tps");
+
+    const mergedAccountPrefs = mergeAccountRoutingPreferences(undefined, {
+      zdr_only: true,
+      ignored_providers: ["slow-provider"],
+      default_provider_sort: "price",
+    });
+    const zdrOnly = applyRoutingExtensions([slow, fast], mergedAccountPrefs, undefined, router);
+    expect(zdrOnly.map((c) => c.channel_id)).toEqual(["ch-fast-tps"]);
+
+    const usageBody = {
+      model: "m",
+      usage: { include: true },
+      session_id: "s1",
+      tags: ["prod"],
+      messages: [],
+    };
+    expect(parseUsageIncludeFlag(usageBody)).toBe(true);
+    expect(extractRequestTags(usageBody, new Headers({ "x-tags": "team-a" }), ["key-tag"])).toEqual(
+      ["key-tag", "prod", "team-a"],
+    );
+    expect(stripRoutingExtensionFields(usageBody)).toEqual({ model: "m", messages: [] });
+
+    const longMsgs = [
+      { role: "system", content: "sys" },
+      { role: "user", content: "first" },
+      ...Array.from({ length: 12 }, (_, i) => ({
+        role: i % 2 === 0 ? "assistant" : "user",
+        content: "x".repeat(500),
+      })),
+      { role: "user", content: "latest" },
+    ];
+    const compacted = applyMiddleOutTransform(
+      "chat",
+      {
+        transforms: ["middle-out"],
+        messages: longMsgs,
+      },
+      1500,
+    );
+    const compactedMsgs = compacted.messages as Array<{ content: string }>;
+    expect(compactedMsgs.length).toBeLessThan(longMsgs.length);
+    expect(compactedMsgs[0]?.content).toBe("sys");
+    expect(compactedMsgs.at(-1)?.content).toBe("latest");
   });
 });

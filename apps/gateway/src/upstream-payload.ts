@@ -15,6 +15,7 @@ export const multipartPaths = {
   transcription: "/v1/audio/transcriptions",
   translation: "/v1/audio/translations",
   image_edits: "/v1/images/edits",
+  files: "/v1/files",
 } as const;
 
 export function isMultipartOperation(

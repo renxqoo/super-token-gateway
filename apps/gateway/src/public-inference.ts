@@ -5,6 +5,7 @@ import { formatProtocolError } from "@gateway/protocol";
 import {
   handleCancelAsyncTask,
   handleGetAsyncTask,
+  handleListAsyncTasks,
   type AsyncTaskHandlerDeps,
 } from "./async-tasks.ts";
 import { requiresConsoleAdmission } from "./console-admission.ts";
@@ -47,6 +48,7 @@ const staticInferenceRoutes = new Map<string, Operation>([
   ["/v1/audio/transcriptions", "transcription"],
   ["/v1/audio/translations", "translation"],
   ["/v1/music/generations", "music"],
+  ["/v1/rerank", "rerank"],
   ["/v1/videos", "videos"],
   ["/v1/files", "files"],
   ["/v1/batches", "batches"],
@@ -71,6 +73,7 @@ export function registerPublicInferenceRoutes(
       handleInferenceRequest(c, proxyDeps, operation, undefined, peerOf(c)),
     );
   }
+  publicApp.get("/v1/videos", (c) => handleListAsyncTasks(c, asyncTaskDeps, peerOf(c)));
   publicApp.get("/v1/videos/:taskId", (c) =>
     handleGetAsyncTask(c, asyncTaskDeps, c.req.param("taskId"), peerOf(c)),
   );
@@ -78,14 +81,15 @@ export function registerPublicInferenceRoutes(
     handleCancelAsyncTask(c, asyncTaskDeps, c.req.param("taskId"), peerOf(c)),
   );
   const geminiIngressStarts = new WeakMap<Request, number>();
-  publicApp.post("/v1beta/models/:action", (c) => {
+  publicApp.post("/v1beta/models/*", (c) => {
     const started = geminiIngressStarts.get(c.req.raw) ?? performance.now();
-    const action = c.req.param("action");
-    const countTokensModel = parseGeminiCountTokensModel(action);
+    const pathname = new URL(c.req.raw.url).pathname;
+    const rawAction = pathname.slice("/v1beta/models/".length);
+    const countTokensModel = parseGeminiCountTokensModel(rawAction);
     if (countTokensModel) {
       return handleGeminiCountTokens(c, proxyDeps, countTokensModel);
     }
-    const parsed = parseGeminiActionPath(action);
+    const parsed = parseGeminiActionPath(rawAction);
     if (!parsed) {
       const error = { code: "invalid_request", message: "Invalid Gemini action path" };
       const id = crypto.randomUUID();
@@ -119,7 +123,7 @@ export function registerPublicInferenceRoutes(
     }
     if (socket) registerPublicRequestSocket(req, socket);
     const operation = req.method === "POST" ? staticInferenceRoutes.get(pathname) : undefined;
-    const gemini = req.method === "POST" && /^\/v1beta\/models\/[^/]+$/.test(pathname);
+    const gemini = req.method === "POST" && /^\/v1beta\/models\/.+$/.test(pathname);
     const logOperation = operation ?? (gemini ? "gemini" : undefined);
     const started = logOperation ? performance.now() : undefined;
     if (gemini && started !== undefined) geminiIngressStarts.set(req, started);
