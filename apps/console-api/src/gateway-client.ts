@@ -137,6 +137,14 @@ export class GatewayClient {
     return this.request<{ channels: unknown[] }>("ops", "GET", "/internal/v1/health/channels");
   }
 
+  getCatalogModelEndpoints(modelName: string) {
+    return this.request<{ endpoints: unknown[] }>(
+      "auditor",
+      "GET",
+      `/internal/v1/models/${encodeURIComponent(modelName)}/endpoints`,
+    );
+  }
+
   upsertBillingAccount(input: GatewayUpsertBillingAccountInput) {
     return this.request<{ id: string; config_epoch: number; source_revision: number }>(
       "catalog",
@@ -397,7 +405,7 @@ export class GatewayClient {
       policy?: "GIFT_FIRST" | "CASH_FIRST" | "EARLIEST_EXPIRY";
     },
   ) {
-    return this.request<Record<string, unknown>>(
+    return this.request<Record<string, unknown> & { credit_policy_version: string }>(
       "finance",
       "POST",
       `/internal/v1/wallets/${billingAccountId}/credit-policy`,

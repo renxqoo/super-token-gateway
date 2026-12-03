@@ -210,6 +210,57 @@ export function registerCatalogRecoveryCases() {
     },
   );
 
+  test.each(["before_gateway_write", "after_gateway_write"])(
+    "property: customer group changes and clears reconcile after %s",
+    async (failurePoint) => {
+      const patch = (customer_group_id: string | null) =>
+        h.adminApi("PATCH", `/admin/v1/billing-accounts/${billingAccountId}`, adminAccess, {
+          customer_group_id,
+        });
+      const [account] = await h.conDb`SELECT gateway_billing_account_id
+        FROM public.billing_accounts WHERE id = ${billingAccountId}`;
+      const gatewayId = String(account?.gateway_billing_account_id);
+      const gatewayGroup = async () =>
+        (
+          await h.gwDb`SELECT customer_group_id FROM public.billing_accounts WHERE id = ${gatewayId}`
+        )[0]?.customer_group_id;
+      const path = `/internal/v1/billing-accounts/${gatewayId}/customer-group`;
+      try {
+        for (const group of ["vip-review", null]) {
+          h.setGatewayInterceptor(async (url, init, forward) => {
+            if (new URL(url).pathname !== path) return forward();
+            if (failurePoint === "after_gateway_write") expect((await forward()).ok).toBe(true);
+            throw new Error("Lost customer group confirmation");
+          });
+          expect((await patch(group)).status).toBe(502);
+          h.setGatewayInterceptor(null);
+          const [pending] = await h.conDb`SELECT sync_status, desired_revision, synced_revision
+            FROM public.billing_accounts WHERE id = ${billingAccountId}`;
+          expect(pending?.sync_status).toBe("FAILED");
+          expect(Number(pending?.desired_revision)).toBeGreaterThan(
+            Number(pending?.synced_revision),
+          );
+          expect(await h.consoleRuntime.sync.reconcilePending()).toMatchObject({ failed: 0 });
+          expect(await gatewayGroup()).toBe(group);
+          const [applied] = await h.conDb`SELECT sync_status, desired_revision, synced_revision
+            FROM public.billing_accounts WHERE id = ${billingAccountId}`;
+          expect(applied?.sync_status).toBe("SYNCED");
+          expect(applied?.synced_revision).toBe(applied?.desired_revision);
+          expect(
+            await h.gatewayInternalApi("PUT", path, {
+              customer_group_id: "outdated",
+              source_revision: Number(applied?.desired_revision) - 1,
+            }),
+          ).toMatchObject({ status: 409, data: { error: { code: "stale_revision" } } });
+          expect(await gatewayGroup()).toBe(group);
+        }
+      } finally {
+        h.setGatewayInterceptor(null);
+        await patch(null);
+      }
+    },
+  );
+
   test("Gateway rejects stale source_revision writes without overwriting newer state", async () => {
     const upd = await h.clientApi(
       "PATCH",

@@ -26,13 +26,14 @@ import type { InferenceResources } from "./resources.ts";
 import { resolveInferenceRoutingPolicy } from "./routing-policy.ts";
 import {
   applyMiddleOutTransform,
+  bodyForModel,
   extractFallbackModels,
   extractRequestTags,
   extractStickyAffinityKey,
   mergeAccountRoutingPreferences,
-  parseCacheDirective,
   parseOpenRouterModelSuffix,
   parseProviderPreferences,
+  preferencesForModel,
   parseUsageIncludeFlag,
   stripRoutingExtensionFields,
 } from "./routing-extensions.ts";
@@ -69,6 +70,60 @@ function validateImageRequestCount(
     numberLiteral(body, "n") !== undefined
   ) {
     throw new GatewayError(400, "invalid_request", "n must be a positive integer");
+  }
+}
+
+function validateInferenceMetering(
+  body: Record<string, unknown>,
+  operation: Operation,
+  snap: InferenceRequest["snap"],
+  modelName: string,
+  isStream: boolean,
+): void {
+  const signals = inspectMeteredRequestSignals(body, operation);
+  validateMeteredRequest(body, operation, {
+    allowPricedServiceTier:
+      !!signals.serviceTier && snapshotSupportsServiceTier(snap, signals.serviceTier),
+    allowPricedHostedTools:
+      signals.hostedTools.size > 0 &&
+      snapshotSupportsHostedTools(snap, modelName, operation, signals.hostedTools, isStream),
+  });
+}
+
+export function* fallbackRequests(request: InferenceRequest): Iterable<InferenceRequest> {
+  yield request;
+  if (!request.fallbackModels?.length) return;
+  const { snap, operation, billingAccount, explicitProviderPrefs } = request;
+  const seen = new Set([request.model.name]);
+  const baseBody = request.identityBody
+    ? stripRoutingExtensionFields(applyMiddleOutTransform(operation, request.identityBody))
+    : request.clientBody;
+  for (const name of request.fallbackModels) {
+    const parsed = parseOpenRouterModelSuffix(name, snap);
+    if (seen.has(parsed.modelName)) continue;
+    seen.add(parsed.modelName);
+    const model = snap.models.get(parsed.modelName);
+    if (!model?.enabled || !model.operations.includes(operation)) continue;
+    if (request.key.models.length > 0 && !request.key.models.includes(model.name)) continue;
+    const clientBody = bodyForModel(baseBody, operation, parsed);
+    yield {
+      ...request,
+      model,
+      clientBody,
+      outputBound: resolveOutputBound(clientBody, operation, model.max_output_tokens),
+      routing: resolveInferenceRoutingPolicy(model, operation),
+      providerPrefs: mergeAccountRoutingPreferences(
+        preferencesForModel(explicitProviderPrefs, parsed),
+        billingAccount.routing_preferences,
+      ),
+      stickyKey: extractStickyAffinityKey(
+        billingAccount.id,
+        model.name,
+        baseBody,
+        request.c.req.raw.headers,
+      ),
+      routedFromFallback: true,
+    };
   }
 }
 
@@ -196,10 +251,12 @@ export async function admitInferenceRequest(
         : parsedRaw;
     }
 
-    let rawModelName = typeof clientBody.model === "string" ? clientBody.model.trim() : "";
+    let selectedInputModel = typeof clientBody.model === "string" ? clientBody.model.trim() : "";
+    let rawModelName = selectedInputModel;
     if (!rawModelName && (operation === "files" || operation === "batches")) {
       const headerModel = reqHeaders.get("x-gateway-model")?.trim();
       if (headerModel) {
+        selectedInputModel = headerModel;
         rawModelName = headerModel;
       } else {
         for (const candidateModel of snap.models.values()) {
@@ -214,6 +271,7 @@ export async function admitInferenceRequest(
         }
       }
     }
+    const explicitProviderPrefs = isMultipartOp ? undefined : parseProviderPreferences(clientBody);
     const rawFallbackModels =
       !isMultipartOp && Array.isArray(clientBody.models)
         ? clientBody.models.filter(
@@ -262,12 +320,7 @@ export async function admitInferenceRequest(
       throw new GatewayError(404, "model_not_found", "Model or operation is unavailable");
     }
     const modelName = parsedModel.modelName;
-    const explicitProviderPrefs = isMultipartOp
-      ? undefined
-      : parseProviderPreferences(clientBody, undefined);
-    const requestProviderPrefs = isMultipartOp
-      ? undefined
-      : parseProviderPreferences(clientBody, parsedModel.suffixSort);
+    const requestProviderPrefs = preferencesForModel(explicitProviderPrefs, parsedModel);
     const providerPrefs = mergeAccountRoutingPreferences(
       requestProviderPrefs,
       billingAccount.routing_preferences,
@@ -282,9 +335,6 @@ export async function admitInferenceRequest(
         );
     const routedFromFallback = chosenIndex > 0;
     const includeUsageCost = isMultipartOp ? false : parseUsageIncludeFlag(clientBody);
-    const cacheDirective = isMultipartOp
-      ? { enabled: false, noCache: true, ttlMs: 60_000 }
-      : parseCacheDirective(clientBody, reqHeaders);
     const appReferer =
       reqHeaders.get("http-referer")?.trim() || reqHeaders.get("referer")?.trim() || undefined;
     const appTitle = reqHeaders.get("x-title")?.trim() || undefined;
@@ -296,56 +346,20 @@ export async function admitInferenceRequest(
       clientBody,
       c.req.raw.headers,
     );
+    let identityBody: Record<string, unknown> | undefined;
     if (!isMultipartOp) {
       const transformed = applyMiddleOutTransform(operation, clientBody);
       const cleaned = stripRoutingExtensionFields(transformed);
-      const needsThinking =
-        parsedModel.enableThinking === true &&
-        operation === "chat" &&
-        cleaned.reasoning_effort === undefined &&
-        cleaned.thinking === undefined;
-      if (cleaned !== clientBody || modelName !== rawModelName || needsThinking) {
-        clientBody = copyExact(clientBody, {
-          ...cleaned,
-          ...(operation !== "files" && operation !== "batches" ? { model: model.name } : {}),
-          ...(needsThinking ? { reasoning_effort: "medium" } : {}),
-        });
+      if (cleaned !== clientBody || modelName !== rawModelName || parsedModel.enableThinking) {
+        identityBody = clientBody;
+        clientBody = bodyForModel(cleaned, operation, parsedModel);
       }
     }
     telemetry.setModel(model.name);
 
     const isStream =
       clientBody.stream === true || (operation === "speech" && clientBody.stream_format === "sse");
-    const cacheKey =
-      !isStream && !isMultipartOp && cacheDirective.enabled
-        ? new Bun.CryptoHasher("sha256")
-            .update(
-              JSON.stringify({
-                a: billingAccount.id,
-                o: operation,
-                m: model.name,
-                b: clientBody,
-                p: providerPrefs ?? null,
-              }),
-            )
-            .digest("hex")
-        : undefined;
-    const meteredSignals = inspectMeteredRequestSignals(clientBody, operation);
-    validateMeteredRequest(clientBody, operation, {
-      allowPricedServiceTier: meteredSignals.serviceTier
-        ? snapshotSupportsServiceTier(snap, meteredSignals.serviceTier)
-        : false,
-      allowPricedHostedTools:
-        meteredSignals.hostedTools.size > 0
-          ? snapshotSupportsHostedTools(
-              snap,
-              model.name,
-              operation,
-              meteredSignals.hostedTools,
-              isStream,
-            )
-          : false,
-    });
+    validateInferenceMetering(clientBody, operation, snap, model.name, isStream);
     validateImageRequestCount(clientBody, operation, isMultipartOp, multipartEntries);
 
     if (operation === "videos" && isStream) {
@@ -508,7 +522,7 @@ export async function admitInferenceRequest(
       ...(fallbackModels.length > 0 ? { fallbackModels } : {}),
       ...(routedFromFallback ? { routedFromFallback: true } : {}),
       ...(includeUsageCost ? { includeUsageCost: true } : {}),
-      ...(cacheKey ? { cacheKey, cacheTtlMs: cacheDirective.ttlMs } : {}),
+      ...(identityBody ? { identityBody, identityModel: selectedInputModel || null } : {}),
       ...(appReferer ? { appReferer } : {}),
       ...(appTitle ? { appTitle } : {}),
       ...(requestTags.length > 0 ? { requestTags } : {}),

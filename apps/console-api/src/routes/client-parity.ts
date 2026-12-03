@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { and, asc, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
 import {
@@ -8,22 +8,22 @@ import {
   recordAuditLog,
   requireBillingAccountAccess,
   requireOrgMember,
+  type AuthUser,
 } from "../auth.ts";
 import {
   alertDeliveries,
   alertRules,
+  apiKeyRecords,
   billingAccountPreferences,
   billingAccounts,
-  channels,
   consoleAuditLogs,
   modelCatalog,
   orgBillingProfiles,
-  priceVersionSnapshots,
-  routes,
   sessions,
   users,
 } from "../db/schema.ts";
 import { forwardPlaygroundRequest, PLAYGROUND_PROTOCOLS } from "../playground-proxy.ts";
+import { issueClientApiKey } from "./api-keys.ts";
 import {
   nonNegativeAtomsSchema,
   parseJsonBody,
@@ -74,19 +74,7 @@ const clientPlaygroundSchema = z
   .strict();
 
 const PLAYGROUND_KEY_CACHE_MAX = 256;
-const playgroundKeyCache = new Map<string, { key: string; expiresAt: number }>();
-
-function cachePlaygroundKey(cacheKey: string, key: string, expiresAt: number): void {
-  const now = Date.now();
-  for (const [k, entry] of playgroundKeyCache) {
-    if (entry.expiresAt <= now) playgroundKeyCache.delete(k);
-  }
-  if (playgroundKeyCache.size >= PLAYGROUND_KEY_CACHE_MAX) {
-    const oldest = playgroundKeyCache.keys().next().value;
-    if (oldest !== undefined) playgroundKeyCache.delete(oldest);
-  }
-  playgroundKeyCache.set(cacheKey, { key, expiresAt });
-}
+const PLAYGROUND_KEY_LIFETIME_MS = 30 * 60_000;
 
 function csvCell(value: unknown): string {
   const s = value === null || value === undefined ? "" : String(value);
@@ -96,6 +84,61 @@ function csvCell(value: unknown): string {
 export function createClientParityRoutes(deps: ConsoleDeps) {
   const app = new Hono<ConsoleEnv>();
   const auth = requireClientAuth(deps);
+  const playgroundKeyCache = new Map<string, { id: string; key: string; expiresAt: number }>();
+  const pendingPlaygroundKeys = new Map<string, Promise<string>>();
+
+  function getPlaygroundKey(cacheKey: string, user: AuthUser, billingAccountId: string) {
+    const pending = pendingPlaygroundKeys.get(cacheKey);
+    if (pending) return pending;
+    const issue = async () => {
+      const cached = playgroundKeyCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        const [active] = await deps.orm
+          .select({ id: apiKeyRecords.id })
+          .from(apiKeyRecords)
+          .where(
+            and(
+              eq(apiKeyRecords.id, cached.id),
+              eq(apiKeyRecords.enabled, true),
+              isNull(apiKeyRecords.revokedAt),
+              gt(apiKeyRecords.expiresAt, sql`now()`),
+            ),
+          )
+          .limit(1);
+        if (active) return cached.key;
+      }
+      const expiresAt = Date.now() + PLAYGROUND_KEY_LIFETIME_MS;
+      const { record, key } = await issueClientApiKey(
+        deps,
+        user,
+        billingAccountId,
+        {
+          name: `playground:${user.email.slice(0, 48)}`,
+          role: "INVOKER",
+          allowed_cidrs: [],
+          models: [],
+          operations: [...PLAYGROUND_PROTOCOLS],
+          tags: ["playground"],
+          expires_at: new Date(expiresAt).toISOString(),
+          spend_limit_window: "LIFETIME",
+        },
+        "playground.session_key_mint",
+      );
+      const now = Date.now();
+      for (const [id, entry] of playgroundKeyCache) {
+        if (entry.expiresAt <= now) playgroundKeyCache.delete(id);
+      }
+      if (playgroundKeyCache.size >= PLAYGROUND_KEY_CACHE_MAX) {
+        const oldest = playgroundKeyCache.keys().next().value;
+        if (oldest !== undefined) playgroundKeyCache.delete(oldest);
+      }
+      playgroundKeyCache.set(cacheKey, { id: record.id, key, expiresAt });
+      return key;
+    };
+    const result = issue().finally(() => pendingPlaygroundKeys.delete(cacheKey));
+    pendingPlaygroundKeys.set(cacheKey, result);
+    return result;
+  }
 
   const updateAlertSchema = z
     .object({
@@ -142,82 +185,7 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
       )
       .limit(1);
     if (!m) throw new GatewayError(404, "not_found", "Model not found");
-    const routeRows = await deps.orm
-      .select({
-        routeId: routes.id,
-        channelId: channels.id,
-        channelName: channels.name,
-        provider: channels.kind,
-        upstreamModel: routes.upstreamModel,
-        operations: routes.operations,
-        priority: routes.priority,
-        weight: routes.weight,
-        billingPriceId: routes.billingPriceId,
-        routingPolicy: channels.routingPolicy,
-      })
-      .from(routes)
-      .innerJoin(channels, eq(channels.id, routes.channelId))
-      .where(
-        and(
-          eq(routes.modelName, modelName),
-          eq(routes.enabled, true),
-          eq(channels.enabled, true),
-          isNull(routes.pendingReleaseId),
-        ),
-      )
-      .orderBy(asc(routes.priority), desc(routes.weight));
-
-    const priceIds = [...new Set(routeRows.map((r) => r.billingPriceId))];
-    const [snaps, healthResp] = await Promise.all([
-      priceIds.length > 0
-        ? deps.orm
-            .select({
-              id: priceVersionSnapshots.id,
-              currency: priceVersionSnapshots.currency,
-              rates: priceVersionSnapshots.rates,
-            })
-            .from(priceVersionSnapshots)
-            .where(inArray(priceVersionSnapshots.id, priceIds))
-        : Promise.resolve([]),
-      deps.gateway.getChannelHealth().catch(() => ({ channels: [] })),
-    ]);
-    const priceMap = new Map(snaps.map((s) => [s.id, s]));
-    const healthMap = new Map(
-      (healthResp.channels as Array<Record<string, unknown>>).map((h) => [
-        String(h.channel_id ?? ""),
-        h,
-      ]),
-    );
-
-    const endpoints = routeRows.map((row) => {
-      const policy = (row.routingPolicy ?? {}) as Record<string, unknown>;
-      const health = healthMap.get(row.channelId);
-      const price = priceMap.get(row.billingPriceId);
-      return {
-        id: row.routeId,
-        channel_id: row.channelId,
-        channel_name: row.channelName,
-        provider: row.provider,
-        upstream_model: row.upstreamModel,
-        operations: row.operations,
-        priority: row.priority,
-        weight: row.weight,
-        zdr: policy.zdr === true,
-        data_collection:
-          typeof policy.data_collection === "string" ? policy.data_collection : "allow",
-        quantization: typeof policy.quantization === "string" ? policy.quantization : null,
-        tags: Array.isArray(policy.tags) ? policy.tags : [],
-        status: typeof health?.state === "string" ? health.state : "CLOSED",
-        ewma_latency_ms:
-          typeof health?.ewma_latency_ms === "number" ? health.ewma_latency_ms : null,
-        ewma_tokens_per_sec:
-          typeof health?.ewma_tokens_per_sec === "number" ? health.ewma_tokens_per_sec : null,
-        pricing: {
-          currency: price?.currency ?? m.currency,
-          rates: price?.rates ?? m.listRates,
-        },
-      };
-    });
+    const { endpoints } = await deps.gateway.getCatalogModelEndpoints(modelName);
 
     return c.json({
       model: m.name,
@@ -726,57 +694,9 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
       ["OWNER", "ADMIN", "DEVELOPER"],
     );
     const input = await parseJsonBody(c, clientPlaygroundSchema);
-    let apiKey = input.api_key;
-    if (!apiKey) {
-      const spendCap =
-        role === "DEVELOPER" ? (billingAccount.developerKeySpendLimitAtoms ?? null) : null;
-      const cacheKey = `${billingAccountId}:${enterpriseMemberId ?? user.id}:${spendCap ?? "none"}`;
-      const cached = playgroundKeyCache.get(cacheKey);
-      if (cached && cached.expiresAt > Date.now() + 60_000) {
-        apiKey = cached.key;
-      } else {
-        const synced = await deps.sync.admission.ensureBillingAccountSynced(billingAccountId);
-        const keyId = crypto.randomUUID();
-        const expiresAtMs = Date.now() + 30 * 60_000;
-        const expiresAt = new Date(expiresAtMs).toISOString();
-        const created = await deps.gateway.upsertApiKey({
-          id: keyId,
-          billing_account_id: synced.gatewayBillingAccountId,
-          ...(enterpriseMemberId ? { enterprise_member_id: enterpriseMemberId } : {}),
-          name: `playground:${user.email.slice(0, 48)}`,
-          role: "INVOKER",
-          allowed_cidrs: [],
-          models: [],
-          operations: [...PLAYGROUND_PROTOCOLS],
-          tags: ["playground"],
-          enabled: true,
-          expires_at: expiresAt,
-          spend_limit_atoms: spendCap,
-          spend_limit_window: "LIFETIME",
-        });
-        if (!created.key) {
-          throw new GatewayError(
-            502,
-            "gateway_upstream_error",
-            "Could not mint playground session key",
-          );
-        }
-        apiKey = created.key;
-        cachePlaygroundKey(cacheKey, apiKey, expiresAtMs);
-        await recordAuditLog(deps.orm, {
-          actor: user,
-          orgId: billingAccount.orgId,
-          action: "playground.session_key_mint",
-          targetType: "api_key",
-          targetId: keyId,
-          metadata: {
-            billing_account_id: billingAccountId,
-            spend_limit_atoms: spendCap,
-            expires_at: expiresAt,
-          },
-        });
-      }
-    }
+    const spendCap = role === "DEVELOPER" ? billingAccount.developerKeySpendLimitAtoms : null;
+    const cacheKey = `${billingAccountId}:${enterpriseMemberId ?? user.id}:${role}:${spendCap ?? ""}`;
+    const apiKey = input.api_key ?? (await getPlaygroundKey(cacheKey, user, billingAccountId));
     return forwardPlaygroundRequest({
       gatewayPublicUrl: deps.config.gatewayPublicUrl,
       protocol: input.protocol,
@@ -784,6 +704,7 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
       apiKey,
       body: input.body,
       stream: input.stream,
+      signal: c.req.raw.signal,
     });
   });
 

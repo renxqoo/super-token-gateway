@@ -13,6 +13,19 @@ export const PLAYGROUND_PROTOCOLS = [
 
 export type PlaygroundProtocol = (typeof PLAYGROUND_PROTOCOLS)[number];
 
+const PLAYGROUND_GATEWAY_HEADERS = [
+  "x-request-id",
+  "x-gateway-routed-model",
+  "x-gateway-cost-decimal",
+  "x-gateway-cost-currency",
+  "content-disposition",
+] as const;
+
+export const PLAYGROUND_RESPONSE_HEADERS = [
+  "x-playground-latency-ms",
+  ...PLAYGROUND_GATEWAY_HEADERS,
+];
+
 export function resolvePlaygroundTarget(
   gatewayBaseUrl: string,
   protocol: PlaygroundProtocol,
@@ -74,6 +87,7 @@ export async function forwardPlaygroundRequest(input: {
   apiKey: string;
   body: Record<string, unknown>;
   stream?: boolean | undefined;
+  signal: AbortSignal;
 }): Promise<Response> {
   const stream = input.stream ?? input.body.stream === true;
   const target = resolvePlaygroundTarget(
@@ -88,20 +102,14 @@ export async function forwardPlaygroundRequest(input: {
     method: "POST",
     headers: target.headers(input.apiKey),
     body: JSON.stringify(payload),
+    signal: input.signal,
   });
   const contentType = resp.headers.get("content-type") ?? "application/json";
   const headers = new Headers({
     "content-type": contentType,
     "x-playground-latency-ms": String(Math.round(performance.now() - started)),
   });
-  for (const name of [
-    "x-request-id",
-    "x-gateway-routed-model",
-    "x-gateway-cost-decimal",
-    "x-gateway-cost-currency",
-    "x-cache",
-    "content-disposition",
-  ]) {
+  for (const name of PLAYGROUND_GATEWAY_HEADERS) {
     const val = resp.headers.get(name);
     if (val) headers.set(name, val);
   }

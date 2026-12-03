@@ -82,6 +82,7 @@ export async function createConsoleTestHarness(options: ConsoleTestHarnessOption
   const registrationSigningSecret = randomBytes(32).toString("hex");
 
   let lastUpstreamAuth = "";
+  let lastUpstreamChatModel: string | undefined;
   const videoStates = new Map<
     string,
     { body: Record<string, unknown>; httpStatus?: number; respond?: () => Response }
@@ -106,6 +107,7 @@ export async function createConsoleTestHarness(options: ConsoleTestHarnessOption
       if (req.method === "POST" && url.pathname === "/v1/chat/completions") {
         lastUpstreamAuth = req.headers.get("authorization") ?? "";
         const body = (await req.json()) as { model?: string };
+        lastUpstreamChatModel = body.model;
         return Response.json({
           id: `chatcmpl-${crypto.randomUUID().slice(0, 8)}`,
           object: "chat.completion",
@@ -465,6 +467,7 @@ export async function createConsoleTestHarness(options: ConsoleTestHarnessOption
       webhookDeliveries,
       mailedInvitations,
       getLastUpstreamAuth: () => lastUpstreamAuth,
+      getLastUpstreamChatModel: () => lastUpstreamChatModel,
       setWebhookStatus: (status: number) => {
         webhookStatus = status;
       },

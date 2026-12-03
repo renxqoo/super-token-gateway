@@ -44,6 +44,21 @@ export function isConversationalOperation(op: Operation): op is Protocol {
   return op === "chat" || op === "responses" || op === "messages" || op === "gemini";
 }
 
+export function providerProbeSample(protocol: Protocol, model: string) {
+  const outputBound = 16;
+  const clientBody = encodeRequest(
+    {
+      messages: [{ role: "user", parts: [{ type: "text", text: "ping" }] }],
+      tools: [],
+      stream: false,
+      maxTokens: outputBound,
+    },
+    protocol,
+    model,
+  );
+  return { clientBody, outputBound };
+}
+
 function endpointPathname(path: string | undefined): string | undefined {
   return path === undefined ? undefined : new URL(path, "https://provider.invalid").pathname;
 }
@@ -597,7 +612,11 @@ export function prepareProviderPayload(options: {
       }
     }
   } else {
-    payload = options.canMutateClientBody ? clientBody : copyExact(clientBody, { ...clientBody });
+    const needsOriginalSpeech = operation === "speech" && merged.media_dialect === "minimax";
+    payload =
+      options.canMutateClientBody && !needsOriginalSpeech
+        ? clientBody
+        : copyExact(clientBody, { ...clientBody });
     if (
       clientWire &&
       isConversationalOperation(operation) &&

@@ -189,6 +189,7 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
     async setBillingAccountCustomerGroup(
       id: string,
       customerGroupId: string | null,
+      sourceRevision?: number,
     ): Promise<BillingAccountRecord & { config_epoch: number; source_revision: number }> {
       return orm.transaction(async (tx) => {
         const rows = await tx
@@ -197,10 +198,27 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
             customerGroupId,
             updatedAt: sql`now()`,
           })
-          .where(eq(billingAccounts.id, id))
+          .where(
+            and(
+              eq(billingAccounts.id, id),
+              sourceRevision === undefined
+                ? undefined
+                : eq(billingAccounts.sourceRevision, sourceRevision),
+            ),
+          )
           .returning();
         const r = rows[0];
-        if (!r) throw new DomainError("not_found", "Billing account not found");
+        if (!r) {
+          const [existing] = await tx
+            .select({ id: billingAccounts.id })
+            .from(billingAccounts)
+            .where(eq(billingAccounts.id, id));
+          if (!existing) throw new DomainError("not_found", "Billing account not found");
+          throw new DomainError(
+            "stale_revision",
+            "Billing account revision does not match Gateway",
+          );
+        }
         const epoch = await bumpEpoch(tx);
         return {
           ...billingAccountRecord(r),

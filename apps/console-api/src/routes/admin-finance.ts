@@ -360,23 +360,13 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
         allowZero: true,
       },
     );
-    const [existingAccount] = await deps.orm
-      .select({ gatewaySynced: billingAccounts.gatewaySynced })
-      .from(billingAccounts)
-      .where(eq(billingAccounts.id, billingAccountId))
-      .limit(1);
-    const wasSynced = existingAccount?.gatewaySynced === true;
-    const billingAccount = await deps.sync.admission.ensureBillingAccountSynced(billingAccountId);
+    const { account: billingAccount, initializedCreditVersion } =
+      await deps.sync.admission.syncBillingAccount(billingAccountId);
     const currency = resolveBillingAccountCurrency(body.currency, billingAccount.currency);
-    let expectedVersion = body.expected_version;
-    if (!wasSynced && expectedVersion === "0") {
-      const currentWallet = await deps.gateway
-        .getWallet(billingAccount.gatewayBillingAccountId, currency, false)
-        .catch(() => null);
-      if (currentWallet && currentWallet.credit_policy_version !== undefined) {
-        expectedVersion = String(currentWallet.credit_policy_version);
-      }
-    }
+    const expectedVersion =
+      body.expected_version === "0" && currency === billingAccount.currency
+        ? (initializedCreditVersion ?? "0")
+        : body.expected_version;
     const res = await deps.gateway.configureCreditPolicy(billingAccount.gatewayBillingAccountId, {
       currency,
       expected_version: expectedVersion,

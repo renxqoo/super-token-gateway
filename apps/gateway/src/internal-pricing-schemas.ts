@@ -187,6 +187,7 @@ export const createFxRateSchema = z
 export const setBillingAccountCustomerGroupSchema = z
   .object({
     customer_group_id: z.string().min(1).max(120).nullable(),
+    source_revision: z.number().int().nonnegative().optional(),
   })
   .strict();
 

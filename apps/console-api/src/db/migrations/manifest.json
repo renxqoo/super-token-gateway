@@ -64,6 +64,11 @@
       "version": 2026120303,
       "path": "./migrations/0012_deepseek_and_parity_columns.sql",
       "checksum": "fc82e6433fc01646ff1bbdf4ff61563fa97dd826d74671f440e95e9ecaf6cdc1"
+    },
+    {
+      "version": 2026120401,
+      "path": "./migrations/0013_resync_customer_groups.sql",
+      "checksum": "79b2aea5c63aac1fca346ec0eebbc59568e6b1c2c1d6428ed125e47d264c347a"
     }
   ]
 }

@@ -62,6 +62,7 @@ Gateway 私网目录使用 `PUT /internal/v1/billing-accounts`。账单、Outbox
 - 企业 `OWNER` 邀请成员。成员以受邀邮箱登录确认并完成 Gateway 同步后才进入可分配名单。成员邀请有效期 7 天，账号激活邮件 24 小时有效。过期邀请可重发，同一链接只完成一次加入或激活。企业成员接受邀请可重试，响应始终引用原成员资格。邮箱存在有效激活邀请时，从邀请链接激活。
 - 成员调整和移除使用 `PATCH/DELETE /api/v1/orgs/:orgId/members/:memberId`。参数取成员列表的 `member_id`，重新加入时产生新值。账号注册和激活分别使用 `/api/v1/auth/register` 和 `/api/v1/auth/user-invitations/accept`。新邮箱代开的激活页面展示指定企业并要求确认所有权。
 - 企业钱包由平台实付入账。企业成员通过 `/api/v1/billing-accounts/:billingAccountId/member-allocations` 查看已分配额度，`OWNER` 或有权限的财务在同一路径创建分配。截止时间使用带时区且整分钟的时间戳，永久用 `null`。所有绑定到同一成员资格的 Key 共用已分配资金。
+- 企业 Key 访问 Gateway 的 `/v1/credits` 时，仅返回绑定成员的可用、预留和已消费额度。查询 `/v1/generation` 或 `/v1/generations/:id` 时仅能读取属于该成员的请求。企业账户汇总仍通过 Console 的财务权限读取。
 - 分配或回收的结果无法确认时返回 202、`PENDING_CONFIRMATION` 和操作 ID。可用 `GET .../member-allocation-operations/:operationId` 查询已提交状态和该笔额度的可用金额，也可用原 ID 重试同一意图。门户在当前标签页保留待确认的发放或回收意图。
 - 个人和各企业的账务按计费账户隔离。企业汇总支持 `/usage/by-member`，按请求对账使用 `/charges/by-request/:requestId`。OWNER 和 FINANCE 可以查询企业账单与任务列表，其他成员只可查询属于当前资格的记录。超出预扣的实际费用不增加成员实扣额，平台可查询 `GET /admin/v1/finance/enterprise-overruns`。
 - 存量企业先由平台暂停并确认 Gateway 状态，再调用 `POST /admin/v1/enterprise-migrations/:orgId`。迁移保留原钱包，旧 Key 撤销。迁移为 `READY` 后可恢复企业，按成员分配额度并签发替代 Key。具体顺序见[方案与发布步骤](console-enterprise-organizations.md)。
@@ -104,6 +105,8 @@ Gateway 在一个事务写入模型、全部部署、发布记录和目录纪元
 
 发布或回读返回 200 时，Console 投影已提交。202 表示发布意图尚待 Gateway 提交或确认。Gateway 已提交时，响应带 `config_epoch`、`customer_price_id`、`nodes` 和 `current_configuration`。若最新快照已偏离发布配置，显示 `CHANGED` 及 `observed_revisions`，市场草稿继续隐藏。目录操作人员可按观测版本在 Gateway 修复绑定，补偿将在原发布已提交且配置恢复后继续投影。若 Gateway 明确拒绝且没有提交，Console 清理草稿，原 ID 仍可查询拒绝原因。
 
+`GET /api/v1/models/:name/endpoints` 按 Console 的模型可见性授权，返回 Gateway 当前快照中的路由、渠道与基础客户费率。路由编辑等待同步或同步失败时，端点仍反映 Gateway 实际用于推理的配置。
+
 连接中断可按原 ID 查询或提交相同请求。需要改动意图时使用新的 ID 和最新纪元。上线后的停用走现有模型接口。已发布的模型及部署要求 Gateway 单项写入携带已接受的来源版本，Console 自动提供此值。前一次单项编辑的提交结果不明时，Console 先确认该版本，再保存和同步后续编辑。编辑模型时省略市场价格字段会沿用已发布的展示费率和币种。
 
 ## 部署与验收
@@ -123,6 +126,7 @@ Gateway 在一个事务写入模型、全部部署、发布记录和目录纪元
 
 - **独立开发者门户（`apps/front-client`）**：默认开发端口 `5174`（代理 `/api/` 至 Console 客户监听 `8092`，`/v1/` 与 `/v1beta/` 至 Gateway `8080`），100% 覆盖 66 个 `/api/v1/*` 客户接口（由 `tests/unit/client-api-coverage.test.ts` 校验）。
 - **新增客户侧接口（`routes/client-parity.ts`）**：`GET /api/v1/meta`、`PATCH /api/v1/auth/me`、`GET/DELETE /api/v1/auth/sessions`、`GET /api/v1/billing-accounts/:id/request-logs`、`GET /api/v1/orgs/:orgId/audit-logs`、`PATCH/POST .../alerts/:ruleId(/test)`、`GET/PUT .../preferences`、`GET/PUT /api/v1/orgs/:orgId/billing-profile`、`GET .../export`（CSV 导出）以及 `POST .../playground/invoke`（支持四协议流式代理与会话临时凭证自动签发）。
+- Playground 自动签发的 Key 使用计费账户的开发者 Key 数量与消费上限。临时 Key 30 分钟到期，可从计费账户的 Key 列表吊销。已到期的 Key 不计入活动上限。
 - **新增管理侧接口（`routes/admin-parity.ts`）**：`GET /admin/v1/gateway/health`、`GET/PUT /admin/v1/pricing-modifiers`、`GET/POST /admin/v1/fx-rates`、`POST /admin/v1/pricing/simulate`、`POST /admin/v1/finance/reconciliation/receipts(/:attemptId/review)`、`GET /admin/v1/plugin-releases/:releaseId`、`POST /admin/v1/plugins/:pluginId/test`、`GET /admin/v1/orgs(/:orgId)`、`GET /admin/v1/enterprise-openings`、`GET/PATCH/DELETE /admin/v1/api-keys`、`GET /admin/v1/analytics/timeseries`、`POST /admin/v1/channels/:id/test` 与 `POST /admin/v1/playground/completions`。
 
 4. 设置 `CONSOLE_ACCEPTANCE_PUBLIC_URL`、`CONSOLE_ACCEPTANCE_ADMIN_URL` 和短期 `CONSOLE_ACCEPTANCE_ADMIN_TOKEN`，执行 `bun run test:console:deployment` 或 `bun --no-env-file dist/tools/verify-console-deployment.js`。验收使用正式公网 HTTPS 并验证证书，同时检查双监听健康、公网路由白名单、匿名拒绝、组织停用同步和 Gateway 管理连通性。隔离回环实验可显式设置 `CONSOLE_ACCEPTANCE_ALLOW_PUBLIC_LOOPBACK_HTTP=1`。

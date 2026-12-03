@@ -11,7 +11,7 @@ import {
 import { requiresConsoleAdmission } from "./console-admission.ts";
 import { recordIngressRejection, type RecordInferenceRequest } from "./inference-request-log.ts";
 import type { InferenceContext, ProxyDependencies } from "./inference/types.ts";
-import { authenticateRequest } from "./inference/auth.ts";
+import { authenticateRequest, peerOf } from "./inference/auth.ts";
 import { parseGeminiActionPath, parseGeminiCountTokensModel } from "./inference/http.ts";
 import { handleGeminiCountTokens } from "./public-metadata.ts";
 import { getIngressDenial, type createPublicIngress } from "./public-ingress.ts";
@@ -53,12 +53,6 @@ const staticInferenceRoutes = new Map<string, Operation>([
   ["/v1/files", "files"],
   ["/v1/batches", "batches"],
 ]);
-
-export const peerOf = (c: { env?: unknown }): string | (() => string | undefined) | undefined => {
-  const env = c.env as
-    { peerAddress?: string; getPeerAddress?: () => string | undefined } | undefined;
-  return env?.peerAddress ?? env?.getPeerAddress;
-};
 
 export function registerPublicInferenceRoutes(
   publicApp: Hono,

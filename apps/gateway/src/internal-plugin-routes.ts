@@ -34,6 +34,8 @@ import {
   createWasmtimeExecutor,
   listBuiltinPlugins,
   getBuiltinPlugin,
+  isConversationalOperation,
+  providerProbeSample,
   type PluginHook,
 } from "@gateway/plugin-engine";
 import { validatePluginRelease } from "./plugin-release-validation.ts";
@@ -511,23 +513,29 @@ export function registerInternalPluginRoutes({
     previewProviderSchema,
     async (c, body) => {
       const snap = deps.snapshot.isLoaded() ? deps.snapshot.get() : { plugins: new Map() };
+      const operation = body.operation as Operation;
+      const sample =
+        body.probe_sample && isConversationalOperation(operation)
+          ? providerProbeSample(operation, body.upstream_model)
+          : undefined;
+      const outputBound = body.output_bound ?? sample?.outputBound;
       const preview = await previewProviderRequest({
         provider: body.provider,
         ...(body.provider_plugin_id !== undefined
           ? { providerPluginId: body.provider_plugin_id }
           : {}),
         baseUrl: body.base_url,
-        operation: body.operation as Operation,
+        operation,
         upstreamModel: body.upstream_model,
         stream: body.stream,
-        clientBody: body.client_body,
+        clientBody: body.client_body ?? sample?.clientBody ?? { model: body.upstream_model },
         ...(body.channel_adapter_config
           ? { channelAdapterConfig: body.channel_adapter_config as AdapterOverrides }
           : {}),
         ...(body.adapter_overrides
           ? { routeAdapterOverrides: body.adapter_overrides as AdapterOverrides }
           : {}),
-        ...(body.output_bound !== undefined ? { outputBound: body.output_bound } : {}),
+        ...(outputBound !== undefined ? { outputBound } : {}),
         ...(body.request_policy ? { requestPolicy: body.request_policy } : {}),
         ...(body.mock_upstream_response
           ? { mockUpstreamResponse: body.mock_upstream_response }
@@ -543,7 +551,7 @@ export function registerInternalPluginRoutes({
     },
     (body, parsed) => {
       const raw = optionalObject(parsed);
-      copyExact(optionalObject(raw.client_body), body.client_body);
+      if (body.client_body) copyExact(optionalObject(raw.client_body), body.client_body);
       if (body.mock_upstream_response) {
         copyExact(
           optionalObject(optionalObject(raw.mock_upstream_response).body),

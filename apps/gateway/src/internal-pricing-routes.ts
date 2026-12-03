@@ -148,7 +148,11 @@ export function registerInternalPricingRoutes({
     setBillingAccountCustomerGroupSchema,
     async (c, body) => {
       const id = parseUuid(c.req.param("id"), "id");
-      const rec = await deps.catalog.setBillingAccountCustomerGroup(id, body.customer_group_id);
+      const rec = await deps.catalog.setBillingAccountCustomerGroup(
+        id,
+        body.customer_group_id,
+        body.source_revision,
+      );
       await onConfigUpdated(rec.config_epoch);
       return c.json(rec);
     },

@@ -62,22 +62,15 @@ type CheckTaskKeyPolicy = (
 ) => void;
 
 const taskOwner = alias(apiKeys, "task_owner");
+const taskKeyPolicyFields = {
+  allowed_cidrs: apiKeys.allowedCidrs,
+  models: apiKeys.models,
+  operations: apiKeys.operations,
+};
 
-async function findTaskForKey(
-  orm: Pick<LedgerDrizzle, "select">,
-  scope: DrizzleSQL,
-  keyId: string,
-  checkPolicy: CheckTaskKeyPolicy,
-) {
-  const [row] = await orm
-    .select({
-      task: getTableColumns(asyncTasks),
-      key: {
-        allowed_cidrs: apiKeys.allowedCidrs,
-        models: apiKeys.models,
-        operations: apiKeys.operations,
-      },
-    })
+function selectTasksForKey(orm: Pick<LedgerDrizzle, "select">, keyId: string) {
+  return orm
+    .select({ task: getTableColumns(asyncTasks), key: taskKeyPolicyFields })
     .from(asyncTasks)
     .innerJoin(
       apiKeys,
@@ -89,33 +82,43 @@ async function findTaskForKey(
         eq(taskOwner.id, asyncTasks.apiKeyId),
         eq(taskOwner.billingAccountId, apiKeys.billingAccountId),
       ),
-    )
-    .where(
+    );
+}
+
+function visibleTaskForKey(scope: DrizzleSQL, checkedAt = sql`clock_timestamp()`) {
+  return and(
+    scope,
+    eq(apiKeys.enabled, true),
+    ne(apiKeys.role, "VIEWER"),
+    or(isNull(apiKeys.expiresAt), sql`${apiKeys.expiresAt} > ${checkedAt}`),
+    sql`(
+      NOT EXISTS (SELECT 1 FROM public.enterprise_accounts a WHERE a.billing_account_id = ${apiKeys.billingAccountId})
+      OR EXISTS (
+        SELECT 1 FROM public.enterprise_members m
+        WHERE m.id = ${apiKeys.enterpriseMemberId} AND m.billing_account_id = ${apiKeys.billingAccountId}
+          AND m.revoked_at IS NULL AND NOT m.suspended
+      )
+    )`,
+    or(
       and(
-        scope,
-        eq(apiKeys.enabled, true),
-        ne(apiKeys.role, "VIEWER"),
-        or(isNull(apiKeys.expiresAt), sql`${apiKeys.expiresAt} > clock_timestamp()`),
-        sql`(
-          NOT EXISTS (SELECT 1 FROM public.enterprise_accounts a WHERE a.billing_account_id = ${apiKeys.billingAccountId})
-          OR EXISTS (
-            SELECT 1 FROM public.enterprise_members m
-            WHERE m.id = ${apiKeys.enterpriseMemberId} AND m.billing_account_id = ${apiKeys.billingAccountId}
-              AND m.revoked_at IS NULL AND NOT m.suspended
-          )
-        )`,
+        eq(apiKeys.role, "ADMIN"),
         or(
-          and(
-            eq(apiKeys.role, "ADMIN"),
-            or(
-              isNull(apiKeys.enterpriseMemberId),
-              eq(apiKeys.enterpriseMemberId, taskOwner.enterpriseMemberId),
-            ),
-          ),
-          sql`COALESCE(${taskOwner.resourceScopeId}, ${taskOwner.id}) = COALESCE(${apiKeys.resourceScopeId}, ${apiKeys.id})`,
+          isNull(apiKeys.enterpriseMemberId),
+          eq(apiKeys.enterpriseMemberId, taskOwner.enterpriseMemberId),
         ),
       ),
-    );
+      sql`COALESCE(${taskOwner.resourceScopeId}, ${taskOwner.id}) = COALESCE(${apiKeys.resourceScopeId}, ${apiKeys.id})`,
+    ),
+  );
+}
+
+async function findTaskForKey(
+  orm: Pick<LedgerDrizzle, "select">,
+  scope: DrizzleSQL,
+  keyId: string,
+  checkPolicy: CheckTaskKeyPolicy,
+) {
+  const [row] = await selectTasksForKey(orm, keyId).where(visibleTaskForKey(scope));
   if (!row) return null;
   checkPolicy(row.task, row.key);
   return row.task;
@@ -275,6 +278,48 @@ export function createAsyncTasksRepository(db: SQL) {
       const scope = and(eq(asyncTasks.id, id), eq(asyncTasks.billingAccountId, billingAccountId))!;
       const row = await findTaskForKey(orm, scope, keyId, checkPolicy);
       return row ? mapTaskRow(row) : null;
+    },
+
+    async listTasksForKey(
+      input: {
+        billingAccountId: string;
+        keyId: string;
+        operation: string;
+        status?: AsyncTaskStatus;
+        limit: number;
+        offset: number;
+      },
+      checkKey: (key: Pick<ApiKeyRecord, "allowed_cidrs" | "operations">) => void,
+    ) {
+      return orm.transaction(
+        async (tx) => {
+          const scope = visibleTaskForKey(
+            and(
+              eq(asyncTasks.billingAccountId, input.billingAccountId),
+              eq(asyncTasks.operation, input.operation),
+              input.status ? eq(asyncTasks.status, input.status) : undefined,
+              sql`(cardinality(${apiKeys.models}) = 0 OR ${asyncTasks.model} = ANY(${apiKeys.models}))`,
+            )!,
+            sql`transaction_timestamp()`,
+          );
+          const visible = selectTasksForKey(tx, input.keyId).where(scope).as("visible_tasks");
+          const { allowed_cidrs, operations } = visible.key;
+          const [matched] = await tx
+            .select({ total: sql<number>`count(*)::int`, key: { allowed_cidrs, operations } })
+            .from(visible)
+            .groupBy(allowed_cidrs, operations);
+          if (!matched) return { items: [], total: 0 };
+          checkKey(matched.key);
+          const tasks = await tx
+            .select(visible.task)
+            .from(visible)
+            .orderBy(desc(visible.task.createdAt), desc(visible.task.id))
+            .limit(input.limit)
+            .offset(input.offset);
+          return { items: tasks.map(mapTaskRow), total: Number(matched.total) };
+        },
+        { isolationLevel: "repeatable read", accessMode: "read only" },
+      );
     },
 
     async markUserCancelled(

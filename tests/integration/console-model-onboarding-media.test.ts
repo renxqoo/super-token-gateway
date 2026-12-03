@@ -223,3 +223,42 @@ test("multipart onboarding accepts the same default endpoint as live transcripti
   expect([200, 202]).toContain(published.status);
   expect(await waitForCommit(transcription)).toMatchObject({ current_configuration: "ACTIVE" });
 });
+
+test.each(["responses", "gemini"] as const)(
+  "property: Console dry-run accepts %s probe input when the channel adapts to Anthropic Messages",
+  async (operation) => {
+    const channel = await h.adminApi<{ id: string }>("POST", "/admin/v1/channels", adminAccess, {
+      account_id: accountId,
+      name: `console-probe-${operation}`,
+      kind: "anthropic",
+      base_url: h.mockUrl,
+      api_key: "console-probe-fixture",
+    });
+    expect(channel.status).toBe(201);
+    const result = await h.adminApi(
+      "POST",
+      `/admin/v1/channels/${channel.data.id}/test`,
+      adminAccess,
+      {
+        operation,
+        mode: "dry_run",
+        upstream_model: "probe-model",
+      },
+    );
+    expect(result.status).toBe(200);
+    expect(result.data).toMatchObject({
+      ok: true,
+      probe: null,
+      preview: {
+        prepared_request: {
+          url: new URL("/v1/messages", h.mockUrl).toString(),
+          body: {
+            model: "probe-model",
+            max_tokens: 16,
+            messages: [{ role: "user", content: [{ type: "text", text: "ping" }] }],
+          },
+        },
+      },
+    });
+  },
+);

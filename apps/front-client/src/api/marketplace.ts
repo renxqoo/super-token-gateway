@@ -88,6 +88,14 @@ export type PlaygroundPreset = {
   max_tokens: number
 } & JsonObject
 
+type PlaygroundRequest = {
+  protocol: PlaygroundProtocol
+  model: string
+  api_key?: string
+  stream?: boolean
+  body: JsonObject
+}
+
 export type RoutingPreferences = {
   billing_account_id: string
   default_provider_sort: ProviderSort
@@ -112,19 +120,20 @@ export const marketplaceApi = {
     http.get<MarketplaceModelDetail>(`/models/${segment(name)}`, query),
   getModelEndpoints: (name: string) =>
     http.get<ModelEndpointsResponse>(`/models/${segment(name)}/endpoints`),
-  invokePlayground: (
-    billingAccountId: string,
-    body: {
-      protocol: PlaygroundProtocol
-      model: string
-      api_key?: string
-      stream?: boolean
-      body: JsonObject
-    }
-  ) =>
+  invokePlayground: (billingAccountId: string, body: PlaygroundRequest) =>
     http.post<JsonObject>(
       `/billing-accounts/${segment(billingAccountId)}/playground/invoke`,
       body
+    ),
+  streamPlayground: (
+    billingAccountId: string,
+    body: PlaygroundRequest,
+    signal: AbortSignal
+  ) =>
+    http.postStream(
+      `/billing-accounts/${segment(billingAccountId)}/playground/invoke`,
+      body,
+      signal
     ),
   getPreferences: (billingAccountId: string) =>
     http.get<RoutingPreferences>(

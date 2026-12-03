@@ -104,12 +104,16 @@ export function createGatewayExtensionsClient(gateway: GatewayClient) {
         body,
       );
     },
-    setBillingAccountCustomerGroup(billingAccountId: string, customerGroupId: string | null) {
+    setBillingAccountCustomerGroup(
+      billingAccountId: string,
+      customerGroupId: string | null,
+      revision: number,
+    ) {
       return gateway.request<Record<string, unknown>>(
         "finance",
         "PUT",
         `/internal/v1/billing-accounts/${billingAccountId}/customer-group`,
-        { customer_group_id: customerGroupId },
+        { customer_group_id: customerGroupId, source_revision: revision },
       );
     },
   };

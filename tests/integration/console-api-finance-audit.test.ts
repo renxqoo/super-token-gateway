@@ -443,4 +443,98 @@ test("credit previews include every organization account up to the limit and rej
   }
 });
 
+test("property: an unsynced account's expected version cannot overwrite a prior credit policy", async () => {
+  for (const priorLimit of ["12", "37"]) {
+    const accountId = await h.seedLegacyBillingAccount(
+      orgId,
+      `Credit policy compare-and-set ${priorLimit}`,
+    );
+    const [account] =
+      await h.conDb`SELECT gateway_billing_account_id FROM public.billing_accounts WHERE id = ${accountId}`;
+    const id = String(account?.gateway_billing_account_id);
+    const creditPath = `/internal/v1/wallets/${id}/credit-policy`;
+    expect(
+      (
+        await h.gatewayInternalApi("PUT", "/internal/v1/billing-accounts", {
+          id,
+          name: "Existing wallet",
+          currency: "USD",
+          rpm: 100,
+          tpm: 1000,
+          concurrency: 1,
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await h.gatewayInternalApi("POST", creditPath, {
+          currency: "USD",
+          expected_version: "0",
+          credit_limit_atoms: priorLimit,
+        })
+      ).status,
+    ).toBe(200);
+    const path = `/admin/v1/finance/billing-accounts/${accountId}/credit-policy`;
+    expect(
+      await h.adminApi("POST", path, adminAccess, {
+        expected_version: "0",
+        credit_limit_atoms: "42",
+      }),
+    ).toMatchObject({
+      status: 400,
+      data: { error: { message: "Credit policy version conflict" } },
+    });
+    const [wallet] =
+      await h.gwDb`SELECT credit_limit_atoms::text AS credit, credit_policy_version::text AS version
+      FROM public.wallets WHERE billing_account_id = ${id}`;
+    expect(wallet).toEqual({ credit: priorLimit, version: "1" });
+    expect(
+      (
+        await h.adminApi("POST", path, adminAccess, {
+          expected_version: "1",
+          credit_limit_atoms: "42",
+        })
+      ).status,
+    ).toBe(200);
+  }
+});
+
+test("credit policy initialization uses only the version it created for this operation", async () => {
+  const defaultsPath = "/admin/v1/finance/credit-policy/default";
+  expect(
+    (
+      await h.adminApi("PUT", defaultsPath, adminAccess, {
+        default_credit_limit_decimal: "1",
+        default_wallet_policy: "CASH_FIRST",
+      })
+    ).status,
+  ).toBe(200);
+  try {
+    const id = await h.seedLegacyBillingAccount(orgId, "Credit policy with defaults");
+    expect(
+      await h.adminApi(
+        "POST",
+        `/admin/v1/finance/billing-accounts/${id}/credit-policy`,
+        adminAccess,
+        {
+          expected_version: "0",
+          credit_limit_decimal: "3",
+        },
+      ),
+    ).toMatchObject({
+      status: 200,
+      data: {
+        credit_policy_version: "2",
+        credit_limit_atoms: "3000000000000000000",
+        policy: "CASH_FIRST",
+      },
+    });
+  } finally {
+    await h.adminApi("PUT", defaultsPath, adminAccess, {
+      default_credit_limit_decimal: "0",
+      default_wallet_policy: "GIFT_FIRST",
+    });
+  }
+});
+
 registerFinanceAuditCases();

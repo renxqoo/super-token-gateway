@@ -146,6 +146,10 @@ export function encodeRequest(
       for (const part of message.parts) {
         if (part.type === "reasoning") {
           if (reasoningKey && message.role === "assistant") {
+            if (part.signature !== undefined) {
+              if (mode === "strict") unsupported("reasoning_history.signature");
+              recordDrop("reasoning_history.signature");
+            }
             reasoningText = (reasoningText ?? "") + part.text;
           } else {
             dropReasoningHistory(part);

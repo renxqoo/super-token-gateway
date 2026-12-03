@@ -16,7 +16,7 @@ export function createConsoleAdmissionSync(
   gateway: GatewayClient,
   withEntityLock: EntityLocker,
 ) {
-  async function ensureBillingAccountSynced(billingAccountId: string) {
+  async function syncBillingAccount(billingAccountId: string) {
     return withEntityLock(LOCK_NS.billingAccount, billingAccountId, async (orm) => {
       const [billingAccount] = await orm
         .select()
@@ -29,9 +29,10 @@ export function createConsoleAdmissionSync(
         billingAccount.syncStatus === "SYNCED" &&
         billingAccount.syncedRevision >= billingAccount.desiredRevision
       ) {
-        return billingAccount;
+        return { account: billingAccount, initializedCreditVersion: undefined };
       }
       const targetRev = billingAccount.desiredRevision;
+      let initializedCreditVersion: string | undefined;
       try {
         const [prefs] = await orm
           .select()
@@ -59,14 +60,11 @@ export function createConsoleAdmissionSync(
           enabled: billingAccount.enabled,
           source_revision: targetRev,
         });
-        if (billingAccount.customerGroupId !== null || billingAccount.gatewaySynced) {
-          if (billingAccount.customerGroupId !== null) {
-            await gateway.ext.setBillingAccountCustomerGroup(
-              billingAccount.gatewayBillingAccountId,
-              billingAccount.customerGroupId,
-            );
-          }
-        }
+        await gateway.ext.setBillingAccountCustomerGroup(
+          billingAccount.gatewayBillingAccountId,
+          billingAccount.customerGroupId,
+          targetRev,
+        );
         if (!billingAccount.gatewaySynced) {
           const [defaults] = await orm
             .select()
@@ -83,12 +81,16 @@ export function createConsoleAdmissionSync(
               billingAccount.currency,
             );
             if (wallet.credit_policy_version === "0") {
-              await gateway.configureCreditPolicy(billingAccount.gatewayBillingAccountId, {
-                currency: billingAccount.currency,
-                expected_version: "0",
-                credit_limit_atoms: defaults.defaultCreditLimitAtoms,
-                policy: defaults.defaultWalletPolicy,
-              });
+              const initialized = await gateway.configureCreditPolicy(
+                billingAccount.gatewayBillingAccountId,
+                {
+                  currency: billingAccount.currency,
+                  expected_version: "0",
+                  credit_limit_atoms: defaults.defaultCreditLimitAtoms,
+                  policy: defaults.defaultWalletPolicy,
+                },
+              );
+              initializedCreditVersion = initialized.credit_policy_version;
             }
           }
         }
@@ -104,7 +106,7 @@ export function createConsoleAdmissionSync(
           })
           .where(eq(billingAccounts.id, billingAccount.id))
           .returning();
-        return updated ?? billingAccount;
+        return { account: updated ?? billingAccount, initializedCreditVersion };
       } catch (err) {
         if (isStaleRevisionError(err)) {
           const [latest] = await orm
@@ -112,7 +114,7 @@ export function createConsoleAdmissionSync(
             .from(billingAccounts)
             .where(eq(billingAccounts.id, billingAccount.id))
             .limit(1);
-          return latest ?? billingAccount;
+          return { account: latest ?? billingAccount, initializedCreditVersion };
         }
         await orm
           .update(billingAccounts)
@@ -125,6 +127,10 @@ export function createConsoleAdmissionSync(
         throw err;
       }
     });
+  }
+
+  async function ensureBillingAccountSynced(billingAccountId: string) {
+    return (await syncBillingAccount(billingAccountId)).account;
   }
 
   async function changeOrganizationStatus(organizationId: string, status: "ACTIVE" | "SUSPENDED") {
@@ -298,6 +304,7 @@ export function createConsoleAdmissionSync(
 
   return {
     ensureBillingAccountSynced,
+    syncBillingAccount,
     changeOrganizationStatus,
     syncApiKey,
     syncOrganizationAdmission,

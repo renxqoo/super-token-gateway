@@ -5,17 +5,15 @@ import { formatAtomsToDecimal, type Operation } from "@gateway/kernel";
 import {
   createInferenceRequestLogReader,
   getApiKeySpend,
-  type ConfigSnapshot,
   type ModelRecord,
   type PriceVersionRecord,
   type createLedgerQueries,
 } from "@gateway/ledger";
 import { estimateRequestTokens, formatProtocolError, parseClientJson } from "@gateway/protocol";
-import { canRouteMatchCurrency } from "./pricing.ts";
-import { authenticateRequest, currentSnapshot } from "./inference/auth.ts";
+import { routableModelEndpoints } from "./model-endpoints.ts";
+import { authenticateRequest, currentSnapshot, peerOf } from "./inference/auth.ts";
 import { readRequestBytesBounded, utf8FatalDecoder } from "./inference/body.ts";
 import { parseOpenRouterModelSuffix } from "./inference/routing-extensions.ts";
-import { peerOf } from "./public-inference.ts";
 import type { ProxyDependencies } from "./inference/types.ts";
 
 type PublicMetadataDeps = {
@@ -52,47 +50,6 @@ function decimalPerUnit(
   if (intAtoms > 0n) return formatAtomsToDecimal(intAtoms.toString());
   const decimal = Number(num) / Number(denom) / 1e18;
   return Number.isFinite(decimal) ? decimal.toFixed(18).replace(/\.?0+$/, "") : "0";
-}
-
-function routableRoutesForKey(
-  snap: ConfigSnapshot,
-  proxyDeps: ProxyDependencies,
-  model: ModelRecord,
-  key: { models: readonly string[]; operations: readonly string[] },
-  currency: string,
-) {
-  if (!model.enabled) return [];
-  if (key.models.length > 0 && !key.models.includes(model.name)) return [];
-  const routes = snap.routesByModel.get(model.name);
-  if (!routes || routes.length === 0) return [];
-  const out: Array<{
-    route: (typeof routes)[number];
-    channel: NonNullable<ReturnType<typeof snap.channels.get>>;
-    billingPrice: PriceVersionRecord;
-  }> = [];
-  for (const route of routes) {
-    if (!route.enabled) continue;
-    const channel = snap.channels.get(route.channel_id);
-    if (!channel || !channel.enabled) continue;
-    const account = snap.accounts.get(channel.account_id);
-    if (!account || account.state !== "ACTIVE") continue;
-    if (snap.revokedPlugins.size > 0 && proxyDeps.snapshot.pluginSignal(route, channel).aborted) {
-      continue;
-    }
-    const billingPrice = snap.prices.get(route.billing_price_id);
-    const costPrice = snap.prices.get(route.cost_version_id);
-    if (!billingPrice || !costPrice) continue;
-    const matchedOp = route.operations.find(
-      (op) =>
-        model.operations.includes(op) &&
-        (key.operations.length === 0 || key.operations.includes(op)) &&
-        canRouteMatchCurrency(snap, billingPrice.currency, currency, model.name, op),
-    );
-    if (!matchedOp) continue;
-    out.push({ route, channel, billingPrice });
-  }
-  out.sort((a, b) => b.route.priority - a.route.priority);
-  return out;
 }
 
 function buildPublicModelObject(model: ModelRecord, price: PriceVersionRecord) {
@@ -274,7 +231,10 @@ export function registerPublicMetadataRoutes(publicApp: Hono, deps: PublicMetada
       const { snap, key, billingAccount } = await authenticatePublicMetadata(c, proxyDeps);
       const data = [];
       for (const model of snap.models.values()) {
-        const routes = routableRoutesForKey(snap, proxyDeps, model, key, billingAccount.currency);
+        const routes = routableModelEndpoints(snap, proxyDeps.snapshot, model, {
+          key,
+          currency: billingAccount.currency,
+        });
         if (routes.length === 0) continue;
         data.push(buildPublicModelObject(model, routes[0]!.billingPrice));
       }
@@ -299,7 +259,10 @@ export function registerPublicMetadataRoutes(publicApp: Hono, deps: PublicMetada
       if (!model) {
         throw new GatewayError(404, "model_not_found", "Model not found");
       }
-      const routes = routableRoutesForKey(snap, proxyDeps, model, key, billingAccount.currency);
+      const routes = routableModelEndpoints(snap, proxyDeps.snapshot, model, {
+        key,
+        currency: billingAccount.currency,
+      });
       if (routes.length === 0) {
         throw new GatewayError(404, "model_not_found", "Model not available for this API key");
       }
@@ -405,7 +368,24 @@ export function registerPublicMetadataRoutes(publicApp: Hono, deps: PublicMetada
 
   publicApp.get("/v1/credits", async (c) => {
     try {
-      const { billingAccount } = await authenticatePublicMetadata(c, proxyDeps);
+      const { key, billingAccount } = await authenticatePublicMetadata(c, proxyDeps);
+      if (key.enterprise_member_id) {
+        const balance = await proxyDeps.ledger.getEnterpriseBalance(
+          billingAccount.id,
+          key.enterprise_member_id,
+        );
+        return c.json({
+          data: {
+            currency: billingAccount.currency,
+            total_credits_atoms: balance.member_available_atoms,
+            total_credits_decimal: formatAtomsToDecimal(balance.member_available_atoms),
+            reserved_atoms: balance.member_reserved_atoms,
+            reserved_decimal: formatAtomsToDecimal(balance.member_reserved_atoms),
+            spent_atoms: balance.member_spent_atoms,
+            spent_decimal: formatAtomsToDecimal(balance.member_spent_atoms),
+          },
+        });
+      }
       const wallet = await proxyDeps.ledger.getWallet(billingAccount.id, billingAccount.currency);
       const availableAtoms = wallet?.available_atoms ?? "0";
       const reservedAtoms = wallet?.reserved_atoms ?? "0";
@@ -466,13 +446,8 @@ export function registerPublicMetadataRoutes(publicApp: Hono, deps: PublicMetada
       if (!ownerAccountId || ownerAccountId !== billingAccount.id) {
         throw new GatewayError(404, "not_found", "Generation not found");
       }
-      const ownerMemberId = hold?.enterpriseMemberId ?? logEntry?.enterprise_member_id ?? null;
-      if (
-        key.role !== "ADMIN" &&
-        key.enterprise_member_id &&
-        ownerMemberId &&
-        ownerMemberId !== key.enterprise_member_id
-      ) {
+      const ownerMemberId = hold ? hold.enterpriseMemberId : logEntry?.enterprise_member_id;
+      if (key.enterprise_member_id && ownerMemberId !== key.enterprise_member_id) {
         throw new GatewayError(404, "not_found", "Generation not found");
       }
       const usage = (charge?.usage ?? {}) as Record<string, string | undefined>;

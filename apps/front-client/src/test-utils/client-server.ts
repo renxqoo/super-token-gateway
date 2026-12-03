@@ -68,6 +68,7 @@ export const http = createHttp({
 })
 
 export const testSession: ClientSession = {
+  loginId: 'client-login-1',
   accessToken: 'client-access-1',
   refreshToken: 'client-refresh-1',
   user: {

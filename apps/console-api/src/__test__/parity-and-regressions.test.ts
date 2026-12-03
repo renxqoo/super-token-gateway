@@ -156,7 +156,7 @@ describe("Console API regressions and parity", () => {
     await client.ext.testPlugin(id, {});
     await client.ext.probeChannel(id, { upstream_model: "deepseek-flash" });
     await client.ext.resetChannelCircuit(id, { reason: "recovered" });
-    await client.ext.setBillingAccountCustomerGroup(id, "vip");
+    await client.ext.setBillingAccountCustomerGroup(id, "vip", 2);
 
     expect(seen.get("GET /internal/v1/pricing-modifiers?layer=PRODUCT&enabled=true")).toBe(
       "Bearer tok-auditor",

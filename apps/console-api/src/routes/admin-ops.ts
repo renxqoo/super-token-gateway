@@ -370,7 +370,8 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
       body.rpm !== undefined ||
       body.tpm !== undefined ||
       body.concurrency !== undefined ||
-      body.enabled !== undefined;
+      body.enabled !== undefined ||
+      body.customer_group_id !== undefined;
     const [updated] = await deps.orm
       .update(billingAccounts)
       .set({
@@ -399,12 +400,6 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
       touchesGateway && updated!.gatewaySynced
         ? await deps.sync.admission.ensureBillingAccountSynced(billingAccountId)
         : updated!;
-    if (body.customer_group_id !== undefined && synced.gatewaySynced) {
-      await deps.gateway.ext.setBillingAccountCustomerGroup(
-        synced.gatewayBillingAccountId,
-        body.customer_group_id,
-      );
-    }
     await recordAuditLog(deps.orm, {
       actor,
       orgId: existing.orgId,

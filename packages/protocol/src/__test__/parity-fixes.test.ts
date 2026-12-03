@@ -36,6 +36,41 @@ test("encodeRequest preserves reasoning history on Chat when reasoningField is c
   });
 });
 
+test("property: Chat can preserve reasoning text but must report lost Anthropic signatures", () => {
+  for (const thinking of ["check", "中文", ""]) {
+    const req = decodeRequest(
+      {
+        model: "claude",
+        max_tokens: 128,
+        messages: [
+          { role: "user", content: "Question" },
+          {
+            role: "assistant",
+            content: [
+              { type: "thinking", thinking, signature: "c2lnbmF0dXJl" },
+              { type: "text", text: "Answer" },
+            ],
+          },
+        ],
+      },
+      "messages",
+    );
+    for (const reasoningField of ["reasoning_content", "reasoning"]) {
+      expect(() =>
+        encodeRequest(req, "chat", "upstream", { mode: "strict", reasoningField }),
+      ).toThrow("reasoning_history.signature");
+      const droppedFields: string[] = [];
+      const wire = encodeRequest(req, "chat", "upstream", {
+        mode: "compat",
+        reasoningField,
+        droppedFields,
+      });
+      expect((wire.messages as Record<string, unknown>[])[1]?.[reasoningField]).toBe(thinking);
+      expect(droppedFields).toEqual(["reasoning_history.signature"]);
+    }
+  }
+});
+
 test("compat mode degrades strict json_schema and json_object for Messages and Gemini while strict rejects", () => {
   const schemaReq = decodeRequest(
     {

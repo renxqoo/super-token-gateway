@@ -1,15 +1,13 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { authApi, marketplaceApi } from '@/api'
+import { marketplaceApi } from '@/api'
 import { Columns2, Play, Save, Square, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
-import { clientApiOrigin } from '@/api/client'
 import {
   type PlaygroundPreset,
   type PlaygroundProtocol,
 } from '@/api/marketplace'
 import { type JsonObject } from '@/api/shared'
-import { useAuthStore } from '@/stores/auth-store'
 import { describeError } from '@/lib/api-error'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -47,7 +45,6 @@ type RunResult = {
   routedModel?: string
   requestId?: string
   cost?: string
-  cache?: string
   error?: string
   running: boolean
 }
@@ -294,32 +291,6 @@ function extractDelta(
   return extractUnary('gemini', payload)
 }
 
-async function fetchClientPlayground(
-  accountId: string,
-  payload: Record<string, unknown>,
-  signal: AbortSignal
-): Promise<Response> {
-  const url = `${clientApiOrigin}/api/v1/billing-accounts/${encodeURIComponent(accountId)}/playground/invoke`
-  const send = () => {
-    const token = useAuthStore.getState().session?.accessToken
-    return fetch(url, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        ...(token ? { authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify(payload),
-      signal,
-    })
-  }
-  let resp = await send()
-  if (resp.status === 401) {
-    await authApi.me().catch(() => undefined)
-    resp = await send()
-  }
-  return resp
-}
-
 export function PlaygroundPage({ initialModel }: { initialModel?: string }) {
   const workspace = useWorkspace()
   const accountId = workspace.billingAccountId
@@ -371,6 +342,7 @@ export function PlaygroundPage({ initialModel }: { initialModel?: string }) {
     running: false,
   })
   const abortRef = useRef<AbortController | null>(null)
+  useEffect(() => () => abortRef.current?.abort(), [])
 
   const savePresetMutation = useMutation({
     mutationFn: (presets: PlaygroundPreset[]) =>
@@ -439,7 +411,7 @@ export function PlaygroundPage({ initialModel }: { initialModel?: string }) {
     }
 
     try {
-      const resp = await fetchClientPlayground(
+      const resp = await marketplaceApi.streamPlayground(
         accountId!,
         {
           protocol,
@@ -456,7 +428,6 @@ export function PlaygroundPage({ initialModel }: { initialModel?: string }) {
       const costDec = resp.headers.get('x-gateway-cost-decimal')
       const costCur = resp.headers.get('x-gateway-cost-currency')
       const cost = costDec ? `${costDec} ${costCur ?? ''}`.trim() : undefined
-      const cache = resp.headers.get('x-cache') ?? undefined
       if (!resp.ok) {
         const errText = await resp.text()
         setter({
@@ -479,7 +450,6 @@ export function PlaygroundPage({ initialModel }: { initialModel?: string }) {
           requestId,
           routedModel,
           cost,
-          cache,
           running: false,
         })
         return ''
@@ -525,7 +495,6 @@ export function PlaygroundPage({ initialModel }: { initialModel?: string }) {
                 requestId,
                 routedModel,
                 cost,
-                cache,
                 running: true,
               })
             }
@@ -542,7 +511,6 @@ export function PlaygroundPage({ initialModel }: { initialModel?: string }) {
         requestId,
         routedModel,
         cost,
-        cache,
         running: false,
       })
       return accText
@@ -914,9 +882,6 @@ export function PlaygroundPage({ initialModel }: { initialModel?: string }) {
                     )}
                     {result.cost && (
                       <Badge variant='outline'>费用 {result.cost}</Badge>
-                    )}
-                    {result.cache && (
-                      <Badge variant='outline'>缓存 {result.cache}</Badge>
                     )}
                     {result.requestId && (
                       <Badge variant='outline' className='font-mono'>

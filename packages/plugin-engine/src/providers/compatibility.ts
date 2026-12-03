@@ -1,4 +1,4 @@
-import { optionalObject } from "@gateway/contracts";
+import { GatewayError, optionalObject } from "@gateway/contracts";
 import type { Operation, Protocol } from "@gateway/kernel";
 
 const MINIMAX_VOICE_MAP: Record<string, string> = {
@@ -19,6 +19,18 @@ const MINIMAX_AUDIO_MIME: Record<string, string> = {
   flac: "audio/flac",
   pcm: "audio/pcm",
 };
+
+function minimaxSpeechFormat(value: unknown): string {
+  const format =
+    value === undefined ? "mp3" : typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (!Object.hasOwn(MINIMAX_AUDIO_MIME, format))
+    throw new GatewayError(
+      422,
+      "unsupported_capability",
+      "MiniMax does not support this speech response format",
+    );
+  return format;
+}
 
 const MINIMAX_SIZE_TO_RATIO: Record<string, string> = {
   "1280x720": "16:9",
@@ -120,16 +132,25 @@ export function adaptMinimaxMediaRequest(
   if (operation === "speech") {
     if (typeof payload.input === "string" && payload.text === undefined) {
       const rawVoice = typeof payload.voice === "string" ? payload.voice.trim() : "alloy";
-      const voiceId = MINIMAX_VOICE_MAP[rawVoice.toLowerCase()] ?? (rawVoice || "male-qn-qingse");
+      const voiceId = Object.hasOwn(MINIMAX_VOICE_MAP, rawVoice.toLowerCase())
+        ? MINIMAX_VOICE_MAP[rawVoice.toLowerCase()]
+        : rawVoice || "male-qn-qingse";
       const rawSpeed =
         typeof payload.speed === "number" && Number.isFinite(payload.speed)
           ? Math.min(2, Math.max(0.5, payload.speed))
           : 1;
-      const rawFormat =
-        typeof payload.response_format === "string"
-          ? payload.response_format.trim().toLowerCase()
-          : "mp3";
-      const format = rawFormat in MINIMAX_AUDIO_MIME ? rawFormat : "mp3";
+      const format = minimaxSpeechFormat(payload.response_format);
+      const audio = optionalObject(payload.audio_setting);
+      if (
+        (audio.format !== undefined && audio.format !== format) ||
+        (payload.output_format !== undefined && payload.output_format !== "hex")
+      ) {
+        throw new GatewayError(
+          422,
+          "unsupported_capability",
+          "MiniMax speech settings conflict with the requested audio format",
+        );
+      }
       payload.text = payload.input;
       if (!payload.voice_setting) {
         payload.voice_setting = {
@@ -139,17 +160,8 @@ export function adaptMinimaxMediaRequest(
           pitch: 0,
         };
       }
-      if (!payload.audio_setting) {
-        payload.audio_setting = {
-          sample_rate: 32000,
-          bitrate: 128000,
-          format,
-          channel: 1,
-        };
-      }
-      if (payload.output_format === undefined) {
-        payload.output_format = "hex";
-      }
+      payload.audio_setting = { sample_rate: 32000, bitrate: 128000, channel: 1, ...audio, format };
+      payload.output_format = "hex";
       delete payload.input;
       delete payload.voice;
       delete payload.response_format;
@@ -215,15 +227,19 @@ export function adaptMinimaxSpeechResponse(
   if (typeof clientBody.input !== "string" || clientBody.text !== undefined) return null;
   const data = optionalObject(responseJson.data);
   const hex = typeof data.audio === "string" ? data.audio.trim() : "";
-  if (!hex || hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) return null;
-  const bytes = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < bytes.length; i++) {
-    bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  const format = minimaxSpeechFormat(clientBody.response_format);
+  const reportedFormat = optionalObject(responseJson.extra_info).audio_format;
+  if (
+    !hex ||
+    hex.length % 2 !== 0 ||
+    !/^[0-9a-fA-F]+$/.test(hex) ||
+    (typeof reportedFormat === "string" && reportedFormat.toLowerCase() !== format)
+  ) {
+    throw new GatewayError(
+      502,
+      "invalid_upstream",
+      "MiniMax returned invalid or mismatched speech audio",
+    );
   }
-  const reqFormat =
-    typeof clientBody.response_format === "string"
-      ? clientBody.response_format.trim().toLowerCase()
-      : "mp3";
-  const contentType = MINIMAX_AUDIO_MIME[reqFormat] ?? "audio/mpeg";
-  return { bytes, contentType };
+  return { bytes: Buffer.from(hex, "hex"), contentType: MINIMAX_AUDIO_MIME[format]! };
 }

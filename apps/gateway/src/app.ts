@@ -379,38 +379,61 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
   };
 
   const publicApp = new Hono();
-  const corsOrigins = config.publicCorsOrigins;
-  if (corsOrigins && corsOrigins.length > 0) {
-    const allowAll = corsOrigins.includes("*");
-    const allowedSet = new Set(corsOrigins);
+  const corsOrigins = new Set(config.publicCorsOrigins);
+  const allowAllOrigins = corsOrigins.has("*");
+  const exposedHeaders =
+    "x-request-id, x-trace-id, traceparent, x-gateway-channel, x-gateway-routed-model, x-gateway-dropped-fields, x-gateway-cost-decimal, x-gateway-cost-currency, retry-after";
+  const allowedOrigin = (request: Request) => {
+    const origin = request.headers.get("origin");
+    if (!origin) return null;
+    return allowAllOrigins ? "*" : corsOrigins.has(origin) ? origin : null;
+  };
+  const withCors = (request: Request, response: Response) => {
+    if (request.method === "OPTIONS") return response;
+    const origin = allowedOrigin(request);
+    const vary = response.headers.get("vary");
+    const addVary =
+      !allowAllOrigins &&
+      !vary?.split(",").some((field) => {
+        const name = field.trim().toLowerCase();
+        return name === "origin" || name === "*";
+      });
+    if ((!origin || response.headers.get("access-control-allow-origin") === origin) && !addVary) {
+      return response;
+    }
+    const headers = new Headers(response.headers);
+    if (origin) {
+      headers.set("access-control-allow-origin", origin);
+      headers.set("access-control-expose-headers", exposedHeaders);
+    }
+    if (addVary) headers.append("vary", "Origin");
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  };
+  if (corsOrigins.size > 0) {
     publicApp.use("*", async (c, next) => {
-      const origin = c.req.header("origin");
-      const allowedOrigin = origin && (allowAll ? "*" : allowedSet.has(origin) ? origin : null);
       if (c.req.method === "OPTIONS") {
-        if (!allowedOrigin) return c.body(null, 403);
+        const origin = allowedOrigin(c.req.raw);
+        const vary = allowAllOrigins ? {} : { vary: "Origin" };
+        if (!origin) return new Response(null, { status: 403, headers: vary });
         return new Response(null, {
           status: 204,
           headers: {
-            "access-control-allow-origin": allowedOrigin,
+            "access-control-allow-origin": origin,
             "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
             "access-control-allow-headers":
-              "authorization, content-type, x-api-key, x-goog-api-key, anthropic-version, anthropic-beta, idempotency-key, x-session-id, x-affinity-key, http-referer, x-title, traceparent",
-            "access-control-expose-headers":
-              "x-request-id, x-trace-id, traceparent, x-gateway-channel, x-gateway-routed-model, x-gateway-dropped-fields, retry-after",
+              "authorization, content-type, x-api-key, x-goog-api-key, anthropic-version, anthropic-beta, idempotency-key, x-session-id, x-affinity-key, x-tags, x-litellm-tags, x-gateway-model, http-referer, x-title, traceparent",
+            "access-control-expose-headers": exposedHeaders,
             "access-control-max-age": "600",
-            ...(allowAll ? {} : { vary: "Origin" }),
+            ...vary,
           },
         });
       }
       await next();
-      if (allowedOrigin) {
-        c.header("access-control-allow-origin", allowedOrigin);
-        c.header(
-          "access-control-expose-headers",
-          "x-request-id, x-trace-id, traceparent, x-gateway-channel, x-gateway-routed-model, x-gateway-dropped-fields, retry-after",
-        );
-        if (!allowAll) c.header("vary", "Origin");
-      }
+      c.res = withCors(c.req.raw, c.res);
     });
   }
 
@@ -505,13 +528,23 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
 
   registerPublicMetadataRoutes(publicApp, { db, queries, proxyDeps });
 
-  const fetchPublic = registerPublicInferenceRoutes(
+  const fetchInference = registerPublicInferenceRoutes(
     publicApp,
     proxyDeps,
     asyncTaskDeps,
     ingress,
     requestLogs.record,
   );
+
+  const fetchPublic: typeof fetchInference =
+    corsOrigins.size === 0
+      ? fetchInference
+      : (request, env, socket) => {
+          const response = fetchInference(request, env, socket);
+          return response instanceof Promise
+            ? response.then((value) => withCors(request, value))
+            : withCors(request, response);
+        };
 
   const {
     app: internalApp,

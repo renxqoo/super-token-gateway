@@ -1,5 +1,7 @@
 import { useId, useMemo, useState } from 'react'
+import { hourlyUsageBuckets } from '@gateway/kernel'
 import { type UsageTimeseriesPoint } from '@/api/billing'
+import { formatDateTime } from '@/lib/datetime'
 import { cn } from '@/lib/utils'
 
 type ChartMetric = 'spend' | 'requests' | 'tokens'
@@ -124,18 +126,6 @@ function buildMonotonePath(
   return d
 }
 
-function pad2(n: number) {
-  return String(n).padStart(2, '0')
-}
-
-function formatLocalDay(dt: Date) {
-  return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`
-}
-
-function formatLocalHourKey(dt: Date) {
-  return `${formatLocalDay(dt)} ${pad2(dt.getHours())}:00`
-}
-
 function emptyPoint(bucket: string): UsageTimeseriesPoint {
   return {
     bucket,
@@ -156,56 +146,26 @@ function buildContinuousSeries(
   if (items.length === 0) return { points: [], singleLocalDay: false }
 
   if (granularity === 'hour') {
-    const byHour = new Map<string, UsageTimeseriesPoint>()
-    let minMs = Infinity
-    let maxMs = -Infinity
-    for (const item of items) {
-      const parsed = new Date(item.bucket)
-      if (Number.isNaN(parsed.getTime())) continue
-      parsed.setMinutes(0, 0, 0)
-      const ms = parsed.getTime()
-      if (ms < minMs) minMs = ms
-      if (ms > maxMs) maxMs = ms
-      const key = formatLocalHourKey(parsed)
-      const prev = byHour.get(key)
-      if (!prev) {
-        byHour.set(key, { ...item, bucket: key })
-      } else {
-        prev.request_count += item.request_count
-        prev.input_tokens += item.input_tokens
-        prev.output_tokens += item.output_tokens
-        prev.cached_input_tokens += item.cached_input_tokens
-        prev.reasoning_tokens += item.reasoning_tokens
-        prev.customer_decimal = String(
-          (Number(prev.customer_decimal) || 0) +
+    const { buckets, singleLocalDay } = hourlyUsageBuckets(items)
+    if (buckets.length === 0) return { points: items, singleLocalDay }
+    const points = buckets.map(({ bucket, entries }) => {
+      const first = entries[0]
+      if (!first) return emptyPoint(bucket)
+      const point = { ...first, bucket }
+      for (const item of entries.slice(1)) {
+        point.request_count += item.request_count
+        point.input_tokens += item.input_tokens
+        point.output_tokens += item.output_tokens
+        point.cached_input_tokens += item.cached_input_tokens
+        point.reasoning_tokens += item.reasoning_tokens
+        point.customer_decimal = String(
+          (Number(point.customer_decimal) || 0) +
             (Number(item.customer_decimal) || 0)
         )
       }
-    }
-    if (!Number.isFinite(minMs)) return { points: items, singleLocalDay: false }
-    const start = new Date(minMs)
-    start.setHours(0, 0, 0, 0)
-    const end = new Date(maxMs)
-    const sameDay = formatLocalDay(start) === formatLocalDay(end)
-    if (sameDay) {
-      end.setHours(23, 0, 0, 0)
-    }
-    const maxHours = 168
-    const spanHours = Math.min(
-      maxHours,
-      Math.max(1, Math.round((end.getTime() - start.getTime()) / 3_600_000))
-    )
-    const actualStartMs =
-      end.getTime() - spanHours * 3_600_000 < start.getTime()
-        ? start.getTime()
-        : end.getTime() - spanHours * 3_600_000
-    const points: UsageTimeseriesPoint[] = []
-    for (let i = 0; i <= spanHours; i++) {
-      const dt = new Date(actualStartMs + i * 3_600_000)
-      const key = formatLocalHourKey(dt)
-      points.push(byHour.get(key) ?? emptyPoint(key))
-    }
-    return { points, singleLocalDay: sameDay }
+      return point
+    })
+    return { points, singleLocalDay }
   }
 
   const byDay = new Map<string, UsageTimeseriesPoint>()
@@ -255,7 +215,8 @@ function shortLabel(
   singleLocalDay: boolean
 ) {
   if (granularity === 'day') return bucket.slice(5, 10)
-  return singleLocalDay ? bucket.slice(11, 16) : bucket.slice(5, 16)
+  const local = formatDateTime(bucket)
+  return singleLocalDay ? local.slice(11, 16) : local.slice(5, 16)
 }
 
 export function UsageChart({
@@ -374,7 +335,9 @@ export function UsageChart({
             }}
           >
             <div className='font-medium text-foreground'>
-              {hovered.point.bucket}
+              {granularity === 'hour'
+                ? formatDateTime(hovered.point.bucket, true)
+                : hovered.point.bucket}
             </div>
             <div className='mt-0.5 font-mono text-sm font-semibold text-chart-1'>
               {formatVal(hovered.value, metric, currency)}

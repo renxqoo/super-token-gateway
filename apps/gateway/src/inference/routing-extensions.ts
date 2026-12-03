@@ -1,23 +1,25 @@
-import { optionalObject } from "@gateway/contracts";
-import type { Operation } from "@gateway/kernel";
+import { GatewayError, optionalObject } from "@gateway/contracts";
+import { normalizedNumber, type Rational, type Operation } from "@gateway/kernel";
+import { copyExact, numberLiteral, stringifyExact } from "@gateway/protocol";
 import type {
   BillingAccountRoutingPreferences,
   ConfigSnapshot,
   PriceVersionRecord,
 } from "@gateway/ledger";
 import type { SmartRouter } from "@gateway/runtime";
-import { LruMap, type HydratedCandidate } from "../proxy-state.ts";
+import type { HydratedCandidate } from "../proxy-state.ts";
 
 export type ProviderRoutingPreferences = {
   order?: string[];
   only?: string[];
+  accountOnly?: string[];
   ignore?: string[];
   allowFallbacks?: boolean;
   sort?: "price" | "latency" | "throughput";
   zdr?: boolean;
   dataCollection?: "allow" | "deny";
   quantizations?: string[];
-  maxPrice?: { prompt?: number; completion?: number; request?: number };
+  maxPrice?: Partial<Record<"prompt" | "completion" | "request" | "image", Rational>>;
   preferredMinThroughput?: number;
   preferredMaxLatency?: number;
 };
@@ -40,23 +42,6 @@ const OPENROUTER_EXTENSION_KEYS = [
   "plugins",
 ] as const;
 
-const STICKY_TTL_MS = 5 * 60_000;
-
-export class StickyRouteCache {
-  private readonly entries = new LruMap<string, { channelId: string; expiresAt: number }>(10_000);
-
-  get(key: string, now = Date.now()): string | undefined {
-    const hit = this.entries.get(key);
-    if (!hit) return undefined;
-    if (hit.expiresAt <= now) return undefined;
-    return hit.channelId;
-  }
-
-  set(key: string, channelId: string, now = Date.now()): void {
-    this.entries.set(key, { channelId, expiresAt: now + STICKY_TTL_MS });
-  }
-}
-
 export function parseOpenRouterModelSuffix(
   rawModel: string,
   snap: ConfigSnapshot,
@@ -77,6 +62,30 @@ export function parseOpenRouterModelSuffix(
   return { modelName: rawModel };
 }
 
+export function preferencesForModel(
+  explicit: ProviderRoutingPreferences | undefined,
+  model: ParsedModelRouting,
+): ProviderRoutingPreferences | undefined {
+  return model.suffixSort && !explicit?.sort ? { ...explicit, sort: model.suffixSort } : explicit;
+}
+
+export function bodyForModel(
+  body: Record<string, unknown>,
+  operation: Operation,
+  model: ParsedModelRouting,
+): Record<string, unknown> {
+  const needsThinking =
+    model.enableThinking === true &&
+    operation === "chat" &&
+    body.reasoning_effort === undefined &&
+    body.thinking === undefined;
+  return copyExact(body, {
+    ...body,
+    ...(operation !== "files" && operation !== "batches" ? { model: model.modelName } : {}),
+    ...(needsThinking ? { reasoning_effort: "medium" } : {}),
+  });
+}
+
 function stringList(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const out = value
@@ -94,9 +103,31 @@ function finiteNonNeg(value: unknown): number | undefined {
   return undefined;
 }
 
+function parseMaximumPrice(raw: Record<string, unknown>, field: string): Rational | undefined {
+  const value = raw[field];
+  if (value === undefined) return undefined;
+  const source =
+    typeof value === "number"
+      ? (numberLiteral(raw, field) ?? String(value))
+      : typeof value === "string"
+        ? value.trim()
+        : "";
+  try {
+    const { digits, exponent, negative } = normalizedNumber(source);
+    if (!negative && Math.abs(exponent) <= 400) {
+      return {
+        numerator: exponent > 0 ? digits + "0".repeat(exponent) : digits,
+        denominator: exponent < 0 ? "1" + "0".repeat(-exponent) : "1",
+      };
+    }
+  } catch {
+    void 0;
+  }
+  throw new GatewayError(400, "invalid_request", `Invalid provider.max_price.${field}`);
+}
+
 export function parseProviderPreferences(
   clientBody: Record<string, unknown>,
-  suffixSort?: "price" | "latency" | "throughput",
 ): ProviderRoutingPreferences | undefined {
   const raw =
     clientBody.provider !== null &&
@@ -119,22 +150,18 @@ export function parseProviderPreferences(
     rawDataCollection === "allow" || rawDataCollection === "deny" ? rawDataCollection : undefined;
   const rawSort = raw && typeof raw.sort === "string" ? raw.sort.trim().toLowerCase() : undefined;
   const sort =
-    rawSort === "price" || rawSort === "latency" || rawSort === "throughput" ? rawSort : suffixSort;
-  const rawMaxPrice =
-    raw && raw.max_price && typeof raw.max_price === "object" && !Array.isArray(raw.max_price)
-      ? optionalObject(raw.max_price)
-      : undefined;
-  const maxPrompt = rawMaxPrice ? finiteNonNeg(rawMaxPrice.prompt) : undefined;
-  const maxCompletion = rawMaxPrice ? finiteNonNeg(rawMaxPrice.completion) : undefined;
-  const maxRequest = rawMaxPrice ? finiteNonNeg(rawMaxPrice.request) : undefined;
-  const maxPrice =
-    maxPrompt !== undefined || maxCompletion !== undefined || maxRequest !== undefined
-      ? {
-          ...(maxPrompt !== undefined ? { prompt: maxPrompt } : {}),
-          ...(maxCompletion !== undefined ? { completion: maxCompletion } : {}),
-          ...(maxRequest !== undefined ? { request: maxRequest } : {}),
-        }
-      : undefined;
+    rawSort === "price" || rawSort === "latency" || rawSort === "throughput" ? rawSort : undefined;
+  let maxPrice: ProviderRoutingPreferences["maxPrice"];
+  if (raw?.max_price !== undefined) {
+    if (!raw.max_price || typeof raw.max_price !== "object" || Array.isArray(raw.max_price)) {
+      throw new GatewayError(400, "invalid_request", "provider.max_price must be an object");
+    }
+    const rawMaxPrice = optionalObject(raw.max_price);
+    for (const field of ["prompt", "completion", "request", "image"] as const) {
+      const limit = parseMaximumPrice(rawMaxPrice, field);
+      if (limit) (maxPrice ??= {})[field] = limit;
+    }
+  }
   const preferredMinThroughput = raw ? finiteNonNeg(raw.preferred_min_throughput) : undefined;
   const preferredMaxLatency = raw ? finiteNonNeg(raw.preferred_max_latency) : undefined;
 
@@ -177,17 +204,17 @@ export function mergeAccountRoutingPreferences(
     accountPrefs.default_provider_sort && accountPrefs.default_provider_sort !== "default"
       ? accountPrefs.default_provider_sort
       : undefined;
-  const only =
-    requestPrefs?.only ??
-    (accountPrefs.allowed_providers?.length ? accountPrefs.allowed_providers : undefined);
+  const accountOnly = accountPrefs.allowed_providers?.length
+    ? accountPrefs.allowed_providers
+    : undefined;
   const mergedIgnore = [...(accountPrefs.ignored_providers ?? []), ...(requestPrefs?.ignore ?? [])];
   const ignore = mergedIgnore.length > 0 ? [...new Set(mergedIgnore)] : undefined;
-  const zdr = requestPrefs?.zdr ?? (accountPrefs.zdr_only ? true : undefined);
+  const zdr = accountPrefs.zdr_only || requestPrefs?.zdr;
   const sort = requestPrefs?.sort ?? accountSort;
-  if (!requestPrefs && !only && !ignore && !zdr && !sort) return undefined;
+  if (!requestPrefs && !accountOnly && !ignore && !zdr && !sort) return undefined;
   return {
     ...requestPrefs,
-    ...(only ? { only } : {}),
+    ...(accountOnly ? { accountOnly } : {}),
     ...(ignore ? { ignore } : {}),
     ...(zdr !== undefined ? { zdr } : {}),
     ...(sort ? { sort } : {}),
@@ -265,21 +292,13 @@ export function parseUsageIncludeFlag(clientBody: Record<string, unknown>): bool
   return usage.include === true;
 }
 
-export function parseCacheDirective(
-  clientBody: Record<string, unknown>,
-  headers: Headers,
-): { enabled: boolean; noCache: boolean; ttlMs: number } {
-  const cacheControl = (headers.get("cache-control") ?? "").toLowerCase();
-  const rawCache = optionalObject(clientBody.cache);
-  const noCache =
-    cacheControl.includes("no-cache") ||
-    cacheControl.includes("no-store") ||
-    rawCache["no-cache"] === true ||
-    rawCache.no_cache === true;
-  const enabled = !noCache && rawCache.enabled === true;
-  const ttlSec = finiteNonNeg(rawCache.ttl_seconds ?? rawCache.ttl);
-  const ttlMs = ttlSec !== undefined ? Math.min(3_600_000, Math.max(5_000, ttlSec * 1000)) : 60_000;
-  return { enabled, noCache, ttlMs };
+function startsUserTurn(raw: unknown): boolean {
+  const { role, content } = optionalObject(raw);
+  return (
+    role === "user" &&
+    (!Array.isArray(content) ||
+      !content.some((part) => optionalObject(part).type === "tool_result"))
+  );
 }
 
 export function applyMiddleOutTransform(
@@ -291,34 +310,29 @@ export function applyMiddleOutTransform(
   if (!transforms?.includes("middle-out")) return clientBody;
   if (operation !== "chat" && operation !== "messages") return clientBody;
   if (!Array.isArray(clientBody.messages) || clientBody.messages.length <= 4) return clientBody;
-  const serialized = JSON.stringify(clientBody.messages);
-  if (serialized.length <= maxTotalChars) return clientBody;
-  const msgs = clientBody.messages;
-  const prefix: unknown[] = [];
-  let start = 0;
-  while (start < msgs.length) {
-    const role = optionalObject(msgs[start]).role;
-    if (role === "system" || role === "developer") {
-      prefix.push(msgs[start]);
-      start++;
-    } else {
-      break;
-    }
+  const messages = clientBody.messages;
+  if (stringifyExact(messages).length <= maxTotalChars) return clientBody;
+
+  let firstUser = 0;
+  while (firstUser < messages.length) {
+    const role = optionalObject(messages[firstUser]).role;
+    if (role !== "system" && role !== "developer") break;
+    firstUser++;
   }
-  if (start < msgs.length) {
-    prefix.push(msgs[start]);
-    start++;
+  if (!startsUserTurn(messages[firstUser])) return clientBody;
+  const prefix = messages.slice(0, firstUser + 1);
+  let used = stringifyExact(prefix).length;
+  let suffixStart: number | undefined;
+  for (let i = messages.length - 1; i > firstUser; i--) {
+    used += stringifyExact(messages[i]).length + 1;
+    if (used > maxTotalChars && suffixStart !== undefined) break;
+    if (startsUserTurn(messages[i])) suffixStart = i;
   }
-  const suffix: unknown[] = [];
-  let used = JSON.stringify(prefix).length;
-  for (let i = msgs.length - 1; i >= start; i--) {
-    const len = JSON.stringify(msgs[i]).length;
-    if (used + len > maxTotalChars && suffix.length >= 2) break;
-    suffix.unshift(msgs[i]);
-    used += len;
-  }
-  if (prefix.length + suffix.length >= msgs.length) return clientBody;
-  return { ...clientBody, messages: [...prefix, ...suffix] };
+  if (suffixStart === undefined || suffixStart === prefix.length) return clientBody;
+  return copyExact(clientBody, {
+    ...clientBody,
+    messages: [...prefix, ...messages.slice(suffixStart)],
+  });
 }
 
 export function stripRoutingExtensionFields(
@@ -334,7 +348,7 @@ export function stripRoutingExtensionFields(
   if (!hasAny) return clientBody;
   const copy: Record<string, unknown> = { ...clientBody };
   for (const key of OPENROUTER_EXTENSION_KEYS) delete copy[key];
-  return copy;
+  return copyExact(clientBody, copy);
 }
 
 function matchesProviderToken(candidate: HydratedCandidate, token: string): boolean {
@@ -350,19 +364,6 @@ function matchesProviderToken(candidate: HydratedCandidate, token: string): bool
     candidate.channel.id.toLowerCase() === normalized ||
     policyTags.some((t) => t.toLowerCase() === normalized)
   );
-}
-
-function ratePerMillionDecimal(
-  price: PriceVersionRecord,
-  dim: "input_tokens" | "output_tokens" | "requests",
-): number {
-  const rate = price.rates[dim];
-  if (!rate) return 0;
-  const denom = Number(rate.denominator);
-  if (!(denom > 0)) return 0;
-  const atomsPerUnit = Number(rate.numerator) / denom;
-  const decimals = atomsPerUnit / 1e18;
-  return dim === "requests" ? decimals : decimals * 1_000_000;
 }
 
 function priceScore(price: PriceVersionRecord): number {
@@ -382,9 +383,13 @@ export function applyRoutingExtensions(
   router: SmartRouter,
 ): HydratedCandidate[] {
   let list = [...candidates];
-  if (prefs?.only?.length) {
-    const only = prefs.only;
-    list = list.filter((cand) => only.some((token) => matchesProviderToken(cand, token)));
+  for (const only of [
+    prefs?.accountOnly,
+    prefs?.only,
+    prefs?.allowFallbacks === false ? prefs.order : undefined,
+  ]) {
+    if (only?.length)
+      list = list.filter((cand) => only.some((token) => matchesProviderToken(cand, token)));
   }
   if (prefs?.ignore?.length) {
     const ignore = prefs.ignore;
@@ -407,30 +412,6 @@ export function applyRoutingExtensions(
       return typeof q === "string" && allowedQ.has(q.toLowerCase());
     });
   }
-  if (prefs?.maxPrice) {
-    const mp = prefs.maxPrice;
-    list = list.filter((cand) => {
-      if (
-        mp.prompt !== undefined &&
-        ratePerMillionDecimal(cand.billingPrice, "input_tokens") > mp.prompt
-      ) {
-        return false;
-      }
-      if (
-        mp.completion !== undefined &&
-        ratePerMillionDecimal(cand.billingPrice, "output_tokens") > mp.completion
-      ) {
-        return false;
-      }
-      if (
-        mp.request !== undefined &&
-        ratePerMillionDecimal(cand.billingPrice, "requests") > mp.request
-      ) {
-        return false;
-      }
-      return true;
-    });
-  }
   if (list.length <= 1) return list;
 
   const healthByChannel =
@@ -441,34 +422,36 @@ export function applyRoutingExtensions(
       ? new Map(router.snapshot().map((item) => [item.channel_id, item]))
       : undefined;
 
-  if (prefs?.preferredMaxLatency !== undefined && healthByChannel) {
-    const maxLatMs = prefs.preferredMaxLatency * 1000;
-    const fast = list.filter(
-      (c) => (healthByChannel.get(c.channel_id)?.ewma_latency_ms ?? 100) <= maxLatMs,
+  const penalty = (candidate: HydratedCandidate): number => {
+    const health = healthByChannel?.get(candidate.channel_id);
+    const latency = health?.ewma_latency_ms ?? 100;
+    const throughput = health?.ewma_tokens_per_sec ?? 0;
+    return (
+      Number(
+        prefs?.preferredMaxLatency !== undefined && latency > prefs.preferredMaxLatency * 1000,
+      ) +
+      Number(
+        prefs?.preferredMinThroughput !== undefined &&
+          throughput > 0 &&
+          throughput < prefs.preferredMinThroughput,
+      )
     );
-    if (fast.length > 0) list = fast;
-  }
-  if (prefs?.preferredMinThroughput !== undefined && healthByChannel) {
-    const minTps = prefs.preferredMinThroughput;
-    const highTps = list.filter((c) => {
-      const tps = healthByChannel.get(c.channel_id)?.ewma_tokens_per_sec ?? 0;
-      return tps === 0 || tps >= minTps;
-    });
-    if (highTps.length > 0) list = highTps;
-  }
-
+  };
+  const thresholdOrder = (a: HydratedCandidate, b: HydratedCandidate) => penalty(a) - penalty(b);
   if (prefs?.order?.length) {
     const order = prefs.order;
     const rank = (cand: HydratedCandidate) => {
       const idx = order.findIndex((token) => matchesProviderToken(cand, token));
       return idx === -1 ? order.length : idx;
     };
-    list.sort((a, b) => rank(a) - rank(b));
+    list.sort((a, b) => thresholdOrder(a, b) || rank(a) - rank(b));
     return list.map((cand, idx) => ({ ...cand, priority: 1_000_000 - idx }));
   }
 
   if (prefs?.sort === "price") {
-    list.sort((a, b) => priceScore(a.billingPrice) - priceScore(b.billingPrice));
+    list.sort(
+      (a, b) => thresholdOrder(a, b) || priceScore(a.billingPrice) - priceScore(b.billingPrice),
+    );
     return list.map((cand, idx) => ({ ...cand, priority: 1_000_000 - idx }));
   }
 
@@ -478,6 +461,8 @@ export function applyRoutingExtensions(
       const hb = healthByChannel.get(b.channel_id);
       const tpsA = ha?.ewma_tokens_per_sec ?? 0;
       const tpsB = hb?.ewma_tokens_per_sec ?? 0;
+      const order = thresholdOrder(a, b);
+      if (order !== 0) return order;
       if (tpsA !== tpsB && (tpsA > 0 || tpsB > 0)) return tpsB - tpsA;
       return (ha?.ewma_latency_ms ?? 100) - (hb?.ewma_latency_ms ?? 100);
     });
@@ -487,10 +472,22 @@ export function applyRoutingExtensions(
   if (prefs?.sort === "latency" && healthByChannel) {
     list.sort(
       (a, b) =>
+        thresholdOrder(a, b) ||
         (healthByChannel.get(a.channel_id)?.ewma_latency_ms ?? 100) -
-        (healthByChannel.get(b.channel_id)?.ewma_latency_ms ?? 100),
+          (healthByChannel.get(b.channel_id)?.ewma_latency_ms ?? 100),
     );
     return list.map((cand, idx) => ({ ...cand, priority: 1_000_000 - idx }));
+  }
+
+  if (prefs?.preferredMaxLatency !== undefined || prefs?.preferredMinThroughput !== undefined) {
+    const span =
+      Math.max(...list.map((candidate) => candidate.priority)) -
+      Math.min(...list.map((candidate) => candidate.priority)) +
+      1;
+    return list.map((candidate) => ({
+      ...candidate,
+      priority: candidate.priority - penalty(candidate) * span,
+    }));
   }
 
   if (stickyChannelId) {

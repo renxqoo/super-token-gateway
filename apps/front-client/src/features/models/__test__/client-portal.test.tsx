@@ -1,3 +1,4 @@
+import { authApi } from '@/api'
 import { clientServer, testSession } from '@/test-utils/client-server'
 import { renderApp } from '@/test-utils/render-app'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -73,6 +74,46 @@ beforeEach(() => {
 })
 
 describe('front-client portal flows', () => {
+  it.each([200, 401])(
+    'symptom: an HTTP %i response from the previous login is consumed after switching sessions',
+    async (status) => {
+      seedWorkspace()
+      let signalStarted = () => {}
+      let releaseResponse = () => {}
+      const started = new Promise<void>((resolve) => {
+        signalStarted = resolve
+      })
+      const released = new Promise<void>((resolve) => {
+        releaseResponse = resolve
+      })
+      clientServer.on('PATCH /auth/me', async ({ authorization }) => {
+        if (authorization === `Bearer ${testSession.accessToken}`) {
+          signalStarted()
+          await released
+          return status === 401
+            ? { status, body: { error: { code: 'unauthorized' } } }
+            : { body: { user: testSession.user } }
+        }
+        return { body: { user: testSession.user } }
+      })
+      const request = authApi.updateMe({ display_name: 'Previous login' }).then(
+        () => 'fulfilled',
+        () => 'rejected'
+      )
+      await started
+      useAuthStore.getState().setSession({
+        ...testSession,
+        loginId: 'another-login',
+        accessToken: 'next-access',
+        refreshToken: 'next-refresh',
+      })
+      releaseResponse()
+      expect(await request).toBe('rejected')
+      expect(clientServer.requestsTo('PATCH /auth/me')).toHaveLength(1)
+      expect(useAuthStore.getState().session?.accessToken).toBe('next-access')
+    }
+  )
+
   it('redirects unauthenticated visitors to /sign-in and signs in successfully', async () => {
     clientServer.on('POST /auth/login', () => ({
       body: {
@@ -320,6 +361,60 @@ describe('front-client portal flows', () => {
         `POST /billing-accounts/${acctId}/playground/invoke`
       )[0]?.body
     ).toMatchObject({ protocol: 'chat', stream: false })
+  })
+
+  it('symptom: a streaming Playground request retries with the next login after a late 401', async () => {
+    seedWorkspace()
+    let signalStarted = () => {}
+    let releaseResponse = () => {}
+    const started = new Promise<void>((resolve) => {
+      signalStarted = resolve
+    })
+    const released = new Promise<void>((resolve) => {
+      releaseResponse = resolve
+    })
+    const sent: (string | null)[] = []
+    const fetchOriginal = globalThis.fetch
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input, init) => {
+        if (
+          typeof input !== 'string' ||
+          !input.endsWith('/playground/invoke')
+        ) {
+          return fetchOriginal(input, init)
+        }
+        sent.push(new Headers(init?.headers).get('authorization'))
+        if (sent.length === 1) {
+          signalStarted()
+          await released
+          return Response.json(
+            { error: { code: 'unauthorized' } },
+            { status: 401 }
+          )
+        }
+        return new Response('data: [DONE]\n\n')
+      })
+    try {
+      const { screen } = await renderApp('/playground')
+      await userEvent.fill(screen.getByLabelText('模型'), 'gpt-test')
+      await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
+      await started
+      useAuthStore.getState().setSession({
+        ...testSession,
+        loginId: 'next-stream-login',
+        accessToken: 'next-stream-token',
+        refreshToken: 'next-stream-refresh',
+      })
+      releaseResponse()
+      await expect
+        .element(screen.getByRole('button', { name: '发送请求' }))
+        .toBeEnabled()
+      expect(sent).toEqual([`Bearer ${testSession.accessToken}`])
+    } finally {
+      releaseResponse()
+      fetchMock.mockRestore()
+    }
   })
 
   it('saves routing preferences and displays Gateway synced badge on /preferences', async () => {

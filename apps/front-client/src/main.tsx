@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider, createRouter } from '@tanstack/react-router'
 import { useAuthStore } from '@/stores/auth-store'
+import { useWorkspaceStore } from '@/stores/workspace-store'
 import { ThemeProvider } from './context/theme-provider'
 import { routeTree } from './routeTree.gen'
 import './styles/index.css'
@@ -30,8 +31,11 @@ declare module '@tanstack/react-router' {
 }
 
 useAuthStore.subscribe((state, previous) => {
-  if (previous.session && !state.session) {
+  if (previous.session && previous.session.loginId !== state.session?.loginId) {
     queryClient.clear()
+    useWorkspaceStore.getState().reset()
+  }
+  if (previous.session && !state.session) {
     const path = router.state.location.pathname
     if (
       path !== '/sign-in' &&

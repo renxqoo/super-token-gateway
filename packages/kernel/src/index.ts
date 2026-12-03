@@ -7,4 +7,5 @@ export * from "./cost.ts";
 export * from "./money.ts";
 export * from "./reservation.ts";
 export * from "./validation.ts";
+export { hourlyUsageBuckets } from "./usage-time-buckets.ts";
 export * from "./pricing/index.ts";

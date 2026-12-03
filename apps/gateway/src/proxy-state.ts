@@ -159,10 +159,6 @@ export class ProxyRuntimeState {
   private readonly stickyRoutes = new LruMap<string, { channelId: string; expiresAt: number }>(
     10_000,
   );
-  private readonly responseCache = new LruMap<
-    string,
-    { body: Uint8Array; contentType: string; headers: Record<string, string>; expiresAt: number }
-  >(512);
   private authCacheEpoch = -1;
   private authCachePepper = "";
   private quoteCacheEpoch = -1;
@@ -311,29 +307,12 @@ export class ProxyRuntimeState {
     this.stickyRoutes.set(key, { channelId, expiresAt: now + ttlMs });
   }
 
-  getCachedResponse(key: string, now = Date.now()) {
-    const hit = this.responseCache.get(key);
-    if (!hit || hit.expiresAt <= now) return undefined;
-    return hit;
-  }
-
-  setCachedResponse(
-    key: string,
-    entry: { body: Uint8Array; contentType: string; headers: Record<string, string> },
-    ttlMs = 60_000,
-    now = Date.now(),
-  ): void {
-    if (entry.body.byteLength > 512 * 1024) return;
-    this.responseCache.set(key, { ...entry, expiresAt: now + ttlMs });
-  }
-
   close(): void {
     this.deadlines.close();
     this.adaptiveRouting.close();
     this.verifiedKeyCache.clear();
     this.quoteCache.clear();
     this.stickyRoutes.clear();
-    this.responseCache.clear();
     this.localBillingAccountInFlight.clear();
   }
 }

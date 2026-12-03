@@ -10,24 +10,18 @@ import type {
   InferenceFastHandoff,
   ProxyDependencies,
 } from "./inference/types.ts";
-import { copyExact } from "@gateway/protocol";
-import { resolveOutputBound } from "./request-metering.ts";
-import { resolveInferenceRoutingPolicy } from "./inference/routing-policy.ts";
-import {
-  extractStickyAffinityKey,
-  mergeAccountRoutingPreferences,
-  parseOpenRouterModelSuffix,
-} from "./inference/routing-extensions.ts";
 import { errorJson } from "./inference/http.ts";
 import { createInferenceTelemetry } from "./inference/telemetry.ts";
 import { createInferenceResources } from "./inference/resources.ts";
 import { createInferenceAccounting } from "./inference/accounting.ts";
-import { admitInferenceRequest } from "./inference/request.ts";
+import { admitInferenceRequest, fallbackRequests } from "./inference/request.ts";
 import { routeInference } from "./inference/route-attempts.ts";
+import { findReplayResponse, identifyRequest } from "./inference/request-identity.ts";
 
 const FALLBACK_RETRYABLE_CODES = new Set([
   "no_route",
   "fx_rate_unavailable",
+  "price_limit_exceeded",
   "upstream_error",
   "upstream_failed",
   "invalid_upstream",
@@ -39,6 +33,8 @@ const FALLBACK_RETRYABLE_CODES = new Set([
   "provider_failed",
   "conversion_loss",
   "unsupported_capability",
+  "unmetered_tool",
+  "billing_ceiling",
 ]);
 
 function isFallbackEligibleError(error: unknown): boolean {
@@ -80,102 +76,35 @@ export async function handleInferenceRequest(
       peerAddress,
       handoff,
     );
-    if (request.cacheKey) {
-      const hit = state.getCachedResponse(request.cacheKey);
-      if (hit) {
-        telemetry.emitAccessLog(200, null);
-        const headers = new Headers(hit.headers);
-        headers.set("x-request-id", requestId);
-        headers.set("x-trace-id", trace.traceId);
-        headers.set("traceparent", trace.traceparent);
-        headers.set("x-cache", "HIT");
-        headers.set("content-type", hit.contentType);
-        return new Response(hit.body as BodyInit, { status: 200, headers });
-      }
+    const idempotencyKey = c.req.raw.headers.get("idempotency-key")?.trim();
+    const identity = idempotencyKey ? await identifyRequest(request, idempotencyKey) : null;
+    if (identity) {
+      const prior = await findReplayResponse(request, telemetry, identity);
+      if (prior) return prior;
     }
-    const primaryAccounting = createInferenceAccounting(request, telemetry);
-    try {
-      const response = await routeInference(request, resources, telemetry, primaryAccounting);
-      if (request.routedFromFallback || request.cacheKey) {
+    let lastError: unknown;
+    for (const candidate of fallbackRequests(request)) {
+      if (lastError !== undefined && resources.interrupted()) throw lastError;
+      telemetry.setModel(candidate.model.name);
+      const accounting = createInferenceAccounting(candidate, telemetry);
+      try {
+        const response = await routeInference(
+          candidate,
+          resources,
+          telemetry,
+          accounting,
+          identity,
+        );
+        if (!candidate.routedFromFallback) return response;
         const headers = new Headers(response.headers);
-        if (request.routedFromFallback) headers.set("x-gateway-routed-model", request.model.name);
-        if (request.cacheKey && !headers.has("x-cache")) headers.set("x-cache", "MISS");
+        headers.set("x-gateway-routed-model", candidate.model.name);
         return new Response(response.body, { status: response.status, headers });
+      } catch (error) {
+        if (accounting.hasAcquiredHold || !isFallbackEligibleError(error)) throw error;
+        lastError = error;
       }
-      return response;
-    } catch (primaryError) {
-      const fallbacks = request.fallbackModels;
-      if (!fallbacks?.length || !isFallbackEligibleError(primaryError)) {
-        throw primaryError;
-      }
-      let lastError: unknown = primaryError;
-      for (const rawFallback of fallbacks) {
-        if (resources.interrupted()) throw lastError;
-        const parsed = parseOpenRouterModelSuffix(rawFallback, request.snap);
-        const fallbackModel = request.snap.models.get(parsed.modelName);
-        if (
-          !fallbackModel ||
-          !fallbackModel.enabled ||
-          !fallbackModel.operations.includes(operation) ||
-          (request.key.models.length > 0 && !request.key.models.includes(fallbackModel.name))
-        ) {
-          continue;
-        }
-        const fallbackRequestId = fastUuid();
-        const fallbackClientBody = copyExact(request.clientBody, {
-          ...request.clientBody,
-          model: fallbackModel.name,
-        });
-        const fallbackRouting = resolveInferenceRoutingPolicy(fallbackModel, operation);
-        const fallbackOutputBound = resolveOutputBound(
-          fallbackClientBody,
-          operation,
-          fallbackModel.max_output_tokens,
-        );
-        const fallbackStickyKey = extractStickyAffinityKey(
-          request.billingAccount.id,
-          fallbackModel.name,
-          fallbackClientBody,
-          c.req.raw.headers,
-        );
-        const fallbackBasePrefs = parsed.suffixSort
-          ? { ...request.explicitProviderPrefs, sort: parsed.suffixSort }
-          : request.explicitProviderPrefs;
-        const fallbackProviderPrefs = mergeAccountRoutingPreferences(
-          fallbackBasePrefs,
-          request.billingAccount.routing_preferences,
-        );
-        const fallbackRequest = {
-          ...request,
-          requestId: fallbackRequestId,
-          skipIdempotency: true,
-          model: fallbackModel,
-          clientBody: fallbackClientBody,
-          routing: fallbackRouting,
-          outputBound: fallbackOutputBound,
-          providerPrefs: fallbackProviderPrefs,
-          ...(fallbackStickyKey ? { stickyKey: fallbackStickyKey } : { stickyKey: undefined }),
-        };
-        telemetry.setModel(fallbackModel.name);
-        telemetry.setBillingRequestId(fallbackRequestId);
-        const fallbackAccounting = createInferenceAccounting(fallbackRequest, telemetry);
-        try {
-          const response = await routeInference(
-            fallbackRequest,
-            resources,
-            telemetry,
-            fallbackAccounting,
-          );
-          const headers = new Headers(response.headers);
-          headers.set("x-gateway-routed-model", fallbackModel.name);
-          return new Response(response.body, { status: response.status, headers });
-        } catch (err) {
-          lastError = err;
-          if (!isFallbackEligibleError(err)) throw err;
-        }
-      }
-      throw lastError;
     }
+    throw lastError;
   } catch (error) {
     const status = error instanceof GatewayError ? error.status : 500;
     const code = error instanceof GatewayError ? error.code : "internal_error";

@@ -14,7 +14,8 @@ export async function identifyRequest(
 ): Promise<RequestIdentity> {
   const memberId = request.key.enterprise_member_id;
   const scoped = memberId ? `\u001fenterprise:${memberId}:${await sha256(key)}` : key;
-  return { key: scoped, fingerprint: `v1:${await fingerprintInference(request)}` };
+  const version = request.identityBody ? "v2" : "v1";
+  return { key: scoped, fingerprint: `${version}:${await fingerprintInference(request)}` };
 }
 
 export async function findReplayResponse(
@@ -61,7 +62,7 @@ export function replayResponse(
 }
 
 async function fingerprintInference(request: InferenceRequest): Promise<string> {
-  const { multipartEntries, operation, billingAccount, model, clientBody } = request;
+  const { multipartEntries, operation, billingAccount, model, clientBody, identityBody } = request;
   const body = multipartEntries
     ? await Promise.all(
         multipartEntries.map(async ([field, value]) => [
@@ -77,10 +78,11 @@ async function fingerprintInference(request: InferenceRequest): Promise<string> 
               },
         ]),
       )
-    : clientBody;
+    : (identityBody ?? clientBody);
+  const requestedModel = request.identityModel === undefined ? model.name : request.identityModel;
   return sha256(
     canonical(
-      { billing_account_id: billingAccount.id, operation, model: model.name, body },
+      { billing_account_id: billingAccount.id, operation, model: requestedModel, body },
       (parent, key) => {
         const literal = numberLiteral(parent, key);
         if (!literal) return undefined;

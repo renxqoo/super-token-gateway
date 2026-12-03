@@ -328,7 +328,6 @@ export function AdminPlaygroundPage() {
     requestId?: string
     routedModel?: string
     cost?: string
-    cache?: string
   }>({})
   const [error, setError] = useState<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -423,7 +422,6 @@ export function AdminPlaygroundPage() {
         routedModel:
           response.headers.get('x-gateway-routed-model') ?? undefined,
         cost: costDec ? `${costDec} ${costCur ?? ''}`.trim() : undefined,
-        cache: response.headers.get('x-cache') ?? undefined,
       })
       if (!response.ok) {
         const text = await response.text()
@@ -627,7 +625,6 @@ export function AdminPlaygroundPage() {
                 <Badge variant='outline'>路由模型 {meta.routedModel}</Badge>
               )}
               {meta.cost && <Badge variant='outline'>费用 {meta.cost}</Badge>}
-              {meta.cache && <Badge variant='outline'>缓存 {meta.cache}</Badge>}
               {meta.requestId && (
                 <Badge variant='outline' className='font-mono'>
                   {meta.requestId.slice(0, 12)}

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { create } from 'zustand'
+import { createUuid } from '@/lib/uuid'
 
 const storageKey = 'stg-client-session'
 
@@ -11,6 +12,7 @@ const userSchema = z.object({
 })
 
 const sessionSchema = z.object({
+  loginId: z.string().min(1).default(createUuid),
   accessToken: z.string().min(1),
   refreshToken: z.string().min(1),
   user: userSchema,

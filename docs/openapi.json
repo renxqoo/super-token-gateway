@@ -4679,6 +4679,62 @@
         }
       }
     },
+    "/internal/v1/models/{name}/endpoints": {
+      "get": {
+        "x-stg-listener": "internal",
+        "x-stg-role": "auditor",
+        "security": [
+          {
+            "internalBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "Gateway error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message"],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/internal/v1/prices/{priceId}": {
       "get": {
         "x-stg-listener": "internal",
@@ -12070,6 +12126,11 @@
                     },
                     "additionalProperties": {}
                   },
+                  "probe_sample": {
+                    "type": "boolean",
+                    "const": true,
+                    "description": "Generate a probe request instead of supplying client_body"
+                  },
                   "channel_adapter_config": {
                     "type": "object",
                     "properties": {
@@ -14301,8 +14362,16 @@
                     "additionalProperties": false
                   }
                 },
-                "required": ["provider", "base_url", "upstream_model", "client_body"],
-                "additionalProperties": false
+                "required": ["provider", "base_url", "upstream_model"],
+                "additionalProperties": false,
+                "oneOf": [
+                  {
+                    "required": ["client_body"]
+                  },
+                  {
+                    "required": ["probe_sample"]
+                  }
+                ]
               }
             }
           }
@@ -16622,6 +16691,11 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "source_revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
                   }
                 },
                 "required": ["customer_group_id"],

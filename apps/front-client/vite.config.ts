@@ -44,7 +44,9 @@ export default defineConfig({
     unstubEnvs: true,
     browser: {
       enabled: true,
-      provider: playwright(),
+      provider: playwright({
+        contextOptions: { timezoneId: 'America/New_York' },
+      }),
       instances: [{ browser: 'chromium' }],
     },
   },

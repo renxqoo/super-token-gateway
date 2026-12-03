@@ -172,7 +172,9 @@ export function ClientShell() {
   }, [])
 
   async function handleSignOut() {
+    const loginId = useAuthStore.getState().session?.loginId
     await authApi.logout().catch(() => undefined)
+    if (useAuthStore.getState().session?.loginId !== loginId) return
     clearSession()
     resetWorkspace()
     void navigate({ to: '/sign-in' })

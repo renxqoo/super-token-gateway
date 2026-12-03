@@ -15,6 +15,8 @@
 
 确定未执行的尝试可释放其供应商预扣。结果不明时保留旧尝试，只有路由允许且满足额外限制时才切换。备选重新执行自己的输入策略和报价，账本以原请求 ID 转换供应商尝试，并在需要时补足客户预扣。已收到输出的流沿同一尝试结束。路由器与发布扩展见 [ADR 0010](docs/decisions/0010-provider-plugin-architecture.md) 和 [ADR 0012](docs/decisions/0012-plugin-revisions-and-provider-verification.md)。
 
+OpenRouter 风格的 `models` 备选在取得首笔账本预扣前换模型，沿用请求 ID、幂等身份和首包时间预算。取得预扣后，供应商切换继续限于该模型。账户允许的渠道和请求允许的渠道同时生效，两侧屏蔽规则合并，账户要求零数据留存时所有候选都须满足。性能偏好排列备选优先级。价格上限按账单币种比较实际费率，提示和完成按每百万 token，单次请求和图片按单位。
+
 非流式响应在受限缓冲内验证并提取用量。对话 SSE 与媒体 SSE 使用各自的终态识别、背压和计量路径。成功 JSON 和 SSE 成功终态等待 PostgreSQL 结算确认。事件认领和确认属于结算后的 Outbox 投递。断流、取消、超时和停机触发资源清理，按可信用量、估算规则或 `UNKNOWN` 收口。详见 [资金链路](funds-and-billing.md#请求链路)。
 
 ## 协议与请求策略
@@ -35,7 +37,7 @@ Provider 计划在出站编码前解析目标协议和型号能力，并按当�
 
 协议转换覆盖 Chat、Responses、Messages 和 Gemini 已支持的文本、图像、工具、采样和结构化输出字段。严格模式拒绝不可表达的语义，兼容模式按字段策略标记省略。原生请求继续服从上游字段和计量规则。Messages 格式可用于 Bedrock 适配，Vertex 使用 Gemini 适配。当前可用协议和公开路径见 [API 契约](api-contracts.md)。
 
-跨协议请求无法保留非空推理历史时，严格模式返回 `422/conversion_loss`，兼容模式报告 `reasoning_history`。目标为 Messages 时可保留带签名的思考块。跨协议解码 Gemini 工具结果时必须提供对象形态的 `functionResponse.response`。Responses 非流式转换要求上游提供 `output` 数组。转成 Chat 时，URL 引用随正文保留并按合并后的正文调整字符位置。目标协议无法表达的引用返回 `502/conversion_loss`。正文被审核改写时移除原引用位置。
+跨协议请求无法保留非空推理历史时，严格模式返回 `422/conversion_loss`，兼容模式报告 `reasoning_history`。目标为 Messages 时可保留带签名的思考块。配置了 Chat 推理文本字段的目标可以收下文本，签名丢失会在 strict 下返回 `422/conversion_loss`，在 compat 下以 `reasoning_history.signature` 报告。跨协议解码 Gemini 工具结果时必须提供对象形态的 `functionResponse.response`。Responses 非流式转换要求上游提供 `output` 数组。转成 Chat 时，URL 引用随正文保留并按合并后的正文调整字符位置。目标协议无法表达的引用返回 `502/conversion_loss`。正文被审核改写时移除原引用位置。
 
 Responses 工具参数的完整快照只补充未收到的后缀，已收到的增量只计量一次。Gemini 省略值为零的候选 token 数时，使用同次响应已收到的输入和思考计数以及终态总量核对零值。总量与思考计数可分别出现在终止帧和用量尾帧。
 

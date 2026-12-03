@@ -1,10 +1,10 @@
 import { expect } from "bun:test";
 import { adminAccess, h, registerFinanceFixture } from "./console-finance-fixture.ts";
 
-export function registerEnterpriseFixture() {
+export function registerEnterpriseFixture({ reconcileIntervalMs = 50 } = {}) {
   registerFinanceFixture({
     dbMaxConnections: 2,
-    reconcileIntervalMs: 50,
+    reconcileIntervalMs,
     mail: {
       url: "https://mail.test.invalid/send",
       portalUrl: "https://console.test.invalid",

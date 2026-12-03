@@ -36,6 +36,8 @@ import {
   verifier,
 } from "@gateway/runtime";
 import { probeChannelConnectivity } from "./channel-probe.ts";
+import { currentSnapshot } from "./inference/auth.ts";
+import { routableModelEndpoints } from "./model-endpoints.ts";
 import { authenticateInternal, type InternalRole } from "./internal-auth.ts";
 import { registerInternalFinanceRoutes } from "./internal-finance-routes.ts";
 import { registerInternalEnterpriseRoutes } from "./internal-enterprise-routes.ts";
@@ -545,6 +547,39 @@ export function createInternalApi(deps: InternalApiDeps) {
     });
     await onConfigUpdated(rec.config_epoch);
     return c.json(rec);
+  });
+
+  route("GET", "/internal/v1/models/:name/endpoints", "auditor", (c) => {
+    const snap = currentSnapshot(deps.snapshot);
+    const name = c.req.param("name");
+    const model = name ? snap.models.get(name) : undefined;
+    const routes = model ? routableModelEndpoints(snap, deps.snapshot, model) : [];
+    const health = new Map(deps.router.snapshot().map((item) => [item.channel_id, item]));
+    return c.json({
+      endpoints: routes.map(({ route, channel, billingPrice }) => {
+        const policy = channel.routing_policy;
+        const status = health.get(channel.id);
+        return {
+          id: route.id,
+          channel_id: channel.id,
+          channel_name: channel.name,
+          provider: channel.kind,
+          upstream_model: route.upstream_model,
+          operations: route.operations,
+          priority: route.priority,
+          weight: route.weight,
+          zdr: policy.zdr === true,
+          data_collection:
+            typeof policy.data_collection === "string" ? policy.data_collection : "allow",
+          quantization: typeof policy.quantization === "string" ? policy.quantization : null,
+          tags: Array.isArray(policy.tags) ? policy.tags : [],
+          status: status?.state ?? "CLOSED",
+          ewma_latency_ms: status?.ewma_latency_ms ?? null,
+          ewma_tokens_per_sec: status?.ewma_tokens_per_sec ?? null,
+          pricing: { currency: billingPrice.currency, rates: billingPrice.rates },
+        };
+      }),
+    });
   });
 
   route("GET", "/internal/v1/prices/:priceId", "auditor", async (c) => {

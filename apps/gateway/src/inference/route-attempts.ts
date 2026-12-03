@@ -24,27 +24,26 @@ import {
   routeAttemptTimeoutMs,
   type AttemptOutcome,
 } from "./failover-policy.ts";
-import { findReplayResponse, identifyRequest, replayResponse } from "./request-identity.ts";
+import { findReplayResponse, replayResponse, type RequestIdentity } from "./request-identity.ts";
 
 export async function routeInference(
   request: InferenceRequest,
   resources: InferenceResources,
   telemetry: InferenceTelemetry,
   accounting: InferenceAccounting,
+  idempotency: RequestIdentity | null,
 ): Promise<Response> {
   const { c, deps, operation, firstByteDeadlineMs, routing } = request;
   const { failover } = routing;
-  const key = request.skipIdempotency
-    ? undefined
-    : c.req.raw.headers.get("idempotency-key")?.trim();
-  const idempotency = key ? await identifyRequest(request, key) : null;
-  if (idempotency) {
-    const prior = await findReplayResponse(request, telemetry, idempotency);
-    if (prior) return prior;
-  }
   const routes = selectInferenceRoutes(request);
   telemetry.adaptiveFeedback = routes.adaptive?.feedback;
-  const { selected, releaseProbeFor, releaseUnusedProbes, releaseAllPendingProbes } = routes;
+  const {
+    selected,
+    singleProviderAttempt,
+    releaseProbeFor,
+    releaseUnusedProbes,
+    releaseAllPendingProbes,
+  } = routes;
   const reservation = createDispatchReservation(request, resources, telemetry);
   const { reserveDispatch, releaseDispatch, preDispatchGatewayError } = reservation;
   const preparation = createUpstreamPreparation(request);
@@ -216,11 +215,13 @@ export async function routeInference(
 
     const activeIndex = firstReservation.index;
     let activeAttemptId = firstReservation.attemptId;
-    const maxAttempts = attemptLimit(
-      failover,
-      selected[activeIndex]!.route.route.retry_policy,
-      selected.length - activeIndex,
-    );
+    const maxAttempts = singleProviderAttempt
+      ? 1
+      : attemptLimit(
+          failover,
+          selected[activeIndex]!.route.route.retry_policy,
+          selected.length - activeIndex,
+        );
     let attemptsMade = 0;
     let lastError: GatewayError | undefined;
     let pendingSwitchFrom: { attemptId: string; outcome: AttemptOutcome } | null = null;

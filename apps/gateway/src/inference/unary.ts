@@ -55,7 +55,6 @@ export async function handleUnaryResponse(
     request: {
       c,
       deps,
-      state,
       snap,
       operation,
       requestId,
@@ -64,8 +63,6 @@ export async function handleUnaryResponse(
       model,
       clientBody,
       includeUsageCost,
-      cacheKey,
-      cacheTtlMs,
     },
     resources,
     telemetry,
@@ -360,6 +357,10 @@ export async function handleUnaryResponse(
       }
     }
 
+    const speechAudio =
+      operation === "speech" && prepared.mergedOverrides.media_dialect === "minimax"
+        ? adaptMinimaxSpeechResponse(clientBody, clientJson)
+        : null;
     const imageEntries =
       operation === "images" || operation === "image_edits"
         ? Array.isArray(clientJson.data)
@@ -574,31 +575,14 @@ export async function handleUnaryResponse(
       );
     }
     telemetry.emitAccessLog(200, null);
-    if (operation === "speech" && prepared.mergedOverrides.media_dialect === "minimax") {
-      const adaptedSpeech = adaptMinimaxSpeechResponse(clientBody, clientJson);
-      if (adaptedSpeech) {
-        headers["content-type"] = adaptedSpeech.contentType;
-        return new Response(adaptedSpeech.bytes as BodyInit, { status: 200, headers });
-      }
+    if (speechAudio) {
+      headers["content-type"] = speechAudio.contentType;
+      return new Response(speechAudio.bytes as BodyInit, { status: 200, headers });
     }
     if (respBytes[0] === 0xef && respBytes[1] === 0xbb && respBytes[2] === 0xbf) {
       respBytes = respBytes.subarray(3);
     }
-    const finalPayload = responseModified
-      ? new TextEncoder().encode(stringifyExact(clientJson))
-      : respBytes;
-    if (cacheKey) {
-      state.setCachedResponse(
-        cacheKey,
-        {
-          body: finalPayload,
-          contentType: headers["content-type"] ?? "application/json",
-          headers,
-        },
-        cacheTtlMs,
-      );
-    }
-    return new Response(finalPayload as BodyInit, {
+    return new Response(responseModified ? stringifyExact(clientJson) : (respBytes as BodyInit), {
       status: 200,
       headers,
     });

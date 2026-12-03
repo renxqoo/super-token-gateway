@@ -116,7 +116,9 @@ export function selectInferenceRoutes(request: InferenceRequest) {
     operation,
     adaptive?.ordering,
   );
-  if (request.providerPrefs?.allowFallbacks === false && selected.length > 1) {
+  const singleProviderAttempt =
+    request.providerPrefs?.allowFallbacks === false && !request.providerPrefs.order?.length;
+  if (singleProviderAttempt && !request.providerPrefs?.maxPrice && selected.length > 1) {
     for (let i = 1; i < selected.length; i++) {
       const dropped = selected[i]!;
       if (dropped.probe) deps.router.releaseProbe(dropped.route.channel_id, dropped.probe);
@@ -185,6 +187,7 @@ export function selectInferenceRoutes(request: InferenceRequest) {
   };
   return {
     selected,
+    singleProviderAttempt,
     adaptive,
     releaseAllPendingProbes,
     releaseProbeFor,

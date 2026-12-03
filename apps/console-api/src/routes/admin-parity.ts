@@ -553,12 +553,7 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
           base_url: ch.baseUrl,
           operation: opts.operation ?? "chat",
           upstream_model: probeModel,
-          stream: false,
-          client_body: {
-            model: probeModel,
-            messages: [{ role: "user", content: "ping" }],
-            max_tokens: 16,
-          },
+          probe_sample: true,
           ...(adapterCfg ? { channel_adapter_config: adapterCfg } : {}),
         })
         .catch((err) => ({
@@ -636,6 +631,7 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
       apiKey: input.api_key,
       body: input.body,
       stream: input.stream,
+      signal: c.req.raw.signal,
     });
   });
 
