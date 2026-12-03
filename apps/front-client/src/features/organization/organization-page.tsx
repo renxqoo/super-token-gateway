@@ -82,7 +82,10 @@ export function OrganizationPage() {
   const accountId = workspace.billingAccountId
   const queryClient = useQueryClient()
   const isAdmin = ['OWNER', 'ADMIN'].includes(workspace.org?.role ?? '')
-  const isFinance = ['OWNER', 'ADMIN', 'FINANCE'].includes(
+  const canReadAudit = ['OWNER', 'ADMIN', 'FINANCE'].includes(
+    workspace.org?.role ?? ''
+  )
+  const canManageAllocations = ['OWNER', 'FINANCE'].includes(
     workspace.org?.role ?? ''
   )
   const isEnterprise = workspace.org?.kind === 'ENTERPRISE'
@@ -139,12 +142,20 @@ export function OrganizationPage() {
     queryFn: () =>
       enterpriseApi.getAllocationOperation(accountId!, pendingOpId!),
     enabled: Boolean(accountId && pendingOpId),
-    refetchInterval: 3000,
+    refetchInterval: (q) => {
+      const st = (q.state.data as { status?: string } | undefined)?.status
+      if (st === 'APPLIED' || st === 'FAILED' || st === 'REJECTED') {
+        void queryClient.invalidateQueries({ queryKey: ['client-allocations'] })
+        void queryClient.invalidateQueries({ queryKey: ['client-wallet'] })
+        return false
+      }
+      return 3000
+    },
   })
   const auditQuery = useQuery({
     queryKey: ['client-org-audit', orgId],
     queryFn: () => orgsApi.listAuditLogs(orgId!, { limit: 50, offset: 0 }),
-    enabled: Boolean(orgId && isFinance),
+    enabled: Boolean(orgId && canReadAudit),
   })
 
   const roleMutation = useMutation({
@@ -162,7 +173,8 @@ export function OrganizationPage() {
       orgsApi.resendInvitation(orgId!, invitationId),
     onSuccess: ({ data }) => {
       toast.success('邀请已重发')
-      if (data.invitation_token) setInviteSecret(data.invitation_token)
+      const tok = data.invitation_token ?? data.token
+      if (tok) setInviteSecret(tok)
       void queryClient.invalidateQueries({ queryKey: ['client-org-invites'] })
     },
     onError: (err) => toast.error(describeError(err).message),
@@ -223,6 +235,14 @@ export function OrganizationPage() {
                   }),
               },
               {
+                label: '设为 VIEWER',
+                onSelect: () =>
+                  roleMutation.mutate({
+                    memberId: original.member_id,
+                    role: 'VIEWER',
+                  }),
+              },
+              {
                 label: '移除成员',
                 destructive: true,
                 onSelect: () => setRemovingMember(original),
@@ -249,37 +269,58 @@ export function OrganizationPage() {
     },
     {
       id: 'actions',
-      cell: ({ row: { original } }) => (
-        <RowActions
-          actions={[
-            {
-              label: '重发邀请',
-              onSelect: () => resendMutation.mutate(original.id),
-            },
-            {
-              label: '撤销邀请',
-              destructive: true,
-              onSelect: () => setRevokingInvite(original),
-            },
-          ]}
-        />
-      ),
+      cell: ({ row: { original } }) =>
+        original.status === 'PENDING' || original.status === 'EXPIRED' ? (
+          <RowActions
+            actions={[
+              {
+                label: '重发邀请',
+                onSelect: () => resendMutation.mutate(original.id),
+              },
+              ...(original.status === 'PENDING'
+                ? [
+                    {
+                      label: '撤销邀请',
+                      destructive: true,
+                      onSelect: () => setRevokingInvite(original),
+                    },
+                  ]
+                : []),
+            ]}
+          />
+        ) : null,
     },
   ]
+
+  const memberNameMap = new Map(
+    (membersQuery.data?.items ?? []).map((m) => [
+      m.member_id,
+      `${m.display_name} (${m.email})`,
+    ])
+  )
+  const allocCurrency =
+    allocsQuery.data?.currency ?? workspace.billingAccount?.currency
 
   const allocCols: ColumnDef<MemberAllocation>[] = [
     {
       accessorKey: 'member_id',
-      header: '成员 ID',
-      cell: ({ row }) => <CopyableText value={row.original.member_id} />,
+      header: '成员',
+      cell: ({ row }) => {
+        const label = memberNameMap.get(row.original.member_id)
+        return label ? (
+          <span>{label}</span>
+        ) : (
+          <CopyableText value={row.original.member_id} />
+        )
+      },
     },
     {
-      accessorKey: 'granted_atoms',
+      id: 'amount_atoms',
       header: '发放额度',
       cell: ({ row }) => (
         <Amount
-          atoms={row.original.granted_atoms}
-          currency={row.original.currency}
+          atoms={row.original.amount_atoms ?? row.original.granted_atoms ?? '0'}
+          currency={row.original.currency ?? allocCurrency}
         />
       ),
     },
@@ -289,7 +330,7 @@ export function OrganizationPage() {
       cell: ({ row }) => (
         <Amount
           atoms={row.original.available_atoms}
-          currency={row.original.currency}
+          currency={row.original.currency ?? allocCurrency}
         />
       ),
     },
@@ -299,8 +340,17 @@ export function OrganizationPage() {
       cell: ({ row }) => (
         <Amount
           atoms={row.original.spent_atoms}
-          currency={row.original.currency}
+          currency={row.original.currency ?? allocCurrency}
         />
+      ),
+    },
+    {
+      id: 'status',
+      header: '状态',
+      cell: ({ row }) => (
+        <Badge variant='outline'>
+          {row.original.status ?? row.original.state ?? 'ACTIVE'}
+        </Badge>
       ),
     },
     {
@@ -310,8 +360,13 @@ export function OrganizationPage() {
     },
     {
       id: 'actions',
-      cell: ({ row: { original } }) =>
-        isFinance ? (
+      cell: ({ row: { original } }) => {
+        const st = original.status ?? original.state ?? 'ACTIVE'
+        const canRevoke =
+          canManageAllocations &&
+          st === 'ACTIVE' &&
+          original.available_atoms !== '0'
+        return canRevoke ? (
           <Button
             size='sm'
             variant='outline'
@@ -319,7 +374,8 @@ export function OrganizationPage() {
           >
             收回额度
           </Button>
-        ) : null,
+        ) : null
+      },
     },
   ]
 
@@ -473,7 +529,9 @@ export function OrganizationPage() {
             <TabsTrigger value='allocations'>成员额度分配</TabsTrigger>
           )}
           <TabsTrigger value='applications'>企业开通申请</TabsTrigger>
-          {isFinance && <TabsTrigger value='audit'>组织审计日志</TabsTrigger>}
+          {canReadAudit && (
+            <TabsTrigger value='audit'>组织审计日志</TabsTrigger>
+          )}
         </TabsList>
 
         <TabsContent value='members' className='space-y-4'>
@@ -520,7 +578,7 @@ export function OrganizationPage() {
             <SectionCard
               title='企业成员额度分配'
               actions={
-                isFinance ? (
+                canManageAllocations ? (
                   <Button size='sm' onClick={() => setGranting(true)}>
                     <Plus /> 分配额度
                   </Button>
@@ -587,7 +645,7 @@ export function OrganizationPage() {
           )}
         </TabsContent>
 
-        {isFinance && (
+        {canReadAudit && (
           <TabsContent value='audit'>
             <SectionCard title='组织审计日志'>
               <QueryContent query={auditQuery}>
@@ -616,7 +674,8 @@ export function OrganizationPage() {
           refresh={['client-org-invites']}
           onSubmit={(values) => orgsApi.createInvitation(orgId, values)}
           onDone={({ data }) => {
-            if (data.invitation_token) setInviteSecret(data.invitation_token)
+            const tok = data.invitation_token ?? data.token
+            if (tok) setInviteSecret(tok)
           }}
           onClose={() => setInviting(false)}
         >

@@ -18,7 +18,7 @@ import {
   unique,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { AdaptiveRoutingSetting, Pricing } from "@gateway/kernel";
+import type { AdaptiveRoutingSetting, Pricing, PricingSpec } from "@gateway/kernel";
 
 export type OrgKind = "PERSONAL" | "ENTERPRISE";
 export type OrgRole = "OWNER" | "ADMIN" | "FINANCE" | "DEVELOPER" | "VIEWER";
@@ -135,6 +135,7 @@ export const billingAccounts = pgTable("billing_accounts", {
     scale: 0,
   }),
   developerMaxActiveKeys: integer("developer_max_active_keys"),
+  customerGroupId: text("customer_group_id"),
   enabled: boolean("enabled").notNull().default(true),
   enterpriseManaged: boolean("enterprise_managed").notNull().default(false),
   gatewaySynced: boolean("gateway_synced").notNull().default(false),
@@ -167,6 +168,9 @@ export const apiKeyRecords = pgTable("api_key_records", {
   allowedCidrs: text("allowed_cidrs").array().notNull().default([]),
   models: text("models").array().notNull().default([]),
   operations: text("operations").array().notNull().default([]),
+  rpm: integer("rpm"),
+  tpm: bigint("tpm", { mode: "number" }),
+  tags: text("tags").array().notNull().default([]),
   spendLimitAtoms: numeric("spend_limit_atoms", { precision: 38, scale: 0 }),
   spendLimitWindow: text("spend_limit_window")
     .$type<SpendLimitWindow>()
@@ -238,6 +242,7 @@ export const pricingTemplates = pgTable("pricing_templates", {
     .default("PROVIDER_USAGE"),
   rates: jsonb("rates").$type<Pricing["rates"]>().notNull(),
   ceilings: jsonb("ceilings").$type<Record<string, string>>().notNull().default({}),
+  pricingSpec: jsonb("pricing_spec").$type<PricingSpec | null>(),
   currentPriceVersionId: uuid("current_price_version_id"),
   pendingPriceVersionId: uuid("pending_price_version_id"),
   pendingPriceRevision: integer("pending_price_revision"),
@@ -260,6 +265,7 @@ export const priceVersionSnapshots = pgTable("price_version_snapshots", {
     .default("PROVIDER_USAGE"),
   rates: jsonb("rates").$type<Pricing["rates"]>().notNull(),
   ceilings: jsonb("ceilings").$type<Record<string, string>>().notNull().default({}),
+  pricingSpec: jsonb("pricing_spec").$type<PricingSpec | null>(),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
 });
 

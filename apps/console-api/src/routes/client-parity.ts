@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
 import {
@@ -13,11 +13,17 @@ import {
   alertDeliveries,
   alertRules,
   billingAccountPreferences,
+  billingAccounts,
+  channels,
   consoleAuditLogs,
+  modelCatalog,
   orgBillingProfiles,
+  priceVersionSnapshots,
+  routes,
   sessions,
   users,
 } from "../db/schema.ts";
+import { forwardPlaygroundRequest, PLAYGROUND_PROTOCOLS } from "../playground-proxy.ts";
 import {
   nonNegativeAtomsSchema,
   parseJsonBody,
@@ -59,64 +65,32 @@ const billingProfileSchema = z
 
 const clientPlaygroundSchema = z
   .object({
-    protocol: z.enum(["chat", "responses", "messages", "gemini"]).default("chat"),
+    protocol: z.enum(PLAYGROUND_PROTOCOLS).default("chat"),
     model: z.string().trim().min(1).max(150),
     api_key: z.string().trim().min(1).max(256).optional(),
+    stream: z.boolean().optional(),
     body: z.record(z.string(), z.unknown()),
   })
   .strict();
 
+const PLAYGROUND_KEY_CACHE_MAX = 256;
 const playgroundKeyCache = new Map<string, { key: string; expiresAt: number }>();
+
+function cachePlaygroundKey(cacheKey: string, key: string, expiresAt: number): void {
+  const now = Date.now();
+  for (const [k, entry] of playgroundKeyCache) {
+    if (entry.expiresAt <= now) playgroundKeyCache.delete(k);
+  }
+  if (playgroundKeyCache.size >= PLAYGROUND_KEY_CACHE_MAX) {
+    const oldest = playgroundKeyCache.keys().next().value;
+    if (oldest !== undefined) playgroundKeyCache.delete(oldest);
+  }
+  playgroundKeyCache.set(cacheKey, { key, expiresAt });
+}
 
 function csvCell(value: unknown): string {
   const s = value === null || value === undefined ? "" : String(value);
   return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
-}
-
-function playgroundTarget(
-  gatewayBaseUrl: string,
-  protocol: "chat" | "responses" | "messages" | "gemini",
-  model: string,
-  stream: boolean,
-): { url: string; headers: (apiKey: string) => Record<string, string> } {
-  const base = gatewayBaseUrl.replace(/\/+$/, "");
-  if (protocol === "responses") {
-    return {
-      url: `${base}/v1/responses`,
-      headers: (apiKey) => ({
-        authorization: `Bearer ${apiKey}`,
-        "content-type": "application/json",
-      }),
-    };
-  }
-  if (protocol === "messages") {
-    return {
-      url: `${base}/v1/messages`,
-      headers: (apiKey) => ({
-        "x-api-key": apiKey,
-        "anthropic-version": "2023-06-01",
-        "content-type": "application/json",
-      }),
-    };
-  }
-  if (protocol === "gemini") {
-    const action = stream ? "streamGenerateContent" : "generateContent";
-    const qs = stream ? "?alt=sse" : "";
-    return {
-      url: `${base}/v1beta/models/${encodeURIComponent(model)}:${action}${qs}`,
-      headers: (apiKey) => ({
-        "x-goog-api-key": apiKey,
-        "content-type": "application/json",
-      }),
-    };
-  }
-  return {
-    url: `${base}/v1/chat/completions`,
-    headers: (apiKey) => ({
-      authorization: `Bearer ${apiKey}`,
-      "content-type": "application/json",
-    }),
-  };
 }
 
 export function createClientParityRoutes(deps: ConsoleDeps) {
@@ -146,6 +120,113 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
       mail_enabled: Boolean(deps.config.mail),
     }),
   );
+
+  app.get("/models/:name/endpoints", async (c) => {
+    let modelName: string;
+    try {
+      modelName = decodeURIComponent(c.req.param("name"));
+    } catch {
+      throw new GatewayError(400, "validation_error", "Malformed model name encoding");
+    }
+    const [m] = await deps.orm
+      .select()
+      .from(modelCatalog)
+      .where(
+        and(
+          eq(modelCatalog.name, modelName),
+          eq(modelCatalog.enabled, true),
+          eq(modelCatalog.isPublic, true),
+          gt(modelCatalog.syncedRevision, 0),
+          isNull(modelCatalog.pendingReleaseId),
+        ),
+      )
+      .limit(1);
+    if (!m) throw new GatewayError(404, "not_found", "Model not found");
+    const routeRows = await deps.orm
+      .select({
+        routeId: routes.id,
+        channelId: channels.id,
+        channelName: channels.name,
+        provider: channels.kind,
+        upstreamModel: routes.upstreamModel,
+        operations: routes.operations,
+        priority: routes.priority,
+        weight: routes.weight,
+        billingPriceId: routes.billingPriceId,
+        routingPolicy: channels.routingPolicy,
+      })
+      .from(routes)
+      .innerJoin(channels, eq(channels.id, routes.channelId))
+      .where(
+        and(
+          eq(routes.modelName, modelName),
+          eq(routes.enabled, true),
+          eq(channels.enabled, true),
+          isNull(routes.pendingReleaseId),
+        ),
+      )
+      .orderBy(asc(routes.priority), desc(routes.weight));
+
+    const priceIds = [...new Set(routeRows.map((r) => r.billingPriceId))];
+    const [snaps, healthResp] = await Promise.all([
+      priceIds.length > 0
+        ? deps.orm
+            .select({
+              id: priceVersionSnapshots.id,
+              currency: priceVersionSnapshots.currency,
+              rates: priceVersionSnapshots.rates,
+            })
+            .from(priceVersionSnapshots)
+            .where(inArray(priceVersionSnapshots.id, priceIds))
+        : Promise.resolve([]),
+      deps.gateway.getChannelHealth().catch(() => ({ channels: [] })),
+    ]);
+    const priceMap = new Map(snaps.map((s) => [s.id, s]));
+    const healthMap = new Map(
+      (healthResp.channels as Array<Record<string, unknown>>).map((h) => [
+        String(h.channel_id ?? ""),
+        h,
+      ]),
+    );
+
+    const endpoints = routeRows.map((row) => {
+      const policy = (row.routingPolicy ?? {}) as Record<string, unknown>;
+      const health = healthMap.get(row.channelId);
+      const price = priceMap.get(row.billingPriceId);
+      return {
+        id: row.routeId,
+        channel_id: row.channelId,
+        channel_name: row.channelName,
+        provider: row.provider,
+        upstream_model: row.upstreamModel,
+        operations: row.operations,
+        priority: row.priority,
+        weight: row.weight,
+        zdr: policy.zdr === true,
+        data_collection:
+          typeof policy.data_collection === "string" ? policy.data_collection : "allow",
+        quantization: typeof policy.quantization === "string" ? policy.quantization : null,
+        tags: Array.isArray(policy.tags) ? policy.tags : [],
+        status: typeof health?.state === "string" ? health.state : "CLOSED",
+        ewma_latency_ms:
+          typeof health?.ewma_latency_ms === "number" ? health.ewma_latency_ms : null,
+        ewma_tokens_per_sec:
+          typeof health?.ewma_tokens_per_sec === "number" ? health.ewma_tokens_per_sec : null,
+        pricing: {
+          currency: price?.currency ?? m.currency,
+          rates: price?.rates ?? m.listRates,
+        },
+      };
+    });
+
+    return c.json({
+      model: m.name,
+      display_name: m.displayName,
+      context_length: m.contextLength,
+      max_output_tokens: m.maxOutputTokens,
+      endpoints,
+    });
+  });
 
   app.patch("/auth/me", auth, async (c) => {
     const user = c.get("user");
@@ -215,15 +296,18 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
     if (!billingAccount.gatewaySynced) {
       return c.json({ items: [], next_cursor: null });
     }
+    const full = canReadEnterpriseFinance(role);
     const page = (await deps.gateway.listRequestLogs({
       limit: c.req.query("limit") ?? "50",
+      billing_account_id: billingAccount.gatewayBillingAccountId,
+      enterprise_member_id: enterpriseMemberId && !full ? enterpriseMemberId : undefined,
       request_id: c.req.query("request_id"),
       model: c.req.query("model"),
       outcome: c.req.query("outcome"),
+      tag: c.req.query("tag"),
       before_started_at: c.req.query("before_started_at"),
       before_request_id: c.req.query("before_request_id"),
     })) as { items?: Record<string, unknown>[]; next_cursor?: unknown };
-    const full = canReadEnterpriseFinance(role);
     const items = (page.items ?? [])
       .filter((item) => {
         if (item.billing_account_id !== billingAccount.gatewayBillingAccountId) return false;
@@ -235,15 +319,20 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
       .map((item) => ({
         request_id: item.request_id,
         billing_request_id: item.billing_request_id ?? null,
+        response_id: item.response_id ?? null,
         billing_account_id: billingAccountId,
         api_key_id: item.api_key_id ?? null,
         model: item.model ?? null,
         operation: item.operation ?? null,
+        channel: item.channel ?? null,
         started_at: item.started_at ?? null,
         duration_ms: item.duration_ms ?? null,
         status: item.status ?? null,
         error_code: item.error_code ?? null,
         error_message: item.error_message ?? null,
+        app_referer: item.app_referer ?? null,
+        app_title: item.app_title ?? null,
+        tags: Array.isArray(item.tags) ? item.tags : [],
       }));
     return c.json({ items, next_cursor: page.next_cursor ?? null });
   });
@@ -366,7 +455,11 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
   app.get("/billing-accounts/:billingAccountId/preferences", auth, async (c) => {
     const user = c.get("user");
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-    await requireBillingAccountAccess(deps.orm, user.id, billingAccountId);
+    const { billingAccount } = await requireBillingAccountAccess(
+      deps.orm,
+      user.id,
+      billingAccountId,
+    );
     const [row] = await deps.orm
       .select()
       .from(billingAccountPreferences)
@@ -380,6 +473,7 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
       fallback_models: row?.fallbackModels ?? [],
       zdr_only: row?.zdrOnly ?? false,
       playground_presets: row?.playgroundPresets ?? [],
+      gateway_synced: billingAccount.gatewaySynced && billingAccount.syncStatus === "SYNCED",
       updated_at: row?.updatedAt?.toISOString() ?? null,
     });
   });
@@ -409,21 +503,46 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
       playgroundPresets: body.playground_presets ?? existing?.playgroundPresets ?? [],
       updatedAt: new Date(),
     };
-    await deps.orm
-      .insert(billingAccountPreferences)
-      .values(values)
-      .onConflictDoUpdate({
-        target: billingAccountPreferences.billingAccountId,
-        set: {
-          defaultProviderSort: values.defaultProviderSort,
-          allowedProviders: values.allowedProviders,
-          ignoredProviders: values.ignoredProviders,
-          fallbackModels: values.fallbackModels,
-          zdrOnly: values.zdrOnly,
-          playgroundPresets: values.playgroundPresets,
-          updatedAt: values.updatedAt,
-        },
-      });
+    const touchesRouting =
+      body.default_provider_sort !== undefined ||
+      body.allowed_providers !== undefined ||
+      body.ignored_providers !== undefined ||
+      body.fallback_models !== undefined ||
+      body.zdr_only !== undefined;
+
+    await deps.orm.transaction(async (tx) => {
+      await tx
+        .insert(billingAccountPreferences)
+        .values(values)
+        .onConflictDoUpdate({
+          target: billingAccountPreferences.billingAccountId,
+          set: {
+            defaultProviderSort: values.defaultProviderSort,
+            allowedProviders: values.allowedProviders,
+            ignoredProviders: values.ignoredProviders,
+            fallbackModels: values.fallbackModels,
+            zdrOnly: values.zdrOnly,
+            playgroundPresets: values.playgroundPresets,
+            updatedAt: values.updatedAt,
+          },
+        });
+      if (touchesRouting) {
+        await tx
+          .update(billingAccounts)
+          .set({
+            desiredRevision: sql`${billingAccounts.desiredRevision} + 1`,
+            syncStatus: "PENDING",
+            updatedAt: sql`now()`,
+          })
+          .where(eq(billingAccounts.id, billingAccountId));
+      }
+    });
+
+    const finalAccount =
+      touchesRouting && billingAccount.gatewaySynced
+        ? await deps.sync.admission.ensureBillingAccountSynced(billingAccountId)
+        : billingAccount;
+
     await recordAuditLog(deps.orm, {
       actor: user,
       orgId: billingAccount.orgId,
@@ -439,6 +558,7 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
       fallback_models: values.fallbackModels,
       zdr_only: values.zdrOnly,
       playground_presets: values.playgroundPresets,
+      gateway_synced: finalAccount.gatewaySynced && finalAccount.syncStatus === "SYNCED",
       updated_at: values.updatedAt.toISOString(),
     });
   });
@@ -516,17 +636,25 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
       user.id,
       billingAccountId,
     );
-    const kind = c.req.query("type") === "transactions" ? "transactions" : "charges";
-    if (kind === "transactions") {
+    const { limit, offset } = parseLimitOffset(c, 200, 1000);
+    const exportType = c.req.query("type") === "transactions" ? "transactions" : "charges";
+    if (exportType === "transactions") {
       if (enterpriseMemberId && !canReadEnterpriseFinance(role)) {
         throw new GatewayError(403, "forbidden", "Requires enterprise financial permission");
+      }
+      const rawKind = c.req.query("kind");
+      if (rawKind && !["CREDIT", "REFUND", "ADJUST"].includes(rawKind)) {
+        throw new GatewayError(400, "validation_error", "kind must be CREDIT, REFUND, or ADJUST");
       }
       const raw = billingAccount.gatewaySynced
         ? ((await deps.gateway.listFundingOperations({
             side: "CUSTOMER",
             billing_account_id: billingAccount.gatewayBillingAccountId,
-            limit: "200",
-            offset: "0",
+            kind: rawKind,
+            from: c.req.query("from"),
+            to: c.req.query("to"),
+            limit: String(limit),
+            offset: String(offset),
           })) as { items?: Record<string, unknown>[] })
         : { items: [] };
       const lines = ["id,kind,currency,amount_decimal,external_ref,reason,created_at"];
@@ -556,8 +684,11 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
       ? ((await deps.gateway.listCharges({
           billing_account_id: billingAccount.gatewayBillingAccountId,
           member_id: canReadEnterpriseFinance(role) ? undefined : (enterpriseMemberId ?? undefined),
-          limit: "200",
-          offset: "0",
+          outcome: c.req.query("outcome"),
+          from: c.req.query("from"),
+          to: c.req.query("to"),
+          limit: String(limit),
+          offset: String(offset),
         })) as { items?: Record<string, unknown>[] })
       : { items: [] };
     const lines = ["id,request_id,model,operation,outcome,currency,customer_decimal,created_at"];
@@ -588,22 +719,26 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
   app.post("/billing-accounts/:billingAccountId/playground/invoke", auth, async (c) => {
     const user = c.get("user");
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-    const { enterpriseMemberId } = await requireBillingAccountAccess(
+    const { billingAccount, role, enterpriseMemberId } = await requireBillingAccountAccess(
       deps.orm,
       user.id,
       billingAccountId,
+      ["OWNER", "ADMIN", "DEVELOPER"],
     );
     const input = await parseJsonBody(c, clientPlaygroundSchema);
     let apiKey = input.api_key;
     if (!apiKey) {
-      const cacheKey = `${billingAccountId}:${enterpriseMemberId ?? user.id}`;
+      const spendCap =
+        role === "DEVELOPER" ? (billingAccount.developerKeySpendLimitAtoms ?? null) : null;
+      const cacheKey = `${billingAccountId}:${enterpriseMemberId ?? user.id}:${spendCap ?? "none"}`;
       const cached = playgroundKeyCache.get(cacheKey);
       if (cached && cached.expiresAt > Date.now() + 60_000) {
         apiKey = cached.key;
       } else {
         const synced = await deps.sync.admission.ensureBillingAccountSynced(billingAccountId);
         const keyId = crypto.randomUUID();
-        const expiresAt = new Date(Date.now() + 30 * 60_000).toISOString();
+        const expiresAtMs = Date.now() + 30 * 60_000;
+        const expiresAt = new Date(expiresAtMs).toISOString();
         const created = await deps.gateway.upsertApiKey({
           id: keyId,
           billing_account_id: synced.gatewayBillingAccountId,
@@ -612,10 +747,11 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
           role: "INVOKER",
           allowed_cidrs: [],
           models: [],
-          operations: ["chat", "responses", "messages", "gemini"],
+          operations: [...PLAYGROUND_PROTOCOLS],
+          tags: ["playground"],
           enabled: true,
           expires_at: expiresAt,
-          spend_limit_atoms: null,
+          spend_limit_atoms: spendCap,
           spend_limit_window: "LIFETIME",
         });
         if (!created.key) {
@@ -626,34 +762,29 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
           );
         }
         apiKey = created.key;
-        playgroundKeyCache.set(cacheKey, { key: apiKey, expiresAt: Date.now() + 30 * 60_000 });
+        cachePlaygroundKey(cacheKey, apiKey, expiresAtMs);
+        await recordAuditLog(deps.orm, {
+          actor: user,
+          orgId: billingAccount.orgId,
+          action: "playground.session_key_mint",
+          targetType: "api_key",
+          targetId: keyId,
+          metadata: {
+            billing_account_id: billingAccountId,
+            spend_limit_atoms: spendCap,
+            expires_at: expiresAt,
+          },
+        });
       }
     }
-    const stream = input.body.stream === true;
-    const target = playgroundTarget(
-      deps.config.gatewayPublicUrl,
-      input.protocol,
-      input.model,
-      stream,
-    );
-    const started = performance.now();
-    const payload =
-      input.protocol === "gemini" ? input.body : { ...input.body, model: input.model };
-    const resp = await fetch(target.url, {
-      method: "POST",
-      headers: target.headers(apiKey),
-      body: JSON.stringify(payload),
+    return forwardPlaygroundRequest({
+      gatewayPublicUrl: deps.config.gatewayPublicUrl,
+      protocol: input.protocol,
+      model: input.model,
+      apiKey,
+      body: input.body,
+      stream: input.stream,
     });
-    const contentType = resp.headers.get("content-type") ?? "application/json";
-    const headers = new Headers({
-      "content-type": contentType,
-      "x-playground-latency-ms": String(Math.round(performance.now() - started)),
-    });
-    const reqId = resp.headers.get("x-request-id");
-    if (reqId) headers.set("x-request-id", reqId);
-    const routedModel = resp.headers.get("x-gateway-routed-model");
-    if (routedModel) headers.set("x-gateway-routed-model", routedModel);
-    return new Response(resp.body, { status: resp.status, headers });
   });
 
   return app;

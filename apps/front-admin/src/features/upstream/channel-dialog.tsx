@@ -146,6 +146,7 @@ export function ChannelDialog({ channel, onClose }: ChannelDialogProps) {
             control={control}
             name='routing_policy'
             label='路由策略（JSON）'
+            description='支持 zdr (boolean)、data_collection ("allow"|"deny")、quantization (如 "fp8")、tags (string[])。'
             rows={6}
             code
           />

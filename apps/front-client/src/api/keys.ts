@@ -8,13 +8,17 @@ export type SpendLimitWindow = 'LIFETIME' | 'DAILY' | 'MONTHLY'
 export type ApiKeyRecord = {
   id: string
   billingAccountId: string
-  enterpriseMemberId: string | null
+  memberId?: string | null
+  enterpriseMemberId?: string | null
   name: string
   keyPrefix: string
   role: ApiKeyRole
   allowedCidrs: string[]
   models: string[]
   operations: string[]
+  rpm: number | null
+  tpm: number | null
+  tags: string[]
   spendLimitAtoms: string | null
   spendLimitWindow: SpendLimitWindow
   enabled: boolean
@@ -28,14 +32,19 @@ export type ApiKeyRecord = {
 export type ApiKeyWithSecret = ApiKeyRecord & { key: string }
 
 export type ApiKeySpend = {
-  api_key_id: string
-  currency: string
-  window: SpendLimitWindow
+  id: string
+  billing_account_id: string
+  currency?: string
+  spend_limit_window: SpendLimitWindow
+  spend_window_start: string | null
   spent_atoms: string
   spent_decimal: string
-  limit_atoms: string | null
-  limit_decimal: string | null
-  reset_at: string | null
+  reserved_atoms: string
+  reserved_decimal: string
+  spend_limit_atoms: string | null
+  spend_limit_decimal: string | null
+  remaining_atoms: string | null
+  remaining_decimal: string | null
 } & JsonObject
 
 export type CreateApiKeyInput = {
@@ -45,6 +54,9 @@ export type CreateApiKeyInput = {
   allowed_cidrs?: string[]
   models?: string[]
   operations?: string[]
+  rpm?: number | null
+  tpm?: number | null
+  tags?: string[]
   expires_at?: string | null
   spend_limit_atoms?: string | null
   spend_limit_window?: SpendLimitWindow
@@ -55,6 +67,9 @@ export type UpdateApiKeyInput = {
   allowed_cidrs?: string[]
   models?: string[]
   operations?: string[]
+  rpm?: number | null
+  tpm?: number | null
+  tags?: string[]
   enabled?: boolean
   expires_at?: string | null
   spend_limit_atoms?: string | null

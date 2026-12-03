@@ -72,11 +72,14 @@ export function UsagePage() {
       billingApi.getUsageByKey(accountId!, { from: dayFrom, limit: 100 }),
     enabled: Boolean(accountId),
   })
+  const canReadByMember =
+    Boolean(workspace.billingAccount?.enterpriseManaged) &&
+    ['OWNER', 'FINANCE'].includes(workspace.org?.role ?? '')
   const byMemberQuery = useQuery({
     queryKey: ['usage-by-member', accountId, dayFrom],
     queryFn: () =>
       billingApi.getUsageByMember(accountId!, { from: dayFrom, limit: 100 }),
-    enabled: Boolean(accountId && workspace.billingAccount?.enterpriseManaged),
+    enabled: Boolean(accountId && canReadByMember),
   })
 
   const currency =
@@ -165,22 +168,38 @@ export function UsagePage() {
       cell: ({ row }) =>
         row.original.display_name ||
         row.original.email ||
-        row.original.member_id.slice(0, 8),
+        row.original.user_id.slice(0, 8),
+    },
+    { accessorKey: 'model', header: '模型' },
+    {
+      accessorKey: 'bucket_day',
+      header: '日期',
+      cell: ({ row }) => String(row.original.bucket_day).slice(0, 10),
     },
     {
       accessorKey: 'request_count',
       header: '请求数',
-      cell: ({ row }) => fmt(row.original.request_count),
+      cell: ({ row }) => fmt(Number(row.original.request_count)),
     },
     {
       accessorKey: 'input_tokens',
       header: '输入 Token',
-      cell: ({ row }) => fmt(row.original.input_tokens),
+      cell: ({ row }) => fmt(Number(row.original.input_tokens)),
     },
     {
       accessorKey: 'output_tokens',
       header: '输出 Token',
-      cell: ({ row }) => fmt(row.original.output_tokens),
+      cell: ({ row }) => fmt(Number(row.original.output_tokens)),
+    },
+    {
+      accessorKey: 'cached_input_tokens',
+      header: '缓存命中',
+      cell: ({ row }) => fmt(Number(row.original.cached_input_tokens ?? 0)),
+    },
+    {
+      accessorKey: 'reasoning_tokens',
+      header: '推理 Token',
+      cell: ({ row }) => fmt(Number(row.original.reasoning_tokens ?? 0)),
     },
     {
       accessorKey: 'customer_atoms',
@@ -271,7 +290,7 @@ export function UsagePage() {
         <TabsList>
           <TabsTrigger value='models'>按模型</TabsTrigger>
           <TabsTrigger value='keys'>按 API Key</TabsTrigger>
-          {workspace.billingAccount?.enterpriseManaged && (
+          {canReadByMember && (
             <TabsTrigger value='members'>按企业成员</TabsTrigger>
           )}
         </TabsList>
@@ -299,14 +318,14 @@ export function UsagePage() {
             )}
           </QueryContent>
         </TabsContent>
-        {workspace.billingAccount?.enterpriseManaged && (
+        {canReadByMember && (
           <TabsContent value='members'>
             <QueryContent query={byMemberQuery}>
               {({ items }) => (
                 <DataGrid
                   rows={items}
                   columns={memberCols}
-                  getRowId={(r) => r.member_id}
+                  getRowId={(r) => `${r.user_id}:${r.model}:${r.bucket_day}`}
                   emptyText='暂无按成员统计数据'
                 />
               )}

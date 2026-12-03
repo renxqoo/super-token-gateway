@@ -2,6 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { GatewayError } from "@gateway/contracts";
 import {
   apiKeyRecords,
+  billingAccountPreferences,
   organizations,
   platformCreditDefaults,
   billingAccounts,
@@ -32,9 +33,24 @@ export function createConsoleAdmissionSync(
       }
       const targetRev = billingAccount.desiredRevision;
       try {
+        const [prefs] = await orm
+          .select()
+          .from(billingAccountPreferences)
+          .where(eq(billingAccountPreferences.billingAccountId, billingAccount.id))
+          .limit(1);
+        const routingPreferences = prefs
+          ? {
+              default_provider_sort: prefs.defaultProviderSort,
+              allowed_providers: prefs.allowedProviders,
+              ignored_providers: prefs.ignoredProviders,
+              fallback_models: prefs.fallbackModels,
+              zdr_only: prefs.zdrOnly,
+            }
+          : undefined;
         const res = await gateway.upsertBillingAccount({
           id: billingAccount.gatewayBillingAccountId,
           external_ref: `console:org:${billingAccount.orgId}:billing-account:${billingAccount.id}`,
+          ...(routingPreferences ? { routing_preferences: routingPreferences } : {}),
           name: billingAccount.name,
           currency: billingAccount.currency,
           rpm: billingAccount.rpm,
@@ -43,6 +59,14 @@ export function createConsoleAdmissionSync(
           enabled: billingAccount.enabled,
           source_revision: targetRev,
         });
+        if (billingAccount.customerGroupId !== null || billingAccount.gatewaySynced) {
+          if (billingAccount.customerGroupId !== null) {
+            await gateway.ext.setBillingAccountCustomerGroup(
+              billingAccount.gatewayBillingAccountId,
+              billingAccount.customerGroupId,
+            );
+          }
+        }
         if (!billingAccount.gatewaySynced) {
           const [defaults] = await orm
             .select()
@@ -221,6 +245,9 @@ export function createConsoleAdmissionSync(
           allowed_cidrs: isRevoked ? [] : rec.allowedCidrs,
           models: rec.models,
           operations: rec.operations,
+          ...(rec.rpm !== null ? { rpm: rec.rpm } : { rpm: null }),
+          ...(rec.tpm !== null ? { tpm: rec.tpm } : { tpm: null }),
+          tags: rec.tags,
           enabled: rec.enabled && !isRevoked,
           expires_at: expiresAtIso,
           spend_limit_atoms: rec.spendLimitAtoms,

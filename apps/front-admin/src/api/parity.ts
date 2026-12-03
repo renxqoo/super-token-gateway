@@ -33,14 +33,19 @@ export type AdminApiKeyItem = {
   id: string
   billing_account_id: string
   billing_account_name: string
+  currency: string
   org_id: string
   name: string
   key_prefix: string
   role: string
   models: string[]
   operations: string[]
+  rpm: number | null
+  tpm: number | null
+  tags: string[]
   enabled: boolean
   expires_at: string | null
+  revoked_at: string | null
   spend_limit_atoms: string | null
   spend_limit_window: string
   sync_status: string
@@ -51,13 +56,15 @@ export type AdminEnterpriseOpeningItem = {
   id: string
   name: string
   currency: string
-  email: string
+  purpose: string
+  email: string | null
+  display_name: string | null
   status: string
-  organization_id: string | null
-  billing_account_id: string | null
   created_at: string
   completed_at: string | null
   expires_at: string | null
+  revoked_at: string | null
+  used_at: string | null
 }
 
 export type AdminTimeseriesPoint = {
@@ -78,23 +85,49 @@ export type AdminGatewayHealth = {
   channels: JsonObject[]
 } & JsonObject
 
+export type AdminChannelProbeResult = {
+  ok: boolean
+  reachable: boolean
+  http_status?: number | null
+  latency_ms?: number
+  probe_method?: string
+  probe_path?: string
+  response_excerpt?: string
+  error?: string
+}
+
 export type AdminChannelTestResult = {
   channel_id: string
   channel_name: string
   enabled: boolean
   sync_status: string
+  mode: 'live' | 'dry_run'
   ok: boolean
   health: JsonObject | null
+  probe: AdminChannelProbeResult | null
   preview: JsonObject
 }
 
+export type AdminPlaygroundProtocol =
+  | 'chat'
+  | 'responses'
+  | 'messages'
+  | 'gemini'
+  | 'images'
+  | 'videos'
+  | 'speech'
+  | 'music'
+  | 'embeddings'
+  | 'rerank'
+
 export const parityApi = {
   getGatewayHealth: () => http.get<AdminGatewayHealth>('/gateway/health'),
-  listPricingModifiers: () =>
-    http.get<{ items: JsonObject[] }>('/pricing-modifiers'),
+  listPricingModifiers: (query?: { layer?: string; enabled?: string }) =>
+    http.get<{ items: JsonObject[] }>('/pricing-modifiers', query),
   upsertPricingModifier: (body: JsonObject) =>
     http.put<JsonObject>('/pricing-modifiers', body),
-  listFxRates: () => http.get<{ items: JsonObject[] }>('/fx-rates'),
+  listFxRates: (query?: { base_currency?: string; quote_currency?: string }) =>
+    http.get<{ items: JsonObject[] }>('/fx-rates', query),
   upsertFxRate: (body: JsonObject) => http.post<JsonObject>('/fx-rates', body),
   simulatePricing: (body: JsonObject) =>
     http.post<JsonObject>('/pricing/simulate', body),
@@ -120,10 +153,24 @@ export const parityApi = {
       query
     ),
   listApiKeys: (
-    query: PageQuery & { billing_account_id?: string; search?: string }
+    query: PageQuery & {
+      billing_account_id?: string
+      search?: string
+      include_revoked?: string
+    }
   ) => http.get<OffsetPage<AdminApiKeyItem>>('/api-keys', query),
-  updateApiKey: (keyId: string, body: { name?: string; enabled?: boolean }) =>
-    http.patch<JsonObject>(`/api-keys/${segment(keyId)}`, body),
+  updateApiKey: (
+    keyId: string,
+    body: {
+      name?: string
+      enabled?: boolean
+      rpm?: number | null
+      tpm?: number | null
+      tags?: string[]
+      spend_limit_atoms?: string | null
+      spend_limit_window?: 'LIFETIME' | 'DAILY' | 'MONTHLY'
+    }
+  ) => http.patch<JsonObject>(`/api-keys/${segment(keyId)}`, body),
   revokeApiKey: (keyId: string) =>
     http.delete<JsonObject>(`/api-keys/${segment(keyId)}`),
   getAnalyticsTimeseries: (query: {
@@ -137,12 +184,29 @@ export const parityApi = {
       '/analytics/timeseries',
       query
     ),
-  testChannel: (channelId: string) =>
-    http.post<AdminChannelTestResult>(`/channels/${segment(channelId)}/test`),
+  testChannel: (
+    channelId: string,
+    body?: {
+      mode?: 'live' | 'dry_run'
+      upstream_model?: string
+      operation?: string
+      timeout_ms?: number
+    }
+  ) =>
+    http.post<AdminChannelTestResult>(
+      `/channels/${segment(channelId)}/test`,
+      body ?? {}
+    ),
+  resetChannelCircuit: (channelId: string, body?: { reason?: string }) =>
+    http.post<{ ok: boolean; channel: JsonObject }>(
+      `/channels/${segment(channelId)}/circuit/reset`,
+      body ?? {}
+    ),
   runPlayground: (body: {
-    protocol: 'chat' | 'responses' | 'messages' | 'gemini'
+    protocol: AdminPlaygroundProtocol
     model: string
     api_key: string
+    stream?: boolean
     body: JsonObject
   }) => http.post<JsonObject>('/playground/completions', body),
 }

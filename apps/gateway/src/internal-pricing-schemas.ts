@@ -184,4 +184,10 @@ export const createFxRateSchema = z
   })
   .strict();
 
+export const setBillingAccountCustomerGroupSchema = z
+  .object({
+    customer_group_id: z.string().min(1).max(120).nullable(),
+  })
+  .strict();
+
 export { positiveRationalSchema };

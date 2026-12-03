@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { z } from 'zod'
 import { useMutation } from '@tanstack/react-query'
-import { Link, useNavigate } from '@tanstack/react-router'
+import { Link, useNavigate, useRouter } from '@tanstack/react-router'
 import { authApi, orgsApi } from '@/api'
 import { type ActivationPreview } from '@/api/auth'
 import { toSession } from '@/api/http'
@@ -66,7 +66,7 @@ const signInSchema = z.object({
 })
 
 export function SignInPage({ redirect }: { redirect?: string }) {
-  const navigate = useNavigate()
+  const router = useRouter()
   const setSession = useAuthStore((state) => state.setSession)
 
   return (
@@ -82,7 +82,7 @@ export function SignInPage({ redirect }: { redirect?: string }) {
         onSubmit={(values) => authApi.login(values)}
         onDone={({ data }) => {
           setSession(toSession(data))
-          void navigate({ to: safeRedirect(redirect) })
+          void router.navigate({ href: safeRedirect(redirect) })
         }}
       >
         {({ control }) => (
@@ -246,12 +246,13 @@ export function ActivatePage({ initialToken }: { initialToken?: string }) {
     },
   })
 
+  const { mutate: triggerPreview } = previewMutation
+
   useEffect(() => {
     if (initialToken && initialToken.length >= 24) {
-      previewMutation.mutate(initialToken)
+      triggerPreview(initialToken)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialToken])
+  }, [initialToken, triggerPreview])
 
   return (
     <AuthShell

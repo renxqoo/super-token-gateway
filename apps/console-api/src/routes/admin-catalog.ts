@@ -7,7 +7,7 @@ import {
   pricingSchema,
   requestPolicySchema,
 } from "@gateway/contracts";
-import type { Pricing } from "@gateway/kernel";
+import type { Pricing, PricingSpec } from "@gateway/kernel";
 import { recordAuditLog } from "../auth.ts";
 import {
   modelCatalog,
@@ -52,6 +52,7 @@ const createPricingTemplateSchema = z
       .default("PROVIDER_USAGE"),
     rates: pricingSchema.shape.rates,
     ceilings: z.record(z.string(), nonNegativeAtomsSchema).default({}),
+    pricing_spec: z.record(z.string(), z.unknown()).nullable().optional(),
   })
   .strict()
   .superRefine((v, ctx) => validatePricingRates(v.currency, v.rates, ctx));
@@ -62,6 +63,7 @@ const updatePricingTemplateSchema = z
     basis: z.enum(["PROVIDER_USAGE", "REQUEST_COMPLETION", "INPUT_CHARACTERS"]).optional(),
     rates: pricingSchema.shape.rates.optional(),
     ceilings: z.record(z.string(), nonNegativeAtomsSchema).optional(),
+    pricing_spec: z.record(z.string(), z.unknown()).nullable().optional(),
   })
   .strict()
   .superRefine((v, ctx) => {
@@ -255,6 +257,7 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
       basis: body.basis,
       rates: body.rates as Pricing["rates"],
       ceilings: body.ceilings,
+      pricingSpec: (body.pricing_spec as PricingSpec | null | undefined) ?? null,
       syncStatus: "PENDING",
     });
     try {
@@ -287,7 +290,10 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
     if (!existing) throw new GatewayError(404, "not_found", "Pricing template not found");
 
     const pricingChanged =
-      body.basis !== undefined || body.rates !== undefined || body.ceilings !== undefined;
+      body.basis !== undefined ||
+      body.rates !== undefined ||
+      body.ceilings !== undefined ||
+      body.pricing_spec !== undefined;
     const [updated] = await deps.orm
       .update(pricingTemplates)
       .set({
@@ -295,6 +301,9 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
         ...(body.basis !== undefined ? { basis: body.basis } : {}),
         ...(body.rates !== undefined ? { rates: body.rates as Pricing["rates"] } : {}),
         ...(body.ceilings !== undefined ? { ceilings: body.ceilings } : {}),
+        ...(body.pricing_spec !== undefined
+          ? { pricingSpec: body.pricing_spec as PricingSpec | null }
+          : {}),
         ...(pricingChanged
           ? {
               pendingPriceVersionId: null,

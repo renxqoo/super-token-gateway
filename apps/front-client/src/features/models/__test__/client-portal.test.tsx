@@ -94,7 +94,7 @@ describe('front-client portal flows', () => {
     )
   })
 
-  it('renders model marketplace with override pricing and opens model detail calculator', async () => {
+  it('renders model marketplace with override_applied pricing, endpoints health, and detail calculator', async () => {
     seedWorkspace()
     const model = {
       name: 'claude-sonnet-4',
@@ -119,7 +119,13 @@ describe('front-client portal flows', () => {
             denominator: '1000000',
           },
         },
-        has_override: true,
+        override_applied: {
+          id: 'ov-1',
+          override_kind: 'MULTIPLIER',
+          multiplier_numerator: '9',
+          multiplier_denominator: '10',
+          billing_price_id: null,
+        },
       },
     }
     clientServer.on('GET /models', () => ({
@@ -130,6 +136,34 @@ describe('front-client portal flows', () => {
         ...model,
         pricing_by_operation: { chat: model.pricing },
         sdk_snippets: {},
+      },
+    }))
+    clientServer.on('GET /models/claude-sonnet-4/endpoints', () => ({
+      body: {
+        model: 'claude-sonnet-4',
+        display_name: 'Claude Sonnet 4',
+        context_length: 200000,
+        max_output_tokens: 8192,
+        endpoints: [
+          {
+            id: 'rt-1',
+            channel_id: 'ch-1',
+            channel_name: 'Anthropic Primary',
+            provider: 'anthropic',
+            upstream_model: 'claude-sonnet-4-20250514',
+            operations: ['chat', 'messages'],
+            priority: 0,
+            weight: 1,
+            zdr: true,
+            data_collection: 'deny',
+            quantization: null,
+            tags: [],
+            status: 'CLOSED',
+            ewma_latency_ms: 340,
+            ewma_tokens_per_sec: 82.4,
+            pricing: { currency: 'USD', rates: {} },
+          },
+        ],
       },
     }))
     clientServer.on('GET /meta', () => ({
@@ -146,9 +180,12 @@ describe('front-client portal flows', () => {
     await userEvent.click(screen.getByRole('link', { name: /详情与 SDK/ }))
     await expect.element(screen.getByText('实时成本估算器')).toBeVisible()
     await expect.element(screen.getByText('0.6 USD')).toBeVisible()
+    await expect.element(screen.getByText('Anthropic Primary')).toBeVisible()
+    await expect.element(screen.getByText('吞吐 82.4 tok/s')).toBeVisible()
+    await expect.element(screen.getByText('ZDR', { exact: true })).toBeVisible()
   })
 
-  it('creates an API key and reveals the one-time secret', async () => {
+  it('creates an API key with rpm/tpm/tags and reveals the one-time secret', async () => {
     seedWorkspace()
     const keyId = '50000000-0000-4000-8000-000000000001'
     clientServer.on(`GET /billing-accounts/${acctId}/api-keys`, () => ({
@@ -159,13 +196,15 @@ describe('front-client portal flows', () => {
       body: {
         id: keyId,
         billingAccountId: acctId,
-        enterpriseMemberId: null,
         name: 'My App Key',
         keyPrefix: 'sk_live_99',
         role: 'INVOKER',
         allowedCidrs: [],
         models: [],
         operations: [],
+        rpm: 120,
+        tpm: 100000,
+        tags: ['prod'],
         spendLimitAtoms: null,
         spendLimitWindow: 'MONTHLY',
         enabled: true,
@@ -180,13 +219,22 @@ describe('front-client portal flows', () => {
     const { screen } = await renderApp('/api-keys')
     await userEvent.click(screen.getByRole('button', { name: '创建 API Key' }))
     await userEvent.fill(screen.getByLabelText('密钥名称'), 'My App Key')
+    await userEvent.fill(
+      screen.getByLabelText('单键 RPM 限制（留空继承账户）'),
+      '120'
+    )
+    await userEvent.fill(screen.getByLabelText('归因标签（逗号分隔）'), 'prod')
     await userEvent.click(screen.getByRole('button', { name: '创建密钥' }))
     await expect
       .element(screen.getByText('sk_live_99_secret_once', { exact: true }))
       .toBeVisible()
+    expect(
+      clientServer.requestsTo(`POST /billing-accounts/${acctId}/api-keys`)[0]
+        ?.body
+    ).toMatchObject({ name: 'My App Key', rpm: 120, tags: ['prod'] })
   })
 
-  it('invokes playground completion across protocols without manually entering an API key', async () => {
+  it('invokes playground completion with top-level stream flag and saves temperature 0 preset', async () => {
     seedWorkspace()
     clientServer.on('GET /models', () => ({
       body: {
@@ -216,9 +264,26 @@ describe('front-client portal flows', () => {
         fallback_models: [],
         zdr_only: false,
         playground_presets: [],
+        gateway_synced: true,
         updated_at: null,
       },
     }))
+    clientServer.on(
+      `PUT /billing-accounts/${acctId}/preferences`,
+      ({ body }) => ({
+        body: {
+          billing_account_id: acctId,
+          default_provider_sort: 'default',
+          allowed_providers: [],
+          ignored_providers: [],
+          fallback_models: [],
+          zdr_only: false,
+          ...(body as Record<string, unknown>),
+          gateway_synced: true,
+          updated_at: '2026-12-03T00:00:00.000Z',
+        },
+      })
+    )
     clientServer.on(
       `POST /billing-accounts/${acctId}/playground/invoke`,
       () => ({
@@ -231,13 +296,33 @@ describe('front-client portal flows', () => {
     )
     const { screen } = await renderApp('/playground')
     await userEvent.click(screen.getByLabelText('流式输出（SSE）'))
+    await userEvent.clear(screen.getByLabelText('Temperature'))
+    await userEvent.fill(screen.getByLabelText('Temperature'), '0')
+    await userEvent.fill(screen.getByPlaceholder('预设名称'), 'ZeroTemp')
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    await vi.waitFor(() =>
+      expect(
+        clientServer.requestsTo(`PUT /billing-accounts/${acctId}/preferences`)
+      ).toHaveLength(1)
+    )
+    const savedPresets = (
+      clientServer.requestsTo(`PUT /billing-accounts/${acctId}/preferences`)[0]
+        ?.body as { playground_presets: { temperature: number }[] }
+    ).playground_presets
+    expect(savedPresets[0]?.temperature).toBe(0)
+
     await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
     await expect
       .element(screen.getByText('Gateway works!', { exact: true }))
       .toBeVisible()
+    expect(
+      clientServer.requestsTo(
+        `POST /billing-accounts/${acctId}/playground/invoke`
+      )[0]?.body
+    ).toMatchObject({ protocol: 'chat', stream: false })
   })
 
-  it('saves routing preferences on /preferences', async () => {
+  it('saves routing preferences and displays Gateway synced badge on /preferences', async () => {
     seedWorkspace()
     clientServer.on(`GET /billing-accounts/${acctId}/preferences`, () => ({
       body: {
@@ -248,6 +333,7 @@ describe('front-client portal flows', () => {
         fallback_models: [],
         zdr_only: false,
         playground_presets: [],
+        gateway_synced: true,
         updated_at: null,
       },
     }))
@@ -258,15 +344,19 @@ describe('front-client portal flows', () => {
           billing_account_id: acctId,
           ...(body as Record<string, unknown>),
           playground_presets: [],
+          gateway_synced: true,
           updated_at: '2026-12-03T00:00:00.000Z',
         },
       })
     )
     const { screen } = await renderApp('/preferences')
+    await expect.element(screen.getByText('已同步至网关实时生效')).toBeVisible()
     await userEvent.click(
       screen.getByLabelText('仅使用零数据留存（Zero Data Retention）端点')
     )
-    await userEvent.click(screen.getByRole('button', { name: '保存偏好' }))
+    await userEvent.click(
+      screen.getByRole('button', { name: '保存并同步至网关' })
+    )
     await vi.waitFor(() =>
       expect(
         clientServer.requestsTo(`PUT /billing-accounts/${acctId}/preferences`)

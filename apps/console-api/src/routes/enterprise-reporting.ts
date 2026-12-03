@@ -7,6 +7,7 @@ import {
   parseLimitOffset,
   parseUuid,
   requireClientAuth,
+  safeFormatAtoms,
   type ConsoleDeps,
   type ConsoleEnv,
 } from "./shared.ts";
@@ -49,10 +50,12 @@ export function createEnterpriseReportingRoutes(deps: ConsoleDeps) {
     const model = c.req.query("model") ?? null;
     const requestedMember = c.req.query("user_id");
     const member = requestedMember ? parseUuid(requestedMember, "user_id") : null;
-    const items = await deps.db`
-      SELECT m.user_id, u.display_name, r.model, r.bucket_day,
+    const rows = await deps.db<Record<string, unknown>[]>`
+      SELECT m.user_id, u.email, u.display_name, r.model, r.bucket_day,
         sum(r.request_count)::text AS request_count, sum(r.customer_atoms)::text AS customer_atoms,
-        sum(r.input_tokens)::text AS input_tokens, sum(r.output_tokens)::text AS output_tokens
+        sum(r.input_tokens)::text AS input_tokens, sum(r.output_tokens)::text AS output_tokens,
+        sum(r.cached_input_tokens)::text AS cached_input_tokens,
+        sum(r.reasoning_tokens)::text AS reasoning_tokens
       FROM public.usage_daily_rollups r
       JOIN public.api_key_records k ON k.id::text = r.api_key_id AND k.billing_account_id = r.billing_account_id
       JOIN public.enterprise_membership_history m ON m.id = k.enterprise_member_id
@@ -62,9 +65,13 @@ export function createEnterpriseReportingRoutes(deps: ConsoleDeps) {
         AND (${to ?? null}::date IS NULL OR r.bucket_day <= ${to ?? null}::date)
         AND (${model}::text IS NULL OR r.model = ${model})
         AND (${member}::uuid IS NULL OR m.user_id = ${member})
-      GROUP BY m.user_id, u.display_name, r.model, r.bucket_day
+      GROUP BY m.user_id, u.email, u.display_name, r.model, r.bucket_day
       ORDER BY r.bucket_day DESC, m.user_id, r.model LIMIT ${limit} OFFSET ${offset}
     `;
+    const items = rows.map((row) => ({
+      ...row,
+      customer_decimal: safeFormatAtoms(row.customer_atoms),
+    }));
     return c.json({ currency: billingAccount.currency, items, limit, offset });
   });
 

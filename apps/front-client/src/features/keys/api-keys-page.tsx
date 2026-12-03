@@ -2,10 +2,10 @@ import { useState } from 'react'
 import { z } from 'zod'
 import { useQuery } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
-import { keysApi } from '@/api'
+import { keysApi, orgsApi } from '@/api'
 import { Plus } from 'lucide-react'
 import { type ApiKeyRecord, type ApiKeyWithSecret } from '@/api/keys'
-import { formatDateTime } from '@/lib/datetime'
+import { formatDateTime, isoToLocalInput } from '@/lib/datetime'
 import { atomsToDecimal, decimalToAtoms, isValidAmount } from '@/lib/money'
 import { optionalDateTime, requiredText } from '@/lib/validation'
 import { useWorkspace } from '@/hooks/use-workspace'
@@ -29,12 +29,26 @@ import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { DataGrid, RowActions } from '@/components/resource-table'
 
+const optionalPosInt = z
+  .string()
+  .trim()
+  .refine(
+    (val) =>
+      val === '' ||
+      (/^[1-9][0-9]*$/.test(val) && Number.isSafeInteger(Number(val))),
+    { error: '请输入正整数或留空' }
+  )
+
 const keySchema = z.object({
   name: requiredText('密钥名称', 120),
   role: z.enum(['ADMIN', 'BILLING', 'INVOKER', 'VIEWER']),
+  member_id: z.string().trim(),
   models_text: z.string(),
   operations_text: z.string(),
   cidrs_text: z.string(),
+  rpm_text: optionalPosInt,
+  tpm_text: optionalPosInt,
+  tags_text: z.string().trim().max(500),
   spend_limit_decimal: z
     .string()
     .trim()
@@ -57,20 +71,31 @@ function splitCsv(raw: string) {
 function KeyDialog({
   accountId,
   existing,
+  orgRole,
+  members,
   onCreated,
   onClose,
 }: {
   accountId: string
   existing?: ApiKeyRecord
+  orgRole: string
+  members: { member_id: string; display_name: string; email: string }[]
   onCreated?: (created: ApiKeyWithSecret) => void
   onClose: () => void
 }) {
+  const isFinanceOnly = orgRole === 'FINANCE'
+  const isDeveloper = orgRole === 'DEVELOPER'
+  const canAssignMember =
+    !existing &&
+    members.length > 0 &&
+    (orgRole === 'OWNER' || orgRole === 'ADMIN')
+
   return (
     <FormDialog
       title={existing ? '编辑 API Key' : '创建 API Key'}
       description={
         existing
-          ? '更新模型范围、消费限额、IP 白名单或启停状态。'
+          ? '更新模型范围、单键限流、标签、消费限额、IP 白名单或启停状态。'
           : '完整密钥仅在创建成功后展示一次，请妥善保存。'
       }
       wide
@@ -78,14 +103,20 @@ function KeyDialog({
       defaultValues={{
         name: existing?.name ?? '',
         role: existing?.role ?? 'INVOKER',
+        member_id: '',
         models_text: existing?.models.join('\n') ?? '',
         operations_text: existing?.operations.join(',') ?? '',
         cidrs_text: existing?.allowedCidrs.join('\n') ?? '',
+        rpm_text: existing?.rpm ? String(existing.rpm) : '',
+        tpm_text: existing?.tpm ? String(existing.tpm) : '',
+        tags_text: (existing?.tags ?? []).join(', '),
         spend_limit_decimal: existing?.spendLimitAtoms
           ? atomsToDecimal(existing.spendLimitAtoms)
           : '',
         spend_limit_window: existing?.spendLimitWindow ?? 'MONTHLY',
-        expires_at: '',
+        expires_at: existing?.expiresAt
+          ? isoToLocalInput(existing.expiresAt)
+          : '',
         enabled: existing?.enabled ?? true,
       }}
       submitText={existing ? '保存修改' : '创建密钥'}
@@ -98,24 +129,46 @@ function KeyDialog({
         const models = splitCsv(values.models_text)
         const operations = splitCsv(values.operations_text)
         const allowed_cidrs = splitCsv(values.cidrs_text)
+        const rpm = values.rpm_text ? Number(values.rpm_text) : null
+        const tpm = values.tpm_text ? Number(values.tpm_text) : null
+        const tags = splitCsv(values.tags_text)
         if (existing) {
+          if (isFinanceOnly) {
+            return keysApi.update(accountId, existing.id, {
+              spend_limit_atoms: spendLimitAtoms,
+              spend_limit_window: values.spend_limit_window,
+            })
+          }
           return keysApi.update(accountId, existing.id, {
             name: values.name,
             models,
             operations,
             allowed_cidrs,
+            rpm,
+            tpm,
+            tags,
             enabled: values.enabled,
-            spend_limit_atoms: spendLimitAtoms,
-            spend_limit_window: values.spend_limit_window,
-            ...(values.expires_at ? { expires_at: values.expires_at } : {}),
+            expires_at: values.expires_at ?? null,
+            ...(!isDeveloper
+              ? {
+                  spend_limit_atoms: spendLimitAtoms,
+                  spend_limit_window: values.spend_limit_window,
+                }
+              : {}),
           })
         }
         return keysApi.create(accountId, {
           name: values.name,
           role: values.role,
+          ...(canAssignMember && values.member_id
+            ? { member_id: values.member_id }
+            : {}),
           models,
           operations,
           allowed_cidrs,
+          rpm,
+          tpm,
+          tags,
           spend_limit_atoms: spendLimitAtoms,
           spend_limit_window: values.spend_limit_window,
           ...(values.expires_at ? { expires_at: values.expires_at } : {}),
@@ -130,28 +183,58 @@ function KeyDialog({
     >
       {({ control }) => (
         <>
-          <TextField control={control} name='name' label='密钥名称' />
+          <TextField
+            control={control}
+            name='name'
+            label='密钥名称'
+            disabled={isFinanceOnly}
+          />
           <SelectField
             control={control}
             name='role'
             label='密钥角色'
             disabled={Boolean(existing)}
-            options={[
-              { value: 'INVOKER', label: '推理调用（INVOKER）' },
-              { value: 'VIEWER', label: '只读元数据（VIEWER）' },
-              { value: 'BILLING', label: '账务查询（BILLING）' },
-              { value: 'ADMIN', label: '管理权限（ADMIN）' },
-            ]}
+            options={
+              isDeveloper
+                ? [
+                    { value: 'INVOKER', label: '推理调用（INVOKER）' },
+                    { value: 'VIEWER', label: '只读元数据（VIEWER）' },
+                  ]
+                : [
+                    { value: 'INVOKER', label: '推理调用（INVOKER）' },
+                    { value: 'VIEWER', label: '只读元数据（VIEWER）' },
+                    { value: 'BILLING', label: '账务查询（BILLING）' },
+                    { value: 'ADMIN', label: '管理权限（ADMIN）' },
+                  ]
+            }
           />
+          {canAssignMember && (
+            <div className='full'>
+              <SelectField
+                control={control}
+                name='member_id'
+                label='归属企业成员（选填，留空归属本人）'
+                options={[
+                  { value: '', label: '归属当前登录成员' },
+                  ...members.map((m) => ({
+                    value: m.member_id,
+                    label: `${m.display_name} (${m.email})`,
+                  })),
+                ]}
+              />
+            </div>
+          )}
           <TextField
             control={control}
             name='spend_limit_decimal'
             label='消费上限（留空不限）'
+            disabled={Boolean(existing) && isDeveloper}
           />
           <SelectField
             control={control}
             name='spend_limit_window'
             label='限额周期'
+            disabled={Boolean(existing) && isDeveloper}
             options={[
               { value: 'MONTHLY', label: '按月（MONTHLY）' },
               { value: 'DAILY', label: '按天（DAILY）' },
@@ -160,29 +243,54 @@ function KeyDialog({
           />
           <TextField
             control={control}
-            name='expires_at'
-            label='过期时间（选填）'
-            type='datetime-local'
+            name='rpm_text'
+            label='单键 RPM 限制（留空继承账户）'
+            disabled={isFinanceOnly}
           />
           <TextField
             control={control}
-            name='operations_text'
-            label='允许操作（逗号分隔，留空全部）'
-            placeholder='chat,responses,messages,gemini'
+            name='tpm_text'
+            label='单键 TPM 限制（留空继承账户）'
+            disabled={isFinanceOnly}
           />
+          <TextField
+            control={control}
+            name='expires_at'
+            label='过期时间（选填，清空可移除过期限制）'
+            type='datetime-local'
+            disabled={isFinanceOnly}
+          />
+          <TextField
+            control={control}
+            name='tags_text'
+            label='归因标签（逗号分隔）'
+            placeholder='prod, agent'
+            disabled={isFinanceOnly}
+          />
+          <div className='full'>
+            <TextField
+              control={control}
+              name='operations_text'
+              label='允许操作（逗号分隔，留空全部）'
+              placeholder='chat,responses,messages,gemini'
+              disabled={isFinanceOnly}
+            />
+          </div>
           <TextareaField
             control={control}
             name='models_text'
             label='允许模型（每行一个，留空全部）'
             rows={3}
+            disabled={isFinanceOnly}
           />
           <TextareaField
             control={control}
             name='cidrs_text'
             label='IP 白名单 CIDR（每行一个，留空全部）'
             rows={3}
+            disabled={isFinanceOnly}
           />
-          {existing && (
+          {existing && !isFinanceOnly && (
             <div className='full'>
               <SwitchField control={control} name='enabled' label='启用密钥' />
             </div>
@@ -196,10 +304,12 @@ function KeyDialog({
 function KeySpendSheet({
   accountId,
   item,
+  fallbackCurrency,
   onClose,
 }: {
   accountId: string
   item: ApiKeyRecord
+  fallbackCurrency?: string
   onClose: () => void
 }) {
   const spendQuery = useQuery({
@@ -209,32 +319,51 @@ function KeySpendSheet({
   return (
     <DetailSheet open title={`消费统计：${item.name}`} onClose={onClose}>
       <QueryContent query={spendQuery}>
-        {(spend) => (
-          <DetailList
-            items={[
-              { label: '密钥前缀', value: item.keyPrefix },
-              { label: '限额周期', value: spend.window },
-              {
-                label: '当前已用',
-                value: (
-                  <Amount atoms={spend.spent_atoms} currency={spend.currency} />
-                ),
-              },
-              {
-                label: '消费上限',
-                value: spend.limit_atoms ? (
-                  <Amount atoms={spend.limit_atoms} currency={spend.currency} />
-                ) : (
-                  '不限'
-                ),
-              },
-              {
-                label: '上次重置',
-                value: formatDateTime(spend.reset_at),
-              },
-            ]}
-          />
-        )}
+        {(spend) => {
+          const cur = spend.currency ?? fallbackCurrency
+          return (
+            <DetailList
+              items={[
+                { label: '密钥前缀', value: item.keyPrefix },
+                { label: '限额周期', value: spend.spend_limit_window },
+                {
+                  label: '当前周期已用',
+                  value: <Amount atoms={spend.spent_atoms} currency={cur} />,
+                },
+                {
+                  label: '预扣中',
+                  value: (
+                    <Amount
+                      atoms={spend.reserved_atoms ?? '0'}
+                      currency={cur}
+                    />
+                  ),
+                },
+                {
+                  label: '消费上限',
+                  value: spend.spend_limit_atoms ? (
+                    <Amount atoms={spend.spend_limit_atoms} currency={cur} />
+                  ) : (
+                    '不限'
+                  ),
+                },
+                {
+                  label: '剩余可用额度',
+                  value:
+                    spend.remaining_atoms !== null ? (
+                      <Amount atoms={spend.remaining_atoms} currency={cur} />
+                    ) : (
+                      '不限'
+                    ),
+                },
+                {
+                  label: '周期起算时间',
+                  value: formatDateTime(spend.spend_window_start),
+                },
+              ]}
+            />
+          )
+        }}
       </QueryContent>
     </DetailSheet>
   )
@@ -243,6 +372,13 @@ function KeySpendSheet({
 export function ApiKeysPage() {
   const workspace = useWorkspace()
   const accountId = workspace.billingAccountId
+  const orgId = workspace.orgId
+  const orgRole = workspace.org?.role ?? 'VIEWER'
+  const canCreate = ['OWNER', 'ADMIN', 'DEVELOPER'].includes(orgRole)
+  const canEdit = ['OWNER', 'ADMIN', 'FINANCE', 'DEVELOPER'].includes(orgRole)
+  const canResetSpend = ['OWNER', 'ADMIN', 'FINANCE'].includes(orgRole)
+  const canManageLifecycle = ['OWNER', 'ADMIN', 'DEVELOPER'].includes(orgRole)
+
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<ApiKeyRecord | null>(null)
   const [spending, setSpending] = useState<ApiKeyRecord | null>(null)
@@ -260,6 +396,15 @@ export function ApiKeysPage() {
     queryFn: () => keysApi.list(accountId!, { limit: 100, offset: 0 }),
     enabled: Boolean(accountId),
   })
+  const membersQuery = useQuery({
+    queryKey: ['client-org-members', orgId],
+    queryFn: () => orgsApi.listMembers(orgId!),
+    enabled: Boolean(
+      orgId &&
+      workspace.billingAccount?.enterpriseManaged &&
+      (orgRole === 'OWNER' || orgRole === 'ADMIN')
+    ),
+  })
 
   const columns: ColumnDef<ApiKeyRecord>[] = [
     { accessorKey: 'name', header: '名称' },
@@ -271,6 +416,30 @@ export function ApiKeysPage() {
       ),
     },
     { accessorKey: 'role', header: '角色' },
+    {
+      id: 'rate_limits',
+      header: 'RPM / TPM',
+      cell: ({ row }) =>
+        row.original.rpm || row.original.tpm
+          ? `${row.original.rpm ?? '继承'} / ${row.original.tpm ?? '继承'}`
+          : '继承账户',
+    },
+    {
+      accessorKey: 'tags',
+      header: '标签',
+      cell: ({ row }) =>
+        row.original.tags && row.original.tags.length > 0 ? (
+          <div className='flex flex-wrap gap-1'>
+            {row.original.tags.map((tag) => (
+              <Badge key={tag} variant='outline'>
+                {tag}
+              </Badge>
+            ))}
+          </div>
+        ) : (
+          '—'
+        ),
+    },
     {
       accessorKey: 'spendLimitAtoms',
       header: '消费上限',
@@ -309,48 +478,59 @@ export function ApiKeysPage() {
     },
     {
       id: 'actions',
-      cell: ({ row: { original } }) =>
-        original.revokedAt ? null : (
+      cell: ({ row: { original } }) => {
+        if (original.revokedAt) return null
+        const actions = [
+          {
+            label: '查看消费',
+            onSelect: () => setSpending(original),
+          },
+        ]
+        if (canEdit) {
+          actions.push({
+            label: orgRole === 'FINANCE' ? '修改消费上限' : '编辑',
+            onSelect: () => setEditing(original),
+          })
+        }
+        if (canManageLifecycle) {
+          actions.push({
+            label: '轮换密钥',
+            onSelect: () => setConfirming({ kind: 'rotate', item: original }),
+          })
+        }
+        if (canResetSpend) {
+          actions.push({
+            label: '重置已用额度',
+            onSelect: () => setConfirming({ kind: 'reset', item: original }),
+          })
+        }
+        if (canManageLifecycle) {
+          actions.push({
+            label: '吊销',
+            onSelect: () => setConfirming({ kind: 'revoke', item: original }),
+          })
+        }
+        return (
           <RowActions
-            actions={[
-              {
-                label: '查看消费',
-                onSelect: () => setSpending(original),
-              },
-              {
-                label: '编辑',
-                onSelect: () => setEditing(original),
-              },
-              {
-                label: '轮换密钥',
-                onSelect: () =>
-                  setConfirming({ kind: 'rotate', item: original }),
-              },
-              {
-                label: '重置已用额度',
-                onSelect: () =>
-                  setConfirming({ kind: 'reset', item: original }),
-              },
-              {
-                label: '吊销',
-                destructive: true,
-                onSelect: () =>
-                  setConfirming({ kind: 'revoke', item: original }),
-              },
-            ]}
+            actions={actions.map((a) =>
+              a.label === '吊销' ? { ...a, destructive: true } : a
+            )}
           />
-        ),
+        )
+      },
     },
   ]
 
   return (
     <PageLayout
       title='API Keys'
-      description='签发、限额、轮换与吊销推理 API Key。支持模型白名单、操作限制与 CIDR 访问控制。'
+      description='签发、限额、限流、归因标签、轮换与吊销推理 API Key。支持模型白名单、操作限制与 CIDR 访问控制。'
       actions={
-        <Button disabled={!accountId} onClick={() => setCreating(true)}>
-          <Plus /> 创建 API Key
-        </Button>
+        canCreate ? (
+          <Button disabled={!accountId} onClick={() => setCreating(true)}>
+            <Plus /> 创建 API Key
+          </Button>
+        ) : undefined
       }
     >
       {revealedSecret && (
@@ -386,6 +566,8 @@ export function ApiKeysPage() {
       {creating && accountId && (
         <KeyDialog
           accountId={accountId}
+          orgRole={orgRole}
+          members={membersQuery.data?.items ?? []}
           onCreated={(created) =>
             setRevealedSecret({ name: created.name, key: created.key })
           }
@@ -396,6 +578,8 @@ export function ApiKeysPage() {
         <KeyDialog
           accountId={accountId}
           existing={editing}
+          orgRole={orgRole}
+          members={membersQuery.data?.items ?? []}
           onClose={() => setEditing(null)}
         />
       )}
@@ -403,6 +587,7 @@ export function ApiKeysPage() {
         <KeySpendSheet
           accountId={accountId}
           item={spending}
+          fallbackCurrency={workspace.billingAccount?.currency}
           onClose={() => setSpending(null)}
         />
       )}

@@ -300,6 +300,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         ...enrichWalletDecimals({
           ...balance,
           billing_account_id: billingAccountId,
+          enterprise_managed: true,
           synced: true,
           available_atoms: full ? balance.assignable_atoms : balance.member_available_atoms,
           reserved_atoms: balance.member_reserved_atoms,
@@ -548,8 +549,9 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         .from(usageHourlyRollups)
         .where(and(...conds))
         .groupBy(usageHourlyRollups.bucketHour)
-        .orderBy(asc(usageHourlyRollups.bucketHour))
+        .orderBy(desc(usageHourlyRollups.bucketHour))
         .limit(744);
+      rows.reverse();
       return c.json({
         granularity,
         currency: billingAccount.currency,

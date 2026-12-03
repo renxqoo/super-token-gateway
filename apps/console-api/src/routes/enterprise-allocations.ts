@@ -64,16 +64,15 @@ export function createEnterpriseAllocationRoutes(deps: ConsoleDeps) {
       throw new GatewayError(404, "not_found", "Member not found");
     }
     const memberId = canReadEnterpriseFinance(role) ? requestedMemberId : enterpriseMemberId;
-    return c.json(
-      await deps.gateway.enterprise.getEnterpriseAllocations(
-        billingAccount.gatewayBillingAccountId,
-        {
-          limit,
-          offset,
-          ...(memberId ? { member_id: memberId } : {}),
-        },
-      ),
+    const allocations = await deps.gateway.enterprise.getEnterpriseAllocations(
+      billingAccount.gatewayBillingAccountId,
+      {
+        limit,
+        offset,
+        ...(memberId ? { member_id: memberId } : {}),
+      },
     );
+    return c.json({ ...allocations, currency: billingAccount.currency });
   });
 
   app.get(lookup, auth, async (c) => {

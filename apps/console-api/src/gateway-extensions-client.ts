@@ -1,12 +1,21 @@
 import type { GatewayClient } from "./gateway-client.ts";
 
+function buildQuery(query?: Record<string, string | undefined>): string {
+  if (!query) return "";
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(query)) {
+    if (v !== undefined && v !== "") sp.set(k, v);
+  }
+  return sp.toString() ? `?${sp.toString()}` : "";
+}
+
 export function createGatewayExtensionsClient(gateway: GatewayClient) {
   return {
-    listPricingModifiers() {
+    listPricingModifiers(query?: { layer?: string | undefined; enabled?: string | undefined }) {
       return gateway.request<{ items: Record<string, unknown>[] }>(
         "auditor",
         "GET",
-        "/internal/v1/pricing-modifiers",
+        `/internal/v1/pricing-modifiers${buildQuery(query)}`,
       );
     },
     upsertPricingModifier(body: Record<string, unknown>) {
@@ -17,11 +26,14 @@ export function createGatewayExtensionsClient(gateway: GatewayClient) {
         body,
       );
     },
-    listFxRates() {
+    listFxRates(query?: {
+      base_currency?: string | undefined;
+      quote_currency?: string | undefined;
+    }) {
       return gateway.request<{ items: Record<string, unknown>[] }>(
         "auditor",
         "GET",
-        "/internal/v1/fx-rates",
+        `/internal/v1/fx-rates${buildQuery(query)}`,
       );
     },
     upsertFxRate(body: Record<string, unknown>) {
@@ -58,7 +70,7 @@ export function createGatewayExtensionsClient(gateway: GatewayClient) {
     },
     getPluginRelease(releaseId: string) {
       return gateway.request<Record<string, unknown>>(
-        "catalog",
+        "security",
         "GET",
         `/internal/v1/plugin-releases/${releaseId}`,
       );
@@ -69,6 +81,33 @@ export function createGatewayExtensionsClient(gateway: GatewayClient) {
         "POST",
         `/internal/v1/plugins/${pluginId}/test`,
         body,
+      );
+    },
+    probeChannel(
+      channelId: string,
+      body: { upstream_model?: string; operation?: string; timeout_ms?: number },
+    ) {
+      return gateway.request<Record<string, unknown>>(
+        "ops",
+        "POST",
+        `/internal/v1/channels/${channelId}/probe`,
+        body,
+      );
+    },
+    resetChannelCircuit(channelId: string, body: { reason?: string | undefined } = {}) {
+      return gateway.request<Record<string, unknown>>(
+        "ops",
+        "POST",
+        `/internal/v1/channels/${channelId}/circuit/reset`,
+        body,
+      );
+    },
+    setBillingAccountCustomerGroup(billingAccountId: string, customerGroupId: string | null) {
+      return gateway.request<Record<string, unknown>>(
+        "finance",
+        "PUT",
+        `/internal/v1/billing-accounts/${billingAccountId}/customer-group`,
+        { customer_group_id: customerGroupId },
       );
     },
   };

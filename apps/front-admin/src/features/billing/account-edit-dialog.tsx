@@ -15,6 +15,11 @@ const schema = z.object({
   rpm: integer('RPM', 1, 10_000_000),
   tpm: integer('TPM', 1, Number.MAX_SAFE_INTEGER),
   concurrency: integer('并发数', 1, 1_000_000),
+  customer_group_id: z
+    .string()
+    .trim()
+    .max(120, '客户分组 ID 最多 120 个字符')
+    .transform((value) => (value === '' ? null : value)),
   spend_limit: z
     .union([z.literal(''), amount('开发者密钥消费上限', { allowZero: true })])
     .transform((value) =>
@@ -40,6 +45,7 @@ export function AccountEditDialog({
         rpm: account.rpm,
         tpm: account.tpm,
         concurrency: account.concurrency,
+        customer_group_id: account.customerGroupId ?? '',
         spend_limit:
           account.developerKeySpendLimitAtoms === null
             ? ''
@@ -61,6 +67,12 @@ export function AccountEditDialog({
       {({ control }) => (
         <>
           <TextField control={control} name='name' label='账户名称' />
+          <TextField
+            control={control}
+            name='customer_group_id'
+            label='客户分组 ID（选填）'
+            description='用于匹配商务调价规则的 customer_group_id，留空表示不分组。'
+          />
           <NumberField control={control} name='rpm' label='RPM' />
           <NumberField control={control} name='tpm' label='TPM' />
           <NumberField control={control} name='concurrency' label='并发数' />

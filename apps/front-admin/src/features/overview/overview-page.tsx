@@ -1,6 +1,7 @@
+import { useMemo } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link, getRouteApi } from '@tanstack/react-router'
-import { enterpriseApi, financeApi, parityApi, upstreamApi } from '@/api'
+import { enterpriseApi, financeApi, parityApi } from '@/api'
 import { type SummaryCurrency } from '@/api/finance'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -41,11 +42,6 @@ const filters: FilterField[] = [
 ]
 
 function SystemStatus() {
-  const health = useQuery({
-    queryKey: ['channel-health'],
-    queryFn: upstreamApi.getChannelHealth,
-    refetchInterval: 30_000,
-  })
   const gatewayHealth = useQuery({
     queryKey: ['gateway-health'],
     queryFn: parityApi.getGatewayHealth,
@@ -66,20 +62,23 @@ function SystemStatus() {
           />
         )}
       </QueryContent>
-      <QueryContent query={health}>
-        {({ channels }) => (
-          <StatCard
-            label='未正常运行的渠道'
-            value={
-              channels.filter((channel) => channel.state !== 'CLOSED').length
-            }
-            hint={
-              <Link to='/channels' className='underline underline-offset-4'>
-                共 {channels.length} 个渠道，查看详情
-              </Link>
-            }
-          />
-        )}
+      <QueryContent query={gatewayHealth}>
+        {(gw) => {
+          const channels = Array.isArray(gw.channels) ? gw.channels : []
+          return (
+            <StatCard
+              label='未正常运行的渠道'
+              value={
+                channels.filter((channel) => channel.state !== 'CLOSED').length
+              }
+              hint={
+                <Link to='/channels' className='underline underline-offset-4'>
+                  共 {channels.length} 个渠道，查看详情
+                </Link>
+              }
+            />
+          )
+        }}
       </QueryContent>
       <QueryContent query={sync}>
         {({ pending }) => (
@@ -165,9 +164,13 @@ export function OverviewPage() {
   const accounts = useBillingAccounts()
   const channels = useChannels()
   const range = activeRange(search)
+  const summaryParams = useMemo(
+    () => toSummaryQuery(search, new Date()),
+    [search]
+  )
   const query = useQuery({
-    queryKey: ['summary', search],
-    queryFn: () => financeApi.getSummary(toSummaryQuery(search, new Date())),
+    queryKey: ['summary', summaryParams],
+    queryFn: () => financeApi.getSummary(summaryParams),
     placeholderData: keepPreviousData,
   })
   const labelFrom =
@@ -220,8 +223,8 @@ export function OverviewPage() {
       <OverviewTimeseries
         currency={search.currency}
         billingAccountId={search.billing_account_id}
-        from={toSummaryQuery(search, new Date()).from}
-        to={toSummaryQuery(search, new Date()).to}
+        from={summaryParams.from}
+        to={summaryParams.to}
       />
       <QueryContent query={query}>
         {(summary) => (

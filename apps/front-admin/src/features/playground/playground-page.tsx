@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
-import { parityApi } from '@/api'
+import { authApi, parityApi } from '@/api'
 import { Play, Square } from 'lucide-react'
+import { type AdminPlaygroundProtocol } from '@/api/parity'
 import { type JsonObject } from '@/api/shared'
 import { useAuthStore } from '@/stores/auth-store'
 import { describeError } from '@/lib/api-error'
@@ -23,17 +24,30 @@ import { PageLayout } from '@/components/page/page-layout'
 import { SectionCard } from '@/components/page/section-card'
 import { useModels } from '@/features/shared/entity-options'
 
-type Protocol = 'chat' | 'responses' | 'messages' | 'gemini'
-
-const protocolOptions: { value: Protocol; label: string }[] = [
+const protocolOptions: { value: AdminPlaygroundProtocol; label: string }[] = [
   { value: 'chat', label: 'OpenAI Chat Completions (/v1/chat/completions)' },
   { value: 'responses', label: 'OpenAI Responses (/v1/responses)' },
   { value: 'messages', label: 'Anthropic Messages (/v1/messages)' },
   { value: 'gemini', label: 'Google Gemini (/v1beta/models/:model)' },
+  { value: 'images', label: '图像生成 (/v1/images/generations)' },
+  { value: 'videos', label: '视频生成 (/v1/videos)' },
+  { value: 'speech', label: '语音合成 TTS (/v1/audio/speech)' },
+  { value: 'music', label: '音乐生成 (/v1/music/generations)' },
+  { value: 'embeddings', label: '向量嵌入 (/v1/embeddings)' },
+  { value: 'rerank', label: '重排 (/v1/rerank)' },
 ]
 
+function isChatProtocol(protocol: AdminPlaygroundProtocol) {
+  return (
+    protocol === 'chat' ||
+    protocol === 'responses' ||
+    protocol === 'messages' ||
+    protocol === 'gemini'
+  )
+}
+
 function buildRequestBody(params: {
-  protocol: Protocol
+  protocol: AdminPlaygroundProtocol
   model: string
   systemPrompt: string
   userPrompt: string
@@ -50,6 +64,31 @@ function buildRequestBody(params: {
     temperature,
     stream,
   } = params
+  if (protocol === 'images') {
+    return { model, prompt: userPrompt, n: 1 }
+  }
+  if (protocol === 'videos') {
+    return { model, prompt: userPrompt, ratio: '16:9' }
+  }
+  if (protocol === 'speech') {
+    return { model, input: userPrompt, response_format: 'mp3' }
+  }
+  if (protocol === 'music') {
+    return { model, prompt: userPrompt }
+  }
+  if (protocol === 'embeddings') {
+    return { model, input: userPrompt }
+  }
+  if (protocol === 'rerank') {
+    return {
+      model,
+      query: userPrompt,
+      documents: systemPrompt
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean),
+    }
+  }
   if (protocol === 'responses') {
     return {
       model,
@@ -91,17 +130,43 @@ function buildRequestBody(params: {
     max_tokens: maxTokens,
     temperature,
     stream,
+    usage: { include: true },
     ...(stream ? { stream_options: { include_usage: true } } : {}),
   }
 }
 
+function extractImageUrls(data: JsonObject): string[] {
+  const urls: string[] = []
+  const items = Array.isArray(data.data) ? data.data : []
+  for (const item of items) {
+    if (typeof item === 'string') {
+      urls.push(item)
+    } else if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>
+      if (typeof obj.url === 'string') urls.push(obj.url)
+      else if (typeof obj.b64_json === 'string')
+        urls.push(`data:image/png;base64,${obj.b64_json}`)
+    }
+  }
+  const nested = data.data as Record<string, unknown> | undefined
+  if (nested && Array.isArray(nested.image_urls)) {
+    for (const u of nested.image_urls) {
+      if (typeof u === 'string') urls.push(u)
+    }
+  }
+  return urls
+}
+
 function extractTextFromJson(
-  protocol: Protocol,
+  protocol: AdminPlaygroundProtocol,
   data: JsonObject
 ): {
   text: string
   reasoning: string
 } {
+  if (!isChatProtocol(protocol)) {
+    return { text: JSON.stringify(data, null, 2), reasoning: '' }
+  }
   if (protocol === 'chat') {
     const choices = Array.isArray(data.choices) ? data.choices : []
     const first = choices[0] as Record<string, unknown> | undefined
@@ -163,7 +228,7 @@ function extractTextFromJson(
 }
 
 function extractStreamDelta(
-  protocol: Protocol,
+  protocol: AdminPlaygroundProtocol,
   payload: Record<string, unknown>
 ): { text: string; reasoning: string } {
   if (protocol === 'chat') {
@@ -212,9 +277,34 @@ function extractStreamDelta(
   return extractTextFromJson('gemini', payload)
 }
 
+async function fetchAdminPlayground(
+  payload: Record<string, unknown>,
+  signal: AbortSignal
+): Promise<Response> {
+  const base = `${import.meta.env.VITE_ADMIN_API_ORIGIN ?? ''}/admin/v1`
+  const send = () => {
+    const token = useAuthStore.getState().session?.accessToken
+    return fetch(`${base}/playground/completions`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(payload),
+      signal,
+    })
+  }
+  let response = await send()
+  if (response.status === 401) {
+    await authApi.me().catch(() => undefined)
+    response = await send()
+  }
+  return response
+}
+
 export function AdminPlaygroundPage() {
   const models = useModels()
-  const [protocol, setProtocol] = useState<Protocol>('chat')
+  const [protocol, setProtocol] = useState<AdminPlaygroundProtocol>('chat')
   const [model, setModel] = useState('')
   const [apiKey, setApiKey] = useState('')
   const [systemPrompt, setSystemPrompt] = useState(
@@ -229,15 +319,21 @@ export function AdminPlaygroundPage() {
   const [running, setRunning] = useState(false)
   const [output, setOutput] = useState('')
   const [reasoning, setReasoning] = useState('')
+  const [imageUrls, setImageUrls] = useState<string[]>([])
+  const [audioUrl, setAudioUrl] = useState<string | null>(null)
   const [rawResponse, setRawResponse] = useState<unknown>(null)
   const [meta, setMeta] = useState<{
     status?: number
     latencyMs?: string
     requestId?: string
     routedModel?: string
+    cost?: string
+    cache?: string
   }>({})
   const [error, setError] = useState<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+
+  const canStream = isChatProtocol(protocol)
 
   async function run() {
     const chosenModel = model.trim() || models.options[0]?.value || ''
@@ -249,37 +345,46 @@ export function AdminPlaygroundPage() {
       setError('请填写用于测试的推理 API Key（如 sk_...）')
       return
     }
+    if (audioUrl) {
+      URL.revokeObjectURL(audioUrl)
+      setAudioUrl(null)
+    }
     setRunning(true)
     setError(null)
     setOutput('')
     setReasoning('')
+    setImageUrls([])
     setRawResponse(null)
     setMeta({})
 
+    const effectiveStream = canStream && stream
+    const parsedTemp = Number(temperature)
     const body = buildRequestBody({
       protocol,
       model: chosenModel,
       systemPrompt: systemPrompt.trim(),
       userPrompt,
       maxTokens: Math.max(1, Number(maxTokens) || 512),
-      temperature: Number.isFinite(Number(temperature))
-        ? Number(temperature)
-        : 0.7,
-      stream,
+      temperature: Number.isFinite(parsedTemp) ? parsedTemp : 0.7,
+      stream: effectiveStream,
     })
 
-    if (!stream) {
+    if (!effectiveStream && protocol !== 'speech') {
       const started = performance.now()
       try {
         const { data } = await parityApi.runPlayground({
           protocol,
           model: chosenModel,
           api_key: apiKey.trim(),
+          stream: false,
           body,
         })
         const extracted = extractTextFromJson(protocol, data)
         setOutput(extracted.text)
         setReasoning(extracted.reasoning)
+        if (protocol === 'images') {
+          setImageUrls(extractImageUrls(data))
+        }
         setRawResponse(data)
         setMeta({
           status: 200,
@@ -297,22 +402,18 @@ export function AdminPlaygroundPage() {
     abortRef.current = controller
     const started = performance.now()
     try {
-      const token = useAuthStore.getState().session?.accessToken
-      const base = `${import.meta.env.VITE_ADMIN_API_ORIGIN ?? ''}/admin/v1`
-      const response = await fetch(`${base}/playground/completions`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          ...(token ? { authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
+      const response = await fetchAdminPlayground(
+        {
           protocol,
           model: chosenModel,
           api_key: apiKey.trim(),
+          stream: effectiveStream,
           body,
-        }),
-        signal: controller.signal,
-      })
+        },
+        controller.signal
+      )
+      const costDec = response.headers.get('x-gateway-cost-decimal')
+      const costCur = response.headers.get('x-gateway-cost-currency')
       setMeta({
         status: response.status,
         latencyMs: response.headers.get('x-playground-latency-ms')
@@ -321,10 +422,20 @@ export function AdminPlaygroundPage() {
         requestId: response.headers.get('x-request-id') ?? undefined,
         routedModel:
           response.headers.get('x-gateway-routed-model') ?? undefined,
+        cost: costDec ? `${costDec} ${costCur ?? ''}`.trim() : undefined,
+        cache: response.headers.get('x-cache') ?? undefined,
       })
       if (!response.ok) {
         const text = await response.text()
         setError(`HTTP ${response.status}: ${text.slice(0, 400)}`)
+        return
+      }
+      if (protocol === 'speech') {
+        const blob = await response.blob()
+        setAudioUrl(URL.createObjectURL(blob))
+        setOutput(
+          `已生成音频（${blob.size} bytes，${blob.type || 'audio/mpeg'}）`
+        )
         return
       }
       if (!response.body) {
@@ -375,7 +486,7 @@ export function AdminPlaygroundPage() {
   return (
     <PageLayout
       title='协议调试台'
-      description='直接通过 OpenAI Chat / Responses、Anthropic Messages、Google Gemini 四种协议测试任意路由模型与跨协议转换。'
+      description='直接通过 OpenAI Chat / Responses、Anthropic Messages、Google Gemini 与多模态接口测试任意路由模型。'
     >
       <div className='grid items-start gap-6 xl:grid-cols-2'>
         <SectionCard title='请求配置'>
@@ -384,7 +495,9 @@ export function AdminPlaygroundPage() {
               <Label htmlFor='pg-protocol'>入口协议</Label>
               <Select
                 value={protocol}
-                onValueChange={(value) => setProtocol(value as Protocol)}
+                onValueChange={(value) =>
+                  setProtocol(value as AdminPlaygroundProtocol)
+                }
               >
                 <SelectTrigger id='pg-protocol'>
                   <SelectValue />
@@ -399,7 +512,9 @@ export function AdminPlaygroundPage() {
               </Select>
             </div>
             <div className='grid gap-1.5'>
-              <Label htmlFor='pg-model'>模型名称（支持 :floor / :nitro）</Label>
+              <Label htmlFor='pg-model'>
+                模型名称（支持 :floor / :nitro / :thinking）
+              </Label>
               <Input
                 id='pg-model'
                 list='pg-model-list'
@@ -423,43 +538,55 @@ export function AdminPlaygroundPage() {
                 onChange={(event) => setApiKey(event.target.value)}
               />
             </div>
-            <div className='grid grid-cols-2 gap-3'>
+            {canStream && (
+              <>
+                <div className='grid grid-cols-2 gap-3'>
+                  <div className='grid gap-1.5'>
+                    <Label htmlFor='pg-max-tokens'>最大输出 Token</Label>
+                    <Input
+                      id='pg-max-tokens'
+                      value={maxTokens}
+                      onChange={(event) => setMaxTokens(event.target.value)}
+                    />
+                  </div>
+                  <div className='grid gap-1.5'>
+                    <Label htmlFor='pg-temp'>Temperature</Label>
+                    <Input
+                      id='pg-temp'
+                      value={temperature}
+                      onChange={(event) => setTemperature(event.target.value)}
+                    />
+                  </div>
+                </div>
+                <div className='flex items-center justify-between rounded-md border px-3 py-2'>
+                  <Label htmlFor='pg-stream'>启用流式输出（SSE）</Label>
+                  <Switch
+                    id='pg-stream'
+                    checked={stream}
+                    onCheckedChange={setStream}
+                  />
+                </div>
+              </>
+            )}
+            {(canStream || protocol === 'rerank') && (
               <div className='grid gap-1.5'>
-                <Label htmlFor='pg-max-tokens'>最大输出 Token</Label>
-                <Input
-                  id='pg-max-tokens'
-                  value={maxTokens}
-                  onChange={(event) => setMaxTokens(event.target.value)}
+                <Label htmlFor='pg-system'>
+                  {protocol === 'rerank'
+                    ? '候选文档（每行一条）'
+                    : '系统提示词'}
+                </Label>
+                <Textarea
+                  id='pg-system'
+                  rows={2}
+                  value={systemPrompt}
+                  onChange={(event) => setSystemPrompt(event.target.value)}
                 />
               </div>
-              <div className='grid gap-1.5'>
-                <Label htmlFor='pg-temp'>Temperature</Label>
-                <Input
-                  id='pg-temp'
-                  value={temperature}
-                  onChange={(event) => setTemperature(event.target.value)}
-                />
-              </div>
-            </div>
-            <div className='flex items-center justify-between rounded-md border px-3 py-2'>
-              <Label htmlFor='pg-stream'>启用流式输出（SSE）</Label>
-              <Switch
-                id='pg-stream'
-                checked={stream}
-                onCheckedChange={setStream}
-              />
-            </div>
+            )}
             <div className='grid gap-1.5'>
-              <Label htmlFor='pg-system'>系统提示词</Label>
-              <Textarea
-                id='pg-system'
-                rows={2}
-                value={systemPrompt}
-                onChange={(event) => setSystemPrompt(event.target.value)}
-              />
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pg-user'>用户输入</Label>
+              <Label htmlFor='pg-user'>
+                {canStream ? '用户输入' : '提示词 / 输入内容'}
+              </Label>
               <Textarea
                 id='pg-user'
                 rows={4}
@@ -499,6 +626,8 @@ export function AdminPlaygroundPage() {
               {meta.routedModel && (
                 <Badge variant='outline'>路由模型 {meta.routedModel}</Badge>
               )}
+              {meta.cost && <Badge variant='outline'>费用 {meta.cost}</Badge>}
+              {meta.cache && <Badge variant='outline'>缓存 {meta.cache}</Badge>}
               {meta.requestId && (
                 <Badge variant='outline' className='font-mono'>
                   {meta.requestId.slice(0, 12)}
@@ -523,10 +652,27 @@ export function AdminPlaygroundPage() {
                 </pre>
               </details>
             )}
+            {imageUrls.length > 0 && (
+              <div className='grid gap-3 sm:grid-cols-2'>
+                {imageUrls.map((url, idx) => (
+                  <img
+                    key={idx}
+                    src={url}
+                    alt={`生成图像 ${idx + 1}`}
+                    className='w-full rounded-md border object-cover'
+                  />
+                ))}
+              </div>
+            )}
+            {audioUrl && (
+              <audio controls src={audioUrl} className='w-full'>
+                您的浏览器不支持音频播放。
+              </audio>
+            )}
             <div className='min-h-40 rounded-md border bg-muted/20 p-4 text-sm whitespace-pre-wrap'>
               {output ||
                 (running
-                  ? '等待首字输出…'
+                  ? '等待响应输出…'
                   : '点击“发送请求”查看多协议网关响应。')}
             </div>
             {rawResponse !== null && (

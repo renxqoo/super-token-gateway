@@ -186,6 +186,30 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
       });
     },
 
+    async setBillingAccountCustomerGroup(
+      id: string,
+      customerGroupId: string | null,
+    ): Promise<BillingAccountRecord & { config_epoch: number; source_revision: number }> {
+      return orm.transaction(async (tx) => {
+        const rows = await tx
+          .update(billingAccounts)
+          .set({
+            customerGroupId,
+            updatedAt: sql`now()`,
+          })
+          .where(eq(billingAccounts.id, id))
+          .returning();
+        const r = rows[0];
+        if (!r) throw new DomainError("not_found", "Billing account not found");
+        const epoch = await bumpEpoch(tx);
+        return {
+          ...billingAccountRecord(r),
+          source_revision: r.sourceRevision,
+          config_epoch: epoch,
+        };
+      });
+    },
+
     async upsertApiKey(input: {
       id?: string;
       billing_account_id: string;

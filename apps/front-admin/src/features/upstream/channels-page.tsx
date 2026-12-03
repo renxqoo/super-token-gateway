@@ -1,14 +1,17 @@
 import { useMemo, useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { parityApi, upstreamApi } from '@/api'
 import { Plus } from 'lucide-react'
+import { toast } from 'sonner'
 import { type AdminChannelTestResult } from '@/api/parity'
 import { type Channel, type ChannelHealth } from '@/api/upstream'
 import { describeError } from '@/lib/api-error'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
 import { DetailSheet } from '@/components/display/detail-sheet'
@@ -66,16 +69,30 @@ function ChannelDetails({ channel, health }: ChannelDetailsProps) {
 }
 
 export function ChannelsPage() {
+  const queryClient = useQueryClient()
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<Channel | null>(null)
   const [detail, setDetail] = useState<Channel | null>(null)
   const [testing, setTesting] = useState<Channel | null>(null)
+  const [probeModel, setProbeModel] = useState('')
   const [testResult, setTestResult] = useState<AdminChannelTestResult | null>(
     null
   )
   const [testError, setTestError] = useState<string | null>(null)
   const testMutation = useMutation({
-    mutationFn: (channelId: string) => parityApi.testChannel(channelId),
+    mutationFn: ({
+      channelId,
+      upstreamModel,
+    }: {
+      channelId: string
+      upstreamModel?: string
+    }) =>
+      parityApi.testChannel(channelId, {
+        mode: 'live',
+        ...(upstreamModel?.trim()
+          ? { upstream_model: upstreamModel.trim() }
+          : {}),
+      }),
     onSuccess: ({ data }) => {
       setTestResult(data)
       setTestError(null)
@@ -85,11 +102,25 @@ export function ChannelsPage() {
       setTestError(describeError(error).message)
     },
   })
-  const runChannelTest = (channel: Channel) => {
+  const resetCircuitMutation = useMutation({
+    mutationFn: (channelId: string) =>
+      parityApi.resetChannelCircuit(channelId, {
+        reason: 'manual admin reset',
+      }),
+    onSuccess: () => {
+      toast.success('熔断器已重置')
+      void queryClient.invalidateQueries({ queryKey: ['channel-health'] })
+      void queryClient.invalidateQueries({ queryKey: ['gateway-health'] })
+    },
+    onError: (error) => {
+      toast.error(describeError(error).message)
+    },
+  })
+  const runChannelTest = (channel: Channel, upstreamModel?: string) => {
     setTesting(channel)
     setTestResult(null)
     setTestError(null)
-    testMutation.mutate(channel.id)
+    testMutation.mutate({ channelId: channel.id, upstreamModel })
   }
   const healthQuery = useQuery({
     queryKey: ['channel-health'],
@@ -157,7 +188,17 @@ export function ChannelsPage() {
         <RowActions
           actions={[
             { label: '查看详情', onSelect: () => setDetail(row.original) },
-            { label: '测试连接', onSelect: () => runChannelTest(row.original) },
+            {
+              label: '测试连接',
+              onSelect: () => {
+                setProbeModel('')
+                runChannelTest(row.original)
+              },
+            },
+            {
+              label: '重置熔断器',
+              onSelect: () => resetCircuitMutation.mutate(row.original.id),
+            },
             { label: '编辑', onSelect: () => setEditing(row.original) },
           ]}
         />
@@ -205,13 +246,42 @@ export function ChannelsPage() {
         title={testing ? `测试连接：${testing.name}` : '测试连接'}
         onClose={() => {
           setTesting(null)
+          setProbeModel('')
           setTestResult(null)
           setTestError(null)
         }}
       >
+        {testing && (
+          <div className='mb-4 flex flex-wrap items-end gap-2'>
+            <div className='grid flex-1 gap-1'>
+              <Label htmlFor='channel-probe-model'>上游探测模型（选填）</Label>
+              <Input
+                id='channel-probe-model'
+                placeholder='留空探测 /v1/models，或填写模型名执行实时对话探测'
+                value={probeModel}
+                onChange={(event) => setProbeModel(event.target.value)}
+              />
+            </div>
+            <Button
+              size='sm'
+              disabled={testMutation.isPending}
+              onClick={() => runChannelTest(testing, probeModel)}
+            >
+              重新探测
+            </Button>
+            <Button
+              size='sm'
+              variant='outline'
+              disabled={resetCircuitMutation.isPending}
+              onClick={() => resetCircuitMutation.mutate(testing.id)}
+            >
+              重置熔断器
+            </Button>
+          </div>
+        )}
         {testMutation.isPending && (
           <p className='text-sm text-muted-foreground'>
-            正在执行适配器预览与熔断健康检查…
+            正在执行实时上游连接探测、适配器预览与熔断健康检查…
           </p>
         )}
         {testError && (
@@ -229,8 +299,16 @@ export function ChannelsPage() {
               <AlertDescription>
                 同步状态：{testResult.sync_status} · 启用：
                 {testResult.enabled ? '是' : '否'}
+                {testResult.probe &&
+                  ` · 探测 HTTP ${testResult.probe.http_status ?? 'ERR'}（${testResult.probe.latency_ms ?? 0} ms）`}
               </AlertDescription>
             </Alert>
+            {testResult.probe && (
+              <div className='space-y-2'>
+                <h3 className='font-medium'>实时连通性探测</h3>
+                <JsonView value={testResult.probe} />
+              </div>
+            )}
             {testResult.health && (
               <div className='space-y-2'>
                 <h3 className='font-medium'>熔断器健康状态</h3>

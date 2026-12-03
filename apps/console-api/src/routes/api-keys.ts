@@ -33,6 +33,9 @@ const createApiKeySchema = z
     allowed_cidrs: z.array(cidrSchema).max(100).default([]),
     models: z.array(z.string().min(1).max(150)).max(1000).default([]),
     operations: z.array(operationEnum).max(32).default([]),
+    rpm: z.number().int().min(1).max(10_000_000).nullable().optional(),
+    tpm: z.number().int().min(1).max(9_007_199_254_740_991).nullable().optional(),
+    tags: z.array(z.string().trim().min(1).max(64)).max(20).default([]),
     expires_at: z.iso.datetime({ offset: true }).nullable().optional(),
     spend_limit_atoms: nonNegativeAtomsSchema.nullable().optional(),
     spend_limit_window: z.enum(["LIFETIME", "DAILY", "MONTHLY"]).default("LIFETIME"),
@@ -45,6 +48,9 @@ const updateApiKeySchema = z
     allowed_cidrs: z.array(cidrSchema).max(100).optional(),
     models: z.array(z.string().min(1).max(150)).max(1000).optional(),
     operations: z.array(operationEnum).max(32).optional(),
+    rpm: z.number().int().min(1).max(10_000_000).nullable().optional(),
+    tpm: z.number().int().min(1).max(9_007_199_254_740_991).nullable().optional(),
+    tags: z.array(z.string().trim().min(1).max(64)).max(20).optional(),
     enabled: z.boolean().optional(),
     expires_at: z.iso.datetime({ offset: true }).nullable().optional(),
     spend_limit_atoms: nonNegativeAtomsSchema.nullable().optional(),
@@ -201,6 +207,9 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
         allowedCidrs: body.allowed_cidrs,
         models: body.models,
         operations: body.operations,
+        rpm: body.rpm ?? null,
+        tpm: body.tpm ?? null,
+        tags: body.tags,
         spendLimitAtoms: effectiveSpendLimit,
         spendLimitWindow: body.spend_limit_window as SpendLimitWindow,
         enabled: true,
@@ -255,6 +264,9 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
       body.allowed_cidrs !== undefined ||
       body.models !== undefined ||
       body.operations !== undefined ||
+      body.rpm !== undefined ||
+      body.tpm !== undefined ||
+      body.tags !== undefined ||
       body.enabled !== undefined ||
       body.expires_at !== undefined;
 
@@ -312,6 +324,9 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
           ...(body.allowed_cidrs !== undefined ? { allowedCidrs: body.allowed_cidrs } : {}),
           ...(body.models !== undefined ? { models: body.models } : {}),
           ...(body.operations !== undefined ? { operations: body.operations } : {}),
+          ...(body.rpm !== undefined ? { rpm: body.rpm } : {}),
+          ...(body.tpm !== undefined ? { tpm: body.tpm } : {}),
+          ...(body.tags !== undefined ? { tags: body.tags } : {}),
           ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
           ...(body.expires_at !== undefined
             ? { expiresAt: body.expires_at ? new Date(body.expires_at) : null }
@@ -357,6 +372,9 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
             allowedCidrs: existing.allowedCidrs,
             models: existing.models,
             operations: existing.operations,
+            rpm: existing.rpm,
+            tpm: existing.tpm,
+            tags: existing.tags,
             enabled: existing.enabled,
             expiresAt: existing.expiresAt,
             spendLimitAtoms: existing.spendLimitAtoms,
@@ -382,7 +400,7 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
     const user = c.get("user");
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
     const keyId = parseUuid(c.req.param("keyId"), "keyId");
-    const { role, enterpriseMemberId } = await requireBillingAccountAccess(
+    const { billingAccount, role, enterpriseMemberId } = await requireBillingAccountAccess(
       deps.orm,
       user.id,
       billingAccountId,
@@ -405,6 +423,7 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
     const scoped = toBillingAccountScope(spend, billingAccountId);
     return c.json({
       ...scoped,
+      currency: billingAccount.currency,
       spent_decimal: safeFormatAtoms(spend.spent_atoms),
       reserved_decimal: safeFormatAtoms(spend.reserved_atoms),
       spend_limit_decimal:
@@ -499,6 +518,9 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
         allowedCidrs: existing.allowedCidrs,
         models: existing.models,
         operations: existing.operations,
+        rpm: existing.rpm,
+        tpm: existing.tpm,
+        tags: existing.tags,
         spendLimitAtoms: existing.spendLimitAtoms,
         spendLimitWindow: existing.spendLimitWindow,
         enabled: existing.enabled,
@@ -595,6 +617,7 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
       .limit(1);
     if (!existing) throw new GatewayError(404, "not_found", "API key not found");
     if (role === "DEVELOPER") {
+      requireDeveloperKeyRole(existing.role);
       if (existing.spendLimitAtoms !== null) {
         throw new GatewayError(
           403,

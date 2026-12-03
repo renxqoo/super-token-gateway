@@ -20,6 +20,7 @@ import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
 import { DetailSheet } from '@/components/display/detail-sheet'
+import { ErrorAlert } from '@/components/display/error-alert'
 import { JsonView } from '@/components/display/json-view'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
@@ -69,16 +70,25 @@ export function LogsPage() {
   const accountId = workspace.billingAccountId
   const [requestId, setRequestId] = useState('')
   const [model, setModel] = useState('')
+  const [tag, setTag] = useState('')
   const [outcome, setOutcome] = useState('ALL')
   const [detail, setDetail] = useState<CustomerRequestLog | null>(null)
 
   const logsQuery = useInfiniteQuery({
-    queryKey: ['client-request-logs', accountId, requestId, model, outcome],
+    queryKey: [
+      'client-request-logs',
+      accountId,
+      requestId,
+      model,
+      tag,
+      outcome,
+    ],
     queryFn: ({ pageParam }) =>
       billingApi.listRequestLogs(accountId!, {
         limit: 50,
         ...(requestId.trim() ? { request_id: requestId.trim() } : {}),
         ...(model.trim() ? { model: model.trim() } : {}),
+        ...(tag.trim() ? { tag: tag.trim() } : {}),
         ...(outcome !== 'ALL' ? { outcome } : {}),
         ...(pageParam ?? {}),
       }),
@@ -149,6 +159,11 @@ export function LogsPage() {
           : '—',
     },
     {
+      accessorKey: 'channel',
+      header: '渠道',
+      cell: ({ row }) => row.original.channel ?? '—',
+    },
+    {
       accessorKey: 'error_code',
       header: '错误码',
       cell: ({ row }) => row.original.error_code ?? '—',
@@ -164,9 +179,13 @@ export function LogsPage() {
     { accessorKey: 'model', header: '模型' },
     { accessorKey: 'operation', header: '操作' },
     {
-      accessorKey: 'state',
+      id: 'status',
       header: '状态',
-      cell: ({ row }) => <Badge variant='outline'>{row.original.state}</Badge>,
+      cell: ({ row }) => (
+        <Badge variant='outline'>
+          {row.original.status ?? row.original.state ?? 'UNKNOWN'}
+        </Badge>
+      ),
     },
     {
       accessorKey: 'created_at',
@@ -202,6 +221,12 @@ export function LogsPage() {
               onChange={(event) => setModel(event.target.value)}
               className='w-48'
             />
+            <Input
+              placeholder='按标签筛选…'
+              value={tag}
+              onChange={(event) => setTag(event.target.value)}
+              className='w-40'
+            />
             <Select value={outcome} onValueChange={setOutcome}>
               <SelectTrigger className='w-36'>
                 <SelectValue />
@@ -220,6 +245,12 @@ export function LogsPage() {
               刷新
             </Button>
           </div>
+          {logsQuery.isError && (
+            <ErrorAlert
+              error={logsQuery.error}
+              onRetry={() => void logsQuery.refetch()}
+            />
+          )}
           <DataGrid
             rows={logRows}
             columns={logCols}
@@ -268,6 +299,15 @@ export function LogsPage() {
                 { label: '时间', value: formatDateTime(detail.started_at) },
                 { label: '模型', value: detail.model ?? '—' },
                 { label: '协议', value: detail.operation ?? '—' },
+                { label: '渠道', value: detail.channel ?? '—' },
+                { label: '上游响应 ID', value: detail.response_id ?? '—' },
+                {
+                  label: '标签',
+                  value:
+                    detail.tags && detail.tags.length > 0
+                      ? detail.tags.join(', ')
+                      : '—',
+                },
                 { label: 'HTTP 状态', value: detail.status ?? '—' },
                 {
                   label: '耗时',

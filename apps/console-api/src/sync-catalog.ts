@@ -345,6 +345,7 @@ export function createConsoleCatalogSync(
           basis: tpl.basis,
           rates: tpl.rates,
           ceilings: tpl.ceilings,
+          ...(tpl.pricingSpec ? { pricing_spec: tpl.pricingSpec } : {}),
         });
         const resolvedId = created.id;
         const updated = await orm.transaction(async (tx) => {
@@ -358,6 +359,7 @@ export function createConsoleCatalogSync(
               basis: tpl.basis,
               rates: tpl.rates,
               ceilings: tpl.ceilings,
+              pricingSpec: tpl.pricingSpec ?? null,
             })
             .onConflictDoNothing({ target: priceVersionSnapshots.id });
           const [row] = await tx

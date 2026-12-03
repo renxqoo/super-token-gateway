@@ -172,9 +172,15 @@ function CreateFxRateDialog({ onClose }: { onClose: () => void }) {
 
 export function FxRatesPage() {
   const [creating, setCreating] = useState(false)
+  const [baseCurrency, setBaseCurrency] = useState('')
+  const [quoteCurrency, setQuoteCurrency] = useState('')
+  const queryParams = {
+    base_currency: baseCurrency.trim().toUpperCase() || undefined,
+    quote_currency: quoteCurrency.trim().toUpperCase() || undefined,
+  }
   const query = useQuery({
-    queryKey: ['fx-rates'],
-    queryFn: parityApi.listFxRates,
+    queryKey: ['fx-rates', queryParams],
+    queryFn: () => parityApi.listFxRates(queryParams),
   })
 
   return (
@@ -187,6 +193,22 @@ export function FxRatesPage() {
         </Button>
       }
     >
+      <div className='flex flex-wrap gap-2'>
+        <input
+          className='h-9 w-36 rounded-md border bg-background px-3 text-sm'
+          placeholder='基础币种（如 USD）'
+          aria-label='筛选基础币种'
+          value={baseCurrency}
+          onChange={(event) => setBaseCurrency(event.target.value)}
+        />
+        <input
+          className='h-9 w-36 rounded-md border bg-background px-3 text-sm'
+          placeholder='目标币种（如 CNY）'
+          aria-label='筛选目标币种'
+          value={quoteCurrency}
+          onChange={(event) => setQuoteCurrency(event.target.value)}
+        />
+      </div>
       <QueryContent query={query}>
         {({ items }) => (
           <DataGrid

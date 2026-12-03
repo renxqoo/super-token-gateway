@@ -16,6 +16,7 @@ export type BillingAccount = SyncedRow & {
   concurrency: number
   developerKeySpendLimitAtoms: string | null
   developerMaxActiveKeys: number | null
+  customerGroupId: string | null
   enabled: boolean
   enterpriseManaged: boolean
   gatewaySynced: boolean
@@ -26,6 +27,7 @@ type BillingAccountInput = {
   rpm: number
   tpm: number
   concurrency: number
+  customer_group_id: string | null
   developer_key_spend_limit_atoms: string | null
   developer_max_active_keys: number | null
   enabled: boolean

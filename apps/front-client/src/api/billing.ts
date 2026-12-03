@@ -74,7 +74,8 @@ export type CustomerAsyncTask = {
   request_id: string
   model: string
   operation: string
-  state: string
+  status?: string
+  state?: string
   created_at: string
   updated_at?: string
 } & JsonObject
@@ -82,15 +83,20 @@ export type CustomerAsyncTask = {
 export type CustomerRequestLog = {
   request_id: string
   billing_request_id: string | null
+  response_id?: string | null
   billing_account_id: string
   api_key_id: string | null
   model: string | null
   operation: string | null
+  channel?: string | null
   started_at: string | null
   duration_ms: number | null
   status: number | null
   error_code: string | null
   error_message: string | null
+  app_referer?: string | null
+  app_title?: string | null
+  tags?: string[]
 }
 
 export type UsageSummary = {
@@ -141,16 +147,18 @@ export type UsageByModelRow = {
 }
 
 export type UsageByMemberRow = {
-  member_id: string
+  user_id: string
   display_name?: string | null
   email?: string | null
-  request_count: number
+  model: string
+  bucket_day: string
+  request_count: string | number
   customer_atoms: string
-  customer_decimal: string
-  input_tokens: number
-  output_tokens: number
-  cached_input_tokens: number
-  reasoning_tokens: number
+  customer_decimal?: string
+  input_tokens: string | number
+  output_tokens: string | number
+  cached_input_tokens?: string | number
+  reasoning_tokens?: string | number
 }
 
 export type AlertRule = {
@@ -219,6 +227,7 @@ export const billingApi = {
       request_id?: string
       model?: string
       outcome?: string
+      tag?: string
       before_started_at?: string
       before_request_id?: string
     }
@@ -230,8 +239,17 @@ export const billingApi = {
         before_request_id: string
       } | null
     }>(`${acctBase(billingAccountId)}/request-logs`, query),
-  exportCsv: (billingAccountId: string, type: 'charges' | 'transactions') =>
-    http.getText(`${acctBase(billingAccountId)}/export`, { type }),
+  exportCsv: (
+    billingAccountId: string,
+    type: 'charges' | 'transactions',
+    query?: {
+      from?: string
+      to?: string
+      outcome?: string
+      kind?: string
+      limit?: number
+    }
+  ) => http.getText(`${acctBase(billingAccountId)}/export`, { type, ...query }),
   getUsageSummary: (
     billingAccountId: string,
     query?: { from?: string; to?: string }

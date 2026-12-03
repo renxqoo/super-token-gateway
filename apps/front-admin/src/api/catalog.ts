@@ -14,6 +14,7 @@ export type PricingTemplate = SyncedRow & {
   basis: PricingBasis
   rates: Rates
   ceilings: Record<string, string>
+  pricingSpec?: JsonObject | null
   currentPriceVersionId: string | null
   pendingPriceVersionId: string | null
   pendingPriceRevision: number | null
@@ -22,7 +23,7 @@ export type PricingTemplate = SyncedRow & {
 type PricingTemplateInput = Pick<
   PricingTemplate,
   'name' | 'basis' | 'rates' | 'ceilings'
->
+> & { pricing_spec?: JsonObject | null }
 
 export type AdaptiveRouting =
   | false

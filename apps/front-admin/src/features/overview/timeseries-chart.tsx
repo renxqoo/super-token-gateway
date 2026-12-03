@@ -53,6 +53,7 @@ export function OverviewTimeseries({
 }) {
   const [granularity, setGranularity] = useState<'day' | 'hour'>('day')
   const [metric, setMetric] = useState<Metric>('requests')
+  const [selectedCurrency, setSelectedCurrency] = useState<string>('')
 
   const queryParams = useMemo(() => {
     const normalizedFrom =
@@ -114,8 +115,23 @@ export function OverviewTimeseries({
               </p>
             )
           }
+          const currencies = Array.from(
+            new Set(items.map((item) => item.currency))
+          )
+          const activeCurrency =
+            metric === 'revenue' && currencies.length > 1
+              ? currencies.includes(selectedCurrency)
+                ? selectedCurrency
+                : currencies[0]
+              : currencies.length === 1
+                ? currencies[0]
+                : undefined
+          const visibleItems =
+            metric === 'revenue' && activeCurrency
+              ? items.filter((item) => item.currency === activeCurrency)
+              : items
           const byBucket = new Map<string, AdminTimeseriesPoint>()
-          for (const item of items) {
+          for (const item of visibleItems) {
             const existing = byBucket.get(item.bucket)
             if (!existing) {
               byBucket.set(item.bucket, { ...item })
@@ -125,20 +141,19 @@ export function OverviewTimeseries({
               existing.output_tokens += item.output_tokens
               existing.cached_input_tokens += item.cached_input_tokens
               existing.reasoning_tokens += item.reasoning_tokens
-              const sum =
-                (Number(existing.customer_decimal) || 0) +
-                (Number(item.customer_decimal) || 0)
-              existing.customer_decimal = String(sum)
+              if (existing.currency === item.currency) {
+                const sum =
+                  (Number(existing.customer_decimal) || 0) +
+                  (Number(item.customer_decimal) || 0)
+                existing.customer_decimal = String(sum)
+              }
             }
           }
           const series = Array.from(byBucket.values())
           const values = series.map((point) => metricValue(point, metric))
           const max = Math.max(...values, 1)
           const total = values.reduce((acc, value) => acc + value, 0)
-          const singleCurrency =
-            new Set(items.map((item) => item.currency)).size === 1
-              ? items[0]?.currency
-              : undefined
+          const singleCurrency = activeCurrency
           const width = 760
           const height = 180
           const barGap = 4
@@ -150,12 +165,35 @@ export function OverviewTimeseries({
           return (
             <div className='space-y-3'>
               <div className='flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground'>
-                <span>
-                  区间合计（{metricLabels[metric]}）：
-                  <strong className='text-foreground'>
-                    {formatMetric(total, metric, singleCurrency)}
-                  </strong>
-                </span>
+                <div className='flex flex-wrap items-center gap-2'>
+                  <span>
+                    区间合计（{metricLabels[metric]}）：
+                    <strong className='text-foreground'>
+                      {formatMetric(total, metric, singleCurrency)}
+                    </strong>
+                  </span>
+                  {metric === 'revenue' && currencies.length > 1 && (
+                    <div
+                      className='flex gap-1'
+                      role='group'
+                      aria-label='币种切换'
+                    >
+                      {currencies.map((code) => (
+                        <Button
+                          key={code}
+                          size='sm'
+                          variant={
+                            activeCurrency === code ? 'secondary' : 'outline'
+                          }
+                          className='h-6 px-2 text-xs'
+                          onClick={() => setSelectedCurrency(code)}
+                        >
+                          {code}
+                        </Button>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 <span>共 {series.length} 个时间分桶</span>
               </div>
               <div className='w-full overflow-x-auto'>
