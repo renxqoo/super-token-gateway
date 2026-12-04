@@ -461,7 +461,15 @@ export function registerStandardizedPricingFxRolesCases() {
     }
   });
 
-  test("symptom: finance summary counts a foreign supplier cost as zero when the customer price already matches the wallet currency", async () => {
+  test("symptom: finance summary loses foreign supplier costs instead of converting each charge at its rating time and then summing", async () => {
+    const cases = [
+      { input: 100, output: 50, customer: 20000, supplier: 600, converted: 4699 },
+      { input: 1, output: 1, customer: 300, supplier: 9, converted: 71 },
+      { input: 3, output: 2, customer: 700, supplier: 21, converted: 165 },
+      { input: 4, output: 1, customer: 600, supplier: 18, converted: 141 },
+      { input: 5, output: 3, customer: 1100, supplier: 33, converted: 259 },
+    ];
+    let currentUsage = cases[0]!;
     const upstream = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -474,7 +482,7 @@ export function registerStandardizedPricingFxRolesCases() {
           choices: [
             { index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" },
           ],
-          usage: { prompt_tokens: 100, completion_tokens: 50 },
+          usage: { prompt_tokens: currentUsage.input, completion_tokens: currentUsage.output },
         });
       },
     });
@@ -564,41 +572,44 @@ export function registerStandardizedPricingFxRolesCases() {
         cost_version_id: supplierEur.id,
       });
 
-      const res = await runtime.publicApp.fetch(
-        new Request("http://public.local/v1/chat/completions", {
-          method: "POST",
-          headers: { authorization: `Bearer ${key.key}`, "content-type": "application/json" },
-          body: JSON.stringify({
-            model: "gpt-eur-cost",
-            messages: [{ role: "user", content: "eur cost" }],
-            max_tokens: 100,
+      let billed = 0;
+      let converted = 0;
+      for (const [index, sample] of cases.entries()) {
+        currentUsage = sample;
+        const res = await runtime.publicApp.fetch(
+          new Request("http://public.local/v1/chat/completions", {
+            method: "POST",
+            headers: { authorization: `Bearer ${key.key}`, "content-type": "application/json" },
+            body: JSON.stringify({
+              model: "gpt-eur-cost",
+              messages: [{ role: "user", content: "eur cost" }],
+              max_tokens: 100,
+            }),
           }),
-        }),
-      );
-      expect(res.status).toBe(200);
-      const billing = await queries.getRequestBilling(res.headers.get("x-request-id")!);
-      expect(billing.charge?.customerAtoms).toBe("20000");
-      expect(billing.charge?.supplierCurrency).toBe("EUR");
-      expect(billing.charge?.supplierCostAtoms).toBe("600");
+        );
+        expect(res.status).toBe(200);
+        const billing = await queries.getRequestBilling(res.headers.get("x-request-id")!);
+        expect(billing.charge?.customerAtoms).toBe(String(sample.customer));
+        expect(billing.charge?.supplierCurrency).toBe("EUR");
+        expect(billing.charge?.supplierCostAtoms).toBe(String(sample.supplier));
 
-      const summary = await queries.getFinanceSummary({
-        billing_account_id: account.id as string,
-      });
-      const cnyRow = summary.by_currency.find((row) => row.currency === "CNY");
-      expect(cnyRow).toMatchObject({
-        charge_count: 1,
-        customer_billed_atoms: "20000",
-        supplier_cost_atoms: "4699",
-        gross_margin_atoms: "15301",
-      });
-      expect(summary.by_channel).toEqual([
-        expect.objectContaining({
-          key: channel.id,
+        billed += sample.customer;
+        converted += sample.converted;
+        const summary = await queries.getFinanceSummary({
+          billing_account_id: account.id as string,
+        });
+        const expected = {
           currency: "CNY",
-          supplier_cost_atoms: "4699",
-          gross_margin_atoms: "15301",
-        }),
-      ]);
+          charge_count: index + 1,
+          customer_billed_atoms: String(billed),
+          supplier_cost_atoms: String(converted),
+          gross_margin_atoms: String(billed - converted),
+        };
+        expect(summary.by_currency).toEqual([expect.objectContaining(expected)]);
+        expect(summary.by_channel).toEqual([
+          expect.objectContaining({ key: channel.id, ...expected }),
+        ]);
+      }
     } finally {
       await runtime.close();
       upstream.stop(true);

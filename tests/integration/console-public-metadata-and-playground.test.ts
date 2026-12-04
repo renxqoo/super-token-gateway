@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { PLAYGROUND_PROXY_HEADER } from "@gateway/contracts";
 import { adminAccess, apiKeyRaw, billingAccountId, h } from "./console-finance-fixture.ts";
 import {
   accept,
@@ -164,6 +165,193 @@ test("symptom: simultaneous playground invocations create untracked keys that ca
   const active = after.data.items.filter((item) => item.revokedAt === null);
   expect(active).toHaveLength(1);
   expect(active[0]!.id).not.toBe(original);
+});
+
+test("symptom: Playground rejects a named channel that satisfies the account provider allowlist", async () => {
+  const enterprise = await createEnterprise("playground-provider-owner@test.invalid");
+  const member = await inviteMember(enterprise, "playground-provider-member@test.invalid");
+  const memberId = await accept(member);
+  const account = `/api/v1/billing-accounts/${enterprise.billing_account_id}`;
+  expect(
+    (
+      await h.clientApi(
+        "POST",
+        allocations(enterprise),
+        enterprise.owner.accessToken,
+        grant(memberId, 95),
+      )
+    ).status,
+  ).toBe(201);
+  expect(
+    (
+      await h.clientApi("PUT", `${account}/preferences`, enterprise.owner.accessToken, {
+        allowed_providers: ["openai"],
+      })
+    ).status,
+  ).toBe(200);
+
+  for (const only of [
+    undefined,
+    ["openai"],
+    ["audit-openai-ch"],
+    ["AUDIT-OPENAI-CH"],
+    ["missing"],
+  ]) {
+    const result = await h.clientApi(
+      "POST",
+      `${account}/playground/invoke`,
+      member.user.accessToken,
+      {
+        model: "audit-gpt",
+        body: {
+          messages: [{ role: "user", content: "Playground" }],
+          max_tokens: 50,
+          ...(only ? { provider: { only } } : {}),
+        },
+      },
+    );
+    if (only?.[0] === "missing") {
+      expect(result).toMatchObject({ status: 503, data: { error: { code: "no_route" } } });
+    } else {
+      expect(result.status, JSON.stringify(result.data)).toBe(200);
+      expect(result.headers.get("x-request-id")).toBeTruthy();
+    }
+  }
+});
+
+test("symptom: Playground evaluates a CIDR-bound key against the forwarding server's address", async () => {
+  const enterprise = await createEnterprise("playground-network-owner@test.invalid");
+  const member = await inviteMember(enterprise, "playground-network-member@test.invalid");
+  const memberId = await accept(member);
+  const account = `/api/v1/billing-accounts/${enterprise.billing_account_id}`;
+  expect(
+    (
+      await h.clientApi(
+        "POST",
+        allocations(enterprise),
+        enterprise.owner.accessToken,
+        grant(memberId, 95),
+      )
+    ).status,
+  ).toBe(201);
+  for (const cidr of ["127.0.0.1/32", "127.0.0.0/8"]) {
+    const issued = await h.clientApi<{ key: string }>(
+      "POST",
+      `${account}/api-keys`,
+      member.user.accessToken,
+      {
+        name: "CIDR-bound key",
+        allowed_cidrs: [cidr],
+      },
+    );
+    expect(issued.status).toBe(201);
+    const key = issued.data.key;
+    const direct = await inference(key, `direct-${cidr}`);
+    expect(direct.status).toBe(200);
+    await direct.text();
+    const body = {
+      api_key: key,
+      model: "audit-gpt",
+      body: { messages: [{ role: "user", content: "Network binding" }], max_tokens: 100 },
+    };
+    for (const result of [
+      await h.clientApi("POST", `${account}/playground/invoke`, member.user.accessToken, body),
+      await h.adminApi("POST", "/admin/v1/playground/completions", adminAccess, body),
+    ]) {
+      expect(result).toMatchObject({ status: 403, data: { error: { code: "ip_not_allowed" } } });
+    }
+  }
+});
+
+test("symptom: the client Playground forwards a key outside the selected billing account", async () => {
+  const enterprise = await createEnterprise("playground-scope-owner@test.invalid");
+  expect(
+    (
+      await h.adminApi(
+        "POST",
+        `/admin/v1/finance/billing-accounts/${billingAccountId}/topups`,
+        adminAccess,
+        {
+          external_ref: "playground-wrong-account-control",
+          amount_atoms: atoms(100),
+        },
+      )
+    ).status,
+  ).toBe(200);
+  const direct = await inference(apiKeyRaw, "playground-wrong-account-control");
+  expect(direct.status).toBe(200);
+  await direct.text();
+  const path = `/api/v1/billing-accounts/${enterprise.billing_account_id}/playground/invoke`;
+  const body = {
+    api_key: apiKeyRaw,
+    model: "audit-gpt",
+    body: { messages: [{ role: "user", content: "Selected account" }], max_tokens: 100 },
+  };
+  const result = await h.clientApi("POST", path, enterprise.owner.accessToken, body);
+  expect(result).toMatchObject({
+    status: 403,
+    data: { error: { code: "billing_account_not_allowed" } },
+  });
+});
+
+test("symptom: Playground uses an outdated routing revision or drops a configured fallback for an unavailable model", async () => {
+  const enterprise = await createEnterprise("playground-routing-revision@test.invalid");
+  const member = await inviteMember(enterprise, "playground-routing-member@test.invalid");
+  const memberId = await accept(member);
+  const accountId = enterprise.billing_account_id;
+  const account = `/api/v1/billing-accounts/${accountId}`;
+  expect(
+    (
+      await h.clientApi(
+        "POST",
+        allocations(enterprise),
+        enterprise.owner.accessToken,
+        grant(memberId, 95),
+      )
+    ).status,
+  ).toBe(201);
+  const key = await issueKey(accountId, member.user.accessToken);
+  expect(
+    (
+      await h.clientApi("PUT", `${account}/preferences`, enterprise.owner.accessToken, {
+        fallback_models: ["audit-gpt"],
+      })
+    ).status,
+  ).toBe(200);
+  const [accountRow] =
+    await h.gwDb`SELECT id, source_revision FROM public.billing_accounts WHERE id = ${accountId}`;
+  const body = {
+    model: "unavailable-model",
+    messages: [{ role: "user", content: "Use account fallback" }],
+    max_tokens: 50,
+  };
+  const direct = (revision: number) =>
+    fetch(`${h.gatewayPublicUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${key}`,
+        "content-type": "application/json",
+        [PLAYGROUND_PROXY_HEADER]: `${accountRow!.id}/${revision}`,
+      },
+      body: JSON.stringify(body),
+    });
+  for (const offset of [1, 2]) {
+    const response = await direct(Number(accountRow!.source_revision) + offset);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error: { code: "config_unavailable" } });
+  }
+  const invoked = await h.clientApi(
+    "POST",
+    `${account}/playground/invoke`,
+    member.user.accessToken,
+    {
+      api_key: key,
+      model: body.model,
+      body,
+    },
+  );
+  expect(invoked.status, JSON.stringify(invoked.data)).toBe(200);
+  expect(invoked.headers.get("x-gateway-routed-model")).toBe("audit-gpt");
 });
 
 test("symptom: enterprise public credits expose balances beyond the key's member allocation", async () => {

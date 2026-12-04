@@ -1,11 +1,7 @@
 import { GatewayError, optionalObject } from "@gateway/contracts";
 import { normalizedNumber, type Rational, type Operation } from "@gateway/kernel";
 import { copyExact, numberLiteral, stringifyExact } from "@gateway/protocol";
-import type {
-  BillingAccountRoutingPreferences,
-  ConfigSnapshot,
-  PriceVersionRecord,
-} from "@gateway/ledger";
+import type { BillingAccountRoutingPreferences, ConfigSnapshot } from "@gateway/ledger";
 import type { SmartRouter } from "@gateway/runtime";
 import type { HydratedCandidate } from "../proxy-state.ts";
 
@@ -374,22 +370,15 @@ function matchesProviderToken(candidate: HydratedCandidate, token: string): bool
   );
 }
 
-function priceScore(price: PriceVersionRecord): number {
-  const rateValue = (dim: "input_tokens" | "output_tokens" | "requests"): number => {
-    const rate = price.rates[dim];
-    if (!rate) return 0;
-    const denom = Number(rate.denominator);
-    return denom > 0 ? Number(rate.numerator) / denom : 0;
-  };
-  return rateValue("input_tokens") + rateValue("output_tokens") * 3 + rateValue("requests");
-}
-
 export function applyRoutingExtensions(
   candidates: readonly HydratedCandidate[],
   prefs: ProviderRoutingPreferences | undefined,
   stickyChannelId: string | undefined,
   router: SmartRouter,
-  throughputScore?: (channelId: string) => number | undefined,
+  scores: {
+    price?: (candidate: HydratedCandidate) => bigint | undefined;
+    throughput?: (channelId: string) => number | undefined;
+  } = {},
 ): HydratedCandidate[] {
   let list = [...candidates];
   for (const only of [
@@ -432,8 +421,8 @@ export function applyRoutingExtensions(
       : undefined;
 
   const measuredThroughput = new Map(
-    throughputScore
-      ? list.map((candidate) => [candidate.channel_id, throughputScore(candidate.channel_id)])
+    scores.throughput
+      ? list.map((candidate) => [candidate.channel_id, scores.throughput?.(candidate.channel_id)])
       : [],
   );
   const throughput = (candidate: HydratedCandidate) =>
@@ -465,12 +454,15 @@ export function applyRoutingExtensions(
     list.sort((a, b) => thresholdOrder(a, b) || rank(a) - rank(b));
     return list.map((cand, idx) => ({ ...cand, priority: 1_000_000 - idx }));
   }
-  if (list.length <= 1) return list;
-
   if (prefs?.sort === "price") {
-    list.sort(
-      (a, b) => thresholdOrder(a, b) || priceScore(a.billingPrice) - priceScore(b.billingPrice),
-    );
+    const prices = new Map(list.map((candidate) => [candidate.id, scores.price?.(candidate)]));
+    list.sort((a, b) => {
+      const left = prices.get(a.id);
+      const right = prices.get(b.id);
+      if (left === undefined || right === undefined)
+        return Number(left === undefined) - Number(right === undefined) || thresholdOrder(a, b);
+      return thresholdOrder(a, b) || (left === right ? 0 : left < right ? -1 : 1);
+    });
     return list.map((cand, idx) => ({ ...cand, priority: 1_000_000 - idx }));
   }
 

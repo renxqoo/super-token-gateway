@@ -572,7 +572,10 @@ describe("Stage 1A protocol bug regressions", () => {
           response: {
             id: "r1",
             status: "completed",
-            output: [],
+            output: [
+              { type: "message", content: [{ type: "output_text", text: "OnlyDoneText" }] },
+              { type: "function_call", call_id: "call_0", name: "ping", arguments: "" },
+            ],
             usage: { input_tokens: 3, output_tokens: 4, total_tokens: 7 },
           },
         },
@@ -607,7 +610,14 @@ describe("Stage 1A protocol bug regressions", () => {
         response: {
           id: "r1",
           status: "completed",
-          output: [],
+          output: [
+            {
+              type: "reasoning",
+              summary: [{ type: "summary_text", text: "Summary thought" }],
+              content: [{ type: "reasoning_text", text: "Raw duplicate thought" }],
+            },
+            { type: "message", content: [{ type: "output_text", text: "Hi" }] },
+          ],
           usage: { input_tokens: 3, output_tokens: 4, total_tokens: 7 },
         },
       },

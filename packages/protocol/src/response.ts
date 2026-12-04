@@ -1,5 +1,5 @@
 import { GatewayError, providerObject as object, optionalObject, text } from "@gateway/contracts";
-import { extractUsage } from "./usage.ts";
+import { extractFinalUsage } from "./usage.ts";
 import { stringifyExact, parseProviderJson, trackExactChild } from "./json.ts";
 import { finishReason, blockedPrompt, responsesIncompleteFinish } from "./finish.ts";
 import type { Protocol, UsageDialect, Usage } from "@gateway/kernel";
@@ -78,7 +78,7 @@ export function decodeResponse(
   value: unknown,
   source: Protocol,
   kind: UsageDialect,
-  usage: Usage | null | undefined = extractUsage(value, kind),
+  usage: Usage | null | undefined = extractFinalUsage(value, kind),
   reasoningPath?: readonly string[],
   thinkingDisplay?: ThinkingDisplay,
 ): Completion {

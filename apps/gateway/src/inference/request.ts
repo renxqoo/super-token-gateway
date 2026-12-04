@@ -90,8 +90,7 @@ function validateInferenceMetering(
   });
 }
 
-export function* fallbackRequests(request: InferenceRequest): Iterable<InferenceRequest> {
-  yield request;
+function* fallbackRequests(request: InferenceRequest): Iterable<InferenceRequest> {
   if (!request.fallbackModels?.length) return;
   const { snap, operation, billingAccount, explicitProviderPrefs } = request;
   const seen = new Set([request.model.name]);
@@ -140,7 +139,7 @@ export async function admitInferenceRequest(
   pathOverride?: { model: string; stream: boolean },
   peerAddress?: string | (() => string | undefined),
   handoff?: InferenceFastHandoff,
-): Promise<InferenceRequest> {
+): Promise<[InferenceRequest, ...InferenceRequest[]]> {
   const deferredIngress = handoff?.deferredIngress;
   let ingressChecked = !deferredIngress;
   try {
@@ -272,12 +271,13 @@ export async function admitInferenceRequest(
       }
     }
     const explicitProviderPrefs = isMultipartOp ? undefined : parseProviderPreferences(clientBody);
-    const rawFallbackModels =
-      !isMultipartOp && Array.isArray(clientBody.models)
-        ? clientBody.models.filter(
-            (item): item is string => typeof item === "string" && item.trim().length > 0,
-          )
-        : [];
+    const rawFallbackModels = isMultipartOp
+      ? []
+      : extractFallbackModels(
+          clientBody,
+          rawModelName,
+          rawModelName ? billingAccount.routing_preferences?.fallback_models : undefined,
+        );
     const orderedRawCandidates: string[] = [];
     const seenRaw = new Set<string>();
     for (const candidate of [...(rawModelName ? [rawModelName] : []), ...rawFallbackModels]) {
@@ -378,9 +378,63 @@ export async function admitInferenceRequest(
     const outputBound = resolveOutputBound(clientBody, operation, model.max_output_tokens);
 
     const initialChars = isMultipartOp ? undefined : requestCharacters(operation, clientBody);
+    const maxStreamDurationMs = deps.config.streamMaxDurationMs ?? DEFAULT_INFERENCE_TIMEOUT_MS;
+    const firstByteDeadlineMs =
+      deps.config.firstByteTimeoutMs !== undefined
+        ? requestStart + deps.config.firstByteTimeoutMs
+        : null;
+    const request: InferenceRequest = {
+      c,
+      deps,
+      state,
+      operation,
+      requestId,
+      trace,
+      requestStart,
+      snap,
+      key,
+      billingAccount,
+      model,
+      clientBody,
+      multipartEntries,
+      isMultipartOp,
+      isStream,
+      includeChatUsage:
+        operation === "chat" && optionalObject(clientBody.stream_options).include_usage === true,
+      outputBound,
+      initialChars,
+      routing,
+      maxStreamDurationMs,
+      firstByteDeadlineMs,
+      ...(providerPrefs ? { providerPrefs } : {}),
+      ...(explicitProviderPrefs ? { explicitProviderPrefs } : {}),
+      ...(stickyKey ? { stickyKey } : {}),
+      ...(fallbackModels.length > 0 ? { fallbackModels } : {}),
+      ...(routedFromFallback ? { routedFromFallback: true } : {}),
+      ...(includeUsageCost ? { includeUsageCost: true } : {}),
+      ...(identityBody ? { identityBody, identityModel: selectedInputModel || null } : {}),
+      ...(appReferer ? { appReferer } : {}),
+      ...(appTitle ? { appTitle } : {}),
+      ...(requestTags.length > 0 ? { requestTags } : {}),
+    };
+    const candidates: [InferenceRequest, ...InferenceRequest[]] = [
+      request,
+      ...fallbackRequests(request),
+    ];
+    const routedBounds =
+      candidates.length === 1
+        ? []
+        : candidates.flatMap(({ model, outputBound }) =>
+            snap.routesByModel
+              .get(model.name)
+              ?.some((route) => route.enabled && route.operations.includes(operation))
+              ? [outputBound]
+              : [],
+          );
+    const maxOutputBound = routedBounds.length ? Math.max(...routedBounds) : outputBound;
     const estimatedTokens = Math.max(
       1,
-      Math.ceil((initialChars ?? 200) / 4) + Math.min(outputBound, 4096),
+      Math.ceil((initialChars ?? 200) / 4) + Math.min(maxOutputBound, 4096),
     );
     let projAcq: Awaited<ReturnType<typeof deps.cluster.acquireRateLimit>>;
     if (deferredIngress) {
@@ -494,45 +548,7 @@ export async function admitInferenceRequest(
       }
       resources.setVideoAdmission(() => asyncTasks.releaseTaskSlot(requestId, billingAccount.id));
     }
-    const maxStreamDurationMs = deps.config.streamMaxDurationMs ?? DEFAULT_INFERENCE_TIMEOUT_MS;
-    const firstByteDeadlineMs =
-      deps.config.firstByteTimeoutMs !== undefined
-        ? requestStart + deps.config.firstByteTimeoutMs
-        : null;
-    return {
-      c,
-      deps,
-      state,
-      operation,
-      requestId,
-      trace,
-      requestStart,
-      snap,
-      key,
-      billingAccount,
-      model,
-      clientBody,
-      multipartEntries,
-      isMultipartOp,
-      isStream,
-      includeChatUsage:
-        operation === "chat" && optionalObject(clientBody.stream_options).include_usage === true,
-      outputBound,
-      initialChars,
-      routing,
-      maxStreamDurationMs,
-      firstByteDeadlineMs,
-      ...(providerPrefs ? { providerPrefs } : {}),
-      ...(explicitProviderPrefs ? { explicitProviderPrefs } : {}),
-      ...(stickyKey ? { stickyKey } : {}),
-      ...(fallbackModels.length > 0 ? { fallbackModels } : {}),
-      ...(routedFromFallback ? { routedFromFallback: true } : {}),
-      ...(includeUsageCost ? { includeUsageCost: true } : {}),
-      ...(identityBody ? { identityBody, identityModel: selectedInputModel || null } : {}),
-      ...(appReferer ? { appReferer } : {}),
-      ...(appTitle ? { appTitle } : {}),
-      ...(requestTags.length > 0 ? { requestTags } : {}),
-    };
+    return candidates;
   } catch (err) {
     if (deferredIngress && !ingressChecked) {
       ingressChecked = true;

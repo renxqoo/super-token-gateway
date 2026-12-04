@@ -323,7 +323,11 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
       );
 
       const billingAccountMap = new Map<string, BillingAccountRecord>();
-      for (const r of billingAccountRows) billingAccountMap.set(r.id, billingAccountRecord(r));
+      for (const r of billingAccountRows)
+        billingAccountMap.set(r.id, {
+          ...billingAccountRecord(r),
+          source_revision: r.sourceRevision,
+        });
 
       const keysByVerifier = new Map<string, ApiKeyRecord>();
       for (const r of keyRows) keysByVerifier.set(r.verifier, apiKeyRecord(r));

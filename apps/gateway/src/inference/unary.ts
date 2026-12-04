@@ -22,7 +22,7 @@ import {
   copyExact,
   decodeResponse,
   encodeResponse,
-  extractUsage,
+  extractFinalUsage,
   formatProtocolError,
   parseProviderJson,
   stringifyExact,
@@ -315,10 +315,9 @@ export async function handleUnaryResponse(
       if (wasmResponse?.usage !== undefined) {
         rawUsage = validateUsageObject(wasmResponse.usage);
       } else if (prepared.usageDialect !== "custom") {
-        rawUsage = extractUsage(
+        rawUsage = extractFinalUsage(
           wasmResponse ? rawJson : adaptedJson,
           prepared.usageDialect,
-          undefined,
           prepared.mergedOverrides.usage_cache_partition,
         );
       }

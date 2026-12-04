@@ -253,12 +253,21 @@ export function encodeMessagesToolArguments(index: number, args: string): Uint8A
   );
 }
 
-export function encodeMessagesStreamTool(index: number, tool: StreamTool): Uint8Array[] {
-  const rawArgs = tool.args.trim() ? tool.args : "{}";
-  providerObject(parseProviderJson(rawArgs));
+export function readMessagesStreamToolArguments(tool: StreamTool): string {
+  const args = tool.args.trim() ? tool.args : "{}";
+  providerObject(parseProviderJson(args));
+  return args;
+}
+
+export function encodeMessagesStreamTool(
+  index: number,
+  tool: StreamTool,
+  truncated: boolean,
+): Uint8Array[] {
+  const rawArgs = truncated ? tool.args : readMessagesStreamToolArguments(tool);
   return [
     encodeMessagesToolStart(index, tool),
-    encodeMessagesToolArguments(index, rawArgs),
+    ...(rawArgs ? [encodeMessagesToolArguments(index, rawArgs)] : []),
     encodeSSE({ type: "content_block_stop", index }, "content_block_stop"),
   ];
 }

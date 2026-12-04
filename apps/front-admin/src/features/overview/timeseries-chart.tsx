@@ -1,7 +1,7 @@
 import { useId, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { parityApi } from '@/api'
-import { hourlyUsageBuckets } from '@gateway/kernel'
+import { hourlyUsageBuckets, usageBucketLayout } from '@gateway/kernel'
 import { type AdminTimeseriesPoint } from '@/api/parity'
 import { formatDateTime } from '@/lib/datetime'
 import { atomsToDecimal } from '@/lib/money'
@@ -399,14 +399,15 @@ function TimeseriesChart({
   const plotWidth = svgWidth - plotLeft - plotRight
   const plotHeight = plotBottom - plotTop
 
+  const maxLabels = granularity === 'hour' && singleLocalDay ? 7 : 8
+  const layout = usageBucketLayout(series, maxLabels)
   const coords = series.map((point, index) => {
     const value = values[index] ?? 0
-    const ratioX = series.length > 1 ? index / (series.length - 1) : 0.5
     const ratioY = yMax > 0 ? Math.min(1, value / yMax) : 0
     return {
       point,
       value,
-      x: plotLeft + ratioX * plotWidth,
+      x: plotLeft + layout[index]!.position * plotWidth,
       y: plotBottom - ratioY * plotHeight,
     }
   })
@@ -422,14 +423,7 @@ function TimeseriesChart({
     y: plotBottom - plotHeight * frac,
   }))
 
-  const maxLabels = granularity === 'hour' && singleLocalDay ? 7 : 8
-  const labelStep = Math.max(
-    1,
-    Math.ceil((series.length - 1) / (maxLabels - 1))
-  )
   const hovered = hoveredIndex !== null ? coords[hoveredIndex] : null
-  const slotWidth =
-    series.length > 1 ? plotWidth / (series.length - 1) : plotWidth
 
   return (
     <div className='space-y-3'>
@@ -554,11 +548,7 @@ function TimeseriesChart({
           {coords.map((item, index) => {
             const isHovered = hoveredIndex === index
             const showDot = isHovered || item.value > 0 || series.length <= 14
-            const showXLabel =
-              index === 0 ||
-              index === series.length - 1 ||
-              (index % labelStep === 0 &&
-                series.length - 1 - index >= Math.ceil(labelStep / 2))
+            const { left, right, showLabel } = layout[index]!
             return (
               <g key={item.point.bucket}>
                 {isHovered && (
@@ -580,7 +570,7 @@ function TimeseriesChart({
                     strokeWidth={2}
                   />
                 )}
-                {showXLabel && (
+                {showLabel && (
                   <text
                     x={item.x}
                     y={plotBottom + 18}
@@ -601,9 +591,9 @@ function TimeseriesChart({
                   </text>
                 )}
                 <rect
-                  x={Math.max(plotLeft, item.x - slotWidth / 2)}
+                  x={plotLeft + left * plotWidth}
                   y={plotTop}
-                  width={slotWidth}
+                  width={(right - left) * plotWidth}
                   height={plotHeight}
                   fill='transparent'
                   className='cursor-crosshair'

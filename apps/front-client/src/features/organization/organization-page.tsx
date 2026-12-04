@@ -15,8 +15,10 @@ import {
   type OrgMember,
   type OrgRole,
 } from '@/api/orgs'
+import { useAuthStore } from '@/stores/auth-store'
 import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
+import { createIntentSubmitter } from '@/lib/intent-id'
 import { decimalToAtoms } from '@/lib/money'
 import {
   amount,
@@ -80,6 +82,7 @@ export function OrganizationPage() {
   const workspace = useWorkspace()
   const orgId = workspace.orgId
   const accountId = workspace.billingAccountId
+  const userId = useAuthStore((state) => state.session?.user.id)
   const queryClient = useQueryClient()
   const isAdmin = ['OWNER', 'ADMIN'].includes(workspace.org?.role ?? '')
   const canReadAudit = ['OWNER', 'ADMIN', 'FINANCE'].includes(
@@ -106,6 +109,7 @@ export function OrganizationPage() {
     null
   )
   const [pendingOpId, setPendingOpId] = useState<string | null>(null)
+  const [submitIntent] = useState(() => createIntentSubmitter(sessionStorage))
 
   const orgQuery = useQuery({
     queryKey: ['client-org', orgId],
@@ -713,10 +717,9 @@ export function OrganizationPage() {
           successText='企业开通申请已提交'
           refresh={['client-enterprise-apps']}
           onSubmit={(values) =>
-            enterpriseApi.createApplication({
-              id: crypto.randomUUID(),
-              ...values,
-            })
+            submitIntent([userId, 'application', values], (id) =>
+              enterpriseApi.createApplication({ id, ...values })
+            )
           }
           onClose={() => setApplying(false)}
         >
@@ -755,15 +758,22 @@ export function OrganizationPage() {
           successText='额度已分配'
           pendingText='分配已提交，正在确认结果'
           refresh={['client-allocations', 'client-wallet']}
-          onSubmit={(values) =>
-            enterpriseApi.grantAllocation(accountId, {
-              operation_id: crypto.randomUUID(),
+          onSubmit={(values) => {
+            const payload = {
               member_id: values.member_id,
               amount_atoms: decimalToAtoms(values.amount_decimal),
               expires_at: roundIsoToMinute(values.expires_at),
               reason: values.reason,
-            })
-          }
+            }
+            return submitIntent(
+              [userId, 'grant', accountId, payload],
+              (operation_id) =>
+                enterpriseApi.grantAllocation(accountId, {
+                  operation_id,
+                  ...payload,
+                })
+            )
+          }}
           onDone={({ data, pending }) => {
             if (pending || data.status === 'PENDING_CONFIRMATION') {
               setPendingOpId(data.operation_id)
@@ -813,10 +823,13 @@ export function OrganizationPage() {
           pendingText='收回已提交，正在确认结果'
           refresh={['client-allocations', 'client-wallet']}
           onSubmit={async (reason) => {
-            const res = await enterpriseApi.revokeAllocation(
-              accountId,
-              revokingAlloc.id,
-              { operation_id: crypto.randomUUID(), reason }
+            const res = await submitIntent(
+              [userId, 'revoke', accountId, revokingAlloc.id, reason],
+              (operation_id) =>
+                enterpriseApi.revokeAllocation(accountId, revokingAlloc.id, {
+                  operation_id,
+                  reason,
+                })
             )
             if (res.pending || res.data.status === 'PENDING_CONFIRMATION') {
               setPendingOpId(res.data.operation_id)

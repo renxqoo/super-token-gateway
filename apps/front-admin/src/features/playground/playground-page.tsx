@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { authApi, parityApi } from '@/api'
+import { parityApi } from '@/api'
+import { readPlaygroundStream } from '@gateway/protocol/playground-stream'
 import { Play, Square } from 'lucide-react'
 import { type AdminPlaygroundProtocol } from '@/api/parity'
 import { type JsonObject } from '@/api/shared'
-import { useAuthStore } from '@/stores/auth-store'
 import { describeError } from '@/lib/api-error'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -277,37 +277,6 @@ function extractStreamDelta(
   return extractTextFromJson('gemini', payload)
 }
 
-async function fetchAdminPlayground(
-  payload: Record<string, unknown>,
-  signal: AbortSignal
-): Promise<Response> {
-  const base = `${import.meta.env.VITE_ADMIN_API_ORIGIN ?? ''}/admin/v1`
-  const send = () => {
-    const token = useAuthStore.getState().session?.accessToken
-    return fetch(`${base}/playground/completions`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        ...(token ? { authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify(payload),
-      signal,
-    })
-  }
-  let response = await send()
-  if (
-    response.status === 401 &&
-    !response.headers.has('x-playground-latency-ms') &&
-    !signal.aborted
-  ) {
-    await response.body?.cancel()
-    await authApi.me().catch(() => undefined)
-    signal.throwIfAborted()
-    response = await send()
-  }
-  return response
-}
-
 export function AdminPlaygroundPage() {
   const models = useModels()
   const [protocol, setProtocol] = useState<AdminPlaygroundProtocol>('chat')
@@ -405,7 +374,7 @@ export function AdminPlaygroundPage() {
         return
       }
 
-      const response = await fetchAdminPlayground(input, signal)
+      const response = await parityApi.runPlaygroundStream(input, signal)
       const costDec = response.headers.get('x-gateway-cost-decimal')
       const costCur = response.headers.get('x-gateway-cost-currency')
       setMeta({
@@ -443,32 +412,13 @@ export function AdminPlaygroundPage() {
         setError('网关未返回 SSE 响应')
         return
       }
-      const reader = response.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ''
       const events: unknown[] = []
-      while (true) {
-        const { value, done } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split('\n')
-        buffer = lines.pop() ?? ''
-        for (const rawLine of lines) {
-          const line = rawLine.trim()
-          if (!line.startsWith('data:')) continue
-          const dataStr = line.slice(5).trim()
-          if (!dataStr || dataStr === '[DONE]') continue
-          try {
-            const parsed = JSON.parse(dataStr) as Record<string, unknown>
-            events.push(parsed)
-            const delta = extractStreamDelta(protocol, parsed)
-            if (delta.text) setOutput((prev) => prev + delta.text)
-            if (delta.reasoning) setReasoning((prev) => prev + delta.reasoning)
-          } catch {
-            continue
-          }
-        }
-      }
+      await readPlaygroundStream(response.body, protocol, (parsed) => {
+        events.push(parsed)
+        const delta = extractStreamDelta(protocol, parsed)
+        if (delta.text) setOutput((prev) => prev + delta.text)
+        if (delta.reasoning) setReasoning((prev) => prev + delta.reasoning)
+      })
       setRawResponse(events)
       setMeta((prev) => ({
         ...prev,

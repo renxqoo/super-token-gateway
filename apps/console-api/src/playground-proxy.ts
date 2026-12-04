@@ -1,4 +1,4 @@
-import { GatewayError } from "@gateway/contracts";
+import { ADMIN_PLAYGROUND_SCOPE, GatewayError, PLAYGROUND_PROXY_HEADER } from "@gateway/contracts";
 import { z } from "zod";
 
 export const PLAYGROUND_PROTOCOLS = [
@@ -97,6 +97,7 @@ export async function forwardPlaygroundRequest(input: {
   protocol: PlaygroundProtocol;
   model: string;
   apiKey: string;
+  billingAccount?: { id: string; revision: number };
   body: Record<string, unknown>;
   stream?: boolean | undefined;
   signal: AbortSignal;
@@ -124,7 +125,12 @@ export async function forwardPlaygroundRequest(input: {
     : geminiBody;
   const resp = await fetch(target.url, {
     method: "POST",
-    headers: target.headers(input.apiKey),
+    headers: {
+      ...target.headers(input.apiKey),
+      [PLAYGROUND_PROXY_HEADER]: input.billingAccount
+        ? `${input.billingAccount.id}/${input.billingAccount.revision}`
+        : ADMIN_PLAYGROUND_SCOPE,
+    },
     body: JSON.stringify(payload),
     signal: input.signal,
   }).catch((error: unknown) => {

@@ -498,7 +498,7 @@ test("Responses top-level error and response.failed streams fail cleanly before 
     }
     const healthy = await invokeInference(
       'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","output_index":0,"delta":"ok"}\n\n' +
-        'event: response.completed\ndata: {"type":"response.completed","response":{"id":"r_ok","object":"response","model":"test-chat","status":"completed","output":[],"usage":{"input_tokens":3,"output_tokens":2}}}\n\n',
+        'event: response.completed\ndata: {"type":"response.completed","response":{"id":"r_ok","object":"response","model":"test-chat","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":3,"output_tokens":2}}}\n\n',
       {
         operation: "responses",
         fields: { input: "Hi" },

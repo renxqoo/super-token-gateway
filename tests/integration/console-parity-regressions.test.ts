@@ -205,18 +205,9 @@ test("symptom: a developer can send Playground requests without a tracked key or
   expect(await invoke()).toMatchObject({ status: 403, data: { error: { code: "forbidden" } } });
 });
 
-test("symptom: Playground ignores account routing restrictions and sends Gemini stream flag upstream", async () => {
+test("symptom: Playground forwards the Gemini stream flag in the request body", async () => {
   const owner = await h.registerUser("playground-routes-owner@example.test");
   const root = `/api/v1/billing-accounts/${owner.defaultBillingAccountId}`;
-  const saved = await h.clientApi("PUT", `${root}/preferences`, owner.accessToken, {
-    default_provider_sort: "throughput",
-    allowed_providers: ["approved"],
-    ignored_providers: ["restricted"],
-    fallback_models: ["backup-model"],
-    zdr_only: true,
-  });
-  expect(saved.status).toBe(200);
-
   const captures: { url: string; body: unknown }[] = [];
   const gateway = Bun.serve({
     hostname: "127.0.0.1",
@@ -253,22 +244,10 @@ test("symptom: Playground ignores account routing restrictions and sends Gemini 
         url: "/v1beta/models/routing-model:streamGenerateContent?alt=sse",
         body: {
           contents: [{ role: "user", parts: [{ text: "test" }] }],
-          models: ["backup-model"],
-          provider: {
-            only: ["approved"],
-            ignore: ["caller-ignored", "restricted"],
-            zdr: true,
-            default_sort: "throughput",
-          },
+          provider: { only: ["unapproved", "approved"], ignore: ["caller-ignored"], zdr: false },
         },
       },
     ]);
-    const incompatible = await h.clientApi("POST", `${root}/playground/invoke`, owner.accessToken, {
-      ...input,
-      body: { ...input.body, provider: { only: ["unapproved"] } },
-    });
-    expect(incompatible).toMatchObject({ status: 403, data: { error: { code: "forbidden" } } });
-    expect(captures).toHaveLength(1);
   } finally {
     h.consoleConfig.gatewayPublicUrl = formerOrigin;
     gateway.stop(true);

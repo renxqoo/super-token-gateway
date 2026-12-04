@@ -21,6 +21,84 @@ function snapshot(card: RateCard): PricingSnapshot {
   };
 }
 
+test("symptom: a stale supplier switch reserves a second active attempt and can change the held model", () =>
+  withLedgerDb(async (db) => {
+    const f = await seedFixture(db);
+    await f.ledger.creditWallet({
+      billing_account_id: f.billingAccount.id,
+      currency: "PTS",
+      external_ref: "stale-fallback",
+      amount_atoms: "1000",
+      kind: "CASH",
+    });
+    for (const nextAtoms of ["80", "150"]) {
+      const request = crypto.randomUUID();
+      const first = crypto.randomUUID();
+      const active = crypto.randomUUID();
+      const hold = await f.ledger.acquireHold({
+        request_id: request,
+        attempt_id: first,
+        billing_account_id: f.billingAccount.id,
+        currency: "PTS",
+        operation: "chat",
+        model: "gpt-4o",
+        idempotency_key: null,
+        fingerprint: "stale-fallback",
+        customer_atoms: "100",
+        supplier_account_id: f.accountA.id,
+        supplier_channel_id: f.channelA.id,
+        supplier_currency: "USD",
+        supplier_atoms: "30",
+        expires_at: new Date(Date.now() + 30_000).toISOString(),
+      });
+      expect(hold.ok).toBe(true);
+      const input = {
+        request_id: request,
+        failed_attempt_id: first,
+        failed_outcome: "FAILED" as const,
+        next_attempt_id: active,
+        next_model: "backup",
+        next_account_id: f.accountB.id,
+        next_channel_id: f.channelB.id,
+        next_currency: "USD",
+        next_supplier_atoms: "40",
+        required_customer_atoms: nextAtoms,
+      };
+      expect(await f.ledger.switchSupplierAttempt(input)).toMatchObject({
+        ok: true,
+        held_atoms: nextAtoms,
+      });
+      const balance = await f.ledger.getWallet(f.billingAccount.id, "PTS");
+      for (const fallback of [
+        { next_model: "later", required_customer_atoms: "120" },
+        { failed_outcome: "FAILED" as const },
+        { failed_outcome: "UNKNOWN" as const },
+      ]) {
+        const { next_model: _, required_customer_atoms: __, ...attempt } = input;
+        const result = await f.ledger.switchSupplierAttempt({
+          ...attempt,
+          next_attempt_id: crypto.randomUUID(),
+          next_account_id: f.accountC.id,
+          next_channel_id: f.channelC.id,
+          ...fallback,
+        });
+        expect(result).toMatchObject({ ok: false, code: "hold_not_active" });
+        expect(await f.ledger.getWallet(f.billingAccount.id, "PTS")).toEqual(balance);
+        expect((await f.ledger.getSupplierBalance(f.accountB.id, "USD")).reserved_atoms).toBe("40");
+        expect((await f.ledger.getSupplierBalance(f.accountC.id, "USD")).reserved_atoms).toBe("0");
+        const [row] = await db<{ model: string; supplier_holds: SupplierHoldEntry[] }[]>`
+          SELECT model, supplier_holds FROM public.billing_holds WHERE request_id = ${request}
+        `;
+        expect(row?.model).toBe("backup");
+        expect(row?.supplier_holds.map(({ attempt_id, state }) => [attempt_id, state])).toEqual([
+          [first, "RELEASED"],
+          [active, "HELD"],
+        ]);
+      }
+      expect(await f.ledger.releaseHold(request)).toBe(true);
+    }
+  }));
+
 test.each([
   ["queued rebound", "FAILED", false, true],
   ["single rebound", "FAILED", true, true],

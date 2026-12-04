@@ -1,6 +1,6 @@
 import { GatewayError } from "@gateway/contracts";
 import type { StreamFraming } from "@gateway/ledger";
-import { SSEParser, type SSEEvent } from "@gateway/protocol";
+import { SSEParser, type SSEEvent, type StreamFrames } from "@gateway/protocol";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const base64Pattern = /^[A-Za-z0-9+/]*={0,2}$/;
@@ -69,13 +69,21 @@ function formatSseEvent(eventType: string, data: string): SSEEvent {
 
 class BedrockEventStreamDecoder {
   private buffer = new Uint8Array(0);
+  private error: GatewayError | undefined;
 
   get incomplete(): boolean {
     return this.buffer.length > 0;
   }
 
   feed(chunk: Uint8Array): SSEEvent[] {
-    if (chunk.length === 0) return [];
+    const { events, error } = this.read(chunk);
+    if (error) throw error;
+    return events;
+  }
+
+  read(chunk: Uint8Array): StreamFrames {
+    if (this.error) return { events: [], error: this.error };
+    if (chunk.length === 0) return { events: [] };
     const merged = new Uint8Array(this.buffer.length + chunk.length);
     merged.set(this.buffer, 0);
     merged.set(chunk, this.buffer.length);
@@ -87,7 +95,7 @@ class BedrockEventStreamDecoder {
       const totalLen = view.getUint32(0, false);
       const headersLen = view.getUint32(4, false);
       if (totalLen < 16 || totalLen > 4 * 1024 * 1024 || headersLen > totalLen - 16) {
-        throw new GatewayError(502, "invalid_upstream", "Invalid Bedrock event stream frame");
+        return this.fail(events, "Invalid Bedrock event stream frame");
       }
       if (merged.length - offset < totalLen) break;
       const headersStart = offset + 12;
@@ -142,18 +150,25 @@ class BedrockEventStreamDecoder {
           );
         }
       } catch {
-        throw new GatewayError(502, "invalid_upstream", "Malformed Bedrock event payload");
+        return this.fail(events, "Malformed Bedrock event payload");
       }
     }
 
     this.buffer = merged.slice(offset);
-    return events;
+    return { events };
+  }
+
+  private fail(events: SSEEvent[], message: string): StreamFrames {
+    this.error = new GatewayError(502, "invalid_upstream", message);
+    this.buffer = new Uint8Array(0);
+    return { events, error: this.error };
   }
 }
 
 type StreamDecoder = {
   readonly incomplete: boolean;
   feed(chunk: Uint8Array, final?: boolean): SSEEvent[];
+  read(chunk: Uint8Array, final?: boolean): StreamFrames;
 };
 
 export type ProviderStreamFraming = {

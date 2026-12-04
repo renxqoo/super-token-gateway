@@ -32,12 +32,26 @@
 (declare-const hold-found Bool)
 (declare-const route-failed Bool)
 (declare-const budget-remains Bool)
-(define-fun try-other-model () Bool
+(declare-const known-failed Bool)
+(declare-const unresolved-attempt Bool)
+(declare-const active-attempt Bool)
+(declare-const fresh-attempt-id Bool)
+(define-fun open-replacement-hold () Bool
   (and (not earlier-hold) (not hold-found) route-failed budget-remains))
+(define-fun switch-held-model () Bool
+  (and earlier-hold (not hold-found) known-failed budget-remains
+       (not unresolved-attempt) active-attempt fresh-attempt-id))
 
-(echo "routing/alternate-model-never-reuses-an-acquired-or-replayed-hold")
+(echo "routing/alternate-model-never-opens-a-second-or-replayed-hold")
 (push)
-(assert (and try-other-model (or earlier-hold hold-found)))
+(assert (and open-replacement-hold (or earlier-hold hold-found)))
+(check-sat)
+(pop)
+
+(echo "routing/model-switch-requires-a-known-failure-and-a-current-attempt")
+(push)
+(assert (and switch-held-model
+  (or (not known-failed) unresolved-attempt (not active-attempt) (not fresh-attempt-id))))
 (check-sat)
 (pop)
 
@@ -194,4 +208,196 @@
 (push)
 (assert (and returned-task (not task-visible)))
 (check-sat)
+(pop)
+
+(declare-const active-holds Int)
+(define-fun switched-active-count () Int
+  (ite (and active-attempt fresh-attempt-id) (+ (- active-holds 1) 1) active-holds))
+(echo "ledger/a-current-attempt-switch-preserves-one-active-supplier-hold")
+(push)
+(assert (and (= active-holds 1) (distinct switched-active-count 1)))
+(check-sat)
+(pop)
+
+(echo "ledger/reserving-after-a-stale-switch-creates-two-active-supplier-holds")
+(push)
+(assert (and (= active-holds 1) (not active-attempt) (= (+ active-holds 1) 2)))
+(check-sat)
+(get-value (active-holds active-attempt))
+(pop)
+
+(declare-const input-estimate Int)
+(declare-const primary-bound Int)
+(declare-const candidate-bound Int)
+(define-fun largest-bound () Int
+  (ite (>= primary-bound candidate-bound) primary-bound candidate-bound))
+(define-fun token-budget ((output-bound Int)) Int
+  (+ input-estimate (ite (> output-bound 4096) 4096 output-bound)))
+
+(echo "quota/a-plan-estimate-covers-each-candidate-estimate")
+(push)
+(assert (and (> input-estimate 0) (>= primary-bound 0) (>= candidate-bound 0)
+  (> (token-budget candidate-bound) (token-budget largest-bound))))
+(check-sat)
+(pop)
+
+(echo "quota/primary-only-estimate-can-admit-a-fallback-above-the-limit")
+(push)
+(assert (and (= input-estimate 1) (= primary-bound 1) (= candidate-bound 80)
+  (<= (token-budget primary-bound) 40) (> (token-budget candidate-bound) 40)))
+(check-sat)
+(get-value (input-estimate primary-bound candidate-bound))
+(pop)
+
+(declare-const delivered-lane Bool)
+(declare-const terminal-snapshot Bool)
+(declare-const same-kind-and-coordinate Bool)
+(declare-const matching-payload-prefix Bool)
+(define-fun lane-can-finalize () Bool
+  (=> (and delivered-lane terminal-snapshot)
+      (and same-kind-and-coordinate matching-payload-prefix)))
+
+(echo "responses/a-present-terminal-snapshot-must-account-for-an-emitted-lane")
+(push)
+(assert (and lane-can-finalize delivered-lane terminal-snapshot
+  (not same-kind-and-coordinate)))
+(check-sat)
+(pop)
+
+(echo "responses/checking-only-returned-items-cannot-detect-an-omitted-lane")
+(push)
+(assert (and delivered-lane terminal-snapshot (not same-kind-and-coordinate)
+  (=> same-kind-and-coordinate matching-payload-prefix)))
+(check-sat)
+(get-value (delivered-lane terminal-snapshot same-kind-and-coordinate))
+(pop)
+
+(declare-const lost-receipt-id Int)
+(declare-const retry-id Int)
+(declare-const withdrawal Int)
+(define-fun debited () Int
+  (ite (= lost-receipt-id retry-id) withdrawal (+ withdrawal withdrawal)))
+
+(echo "allocation/reusing-a-deduplicated-operation-id-cannot-debit-twice")
+(push)
+(assert (and (> withdrawal 0) (= retry-id lost-receipt-id) (> debited withdrawal)))
+(check-sat)
+(pop)
+
+(echo "allocation/starting-a-new-operation-on-retry-can-debit-twice")
+(push)
+(assert (and (> withdrawal 0) (distinct retry-id lost-receipt-id) (> debited withdrawal)))
+(check-sat)
+(get-value (withdrawal lost-receipt-id retry-id debited))
+(pop)
+
+(declare-const interpreted-anonymous-count Int)
+(echo "gemini/identical-unsigned-frames-cannot-encode-both-a-replay-and-two-distinct-calls")
+(push)
+(assert (= interpreted-anonymous-count 1))
+(assert (= interpreted-anonymous-count 2))
+(check-sat)
+(pop)
+
+(declare-const comparable-token-count Int)
+(echo "pricing/normalizing-two-currencies-can-reverse-the-original-rate-order")
+(push)
+(assert (> comparable-token-count 0))
+(assert (< (* 9 comparable-token-count) (* 10 comparable-token-count)))
+(assert (> (* 18 comparable-token-count) (* 10 comparable-token-count)))
+(check-sat)
+(get-value (comparable-token-count))
+(pop)
+
+(echo "pricing/exact-atom-order-selects-the-cheaper-normalized-reservation")
+(push)
+(assert (> comparable-token-count 0))
+(assert (<= (* 18 comparable-token-count) (* 10 comparable-token-count)))
+(check-sat)
+(pop)
+
+(declare-const gemini-prompt Int)
+(declare-const gemini-cached Int)
+(declare-const gemini-tool-input Int)
+(declare-const gemini-candidate-output Int)
+(declare-const gemini-thoughts Int)
+(declare-const gemini-total Int)
+(define-fun gemini-uncached-input () Int
+  (- (+ gemini-prompt gemini-tool-input) gemini-cached))
+(define-fun gemini-output () Int
+  (+ gemini-candidate-output gemini-thoughts))
+(define-fun gemini-components () Int
+  (+ gemini-prompt gemini-tool-input gemini-candidate-output gemini-thoughts))
+(define-fun gemini-normalized-total () Int
+  (+ gemini-uncached-input gemini-cached gemini-output))
+
+(echo "gemini/cache-partition-and-thought-inclusion-preserve-the-provider-total")
+(push)
+(assert (not (= gemini-components gemini-normalized-total)))
+(check-sat)
+(pop)
+
+(echo "gemini/an-explicit-candidate-count-without-total-validation-allows-contradiction")
+(push)
+(assert (= gemini-prompt 5))
+(assert (= gemini-cached 2))
+(assert (= gemini-tool-input 3))
+(assert (= gemini-candidate-output 4))
+(assert (= gemini-thoughts 2))
+(assert (= gemini-total 10))
+(assert (distinct gemini-total gemini-normalized-total))
+(check-sat)
+(get-value (gemini-total gemini-normalized-total))
+(pop)
+
+(declare-const delivered-code-units Int)
+(declare-const snapshot-code-units Int)
+(define-fun remaining-code-units () Int (- snapshot-code-units delivered-code-units))
+
+(echo "responses/appending-a-confirmed-suffix-accounts-for-the-snapshot-exactly-once")
+(push)
+(assert (and (<= 0 delivered-code-units) (<= delivered-code-units snapshot-code-units)))
+(assert (or (< remaining-code-units 0)
+  (distinct (+ delivered-code-units remaining-code-units) snapshot-code-units)))
+(check-sat)
+(pop)
+
+(declare-const completed-prefix-frames Int)
+(declare-const same-transport-chunk-as-error Bool)
+(define-fun prior-frames-delivered () Int completed-prefix-frames)
+(define-fun old-prior-frames-delivered () Int
+  (ite same-transport-chunk-as-error 0 completed-prefix-frames))
+
+(echo "framing/throwing-away-a-failed-read-loses-complete-prior-frames")
+(push)
+(assert (> completed-prefix-frames 0))
+(assert same-transport-chunk-as-error)
+(assert (< old-prior-frames-delivered prior-frames-delivered))
+(check-sat)
+(get-value (completed-prefix-frames old-prior-frames-delivered prior-frames-delivered))
+(pop)
+
+(declare-const fx-charge-a Int)
+(declare-const fx-charge-b Int)
+(define-fun convert-7831-per-1000 ((atoms Int)) Int (div (+ (* 7831 atoms) 999) 1000))
+(define-fun separate-conversions () Int
+  (+ (convert-7831-per-1000 fx-charge-a) (convert-7831-per-1000 fx-charge-b)))
+(define-fun single-conversion () Int
+  (convert-7831-per-1000 (+ fx-charge-a fx-charge-b)))
+
+(echo "finance/two-per-charge-roundings-add-at-most-one-atom-to-rounding-once")
+(push)
+(assert (and (>= fx-charge-a 0) (>= fx-charge-b 0)))
+(assert (or (< separate-conversions single-conversion)
+  (> separate-conversions (+ single-conversion 1))))
+(check-sat)
+(pop)
+
+(echo "finance/rounding-the-aggregate-can-undercount-the-sum-of-converted-charges")
+(push)
+(assert (= fx-charge-a 9))
+(assert (= fx-charge-b 21))
+(assert (> separate-conversions single-conversion))
+(check-sat)
+(get-value (separate-conversions single-conversion))
 (pop)

@@ -4,7 +4,7 @@ import {
   http,
   testSession,
 } from '@/test-utils/admin-server'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAuthStore } from '@/stores/auth-store'
 
 const rotated = {
@@ -113,6 +113,95 @@ describe('admin session', () => {
     expect(adminServer.requestsTo('POST /auth/refresh')).toHaveLength(1)
     expect(currentTokens()).toBeNull()
   })
+
+  it.each(['0', '123'])(
+    'symptom: an inference key rejected by Playground clears the operator session (%s ms)',
+    async (latency) => {
+      const path = '/playground/completions'
+      adminServer.on(`POST ${path}`, () => ({
+        ...errorReply(401, 'unauthorized', 'Invalid inference key'),
+        headers: { 'x-playground-latency-ms': latency },
+      }))
+      adminServer.on('POST /auth/refresh', () => ({ body: rotated }))
+
+      await expect(http.post(path, {})).rejects.toMatchObject({
+        response: {
+          status: 401,
+          data: { error: { message: 'Invalid inference key' } },
+        },
+      })
+      expect(adminServer.requestsTo(`POST ${path}`)).toHaveLength(1)
+      expect(adminServer.requestsTo('POST /auth/refresh')).toHaveLength(0)
+      expect(currentTokens()).toEqual(['access-1', 'refresh-1'])
+    }
+  )
+
+  it.each(['same user', 'different user'])(
+    'symptom: a late operator 401 retries a write under a replacement login for the %s',
+    async (who) => {
+      let receive!: () => void
+      let respond!: (value: ReturnType<typeof errorReply>) => void
+      const received = new Promise<void>((resolve) => {
+        receive = resolve
+      })
+      const reply = new Promise<ReturnType<typeof errorReply>>((resolve) => {
+        respond = resolve
+      })
+      adminServer.on('POST /topups', () => {
+        receive()
+        return reply
+      })
+      const pending = http.post('/topups', { amount_atoms: '10' })
+      await received
+      useAuthStore.getState().setSession({
+        accessToken: 'replacement-access',
+        refreshToken: 'replacement-refresh',
+        user: {
+          ...testSession.user,
+          ...(who === 'different user' ? { id: 'different-user' } : {}),
+        },
+      })
+      respond(errorReply(401, 'unauthorized'))
+      await expect(pending).rejects.toThrow()
+      expect(adminServer.requestsTo('POST /topups')).toHaveLength(1)
+      expect(adminServer.requestsTo('POST /auth/refresh')).toHaveLength(0)
+      expect(currentTokens()).toEqual([
+        'replacement-access',
+        'replacement-refresh',
+      ])
+    }
+  )
+
+  it.each([401, 200])(
+    'symptom: a Playground response with status %s survives an operator login replacement',
+    async (status) => {
+      let send!: (response: Response) => void
+      const withheld = new Promise<Response>((resolve) => {
+        send = resolve
+      })
+      const fetchStub = vi.spyOn(globalThis, 'fetch').mockReturnValue(withheld)
+      try {
+        const abort = new AbortController()
+        const pending = http.postStream(
+          '/playground/completions',
+          {},
+          abort.signal
+        )
+        await vi.waitFor(() => expect(fetchStub).toHaveBeenCalledTimes(1))
+        useAuthStore.getState().setSession({
+          ...testSession,
+          accessToken: 'other-access',
+          refreshToken: 'other-refresh',
+        })
+        send(Response.json({ error: { code: 'unauthorized' } }, { status }))
+        await expect(pending).rejects.toThrow('Login changed')
+        expect(fetchStub).toHaveBeenCalledTimes(1)
+        expect(adminServer.requestsTo('POST /auth/refresh')).toHaveLength(0)
+      } finally {
+        fetchStub.mockRestore()
+      }
+    }
+  )
 
   it('does not restore a session that was signed out during refresh', async () => {
     adminServer.on('GET /users', () => errorReply(401, 'unauthorized'))

@@ -3,13 +3,14 @@ import { GatewayError } from "@gateway/contracts";
 import type { CommitTerminalInput } from "@gateway/ledger";
 import {
   AMOUNT_DECIMALS,
+  DomainError,
   quoteSnapshotReservation,
   type Dimension,
   type Rational,
   type ReservationMeasurement,
 } from "@gateway/kernel";
 import { resolveAttemptPricing, type EffectiveCustomerPrice } from "../pricing.ts";
-import { inspectMeteredRequestSignals } from "../request-metering.ts";
+import { inspectMeteredRequestSignals, measureReservationInput } from "../request-metering.ts";
 import type { HydratedCandidate } from "../proxy-state.ts";
 import type { InferenceRequest } from "./types.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
@@ -57,16 +58,14 @@ function validateProviderPrice(
   for (const [field, dim, units] of dimensions) {
     const limit = max[field];
     if (!limit) continue;
-    const candidates: (Rational | undefined)[] = [
-      rates[dim],
-      ...(card?.cliff?.tiers.map((tier) => tier.rates[dim]) ?? []),
-      ...(card?.progressive?.[dim]?.map((band) => band.rate) ?? []),
-    ];
+    const tiers = card?.cliff?.tiers ?? [undefined];
+    const baseRates = card?.progressive?.[dim]?.map((band) => band.rate) ?? [rates[dim]];
+    const candidates: (Rational | undefined)[] = tiers.flatMap((tier) => {
+      const override = tier?.rates[dim];
+      return override ? [override] : baseRates;
+    });
     if (dim === "output_tokens") {
-      candidates.push(
-        card?.reasoning_rate,
-        ...(card?.cliff?.tiers.map((tier) => tier.reasoning_rate) ?? []),
-      );
+      candidates.push(...tiers.map((tier) => tier?.reasoning_rate ?? card?.reasoning_rate));
     }
     const denominator = BigInt(multiplier.denominator) * atoms * BigInt(limit.numerator);
     const numerator = BigInt(multiplier.numerator) * units * BigInt(limit.denominator);
@@ -155,7 +154,7 @@ export class InferenceAccounting {
     }));
   }
 
-  customerPrice(candidate: HydratedCandidate, body?: Record<string, unknown>) {
+  private resolvePrice(candidate: HydratedCandidate, body?: Record<string, unknown>) {
     const { snap, billingAccount, model, operation, clientBody, isStream } = this.request;
     const pricingInput = normalizeRoutePricingInput(
       snap,
@@ -166,7 +165,7 @@ export class InferenceAccounting {
       body ?? clientBody,
     );
     const signals = inspectMeteredRequestSignals(pricingInput, operation);
-    const customer = resolveAttemptPricing({
+    return resolveAttemptPricing({
       snap,
       billingAccount,
       modelName: model.name,
@@ -176,9 +175,50 @@ export class InferenceAccounting {
       signals,
       isStream,
     });
+  }
+
+  customerPrice(candidate: HydratedCandidate, body: Record<string, unknown>) {
+    const customer = this.resolvePrice(candidate, body);
     const limit = this.request.providerPrefs?.maxPrice;
     if (limit) validateProviderPrice(limit, customer);
     return customer;
+  }
+
+  estimateCustomerAtoms(candidate: HydratedCandidate): bigint | undefined {
+    const { operation, clientBody, initialChars } = this.request;
+    try {
+      return BigInt(
+        this.quoteCustomerAtoms(this.resolvePrice(candidate), {
+          ...measureReservationInput(operation, clientBody, initialChars),
+          estimatedInputTokens:
+            initialChars === undefined ? undefined : Math.max(1, Math.ceil(initialChars / 4)),
+        }),
+      );
+    } catch (error) {
+      if (
+        error instanceof GatewayError ||
+        error instanceof DomainError ||
+        error instanceof RangeError
+      )
+        return undefined;
+      throw error;
+    }
+  }
+
+  private quoteCustomerAtoms(
+    customer: EffectiveCustomerPrice,
+    measurement: ReservationMeasurement,
+  ) {
+    const { state, snap, outputBound } = this.request;
+    return customer.customerSnapshot
+      ? quoteSnapshotReservation(customer.customerSnapshot, measurement, outputBound).amount_atoms
+      : state.quoteForPrice(
+          snap.epoch,
+          customer.price,
+          measurement,
+          outputBound,
+          customer.cacheKey,
+        );
   }
 
   quote(
@@ -187,37 +227,13 @@ export class InferenceAccounting {
     measurement: ReservationMeasurement,
   ): AttemptQuote {
     const { state, snap, outputBound } = this.request;
-    if (customer.customerSnapshot || customer.supplierSnapshot) {
-      return {
-        candidate,
-        customer,
-        customerAtoms: customer.customerSnapshot
-          ? quoteSnapshotReservation(customer.customerSnapshot, measurement, outputBound)
-              .amount_atoms
-          : state.quoteForPrice(
-              snap.epoch,
-              customer.price,
-              measurement,
-              outputBound,
-              customer.cacheKey,
-            ),
-        supplierAtoms: customer.supplierSnapshot
-          ? quoteSnapshotReservation(customer.supplierSnapshot, measurement, outputBound)
-              .amount_atoms
-          : state.quoteForPrice(snap.epoch, candidate.costPrice, measurement, outputBound),
-      };
-    }
     return {
       candidate,
       customer,
-      customerAtoms: state.quoteForPrice(
-        snap.epoch,
-        customer.price,
-        measurement,
-        outputBound,
-        customer.cacheKey,
-      ),
-      supplierAtoms: state.quoteForPrice(snap.epoch, candidate.costPrice, measurement, outputBound),
+      customerAtoms: this.quoteCustomerAtoms(customer, measurement),
+      supplierAtoms: customer.supplierSnapshot
+        ? quoteSnapshotReservation(customer.supplierSnapshot, measurement, outputBound).amount_atoms
+        : state.quoteForPrice(snap.epoch, candidate.costPrice, measurement, outputBound),
     };
   }
 

@@ -1,4 +1,8 @@
-import { nextSupplierHold } from "./supplier-switch.ts";
+import {
+  activeSupplierAttemptIndex,
+  inactiveSupplierAttempt,
+  nextSupplierHold,
+} from "./supplier-switch.ts";
 import type { SwitchSupplierInput, SwitchSupplierResult, SupplierHoldEntry } from "./types.ts";
 import { MicroBatchQueue } from "./micro-batch.ts";
 import { type SupplierCellRow, toCellRow, preferredCell, withPgConcurrencyRetry } from "./funds.ts";
@@ -117,11 +121,9 @@ export function createSupplierSwitchQueues({
             continue;
           }
           const supplierHolds = [...((hold.supplier_holds ?? []) as SupplierHoldEntry[])];
-          const failedIdx = supplierHolds.findIndex(
-            (sh) => sh.attempt_id === input.failed_attempt_id && sh.state === "HELD",
-          );
+          const failedIdx = activeSupplierAttemptIndex(supplierHolds, input);
           if (failedIdx < 0) {
-            fallbackIndexes.push(index);
+            out[index] = inactiveSupplierAttempt();
             continue;
           }
           const oldSh = supplierHolds[failedIdx]!;
@@ -297,9 +299,11 @@ export function createSupplierSwitchQueues({
             continue;
           }
           const supplierHolds = [...hold.supplier_holds];
-          const failedIdx = supplierHolds.findIndex(
-            (sh) => sh.attempt_id === input.failed_attempt_id && sh.state === "HELD",
-          );
+          const failedIdx = activeSupplierAttemptIndex(supplierHolds, input);
+          if (failedIdx < 0) {
+            out[index] = inactiveSupplierAttempt();
+            continue;
+          }
           const acctCells =
             cellsByAcctCur.get(`${input.next_account_id}:${input.next_currency}`) ?? [];
           const start = preferredCell(input.next_attempt_id);
@@ -352,15 +356,13 @@ export function createSupplierSwitchQueues({
             });
           }
 
-          if (failedIdx >= 0) {
-            supplierHolds[failedIdx] = {
-              ...supplierHolds[failedIdx]!,
-              ...(input.failed_provider_request_id
-                ? { provider_request_id: input.failed_provider_request_id }
-                : {}),
-              state: "UNKNOWN",
-            };
-          }
+          supplierHolds[failedIdx] = {
+            ...supplierHolds[failedIdx]!,
+            ...(input.failed_provider_request_id
+              ? { provider_request_id: input.failed_provider_request_id }
+              : {}),
+            state: "UNKNOWN",
+          };
           chosen.reserved_atoms += nextSup;
           chosen.revision += 1n;
           chosen.dirty = true;

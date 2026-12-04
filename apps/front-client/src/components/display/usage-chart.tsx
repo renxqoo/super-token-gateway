@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from 'react'
-import { hourlyUsageBuckets } from '@gateway/kernel'
+import { hourlyUsageBuckets, usageBucketLayout } from '@gateway/kernel'
 import { type UsageTimeseriesPoint } from '@/api/billing'
 import { formatDateTime } from '@/lib/datetime'
 import { cn } from '@/lib/utils'
@@ -256,14 +256,15 @@ export function UsageChart({
   const plotWidth = svgWidth - plotLeft - plotRight
   const plotHeight = plotBottom - plotTop
 
+  const maxLabels = granularity === 'hour' && singleLocalDay ? 7 : 8
+  const layout = usageBucketLayout(points, maxLabels)
   const coords = points.map((point, index) => {
     const value = values[index] ?? 0
-    const ratioX = points.length > 1 ? index / (points.length - 1) : 0.5
     const ratioY = yMax > 0 ? Math.min(1, value / yMax) : 0
     return {
       point,
       value,
-      x: plotLeft + ratioX * plotWidth,
+      x: plotLeft + layout[index]!.position * plotWidth,
       y: plotBottom - ratioY * plotHeight,
     }
   })
@@ -279,14 +280,7 @@ export function UsageChart({
     y: plotBottom - plotHeight * frac,
   }))
 
-  const maxLabels = granularity === 'hour' && singleLocalDay ? 7 : 8
-  const labelStep = Math.max(
-    1,
-    Math.ceil((points.length - 1) / (maxLabels - 1))
-  )
   const hovered = hoveredIndex !== null ? coords[hoveredIndex] : null
-  const slotWidth =
-    points.length > 1 ? plotWidth / (points.length - 1) : plotWidth
 
   return (
     <div className='space-y-3'>
@@ -423,11 +417,7 @@ export function UsageChart({
           {coords.map((item, index) => {
             const isHovered = hoveredIndex === index
             const showDot = isHovered || item.value > 0 || points.length <= 14
-            const showXLabel =
-              index === 0 ||
-              index === points.length - 1 ||
-              (index % labelStep === 0 &&
-                points.length - 1 - index >= Math.ceil(labelStep / 2))
+            const { left, right, showLabel } = layout[index]!
             return (
               <g key={item.point.bucket}>
                 {isHovered && (
@@ -449,7 +439,7 @@ export function UsageChart({
                     strokeWidth={2}
                   />
                 )}
-                {showXLabel && (
+                {showLabel && (
                   <text
                     x={item.x}
                     y={plotBottom + 18}
@@ -466,9 +456,9 @@ export function UsageChart({
                   </text>
                 )}
                 <rect
-                  x={Math.max(plotLeft, item.x - slotWidth / 2)}
+                  x={plotLeft + left * plotWidth}
                   y={plotTop}
-                  width={slotWidth}
+                  width={(right - left) * plotWidth}
                   height={plotHeight}
                   fill='transparent'
                   className='cursor-crosshair'

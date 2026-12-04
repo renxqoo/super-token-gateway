@@ -52,9 +52,17 @@ test.each([false, true])(
       content_index: 0,
       delta: "ordinary text",
     });
+    const terminal = completed([
+      {
+        id: "msg_prefix",
+        type: "message",
+        role: "assistant",
+        content: [{ type: "output_text", text: "ordinary text" }],
+      },
+    ]);
     for (const [name, failure] of signals) {
       for (const prefix of ["", visible]) {
-        const result = await invokeInference(prefix + failure + completed(), {
+        const result = await invokeInference(prefix + failure + (prefix ? terminal : completed()), {
           ...stream,
           fast,
           configOverrides: { streamEstimatedSettlement: false },
@@ -67,7 +75,7 @@ test.each([false, true])(
         expect(result.settledUsages, name).toEqual([]);
       }
     }
-    const healthy = await invokeInference(visible + completed(), { ...stream, fast });
+    const healthy = await invokeInference(visible + terminal, { ...stream, fast });
     expect(healthy.wire).toContain("response.completed");
     expect(healthy.finalized).toEqual(["SETTLED"]);
     expect(healthy.settledUsages).toEqual([{ input_tokens: "3", output_tokens: "7" }]);
@@ -600,17 +608,19 @@ test.each(toolDeltas.flatMap((tool) => reviewHooks.map((hook) => ({ ...tool, hoo
   "symptom: output review empties streamed tool input of $kind ($hook)",
   async ({ kind, field, hook }) => {
     const at = { output_index: 0, item_id: "tool_0" };
-    const pieces = ['print("', "界🙂", '")'];
+    const isFunction = field === "arguments";
+    const pieces = isFunction ? ['{"code":"', "界🙂", '"}'] : ['print("', "界🙂", '")'];
+    const input = pieces.join("");
     const wire = numberedFrames([
       ...pieces.map((delta) => [`${kind}.delta`, { ...at, delta }] as const),
-      [`${kind}.done`, { ...at, [field]: 'print("界🙂")' }],
+      [`${kind}.done`, { ...at, [field]: input }],
       [
         "response.completed",
         {
           response: {
             id: "resp_tools",
             status: "completed",
-            output: [],
+            output: isFunction ? [toolItem(0, input, "completed")] : [],
             usage: { input_tokens: 7, output_tokens: 11 },
           },
         },
@@ -623,9 +633,7 @@ test.each(toolDeltas.flatMap((tool) => reviewHooks.map((hook) => ({ ...tool, hoo
       deltas.map((frame) => frame.body.delta),
       result.wire,
     ).toEqual(pieces);
-    expect(delivered.find((frame) => frame.kind === `${kind}.done`)?.body[field]).toBe(
-      'print("界🙂")',
-    );
+    expect(delivered.find((frame) => frame.kind === `${kind}.done`)?.body[field]).toBe(input);
     expect(result.finalized).toEqual(["SETTLED"]);
   },
 );

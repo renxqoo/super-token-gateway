@@ -42,6 +42,7 @@ type PluginAction = "PASS" | "TRANSFORM" | "BLOCK";
 
 export type BillingAccountRecord = {
   id: string;
+  source_revision?: number;
   external_ref: string | null;
   customer_group_id?: string | null;
   routing_preferences?: BillingAccountRoutingPreferences;

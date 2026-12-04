@@ -97,7 +97,7 @@ async function respondToFastBufferedSse(
     );
     if (cand.route.adapter_overrides?.tokenizer)
       enableStreamTokenizer(context, translator.observedOutput);
-    const events = parser.feed(fastSseBody, true);
+    const { events, error: framingError } = parser.read(fastSseBody, true);
     const terminalChunks: Uint8Array[] = [];
     let terminalBytes = 0;
     for (let i = 0; i < events.length; i++) {
@@ -129,6 +129,10 @@ async function respondToFastBufferedSse(
           nonTerminalBytes += chunk.byteLength;
         }
       }
+    }
+    if (framingError) {
+      invalidTrailingFrame = translator.terminal;
+      throw framingError;
     }
     if (parser.incomplete) {
       invalidTrailingFrame = translator.terminal;

@@ -93,6 +93,32 @@ test.each([255, 256, 257, 513])(
   },
 );
 
+test("property: Bedrock retains valid frames before a malformed frame in every transport partition", () => {
+  const text = {
+    type: "content_block_delta",
+    index: 0,
+    delta: { type: "text_delta", text: "第一个" },
+  };
+  for (const malformed of [new Uint8Array(16), encodeBedrockEventFrame("not json")]) {
+    const bytes = Buffer.concat([
+      encodeBedrockEventFrame(text),
+      malformed,
+      encodeBedrockEventFrame({ type: "message_stop" }),
+    ]);
+    for (let cut = 0; cut <= bytes.length; cut++) {
+      const decoder = getProviderStreamFraming("bedrock_eventstream").createDecoder();
+      const first = decoder.read(bytes.subarray(0, cut));
+      const last = decoder.read(bytes.subarray(cut), true);
+      const events = [...first.events, ...last.events];
+      expect(
+        events.map(({ data }) => JSON.parse(data)),
+        `cut=${cut}`,
+      ).toEqual([text]);
+      expect(first.error ?? last.error).toMatchObject({ status: 502, code: "invalid_upstream" });
+    }
+  }
+});
+
 test("symptom: multiline Bedrock payloads lose fields when forwarded as SSE", () => {
   for (const newline of ["\n", "\r\n"]) {
     for (const indent of ["", "  ", "\t"]) {

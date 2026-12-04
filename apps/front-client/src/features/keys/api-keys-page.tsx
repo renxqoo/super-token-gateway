@@ -5,7 +5,11 @@ import { type ColumnDef } from '@tanstack/react-table'
 import { keysApi, orgsApi } from '@/api'
 import { Plus } from 'lucide-react'
 import { type ApiKeyRecord, type ApiKeyWithSecret } from '@/api/keys'
-import { formatDateTime, isoToLocalInput } from '@/lib/datetime'
+import {
+  formatDateTime,
+  isoToLocalInput,
+  localInputToIso,
+} from '@/lib/datetime'
 import { atomsToDecimal, decimalToAtoms, isValidAmount } from '@/lib/money'
 import { optionalDateTime, requiredText } from '@/lib/validation'
 import { useWorkspace } from '@/hooks/use-workspace'
@@ -85,6 +89,7 @@ function KeyDialog({
 }) {
   const isFinanceOnly = orgRole === 'FINANCE'
   const isDeveloper = orgRole === 'DEVELOPER'
+  const expiryInput = isoToLocalInput(existing?.expiresAt ?? undefined)
   const canAssignMember =
     !existing &&
     members.length > 0 &&
@@ -114,9 +119,7 @@ function KeyDialog({
           ? atomsToDecimal(existing.spendLimitAtoms)
           : '',
         spend_limit_window: existing?.spendLimitWindow ?? 'MONTHLY',
-        expires_at: existing?.expiresAt
-          ? isoToLocalInput(existing.expiresAt)
-          : '',
+        expires_at: expiryInput,
         enabled: existing?.enabled ?? true,
       }}
       submitText={existing ? '保存修改' : '创建密钥'}
@@ -148,7 +151,9 @@ function KeyDialog({
             tpm,
             tags,
             enabled: values.enabled,
-            expires_at: values.expires_at ?? null,
+            ...(values.expires_at !== localInputToIso(expiryInput)
+              ? { expires_at: values.expires_at ?? null }
+              : {}),
             ...(!isDeveloper
               ? {
                   spend_limit_atoms: spendLimitAtoms,
@@ -169,7 +174,9 @@ function KeyDialog({
           rpm,
           tpm,
           tags,
-          spend_limit_atoms: spendLimitAtoms,
+          ...(!isDeveloper || spendLimitAtoms !== null
+            ? { spend_limit_atoms: spendLimitAtoms }
+            : {}),
           spend_limit_window: values.spend_limit_window,
           ...(values.expires_at ? { expires_at: values.expires_at } : {}),
         })
@@ -227,7 +234,11 @@ function KeyDialog({
           <TextField
             control={control}
             name='spend_limit_decimal'
-            label='消费上限（留空不限）'
+            label={
+              !existing && isDeveloper
+                ? '消费上限（留空继承账户）'
+                : '消费上限（留空不限）'
+            }
             disabled={Boolean(existing) && isDeveloper}
           />
           <SelectField

@@ -29,6 +29,7 @@ import { findReplayResponse, replayResponse, type RequestIdentity } from "./requ
 const FALLBACK_RETRYABLE_CODES = new Set([
   "no_route",
   "fx_rate_unavailable",
+  "tariff_unavailable",
   "price_limit_exceeded",
   "upstream_error",
   "upstream_failed",
@@ -73,7 +74,7 @@ export async function routeInference(
   const { failover } = routing;
   let routes: ReturnType<typeof selectInferenceRoutes>;
   try {
-    routes = selectInferenceRoutes(request);
+    routes = selectInferenceRoutes(request, accounting);
   } catch (error) {
     if (hasFallback && isFallbackError(error)) return { error, previous };
     throw error;

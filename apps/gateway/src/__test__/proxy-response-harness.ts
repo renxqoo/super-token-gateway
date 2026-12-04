@@ -3,13 +3,15 @@ import type {
   AdapterOverrides,
   CommitTerminalInput,
   DeclarativeProviderConfig,
+  FxRateVersionRecord,
+  PriceVersionRecord,
   PricingModifierRecord,
   RouteRecord,
   WasmProviderConfig,
 } from "@gateway/ledger";
 import { getBuiltinProvider, PluginPipelineEngine } from "@gateway/plugin-engine";
 import type { GatewayConfig } from "../config.ts";
-import type { Usage } from "@gateway/kernel";
+import type { PricingSpec, Usage } from "@gateway/kernel";
 import { handleInferenceRequest } from "../proxy.ts";
 import type { ProxyDependencies } from "../inference/types.ts";
 import {
@@ -50,7 +52,8 @@ export async function invokeInference(
     fields = {},
     requestPolicy = {},
     backupRequestPolicy,
-    backupInputRate,
+    backupCustomerPrice,
+    fxRateVersions,
     pricingModifiers,
     wasmRequestTransform,
     wasmStreamEvent,
@@ -60,6 +63,8 @@ export async function invokeInference(
     heldAtoms = "1000",
     headers = {},
     customerRates,
+    customerCurrency = "USD",
+    customerPricingSpec,
     supplierRates,
     customerBasis = "PROVIDER_USAGE",
     supplierBasis = "PROVIDER_USAGE",
@@ -70,6 +75,7 @@ export async function invokeInference(
     streamBodyEnd,
     headerFailure,
     circuitFailures,
+    channelLatencies,
     streamChunks,
     cancelAfterChunks,
     cancelResponseReader = false,
@@ -93,6 +99,10 @@ export async function invokeInference(
     fallbackUnroutedModel,
     fallbackModel,
     fallbackHasPrimary = false,
+    fallbackUsesBackup = false,
+    fallbackMaxOutputTokens,
+    accountTpm,
+    keyTpm,
   }: {
     stream?: boolean;
     fast?: boolean;
@@ -112,7 +122,8 @@ export async function invokeInference(
     fields?: Record<string, unknown>;
     requestPolicy?: Record<string, unknown>;
     backupRequestPolicy?: Record<string, unknown>;
-    backupInputRate?: string;
+    backupCustomerPrice?: Partial<Pick<PriceVersionRecord, "currency" | "rates" | "pricing_spec">>;
+    fxRateVersions?: FxRateVersionRecord[];
     pricingModifiers?: PricingModifierRecord[];
     wasmRequestTransform?: (body: Record<string, unknown>) => Record<string, unknown>;
     wasmConfig?: WasmProviderConfig;
@@ -122,6 +133,8 @@ export async function invokeInference(
     heldAtoms?: string;
     headers?: Record<string, string>;
     customerRates?: Record<string, { numerator: string; denominator: string }>;
+    customerCurrency?: string;
+    customerPricingSpec?: PricingSpec;
     supplierRates?: Record<string, { numerator: string; denominator: string }>;
     customerBasis?: "PROVIDER_USAGE" | "INPUT_CHARACTERS" | "REQUEST_COMPLETION";
     supplierBasis?: "PROVIDER_USAGE" | "INPUT_CHARACTERS" | "REQUEST_COMPLETION";
@@ -132,6 +145,7 @@ export async function invokeInference(
     streamBodyEnd?: Error | "stall";
     headerFailure?: Error;
     circuitFailures?: number;
+    channelLatencies?: Record<string, number>;
     streamChunks?: readonly Uint8Array[];
     cancelAfterChunks?: number;
     cancelResponseReader?: boolean;
@@ -155,12 +169,20 @@ export async function invokeInference(
     fallbackUnroutedModel?: string;
     fallbackModel?: string;
     fallbackHasPrimary?: boolean;
+    fallbackUsesBackup?: boolean;
+    fallbackMaxOutputTokens?: number;
+    accountTpm?: number;
+    keyTpm?: number;
   } = {},
 ) {
   const billingAccount = makeBillingAccount(crypto.randomUUID(), 10);
+  if (accountTpm !== undefined) billingAccount.tpm = accountTpm;
   const key = createKey();
-  const snap = makeSnapshot(1, [billingAccount], [makeApiKey(key, billingAccount.id)]);
+  const apiKey = makeApiKey(key, billingAccount.id);
+  if (keyTpm !== undefined) apiKey.tpm = keyTpm;
+  const snap = makeSnapshot(1, [billingAccount], [apiKey]);
   if (pricingModifiers) snap.pricingModifiers = pricingModifiers;
+  if (fxRateVersions) snap.fxRateVersions = fxRateVersions;
   const accountId = crypto.randomUUID();
   const channelId = crypto.randomUUID();
   const pluginId = crypto.randomUUID();
@@ -251,10 +273,11 @@ export async function invokeInference(
     const price = {
       id: crypto.randomUUID(),
       side,
-      currency: "USD",
+      currency: side === "CUSTOMER" ? customerCurrency : "USD",
       basis,
       rates,
       ceilings,
+      ...(side === "CUSTOMER" && customerPricingSpec ? { pricing_spec: customerPricingSpec } : {}),
       source_digest: "test",
     };
     snap.prices.set(price.id, price);
@@ -309,7 +332,7 @@ export async function invokeInference(
     ];
   }
   const routes = [primary];
-  if (backupRequestPolicy || backupInputRate !== undefined) {
+  if (backupRequestPolicy || backupCustomerPrice) {
     const backupId = crypto.randomUUID();
     snap.channels.set(backupId, {
       ...snap.channels.get(channelId)!,
@@ -317,17 +340,9 @@ export async function invokeInference(
       name: "backup-channel",
     });
     const base = snap.prices.get(customerPrice!)!;
-    const priceId = backupInputRate === undefined ? base.id : crypto.randomUUID();
-    if (backupInputRate !== undefined) {
-      snap.prices.set(priceId, {
-        ...base,
-        id: priceId,
-        rates: {
-          ...base.rates,
-          input_tokens: { numerator: backupInputRate, denominator: "1" },
-        },
-      });
-    }
+    const priceId = backupCustomerPrice ? crypto.randomUUID() : base.id;
+    if (backupCustomerPrice)
+      snap.prices.set(priceId, { ...base, ...backupCustomerPrice, id: priceId });
     routes.push({
       ...primary,
       id: crypto.randomUUID(),
@@ -340,19 +355,28 @@ export async function invokeInference(
   }
   snap.routesByModel.set(
     model,
-    fallbackUnroutedModel ? routes.slice(0, 1) : fallbackModel && !fallbackHasPrimary ? [] : routes,
+    fallbackUnroutedModel || fallbackUsesBackup
+      ? routes.slice(0, 1)
+      : fallbackModel && !fallbackHasPrimary
+        ? []
+        : routes,
   );
   if (fallbackUnroutedModel) {
     snap.models.set(fallbackUnroutedModel, {
       ...snap.models.get(model)!,
       name: fallbackUnroutedModel,
+      max_output_tokens: fallbackMaxOutputTokens ?? modelMaxOutputTokens,
     });
   }
   if (fallbackModel) {
-    snap.models.set(fallbackModel, { ...snap.models.get(model)!, name: fallbackModel });
+    snap.models.set(fallbackModel, {
+      ...snap.models.get(model)!,
+      name: fallbackModel,
+      max_output_tokens: fallbackMaxOutputTokens ?? modelMaxOutputTokens,
+    });
     snap.routesByModel.set(
       fallbackModel,
-      (fallbackUnroutedModel ? routes.slice(1) : routes).map((route) => ({
+      (fallbackUnroutedModel || fallbackUsesBackup ? routes.slice(1) : routes).map((route) => ({
         ...route,
         model: fallbackModel,
       })),
@@ -362,6 +386,11 @@ export async function invokeInference(
   if (recordRequest) deps.recordInferenceRequest = recordRequest;
   if (circuitFailures !== undefined)
     deps.router = new SmartRouter({ failureThreshold: circuitFailures });
+  if (channelLatencies)
+    for (const channel of snap.channels.values()) {
+      const latency = channelLatencies[channel.name];
+      if (latency !== undefined) deps.router.recordSuccess(channel.id, latency);
+    }
   if (wasmBytes) {
     deps.wasmExecutor = {
       runtimeKind: "mock",

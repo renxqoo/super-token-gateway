@@ -345,7 +345,7 @@ test.each([false, true])(
     const result = await invokeInference(
       sourceFrames([
         { type: "response.output_text.delta", delta: "Policy", output_index: 0 },
-        responsesComplete([]),
+        responsesComplete([{ type: "output_text", text: "Policy", annotations: [] }]),
       ]),
       {
         upstreamConfig: responsesUpstream,
@@ -375,7 +375,7 @@ test.each([
     const result = await invokeInference(
       sourceFrames([
         { type: "response.output_text.delta", delta: "Policy", output_index: 0 },
-        responsesComplete([]),
+        responsesComplete([{ type: "output_text", text: "Policy", annotations: [] }]),
       ]),
       {
         upstreamConfig: responsesUpstream,

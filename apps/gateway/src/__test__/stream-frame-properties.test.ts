@@ -44,3 +44,39 @@ test.each([255, 256, 257, 513])(
     }
   },
 );
+
+test.each([
+  { name: "invalid UTF-8", broken: Uint8Array.of(0xff, 10, 10) },
+  { name: "oversized frame", broken: encoder.encode("data: " + "x".repeat(1_048_576) + "\n\n") },
+])(
+  "symptom: $name drops prior Chat SSE frames when they share the same transport chunk",
+  async ({ broken }) => {
+    const prefix = encoder.encode(
+      'data: {"choices":[{"index":0,"delta":{"content":"稳😀�"}}]}\r\r',
+    );
+    const bytes = Buffer.concat([prefix, broken]);
+    for (const cut of [
+      0,
+      prefix.indexOf(0xf0) + 2,
+      prefix.length - 1,
+      prefix.length,
+      bytes.length,
+    ]) {
+      const result = await invokeInference("", {
+        stream: true,
+        streamChunks: [bytes.subarray(0, cut), bytes.subarray(cut)].filter((chunk) => chunk.length),
+        configOverrides: { streamEstimatedSettlement: false },
+      });
+      const events = new SSEParser().feed(encoder.encode(result.wire), true);
+      expect(
+        events.map(({ data }) => JSON.parse(data)),
+        `cut=${cut}`,
+      ).toMatchObject([
+        { choices: [{ delta: { content: "稳😀�" } }] },
+        { error: { code: "invalid_upstream" } },
+      ]);
+      expect(result.finalized).toEqual(["UNKNOWN"]);
+      expect(result.settledUsages).toEqual([]);
+    }
+  },
+);

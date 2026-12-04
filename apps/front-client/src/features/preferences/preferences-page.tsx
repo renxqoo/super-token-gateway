@@ -33,9 +33,7 @@ function splitList(raw: string) {
 export function PreferencesPage() {
   const workspace = useWorkspace()
   const accountId = workspace.billingAccountId
-  const canEdit = ['OWNER', 'ADMIN', 'DEVELOPER'].includes(
-    workspace.org?.role ?? ''
-  )
+  const canEdit = ['OWNER', 'ADMIN'].includes(workspace.org?.role ?? '')
   const query = useQuery({
     queryKey: ['client-preferences', accountId],
     queryFn: () => marketplaceApi.getPreferences(accountId!),
@@ -183,7 +181,7 @@ export function PreferencesPage() {
                     ]}
                   />
                   <p className='text-xs text-muted-foreground'>
-                    仅 OWNER / ADMIN / DEVELOPER 角色可修改路由偏好。
+                    仅 OWNER / ADMIN 角色可修改路由偏好。
                   </p>
                 </div>
               )}

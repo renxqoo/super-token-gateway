@@ -68,8 +68,8 @@ test("apps keep strict responsibility boundaries and never reference legacy arti
     worker:
       /@gateway\/(?:console-api|gateway|protocol|plugin-engine(?!\/operations$)|storage|core-client)|drizzle-orm/,
     "mock-providers": /@gateway\//,
-    "front-admin": /@gateway\/(?!kernel$)/,
-    "front-client": /@gateway\/(?!kernel$)/,
+    "front-admin": /@gateway\/(?!(?:kernel|protocol\/playground-stream)$)/,
+    "front-client": /@gateway\/(?!(?:kernel|protocol\/playground-stream)$)/,
   };
   for (const [app, pattern] of Object.entries(forbidden)) {
     for await (const file of new Bun.Glob("**/*.{ts,tsx}").scan(`apps/${app}/src`)) {

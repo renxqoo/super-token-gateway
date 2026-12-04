@@ -3,6 +3,8 @@ import type { Protocol, Usage, UsageCachePartition, UsageDialect } from "@gatewa
 import {
   extractStreamUsage,
   extractUsage,
+  geminiUsageTotalConflict,
+  geminiUsageTotalConflicts,
   hasPositivePromptCache,
   readUsageQuantity,
 } from "./usage.ts";
@@ -30,12 +32,7 @@ export class StreamUsage {
   }
 
   assertFinalUsage(): void {
-    if (this.geminiTotalConflict)
-      throw new GatewayError(
-        502,
-        "usage_alias_conflict",
-        "Gemini cumulative usage disagrees with total",
-      );
+    if (this.geminiTotalConflict) throw geminiUsageTotalConflict();
   }
 
   readonly expectedCandidates: number;
@@ -208,10 +205,7 @@ export class StreamUsage {
       : undefined;
     if (gemini && finalUsageFrame) {
       this.pendingGeminiTotal =
-        candidateCount === undefined
-          ? (readUsageQuantity(gemini, "totalTokenCount", "output_tokens") ??
-            this.pendingGeminiTotal)
-          : undefined;
+        readUsageQuantity(gemini, "totalTokenCount", "output_tokens") ?? this.pendingGeminiTotal;
     }
     if (!reported) return false;
     let hasFreshOutput = fresh?.output_tokens !== undefined;
@@ -223,7 +217,10 @@ export class StreamUsage {
       const total = this.pendingGeminiTotal;
       const reasoning = reported.reasoning_tokens ?? "0";
       const inferredZero =
-        total !== undefined && input !== undefined && BigInt(total) === input + BigInt(reasoning);
+        candidateCount === undefined &&
+        total !== undefined &&
+        input !== undefined &&
+        BigInt(total) === input + BigInt(reasoning);
       const candidates = candidateCount ?? (inferredZero ? "0" : undefined);
       if (inferredZero) reported.output_tokens = reasoning;
       this.observeReportedOutput(candidates);
@@ -244,13 +241,7 @@ export class StreamUsage {
           this.pendingFinalCandidates = candidates;
         delete reported.output_tokens;
       }
-      if (finalUsageFrame)
-        this.geminiTotalConflict =
-          candidates === undefined &&
-          total !== undefined &&
-          input !== undefined &&
-          reported.output_tokens !== undefined &&
-          BigInt(total) !== input + BigInt(reported.output_tokens);
+      if (finalUsageFrame) this.geminiTotalConflict = geminiUsageTotalConflicts(reported, total);
     } else {
       this.observeReportedOutput(reported.output_tokens);
     }

@@ -1,4 +1,4 @@
-import { GatewayError } from "@gateway/contracts";
+import { ADMIN_PLAYGROUND_SCOPE, GatewayError, PLAYGROUND_PROXY_HEADER } from "@gateway/contracts";
 import type { Operation } from "@gateway/kernel";
 import type { ApiKeyRecord, ConfigSnapshot, BillingAccountRecord } from "@gateway/ledger";
 import {
@@ -75,6 +75,34 @@ export function authenticateRequest(
   const billingAccount = snap.billingAccounts.get(key.billing_account_id);
   if (!billingAccount || !billingAccount.enabled) {
     throw new GatewayError(403, "billing_account_disabled", "Billing account is disabled");
+  }
+  const playgroundScope = c.req.raw.headers.get(PLAYGROUND_PROXY_HEADER);
+  if (playgroundScope !== null) {
+    if (key.allowed_cidrs.length > 0)
+      throw new GatewayError(
+        403,
+        "ip_not_allowed",
+        "Playground cannot verify the client IP for this API key",
+      );
+    if (playgroundScope !== ADMIN_PLAYGROUND_SCOPE) {
+      const [accountId, revision] = playgroundScope.split("/");
+      if (accountId !== billingAccount.id)
+        throw new GatewayError(
+          403,
+          "billing_account_not_allowed",
+          "API key belongs to another billing account",
+        );
+      if (
+        !revision ||
+        !/^\d+$/.test(revision) ||
+        Number(revision) > (billingAccount.source_revision ?? 0)
+      )
+        throw new GatewayError(
+          503,
+          "config_unavailable",
+          "Billing account policy is not synced on this Gateway",
+        );
+    }
   }
   return { key, billingAccount };
 }

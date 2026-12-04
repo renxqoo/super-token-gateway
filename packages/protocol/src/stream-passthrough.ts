@@ -90,7 +90,7 @@ export function consumeMessagesStreamEvent(
       observePlaintext(observedOutput, block.thinking, "reasoning", index);
       pushDelta({ type: "reasoning", index, text: block.thinking });
     } else if (block.type === "redacted_thinking") {
-      void 0;
+      observedOutput.capture?.invalidate();
     } else if (block.type !== "text" && block.type !== "thinking") {
       observedOutput.capture?.invalidate();
       if (!sameProtocol)

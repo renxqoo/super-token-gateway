@@ -215,4 +215,6 @@ export const parityApi = {
     },
     signal?: AbortSignal
   ) => http.post<JsonObject>('/playground/completions', body, { signal }),
+  runPlaygroundStream: (body: JsonObject, signal: AbortSignal) =>
+    http.postStream('/playground/completions', body, signal),
 }

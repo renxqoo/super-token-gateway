@@ -6,6 +6,8 @@ const encoder = new TextEncoder();
 const SHARED_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 const SHARED_UTF8_DECODER_KEEP_BOM = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const DONE_SSE_BYTES = encoder.encode("data: [DONE]\n\n");
+const nativeBuffer = (globalThis as { Buffer?: { byteLength(value: string): number } }).Buffer;
+const utf8Bytes = nativeBuffer?.byteLength ?? ((value: string) => encoder.encode(value).byteLength);
 
 export interface SSEEvent {
   event: string;
@@ -13,6 +15,37 @@ export interface SSEEvent {
   id: string;
   wire: string;
   wireBytes?: Uint8Array;
+}
+
+export type StreamFrames = { events: SSEEvent[]; error?: GatewayError };
+
+function incompleteUtf8Length(bytes: Uint8Array): number {
+  let index = bytes.length - 1;
+  const limit = Math.max(0, bytes.length - 4);
+  while (index > limit && (bytes[index]! & 0xc0) === 0x80) index--;
+  const lead = bytes[index];
+  if (lead === undefined || lead < 0xc2 || lead > 0xf4) return 0;
+  const width = lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+  const remaining = bytes.length - index;
+  return remaining < width ? remaining : 0;
+}
+
+function decodeValidLines(bytes: Uint8Array, first: boolean): string {
+  let start = 0;
+  const lines: string[] = [];
+  for (let i = 0; i < bytes.length; i++) {
+    const byte = bytes[i];
+    if (byte !== 13 && byte !== 10) continue;
+    if (byte === 13 && bytes[i + 1] === 10) i++;
+    try {
+      const decoder = first && start === 0 ? SHARED_UTF8_DECODER : SHARED_UTF8_DECODER_KEEP_BOM;
+      lines.push(decoder.decode(bytes.subarray(start, i + 1)));
+    } catch {
+      break;
+    }
+    start = i + 1;
+  }
+  return lines.join("");
 }
 
 export function hasChatToolDelta(delta: Record<string, unknown>): boolean {
@@ -91,7 +124,8 @@ export function hasSseText(event: SSEEvent, protocol: Protocol): boolean {
 }
 
 export class SSEParser {
-  private streamDecoder: TextDecoder | undefined;
+  private utf8Tail: Uint8Array | undefined;
+  private error: GatewayError | undefined;
   private seenBytes = false;
   private buffer = "";
   private eventLines: string[] = [];
@@ -100,28 +134,33 @@ export class SSEParser {
   constructor(private readonly maxBytes = 1_048_576) {}
 
   feed(chunk: Uint8Array, flush = false): SSEEvent[] {
+    const { events, error } = this.read(chunk, flush);
+    if (error) throw error;
+    return events;
+  }
+
+  read(chunk: Uint8Array, flush = false): StreamFrames {
+    if (this.error) return { events: [], error: this.error };
     const hadBuffered = this.buffer.length > 0;
+    const combined = this.utf8Tail ? new Uint8Array(this.utf8Tail.length + chunk.length) : chunk;
+    if (this.utf8Tail) {
+      combined.set(this.utf8Tail);
+      combined.set(chunk, this.utf8Tail.length);
+    }
+    const pending = flush ? 0 : incompleteUtf8Length(combined);
+    const bytes = pending ? combined.subarray(0, combined.length - pending) : combined;
+    this.utf8Tail = pending ? combined.slice(-pending) : undefined;
+    const decoder = this.seenBytes ? SHARED_UTF8_DECODER_KEEP_BOM : SHARED_UTF8_DECODER;
+    let invalidUtf8 = false;
     let decoded: string;
     try {
-      if (this.streamDecoder) {
-        decoded = this.streamDecoder.decode(chunk, { stream: !flush });
-      } else if (chunk.byteLength === 0) {
-        decoded = "";
-      } else if (flush || chunk[chunk.byteLength - 1]! < 0x80) {
-        decoded = (this.seenBytes ? SHARED_UTF8_DECODER_KEEP_BOM : SHARED_UTF8_DECODER).decode(
-          chunk,
-        );
-        this.seenBytes = true;
-      } else {
-        this.streamDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: this.seenBytes });
-        this.seenBytes = true;
-        decoded = this.streamDecoder.decode(chunk, { stream: true });
-      }
+      decoded = bytes.length ? decoder.decode(bytes) : "";
     } catch {
-      throw new GatewayError(502, "invalid_upstream", "Invalid UTF-8 in upstream SSE");
+      decoded = decodeValidLines(bytes, !this.seenBytes);
+      invalidUtf8 = true;
     }
-    const canSliceAscii =
-      !hadBuffered && !this.streamDecoder && decoded.length === chunk.byteLength;
+    this.seenBytes ||= bytes.length > 0;
+    const canSliceAscii = !hadBuffered && bytes === chunk && decoded.length === chunk.byteLength;
     if (decoded.length > 0) this.buffer = hadBuffered ? this.buffer + decoded : decoded;
     const buf = this.buffer;
     const len = buf.length;
@@ -140,14 +179,13 @@ export class SSEParser {
         const cr = buf.indexOf("\r", start);
         if (nl === -1 && cr === -1) break;
         i = nl === -1 ? cr : cr === -1 ? nl : nl < cr ? nl : cr;
-        if (i === cr && i + 1 === len && !flush) break;
+        if (i === cr && i + 1 === len && !flush && !invalidUtf8 && pending === 0) break;
       }
       const lineStart = start;
       const line = buf.slice(start, i);
       start = hasCr && buf.charCodeAt(i) === 13 && buf.charCodeAt(i + 1) === 10 ? i + 2 : i + 1;
-      this.eventSize += sliceAscii ? start - lineStart : Buffer.byteLength(line) + start - i;
-      if (this.eventSize > this.maxBytes)
-        throw new GatewayError(502, "invalid_upstream", "SSE event exceeds limit");
+      this.eventSize += sliceAscii ? start - lineStart : utf8Bytes(line) + start - i;
+      if (this.eventSize > this.maxBytes) return this.fail(events, "SSE event exceeds limit");
       if (line !== "") {
         if (sliceAscii && this.eventLines.length === 0) singleLineStart = lineStart;
         else singleLineStart = -1;
@@ -191,14 +229,23 @@ export class SSEParser {
       }
     }
     this.buffer = start === 0 ? buf : start >= len ? "" : buf.slice(start);
-    this.trailingBytes = this.buffer.length === 0 ? 0 : Buffer.byteLength(this.buffer);
-    if (this.bufferedBytes > this.maxBytes) {
-      throw new GatewayError(502, "invalid_upstream", "SSE event exceeds limit");
-    }
-    return events;
+    this.trailingBytes = this.buffer.length === 0 ? 0 : utf8Bytes(this.buffer);
+    if (this.bufferedBytes > this.maxBytes) return this.fail(events, "SSE event exceeds limit");
+    if (invalidUtf8) return this.fail(events, "Invalid UTF-8 in upstream SSE");
+    return { events };
+  }
+
+  private fail(events: SSEEvent[], message: string): StreamFrames {
+    this.error = new GatewayError(502, "invalid_upstream", message);
+    this.utf8Tail = undefined;
+    this.buffer = "";
+    this.eventLines = [];
+    this.eventSize = 0;
+    this.trailingBytes = 0;
+    return { events, error: this.error };
   }
   get bufferedBytes(): number {
-    return this.trailingBytes + this.eventSize;
+    return this.trailingBytes + this.eventSize + (this.utf8Tail?.length ?? 0);
   }
   get incomplete(): boolean {
     return (

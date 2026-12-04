@@ -327,6 +327,17 @@ export class MeteredRequestError extends GatewayError {
   }
 }
 
+export function measureReservationInput(
+  operation: Operation,
+  body: Record<string, unknown>,
+  chars: number | undefined,
+) {
+  return {
+    inputCharacters: chars === undefined ? undefined : String(chars),
+    images: operation === "images" || operation === "image_edits" ? Number(body.n ?? 1) : undefined,
+  };
+}
+
 export function validateMeteredRequest(
   body: Record<string, unknown>,
   operation: Operation,

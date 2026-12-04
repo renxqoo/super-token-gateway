@@ -78,9 +78,11 @@ export async function inspectStreamPrelude(
       const peeked = await peekStream(
         upstreamBody,
         (chunk): SSEEvent | undefined => {
-          const events = decoder.feed(chunk);
+          const { events, error: framingError } = decoder.read(chunk);
           telemetry.requestTrace?.observeUpstream(events, tracedUpstreamProtocol);
-          return events.find((frame) => frame.data !== "");
+          const first = events.find((frame) => frame.data !== "");
+          if (!first && framingError) throw framingError;
+          return first;
         },
         attempt.signal(),
       );

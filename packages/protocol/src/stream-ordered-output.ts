@@ -1,3 +1,4 @@
+import { GatewayError } from "@gateway/contracts";
 import { encodeSSE } from "./sse.ts";
 import {
   encodeGeminiStreamDelta,
@@ -6,6 +7,7 @@ import {
   encodeMessagesStreamTool,
   encodeMessagesToolStart,
   encodeMessagesToolArguments,
+  readMessagesStreamToolArguments,
   type StreamDelta,
   type StreamTool,
 } from "./stream-encode.ts";
@@ -15,7 +17,7 @@ type OrderedFrames = { chunks: Uint8Array[]; hasText: boolean };
 
 export class OrderedStreamOutput {
   private incoming: PendingDelta[] = [];
-  private incompleteTools = new Set<number>();
+  private incompleteTools = new Map<number, "streaming" | "truncated">();
   private messageOpen: number | undefined;
   bufferedBytes = 0;
 
@@ -36,7 +38,7 @@ export class OrderedStreamOutput {
           ? [encodeMessagesToolArguments(delta.index, delta.text)]
           : [];
       }
-      if (!toolComplete) this.incompleteTools.add(delta.index);
+      if (!toolComplete) this.incompleteTools.set(delta.index, "streaming");
     }
     if (this.incompleteTools.size === 0) return this.render(delta, tools);
     const previous = this.incoming.at(-1);
@@ -55,26 +57,56 @@ export class OrderedStreamOutput {
     return [];
   }
 
-  closeTool(index: number | undefined, tools: Map<number, StreamTool> | undefined): OrderedFrames {
-    if (index === undefined || !this.incompleteTools.delete(index))
+  truncateTool(index: number | undefined): void {
+    if (index !== undefined && this.incompleteTools.has(index))
+      this.incompleteTools.set(index, "truncated");
+  }
+
+  closeTool(
+    index: number | undefined,
+    tools: Map<number, StreamTool> | undefined,
+    missingItemStatus: boolean,
+  ): OrderedFrames {
+    if (index === undefined || this.incompleteTools.get(index) !== "streaming")
       return { chunks: [], hasText: false };
+    const tool = tools?.get(index);
+    if (
+      missingItemStatus &&
+      this.target === "messages" &&
+      tool &&
+      !this.eagerInputTools?.has(tool.name)
+    ) {
+      if (!tool.args.trim()) return { chunks: [], hasText: false };
+      try {
+        readMessagesStreamToolArguments(tool);
+      } catch (error) {
+        if (!(error instanceof GatewayError)) throw error;
+        return { chunks: [], hasText: false };
+      }
+    }
+    this.incompleteTools.delete(index);
     return this.flush(tools);
   }
 
-  finish(tools: Map<number, StreamTool> | undefined): Uint8Array[] {
+  finish(tools: Map<number, StreamTool> | undefined, maxTokens: boolean): Uint8Array[] {
+    const { chunks } = this.flush(tools, { maxTokens });
     this.incompleteTools.clear();
-    const { chunks } = this.flush(tools);
     this.closeMessageBlock(chunks);
     return chunks;
   }
 
-  private flush(tools: Map<number, StreamTool> | undefined): OrderedFrames {
+  private flush(
+    tools: Map<number, StreamTool> | undefined,
+    terminal?: { maxTokens: boolean },
+  ): OrderedFrames {
     const chunks: Uint8Array[] = [];
     let hasText = false;
     let consumed = 0;
     for (const entry of this.incoming) {
       const { delta, bytes } = entry;
       const tool = delta.type === "tool" ? tools?.get(delta.index) : undefined;
+      const pending = delta.type === "tool" ? this.incompleteTools.get(delta.index) : undefined;
+      const truncated = pending === "truncated" && terminal?.maxTokens === true;
       if (tool && this.target === "messages" && this.eagerInputTools?.has(tool.name)) {
         if (this.messageOpen !== delta.index) {
           this.closeMessageBlock(chunks);
@@ -82,11 +114,11 @@ export class OrderedStreamOutput {
           if (tool.args) chunks.push(encodeMessagesToolArguments(delta.index, tool.args));
           this.messageOpen = delta.index;
         }
-        if (this.incompleteTools.has(delta.index)) break;
+        if (pending && !terminal) break;
         this.closeMessageBlock(chunks);
       } else {
-        if (delta.type === "tool" && this.incompleteTools.has(delta.index)) break;
-        chunks.push(...this.render(delta, tools));
+        if (pending && !terminal) break;
+        chunks.push(...this.render(delta, tools, truncated));
       }
       hasText ||= delta.type === "text" && delta.text.length > 0;
       this.bufferedBytes -= bytes;
@@ -104,14 +136,18 @@ export class OrderedStreamOutput {
     this.messageOpen = undefined;
   }
 
-  private render(delta: StreamDelta, tools: Map<number, StreamTool> | undefined): Uint8Array[] {
+  private render(
+    delta: StreamDelta,
+    tools: Map<number, StreamTool> | undefined,
+    truncated = false,
+  ): Uint8Array[] {
     const tool = delta.type === "tool" ? tools!.get(delta.index)! : undefined;
     if (this.target === "gemini")
       return [tool ? encodeGeminiStreamTool(tool) : encodeGeminiStreamDelta(delta)];
 
     const chunks: Uint8Array[] = [];
     if (this.messageOpen !== delta.index) this.closeMessageBlock(chunks);
-    if (tool) chunks.push(...encodeMessagesStreamTool(delta.index, tool));
+    if (tool) chunks.push(...encodeMessagesStreamTool(delta.index, tool, truncated));
     else {
       chunks.push(...encodeMessagesStreamDelta(delta, this.messageOpen === undefined));
       this.messageOpen = delta.index;

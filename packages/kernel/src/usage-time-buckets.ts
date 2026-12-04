@@ -1,5 +1,5 @@
 const HOUR_MS = 3_600_000;
-const MAX_SPAN_HOURS = 168;
+const MAX_DENSE_HOURS = 168;
 
 export function hourlyUsageBuckets<T extends { bucket: string }>(items: readonly T[]) {
   const grouped = new Map<number, T[]>();
@@ -23,12 +23,27 @@ export function hourlyUsageBuckets<T extends { bucket: string }>(items: readonly
   const singleLocalDay = latest < nextMidnight.getTime();
   const end = singleLocalDay ? nextMidnight.getTime() - 1 : latest;
   const lastHour = Math.floor(end / HOUR_MS) * HOUR_MS;
-  const start = Math.max(midnight.getTime(), lastHour - MAX_SPAN_HOURS * HOUR_MS);
+  const start = midnight.getTime();
   const firstHour = Math.ceil(start / HOUR_MS) * HOUR_MS;
 
   if (start < firstHour && !grouped.has(start)) grouped.set(start, []);
-  for (let timestamp = firstHour; timestamp <= lastHour; timestamp += HOUR_MS) {
-    if (!grouped.has(timestamp)) grouped.set(timestamp, []);
+  if (lastHour - firstHour <= MAX_DENSE_HOURS * HOUR_MS) {
+    for (let timestamp = firstHour; timestamp <= lastHour; timestamp += HOUR_MS) {
+      if (!grouped.has(timestamp)) grouped.set(timestamp, []);
+    }
+  } else {
+    if (!grouped.has(firstHour)) grouped.set(firstHour, []);
+    const timestamps = [...grouped.keys()].sort((left, right) => left - right);
+    for (let index = 1; index < timestamps.length; index++) {
+      const previous = timestamps[index - 1]!;
+      const next = timestamps[index]!;
+      const after = (Math.floor(previous / HOUR_MS) + 1) * HOUR_MS;
+      const before = (Math.ceil(next / HOUR_MS) - 1) * HOUR_MS;
+      if (after < next) {
+        grouped.set(after, []);
+        grouped.set(before, []);
+      }
+    }
   }
 
   const buckets = [...grouped]
@@ -36,4 +51,34 @@ export function hourlyUsageBuckets<T extends { bucket: string }>(items: readonly
     .sort(([left], [right]) => left - right)
     .map(([timestamp, entries]) => ({ bucket: new Date(timestamp).toISOString(), entries }));
   return { buckets, singleLocalDay };
+}
+
+export function usageBucketLayout(items: readonly { bucket: string }[], maxLabels: number) {
+  const times = items.map(({ bucket }) => Date.parse(bucket));
+  const first = times[0] ?? NaN;
+  const span = (times.at(-1) ?? NaN) - first;
+  const positions = times.map((time, index) =>
+    span > 0 && Number.isFinite(time)
+      ? (time - first) / span
+      : times.length > 1
+        ? index / (times.length - 1)
+        : 0.5,
+  );
+  const labelSpacing = 1 / Math.max(1, maxLabels - 1);
+  let previousLabel = -labelSpacing;
+  return positions.map((position, index) => {
+    const previous = positions[index - 1];
+    const next = positions[index + 1];
+    const showLabel =
+      previous === undefined ||
+      next === undefined ||
+      (position - previousLabel >= labelSpacing && 1 - position >= labelSpacing / 2);
+    if (showLabel) previousLabel = position;
+    return {
+      position,
+      left: previous === undefined ? 0 : (previous + position) / 2,
+      right: next === undefined ? 1 : (position + next) / 2,
+      showLabel,
+    };
+  });
 }

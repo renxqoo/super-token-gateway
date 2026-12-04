@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { marketplaceApi } from '@/api'
+import { readPlaygroundStream } from '@gateway/protocol/playground-stream'
 import { Columns2, Play, Save, Square, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -504,46 +505,25 @@ function AccountPlayground({
         })
         return ''
       }
-      const reader = resp.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ''
       let accText = ''
       let accReason = ''
       let ttftMs: number | undefined
-      while (true) {
-        const { value, done } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split('\n')
-        buffer = lines.pop() ?? ''
-        for (const raw of lines) {
-          const line = raw.trim()
-          if (!line.startsWith('data:')) continue
-          const dataStr = line.slice(5).trim()
-          if (!dataStr || dataStr === '[DONE]') continue
-          try {
-            const parsed = JSON.parse(dataStr) as Record<string, unknown>
-            const delta = extractDelta(protocol, parsed)
-            if (delta.text || delta.reasoning) {
-              if (ttftMs === undefined)
-                ttftMs = Math.round(performance.now() - started)
-              accText += delta.text
-              accReason += delta.reasoning
-              setter({
-                output: accText,
-                reasoning: accReason,
-                ttftMs,
-                requestId,
-                routedModel,
-                cost,
-                running: true,
-              })
-            }
-          } catch {
-            continue
-          }
-        }
-      }
+      await readPlaygroundStream(resp.body, protocol, (parsed) => {
+        const delta = extractDelta(protocol, parsed)
+        if (!delta.text && !delta.reasoning) return
+        ttftMs ??= Math.round(performance.now() - started)
+        accText += delta.text
+        accReason += delta.reasoning
+        setter({
+          output: accText,
+          reasoning: accReason,
+          ttftMs,
+          requestId,
+          routedModel,
+          cost,
+          running: true,
+        })
+      })
       setter({
         output: accText,
         reasoning: accReason,
@@ -556,16 +536,11 @@ function AccountPlayground({
       })
       return accText
     } catch (err) {
-      if (!signal.aborted) {
-        setter({
-          output: '',
-          reasoning: '',
-          error: describeError(err).message,
-          running: false,
-        })
-      } else {
-        setter((prev) => ({ ...prev, running: false }))
-      }
+      setter((prev) => ({
+        ...prev,
+        ...(!signal.aborted ? { error: describeError(err).message } : {}),
+        running: false,
+      }))
       return ''
     }
   }

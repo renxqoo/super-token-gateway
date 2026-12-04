@@ -10,7 +10,9 @@ type AdminRequest = {
   authorization: string | null
 }
 
-type Reply = { status?: number; body: unknown } | 'network-error'
+type Reply =
+  | { status?: number; body: unknown; headers?: Record<string, string> }
+  | 'network-error'
 type Handler = (request: AdminRequest) => Reply | Promise<Reply>
 
 const handlers = new Map<string, Handler>()
@@ -43,7 +45,7 @@ const adapter: AxiosAdapter = async (config) => {
     data: reply.body,
     status,
     statusText: '',
-    headers: {},
+    headers: reply.headers ?? {},
     config,
   }
   if (config.validateStatus && !config.validateStatus(status))

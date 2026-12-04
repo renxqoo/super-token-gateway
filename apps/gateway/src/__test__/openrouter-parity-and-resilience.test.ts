@@ -63,21 +63,12 @@ describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
     });
   });
 
-  test("provider preferences filter, order, sort by price/latency, and respect sticky channel affinity", () => {
+  test("provider preferences filter, order by latency, and respect sticky channel affinity", () => {
     const router = new SmartRouter();
     router.recordSuccess("ch-fast", 40);
     router.recordSuccess("ch-slow", 900);
     const expensive = makeCandidate("fast", "openai-direct", "openai", "5000");
     const cheap = makeCandidate("slow", "openrouter-econ", "openrouter", "500");
-
-    const byPrice = applyRoutingExtensions(
-      [expensive, cheap],
-      parseProviderPreferences({ provider: { sort: "price" } }),
-      undefined,
-      router,
-    );
-    expect(byPrice[0]?.channel_id).toBe("ch-slow");
-    expect(byPrice[0]!.priority).toBeGreaterThan(byPrice[1]!.priority);
 
     const byLatency = applyRoutingExtensions(
       [cheap, expensive],
@@ -186,6 +177,51 @@ describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
       });
       expect(outcome.dispatches).toBe(1);
       expect(outcome.finalized).toEqual(["SETTLED"]);
+    }
+  });
+
+  test("symptom: model fallback dispatches an output bound omitted from the account or key TPM estimate", async () => {
+    const fallbackModel = "larger";
+    for (const [limits, code] of [
+      [{ accountTpm: 40 }, "rate_limit_tpm"],
+      [{ keyTpm: 40 }, "key_rate_limit_tpm"],
+    ] as const) {
+      for (const fallbackMaxOutputTokens of [41, 80, 120]) {
+        const options = {
+          ...limits,
+          fallbackModel,
+          modelMaxOutputTokens: 1,
+          fallbackMaxOutputTokens,
+          fields: { models: [fallbackModel] },
+        };
+        const denied = await invokeInference(jsonBody, options);
+        expect(denied.status).toBe(429);
+        expect(JSON.parse(denied.wire).error.code).toBe(code);
+        expect(denied.holds).toBe(0);
+        expect(denied.dispatches).toBe(0);
+        const allowed = await invokeInference(jsonBody, {
+          ...options,
+          fields: { ...options.fields, max_tokens: 30 },
+        });
+        expect(allowed.status, allowed.wire).toBe(200);
+        expect(allowed.responseHeaders.get("x-gateway-routed-model")).toBe(fallbackModel);
+        expect(allowed.dispatches).toBe(1);
+      }
+    }
+  });
+
+  test("symptom: an unroutable fallback consumes the primary model's account or key TPM budget", async () => {
+    const fallbackUnroutedModel = "not-routable";
+    for (const limits of [{ accountTpm: 40 }, { keyTpm: 40 }]) {
+      const result = await invokeInference(jsonBody, {
+        ...limits,
+        fallbackUnroutedModel,
+        modelMaxOutputTokens: 1,
+        fallbackMaxOutputTokens: 80,
+        fields: { models: [fallbackUnroutedModel] },
+      });
+      expect(result.status, result.wire).toBe(200);
+      expect(result.dispatchedBodies.map((body) => JSON.parse(body).model)).toEqual(["test-chat"]);
     }
   });
 
@@ -483,11 +519,60 @@ describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
     }
   });
 
+  test("symptom: max_price rejects an inactive base rate shadowed by cliff tiers or progressive bands", async () => {
+    for (const numerator of ["1000000000000", "2000000000000", "5000000000000"]) {
+      const rate = { numerator, denominator: "1" };
+      for (const pricingSpec of [
+        {
+          progressive: {
+            input_tokens: [
+              { up_to: "10", rate },
+              { up_to: null, rate },
+            ],
+          },
+        },
+        {
+          cliff: {
+            driver: ["input_tokens"],
+            tiers: [
+              { min_driver: "0", rates: { input_tokens: rate } },
+              { min_driver: "10", rates: { input_tokens: rate } },
+            ],
+          },
+        },
+      ] as const) {
+        const options = {
+          customerRates: {
+            input_tokens: { numerator: "9000000000000", denominator: "1" },
+          },
+          customerPricingSpec: structuredClone(pricingSpec),
+        };
+        const cap = Number(numerator) / 1e12;
+        const accepted = await invokeInference(jsonBody, {
+          ...options,
+          fields: { provider: { max_price: { prompt: cap } } },
+        });
+        expect(accepted.status, accepted.wire).toBe(200);
+        expect(accepted.holds).toBe(1);
+        const denied = await invokeInference(jsonBody, {
+          ...options,
+          fields: { provider: { max_price: { prompt: cap - 0.25 } } },
+        });
+        expect(denied.status, denied.wire).toBe(422);
+        expect(JSON.parse(denied.wire).error.code).toBe("price_limit_exceeded");
+        expect(denied.holds).toBe(0);
+        expect(denied.dispatches).toBe(0);
+      }
+    }
+  });
+
   test("property: disabling provider fallback still selects an endpoint below the effective price cap", async () => {
     for (const prompt of [1, 2]) {
       const options = {
         customerRates: { input_tokens: { numerator: "3000000000000", denominator: "1" } },
-        backupInputRate: "1000000000000",
+        backupCustomerPrice: {
+          rates: { input_tokens: { numerator: "1000000000000", denominator: "1" } },
+        },
         fields: { provider: { allow_fallbacks: false, max_price: { prompt } } },
       };
       const result = await invokeInference(jsonBody, options);

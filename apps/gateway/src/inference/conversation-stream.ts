@@ -326,7 +326,10 @@ export async function relayConversationStream(
         throw readErr;
       }
       if (step.done && clientCancelled()) break;
-      const events = step.done ? decoder.feed(EMPTY_BYTES, true) : decoder.feed(step.value);
+      const { events, error: framingError } = decoder.read(
+        step.done ? EMPTY_BYTES : step.value,
+        step.done,
+      );
       if (wasmProvider) {
         telemetry.requestTrace?.observeUpstream(events, prepared.upstreamProtocol);
       }
@@ -394,6 +397,10 @@ export async function relayConversationStream(
       if (blockedEarly) {
         await reader.cancel().catch(() => undefined);
         break;
+      }
+      if (framingError) {
+        invalidTrailingFrame = translator?.terminal ?? wasmTerminal;
+        throw framingError;
       }
       if (step.done) break;
     }

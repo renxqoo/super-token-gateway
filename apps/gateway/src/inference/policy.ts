@@ -9,6 +9,7 @@ import { responseHeaders, sanitizeHttpErrorStatus } from "./http.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { InferenceResources } from "./resources.ts";
 import type { InferenceAccounting } from "./accounting.ts";
+import { measureReservationInput } from "../request-metering.ts";
 
 export function classifyPluginBlock(
   outcomeKind: PluginOutcomeKind | undefined,
@@ -90,11 +91,7 @@ export function createRouteInput(
     audit: PluginAuditEntry[],
     pluginSignal: AbortSignal,
   ) {
-    const measurement = {
-      inputCharacters: chars === undefined ? undefined : String(chars),
-      images:
-        operation === "images" || operation === "image_edits" ? Number(body.n ?? 1) : undefined,
-    };
+    const measurement = measureReservationInput(operation, body, chars);
     return { body, chars, measurement, audit, pluginSignal };
   }
   function prepareRouteInput(candidate: HydratedCandidate, pluginSignal: AbortSignal) {
@@ -209,11 +206,7 @@ export function createRouteInput(
 
     const chars =
       body === clientBody && !isMultipartOp ? initialChars : requestCharacters(operation, body);
-    const measurement = {
-      inputCharacters: chars === undefined ? undefined : String(chars),
-      images:
-        operation === "images" || operation === "image_edits" ? Number(body.n ?? 1) : undefined,
-    };
+    const measurement = measureReservationInput(operation, body, chars);
     const entry = { body, chars, measurement, audit: localAudit };
     if (!preRequestCache) preRequestCache = new Map();
     preRequestCache.set(pipeKey, entry);

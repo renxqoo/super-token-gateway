@@ -458,9 +458,16 @@ describe('front-client portal flows', () => {
           })
           const fragments =
             calls.length === 1 ? ['Total ', 'is 42'] : ['Confirmed ', '42']
-          const sse = fragments
-            .map((fragment) => `data: ${JSON.stringify(delta(fragment))}\n\n`)
-            .join('')
+          const terminal = {
+            chat: '[DONE]',
+            responses: '{"type":"response.completed"}',
+            messages: '{"type":"message_stop"}',
+            gemini: '{"candidates":[{"finishReason":"STOP"}]}',
+          }[protocol]!
+          const sse =
+            fragments
+              .map((fragment) => `data: ${JSON.stringify(delta(fragment))}\n\n`)
+              .join('') + `data: ${terminal}\n\n`
           return new Response(sse, {
             headers: { 'content-type': 'text/event-stream' },
           })
@@ -555,7 +562,7 @@ describe('front-client portal flows', () => {
           return nativeFetch(path, init)
         calls.push({ path, body: JSON.parse(String(init?.body)) })
         return new Response(
-          'data: {"choices":[{"delta":{"content":"done"}}]}\n\n',
+          'data: {"choices":[{"delta":{"content":"done"}}]}\n\ndata: [DONE]\n\n',
           {
             headers: { 'content-type': 'text/event-stream' },
           }
@@ -608,6 +615,75 @@ describe('front-client portal flows', () => {
       stub.mockRestore()
     }
   })
+
+  it.each([
+    [
+      'OpenAI Chat',
+      { choices: [{ delta: { content: 'partial answer' } }] },
+      { error: { message: 'Failed during inference' } },
+    ],
+    [
+      'OpenAI Responses',
+      { type: 'response.output_text.delta', delta: 'partial answer' },
+      { type: 'error', message: 'Failed during inference' },
+    ],
+    [
+      'Anthropic Messages',
+      {
+        type: 'content_block_delta',
+        delta: { type: 'text_delta', text: 'partial answer' },
+      },
+      { type: 'error', error: { message: 'Failed during inference' } },
+    ],
+    [
+      'Google Gemini',
+      { candidates: [{ content: { parts: [{ text: 'partial answer' }] } }] },
+      { error: { code: 502, message: 'Failed during inference' } },
+    ],
+  ] as const)(
+    'symptom: %s Playground saves a failed partial answer as a completed turn',
+    async (label, delta, failure) => {
+      seedPlayground()
+      const nativeFetch = globalThis.fetch
+      const stub = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          if (
+            typeof input !== 'string' ||
+            !input.endsWith('/playground/invoke')
+          )
+            return nativeFetch(input, init)
+          const sse = `data: ${JSON.stringify(delta)}\r\n\r\ndata: ${JSON.stringify(failure)}\r\n\r\n`
+          return new Response(sse, {
+            headers: { 'content-type': 'text/event-stream' },
+          })
+        })
+      try {
+        const { screen } = await renderApp('/playground')
+        await userEvent.click(
+          screen.getByRole('combobox', { name: '协议 / 模态' })
+        )
+        await userEvent.click(
+          screen.getByRole('option', { name: new RegExp(label) })
+        )
+        await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
+        await expect
+          .element(
+            screen.getByText('Failed during inference', { exact: true }),
+            { timeout: 1500 }
+          )
+          .toBeVisible()
+        await expect
+          .element(screen.getByText('partial answer', { exact: true }))
+          .toBeVisible()
+        await expect
+          .element(screen.getByRole('button', { name: '清空对话（1 轮）' }))
+          .not.toBeInTheDocument()
+      } finally {
+        stub.mockRestore()
+      }
+    }
+  )
 
   it('symptom: stopping an in-flight JSON inference leaves it running', async () => {
     seedPlayground()

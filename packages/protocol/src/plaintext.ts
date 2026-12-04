@@ -1,4 +1,4 @@
-import { optionalObject, text } from "@gateway/contracts";
+import { optionalObject } from "@gateway/contracts";
 import type { Protocol } from "@gateway/kernel";
 
 export type TokenizerSequence = {
@@ -121,20 +121,6 @@ export function observeChatContent(stats: PlaintextStats, content: unknown, inde
       else stats.capture?.invalidate();
     }
   return stats.chunks !== initialChunks;
-}
-
-export function observeResponsesTextDelta(
-  stats: PlaintextStats,
-  body: Record<string, unknown>,
-  kind: "text" | "refusal" | "reasoning" | "reasoning_summary",
-  index: number,
-): string {
-  const delta = text(body.delta);
-  if (!delta) return delta;
-  const summaryIndex =
-    kind === "reasoning" || kind === "reasoning_summary" ? body.summary_index : undefined;
-  observePlaintext(stats, delta, kind, index, Number(summaryIndex ?? body.content_index ?? 0));
-  return delta;
 }
 
 export function observeToolPlaintext(

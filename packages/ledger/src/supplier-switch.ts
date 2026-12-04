@@ -39,6 +39,22 @@ import {
 import type { SQL } from "bun";
 import { readEnterpriseFunding } from "./enterprise-allocations.ts";
 
+export function activeSupplierAttemptIndex(
+  holds: readonly SupplierHoldEntry[],
+  { failed_attempt_id, next_attempt_id }: SwitchSupplierInput,
+): number {
+  if (holds.some((hold) => hold.attempt_id === next_attempt_id)) return -1;
+  return holds.findIndex((hold) => hold.attempt_id === failed_attempt_id && hold.state === "HELD");
+}
+
+export function inactiveSupplierAttempt(): Extract<SwitchSupplierResult, { ok: false }> {
+  return {
+    ok: false,
+    code: "hold_not_active",
+    message: "Supplier attempt is no longer active or the next attempt ID already exists",
+  };
+}
+
 export function nextSupplierHold(
   input: SwitchSupplierInput,
   heldAtoms: bigint,
@@ -144,11 +160,10 @@ export function createSupplierSwitch({
               message: "Cannot switch models with unresolved supplier execution",
             });
           }
-          const failedIdx = supplierHolds.findIndex(
-            (sh) => sh.attempt_id === input.failed_attempt_id && sh.state === "HELD",
-          );
+          const failedIdx = activeSupplierAttemptIndex(supplierHolds, input);
+          if (failedIdx < 0) throw new SupplierSwitchRejected(inactiveSupplierAttempt());
 
-          if (!reallocateCustomer && input.failed_outcome === "FAILED" && failedIdx >= 0) {
+          if (!reallocateCustomer && input.failed_outcome === "FAILED") {
             const oldSh = supplierHolds[failedIdx]!;
             if (
               oldSh.account_id === input.next_account_id &&
@@ -349,8 +364,7 @@ export function createSupplierSwitch({
             });
           }
 
-          const oldRelease =
-            input.failed_outcome === "FAILED" && failedIdx >= 0 ? supplierHolds[failedIdx]! : null;
+          const oldRelease = input.failed_outcome === "FAILED" ? supplierHolds[failedIdx]! : null;
           const cellTargets: CellTarget[] = [];
           if (oldRelease) {
             cellTargets.push({
@@ -379,26 +393,24 @@ export function createSupplierSwitch({
           const cellsByKey = new Map<string, SupplierCellRow>();
           for (const c of cells) cellsByKey.set(cellKey(c.account_id, c.currency, c.cell), c);
 
-          if (failedIdx >= 0) {
-            const entry = supplierHolds[failedIdx]!;
-            const sh = switchingModel && !entry.model ? { ...entry, model: previousModel } : entry;
-            if (input.failed_outcome === "FAILED") {
-              const oldCell = cellsByKey.get(cellKey(sh.account_id, sh.currency, sh.cell));
-              if (oldCell) {
-                oldCell.reserved_atoms -= BigInt(sh.held_atoms);
-                oldCell.revision += 1n;
-                oldCell.dirty = true;
-              }
-              supplierHolds[failedIdx] = { ...sh, state: "RELEASED" };
-            } else {
-              supplierHolds[failedIdx] = {
-                ...sh,
-                ...(input.failed_provider_request_id
-                  ? { provider_request_id: input.failed_provider_request_id }
-                  : {}),
-                state: "UNKNOWN",
-              };
+          const entry = supplierHolds[failedIdx]!;
+          const sh = switchingModel && !entry.model ? { ...entry, model: previousModel } : entry;
+          if (input.failed_outcome === "FAILED") {
+            const oldCell = cellsByKey.get(cellKey(sh.account_id, sh.currency, sh.cell));
+            if (oldCell) {
+              oldCell.reserved_atoms -= BigInt(sh.held_atoms);
+              oldCell.revision += 1n;
+              oldCell.dirty = true;
             }
+            supplierHolds[failedIdx] = { ...sh, state: "RELEASED" };
+          } else {
+            supplierHolds[failedIdx] = {
+              ...sh,
+              ...(input.failed_provider_request_id
+                ? { provider_request_id: input.failed_provider_request_id }
+                : {}),
+              state: "UNKNOWN",
+            };
           }
 
           const pickFromNext = (): SupplierCellRow | undefined => {

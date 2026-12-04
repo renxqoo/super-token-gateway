@@ -14,7 +14,7 @@ import { errorJson } from "./inference/http.ts";
 import { createInferenceTelemetry } from "./inference/telemetry.ts";
 import { createInferenceResources } from "./inference/resources.ts";
 import { createInferenceAccounting } from "./inference/accounting.ts";
-import { admitInferenceRequest, fallbackRequests } from "./inference/request.ts";
+import { admitInferenceRequest } from "./inference/request.ts";
 import { routeInference, type ModelRetry } from "./inference/route-attempts.ts";
 
 import { findReplayResponse, identifyRequest } from "./inference/request-identity.ts";
@@ -50,7 +50,7 @@ export async function handleInferenceRequest(
     suspendPublicRequestIdleTimeout(c.req.raw),
   );
   try {
-    const request = await admitInferenceRequest(
+    const candidates = await admitInferenceRequest(
       c,
       deps,
       state,
@@ -64,7 +64,7 @@ export async function handleInferenceRequest(
       peerAddress,
       handoff,
     );
-    const candidates = [...fallbackRequests(request)];
+    const [request] = candidates;
     const idempotencyKey = c.req.raw.headers.get("idempotency-key")?.trim();
     const idempotency = idempotencyKey ? await identifyRequest(request, idempotencyKey) : null;
     if (idempotency) {

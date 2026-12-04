@@ -160,13 +160,15 @@ export async function relayMediaStream(
     if (!chunkReader) {
       throw new GatewayError(502, "empty_stream", "Upstream returned empty body");
     }
-    const processEvents = async (events: SSEEvent[]) => {
+    const processEvents = async (chunk: Uint8Array, final = false) => {
+      const { events, error: framingError } = decoder.read(chunk, final);
       telemetry.requestTrace?.observeUpstream(events, tracedUpstreamProtocol);
       for (const event of events) {
         const enqueue = processEvent(event);
         if (enqueue) await enqueue;
         if (blockedEarly) break;
       }
+      if (!blockedEarly && framingError) throw framingError;
     };
     while (!blockedEarly) {
       let step: Awaited<ReturnType<typeof chunkReader.read>>;
@@ -178,7 +180,7 @@ export async function relayMediaStream(
         break;
       }
       if (step.done) break;
-      await processEvents(decoder.feed(step.value));
+      await processEvents(step.value);
     }
     if (clientCancelled()) {
       await review?.cancelPending();
@@ -186,7 +188,7 @@ export async function relayMediaStream(
       telemetry.emitAccessLog(499, "client_aborted");
       return;
     }
-    if (!blockedEarly) await processEvents(decoder.feed(new Uint8Array(), true));
+    if (!blockedEarly) await processEvents(new Uint8Array(), true);
     if (!blockedEarly && !review?.isBlocked() && (!terminal || decoder.incomplete)) {
       throw new GatewayError(
         502,

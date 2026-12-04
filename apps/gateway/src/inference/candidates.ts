@@ -5,8 +5,12 @@ import { resolveRouteUpstreamProtocol } from "../upstream.ts";
 import type { InferenceRequest } from "./types.ts";
 import { adaptiveOrdering } from "./adaptive-routing.ts";
 import { applyRoutingExtensions } from "./routing-extensions.ts";
+import type { InferenceAccounting } from "./accounting.ts";
 
-export function selectInferenceRoutes(request: InferenceRequest) {
+export function selectInferenceRoutes(
+  request: InferenceRequest,
+  accounting?: Pick<InferenceAccounting, "estimateCustomerAtoms">,
+) {
   const { deps, state, snap, model, operation, billingAccount } = request;
   let acquiredProbes: Map<string, symbol> | undefined;
   const baseHydrated = state.getHydratedCandidates(
@@ -84,15 +88,20 @@ export function selectInferenceRoutes(request: InferenceRequest) {
   const stickyChannelId = request.stickyKey ? state.getStickyChannel(request.stickyKey) : undefined;
   const extendedHydrated =
     request.providerPrefs || stickyChannelId
-      ? applyRoutingExtensions(
-          hydrated,
-          request.providerPrefs,
-          stickyChannelId,
-          deps.router,
-          request.providerPrefs?.sort === "throughput"
-            ? (channelId) => state.providerThroughput(model.name, operation, channelId)
-            : undefined,
-        )
+      ? applyRoutingExtensions(hydrated, request.providerPrefs, stickyChannelId, deps.router, {
+          ...(request.providerPrefs?.sort === "throughput"
+            ? {
+                throughput: (channelId: string) =>
+                  state.providerThroughput(model.name, operation, channelId),
+              }
+            : {}),
+          ...(request.providerPrefs?.sort === "price" && accounting
+            ? {
+                price: (candidate: HydratedCandidate) =>
+                  accounting.estimateCustomerAtoms(candidate),
+              }
+            : {}),
+        })
       : hydrated;
 
   const ordering =

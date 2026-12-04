@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { SSEParser, StreamTranslator } from "../index.ts";
+import { SSEParser, StreamTranslator, TokenizerOutputCapture } from "../index.ts";
 
 function consume(translator: StreamTranslator, frame: Record<string, unknown>) {
   const data = JSON.stringify(frame);
@@ -23,6 +23,70 @@ function convert(translator: StreamTranslator, frames: Record<string, unknown>[]
 }
 
 const targets = ["chat", "messages", "gemini"] as const;
+
+test.each(targets)(
+  "symptom: Responses terminal output forgets already delivered text, reasoning, or tools in %s",
+  (target) => {
+    const evidence = [
+      [
+        { type: "response.output_text.delta", delta: "already visible" },
+        { type: "message", content: [{ type: "output_text", text: "already visible" }] },
+      ],
+      [
+        { type: "response.reasoning_summary_text.delta", delta: "already visible" },
+        { type: "reasoning", summary: [{ type: "summary_text", text: "already visible" }] },
+      ],
+      [
+        {
+          type: "response.output_item.added",
+          item: { type: "function_call", call_id: "call_one", name: "lookup", arguments: "{}" },
+        },
+        { type: "function_call", call_id: "call_one", name: "lookup", arguments: "{}" },
+      ],
+    ] as const;
+    for (const [delta, item] of evidence) {
+      for (const outputIndex of [0, 1, 2]) {
+        const padding = Array.from({ length: outputIndex }, () => ({
+          type: "message",
+          content: [],
+        }));
+        const frame = { ...delta, output_index: outputIndex };
+        const valid = new StreamTranslator("responses", target, "openai", "m");
+        consume(valid, frame);
+        consume(valid, terminal([...padding, item]));
+        expect(valid.terminal).toBe(true);
+        const invalid = new StreamTranslator("responses", target, "openai", "m");
+        consume(invalid, frame);
+        expect(() => consume(invalid, terminal(padding))).toThrow(
+          expect.objectContaining({ status: 502, code: "conversion_loss" }),
+        );
+      }
+    }
+  },
+);
+
+test.each([...targets, "responses"] as const)(
+  "symptom: redacted Anthropic reasoning leaves an apparently complete tokenizer capture for %s",
+  (target) => {
+    for (const index of [0, 1, 3]) {
+      const translator = new StreamTranslator("messages", target, "anthropic", "m");
+      const capture = new TokenizerOutputCapture("messages");
+      translator.observedOutput.capture = capture;
+      consume(translator, {
+        type: "content_block_start",
+        index: index + 1,
+        content_block: { type: "text", text: "visible" },
+      });
+      expect(capture.output()?.map(({ text }) => text)).toEqual(["visible"]);
+      consume(translator, {
+        type: "content_block_start",
+        index,
+        content_block: { type: "redacted_thinking", data: "opaque" },
+      });
+      expect(capture.output()).toBeUndefined();
+    }
+  },
+);
 
 test.each(targets)(
   "property: a Responses terminal snapshot preserves tool calls, reasoning, and exact arguments in %s across preceding frame subsets",
@@ -123,17 +187,23 @@ test.each(targets)(
 );
 
 test.each(targets)(
-  "symptom: an empty Responses terminal reasoning snapshot silently erased streamed reasoning in %s",
+  "symptom: missing or empty Responses terminal reasoning silently erases streamed reasoning in %s",
   (target) => {
-    const translator = new StreamTranslator("responses", target, "openai", "m");
-    consume(translator, {
-      type: "response.reasoning_summary_text.delta",
-      output_index: 0,
-      delta: "planning",
-    });
-    expect(() => consume(translator, terminal([{ type: "reasoning", summary: [] }]))).toThrow(
-      expect.objectContaining({ status: 502, code: "conversion_loss" }),
-    );
+    for (const reasoning of [
+      { summary: [] },
+      { content: [{ type: "reasoning_text", text: "different" }] },
+      { summary: null },
+    ]) {
+      const translator = new StreamTranslator("responses", target, "openai", "m");
+      consume(translator, {
+        type: "response.reasoning_summary_text.delta",
+        output_index: 0,
+        delta: "planning",
+      });
+      expect(() => consume(translator, terminal([{ type: "reasoning", ...reasoning }]))).toThrow(
+        expect.objectContaining({ status: 502, code: "conversion_loss" }),
+      );
+    }
   },
 );
 

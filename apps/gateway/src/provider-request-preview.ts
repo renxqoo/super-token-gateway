@@ -26,7 +26,7 @@ import {
   copyExact,
   decodeResponse,
   encodeResponse,
-  extractUsage,
+  extractFinalUsage,
   trackExactChild,
   validateRequestPolicy,
   validateUsageObject,
@@ -319,10 +319,9 @@ export async function previewProviderRequest(options: {
         const extractedUsage = wasmResp.usage
           ? validateUsageObject(wasmResp.usage)
           : resolved.config.usage_dialect !== "custom"
-            ? (extractUsage(
+            ? (extractFinalUsage(
                 mockResp.body,
                 resolved.config.usage_dialect,
-                undefined,
                 merged.usage_cache_partition,
               ) ?? null)
             : null;
@@ -371,10 +370,9 @@ export async function previewProviderRequest(options: {
         const baseUsage =
           resolved.config.usage_dialect === "custom"
             ? undefined
-            : extractUsage(
+            : extractFinalUsage(
                 transformed,
                 resolved.config.usage_dialect,
-                undefined,
                 merged.usage_cache_partition,
               );
         const usage = mergeUsageWithAliases(baseUsage, transformed, merged.usage_aliases) ?? null;

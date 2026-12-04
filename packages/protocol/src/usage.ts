@@ -225,6 +225,43 @@ export function extractStreamUsage(
   return { payload: body, usage: extractUsage(body, kind, previous, cachePartition) };
 }
 
+export function geminiUsageTotalConflicts(usage: Usage, total: string | undefined): boolean {
+  return (
+    total !== undefined &&
+    usage.input_tokens !== undefined &&
+    usage.output_tokens !== undefined &&
+    BigInt(total) !==
+      BigInt(usage.input_tokens) +
+        BigInt(usage.cached_input_tokens ?? "0") +
+        BigInt(usage.output_tokens)
+  );
+}
+
+export function geminiUsageTotalConflict(): GatewayError {
+  return new GatewayError(
+    502,
+    "usage_alias_conflict",
+    "Gemini cumulative usage disagrees with total",
+  );
+}
+
+export function extractFinalUsage(
+  body: unknown,
+  kind: UsageDialect,
+  cachePartition?: UsageCachePartition,
+): Usage | undefined {
+  const usage = extractUsage(body, kind, undefined, cachePartition);
+  if (kind === "gemini" && usage) {
+    const total = readUsageQuantity(
+      asRecord(asRecord(body)?.usageMetadata) ?? {},
+      "totalTokenCount",
+      "output_tokens",
+    );
+    if (geminiUsageTotalConflicts(usage, total)) throw geminiUsageTotalConflict();
+  }
+  return usage;
+}
+
 export function extractUsage(
   body: unknown,
   kind: UsageDialect,

@@ -139,7 +139,7 @@ Playground 仅允许 `OWNER`、`ADMIN` 和 `DEVELOPER` 调用。自动签发的�
 
 客户请求日志在分页前按计费账户筛选，普通企业成员只读取自己的记录。CSV 按导出时的时间上界和最后一条记录的 PostgreSQL 微秒时间、UUID 查找后续记录。扫描经过游标后才提交的较新记录归入下一次导出。消费导出支持 `api_key_id`、`request_id`、`outcome`、`from` 和 `to`，流水导出支持 `kind`、`from` 和 `to`。信用策略的 `expected_version` 过期时返回 `409 credit_policy_version_conflict`。
 
-账户默认排序在请求未指定 `provider.sort` 且模型没有显式路由后缀时生效。Playground 通过 `provider.default_sort` 传递默认排序，Gateway 在转发上游之前移除 `provider` 扩展字段。
+账户默认排序在请求未指定 `provider.sort` 且模型没有显式路由后缀时生效。Gateway 使用计费账户上已同步的路由偏好，分别匹配账户和请求对每个候选渠道的限制。开发者门户 Playground 的手工 Key 必须属于所选计费账户。配置了 CIDR 白名单的 Key 只能直接调用 Gateway，因为 Playground 代理连接上的地址属于转发服务。Console 转发到 Gateway 的链路须保留 `X-Gateway-Playground-Proxy`。
 
 4. 设置 `CONSOLE_ACCEPTANCE_PUBLIC_URL`、`CONSOLE_ACCEPTANCE_ADMIN_URL` 和短期 `CONSOLE_ACCEPTANCE_ADMIN_TOKEN`，执行 `bun run test:console:deployment` 或 `bun --no-env-file dist/tools/verify-console-deployment.js`。验收使用正式公网 HTTPS 并验证证书，同时检查双监听健康、公网路由白名单、匿名拒绝、组织停用同步和 Gateway 管理连通性。隔离回环实验可显式设置 `CONSOLE_ACCEPTANCE_ALLOW_PUBLIC_LOOPBACK_HTTP=1`。
 5. 在隔离预发布环境运行 `bun run test:production`，验证运行账号权限、组织停用、PostgreSQL 主备切换和同集群两库 PITR。启用了 Trace 时，用实际推理请求验证新库能写入和读取 Span，核对 `billing_account_id`。验收失败时保持公开推理入口摘除。在已有环境旁新建库时，历史数据留在原库。目标环境的备份、PITR 和切换参数按实际拓扑验证。

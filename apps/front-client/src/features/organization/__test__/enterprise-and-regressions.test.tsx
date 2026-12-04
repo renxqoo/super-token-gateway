@@ -88,6 +88,84 @@ beforeEach(() => {
 })
 
 describe('front-client enterprise and bug regressions', () => {
+  it('symptom: retrying an enterprise allocation after a lost receipt debits the wallet twice', async () => {
+    seedEnterpriseWorkspace('OWNER')
+    const memberId = '60000000-0000-4000-8000-000000000001'
+    clientServer.on(`GET /orgs/${orgId}/members`, () => ({
+      body: {
+        items: [
+          {
+            user_id: '70000000-0000-4000-8000-000000000001',
+            member_id: memberId,
+            email: 'dev@acme.test',
+            display_name: 'Bob Dev',
+            role: 'DEVELOPER',
+            membership_active: true,
+          },
+        ],
+      },
+    }))
+    const allocationPath = `/billing-accounts/${acctId}/member-allocations`
+    clientServer.on(`GET ${allocationPath}`, () => ({ body: { items: [] } }))
+    const applied = new Map<string, bigint>()
+    let loseReceipt = true
+    clientServer.on(`POST ${allocationPath}`, ({ body }) => {
+      const { operation_id, amount_atoms } = body as {
+        operation_id: string
+        amount_atoms: string
+      }
+      if (!applied.has(operation_id))
+        applied.set(operation_id, BigInt(amount_atoms))
+      if (loseReceipt) {
+        loseReceipt = false
+        return 'network-error'
+      }
+      return { status: 201, body: { operation_id, status: 'APPLIED' } }
+    })
+
+    const { screen, router } = await renderApp('/organization')
+    await userEvent.click(screen.getByRole('tab', { name: '成员额度分配' }))
+    const allocate = screen.getByRole('button', {
+      name: '分配额度',
+      exact: true,
+    })
+    const confirm = screen.getByRole('button', { name: '确认分配' })
+    const reason = screen.getByRole('textbox', { name: '原因' })
+    for (const [round, amount, expectedDebit] of [
+      [1, '3', 3n * 10n ** 18n],
+      [2, '5', 8n * 10n ** 18n],
+      [3, '5', 13n * 10n ** 18n],
+    ] as const) {
+      loseReceipt = true
+      await userEvent.click(allocate)
+      await userEvent.fill(
+        screen.getByRole('textbox', { name: '分配金额' }),
+        amount
+      )
+      await userEvent.fill(reason, 'Quarterly allocation')
+      await userEvent.click(confirm)
+      await expect.poll(() => applied.size).toBe(round)
+      await expect.element(confirm).toBeEnabled()
+      if (round === 2) {
+        await router.navigate({ to: '/usage' })
+        await router.navigate({ to: '/organization' })
+        await userEvent.click(screen.getByRole('tab', { name: '成员额度分配' }))
+        await userEvent.click(allocate)
+        await userEvent.fill(
+          screen.getByRole('textbox', { name: '分配金额' }),
+          amount
+        )
+        await userEvent.fill(reason, 'Quarterly allocation')
+      }
+      await userEvent.click(confirm)
+      await expect.element(confirm).not.toBeInTheDocument()
+      expect(applied.size).toBe(round)
+      expect(
+        [...applied.values()].reduce((total, atoms) => total + atoms, 0n)
+      ).toBe(expectedDebit)
+    }
+  })
+
   it('symptom: KeySpendSheet read wrong field names instead of spend_limit_window/spend_limit_atoms/currency', async () => {
     seedEnterpriseWorkspace('OWNER')
     const keyId = '50000000-0000-4000-8000-000000000099'
@@ -149,6 +227,102 @@ describe('front-client enterprise and bug regressions', () => {
     await expect.element(screen.getByText(/25\.00\s*CNY/)).toBeVisible()
     await expect.element(screen.getByText(/75\.00\s*CNY/)).toBeVisible()
   })
+
+  it('symptom: a developer cannot create a key with the inherited account spend limit', async () => {
+    seedEnterpriseWorkspace('DEVELOPER')
+    const endpoint = `/billing-accounts/${acctId}/api-keys`
+    clientServer.on(`GET ${endpoint}`, () => ({ body: { items: [] } }))
+    clientServer.on(`POST ${endpoint}`, ({ body }) => {
+      if (Object.hasOwn(body as object, 'spend_limit_atoms'))
+        return {
+          status: 403,
+          body: { error: { message: 'Account spend limit is required' } },
+        }
+      return { status: 201, body: { key: 'sk-inherited-policy' } }
+    })
+    const { screen } = await renderApp('/api-keys')
+    await userEvent.click(screen.getByRole('button', { name: '创建 API Key' }))
+    await userEvent.fill(
+      screen.getByRole('textbox', { name: '密钥名称' }),
+      'Developer key'
+    )
+    await userEvent.click(screen.getByRole('button', { name: '创建密钥' }))
+    await expect
+      .element(screen.getByText('sk-inherited-policy', { exact: true }), {
+        timeout: 1500,
+      })
+      .toBeVisible()
+  })
+
+  it('symptom: editing an API Key resends the unchanged Playground expiry and prevents disabling the key', async () => {
+    seedEnterpriseWorkspace('OWNER')
+    const endpoint = `/billing-accounts/${acctId}/api-keys`
+    const key = {
+      id: '50000000-0000-4000-8000-000000000042',
+      billingAccountId: acctId,
+      name: 'Temporary Playground key',
+      keyPrefix: 'sk-stg-pg',
+      role: 'INVOKER',
+      allowedCidrs: [],
+      models: [],
+      operations: [],
+      rpm: null,
+      tpm: null,
+      tags: ['playground'],
+      spendLimitAtoms: null,
+      spendLimitWindow: 'LIFETIME',
+      enabled: true,
+      expiresAt: '2030-12-01T00:30:12.345Z',
+      revokedAt: null,
+      syncStatus: 'SYNCED',
+      createdAt: '2030-12-01T00:00:12.345Z',
+      updatedAt: '2030-12-01T00:00:12.345Z',
+    }
+    clientServer.on(`GET ${endpoint}`, () => ({ body: { items: [key] } }))
+    clientServer.on(`PATCH ${endpoint}/${key.id}`, ({ body }) => {
+      const update = body as Record<string, unknown>
+      if (Object.hasOwn(update, 'expires_at'))
+        return { status: 409, body: { error: { code: 'key_expiry_managed' } } }
+      if (update.enabled === false) key.enabled = false
+      return { body: key }
+    })
+    const { screen } = await renderApp('/api-keys')
+    await expect
+      .element(screen.getByText(key.name, { exact: true }))
+      .toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    await userEvent.click(
+      screen.getByRole('menuitem', { name: '编辑', exact: true })
+    )
+    await userEvent.click(screen.getByRole('switch', { name: '启用密钥' }))
+    await userEvent.click(screen.getByRole('button', { name: '保存修改' }))
+    await expect.poll(() => key.enabled).toBe(false)
+  })
+
+  it.each(['OWNER', 'ADMIN', 'DEVELOPER', 'VIEWER'] as const)(
+    'symptom: routing preferences offer an unauthorized save action to %s',
+    async (role) => {
+      seedEnterpriseWorkspace(role)
+      clientServer.on(`GET /billing-accounts/${acctId}/preferences`, () => ({
+        body: {
+          allowed_providers: ['allowed-provider'],
+          ignored_providers: [],
+          fallback_models: [],
+          default_provider_sort: 'default',
+          gateway_synced: true,
+          zdr_only: false,
+        },
+      }))
+      const { screen } = await renderApp('/preferences')
+      await expect
+        .element(screen.getByText('已同步至网关实时生效'))
+        .toBeVisible()
+      const save = screen.getByRole('button', { name: '保存并同步至网关' })
+      if (role === 'OWNER' || role === 'ADMIN')
+        await expect.element(save).toBeVisible()
+      else await expect.element(save).not.toBeInTheDocument()
+    }
+  )
 
   it('symptom: MemberAllocations read granted_atoms/state and exposed Grant to ADMIN', async () => {
     seedEnterpriseWorkspace('OWNER')

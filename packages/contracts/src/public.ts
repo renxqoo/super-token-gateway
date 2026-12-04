@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { dimensions, validateUsage, type AdaptiveRoutingSetting } from "@gateway/kernel";
 import { atomsSchema, currencySchema, quantityStringSchema } from "./billing.ts";
+
+export const PLAYGROUND_PROXY_HEADER = "x-gateway-playground-proxy";
+export const ADMIN_PLAYGROUND_SCOPE = "admin";
+
 const positiveInteger = z.string().regex(/^[1-9][0-9]{0,37}$/);
 export const adaptiveRoutingSchema = z.union([
   z

@@ -56,6 +56,7 @@ export type ResponsesToolFrame = {
   arguments: string;
   id?: string;
   name?: string;
+  incomplete?: true;
 };
 
 export function readResponsesToolFrame(
@@ -74,6 +75,7 @@ export function readResponsesToolFrame(
     arguments: text(item.arguments),
     ...(typeof item.call_id === "string" ? { id: item.call_id } : {}),
     ...(typeof item.name === "string" ? { name: item.name } : {}),
+    ...(item.status === "incomplete" ? { incomplete: true } : {}),
   };
 }
 
@@ -86,6 +88,17 @@ export class ResponsesToolArguments {
   hasToolWithoutIdentity(): boolean {
     for (const tool of this.byIndex.values()) if (tool?.text && !tool.started) return true;
     return false;
+  }
+
+  assertSnapshotIncludes(items: readonly unknown[]): void {
+    for (const index of this.byIndex.keys()) {
+      if (optionalObject(items[index]).type !== "function_call")
+        throw new GatewayError(
+          502,
+          "conversion_loss",
+          "Responses terminal snapshot omitted a streamed tool",
+        );
+    }
   }
 
   close(index: number): void {
