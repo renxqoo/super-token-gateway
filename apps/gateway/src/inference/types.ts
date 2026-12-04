@@ -92,8 +92,14 @@ export type InferenceRequest = {
   firstByteDeadlineMs: number | null;
   maxStreamDurationMs: number;
   providerPrefs?: ProviderRoutingPreferences | undefined;
+  explicitProviderPrefs?: ProviderRoutingPreferences | undefined;
   stickyKey?: string | undefined;
-  rawRoutingBody?: Record<string, unknown>;
   fallbackModels?: readonly string[] | undefined;
   routedFromFallback?: boolean | undefined;
+  includeUsageCost?: boolean | undefined;
+  identityBody?: Record<string, unknown> | undefined;
+  identityModel?: string | null;
+  appReferer?: string | undefined;
+  appTitle?: string | undefined;
+  requestTags?: readonly string[] | undefined;
 };

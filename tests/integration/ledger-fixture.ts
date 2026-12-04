@@ -78,10 +78,23 @@ export async function prepareLegacyLedgerFixture(db: SQL) {
   );
   await db.begin(async (tx) => {
     await tx.unsafe(await Bun.file(enterpriseSchema).text());
+    await tx.unsafe(`
+      ALTER TABLE public.billing_accounts
+        ADD COLUMN IF NOT EXISTS routing_preferences jsonb NOT NULL DEFAULT '{}'::jsonb;
+      ALTER TABLE public.api_keys
+        ADD COLUMN IF NOT EXISTS rpm integer,
+        ADD COLUMN IF NOT EXISTS tpm bigint,
+        ADD COLUMN IF NOT EXISTS tags text[] NOT NULL DEFAULT '{}'::text[];
+    `);
   });
   return () =>
     db.begin(async (tx) => {
       await tx.unsafe(`
+      ALTER TABLE public.billing_accounts DROP COLUMN IF EXISTS routing_preferences;
+      ALTER TABLE public.api_keys
+        DROP COLUMN IF EXISTS rpm,
+        DROP COLUMN IF EXISTS tpm,
+        DROP COLUMN IF EXISTS tags;
       ALTER TABLE public.billing_holds DROP COLUMN enterprise_member_id;
       ALTER TABLE public.api_keys DROP COLUMN enterprise_member_id;
       ALTER TABLE public.wallet_lots

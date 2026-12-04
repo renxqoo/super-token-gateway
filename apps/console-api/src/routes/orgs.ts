@@ -335,7 +335,9 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
         org_id: orgId,
         email,
         role: body.role,
-        ...(mail ? { delivery_status: "PENDING" } : { token: rawToken }),
+        ...(mail
+          ? { delivery_status: "PENDING" }
+          : { token: rawToken, invitation_token: rawToken }),
         expires_at: expiresAt.toISOString(),
       },
       201,
@@ -418,7 +420,7 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
       email: result.email,
       role: result.role,
       expires_at: result.expires_at,
-      ...(mail ? { delivery_status: "PENDING" } : { token }),
+      ...(mail ? { delivery_status: "PENDING" } : { token, invitation_token: token }),
     });
   });
 

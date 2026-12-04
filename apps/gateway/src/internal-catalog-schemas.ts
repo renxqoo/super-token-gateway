@@ -28,11 +28,22 @@ export const consoleOrganizationAdmissionSchema = z
   })
   .strict();
 
+export const billingAccountRoutingPreferencesSchema = z
+  .object({
+    default_provider_sort: z.enum(["default", "price", "latency", "throughput"]).optional(),
+    allowed_providers: z.array(z.string().trim().min(1).max(120)).max(100).optional(),
+    ignored_providers: z.array(z.string().trim().min(1).max(120)).max(100).optional(),
+    fallback_models: z.array(z.string().trim().min(1).max(150)).max(10).optional(),
+    zdr_only: z.boolean().optional(),
+  })
+  .strict();
+
 export const upsertBillingAccountSchema = z
   .object({
     id: z.uuid().optional(),
     external_ref: z.string().max(200).nullable().optional(),
     customer_group_id: z.string().min(1).max(120).nullable().optional(),
+    routing_preferences: billingAccountRoutingPreferencesSchema.optional(),
     name: z.string().min(1).max(120),
     currency: currencySchema.default("USD"),
     rpm: z.number().int().min(1).max(10_000_000).default(6000),
@@ -59,11 +70,22 @@ export const upsertApiKeySchema = z
     allowed_cidrs: z.array(z.string().min(2).max(64)).max(100).default([]),
     models: z.array(z.string().min(1).max(150)).max(1000).default([]),
     operations: z.array(operationEnum).max(32).default([]),
+    rpm: z.number().int().min(1).max(10_000_000).nullable().optional(),
+    tpm: z.number().int().min(1).max(9_007_199_254_740_991).nullable().optional(),
+    tags: z.array(z.string().trim().min(1).max(64)).max(20).optional(),
     enabled: z.boolean().default(true),
     expires_at: z.iso.datetime().nullable().optional(),
     spend_limit_atoms: nonNegativeAtomsSchema.nullable().optional(),
     spend_limit_window: z.enum(["LIFETIME", "DAILY", "MONTHLY"]).default("LIFETIME"),
     source_revision: sourceRevisionSchema,
+  })
+  .strict();
+
+export const probeChannelSchema = z
+  .object({
+    upstream_model: z.string().trim().min(1).max(200).optional(),
+    operation: operationEnum.optional(),
+    timeout_ms: z.number().int().min(500).max(20_000).default(8_000),
   })
   .strict();
 

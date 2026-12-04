@@ -1,212 +1,24 @@
 import { describe, expect, test } from "bun:test";
-import type { ConfigSnapshot, PriceVersionRecord } from "@gateway/ledger";
+import type { ConfigSnapshot } from "@gateway/ledger";
 import { SmartRouter } from "@gateway/runtime";
-import { selectInferenceRoutes } from "../inference/candidates.ts";
-import { resolveInferenceRoutingPolicy } from "../inference/routing-policy.ts";
-import type { InferenceRequest } from "../inference/types.ts";
-import {
-  makeApiKey,
-  makeBillingAccount,
-  makeConfig,
-  makeFakeDeps,
-  makeSnapshot,
-} from "./proxy-fixture.ts";
-import { parseOrCreateTrace } from "../observability.ts";
+import { makeCandidate, makeConfig } from "./proxy-fixture.ts";
+import { createGatewayRuntime } from "../app.ts";
 import { isRetryableStatus, parseGeminiCountTokensModel } from "../inference/http.ts";
 import {
+  applyMiddleOutTransform,
   applyRoutingExtensions,
   extractFallbackModels,
+  extractRequestTags,
   extractStickyAffinityKey,
+  mergeAccountRoutingPreferences,
   parseOpenRouterModelSuffix,
   parseProviderPreferences,
+  parseUsageIncludeFlag,
+  preferencesForModel,
   stripRoutingExtensionFields,
 } from "../inference/routing-extensions.ts";
-import { ProxyRuntimeState, type HydratedCandidate } from "../proxy-state.ts";
+import { ProxyRuntimeState } from "../proxy-state.ts";
 import { invokeInference, jsonBody } from "./proxy-response-harness.ts";
-
-function makeCandidate(
-  id: string,
-  channelName: string,
-  kind: string,
-  inputRate: string,
-  priority = 100,
-): HydratedCandidate {
-  const price: PriceVersionRecord = {
-    id: `price-${id}`,
-    side: "CUSTOMER",
-    currency: "USD",
-    basis: "PROVIDER_USAGE",
-    rates: {
-      input_tokens: { numerator: inputRate, denominator: "1" },
-      output_tokens: { numerator: inputRate, denominator: "1" },
-    },
-    ceilings: {},
-    pricing_spec: null,
-    source_digest: "digest-test",
-  };
-  return {
-    id,
-    channel_id: `ch-${id}`,
-    account_id: `acc-${id}`,
-    priority,
-    weight: 100,
-    operations: ["chat"],
-    enabled: true,
-    channel_enabled: true,
-    account_active: true,
-    same_protocol: true,
-    route: {} as HydratedCandidate["route"],
-    channel: {
-      id: `ch-${id}`,
-      name: channelName,
-      kind,
-      routing_policy: {},
-    } as HydratedCandidate["channel"],
-    account: { id: `acc-${id}`, state: "ACTIVE" } as HydratedCandidate["account"],
-    billingPrice: price,
-    costPrice: price,
-  };
-}
-
-function withSelection(candidates: HydratedCandidate[], run: (request: InferenceRequest) => void) {
-  const billingAccount = makeBillingAccount("account", 4);
-  const snap = makeSnapshot(1, [billingAccount], []);
-  const model = {
-    name: "fixture-model",
-    operations: ["chat"],
-    routing_strategy: "ROUND_ROBIN",
-    enabled: true,
-    max_output_tokens: 100,
-  } as const satisfies InferenceRequest["model"];
-  const deps = makeFakeDeps(snap, makeConfig());
-  const { state } = deps;
-  state.getHydratedCandidates(
-    snap,
-    model.name,
-    "chat",
-    billingAccount.currency,
-    false,
-    () => candidates,
-  );
-  try {
-    run({
-      c: {
-        req: { raw: new Request("http://fixture.test"), query: () => undefined },
-        json: (data, status = 200, headers = {}) => Response.json(data, { status, headers }),
-      },
-      requestId: crypto.randomUUID(),
-      requestStart: performance.now(),
-      trace: parseOrCreateTrace(undefined),
-      key: makeApiKey("route-key", billingAccount.id),
-      clientBody: {},
-      multipartEntries: undefined,
-      isMultipartOp: false,
-      isStream: false,
-      includeChatUsage: false,
-      outputBound: 100,
-      initialChars: 0,
-      firstByteDeadlineMs: null,
-      maxStreamDurationMs: 1000,
-      deps,
-      state,
-      snap,
-      model,
-      operation: "chat",
-      billingAccount,
-      routing: resolveInferenceRoutingPolicy(model, "chat"),
-    });
-  } finally {
-    state.close();
-    deps.transport.close();
-  }
-}
-
-test("symptom: an unavailable ordered provider admits a provider outside the order with fallback disabled", () => {
-  const disabled = {
-    ...makeCandidate("disabled", "approved", "openai", "4"),
-    channel_enabled: false,
-  };
-  const unlisted = makeCandidate("other", "elsewhere", "openai", "3");
-  withSelection([disabled, unlisted], (request) => {
-    request.providerPrefs = parseProviderPreferences({
-      provider: { order: ["approved"], allow_fallbacks: false },
-    });
-    expect(() => selectInferenceRoutes(request)).toThrow(
-      expect.objectContaining({ code: "no_route" }),
-    );
-    request.providerPrefs = parseProviderPreferences({
-      provider: { order: ["approved"], allow_fallbacks: true },
-    });
-    const routes = selectInferenceRoutes(request);
-    expect(routes.selected.map(({ route }) => route.channel_id)).toEqual([unlisted.channel_id]);
-    routes.releaseAllPendingProbes();
-  });
-});
-
-test("symptom: selecting only the primary leaves a discarded backup probe occupied", () => {
-  const primary = makeCandidate("primary", "first", "openai", "5", 20);
-  const backup = makeCandidate("backup", "both", "openai", "4", 10);
-  withSelection([primary, backup], (request) => {
-    let time = 0;
-    request.deps.router = new SmartRouter({ failureThreshold: 1, baseOpenMs: 1, now: () => time });
-    request.deps.router.recordFailure(backup.channel_id, "retryable");
-    expect(request.deps.router.peekAvailable(backup.channel_id)).toBe(false);
-    time = 2;
-    request.providerPrefs = parseProviderPreferences({ provider: { allow_fallbacks: false } });
-    const routes = selectInferenceRoutes(request);
-    expect(routes.selected.map(({ route }) => route.channel_id)).toEqual([primary.channel_id]);
-    routes.releaseAllPendingProbes();
-    expect(request.deps.router.peekAvailable(backup.channel_id)).toBe(true);
-  });
-});
-
-test("symptom: round robin ignores sticky affinity when the remembered channel is first in the catalog", () => {
-  const first = makeCandidate("first", "first", "openai", "4");
-  const second = makeCandidate("second", "second", "openai", "4");
-  withSelection([first, second], (request) => {
-    const initial = selectInferenceRoutes(request);
-    expect(initial.selected[0]?.route.channel_id).toBe(first.channel_id);
-    initial.releaseAllPendingProbes();
-    request.stickyKey = "fixture-session";
-    request.state.setStickyChannel(request.stickyKey, first.channel_id);
-    const overAgain = selectInferenceRoutes(request);
-    expect(overAgain.selected[0]?.route.channel_id).toBe(first.channel_id);
-    overAgain.releaseAllPendingProbes();
-  });
-});
-
-test("symptom: requesting ZDR can select a channel with no declared retention policy", () => {
-  const unverified = makeCandidate("unverified", "untagged", "openai", "1", 20);
-  const verified = makeCandidate("verified", "tagged", "openai", "4", 10);
-  verified.channel.routing_policy = { zdr: true };
-  withSelection([unverified, verified], (request) => {
-    request.providerPrefs = parseProviderPreferences({ provider: { zdr: true } });
-    const selection = selectInferenceRoutes(request);
-    expect(selection.selected.map(({ route }) => route.channel_id)).toEqual([verified.channel_id]);
-    selection.releaseAllPendingProbes();
-  });
-});
-
-test("symptom: throughput sorting picks the channel with the fastest first byte instead of highest token rate", () => {
-  const lowDelay = makeCandidate("quick-start", "quick-start", "openai", "4");
-  const highRate = makeCandidate("fast-generation", "fast-generation", "openai", "4");
-  withSelection([lowDelay, highRate], (request) => {
-    const { model, operation, deps, state } = request;
-    deps.router.recordSuccess(lowDelay.channel_id, 10);
-    deps.router.recordSuccess(highRate.channel_id, 500);
-    state.recordProviderThroughput(model.name, operation, lowDelay.channel_id, 10, 1000);
-    state.recordProviderThroughput(model.name, operation, highRate.channel_id, 100, 1000);
-    for (const [sort, selected] of [
-      ["latency", lowDelay],
-      ["throughput", highRate],
-    ] as const) {
-      request.providerPrefs = parseProviderPreferences({ provider: { sort } });
-      const routes = selectInferenceRoutes(request);
-      expect(routes.selected[0]?.route.channel_id).toBe(selected.channel_id);
-      routes.releaseAllPendingProbes();
-    }
-  });
-});
 
 describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
   test("symptom: upstream HTTP 402, 408, and 520-524 did not trigger failover", () => {
@@ -242,6 +54,10 @@ describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
       modelName: "gpt-4o",
       suffixSort: "throughput",
     });
+    expect(parseOpenRouterModelSuffix("gpt-4o:thinking", snap)).toEqual({
+      modelName: "gpt-4o",
+      enableThinking: true,
+    });
     expect(parseOpenRouterModelSuffix("special:floor", snap)).toEqual({
       modelName: "special:floor",
     });
@@ -265,7 +81,7 @@ describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
 
     const byLatency = applyRoutingExtensions(
       [cheap, expensive],
-      parseProviderPreferences({}, "latency"),
+      preferencesForModel(undefined, { modelName: "test-chat", suffixSort: "latency" }),
       undefined,
       router,
     );
@@ -283,6 +99,412 @@ describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
     expect(sticky.find((c) => c.channel_id === "ch-slow")!.priority).toBeGreaterThan(
       sticky.find((c) => c.channel_id === "ch-fast")!.priority,
     );
+  });
+
+  test("property: request preferences cannot bypass the account provider or data retention policy", () => {
+    const router = new SmartRouter();
+    const allowed = makeCandidate("allowed", "approved-zdr", "openai", "5000");
+    allowed.channel.routing_policy = { zdr: true };
+    const retaining = makeCandidate("retaining", "approved-retaining", "openai", "1");
+    const unapproved = makeCandidate("unapproved", "other-zdr", "anthropic", "1");
+    unapproved.channel.routing_policy = { zdr: true };
+    for (const candidates of [
+      [allowed, retaining, unapproved],
+      [unapproved, retaining, allowed],
+    ]) {
+      for (const zdr of [undefined, false, true]) {
+        for (const only of [undefined, ["openai"], ["APPROVED-ZDR"], ["other-zdr"]]) {
+          const prefs = mergeAccountRoutingPreferences(
+            parseProviderPreferences({ provider: { only, zdr, sort: "price" } }),
+            { allowed_providers: ["openai"], zdr_only: true },
+          );
+          expect(
+            applyRoutingExtensions(candidates, prefs, unapproved.channel_id, router).map(
+              (candidate) => candidate.channel.name,
+            ),
+          ).toEqual(only?.[0] === "other-zdr" ? [] : ["approved-zdr"]);
+        }
+      }
+    }
+  });
+
+  test("property: allowed-origin preflight and inference errors expose CORS on fast and Hono routes", async () => {
+    const origin = "https://client.example";
+    const runtime = createGatewayRuntime({
+      db: {} as never,
+      config: makeConfig({ publicCorsOrigins: [origin] }),
+    });
+    try {
+      for (const path of [
+        "/v1/chat/completions",
+        "/v1/responses",
+        "/v1/messages",
+        "/v1/models/m:generateContent",
+      ]) {
+        const preflight = await runtime.fetchPublic(
+          new Request("http://gw.local" + path, { method: "OPTIONS", headers: { origin } }),
+        );
+        expect(preflight.status).toBe(204);
+        for (const requestOrigin of [origin, "https://denied.example"]) {
+          const denied = await runtime.fetchPublic(
+            new Request("http://gw.local" + path, {
+              method: "POST",
+              headers: { origin: requestOrigin, "content-type": "application/json" },
+              body: "{}",
+            }),
+          );
+          expect(denied.status).toBeGreaterThanOrEqual(400);
+          expect(denied.headers.get("access-control-allow-origin")).toBe(
+            requestOrigin === origin ? origin : null,
+          );
+        }
+      }
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  test("property: an idempotent fallback settles once and the replay identifies the settled request", async () => {
+    for (const model of ["backup-one", "backup-two"]) {
+      const body = JSON.stringify({
+        model: "test-chat",
+        models: [model],
+        messages: [{ role: "user", content: "hi" }],
+      });
+      const outcome = await invokeInference(jsonBody, {
+        fallbackModel: model,
+        rawJsonBody: body,
+        repeatBody: body,
+        headers: { "idempotency-key": "replay" },
+      });
+      expect(outcome.status).toBe(200);
+      expect(outcome.responseHeaders.get("x-gateway-routed-model")).toBe(model);
+      expect(outcome.repeatResult).toMatchObject({
+        status: 409,
+        requestId: outcome.responseHeaders.get("x-request-id"),
+        body: { error: { code: "idempotency_replayed" } },
+      });
+      expect(outcome.dispatches).toBe(1);
+      expect(outcome.finalized).toEqual(["SETTLED"]);
+    }
+  });
+
+  test("property: idempotency distinguishes changes to raw routing controls", async () => {
+    const base = { model: "test-chat", messages: [{ role: "user", content: "hi" }] };
+    for (const provider of [{ sort: "price" }, { sort: "latency" }]) {
+      const result = await invokeInference(jsonBody, {
+        rawJsonBody: JSON.stringify({ ...base, provider }),
+        repeatBody: JSON.stringify({ ...base, provider: { ...provider, allow_fallbacks: false } }),
+        headers: { "idempotency-key": "routing" },
+      });
+      expect(result.status).toBe(200);
+      expect(result.checkedIdentity?.fingerprint).toMatch(/^v2:[0-9a-f]{64}$/);
+      expect(result.repeatResult).toMatchObject({
+        status: 409,
+        body: { error: { code: "idempotency_conflict" } },
+      });
+      expect(result.dispatches).toBe(1);
+    }
+  });
+
+  test("property: idempotency distinguishes explicit model headers on batches", async () => {
+    const body = JSON.stringify({ input_file_id: "file_1", usage: { include: true } });
+    const result = await invokeInference("{}", {
+      operation: "batches",
+      rawJsonBody: body,
+      repeatBody: body,
+      headers: { "idempotency-key": "batch", "x-gateway-model": "test-chat" },
+      repeatHeaders: { "x-gateway-model": "other-model" },
+      fallbackHasPrimary: true,
+      fallbackModel: "other-model",
+      customerBasis: "REQUEST_COMPLETION",
+      supplierBasis: "REQUEST_COMPLETION",
+    });
+    expect(result.status, result.wire).toBe(200);
+    expect(result.repeatResult).toMatchObject({
+      status: 409,
+      body: { error: { code: "idempotency_conflict" } },
+    });
+    expect(result.dispatches).toBe(1);
+  });
+
+  test("property: fallback keeps searching after a configured model cannot serve hosted tools", async () => {
+    const result = await invokeInference(
+      JSON.stringify({
+        id: "resp_ok",
+        status: "completed",
+        output: [
+          {
+            type: "message",
+            role: "assistant",
+            content: [{ type: "output_text", text: "answer" }],
+          },
+        ],
+        usage: { input_tokens: 4, output_tokens: 2, total_tokens: 6 },
+      }),
+      {
+        operation: "responses",
+        fallbackModel: "last-model",
+        fallbackUnroutedModel: "unrouted-model",
+        backupRequestPolicy: {},
+        customerRates: { web_search_calls: { numerator: "1", denominator: "1" } },
+        supplierRates: { web_search_calls: { numerator: "1", denominator: "1" } },
+        fields: {
+          input: "hi",
+          tools: [{ type: "web_search" }],
+          models: ["unrouted-model", "last-model"],
+          provider: { only: ["backup-channel"] },
+        },
+      },
+    );
+    expect(result.status, result.wire).toBe(200);
+    expect(result.responseHeaders.get("x-gateway-routed-model")).toBe("last-model");
+    expect(result.dispatches).toBe(1);
+    expect(result.holds).toBe(1);
+  });
+
+  test("property: cross-model routing never creates a second hold after an ambiguous dispatch", async () => {
+    for (const operation of ["chat", "responses"] as const) {
+      for (const idempotencyKey of [undefined, "ambiguous"]) {
+        const result = await invokeInference(jsonBody, {
+          operation,
+          fallbackModel: "another-model",
+          fallbackHasPrimary: true,
+          fields: {
+            models: ["another-model"],
+            ...(operation === "responses" ? { input: "hi" } : {}),
+          },
+          ...(idempotencyKey ? { headers: { "idempotency-key": idempotencyKey } } : {}),
+          headerFailure: new Error("Connection lost after dispatch"),
+        });
+        expect(result.status).toBe(502);
+        expect(result.dispatches).toBe(1);
+        expect(result.holds).toBe(1);
+        expect(result.finalized).toEqual(["UNKNOWN"]);
+        expect(result.responseHeaders.get("x-gateway-routed-model")).toBeNull();
+      }
+    }
+  });
+
+  test("property: cache directives cannot bypass idempotency or reuse another request's output", async () => {
+    for (const headers of [{ "idempotency-key": "same" }, {}]) {
+      const body = JSON.stringify({
+        model: "test-chat",
+        cache: { enabled: true },
+        messages: [{ role: "user", content: "hi" }],
+      });
+      const outcome = await invokeInference(jsonBody, {
+        rawJsonBody: body,
+        repeatBody: body,
+        headers,
+      });
+      expect(outcome.status).toBe(200);
+      const idempotent = Boolean(headers["idempotency-key"]);
+      expect(outcome.repeatResult?.status).toBe(idempotent ? 409 : 200);
+      expect(outcome.dispatches).toBe(idempotent ? 1 : 2);
+      expect(outcome.finalized).toEqual(idempotent ? ["SETTLED"] : ["SETTLED", "SETTLED"]);
+    }
+  });
+
+  test("property: middle-out never retains a tool result after discarding its call", () => {
+    for (const operation of ["chat", "messages"] as const) {
+      const call =
+        operation === "chat"
+          ? {
+              role: "assistant",
+              content: null,
+              tool_calls: [
+                { id: "lookup", type: "function", function: { name: "lookup", arguments: "{}" } },
+              ],
+            }
+          : {
+              role: "assistant",
+              content: [{ type: "tool_use", id: "lookup", name: "lookup", input: {} }],
+            };
+      const result =
+        operation === "chat"
+          ? { role: "tool", tool_call_id: "lookup", content: "42" }
+          : {
+              role: "user",
+              content: [{ type: "tool_result", tool_use_id: "lookup", content: "42" }],
+            };
+      for (const budget of [128, 256, 512]) {
+        const first = { role: "user", content: "Start" };
+        const latest = { role: "user", content: "Last turn" };
+        const final = { role: "assistant", content: "x".repeat(800) };
+        const body = {
+          transforms: ["middle-out"],
+          messages: [
+            first,
+            { role: "assistant", content: "y".repeat(2400) },
+            latest,
+            call,
+            result,
+            final,
+          ],
+        };
+        expect(applyMiddleOutTransform(operation, body, budget).messages).toEqual([
+          first,
+          latest,
+          call,
+          result,
+          final,
+        ]);
+      }
+    }
+  });
+
+  test("property: MiniMax speech never settles invalid audio as a successful download", async () => {
+    const options = {
+      operation: "speech" as const,
+      overrides: { media_dialect: "minimax" as const },
+      customerBasis: "REQUEST_COMPLETION" as const,
+      supplierBasis: "REQUEST_COMPLETION" as const,
+      customerRates: { requests: { numerator: "1", denominator: "1" } },
+      supplierRates: { requests: { numerator: "1", denominator: "1" } },
+    };
+    for (const [response_format, contentType] of [
+      ["mp3", "audio/mpeg"],
+      ["wav", "audio/wav"],
+      ["flac", "audio/flac"],
+    ] as const) {
+      const fields = { input: "hello", response_format };
+      const success = await invokeInference(JSON.stringify({ data: { audio: "4142" } }), {
+        ...options,
+        fields,
+      });
+      expect(success.status).toBe(200);
+      expect(success.wire).toBe("AB");
+      expect(success.responseHeaders.get("content-type")).toBe(contentType);
+      expect(success.finalized).toEqual(["SETTLED"]);
+      for (const data of [
+        null,
+        { audio: "1" },
+        { audio: "GG" },
+        { audio: "https://example.invalid/audio" },
+      ]) {
+        const failure = await invokeInference(JSON.stringify({ data }), { ...options, fields });
+        expect(failure.status).toBe(502);
+        expect(JSON.parse(failure.wire)).toMatchObject({ error: { code: "invalid_upstream" } });
+        expect(failure.finalized).toEqual(["UNKNOWN"]);
+      }
+    }
+  });
+
+  test("property: MiniMax rejects unsupported OpenAI audio formats before dispatch or authorization", async () => {
+    for (const response_format of ["aac", "opus", "__proto__", 42]) {
+      const result = await invokeInference(JSON.stringify({ data: { audio: "4142" } }), {
+        operation: "speech",
+        fields: { input: "hello", response_format },
+        overrides: { media_dialect: "minimax" },
+        customerBasis: "REQUEST_COMPLETION",
+        supplierBasis: "REQUEST_COMPLETION",
+        customerRates: { requests: { numerator: "1", denominator: "1" } },
+        supplierRates: { requests: { numerator: "1", denominator: "1" } },
+      });
+      expect(result.status).toBe(422);
+      expect(result.dispatches).toBe(0);
+      expect(result.holds).toBe(0);
+    }
+  });
+
+  test("property: performance preferences retain an eligible backup if the preferred channel is unavailable", () => {
+    const fast = makeCandidate("fast-pref", "fast", "openai", "1");
+    const slow = makeCandidate("slow-pref", "slow", "openai", "1");
+    for (const provider of [{ preferred_min_throughput: 10 }, { preferred_max_latency: 0.4 }]) {
+      const router = new SmartRouter({ failureThreshold: 1 });
+      router.recordSuccess(fast.channel_id, 10);
+      router.recordThroughput(fast.channel_id, 100, 1000);
+      router.recordSuccess(slow.channel_id, 10000);
+      router.recordThroughput(slow.channel_id, 1, 1000);
+      const candidates = () =>
+        router.selectCandidates(
+          "test",
+          applyRoutingExtensions(
+            [slow, fast],
+            parseProviderPreferences({ provider }),
+            undefined,
+            router,
+          ),
+          "WEIGHTED",
+          "chat",
+        );
+      expect(candidates().map(({ route }) => route.channel_id)).toEqual([
+        fast.channel_id,
+        slow.channel_id,
+      ]);
+      router.recordFailure(fast.channel_id, "retryable");
+      expect(candidates().map(({ route }) => route.channel_id)).toEqual([slow.channel_id]);
+    }
+  });
+
+  test("property: max_price is checked against effective rates before a hold", async () => {
+    for (const multiplier of ["2", "3"]) {
+      const options = {
+        customerRates: { input_tokens: { numerator: "1000000000000", denominator: "1" } },
+        pricingModifiers: [
+          {
+            id: "product-test",
+            layer: "PRODUCT" as const,
+            kind: "MULTIPLIER" as const,
+            stacking: "MULTIPLY" as const,
+            priority: 1,
+            enabled: true,
+            effective_from: null,
+            effective_to: null,
+            time_windows: null,
+            match: { side: "CUSTOMER" as const },
+            multiplier_numerator: multiplier,
+            multiplier_denominator: "1",
+            rate_card_price_version_id: null,
+          },
+        ],
+      };
+      const atCap = await invokeInference(jsonBody, {
+        ...options,
+        fields: { provider: { max_price: { prompt: multiplier } } },
+      });
+      expect(atCap.status).toBe(200);
+      expect(atCap.holds).toBe(1);
+      const belowCap = await invokeInference(jsonBody, {
+        ...options,
+        fields: {
+          provider: {
+            max_price: {
+              prompt: multiplier === "2" ? "1.9999999999999999999" : "2.9999999999999999999",
+            },
+          },
+        },
+      });
+      expect(belowCap.status).toBe(422);
+      expect(JSON.parse(belowCap.wire)).toMatchObject({ error: { code: "price_limit_exceeded" } });
+      expect(belowCap.holds).toBe(0);
+      expect(belowCap.dispatches).toBe(0);
+    }
+  });
+
+  test("property: disabling provider fallback still selects an endpoint below the effective price cap", async () => {
+    for (const prompt of [1, 2]) {
+      const options = {
+        customerRates: { input_tokens: { numerator: "3000000000000", denominator: "1" } },
+        backupInputRate: "1000000000000",
+        fields: { provider: { allow_fallbacks: false, max_price: { prompt } } },
+      };
+      const result = await invokeInference(jsonBody, options);
+      expect(result.status, result.wire).toBe(200);
+      expect(result.dispatchedBodies.map((body) => JSON.parse(body).model)).toEqual([
+        "backup-model",
+      ]);
+
+      const failure = await invokeInference(jsonBody, {
+        ...options,
+        fields: { provider: { allow_fallbacks: false, max_price: { prompt: 3 } } },
+        upstreamStatus: 500,
+      });
+      expect(failure.status).toBe(502);
+      expect(failure.dispatches).toBe(1);
+      expect(failure.holds).toBe(1);
+    }
   });
 
   test("extractFallbackModels deduplicates primary model and strips routing extensions", () => {
@@ -333,5 +555,140 @@ describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
     expect(fallback.settledUsages).toEqual([
       expect.objectContaining({ input_tokens: "3", output_tokens: "2" }),
     ]);
+  });
+
+  test("symptom: sticky affinity fails when preferred equal-priority channel is at index 0 or uses session_id/user", () => {
+    const router = new SmartRouter();
+    const chA = makeCandidate("a", "minimax", "minimax", "1000", 100);
+    const chB = makeCandidate("b", "deepseek", "deepseek", "1000", 100);
+    const boosted = applyRoutingExtensions([chA, chB], undefined, "ch-a", router);
+    expect(boosted.find((c) => c.channel_id === "ch-a")!.priority).toBeGreaterThan(
+      boosted.find((c) => c.channel_id === "ch-b")!.priority,
+    );
+    expect(
+      extractStickyAffinityKey("acct-1", "agent-pro", { session_id: "sess-9" }, new Headers()),
+    ).toBe("acct-1:agent-pro:sess-9");
+    expect(extractStickyAffinityKey("acct-1", "agent-pro", { user: "user-7" }, new Headers())).toBe(
+      "acct-1:agent-pro:user-7",
+    );
+  });
+
+  test("account routing preferences, ZDR, throughput sort, middle-out, usage include, and circuit reset work end-to-end", () => {
+    const router = new SmartRouter({ failureThreshold: 1 });
+    router.recordFailure("ch-zdr", "retryable");
+    expect(router.snapshot().find((s) => s.channel_id === "ch-zdr")?.state).toBe("OPEN");
+    const reset = router.resetChannel("ch-zdr");
+    expect(reset.state).toBe("CLOSED");
+
+    router.recordThroughput("ch-fast-tps", 500, 1000);
+    router.recordThroughput("ch-slow-tps", 50, 1000);
+    const fast = makeCandidate("fast-tps", "fast-provider", "openai", "2000");
+    fast.channel.routing_policy = { zdr: true, quantization: "fp16" };
+    const slow = makeCandidate("slow-tps", "slow-provider", "deepseek", "1000");
+    slow.channel.routing_policy = { zdr: false, quantization: "int8" };
+
+    const byThroughput = applyRoutingExtensions(
+      [slow, fast],
+      parseProviderPreferences({ provider: { sort: "throughput" } }),
+      undefined,
+      router,
+    );
+    expect(byThroughput[0]?.channel_id).toBe("ch-fast-tps");
+
+    const mergedAccountPrefs = mergeAccountRoutingPreferences(undefined, {
+      zdr_only: true,
+      ignored_providers: ["slow-provider"],
+      default_provider_sort: "price",
+    });
+    const zdrOnly = applyRoutingExtensions([slow, fast], mergedAccountPrefs, undefined, router);
+    expect(zdrOnly.map((c) => c.channel_id)).toEqual(["ch-fast-tps"]);
+
+    const usageBody = {
+      model: "m",
+      usage: { include: true },
+      session_id: "s1",
+      tags: ["prod"],
+      messages: [],
+    };
+    expect(parseUsageIncludeFlag(usageBody)).toBe(true);
+    expect(extractRequestTags(usageBody, new Headers({ "x-tags": "team-a" }), ["key-tag"])).toEqual(
+      ["key-tag", "prod", "team-a"],
+    );
+    expect(stripRoutingExtensionFields(usageBody)).toEqual({ model: "m", messages: [] });
+
+    const longMsgs = [
+      { role: "system", content: "sys" },
+      { role: "user", content: "first" },
+      ...Array.from({ length: 12 }, (_, i) => ({
+        role: i % 2 === 0 ? "assistant" : "user",
+        content: "x".repeat(500),
+      })),
+      { role: "user", content: "latest" },
+    ];
+    const compacted = applyMiddleOutTransform(
+      "chat",
+      {
+        transforms: ["middle-out"],
+        messages: longMsgs,
+      },
+      1500,
+    );
+    const compactedMsgs = compacted.messages as Array<{ content: string }>;
+    expect(compactedMsgs.length).toBeLessThan(longMsgs.length);
+    expect(compactedMsgs[0]?.content).toBe("sys");
+    expect(compactedMsgs.at(-1)?.content).toBe("latest");
+  });
+
+  test("symptom: Google GenAI SDK v3 default /v1/models/* actions return 404 instead of matching /v1beta/models/*", async () => {
+    const app = createGatewayRuntime({
+      db: {} as never,
+      config: makeConfig(),
+    });
+    try {
+      const v1BetaGenerate = await app.publicApp.fetch(
+        new Request("http://gw.local/v1beta/models/agent-pro:generateContent", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }),
+        }),
+      );
+      const v1Generate = await app.publicApp.fetch(
+        new Request("http://gw.local/v1/models/agent-pro:generateContent", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }),
+        }),
+      );
+      expect(v1Generate.status).toBe(v1BetaGenerate.status);
+      expect(v1Generate.status).not.toBe(404);
+
+      const v1BetaCount = await app.publicApp.fetch(
+        new Request("http://gw.local/v1beta/models/agent-pro:countTokens", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }),
+        }),
+      );
+      const v1Count = await app.publicApp.fetch(
+        new Request("http://gw.local/v1/models/agent-pro:countTokens", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }),
+        }),
+      );
+      expect(v1Count.status).toBe(v1BetaCount.status);
+      expect(v1Count.status).not.toBe(404);
+
+      const v1BadMethod = await app.publicApp.fetch(
+        new Request("http://gw.local/v1/models/agent-pro:embedContent", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }),
+        }),
+      );
+      expect(v1BadMethod.status).toBe(400);
+    } finally {
+      await app.close();
+    }
   });
 });

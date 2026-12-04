@@ -309,6 +309,13 @@ export const inferenceRequestLogs = pgTable(
     errorMessage: text("error_message"),
     apiKeyId: uuid("api_key_id"),
     enterpriseMemberId: uuid("enterprise_member_id"),
+    responseId: text("response_id"),
+    appReferer: text("app_referer"),
+    appTitle: text("app_title"),
+    tags: text("tags")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
     attempts: pgJsonb<InferenceRequestAttempt[]>("attempts").notNull(),
   },
   (t) => [

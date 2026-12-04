@@ -469,6 +469,44 @@ export async function handleGetAsyncTask(
   );
 }
 
+export async function handleListAsyncTasks(
+  c: InferenceContext,
+  deps: AsyncTaskHandlerDeps,
+  peerAddress?: string | (() => string | undefined),
+): Promise<Response> {
+  return handleTaskStatusRequest(
+    c,
+    deps,
+    peerAddress,
+    async ({ requestId, key, billingAccount }) => {
+      const rawLimit = Number(c.req.query("limit") ?? "20");
+      const limit = Number.isFinite(rawLimit)
+        ? Math.min(100, Math.max(1, Math.trunc(rawLimit)))
+        : 20;
+      const rawOffset = Number(c.req.query("offset") ?? "0");
+      const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.trunc(rawOffset)) : 0;
+      const status = c.req.query("status")?.trim();
+      const tasks = await deps.asyncTasks.listTasksForKey(
+        {
+          billingAccountId: billingAccount.id,
+          keyId: key.id,
+          operation: "videos",
+          ...(status ? { status: status as AsyncTaskRecord["status"] } : {}),
+          limit,
+          offset,
+        },
+        (currentKey) =>
+          assertKeyNetworkAndOperation(c, currentKey, deps.config, "videos", peerAddress),
+      );
+      return c.json(
+        { object: "list", data: tasks.items.map(formatTaskPayload), total: tasks.total },
+        200,
+        { "x-request-id": requestId },
+      );
+    },
+  );
+}
+
 export async function handleCancelAsyncTask(
   c: InferenceContext,
   deps: AsyncTaskHandlerDeps,

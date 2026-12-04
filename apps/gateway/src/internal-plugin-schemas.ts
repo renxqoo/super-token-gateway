@@ -251,7 +251,11 @@ export const previewProviderSchema = z
     operation: operationEnum.default("chat"),
     upstream_model: z.string().min(1).max(200),
     stream: z.boolean().default(false),
-    client_body: z.record(z.string(), z.unknown()),
+    client_body: z.record(z.string(), z.unknown()).optional(),
+    probe_sample: z
+      .literal(true)
+      .describe("Generate a probe request instead of supplying client_body")
+      .optional(),
     channel_adapter_config: adapterOverridesSchema.optional(),
     adapter_overrides: routeAdapterOverridesSchema.optional(),
     output_bound: z.number().int().positive().optional(),
@@ -265,4 +269,8 @@ export const previewProviderSchema = z
       .strict()
       .optional(),
   })
-  .strict();
+  .strict()
+  .refine((body) => (body.client_body !== undefined) !== (body.probe_sample === true), {
+    message: "Supply either client_body or probe_sample",
+  })
+  .meta({ oneOf: [{ required: ["client_body"] }, { required: ["probe_sample"] }] });

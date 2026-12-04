@@ -40,7 +40,12 @@ const accountSettingsSchema = z.object({
   developer_max_active_keys: z
     .string()
     .trim()
-    .regex(/^([1-9][0-9]{0,3})?$/, '请输入 1-1000 的正整数'),
+    .refine(
+      (value) =>
+        value === '' ||
+        (/^[1-9][0-9]{0,3}$/.test(value) && Number(value) <= 1000),
+      { error: '请输入 1-1000 的正整数' }
+    ),
 })
 
 const billingProfileSchema = z.object({
@@ -66,6 +71,11 @@ export function BillingPage() {
   const workspace = useWorkspace()
   const accountId = workspace.billingAccountId
   const orgId = workspace.orgId
+  const orgRole = workspace.org?.role ?? 'VIEWER'
+  const isEnterprise = Boolean(workspace.billingAccount?.enterpriseManaged)
+  const canReadFinance = !isEnterprise || ['OWNER', 'FINANCE'].includes(orgRole)
+  const canEditSettings = ['OWNER', 'ADMIN', 'FINANCE'].includes(orgRole)
+  const canEditAccountName = ['OWNER', 'ADMIN'].includes(orgRole)
   const [reqFilter, setReqFilter] = useState('')
   const [exporting, setExporting] = useState(false)
 
@@ -93,25 +103,23 @@ export function BillingPage() {
     queryKey: ['client-transactions', accountId],
     queryFn: () =>
       billingApi.listTransactions(accountId!, { limit: 100, offset: 0 }),
-    enabled: Boolean(accountId),
+    enabled: Boolean(accountId && canReadFinance),
   })
   const profileQuery = useQuery({
     queryKey: ['client-billing-profile', orgId],
     queryFn: () => orgsApi.getBillingProfile(orgId!),
-    enabled: Boolean(
-      orgId && ['OWNER', 'ADMIN', 'FINANCE'].includes(workspace.org?.role ?? '')
-    ),
+    enabled: Boolean(orgId && canEditSettings),
   })
 
   async function handleExport(type: 'charges' | 'transactions') {
     if (!accountId) return
     setExporting(true)
     try {
-      const csv = await billingApi.exportCsv(
-        accountId,
-        type,
-        type === 'charges' ? reqFilter.trim() : undefined
-      )
+      const csv = await billingApi.exportCsv(accountId, type, {
+        ...(type === 'charges' && reqFilter.trim()
+          ? { request_id: reqFilter.trim() }
+          : {}),
+      })
       triggerDownload(`${type}-${accountId.slice(0, 8)}.csv`, csv)
       toast.success('CSV 导出已开始')
     } catch (err) {
@@ -230,14 +238,16 @@ export function BillingPage() {
           >
             <Download /> 导出消费 CSV
           </Button>
-          <Button
-            size='sm'
-            variant='outline'
-            disabled={!accountId || exporting}
-            onClick={() => void handleExport('transactions')}
-          >
-            <Download /> 导出流水 CSV
-          </Button>
+          {canReadFinance && (
+            <Button
+              size='sm'
+              variant='outline'
+              disabled={!accountId || exporting}
+              onClick={() => void handleExport('transactions')}
+            >
+              <Download /> 导出流水 CSV
+            </Button>
+          )}
         </div>
       }
     >
@@ -341,81 +351,94 @@ export function BillingPage() {
         </TabsContent>
 
         <TabsContent value='transactions'>
-          <QueryContent query={txQuery}>
-            {({ items }) => (
-              <DataGrid
-                rows={items}
-                columns={txCols}
-                getRowId={(row) => row.id}
-                emptyText='暂无资金流水'
-              />
-            )}
-          </QueryContent>
+          {canReadFinance ? (
+            <QueryContent query={txQuery}>
+              {({ items }) => (
+                <DataGrid
+                  rows={items}
+                  columns={txCols}
+                  getRowId={(row) => row.id}
+                  emptyText='暂无资金流水'
+                />
+              )}
+            </QueryContent>
+          ) : (
+            <p className='text-sm text-muted-foreground'>
+              仅企业 OWNER / FINANCE 角色可查看企业资金充值流水。
+            </p>
+          )}
         </TabsContent>
 
         <TabsContent value='settings'>
           <SectionCard title='计费账户与开发者密钥策略'>
-            <QueryContent query={accountQuery}>
-              {(acct) => (
-                <ApiForm
-                  key={acct.updatedAt}
-                  schema={accountSettingsSchema}
-                  defaultValues={{
-                    name: acct.name,
-                    developer_key_spend_limit_decimal:
-                      acct.developerKeySpendLimitAtoms
-                        ? atomsToDecimal(acct.developerKeySpendLimitAtoms)
-                        : '',
-                    developer_max_active_keys:
-                      acct.developerMaxActiveKeys !== null
-                        ? String(acct.developerMaxActiveKeys)
-                        : '',
-                  }}
-                  submitText='保存设置'
-                  successText='账户设置已更新'
-                  refresh={[
-                    'client-billing-account',
-                    'client-billing-accounts',
-                  ]}
-                  onSubmit={(values) =>
-                    orgsApi.updateBillingAccount(acct.id, {
-                      name: values.name,
-                      developer_key_spend_limit_atoms:
-                        values.developer_key_spend_limit_decimal
-                          ? decimalToAtoms(
-                              values.developer_key_spend_limit_decimal,
-                              { allowZero: true }
-                            )
-                          : null,
+            {canEditSettings ? (
+              <QueryContent query={accountQuery}>
+                {(acct) => (
+                  <ApiForm
+                    key={acct.updatedAt}
+                    schema={accountSettingsSchema}
+                    defaultValues={{
+                      name: acct.name,
+                      developer_key_spend_limit_decimal:
+                        acct.developerKeySpendLimitAtoms
+                          ? atomsToDecimal(acct.developerKeySpendLimitAtoms)
+                          : '',
                       developer_max_active_keys:
-                        values.developer_max_active_keys
-                          ? Number(values.developer_max_active_keys)
-                          : null,
-                    })
-                  }
-                >
-                  {({ control }) => (
-                    <>
-                      <TextField
-                        control={control}
-                        name='name'
-                        label='计费账户名称'
-                      />
-                      <TextField
-                        control={control}
-                        name='developer_key_spend_limit_decimal'
-                        label='开发者单 Key 消费上限（留空不限）'
-                      />
-                      <TextField
-                        control={control}
-                        name='developer_max_active_keys'
-                        label='开发者最多活跃 Key 数量（留空不限）'
-                      />
-                    </>
-                  )}
-                </ApiForm>
-              )}
-            </QueryContent>
+                        acct.developerMaxActiveKeys !== null
+                          ? String(acct.developerMaxActiveKeys)
+                          : '',
+                    }}
+                    submitText='保存设置'
+                    successText='账户设置已更新'
+                    refresh={[
+                      'client-billing-account',
+                      'client-billing-accounts',
+                    ]}
+                    onSubmit={(values) =>
+                      orgsApi.updateBillingAccount(acct.id, {
+                        ...(canEditAccountName ? { name: values.name } : {}),
+                        developer_key_spend_limit_atoms:
+                          values.developer_key_spend_limit_decimal
+                            ? decimalToAtoms(
+                                values.developer_key_spend_limit_decimal,
+                                { allowZero: true }
+                              )
+                            : null,
+                        developer_max_active_keys:
+                          values.developer_max_active_keys
+                            ? Number(values.developer_max_active_keys)
+                            : null,
+                      })
+                    }
+                  >
+                    {({ control }) => (
+                      <>
+                        <TextField
+                          control={control}
+                          name='name'
+                          label='计费账户名称'
+                          disabled={!canEditAccountName}
+                        />
+                        <TextField
+                          control={control}
+                          name='developer_key_spend_limit_decimal'
+                          label='开发者单 Key 消费上限（留空不限）'
+                        />
+                        <TextField
+                          control={control}
+                          name='developer_max_active_keys'
+                          label='开发者最多活跃 Key 数量（1-1000，留空不限）'
+                        />
+                      </>
+                    )}
+                  </ApiForm>
+                )}
+              </QueryContent>
+            ) : (
+              <p className='text-sm text-muted-foreground'>
+                仅 OWNER / ADMIN / FINANCE 角色可修改计费账户策略。
+              </p>
+            )}
           </SectionCard>
         </TabsContent>
 

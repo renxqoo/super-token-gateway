@@ -1,5 +1,5 @@
 const exposed =
-  "x-request-id, x-trace-id, traceparent, x-gateway-channel, x-gateway-routed-model, x-gateway-dropped-fields, retry-after";
+  "x-request-id, x-trace-id, traceparent, x-gateway-channel, x-gateway-routed-model, x-gateway-dropped-fields, x-gateway-cost-decimal, x-gateway-cost-currency, retry-after";
 
 export function createPublicCors(origins: readonly string[] | undefined) {
   if (!origins?.length) return;
@@ -22,7 +22,7 @@ export function createPublicCors(origins: readonly string[] | undefined) {
           "access-control-allow-origin": origin,
           "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
           "access-control-allow-headers":
-            "authorization, content-type, x-api-key, x-goog-api-key, anthropic-version, anthropic-beta, idempotency-key, x-session-id, x-affinity-key, x-prompt-cache-key, http-referer, x-title, traceparent",
+            "authorization, content-type, x-api-key, x-goog-api-key, anthropic-version, anthropic-beta, idempotency-key, x-session-id, x-affinity-key, x-prompt-cache-key, x-tags, x-litellm-tags, x-gateway-model, http-referer, x-title, traceparent",
           "access-control-expose-headers": exposed,
           "access-control-max-age": "600",
         },

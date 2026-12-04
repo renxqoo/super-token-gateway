@@ -4,6 +4,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { GatewayError } from "@gateway/contracts";
 import {
   apiKeyRecords,
+  billingAccountPreferences,
   organizations,
   platformCreditDefaults,
   billingAccounts,
@@ -18,10 +19,7 @@ export function createConsoleAdmissionSync(
   withEntityLock: EntityLocker,
   securityToken: string | undefined,
 ) {
-  async function ensureBillingAccountSynced(
-    billingAccountId: string,
-    onCreditDefaultApplied?: (version: string) => void,
-  ) {
+  async function syncBillingAccount(billingAccountId: string) {
     return withEntityLock(LOCK_NS.billingAccount, billingAccountId, async (orm) => {
       const [billingAccount] = await orm
         .select()
@@ -34,14 +32,29 @@ export function createConsoleAdmissionSync(
         billingAccount.syncStatus === "SYNCED" &&
         billingAccount.syncedRevision >= billingAccount.desiredRevision
       ) {
-        return billingAccount;
+        return { account: billingAccount, initializedCreditVersion: undefined };
       }
       const targetRev = billingAccount.desiredRevision;
-      let initializedCreditPolicyVersion: string | undefined;
+      let initializedCreditVersion: string | undefined;
       try {
+        const [prefs] = await orm
+          .select()
+          .from(billingAccountPreferences)
+          .where(eq(billingAccountPreferences.billingAccountId, billingAccount.id))
+          .limit(1);
+        const routingPreferences = prefs
+          ? {
+              default_provider_sort: prefs.defaultProviderSort,
+              allowed_providers: prefs.allowedProviders,
+              ignored_providers: prefs.ignoredProviders,
+              fallback_models: prefs.fallbackModels,
+              zdr_only: prefs.zdrOnly,
+            }
+          : undefined;
         const res = await gateway.upsertBillingAccount({
           id: billingAccount.gatewayBillingAccountId,
           external_ref: `console:org:${billingAccount.orgId}:billing-account:${billingAccount.id}`,
+          ...(routingPreferences ? { routing_preferences: routingPreferences } : {}),
           name: billingAccount.name,
           currency: billingAccount.currency,
           rpm: billingAccount.rpm,
@@ -50,6 +63,11 @@ export function createConsoleAdmissionSync(
           enabled: billingAccount.enabled,
           source_revision: targetRev,
         });
+        await gateway.ext.setBillingAccountCustomerGroup(
+          billingAccount.gatewayBillingAccountId,
+          billingAccount.customerGroupId,
+          targetRev,
+        );
         if (!billingAccount.gatewaySynced) {
           const [defaults] = await orm
             .select()
@@ -75,9 +93,7 @@ export function createConsoleAdmissionSync(
                   policy: defaults.defaultWalletPolicy,
                 },
               );
-              if (typeof initialized.credit_policy_version === "string") {
-                initializedCreditPolicyVersion = initialized.credit_policy_version;
-              }
+              initializedCreditVersion = initialized.credit_policy_version;
             }
           }
         }
@@ -93,10 +109,7 @@ export function createConsoleAdmissionSync(
           })
           .where(eq(billingAccounts.id, billingAccount.id))
           .returning();
-        if (initializedCreditPolicyVersion !== undefined) {
-          onCreditDefaultApplied?.(initializedCreditPolicyVersion);
-        }
-        return updated ?? billingAccount;
+        return { account: updated ?? billingAccount, initializedCreditVersion };
       } catch (err) {
         if (isStaleRevisionError(err)) {
           const [latest] = await orm
@@ -104,7 +117,7 @@ export function createConsoleAdmissionSync(
             .from(billingAccounts)
             .where(eq(billingAccounts.id, billingAccount.id))
             .limit(1);
-          return latest ?? billingAccount;
+          return { account: latest ?? billingAccount, initializedCreditVersion };
         }
         await orm
           .update(billingAccounts)
@@ -117,6 +130,10 @@ export function createConsoleAdmissionSync(
         throw err;
       }
     });
+  }
+
+  async function ensureBillingAccountSynced(billingAccountId: string) {
+    return (await syncBillingAccount(billingAccountId)).account;
   }
 
   async function changeOrganizationStatus(organizationId: string, status: "ACTIVE" | "SUSPENDED") {
@@ -253,6 +270,9 @@ export function createConsoleAdmissionSync(
           allowed_cidrs: isRevoked ? [] : rec.allowedCidrs,
           models: rec.models,
           operations: rec.operations,
+          ...(rec.rpm !== null ? { rpm: rec.rpm } : { rpm: null }),
+          ...(rec.tpm !== null ? { tpm: rec.tpm } : { tpm: null }),
+          tags: rec.tags,
           enabled: rec.enabled && !isRevoked,
           expires_at: expiresAtIso,
           spend_limit_atoms: rec.spendLimitAtoms,
@@ -303,6 +323,7 @@ export function createConsoleAdmissionSync(
 
   return {
     ensureBillingAccountSynced,
+    syncBillingAccount,
     changeOrganizationStatus,
     syncApiKey,
     syncOrganizationAdmission,

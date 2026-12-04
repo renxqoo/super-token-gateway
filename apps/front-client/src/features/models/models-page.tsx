@@ -194,7 +194,7 @@ export function ModelsPage() {
                           {model.provider_brand}
                         </Badge>
                       </div>
-                      {model.pricing?.has_override && (
+                      {Boolean(model.pricing?.override_applied) && (
                         <div>
                           <Badge variant='secondary' className='gap-1'>
                             <Sparkles className='size-3' /> 专属折扣价

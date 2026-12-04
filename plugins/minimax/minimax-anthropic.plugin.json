@@ -1,6 +1,6 @@
 {
   "name": "minimax-anthropic",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "capability": "PROVIDER",
   "kind": "DECLARATIVE",
   "provider_config": {
@@ -33,6 +33,7 @@
         "reasoning": {
           "kind": "effort",
           "adaptive": true,
+          "can_disable": false,
           "values": ["low", "medium", "high", "xhigh", "max"]
         }
       }

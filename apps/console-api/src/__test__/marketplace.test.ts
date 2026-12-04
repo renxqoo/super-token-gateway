@@ -217,14 +217,32 @@ test("resolveMarketplacePricing ignores disabled, SUPPLIER-side, currency-mismat
 
 test("buildSdkSnippets returns only snippets matching requested model operations", () => {
   const chatOnly = buildSdkSnippets("https://api.example.com/", "gpt-4o", ["chat"]);
-  expect(Object.keys(chatOnly).sort()).toEqual(["curl", "openai_ts"]);
+  expect(Object.keys(chatOnly).sort()).toEqual(["curl", "openai_ts", "pi_agent"]);
   expect(chatOnly.curl).toContain("https://api.example.com/v1/chat/completions");
+  expect(chatOnly.pi_agent).toContain("openai-completions");
 
   const messagesOnly = buildSdkSnippets("https://api.example.com", "claude-sonnet", ["messages"]);
-  expect(Object.keys(messagesOnly)).toEqual(["anthropic_curl"]);
+  expect(Object.keys(messagesOnly).sort()).toEqual(["anthropic_curl", "anthropic_ts"]);
   expect(messagesOnly.anthropic_curl).toContain("https://api.example.com/v1/messages");
+  expect(messagesOnly.anthropic_ts).toContain("@anthropic-ai/sdk");
 
-  const videoOnly = buildSdkSnippets("https://api.example.com", "sora-2", ["videos"]);
-  expect(Object.keys(videoOnly)).toEqual(["video_curl"]);
-  expect(videoOnly.video_curl).toContain("https://api.example.com/v1/videos");
+  const responsesGemini = buildSdkSnippets("https://api.example.com", "gemini-2.5-pro", [
+    "responses",
+    "gemini",
+  ]);
+  expect(Object.keys(responsesGemini).sort()).toEqual(["gemini_ts", "openai_responses_ts"]);
+
+  const mediaOnly = buildSdkSnippets("https://api.example.com", "sora-2", [
+    "images",
+    "videos",
+    "speech",
+    "music",
+  ]);
+  expect(Object.keys(mediaOnly).sort()).toEqual([
+    "image_curl",
+    "music_curl",
+    "speech_curl",
+    "video_curl",
+  ]);
+  expect(mediaOnly.video_curl).toContain("https://api.example.com/v1/videos");
 });

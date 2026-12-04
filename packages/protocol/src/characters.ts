@@ -133,7 +133,84 @@ export function requestCharacters(
     case "transcription":
     case "translation":
       return textCharacters(body.prompt ?? "");
+    case "rerank": {
+      const query = textCharacters(body.query ?? "");
+      const docs = sumCharacters(body.documents, (entry) => {
+        if (typeof entry === "string") return textCharacters(entry);
+        const obj = optionalObject(entry);
+        return textCharacters(obj.text ?? "");
+      });
+      return query === undefined || docs === undefined ? undefined : query + docs;
+    }
     default:
       return undefined;
   }
+}
+
+function estimateTextTokens(text: string): number {
+  let cjk = 0;
+  let other = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (
+      (cp >= 0x4e00 && cp <= 0x9fff) ||
+      (cp >= 0x3400 && cp <= 0x4dbf) ||
+      (cp >= 0x3040 && cp <= 0x30ff) ||
+      (cp >= 0xac00 && cp <= 0xd7af)
+    ) {
+      cjk++;
+    } else {
+      other++;
+    }
+  }
+  return Math.ceil(cjk * 1.5 + other / 4);
+}
+
+function collectTokenUnits(value: unknown): number {
+  if (typeof value === "string") return estimateTextTokens(value);
+  if (Array.isArray(value)) {
+    let total = 0;
+    for (const item of value) total += collectTokenUnits(item);
+    return total;
+  }
+  if (value && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    if (obj.type === "image" || obj.type === "image_url" || obj.type === "input_image") {
+      return 256;
+    }
+    if (obj.inlineData || obj.inline_data || obj.fileData || obj.file_data) {
+      return 256;
+    }
+    let total = 0;
+    for (const [key, val] of Object.entries(obj)) {
+      if (key === "data" && typeof val === "string" && val.length > 256) {
+        total += 256;
+      } else {
+        total += collectTokenUnits(val);
+      }
+    }
+    return total;
+  }
+  return 0;
+}
+
+export function estimateRequestTokens(operation: Operation, body: Record<string, unknown>): number {
+  let total = 0;
+  if (operation === "chat" || operation === "messages") {
+    total += collectTokenUnits(body.system);
+    total += collectTokenUnits(body.messages);
+    if (Array.isArray(body.tools)) total += collectTokenUnits(body.tools);
+  } else if (operation === "responses") {
+    total += collectTokenUnits(body.instructions);
+    total += collectTokenUnits(body.input);
+    if (Array.isArray(body.tools)) total += collectTokenUnits(body.tools);
+  } else if (operation === "gemini") {
+    total += collectTokenUnits(body.systemInstruction ?? body.system_instruction);
+    total += collectTokenUnits(body.contents);
+    if (Array.isArray(body.tools)) total += collectTokenUnits(body.tools);
+  } else {
+    const chars = requestCharacters(operation, body) ?? 0;
+    total = Math.ceil(chars / 4);
+  }
+  return Math.max(1, total);
 }

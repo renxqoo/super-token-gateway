@@ -12,6 +12,8 @@ import { h, billingAccountId, customerAccess, adminAccess } from "./console-sync
 import { registerSyncFixture } from "./console-sync-fixture.ts";
 import { registerChannelBindingCases } from "./console-channel-binding-cases.ts";
 import { registerCatalogRecoveryCases } from "./console-catalog-recovery-cases.ts";
+import consoleManifest from "../../apps/console-api/src/db/migrations/manifest.json";
+import { withLedgerDb } from "./ledger-fixture.ts";
 
 registerSyncFixture();
 
@@ -139,6 +141,41 @@ test("Console initializes an empty database and rejects an incompatible target",
     await manager.unsafe("DROP DATABASE IF EXISTS " + databaseName);
     await manager.close();
   }
+});
+
+test("symptom: an existing Playground lease migration blocks the merged Console schema upgrade", async () => {
+  const migrations = new URL("../../apps/console-api/src/db/migrate.ts", import.meta.url);
+  const leaseVersion = 2026120402;
+  const oldLeaseVersion = 2026120303;
+  const appliedAt = new Date("2026-12-03T02:53:00Z");
+  await withLedgerDb(
+    async (db) => {
+      await db.begin(async (tx) => {
+        await tx`CREATE TABLE public.console_schema_migrations (
+          version integer PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()
+        )`;
+        for (const migration of consoleManifest.migrations) {
+          if (migration.version >= oldLeaseVersion && migration.version !== leaseVersion) continue;
+          await tx.unsafe(await Bun.file(new URL(migration.path, migrations)).text());
+          const version = migration.version === leaseVersion ? oldLeaseVersion : migration.version;
+          await tx`INSERT INTO public.console_schema_migrations (version, checksum, applied_at)
+            VALUES (${version}, ${migration.checksum}, ${appliedAt})`;
+        }
+      });
+
+      expect(await migrateConsoleDb(db)).toBe(CONSOLE_SCHEMA_VERSION);
+      expect(await migrateConsoleDb(db)).toBe(CONSOLE_SCHEMA_VERSION);
+      expect(await assertConsoleSchemaVersion(db)).toBe(CONSOLE_SCHEMA_VERSION);
+      const [lease] = await db`SELECT applied_at FROM public.console_schema_migrations
+        WHERE version = ${leaseVersion}`;
+      expect(lease?.applied_at).toEqual(appliedAt);
+      const columns = await db`SELECT column_name FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'api_key_records'
+          AND column_name IN ('playground_key_digest', 'tags') ORDER BY column_name`;
+      expect(columns).toEqual([{ column_name: "playground_key_digest" }, { column_name: "tags" }]);
+    },
+    async () => {},
+  );
 });
 
 test("Console SIGTERM finishes even while a slow Gateway request is in flight", async () => {

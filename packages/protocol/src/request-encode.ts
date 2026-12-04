@@ -109,23 +109,40 @@ export function encodeRequest(
       let content: unknown[] = [];
       let calls: unknown[] = [];
       let refusal: string | undefined;
-      let reasoning = "";
+      let reasoningText: string | undefined;
+      const reasoningKey = request.deepSeekReasoningHistory
+        ? "reasoning_content"
+        : options.reasoningField && !options.reasoningField.includes(".")
+          ? options.reasoningField
+          : undefined;
       const flush = () => {
-        if (refusal !== undefined && !content.length && !calls.length && !reasoning) {
-          messages.push({ role: message.role, content: [{ type: "refusal", refusal }] });
-        } else if (content.length || calls.length || reasoning) {
+        if (refusal !== undefined && !content.length && !calls.length) {
+          messages.push({
+            role: message.role,
+            content: [{ type: "refusal", refusal }],
+            ...(reasoningKey && reasoningText !== undefined
+              ? { [reasoningKey]: reasoningText }
+              : {}),
+          });
+        } else if (
+          content.length ||
+          calls.length ||
+          (reasoningKey && reasoningText !== undefined)
+        ) {
           messages.push({
             role: message.role,
             content: content.length ? content : null,
+            ...(reasoningKey && reasoningText !== undefined
+              ? { [reasoningKey]: reasoningText }
+              : {}),
             ...(refusal !== undefined ? { refusal } : {}),
-            ...(reasoning ? { reasoning_content: reasoning } : {}),
             ...(calls.length ? { tool_calls: calls } : {}),
           });
         }
         content = [];
         calls = [];
         refusal = undefined;
-        reasoning = "";
+        reasoningText = undefined;
       };
       for (const part of message.parts) {
         if (part.type === "reasoning") {
@@ -137,7 +154,17 @@ export function encodeRequest(
             calls.length === 0 &&
             refusal === undefined
           ) {
-            reasoning += part.text;
+            reasoningText = (reasoningText ?? "") + part.text;
+          } else if (
+            !request.deepSeekReasoningHistory &&
+            reasoningKey &&
+            message.role === "assistant"
+          ) {
+            if (part.signature !== undefined) {
+              if (mode === "strict") unsupported("reasoning_history.signature");
+              recordDrop("reasoning_history.signature");
+            }
+            reasoningText = (reasoningText ?? "") + part.text;
           } else {
             dropReasoningHistory(part);
           }
@@ -387,8 +414,10 @@ export function encodeRequest(
   if (format) {
     if (format.type === "json_schema") {
       trackExactChild(body, format.schema);
-      if (format.strict === true && target !== "chat" && target !== "responses")
-        unsupported("strict output validation");
+      if (format.strict === true && target !== "chat" && target !== "responses") {
+        if (mode === "strict") unsupported("strict output validation");
+        recordDrop("strict_output_validation");
+      }
     }
     if (target === "chat" || target === "responses") {
       const { type } = format;
@@ -406,14 +435,21 @@ export function encodeRequest(
       samplingConfig.responseJsonSchema =
         format.type === "json_schema" ? format.schema : { type: "object" };
     } else {
-      if (format.type === "json_object") return unsupported("json_object output without a schema");
-      body.output_config = {
-        ...(body.output_config as Record<string, unknown> | undefined),
-        format: {
-          type: "json_schema",
-          schema: format.schema,
-        },
-      };
+      if (format.type === "json_object") {
+        if (mode === "strict") return unsupported("json_object output without a schema");
+        recordDrop("response_format.json_object");
+        const hint = "Respond with a valid JSON object.";
+        body.system =
+          typeof body.system === "string" && body.system ? `${body.system}\n\n${hint}` : hint;
+      } else {
+        body.output_config = {
+          ...(body.output_config as Record<string, unknown> | undefined),
+          format: {
+            type: "json_schema",
+            schema: format.schema,
+          },
+        };
+      }
     }
   }
   if (request.tools.length) {

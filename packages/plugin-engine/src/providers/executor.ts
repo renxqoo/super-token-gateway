@@ -220,6 +220,9 @@ export function mergeAdapterOverrides(
   usage_cache_partition?: UsageCachePartition;
   media_stream_terminal?: MediaStreamTerminal;
   media_stream_image?: { event: string; parts?: string[] };
+  backfill_missing_reasoning_on_tool_turns?: boolean;
+  strip_custom_tool_type?: boolean;
+  media_dialect?: "minimax";
 } {
   const extra_headers: Record<string, string> = {
     ...base.extra_headers,
@@ -276,6 +279,16 @@ export function mergeAdapterOverrides(
     routeOverrides?.media_stream_image ??
     channelConfig?.media_stream_image ??
     base.media_stream_image;
+  const backfillMissingReasoning =
+    routeOverrides?.backfill_missing_reasoning_on_tool_turns ??
+    channelConfig?.backfill_missing_reasoning_on_tool_turns ??
+    base.backfill_missing_reasoning_on_tool_turns;
+  const stripCustomTool =
+    routeOverrides?.strip_custom_tool_type ??
+    channelConfig?.strip_custom_tool_type ??
+    base.strip_custom_tool_type;
+  const mediaDialect =
+    routeOverrides?.media_dialect ?? channelConfig?.media_dialect ?? base.media_dialect;
   return {
     extra_headers,
     query_params,
@@ -303,6 +316,9 @@ export function mergeAdapterOverrides(
           },
         }
       : {}),
+    ...(backfillMissingReasoning ? { backfill_missing_reasoning_on_tool_turns: true } : {}),
+    ...(stripCustomTool ? { strip_custom_tool_type: true } : {}),
+    ...(mediaDialect ? { media_dialect: mediaDialect } : {}),
   };
 }
 

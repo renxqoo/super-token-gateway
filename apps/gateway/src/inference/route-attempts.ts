@@ -28,7 +28,11 @@ import { findReplayResponse, replayResponse, type RequestIdentity } from "./requ
 
 const FALLBACK_RETRYABLE_CODES = new Set([
   "no_route",
+  "fx_rate_unavailable",
+  "price_limit_exceeded",
   "upstream_error",
+  "upstream_failed",
+  "invalid_upstream",
   "upstream_rate_limited",
   "upstream_auth_error",
   "upstream_timeout",
@@ -75,7 +79,13 @@ export async function routeInference(
     throw error;
   }
   telemetry.adaptiveFeedback = routes.adaptive?.feedback;
-  const { selected, releaseProbeFor, releaseUnusedProbes, releaseAllPendingProbes } = routes;
+  const {
+    selected,
+    singleProviderAttempt,
+    releaseProbeFor,
+    releaseUnusedProbes,
+    releaseAllPendingProbes,
+  } = routes;
   const reservation = createDispatchReservation(request, resources, telemetry);
   const { reserveDispatch, releaseDispatch, preDispatchGatewayError } = reservation;
   const preparation = createUpstreamPreparation(request);
@@ -258,11 +268,13 @@ export async function routeInference(
 
     const activeIndex = firstReservation.index;
     let activeAttemptId = firstReservation.attemptId;
-    const maxAttempts = attemptLimit(
-      failover,
-      selected[activeIndex]!.route.route.retry_policy,
-      selected.length - activeIndex,
-    );
+    const maxAttempts = singleProviderAttempt
+      ? 1
+      : attemptLimit(
+          failover,
+          selected[activeIndex]!.route.route.retry_policy,
+          selected.length - activeIndex,
+        );
     let attemptsMade = 0;
     let lastError: GatewayError | undefined;
     let pendingSwitchFrom: AttemptSwitch | null = null;

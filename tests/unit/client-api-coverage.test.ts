@@ -54,6 +54,7 @@ async function frontendEndpoints() {
       "stores/auth-store.ts",
     );
     useAuthStore.getState().setSession({
+      loginId: placeholder,
       accessToken: "expired-access-token",
       refreshToken: "refresh-token",
       user: {

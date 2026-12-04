@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { createConsoleRuntime, loadConsoleConfigFromEnv } from "../index.ts";
 import { GatewayClient } from "../gateway-client.ts";
-import { sanitizeBillingAccountForClient } from "../routes/shared.ts";
+import { resolvePlaygroundTarget } from "../playground-proxy.ts";
+import { sanitizeApiKeyForClient, sanitizeBillingAccountForClient } from "../routes/shared.ts";
 
 function makeConsoleConfig() {
   return loadConsoleConfigFromEnv({
@@ -17,7 +18,7 @@ function makeConsoleConfig() {
   });
 }
 
-describe("Console API Stage 2 regressions and parity", () => {
+describe("Console API regressions and parity", () => {
   test("symptom: sanitizeBillingAccountForClient omitted enterpriseManaged flag", () => {
     const now = new Date("2026-12-03T00:00:00.000Z");
     const sanitized = sanitizeBillingAccountForClient({
@@ -29,6 +30,7 @@ describe("Console API Stage 2 regressions and parity", () => {
       rpm: 120,
       tpm: 100_000,
       concurrency: 20,
+      customerGroupId: "vip",
       developerKeySpendLimitAtoms: null,
       developerMaxActiveKeys: null,
       enabled: true,
@@ -43,6 +45,42 @@ describe("Console API Stage 2 regressions and parity", () => {
     });
     expect(sanitized.enterpriseManaged).toBe(true);
     expect("gatewayBillingAccountId" in sanitized).toBe(false);
+    expect("customerGroupId" in sanitized).toBe(false);
+  });
+
+  test("sanitizeApiKeyForClient exposes per-key rpm, tpm, and tags", () => {
+    const now = new Date("2026-12-03T00:00:00.000Z");
+    const sanitized = sanitizeApiKeyForClient({
+      id: "00000000-0000-4000-8000-000000000010",
+      billingAccountId: "00000000-0000-4000-8000-000000000001",
+      createdBy: "00000000-0000-4000-8000-000000000009",
+      rotatedFromKeyId: null,
+      enterpriseMemberId: null,
+      name: "prod-key",
+      keyPrefix: "sk-stg-abc",
+      playgroundKeyDigest: null,
+      role: "INVOKER",
+      allowedCidrs: [],
+      models: [],
+      operations: [],
+      rpm: 120,
+      tpm: 250_000,
+      tags: ["prod", "agent"],
+      spendLimitAtoms: null,
+      spendLimitWindow: "LIFETIME",
+      enabled: true,
+      expiresAt: null,
+      revokedAt: null,
+      desiredRevision: 1,
+      syncedRevision: 1,
+      syncStatus: "SYNCED",
+      lastSyncError: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    expect(sanitized.rpm).toBe(120);
+    expect(sanitized.tpm).toBe(250_000);
+    expect(sanitized.tags).toEqual(["prod", "agent"]);
   });
 
   test("GET /api/v1/meta exposes gateway_public_url and supported 4 protocols publicly", async () => {
@@ -57,7 +95,7 @@ describe("Console API Stage 2 regressions and parity", () => {
     });
   });
 
-  test("all new admin parity endpoints reject unauthenticated callers with 401", async () => {
+  test("all admin parity endpoints reject unauthenticated callers with 401", async () => {
     const { adminApp } = createConsoleRuntime({ config: makeConsoleConfig() });
     const id = "00000000-0000-4000-8000-000000000001";
     const endpoints: Array<[string, string]> = [
@@ -79,6 +117,7 @@ describe("Console API Stage 2 regressions and parity", () => {
       ["DELETE", `/admin/v1/api-keys/${id}`],
       ["GET", "/admin/v1/analytics/timeseries"],
       ["POST", `/admin/v1/channels/${id}/test`],
+      ["POST", `/admin/v1/channels/${id}/circuit/reset`],
       ["POST", "/admin/v1/playground/completions"],
     ];
     for (const [method, path] of endpoints) {
@@ -87,7 +126,7 @@ describe("Console API Stage 2 regressions and parity", () => {
     }
   });
 
-  test("GatewayClient.ext routes each parity call with its least-privilege role token", async () => {
+  test("symptom: getPluginRelease sent catalog token instead of security token; ext routes use least-privilege tokens and forward filters", async () => {
     const seen = new Map<string, string>();
     const client = new GatewayClient({
       baseUrl: "http://gw.internal",
@@ -102,31 +141,97 @@ describe("Console API Stage 2 regressions and parity", () => {
       fetchImpl: async (input, init) => {
         const url = new URL(String(input));
         const auth = (init?.headers as Record<string, string>)?.authorization ?? "";
-        seen.set(`${init?.method ?? "GET"} ${url.pathname}`, auth);
+        seen.set(`${init?.method ?? "GET"} ${url.pathname}${url.search}`, auth);
         return Response.json({ items: [], ok: true });
       },
     });
     const id = "00000000-0000-4000-8000-000000000001";
-    await client.ext.listPricingModifiers();
+    await client.ext.listPricingModifiers({ layer: "PRODUCT", enabled: "true" });
     await client.ext.upsertPricingModifier({});
-    await client.ext.listFxRates();
+    await client.ext.listFxRates({ base_currency: "USD", quote_currency: "CNY" });
     await client.ext.upsertFxRate({});
     await client.ext.simulatePricing({});
     await client.ext.submitReconciliationReceipt({});
     await client.ext.reviewReconciliationReceipt(id, {});
     await client.ext.getPluginRelease(id);
     await client.ext.testPlugin(id, {});
+    await client.ext.probeChannel(id, { upstream_model: "deepseek-flash" });
+    await client.ext.resetChannelCircuit(id, { reason: "recovered" });
+    await client.ext.setBillingAccountCustomerGroup(id, "vip", 2);
 
-    expect(seen.get("GET /internal/v1/pricing-modifiers")).toBe("Bearer tok-auditor");
+    expect(seen.get("GET /internal/v1/pricing-modifiers?layer=PRODUCT&enabled=true")).toBe(
+      "Bearer tok-auditor",
+    );
     expect(seen.get("PUT /internal/v1/pricing-modifiers")).toBe("Bearer tok-finance");
-    expect(seen.get("GET /internal/v1/fx-rates")).toBe("Bearer tok-auditor");
+    expect(seen.get("GET /internal/v1/fx-rates?base_currency=USD&quote_currency=CNY")).toBe(
+      "Bearer tok-auditor",
+    );
     expect(seen.get("POST /internal/v1/fx-rates")).toBe("Bearer tok-finance");
     expect(seen.get("POST /internal/v1/pricing/simulate")).toBe("Bearer tok-auditor");
     expect(seen.get("POST /internal/v1/reconciliation/receipts")).toBe("Bearer tok-finance");
     expect(seen.get(`POST /internal/v1/reconciliation/receipts/${id}/review`)).toBe(
       "Bearer tok-finance",
     );
-    expect(seen.get(`GET /internal/v1/plugin-releases/${id}`)).toBe("Bearer tok-catalog");
+    expect(seen.get(`GET /internal/v1/plugin-releases/${id}`)).toBe("Bearer tok-security");
     expect(seen.get(`POST /internal/v1/plugins/${id}/test`)).toBe("Bearer tok-security");
+    expect(seen.get(`POST /internal/v1/channels/${id}/probe`)).toBe("Bearer tok-ops");
+    expect(seen.get(`POST /internal/v1/channels/${id}/circuit/reset`)).toBe("Bearer tok-ops");
+    expect(seen.get(`PUT /internal/v1/billing-accounts/${id}/customer-group`)).toBe(
+      "Bearer tok-finance",
+    );
+  });
+
+  test("symptom: Gemini streaming and multimodal endpoints resolve cleanly in playground proxy", () => {
+    const geminiStream = resolvePlaygroundTarget(
+      "https://gw.example",
+      "gemini",
+      "google/gemini-2.5-flash",
+      true,
+    );
+    expect(geminiStream.url).toBe(
+      "https://gw.example/v1beta/models/google%2Fgemini-2.5-flash:streamGenerateContent?alt=sse",
+    );
+    expect(geminiStream.injectModel).toBe(false);
+
+    const images = resolvePlaygroundTarget(
+      "https://gw.example",
+      "images",
+      "MiniMax-H3-Image",
+      false,
+    );
+    expect(images.url).toBe("https://gw.example/v1/images/generations");
+
+    const videos = resolvePlaygroundTarget("https://gw.example", "videos", "MiniMax-H3", false);
+    expect(videos.url).toBe("https://gw.example/v1/videos");
+
+    const speech = resolvePlaygroundTarget("https://gw.example", "speech", "Speech-2.8-HD", false);
+    expect(speech.url).toBe("https://gw.example/v1/audio/speech");
+
+    const music = resolvePlaygroundTarget("https://gw.example", "music", "music-3.0", false);
+    expect(music.url).toBe("https://gw.example/v1/music/generations");
+
+    const rerank = resolvePlaygroundTarget("https://gw.example", "rerank", "rerank-1", false);
+    expect(rerank.url).toBe("https://gw.example/v1/rerank");
+  });
+
+  test("symptom: probeChannel times out prematurely when upstream probe timeout_ms exceeds client default timeout", async () => {
+    const client = new GatewayClient({
+      baseUrl: "http://gw.internal",
+      tokens: { ops: "ops-token-1234567890" },
+      timeoutMs: 25,
+      fetchImpl: async (_input, init) => {
+        await new Promise((r) => setTimeout(r, 60));
+        if (init?.signal?.aborted) {
+          throw new DOMException("Timed out", "TimeoutError");
+        }
+        return Response.json({ ok: true, http_status: 200 });
+      },
+    });
+    const res = await client.ext.probeChannel("ch-1", {
+      upstream_model: "MiniMax-M3.1-Flash",
+      operation: "chat",
+      timeout_ms: 500,
+    });
+    expect(res.ok).toBe(true);
   });
 });

@@ -104,6 +104,14 @@ export type EndpointTemplate = {
   stream_query?: Record<string, string>;
 };
 
+export type BillingAccountRoutingPreferences = {
+  default_provider_sort?: "default" | "price" | "latency" | "throughput" | undefined;
+  allowed_providers?: string[] | undefined;
+  ignored_providers?: string[] | undefined;
+  fallback_models?: string[] | undefined;
+  zdr_only?: boolean | undefined;
+};
+
 export type SpendLimitWindow = "LIFETIME" | "DAILY" | "MONTHLY";
 
 export type AsyncTaskProviderConfig = {
@@ -165,6 +173,9 @@ export type DeclarativeProviderConfig = {
   media_stream_terminal?: MediaStreamTerminalRule;
   media_stream_image?: MediaStreamImageRule;
   reasoning_field?: string;
+  backfill_missing_reasoning_on_tool_turns?: boolean;
+  strip_custom_tool_type?: boolean;
+  media_dialect?: "minimax";
   async_task_config?: AsyncTaskProviderConfig;
 };
 
@@ -204,4 +215,7 @@ export type AdapterOverrides = {
   usage_cache_partition?: UsageCachePartition;
   media_stream_terminal?: MediaStreamTerminalRule;
   media_stream_image?: MediaStreamImageRule;
+  backfill_missing_reasoning_on_tool_turns?: boolean;
+  strip_custom_tool_type?: boolean;
+  media_dialect?: "minimax";
 };

@@ -1,7 +1,13 @@
 import { normalizeRoutePricingInput } from "../upstream.ts";
 import { GatewayError } from "@gateway/contracts";
 import type { CommitTerminalInput } from "@gateway/ledger";
-import { quoteSnapshotReservation, type ReservationMeasurement } from "@gateway/kernel";
+import {
+  AMOUNT_DECIMALS,
+  quoteSnapshotReservation,
+  type Dimension,
+  type Rational,
+  type ReservationMeasurement,
+} from "@gateway/kernel";
 import { resolveAttemptPricing, type EffectiveCustomerPrice } from "../pricing.ts";
 import { inspectMeteredRequestSignals } from "../request-metering.ts";
 import type { HydratedCandidate } from "../proxy-state.ts";
@@ -9,6 +15,7 @@ import type { InferenceRequest } from "./types.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { RequestIdentity } from "./request-identity.ts";
 import { routeAttemptTimeoutMs, type AttemptOutcome } from "./failover-policy.ts";
+import type { ProviderRoutingPreferences } from "./routing-extensions.ts";
 
 export function mapHoldError(code: string, message: string): GatewayError {
   if (
@@ -31,6 +38,53 @@ export function mapHoldError(code: string, message: string): GatewayError {
   return new GatewayError(400, code, message);
 }
 
+function validateProviderPrice(
+  max: NonNullable<ProviderRoutingPreferences["maxPrice"]>,
+  customer: EffectiveCustomerPrice,
+): void {
+  const snapshot = customer.customerSnapshot;
+  const card = snapshot?.effective_card;
+  const rates = card?.rates ?? customer.price.rates;
+  const multiplier = snapshot?.combined_multiplier ?? { numerator: "1", denominator: "1" };
+  const atoms = 10n ** BigInt(AMOUNT_DECIMALS);
+  const dimensions = [
+    ["prompt", "input_tokens", 1_000_000n],
+    ["completion", "output_tokens", 1_000_000n],
+    ["request", "requests", 1n],
+    ["image", "images", 1n],
+  ] as const satisfies ReadonlyArray<readonly [keyof typeof max, Dimension, bigint]>;
+
+  for (const [field, dim, units] of dimensions) {
+    const limit = max[field];
+    if (!limit) continue;
+    const candidates: (Rational | undefined)[] = [
+      rates[dim],
+      ...(card?.cliff?.tiers.map((tier) => tier.rates[dim]) ?? []),
+      ...(card?.progressive?.[dim]?.map((band) => band.rate) ?? []),
+    ];
+    if (dim === "output_tokens") {
+      candidates.push(
+        card?.reasoning_rate,
+        ...(card?.cliff?.tiers.map((tier) => tier.reasoning_rate) ?? []),
+      );
+    }
+    const denominator = BigInt(multiplier.denominator) * atoms * BigInt(limit.numerator);
+    const numerator = BigInt(multiplier.numerator) * units * BigInt(limit.denominator);
+    if (
+      candidates.some(
+        (rate) =>
+          rate && BigInt(rate.numerator) * numerator > BigInt(rate.denominator) * denominator,
+      )
+    ) {
+      throw new GatewayError(
+        422,
+        "price_limit_exceeded",
+        `Provider exceeds the requested ${field} price limit`,
+      );
+    }
+  }
+}
+
 type ChargeDetails = Pick<
   CommitTerminalInput,
   "usage" | "plugin_audit" | "charge_policy" | "moderation_blocked" | "async_task"
@@ -50,6 +104,7 @@ type HoldDisposition = "release" | "release_customer" | "unknown";
 export class InferenceAccounting {
   private heldCustomerAtoms = 0n;
   private heldSupplierAtoms = 0n;
+  private acquired = false;
   private hold: "none" | "held" | "settled" | "deferred" = "none";
   private finalizing: Promise<boolean> | undefined;
   private dispatched = false;
@@ -111,7 +166,7 @@ export class InferenceAccounting {
       body ?? clientBody,
     );
     const signals = inspectMeteredRequestSignals(pricingInput, operation);
-    return resolveAttemptPricing({
+    const customer = resolveAttemptPricing({
       snap,
       billingAccount,
       modelName: model.name,
@@ -121,6 +176,9 @@ export class InferenceAccounting {
       signals,
       isStream,
     });
+    const limit = this.request.providerPrefs?.maxPrice;
+    if (limit) validateProviderPrice(limit, customer);
+    return customer;
   }
 
   quote(
@@ -207,12 +265,17 @@ export class InferenceAccounting {
       expires_at: this.holdExpiresAt(candidate),
     });
     if (result.ok && !result.replayed) {
+      this.acquired = true;
       this.hold = "held";
       this.heldModel = model.name;
       this.heldCustomerAtoms = BigInt(result.held_atoms);
       this.heldSupplierAtoms = BigInt(supplierAtoms);
     }
     return result;
+  }
+
+  get hasAcquiredHold(): boolean {
+    return this.acquired;
   }
 
   get isSettled(): boolean {

@@ -64,6 +64,7 @@ Gateway 私网目录使用 `PUT /internal/v1/billing-accounts`。账单、Outbox
 - 企业 `OWNER` 邀请成员。成员以受邀邮箱登录确认并完成 Gateway 同步后才进入可分配名单。成员邀请有效期 7 天，账号激活邮件 24 小时有效。过期邀请可重发，同一链接只完成一次加入或激活。企业成员接受邀请可重试，响应始终引用原成员资格。邮箱存在有效激活邀请时，从邀请链接激活。
 - 成员调整和移除使用 `PATCH/DELETE /api/v1/orgs/:orgId/members/:memberId`。参数取成员列表的 `member_id`，重新加入时产生新值。账号注册和激活分别使用 `/api/v1/auth/register` 和 `/api/v1/auth/user-invitations/accept`。新邮箱代开的激活页面展示指定企业并要求确认所有权。
 - 企业钱包由平台实付入账。企业成员通过 `/api/v1/billing-accounts/:billingAccountId/member-allocations` 查看已分配额度，`OWNER` 或有权限的财务在同一路径创建分配。截止时间使用带时区且整分钟的时间戳，永久用 `null`。所有绑定到同一成员资格的 Key 共用已分配资金。
+- 企业 Key 访问 Gateway 的 `/v1/credits` 时，仅返回绑定成员的可用、预留和已消费额度。查询 `/v1/generation` 或 `/v1/generations/:id` 时仅能读取属于该成员的请求。企业账户汇总仍通过 Console 的财务权限读取。
 - 分配或回收的结果无法确认时返回 202、`PENDING_CONFIRMATION` 和操作 ID。可用 `GET .../member-allocation-operations/:operationId` 查询已提交状态和该笔额度的可用金额，也可用原 ID 重试同一意图。门户在当前标签页保留待确认的发放或回收意图。
 - 个人和各企业的账务按计费账户隔离。企业汇总支持 `/usage/by-member`，按请求对账使用 `/charges/by-request/:requestId`。OWNER 和 FINANCE 可以查询企业账单与任务列表，其他成员只可查询属于当前资格的记录。超出预扣的实际费用不增加成员实扣额，平台可查询 `GET /admin/v1/finance/enterprise-overruns`。
 - 存量企业先由平台暂停并确认 Gateway 状态，再调用 `POST /admin/v1/enterprise-migrations/:orgId`。迁移保留原钱包，旧 Key 撤销。迁移为 `READY` 后可恢复企业，按成员分配额度并签发替代 Key。具体顺序见[方案与发布步骤](console-enterprise-organizations.md)。
@@ -106,6 +107,8 @@ Gateway 在一个事务写入模型、全部部署、发布记录和目录纪元
 
 发布或回读返回 200 时，Console 投影已提交。202 表示发布意图尚待 Gateway 提交或确认。Gateway 已提交时，响应带 `config_epoch`、`customer_price_id`、`nodes` 和 `current_configuration`。若最新快照已偏离发布配置，显示 `CHANGED` 及 `observed_revisions`，市场草稿继续隐藏。目录操作人员可按观测版本在 Gateway 修复绑定，补偿将在原发布已提交且配置恢复后继续投影。若 Gateway 明确拒绝且没有提交，Console 清理草稿，原 ID 仍可查询拒绝原因。
 
+`GET /api/v1/models/:name/endpoints` 按 Console 的模型可见性授权，返回 Gateway 当前快照中的路由、渠道与基础客户费率。路由编辑等待同步或同步失败时，端点仍反映 Gateway 实际用于推理的配置。
+
 连接中断可按原 ID 查询或提交相同请求。需要改动意图时使用新的 ID 和最新纪元。上线后的停用走现有模型接口。已发布的模型及部署要求 Gateway 单项写入携带已接受的来源版本，Console 自动提供此值。前一次单项编辑的提交结果不明时，Console 先确认该版本，再保存和同步后续编辑。编辑模型时省略市场价格字段会沿用已发布的展示费率和币种。
 
 ## 部署与验收
@@ -123,26 +126,27 @@ Gateway 在一个事务写入模型、全部部署、发布记录和目录纪元
 
 ## 开发者门户与运营对标扩展
 
-- **独立开发者门户（`apps/front-client`）**：默认开发端口 `5174`（代理 `/api/` 至 Console 客户监听 `8092`，`/v1/` 与 `/v1beta/` 至 Gateway `8080`），100% 覆盖 66 个 `/api/v1/*` 客户接口（由 `tests/unit/client-api-coverage.test.ts` 校验）。
-- **新增客户侧接口（`routes/client-parity.ts`）**：`GET /api/v1/meta`、`PATCH /api/v1/auth/me`、`GET/DELETE /api/v1/auth/sessions`、`GET /api/v1/billing-accounts/:id/request-logs`、`GET /api/v1/orgs/:orgId/audit-logs`、`PATCH/POST .../alerts/:ruleId(/test)`、`GET/PUT .../preferences`、`GET/PUT /api/v1/orgs/:orgId/billing-profile`、`GET .../export`（CSV 导出）以及 `POST .../playground/invoke`（支持四协议流式代理与会话临时凭证自动签发）。
+- **独立开发者门户（`apps/front-client`）**：默认开发端口 `5174`（代理 `/api/` 至 Console 客户监听 `8092`，`/v1/` 与 `/v1beta/` 至 Gateway `8080`），覆盖 `/api/v1/*` 客户接口（由 `tests/unit/client-api-coverage.test.ts` 校验）。
+- **新增客户侧接口**：`GET /api/v1/meta`、`PATCH /api/v1/auth/me`、`GET/DELETE /api/v1/auth/sessions`、`GET /api/v1/billing-accounts/:id/request-logs`、`GET /api/v1/orgs/:orgId/audit-logs`、`PATCH/POST .../alerts/:ruleId(/test)`、`GET/PUT .../preferences`、`GET/PUT /api/v1/orgs/:orgId/billing-profile`、`GET .../export`（CSV 导出）、`GET /api/v1/models/:name/endpoints` 以及 `POST .../playground/invoke`（支持四协议流式代理、多模态调用与会话临时凭证自动签发）。
+- Playground 自动签发的 Key 使用计费账户的开发者 Key 数量与消费上限。临时 Key 30 分钟到期，可从计费账户的 Key 列表吊销。已到期的 Key 不计入活动上限。
 - **新增管理侧接口（`routes/admin-parity.ts`）**：`GET /admin/v1/gateway/health`、`GET/PUT /admin/v1/pricing-modifiers`、`GET/POST /admin/v1/fx-rates`、`POST /admin/v1/pricing/simulate`、`POST /admin/v1/finance/reconciliation/receipts(/:attemptId/review)`、`GET /admin/v1/plugin-releases/:releaseId`、`POST /admin/v1/plugins/:pluginId/test`、`GET /admin/v1/orgs(/:orgId)`、`GET /admin/v1/enterprise-openings`、`GET/PATCH/DELETE /admin/v1/api-keys`、`GET /admin/v1/analytics/timeseries`、`POST /admin/v1/channels/:id/test` 与 `POST /admin/v1/playground/completions`。
 
-开发者门户与管理端的 Playground 使用 `body.stream` 选择流式或非流式响应。Gemini 流式调用转发到 `streamGenerateContent`，普通调用转发到 `generateContent`。`body.stream` 只用于选择 Gemini 路径，转发的原生请求体保持 Gemini 格式。客户端断开连接后，Console 会取消到 Gateway 的转发。开发者门户切换计费账户时清空当前对话和手工输入的密钥。
+开发者门户与管理端的 Playground 优先使用顶层 `stream` 选择流式或非流式响应。缺省时读取 `body.stream`。Gemini 流式调用转发到 `streamGenerateContent`，普通调用转发到 `generateContent`。Gemini 转发时从原生请求体移除 `stream`。客户端断开连接后，Console 会取消到 Gateway 的转发。开发者门户切换计费账户时清空当前对话和手工输入的密钥。
 
 管理端趋势图按币种分别显示金额，请求数和 Token 可跨币种合计。Token 总数包括非缓存输入、缓存命中和输出，推理 Token 已计入输出。登记对账凭证时，响应中逐项返回 `accepted`、`replayed` 或拒绝原因。界面展示拒绝原因，并保留表单内容供更正。
 
-Playground 仅允许 `OWNER`、`ADMIN` 和 `DEVELOPER` 调用。自动签发的短期密钥遵守常规角色、额度与数量策略，关联当前用户和企业成员，并可在密钥管理界面停用。账户路由与 ZDR 偏好由 `OWNER` 或 `ADMIN` 管理，应用于该账户通过门户 Playground 发出的请求。ZDR 仅允许管理员已核实并在渠道 `routing_policy` 中设置 `zdr: true` 的渠道。
+Playground 仅允许 `OWNER`、`ADMIN` 和 `DEVELOPER` 调用。自动签发的短期密钥遵守常规角色、额度与数量策略，关联当前用户和企业成员，并可在密钥管理界面停用。账户路由与 ZDR 偏好由 `OWNER` 或 `ADMIN` 管理，同步至 Gateway，应用于该账户的推理请求。ZDR 仅允许管理员已核实并在渠道 `routing_policy` 中设置 `zdr: true` 的渠道。
 
 客户请求日志在分页前按计费账户筛选，普通企业成员只读取自己的记录。CSV 按导出时的时间上界和最后一条记录的 PostgreSQL 微秒时间、UUID 查找后续记录。扫描经过游标后才提交的较新记录归入下一次导出。消费导出支持 `api_key_id`、`request_id`、`outcome`、`from` 和 `to`，流水导出支持 `kind`、`from` 和 `to`。信用策略的 `expected_version` 过期时返回 `409 credit_policy_version_conflict`。
 
-Playground 的账户默认排序在请求未指定 `provider.sort` 且模型没有显式路由后缀时生效。Console 通过 `provider.default_sort` 传递默认排序，Gateway 在转发上游之前移除 `provider` 扩展字段。
+账户默认排序在请求未指定 `provider.sort` 且模型没有显式路由后缀时生效。Playground 通过 `provider.default_sort` 传递默认排序，Gateway 在转发上游之前移除 `provider` 扩展字段。
 
 4. 设置 `CONSOLE_ACCEPTANCE_PUBLIC_URL`、`CONSOLE_ACCEPTANCE_ADMIN_URL` 和短期 `CONSOLE_ACCEPTANCE_ADMIN_TOKEN`，执行 `bun run test:console:deployment` 或 `bun --no-env-file dist/tools/verify-console-deployment.js`。验收使用正式公网 HTTPS 并验证证书，同时检查双监听健康、公网路由白名单、匿名拒绝、组织停用同步和 Gateway 管理连通性。隔离回环实验可显式设置 `CONSOLE_ACCEPTANCE_ALLOW_PUBLIC_LOOPBACK_HTTP=1`。
 5. 在隔离预发布环境运行 `bun run test:production`，验证运行账号权限、组织停用、PostgreSQL 主备切换和同集群两库 PITR。启用了 Trace 时，用实际推理请求验证新库能写入和读取 Span，核对 `billing_account_id`。验收失败时保持公开推理入口摘除。在已有环境旁新建库时，历史数据留在原库。目标环境的备份、PITR 和切换参数按实际拓扑验证。
 
 启用 Trace 时，在启动新版 Gateway 前创建新的独立 Trace 数据库。使用具备建表权限的 `TRACE_DATABASE_URL` 执行 `bun --no-env-file dist/tools/trace-db.js migrate`，初始化现行 schema，再为 Gateway 配置指向新库的运行账号。历史 Span 留在原库，新库从切换时开始记录。
 
-Playground 的自动签发凭证有效期为 30 分钟，额度和数量遵循计费账户现行 Key 策略。多个 Console 副本须为此能力配置相同的 `GATEWAY_SECURITY_TOKEN`。Console 持久化密钥记录和摘要。更换该凭证后，先前签发的 Playground Key 在原有效期内停止自动转发，下一次签发使用新配置。管理员仍可停用或撤销先前签发的 Key。
+Playground 的自动签发凭证有效期为 30 分钟，额度和数量遵循计费账户现行 Key 策略。已应用本地 Playground 租约迁移的库会在整合版迁移时保留现有租约，并将该迁移记录归入 2026120402。多个 Console 副本须为此能力配置相同的 `GATEWAY_SECURITY_TOKEN`。Console 持久化密钥记录和摘要。更换该凭证后，先前签发的 Playground Key 在原有效期内停止自动转发，下一次签发使用新配置。管理员仍可停用或撤销先前签发的 Key。
 
 通过反向代理访问 Console 时，把 Console 实际看到的代理地址写入 `CONSOLE_TRUSTED_PROXY_CIDRS`。宿主机直接运行 Caddy 时通常为回环地址，Compose 下可能为 Docker 网桥地址。验证经代理访问的实际客户端地址被用于登录限流和审计。
 

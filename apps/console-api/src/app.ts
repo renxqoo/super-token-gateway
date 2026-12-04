@@ -25,6 +25,7 @@ import {
 } from "./routes/enterprise-applications.ts";
 import { reconcileEnterpriseMembers } from "./enterprise-members.ts";
 import { deliverConsoleMail } from "./mail.ts";
+import { PLAYGROUND_RESPONSE_HEADERS } from "./playground-proxy.ts";
 import { createAdminUserInvitationRoutes } from "./routes/user-invitations.ts";
 import { attachConsolePortal } from "./portal.ts";
 import { createEnterpriseMigrationRoutes } from "./routes/enterprise-migrations.ts";
@@ -185,6 +186,7 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
         origin: config.clientCorsOrigins,
         allowHeaders: ["Authorization", "Content-Type"],
         allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        exposeHeaders: PLAYGROUND_RESPONSE_HEADERS,
       }),
     );
   }
@@ -208,6 +210,7 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
         origin: config.adminCorsOrigins,
         allowHeaders: ["Authorization", "Content-Type"],
         allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        exposeHeaders: PLAYGROUND_RESPONSE_HEADERS,
       }),
     );
   }

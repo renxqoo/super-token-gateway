@@ -132,14 +132,19 @@ describe('front-admin parity pages', () => {
             id: keyId,
             billing_account_id: '33333333-3333-4333-8333-333333333333',
             billing_account_name: 'Acme Wallet',
+            currency: 'USD',
             org_id: '44444444-4444-4444-8444-444444444444',
             name: 'Prod Key',
             key_prefix: 'sk_live_abc',
             role: 'DEVELOPER',
             models: ['gpt-4o'],
             operations: ['chat'],
+            rpm: 120,
+            tpm: 100000,
+            tags: ['prod'],
             enabled: true,
             expires_at: null,
+            revoked_at: null,
             spend_limit_atoms: null,
             spend_limit_window: 'MONTHLY',
             sync_status: 'SYNCED',
@@ -236,7 +241,7 @@ describe('front-admin parity pages', () => {
     }))
     const { screen } = await renderApp('/playground')
     await userEvent.fill(
-      screen.getByLabelText('模型名称（支持 :floor / :nitro）'),
+      screen.getByLabelText('模型名称（支持 :floor / :nitro / :thinking）'),
       'gpt-4o'
     )
     await userEvent.fill(screen.getByLabelText('推理 API Key'), 'sk_test_123')
@@ -245,5 +250,141 @@ describe('front-admin parity pages', () => {
     await expect
       .element(screen.getByText('Hello from gateway!', { exact: true }))
       .toBeVisible()
+    expect(
+      adminServer.requestsTo('POST /playground/completions')[0]?.body
+    ).toMatchObject({ protocol: 'chat', model: 'gpt-4o', stream: false })
+  })
+
+  it('symptom: ModifierDialog wiped effective_from, effective_to, and time_windows on edit', async () => {
+    const modId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const timeWindows = [
+      {
+        timezone: 'Asia/Shanghai',
+        days_of_week: [1, 2, 3, 4, 5],
+        start_minute: 540,
+        end_minute: 720,
+      },
+    ]
+    adminServer.on('GET /pricing-modifiers', () => ({
+      body: {
+        items: [
+          {
+            id: modId,
+            layer: 'PRODUCT',
+            kind: 'MULTIPLIER',
+            stacking: 'MULTIPLY',
+            priority: 10,
+            enabled: true,
+            effective_from: '2026-12-01T00:00:00.000Z',
+            effective_to: '2026-12-31T23:59:00.000Z',
+            time_windows: timeWindows,
+            match: { side: 'SUPPLIER', model: 'deepseek-flash' },
+            multiplier_numerator: '2',
+            multiplier_denominator: '1',
+            rate_card_price_version_id: null,
+          },
+        ],
+      },
+    }))
+    adminServer.on('GET /pricing-templates', () => ({
+      body: { items: [], limit: 200, offset: 0 },
+    }))
+    adminServer.on('PUT /pricing-modifiers', () => ({ body: { id: modId } }))
+
+    const { screen } = await renderApp('/pricing-modifiers')
+    await expect.element(screen.getByText('2 / 1')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: '编辑' }))
+    await userEvent.click(screen.getByRole('button', { name: '保存规则' }))
+    await vi.waitFor(() =>
+      expect(adminServer.requestsTo('PUT /pricing-modifiers')).toHaveLength(1)
+    )
+    const sent = adminServer.requestsTo('PUT /pricing-modifiers')[0]
+      ?.body as Record<string, unknown>
+    expect(sent.id).toBe(modId)
+    expect(sent.effective_from).toBe('2026-12-01T00:00:00.000Z')
+    expect(sent.effective_to).toBe('2026-12-31T23:59:00.000Z')
+    expect(sent.time_windows).toEqual(timeWindows)
+  })
+
+  it('triggers live channel probe and manual circuit reset on /channels', async () => {
+    const channelId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const accountId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    adminServer.on('GET /channels', () => ({
+      body: {
+        items: [
+          {
+            id: channelId,
+            accountId,
+            name: 'DeepSeek Direct',
+            kind: 'deepseek',
+            providerPluginId: null,
+            providerBindingRevision: 1,
+            baseUrl: 'https://api.deepseek.com',
+            keyHint: 'sk-***df',
+            secretSyncPending: false,
+            rpm: 1000,
+            concurrency: 100,
+            enabled: true,
+            routingPolicy: {},
+            adapterConfig: {},
+            syncStatus: 'SYNCED',
+            syncedRevision: 1,
+            desiredRevision: 1,
+            lastSyncError: null,
+            createdAt: '2026-12-01T00:00:00.000Z',
+            updatedAt: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+        limit: 20,
+        offset: 0,
+      },
+    }))
+    adminServer.on('GET /upstream-accounts', () => ({
+      body: {
+        items: [{ id: accountId, name: 'DeepSeek Corp' }],
+        limit: 200,
+        offset: 0,
+      },
+    }))
+    adminServer.on('GET /channels/health', () => ({
+      body: {
+        channels: [
+          { channel_id: channelId, state: 'OPEN', consecutive_failures: 3 },
+        ],
+      },
+    }))
+    adminServer.on(`POST /channels/${channelId}/test`, () => ({
+      body: {
+        channel_id: channelId,
+        channel_name: 'DeepSeek Direct',
+        enabled: true,
+        sync_status: 'SYNCED',
+        mode: 'live',
+        ok: true,
+        health: { channel_id: channelId, state: 'CLOSED' },
+        probe: { ok: true, reachable: true, http_status: 200, latency_ms: 88 },
+        preview: { url: 'https://api.deepseek.com/v1/chat/completions' },
+      },
+    }))
+    adminServer.on(`POST /channels/${channelId}/circuit/reset`, () => ({
+      body: { ok: true, channel: { channel_id: channelId, state: 'CLOSED' } },
+    }))
+
+    const { screen } = await renderApp('/channels')
+    await expect.element(screen.getByText('DeepSeek Direct')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: '重置熔断器' }))
+    await vi.waitFor(() =>
+      expect(
+        adminServer.requestsTo(`POST /channels/${channelId}/circuit/reset`)
+      ).toHaveLength(1)
+    )
+    await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: '测试连接' }))
+    await expect.element(screen.getByText('渠道检查通过')).toBeVisible()
+    expect(
+      adminServer.requestsTo(`POST /channels/${channelId}/test`)[0]?.body
+    ).toMatchObject({ mode: 'live' })
   })
 })

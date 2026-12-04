@@ -9,60 +9,15 @@ import type {
   InferenceContext,
   InferenceFastHandoff,
   ProxyDependencies,
-  InferenceRequest,
 } from "./inference/types.ts";
-import { copyExact } from "@gateway/protocol";
-import { resolveOutputBound } from "./request-metering.ts";
-import { resolveInferenceRoutingPolicy } from "./inference/routing-policy.ts";
-import {
-  extractStickyAffinityKey,
-  parseOpenRouterModelSuffix,
-  parseProviderPreferences,
-} from "./inference/routing-extensions.ts";
 import { errorJson } from "./inference/http.ts";
 import { createInferenceTelemetry } from "./inference/telemetry.ts";
 import { createInferenceResources } from "./inference/resources.ts";
 import { createInferenceAccounting } from "./inference/accounting.ts";
-import { admitInferenceRequest } from "./inference/request.ts";
+import { admitInferenceRequest, fallbackRequests } from "./inference/request.ts";
 import { routeInference, type ModelRetry } from "./inference/route-attempts.ts";
 
 import { findReplayResponse, identifyRequest } from "./inference/request-identity.ts";
-
-function modelRequests(primary: InferenceRequest): InferenceRequest[] {
-  const { fallbackModels, snap, key, operation, clientBody, rawRoutingBody } = primary;
-  const result = [primary];
-  if (!fallbackModels?.length) return result;
-  const seen = new Set([primary.model.name]);
-  for (const rawFallback of fallbackModels) {
-    const parsed = parseOpenRouterModelSuffix(rawFallback, snap);
-    const model = snap.models.get(parsed.modelName);
-    if (
-      !model?.enabled ||
-      !model.operations.includes(operation) ||
-      seen.has(model.name) ||
-      (key.models.length > 0 && !key.models.includes(model.name))
-    )
-      continue;
-    seen.add(model.name);
-    const body = copyExact(clientBody, { ...clientBody, model: model.name });
-    result.push({
-      ...primary,
-      model,
-      clientBody: body,
-      routing: resolveInferenceRoutingPolicy(model, operation),
-      outputBound: resolveOutputBound(body, operation, model.max_output_tokens),
-      stickyKey: extractStickyAffinityKey(
-        primary.billingAccount.id,
-        model.name,
-        body,
-        primary.c.req.raw.headers,
-      ),
-      providerPrefs: parseProviderPreferences(rawRoutingBody ?? clientBody, parsed.suffixSort),
-      routedFromFallback: true,
-    });
-  }
-  return result;
-}
 
 function routedResponse(response: Response, modelName: string) {
   const headers = new Headers(response.headers);
@@ -109,7 +64,7 @@ export async function handleInferenceRequest(
       peerAddress,
       handoff,
     );
-    const candidates = modelRequests(request);
+    const candidates = [...fallbackRequests(request)];
     const idempotencyKey = c.req.raw.headers.get("idempotency-key")?.trim();
     const idempotency = idempotencyKey ? await identifyRequest(request, idempotencyKey) : null;
     if (idempotency) {

@@ -50,6 +50,7 @@ export async function invokeInference(
     fields = {},
     requestPolicy = {},
     backupRequestPolicy,
+    backupInputRate,
     pricingModifiers,
     wasmRequestTransform,
     wasmStreamEvent,
@@ -87,6 +88,11 @@ export async function invokeInference(
     outputCapacity = true,
     failSettlement = false,
     recordRequest,
+    repeatBody,
+    repeatHeaders,
+    fallbackUnroutedModel,
+    fallbackModel,
+    fallbackHasPrimary = false,
   }: {
     stream?: boolean;
     fast?: boolean;
@@ -101,10 +107,12 @@ export async function invokeInference(
       | "messages"
       | "images"
       | "image_edits"
-      | "speech";
+      | "speech"
+      | "batches";
     fields?: Record<string, unknown>;
     requestPolicy?: Record<string, unknown>;
     backupRequestPolicy?: Record<string, unknown>;
+    backupInputRate?: string;
     pricingModifiers?: PricingModifierRecord[];
     wasmRequestTransform?: (body: Record<string, unknown>) => Record<string, unknown>;
     wasmConfig?: WasmProviderConfig;
@@ -142,6 +150,11 @@ export async function invokeInference(
     outputCapacity?: boolean;
     failSettlement?: boolean;
     recordRequest?: ProxyDependencies["recordInferenceRequest"];
+    repeatBody?: string;
+    repeatHeaders?: Record<string, string>;
+    fallbackUnroutedModel?: string;
+    fallbackModel?: string;
+    fallbackHasPrimary?: boolean;
   } = {},
 ) {
   const billingAccount = makeBillingAccount(crypto.randomUUID(), 10);
@@ -296,23 +309,55 @@ export async function invokeInference(
     ];
   }
   const routes = [primary];
-  if (backupRequestPolicy) {
+  if (backupRequestPolicy || backupInputRate !== undefined) {
     const backupId = crypto.randomUUID();
     snap.channels.set(backupId, {
       ...snap.channels.get(channelId)!,
       id: backupId,
       name: "backup-channel",
     });
+    const base = snap.prices.get(customerPrice!)!;
+    const priceId = backupInputRate === undefined ? base.id : crypto.randomUUID();
+    if (backupInputRate !== undefined) {
+      snap.prices.set(priceId, {
+        ...base,
+        id: priceId,
+        rates: {
+          ...base.rates,
+          input_tokens: { numerator: backupInputRate, denominator: "1" },
+        },
+      });
+    }
     routes.push({
       ...primary,
       id: crypto.randomUUID(),
       channel_id: backupId,
+      billing_price_id: priceId,
       upstream_model: "backup-model",
       priority: 1,
-      request_policy: backupRequestPolicy,
+      request_policy: backupRequestPolicy ?? {},
     });
   }
-  snap.routesByModel.set(model, routes);
+  snap.routesByModel.set(
+    model,
+    fallbackUnroutedModel ? routes.slice(0, 1) : fallbackModel && !fallbackHasPrimary ? [] : routes,
+  );
+  if (fallbackUnroutedModel) {
+    snap.models.set(fallbackUnroutedModel, {
+      ...snap.models.get(model)!,
+      name: fallbackUnroutedModel,
+    });
+  }
+  if (fallbackModel) {
+    snap.models.set(fallbackModel, { ...snap.models.get(model)!, name: fallbackModel });
+    snap.routesByModel.set(
+      fallbackModel,
+      (fallbackUnroutedModel ? routes.slice(1) : routes).map((route) => ({
+        ...route,
+        model: fallbackModel,
+      })),
+    );
+  }
   const deps = makeFakeDeps(snap, { ...makeConfig(), ...configOverrides });
   if (recordRequest) deps.recordInferenceRequest = recordRequest;
   if (circuitFailures !== undefined)
@@ -370,11 +415,24 @@ export async function invokeInference(
   let dispatches = 0;
   let holds = 0;
   let requestedCustomerAtoms: string | undefined;
+  let priorHold: { key: string; fingerprint: string; requestId: string } | undefined;
   let checkedIdentity: { account: string; fingerprint: string } | undefined;
   let holdExpiresAt: string | undefined;
   const dispatchedBodies: string[] = [];
   deps.ledger = {
-    async acquireHold(input: { customer_atoms: string; expires_at: string }) {
+    async acquireHold(input: {
+      customer_atoms: string;
+      expires_at: string;
+      idempotency_key: string | null;
+      fingerprint: string;
+      request_id: string;
+    }) {
+      if (input.idempotency_key)
+        priorHold = {
+          key: input.idempotency_key,
+          fingerprint: input.fingerprint,
+          requestId: input.request_id,
+        };
       holds++;
       requestedCustomerAtoms = input.customer_atoms;
       holdExpiresAt = input.expires_at;
@@ -390,7 +448,13 @@ export async function invokeInference(
       fingerprint: string,
     ) {
       checkedIdentity = { account, fingerprint };
-      return null;
+      return priorHold?.key === _key
+        ? {
+            matches: priorHold.fingerprint === fingerprint,
+            requestId: priorHold.requestId,
+            state: "SETTLED",
+          }
+        : null;
     },
     async commitTerminal(input: CommitTerminalInput) {
       if (failSettlement) throw new Error("Settlement unavailable");
@@ -528,6 +592,7 @@ export async function invokeInference(
     images: "/v1/images/generations",
     image_edits: "/v1/images/edits",
     speech: "/v1/audio/speech",
+    batches: "/v1/batches",
   }[operation];
   const raw = multipartBody
     ? new Request(`http://gateway.test${path}`, {
@@ -554,14 +619,33 @@ export async function invokeInference(
           }),
       });
   try {
-    const response = await handleInferenceRequest(
-      {
-        req: { raw, query: () => undefined },
-        json: (value, status = 200, headers = {}) => Response.json(value, { status, headers }),
-      },
-      deps,
-      operation,
-    );
+    const invoke = (request: Request) =>
+      handleInferenceRequest(
+        {
+          req: { raw: request, query: () => undefined },
+          json: (value, status = 200, headers = {}) => Response.json(value, { status, headers }),
+        },
+        deps,
+        operation,
+      );
+    const response = await invoke(raw);
+    const repeat =
+      repeatBody === undefined
+        ? undefined
+        : await invoke(
+            new Request(raw.url, {
+              method: raw.method,
+              headers: { ...Object.fromEntries(raw.headers), ...repeatHeaders },
+              body: repeatBody,
+            }),
+          );
+    const repeatResult = repeat
+      ? {
+          status: repeat.status,
+          body: await repeat.json(),
+          requestId: repeat.headers.get("x-request-id"),
+        }
+      : undefined;
     let wire = "";
     if (cancelResponseReader && response.body) {
       const reader = response.body.getReader();
@@ -590,6 +674,7 @@ export async function invokeInference(
     return {
       status: response.status,
       drained,
+      repeatResult,
       upstreamCancelled,
       responseHeaders: response.headers,
       wire,

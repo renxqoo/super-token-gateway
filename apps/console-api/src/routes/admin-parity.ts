@@ -24,11 +24,15 @@ import {
   usageDailyRollups,
   usageHourlyRollups,
   users,
+  type SpendLimitWindow,
 } from "../db/schema.ts";
 import {
+  nonNegativeAtomsSchema,
+  operationEnum,
   parseIsoDatetimeParam,
   parseJsonBody,
   parseLimitOffset,
+  parseOptionalJsonObject,
   parseUuid,
   safeFormatAtoms,
   type ConsoleDeps,
@@ -36,10 +40,10 @@ import {
 } from "./shared.ts";
 
 import {
-  forwardPlayground,
+  forwardPlaygroundRequest,
   playgroundInputSchema,
   playgroundKeySchema,
-} from "./playground-forward.ts";
+} from "../playground-proxy.ts";
 
 const jsonObjectSchema = z.record(z.string(), z.unknown());
 
@@ -47,6 +51,26 @@ const adminUpdateApiKeySchema = z
   .object({
     name: z.string().trim().min(1).max(120).optional(),
     enabled: z.boolean().optional(),
+    rpm: z.number().int().min(1).max(10_000_000).nullable().optional(),
+    tpm: z.number().int().min(1).max(9_007_199_254_740_991).nullable().optional(),
+    tags: z.array(z.string().trim().min(1).max(64)).max(20).optional(),
+    spend_limit_atoms: nonNegativeAtomsSchema.nullable().optional(),
+    spend_limit_window: z.enum(["LIFETIME", "DAILY", "MONTHLY"]).optional(),
+  })
+  .strict();
+
+const channelTestSchema = z
+  .object({
+    mode: z.enum(["live", "dry_run"]).default("live"),
+    upstream_model: z.string().trim().min(1).max(200).optional(),
+    operation: operationEnum.optional(),
+    timeout_ms: z.number().int().min(500).max(20_000).optional(),
+  })
+  .strict();
+
+const circuitResetSchema = z
+  .object({
+    reason: z.string().trim().max(500).optional(),
   })
   .strict();
 
@@ -64,7 +88,12 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
   });
 
   app.get("/pricing-modifiers", async (c) => {
-    return c.json(await deps.gateway.ext.listPricingModifiers());
+    return c.json(
+      await deps.gateway.ext.listPricingModifiers({
+        layer: c.req.query("layer"),
+        enabled: c.req.query("enabled"),
+      }),
+    );
   });
 
   app.put("/pricing-modifiers", async (c) => {
@@ -81,7 +110,12 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
   });
 
   app.get("/fx-rates", async (c) => {
-    return c.json(await deps.gateway.ext.listFxRates());
+    return c.json(
+      await deps.gateway.ext.listFxRates({
+        base_currency: c.req.query("base_currency"),
+        quote_currency: c.req.query("quote_currency"),
+      }),
+    );
   });
 
   app.post("/fx-rates", async (c) => {
@@ -237,8 +271,14 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
   app.get("/enterprise-openings", async (c) => {
     const { limit, offset } = parseLimitOffset(c, 50, 200);
     const items = await deps.db`
-      SELECT p.id, p.name, p.currency, p.email, p.status, p.organization_id,
-             p.billing_account_id, p.created_at, p.completed_at,
+      SELECT p.id, p.name, p.currency, p.purpose, i.email, i.display_name,
+             CASE
+               WHEN p.completed_at IS NOT NULL THEN 'COMPLETED'
+               WHEN i.revoked_at IS NOT NULL THEN 'REVOKED'
+               WHEN i.expires_at <= clock_timestamp() THEN 'EXPIRED'
+               ELSE 'PENDING'
+             END AS status,
+             p.created_at, p.completed_at,
              i.expires_at, i.revoked_at, i.used_at
       FROM public.pending_enterprise_openings p
       LEFT JOIN public.console_user_invitations i ON i.id = p.id
@@ -252,7 +292,11 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
     const { limit, offset } = parseLimitOffset(c, 50, 200);
     const billingAccountId = c.req.query("billing_account_id")?.trim();
     const search = c.req.query("search")?.trim();
-    const conds: DrizzleSQL[] = [isNull(apiKeyRecords.revokedAt)];
+    const includeRevoked = c.req.query("include_revoked") === "true";
+    const conds: DrizzleSQL[] = [];
+    if (!includeRevoked) {
+      conds.push(isNull(apiKeyRecords.revokedAt));
+    }
     if (billingAccountId) {
       conds.push(
         eq(apiKeyRecords.billingAccountId, parseUuid(billingAccountId, "billing_account_id")),
@@ -271,14 +315,19 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
         id: apiKeyRecords.id,
         billing_account_id: apiKeyRecords.billingAccountId,
         billing_account_name: billingAccounts.name,
+        currency: billingAccounts.currency,
         org_id: billingAccounts.orgId,
         name: apiKeyRecords.name,
         key_prefix: apiKeyRecords.keyPrefix,
         role: apiKeyRecords.role,
         models: apiKeyRecords.models,
         operations: apiKeyRecords.operations,
+        rpm: apiKeyRecords.rpm,
+        tpm: apiKeyRecords.tpm,
+        tags: apiKeyRecords.tags,
         enabled: apiKeyRecords.enabled,
         expires_at: apiKeyRecords.expiresAt,
+        revoked_at: apiKeyRecords.revokedAt,
         spend_limit_atoms: apiKeyRecords.spendLimitAtoms,
         spend_limit_window: apiKeyRecords.spendLimitWindow,
         sync_status: apiKeyRecords.syncStatus,
@@ -286,7 +335,7 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
       })
       .from(apiKeyRecords)
       .innerJoin(billingAccounts, eq(billingAccounts.id, apiKeyRecords.billingAccountId))
-      .where(and(...conds))
+      .where(conds.length > 0 ? and(...conds) : undefined)
       .orderBy(desc(apiKeyRecords.createdAt))
       .limit(limit)
       .offset(offset);
@@ -308,6 +357,15 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
       .set({
         ...(body.name !== undefined ? { name: body.name } : {}),
         ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+        ...(body.rpm !== undefined ? { rpm: body.rpm } : {}),
+        ...(body.tpm !== undefined ? { tpm: body.tpm } : {}),
+        ...(body.tags !== undefined ? { tags: body.tags } : {}),
+        ...(body.spend_limit_atoms !== undefined
+          ? { spendLimitAtoms: body.spend_limit_atoms }
+          : {}),
+        ...(body.spend_limit_window !== undefined
+          ? { spendLimitWindow: body.spend_limit_window as SpendLimitWindow }
+          : {}),
         desiredRevision: sql`${apiKeyRecords.desiredRevision} + 1`,
         syncStatus: "PENDING",
         updatedAt: sql`now()`,
@@ -321,12 +379,17 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
       action: "admin.api_key.update",
       targetType: "api_key",
       targetId: keyId,
-      metadata: { enabled: body.enabled, name: body.name },
+      metadata: body,
     });
     return c.json({
       id: synced.id,
       name: synced.name,
       enabled: synced.enabled,
+      rpm: synced.rpm,
+      tpm: synced.tpm,
+      tags: synced.tags,
+      spend_limit_atoms: synced.spendLimitAtoms,
+      spend_limit_window: synced.spendLimitWindow,
       sync_status: synced.syncStatus,
     });
   });
@@ -379,22 +442,24 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
       }
       if (from) conds.push(gte(usageHourlyRollups.bucketHour, from));
       if (to) conds.push(lte(usageHourlyRollups.bucketHour, to));
-      const rows = await deps.orm
-        .select({
-          bucket: usageHourlyRollups.bucketHour,
-          currency: usageHourlyRollups.currency,
-          request_count: sql<string>`sum(${usageHourlyRollups.requestCount})::bigint::text`,
-          customer_atoms: sql<string>`sum(${usageHourlyRollups.customerAtoms})::text`,
-          input_tokens: sql<string>`sum(${usageHourlyRollups.inputTokens})::bigint::text`,
-          output_tokens: sql<string>`sum(${usageHourlyRollups.outputTokens})::bigint::text`,
-          cached_input_tokens: sql<string>`sum(${usageHourlyRollups.cachedInputTokens})::bigint::text`,
-          reasoning_tokens: sql<string>`sum(${usageHourlyRollups.reasoningTokens})::bigint::text`,
-        })
-        .from(usageHourlyRollups)
-        .where(conds.length > 0 ? and(...conds) : undefined)
-        .groupBy(usageHourlyRollups.bucketHour, usageHourlyRollups.currency)
-        .orderBy(asc(usageHourlyRollups.bucketHour))
-        .limit(744);
+      const rows = (
+        await deps.orm
+          .select({
+            bucket: usageHourlyRollups.bucketHour,
+            currency: usageHourlyRollups.currency,
+            request_count: sql<string>`sum(${usageHourlyRollups.requestCount})::bigint::text`,
+            customer_atoms: sql<string>`sum(${usageHourlyRollups.customerAtoms})::text`,
+            input_tokens: sql<string>`sum(${usageHourlyRollups.inputTokens})::bigint::text`,
+            output_tokens: sql<string>`sum(${usageHourlyRollups.outputTokens})::bigint::text`,
+            cached_input_tokens: sql<string>`sum(${usageHourlyRollups.cachedInputTokens})::bigint::text`,
+            reasoning_tokens: sql<string>`sum(${usageHourlyRollups.reasoningTokens})::bigint::text`,
+          })
+          .from(usageHourlyRollups)
+          .where(conds.length > 0 ? and(...conds) : undefined)
+          .groupBy(usageHourlyRollups.bucketHour, usageHourlyRollups.currency)
+          .orderBy(desc(usageHourlyRollups.bucketHour))
+          .limit(744)
+      ).reverse();
       return c.json({
         granularity,
         items: rows.map((r) => ({
@@ -455,6 +520,17 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
 
   app.post("/channels/:id/test", async (c) => {
     const channelId = parseUuid(c.req.param("id"), "id");
+    const rawBody = await parseOptionalJsonObject(c);
+    const parsed = channelTestSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      const first = parsed.error.issues[0];
+      throw new GatewayError(
+        400,
+        "validation_error",
+        first ? `${first.path.join(".") || "body"}: ${first.message}` : "Validation failed",
+      );
+    }
+    const opts = parsed.data;
     const [ch] = await deps.orm.select().from(channels).where(eq(channels.id, channelId)).limit(1);
     if (!ch) throw new GatewayError(404, "not_found", "Channel not found");
     const adapterCfg =
@@ -464,46 +540,96 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
       Object.keys(ch.adapterConfig).length > 0
         ? ch.adapterConfig
         : undefined;
-    const [health, preview] = await Promise.all([
+    const probeModel = opts.upstream_model ?? "health-check-probe";
+    const [health, preview, probe] = await Promise.all([
       deps.gateway.getChannelHealth().catch(() => ({ channels: [] })),
       deps.gateway
         .previewProvider({
           provider: ch.kind,
           ...(ch.providerPluginId ? { provider_plugin_id: ch.providerPluginId } : {}),
           base_url: ch.baseUrl,
-          operation: "chat",
-          upstream_model: "health-check-probe",
-          stream: false,
-          client_body: {
-            model: "health-check-probe",
-            messages: [{ role: "user", content: "ping" }],
-            max_tokens: 16,
-          },
+          operation: opts.operation ?? "chat",
+          upstream_model: probeModel,
+          probe_sample: true,
           ...(adapterCfg ? { channel_adapter_config: adapterCfg } : {}),
         })
         .catch((err) => ({
           error: err instanceof Error ? err.message : String(err),
         })),
+      opts.mode === "dry_run"
+        ? Promise.resolve(null)
+        : deps.gateway.ext
+            .probeChannel(ch.id, {
+              ...(opts.upstream_model ? { upstream_model: opts.upstream_model } : {}),
+              ...(opts.operation ? { operation: opts.operation } : {}),
+              ...(opts.timeout_ms ? { timeout_ms: opts.timeout_ms } : {}),
+            })
+            .catch((err) => ({
+              ok: false,
+              reachable: false,
+              error: err instanceof Error ? err.message : String(err),
+            })),
     ]);
     const healthItem =
       (health.channels as Array<Record<string, unknown>>).find(
         (item) => item.channel_id === ch.id,
       ) ?? null;
     const previewOk = !("error" in preview);
+    const probeOk = probe === null ? true : Boolean(probe.ok);
     return c.json({
       channel_id: ch.id,
       channel_name: ch.name,
       enabled: ch.enabled,
       sync_status: ch.syncStatus,
-      ok: previewOk && (!healthItem || healthItem.state !== "OPEN"),
+      mode: opts.mode,
+      ok: previewOk && probeOk && (!healthItem || healthItem.state !== "OPEN"),
       health: healthItem,
+      probe,
       preview,
     });
   });
 
+  app.post("/channels/:id/circuit/reset", async (c) => {
+    const actor = c.get("user");
+    const channelId = parseUuid(c.req.param("id"), "id");
+    const rawBody = await parseOptionalJsonObject(c);
+    const parsed = circuitResetSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      const first = parsed.error.issues[0];
+      throw new GatewayError(
+        400,
+        "validation_error",
+        first ? `${first.path.join(".") || "body"}: ${first.message}` : "Validation failed",
+      );
+    }
+    const [ch] = await deps.orm
+      .select({ id: channels.id })
+      .from(channels)
+      .where(eq(channels.id, channelId))
+      .limit(1);
+    if (!ch) throw new GatewayError(404, "not_found", "Channel not found");
+    const res = await deps.gateway.ext.resetChannelCircuit(channelId, parsed.data);
+    await recordAuditLog(deps.orm, {
+      actor,
+      action: "admin.channel.circuit_reset",
+      targetType: "channel",
+      targetId: channelId,
+      metadata: parsed.data,
+    });
+    return c.json(res);
+  });
+
   app.post("/playground/completions", async (c) => {
     const input = await parseJsonBody(c, adminPlaygroundSchema);
-    return forwardPlayground(deps.config.gatewayPublicUrl, input, input.api_key, c.req.raw.signal);
+    return forwardPlaygroundRequest({
+      gatewayPublicUrl: deps.config.gatewayPublicUrl,
+      protocol: input.protocol,
+      model: input.model,
+      apiKey: input.api_key,
+      body: input.body,
+      stream: input.stream,
+      signal: c.req.raw.signal,
+    });
   });
 
   return app;

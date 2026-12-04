@@ -1,35 +1,17 @@
 import { createEnterpriseGatewayClient } from "./enterprise-gateway-client.ts";
 import { createGatewayExtensionsClient } from "./gateway-extensions-client.ts";
 import { GatewayError } from "@gateway/contracts";
-import type { AdaptiveRoutingSetting, Pricing } from "@gateway/kernel";
 import type { GatewayRoleTokens } from "./config.ts";
-
-type GatewayInternalRole = "catalog" | "security" | "finance" | "auditor" | "ops" | "events";
-
-type GatewayClientOptions = {
-  baseUrl: string;
-  tokens: GatewayRoleTokens;
-  fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
-  timeoutMs?: number;
-};
-
-type GatewayUpstreamAccountView = {
-  id: string;
-  name: string;
-  state: "ACTIVE" | "DISABLED" | "RECONCILE_REQUIRED";
-  revision: string;
-  source_revision: number;
-};
-
-type GatewayPriceVersionView = {
-  id: string;
-  side: "CUSTOMER" | "SUPPLIER";
-  currency: string;
-  basis: "PROVIDER_USAGE" | "REQUEST_COMPLETION" | "INPUT_CHARACTERS";
-  rates: Pricing["rates"];
-  ceilings: Record<string, string>;
-  source_digest: string;
-};
+import type {
+  GatewayClientOptions,
+  GatewayCreatePriceInput,
+  GatewayInternalRole,
+  GatewayPriceVersionView,
+  GatewayUpsertApiKeyInput,
+  GatewayUpsertBillingAccountInput,
+  GatewayUpsertModelInput,
+  GatewayUpstreamAccountView,
+} from "./gateway-client-types.ts";
 
 export class GatewayClient {
   readonly enterprise = createEnterpriseGatewayClient(this);
@@ -64,6 +46,7 @@ export class GatewayClient {
     path: string,
     body?: unknown,
     signal?: AbortSignal,
+    timeoutMs?: number,
   ): Promise<{ status: number; ok: boolean; text: string }> {
     const url = `${this.baseUrl}${path}`;
     const headers: Record<string, string> = {
@@ -74,7 +57,7 @@ export class GatewayClient {
       headers["content-type"] = "application/json";
     }
     try {
-      const timeout = AbortSignal.timeout(this.timeoutMs);
+      const timeout = AbortSignal.timeout(timeoutMs ?? this.timeoutMs);
       const resp = await this.fetchImpl(url, {
         method,
         headers,
@@ -98,8 +81,9 @@ export class GatewayClient {
     path: string,
     body?: unknown,
     signal?: AbortSignal,
+    timeoutMs?: number,
   ): Promise<T> {
-    const { status, ok, text } = await this.sendRaw(role, method, path, body, signal);
+    const { status, ok, text } = await this.sendRaw(role, method, path, body, signal, timeoutMs);
     let parsed: unknown = null;
     if (text) {
       try {
@@ -153,17 +137,15 @@ export class GatewayClient {
     return this.request<{ channels: unknown[] }>("ops", "GET", "/internal/v1/health/channels");
   }
 
-  upsertBillingAccount(input: {
-    id: string;
-    external_ref?: string | null;
-    name: string;
-    currency: string;
-    rpm: number;
-    tpm: number;
-    concurrency: number;
-    enabled: boolean;
-    source_revision?: number;
-  }) {
+  getCatalogModelEndpoints(modelName: string) {
+    return this.request<{ endpoints: unknown[] }>(
+      "auditor",
+      "GET",
+      `/internal/v1/models/${encodeURIComponent(modelName)}/endpoints`,
+    );
+  }
+
+  upsertBillingAccount(input: GatewayUpsertBillingAccountInput) {
     return this.request<{ id: string; config_epoch: number; source_revision: number }>(
       "catalog",
       "PUT",
@@ -172,23 +154,7 @@ export class GatewayClient {
     );
   }
 
-  upsertApiKey(input: {
-    id: string;
-    billing_account_id: string;
-    rotated_from_key_id?: string;
-    enterprise_member_id?: string;
-    raw_key?: string;
-    name: string;
-    role: "ADMIN" | "BILLING" | "INVOKER" | "VIEWER";
-    allowed_cidrs: string[];
-    models: string[];
-    operations: string[];
-    enabled: boolean;
-    expires_at: string | null;
-    spend_limit_atoms: string | null;
-    spend_limit_window: "LIFETIME" | "DAILY" | "MONTHLY";
-    source_revision?: number;
-  }) {
+  upsertApiKey(input: GatewayUpsertApiKeyInput) {
     return this.request<{
       id: string;
       billing_account_id: string;
@@ -317,16 +283,7 @@ export class GatewayClient {
     }>("catalog", "PUT", "/internal/v1/channels", input);
   }
 
-  upsertModel(input: {
-    name: string;
-    operations: string[];
-    routing_strategy: "WEIGHTED" | "ROUND_ROBIN" | "LEAST_LATENCY";
-    adaptive_routing?: AdaptiveRoutingSetting;
-    max_output_tokens: number;
-    enabled: boolean;
-    source_revision?: number;
-    expected_source_revision?: number;
-  }) {
+  upsertModel(input: GatewayUpsertModelInput) {
     return this.request<{ name: string; config_epoch: number; source_revision: number }>(
       "catalog",
       "PUT",
@@ -345,14 +302,7 @@ export class GatewayClient {
     );
   }
 
-  createPrice(input: {
-    id?: string;
-    side: "CUSTOMER" | "SUPPLIER";
-    currency: string;
-    basis: "PROVIDER_USAGE" | "REQUEST_COMPLETION" | "INPUT_CHARACTERS";
-    rates: Pricing["rates"];
-    ceilings: Record<string, string>;
-  }) {
+  createPrice(input: GatewayCreatePriceInput) {
     return this.request<{ id: string; config_epoch: number; replayed?: boolean }>(
       "finance",
       "POST",
@@ -455,7 +405,7 @@ export class GatewayClient {
       policy?: "GIFT_FIRST" | "CASH_FIRST" | "EARLIEST_EXPIRY";
     },
   ) {
-    return this.request<Record<string, unknown>>(
+    return this.request<Record<string, unknown> & { credit_policy_version: string }>(
       "finance",
       "POST",
       `/internal/v1/wallets/${billingAccountId}/credit-policy`,

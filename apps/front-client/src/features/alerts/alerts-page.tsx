@@ -31,6 +31,7 @@ const ruleSchema = z.object({
   kind: z.enum(['LOW_BALANCE', 'DAILY_SPEND']),
   threshold_decimal: amount('阈值金额', { allowZero: true }),
   webhook_url: z.string().trim().max(1000),
+  clear_webhook: z.boolean(),
   enabled: z.boolean(),
 })
 
@@ -54,6 +55,7 @@ function AlertRuleDialog({
           ? atomsToDecimal(existing.thresholdAtoms)
           : '10',
         webhook_url: '',
+        clear_webhook: false,
         enabled: existing?.enabled ?? true,
       }}
       submitText='保存规则'
@@ -67,7 +69,11 @@ function AlertRuleDialog({
           return billingApi.updateAlert(accountId, existing.id, {
             threshold_atoms,
             enabled: values.enabled,
-            ...(values.webhook_url ? { webhook_url: values.webhook_url } : {}),
+            ...(values.clear_webhook
+              ? { webhook_url: null }
+              : values.webhook_url
+                ? { webhook_url: values.webhook_url }
+                : {}),
           })
         }
         return billingApi.createAlert(accountId, {
@@ -104,6 +110,15 @@ function AlertRuleDialog({
               placeholder='https://hooks.example.com/alerts'
             />
           </div>
+          {existing && existing.webhookConfigured && (
+            <div className='full'>
+              <SwitchField
+                control={control}
+                name='clear_webhook'
+                label='清除已配置的 Webhook（改为仅记录告警事件）'
+              />
+            </div>
+          )}
           <div className='full'>
             <SwitchField control={control} name='enabled' label='启用规则' />
           </div>
@@ -116,6 +131,12 @@ function AlertRuleDialog({
 export function AlertsPage() {
   const workspace = useWorkspace()
   const accountId = workspace.billingAccountId
+  const orgRole = workspace.org?.role ?? 'VIEWER'
+  const isEnterprise = Boolean(workspace.billingAccount?.enterpriseManaged)
+  const canReadAlerts = !isEnterprise || ['OWNER', 'FINANCE'].includes(orgRole)
+  const canManageAlerts = isEnterprise
+    ? ['OWNER', 'FINANCE'].includes(orgRole)
+    : ['OWNER', 'ADMIN', 'FINANCE'].includes(orgRole)
   const queryClient = useQueryClient()
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<AlertRule | null>(null)
@@ -124,7 +145,7 @@ export function AlertsPage() {
   const query = useQuery({
     queryKey: ['client-alerts', accountId],
     queryFn: () => billingApi.listAlerts(accountId!),
-    enabled: Boolean(accountId),
+    enabled: Boolean(accountId && canReadAlerts),
   })
 
   const testMutation = useMutation({
@@ -173,22 +194,23 @@ export function AlertsPage() {
     },
     {
       id: 'actions',
-      cell: ({ row: { original } }) => (
-        <RowActions
-          actions={[
-            {
-              label: '发送测试告警',
-              onSelect: () => testMutation.mutate(original.id),
-            },
-            { label: '编辑', onSelect: () => setEditing(original) },
-            {
-              label: '删除',
-              destructive: true,
-              onSelect: () => setDeleting(original),
-            },
-          ]}
-        />
-      ),
+      cell: ({ row: { original } }) =>
+        canManageAlerts ? (
+          <RowActions
+            actions={[
+              {
+                label: '发送测试告警',
+                onSelect: () => testMutation.mutate(original.id),
+              },
+              { label: '编辑', onSelect: () => setEditing(original) },
+              {
+                label: '删除',
+                destructive: true,
+                onSelect: () => setDeleting(original),
+              },
+            ]}
+          />
+        ) : null,
     },
   ]
 
@@ -221,33 +243,43 @@ export function AlertsPage() {
       title='告警与 Webhook'
       description='为当前计费账户配置余额阈值和日消费超额告警，实时推送到你的监控 Webhook。'
       actions={
-        <Button disabled={!accountId} onClick={() => setCreating(true)}>
-          <Plus /> 新建告警规则
-        </Button>
+        canManageAlerts ? (
+          <Button disabled={!accountId} onClick={() => setCreating(true)}>
+            <Plus /> 新建告警规则
+          </Button>
+        ) : undefined
       }
     >
-      <QueryContent query={query}>
-        {({ rules, recent_deliveries }) => (
-          <div className='space-y-6'>
-            <SectionCard title='告警规则'>
-              <DataGrid
-                rows={rules}
-                columns={ruleCols}
-                getRowId={(r) => r.id}
-                emptyText='暂无告警规则'
-              />
-            </SectionCard>
-            <SectionCard title='近期投递记录'>
-              <DataGrid
-                rows={recent_deliveries}
-                columns={deliveryCols}
-                getRowId={(d) => d.id}
-                emptyText='暂无投递记录'
-              />
-            </SectionCard>
-          </div>
-        )}
-      </QueryContent>
+      {!canReadAlerts ? (
+        <SectionCard title='权限说明'>
+          <p className='text-sm text-muted-foreground'>
+            企业工作空间仅允许 OWNER 或 FINANCE 角色查看和配置财务告警规则。
+          </p>
+        </SectionCard>
+      ) : (
+        <QueryContent query={query}>
+          {({ rules, recent_deliveries }) => (
+            <div className='space-y-6'>
+              <SectionCard title='告警规则'>
+                <DataGrid
+                  rows={rules}
+                  columns={ruleCols}
+                  getRowId={(r) => r.id}
+                  emptyText='暂无告警规则'
+                />
+              </SectionCard>
+              <SectionCard title='近期投递记录'>
+                <DataGrid
+                  rows={recent_deliveries}
+                  columns={deliveryCols}
+                  getRowId={(d) => d.id}
+                  emptyText='暂无投递记录'
+                />
+              </SectionCard>
+            </div>
+          )}
+        </QueryContent>
+      )}
 
       {creating && accountId && (
         <AlertRuleDialog

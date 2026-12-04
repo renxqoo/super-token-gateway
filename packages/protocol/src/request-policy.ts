@@ -75,6 +75,7 @@ export const COMPAT_DROP_TOP_LEVEL: Record<Protocol, ReadonlySet<string>> = {
   chat: new Set([
     "metadata",
     "user",
+    "session_id",
     "seed",
     "service_tier",
     "frequency_penalty",
@@ -83,15 +84,25 @@ export const COMPAT_DROP_TOP_LEVEL: Record<Protocol, ReadonlySet<string>> = {
     "verbosity",
     "prompt_cache_retention",
     "safety_identifier",
+    "top_k",
+    "min_p",
+    "repetition_penalty",
+    "modalities",
+    "audio",
+    "web_search_options",
     "models",
     "route",
     "provider",
     "transforms",
     "usage",
+    "cache",
+    "tags",
+    "plugins",
   ]),
   responses: new Set([
     "metadata",
     "user",
+    "session_id",
     "service_tier",
     "truncation",
     "include",
@@ -104,8 +115,26 @@ export const COMPAT_DROP_TOP_LEVEL: Record<Protocol, ReadonlySet<string>> = {
     "route",
     "provider",
     "transforms",
+    "usage",
+    "cache",
+    "tags",
+    "plugins",
   ]),
-  messages: new Set(["metadata", "service_tier", "cache_control", "inference_geo"]),
+  messages: new Set([
+    "metadata",
+    "service_tier",
+    "cache_control",
+    "inference_geo",
+    "session_id",
+    "models",
+    "route",
+    "provider",
+    "transforms",
+    "usage",
+    "cache",
+    "tags",
+    "plugins",
+  ]),
   gemini: new Set([
     "seed",
     "safetySettings",
@@ -113,6 +142,15 @@ export const COMPAT_DROP_TOP_LEVEL: Record<Protocol, ReadonlySet<string>> = {
     "serviceTier",
     "service_tier",
     "labels",
+    "session_id",
+    "models",
+    "route",
+    "provider",
+    "transforms",
+    "usage",
+    "cache",
+    "tags",
+    "plugins",
   ]),
 };
 
@@ -138,6 +176,7 @@ export type EncodeRequestOptions = {
   droppedFields?: string[];
   defaultMaxTokens?: number;
   reasoningProfile?: ReasoningProfile;
+  reasoningField?: string;
 };
 
 export type ToolResultBlock =

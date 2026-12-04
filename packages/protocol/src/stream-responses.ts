@@ -51,7 +51,7 @@ export function responsesStreamError(
   return undefined;
 }
 
-type ResponsesToolFrame = {
+export type ResponsesToolFrame = {
   kind: "start" | "delta" | "snapshot" | "close";
   arguments: string;
   id?: string;
@@ -88,11 +88,17 @@ export class ResponsesToolArguments {
     return false;
   }
 
+  close(index: number): void {
+    const previous = this.byIndex.get(index);
+    this.byIndex.set(index, null);
+    this.retainedCharacters -= previous?.text.length ?? 0;
+  }
+
   observe(index: number, frame: ResponsesToolFrame, converting: boolean) {
     if (!Number.isSafeInteger(index) || index < 0)
       throw new GatewayError(502, "invalid_upstream", "Invalid Responses tool output index");
     const current = this.byIndex.get(index);
-    if (current === null) return { addition: "", full: "", startsTool: false };
+    if (current === null) return { addition: "", full: "", startsTool: false, alreadyClosed: true };
     const previous = current?.text ?? "";
     let addition = frame.arguments;
     if (addition && frame.kind !== "delta") {
@@ -111,8 +117,7 @@ export class ResponsesToolArguments {
     if (converting && startsTool && !frame.name)
       throw new GatewayError(502, "conversion_loss", "Responses tool call is missing its name");
     if (frame.kind === "close") {
-      this.byIndex.set(index, null);
-      this.retainedCharacters -= previous.length;
+      this.close(index);
     } else if (addition || frame.kind === "start") {
       this.byIndex.set(index, {
         text: full,
@@ -126,6 +131,6 @@ export class ResponsesToolArguments {
         "conversion_limit",
         "Responses tool argument observations exceed limit",
       );
-    return { addition, full, startsTool };
+    return { addition, full, startsTool, alreadyClosed: false };
   }
 }

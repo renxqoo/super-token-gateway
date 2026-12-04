@@ -9,7 +9,7 @@ import type { InferenceTelemetry } from "./telemetry.ts";
 export type RequestIdentity = {
   key: string;
   fingerprint: string;
-  legacyFingerprint?: () => Promise<string>;
+  matchesLegacyFingerprint?: (fingerprint: string) => Promise<boolean>;
 };
 
 export async function identifyRequest(
@@ -18,14 +18,22 @@ export async function identifyRequest(
 ): Promise<RequestIdentity> {
   const memberId = request.key.enterprise_member_id;
   const scoped = memberId ? `\u001fenterprise:${memberId}:${await sha256(key)}` : key;
-  const rawBody = request.rawRoutingBody;
+  const rawBody = request.identityBody;
   if (!rawBody) return { key: scoped, fingerprint: `v1:${await fingerprintInference(request)}` };
-  const rawModel = typeof rawBody.model === "string" ? rawBody.model.trim() : "";
+  const rawModel = request.identityModel ?? null;
   return {
     key: scoped,
     fingerprint: `v2:${await fingerprintInference(request, rawBody, rawModel)}`,
-    legacyFingerprint: () =>
-      fingerprintInference(request).then((fingerprint) => `v1:${fingerprint}`),
+    async matchesLegacyFingerprint(fingerprint) {
+      if (fingerprint.startsWith("v1:")) {
+        return fingerprint === `v1:${await fingerprintInference(request)}`;
+      }
+      const oldModel = typeof rawBody.model === "string" ? rawBody.model.trim() : "";
+      return (
+        oldModel !== rawModel &&
+        fingerprint === `v2:${await fingerprintInference(request, rawBody, oldModel)}`
+      );
+    },
   };
 }
 
@@ -45,9 +53,9 @@ export async function findReplayResponse(
   if (
     !prior.matches &&
     !(
-      prior.fingerprint?.startsWith("v1:") &&
-      identity.legacyFingerprint &&
-      prior.fingerprint === (await identity.legacyFingerprint())
+      prior.fingerprint &&
+      identity.matchesLegacyFingerprint &&
+      (await identity.matchesLegacyFingerprint(prior.fingerprint))
     )
   ) {
     throw new GatewayError(
@@ -82,7 +90,7 @@ export function replayResponse(
 async function fingerprintInference(
   request: InferenceRequest,
   clientBody = request.clientBody,
-  modelName = request.model.name,
+  modelName: string | null = request.model.name,
 ): Promise<string> {
   const { multipartEntries, operation, billingAccount } = request;
   const body = multipartEntries

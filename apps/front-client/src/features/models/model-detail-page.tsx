@@ -45,6 +45,10 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
         billing_account_id: workspace.billingAccountId ?? undefined,
       }),
   })
+  const endpointsQuery = useQuery({
+    queryKey: ['client-model-endpoints', modelName],
+    queryFn: () => marketplaceApi.getModelEndpoints(modelName),
+  })
 
   const canPlayground = query.data?.operations.some((operation) =>
     ['chat', 'responses', 'messages', 'gemini'].includes(operation)
@@ -74,15 +78,9 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
           const baseUrl =
             metaQuery.data?.gateway_public_url ?? 'http://127.0.0.1:8080'
           const sdkTabs = generateSdkTabs(baseUrl, model.name, model.operations)
-          if (
-            model.operations.includes('videos') &&
-            model.sdk_snippets.video_curl
-          ) {
-            sdkTabs.push({
-              id: 'videos',
-              label: 'Videos',
-              code: model.sdk_snippets.video_curl,
-            })
+          const videoTab = sdkTabs.find((tab) => tab.id === 'videos')
+          if (videoTab && model.sdk_snippets.video_curl) {
+            videoTab.code = model.sdk_snippets.video_curl
           }
           const effectiveRates = model.pricing?.effective_rates ?? {}
           const currency = model.pricing?.currency ?? 'USD'
@@ -143,7 +141,7 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
                 <SectionCard
                   title='生效价格矩阵'
                   description={
-                    model.pricing?.has_override
+                    model.pricing?.override_applied
                       ? '已应用当前计费账户专属定价。'
                       : '当前展示平台标准公开价格。'
                   }
@@ -227,6 +225,73 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
                   </div>
                 </SectionCard>
               </div>
+
+              <SectionCard
+                title='上游端点与实时健康'
+                description='展示当前模型可用的上游供应商端点、实时熔断状态、延迟与吞吐及零数据留存（ZDR）标识。'
+              >
+                <QueryContent query={endpointsQuery}>
+                  {({ endpoints }) =>
+                    endpoints.length === 0 ? (
+                      <p className='text-sm text-muted-foreground'>
+                        暂无在线上游端点。
+                      </p>
+                    ) : (
+                      <div className='grid gap-3 md:grid-cols-2'>
+                        {endpoints.map((ep) => (
+                          <div
+                            key={ep.id}
+                            className='space-y-2 rounded-md border p-3 text-xs'
+                          >
+                            <div className='flex items-center justify-between gap-2'>
+                              <div className='font-medium'>
+                                {ep.channel_name}{' '}
+                                <span className='font-mono text-muted-foreground'>
+                                  ({ep.provider})
+                                </span>
+                              </div>
+                              <Badge
+                                variant={
+                                  ep.status === 'CLOSED'
+                                    ? 'secondary'
+                                    : 'destructive'
+                                }
+                              >
+                                {ep.status === 'CLOSED' ? '健康' : ep.status}
+                              </Badge>
+                            </div>
+                            <div className='font-mono text-muted-foreground'>
+                              上游模型：{ep.upstream_model} · 优先级{' '}
+                              {ep.priority} · 权重 {ep.weight}
+                            </div>
+                            <div className='flex flex-wrap gap-1.5'>
+                              {ep.ewma_latency_ms !== null && (
+                                <Badge variant='outline'>
+                                  延迟 {Math.round(ep.ewma_latency_ms)} ms
+                                </Badge>
+                              )}
+                              {ep.ewma_tokens_per_sec !== null && (
+                                <Badge variant='outline'>
+                                  吞吐 {ep.ewma_tokens_per_sec.toFixed(1)} tok/s
+                                </Badge>
+                              )}
+                              {ep.zdr && <Badge variant='secondary'>ZDR</Badge>}
+                              {ep.quantization && (
+                                <Badge variant='outline'>
+                                  {ep.quantization}
+                                </Badge>
+                              )}
+                              {ep.data_collection === 'deny' && (
+                                <Badge variant='secondary'>不收集数据</Badge>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )
+                  }
+                </QueryContent>
+              </SectionCard>
 
               <SectionCard title='SDK 快速接入代码'>
                 <SdkExamples tabs={sdkTabs} />

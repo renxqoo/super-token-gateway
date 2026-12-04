@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { catalogApi } from '@/api'
 import { type PricingTemplate } from '@/api/catalog'
+import { type JsonObject } from '@/api/shared'
 import {
   ceilingRowsSchema,
   missingCeilings,
@@ -18,8 +19,25 @@ import {
   RatesField,
   SelectField,
   TextField,
+  TextareaField,
 } from '@/components/form'
 import { pricingBasisOptions, pricingSideOptions } from './pricing-options'
+
+const optionalPricingSpec = z.string().transform((raw, ctx) => {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      ctx.addIssue({ code: 'custom', message: '高级计价规范必须是 JSON 对象' })
+      return z.NEVER
+    }
+    return parsed as JsonObject
+  } catch {
+    ctx.addIssue({ code: 'custom', message: '高级计价规范必须是合法 JSON' })
+    return z.NEVER
+  }
+})
 
 const schema = z.object({
   name: requiredText('模板名称', 120),
@@ -28,6 +46,7 @@ const schema = z.object({
   basis: z.enum(['PROVIDER_USAGE', 'REQUEST_COMPLETION', 'INPUT_CHARACTERS']),
   rates: rateRowsSchema,
   ceilings: ceilingRowsSchema,
+  pricing_spec: optionalPricingSpec,
 })
 
 function MissingCeilings({ dimensions }: { dimensions: string[] }) {
@@ -63,17 +82,33 @@ export function TemplateDialog({ template, onClose }: TemplateDialogProps) {
         basis: template?.basis ?? 'PROVIDER_USAGE',
         rates: ratesToRows(template?.rates),
         ceilings: quantitiesToRows(template?.ceilings),
+        pricing_spec: template?.pricingSpec
+          ? JSON.stringify(template.pricingSpec, null, 2)
+          : '',
       }}
       successText='价格模板已保存'
       refresh={['pricing-templates']}
-      onSubmit={({ side, currency, rates, ceilings, ...values }) => {
+      onSubmit={({
+        side,
+        currency,
+        rates,
+        ceilings,
+        pricing_spec,
+        ...values
+      }) => {
         const body = {
           ...values,
           rates: rowsToRates(rates),
           ceilings: rowsToQuantities(ceilings),
+          ...(pricing_spec !== null ? { pricing_spec } : {}),
         }
         return template
-          ? catalogApi.updatePricingTemplate(template.id, body)
+          ? catalogApi.updatePricingTemplate(template.id, {
+              ...body,
+              ...(template.pricingSpec && pricing_spec === null
+                ? { pricing_spec: null }
+                : {}),
+            })
           : catalogApi.createPricingTemplate({ ...body, side, currency })
       }}
       onClose={onClose}
@@ -109,6 +144,16 @@ export function TemplateDialog({ template, onClose }: TemplateDialogProps) {
               name='ceilings'
               label='预扣用量上限'
               description='预扣费用时，各计量项使用的最大用量。output_tokens 的上限不能小于请求的最大输出 Token；请求没有指定时，按模型的最大输出 Token 计算。'
+            />
+          </div>
+          <div className='full'>
+            <TextareaField
+              control={control}
+              name='pricing_spec'
+              label='高级计价规范 pricing_spec（JSON，选填）'
+              description='支持阶梯长上下文（cliff/progressive）、媒体属性矩阵（matrix）、量化步长（quantizer）与独立推理费率；留空使用标准计费项。'
+              rows={4}
+              code
             />
           </div>
           <MissingCeilings

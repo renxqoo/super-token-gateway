@@ -101,3 +101,9 @@ export function assertKeyNetworkAndOperation(
     throw new GatewayError(403, "operation_not_allowed", "API key cannot invoke this operation");
   }
 }
+
+export const peerOf = (c: { env?: unknown }): string | (() => string | undefined) | undefined => {
+  const env = c.env as
+    { peerAddress?: string; getPeerAddress?: () => string | undefined } | undefined;
+  return env?.peerAddress ?? env?.getPeerAddress;
+};

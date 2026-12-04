@@ -5,7 +5,7 @@ import { type ColumnDef } from '@tanstack/react-table'
 import { parityApi } from '@/api'
 import { Plus } from 'lucide-react'
 import { type JsonObject } from '@/api/shared'
-import { formatDateTime } from '@/lib/datetime'
+import { formatDateTime, isoToLocalInput } from '@/lib/datetime'
 import { rowsToQuantities, usageRowsSchema } from '@/lib/pricing'
 import {
   currencySchema,
@@ -55,6 +55,7 @@ type ModifierRow = {
   enabled: boolean
   effective_from: string | null
   effective_to: string | null
+  time_windows: JsonObject[] | null
   match: JsonObject
   multiplier_numerator: string | null
   multiplier_denominator: string | null
@@ -76,6 +77,9 @@ function asModifier(raw: JsonObject): ModifierRow {
       typeof raw.effective_from === 'string' ? raw.effective_from : null,
     effective_to:
       typeof raw.effective_to === 'string' ? raw.effective_to : null,
+    time_windows: Array.isArray(raw.time_windows)
+      ? (raw.time_windows as JsonObject[])
+      : null,
     match:
       raw.match && typeof raw.match === 'object' && !Array.isArray(raw.match)
         ? (raw.match as JsonObject)
@@ -97,6 +101,22 @@ function asModifier(raw: JsonObject): ModifierRow {
 
 const positiveInt = /^[1-9][0-9]{0,37}$/
 
+const optionalTimeWindows = z.string().transform((raw, ctx) => {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (!Array.isArray(parsed)) {
+      ctx.addIssue({ code: 'custom', message: '时段窗口必须是 JSON 数组' })
+      return z.NEVER
+    }
+    return parsed as JsonObject[]
+  } catch {
+    ctx.addIssue({ code: 'custom', message: '时段窗口必须是合法 JSON 数组' })
+    return z.NEVER
+  }
+})
+
 const modifierSchema = z
   .object({
     layer: z.enum(['PRODUCT', 'COMMERCIAL']),
@@ -106,6 +126,7 @@ const modifierSchema = z
     enabled: z.boolean(),
     effective_from: optionalDateTime,
     effective_to: optionalDateTime,
+    time_windows: optionalTimeWindows,
     match: jsonObjectText,
     multiplier_numerator: z.string().trim(),
     multiplier_denominator: z.string().trim(),
@@ -165,11 +186,22 @@ function ModifierDialog({
   modifier?: ModifierRow
   onClose: () => void
 }) {
-  const prices = usePricingTemplates('CUSTOMER')
+  const customerPrices = usePricingTemplates('CUSTOMER')
+  const supplierPrices = usePricingTemplates('SUPPLIER')
+  const allPriceOptions = [
+    ...customerPrices.priceOptions.map((o) => ({
+      ...o,
+      label: `[客户] ${o.label}`,
+    })),
+    ...supplierPrices.priceOptions.map((o) => ({
+      ...o,
+      label: `[上游] ${o.label}`,
+    })),
+  ]
   return (
     <FormDialog
       title={modifier ? '编辑调价规则' : '新建调价规则'}
-      description='支持按产品层（PRODUCT）或商务层（COMMERCIAL）配置倍率折扣或指定价目表。'
+      description='支持按产品层（PRODUCT）或商务层（COMMERCIAL）配置倍率折扣、分时高峰加价或指定价目表。'
       wide
       schema={modifierSchema}
       defaultValues={{
@@ -178,8 +210,15 @@ function ModifierDialog({
         stacking: modifier?.stacking ?? 'MULTIPLY',
         priority: modifier?.priority ?? 0,
         enabled: modifier?.enabled ?? true,
-        effective_from: '',
-        effective_to: '',
+        effective_from: modifier?.effective_from
+          ? isoToLocalInput(modifier.effective_from)
+          : '',
+        effective_to: modifier?.effective_to
+          ? isoToLocalInput(modifier.effective_to)
+          : '',
+        time_windows: modifier?.time_windows
+          ? JSON.stringify(modifier.time_windows, null, 2)
+          : '',
         match: JSON.stringify(modifier?.match ?? { side: 'CUSTOMER' }, null, 2),
         multiplier_numerator: modifier?.multiplier_numerator ?? '9',
         multiplier_denominator: modifier?.multiplier_denominator ?? '10',
@@ -197,10 +236,9 @@ function ModifierDialog({
           priority: values.priority,
           enabled: values.enabled,
           match: values.match,
-          ...(values.effective_from
-            ? { effective_from: values.effective_from }
-            : {}),
-          ...(values.effective_to ? { effective_to: values.effective_to } : {}),
+          effective_from: values.effective_from ?? null,
+          effective_to: values.effective_to ?? null,
+          time_windows: values.time_windows,
           ...(values.kind === 'MULTIPLIER'
             ? {
                 multiplier_numerator: values.multiplier_numerator,
@@ -266,8 +304,8 @@ function ModifierDialog({
                 control={control}
                 name='rate_card_price_version_id'
                 label='价格版本 ID'
-                options={prices.priceOptions}
-                loading={prices.loading}
+                options={allPriceOptions}
+                loading={customerPrices.loading || supplierPrices.loading}
               />
             </div>
           )}
@@ -291,8 +329,18 @@ function ModifierDialog({
               control={control}
               name='match'
               label='匹配条件（JSON）'
-              description='支持 side、model、operation、execution_mode、service_tier、region、billing_account_id、channel_id、attrs。'
-              rows={6}
+              description='支持 side、model、operation、execution_mode、service_tier、region、billing_account_id、customer_group_id、channel_id、attrs。'
+              rows={5}
+              code
+            />
+          </div>
+          <div className='full'>
+            <TextareaField
+              control={control}
+              name='time_windows'
+              label='分时窗口（JSON 数组，选填）'
+              description='例如 [{"timezone":"Asia/Shanghai","days_of_week":[1,2,3,4,5],"start_minute":540,"end_minute":720}]，留空表示全天生效。'
+              rows={3}
               code
             />
           </div>
@@ -465,9 +513,15 @@ function PricingSimulator() {
 export function PricingModifiersPage() {
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<ModifierRow | null>(null)
+  const [layerFilter, setLayerFilter] = useState<string>('')
+  const [enabledFilter, setEnabledFilter] = useState<string>('')
+  const queryParams = {
+    layer: layerFilter || undefined,
+    enabled: enabledFilter || undefined,
+  }
   const query = useQuery({
-    queryKey: ['pricing-modifiers'],
-    queryFn: parityApi.listPricingModifiers,
+    queryKey: ['pricing-modifiers', queryParams],
+    queryFn: () => parityApi.listPricingModifiers(queryParams),
   })
 
   const columns: ColumnDef<ModifierRow>[] = [
@@ -529,7 +583,37 @@ export function PricingModifiersPage() {
           <TabsTrigger value='modifiers'>调价规则</TabsTrigger>
           <TabsTrigger value='simulator'>价格试算器</TabsTrigger>
         </TabsList>
-        <TabsContent value='modifiers'>
+        <TabsContent value='modifiers' className='space-y-3'>
+          <div className='flex flex-wrap gap-2'>
+            {[
+              { value: '', label: '全部层级' },
+              { value: 'PRODUCT', label: '产品层' },
+              { value: 'COMMERCIAL', label: '商务层' },
+            ].map((opt) => (
+              <Button
+                key={opt.value || 'all-layer'}
+                size='sm'
+                variant={layerFilter === opt.value ? 'secondary' : 'outline'}
+                onClick={() => setLayerFilter(opt.value)}
+              >
+                {opt.label}
+              </Button>
+            ))}
+            {[
+              { value: '', label: '全部状态' },
+              { value: 'true', label: '仅启用' },
+              { value: 'false', label: '仅停用' },
+            ].map((opt) => (
+              <Button
+                key={opt.value || 'all-status'}
+                size='sm'
+                variant={enabledFilter === opt.value ? 'secondary' : 'outline'}
+                onClick={() => setEnabledFilter(opt.value)}
+              >
+                {opt.label}
+              </Button>
+            ))}
+          </div>
           <QueryContent query={query}>
             {({ items }) => (
               <DataGrid

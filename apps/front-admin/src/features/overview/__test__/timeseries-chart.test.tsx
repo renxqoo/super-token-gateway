@@ -57,6 +57,7 @@ function renderChart() {
 
 it('symptom: the unfiltered revenue trend combines USD and CNY in one amount', async () => {
   const screen = await renderChart()
+  await userEvent.click(screen.getByRole('button', { name: '按天' }))
   await userEvent.click(screen.getByRole('button', { name: '账单金额' }))
   await expect
     .element(screen.getByRole('img', { name: /账单金额.*USD/ }), {
@@ -72,11 +73,41 @@ it('symptom: the unfiltered revenue trend combines USD and CNY in one amount', a
 
 it('symptom: total Token usage adds reasoning already included in output', async () => {
   const screen = await renderChart()
+  await userEvent.click(screen.getByRole('button', { name: '按天' }))
   await userEvent.click(screen.getByRole('button', { name: 'Token 用量' }))
   await expect
-    .element(screen.getByText('30', { exact: true }), { timeout: 2500 })
-    .toBeVisible()
+    .element(screen.getByText(/区间合计/), { timeout: 2500 })
+    .toHaveTextContent(/^区间合计（Token 用量）：30$/)
   await expect
     .element(screen.getByRole('img', { name: 'Token 用量趋势图' }))
     .toBeVisible()
 })
+
+it.each([
+  [3, 8],
+  [12, 5],
+])(
+  'symptom: repeated local hour doubles the request total for counts %i and %i',
+  async (first, second) => {
+    adminServer.on('GET /analytics/timeseries', () => ({
+      body: {
+        granularity: 'hour',
+        items: [first, second].map((request_count, index) => ({
+          bucket: index === 0 ? '2026-11-01T05:00:00Z' : '2026-11-01T06:00:00Z',
+          request_count,
+          currency: 'USD',
+          customer_atoms: '0',
+          customer_decimal: '0',
+          input_tokens: 0,
+          output_tokens: 0,
+          cached_input_tokens: 0,
+          reasoning_tokens: 0,
+        })),
+      },
+    }))
+    const screen = await renderChart()
+    await expect
+      .element(screen.getByText(/区间合计/))
+      .toHaveTextContent(new RegExp(`^区间合计（请求数）：${first + second}$`))
+  }
+)

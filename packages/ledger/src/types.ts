@@ -12,26 +12,13 @@ import type {
   TimeWindow,
   Usage,
 } from "@gateway/kernel";
-import type { SpendLimitWindow, AdapterOverrides, ProviderPluginConfig } from "./provider-types.ts";
-export type {
-  WireDialect,
-  StreamFraming,
-  AuthSchemeConfig,
-  BodyTransformRule,
-  ResponseTransformRule,
-  ErrorMatchRule,
-  ProviderErrorDiagnostics,
-  UsageAliasTarget,
-  UsageAliasRule,
-  EndpointTemplate,
-  SpendLimitWindow,
-  AsyncTaskProviderConfig,
-  MediaStreamTerminalRule,
-  DeclarativeProviderConfig,
-  WasmProviderConfig,
-  ProviderPluginConfig,
+import type {
   AdapterOverrides,
+  BillingAccountRoutingPreferences,
+  ProviderPluginConfig,
+  SpendLimitWindow,
 } from "./provider-types.ts";
+export type * from "./provider-types.ts";
 
 export type RoutingStrategy = "WEIGHTED" | "ROUND_ROBIN" | "LEAST_LATENCY";
 
@@ -57,6 +44,7 @@ export type BillingAccountRecord = {
   id: string;
   external_ref: string | null;
   customer_group_id?: string | null;
+  routing_preferences?: BillingAccountRoutingPreferences;
   name: string;
   currency: string;
   rpm: number;
@@ -76,6 +64,9 @@ export type ApiKeyRecord = {
   allowed_cidrs: string[];
   models: string[];
   operations: string[];
+  rpm?: number | null;
+  tpm?: number | null;
+  tags?: string[];
   enabled: boolean;
   expires_at: string | null;
   spend_limit_atoms: string | null;

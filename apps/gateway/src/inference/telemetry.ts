@@ -66,6 +66,10 @@ export class InferenceTelemetry {
   private logTokenizer: AccessLogRecord["tokenizer"];
   private logUsageSource: "estimated" | "observed_partial" | undefined;
   private logTtftMs: number | null = null;
+  private logResponseId: string | null = null;
+  private logAppReferer: string | null = null;
+  private logAppTitle: string | null = null;
+  private logTags: string[] = [];
   requestTrace: ReturnType<typeof createRequestTrace> | undefined;
   private traceProtocol: Protocol | null = null;
   private traceChannel: string | undefined;
@@ -116,6 +120,20 @@ export class InferenceTelemetry {
 
   setModel(model: string): void {
     this.logModel = model;
+  }
+
+  setResponseId(id: string | null): void {
+    this.logResponseId = id;
+  }
+
+  setAttribution(meta: {
+    appReferer?: string | undefined;
+    appTitle?: string | undefined;
+    tags?: readonly string[] | undefined;
+  }): void {
+    if (meta.appReferer !== undefined) this.logAppReferer = meta.appReferer.slice(0, 512);
+    if (meta.appTitle !== undefined) this.logAppTitle = meta.appTitle.slice(0, 200);
+    if (meta.tags !== undefined) this.logTags = [...meta.tags];
   }
 
   setChannel(channel: string): void {
@@ -499,6 +517,10 @@ export class InferenceTelemetry {
           error_code: logErrorCode(attempt.providerError?.code ?? attempt.error ?? null),
           error_message: attempt.providerError?.summary ?? null,
         })),
+        response_id: this.logResponseId,
+        app_referer: this.logAppReferer,
+        app_title: this.logAppTitle,
+        tags: this.logTags,
       });
     }
     this.finishRoutingAttempt();

@@ -37,6 +37,7 @@ const adminUpdateBillingAccountSchema = z
     rpm: z.number().int().min(1).max(10_000_000).optional(),
     tpm: z.number().int().min(1).max(9_007_199_254_740_991).optional(),
     concurrency: z.number().int().min(1).max(1_000_000).optional(),
+    customer_group_id: z.string().trim().min(1).max(120).nullable().optional(),
     developer_key_spend_limit_atoms: nonNegativeAtomsSchema.nullable().optional(),
     developer_max_active_keys: z.number().int().min(1).max(1000).nullable().optional(),
     enabled: z.boolean().optional(),
@@ -369,7 +370,8 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
       body.rpm !== undefined ||
       body.tpm !== undefined ||
       body.concurrency !== undefined ||
-      body.enabled !== undefined;
+      body.enabled !== undefined ||
+      body.customer_group_id !== undefined;
     const [updated] = await deps.orm
       .update(billingAccounts)
       .set({
@@ -377,6 +379,9 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
         ...(body.rpm !== undefined ? { rpm: body.rpm } : {}),
         ...(body.tpm !== undefined ? { tpm: body.tpm } : {}),
         ...(body.concurrency !== undefined ? { concurrency: body.concurrency } : {}),
+        ...(body.customer_group_id !== undefined
+          ? { customerGroupId: body.customer_group_id }
+          : {}),
         ...(body.developer_key_spend_limit_atoms !== undefined
           ? { developerKeySpendLimitAtoms: body.developer_key_spend_limit_atoms }
           : {}),

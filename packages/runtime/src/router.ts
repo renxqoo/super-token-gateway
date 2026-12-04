@@ -7,6 +7,7 @@ type ChannelHealthSnapshot = {
   state: CircuitState;
   consecutive_failures: number;
   ewma_latency_ms: number;
+  ewma_tokens_per_sec: number;
   open_until_ms: number;
   cooldown_until_ms: number;
   probe_in_flight: boolean;
@@ -72,6 +73,7 @@ type InternalChannelState = {
   window: boolean[];
   windowCursor: number;
   ewmaLatencyMs: number;
+  ewmaTokensPerSec: number;
   openUntilMs: number;
   cooldownUntilMs: number;
   probe: symbol | undefined;
@@ -123,6 +125,7 @@ export class SmartRouter {
         window: [],
         windowCursor: 0,
         ewmaLatencyMs: 100,
+        ewmaTokensPerSec: 0,
         openUntilMs: 0,
         cooldownUntilMs: 0,
         probe: undefined,
@@ -490,6 +493,54 @@ export class SmartRouter {
     return ordered;
   }
 
+  recordThroughput(channelId: string, outputTokens: number, durationMs: number): void {
+    if (!Number.isFinite(outputTokens) || outputTokens <= 0) return;
+    if (!Number.isFinite(durationMs) || durationMs <= 0) return;
+    const st = this.getOrCreate(channelId);
+    const tps = outputTokens / (durationMs / 1000);
+    st.ewmaTokensPerSec = st.ewmaTokensPerSec <= 0 ? tps : st.ewmaTokensPerSec * 0.7 + tps * 0.3;
+  }
+
+  resetChannel(channelId: string): ChannelHealthSnapshot {
+    const st = this.getOrCreate(channelId);
+    const prevCircuitId = st.circuitId;
+    st.state = "CLOSED";
+    st.consecutiveFailures = 0;
+    st.window = [];
+    st.windowCursor = 0;
+    st.openUntilMs = 0;
+    st.cooldownUntilMs = 0;
+    st.dialFailures = 0;
+    st.dialUntilMs = 0;
+    st.probe = undefined;
+    st.probeStartedAtMs = 0;
+    st.backoffLevel = 0;
+    st.generation++;
+    if (prevCircuitId) {
+      (st.closedCircuits ??= new Set()).add(prevCircuitId);
+      st.circuitId = null;
+    }
+    this.onStateChange?.({
+      channel_id: channelId,
+      state: "CLOSED",
+      circuit_id: prevCircuitId,
+      issued_at_ms: Date.now(),
+      open_duration_ms: 0,
+      cooldown_duration_ms: 0,
+    });
+    return {
+      channel_id: channelId,
+      state: st.state,
+      consecutive_failures: st.consecutiveFailures,
+      ewma_latency_ms: st.ewmaLatencyMs,
+      ewma_tokens_per_sec: st.ewmaTokensPerSec,
+      open_until_ms: st.openUntilMs,
+      cooldown_until_ms: st.cooldownUntilMs,
+      probe_in_flight: false,
+      backoff_level: st.backoffLevel,
+    };
+  }
+
   snapshot(): ChannelHealthSnapshot[] {
     const out: ChannelHealthSnapshot[] = [];
     for (const [id, st] of this.channels) {
@@ -498,6 +549,7 @@ export class SmartRouter {
         state: st.state,
         consecutive_failures: st.consecutiveFailures,
         ewma_latency_ms: st.ewmaLatencyMs,
+        ewma_tokens_per_sec: st.ewmaTokensPerSec,
         open_until_ms: st.openUntilMs,
         cooldown_until_ms: st.cooldownUntilMs,
         probe_in_flight: this.probeIsCurrent(st, st.probe),

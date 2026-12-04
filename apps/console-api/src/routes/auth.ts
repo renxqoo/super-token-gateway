@@ -540,14 +540,29 @@ export function createClientAuthRoutes(deps: ConsoleDeps) {
   app.post("/user-invitations/preview", async (c) => {
     const body = await parseJsonBody(c, activationPreviewSchema);
     const [invitation] = await deps.db`
-      SELECT i.kind, p.name AS enterprise_name FROM public.console_user_invitations i
+      SELECT i.kind, i.email, i.display_name, i.expires_at,
+             p.id AS opening_id, p.name AS enterprise_name, p.currency AS enterprise_currency
+      FROM public.console_user_invitations i
       LEFT JOIN public.pending_enterprise_openings p ON p.id = i.id
       WHERE i.token_hash = ${sha256Hex(body.invitation_token)} AND i.used_at IS NULL
         AND i.revoked_at IS NULL AND i.expires_at > statement_timestamp()
     `;
     if (!invitation)
       throw new GatewayError(404, "not_found", "Activation invitation is unavailable");
-    return c.json(invitation);
+    return c.json({
+      kind: invitation.kind,
+      email: invitation.email,
+      display_name: invitation.display_name,
+      expires_at: invitation.expires_at,
+      enterprise_name: invitation.enterprise_name ?? null,
+      enterprise_opening: invitation.opening_id
+        ? {
+            id: invitation.opening_id,
+            name: invitation.enterprise_name,
+            billing_currency: invitation.enterprise_currency,
+          }
+        : null,
+    });
   });
 
   app.get("/me", auth, async (c) => {

@@ -24,7 +24,8 @@ it('symptom: enabling Gemini streaming sends a non-streaming request', async () 
           { content: { parts: [{ text: 'Gemini streamed reply' }] } },
         ],
       }
-      if (body.body.stream !== true) return Response.json(chunk)
+      if (body.stream !== true || body.body.stream !== undefined)
+        return Response.json(chunk)
       return new Response(`data: ${JSON.stringify(chunk)}\n\n`, {
         headers: { 'content-type': 'text/event-stream' },
       })

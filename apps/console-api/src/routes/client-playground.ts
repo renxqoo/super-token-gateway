@@ -4,10 +4,10 @@ import { GatewayError, optionalObject } from "@gateway/contracts";
 import { requireBillingAccountAccess } from "../auth.ts";
 import { billingAccountPreferences } from "../db/schema.ts";
 import {
-  forwardPlayground,
+  forwardPlaygroundRequest,
   playgroundInputSchema,
   playgroundKeySchema,
-} from "./playground-forward.ts";
+} from "../playground-proxy.ts";
 import { clientApiKeyCreatorRoles, issuePlaygroundKey } from "./api-keys.ts";
 import {
   parseJsonBody,
@@ -90,12 +90,15 @@ export function createClientPlaygroundRoutes(deps: ConsoleDeps) {
         .limit(1);
       const payloadBody = applyAccountRoutingPreferences(input.body, preferences);
       const apiKey = input.api_key ?? (await issuePlaygroundKey(deps, user, billingAccountId));
-      return forwardPlayground(
-        deps.config.gatewayPublicUrl,
-        { ...input, body: payloadBody },
+      return forwardPlaygroundRequest({
+        gatewayPublicUrl: deps.config.gatewayPublicUrl,
+        protocol: input.protocol,
+        model: input.model,
         apiKey,
-        c.req.raw.signal,
-      );
+        body: payloadBody,
+        stream: input.stream,
+        signal: c.req.raw.signal,
+      });
     },
   );
   return app;

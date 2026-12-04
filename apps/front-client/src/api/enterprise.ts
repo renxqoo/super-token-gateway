@@ -20,8 +20,9 @@ export type EnterpriseApplication = {
 export type MemberAllocation = {
   id: string
   member_id: string
-  currency: string
-  granted_atoms: string
+  currency?: string
+  amount_atoms?: string
+  granted_atoms?: string
   available_atoms: string
   reserved_atoms: string
   spent_atoms: string
@@ -29,6 +30,7 @@ export type MemberAllocation = {
   expired_atoms: string
   expires_at: string | null
   created_at: string
+  status?: string
   state?: string
 }
 
@@ -60,7 +62,7 @@ export const enterpriseApi = {
     billingAccountId: string,
     query?: Partial<PageQuery> & { member_id?: string }
   ) =>
-    http.get<OffsetPage<MemberAllocation>>(
+    http.get<OffsetPage<MemberAllocation> & { currency?: string }>(
       `/billing-accounts/${segment(billingAccountId)}/member-allocations`,
       query
     ),

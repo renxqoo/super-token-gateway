@@ -2,13 +2,14 @@ import { GatewayError, providerObject as object, optionalObject, text } from "@g
 import { encodeSSE, hasChatToolDelta, type SSEEvent } from "./sse.ts";
 import { signedGeminiCallId } from "./gemini-call-id.ts";
 import { citationBytes, readChatCitations, type UrlCitation } from "./response-citations.ts";
-import { ResponsesChatContent } from "./stream-responses-content.ts";
+import { ResponsesStreamContent } from "./stream-responses-content.ts";
 import { StreamUsage } from "./stream-usage.ts";
 import { OrderedStreamOutput } from "./stream-ordered-output.ts";
 import {
   readResponsesToolFrame,
   responsesStreamError,
   ResponsesToolArguments,
+  type ResponsesToolFrame,
 } from "./stream-responses.ts";
 import { parseProviderJson, stringifyExact } from "./json.ts";
 import { consumeMessagesStreamEvent, encodeSameProtocolEvent } from "./stream-passthrough.ts";
@@ -74,7 +75,7 @@ export class StreamTranslator {
   private reasoningBlocks: Map<number, string> | undefined;
   private refusalBlocks: Map<number, string> | undefined;
   private responseCitations: UrlCitation[] | undefined;
-  private responsesChatContent: ResponsesChatContent | undefined;
+  private responsesContent: ResponsesStreamContent | undefined;
   private openBlocks: Set<number> | undefined;
   private accumulatedBytes = 0;
   holdTerminal = false;
@@ -85,9 +86,7 @@ export class StreamTranslator {
   private orderedOutput: OrderedStreamOutput | undefined;
   private responsesToolArguments: ResponsesToolArguments | undefined;
   private geminiCompleted: Set<number> | undefined;
-  private geminiCalls: Map<string, { index: number; args: string; name: string }> | undefined;
-  private responsesSummarySeen: Set<number> | undefined;
-  private responsesRawReasoningSeen: Set<number> | undefined;
+  private geminiCalls: Map<string, { args: string; name: string; signature?: string }> | undefined;
   private streamIdentity: Parameters<typeof encodeChatStreamChunk>[0] | undefined;
   private get identity() {
     return (this.streamIdentity ??= {
@@ -344,30 +343,83 @@ export class StreamTranslator {
       }
     } else if (this.source === "responses") {
       const index = Number(body.output_index ?? 0);
-      const chatContent = !sameProtocol
-        ? (this.responsesChatContent ??= new ResponsesChatContent(
+      const content = !sameProtocol
+        ? (this.responsesContent ??= new ResponsesStreamContent(
             this.maxAggregate,
             this.target === "chat",
+            this.options.thinkingDisplay,
           ))
         : undefined;
+      const observeContent = (delta: StreamDelta) => {
+        hasSourceText = true;
+        observePlaintext(
+          this.observedOutput,
+          delta.text,
+          delta.type === "refusal" ? "refusal" : "text",
+          delta.index,
+        );
+        pushDelta(delta);
+      };
+      const observeTool = (
+        outputIndex: number,
+        frame: ResponsesToolFrame,
+        terminalSnapshot = false,
+      ) => {
+        const argumentsByIndex = (this.responsesToolArguments ??= new ResponsesToolArguments(
+          this.maxAggregate,
+        ));
+        const targetIndex = this.targetIndices?.get(`tool:${outputIndex}`);
+        const tool = targetIndex === undefined ? undefined : this.tools?.get(targetIndex);
+        const { addition, full, startsTool, alreadyClosed } = argumentsByIndex.observe(
+          outputIndex,
+          frame,
+          !sameProtocol,
+        );
+        if (
+          tool &&
+          frame.kind === "close" &&
+          ((frame.id && frame.id !== tool.id) ||
+            (frame.name && frame.name !== tool.name) ||
+            (alreadyClosed && frame.arguments !== tool.args) ||
+            (terminalSnapshot && !frame.arguments.startsWith(tool.args)))
+        )
+          throw new GatewayError(502, "conversion_loss", "Responses tool changed after streaming");
+        if (startsTool)
+          observePlaintext(this.observedOutput, frame.name ?? "", "tool_name", outputIndex);
+        observePlaintext(this.observedOutput, addition, "tool_arguments", outputIndex);
+        if (startsTool || (tool && addition)) {
+          pushDelta({
+            type: "tool",
+            index: outputIndex,
+            text: tool ? addition : full,
+            ...(!tool && frame.id !== undefined ? { id: frame.id } : {}),
+            ...(!tool && frame.name !== undefined ? { name: frame.name } : {}),
+          });
+        }
+      };
+      const observeItem = (outputIndex: number, item: Record<string, unknown>) => {
+        if (!content) return;
+        if (item.type === "message") content.message(item, outputIndex, observeContent);
+        else if (item.type === "reasoning") {
+          const snapshot = content.reasoningSnapshot(outputIndex, item);
+          if (snapshot) {
+            addsThought = true;
+            observePlaintext(this.observedOutput, snapshot.suffix, snapshot.kind, outputIndex);
+            pushDelta({ type: "reasoning", index: outputIndex, text: snapshot.suffix });
+          }
+        } else {
+          this.observedOutput.capture?.invalidate();
+          throw new GatewayError(502, "conversion_loss", "Unsupported Responses output item");
+        }
+      };
       if (rawType === "response.output_text.delta") {
         const deltaStr = observeResponsesTextDelta(this.observedOutput, body, "text", index);
         hasSourceText = deltaStr.length > 0;
-        chatContent?.observeText(index, Number(body.content_index ?? 0), deltaStr);
+        content?.observeText(index, Number(body.content_index ?? 0), deltaStr);
         pushDelta({ type: "text", index, text: deltaStr });
       }
-      if (chatContent) {
-        chatContent.consume(rawType, body, index, responsesTerminal, (delta) => {
-          hasSourceText = true;
-          observePlaintext(
-            this.observedOutput,
-            delta.text,
-            delta.type === "refusal" ? "refusal" : "text",
-            delta.index,
-          );
-          pushDelta(delta);
-        });
-      } else if (
+      if (content) content.consume(rawType, body, index, observeContent);
+      else if (
         rawType === "response.refusal.delta" &&
         typeof body.delta === "string" &&
         body.delta.length > 0
@@ -379,52 +431,46 @@ export class StreamTranslator {
         rawType === "response.reasoning_summary_text.delta" ||
         rawType === "response.reasoning_text.delta"
       ) {
-        const summary = rawType === "response.reasoning_summary_text.delta";
-        const kind = summary ? "reasoning_summary" : "reasoning";
+        const kind =
+          rawType === "response.reasoning_summary_text.delta" ? "reasoning_summary" : "reasoning";
         const deltaStr = observeResponsesTextDelta(this.observedOutput, body, kind, index);
         addsThought = deltaStr.length > 0;
-        if (summary) {
-          if (deltaStr.length > 0) (this.responsesSummarySeen ??= new Set()).add(index);
-          if (!this.responsesRawReasoningSeen?.has(index))
-            pushDelta({ type: "reasoning", index, text: deltaStr });
-        } else if (
-          this.options.thinkingDisplay !== "summarized" &&
-          !this.responsesSummarySeen?.has(index)
-        ) {
-          if (deltaStr.length > 0) (this.responsesRawReasoningSeen ??= new Set()).add(index);
+        if (content?.observeReasoning(index, kind, deltaStr))
           pushDelta({ type: "reasoning", index, text: deltaStr });
-        }
       }
       const toolFrame = readResponsesToolFrame(rawType, body);
-      if (toolFrame) {
-        const argumentsByIndex = (this.responsesToolArguments ??= new ResponsesToolArguments(
-          this.maxAggregate,
-        ));
-        const { addition, full, startsTool } = argumentsByIndex.observe(
-          index,
-          toolFrame,
-          !sameProtocol,
-        );
-        if (startsTool)
-          observePlaintext(this.observedOutput, toolFrame.name ?? "", "tool_name", index);
-        const hasTool = this.targetIndices?.has(`tool:${index}`);
-        observePlaintext(this.observedOutput, addition, "tool_arguments", index);
-        if (startsTool || (hasTool && addition)) {
-          pushDelta({
-            type: "tool",
-            index,
-            text: hasTool ? addition : full,
-            ...(!hasTool && toolFrame.id !== undefined ? { id: toolFrame.id } : {}),
-            ...(!hasTool && toolFrame.name !== undefined ? { name: toolFrame.name } : {}),
-          });
+      if (toolFrame) observeTool(index, toolFrame);
+      else if (
+        rawType === "response.output_item.done" &&
+        body.item === undefined &&
+        this.targetIndices?.has(`tool:${index}`)
+      ) {
+        this.responsesToolArguments?.close(index);
+      } else if (
+        rawType === "response.output_item.added" ||
+        (rawType === "response.output_item.done" && body.item !== undefined)
+      ) {
+        if (content) observeItem(index, object(body.item));
+        else if (rawType === "response.output_item.added") {
+          const item = optionalObject(body.item);
+          if (item.type !== "message" && item.type !== "reasoning")
+            this.observedOutput.capture?.invalidate();
         }
-      } else if (rawType === "response.output_item.added") {
-        const item = optionalObject(body.item);
-        if (item.type !== "message" && item.type !== "reasoning") {
-          this.observedOutput.capture?.invalidate();
-          if (!sameProtocol)
-            throw new GatewayError(502, "conversion_loss", "Unsupported response output item");
-        }
+      }
+      if (responsesTerminal && content) {
+        const { output: items } = optionalObject(body.response);
+        if (items !== undefined && !Array.isArray(items))
+          throw new GatewayError(502, "invalid_upstream", "Invalid Responses output array");
+        items?.forEach((raw, outputIndex) => {
+          const item = object(raw);
+          const frame = readResponsesToolFrame("response.output_item.done", { item });
+          if (!frame) observeItem(outputIndex, item);
+          else {
+            if (!frame.name || typeof item.arguments !== "string")
+              throw new GatewayError(502, "invalid_upstream", "Invalid Responses function call");
+            observeTool(outputIndex, frame, true);
+          }
+        });
       }
       if (
         responsesTerminal &&
@@ -490,12 +536,18 @@ export class StreamTranslator {
               const calls = (this.geminiCalls ??= new Map());
               const nativeId = text(call.id);
               const callName = text(call.name);
+              const signature = text(part.thoughtSignature ?? part.thought_signature);
+              const candidateIndex = Number(candidate.index ?? 0);
               const identity = nativeId
-                ? `${Number(candidate.index ?? 0)}:${nativeId}`
-                : `${Number(candidate.index ?? 0)}:anon:${index}:${callName}:${args}`;
+                ? JSON.stringify([candidateIndex, nativeId])
+                : JSON.stringify([candidateIndex, index, callName, args, signature]);
               const prior = calls.get(identity);
               if (prior) {
-                if (prior.args !== args || prior.name !== callName)
+                if (
+                  prior.args !== args ||
+                  prior.name !== callName ||
+                  (!sameProtocol && signature && prior.signature !== signature)
+                )
                   throw new GatewayError(
                     502,
                     "conversion_loss",
@@ -505,19 +557,14 @@ export class StreamTranslator {
               }
               const id = nativeId || newCallId();
               const callIndex = calls.size + 1;
-              calls.set(identity, { index: callIndex, args, name: callName });
+              calls.set(identity, { args, name: callName, ...(signature ? { signature } : {}) });
               observePlaintext(this.observedOutput, callName, "tool_name", callIndex);
               observePlaintext(this.observedOutput, args, "tool_arguments", callIndex);
               pushDelta({
                 type: "tool",
                 index: callIndex,
                 text: args,
-                id: sameProtocol
-                  ? id
-                  : (signedGeminiCallId(
-                      nativeId,
-                      part.thoughtSignature ?? part.thought_signature,
-                    ) ?? id),
+                id: sameProtocol ? id : (signedGeminiCallId(nativeId, signature) ?? id),
                 name: callName,
               });
             } else if (isGeminiThoughtMetadata(part)) {
@@ -727,8 +774,7 @@ export class StreamTranslator {
       this.deferredResponseToolCount = 0;
     }
     if (this.orderedOutput) chunks.push(...this.orderedOutput.finish(this.tools));
-    const annotations =
-      this.target === "chat" ? this.responsesChatContent?.chatCitations() : undefined;
+    const annotations = this.target === "chat" ? this.responsesContent?.chatCitations() : undefined;
     if (annotations?.length) chunks.push(encodeChatStreamChunk(this.identity, { annotations }));
     chunks.push(
       ...encodeStreamComplete({

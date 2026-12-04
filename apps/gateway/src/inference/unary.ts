@@ -4,9 +4,10 @@ import {
   mapResponsesCitationTitles,
 } from "../citation-moderation.ts";
 import { isConversationalOperation } from "@gateway/plugin-engine";
-import { GatewayError, object } from "@gateway/contracts";
-import type { Usage } from "@gateway/kernel";
+import { GatewayError, object, optionalObject } from "@gateway/contracts";
+import { formatAtomsToDecimal, type Usage } from "@gateway/kernel";
 import {
+  adaptMinimaxSpeechResponse,
   applyResponseTransforms,
   countImageArtifacts,
   evaluateErrorRules,
@@ -51,7 +52,18 @@ export async function handleUnaryResponse(
   context: AttemptResponse,
 ): Promise<Response | RetryAttempt> {
   const {
-    request: { c, deps, snap, operation, requestId, trace, billingAccount, model },
+    request: {
+      c,
+      deps,
+      snap,
+      operation,
+      requestId,
+      trace,
+      billingAccount,
+      model,
+      clientBody,
+      includeUsageCost,
+    },
     resources,
     telemetry,
     accounting,
@@ -345,14 +357,24 @@ export async function handleUnaryResponse(
       }
     }
 
+    const speechAudio =
+      operation === "speech" && prepared.mergedOverrides.media_dialect === "minimax"
+        ? adaptMinimaxSpeechResponse(clientBody, clientJson)
+        : null;
+    const imageEntries =
+      operation === "images" || operation === "image_edits"
+        ? Array.isArray(clientJson.data)
+          ? clientJson.data
+          : Array.isArray(optionalObject(clientJson.data).image_urls)
+            ? (optionalObject(clientJson.data).image_urls as unknown[])
+            : undefined
+        : undefined;
     const usage = buildUsageForOperation(
       operation,
       candBilling.price,
       cand.costPrice,
       rawUsage,
-      (operation === "images" || operation === "image_edits") && Array.isArray(clientJson.data)
-        ? countImageArtifacts(clientJson.data)
-        : undefined,
+      imageEntries ? countImageArtifacts(imageEntries) : undefined,
       authorizedImages,
       candBilling.customerSnapshot,
       candBilling.supplierSnapshot,
@@ -501,6 +523,35 @@ export async function handleUnaryResponse(
       responseModified = true;
     }
 
+    const costDecimal =
+      typeof commitRes?.customer_atoms === "string"
+        ? formatAtomsToDecimal(commitRes.customer_atoms)
+        : undefined;
+    if (costDecimal !== undefined) {
+      headers["x-gateway-cost-decimal"] = costDecimal;
+      headers["x-gateway-cost-currency"] = billingAccount.currency;
+    }
+    if (includeUsageCost && !block && costDecimal !== undefined) {
+      const existingUsage = optionalObject(clientJson.usage);
+      clientJson = copyExact(clientJson, {
+        ...clientJson,
+        usage: {
+          ...existingUsage,
+          cost: Number(costDecimal),
+          cost_decimal: costDecimal,
+          currency: billingAccount.currency,
+        },
+      });
+      responseModified = true;
+    }
+
+    const responseId = typeof clientJson.id === "string" && clientJson.id ? clientJson.id : null;
+    telemetry.setResponseId(responseId);
+    const outTokens = Number(usage.output_tokens ?? 0);
+    if (outTokens > 0 && latencyMs > 0) {
+      deps.router.recordThroughput(cand.channel.id, outTokens, latencyMs);
+    }
+
     pluginSignal.throwIfAborted();
     observeAttemptSuccess(latencyMs);
     completeProbe();
@@ -524,6 +575,10 @@ export async function handleUnaryResponse(
       );
     }
     telemetry.emitAccessLog(200, null);
+    if (speechAudio) {
+      headers["content-type"] = speechAudio.contentType;
+      return new Response(speechAudio.bytes as BodyInit, { status: 200, headers });
+    }
     if (respBytes[0] === 0xef && respBytes[1] === 0xbb && respBytes[2] === 0xbf) {
       respBytes = respBytes.subarray(3);
     }

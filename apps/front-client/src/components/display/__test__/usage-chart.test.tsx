@@ -24,9 +24,56 @@ it('symptom: the usage trend counts reasoning twice in total Tokens', async () =
   )
   await userEvent.click(screen.getByRole('button', { name: 'Token 用量' }))
   await expect
-    .element(screen.getByText('15', { exact: true }), { timeout: 2500 })
-    .toBeVisible()
+    .element(screen.getByText(/区间合计/), { timeout: 2500 })
+    .toHaveTextContent(/^区间合计（Token 用量）：15$/)
   await expect
     .element(screen.getByRole('img', { name: 'Token 用量趋势图' }))
     .toBeVisible()
+})
+it.each([
+  [3, 8],
+  [12, 5],
+])(
+  'symptom: repeated local hour doubles the request total for counts %i and %i',
+  async (first, second) => {
+    const items = [first, second].map((request_count, index) => ({
+      bucket: index === 0 ? '2026-11-01T05:00:00Z' : '2026-11-01T06:00:00Z',
+      request_count,
+      customer_atoms: '0',
+      customer_decimal: '0',
+      input_tokens: 0,
+      output_tokens: 0,
+      cached_input_tokens: 0,
+      reasoning_tokens: 0,
+    }))
+    const screen = await render(
+      <UsageChart items={items} currency='USD' granularity='hour' />
+    )
+    await userEvent.click(screen.getByRole('button', { name: '请求数' }))
+    await expect
+      .element(screen.getByText(/区间合计/))
+      .toHaveTextContent(new RegExp(`^区间合计（请求数）：${first + second}$`))
+  }
+)
+
+it('symptom: the hourly chart omits returned usage outside its plotted window from the total', async () => {
+  const items = [
+    { bucket: '2026-10-22T05:00:00Z', request_count: 4 },
+    { bucket: '2026-11-01T05:00:00Z', request_count: 9 },
+  ].map((item) => ({
+    ...item,
+    customer_atoms: '0',
+    customer_decimal: '0',
+    input_tokens: 0,
+    output_tokens: 0,
+    cached_input_tokens: 0,
+    reasoning_tokens: 0,
+  }))
+  const screen = await render(
+    <UsageChart items={items} currency='USD' granularity='hour' />
+  )
+  await userEvent.click(screen.getByRole('button', { name: '请求数' }))
+  await expect
+    .element(screen.getByText(/区间合计/))
+    .toHaveTextContent(/^区间合计（请求数）：13$/)
 })

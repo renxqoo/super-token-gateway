@@ -3,9 +3,9 @@ import type { BuiltinProviderDefinition } from "./types.ts";
 
 export const deepseek = {
   name: "deepseek",
-  version: "1.2.0",
+  version: "1.3.0",
   description:
-    "DeepSeek provider converting max_completion_tokens to max_tokens with cache hit usage mapping.",
+    "DeepSeek provider converting max_completion_tokens to max_tokens with cache hit usage mapping and tool-turn reasoning backfill.",
   provider_config: {
     base_dialect: "openai_chat",
     usage_dialect: "openai",
@@ -13,6 +13,7 @@ export const deepseek = {
     auth: { scheme: "bearer" },
     include_stream_usage_option: true,
     reasoning_field: "reasoning_content",
+    backfill_missing_reasoning_on_tool_turns: true,
     model_profiles: {
       "deepseek-flash": {
         reasoning_by_protocol: {
@@ -27,6 +28,26 @@ export const deepseek = {
               value: "none",
             },
           ],
+        },
+      },
+      "deepseek-chat": {
+        reasoning_by_protocol: {
+          chat: { kind: "effort", can_disable: true, chat_disable_via: "thinking_disabled" },
+        },
+        request_aliases: {
+          chat: [
+            {
+              source: "thinking",
+              target: "reasoning_effort",
+              when: { type: "disabled" },
+              value: "none",
+            },
+          ],
+        },
+      },
+      "deepseek-reasoner": {
+        reasoning_by_protocol: {
+          chat: { kind: "effort", can_disable: false },
         },
       },
     },

@@ -32,6 +32,7 @@ import type {
 } from "@gateway/kernel";
 import type {
   AdapterOverrides,
+  BillingAccountRoutingPreferences,
   ChannelKind,
   PluginCapability,
   PluginKind,
@@ -101,6 +102,9 @@ export const billingAccounts = pgTable("billing_accounts", {
   id: uuid("id").primaryKey(),
   externalRef: text("external_ref").unique(),
   customerGroupId: text("customer_group_id"),
+  routingPreferences: pgJsonb<BillingAccountRoutingPreferences>("routing_preferences")
+    .notNull()
+    .default(sql`'{}'::jsonb`),
   name: text("name").notNull(),
   currency: text("currency").notNull().default("USD"),
   rpm: integer("rpm").notNull(),
@@ -171,6 +175,12 @@ export const apiKeys = pgTable(
       .notNull()
       .default(sql`'{}'::text[]`),
     operations: text("operations")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    rpm: integer("rpm"),
+    tpm: bigint("tpm", { mode: "number" }),
+    tags: text("tags")
       .array()
       .notNull()
       .default(sql`'{}'::text[]`),

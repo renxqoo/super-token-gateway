@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link, getRouteApi } from '@tanstack/react-router'
 import { enterpriseApi, financeApi, parityApi, upstreamApi } from '@/api'
@@ -41,14 +42,14 @@ const filters: FilterField[] = [
 ]
 
 function SystemStatus() {
-  const health = useQuery({
-    queryKey: ['channel-health'],
-    queryFn: upstreamApi.getChannelHealth,
-    refetchInterval: 30_000,
-  })
   const gatewayHealth = useQuery({
     queryKey: ['gateway-health'],
     queryFn: parityApi.getGatewayHealth,
+    refetchInterval: 30_000,
+  })
+  const health = useQuery({
+    queryKey: ['channel-health'],
+    queryFn: upstreamApi.getChannelHealth,
     refetchInterval: 30_000,
   })
   const sync = useQuery({
@@ -167,9 +168,13 @@ export function OverviewPage() {
   const accounts = useBillingAccounts()
   const channels = useChannels()
   const range = activeRange(search)
+  const summaryParams = useMemo(
+    () => toSummaryQuery(search, new Date()),
+    [search]
+  )
   const query = useQuery({
-    queryKey: ['summary', search],
-    queryFn: () => financeApi.getSummary(toSummaryQuery(search, new Date())),
+    queryKey: ['summary', summaryParams],
+    queryFn: () => financeApi.getSummary(summaryParams),
     placeholderData: keepPreviousData,
   })
   const labelFrom =
@@ -222,8 +227,8 @@ export function OverviewPage() {
       <OverviewTimeseries
         currency={search.currency}
         billingAccountId={search.billing_account_id}
-        from={toSummaryQuery(search, new Date()).from}
-        to={toSummaryQuery(search, new Date()).to}
+        from={summaryParams.from}
+        to={summaryParams.to}
       />
       <QueryContent query={query}>
         {(summary) => (

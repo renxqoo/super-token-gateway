@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
 import { createBillingExportRoutes } from "./billing-export.ts";
@@ -14,7 +14,9 @@ import {
   alertDeliveries,
   alertRules,
   billingAccountPreferences,
+  billingAccounts,
   consoleAuditLogs,
+  modelCatalog,
   orgBillingProfiles,
   sessions,
   users,
@@ -85,6 +87,38 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
     }),
   );
 
+  app.get("/models/:name/endpoints", async (c) => {
+    let modelName: string;
+    try {
+      modelName = decodeURIComponent(c.req.param("name"));
+    } catch {
+      throw new GatewayError(400, "validation_error", "Malformed model name encoding");
+    }
+    const [m] = await deps.orm
+      .select()
+      .from(modelCatalog)
+      .where(
+        and(
+          eq(modelCatalog.name, modelName),
+          eq(modelCatalog.enabled, true),
+          eq(modelCatalog.isPublic, true),
+          gt(modelCatalog.syncedRevision, 0),
+          isNull(modelCatalog.pendingReleaseId),
+        ),
+      )
+      .limit(1);
+    if (!m) throw new GatewayError(404, "not_found", "Model not found");
+    const { endpoints } = await deps.gateway.getCatalogModelEndpoints(modelName);
+
+    return c.json({
+      model: m.name,
+      display_name: m.displayName,
+      context_length: m.contextLength,
+      max_output_tokens: m.maxOutputTokens,
+      endpoints,
+    });
+  });
+
   app.patch("/auth/me", auth, async (c) => {
     const user = c.get("user");
     const body = await parseJsonBody(c, updateProfileSchema);
@@ -153,31 +187,44 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
     if (!billingAccount.gatewaySynced) {
       return c.json({ items: [], next_cursor: null });
     }
+    const full = canReadEnterpriseFinance(role);
     const page = (await deps.gateway.listRequestLogs({
       limit: c.req.query("limit") ?? "50",
       billing_account_id: billingAccount.gatewayBillingAccountId,
-      enterprise_member_id: canReadEnterpriseFinance(role)
-        ? undefined
-        : (enterpriseMemberId ?? undefined),
+      enterprise_member_id: enterpriseMemberId && !full ? enterpriseMemberId : undefined,
       request_id: c.req.query("request_id"),
       model: c.req.query("model"),
       outcome: c.req.query("outcome"),
+      tag: c.req.query("tag"),
       before_started_at: c.req.query("before_started_at"),
       before_request_id: c.req.query("before_request_id"),
     })) as { items?: Record<string, unknown>[]; next_cursor?: unknown };
-    const items = (page.items ?? []).map((item) => ({
-      request_id: item.request_id,
-      billing_request_id: item.billing_request_id ?? null,
-      billing_account_id: billingAccountId,
-      api_key_id: item.api_key_id ?? null,
-      model: item.model ?? null,
-      operation: item.operation ?? null,
-      started_at: item.started_at ?? null,
-      duration_ms: item.duration_ms ?? null,
-      status: item.status ?? null,
-      error_code: item.error_code ?? null,
-      error_message: item.error_message ?? null,
-    }));
+    const items = (page.items ?? [])
+      .filter((item) => {
+        if (item.billing_account_id !== billingAccount.gatewayBillingAccountId) return false;
+        if (enterpriseMemberId && !full && item.enterprise_member_id !== enterpriseMemberId) {
+          return false;
+        }
+        return true;
+      })
+      .map((item) => ({
+        request_id: item.request_id,
+        billing_request_id: item.billing_request_id ?? null,
+        response_id: item.response_id ?? null,
+        billing_account_id: billingAccountId,
+        api_key_id: item.api_key_id ?? null,
+        model: item.model ?? null,
+        operation: item.operation ?? null,
+        channel: item.channel ?? null,
+        started_at: item.started_at ?? null,
+        duration_ms: item.duration_ms ?? null,
+        status: item.status ?? null,
+        error_code: item.error_code ?? null,
+        error_message: item.error_message ?? null,
+        app_referer: item.app_referer ?? null,
+        app_title: item.app_title ?? null,
+        tags: Array.isArray(item.tags) ? item.tags : [],
+      }));
     return c.json({ items, next_cursor: page.next_cursor ?? null });
   });
 
@@ -299,7 +346,11 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
   app.get("/billing-accounts/:billingAccountId/preferences", auth, async (c) => {
     const user = c.get("user");
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-    await requireBillingAccountAccess(deps.orm, user.id, billingAccountId);
+    const { billingAccount } = await requireBillingAccountAccess(
+      deps.orm,
+      user.id,
+      billingAccountId,
+    );
     const [row] = await deps.orm
       .select()
       .from(billingAccountPreferences)
@@ -313,6 +364,7 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
       fallback_models: row?.fallbackModels ?? [],
       zdr_only: row?.zdrOnly ?? false,
       playground_presets: row?.playgroundPresets ?? [],
+      gateway_synced: billingAccount.gatewaySynced && billingAccount.syncStatus === "SYNCED",
       updated_at: row?.updatedAt?.toISOString() ?? null,
     });
   });
@@ -342,11 +394,37 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
         : {}),
       updatedAt: new Date(),
     };
-    const [values] = await deps.orm
-      .insert(billingAccountPreferences)
-      .values({ billingAccountId, ...updates })
-      .onConflictDoUpdate({ target: billingAccountPreferences.billingAccountId, set: updates })
-      .returning();
+    const touchesRouting =
+      body.default_provider_sort !== undefined ||
+      body.allowed_providers !== undefined ||
+      body.ignored_providers !== undefined ||
+      body.fallback_models !== undefined ||
+      body.zdr_only !== undefined;
+
+    const values = await deps.orm.transaction(async (tx) => {
+      const [saved] = await tx
+        .insert(billingAccountPreferences)
+        .values({ billingAccountId, ...updates })
+        .onConflictDoUpdate({ target: billingAccountPreferences.billingAccountId, set: updates })
+        .returning();
+      if (touchesRouting) {
+        await tx
+          .update(billingAccounts)
+          .set({
+            desiredRevision: sql`${billingAccounts.desiredRevision} + 1`,
+            syncStatus: "PENDING",
+            updatedAt: sql`now()`,
+          })
+          .where(eq(billingAccounts.id, billingAccountId));
+      }
+      return saved!;
+    });
+
+    const finalAccount =
+      touchesRouting && billingAccount.gatewaySynced
+        ? await deps.sync.admission.ensureBillingAccountSynced(billingAccountId)
+        : billingAccount;
+
     await recordAuditLog(deps.orm, {
       actor: user,
       orgId: billingAccount.orgId,
@@ -356,13 +434,14 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
     });
     return c.json({
       billing_account_id: billingAccountId,
-      default_provider_sort: values!.defaultProviderSort,
-      allowed_providers: values!.allowedProviders,
-      ignored_providers: values!.ignoredProviders,
-      fallback_models: values!.fallbackModels,
-      zdr_only: values!.zdrOnly,
-      playground_presets: values!.playgroundPresets,
-      updated_at: values!.updatedAt.toISOString(),
+      default_provider_sort: values.defaultProviderSort,
+      allowed_providers: values.allowedProviders,
+      ignored_providers: values.ignoredProviders,
+      fallback_models: values.fallbackModels,
+      zdr_only: values.zdrOnly,
+      playground_presets: values.playgroundPresets,
+      gateway_synced: finalAccount.gatewaySynced && finalAccount.syncStatus === "SYNCED",
+      updated_at: values.updatedAt.toISOString(),
     });
   });
 

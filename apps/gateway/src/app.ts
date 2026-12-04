@@ -481,7 +481,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
 
   registerPublicMetadataRoutes(publicApp, { db, queries, proxyDeps });
 
-  const fetchPublic = registerPublicInferenceRoutes(
+  const fetchInference = registerPublicInferenceRoutes(
     publicApp,
     proxyDeps,
     asyncTaskDeps,
@@ -509,6 +509,8 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     cluster,
     pluginEngine,
     wasmExecutor: providerWasmExecutor,
+    transport,
+    vertexTokens,
   });
 
   const worker =
@@ -534,7 +536,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     metrics,
     metricsResponse,
     publicApp,
-    fetchPublic,
+    fetchPublic: fetchInference,
     internalApp,
     internalRequestBodies,
     internalRouteRoles,

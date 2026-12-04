@@ -248,19 +248,21 @@ test("upgrading pinned providers preserves explicit model and cache behavior in 
             }),
         ),
       );
-      const owner = await catalog.upsertBillingAccount({
-        name: "provider-upgrade-owner",
-        currency: "USD",
-        rpm: 10,
-        tpm: 100,
-        concurrency: 2,
-      });
+      const ownerId = crypto.randomUUID();
+      await db`
+        INSERT INTO public.billing_accounts (id, name, currency, rpm, tpm, concurrency, enabled)
+        VALUES (${ownerId}, 'provider-upgrade-owner', 'USD', 10, 100, 2, true)
+      `;
+      const owner = { id: ownerId };
       await db`INSERT INTO public.async_tasks
         (id, request_id, billing_account_id, channel_id, provider_plugin_id, model, operation, upstream_task_id, status)
         VALUES
           ('legacy-queued', gen_random_uuid(), ${owner.id}, ${channels[3]!.id}, ${legacyAzure.id}, 'video', 'videos', 'job-1', 'QUEUED'),
           ('legacy-done', gen_random_uuid(), ${owner.id}, ${channels[3]!.id}, ${legacyAzure.id}, 'video', 'videos', 'job-2', 'SUCCEEDED')`;
-      const epoch = (await catalog.loadSnapshot()).epoch;
+      const [epochRow] = await db<{ version: string | number }[]>`
+        SELECT version FROM public.config_epoch WHERE id = 1
+      `;
+      const epoch = Number(epochRow!.version);
       await migrate(db);
       await migrate(db);
       const after = await catalog.loadSnapshot();
@@ -415,13 +417,12 @@ test("Gateway upgrade records the current revision for pending video tasks and p
   withLedgerDb(
     async (db) => {
       const catalog = createCatalogRepository(db);
-      const owner = await catalog.upsertBillingAccount({
-        name: "historical-video",
-        currency: "USD",
-        rpm: 12,
-        tpm: 100,
-        concurrency: 2,
-      });
+      const ownerId = crypto.randomUUID();
+      await db`
+        INSERT INTO public.billing_accounts (id, name, currency, rpm, tpm, concurrency, enabled)
+        VALUES (${ownerId}, 'historical-video', 'USD', 12, 100, 2, true)
+      `;
+      const owner = { id: ownerId };
       const supplier = await catalog.upsertUpstreamAccount({ name: "video-supplier" });
       const channel = await catalog.upsertChannel({
         account_id: supplier.id,
@@ -668,35 +669,34 @@ test("upgrading Gateway rebinds pinned DeepSeek channels and preserves historica
         rpm: 20,
         concurrency: 2,
       });
-      const owner = await catalog.upsertBillingAccount({
-        name: "deepseek-owner",
-        currency: "USD",
-        rpm: 10,
-        tpm: 100,
-        concurrency: 2,
-      });
+      const ownerId = crypto.randomUUID();
+      await db`INSERT INTO public.billing_accounts (id, name, currency, rpm, tpm, concurrency, enabled)
+        VALUES (${ownerId}, 'deepseek-owner', 'USD', 10, 100, 2, true)`;
       await db`INSERT INTO public.async_tasks
         (id, request_id, billing_account_id, channel_id, provider_plugin_id, model, operation, upstream_task_id, status)
         VALUES
-          ('deepseek-pending', gen_random_uuid(), ${owner.id}, ${channel.id}, ${oldDeepSeek}, 'fixture', 'videos', 'job-1', 'PROCESSING'),
-          ('deepseek-history', gen_random_uuid(), ${owner.id}, ${channel.id}, ${oldDeepSeek}, 'fixture', 'videos', 'job-2', 'SUCCEEDED')`;
-      const before = await catalog.loadSnapshot();
-      expect(before.channels.get(channel.id)?.provider_plugin_id).toBe(oldDeepSeek);
+          ('deepseek-pending', gen_random_uuid(), ${ownerId}, ${channel.id}, ${oldDeepSeek}, 'fixture', 'videos', 'job-1', 'PROCESSING'),
+          ('deepseek-history', gen_random_uuid(), ${ownerId}, ${channel.id}, ${oldDeepSeek}, 'fixture', 'videos', 'job-2', 'SUCCEEDED')`;
+      const [epoch] = await db<{ version: number }[]>`SELECT version::int FROM public.config_epoch`;
+      const [before] =
+        await db`SELECT provider_plugin_id FROM public.channels WHERE id = ${channel.id}`;
+      expect(before?.provider_plugin_id).toBe(oldDeepSeek);
 
       await migrate(db);
       await migrate(db);
 
       const snapshot = await catalog.loadSnapshot();
-      expect(snapshot.epoch).toBe(before.epoch + 1);
+      expect(snapshot.epoch).toBe(epoch!.version + 2);
       expect(snapshot.channels.get(channel.id)).toMatchObject({
         provider_plugin_id: newDeepSeek,
-        config_revision: channel.config_revision + 1,
+        config_revision: channel.config_revision + 2,
       });
       expect(await catalog.getProviderReplacement(oldDeepSeek)).toBe(newDeepSeek);
       expect(snapshot.revokedPlugins.has(oldDeepSeek)).toBe(true);
       expect(await catalog.getPlugin(newDeepSeek)).toMatchObject({
-        version: "builtin:1.2.0",
+        version: "builtin:1.3.0",
         provider_config: {
+          backfill_missing_reasoning_on_tool_turns: true,
           model_profiles: {
             "deepseek-flash": {
               reasoning_by_protocol: { chat: { chat_disable_via: "thinking_disabled" } },

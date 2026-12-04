@@ -7,18 +7,22 @@ import { createTransport, safeFetch } from "../network.ts";
 test.each([10, 20])(
   "property: buffered, streamed and empty requests share one dial budget of %i starts per second",
   async (startsPerSecond) => {
-    const arrivals: number[] = [];
+    let arrivals = 0;
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       async fetch(request) {
-        arrivals.push(performance.now());
+        arrivals++;
         return new Response((await request.text()) || "GET", { headers: { connection: "close" } });
       },
     });
     try {
       for (const sequence of ["ggg", "bbb", "sss", "bsb", "sbs"]) {
-        arrivals.length = 0;
+        arrivals = 0;
+        const starts: number[] = [];
+        const onTiming = (phase: string, at: number) => {
+          if (phase === "dial_start") starts.push(at);
+        };
         const transport = createTransport(4, {
           dial: { concurrency: 1, startsPerSecond, maxQueueWaitMs: 1500 },
         });
@@ -28,9 +32,10 @@ test.each([10, 20])(
             transport.fetch(
               server.url,
               kind === "g"
-                ? {}
+                ? { onTiming }
                 : {
                     method: "POST",
+                    onTiming,
                     body: kind === "s" ? new Blob([expected[i]!]).stream() : expected[i]!,
                   },
               true,
@@ -40,12 +45,11 @@ test.each([10, 20])(
             await Promise.all(calls.map(async (response) => (await response).text())),
             sequence,
           ).toEqual(expected);
-          expect(arrivals).toHaveLength(sequence.length);
+          expect(arrivals).toBe(sequence.length);
+          expect(starts).toHaveLength(sequence.length);
           const interval = 1000 / startsPerSecond;
-          for (let i = 1; i < arrivals.length; i++) {
-            expect(arrivals[i]! - arrivals[0]!, sequence).toBeGreaterThanOrEqual(
-              0.8 * interval * i,
-            );
+          for (let i = 1; i < starts.length; i++) {
+            expect(starts[i]! - starts[i - 1]!, sequence).toBeGreaterThanOrEqual(interval - 2);
           }
         } finally {
           transport.close();

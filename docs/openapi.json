@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Super Token Gateway",
-    "version": "2026120301",
+    "version": "2026120303",
     "description": "Public and internal routes use separate listeners. Inference payloads and success responses depend on the endpoint protocol and provider adapter."
   },
   "paths": {
@@ -131,82 +131,6 @@
         }
       }
     },
-    "/v1/models/{model}": {
-      "get": {
-        "x-stg-listener": "public",
-        "security": [
-          {
-            "billingAccountBearer": []
-          },
-          {
-            "anthropicKey": []
-          },
-          {
-            "geminiHeaderKey": []
-          },
-          {
-            "geminiQueryKey": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "model",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "413": {
-            "$ref": "#/components/responses/BodyTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedRequestEncoding"
-          },
-          "429": {
-            "$ref": "#/components/responses/IngressRateLimited"
-          },
-          "503": {
-            "$ref": "#/components/responses/IngressUnavailable"
-          },
-          "default": {
-            "description": "Gateway error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": ["error"],
-                  "properties": {
-                    "error": {
-                      "type": "object",
-                      "required": ["code", "message"],
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/v1/key": {
       "get": {
         "x-stg-listener": "public",
@@ -258,6 +182,22 @@
                     }
                   }
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/key": {
+      "get": {
+        "x-stg-listener": "public",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           }
@@ -1733,6 +1673,101 @@
         }
       }
     },
+    "/v1/rerank": {
+      "post": {
+        "x-stg-listener": "public",
+        "security": [
+          {
+            "billingAccountBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": ["model"],
+                "properties": {
+                  "model": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "*/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/BodyTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedRequestEncoding"
+          },
+          "429": {
+            "$ref": "#/components/responses/IngressRateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/IngressUnavailable"
+          },
+          "default": {
+            "description": "Gateway error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message"],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/videos": {
       "post": {
         "x-stg-listener": "public",
@@ -1822,6 +1857,20 @@
                     }
                   }
                 }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "x-stg-listener": "public",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           }
@@ -2158,110 +2207,6 @@
         }
       }
     },
-    "/v1beta/models/{action}": {
-      "post": {
-        "x-stg-listener": "public",
-        "security": [
-          {
-            "billingAccountBearer": []
-          },
-          {
-            "geminiHeaderKey": []
-          },
-          {
-            "geminiQueryKey": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "action",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "MODEL:generateContent, MODEL:streamGenerateContent, or MODEL:countTokens"
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "additionalProperties": true
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              },
-              "text/event-stream": {
-                "schema": {
-                  "type": "string"
-                }
-              },
-              "*/*": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
-                }
-              }
-            }
-          },
-          "413": {
-            "$ref": "#/components/responses/BodyTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedRequestEncoding"
-          },
-          "429": {
-            "$ref": "#/components/responses/IngressRateLimited"
-          },
-          "503": {
-            "$ref": "#/components/responses/IngressUnavailable"
-          },
-          "default": {
-            "description": "Gateway error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": ["error"],
-                  "properties": {
-                    "error": {
-                      "type": "object",
-                      "required": ["code", "message"],
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/internal/v1/request-logs": {
       "get": {
         "x-stg-listener": "internal",
@@ -2478,6 +2423,181 @@
         }
       }
     },
+    "/internal/v1/channels/{id}/circuit/reset": {
+      "post": {
+        "x-stg-listener": "internal",
+        "x-stg-role": "ops",
+        "security": [
+          {
+            "internalBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 500
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "Gateway error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message"],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/v1/channels/{id}/probe": {
+      "post": {
+        "x-stg-listener": "internal",
+        "x-stg-role": "ops",
+        "security": [
+          {
+            "internalBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "upstream_model": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "operation": {
+                    "type": "string",
+                    "enum": [
+                      "chat",
+                      "responses",
+                      "messages",
+                      "gemini",
+                      "embeddings",
+                      "images",
+                      "image_edits",
+                      "speech",
+                      "transcription",
+                      "translation",
+                      "files",
+                      "batches",
+                      "videos",
+                      "music",
+                      "rerank",
+                      "moderations",
+                      "completions"
+                    ]
+                  },
+                  "timeout_ms": {
+                    "default": 8000,
+                    "type": "integer",
+                    "minimum": 500,
+                    "maximum": 20000
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "Gateway error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message"],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/internal/v1/billing-accounts": {
       "put": {
         "x-stg-listener": "internal",
@@ -2521,6 +2641,46 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "routing_preferences": {
+                    "type": "object",
+                    "properties": {
+                      "default_provider_sort": {
+                        "type": "string",
+                        "enum": ["default", "price", "latency", "throughput"]
+                      },
+                      "allowed_providers": {
+                        "maxItems": 100,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 120
+                        }
+                      },
+                      "ignored_providers": {
+                        "maxItems": 100,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 120
+                        }
+                      },
+                      "fallback_models": {
+                        "maxItems": 10,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 150
+                        }
+                      },
+                      "zdr_only": {
+                        "type": "boolean"
+                      }
+                    },
+                    "additionalProperties": false
                   },
                   "name": {
                     "type": "string",
@@ -2776,9 +2936,43 @@
                         "batches",
                         "videos",
                         "music",
+                        "rerank",
                         "moderations",
                         "completions"
                       ]
+                    }
+                  },
+                  "rpm": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 10000000
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "tpm": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "tags": {
+                    "maxItems": 20,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     }
                   },
                   "enabled": {
@@ -4255,6 +4449,16 @@
                         "required": ["event"],
                         "additionalProperties": false
                       },
+                      "backfill_missing_reasoning_on_tool_turns": {
+                        "type": "boolean"
+                      },
+                      "strip_custom_tool_type": {
+                        "type": "boolean"
+                      },
+                      "media_dialect": {
+                        "type": "string",
+                        "const": "minimax"
+                      },
                       "reconciliation_evidence_required": {
                         "type": "boolean"
                       },
@@ -4355,6 +4559,7 @@
                         "batches",
                         "videos",
                         "music",
+                        "rerank",
                         "moderations",
                         "completions"
                       ]
@@ -4455,6 +4660,62 @@
             }
           }
         },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "Gateway error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message"],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/v1/models/{name}/endpoints": {
+      "get": {
+        "x-stg-listener": "internal",
+        "x-stg-role": "auditor",
+        "security": [
+          {
+            "internalBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response",
@@ -5161,6 +5422,7 @@
                           "batches",
                           "videos",
                           "music",
+                          "rerank",
                           "moderations",
                           "completions"
                         ]
@@ -5369,6 +5631,7 @@
                         "batches",
                         "videos",
                         "music",
+                        "rerank",
                         "moderations",
                         "completions"
                       ]
@@ -6524,6 +6787,16 @@
                         },
                         "required": ["event"],
                         "additionalProperties": false
+                      },
+                      "backfill_missing_reasoning_on_tool_turns": {
+                        "type": "boolean"
+                      },
+                      "strip_custom_tool_type": {
+                        "type": "boolean"
+                      },
+                      "media_dialect": {
+                        "type": "string",
+                        "const": "minimax"
                       },
                       "reconciliation_evidence_required": {
                         "type": "boolean"
@@ -8002,6 +8275,16 @@
                                 "type": "string",
                                 "minLength": 1,
                                 "maxLength": 128
+                              },
+                              "backfill_missing_reasoning_on_tool_turns": {
+                                "type": "boolean"
+                              },
+                              "strip_custom_tool_type": {
+                                "type": "boolean"
+                              },
+                              "media_dialect": {
+                                "type": "string",
+                                "const": "minimax"
                               },
                               "async_task_config": {
                                 "type": "object",
@@ -11636,6 +11919,16 @@
                         "minLength": 1,
                         "maxLength": 128
                       },
+                      "backfill_missing_reasoning_on_tool_turns": {
+                        "type": "boolean"
+                      },
+                      "strip_custom_tool_type": {
+                        "type": "boolean"
+                      },
+                      "media_dialect": {
+                        "type": "string",
+                        "const": "minimax"
+                      },
                       "async_task_config": {
                         "type": "object",
                         "properties": {
@@ -11830,6 +12123,7 @@
                       "batches",
                       "videos",
                       "music",
+                      "rerank",
                       "moderations",
                       "completions"
                     ]
@@ -11849,6 +12143,11 @@
                       "type": "string"
                     },
                     "additionalProperties": {}
+                  },
+                  "probe_sample": {
+                    "type": "boolean",
+                    "const": true,
+                    "description": "Generate a probe request instead of supplying client_body"
                   },
                   "channel_adapter_config": {
                     "type": "object",
@@ -12859,6 +13158,16 @@
                         },
                         "required": ["event"],
                         "additionalProperties": false
+                      },
+                      "backfill_missing_reasoning_on_tool_turns": {
+                        "type": "boolean"
+                      },
+                      "strip_custom_tool_type": {
+                        "type": "boolean"
+                      },
+                      "media_dialect": {
+                        "type": "string",
+                        "const": "minimax"
                       },
                       "reconciliation_evidence_required": {
                         "type": "boolean"
@@ -13881,6 +14190,16 @@
                         "required": ["event"],
                         "additionalProperties": false
                       },
+                      "backfill_missing_reasoning_on_tool_turns": {
+                        "type": "boolean"
+                      },
+                      "strip_custom_tool_type": {
+                        "type": "boolean"
+                      },
+                      "media_dialect": {
+                        "type": "string",
+                        "const": "minimax"
+                      },
                       "reconciliation_evidence_required": {
                         "type": "boolean"
                       },
@@ -14061,8 +14380,16 @@
                     "additionalProperties": false
                   }
                 },
-                "required": ["provider", "base_url", "upstream_model", "client_body"],
-                "additionalProperties": false
+                "required": ["provider", "base_url", "upstream_model"],
+                "additionalProperties": false,
+                "oneOf": [
+                  {
+                    "required": ["client_body"]
+                  },
+                  {
+                    "required": ["probe_sample"]
+                  }
+                ]
               }
             }
           }
@@ -14163,6 +14490,7 @@
                       "batches",
                       "videos",
                       "music",
+                      "rerank",
                       "moderations",
                       "completions"
                     ]
@@ -14818,7 +15146,7 @@
                       },
                       "operations": {
                         "minItems": 1,
-                        "maxItems": 16,
+                        "maxItems": 17,
                         "type": "array",
                         "items": {
                           "type": "string",
@@ -14837,6 +15165,7 @@
                             "batches",
                             "videos",
                             "music",
+                            "rerank",
                             "moderations",
                             "completions"
                           ]
@@ -15027,7 +15356,7 @@
                       },
                       "operations": {
                         "minItems": 1,
-                        "maxItems": 16,
+                        "maxItems": 17,
                         "type": "array",
                         "items": {
                           "type": "string",
@@ -15046,6 +15375,7 @@
                             "batches",
                             "videos",
                             "music",
+                            "rerank",
                             "moderations",
                             "completions"
                           ]
@@ -15239,7 +15569,7 @@
                           },
                           "operations": {
                             "minItems": 1,
-                            "maxItems": 16,
+                            "maxItems": 17,
                             "type": "array",
                             "items": {
                               "type": "string",
@@ -15258,6 +15588,7 @@
                                 "batches",
                                 "videos",
                                 "music",
+                                "rerank",
                                 "moderations",
                                 "completions"
                               ]
@@ -15365,6 +15696,7 @@
                           "batches",
                           "videos",
                           "music",
+                          "rerank",
                           "moderations",
                           "completions"
                         ]
@@ -15766,6 +16098,7 @@
                               "batches",
                               "videos",
                               "music",
+                              "rerank",
                               "moderations",
                               "completions"
                             ]
@@ -16144,6 +16477,7 @@
                       "batches",
                       "videos",
                       "music",
+                      "rerank",
                       "moderations",
                       "completions"
                     ]
@@ -16338,6 +16672,93 @@
         }
       }
     },
+    "/internal/v1/billing-accounts/{id}/customer-group": {
+      "put": {
+        "x-stg-listener": "internal",
+        "x-stg-role": "finance",
+        "security": [
+          {
+            "internalBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "customer_group_id": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 120
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "source_revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": ["customer_group_id"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "Gateway error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message"],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/internal/v1/wallets/{billingAccountId}/credits": {
       "post": {
         "x-stg-listener": "internal",
@@ -16430,6 +16851,7 @@
                         "batches",
                         "videos",
                         "music",
+                        "rerank",
                         "moderations",
                         "completions"
                       ]

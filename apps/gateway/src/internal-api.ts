@@ -35,6 +35,9 @@ import {
   validateCidr,
   verifier,
 } from "@gateway/runtime";
+import { probeChannelConnectivity } from "./channel-probe.ts";
+import { currentSnapshot } from "./inference/auth.ts";
+import { routableModelEndpoints } from "./model-endpoints.ts";
 import { authenticateInternal, type InternalRole } from "./internal-auth.ts";
 import { registerInternalFinanceRoutes } from "./internal-finance-routes.ts";
 import { registerInternalEnterpriseRoutes } from "./internal-enterprise-routes.ts";
@@ -50,6 +53,7 @@ import {
   resetApiKeySpendSchema,
   upsertAccountSchema,
   upsertChannelSchema,
+  probeChannelSchema,
   upsertModelSchema,
   createPriceSchema,
   upsertPricingOverrideSchema,
@@ -67,6 +71,7 @@ const requestLogQuery = z
     enterprise_member_id: z.uuid().optional(),
     model: z.string().trim().min(1).max(150).optional(),
     channel: z.string().trim().min(1).max(120).optional(),
+    tag: z.string().trim().min(1).max(64).optional(),
     outcome: z.enum(["success", "failed"]).optional(),
     before_started_at: z.iso.datetime({ offset: true }).optional(),
     before_request_id: z.uuid().optional(),
@@ -312,6 +317,29 @@ export function createInternalApi(deps: InternalApiDeps) {
   );
 
   jsonRoute(
+    "POST",
+    "/internal/v1/channels/:id/circuit/reset",
+    "ops",
+    resetApiKeySpendSchema,
+    (c) => {
+      const channelId = parseUuid(c.req.param("id"), "id");
+      return c.json({ ok: true, channel: deps.router.resetChannel(channelId) });
+    },
+  );
+
+  jsonRoute(
+    "POST",
+    "/internal/v1/channels/:id/probe",
+    "ops",
+    probeChannelSchema,
+    async (c, body) => {
+      const channelId = parseUuid(c.req.param("id"), "id");
+      const result = await probeChannelConnectivity(deps, channelId, body);
+      return c.json(result.body, result.status);
+    },
+  );
+
+  jsonRoute(
     "PUT",
     "/internal/v1/billing-accounts",
     "catalog",
@@ -325,6 +353,9 @@ export function createInternalApi(deps: InternalApiDeps) {
         ...(body.external_ref !== undefined ? { external_ref: body.external_ref } : {}),
         ...(body.customer_group_id !== undefined
           ? { customer_group_id: body.customer_group_id }
+          : {}),
+        ...(body.routing_preferences !== undefined
+          ? { routing_preferences: body.routing_preferences }
           : {}),
         name: body.name,
         currency: body.currency,
@@ -371,6 +402,9 @@ export function createInternalApi(deps: InternalApiDeps) {
       allowed_cidrs: validatedCidrs,
       models: body.models,
       operations: body.operations,
+      ...(body.rpm !== undefined ? { rpm: body.rpm } : {}),
+      ...(body.tpm !== undefined ? { tpm: body.tpm } : {}),
+      ...(body.tags !== undefined ? { tags: body.tags } : {}),
       enabled: body.enabled,
       expires_at: body.expires_at ?? null,
       spend_limit_atoms: body.spend_limit_atoms ?? null,
@@ -520,6 +554,39 @@ export function createInternalApi(deps: InternalApiDeps) {
     });
     await onConfigUpdated(rec.config_epoch);
     return c.json(rec);
+  });
+
+  route("GET", "/internal/v1/models/:name/endpoints", "auditor", (c) => {
+    const snap = currentSnapshot(deps.snapshot);
+    const name = c.req.param("name");
+    const model = name ? snap.models.get(name) : undefined;
+    const routes = model ? routableModelEndpoints(snap, deps.snapshot, model) : [];
+    const health = new Map(deps.router.snapshot().map((item) => [item.channel_id, item]));
+    return c.json({
+      endpoints: routes.map(({ route, channel, billingPrice }) => {
+        const policy = channel.routing_policy;
+        const status = health.get(channel.id);
+        return {
+          id: route.id,
+          channel_id: channel.id,
+          channel_name: channel.name,
+          provider: channel.kind,
+          upstream_model: route.upstream_model,
+          operations: route.operations,
+          priority: route.priority,
+          weight: route.weight,
+          zdr: policy.zdr === true,
+          data_collection:
+            typeof policy.data_collection === "string" ? policy.data_collection : "allow",
+          quantization: typeof policy.quantization === "string" ? policy.quantization : null,
+          tags: Array.isArray(policy.tags) ? policy.tags : [],
+          status: status?.state ?? "CLOSED",
+          ewma_latency_ms: status?.ewma_latency_ms ?? null,
+          ewma_tokens_per_sec: status?.ewma_tokens_per_sec ?? null,
+          pricing: { currency: billingPrice.currency, rates: billingPrice.rates },
+        };
+      }),
+    });
   });
 
   route("GET", "/internal/v1/prices/:priceId", "auditor", async (c) => {

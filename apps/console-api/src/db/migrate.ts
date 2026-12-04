@@ -3,6 +3,8 @@ import manifest from "./migrations/manifest.json";
 
 export const CONSOLE_SCHEMA_VERSION = manifest.migrations.at(-1)!.version;
 const CONSOLE_MIGRATE_LOCK_KEY = 72194031;
+const LEGACY_PLAYGROUND_LEASE_VERSION = 2026120303;
+const PLAYGROUND_LEASE_VERSION = 2026120402;
 
 const databases = new WeakMap<SQL, string>();
 
@@ -73,6 +75,7 @@ export async function migrateConsoleDb(db: SQL): Promise<number> {
     }
     const existing = await tx`SELECT to_regclass('public.console_schema_migrations') AS relation`;
     let appliedCount = 0;
+    let appliedLeaseVersion: number | undefined;
     if (existing[0]?.relation) {
       await tx`LOCK TABLE public.console_schema_migrations IN ACCESS EXCLUSIVE MODE`;
       const rows = await tx<AppliedRow[]>`
@@ -80,7 +83,29 @@ export async function migrateConsoleDb(db: SQL): Promise<number> {
         FROM public.console_schema_migrations
         ORDER BY version ASC
       `;
-      appliedCount = validateAppliedHistory(rows);
+      const last = rows.at(-1);
+      const leaseMigration = prepared.find(
+        (migration) => migration.version === PLAYGROUND_LEASE_VERSION,
+      );
+      if (
+        last?.version === LEGACY_PLAYGROUND_LEASE_VERSION &&
+        leaseMigration &&
+        last.checksum === leaseMigration.checksum
+      ) {
+        const prefix = rows.slice(0, -1);
+        appliedCount = validateAppliedHistory(prefix);
+        if (prepared[appliedCount]?.version !== LEGACY_PLAYGROUND_LEASE_VERSION) {
+          throw new Error("Incompatible Playground lease migration history");
+        }
+        await tx`
+          UPDATE public.console_schema_migrations
+          SET version = ${leaseMigration.version}
+          WHERE version = ${last.version} AND checksum = ${last.checksum}
+        `;
+        appliedLeaseVersion = leaseMigration.version;
+      } else {
+        appliedCount = validateAppliedHistory(rows);
+      }
     } else {
       const objects = await tx`
         SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -108,6 +133,7 @@ export async function migrateConsoleDb(db: SQL): Promise<number> {
     }
     if (appliedCount < prepared.length) await tx`SET LOCAL statement_timeout = '15min'`;
     for (const mig of prepared.slice(appliedCount)) {
+      if (mig.version === appliedLeaseVersion) continue;
       await tx.unsafe(mig.sqlText);
       await tx`
         INSERT INTO public.console_schema_migrations (version, checksum)

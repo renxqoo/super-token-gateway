@@ -5,8 +5,12 @@ import {
 } from "@gateway/contracts";
 import type { ModifierLayer, ModifierMatch, Operation, TimeWindow, Usage } from "@gateway/kernel";
 import { simulatePricing } from "./pricing-simulate.ts";
-import { createFxRateSchema, upsertPricingModifierSchema } from "./internal-pricing-schemas.ts";
-import { currencySchema } from "./internal-request.ts";
+import {
+  createFxRateSchema,
+  setBillingAccountCustomerGroupSchema,
+  upsertPricingModifierSchema,
+} from "./internal-pricing-schemas.ts";
+import { currencySchema, parseUuid } from "./internal-request.ts";
 import type { InternalApiDeps, InternalJsonRoute, InternalRoute } from "./internal-route-types.ts";
 
 export function registerInternalPricingRoutes({
@@ -134,6 +138,23 @@ export function registerInternalPricingRoutes({
         margin_policy: body.margin_policy,
       });
       return c.json(result);
+    },
+  );
+
+  jsonRoute(
+    "PUT",
+    "/internal/v1/billing-accounts/:id/customer-group",
+    "finance",
+    setBillingAccountCustomerGroupSchema,
+    async (c, body) => {
+      const id = parseUuid(c.req.param("id"), "id");
+      const rec = await deps.catalog.setBillingAccountCustomerGroup(
+        id,
+        body.customer_group_id,
+        body.source_revision,
+      );
+      await onConfigUpdated(rec.config_epoch);
+      return c.json(rec);
     },
   );
 }

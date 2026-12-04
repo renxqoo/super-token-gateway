@@ -1,3 +1,5 @@
+import type { PriceVersionRecord } from "@gateway/ledger";
+import type { HydratedCandidate } from "../proxy-state.ts";
 import type { ConfigSnapshot, ApiKeyRecord, BillingAccountRecord } from "@gateway/ledger";
 import {
   ClusterCoordinator,
@@ -130,5 +132,49 @@ export function makeFakeDeps(snap: ConfigSnapshot, config: GatewayConfig): Proxy
     lifecycle,
     metrics,
     state,
+  };
+}
+
+export function makeCandidate(
+  id: string,
+  channelName: string,
+  kind: string,
+  inputRate: string,
+  priority = 100,
+): HydratedCandidate {
+  const price: PriceVersionRecord = {
+    id: `price-${id}`,
+    side: "CUSTOMER",
+    currency: "USD",
+    basis: "PROVIDER_USAGE",
+    rates: {
+      input_tokens: { numerator: inputRate, denominator: "1" },
+      output_tokens: { numerator: inputRate, denominator: "1" },
+    },
+    ceilings: {},
+    pricing_spec: null,
+    source_digest: "digest-test",
+  };
+  return {
+    id,
+    channel_id: `ch-${id}`,
+    account_id: `acc-${id}`,
+    priority,
+    weight: 100,
+    operations: ["chat"],
+    enabled: true,
+    channel_enabled: true,
+    account_active: true,
+    same_protocol: true,
+    route: {} as HydratedCandidate["route"],
+    channel: {
+      id: `ch-${id}`,
+      name: channelName,
+      kind,
+      routing_policy: {},
+    } as HydratedCandidate["channel"],
+    account: { id: `acc-${id}`, state: "ACTIVE" } as HydratedCandidate["account"],
+    billingPrice: price,
+    costPrice: price,
   };
 }

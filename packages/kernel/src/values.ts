@@ -14,6 +14,7 @@ export const operations = [
   "batches",
   "videos",
   "music",
+  "rerank",
   "moderations",
   "completions",
 ] as const;
