@@ -8,9 +8,14 @@ import { createConsoleReconciler } from "./sync-reconciler.ts";
 import { createConsoleRouteReleases } from "./route-releases.ts";
 import { createEntityLocker } from "./sync-state.ts";
 
-export function createConsoleSync(db: SQL, orm: ConsoleDrizzle, gateway: GatewayClient) {
+export function createConsoleSync(
+  db: SQL,
+  orm: ConsoleDrizzle,
+  gateway: GatewayClient,
+  securityToken: string | undefined,
+) {
   const withEntityLock = createEntityLocker(db);
-  const admission = createConsoleAdmissionSync(orm, gateway, withEntityLock);
+  const admission = createConsoleAdmissionSync(orm, gateway, withEntityLock, securityToken);
   const catalog = createConsoleCatalogSync(
     orm,
     gateway,

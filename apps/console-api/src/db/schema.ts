@@ -160,6 +160,7 @@ export const apiKeyRecords = pgTable("api_key_records", {
   enterpriseMemberId: uuid("enterprise_member_id"),
   name: text("name").notNull(),
   keyPrefix: text("key_prefix").notNull(),
+  playgroundKeyDigest: text("playground_key_digest"),
   role: text("role")
     .$type<"ADMIN" | "BILLING" | "INVOKER" | "VIEWER">()
     .notNull()

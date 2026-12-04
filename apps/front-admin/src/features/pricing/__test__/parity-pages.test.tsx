@@ -73,25 +73,54 @@ describe('front-admin bug fix regressions', () => {
 
 describe('front-admin parity pages', () => {
   it('lists and creates FX rates on /fx-rates', async () => {
-    const rateId = '11111111-1111-4111-8111-111111111111'
-    adminServer.on('GET /fx-rates', () => ({
-      body: {
-        items: [
-          {
-            id: rateId,
-            base_currency: 'USD',
-            quote_currency: 'CNY',
-            rate_numerator: '725',
-            rate_denominator: '100',
-            effective_from: '2026-12-01T00:00:00.000Z',
-            effective_to: null,
-          },
-        ],
+    const items = [
+      {
+        id: '11111111-1111-4111-8111-111111111111',
+        base_currency: 'USD',
+        quote_currency: 'CNY',
+        rate_numerator: '725',
+        rate_denominator: '100',
+        effective_from: '2026-12-01T00:00:00.000Z',
+        effective_to: null,
       },
+    ]
+    adminServer.on('GET /fx-rates', () => ({
+      body: { items },
     }))
+    const submitted = {
+      base_currency: 'EUR',
+      quote_currency: 'USD',
+      rate_numerator: '9',
+      rate_denominator: '8',
+      effective_from: new Date(2026, 11, 3, 12, 34).toISOString(),
+    }
+    adminServer.on('POST /fx-rates', ({ body }) => {
+      const saved = {
+        ...(body as typeof submitted),
+        id: '55555555-5555-4555-8555-555555555555',
+        effective_to: null,
+      }
+      items.push(saved)
+      return { body: saved }
+    })
     const { screen } = await renderApp('/fx-rates')
     await expect.element(screen.getByText('USD → CNY')).toBeVisible()
     await expect.element(screen.getByText(/7\.25/)).toBeVisible()
+
+    await userEvent.click(screen.getByRole('button', { name: '新增汇率' }))
+    const dialog = screen.getByRole('dialog', { name: '新增汇率版本' })
+    await userEvent.fill(dialog.getByLabelText(/基础币种/), 'EUR')
+    await userEvent.fill(dialog.getByLabelText(/目标币种/), 'USD')
+    await userEvent.fill(dialog.getByLabelText('汇率分子'), '9')
+    await userEvent.fill(dialog.getByLabelText('汇率分母'), '8')
+    await userEvent.fill(dialog.getByLabelText('生效时间'), '2026-12-03T12:34')
+    await userEvent.click(dialog.getByRole('button', { name: '保存汇率' }))
+
+    await expect.element(screen.getByText('EUR → USD')).toBeVisible()
+    await expect.element(screen.getByText(/1\.125/)).toBeVisible()
+    expect(adminServer.requestsTo('POST /fx-rates')).toEqual([
+      expect.objectContaining({ body: submitted }),
+    ])
   })
 
   it('lists platform API keys and supports emergency disable on /api-keys', async () => {

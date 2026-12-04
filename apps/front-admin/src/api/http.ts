@@ -129,8 +129,8 @@ export function createHttp({ baseURL, session, adapter }: HttpOptions) {
     async getResult<T>(url: string) {
       return toWriteResult(await client.get<T>(url))
     },
-    async post<T>(url: string, body?: unknown) {
-      return toWriteResult(await client.post<T>(url, body))
+    async post<T>(url: string, body?: unknown, config?: AxiosRequestConfig) {
+      return toWriteResult(await client.post<T>(url, body, config))
     },
     async put<T>(url: string, body: unknown) {
       return toWriteResult(await client.put<T>(url, body))

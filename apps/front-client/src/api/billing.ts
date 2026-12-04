@@ -230,8 +230,15 @@ export const billingApi = {
         before_request_id: string
       } | null
     }>(`${acctBase(billingAccountId)}/request-logs`, query),
-  exportCsv: (billingAccountId: string, type: 'charges' | 'transactions') =>
-    http.getText(`${acctBase(billingAccountId)}/export`, { type }),
+  exportCsv: (
+    billingAccountId: string,
+    type: 'charges' | 'transactions',
+    requestId?: string
+  ) =>
+    http.getText(`${acctBase(billingAccountId)}/export`, {
+      type,
+      request_id: requestId,
+    }),
   getUsageSummary: (
     billingAccountId: string,
     query?: { from?: string; to?: string }

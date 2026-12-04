@@ -12,6 +12,7 @@ import {
   reconciliationReceiptSchema,
   reconciliationPolicySchema,
   billingAccountFilter,
+  financeListPagination,
   claimEventsSchema,
   requireConsumer,
   ackEventsSchema,
@@ -390,6 +391,9 @@ export function registerInternalFinanceRoutes({
       "to",
       "limit",
       "offset",
+      "pagination",
+      "before_created_at",
+      "before_id",
     );
     const apiKeyId = c.req.query("api_key_id");
     const memberId = c.req.query("member_id");
@@ -397,8 +401,6 @@ export function registerInternalFinanceRoutes({
     const outcome = c.req.query("outcome");
     const from = c.req.query("from");
     const to = c.req.query("to");
-    const limit = c.req.query("limit") ? Number(c.req.query("limit")) : undefined;
-    const offset = c.req.query("offset") ? Number(c.req.query("offset")) : undefined;
     const res = await deps.queries.listCharges({
       ...(billingAccountId ? { billing_account_id: billingAccountId } : {}),
       ...(apiKeyId ? { api_key_id: parseUuid(apiKeyId, "api_key_id") } : {}),
@@ -414,8 +416,7 @@ export function registerInternalFinanceRoutes({
         : {}),
       ...(from ? { from } : {}),
       ...(to ? { to } : {}),
-      ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
-      ...(offset !== undefined && Number.isFinite(offset) ? { offset } : {}),
+      ...financeListPagination(c),
     });
     return c.json(res);
   });
@@ -482,14 +483,15 @@ export function registerInternalFinanceRoutes({
       "to",
       "limit",
       "offset",
+      "pagination",
+      "before_created_at",
+      "before_id",
     );
     const accountId = c.req.query("account_id");
     const kind = c.req.query("kind");
     const currency = c.req.query("currency");
     const from = c.req.query("from");
     const to = c.req.query("to");
-    const limit = c.req.query("limit") ? Number(c.req.query("limit")) : undefined;
-    const offset = c.req.query("offset") ? Number(c.req.query("offset")) : undefined;
     const res = await deps.queries.listFundingOperations({
       ...(side ? { side: parseBody(z.enum(["CUSTOMER", "SUPPLIER"]), side) } : {}),
       ...(entityId ? { entity_id: parseUuid(entityId, "entity_id") } : {}),
@@ -506,8 +508,7 @@ export function registerInternalFinanceRoutes({
       ...(currency ? { currency: parseBody(currencySchema, currency) } : {}),
       ...(from ? { from } : {}),
       ...(to ? { to } : {}),
-      ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
-      ...(offset !== undefined && Number.isFinite(offset) ? { offset } : {}),
+      ...financeListPagination(c),
     });
     return c.json(res);
   });

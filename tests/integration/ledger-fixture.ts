@@ -7,6 +7,9 @@ import {
   type AsyncTaskRecord,
 } from "@gateway/ledger";
 
+import gatewayManifest from "../../packages/ledger/src/migrations/manifest.json";
+import { repairProviderRevisionDigests } from "../../packages/ledger/src/migrations/0020_provider_revision_digests.ts";
+
 const fixtureResources = new WeakMap<SQL, AsyncDisposableStack>();
 
 function fixtureLedger(db: SQL) {
@@ -42,6 +45,30 @@ export async function withLedgerDb(
   } finally {
     fixtureResources.delete(db);
   }
+}
+
+export async function migrateGatewayThrough(
+  db: SQL,
+  version: number,
+  afterVersion = 0,
+): Promise<void> {
+  const root = new URL("../../packages/ledger/src/database.ts", import.meta.url);
+  await db.begin(async (tx) => {
+    for (const migration of gatewayManifest.migrations.filter(
+      (entry) => entry.version > afterVersion && entry.version <= version,
+    )) {
+      for (const { path } of migration.files) {
+        if (path === "./migrations/0020_provider_revision_digests.ts")
+          await repairProviderRevisionDigests(tx);
+        else await tx.unsafe(await Bun.file(new URL(path, root)).text());
+      }
+      const checksum = new Bun.CryptoHasher("sha256")
+        .update(JSON.stringify(migration))
+        .digest("hex");
+      await tx`INSERT INTO public.schema_migrations (version, checksum, manifest)
+    VALUES (${migration.version}, ${checksum}, ${migration}::jsonb)`;
+    }
+  });
 }
 
 export async function prepareLegacyLedgerFixture(db: SQL) {

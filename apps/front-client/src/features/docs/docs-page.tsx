@@ -1,12 +1,9 @@
-import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { authApi } from '@/api'
-import { Check, Copy } from 'lucide-react'
 import { generateSdkTabs } from '@/lib/sdk-snippets'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { DetailList } from '@/components/display/detail-list'
+import { SdkExamples } from '@/components/display/sdk-examples'
 import { PageLayout } from '@/components/page/page-layout'
 import { SectionCard } from '@/components/page/section-card'
 
@@ -16,15 +13,13 @@ export function DocsPage() {
     queryFn: authApi.getMeta,
   })
   const baseUrl = metaQuery.data?.gateway_public_url ?? 'http://127.0.0.1:8080'
-  const tabs = generateSdkTabs(baseUrl, 'gpt-4o', ['chat', 'embeddings'])
-  const [copiedId, setCopiedId] = useState<string | null>(null)
-
-  async function copy(id: string, text: string) {
-    await navigator.clipboard?.writeText(text).catch(() => undefined)
-    setCopiedId(id)
-    setTimeout(() => setCopiedId(null), 1500)
-  }
-
+  const tabs = generateSdkTabs(baseUrl, 'gpt-4o', [
+    'chat',
+    'responses',
+    'messages',
+    'gemini',
+    'embeddings',
+  ])
   return (
     <PageLayout
       title='API 接入文档'
@@ -88,33 +83,7 @@ export function DocsPage() {
       </SectionCard>
 
       <SectionCard title='多语言 SDK 快速上手'>
-        <Tabs defaultValue={tabs[0]?.id} className='gap-3'>
-          <TabsList className='flex-wrap'>
-            {tabs.map((tab) => (
-              <TabsTrigger key={tab.id} value={tab.id}>
-                {tab.label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-          {tabs.map((tab) => (
-            <TabsContent key={tab.id} value={tab.id}>
-              <div className='relative rounded-lg border bg-muted/40 p-4'>
-                <Button
-                  size='sm'
-                  variant='ghost'
-                  className='absolute top-2 right-2'
-                  onClick={() => void copy(tab.id, tab.code)}
-                >
-                  {copiedId === tab.id ? <Check /> : <Copy />}
-                  {copiedId === tab.id ? '已复制' : '复制'}
-                </Button>
-                <pre className='overflow-x-auto font-mono text-xs leading-relaxed'>
-                  {tab.code}
-                </pre>
-              </div>
-            </TabsContent>
-          ))}
-        </Tabs>
+        <SdkExamples tabs={tabs} />
       </SectionCard>
 
       <SectionCard
@@ -129,7 +98,7 @@ export function DocsPage() {
             </div>
             <p className='text-sm text-muted-foreground'>
               使用 <code>model:floor</code> 自动按最低成本路由，使用{' '}
-              <code>model:nitro</code> 优先选择最低延迟健康渠道。
+              <code>model:nitro</code> 优先选择输出 Token 吞吐率最高的健康渠道。
             </p>
           </div>
           <div className='space-y-2 rounded-lg border p-4'>
@@ -139,7 +108,7 @@ export function DocsPage() {
             </div>
             <p className='text-sm text-muted-foreground'>
               在请求体传入 <code>models</code>{' '}
-              数组，主模型在首字节前失败时自动依次降级到备选模型，并在响应头{' '}
+              数组，主模型失败且执行状态允许回退时依次尝试备选模型，并在响应头{' '}
               <code>x-gateway-routed-model</code> 返回实际路由模型。
             </p>
           </div>

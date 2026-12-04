@@ -18,6 +18,7 @@ import {
   type Part,
   type ToolResultBlock,
   COMPAT_DROP_TOP_LEVEL,
+  DSH_PLUGIN_PACKAGES_FIELD,
   requestFields,
   type Message,
 } from "./request-policy.ts";
@@ -36,12 +37,34 @@ export { encodeRequest } from "./request-encode.ts";
 const jsonArguments = (value: unknown): string =>
   typeof value === "string" ? value : stringifyExact(value ?? {});
 
+function isDshPluginInventory(value: unknown): boolean {
+  const { version, packages, ...extra } = optionalObject(value);
+  return (
+    version === 1 &&
+    Object.keys(extra).length === 0 &&
+    Array.isArray(packages) &&
+    packages.every((value) => {
+      const { name, version, ...extra } = optionalObject(value);
+      return (
+        typeof name === "string" &&
+        name.trim().length > 0 &&
+        (version === undefined || (typeof version === "string" && version.trim().length > 0)) &&
+        Object.keys(extra).length === 0
+      );
+    })
+  );
+}
+
 export function decodeRequest(
   body: Record<string, unknown>,
   source: Protocol,
   options: DecodeRequestOptions = {},
 ): NormalRequest {
   const mode: ConversionMode = options.mode ?? "strict";
+  const deepSeekMessages =
+    source === "messages" &&
+    options.deepSeekMessages &&
+    isDshPluginInventory(body[DSH_PLUGIN_PACKAGES_FIELD]);
   let dropped: Set<string> | undefined;
   const recordDrop = (field: string) => {
     if (!dropped?.has(field)) {
@@ -278,6 +301,10 @@ export function decodeRequest(
 
   for (const key of Object.keys(body)) {
     if (requestFields[source].has(key)) continue;
+    if (deepSeekMessages && key === DSH_PLUGIN_PACKAGES_FIELD) {
+      recordDrop(key);
+      continue;
+    }
     if (mode === "compat" && COMPAT_DROP_TOP_LEVEL[source].has(key)) {
       recordDrop(key);
       continue;
@@ -370,16 +397,26 @@ export function decodeRequest(
       }
       const budget = thinking.budget_tokens;
       if (thinking.type === "enabled") {
+        const effort = result.reasoningEffort;
         if (
-          typeof budget !== "number" ||
-          !Number.isSafeInteger(budget) ||
-          budget <= 0 ||
-          numberLiteral(thinking, "budget_tokens") !== undefined
+          deepSeekMessages &&
+          budget === undefined &&
+          display === undefined &&
+          (effort === "low" || effort === "high" || effort === "max")
         ) {
-          unsupported("thinking.budget_tokens");
+          result.deepSeekReasoningHistory = true;
+        } else {
+          if (
+            typeof budget !== "number" ||
+            !Number.isSafeInteger(budget) ||
+            budget <= 0 ||
+            numberLiteral(thinking, "budget_tokens") !== undefined
+          ) {
+            unsupported("thinking.budget_tokens");
+          }
+          if (mode !== "compat") unsupported("thinking.budget_tokens");
+          recordDrop("thinking.budget_tokens");
         }
-        if (mode !== "compat") unsupported("thinking.budget_tokens");
-        recordDrop("thinking.budget_tokens");
       } else if (budget !== undefined) {
         unsupported("thinking.budget_tokens");
       }

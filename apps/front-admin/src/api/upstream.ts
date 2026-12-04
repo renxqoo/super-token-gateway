@@ -107,7 +107,9 @@ export const upstreamApi = {
   listChannels: (query: PageQuery) =>
     http.get<OffsetPage<Channel>>('/channels', query),
   getChannelHealth: () =>
-    http.get<{ channels: ChannelHealth[] }>('/channels/health'),
+    http.get<{ channels: ChannelHealth[]; total_channels?: number }>(
+      '/channels/health'
+    ),
   createChannel: (body: ChannelInput & { provider_plugin_id?: string }) =>
     http.post<Channel>('/channels', body),
   updateChannel: (id: string, body: Partial<ChannelInput>) =>

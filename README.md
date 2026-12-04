@@ -51,6 +51,13 @@
    - **双形态扩展**：`DECLARATIVE` 声明式插件原生预编译执行（零 WASM 开销，支持路径模板、参数重命名/裁剪/默认/钳位、伪 HTTP 200 错误识别转 SmartRouter 切换、`usage_aliases` 映射与渠道/路由级 `adapter_overrides` 隔离叠加）；`WASM` 可编程渠道插件复用隔离沙箱，覆盖 `adapt_request` / `adapt_response` / 无状态逐帧 `adapt_stream_event`（有界 4 KB `state`）。
    - **安全与试跑边界**：渠道秘钥永不进入 WASM 沙箱，鉴权与动态签名由宿主统一注入（支持 `none`/`bearer`/`header`/`query`/`azure_key`/`aws_sigv4`/`gcp_vertex_oauth`/`hmac_sha256`）；`usage` 产出受 `grants: ["extract_usage"]` 与宿主 `BigInt` 强校验约束；提供 `POST /internal/v1/providers/preview` 在线干跑预览（鉴权头自动脱敏 `<REDACTED>`，零外网调用）。
 
+## 兼容路由
+
+- `models[]` 按候选模型顺序尝试。首字节前切换会保留请求 ID、客户端幂等身份和同一笔客户预留，按实际执行的模型与价格结算。结果未明的尝试只能按同模型路由的 `retry_on_ambiguous` 和执行证据策略处理。跨模型仅允许在未派发或已按路由归类为确定失败时切换，并按备选模型的预留金额重新选择适用资金批次。
+- `provider.order` 配合 `allow_fallbacks: false` 时只在列出的供应商中选择。启用 `provider.zdr` 时仅使用运营方在 `channel.routing_policy` 中明确设置 `zdr: true` 的渠道。
+- `:nitro` 与 `provider.sort: "throughput"` 使用当前网关按模型、操作和渠道观测的近期输出速率。缺少样本时沿用既有渠道顺序，`provider.sort: "latency"` 则优先考虑首字节时延。[OpenRouter 供应商排序](https://openrouter.ai/docs/guides/routing/provider-selection)
+- 使用独立数据库角色的部署在启用跨模型回退前应用 [Gateway 数据库角色配置](infra/postgres/roles.sql)，为 `stg_data` 授予更新计费预留模型列的权限。
+
 ## 本机性能复测
 
 Bun 1.4.5、PostgreSQL 17.11 和 Mock 上游。数据库开启 `fsync`、`synchronous_commit` 与 `full_page_writes`。

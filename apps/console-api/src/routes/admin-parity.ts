@@ -35,6 +35,12 @@ import {
   type ConsoleEnv,
 } from "./shared.ts";
 
+import {
+  forwardPlayground,
+  playgroundInputSchema,
+  playgroundKeySchema,
+} from "./playground-forward.ts";
+
 const jsonObjectSchema = z.record(z.string(), z.unknown());
 
 const adminUpdateApiKeySchema = z
@@ -44,60 +50,7 @@ const adminUpdateApiKeySchema = z
   })
   .strict();
 
-const adminPlaygroundSchema = z
-  .object({
-    protocol: z.enum(["chat", "responses", "messages", "gemini"]).default("chat"),
-    model: z.string().trim().min(1).max(150),
-    api_key: z.string().trim().min(1).max(256),
-    body: z.record(z.string(), z.unknown()),
-  })
-  .strict();
-
-function playgroundEndpoint(
-  gatewayBaseUrl: string,
-  protocol: "chat" | "responses" | "messages" | "gemini",
-  model: string,
-  stream: boolean,
-): { url: string; headers: (apiKey: string) => Record<string, string> } {
-  const base = gatewayBaseUrl.replace(/\/+$/, "");
-  if (protocol === "responses") {
-    return {
-      url: `${base}/v1/responses`,
-      headers: (apiKey) => ({
-        authorization: `Bearer ${apiKey}`,
-        "content-type": "application/json",
-      }),
-    };
-  }
-  if (protocol === "messages") {
-    return {
-      url: `${base}/v1/messages`,
-      headers: (apiKey) => ({
-        "x-api-key": apiKey,
-        "anthropic-version": "2023-06-01",
-        "content-type": "application/json",
-      }),
-    };
-  }
-  if (protocol === "gemini") {
-    const action = stream ? "streamGenerateContent" : "generateContent";
-    const qs = stream ? "?alt=sse" : "";
-    return {
-      url: `${base}/v1beta/models/${encodeURIComponent(model)}:${action}${qs}`,
-      headers: (apiKey) => ({
-        "x-goog-api-key": apiKey,
-        "content-type": "application/json",
-      }),
-    };
-  }
-  return {
-    url: `${base}/v1/chat/completions`,
-    headers: (apiKey) => ({
-      authorization: `Bearer ${apiKey}`,
-      "content-type": "application/json",
-    }),
-  };
-}
+const adminPlaygroundSchema = playgroundInputSchema.extend({ api_key: playgroundKeySchema });
 
 export function createAdminParityRoutes(deps: ConsoleDeps) {
   const app = new Hono<ConsoleEnv>();
@@ -550,31 +503,7 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
 
   app.post("/playground/completions", async (c) => {
     const input = await parseJsonBody(c, adminPlaygroundSchema);
-    const stream = input.body.stream === true;
-    const target = playgroundEndpoint(
-      deps.config.gatewayPublicUrl,
-      input.protocol,
-      input.model,
-      stream,
-    );
-    const started = performance.now();
-    const payload =
-      input.protocol === "gemini" ? input.body : { ...input.body, model: input.model };
-    const resp = await fetch(target.url, {
-      method: "POST",
-      headers: target.headers(input.api_key),
-      body: JSON.stringify(payload),
-    });
-    const contentType = resp.headers.get("content-type") ?? "application/json";
-    const headers = new Headers({
-      "content-type": contentType,
-      "x-playground-latency-ms": String(Math.round(performance.now() - started)),
-    });
-    const reqId = resp.headers.get("x-request-id");
-    if (reqId) headers.set("x-request-id", reqId);
-    const routedModel = resp.headers.get("x-gateway-routed-model");
-    if (routedModel) headers.set("x-gateway-routed-model", routedModel);
-    return new Response(resp.body, { status: resp.status, headers });
+    return forwardPlayground(deps.config.gatewayPublicUrl, input, input.api_key, c.req.raw.signal);
   });
 
   return app;

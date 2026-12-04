@@ -352,6 +352,7 @@ export type ChargeLotAllocation = {
 
 export type SupplierHoldEntry = {
   attempt_id: string;
+  model?: string;
   cost_version_id?: string;
   customer_price_version_id?: string;
   customer_price_adjustment?: {
@@ -463,6 +464,7 @@ export type SwitchSupplierInput = {
   failed_attempt_id: string;
   failed_outcome: "FAILED" | "UNKNOWN";
   next_attempt_id: string;
+  next_model?: string;
   next_account_id: string;
   next_channel_id: string;
   next_currency: string;

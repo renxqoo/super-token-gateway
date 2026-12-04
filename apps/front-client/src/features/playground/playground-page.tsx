@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { marketplaceApi } from '@/api'
 import { Columns2, Play, Save, Square, Trash2 } from 'lucide-react'
@@ -110,6 +110,7 @@ function buildPayload(params: {
         maxOutputTokens: maxTokens,
         temperature,
       },
+      stream,
     }
   }
   return {
@@ -229,8 +230,23 @@ function extractDelta(protocol: Protocol, payload: Record<string, unknown>) {
 }
 
 export function PlaygroundPage({ initialModel }: { initialModel?: string }) {
-  const workspace = useWorkspace()
-  const accountId = workspace.billingAccountId
+  const { billingAccountId } = useWorkspace()
+  return (
+    <AccountPlayground
+      key={billingAccountId}
+      accountId={billingAccountId}
+      initialModel={initialModel}
+    />
+  )
+}
+
+function AccountPlayground({
+  accountId,
+  initialModel,
+}: {
+  accountId: string | null
+  initialModel?: string
+}) {
   const queryClient = useQueryClient()
 
   const modelsQuery = useQuery({
@@ -276,6 +292,7 @@ export function PlaygroundPage({ initialModel }: { initialModel?: string }) {
     running: false,
   })
   const abortRef = useRef<AbortController | null>(null)
+  useEffect(() => () => abortRef.current?.abort(), [])
 
   const savePresetMutation = useMutation({
     mutationFn: (presets: PlaygroundPreset[]) =>
@@ -313,12 +330,16 @@ export function PlaygroundPage({ initialModel }: { initialModel?: string }) {
     const started = performance.now()
     if (!stream) {
       try {
-        const { data } = await marketplaceApi.invokePlayground(accountId!, {
-          protocol,
-          model: routedInput,
-          ...(customApiKey.trim() ? { api_key: customApiKey.trim() } : {}),
-          body,
-        })
+        const { data } = await marketplaceApi.invokePlayground(
+          accountId!,
+          {
+            protocol,
+            model: routedInput,
+            ...(customApiKey.trim() ? { api_key: customApiKey.trim() } : {}),
+            body,
+          },
+          signal
+        )
         const extracted = extractUnary(protocol, data)
         setter({
           output: extracted.text,
@@ -331,7 +352,7 @@ export function PlaygroundPage({ initialModel }: { initialModel?: string }) {
         setter({
           output: '',
           reasoning: '',
-          error: describeError(err).message,
+          error: signal.aborted ? undefined : describeError(err).message,
           running: false,
         })
         return ''
@@ -376,6 +397,17 @@ export function PlaygroundPage({ initialModel }: { initialModel?: string }) {
           output: '',
           reasoning: '',
           error: '响应流为空',
+          running: false,
+        })
+        return ''
+      }
+      if (!resp.headers.get('content-type')?.startsWith('text/event-stream')) {
+        await resp.body.cancel()
+        setter({
+          output: '',
+          reasoning: '',
+          error: '网关未返回 SSE 响应',
+          requestId,
           running: false,
         })
         return ''
@@ -430,7 +462,7 @@ export function PlaygroundPage({ initialModel }: { initialModel?: string }) {
       })
       return accText
     } catch (err) {
-      if ((err as Error).name !== 'AbortError') {
+      if (!signal.aborted) {
         setter({
           output: '',
           reasoning: '',
@@ -445,6 +477,7 @@ export function PlaygroundPage({ initialModel }: { initialModel?: string }) {
   }
 
   async function handleRun() {
+    if (abortRef.current) return
     if (!accountId) {
       toast.error('当前没有可用的计费账户')
       return
@@ -472,7 +505,7 @@ export function PlaygroundPage({ initialModel }: { initialModel?: string }) {
       tasks.push(runSingle(targetB, setPaneB, controller.signal))
     }
     const [replyA] = await Promise.all(tasks)
-    if (!compareMode && replyA) {
+    if (!controller.signal.aborted && !compareMode && replyA) {
       setHistory((prev) => [
         ...prev,
         { role: 'user', content: userPrompt },
@@ -570,7 +603,7 @@ export function PlaygroundPage({ initialModel }: { initialModel?: string }) {
                 <SelectContent>
                   <SelectItem value='none'>默认路由</SelectItem>
                   <SelectItem value=':floor'>最低价优先（:floor）</SelectItem>
-                  <SelectItem value=':nitro'>最低延迟优先（:nitro）</SelectItem>
+                  <SelectItem value=':nitro'>最高吞吐优先（:nitro）</SelectItem>
                 </SelectContent>
               </Select>
             </div>

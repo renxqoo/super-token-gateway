@@ -29,6 +29,22 @@ function requestIdBoundary(time: Date): string {
   return `${hex.slice(0, 8)}-${hex.slice(8)}-7000-8000-000000000000`;
 }
 
+type LedgerListCursor = {
+  before_created_at: string;
+  before_id: string;
+};
+
+function nextLedgerCursor(
+  rows: { id: string; cursor_created_at?: string }[],
+  limit: number,
+): LedgerListCursor | null {
+  if (rows.length <= limit) return null;
+  rows.pop();
+  const tail = rows.at(-1);
+  if (!tail?.cursor_created_at) throw new Error("Ledger cursor timestamp is missing");
+  return { before_created_at: tail.cursor_created_at, before_id: tail.id };
+}
+
 type DimensionRow = {
   key: string;
   currency: string;
@@ -131,9 +147,11 @@ export function createLedgerQueries(db: SQL) {
       to?: string;
       limit?: number;
       offset?: number;
+      cursor?: LedgerListCursor | null;
     }) {
       const limit = Math.min(200, Math.max(1, input.limit ?? 50));
-      const offset = Math.max(0, input.offset ?? 0);
+      const paginate = input.cursor !== undefined;
+      const offset = paginate ? 0 : Math.max(0, input.offset ?? 0);
       const holdOwner = and(
         eq(billingHolds.requestId, billingCharges.requestId),
         eq(billingHolds.billingAccountId, billingCharges.billingAccountId),
@@ -147,24 +165,42 @@ export function createLedgerQueries(db: SQL) {
       if (input.outcome) conds.push(eq(billingCharges.outcome, input.outcome));
       if (input.from) conds.push(gte(billingCharges.createdAt, input.from));
       if (input.to) conds.push(lt(billingCharges.createdAt, input.to));
+      if (input.cursor)
+        conds.push(sql`(${billingCharges.createdAt}, ${billingCharges.id})
+        < (${input.cursor.before_created_at}::timestamptz, ${input.cursor.before_id}::uuid)`);
       const where = conds.length > 0 ? and(...conds) : undefined;
 
       const [items, countRows] = await Promise.all([
         orm
-          .select({ ...getTableColumns(billingCharges), memberId: billingHolds.enterpriseMemberId })
+          .select({
+            ...getTableColumns(billingCharges),
+            memberId: billingHolds.enterpriseMemberId,
+            ...(paginate
+              ? {
+                  cursor_created_at: sql<string>`to_char(${billingCharges.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+                }
+              : {}),
+          })
           .from(billingCharges)
           .leftJoin(billingHolds, holdOwner)
           .where(where)
           .orderBy(desc(billingCharges.createdAt), desc(billingCharges.id))
-          .limit(limit)
+          .limit(limit + Number(paginate))
           .offset(offset),
-        orm
-          .select({ total: sql<number>`count(*)::int` })
-          .from(billingCharges)
-          .leftJoin(billingHolds, holdOwner)
-          .where(where),
+        paginate
+          ? []
+          : orm
+              .select({ total: sql<number>`count(*)::int` })
+              .from(billingCharges)
+              .leftJoin(billingHolds, holdOwner)
+              .where(where),
       ]);
-      return { items, total: Number(countRows[0]?.total ?? 0), limit, offset };
+      if (!paginate) return { items, total: Number(countRows[0]?.total ?? 0), limit, offset };
+      const next_cursor = nextLedgerCursor(items, limit);
+      return {
+        items: items.map(({ cursor_created_at: _cursor, ...row }) => row),
+        next_cursor,
+      };
     },
 
     async listFundingOperations(input: {
@@ -178,14 +214,11 @@ export function createLedgerQueries(db: SQL) {
       to?: string;
       limit?: number;
       offset?: number;
-    }): Promise<{
-      items: FundingOperationRecord[];
-      total: number;
-      limit: number;
-      offset: number;
-    }> {
+      cursor?: LedgerListCursor | null;
+    }) {
       const limit = Math.min(200, Math.max(1, input.limit ?? 50));
-      const offset = Math.max(0, input.offset ?? 0);
+      const paginate = input.cursor !== undefined;
+      const offset = paginate ? 0 : Math.max(0, input.offset ?? 0);
       const side = input.side ?? null;
       const entityId = input.entity_id ?? null;
       const billingAccountId = input.billing_account_id ?? null;
@@ -207,9 +240,19 @@ export function createLedgerQueries(db: SQL) {
           AND (${currency}::text IS NULL OR f.currency = ${currency}::text)
           AND (${from}::timestamptz IS NULL OR f.created_at >= ${from}::timestamptz)
           AND (${to}::timestamptz IS NULL OR f.created_at < ${to}::timestamptz)
+          ${
+            input.cursor
+              ? db`AND (f.created_at, f.id) < (${input.cursor.before_created_at}::timestamptz, ${input.cursor.before_id}::uuid)`
+              : db``
+          }
       `;
       const [rows, countRows] = await Promise.all([
-        db<(Omit<FundingOperationRecord, "created_at"> & { created_at: Date | string })[]>`
+        db<
+          (Omit<FundingOperationRecord, "created_at"> & {
+            created_at: Date | string;
+            cursor_created_at?: string;
+          })[]
+        >`
           SELECT
             f.id::text AS id,
             f.side,
@@ -226,37 +269,41 @@ export function createLedgerQueries(db: SQL) {
             f.payload,
             f.receipt,
             f.created_at
+            ${
+              paginate
+                ? db`, to_char(f.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at`
+                : db``
+            }
           ${scope}
           ORDER BY f.created_at DESC, f.id DESC
-          LIMIT ${limit}
+          LIMIT ${limit + Number(paginate)}
           OFFSET ${offset}
         `,
-        db<{ total: number }[]>`SELECT count(*)::int AS total ${scope}`,
+        paginate ? [] : db<{ total: number }[]>`SELECT count(*)::int AS total ${scope}`,
       ]);
 
-      return {
-        items: rows.map((r) => ({
-          id: r.id,
-          side: r.side,
-          entity_id: r.entity_id,
-          billing_account_id: r.billing_account_id,
-          wallet_id: r.wallet_id,
-          charge_id: r.charge_id,
-          account_id: r.account_id,
-          kind: r.kind,
-          external_ref: r.external_ref,
-          amount_atoms: r.amount_atoms,
-          currency: r.currency,
-          reason: r.reason,
-          payload: r.payload ?? {},
-          receipt: r.receipt ?? {},
-          created_at:
-            r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
-        })),
-        total: Number(countRows[0]?.total ?? 0),
-        limit,
-        offset,
-      };
+      const next_cursor = paginate ? nextLedgerCursor(rows, limit) : null;
+      const items: FundingOperationRecord[] = rows.map((r) => ({
+        id: r.id,
+        side: r.side,
+        entity_id: r.entity_id,
+        billing_account_id: r.billing_account_id,
+        wallet_id: r.wallet_id,
+        charge_id: r.charge_id,
+        account_id: r.account_id,
+        kind: r.kind,
+        external_ref: r.external_ref,
+        amount_atoms: r.amount_atoms,
+        currency: r.currency,
+        reason: r.reason,
+        payload: r.payload ?? {},
+        receipt: r.receipt ?? {},
+        created_at:
+          r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
+      }));
+      return paginate
+        ? { items, next_cursor }
+        : { items, total: Number(countRows[0]?.total ?? 0), limit, offset };
     },
 
     async getFinanceSummary(input: {

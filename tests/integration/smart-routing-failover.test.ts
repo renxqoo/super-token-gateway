@@ -370,7 +370,7 @@ test("chat finish and cache usage sharing the final frame survive through respon
   }
 });
 
-test("chat bills the usage-only trailer after the finish frame and preserves it on the wire", async () => {
+test("chat bills the usage-only trailer and sends it to clients that explicitly opt in", async () => {
   const requestedUsage: unknown[] = [];
   const upstream = fakeUpstream("usage-trailer", {
     async respond(request) {
@@ -390,7 +390,7 @@ test("chat bills the usage-only trailer after the finish frame and preserves it 
   try {
     await runtime.start();
     const { chat, charges } = await setup(runtime, [upstream], { cachedInputPrice: true });
-    const response = await chat(true);
+    const response = await chat(true, undefined, { includeUsage: true });
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toStartWith("text/event-stream");
     const frames = (await response.text()).trimEnd().split("\n\n");

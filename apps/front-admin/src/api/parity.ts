@@ -99,7 +99,10 @@ export const parityApi = {
   simulatePricing: (body: JsonObject) =>
     http.post<JsonObject>('/pricing/simulate', body),
   submitReconciliationReceipt: (body: JsonObject) =>
-    http.post<JsonObject>('/finance/reconciliation/receipts', body),
+    http.post<{ results: { attempt_id: string; status: string }[] }>(
+      '/finance/reconciliation/receipts',
+      body
+    ),
   reviewReconciliationReceipt: (attemptId: string, body: JsonObject) =>
     http.post<JsonObject>(
       `/finance/reconciliation/receipts/${segment(attemptId)}/review`,
@@ -139,10 +142,13 @@ export const parityApi = {
     ),
   testChannel: (channelId: string) =>
     http.post<AdminChannelTestResult>(`/channels/${segment(channelId)}/test`),
-  runPlayground: (body: {
-    protocol: 'chat' | 'responses' | 'messages' | 'gemini'
-    model: string
-    api_key: string
-    body: JsonObject
-  }) => http.post<JsonObject>('/playground/completions', body),
+  runPlayground: (
+    body: {
+      protocol: 'chat' | 'responses' | 'messages' | 'gemini'
+      model: string
+      api_key: string
+      body: JsonObject
+    },
+    signal?: AbortSignal
+  ) => http.post<JsonObject>('/playground/completions', body, { signal }),
 }

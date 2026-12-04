@@ -9,6 +9,7 @@ import {
   signedAtomsSchema,
   type AdminContext,
   parseUuid,
+  parseBody,
 } from "./internal-request.ts";
 
 export const creditWalletSchema = z
@@ -184,4 +185,36 @@ export function billingAccountFilter(c: Context, ...otherFilters: string[]) {
   assertKnownQueryParameters(c.req.query(), ["billing_account_id", ...otherFilters]);
   const id = c.req.query("billing_account_id");
   return id === undefined ? undefined : parseUuid(id, "billing_account_id");
+}
+
+const keysetPaginationSchema = z
+  .object({
+    pagination: z.literal("keyset").optional(),
+    before_created_at: z.iso.datetime().optional(),
+    before_id: z.uuid().optional(),
+  })
+  .refine(
+    ({ pagination, before_created_at, before_id }) =>
+      Boolean(before_created_at) === Boolean(before_id) && (!before_id || pagination === "keyset"),
+    { message: "A keyset boundary requires before_created_at and before_id" },
+  );
+
+export function financeListPagination(c: Context) {
+  const query = parseBody(keysetPaginationSchema, c.req.query());
+  const limit = c.req.query("limit") ? Number(c.req.query("limit")) : undefined;
+  const offset = c.req.query("offset") ? Number(c.req.query("offset")) : undefined;
+  const size = limit !== undefined && Number.isFinite(limit) ? { limit } : {};
+  if (query.pagination === "keyset") {
+    if (offset !== undefined) {
+      throw new GatewayError(400, "validation_error", "Keyset pagination cannot use offset");
+    }
+    return {
+      ...size,
+      cursor:
+        query.before_created_at && query.before_id
+          ? { before_created_at: query.before_created_at, before_id: query.before_id }
+          : null,
+    };
+  }
+  return { ...size, ...(offset !== undefined && Number.isFinite(offset) ? { offset } : {}) };
 }

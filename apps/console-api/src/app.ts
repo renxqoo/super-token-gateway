@@ -33,6 +33,7 @@ import { createEnterpriseAllocationRoutes } from "./routes/enterprise-allocation
 import { createAdminAuthRoutes, createClientAuthRoutes } from "./routes/auth.ts";
 import { createMarketplaceAndBillingRoutes } from "./routes/marketplace-billing.ts";
 import { createClientParityRoutes } from "./routes/client-parity.ts";
+import { createClientPlaygroundRoutes } from "./routes/client-playground.ts";
 import { createOrgAndBillingAccountRoutes } from "./routes/orgs.ts";
 import {
   extractPgErrno,
@@ -163,7 +164,7 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
     tokens: config.gatewayTokens,
     ...(options.gatewayFetch ? { fetchImpl: options.gatewayFetch } : {}),
   });
-  const sync = createConsoleSync(db, orm, gateway);
+  const sync = createConsoleSync(db, orm, gateway, config.gatewayTokens.security);
   const loginLimiter = new LoginRateLimiter({ maxPasswordWork: 2 });
   const peerIpMap = new WeakMap<Request, string>();
 
@@ -197,6 +198,7 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
   clientApp.route("/api/v1", createEnterpriseReportingRoutes(deps));
   clientApp.route("/api/v1", createMarketplaceAndBillingRoutes(deps));
   clientApp.route("/api/v1", createClientParityRoutes(deps));
+  clientApp.route("/api/v1", createClientPlaygroundRoutes(deps));
 
   const adminApp = new Hono<ConsoleEnv>();
   if (config.adminCorsOrigins.length > 0) {

@@ -84,7 +84,15 @@ export function selectInferenceRoutes(request: InferenceRequest) {
   const stickyChannelId = request.stickyKey ? state.getStickyChannel(request.stickyKey) : undefined;
   const extendedHydrated =
     request.providerPrefs || stickyChannelId
-      ? applyRoutingExtensions(hydrated, request.providerPrefs, stickyChannelId, deps.router)
+      ? applyRoutingExtensions(
+          hydrated,
+          request.providerPrefs,
+          stickyChannelId,
+          deps.router,
+          request.providerPrefs?.sort === "throughput"
+            ? (channelId) => state.providerThroughput(model.name, operation, channelId)
+            : undefined,
+        )
       : hydrated;
 
   const ordering =
@@ -117,6 +125,10 @@ export function selectInferenceRoutes(request: InferenceRequest) {
     adaptive?.ordering,
   );
   if (request.providerPrefs?.allowFallbacks === false && selected.length > 1) {
+    for (let idx = 1; idx < selected.length; idx++) {
+      const entry = selected[idx]!;
+      if (entry.probe) deps.router.releaseProbe(entry.route.channel_id, entry.probe);
+    }
     selected = [selected[0]!];
   }
   if (selected.length === 0) {

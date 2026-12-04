@@ -65,8 +65,12 @@ async function frontendEndpoints() {
     });
     const modules = await importFrontend<Record<string, ApiModule>>("api/index.ts");
     for (const api of Object.values(modules)) {
-      for (const call of Object.values(api)) {
-        await call(placeholder, placeholder, placeholder).catch(() => undefined);
+      for (const [name, call] of Object.entries(api)) {
+        const args =
+          name === "invokePlayground"
+            ? [placeholder, { protocol: "chat", model: "fixture", body: { stream: false } }]
+            : [placeholder, placeholder, placeholder];
+        await call(...args).catch(() => undefined);
       }
     }
   } finally {

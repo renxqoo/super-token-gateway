@@ -169,7 +169,7 @@ export async function setup(
     supplierPrices?: TestPrice[];
     adaptiveRouting?: AdaptiveRoutingSetting;
     retryOnAmbiguous?: boolean;
-    contentPluginId?: string;
+    contentPluginId?: string | ((index: number) => string | undefined);
   } = {},
 ) {
   const call = async (method: string, path: string, body?: unknown) => {
@@ -270,6 +270,8 @@ export async function setup(
       typeof opts.adapterOverrides === "function"
         ? opts.adapterOverrides(i)
         : opts.adapterOverrides;
+    const contentPluginId =
+      typeof opts.contentPluginId === "function" ? opts.contentPluginId(i) : opts.contentPluginId;
     routes.push(
       await call("PUT", "/internal/v1/routes", {
         model_name: model,
@@ -285,8 +287,8 @@ export async function setup(
           ...(opts.retryOnAmbiguous ? { retry_on_ambiguous: true } : {}),
         },
         ...(adapterOverrides ? { adapter_overrides: adapterOverrides } : {}),
-        ...(opts.contentPluginId
-          ? { plugin_pipeline: [{ plugin_id: opts.contentPluginId, priority: 1 }] }
+        ...(contentPluginId
+          ? { plugin_pipeline: [{ plugin_id: contentPluginId, priority: 1 }] }
           : {}),
       }),
     );
@@ -397,6 +399,7 @@ export async function setup(
     for (let i = 0; i < 100 && runtime.lifecycle.size > 0; i++) await Bun.sleep(10);
   };
   return {
+    key: String(key.key),
     billingAccountId,
     channels,
     model,

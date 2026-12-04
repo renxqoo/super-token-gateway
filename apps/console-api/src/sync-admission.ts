@@ -1,3 +1,5 @@
+import { sha256Hex } from "./auth.ts";
+import { derivePlaygroundKey } from "./playground-key.ts";
 import { and, eq, sql } from "drizzle-orm";
 import { GatewayError } from "@gateway/contracts";
 import {
@@ -14,8 +16,12 @@ export function createConsoleAdmissionSync(
   orm: ConsoleDrizzle,
   gateway: GatewayClient,
   withEntityLock: EntityLocker,
+  securityToken: string | undefined,
 ) {
-  async function ensureBillingAccountSynced(billingAccountId: string) {
+  async function ensureBillingAccountSynced(
+    billingAccountId: string,
+    onCreditDefaultApplied?: (version: string) => void,
+  ) {
     return withEntityLock(LOCK_NS.billingAccount, billingAccountId, async (orm) => {
       const [billingAccount] = await orm
         .select()
@@ -31,6 +37,7 @@ export function createConsoleAdmissionSync(
         return billingAccount;
       }
       const targetRev = billingAccount.desiredRevision;
+      let initializedCreditPolicyVersion: string | undefined;
       try {
         const res = await gateway.upsertBillingAccount({
           id: billingAccount.gatewayBillingAccountId,
@@ -59,12 +66,18 @@ export function createConsoleAdmissionSync(
               billingAccount.currency,
             );
             if (wallet.credit_policy_version === "0") {
-              await gateway.configureCreditPolicy(billingAccount.gatewayBillingAccountId, {
-                currency: billingAccount.currency,
-                expected_version: "0",
-                credit_limit_atoms: defaults.defaultCreditLimitAtoms,
-                policy: defaults.defaultWalletPolicy,
-              });
+              const initialized = await gateway.configureCreditPolicy(
+                billingAccount.gatewayBillingAccountId,
+                {
+                  currency: billingAccount.currency,
+                  expected_version: "0",
+                  credit_limit_atoms: defaults.defaultCreditLimitAtoms,
+                  policy: defaults.defaultWalletPolicy,
+                },
+              );
+              if (typeof initialized.credit_policy_version === "string") {
+                initializedCreditPolicyVersion = initialized.credit_policy_version;
+              }
             }
           }
         }
@@ -80,6 +93,9 @@ export function createConsoleAdmissionSync(
           })
           .where(eq(billingAccounts.id, billingAccount.id))
           .returning();
+        if (initializedCreditPolicyVersion !== undefined) {
+          onCreditDefaultApplied?.(initializedCreditPolicyVersion);
+        }
         return updated ?? billingAccount;
       } catch (err) {
         if (isStaleRevisionError(err)) {
@@ -209,7 +225,23 @@ export function createConsoleAdmissionSync(
       const isRevoked = Boolean(rec.revokedAt);
       const expiresAtIso = isRevoked ? null : rec.expiresAt ? rec.expiresAt.toISOString() : null;
       try {
+        const rawKey = rec.playgroundKeyDigest
+          ? derivePlaygroundKey(rec.id, securityToken)
+          : undefined;
+        const knownKey =
+          rawKey && sha256Hex(rawKey) === rec.playgroundKeyDigest ? rawKey : undefined;
+        if (
+          rec.playgroundKeyDigest &&
+          !knownKey &&
+          !isRevoked &&
+          rec.enabled &&
+          rec.expiresAt &&
+          rec.expiresAt.getTime() > Date.now()
+        ) {
+          throw new GatewayError(403, "forbidden", "Playground session key is no longer permitted");
+        }
         const gwRes = await gateway.upsertApiKey({
+          ...(knownKey ? { raw_key: knownKey } : {}),
           id: rec.id,
           billing_account_id: billingAccount.gatewayBillingAccountId,
           ...(rec.enterpriseMemberId ? { enterprise_member_id: rec.enterpriseMemberId } : {}),

@@ -22,6 +22,7 @@ import {
   responsesIncompleteFinish,
 } from "./finish.ts";
 import {
+  isGeminiThoughtMetadata,
   newCallId,
   readChatContent,
   readChatReasoning,
@@ -519,11 +520,7 @@ export class StreamTranslator {
                     ) ?? id),
                 name: callName,
               });
-            } else if (
-              part.thought === true ||
-              typeof part.thoughtSignature === "string" ||
-              typeof part.thought_signature === "string"
-            ) {
+            } else if (isGeminiThoughtMetadata(part)) {
               continue;
             } else {
               this.observedOutput.capture?.invalidate();

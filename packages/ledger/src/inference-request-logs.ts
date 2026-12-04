@@ -36,6 +36,8 @@ type InferenceRequestLogRow = Omit<InferenceRequestLog, "started_at" | "enterpri
 export type InferenceRequestLogQuery = {
   limit: number;
   request_id?: string | undefined;
+  billing_account_id?: string | undefined;
+  enterprise_member_id?: string | undefined;
   model?: string | undefined;
   channel?: string | undefined;
   outcome?: "success" | "failed" | undefined;
@@ -118,13 +120,31 @@ export function createInferenceRequestLogWriter(db: SQL) {
 export function createInferenceRequestLogReader(db: SQL) {
   return {
     async list(query: InferenceRequestLogQuery) {
-      const { limit, request_id, model, channel, outcome, before_started_at, before_request_id } =
-        query;
+      const {
+        limit,
+        request_id,
+        billing_account_id,
+        enterprise_member_id,
+        model,
+        channel,
+        outcome,
+        before_started_at,
+        before_request_id,
+      } = query;
       const rows = await db<InferenceRequestLogRow[]>`
         WITH page AS (
-          SELECT * FROM public.inference_request_logs
+          SELECT * FROM public.inference_request_logs log
           WHERE (${request_id ?? null}::uuid IS NULL OR request_id = ${request_id ?? null}::uuid
             OR billing_request_id = ${request_id ?? null}::uuid)
+            AND (${billing_account_id ?? null}::uuid IS NULL OR log.billing_account_id = ${billing_account_id ?? null}::uuid)
+            AND (${enterprise_member_id ?? null}::uuid IS NULL
+              OR log.enterprise_member_id = ${enterprise_member_id ?? null}::uuid
+              OR (log.enterprise_member_id IS NULL AND EXISTS (
+                SELECT 1 FROM public.billing_holds scope_hold
+                WHERE scope_hold.request_id = COALESCE(log.billing_request_id, log.request_id)
+                  AND scope_hold.billing_account_id = log.billing_account_id
+                  AND scope_hold.enterprise_member_id = ${enterprise_member_id ?? null}::uuid
+              )))
             AND (${model ?? null}::text IS NULL OR model = ${model ?? null})
             AND (${channel ?? null}::text IS NULL OR channel = ${channel ?? null})
             AND (${outcome ?? null}::text IS NULL
@@ -140,10 +160,10 @@ export function createInferenceRequestLogReader(db: SQL) {
                COALESCE(log.api_key_id, hold.api_key_id, charge.api_key_id) AS api_key_id,
                key.name AS api_key_name, member.user_id AS request_user_id
         FROM page log
-        LEFT JOIN public.billing_holds hold ON log.api_key_id IS NULL
-          AND hold.request_id = log.request_id AND hold.billing_account_id = log.billing_account_id
+        LEFT JOIN public.billing_holds hold ON (log.api_key_id IS NULL OR log.enterprise_member_id IS NULL)
+          AND hold.request_id = COALESCE(log.billing_request_id, log.request_id) AND hold.billing_account_id = log.billing_account_id
         LEFT JOIN public.billing_charges charge ON log.api_key_id IS NULL AND hold.api_key_id IS NULL
-          AND charge.request_id = log.request_id AND charge.billing_account_id = log.billing_account_id
+          AND charge.request_id = COALESCE(log.billing_request_id, log.request_id) AND charge.billing_account_id = log.billing_account_id
         LEFT JOIN public.api_keys key ON key.billing_account_id = log.billing_account_id
           AND key.id = COALESCE(log.api_key_id, hold.api_key_id, charge.api_key_id)
         LEFT JOIN public.enterprise_members member ON member.billing_account_id = log.billing_account_id

@@ -49,6 +49,8 @@ const queryParameters: Record<string, string[]> = {
   "/internal/v1/request-logs": [
     "limit",
     "request_id",
+    "billing_account_id",
+    "enterprise_member_id",
     "model",
     "channel",
     "outcome",
@@ -63,11 +65,16 @@ const queryParameters: Record<string, string[]> = {
   "/internal/v1/charges": [
     "billing_account_id",
     "api_key_id",
+    "request_id",
+    "member_id",
     "outcome",
     "from",
     "to",
     "limit",
     "offset",
+    "pagination",
+    "before_created_at",
+    "before_id",
   ],
   "/internal/v1/async-tasks": [
     "billing_account_id",
@@ -98,6 +105,9 @@ const queryParameters: Record<string, string[]> = {
     "to",
     "limit",
     "offset",
+    "pagination",
+    "before_created_at",
+    "before_id",
   ],
   "/internal/v1/finance/summary": ["billing_account_id", "currency", "from", "to"],
 };

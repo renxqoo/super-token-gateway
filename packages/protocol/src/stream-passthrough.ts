@@ -16,17 +16,19 @@ export function encodeSameProtocolEvent(
   event: SSEEvent,
   body: Record<string, unknown>,
 ): Uint8Array | undefined {
-  if (
-    source === "chat" &&
-    !includeChatUsage &&
-    Array.isArray(body.choices) &&
-    body.choices.length === 0 &&
-    body.usage !== undefined &&
-    body.usage !== null
-  ) {
-    return undefined;
-  }
   let modified = false;
+  if (source === "chat" && !includeChatUsage && Object.hasOwn(body, "usage")) {
+    if (
+      Array.isArray(body.choices) &&
+      body.choices.length === 0 &&
+      body.usage !== null &&
+      body.usage !== undefined
+    ) {
+      return undefined;
+    }
+    delete body.usage;
+    modified = true;
+  }
   if (typeof body.model === "string" && body.model !== model) {
     body.model = model;
     modified = true;

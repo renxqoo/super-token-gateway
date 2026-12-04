@@ -60,8 +60,12 @@ async function frontendEndpoints() {
     });
     const modules = await importFrontend<Record<string, ApiModule>>("api/index.ts");
     for (const api of Object.values(modules)) {
-      for (const call of Object.values(api)) {
-        await call(placeholder, placeholder, placeholder).catch(() => undefined);
+      for (const [name, call] of Object.entries(api)) {
+        const args =
+          name === "runPlayground"
+            ? [{ protocol: "chat", model: "fixture", api_key: "sk_local", body: { stream: false } }]
+            : [placeholder, placeholder, placeholder];
+        await call(...args).catch(() => undefined);
       }
     }
   } finally {

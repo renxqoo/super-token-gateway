@@ -221,6 +221,7 @@ test("property: fragmented CRLF chat preserves co-occurring role, refusal and fi
   const result = await invokeInference(body, {
     ...options,
     ...policy,
+    fields: { stream_options: { include_usage: true } },
     streamChunks: [wire.slice(0, 19), wire.slice(19, 47), wire.slice(47)],
   });
   expect(result.finalized).toEqual(["SETTLED"]);

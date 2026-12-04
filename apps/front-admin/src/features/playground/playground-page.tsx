@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { parityApi } from '@/api'
 import { Play, Square } from 'lucide-react'
 import { type JsonObject } from '@/api/shared'
@@ -80,6 +80,7 @@ function buildRequestBody(params: {
         maxOutputTokens: maxTokens,
         temperature,
       },
+      stream,
     }
   }
   return {
@@ -238,8 +239,10 @@ export function AdminPlaygroundPage() {
   }>({})
   const [error, setError] = useState<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+  useEffect(() => () => abortRef.current?.abort(), [])
 
   async function run() {
+    if (abortRef.current) return
     const chosenModel = model.trim() || models.options[0]?.value || ''
     if (!chosenModel) {
       setError('请选择或填写模型名称')
@@ -268,15 +271,19 @@ export function AdminPlaygroundPage() {
       stream,
     })
 
-    if (!stream) {
-      const started = performance.now()
-      try {
-        const { data } = await parityApi.runPlayground({
-          protocol,
-          model: chosenModel,
-          api_key: apiKey.trim(),
-          body,
-        })
+    const controller = new AbortController()
+    abortRef.current = controller
+    const { signal } = controller
+    const started = performance.now()
+    try {
+      const input = {
+        protocol,
+        model: chosenModel,
+        api_key: apiKey.trim(),
+        body,
+      }
+      if (!stream) {
+        const { data } = await parityApi.runPlayground(input, signal)
         const extracted = extractTextFromJson(protocol, data)
         setOutput(extracted.text)
         setReasoning(extracted.reasoning)
@@ -285,18 +292,9 @@ export function AdminPlaygroundPage() {
           status: 200,
           latencyMs: `${Math.round(performance.now() - started)} ms`,
         })
-      } catch (err) {
-        setError(describeError(err).message)
-      } finally {
-        setRunning(false)
+        return
       }
-      return
-    }
 
-    const controller = new AbortController()
-    abortRef.current = controller
-    const started = performance.now()
-    try {
       const token = useAuthStore.getState().session?.accessToken
       const base = `${import.meta.env.VITE_ADMIN_API_ORIGIN ?? ''}/admin/v1`
       const response = await fetch(`${base}/playground/completions`, {
@@ -305,13 +303,8 @@ export function AdminPlaygroundPage() {
           'content-type': 'application/json',
           ...(token ? { authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify({
-          protocol,
-          model: chosenModel,
-          api_key: apiKey.trim(),
-          body,
-        }),
-        signal: controller.signal,
+        body: JSON.stringify(input),
+        signal,
       })
       setMeta({
         status: response.status,
@@ -329,6 +322,13 @@ export function AdminPlaygroundPage() {
       }
       if (!response.body) {
         setError('响应流为空')
+        return
+      }
+      if (
+        !response.headers.get('content-type')?.startsWith('text/event-stream')
+      ) {
+        await response.body.cancel()
+        setError('网关未返回 SSE 响应')
         return
       }
       const reader = response.body.getReader()
@@ -363,7 +363,7 @@ export function AdminPlaygroundPage() {
         latencyMs: `${Math.round(performance.now() - started)} ms`,
       }))
     } catch (err) {
-      if ((err as Error).name !== 'AbortError') {
+      if (!signal.aborted) {
         setError(describeError(err).message)
       }
     } finally {

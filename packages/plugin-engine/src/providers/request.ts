@@ -24,6 +24,7 @@ import {
   type ResolvedProvider,
 } from "./executor.ts";
 import { resolveModelProfile } from "./model-profiles.ts";
+import { deepseek } from "./builtins/deepseek.ts";
 import {
   applyRequestParameterAliases,
   captureAliasedParameters,
@@ -570,7 +571,16 @@ export function prepareProviderPayload(options: {
         conversion.onFieldRejected = (field) => onFieldRejected(operation, upstreamProtocol, field);
       if (reasoningProfile) conversion.reasoningProfile = reasoningProfile;
       if (outputBound !== undefined) conversion.defaultMaxTokens = outputBound;
-      const normalized = decodeRequest(clientBody, operation, conversion);
+      const normalized = decodeRequest(clientBody, operation, {
+        ...conversion,
+        deepSeekMessages:
+          upstreamProtocol === "chat" &&
+          resolved.kind === "DECLARATIVE" &&
+          resolved.name === deepseek.name &&
+          (resolved.source === "builtin" || resolved.plugin.builtin === true) &&
+          merged.chatReasoningPath?.length === 1 &&
+          merged.chatReasoningPath[0] === "reasoning_content",
+      });
       normalized.stream = isStream;
       payload = encodeRequest(normalized, upstreamProtocol, upstreamModel, conversion);
       if (

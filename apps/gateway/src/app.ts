@@ -39,6 +39,7 @@ import type { ProxyDependencies } from "./inference/types.ts";
 import { ProxyRuntimeState } from "./proxy-state.ts";
 import { createBodyBufferBudget, createPublicIngress } from "./public-ingress.ts";
 import { createPressureMonitor } from "./resource-pressure.ts";
+import { createPublicCors } from "./public-cors.ts";
 import { registerPublicInferenceRoutes } from "./public-inference.ts";
 import { registerPublicMetadataRoutes } from "./public-metadata.ts";
 import { SnapshotManager } from "./snapshot.ts";
@@ -379,38 +380,13 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
   };
 
   const publicApp = new Hono();
-  const corsOrigins = config.publicCorsOrigins;
-  if (corsOrigins && corsOrigins.length > 0) {
-    const allowAll = corsOrigins.includes("*");
-    const allowedSet = new Set(corsOrigins);
+  const cors = createPublicCors(config.publicCorsOrigins);
+  if (cors) {
     publicApp.use("*", async (c, next) => {
-      const origin = c.req.header("origin");
-      const allowedOrigin = origin && (allowAll ? "*" : allowedSet.has(origin) ? origin : null);
-      if (c.req.method === "OPTIONS") {
-        if (!allowedOrigin) return c.body(null, 403);
-        return new Response(null, {
-          status: 204,
-          headers: {
-            "access-control-allow-origin": allowedOrigin,
-            "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
-            "access-control-allow-headers":
-              "authorization, content-type, x-api-key, x-goog-api-key, anthropic-version, anthropic-beta, idempotency-key, x-session-id, x-affinity-key, http-referer, x-title, traceparent",
-            "access-control-expose-headers":
-              "x-request-id, x-trace-id, traceparent, x-gateway-channel, x-gateway-routed-model, x-gateway-dropped-fields, retry-after",
-            "access-control-max-age": "600",
-            ...(allowAll ? {} : { vary: "Origin" }),
-          },
-        });
-      }
+      const req = c.req.raw;
+      if (req.method === "OPTIONS") return cors.preflight(req);
       await next();
-      if (allowedOrigin) {
-        c.header("access-control-allow-origin", allowedOrigin);
-        c.header(
-          "access-control-expose-headers",
-          "x-request-id, x-trace-id, traceparent, x-gateway-channel, x-gateway-routed-model, x-gateway-dropped-fields, retry-after",
-        );
-        if (!allowAll) c.header("vary", "Origin");
-      }
+      c.res = cors.decorate(req, c.res);
     });
   }
 
@@ -511,6 +487,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     asyncTaskDeps,
     ingress,
     requestLogs.record,
+    cors,
   );
 
   const {

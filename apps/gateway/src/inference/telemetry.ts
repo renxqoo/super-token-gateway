@@ -138,15 +138,7 @@ export class InferenceTelemetry {
 
   beginResponseTracking(isStream: boolean, routingTargetMs?: number): void {
     this.logStream = isStream;
-    this.routingTargetMs = routingTargetMs;
-    if (
-      this.operation === "chat" &&
-      this.logModel &&
-      (routingTargetMs !== undefined ||
-        this.deps.config.routingObservationModels?.has(this.logModel))
-    ) {
-      this.routingModel = this.logModel;
-    }
+    this.setRoutingTarget(routingTargetMs);
     this.traceProtocol =
       isStream && isConversationalOperation(this.operation) ? this.operation : null;
     if (
@@ -169,6 +161,28 @@ export class InferenceTelemetry {
         this.deps.metrics.waitingFirstText++;
       }
     }
+  }
+
+  private setRoutingTarget(routingTargetMs?: number): void {
+    this.routingTargetMs = routingTargetMs;
+    this.routingModel =
+      this.operation === "chat" &&
+      this.logModel &&
+      (routingTargetMs !== undefined ||
+        this.deps.config.routingObservationModels?.has(this.logModel))
+        ? this.logModel
+        : undefined;
+  }
+
+  switchModel(model: string, routingTargetMs?: number): void {
+    this.finishRoutingAttempt();
+    this.logModel = model;
+    this.setRoutingTarget(routingTargetMs);
+    this.adaptiveFeedback = undefined;
+  }
+
+  nextAttemptNumber(): number {
+    return this.logAttempts + 1;
   }
 
   beginAttempt(

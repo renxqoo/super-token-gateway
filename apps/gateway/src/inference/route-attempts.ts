@@ -24,23 +24,56 @@ import {
   routeAttemptTimeoutMs,
   type AttemptOutcome,
 } from "./failover-policy.ts";
-import { findReplayResponse, identifyRequest, replayResponse } from "./request-identity.ts";
+import { findReplayResponse, replayResponse, type RequestIdentity } from "./request-identity.ts";
+
+const FALLBACK_RETRYABLE_CODES = new Set([
+  "no_route",
+  "upstream_error",
+  "upstream_rate_limited",
+  "upstream_auth_error",
+  "upstream_timeout",
+  "upstream_capacity",
+  "upstream_unreachable",
+  "channel_saturated",
+  "supplier_unavailable",
+  "supplier_insufficient_balance",
+  "provider_failed",
+  "conversion_loss",
+  "unsupported_capability",
+]);
+
+type AttemptSwitch = { attemptId: string; outcome: AttemptOutcome };
+
+export type ModelRetry = { error: GatewayError; previous: AttemptSwitch | null };
+
+function isFallbackError(error: unknown): error is GatewayError {
+  return error instanceof GatewayError && FALLBACK_RETRYABLE_CODES.has(error.code);
+}
 
 export async function routeInference(
   request: InferenceRequest,
   resources: InferenceResources,
   telemetry: InferenceTelemetry,
   accounting: InferenceAccounting,
-): Promise<Response> {
+  {
+    idempotency,
+    hasFallback = false,
+    previous = null,
+  }: {
+    idempotency: RequestIdentity | null;
+    hasFallback?: boolean;
+    previous?: AttemptSwitch | null;
+  },
+): Promise<Response | ModelRetry> {
   const { c, deps, operation, firstByteDeadlineMs, routing } = request;
   const { failover } = routing;
-  const key = c.req.raw.headers.get("idempotency-key")?.trim();
-  const idempotency = key ? await identifyRequest(request, key) : null;
-  if (idempotency) {
-    const prior = await findReplayResponse(request, telemetry, idempotency);
-    if (prior) return prior;
+  let routes: ReturnType<typeof selectInferenceRoutes>;
+  try {
+    routes = selectInferenceRoutes(request);
+  } catch (error) {
+    if (hasFallback && isFallbackError(error)) return { error, previous };
+    throw error;
   }
-  const routes = selectInferenceRoutes(request);
   telemetry.adaptiveFeedback = routes.adaptive?.feedback;
   const { selected, releaseProbeFor, releaseUnusedProbes, releaseAllPendingProbes } = routes;
   const reservation = createDispatchReservation(request, resources, telemetry);
@@ -59,7 +92,10 @@ export async function routeInference(
   try {
     const input = prepareRouteInput(selected[0]!.route);
     const firstInput = input instanceof Promise ? await input : input;
-    if (firstInput instanceof Response) return firstInput;
+    if (firstInput instanceof Response) {
+      if (previous) await accounting.finishFailedRequest();
+      return firstInput;
+    }
     let firstReservation:
       | {
           index: number;
@@ -87,10 +123,13 @@ export async function routeInference(
         );
       }
       const preparedInput = idx === 0 ? firstInput : await prepareRouteInput(cand);
-      if (preparedInput instanceof Response) return preparedInput;
+      if (preparedInput instanceof Response) {
+        if (previous) await accounting.finishFailedRequest();
+        return preparedInput;
+      }
       const unavailablePolicy = admitOutputPolicy(cand);
       if (unavailablePolicy) {
-        if (idempotency) {
+        if (idempotency && !previous) {
           const prior = await findReplayResponse(request, telemetry, idempotency);
           if (prior) return prior;
         }
@@ -123,7 +162,7 @@ export async function routeInference(
           preparedInput.body,
           effectiveCustomerPrice,
           effectiveSupplierPrice,
-          selected.length === 1 && !request.isMultipartOp,
+          selected.length === 1 && !hasFallback && !request.isMultipartOp,
           meteredValidation,
         );
         quote = accounting.quote(cand, customer, {
@@ -154,7 +193,7 @@ export async function routeInference(
         throw resources.admissionError(resources.quotaLost());
       }
       try {
-        if (!idempotency) {
+        if (!idempotency || previous) {
           const pending = reserveDispatch(cand, prepared, preparedInput.pluginSignal);
           if (pending) await pending;
         }
@@ -175,13 +214,16 @@ export async function routeInference(
         throw resources.admissionError(resources.quotaLost());
       }
       const attemptId = fastUuid();
-      const holdRes = await accounting.acquire(attemptId, quote, idempotency);
+      const holdRes = previous
+        ? await accounting.switchSupplier(previous, attemptId, quote)
+        : await accounting.acquire(attemptId, quote, idempotency);
       if (holdRes.ok) {
-        if (holdRes.replayed) {
+        if ("replayed" in holdRes && holdRes.replayed) {
           releaseUnusedProbes(idx);
           return replayResponse(request, telemetry, holdRes.request_id, holdRes.existing_state);
         }
         firstReservation = { index: idx, attemptId, input: preparedInput, prepared, customer };
+        if (previous) telemetry.failover();
         break;
       }
       const lackedSupplierFunding =
@@ -205,11 +247,13 @@ export async function routeInference(
     }
 
     if (!firstReservation) {
-      if (idempotency) {
+      if (idempotency && !previous) {
         const prior = await findReplayResponse(request, telemetry, idempotency);
         if (prior) return prior;
       }
-      throw lastHoldErr ?? new GatewayError(503, "no_route", "No funded route available");
+      const error = lastHoldErr ?? new GatewayError(503, "no_route", "No funded route available");
+      if (hasFallback && isFallbackError(error)) return { error, previous };
+      throw error;
     }
 
     const activeIndex = firstReservation.index;
@@ -221,7 +265,8 @@ export async function routeInference(
     );
     let attemptsMade = 0;
     let lastError: GatewayError | undefined;
-    let pendingSwitchFrom: { attemptId: string; outcome: AttemptOutcome } | null = null;
+    let pendingSwitchFrom: AttemptSwitch | null = null;
+    let permitsModelRetry = hasFallback;
 
     for (
       let cursor = activeIndex;
@@ -478,6 +523,7 @@ export async function routeInference(
           healthyBackupsLeft,
         );
       }
+      attemptsMade++;
       const result = await dispatchInferenceAttempt(
         request,
         resources,
@@ -490,7 +536,8 @@ export async function routeInference(
         {
           cursor,
           attemptId: activeAttemptId,
-          attemptNumber: ++attemptsMade,
+          attemptNumber: telemetry.nextAttemptNumber(),
+          hasModelFallback: hasFallback,
           attemptTimeoutMs,
           baseAttemptTimeoutMs,
           preparedAttempt,
@@ -500,6 +547,7 @@ export async function routeInference(
       );
       if (result instanceof Response) return result;
       if (c.req.raw.signal.aborted) {
+        permitsModelRetry = false;
         lastError = new GatewayError(499, "client_aborted", "Client disconnected");
         break;
       }
@@ -520,13 +568,25 @@ export async function routeInference(
             );
           },
         )
-      )
+      ) {
+        permitsModelRetry = false;
         break;
+      }
       pendingSwitchFrom = { attemptId: activeAttemptId, outcome: result.outcome };
     }
-    releaseAllPendingProbes();
+    const error =
+      lastError ?? new GatewayError(502, "upstream_failed", "All upstream channels failed");
+    if (
+      permitsModelRetry &&
+      pendingSwitchFrom?.outcome === "FAILED" &&
+      !accounting.unknownAttempt &&
+      isFallbackError(error)
+    ) {
+      accounting.setDispatched(false);
+      return { error, previous: pendingSwitchFrom };
+    }
     await accounting.finishFailedRequest();
-    throw lastError ?? new GatewayError(502, "upstream_failed", "All upstream channels failed");
+    throw error;
   } catch (error) {
     releaseAllPendingProbes();
     const failure = activePluginSignal?.aborted ? activePluginSignal.reason : error;

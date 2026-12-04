@@ -40,7 +40,7 @@ export function PreferencesPage() {
   return (
     <PageLayout
       title='路由与隐私偏好'
-      description='为当前计费账户配置 OpenRouter 风格的默认供应商排序、允许/屏蔽列表、跨模型回退以及零数据留存（ZDR）偏好。'
+      description='为当前计费账户的 Playground 调用配置供应商排序、允许/屏蔽列表、跨模型回退和零数据留存（ZDR）。'
     >
       <SectionCard title='默认路由偏好'>
         <QueryContent query={query}>
@@ -87,11 +87,11 @@ export function PreferencesPage() {
                           },
                           {
                             value: 'latency',
-                            label: '最低延迟优先（latency / :nitro）',
+                            label: '最低延迟优先（latency）',
                           },
                           {
                             value: 'throughput',
-                            label: '最高吞吐优先（throughput）',
+                            label: '最高吞吐优先（throughput / :nitro）',
                           },
                         ]}
                       />

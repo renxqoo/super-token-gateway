@@ -67,7 +67,7 @@ function SystemStatus() {
         )}
       </QueryContent>
       <QueryContent query={health}>
-        {({ channels }) => (
+        {({ channels, total_channels }) => (
           <StatCard
             label='未正常运行的渠道'
             value={
@@ -75,7 +75,9 @@ function SystemStatus() {
             }
             hint={
               <Link to='/channels' className='underline underline-offset-4'>
-                共 {channels.length} 个渠道，查看详情
+                {total_channels === undefined
+                  ? '查看渠道详情'
+                  : `共 ${total_channels} 个渠道，查看详情`}
               </Link>
             }
           />

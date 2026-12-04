@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { parityApi } from '@/api'
 import { type AdminTimeseriesPoint } from '@/api/parity'
+import { atomsToDecimal } from '@/lib/money'
 import { Button } from '@/components/ui/button'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
@@ -17,23 +18,38 @@ const metricLabels: Record<Metric, string> = {
 function metricValue(point: AdminTimeseriesPoint, metric: Metric): number {
   if (metric === 'requests') return point.request_count
   if (metric === 'tokens')
-    return (
-      point.input_tokens +
-      point.output_tokens +
-      point.cached_input_tokens +
-      point.reasoning_tokens
-    )
-  const parsed = Number(point.customer_decimal)
-  return Number.isFinite(parsed) ? parsed : 0
+    return point.input_tokens + point.cached_input_tokens + point.output_tokens
+  return Number(point.customer_decimal) || 0
 }
 
-function formatMetric(value: number, metric: Metric, currency?: string) {
-  if (metric === 'revenue') {
-    const text = value >= 1 ? value.toFixed(4) : value.toPrecision(4)
-    return currency ? `${text} ${currency}` : text
+function aggregateUsage(items: AdminTimeseriesPoint[]) {
+  const byBucket = new Map<string, AdminTimeseriesPoint>()
+  for (const item of items) {
+    const existing = byBucket.get(item.bucket)
+    if (!existing) {
+      byBucket.set(item.bucket, { ...item })
+    } else {
+      existing.request_count += item.request_count
+      existing.input_tokens += item.input_tokens
+      existing.output_tokens += item.output_tokens
+      existing.cached_input_tokens += item.cached_input_tokens
+      existing.reasoning_tokens += item.reasoning_tokens
+    }
   }
-  return new Intl.NumberFormat('zh-CN').format(Math.round(value))
+  return [...byBucket.values()]
 }
+
+function groupByCurrency(items: AdminTimeseriesPoint[]) {
+  const groups = new Map<string, AdminTimeseriesPoint[]>()
+  for (const item of items) {
+    const group = groups.get(item.currency)
+    if (group) group.push(item)
+    else groups.set(item.currency, [item])
+  }
+  return [...groups].sort(([left], [right]) => left.localeCompare(right))
+}
+
+const formatCount = new Intl.NumberFormat('zh-CN').format
 
 function shortBucket(bucket: string, granularity: 'day' | 'hour') {
   if (granularity === 'day') return bucket.slice(5, 10)
@@ -114,101 +130,117 @@ export function OverviewTimeseries({
               </p>
             )
           }
-          const byBucket = new Map<string, AdminTimeseriesPoint>()
-          for (const item of items) {
-            const existing = byBucket.get(item.bucket)
-            if (!existing) {
-              byBucket.set(item.bucket, { ...item })
-            } else {
-              existing.request_count += item.request_count
-              existing.input_tokens += item.input_tokens
-              existing.output_tokens += item.output_tokens
-              existing.cached_input_tokens += item.cached_input_tokens
-              existing.reasoning_tokens += item.reasoning_tokens
-              const sum =
-                (Number(existing.customer_decimal) || 0) +
-                (Number(item.customer_decimal) || 0)
-              existing.customer_decimal = String(sum)
-            }
+          if (metric !== 'revenue') {
+            return (
+              <TimeseriesBars
+                series={aggregateUsage(items)}
+                granularity={granularity}
+                metric={metric}
+              />
+            )
           }
-          const series = Array.from(byBucket.values())
-          const values = series.map((point) => metricValue(point, metric))
-          const max = Math.max(...values, 1)
-          const total = values.reduce((acc, value) => acc + value, 0)
-          const singleCurrency =
-            new Set(items.map((item) => item.currency)).size === 1
-              ? items[0]?.currency
-              : undefined
-          const width = 760
-          const height = 180
-          const barGap = 4
-          const barWidth = Math.max(
-            6,
-            Math.floor((width - barGap * series.length) / series.length)
-          )
-
           return (
-            <div className='space-y-3'>
-              <div className='flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground'>
-                <span>
-                  区间合计（{metricLabels[metric]}）：
-                  <strong className='text-foreground'>
-                    {formatMetric(total, metric, singleCurrency)}
-                  </strong>
-                </span>
-                <span>共 {series.length} 个时间分桶</span>
-              </div>
-              <div className='w-full overflow-x-auto'>
-                <svg
-                  viewBox={`0 0 ${Math.max(width, series.length * (barWidth + barGap))} ${height + 26}`}
-                  className='h-52 w-full min-w-[480px]'
-                  role='img'
-                  aria-label={`${metricLabels[metric]}趋势图`}
-                >
-                  {series.map((point, index) => {
-                    const value = values[index] ?? 0
-                    const barHeight = Math.max(
-                      2,
-                      Math.round((value / max) * (height - 16))
-                    )
-                    const x = index * (barWidth + barGap)
-                    const y = height - barHeight
-                    const showLabel =
-                      series.length <= 12 ||
-                      index === 0 ||
-                      index === series.length - 1 ||
-                      index % Math.ceil(series.length / 8) === 0
-                    return (
-                      <g key={point.bucket}>
-                        <rect
-                          x={x}
-                          y={y}
-                          width={barWidth}
-                          height={barHeight}
-                          rx={3}
-                          className='fill-primary/80 transition-opacity hover:fill-primary'
-                        >
-                          <title>{`${point.bucket}: ${formatMetric(value, metric, singleCurrency)}（输入 ${point.input_tokens} / 输出 ${point.output_tokens} / 缓存 ${point.cached_input_tokens} / 推理 ${point.reasoning_tokens}）`}</title>
-                        </rect>
-                        {showLabel && (
-                          <text
-                            x={x + barWidth / 2}
-                            y={height + 16}
-                            textAnchor='middle'
-                            className='fill-muted-foreground text-[10px]'
-                          >
-                            {shortBucket(point.bucket, granularity)}
-                          </text>
-                        )}
-                      </g>
-                    )
-                  })}
-                </svg>
-              </div>
+            <div className='space-y-6'>
+              {groupByCurrency(items).map(([currency, series]) => (
+                <TimeseriesBars
+                  key={currency}
+                  series={series}
+                  currency={currency}
+                  granularity={granularity}
+                  metric={metric}
+                />
+              ))}
             </div>
           )
         }}
       </QueryContent>
     </SectionCard>
+  )
+}
+
+function TimeseriesBars({
+  series,
+  metric,
+  granularity,
+  currency,
+}: {
+  series: AdminTimeseriesPoint[]
+  metric: Metric
+  granularity: 'day' | 'hour'
+  currency?: string
+}) {
+  const values = series.map((point) => metricValue(point, metric))
+  const max = Math.max(...values, 1)
+  const total = currency
+    ? `${atomsToDecimal(series.reduce((sum, point) => sum + BigInt(point.customer_atoms), 0n))} ${currency}`
+    : formatCount(values.reduce((sum, value) => sum + value, 0))
+  const width = 760
+  const height = 180
+  const barGap = 4
+  const barWidth = Math.max(
+    6,
+    Math.floor((width - barGap * series.length) / series.length)
+  )
+
+  return (
+    <div className='space-y-3'>
+      <div className='flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground'>
+        <span>
+          区间合计（{metricLabels[metric]}）：
+          <strong className='text-foreground'>{total}</strong>
+        </span>
+        <span>共 {series.length} 个时间分桶</span>
+      </div>
+      <div className='w-full overflow-x-auto'>
+        <svg
+          viewBox={`0 0 ${Math.max(width, series.length * (barWidth + barGap))} ${height + 26}`}
+          className='h-52 w-full min-w-[480px]'
+          role='img'
+          aria-label={`${metricLabels[metric]}趋势图${currency ? `（${currency}）` : ''}`}
+        >
+          {series.map((point, index) => {
+            const value = values[index] ?? 0
+            const label = currency
+              ? `${atomsToDecimal(BigInt(point.customer_atoms))} ${currency}`
+              : formatCount(value)
+            const barHeight = Math.max(
+              2,
+              Math.round((value / max) * (height - 16))
+            )
+            const x = index * (barWidth + barGap)
+            const y = height - barHeight
+            const showLabel =
+              series.length <= 12 ||
+              index === 0 ||
+              index === series.length - 1 ||
+              index % Math.ceil(series.length / 8) === 0
+            return (
+              <g key={point.bucket}>
+                <rect
+                  x={x}
+                  y={y}
+                  width={barWidth}
+                  height={barHeight}
+                  rx={3}
+                  className='fill-primary/80 transition-opacity hover:fill-primary'
+                >
+                  <title>{`${point.bucket}: ${label}（输入 ${point.input_tokens} / 输出 ${point.output_tokens} / 缓存 ${point.cached_input_tokens} / 推理 ${point.reasoning_tokens}）`}</title>
+                </rect>
+                {showLabel && (
+                  <text
+                    x={x + barWidth / 2}
+                    y={height + 16}
+                    textAnchor='middle'
+                    className='fill-muted-foreground text-[10px]'
+                  >
+                    {shortBucket(point.bucket, granularity)}
+                  </text>
+                )}
+              </g>
+            )
+          })}
+        </svg>
+      </div>
+    </div>
   )
 }

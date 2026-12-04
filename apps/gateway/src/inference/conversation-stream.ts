@@ -47,7 +47,7 @@ export async function relayConversationStream(
 ) {
   const {
     context: {
-      request: { deps, operation, requestId, billingAccount, model, clientBody },
+      request: { deps, operation, requestId, billingAccount, model, includeChatUsage },
       accounting,
       telemetry,
       resources,
@@ -68,8 +68,6 @@ export async function relayConversationStream(
     confirmStreamProbe,
     markProbeDone,
   } = stream;
-  const includeChatUsage =
-    clientProtocol === "chat" && optionalObject(clientBody.stream_options).include_usage === true;
   const provider = prepared.resolvedProvider;
   const wasmProvider =
     provider.kind === "WASM" && provider.config.hooks.includes("adapt_stream_event")

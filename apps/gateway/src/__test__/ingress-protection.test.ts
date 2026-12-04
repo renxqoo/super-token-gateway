@@ -259,3 +259,59 @@ test("body budget can be reused after one release without increasing its capacit
   other();
   expect(budget.metrics().join("\n")).toContain("gateway_ingress_body_buffer_reserved_bytes 0");
 });
+
+test("symptom: allowed browser preflight is followed by inference POST missing CORS headers", async () => {
+  const origin = "https://portal.fixture.test";
+  const runtime = createGatewayRuntime({
+    config: loadConfigFromEnv(
+      { ...baseEnv, MAX_BODY_BYTES: "64", PUBLIC_CORS_ORIGINS: origin },
+      [],
+    ),
+    wasmExecutor: null,
+  });
+  try {
+    for (const path of ["/v1/chat/completions", "/v1/responses", "/v1/messages"]) {
+      const url = "http://fixture.test" + path;
+      const preflight = await runtime.fetchPublic(
+        new Request(url, {
+          method: "OPTIONS",
+          headers: { origin, "access-control-request-method": "POST" },
+        }),
+      );
+      expect(preflight.status).toBe(204);
+      expect(preflight.headers.get("access-control-allow-origin")).toBe(origin);
+      const admitted = await runtime.fetchPublic(
+        new Request(url, {
+          method: "POST",
+          headers: { origin, "content-type": "application/json" },
+          body: "{}",
+        }),
+      );
+      expect(admitted.status).toBe(503);
+      expect(admitted.headers.get("access-control-allow-origin")).toBe(origin);
+      expect(admitted.headers.get("access-control-expose-headers")).toContain("x-request-id");
+      expect(admitted.headers.get("vary")).toBe("Origin");
+      const deniedAtIngress = await runtime.fetchPublic(
+        new Request(url, {
+          method: "POST",
+          headers: { origin, "content-length": "65" },
+          body: "{}",
+        }),
+      );
+      expect(deniedAtIngress.status).toBe(413);
+      expect(deniedAtIngress.headers.get("access-control-allow-origin")).toBe(origin);
+      const foreignOrigin = await runtime.fetchPublic(
+        new Request(url, {
+          method: "POST",
+          headers: { origin: "https://other.fixture.test" },
+          body: "{}",
+        }),
+      );
+      expect(foreignOrigin.status).toBe(503);
+      expect(foreignOrigin.headers.get("access-control-allow-origin")).toBeNull();
+      expect(foreignOrigin.headers.get("vary")).toBe("Origin");
+    }
+  } finally {
+    await runtime.close();
+  }
+});

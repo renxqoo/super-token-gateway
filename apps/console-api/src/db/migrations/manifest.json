@@ -59,6 +59,11 @@
       "version": 2026120302,
       "path": "./migrations/0011_deepseek_provider_binding.sql",
       "checksum": "bd15dfa62ad0f2bbe130f64794a309289fe03e7c4f4a3f9338ebbcc8ca0f745f"
+    },
+    {
+      "version": 2026120303,
+      "path": "./migrations/0012_playground_key_leases.sql",
+      "checksum": "a8fd78150740df39c72598130abcd9fb00b6f505d754c71335453cb27ea3f009"
     }
   ]
 }

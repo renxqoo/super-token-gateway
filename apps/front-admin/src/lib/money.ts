@@ -11,7 +11,7 @@ function groupThousands(decimal: string) {
   return `${negative ? '-' : ''}${grouped}${fraction ? `.${fraction}` : ''}`
 }
 
-export function atomsToDecimal(atoms: string) {
+export function atomsToDecimal(atoms: string | bigint) {
   return formatAtomsToDecimal(atoms, { trimTrailingZeros: true })
 }
 

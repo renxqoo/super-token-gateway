@@ -46,6 +46,7 @@ export function nextSupplierHold(
 ): SupplierHoldEntry {
   return {
     attempt_id: input.next_attempt_id,
+    ...(input.next_model ? { model: input.next_model } : {}),
     ...(input.next_supplier_cost_version_id
       ? { cost_version_id: input.next_supplier_cost_version_id }
       : {}),
@@ -126,12 +127,28 @@ export function createSupplierSwitch({
           let keyReservedAtoms = BigInt(String(hold.key_reserved_atoms ?? "0"));
           let lotAllocs = [...((hold.lot_allocations ?? []) as HoldLotAllocation[])];
           const supplierHolds = [...((hold.supplier_holds ?? []) as SupplierHoldEntry[])];
-          const needsCustTopUp = reqCust !== null && reqCust > heldAtoms;
+          const previousModel = String(hold.model);
+          const model = input.next_model ?? previousModel;
+          const switchingModel = model !== previousModel;
+          const topUpAtoms = reqCust !== null && reqCust > heldAtoms ? reqCust - heldAtoms : 0n;
+          const nextHeldAtoms = switchingModel ? (reqCust ?? heldAtoms) : heldAtoms + topUpAtoms;
+          const reallocateCustomer = switchingModel || topUpAtoms > 0n;
+          if (
+            switchingModel &&
+            (input.failed_outcome === "UNKNOWN" ||
+              supplierHolds.some(({ state }) => state === "UNKNOWN"))
+          ) {
+            throw new SupplierSwitchRejected({
+              ok: false,
+              code: "hold_not_active",
+              message: "Cannot switch models with unresolved supplier execution",
+            });
+          }
           const failedIdx = supplierHolds.findIndex(
             (sh) => sh.attempt_id === input.failed_attempt_id && sh.state === "HELD",
           );
 
-          if (!needsCustTopUp && input.failed_outcome === "FAILED" && failedIdx >= 0) {
+          if (!reallocateCustomer && input.failed_outcome === "FAILED" && failedIdx >= 0) {
             const oldSh = supplierHolds[failedIdx]!;
             if (
               oldSh.account_id === input.next_account_id &&
@@ -167,7 +184,7 @@ export function createSupplierSwitch({
 
           const hasWalletLease = hold.wallet_lease_id !== null;
           const hasSupplierLease = hold.supplier_lease_id !== null;
-          const detachWallet = needsCustTopUp && hasWalletLease;
+          const detachWallet = reallocateCustomer && hasWalletLease;
           if (detachWallet || hasSupplierLease) {
             const det = await detachHoldFromLeaseTx(
               tx,
@@ -191,7 +208,7 @@ export function createSupplierSwitch({
             };
           }
 
-          if (needsCustTopUp) {
+          if (reallocateCustomer) {
             let lockedKeySpend: KeySpendRow | null = null;
             if (holdApiKeyId) {
               const kRows = await tx`
@@ -211,11 +228,16 @@ export function createSupplierSwitch({
             const wallet = toWalletRow(wRows[0]!);
             const journals: JournalLine[] = [];
 
-            const delta = reqCust! - heldAtoms;
+            const operation = String(hold.operation);
+            const keyReservationDelta = switchingModel
+              ? nextHeldAtoms - keyReservedAtoms
+              : topUpAtoms;
             if (
               lockedKeySpend &&
               lockedKeySpend.spend_limit_atoms !== null &&
-              lockedKeySpend.current.spent_atoms + lockedKeySpend.reserved_atoms + delta >
+              lockedKeySpend.current.spent_atoms +
+                lockedKeySpend.reserved_atoms +
+                keyReservationDelta >
                 lockedKeySpend.spend_limit_atoms
             ) {
               throw new SupplierSwitchRejected({
@@ -225,11 +247,34 @@ export function createSupplierSwitch({
               });
             }
             const memberId = hold.enterprise_member_id ? String(hold.enterprise_member_id) : null;
-            const allLots = await lockLots(tx, tx`wallet_id = ${walletId} AND available_atoms > 0`);
+            const allLots = await lockLots(
+              tx,
+              switchingModel
+                ? tx`wallet_id = ${walletId} AND (available_atoms > 0 OR id = ANY(${lotAllocs.map((entry) => entry.lot_id)}::uuid[]))`
+                : tx`wallet_id = ${walletId} AND available_atoms > 0`,
+            );
+            if (switchingModel) {
+              const lotsById = new Map(allLots.map((lot) => [lot.id, lot]));
+              for (const allocation of lotAllocs) {
+                const lot = lotsById.get(allocation.lot_id);
+                if (!lot) throw new Error("Reserved lot not found during model switch");
+                const atoms = BigInt(allocation.amount_atoms);
+                lot.available_atoms += atoms;
+                lot.reserved_atoms -= atoms;
+                lot.dirty = true;
+              }
+              const funded = heldAtoms - creditAtoms;
+              wallet.available_atoms += funded;
+              wallet.reserved_atoms -= funded;
+              wallet.credit_reserved_atoms -= creditAtoms;
+              lotAllocs = [];
+              creditAtoms = 0n;
+            }
+            const delta = switchingModel ? nextHeldAtoms : topUpAtoms;
             const fundingLots = await readEnterpriseFunding(tx, allLots);
             const scopedLots = fundingLots(allLots, memberId);
             const lots = memberId ? scopedLots : sortLots(scopedLots, wallet.policy);
-            expireLotsInMemory(wallet, lots, journals);
+            expireLotsInMemory(wallet, switchingModel ? allLots : lots, journals);
             const deferredSpend =
               wallet.debt_atoms > 0n
                 ? ((await loadDeferredWalletLeaseSpend(tx, [wallet.id])).get(wallet.id) ?? 0n)
@@ -240,7 +285,7 @@ export function createSupplierSwitch({
             const addPlan: { lot: LotRow; take: bigint }[] = [];
             for (const lot of lots) {
               if (rem === 0n) break;
-              if (!lotEligible(lot, String(hold.model), String(hold.operation))) continue;
+              if (!lotEligible(lot, model, operation)) continue;
               const take = rem < lot.available_atoms ? rem : lot.available_atoms;
               rem -= take;
               addPlan.push({ lot, take });
@@ -276,18 +321,18 @@ export function createSupplierSwitch({
             wallet.reserved_atoms += addFunded;
             wallet.credit_reserved_atoms += addCredit;
             wallet.dirty = true;
-            heldAtoms += delta;
+            heldAtoms = nextHeldAtoms;
             creditAtoms += addCredit;
             if (
               lockedKeySpend &&
               (lockedKeySpend.spend_limit_atoms !== null || keyReservedAtoms > 0n)
             ) {
-              lockedKeySpend.reserved_atoms += delta;
+              lockedKeySpend.reserved_atoms += keyReservationDelta;
               lockedKeySpend.dirty = true;
-              keyReservedAtoms += delta;
+              keyReservedAtoms += keyReservationDelta;
               await flushDirtyKeySpends(tx, [lockedKeySpend]);
             }
-            await flushDirtyLots(tx, lots);
+            await flushDirtyLots(tx, switchingModel ? allLots : lots);
             await flushDirtyWallets(tx, [wallet]);
             await insertJournalLines(tx, journals);
           }
@@ -335,7 +380,8 @@ export function createSupplierSwitch({
           for (const c of cells) cellsByKey.set(cellKey(c.account_id, c.currency, c.cell), c);
 
           if (failedIdx >= 0) {
-            const sh = supplierHolds[failedIdx]!;
+            const entry = supplierHolds[failedIdx]!;
+            const sh = switchingModel && !entry.model ? { ...entry, model: previousModel } : entry;
             if (input.failed_outcome === "FAILED") {
               const oldCell = cellsByKey.get(cellKey(sh.account_id, sh.currency, sh.cell));
               if (oldCell) {
@@ -411,9 +457,11 @@ export function createSupplierSwitch({
           supplierHolds.push(nextSupplierHold(input, nextSup, chosen.cell));
 
           await flushDirtyCells(tx, cells);
+          const modelUpdate = switchingModel ? tx`model = ${model},` : tx``;
           await tx`
               UPDATE public.billing_holds
-              SET held_atoms = ${heldAtoms.toString()}::numeric,
+              SET ${modelUpdate}
+                  held_atoms = ${heldAtoms.toString()}::numeric,
                   credit_atoms = ${creditAtoms.toString()}::numeric,
                   key_reserved_atoms = ${keyReservedAtoms.toString()}::numeric,
                   lot_allocations = ${lotAllocs}::jsonb,

@@ -296,6 +296,7 @@ export function createHoldAcquirer(
         ? {
             requestId: hold.request_id,
             state: hold.state,
+            fingerprint: hold.fingerprint,
             matches: hold.fingerprint === fingerprint,
           }
         : null;

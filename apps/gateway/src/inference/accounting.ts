@@ -56,11 +56,16 @@ export class InferenceAccounting {
   private _unknownAttempt = false;
   private providerRequestIds: Map<string, string> | undefined;
   private _ratedAt: string | undefined;
+  private heldModel: string | undefined;
 
   constructor(
-    private readonly request: InferenceRequest,
+    private request: InferenceRequest,
     private readonly telemetry: InferenceTelemetry,
   ) {}
+
+  useModelRequest(request: InferenceRequest): void {
+    this.request = request;
+  }
 
   private ratedAt(): string {
     return (this._ratedAt ??= new Date().toISOString());
@@ -203,6 +208,7 @@ export class InferenceAccounting {
     });
     if (result.ok && !result.replayed) {
       this.hold = "held";
+      this.heldModel = model.name;
       this.heldCustomerAtoms = BigInt(result.held_atoms);
       this.heldSupplierAtoms = BigInt(supplierAtoms);
     }
@@ -225,14 +231,16 @@ export class InferenceAccounting {
     nextAttemptId: string,
     quote: AttemptQuote,
   ) {
-    const { deps, requestId } = this.request;
+    const { deps, requestId, model } = this.request;
     const { candidate, customer, customerAtoms, supplierAtoms } = quote;
+    const switchingModel = this.heldModel !== model.name;
     const providerRequestId = this.providerRequestIds?.get(previous.attemptId);
     const result = await deps.ledger.switchSupplierAttempt({
       request_id: requestId,
       failed_attempt_id: previous.attemptId,
       failed_outcome: previous.outcome,
       next_attempt_id: nextAttemptId,
+      ...(switchingModel ? { next_model: model.name } : {}),
       next_account_id: candidate.account.id,
       next_channel_id: candidate.channel.id,
       next_currency: customer.supplierSnapshot?.currency ?? candidate.costPrice.currency,
@@ -253,11 +261,12 @@ export class InferenceAccounting {
         : {}),
       expires_at: this.holdExpiresAt(candidate),
       ...(providerRequestId ? { failed_provider_request_id: providerRequestId } : {}),
-      ...(BigInt(customerAtoms) > this.heldCustomerAtoms
+      ...(switchingModel || BigInt(customerAtoms) > this.heldCustomerAtoms
         ? { required_customer_atoms: customerAtoms }
         : {}),
     });
     if (result.ok) {
+      this.heldModel = model.name;
       this.heldCustomerAtoms = BigInt(result.held_atoms);
       this.heldSupplierAtoms = BigInt(supplierAtoms);
     }
@@ -299,6 +308,7 @@ export class InferenceAccounting {
     customer: EffectiveCustomerPrice,
     chars: number | undefined,
     pluginSignal: AbortSignal,
+    conversationalStartedAt?: number,
   ) {
     return async (details: ChargeDetails) => {
       const { c, deps, state, requestId, billingAccount, key } = this.request;
@@ -346,6 +356,7 @@ export class InferenceAccounting {
       if (details.moderation_blocked !== undefined)
         input.moderation_blocked = details.moderation_blocked;
       if (details.async_task !== undefined) input.async_task = details.async_task;
+      const observedAt = conversationalStartedAt === undefined ? undefined : performance.now();
       const result = await deps.ledger.commitTerminal(input).catch(() => null);
       if (
         result?.ok === false &&
@@ -359,6 +370,17 @@ export class InferenceAccounting {
         throw new GatewayError(503, "ledger_commit_failed", "Ledger could not confirm settlement");
       }
       this.hold = "settled";
+      if (observedAt !== undefined && conversationalStartedAt !== undefined) {
+        const { model, operation } = this.request;
+        state.recordProviderThroughput(
+          model.name,
+          operation,
+          candidate.channel.id,
+          Number(details.usage.output_tokens),
+          observedAt - conversationalStartedAt,
+          observedAt,
+        );
+      }
       this.telemetry.observeRoutingSettledUsage(details.usage.output_tokens);
       this.telemetry.requestTrace?.recordSettlement(attemptId);
       return result;

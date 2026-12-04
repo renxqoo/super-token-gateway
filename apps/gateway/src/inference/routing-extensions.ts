@@ -1,39 +1,23 @@
 import { optionalObject } from "@gateway/contracts";
 import type { ConfigSnapshot, PriceVersionRecord } from "@gateway/ledger";
 import type { SmartRouter } from "@gateway/runtime";
-import { LruMap, type HydratedCandidate } from "../proxy-state.ts";
+import type { HydratedCandidate } from "../proxy-state.ts";
 
 export type ProviderRoutingPreferences = {
   order?: string[];
   only?: string[];
   ignore?: string[];
   allowFallbacks?: boolean;
+  zdr?: true;
   sort?: "price" | "latency" | "throughput";
 };
 
 export type ParsedModelRouting = {
   modelName: string;
-  suffixSort?: "price" | "latency";
+  suffixSort?: ProviderRoutingPreferences["sort"];
 };
 
 const OPENROUTER_EXTENSION_KEYS = ["models", "route", "provider", "transforms"] as const;
-const STICKY_TTL_MS = 5 * 60_000;
-
-export class StickyRouteCache {
-  private readonly entries = new LruMap<string, { channelId: string; expiresAt: number }>(10_000);
-
-  get(key: string, now = Date.now()): string | undefined {
-    const hit = this.entries.get(key);
-    if (!hit) return undefined;
-    if (hit.expiresAt <= now) return undefined;
-    return hit.channelId;
-  }
-
-  set(key: string, channelId: string, now = Date.now()): void {
-    this.entries.set(key, { channelId, expiresAt: now + STICKY_TTL_MS });
-  }
-}
-
 export function parseOpenRouterModelSuffix(
   rawModel: string,
   snap: ConfigSnapshot,
@@ -45,7 +29,7 @@ export function parseOpenRouterModelSuffix(
   }
   if (rawModel.endsWith(":nitro")) {
     const base = rawModel.slice(0, -":nitro".length);
-    if (base && snap.models.has(base)) return { modelName: base, suffixSort: "latency" };
+    if (base && snap.models.has(base)) return { modelName: base, suffixSort: "throughput" };
   }
   return { modelName: rawModel };
 }
@@ -58,9 +42,16 @@ function stringList(value: unknown): string[] | undefined {
   return out.length > 0 ? out : undefined;
 }
 
+function providerSort(value: unknown): ProviderRoutingPreferences["sort"] {
+  const normalized = typeof value === "string" ? value.trim().toLowerCase() : undefined;
+  return normalized === "price" || normalized === "latency" || normalized === "throughput"
+    ? normalized
+    : undefined;
+}
+
 export function parseProviderPreferences(
   clientBody: Record<string, unknown>,
-  suffixSort?: "price" | "latency",
+  suffixSort?: ProviderRoutingPreferences["sort"],
 ): ProviderRoutingPreferences | undefined {
   const raw =
     clientBody.provider !== null &&
@@ -73,15 +64,15 @@ export function parseProviderPreferences(
   const ignore = raw ? stringList(raw.ignore) : undefined;
   const allowFallbacks =
     raw && typeof raw.allow_fallbacks === "boolean" ? raw.allow_fallbacks : undefined;
-  const rawSort = raw && typeof raw.sort === "string" ? raw.sort.trim().toLowerCase() : undefined;
-  const sort =
-    rawSort === "price" || rawSort === "latency" || rawSort === "throughput" ? rawSort : suffixSort;
-  if (!order && !only && !ignore && allowFallbacks === undefined && !sort) return undefined;
+  const zdr = raw?.zdr === true;
+  const sort = providerSort(raw?.sort) ?? suffixSort ?? providerSort(raw?.default_sort);
+  if (!order && !only && !ignore && allowFallbacks === undefined && !zdr && !sort) return undefined;
   return {
     ...(order ? { order } : {}),
     ...(only ? { only } : {}),
     ...(ignore ? { ignore } : {}),
     ...(allowFallbacks !== undefined ? { allowFallbacks } : {}),
+    ...(zdr ? { zdr } : {}),
     ...(sort ? { sort } : {}),
   };
 }
@@ -163,6 +154,7 @@ export function applyRoutingExtensions(
   prefs: ProviderRoutingPreferences | undefined,
   stickyChannelId: string | undefined,
   router: SmartRouter,
+  throughputScore?: (channelId: string) => number | undefined,
 ): HydratedCandidate[] {
   let list = [...candidates];
   if (prefs?.only?.length) {
@@ -173,29 +165,33 @@ export function applyRoutingExtensions(
     const ignore = prefs.ignore;
     list = list.filter((cand) => !ignore.some((token) => matchesProviderToken(cand, token)));
   }
-  if (list.length <= 1) return list;
-
-  const latencyByChannel =
-    prefs?.sort === "latency" || prefs?.sort === "throughput"
-      ? new Map(router.snapshot().map((item) => [item.channel_id, item.ewma_latency_ms]))
-      : undefined;
-
-  if (prefs?.order?.length) {
-    const order = prefs.order;
-    const rank = (cand: HydratedCandidate) => {
-      const idx = order.findIndex((token) => matchesProviderToken(cand, token));
-      return idx === -1 ? order.length : idx;
+  if (prefs?.zdr) {
+    list = list.filter((cand) => cand.channel.routing_policy.zdr === true);
+  }
+  const order = prefs?.order;
+  if (order?.length) {
+    const rank = (cand: HydratedCandidate) =>
+      order.findIndex((token) => matchesProviderToken(cand, token));
+    if (prefs?.allowFallbacks === false) list = list.filter((cand) => rank(cand) !== -1);
+    if (list.length <= 1) return list;
+    const position = (cand: HydratedCandidate) => {
+      const index = rank(cand);
+      return index === -1 ? order.length : index;
     };
-    list.sort((a, b) => rank(a) - rank(b));
+    list.sort((a, b) => position(a) - position(b));
     return list.map((cand, idx) => ({ ...cand, priority: 1_000_000 - idx }));
   }
+  if (list.length <= 1) return list;
 
   if (prefs?.sort === "price") {
     list.sort((a, b) => priceScore(a.billingPrice) - priceScore(b.billingPrice));
     return list.map((cand, idx) => ({ ...cand, priority: 1_000_000 - idx }));
   }
 
-  if (latencyByChannel) {
+  if (prefs?.sort === "latency") {
+    const latencyByChannel = new Map(
+      router.snapshot().map((item) => [item.channel_id, item.ewma_latency_ms]),
+    );
     list.sort(
       (a, b) =>
         (latencyByChannel.get(a.channel_id) ?? 500) - (latencyByChannel.get(b.channel_id) ?? 500),
@@ -203,9 +199,17 @@ export function applyRoutingExtensions(
     return list.map((cand, idx) => ({ ...cand, priority: 1_000_000 - idx }));
   }
 
+  if (prefs?.sort === "throughput" && throughputScore) {
+    const scores = new Map(list.map((cand) => [cand.channel_id, throughputScore(cand.channel_id)]));
+    if (list.some((cand) => scores.get(cand.channel_id) !== undefined)) {
+      list.sort((a, b) => (scores.get(b.channel_id) ?? -1) - (scores.get(a.channel_id) ?? -1));
+      return list.map((cand, idx) => ({ ...cand, priority: 1_000_000 - idx }));
+    }
+  }
+
   if (stickyChannelId) {
     const idx = list.findIndex((cand) => cand.channel_id === stickyChannelId);
-    if (idx > 0) {
+    if (idx >= 0) {
       const topPriority = Math.max(...list.map((c) => c.priority));
       return list.map((cand) =>
         cand.channel_id === stickyChannelId ? { ...cand, priority: topPriority + 1 } : cand,

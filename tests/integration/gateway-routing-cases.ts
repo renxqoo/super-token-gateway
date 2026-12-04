@@ -3,6 +3,37 @@ import { createGatewayRuntime } from "@gateway/gateway";
 import { makeConfig, db, internalCall } from "./gateway-fixture.ts";
 
 export function registerGatewayRoutingCases() {
+  test("symptom: channel health reports zero configured channels before the first inference", async () => {
+    const runtime = createGatewayRuntime({ config: makeConfig(), db });
+    try {
+      await runtime.start();
+      const account = await internalCall(
+        runtime.internalApp,
+        "PUT",
+        "/internal/v1/upstream-accounts",
+        {
+          name: "cold-channel-health",
+        },
+      );
+      expect(account.status).toBe(200);
+      const channel = await internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
+        account_id: account.data.id,
+        name: "unobserved-channel",
+        kind: "openai",
+        base_url: "http://127.0.0.1:1234",
+        api_key: "sk-cold-channel",
+      });
+      expect(channel.status).toBe(200);
+
+      const totals = await db<{ total: number }[]>`SELECT count(*)::int AS total FROM channels`;
+      const health = await internalCall(runtime.internalApp, "GET", "/internal/v1/health/channels");
+      expect(health.status).toBe(200);
+      expect(health.data).toEqual({ channels: [], total_channels: totals[0]!.total });
+    } finally {
+      await runtime.close();
+    }
+  });
+
   test("G2.1 + G2.2 SmartRouter pre-first-byte dynamic failover (503, 429, 401, ECONNREFUSED), circuit breaker trip & HALF_OPEN recovery, single customer charge", async () => {
     let primaryCalls = 0;
     let primaryMode: "503" | "429" | "401" | "ok" = "503";

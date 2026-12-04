@@ -1,8 +1,9 @@
 import { Hono } from "hono";
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
-import { recordAuditLog, requireBillingAccountAccess } from "../auth.ts";
+import { derivePlaygroundKey, requireUsablePlaygroundKey } from "../playground-key.ts";
+import { recordAuditLog, requireBillingAccountAccess, sha256Hex, type AuthUser } from "../auth.ts";
 import {
   apiKeyRecords,
   orgMembers,
@@ -52,12 +53,71 @@ const updateApiKeySchema = z
   })
   .strict();
 
+export const clientApiKeyCreatorRoles = ["OWNER", "ADMIN", "DEVELOPER"] as const;
+
 function requireDeveloperKeyRole(role: typeof apiKeyRecords.$inferSelect.role): void {
   if (role !== "INVOKER" && role !== "VIEWER") {
     throw new GatewayError(
       403,
       "forbidden",
       "DEVELOPER role can only manage INVOKER or VIEWER API keys",
+    );
+  }
+}
+
+async function lockClientKeyScope(
+  tx: Pick<ConsoleDrizzle, "execute">,
+  billingAccountId: string,
+  userId: string,
+) {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(88421201, hashtext(${`${billingAccountId}:${userId}`}))`,
+  );
+}
+
+async function requireDeveloperKeyCapacity(
+  tx: Pick<ConsoleDrizzle, "select">,
+  {
+    billingAccountId,
+    userId,
+    enterpriseMemberId,
+    maximum,
+    expiryChange,
+  }: {
+    billingAccountId: string;
+    userId: string;
+    enterpriseMemberId: string | null;
+    maximum: number;
+    expiryChange?: { previous: Date; next: Date | null };
+  },
+): Promise<void> {
+  const [count] = await tx
+    .select({ total: sql<number>`count(*)::int` })
+    .from(apiKeyRecords)
+    .where(
+      and(
+        eq(apiKeyRecords.billingAccountId, billingAccountId),
+        enterpriseMemberId
+          ? eq(apiKeyRecords.enterpriseMemberId, enterpriseMemberId)
+          : eq(apiKeyRecords.createdBy, userId),
+        isNull(apiKeyRecords.revokedAt),
+        or(
+          isNull(apiKeyRecords.expiresAt),
+          gt(apiKeyRecords.expiresAt, sql`statement_timestamp()`),
+        ),
+        expiryChange
+          ? sql`${expiryChange.previous.toISOString()}::timestamptz <= statement_timestamp()`
+          : undefined,
+        expiryChange?.next
+          ? sql`${expiryChange.next.toISOString()}::timestamptz > statement_timestamp()`
+          : undefined,
+      ),
+    );
+  if (Number(count?.total ?? 0) >= maximum) {
+    throw new GatewayError(
+      403,
+      "key_limit_exceeded",
+      "Active API key limit reached for DEVELOPER role in this billing account",
     );
   }
 }
@@ -75,6 +135,219 @@ function revokeKeyFields() {
 
 async function abandonKey(orm: ConsoleDrizzle, keyId: string): Promise<void> {
   await orm.update(apiKeyRecords).set(revokeKeyFields()).where(eq(apiKeyRecords.id, keyId));
+}
+
+async function auditKeyCreation(
+  orm: Pick<ConsoleDrizzle, "insert">,
+  billingAccount: { orgId: string; id: string },
+  user: AuthUser,
+  keyId: string,
+  body: z.output<typeof createApiKeySchema>,
+  effectiveSpendLimit: string | null,
+) {
+  await recordAuditLog(orm, {
+    actor: user,
+    orgId: billingAccount.orgId,
+    action: "api_key.create",
+    targetType: "api_key",
+    targetId: keyId,
+    metadata: {
+      billing_account_id: billingAccount.id,
+      name: body.name,
+      allowed_cidrs: body.allowed_cidrs,
+      spend_limit_atoms: effectiveSpendLimit,
+      spend_limit_window: body.spend_limit_window,
+    },
+  });
+}
+
+const playgroundKeyDurationMs = 30 * 60_000;
+
+export async function issuePlaygroundKey(
+  deps: ConsoleDeps,
+  user: AuthUser,
+  billingAccountId: string,
+) {
+  const { key } = await issueClientApiKey(
+    deps,
+    user,
+    billingAccountId,
+    {
+      name: `playground:${user.email.slice(0, 48)}`,
+      role: "INVOKER",
+      allowed_cidrs: [],
+      models: [],
+      operations: ["chat", "responses", "messages", "gemini"],
+      expires_at: new Date(Date.now() + playgroundKeyDurationMs).toISOString(),
+      spend_limit_window: "LIFETIME",
+    },
+    true,
+  );
+  return key;
+}
+
+async function issueClientApiKey(
+  deps: ConsoleDeps,
+  user: AuthUser,
+  billingAccountId: string,
+  body: z.output<typeof createApiKeySchema>,
+  playground = false,
+) {
+  const keyId = crypto.randomUUID();
+  const issued = await deps.orm.transaction(async (tx) => {
+    const { billingAccount, role, enterpriseMemberId } = await requireBillingAccountAccess(
+      tx,
+      user.id,
+      billingAccountId,
+      clientApiKeyCreatorRoles,
+      true,
+    );
+    let targetMemberId = enterpriseMemberId;
+    if (body.member_id) {
+      if (!enterpriseMemberId || (role !== "OWNER" && role !== "ADMIN")) {
+        throw new GatewayError(403, "forbidden", "Cannot issue a key for another member");
+      }
+      const [target] = await tx
+        .select({ scopeId: orgMembers.scopeId })
+        .from(orgMembers)
+        .innerJoin(users, eq(users.id, orgMembers.userId))
+        .where(
+          and(
+            eq(orgMembers.orgId, billingAccount.orgId),
+            eq(orgMembers.scopeId, body.member_id.toLowerCase()),
+            eq(orgMembers.enterpriseSynced, true),
+            eq(orgMembers.enterpriseRemovalPending, false),
+            eq(users.status, "ACTIVE"),
+            eq(users.isPlatformAdmin, false),
+          ),
+        )
+        .for("share", { of: orgMembers })
+        .limit(1);
+      if (!target) throw new GatewayError(404, "not_found", "Active enterprise member not found");
+      targetMemberId = target.scopeId;
+    }
+    let effectiveSpendLimit = body.spend_limit_atoms ?? null;
+    if (role === "DEVELOPER") {
+      requireDeveloperKeyRole(body.role);
+      if (billingAccount.developerKeySpendLimitAtoms !== null) {
+        if (body.spend_limit_atoms === undefined) {
+          effectiveSpendLimit = billingAccount.developerKeySpendLimitAtoms;
+        } else if (
+          body.spend_limit_atoms === null ||
+          BigInt(body.spend_limit_atoms) > BigInt(billingAccount.developerKeySpendLimitAtoms)
+        ) {
+          throw new GatewayError(
+            403,
+            "forbidden",
+            "API key spend limit exceeds the billing account policy for DEVELOPER role",
+          );
+        }
+      }
+    }
+
+    const maximum = role === "DEVELOPER" ? billingAccount.developerMaxActiveKeys : null;
+    const spendLimit = role === "DEVELOPER" ? billingAccount.developerKeySpendLimitAtoms : null;
+    if (playground || maximum !== null) {
+      await lockClientKeyScope(tx, billingAccountId, user.id);
+    }
+    if (playground) {
+      const [record] = await tx
+        .select()
+        .from(apiKeyRecords)
+        .where(
+          and(
+            eq(apiKeyRecords.billingAccountId, billingAccountId),
+            eq(apiKeyRecords.createdBy, user.id),
+            enterpriseMemberId
+              ? eq(apiKeyRecords.enterpriseMemberId, enterpriseMemberId)
+              : isNull(apiKeyRecords.enterpriseMemberId),
+            isNotNull(apiKeyRecords.playgroundKeyDigest),
+            gt(apiKeyRecords.expiresAt, sql`clock_timestamp()`),
+          ),
+        )
+        .orderBy(desc(apiKeyRecords.expiresAt), desc(apiKeyRecords.id))
+        .limit(1);
+      if (record) {
+        requireUsablePlaygroundKey(record, spendLimit);
+        return { billingAccount, effectiveSpendLimit, record, spendLimit };
+      }
+    }
+    if (maximum !== null) {
+      await requireDeveloperKeyCapacity(tx, {
+        billingAccountId,
+        userId: user.id,
+        enterpriseMemberId,
+        maximum,
+      });
+    }
+    const [record] = await tx
+      .insert(apiKeyRecords)
+      .values({
+        id: keyId,
+        billingAccountId,
+        createdBy: user.id,
+        enterpriseMemberId: targetMemberId,
+        name: body.name,
+        keyPrefix: "pending",
+        playgroundKeyDigest: playground
+          ? sha256Hex(derivePlaygroundKey(keyId, deps.config.gatewayTokens.security))
+          : null,
+        role: body.role,
+        allowedCidrs: body.allowed_cidrs,
+        models: body.models,
+        operations: body.operations,
+        spendLimitAtoms: effectiveSpendLimit,
+        spendLimitWindow: body.spend_limit_window as SpendLimitWindow,
+        enabled: true,
+        expiresAt: body.expires_at ? new Date(body.expires_at) : null,
+        syncStatus: "PENDING",
+      })
+      .returning();
+    if (playground) {
+      await auditKeyCreation(tx, billingAccount, user, keyId, body, effectiveSpendLimit);
+    }
+    return { billingAccount, effectiveSpendLimit, record: record!, spendLimit };
+  });
+  const { billingAccount, effectiveSpendLimit, record, spendLimit } = issued;
+
+  if (playground) {
+    const key = derivePlaygroundKey(record.id, deps.config.gatewayTokens.security);
+    if (sha256Hex(key) !== record.playgroundKeyDigest) {
+      throw new GatewayError(403, "forbidden", "Playground session key is no longer permitted");
+    }
+    const ready =
+      record.desiredRevision === record.syncedRevision && record.syncStatus === "SYNCED"
+        ? record
+        : (await deps.sync.admission.syncApiKey(record.id)).record;
+    requireUsablePlaygroundKey(ready, spendLimit);
+    if (
+      ready.syncStatus !== "SYNCED" ||
+      ready.desiredRevision !== ready.syncedRevision ||
+      ready.keyPrefix !== key.slice(0, 12)
+    ) {
+      throw new GatewayError(
+        502,
+        "gateway_invalid_response",
+        "Gateway did not sync the Playground key",
+      );
+    }
+    return { record: ready, key };
+  }
+
+  try {
+    const synced = await deps.sync.admission.syncApiKey(keyId);
+    if (!synced.key)
+      throw new GatewayError(502, "gateway_invalid_response", "Gateway did not return the new key");
+    await auditKeyCreation(deps.orm, billingAccount, user, keyId, body, effectiveSpendLimit);
+    return { record: synced.record, key: synced.key };
+  } catch (err) {
+    if (err instanceof GatewayError && err.status >= 400 && err.status < 500) {
+      await deps.orm.delete(apiKeyRecords).where(eq(apiKeyRecords.id, keyId));
+    } else {
+      await abandonKey(deps.orm, keyId);
+    }
+    throw err;
+  }
 }
 
 export function createApiKeyRoutes(deps: ConsoleDeps) {
@@ -114,133 +387,8 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
     const body = await parseJsonBody(c, createApiKeySchema);
 
-    const keyId = crypto.randomUUID();
-    const { billingAccount, effectiveSpendLimit } = await deps.orm.transaction(async (tx) => {
-      const { billingAccount, role, enterpriseMemberId } = await requireBillingAccountAccess(
-        tx,
-        user.id,
-        billingAccountId,
-        ["OWNER", "ADMIN", "DEVELOPER"],
-        true,
-      );
-      let targetMemberId = enterpriseMemberId;
-      if (body.member_id) {
-        if (!enterpriseMemberId || (role !== "OWNER" && role !== "ADMIN")) {
-          throw new GatewayError(403, "forbidden", "Cannot issue a key for another member");
-        }
-        const [target] = await tx
-          .select({ scopeId: orgMembers.scopeId })
-          .from(orgMembers)
-          .innerJoin(users, eq(users.id, orgMembers.userId))
-          .where(
-            and(
-              eq(orgMembers.orgId, billingAccount.orgId),
-              eq(orgMembers.scopeId, body.member_id.toLowerCase()),
-              eq(orgMembers.enterpriseSynced, true),
-              eq(orgMembers.enterpriseRemovalPending, false),
-              eq(users.status, "ACTIVE"),
-              eq(users.isPlatformAdmin, false),
-            ),
-          )
-          .for("share", { of: orgMembers })
-          .limit(1);
-        if (!target) throw new GatewayError(404, "not_found", "Active enterprise member not found");
-        targetMemberId = target.scopeId;
-      }
-      let effectiveSpendLimit = body.spend_limit_atoms ?? null;
-      if (role === "DEVELOPER") {
-        requireDeveloperKeyRole(body.role);
-        if (billingAccount.developerKeySpendLimitAtoms !== null) {
-          if (body.spend_limit_atoms === undefined) {
-            effectiveSpendLimit = billingAccount.developerKeySpendLimitAtoms;
-          } else if (
-            body.spend_limit_atoms === null ||
-            BigInt(body.spend_limit_atoms) > BigInt(billingAccount.developerKeySpendLimitAtoms)
-          ) {
-            throw new GatewayError(
-              403,
-              "forbidden",
-              "API key spend limit exceeds the billing account policy for DEVELOPER role",
-            );
-          }
-        }
-      }
-
-      if (role === "DEVELOPER" && billingAccount.developerMaxActiveKeys !== null) {
-        await tx.execute(
-          sql`SELECT pg_advisory_xact_lock(88421201, hashtext(${`${billingAccountId}:${user.id}`}))`,
-        );
-        const [cnt] = await tx
-          .select({ total: sql<number>`count(*)::int` })
-          .from(apiKeyRecords)
-          .where(
-            and(
-              eq(apiKeyRecords.billingAccountId, billingAccountId),
-              enterpriseMemberId
-                ? eq(apiKeyRecords.enterpriseMemberId, enterpriseMemberId)
-                : eq(apiKeyRecords.createdBy, user.id),
-              isNull(apiKeyRecords.revokedAt),
-            ),
-          );
-        if (Number(cnt?.total ?? 0) >= billingAccount.developerMaxActiveKeys) {
-          throw new GatewayError(
-            403,
-            "key_limit_exceeded",
-            "Active API key limit reached for DEVELOPER role in this billing account",
-          );
-        }
-      }
-      await tx.insert(apiKeyRecords).values({
-        id: keyId,
-        billingAccountId,
-        createdBy: user.id,
-        enterpriseMemberId: targetMemberId,
-        name: body.name,
-        keyPrefix: "pending",
-        role: body.role,
-        allowedCidrs: body.allowed_cidrs,
-        models: body.models,
-        operations: body.operations,
-        spendLimitAtoms: effectiveSpendLimit,
-        spendLimitWindow: body.spend_limit_window as SpendLimitWindow,
-        enabled: true,
-        expiresAt: body.expires_at ? new Date(body.expires_at) : null,
-        syncStatus: "PENDING",
-      });
-      return { billingAccount, effectiveSpendLimit };
-    });
-
-    try {
-      const synced = await deps.sync.admission.syncApiKey(keyId);
-      if (!synced.key)
-        throw new GatewayError(
-          502,
-          "gateway_invalid_response",
-          "Gateway did not return the new key",
-        );
-      await recordAuditLog(deps.orm, {
-        actor: user,
-        orgId: billingAccount.orgId,
-        action: "api_key.create",
-        targetType: "api_key",
-        targetId: keyId,
-        metadata: {
-          billing_account_id: billingAccountId,
-          name: body.name,
-          allowed_cidrs: body.allowed_cidrs,
-          spend_limit_atoms: effectiveSpendLimit,
-          spend_limit_window: body.spend_limit_window,
-        },
-      });
-      return c.json({ ...sanitizeApiKeyForClient(synced.record), key: synced.key }, 201);
-    } catch (err) {
-      if (err instanceof GatewayError && err.status >= 400 && err.status < 500) {
-        await deps.orm.delete(apiKeyRecords).where(eq(apiKeyRecords.id, keyId));
-      } else {
-        await abandonKey(deps.orm, keyId);
-      }
-      throw err;
-    }
+    const { record, key } = await issueClientApiKey(deps, user, billingAccountId, body);
+    return c.json({ ...sanitizeApiKeyForClient(record), key }, 201);
   });
 
   app.patch("/billing-accounts/:billingAccountId/api-keys/:keyId", async (c) => {
@@ -248,6 +396,8 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
     const keyId = parseUuid(c.req.param("keyId"), "keyId");
     const body = await parseJsonBody(c, updateApiKeySchema);
+    const expiresAt =
+      typeof body.expires_at === "string" ? new Date(body.expires_at) : body.expires_at;
     const touchesSpend =
       body.spend_limit_atoms !== undefined || body.spend_limit_window !== undefined;
     const touchesNonSpend =
@@ -303,6 +453,28 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
             "Only OWNER, ADMIN, or FINANCE can modify API key spend limits",
           );
         }
+        if (
+          billingAccount.developerMaxActiveKeys !== null &&
+          existing.expiresAt &&
+          expiresAt !== undefined
+        ) {
+          await lockClientKeyScope(tx, billingAccountId, user.id);
+          await requireDeveloperKeyCapacity(tx, {
+            billingAccountId,
+            userId: user.id,
+            enterpriseMemberId,
+            maximum: billingAccount.developerMaxActiveKeys,
+            expiryChange: { previous: existing.expiresAt, next: expiresAt },
+          });
+        }
+      }
+
+      if (existing.playgroundKeyDigest && expiresAt !== undefined) {
+        throw new GatewayError(
+          409,
+          "key_expiry_managed",
+          "Playground key expiration is managed by the Console",
+        );
       }
 
       const [updated] = await tx
@@ -313,9 +485,7 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
           ...(body.models !== undefined ? { models: body.models } : {}),
           ...(body.operations !== undefined ? { operations: body.operations } : {}),
           ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
-          ...(body.expires_at !== undefined
-            ? { expiresAt: body.expires_at ? new Date(body.expires_at) : null }
-            : {}),
+          ...(expiresAt !== undefined ? { expiresAt } : {}),
           ...(body.spend_limit_atoms !== undefined
             ? { spendLimitAtoms: body.spend_limit_atoms }
             : {}),

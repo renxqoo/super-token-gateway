@@ -68,11 +68,13 @@ export const marketplaceApi = {
       model: string
       api_key?: string
       body: JsonObject
-    }
+    },
+    signal?: AbortSignal
   ) =>
     http.post<JsonObject>(
       `/billing-accounts/${segment(billingAccountId)}/playground/invoke`,
-      body
+      body,
+      { signal }
     ),
   getPreferences: (billingAccountId: string) =>
     http.get<RoutingPreferences>(

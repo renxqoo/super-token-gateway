@@ -1,4 +1,4 @@
-import { GatewayError, object } from "@gateway/contracts";
+import { GatewayError, object, optionalObject } from "@gateway/contracts";
 import type { Operation } from "@gateway/kernel";
 import { copyExact, numberLiteral, parseClientJson, requestCharacters } from "@gateway/protocol";
 import { DEFAULT_INFERENCE_TIMEOUT_MS } from "../config.ts";
@@ -254,9 +254,11 @@ export async function admitInferenceRequest(
       clientBody,
       c.req.raw.headers,
     );
+    let rawRoutingBody: Record<string, unknown> | undefined;
     if (!isMultipartOp) {
       const cleaned = stripRoutingExtensionFields(clientBody);
       if (cleaned !== clientBody || modelName !== rawModelName) {
+        rawRoutingBody = clientBody;
         clientBody = copyExact(clientBody, { ...cleaned, model: model.name });
       }
     }
@@ -403,12 +405,15 @@ export async function admitInferenceRequest(
       multipartEntries,
       isMultipartOp,
       isStream,
+      includeChatUsage:
+        operation === "chat" && optionalObject(clientBody.stream_options).include_usage === true,
       outputBound,
       initialChars,
       routing,
       maxStreamDurationMs,
       firstByteDeadlineMs,
       ...(providerPrefs ? { providerPrefs } : {}),
+      ...(rawRoutingBody ? { rawRoutingBody } : {}),
       ...(stickyKey ? { stickyKey } : {}),
       ...(fallbackModels.length > 0 ? { fallbackModels } : {}),
       ...(routedFromFallback ? { routedFromFallback: true } : {}),

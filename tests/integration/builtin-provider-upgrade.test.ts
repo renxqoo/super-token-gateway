@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import type { SQL } from "bun";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { internalCall, makeConfig } from "./gateway-fixture.ts";
 import {
@@ -22,9 +21,8 @@ import {
   resolvePinnedProviderPlugin,
   upstreamProtocolFor,
 } from "@gateway/plugin-engine";
-import gatewayManifest from "../../packages/ledger/src/migrations/manifest.json";
 import consoleManifest from "../../apps/console-api/src/db/migrations/manifest.json";
-import { withLedgerDb } from "./ledger-fixture.ts";
+import { migrateGatewayThrough, withLedgerDb } from "./ledger-fixture.ts";
 
 const oldOpenai = "4f08eb09-7967-5719-8323-10e3d951253b";
 const oldAnthropic = "6ca156f2-6757-5490-8efd-90aa65c438fe";
@@ -33,24 +31,9 @@ const newAnthropic = builtinProviderRevisionId(getBuiltinProvider("anthropic")!.
 const oldGemini = "db2b9ec8-ec60-5fca-8a06-5890e0070e8d";
 const newGemini = builtinProviderRevisionId(getBuiltinProvider("gemini")!.digest);
 const oldMiniMax = "1f6add9d-08fb-5ed2-8da3-fa160682728c";
+const oldDeepSeek = "9a785c81-d569-5e03-8731-2813ee7cbdd6";
+const newDeepSeek = builtinProviderRevisionId(getBuiltinProvider("deepseek")!.digest);
 const newMiniMax = builtinProviderRevisionId(getBuiltinProvider("minimax")!.digest);
-
-async function migrateGatewayThrough(db: SQL, version: number, afterVersion = 0): Promise<void> {
-  const root = new URL("../../packages/ledger/src/database.ts", import.meta.url);
-  await db.begin(async (tx) => {
-    for (const migration of gatewayManifest.migrations.filter(
-      (entry) => entry.version > afterVersion && entry.version <= version,
-    )) {
-      for (const { path } of migration.files)
-        await tx.unsafe(await Bun.file(new URL(path, root)).text());
-      const checksum = new Bun.CryptoHasher("sha256")
-        .update(JSON.stringify(migration))
-        .digest("hex");
-      await tx`INSERT INTO public.schema_migrations (version, checksum, manifest)
-    VALUES (${migration.version}, ${checksum}, ${migration}::jsonb)`;
-    }
-  });
-}
 
 test("migrated declarative revisions accept identical registration and reject changed content", () =>
   withLedgerDb(
@@ -670,6 +653,65 @@ test("a pre-existing revision occupying the canonical builtin UUID aborts before
     (db) => migrateGatewayThrough(db, 2026112902),
   ));
 
+test("upgrading Gateway rebinds pinned DeepSeek channels and preserves historical task revisions", () =>
+  withLedgerDb(
+    async (db) => {
+      const catalog = createCatalogRepository(db);
+      const supplier = await catalog.upsertUpstreamAccount({ name: "deepseek-supplier" });
+      const channel = await catalog.upsertChannel({
+        name: "deepseek-pinned",
+        kind: "deepseek",
+        account_id: supplier.id,
+        base_url: "https://provider.invalid",
+        secret_ciphertext: "fixture",
+        provider_plugin_id: oldDeepSeek,
+        rpm: 20,
+        concurrency: 2,
+      });
+      const owner = await catalog.upsertBillingAccount({
+        name: "deepseek-owner",
+        currency: "USD",
+        rpm: 10,
+        tpm: 100,
+        concurrency: 2,
+      });
+      await db`INSERT INTO public.async_tasks
+        (id, request_id, billing_account_id, channel_id, provider_plugin_id, model, operation, upstream_task_id, status)
+        VALUES
+          ('deepseek-pending', gen_random_uuid(), ${owner.id}, ${channel.id}, ${oldDeepSeek}, 'fixture', 'videos', 'job-1', 'PROCESSING'),
+          ('deepseek-history', gen_random_uuid(), ${owner.id}, ${channel.id}, ${oldDeepSeek}, 'fixture', 'videos', 'job-2', 'SUCCEEDED')`;
+      const before = await catalog.loadSnapshot();
+      expect(before.channels.get(channel.id)?.provider_plugin_id).toBe(oldDeepSeek);
+
+      await migrate(db);
+      await migrate(db);
+
+      const snapshot = await catalog.loadSnapshot();
+      expect(snapshot.epoch).toBe(before.epoch + 1);
+      expect(snapshot.channels.get(channel.id)).toMatchObject({
+        provider_plugin_id: newDeepSeek,
+        config_revision: channel.config_revision + 1,
+      });
+      expect(await catalog.getProviderReplacement(oldDeepSeek)).toBe(newDeepSeek);
+      expect(snapshot.revokedPlugins.has(oldDeepSeek)).toBe(true);
+      expect(await catalog.getPlugin(newDeepSeek)).toMatchObject({
+        version: "builtin:1.2.0",
+        provider_config: {
+          model_profiles: {
+            "deepseek-flash": {
+              reasoning_by_protocol: { chat: { chat_disable_via: "thinking_disabled" } },
+            },
+          },
+        },
+      });
+      expect(await db`SELECT id, provider_plugin_id FROM public.async_tasks ORDER BY id`).toEqual([
+        { id: "deepseek-history", provider_plugin_id: oldDeepSeek },
+        { id: "deepseek-pending", provider_plugin_id: newDeepSeek },
+      ]);
+    },
+    (db) => migrateGatewayThrough(db, 2026120203),
+  ));
+
 test("Console migrates desired and synced builtin channel identifiers", () =>
   withLedgerDb(
     async (_, url) => {
@@ -697,7 +739,8 @@ test("Console migrates desired and synced builtin channel identifiers", () =>
         VALUES
         (gen_random_uuid(), ${accountId}, 'a-pending', 'openai', 'https://openai.invalid', ${oldOpenai}, 1, 0, 'PENDING', true),
         (gen_random_uuid(), ${accountId}, 'b-synced', 'anthropic', 'https://anthropic.invalid', ${oldAnthropic}, 3, 3, 'SYNCED', false),
-        (gen_random_uuid(), ${accountId}, 'c-custom', 'openai', 'https://custom.invalid', ${independent}, 1, 0, 'PENDING', true)`;
+        (gen_random_uuid(), ${accountId}, 'c-custom', 'openai', 'https://custom.invalid', ${independent}, 1, 0, 'PENDING', true),
+        (gen_random_uuid(), ${accountId}, 'd-deepseek', 'deepseek', 'https://deepseek.invalid', ${oldDeepSeek}, 5, 5, 'SYNCED', true)`;
         expect(await migrateConsoleDb(db)).toBe(CONSOLE_SCHEMA_VERSION);
         expect(
           await db`SELECT name, provider_plugin_id, desired_revision, synced_revision, sync_status, enabled
@@ -725,6 +768,14 @@ test("Console migrates desired and synced builtin channel identifiers", () =>
             desired_revision: 1,
             synced_revision: 0,
             sync_status: "PENDING",
+            enabled: true,
+          },
+          {
+            name: "d-deepseek",
+            provider_plugin_id: newDeepSeek,
+            desired_revision: 5,
+            synced_revision: 5,
+            sync_status: "SYNCED",
             enabled: true,
           },
         ]);

@@ -20,6 +20,8 @@ Messages 显式指定 `adaptive` 时，推理等级仍可交由上游决定。�
 
 跨协议转换只能处理已声明的字段及嵌套语义，不可表达的 effort、严格模式、缓存控制、未知嵌套字段及非图片媒体返回 422/conversion_loss。原生请求保留符合计量限制的扩展字段。在线推理对客户端请求及适配后载荷校验计量限制。同步准备的候选在预扣前检查适配后载荷，动态适配在发送前按已声明的目标协议检查最终载荷。签名插件使用私有线协议时负责其转发参数的语义。请求多个候选或包含多份旧版 Completions 提示词时返回 `422/billing_ceiling`。Responses 的托管会话、存储条目或模板引用，Gemini 的托管缓存及 Anthropic 的容器续用返回 `422/unmetered_context`。无计量维度的服务端工具返回 `422/unmetered_tool`。同步准备路径在候选预留报价和 PG 预扣前完成转换与策略校验，动态准备路径在派发前校验并释放不兼容候选的预扣或切换备选。故障切换复用本次路由快照。
 
+从 Messages 转换到内置 DeepSeek Chat 路由时，Gateway 可以省略 DeepSeek Harness 的 `dsh_plugin_packages`。该字段仅包含版本 1 的插件包诊断元数据，省略时通过 `x-gateway-dropped-fields` 报告。原生 Messages 请求保留该字段。目标声明 `reasoning_content` 且请求携带有效清单时，DeepSeek Harness 的 `thinking.type=enabled` 和 `output_config.effort` 转为 Chat 的 `reasoning_effort`。助手轮开头的无签名思考历史经请求审核后映射到同轮的 `reasoning_content`，保留与工具调用的对应关系。畸形清单、无法表示的思考预算和签名历史仍按严格转换契约返回 `422/conversion_loss`。显式关闭推理仍沿用 Provider 型号配置所选的 `thinking.type=disabled`。
+
 Chat 与 Responses 之间保留 `developer` 角色、JSON 模式以及目标可表达的 schema 名称、描述和严格性。模型是否支持这些字段由出站路由的能力和参数策略约束。Responses 和 Chat 的原生拒答以及 URL 引用按目标协议编码。流式引用使用目标文本的字符位置，并在内容被审核改写时清除过期位置。已配置输出审核时，引用标题也经过审核。
 
 Gemini 跨协议请求可读取 `generationConfig.responseFormat.text` 以及原有的 MIME 与 schema 字段。JSON MIME 需配合唯一的 schema，以保留顶层值类型。旧版 `responseSchema` 的类型枚举、可空类型和 ProtoJSON 整数计数转换为标准 JSON Schema，同时识别驼峰和蛇形字段名。旧版 `propertyOrdering` 需要目标支持特定字段顺序，跨协议时返回 `422/conversion_loss`。向 Gemini 转换 `json_object` 时，使用兼容的 MIME 与对象 schema 约束顶层对象。向 Claude Messages 转换时，`json_object` 缺少目标所需的字段 schema，返回 `422/conversion_loss`。模型或渠道的额外限制仍由 Provider 配置和路由策略声明。
@@ -34,7 +36,9 @@ Gemini 跨协议请求可读取 `generationConfig.responseFormat.text` 以及原
 - **响应中的 ID**：上游未提供 ID 时，随机生成，避免与后续轮次重复。Gemini 签名工具调用跨协议时，客户端工具调用 ID 携带不透明的续轮数据。下次发往 Gemini 时，在原调用部位恢复签名及原生 ID（如有），并在对应结果中使用同一原生 ID。
 - **结果内容**：Chat 工具结果的文本段用换行连接，内容缺失或为 `null` 时转为空文本，图片在 Messages 和 Responses 中保留为图片。Gemini 的对象结果转换为 JSON 文本。无法表达的内容返回 `422/conversion_loss`。
 
-Chat 流中的文本段数组按原顺序转换，无法表达的内容段返回 `conversion_loss`，与非流式响应一致。跨协议生成的 Chat SSE 共享同一个创建时间，只有客户端要求 `stream_options.include_usage` 时才发送用量尾帧。供应商用量的采集和账本结算独立于此选项。用量尾帧采用用于本次结算的用量，其中可包含路由已启用的估算。
+Chat 流中的文本段数组按原顺序转换，无法表达的内容段返回 `conversion_loss`，与非流式响应一致。跨协议生成的 Chat SSE 共享同一个创建时间。原生转发及跨协议生成的 Chat SSE 均按客户端原始 `stream_options.include_usage` 决定是否发送用量。供应商用量的采集和账本结算独立于此选项。用量尾帧采用用于本次结算的用量，其中可包含路由已启用的估算。
+
+Gemini 跨协议响应可略过独立的思考签名元数据。媒体或其他无法表示的响应内容附有签名时返回 `conversion_loss`，已开始的流通过 SSE 错误事件结束。原生 Gemini 响应保留媒体及其签名。
 
 数值范围按实际转发的精确十进制字面量比较，不允许二进制舍入跨过边界。
 
@@ -48,6 +52,9 @@ schema 2026111201 增加路由 request_policy 并更新数字维度校验；由�
 
 - [Anthropic effort](https://platform.claude.com/docs/en/build-with-claude/effort)
 - [LiteLLM 支持的参数和省略策略](https://docs.litellm.ai/docs/completion/input#translated-openai-params)
+- [DeepSeek Harness 插件包清单](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/llm/plugin-package-inventory-deepseek/README.md)
+- [DeepSeek Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/)
+- [Gemini 思考签名](https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures)
 - [Google 生成内容的思考设置](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/thinking)
 - [OpenAI 函数调用严格模式](https://developers.openai.com/api/docs/guides/function-calling#strict-mode)
 - [Anthropic 缓存明细与差异价格](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)

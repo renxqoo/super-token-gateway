@@ -1,6 +1,6 @@
 import { enableStreamTokenizer } from "./stream-tokenizer.ts";
 import { isConversationalOperation } from "@gateway/plugin-engine";
-import { GatewayError, optionalObject } from "@gateway/contracts";
+import { GatewayError } from "@gateway/contracts";
 import type { Protocol } from "@gateway/kernel";
 import { formatProtocolSseError, SSEParser, StreamTranslator } from "@gateway/protocol";
 import type { SSEEvent } from "@gateway/protocol";
@@ -27,7 +27,7 @@ async function respondToFastBufferedSse(
   takeProbe: () => symbol | undefined,
 ): Promise<Response> {
   const {
-    request: { c, deps, requestId, operation, model, clientBody },
+    request: { c, deps, requestId, operation, model, includeChatUsage },
     resources,
     telemetry,
     accounting,
@@ -92,7 +92,7 @@ async function respondToFastBufferedSse(
         reasoningPath: prepared.mergedOverrides.chatReasoningPath,
         eagerInputTools: prepared.eagerInputTools,
         thinkingDisplay: prepared.thinkingDisplay,
-        includeChatUsage: optionalObject(clientBody.stream_options).include_usage === true,
+        includeChatUsage,
       },
     );
     if (cand.route.adapter_overrides?.tokenizer)

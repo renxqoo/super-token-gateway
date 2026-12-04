@@ -1,7 +1,6 @@
 export type SdkTab = {
   id: string
   label: string
-  language: string
   code: string
 }
 
@@ -11,11 +10,11 @@ export function generateSdkTabs(
   operations: string[]
 ): SdkTab[] {
   const base = (gatewayBaseUrl || 'http://127.0.0.1:8080').replace(/\/+$/, '')
-  const tabs: SdkTab[] = [
+  const tabs: (SdkTab & { operation: string })[] = [
     {
       id: 'openai-ts',
+      operation: 'chat',
       label: 'OpenAI TS',
-      language: 'typescript',
       code: `import OpenAI from "openai";
 
 const client = new OpenAI({
@@ -35,8 +34,8 @@ for await (const chunk of completion) {
     },
     {
       id: 'openai-py',
+      operation: 'chat',
       label: 'OpenAI Python',
-      language: 'python',
       code: `import os
 from openai import OpenAI
 
@@ -53,8 +52,8 @@ print(response.choices[0].message.content)`,
     },
     {
       id: 'responses',
+      operation: 'responses',
       label: 'OpenAI Responses',
-      language: 'bash',
       code: `curl ${base}/v1/responses \\
   -H "Authorization: Bearer $STG_API_KEY" \\
   -H "Content-Type: application/json" \\
@@ -65,8 +64,8 @@ print(response.choices[0].message.content)`,
     },
     {
       id: 'anthropic',
+      operation: 'messages',
       label: 'Anthropic SDK',
-      language: 'python',
       code: `import os
 import anthropic
 
@@ -84,8 +83,8 @@ print(msg.content[0].text)`,
     },
     {
       id: 'gemini',
+      operation: 'gemini',
       label: 'Google Gemini',
-      language: 'bash',
       code: `curl "${base}/v1beta/models/${encodeURIComponent(model)}:generateContent" \\
   -H "x-goog-api-key: $STG_API_KEY" \\
   -H "Content-Type: application/json" \\
@@ -95,15 +94,15 @@ print(msg.content[0].text)`,
     },
     {
       id: 'curl',
+      operation: 'chat',
       label: 'cURL (Routing)',
-      language: 'bash',
       code: `curl ${base}/v1/chat/completions \\
   -H "Authorization: Bearer $STG_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{
     "model": "${model}:nitro",
     "models": ["${model}"],
-    "provider": {"sort": "latency", "allow_fallbacks": true},
+    "provider": {"sort": "throughput", "allow_fallbacks": true},
     "messages": [{"role": "user", "content": "Hello!"}]
   }'`,
     },
@@ -112,13 +111,13 @@ print(msg.content[0].text)`,
   if (operations.includes('embeddings')) {
     tabs.push({
       id: 'embeddings',
+      operation: 'embeddings',
       label: 'Embeddings',
-      language: 'bash',
       code: `curl ${base}/v1/embeddings \\
   -H "Authorization: Bearer $STG_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"model": "${model}", "input": "Super Token Gateway"}'`,
     })
   }
-  return tabs
+  return tabs.filter((tab) => operations.includes(tab.operation))
 }

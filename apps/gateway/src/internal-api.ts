@@ -63,6 +63,8 @@ const requestLogQuery = z
   .strictObject({
     limit: z.coerce.number().int().min(1).max(200).default(50),
     request_id: z.uuid().optional(),
+    billing_account_id: z.uuid().optional(),
+    enterprise_member_id: z.uuid().optional(),
     model: z.string().trim().min(1).max(150).optional(),
     channel: z.string().trim().min(1).max(120).optional(),
     outcome: z.enum(["success", "failed"]).optional(),
@@ -71,6 +73,9 @@ const requestLogQuery = z
   })
   .refine((value) => Boolean(value.before_started_at) === Boolean(value.before_request_id), {
     message: "Both request-log cursor fields are required",
+  })
+  .refine((value) => !value.enterprise_member_id || Boolean(value.billing_account_id), {
+    message: "Enterprise request-log queries require a billing account",
   });
 
 export function createInternalApi(deps: InternalApiDeps) {
@@ -244,6 +249,7 @@ export function createInternalApi(deps: InternalApiDeps) {
         "reconcile_required_conflict",
         "insufficient_balance",
         "credit_limit_exceeded",
+        "credit_policy_version_conflict",
         "supplier_insufficient_balance",
         "adjustment_conflict",
         "active_wallet_leases",
@@ -299,7 +305,10 @@ export function createInternalApi(deps: InternalApiDeps) {
   );
 
   route("GET", "/internal/v1/health/channels", "ops", (c) =>
-    c.json({ channels: deps.router.snapshot() }),
+    c.json({
+      channels: deps.router.snapshot(),
+      total_channels: deps.snapshot.get().channels.size,
+    }),
   );
 
   jsonRoute(

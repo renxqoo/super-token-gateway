@@ -107,7 +107,11 @@ export function BillingPage() {
     if (!accountId) return
     setExporting(true)
     try {
-      const csv = await billingApi.exportCsv(accountId, type)
+      const csv = await billingApi.exportCsv(
+        accountId,
+        type,
+        type === 'charges' ? reqFilter.trim() : undefined
+      )
       triggerDownload(`${type}-${accountId.slice(0, 8)}.csv`, csv)
       toast.success('CSV 导出已开始')
     } catch (err) {

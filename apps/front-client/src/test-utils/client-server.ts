@@ -1,4 +1,9 @@
-import { AxiosError, type AxiosAdapter, type AxiosResponse } from 'axios'
+import {
+  AxiosError,
+  type AxiosAdapter,
+  type AxiosRequestConfig,
+  type AxiosResponse,
+} from 'axios'
 import { createHttp } from '@/api/http'
 import { useAuthStore, type ClientSession } from '@/stores/auth-store'
 
@@ -8,6 +13,7 @@ type ClientRequest = {
   params: Record<string, unknown>
   body: unknown
   authorization: string | null
+  signal?: AxiosRequestConfig['signal']
 }
 
 type Reply = { status?: number; body: unknown } | 'network-error'
@@ -30,6 +36,7 @@ const adapter: AxiosAdapter = async (config) => {
       typeof config.data === 'string' ? JSON.parse(config.data) : config.data,
     authorization: (config.headers.get('Authorization') ?? null) as
       string | null,
+    ...(config.signal ? { signal: config.signal } : {}),
   }
   requests.push(request)
   const handler = handlers.get(`${request.method} ${request.path}`) ?? notFound

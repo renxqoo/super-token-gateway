@@ -45,6 +45,8 @@ Console 创建和轮换计费账户的 API Key 时，Gateway 签发 `sk_` 加 43
 
 渠道列表读取 Console 已提交的绑定和对应渠道版本。正常发布响应即时更新投影，发布响应丢失及存量迁移通过 Outbox 投影补齐。关闭周期拉取时，管理列表仍可获取 Gateway 当前绑定，通过同一版本投影写入后读取。
 
+`GET /admin/v1/channels/health` 返回 Gateway 当前生效目录的配置渠道总数 `total_channels` 和路由器已观测的熔断状态 `channels`。Gateway 刚启动时，已配置的渠道计入总数，有运行观测后才出现在熔断状态列表中。
+
 Outbox 推送成功时返回 `ok`、`received` 和 `ingested`，告警结果随后写入告警记录。`CONSOLE_ALERT_EVALUATION_INTERVAL_MS` 控制评估周期，`CONSOLE_ALERT_DELIVERY_INTERVAL_MS` 控制 Webhook 投递周期。关闭 Webhook 投递时，后台仍默认每 5 秒评估一次。
 
 平台可按渠道启用上游用量监控。策略配置、运维告警和人工处置接口见 [ADR 0014](decisions/0014-upstream-usage-monitoring.md#配置和发布)。
@@ -125,10 +127,22 @@ Gateway 在一个事务写入模型、全部部署、发布记录和目录纪元
 - **新增客户侧接口（`routes/client-parity.ts`）**：`GET /api/v1/meta`、`PATCH /api/v1/auth/me`、`GET/DELETE /api/v1/auth/sessions`、`GET /api/v1/billing-accounts/:id/request-logs`、`GET /api/v1/orgs/:orgId/audit-logs`、`PATCH/POST .../alerts/:ruleId(/test)`、`GET/PUT .../preferences`、`GET/PUT /api/v1/orgs/:orgId/billing-profile`、`GET .../export`（CSV 导出）以及 `POST .../playground/invoke`（支持四协议流式代理与会话临时凭证自动签发）。
 - **新增管理侧接口（`routes/admin-parity.ts`）**：`GET /admin/v1/gateway/health`、`GET/PUT /admin/v1/pricing-modifiers`、`GET/POST /admin/v1/fx-rates`、`POST /admin/v1/pricing/simulate`、`POST /admin/v1/finance/reconciliation/receipts(/:attemptId/review)`、`GET /admin/v1/plugin-releases/:releaseId`、`POST /admin/v1/plugins/:pluginId/test`、`GET /admin/v1/orgs(/:orgId)`、`GET /admin/v1/enterprise-openings`、`GET/PATCH/DELETE /admin/v1/api-keys`、`GET /admin/v1/analytics/timeseries`、`POST /admin/v1/channels/:id/test` 与 `POST /admin/v1/playground/completions`。
 
+开发者门户与管理端的 Playground 使用 `body.stream` 选择流式或非流式响应。Gemini 流式调用转发到 `streamGenerateContent`，普通调用转发到 `generateContent`。`body.stream` 只用于选择 Gemini 路径，转发的原生请求体保持 Gemini 格式。客户端断开连接后，Console 会取消到 Gateway 的转发。开发者门户切换计费账户时清空当前对话和手工输入的密钥。
+
+管理端趋势图按币种分别显示金额，请求数和 Token 可跨币种合计。Token 总数包括非缓存输入、缓存命中和输出，推理 Token 已计入输出。登记对账凭证时，响应中逐项返回 `accepted`、`replayed` 或拒绝原因。界面展示拒绝原因，并保留表单内容供更正。
+
+Playground 仅允许 `OWNER`、`ADMIN` 和 `DEVELOPER` 调用。自动签发的短期密钥遵守常规角色、额度与数量策略，关联当前用户和企业成员，并可在密钥管理界面停用。账户路由与 ZDR 偏好由 `OWNER` 或 `ADMIN` 管理，应用于该账户通过门户 Playground 发出的请求。ZDR 仅允许管理员已核实并在渠道 `routing_policy` 中设置 `zdr: true` 的渠道。
+
+客户请求日志在分页前按计费账户筛选，普通企业成员只读取自己的记录。CSV 按导出时的时间上界和最后一条记录的 PostgreSQL 微秒时间、UUID 查找后续记录。扫描经过游标后才提交的较新记录归入下一次导出。消费导出支持 `api_key_id`、`request_id`、`outcome`、`from` 和 `to`，流水导出支持 `kind`、`from` 和 `to`。信用策略的 `expected_version` 过期时返回 `409 credit_policy_version_conflict`。
+
+Playground 的账户默认排序在请求未指定 `provider.sort` 且模型没有显式路由后缀时生效。Console 通过 `provider.default_sort` 传递默认排序，Gateway 在转发上游之前移除 `provider` 扩展字段。
+
 4. 设置 `CONSOLE_ACCEPTANCE_PUBLIC_URL`、`CONSOLE_ACCEPTANCE_ADMIN_URL` 和短期 `CONSOLE_ACCEPTANCE_ADMIN_TOKEN`，执行 `bun run test:console:deployment` 或 `bun --no-env-file dist/tools/verify-console-deployment.js`。验收使用正式公网 HTTPS 并验证证书，同时检查双监听健康、公网路由白名单、匿名拒绝、组织停用同步和 Gateway 管理连通性。隔离回环实验可显式设置 `CONSOLE_ACCEPTANCE_ALLOW_PUBLIC_LOOPBACK_HTTP=1`。
 5. 在隔离预发布环境运行 `bun run test:production`，验证运行账号权限、组织停用、PostgreSQL 主备切换和同集群两库 PITR。启用了 Trace 时，用实际推理请求验证新库能写入和读取 Span，核对 `billing_account_id`。验收失败时保持公开推理入口摘除。在已有环境旁新建库时，历史数据留在原库。目标环境的备份、PITR 和切换参数按实际拓扑验证。
 
 启用 Trace 时，在启动新版 Gateway 前创建新的独立 Trace 数据库。使用具备建表权限的 `TRACE_DATABASE_URL` 执行 `bun --no-env-file dist/tools/trace-db.js migrate`，初始化现行 schema，再为 Gateway 配置指向新库的运行账号。历史 Span 留在原库，新库从切换时开始记录。
+
+Playground 的自动签发凭证有效期为 30 分钟，额度和数量遵循计费账户现行 Key 策略。多个 Console 副本须为此能力配置相同的 `GATEWAY_SECURITY_TOKEN`。Console 持久化密钥记录和摘要。更换该凭证后，先前签发的 Playground Key 在原有效期内停止自动转发，下一次签发使用新配置。管理员仍可停用或撤销先前签发的 Key。
 
 通过反向代理访问 Console 时，把 Console 实际看到的代理地址写入 `CONSOLE_TRUSTED_PROXY_CIDRS`。宿主机直接运行 Caddy 时通常为回环地址，Compose 下可能为 Docker 网桥地址。验证经代理访问的实际客户端地址被用于登录限流和审计。
 

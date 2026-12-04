@@ -4,6 +4,8 @@ import type { GeminiThinkingConfig } from "./request-reasoning.ts";
 export type ConversionMode = "strict" | "compat";
 export type ThinkingDisplay = "summarized" | "omitted";
 
+export const DSH_PLUGIN_PACKAGES_FIELD = "dsh_plugin_packages";
+
 export const requestFields: Record<Protocol, ReadonlySet<string>> = {
   chat: new Set([
     "model",
@@ -116,12 +118,14 @@ export const COMPAT_DROP_TOP_LEVEL: Record<Protocol, ReadonlySet<string>> = {
 
 export function isKnownRequestParameter(field: string): boolean {
   return (
+    field === DSH_PLUGIN_PACKAGES_FIELD ||
     Object.values(requestFields).some((fields) => fields.has(field)) ||
     Object.values(COMPAT_DROP_TOP_LEVEL).some((fields) => fields.has(field))
   );
 }
 
 export type DecodeRequestOptions = {
+  deepSeekMessages?: boolean;
   mode?: ConversionMode;
   onFieldDropped?: (field: string) => void;
   onFieldRejected?: (field: string) => void;
@@ -174,6 +178,7 @@ type OutputFormat =
     };
 
 export interface NormalRequest {
+  deepSeekReasoningHistory?: true;
   messages: Message[];
   tools: Tool[];
   stream: boolean;

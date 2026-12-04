@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { authApi, marketplaceApi } from '@/api'
-import { Check, Copy, Terminal } from 'lucide-react'
+import { Terminal } from 'lucide-react'
 import { atomsToDecimal } from '@/lib/money'
 import { generateSdkTabs } from '@/lib/sdk-snippets'
 import { useWorkspace } from '@/hooks/use-workspace'
@@ -10,9 +10,9 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
+import { SdkExamples } from '@/components/display/sdk-examples'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
@@ -33,7 +33,6 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
   const [inputTokens, setInputTokens] = useState('100000')
   const [outputTokens, setOutputTokens] = useState('20000')
   const [cachedTokens, setCachedTokens] = useState('0')
-  const [copiedId, setCopiedId] = useState<string | null>(null)
 
   const metaQuery = useQuery({
     queryKey: ['portal-meta'],
@@ -47,11 +46,9 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
       }),
   })
 
-  async function copy(id: string, code: string) {
-    await navigator.clipboard?.writeText(code).catch(() => undefined)
-    setCopiedId(id)
-    setTimeout(() => setCopiedId(null), 1500)
-  }
+  const canPlayground = query.data?.operations.some((operation) =>
+    ['chat', 'responses', 'messages', 'gemini'].includes(operation)
+  )
 
   return (
     <PageLayout
@@ -62,11 +59,13 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
           <Button variant='outline' asChild>
             <Link to='/models'>返回模型市场</Link>
           </Button>
-          <Button asChild>
-            <Link to='/playground' search={{ model: modelName }}>
-              <Terminal /> 在 Playground 中试用
-            </Link>
-          </Button>
+          {canPlayground && (
+            <Button asChild>
+              <Link to='/playground' search={{ model: modelName }}>
+                <Terminal /> 在 Playground 中试用
+              </Link>
+            </Button>
+          )}
         </div>
       }
     >
@@ -75,6 +74,16 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
           const baseUrl =
             metaQuery.data?.gateway_public_url ?? 'http://127.0.0.1:8080'
           const sdkTabs = generateSdkTabs(baseUrl, model.name, model.operations)
+          if (
+            model.operations.includes('videos') &&
+            model.sdk_snippets.video_curl
+          ) {
+            sdkTabs.push({
+              id: 'videos',
+              label: 'Videos',
+              code: model.sdk_snippets.video_curl,
+            })
+          }
           const effectiveRates = model.pricing?.effective_rates ?? {}
           const currency = model.pricing?.currency ?? 'USD'
           const inCount = Math.max(0, Number(inputTokens) || 0)
@@ -220,33 +229,7 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
               </div>
 
               <SectionCard title='SDK 快速接入代码'>
-                <Tabs defaultValue={sdkTabs[0]?.id} className='gap-3'>
-                  <TabsList className='flex-wrap'>
-                    {sdkTabs.map((tab) => (
-                      <TabsTrigger key={tab.id} value={tab.id}>
-                        {tab.label}
-                      </TabsTrigger>
-                    ))}
-                  </TabsList>
-                  {sdkTabs.map((tab) => (
-                    <TabsContent key={tab.id} value={tab.id}>
-                      <div className='relative rounded-lg border bg-muted/40 p-4'>
-                        <Button
-                          size='sm'
-                          variant='ghost'
-                          className='absolute top-2 right-2'
-                          onClick={() => void copy(tab.id, tab.code)}
-                        >
-                          {copiedId === tab.id ? <Check /> : <Copy />}
-                          {copiedId === tab.id ? '已复制' : '复制'}
-                        </Button>
-                        <pre className='overflow-x-auto font-mono text-xs leading-relaxed'>
-                          {tab.code}
-                        </pre>
-                      </div>
-                    </TabsContent>
-                  ))}
-                </Tabs>
+                <SdkExamples tabs={sdkTabs} />
               </SectionCard>
             </>
           )

@@ -109,24 +109,38 @@ export function encodeRequest(
       let content: unknown[] = [];
       let calls: unknown[] = [];
       let refusal: string | undefined;
+      let reasoning = "";
       const flush = () => {
-        if (refusal !== undefined && !content.length && !calls.length) {
+        if (refusal !== undefined && !content.length && !calls.length && !reasoning) {
           messages.push({ role: message.role, content: [{ type: "refusal", refusal }] });
-        } else if (content.length || calls.length) {
+        } else if (content.length || calls.length || reasoning) {
           messages.push({
             role: message.role,
             content: content.length ? content : null,
             ...(refusal !== undefined ? { refusal } : {}),
+            ...(reasoning ? { reasoning_content: reasoning } : {}),
             ...(calls.length ? { tool_calls: calls } : {}),
           });
         }
         content = [];
         calls = [];
         refusal = undefined;
+        reasoning = "";
       };
       for (const part of message.parts) {
         if (part.type === "reasoning") {
-          dropReasoningHistory(part);
+          if (
+            request.deepSeekReasoningHistory &&
+            message.role === "assistant" &&
+            part.signature === undefined &&
+            content.length === 0 &&
+            calls.length === 0 &&
+            refusal === undefined
+          ) {
+            reasoning += part.text;
+          } else {
+            dropReasoningHistory(part);
+          }
           continue;
         }
         if (

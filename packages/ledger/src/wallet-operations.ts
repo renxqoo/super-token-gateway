@@ -564,7 +564,7 @@ export function createWalletOperations(
         if (!rows.length) throw new Error("Wallet not found");
         const w = toWalletRow(rows[0]!);
         if (w.credit_policy_version.toString() !== input.expected_version) {
-          throw new Error("Credit policy version conflict");
+          throw new DomainError("credit_policy_version_conflict", "Credit policy version conflict");
         }
         w.credit_limit_atoms = limit;
         w.credit_policy_version += 1n;

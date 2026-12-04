@@ -235,10 +235,14 @@ export function createHoldTransitions(
         input.required_customer_atoms !== undefined
           ? parseAtoms(input.required_customer_atoms)
           : null;
-      if (reqCust === null && input.failed_outcome === "FAILED") {
+      if (reqCust === null && input.next_model === undefined && input.failed_outcome === "FAILED") {
         return fastSwitchQueue.enqueue({ input, nextSup });
       }
-      if (reqCust === null && input.failed_outcome === "UNKNOWN") {
+      if (
+        reqCust === null &&
+        input.next_model === undefined &&
+        input.failed_outcome === "UNKNOWN"
+      ) {
         return unknownSwitchQueue.enqueue({ input, nextSup });
       }
       return executeSingleSwitch(input, nextSup, reqCust);

@@ -85,6 +85,7 @@ export type InferenceRequest = {
   multipartEntries: [string, string | File][] | undefined;
   isMultipartOp: boolean;
   isStream: boolean;
+  includeChatUsage: boolean;
   outputBound: number;
   initialChars: number | undefined;
   routing: InferenceRoutingPolicy;
@@ -92,6 +93,7 @@ export type InferenceRequest = {
   maxStreamDurationMs: number;
   providerPrefs?: ProviderRoutingPreferences | undefined;
   stickyKey?: string | undefined;
+  rawRoutingBody?: Record<string, unknown>;
   fallbackModels?: readonly string[] | undefined;
   routedFromFallback?: boolean | undefined;
 };

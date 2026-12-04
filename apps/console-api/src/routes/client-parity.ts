@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
+import { createBillingExportRoutes } from "./billing-export.ts";
 import {
   canReadEnterpriseFinance,
   isSafePublicWebhookUrl,
@@ -24,7 +25,6 @@ import {
   parseLimitOffset,
   parseUuid,
   requireClientAuth,
-  safeFormatAtoms,
   type ConsoleDeps,
   type ConsoleEnv,
 } from "./shared.ts";
@@ -56,68 +56,6 @@ const billingProfileSchema = z
     country: z.string().trim().max(120).default(""),
   })
   .strict();
-
-const clientPlaygroundSchema = z
-  .object({
-    protocol: z.enum(["chat", "responses", "messages", "gemini"]).default("chat"),
-    model: z.string().trim().min(1).max(150),
-    api_key: z.string().trim().min(1).max(256).optional(),
-    body: z.record(z.string(), z.unknown()),
-  })
-  .strict();
-
-const playgroundKeyCache = new Map<string, { key: string; expiresAt: number }>();
-
-function csvCell(value: unknown): string {
-  const s = value === null || value === undefined ? "" : String(value);
-  return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
-}
-
-function playgroundTarget(
-  gatewayBaseUrl: string,
-  protocol: "chat" | "responses" | "messages" | "gemini",
-  model: string,
-  stream: boolean,
-): { url: string; headers: (apiKey: string) => Record<string, string> } {
-  const base = gatewayBaseUrl.replace(/\/+$/, "");
-  if (protocol === "responses") {
-    return {
-      url: `${base}/v1/responses`,
-      headers: (apiKey) => ({
-        authorization: `Bearer ${apiKey}`,
-        "content-type": "application/json",
-      }),
-    };
-  }
-  if (protocol === "messages") {
-    return {
-      url: `${base}/v1/messages`,
-      headers: (apiKey) => ({
-        "x-api-key": apiKey,
-        "anthropic-version": "2023-06-01",
-        "content-type": "application/json",
-      }),
-    };
-  }
-  if (protocol === "gemini") {
-    const action = stream ? "streamGenerateContent" : "generateContent";
-    const qs = stream ? "?alt=sse" : "";
-    return {
-      url: `${base}/v1beta/models/${encodeURIComponent(model)}:${action}${qs}`,
-      headers: (apiKey) => ({
-        "x-goog-api-key": apiKey,
-        "content-type": "application/json",
-      }),
-    };
-  }
-  return {
-    url: `${base}/v1/chat/completions`,
-    headers: (apiKey) => ({
-      authorization: `Bearer ${apiKey}`,
-      "content-type": "application/json",
-    }),
-  };
-}
 
 export function createClientParityRoutes(deps: ConsoleDeps) {
   const app = new Hono<ConsoleEnv>();
@@ -217,34 +155,29 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
     }
     const page = (await deps.gateway.listRequestLogs({
       limit: c.req.query("limit") ?? "50",
+      billing_account_id: billingAccount.gatewayBillingAccountId,
+      enterprise_member_id: canReadEnterpriseFinance(role)
+        ? undefined
+        : (enterpriseMemberId ?? undefined),
       request_id: c.req.query("request_id"),
       model: c.req.query("model"),
       outcome: c.req.query("outcome"),
       before_started_at: c.req.query("before_started_at"),
       before_request_id: c.req.query("before_request_id"),
     })) as { items?: Record<string, unknown>[]; next_cursor?: unknown };
-    const full = canReadEnterpriseFinance(role);
-    const items = (page.items ?? [])
-      .filter((item) => {
-        if (item.billing_account_id !== billingAccount.gatewayBillingAccountId) return false;
-        if (enterpriseMemberId && !full && item.enterprise_member_id !== enterpriseMemberId) {
-          return false;
-        }
-        return true;
-      })
-      .map((item) => ({
-        request_id: item.request_id,
-        billing_request_id: item.billing_request_id ?? null,
-        billing_account_id: billingAccountId,
-        api_key_id: item.api_key_id ?? null,
-        model: item.model ?? null,
-        operation: item.operation ?? null,
-        started_at: item.started_at ?? null,
-        duration_ms: item.duration_ms ?? null,
-        status: item.status ?? null,
-        error_code: item.error_code ?? null,
-        error_message: item.error_message ?? null,
-      }));
+    const items = (page.items ?? []).map((item) => ({
+      request_id: item.request_id,
+      billing_request_id: item.billing_request_id ?? null,
+      billing_account_id: billingAccountId,
+      api_key_id: item.api_key_id ?? null,
+      model: item.model ?? null,
+      operation: item.operation ?? null,
+      started_at: item.started_at ?? null,
+      duration_ms: item.duration_ms ?? null,
+      status: item.status ?? null,
+      error_code: item.error_code ?? null,
+      error_message: item.error_message ?? null,
+    }));
     return c.json({ items, next_cursor: page.next_cursor ?? null });
   });
 
@@ -387,43 +320,33 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
   app.put("/billing-accounts/:billingAccountId/preferences", auth, async (c) => {
     const user = c.get("user");
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
+    const body = await parseJsonBody(c, preferencesSchema);
     const { billingAccount } = await requireBillingAccountAccess(
       deps.orm,
       user.id,
       billingAccountId,
-      ["OWNER", "ADMIN", "DEVELOPER"],
+      Object.keys(body).some((key) => key !== "playground_presets")
+        ? ["OWNER", "ADMIN"]
+        : ["OWNER", "ADMIN", "DEVELOPER"],
     );
-    const body = await parseJsonBody(c, preferencesSchema);
-    const [existing] = await deps.orm
-      .select()
-      .from(billingAccountPreferences)
-      .where(eq(billingAccountPreferences.billingAccountId, billingAccountId))
-      .limit(1);
-    const values = {
-      billingAccountId,
-      defaultProviderSort: body.default_provider_sort ?? existing?.defaultProviderSort ?? "default",
-      allowedProviders: body.allowed_providers ?? existing?.allowedProviders ?? [],
-      ignoredProviders: body.ignored_providers ?? existing?.ignoredProviders ?? [],
-      fallbackModels: body.fallback_models ?? existing?.fallbackModels ?? [],
-      zdrOnly: body.zdr_only ?? existing?.zdrOnly ?? false,
-      playgroundPresets: body.playground_presets ?? existing?.playgroundPresets ?? [],
+    const updates = {
+      ...(body.default_provider_sort !== undefined
+        ? { defaultProviderSort: body.default_provider_sort }
+        : {}),
+      ...(body.allowed_providers !== undefined ? { allowedProviders: body.allowed_providers } : {}),
+      ...(body.ignored_providers !== undefined ? { ignoredProviders: body.ignored_providers } : {}),
+      ...(body.fallback_models !== undefined ? { fallbackModels: body.fallback_models } : {}),
+      ...(body.zdr_only !== undefined ? { zdrOnly: body.zdr_only } : {}),
+      ...(body.playground_presets !== undefined
+        ? { playgroundPresets: body.playground_presets }
+        : {}),
       updatedAt: new Date(),
     };
-    await deps.orm
+    const [values] = await deps.orm
       .insert(billingAccountPreferences)
-      .values(values)
-      .onConflictDoUpdate({
-        target: billingAccountPreferences.billingAccountId,
-        set: {
-          defaultProviderSort: values.defaultProviderSort,
-          allowedProviders: values.allowedProviders,
-          ignoredProviders: values.ignoredProviders,
-          fallbackModels: values.fallbackModels,
-          zdrOnly: values.zdrOnly,
-          playgroundPresets: values.playgroundPresets,
-          updatedAt: values.updatedAt,
-        },
-      });
+      .values({ billingAccountId, ...updates })
+      .onConflictDoUpdate({ target: billingAccountPreferences.billingAccountId, set: updates })
+      .returning();
     await recordAuditLog(deps.orm, {
       actor: user,
       orgId: billingAccount.orgId,
@@ -433,13 +356,13 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
     });
     return c.json({
       billing_account_id: billingAccountId,
-      default_provider_sort: values.defaultProviderSort,
-      allowed_providers: values.allowedProviders,
-      ignored_providers: values.ignoredProviders,
-      fallback_models: values.fallbackModels,
-      zdr_only: values.zdrOnly,
-      playground_presets: values.playgroundPresets,
-      updated_at: values.updatedAt.toISOString(),
+      default_provider_sort: values!.defaultProviderSort,
+      allowed_providers: values!.allowedProviders,
+      ignored_providers: values!.ignoredProviders,
+      fallback_models: values!.fallbackModels,
+      zdr_only: values!.zdrOnly,
+      playground_presets: values!.playgroundPresets,
+      updated_at: values!.updatedAt.toISOString(),
     });
   });
 
@@ -508,153 +431,7 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
     });
   });
 
-  app.get("/billing-accounts/:billingAccountId/export", auth, async (c) => {
-    const user = c.get("user");
-    const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-    const { billingAccount, role, enterpriseMemberId } = await requireBillingAccountAccess(
-      deps.orm,
-      user.id,
-      billingAccountId,
-    );
-    const kind = c.req.query("type") === "transactions" ? "transactions" : "charges";
-    if (kind === "transactions") {
-      if (enterpriseMemberId && !canReadEnterpriseFinance(role)) {
-        throw new GatewayError(403, "forbidden", "Requires enterprise financial permission");
-      }
-      const raw = billingAccount.gatewaySynced
-        ? ((await deps.gateway.listFundingOperations({
-            side: "CUSTOMER",
-            billing_account_id: billingAccount.gatewayBillingAccountId,
-            limit: "200",
-            offset: "0",
-          })) as { items?: Record<string, unknown>[] })
-        : { items: [] };
-      const lines = ["id,kind,currency,amount_decimal,external_ref,reason,created_at"];
-      for (const item of raw.items ?? []) {
-        lines.push(
-          [
-            item.id,
-            item.kind,
-            item.currency,
-            safeFormatAtoms(item.amount_atoms),
-            item.external_ref,
-            item.reason,
-            item.created_at,
-          ]
-            .map(csvCell)
-            .join(","),
-        );
-      }
-      return new Response(lines.join("\n"), {
-        headers: {
-          "content-type": "text/csv; charset=utf-8",
-          "content-disposition": `attachment; filename="transactions-${billingAccountId}.csv"`,
-        },
-      });
-    }
-    const raw = billingAccount.gatewaySynced
-      ? ((await deps.gateway.listCharges({
-          billing_account_id: billingAccount.gatewayBillingAccountId,
-          member_id: canReadEnterpriseFinance(role) ? undefined : (enterpriseMemberId ?? undefined),
-          limit: "200",
-          offset: "0",
-        })) as { items?: Record<string, unknown>[] })
-      : { items: [] };
-    const lines = ["id,request_id,model,operation,outcome,currency,customer_decimal,created_at"];
-    for (const item of raw.items ?? []) {
-      lines.push(
-        [
-          item.id,
-          item.requestId ?? item.request_id,
-          item.model,
-          item.operation,
-          item.outcome,
-          item.currency,
-          safeFormatAtoms(item.customerAtoms ?? item.customer_atoms),
-          item.createdAt ?? item.created_at,
-        ]
-          .map(csvCell)
-          .join(","),
-      );
-    }
-    return new Response(lines.join("\n"), {
-      headers: {
-        "content-type": "text/csv; charset=utf-8",
-        "content-disposition": `attachment; filename="charges-${billingAccountId}.csv"`,
-      },
-    });
-  });
-
-  app.post("/billing-accounts/:billingAccountId/playground/invoke", auth, async (c) => {
-    const user = c.get("user");
-    const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-    const { enterpriseMemberId } = await requireBillingAccountAccess(
-      deps.orm,
-      user.id,
-      billingAccountId,
-    );
-    const input = await parseJsonBody(c, clientPlaygroundSchema);
-    let apiKey = input.api_key;
-    if (!apiKey) {
-      const cacheKey = `${billingAccountId}:${enterpriseMemberId ?? user.id}`;
-      const cached = playgroundKeyCache.get(cacheKey);
-      if (cached && cached.expiresAt > Date.now() + 60_000) {
-        apiKey = cached.key;
-      } else {
-        const synced = await deps.sync.admission.ensureBillingAccountSynced(billingAccountId);
-        const keyId = crypto.randomUUID();
-        const expiresAt = new Date(Date.now() + 30 * 60_000).toISOString();
-        const created = await deps.gateway.upsertApiKey({
-          id: keyId,
-          billing_account_id: synced.gatewayBillingAccountId,
-          ...(enterpriseMemberId ? { enterprise_member_id: enterpriseMemberId } : {}),
-          name: `playground:${user.email.slice(0, 48)}`,
-          role: "INVOKER",
-          allowed_cidrs: [],
-          models: [],
-          operations: ["chat", "responses", "messages", "gemini"],
-          enabled: true,
-          expires_at: expiresAt,
-          spend_limit_atoms: null,
-          spend_limit_window: "LIFETIME",
-        });
-        if (!created.key) {
-          throw new GatewayError(
-            502,
-            "gateway_upstream_error",
-            "Could not mint playground session key",
-          );
-        }
-        apiKey = created.key;
-        playgroundKeyCache.set(cacheKey, { key: apiKey, expiresAt: Date.now() + 30 * 60_000 });
-      }
-    }
-    const stream = input.body.stream === true;
-    const target = playgroundTarget(
-      deps.config.gatewayPublicUrl,
-      input.protocol,
-      input.model,
-      stream,
-    );
-    const started = performance.now();
-    const payload =
-      input.protocol === "gemini" ? input.body : { ...input.body, model: input.model };
-    const resp = await fetch(target.url, {
-      method: "POST",
-      headers: target.headers(apiKey),
-      body: JSON.stringify(payload),
-    });
-    const contentType = resp.headers.get("content-type") ?? "application/json";
-    const headers = new Headers({
-      "content-type": contentType,
-      "x-playground-latency-ms": String(Math.round(performance.now() - started)),
-    });
-    const reqId = resp.headers.get("x-request-id");
-    if (reqId) headers.set("x-request-id", reqId);
-    const routedModel = resp.headers.get("x-gateway-routed-model");
-    if (routedModel) headers.set("x-gateway-routed-model", routedModel);
-    return new Response(resp.body, { status: resp.status, headers });
-  });
+  app.route("/", createBillingExportRoutes(deps));
 
   return app;
 }

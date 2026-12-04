@@ -12,14 +12,8 @@ const labels: Record<ChartMetric, string> = {
 
 function pointMetric(point: UsageTimeseriesPoint, metric: ChartMetric) {
   if (metric === 'requests') return point.request_count
-  if (metric === 'tokens') {
-    return (
-      point.input_tokens +
-      point.output_tokens +
-      point.cached_input_tokens +
-      point.reasoning_tokens
-    )
-  }
+  if (metric === 'tokens')
+    return point.input_tokens + point.cached_input_tokens + point.output_tokens
   const value = Number(point.customer_decimal)
   return Number.isFinite(value) ? value : 0
 }

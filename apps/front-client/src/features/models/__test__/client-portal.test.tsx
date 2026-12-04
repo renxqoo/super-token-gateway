@@ -66,6 +66,41 @@ function seedWorkspace() {
   }))
 }
 
+function seedPlayground() {
+  seedWorkspace()
+  clientServer.on('GET /models', () => ({
+    body: {
+      items: [
+        {
+          name: 'gpt-4o',
+          display_name: 'GPT-4o',
+          provider_brand: 'OpenAI',
+          description: '',
+          category: 'chat',
+          context_length: 128000,
+          max_output_tokens: 16384,
+          operations: ['chat', 'responses', 'messages', 'gemini'],
+          tags: [],
+          pricing: null,
+        },
+      ],
+      total: 1,
+    },
+  }))
+  clientServer.on(`GET /billing-accounts/${acctId}/preferences`, () => ({
+    body: {
+      billing_account_id: acctId,
+      default_provider_sort: 'default',
+      allowed_providers: [],
+      ignored_providers: [],
+      fallback_models: [],
+      zdr_only: false,
+      playground_presets: [],
+      updated_at: null,
+    },
+  }))
+}
+
 beforeEach(() => {
   clientServer.reset()
   useAuthStore.getState().clear()
@@ -186,39 +221,8 @@ describe('front-client portal flows', () => {
       .toBeVisible()
   })
 
-  it('invokes playground completion across protocols without manually entering an API key', async () => {
-    seedWorkspace()
-    clientServer.on('GET /models', () => ({
-      body: {
-        items: [
-          {
-            name: 'gpt-4o',
-            display_name: 'GPT-4o',
-            provider_brand: 'OpenAI',
-            description: '',
-            category: 'chat',
-            context_length: 128000,
-            max_output_tokens: 16384,
-            operations: ['chat'],
-            tags: [],
-            pricing: null,
-          },
-        ],
-        total: 1,
-      },
-    }))
-    clientServer.on(`GET /billing-accounts/${acctId}/preferences`, () => ({
-      body: {
-        billing_account_id: acctId,
-        default_provider_sort: 'default',
-        allowed_providers: [],
-        ignored_providers: [],
-        fallback_models: [],
-        zdr_only: false,
-        playground_presets: [],
-        updated_at: null,
-      },
-    }))
+  it('invokes non-streaming OpenAI Chat with the current session', async () => {
+    seedPlayground()
     clientServer.on(
       `POST /billing-accounts/${acctId}/playground/invoke`,
       () => ({
@@ -235,6 +239,317 @@ describe('front-client portal flows', () => {
     await expect
       .element(screen.getByText('Gateway works!', { exact: true }))
       .toBeVisible()
+    expect(
+      clientServer.requestsTo(
+        `POST /billing-accounts/${acctId}/playground/invoke`
+      )
+    ).toEqual([
+      expect.objectContaining({
+        authorization: `Bearer ${testSession.accessToken}`,
+        body: {
+          protocol: 'chat',
+          model: 'gpt-4o',
+          body: expect.objectContaining({ stream: false }),
+        },
+      }),
+    ])
+  })
+
+  it.each([
+    {
+      label: 'OpenAI Chat (/v1/chat/completions)',
+      protocol: 'chat',
+      delta: (text: string) => ({ choices: [{ delta: { content: text } }] }),
+    },
+    {
+      label: 'OpenAI Responses (/v1/responses)',
+      protocol: 'responses',
+      delta: (text: string) => ({
+        type: 'response.output_text.delta',
+        delta: text,
+      }),
+    },
+    {
+      label: 'Anthropic Messages (/v1/messages)',
+      protocol: 'messages',
+      delta: (text: string) => ({
+        type: 'content_block_delta',
+        delta: { type: 'text_delta', text },
+      }),
+    },
+    {
+      label: 'Google Gemini (/v1beta/models/:model)',
+      protocol: 'gemini',
+      delta: (text: string) => ({
+        candidates: [{ content: { role: 'model', parts: [{ text }] } }],
+      }),
+    },
+  ])(
+    'renders $label streamed chunks and carries forward conversation history',
+    async ({ label, protocol, delta }) => {
+      seedPlayground()
+      const invokePath = `/api/v1/billing-accounts/${acctId}/playground/invoke`
+      const nativeFetch = globalThis.fetch
+      const calls: { body: unknown; authorization: string | null }[] = []
+      const stub = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          if (input !== invokePath) return nativeFetch(input, init)
+          const request = new Request(
+            new URL(invokePath, location.origin),
+            init
+          )
+          calls.push({
+            body: await request.json(),
+            authorization: request.headers.get('authorization'),
+          })
+          const fragments =
+            calls.length === 1 ? ['Total ', 'is 42'] : ['Confirmed ', '42']
+          const sse = fragments
+            .map((fragment) => `data: ${JSON.stringify(delta(fragment))}\n\n`)
+            .join('')
+          return new Response(sse, {
+            headers: { 'content-type': 'text/event-stream' },
+          })
+        })
+      try {
+        const { screen } = await renderApp('/playground')
+        await userEvent.click(screen.getByRole('combobox', { name: '协议' }))
+        await userEvent.click(screen.getByRole('option', { name: label }))
+        const prompt = screen.getByRole('textbox', { name: '用户输入' })
+        const send = screen.getByRole('button', { name: '发送请求' })
+        await userEvent.fill(prompt, 'Add 19 and 23')
+        await userEvent.click(send)
+        await expect
+          .element(screen.getByRole('button', { name: '清空对话（1 轮）' }))
+          .toBeVisible()
+        await expect
+          .element(screen.getByText('Total is 42', { exact: true }))
+          .toBeVisible()
+
+        await userEvent.fill(prompt, 'Confirm the previous total')
+        await userEvent.click(send)
+        await expect
+          .element(screen.getByRole('button', { name: '清空对话（2 轮）' }))
+          .toBeVisible()
+        await expect
+          .element(screen.getByText('Confirmed 42', { exact: true }))
+          .toBeVisible()
+
+        expect(calls).toHaveLength(2)
+        const conversation = [
+          { role: 'user', content: 'Add 19 and 23' },
+          { role: 'assistant', content: 'Total is 42' },
+          { role: 'user', content: 'Confirm the previous total' },
+        ]
+        const history =
+          protocol === 'gemini'
+            ? {
+                contents: [
+                  { role: 'user', parts: [{ text: 'Add 19 and 23' }] },
+                  { role: 'model', parts: [{ text: 'Total is 42' }] },
+                  {
+                    role: 'user',
+                    parts: [{ text: 'Confirm the previous total' }],
+                  },
+                ],
+              }
+            : {
+                [protocol === 'responses' ? 'input' : 'messages']: [
+                  ...(protocol === 'chat'
+                    ? [{ role: 'system', content: expect.any(String) }]
+                    : []),
+                  ...conversation,
+                ],
+              }
+        expect(calls[1]).toEqual({
+          authorization: `Bearer ${testSession.accessToken}`,
+          body: {
+            protocol,
+            model: 'gpt-4o',
+            body: expect.objectContaining({
+              stream: true,
+              ...history,
+            }),
+          },
+        })
+      } finally {
+        stub.mockRestore()
+      }
+    }
+  )
+
+  it('symptom: changing billing accounts forwards previous history and a manually entered key', async () => {
+    seedPlayground()
+    const nextAccount = '30000000-0000-4000-8000-000000000002'
+    clientServer.on(`GET /orgs/${orgId}/billing-accounts`, () => ({
+      body: {
+        items: [
+          { id: acctId, orgId, name: 'Default Wallet', currency: 'USD' },
+          { id: nextAccount, orgId, name: 'Second Wallet', currency: 'USD' },
+        ],
+      },
+    }))
+    const nativeFetch = globalThis.fetch
+    const calls: { path: string; body: unknown }[] = []
+    const stub = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (path, init) => {
+        if (typeof path !== 'string' || !path.endsWith('/playground/invoke'))
+          return nativeFetch(path, init)
+        calls.push({ path, body: JSON.parse(String(init?.body)) })
+        return new Response(
+          'data: {"choices":[{"delta":{"content":"done"}}]}\n\n',
+          {
+            headers: { 'content-type': 'text/event-stream' },
+          }
+        )
+      })
+    try {
+      const { screen } = await renderApp('/playground')
+      await userEvent.fill(
+        screen.getByPlaceholder('留空使用会话临时凭证'),
+        'sk_local_first'
+      )
+      await userEvent.fill(
+        screen.getByRole('textbox', { name: '用户输入' }),
+        'First account conversation'
+      )
+      await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
+      await expect
+        .element(screen.getByRole('button', { name: '清空对话（1 轮）' }))
+        .toBeVisible()
+
+      await userEvent.click(
+        screen.getByText('Default Wallet (USD)', { exact: true })
+      )
+      await userEvent.click(
+        screen.getByRole('option', { name: 'Second Wallet (USD)' })
+      )
+      await userEvent.fill(
+        screen.getByRole('textbox', { name: '用户输入' }),
+        'Second account conversation'
+      )
+      await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
+      await vi.waitFor(() => expect(calls).toHaveLength(2))
+      expect(calls[0]).toMatchObject({
+        path: `/api/v1/billing-accounts/${acctId}/playground/invoke`,
+        body: { api_key: 'sk_local_first' },
+      })
+      expect(calls[1]).toMatchObject({
+        path: `/api/v1/billing-accounts/${nextAccount}/playground/invoke`,
+        body: {
+          body: {
+            messages: [
+              { role: 'system', content: expect.any(String) },
+              { role: 'user', content: 'Second account conversation' },
+            ],
+          },
+        },
+      })
+      expect(calls[1]?.body).not.toHaveProperty('api_key')
+    } finally {
+      stub.mockRestore()
+    }
+  })
+
+  it('symptom: stopping an in-flight JSON inference leaves it running', async () => {
+    seedPlayground()
+    const endpoint = `POST /billing-accounts/${acctId}/playground/invoke`
+    let release!: () => void
+    const waiting = new Promise<{ body: unknown }>((resolve) => {
+      release = () => resolve({ body: {} })
+    })
+    clientServer.on(endpoint, ({ signal }) => {
+      signal?.addEventListener?.('abort', release)
+      return waiting
+    })
+    try {
+      const { screen } = await renderApp('/playground')
+      await userEvent.click(screen.getByLabelText('流式输出（SSE）'))
+      await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
+      await vi.waitFor(() =>
+        expect(clientServer.requestsTo(endpoint)).toHaveLength(1)
+      )
+      const signal = clientServer.requestsTo(endpoint)[0]?.signal
+      await userEvent.click(screen.getByRole('button', { name: '停止' }))
+      expect(signal?.aborted).toBe(true)
+      await expect
+        .element(screen.getByRole('button', { name: '发送请求' }))
+        .toBeEnabled()
+      await expect.element(screen.getByRole('alert')).not.toBeInTheDocument()
+    } finally {
+      release()
+    }
+  })
+
+  it('symptom: a model that only supports embeddings advertises Chat SDK examples', async () => {
+    seedWorkspace()
+    const model = {
+      name: 'embedding-model',
+      display_name: 'Embedding fixture',
+      provider_brand: 'OpenAI',
+      description: '',
+      category: 'embeddings',
+      context_length: null,
+      max_output_tokens: null,
+      operations: ['embeddings'],
+      tags: [],
+      pricing: null,
+      pricing_by_operation: {},
+      sdk_snippets: {},
+    }
+    clientServer.on('GET /models/embedding-model', () => ({ body: model }))
+    clientServer.on('GET /meta', () => ({
+      body: { gateway_public_url: 'https://api.stg.test' },
+    }))
+    const { screen } = await renderApp('/models/embedding-model')
+    await expect
+      .element(screen.getByRole('tab', { name: 'Embeddings', exact: true }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('tab', { name: 'OpenAI TS' }))
+      .not.toBeInTheDocument()
+    await expect
+      .element(screen.getByRole('tab', { name: 'Anthropic SDK' }))
+      .not.toBeInTheDocument()
+    await expect
+      .element(screen.getByRole('link', { name: '在 Playground 中试用' }))
+      .not.toBeInTheDocument()
+    await expect
+      .element(screen.getByText(/https:\/\/api\.stg\.test\/v1\/embeddings/))
+      .toBeVisible()
+  })
+
+  it('symptom: exporting charges drops the active request ID filter', async () => {
+    seedWorkspace()
+    const requestId = '70000000-0000-4000-8000-000000000001'
+    const exportPath = `GET /billing-accounts/${acctId}/export`
+    clientServer.on(`GET /billing-accounts/${acctId}/charges`, () => ({
+      body: { items: [] },
+    }))
+    clientServer.on(exportPath, () => ({ body: 'request_id\n' + requestId }))
+    const clickDownload = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {})
+    try {
+      const { screen } = await renderApp('/billing')
+      await userEvent.fill(
+        screen.getByPlaceholder('按请求 ID 精准过滤…'),
+        requestId
+      )
+      await userEvent.click(
+        screen.getByRole('button', { name: '导出消费 CSV' })
+      )
+      await vi.waitFor(() => expect(clickDownload).toHaveBeenCalledOnce())
+      expect(clientServer.requestsTo(exportPath)).toEqual([
+        expect.objectContaining({
+          params: { type: 'charges', request_id: requestId },
+        }),
+      ])
+    } finally {
+      clickDownload.mockRestore()
+    }
   })
 
   it('saves routing preferences on /preferences', async () => {

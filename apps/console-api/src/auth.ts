@@ -625,7 +625,7 @@ export async function requireBillingAccountAccess(
 }
 
 export async function recordAuditLog(
-  orm: ConsoleDrizzle,
+  orm: Pick<ConsoleDrizzle, "insert">,
   input: {
     actor?: AuthUser | null;
     orgId?: string | null;

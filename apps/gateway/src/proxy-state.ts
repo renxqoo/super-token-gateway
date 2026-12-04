@@ -154,6 +154,10 @@ export type HydratedCandidate = {
 export class ProxyRuntimeState {
   readonly deadlines = new DeadlineWheel();
   readonly adaptiveRouting = new AdaptiveRoutingStats();
+  private readonly providerRates = new LruMap<
+    string,
+    { tokensPerSecond: number; expiresAt: number }
+  >(4096);
   private readonly verifiedKeyCache: LruMap<string, ApiKeyRecord>;
   private readonly quoteCache: LruMap<string, string>;
   private readonly stickyRoutes = new LruMap<string, { channelId: string; expiresAt: number }>(
@@ -307,12 +311,46 @@ export class ProxyRuntimeState {
     this.stickyRoutes.set(key, { channelId, expiresAt: now + ttlMs });
   }
 
+  providerThroughput(
+    model: string,
+    operation: Operation,
+    channelId: string,
+    now = performance.now(),
+  ) {
+    const measured = this.providerRates.get(`${operation}:${channelId}:${model}`);
+    return measured && measured.expiresAt > now ? measured.tokensPerSecond : undefined;
+  }
+
+  recordProviderThroughput(
+    model: string,
+    operation: Operation,
+    channelId: string,
+    outputTokens: number,
+    elapsedMs: number,
+    now = performance.now(),
+  ): void {
+    if (
+      !Number.isSafeInteger(outputTokens) ||
+      outputTokens <= 0 ||
+      !Number.isFinite(elapsedMs) ||
+      elapsedMs <= 0
+    )
+      return;
+    const previous = this.providerThroughput(model, operation, channelId, now);
+    const rate = (outputTokens * 1000) / elapsedMs;
+    this.providerRates.set(`${operation}:${channelId}:${model}`, {
+      tokensPerSecond: previous === undefined ? rate : previous * 0.8 + rate * 0.2,
+      expiresAt: now + 300_000,
+    });
+  }
+
   close(): void {
     this.deadlines.close();
     this.adaptiveRouting.close();
     this.verifiedKeyCache.clear();
     this.quoteCache.clear();
     this.stickyRoutes.clear();
+    this.providerRates.clear();
     this.localBillingAccountInFlight.clear();
   }
 }

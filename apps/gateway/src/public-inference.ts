@@ -1,3 +1,4 @@
+import type { PublicCors } from "./public-cors.ts";
 import type { Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { Operation } from "@gateway/kernel";
@@ -64,6 +65,7 @@ export function registerPublicInferenceRoutes(
   asyncTaskDeps: AsyncTaskHandlerDeps,
   ingress: ReturnType<typeof createPublicIngress>,
   record: RecordInferenceRequest,
+  cors: PublicCors,
 ) {
   const { config, snapshot, state: proxyState } = proxyDeps;
   for (const [path, operation] of staticInferenceRoutes) {
@@ -123,30 +125,37 @@ export function registerPublicInferenceRoutes(
     const logOperation = operation ?? (gemini ? "gemini" : undefined);
     const started = logOperation ? performance.now() : undefined;
     if (gemini && started !== undefined) geminiIngressStarts.set(req, started);
+    const decorate = (response: Response) => cors?.decorate(req, response) ?? response;
+    const fastDispatch = (response: Promise<Response>) =>
+      cors ? response.then(decorate) : response;
     const recordDenial = (response: Response) =>
-      logOperation && started !== undefined
-        ? recordIngressRejection(
-            record,
-            logOperation,
-            started,
-            response,
-            getIngressDenial(response),
-          )
-        : response;
+      decorate(
+        logOperation && started !== undefined
+          ? recordIngressRejection(
+              record,
+              logOperation,
+              started,
+              response,
+              getIngressDenial(response),
+            )
+          : response,
+      );
     const peer = typeof env === "string" ? env : (env?.peerAddress ?? env?.getPeerAddress);
     const requestPeer = config.ingressIp && typeof peer === "function" ? peer() : peer;
     if (operation) {
       const prep = ingress.tryPrepareDeferred(req, operation, requestPeer);
       if (prep.kind === "deny") return recordDenial(prep.response);
       if (prep.kind === "allow") {
-        return handleInferenceRequest(
-          new FastInferenceContext(req),
-          proxyDeps,
-          operation,
-          undefined,
-          requestPeer,
-          { declaredSize: prep.declaredSize },
-          started,
+        return fastDispatch(
+          handleInferenceRequest(
+            new FastInferenceContext(req),
+            proxyDeps,
+            operation,
+            undefined,
+            requestPeer,
+            { declaredSize: prep.declaredSize },
+            started,
+          ),
         );
       }
       if (prep.kind === "defer" && !snapshot.isDiverged() && snapshot.isFresh()) {
@@ -155,18 +164,20 @@ export function registerPublicInferenceRoutes(
           const snap = snapshot.get();
           const auth = authenticateRequest(ctx, snap, config, operation, requestPeer, proxyState);
           if (!requiresConsoleAdmission(auth.billingAccount)) {
-            return handleInferenceRequest(
-              ctx,
-              proxyDeps,
-              operation,
-              undefined,
-              requestPeer,
-              {
-                preAuth: { snap, key: auth.key, billingAccount: auth.billingAccount },
-                declaredSize: prep.declaredSize,
-                deferredIngress: ingress.activateDeferred(prep.ip),
-              },
-              started,
+            return fastDispatch(
+              handleInferenceRequest(
+                ctx,
+                proxyDeps,
+                operation,
+                undefined,
+                requestPeer,
+                {
+                  preAuth: { snap, key: auth.key, billingAccount: auth.billingAccount },
+                  declaredSize: prep.declaredSize,
+                  deferredIngress: ingress.activateDeferred(prep.ip),
+                },
+                started,
+              ),
             );
           }
         } catch {
@@ -181,14 +192,16 @@ export function registerPublicInferenceRoutes(
     );
     const dispatch = () =>
       operation
-        ? handleInferenceRequest(
-            new FastInferenceContext(req),
-            proxyDeps,
-            operation,
-            undefined,
-            requestPeer,
-            undefined,
-            started,
+        ? fastDispatch(
+            handleInferenceRequest(
+              new FastInferenceContext(req),
+              proxyDeps,
+              operation,
+              undefined,
+              requestPeer,
+              undefined,
+              started,
+            ),
           )
         : publicApp.fetch(
             req,

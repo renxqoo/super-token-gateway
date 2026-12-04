@@ -246,7 +246,12 @@ export function registerAdminCreditPolicyRoutes({
             );
             break;
           } catch (err) {
-            if (attempt === 0 && err instanceof GatewayError && err.status === 400) {
+            if (
+              attempt === 0 &&
+              err instanceof GatewayError &&
+              err.status === 409 &&
+              err.code === "credit_policy_version_conflict"
+            ) {
               continue;
             }
             throw err;

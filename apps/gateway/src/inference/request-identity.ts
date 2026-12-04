@@ -6,7 +6,11 @@ import { responseHeaders } from "./http.ts";
 import type { InferenceRequest } from "./types.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 
-export type RequestIdentity = { key: string; fingerprint: string };
+export type RequestIdentity = {
+  key: string;
+  fingerprint: string;
+  legacyFingerprint?: () => Promise<string>;
+};
 
 export async function identifyRequest(
   request: InferenceRequest,
@@ -14,7 +18,15 @@ export async function identifyRequest(
 ): Promise<RequestIdentity> {
   const memberId = request.key.enterprise_member_id;
   const scoped = memberId ? `\u001fenterprise:${memberId}:${await sha256(key)}` : key;
-  return { key: scoped, fingerprint: `v1:${await fingerprintInference(request)}` };
+  const rawBody = request.rawRoutingBody;
+  if (!rawBody) return { key: scoped, fingerprint: `v1:${await fingerprintInference(request)}` };
+  const rawModel = typeof rawBody.model === "string" ? rawBody.model.trim() : "";
+  return {
+    key: scoped,
+    fingerprint: `v2:${await fingerprintInference(request, rawBody, rawModel)}`,
+    legacyFingerprint: () =>
+      fingerprintInference(request).then((fingerprint) => `v1:${fingerprint}`),
+  };
 }
 
 export async function findReplayResponse(
@@ -30,7 +42,14 @@ export async function findReplayResponse(
     identity.fingerprint,
   );
   if (!prior) return null;
-  if (!prior.matches) {
+  if (
+    !prior.matches &&
+    !(
+      prior.fingerprint?.startsWith("v1:") &&
+      identity.legacyFingerprint &&
+      prior.fingerprint === (await identity.legacyFingerprint())
+    )
+  ) {
     throw new GatewayError(
       409,
       "idempotency_conflict",
@@ -60,8 +79,12 @@ export function replayResponse(
   );
 }
 
-async function fingerprintInference(request: InferenceRequest): Promise<string> {
-  const { multipartEntries, operation, billingAccount, model, clientBody } = request;
+async function fingerprintInference(
+  request: InferenceRequest,
+  clientBody = request.clientBody,
+  modelName = request.model.name,
+): Promise<string> {
+  const { multipartEntries, operation, billingAccount } = request;
   const body = multipartEntries
     ? await Promise.all(
         multipartEntries.map(async ([field, value]) => [
@@ -80,7 +103,7 @@ async function fingerprintInference(request: InferenceRequest): Promise<string> 
     : clientBody;
   return sha256(
     canonical(
-      { billing_account_id: billingAccount.id, operation, model: model.name, body },
+      { billing_account_id: billingAccount.id, operation, model: modelName, body },
       (parent, key) => {
         const literal = numberLiteral(parent, key);
         if (!literal) return undefined;

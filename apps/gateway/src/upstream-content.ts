@@ -55,11 +55,17 @@ async function transformJsonValueTexts(
 async function transformTextParts(
   source: unknown[],
   transform: TextTransform,
+  reviewUnsignedThinking = false,
 ): Promise<{ blocked: true } | { blocked: false; parts: Record<string, unknown>[] | null }> {
   const parts = source.map(copyRequestObject);
   let changed = false;
   for (const part of parts) {
-    const fields = part.type === "refusal" ? ["text", "refusal"] : ["text"];
+    const fields =
+      part.type === "refusal"
+        ? ["text", "refusal"]
+        : reviewUnsignedThinking && part.type === "thinking" && part.signature === undefined
+          ? ["thinking"]
+          : ["text"];
     for (const field of fields) {
       const sourceText = part[field];
       if (typeof sourceText === "string" && sourceText.length > 0) {
@@ -143,7 +149,11 @@ export async function transformRequestTexts(
             changed = true;
           }
         } else if (Array.isArray(msg.content)) {
-          const transformed = await transformTextParts(msg.content, transform);
+          const transformed = await transformTextParts(
+            msg.content,
+            transform,
+            operation === "messages" && msg.role === "assistant",
+          );
           if (transformed.blocked) return { blocked: true, body };
           if (transformed.parts) {
             msg.content = transformed.parts;

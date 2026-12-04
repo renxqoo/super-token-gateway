@@ -98,7 +98,7 @@ export function SubmitReceiptDialog({
       submitText='提交凭证'
       successText='对账凭证已提交'
       refresh={['reconciliation-cases', 'request', 'holds', 'conservation']}
-      onSubmit={(values) => {
+      onSubmit={async (values) => {
         const base = {
           request_id: values.request_id,
           attempt_id: values.attempt_id,
@@ -122,7 +122,19 @@ export function SubmitReceiptDialog({
                   ? { customer_usage: rowsToQuantities(values.customer_usage) }
                   : {}),
               }
-        return parityApi.submitReconciliationReceipt({ receipts: [receipt] })
+        const response = await parityApi.submitReconciliationReceipt({
+          receipts: [receipt],
+        })
+        const result = response.data.results?.find(
+          (item) => item.attempt_id === receipt.attempt_id
+        )
+        if (result?.status === 'accepted' || result?.status === 'replayed')
+          return response
+        throw new Error(
+          result
+            ? `对账凭证被拒绝（${result.status}）`
+            : '无法确认对账凭证的处理结果'
+        )
       }}
       onClose={onClose}
     >

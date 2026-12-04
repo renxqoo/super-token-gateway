@@ -63,6 +63,17 @@ export function readChatReasoning(
   return undefined;
 }
 
+export function isGeminiThoughtMetadata(part: Record<string, unknown>): boolean {
+  return (
+    (part.thought === true ||
+      typeof part.thoughtSignature === "string" ||
+      typeof part.thought_signature === "string") &&
+    Object.keys(part).every(
+      (key) => key === "thought" || key === "thoughtSignature" || key === "thought_signature",
+    )
+  );
+}
+
 export function decodeResponse(
   value: unknown,
   source: Protocol,
@@ -219,11 +230,7 @@ export function decodeResponse(
             call.name,
             call.args,
           );
-        } else if (
-          part.thought === true ||
-          typeof part.thoughtSignature === "string" ||
-          typeof part.thought_signature === "string"
-        ) {
+        } else if (isGeminiThoughtMetadata(part)) {
           continue;
         } else throw new GatewayError(502, "conversion_loss", "Unsupported Gemini response part");
       }

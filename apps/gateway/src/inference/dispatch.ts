@@ -56,6 +56,7 @@ export async function dispatchInferenceAttempt(
     cursor: number;
     attemptId: string;
     attemptNumber: number;
+    hasModelFallback: boolean;
     attemptTimeoutMs: number;
     baseAttemptTimeoutMs: number;
     preparedAttempt: UpstreamRequestPlan | null;
@@ -84,8 +85,8 @@ export async function dispatchInferenceAttempt(
   } = attemptInput;
   const entry = routes.selected[cursor]!;
   const cand = entry.route;
-  const hasBackup = cursor + 1 < routes.selected.length;
-  const singleRoute = routes.selected.length === 1;
+  const hasBackup = cursor + 1 < routes.selected.length || options.hasModelFallback;
+  const singleRoute = routes.selected.length === 1 && !options.hasModelFallback;
   const releaseBackups = () => routes.releaseUnusedProbes(cursor + 1);
   const releaseProbe = () => routes.releaseProbeFor(cand.channel.id);
   const completeProbe = () => routes.markProbeCompleted(cand.channel.id);
@@ -562,7 +563,14 @@ export async function dispatchInferenceAttempt(
     chars,
     authorizedImages: measurement.images,
     preRequestAudit,
-    settle: accounting.bindSettlement(activeAttemptId, cand, candBilling, chars, pluginSignal),
+    settle: accounting.bindSettlement(
+      activeAttemptId,
+      cand,
+      candBilling,
+      chars,
+      pluginSignal,
+      isConversationalOperation(operation) ? startedAt : undefined,
+    ),
     rejectedOutcome,
     releaseBackups,
     releaseProbe,

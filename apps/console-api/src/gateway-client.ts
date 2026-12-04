@@ -177,6 +177,7 @@ export class GatewayClient {
     billing_account_id: string;
     rotated_from_key_id?: string;
     enterprise_member_id?: string;
+    raw_key?: string;
     name: string;
     role: "ADMIN" | "BILLING" | "INVOKER" | "VIEWER";
     allowed_cidrs: string[];
