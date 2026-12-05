@@ -58,6 +58,7 @@ export type RouteReleaseChange = {
   before: ReleasedRoute;
   after: ReleasedRoute;
   definition_digest: string;
+  prices?: { billing_price_id: string; cost_version_id: string };
 };
 
 export type ConfigReleaseNode = {

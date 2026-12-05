@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, or } from "drizzle-orm";
+import { and, asc, eq, exists, gt, inArray, isNotNull, isNull, lt, or } from "drizzle-orm";
 import {
   apiKeyRecords,
   channels,
@@ -14,6 +14,7 @@ import {
 import type { ConsoleCatalogSync } from "./sync-catalog.ts";
 import type { ConsoleAdmissionSync } from "./sync-admission.ts";
 import type { SQL } from "bun";
+import { staleRouteTemplatePrice } from "./sync-pricing-template.ts";
 
 const RECONCILE_LEADER_LOCK = 88421002;
 
@@ -161,9 +162,11 @@ export function createConsoleReconciler(
             or(
               inArray(routes.syncStatus, states),
               lt(routes.syncedRevision, routes.desiredRevision),
+              exists(staleRouteTemplatePrice(orm)),
             ),
           ),
         )
+        .orderBy(asc(routes.updatedAt), asc(routes.id))
         .limit(batchLimit);
       for (const r of rts) {
         if (signal?.aborted) return { synced, failed };

@@ -198,28 +198,46 @@ export function createConsoleRouteReleases(orm: ConsoleDrizzle, gateway: Gateway
         .for("update");
       if (rows.length !== ids.length) return;
       const current = new Map(rows.map((route) => [route.id, route]));
-      if (
-        !result.changes.every(({ before }) => {
-          const route = current.get(before.id)!;
-          return (
-            route.syncStatus === "SYNCED" &&
-            route.pendingReleaseId === null &&
-            route.desiredRevision === before.source_revision &&
-            route.syncedRevision === before.source_revision &&
-            route.priority === before.priority &&
-            route.weight === before.weight
-          );
-        })
-      )
-        return;
+      const proposalStillPending = new Set<string>();
+      for (const { before, after, prices } of result.changes) {
+        const route = current.get(before.id)!;
+        if (
+          route.pendingReleaseId ||
+          route.priority !== before.priority ||
+          route.weight !== before.weight
+        )
+          return;
+        if (route.syncedRevision === before.source_revision) {
+          const expected = before.source_revision + (route.templatePriceSync ? 1 : 0);
+          if (
+            route.desiredRevision !== expected ||
+            (!route.templatePriceSync && route.syncStatus !== "SYNCED")
+          )
+            return;
+          if (route.templatePriceSync) proposalStillPending.add(after.id);
+        } else {
+          if (
+            !route.templatePriceSync ||
+            route.desiredRevision !== before.source_revision ||
+            route.syncedRevision + 1 !== before.source_revision ||
+            prices?.billing_price_id !== route.billingPriceId ||
+            prices.cost_version_id !== route.costVersionId
+          )
+            return;
+        }
+      }
       for (const { after } of result.changes) {
+        const pricePending = proposalStillPending.has(after.id);
         await tx
           .update(routes)
           .set({
             priority: after.priority,
             weight: after.weight,
             syncedRevision: after.source_revision,
-            desiredRevision: after.source_revision,
+            desiredRevision: after.source_revision + (pricePending ? 1 : 0),
+            syncStatus: pricePending ? "PENDING" : "SYNCED",
+            templatePriceSync: pricePending,
+            lastSyncError: null,
             updatedAt: sql`now()`,
           })
           .where(eq(routes.id, after.id));

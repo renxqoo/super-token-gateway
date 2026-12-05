@@ -59,7 +59,7 @@ export function RouteDialog({ route, onClose }: RouteDialogProps) {
   return (
     <FormDialog
       title={route ? '编辑路由' : '新建路由'}
-      description='选择价格模板会使用模板的最新价格；如果最新价格无法同步到网关，保存会失败。也可以直接填写价格版本 ID。模板更新后，已有路由仍使用原价格，需要重新选择模板。'
+      description='选择价格模板会使用模板的最新价格；如果最新价格无法同步到网关，保存会失败。模板更新后，已绑定该模板且未处于发布中的路由会自动切换到新价格版本。也可以直接填写价格版本 ID。'
       wide
       schema={schema}
       defaultValues={{

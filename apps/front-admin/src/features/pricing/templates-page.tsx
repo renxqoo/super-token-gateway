@@ -70,7 +70,7 @@ export function PricingTemplatesPage() {
   return (
     <PageLayout
       title='价格模板'
-      description='管理客户售价和上游成本。修改后会生成新的价格版本。'
+      description='管理客户售价和上游成本。修改后会生成新的价格版本，并自动更新已绑定该模板的路由。'
       actions={
         <Button onClick={() => setCreating(true)}>
           <Plus /> 新建模板

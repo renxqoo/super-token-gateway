@@ -12,6 +12,7 @@ import { h, billingAccountId, customerAccess, adminAccess } from "./console-sync
 import { registerSyncFixture } from "./console-sync-fixture.ts";
 import { registerChannelBindingCases } from "./console-channel-binding-cases.ts";
 import { registerCatalogRecoveryCases } from "./console-catalog-recovery-cases.ts";
+import { registerPricingTemplatePropagationCases } from "./console-pricing-template-propagation-cases.ts";
 import consoleManifest from "../../apps/console-api/src/db/migrations/manifest.json";
 import { withLedgerDb } from "./ledger-fixture.ts";
 
@@ -403,4 +404,5 @@ test("a rejected key update preserves a concurrent revocation for reconciliation
 });
 
 registerCatalogRecoveryCases();
+registerPricingTemplatePropagationCases();
 registerChannelBindingCases();

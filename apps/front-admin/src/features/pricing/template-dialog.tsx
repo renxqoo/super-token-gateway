@@ -70,7 +70,7 @@ export function TemplateDialog({ template, onClose }: TemplateDialogProps) {
       title={template ? '编辑价格模板' : '新建价格模板'}
       description={
         template
-          ? '保存后会生成新的价格版本。价格用途和币种创建后不能修改。'
+          ? '保存后会生成新的价格版本，并自动更新引用该模板且未处于发布中的路由。价格用途和币种创建后不能修改。'
           : '单价按“每 N 个单位”填写，例如每 1000000 个 Token 收费 2.5。'
       }
       wide
@@ -87,7 +87,7 @@ export function TemplateDialog({ template, onClose }: TemplateDialogProps) {
           : '',
       }}
       successText='价格模板已保存'
-      refresh={['pricing-templates']}
+      refresh={['pricing-templates', 'routes', 'routing', 'models']}
       onSubmit={({
         side,
         currency,

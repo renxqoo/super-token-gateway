@@ -16,6 +16,7 @@ import {
   pricingTemplates,
   routes,
 } from "../db/schema.ts";
+import { readLockedRouteTemplatePrices } from "../sync-pricing-template.ts";
 import {
   currencySchema,
   nonNegativeAtomsSchema,
@@ -194,6 +195,23 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
     return synced;
   }
 
+  async function prepareRoutePriceTemplates(body: {
+    billing_price_id?: string | undefined;
+    cost_version_id?: string | undefined;
+    billing_template_id?: string | undefined;
+    cost_template_id?: string | undefined;
+  }) {
+    const customer =
+      !body.billing_price_id && body.billing_template_id
+        ? await resolveTemplatePriceId(body.billing_template_id, "CUSTOMER")
+        : undefined;
+    const supplier =
+      !body.cost_version_id && body.cost_template_id
+        ? await resolveTemplatePriceId(body.cost_template_id, "SUPPLIER")
+        : undefined;
+    return { customer: customer?.id, supplier: supplier?.id };
+  }
+
   async function ensureCustomerPriceSnapshot(priceId: string): Promise<void> {
     const [local] = await deps.orm
       .select({ id: priceVersionSnapshots.id, side: priceVersionSnapshots.side })
@@ -345,37 +363,36 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
     const template = body.list_price_template_id
       ? await resolveTemplatePriceId(body.list_price_template_id, "CUSTOMER")
       : null;
-    const listingPrice = template
-      ? {
-          listPriceVersionId: template.currentPriceVersionId,
-          listRates: template.rates,
-          currency: template.currency,
-        }
-      : body.list_price_template_id === null ||
-          body.list_rates !== undefined ||
-          body.currency !== undefined
+    const listingPrice =
+      !template &&
+      (body.list_price_template_id === null ||
+        body.list_rates !== undefined ||
+        body.currency !== undefined)
         ? {
             listPriceVersionId: null,
             listRates: (body.list_rates as Pricing["rates"]) ?? {},
             currency: body.currency ?? "USD",
           }
         : {};
-    const { created, model } = await deps.sync.catalog.upsertModel({
-      name: body.name,
-      displayName: body.display_name,
-      providerBrand: body.provider_brand,
-      description: body.description,
-      category: body.category,
-      contextLength: body.context_length,
-      maxOutputTokens: body.max_output_tokens,
-      operations: body.operations,
-      routingStrategy: body.routing_strategy,
-      adaptiveRouting: body.adaptive_routing,
-      tags: body.tags,
-      ...listingPrice,
-      isPublic: body.is_public,
-      enabled: body.enabled,
-    });
+    const { created, model } = await deps.sync.catalog.upsertModel(
+      {
+        name: body.name,
+        displayName: body.display_name,
+        providerBrand: body.provider_brand,
+        description: body.description,
+        category: body.category,
+        contextLength: body.context_length,
+        maxOutputTokens: body.max_output_tokens,
+        operations: body.operations,
+        routingStrategy: body.routing_strategy,
+        adaptiveRouting: body.adaptive_routing,
+        tags: body.tags,
+        ...listingPrice,
+        isPublic: body.is_public,
+        enabled: body.enabled,
+      },
+      template?.id,
+    );
     await recordAuditLog(deps.orm, {
       actor,
       action: "admin.model.upsert",
@@ -399,25 +416,19 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
   app.post("/routes", async (c) => {
     const actor = c.get("user");
     const body = await parseJsonBody(c, createRouteSchema);
-    let billingPriceId = body.billing_price_id;
-    let costVersionId = body.cost_version_id;
-    if (!billingPriceId && body.billing_template_id) {
-      const tpl = await resolveTemplatePriceId(body.billing_template_id, "CUSTOMER");
-      billingPriceId = tpl.currentPriceVersionId!;
-    }
-    if (!costVersionId && body.cost_template_id) {
-      const tpl = await resolveTemplatePriceId(body.cost_template_id, "SUPPLIER");
-      costVersionId = tpl.currentPriceVersionId!;
-    }
-    if (!billingPriceId || !costVersionId) {
-      throw new GatewayError(
-        400,
-        "validation_error",
-        "billing_price_id/billing_template_id and cost_version_id/cost_template_id are required",
-      );
-    }
+    const templates = await prepareRoutePriceTemplates(body);
     const id = crypto.randomUUID();
     await deps.orm.transaction(async (tx) => {
+      const prices = await readLockedRouteTemplatePrices(tx, templates);
+      const billingPriceId = body.billing_price_id ?? prices.billingPriceId;
+      const costVersionId = body.cost_version_id ?? prices.costVersionId;
+      if (!billingPriceId || !costVersionId) {
+        throw new GatewayError(
+          400,
+          "validation_error",
+          "billing_price_id/billing_template_id and cost_version_id/cost_template_id are required",
+        );
+      }
       const [model] = await tx
         .select({ pendingReleaseId: modelCatalog.pendingReleaseId })
         .from(modelCatalog)
@@ -445,7 +456,7 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
       });
     });
     try {
-      const synced = await deps.sync.catalog.syncRoute(id);
+      const synced = await deps.sync.catalog.syncRoute(id, false);
       await recordAuditLog(deps.orm, {
         actor,
         action: "admin.route.create",
@@ -465,29 +476,26 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
     const actor = c.get("user");
     const id = parseUuid(c.req.param("id"), "id");
     const body = await parseJsonBody(c, updateRouteSchema);
-    let billingPriceId = body.billing_price_id;
-    let costVersionId = body.cost_version_id;
-    if (!billingPriceId && body.billing_template_id) {
-      const tpl = await resolveTemplatePriceId(body.billing_template_id, "CUSTOMER");
-      billingPriceId = tpl.currentPriceVersionId!;
-    }
-    if (!costVersionId && body.cost_template_id) {
-      const tpl = await resolveTemplatePriceId(body.cost_template_id, "SUPPLIER");
-      costVersionId = tpl.currentPriceVersionId!;
-    }
-    const synced = await deps.sync.catalog.updateRoute(id, {
-      ...(body.channel_id !== undefined ? { channelId: body.channel_id } : {}),
-      ...(body.upstream_model !== undefined ? { upstreamModel: body.upstream_model } : {}),
-      ...(body.operations !== undefined ? { operations: body.operations } : {}),
-      ...(body.priority !== undefined ? { priority: body.priority } : {}),
-      ...(body.weight !== undefined ? { weight: body.weight } : {}),
-      ...(billingPriceId !== undefined ? { billingPriceId } : {}),
-      ...(costVersionId !== undefined ? { costVersionId } : {}),
-      ...(body.request_policy !== undefined ? { requestPolicy: body.request_policy } : {}),
-      ...(body.adapter_overrides !== undefined ? { adapterOverrides: body.adapter_overrides } : {}),
-      ...(body.retry_policy !== undefined ? { retryPolicy: body.retry_policy } : {}),
-      ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
-    });
+    const templates = await prepareRoutePriceTemplates(body);
+    const synced = await deps.sync.catalog.updateRoute(
+      id,
+      {
+        ...(body.channel_id !== undefined ? { channelId: body.channel_id } : {}),
+        ...(body.upstream_model !== undefined ? { upstreamModel: body.upstream_model } : {}),
+        ...(body.operations !== undefined ? { operations: body.operations } : {}),
+        ...(body.priority !== undefined ? { priority: body.priority } : {}),
+        ...(body.weight !== undefined ? { weight: body.weight } : {}),
+        ...(body.billing_price_id !== undefined ? { billingPriceId: body.billing_price_id } : {}),
+        ...(body.cost_version_id !== undefined ? { costVersionId: body.cost_version_id } : {}),
+        ...(body.request_policy !== undefined ? { requestPolicy: body.request_policy } : {}),
+        ...(body.adapter_overrides !== undefined
+          ? { adapterOverrides: body.adapter_overrides }
+          : {}),
+        ...(body.retry_policy !== undefined ? { retryPolicy: body.retry_policy } : {}),
+        ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+      },
+      templates,
+    );
     await recordAuditLog(deps.orm, {
       actor,
       action: "admin.route.update",

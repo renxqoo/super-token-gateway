@@ -5,7 +5,12 @@ import { createConfigReleaseStore } from "./config-releases.ts";
 
 type ReleasedRoute = { id: string; priority: number; weight: number; source_revision: number };
 
-type RouteChange = { before: ReleasedRoute; after: ReleasedRoute; definition_digest: string };
+type RouteChange = {
+  before: ReleasedRoute;
+  after: ReleasedRoute;
+  definition_digest: string;
+  prices?: { billing_price_id: string; cost_version_id: string };
+};
 
 type Target = {
   route_id: string;
@@ -31,6 +36,7 @@ type Deployment = ReleasedRoute & {
 type ValidatedRoute = ReleasedRoute & {
   operations: string[];
   billing_price_id: string;
+  cost_version_id: string;
   available: boolean;
   account_id: string;
   definition: Record<string, unknown>;
@@ -58,7 +64,7 @@ async function prepare(
   }
 
   const rows = await tx<ValidatedRoute[]>`
-    SELECT r.id, r.priority, r.weight, r.source_revision, r.operations, r.billing_price_id,
+    SELECT r.id, r.priority, r.weight, r.source_revision, r.operations, r.billing_price_id, r.cost_version_id,
       c.account_id,
       jsonb_build_object('route', to_jsonb(r) - ARRAY['priority', 'weight', 'source_revision', 'managed_by_release'],
         'channel_revision', c.config_revision) AS definition,
@@ -137,21 +143,24 @@ async function prepare(
   `;
   if (scopedPricing) invalid("Customer pricing is scoped to a channel or upstream account");
 
-  return rows.map(({ id, priority, weight, source_revision, definition }) => {
-    const target = targets.find(({ route_id }) => route_id === id)!;
-    if (source_revision !== target.expected_revision) conflict("Route version changed");
-    if (source_revision >= 2_147_483_647) conflict("Route version cannot be advanced");
-    return {
-      definition_digest: catalogDigest(canonical(definition)),
-      before: { id, priority, weight, source_revision },
-      after: {
-        id,
-        priority: target.priority,
-        weight: target.weight,
-        source_revision: source_revision + 1,
-      },
-    };
-  });
+  return rows.map(
+    ({ id, priority, weight, source_revision, definition, billing_price_id, cost_version_id }) => {
+      const target = targets.find(({ route_id }) => route_id === id)!;
+      if (source_revision !== target.expected_revision) conflict("Route version changed");
+      if (source_revision >= 2_147_483_647) conflict("Route version cannot be advanced");
+      return {
+        definition_digest: catalogDigest(canonical(definition)),
+        prices: { billing_price_id, cost_version_id },
+        before: { id, priority, weight, source_revision },
+        after: {
+          id,
+          priority: target.priority,
+          weight: target.weight,
+          source_revision: source_revision + 1,
+        },
+      };
+    },
+  );
 }
 
 export function createRouteReleaseRepository(db: SQL, model: string) {

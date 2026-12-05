@@ -1,4 +1,5 @@
-import { and, isNull, eq, sql } from "drizzle-orm";
+import { createUpstreamAccountSync } from "./sync-upstream-account.ts";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { GatewayError } from "@gateway/contracts";
 import { maskSecret } from "./auth.ts";
 import { requireChannelBinding } from "./channel-bindings.ts";
@@ -7,12 +8,17 @@ import {
   modelCatalog,
   priceVersionSnapshots,
   pricingOverrides,
-  pricingTemplates,
   routes,
-  upstreamAccounts,
   type ConsoleDrizzle,
 } from "./db/schema.ts";
 import type { GatewayClient } from "./gateway-client.ts";
+import {
+  createPricingTemplateSync,
+  readCurrentBoundTemplatePrices,
+  readLockedRouteTemplatePrices,
+  stageRouteTemplatePrice,
+  type RoutePriceTemplates,
+} from "./sync-pricing-template.ts";
 import { errMsg, isStaleRevisionError, LOCK_NS, type EntityLocker } from "./sync-state.ts";
 import type { ConsoleAdmissionSync } from "./sync-admission.ts";
 
@@ -33,130 +39,7 @@ export function createConsoleCatalogSync(
   withEntityLock: EntityLocker,
   ensureBillingAccountSynced: ConsoleAdmissionSync["ensureBillingAccountSynced"],
 ) {
-  async function updateUpstreamAccount(
-    accountId: string,
-    body: {
-      name?: string | undefined;
-      state?: (typeof upstreamAccounts.$inferSelect)["state"] | undefined;
-      expected_state?: (typeof upstreamAccounts.$inferSelect)["state"] | undefined;
-    },
-  ) {
-    return withEntityLock(LOCK_NS.account, accountId, async (orm) => {
-      const [existing] = await orm
-        .select()
-        .from(upstreamAccounts)
-        .where(eq(upstreamAccounts.id, accountId));
-      if (!existing) throw new GatewayError(404, "not_found", "Upstream account not found");
-      const [changed] = await orm
-        .update(upstreamAccounts)
-        .set({
-          ...(body.name !== undefined ? { name: body.name } : {}),
-          ...(body.state !== undefined ? { pendingState: body.state } : {}),
-          ...(body.expected_state !== undefined || body.state !== undefined
-            ? { expectedState: body.expected_state ?? null }
-            : {}),
-          desiredRevision: existing.desiredRevision + 1,
-          syncStatus: "PENDING",
-          updatedAt: sql`now()`,
-        })
-        .where(eq(upstreamAccounts.id, accountId))
-        .returning();
-      try {
-        return await applyUpstreamAccount(orm, changed!);
-      } catch (err) {
-        if (err instanceof GatewayError && err.status >= 400 && err.status < 500) {
-          await orm
-            .update(upstreamAccounts)
-            .set({
-              name: existing.name,
-              pendingState: existing.pendingState,
-              expectedState: existing.expectedState,
-              desiredRevision: existing.desiredRevision,
-              syncStatus: existing.syncStatus,
-              lastSyncError: existing.lastSyncError,
-              updatedAt: sql`now()`,
-            })
-            .where(eq(upstreamAccounts.id, accountId));
-        }
-        throw err;
-      }
-    });
-  }
-
-  async function syncUpstreamAccount(accountId: string) {
-    return withEntityLock(LOCK_NS.account, accountId, async (orm) => {
-      const [account] = await orm
-        .select()
-        .from(upstreamAccounts)
-        .where(eq(upstreamAccounts.id, accountId));
-      if (!account) throw new GatewayError(404, "not_found", "Upstream account not found");
-      if (account.syncStatus === "SYNCED" && account.syncedRevision >= account.desiredRevision) {
-        return account;
-      }
-      return applyUpstreamAccount(orm, account);
-    });
-  }
-
-  async function applyUpstreamAccount(
-    orm: ConsoleDrizzle,
-    account: typeof upstreamAccounts.$inferSelect,
-  ) {
-    const targetRev = account.desiredRevision;
-    const state =
-      account.pendingState ?? (account.syncedRevision === 0 ? account.state : undefined);
-    try {
-      const res = await gateway
-        .upsertUpstreamAccount({
-          id: account.id,
-          name: account.name,
-          ...(state !== undefined ? { state } : {}),
-          ...(account.expectedState ? { expected_state: account.expectedState } : {}),
-          source_revision: targetRev,
-        })
-        .catch(async (err: unknown) => {
-          if (
-            err instanceof GatewayError &&
-            err.code === "reconcile_required_conflict" &&
-            state !== undefined
-          ) {
-            const remote = await gateway.listUpstreamAccounts();
-            const applied = remote.items.find((item) => item.id === account.id);
-            if (
-              applied?.source_revision === targetRev &&
-              applied.state === state &&
-              applied.name === account.name
-            ) {
-              return applied;
-            }
-          }
-          throw err;
-        });
-      const [updated] = await orm
-        .update(upstreamAccounts)
-        .set({
-          state: res.state,
-          pendingState: null,
-          expectedState: null,
-          syncedRevision: targetRev,
-          syncStatus: "SYNCED",
-          lastSyncError: null,
-          updatedAt: sql`now()`,
-        })
-        .where(eq(upstreamAccounts.id, account.id))
-        .returning();
-      return updated ?? account;
-    } catch (err) {
-      await orm
-        .update(upstreamAccounts)
-        .set({
-          syncStatus: "FAILED",
-          lastSyncError: errMsg(err),
-          updatedAt: sql`now()`,
-        })
-        .where(eq(upstreamAccounts.id, account.id));
-      throw err;
-    }
-  }
+  const accounts = createUpstreamAccountSync(gateway, withEntityLock);
 
   async function syncChannel(channelId: string, plainApiKey?: string) {
     const [initial] = await orm
@@ -165,7 +48,7 @@ export function createConsoleCatalogSync(
       .where(eq(channels.id, channelId))
       .limit(1);
     if (!initial) throw new GatewayError(404, "not_found", "Channel not found");
-    await syncUpstreamAccount(initial.accountId);
+    await accounts.syncUpstreamAccount(initial.accountId);
 
     return withEntityLock(LOCK_NS.channel, channelId, async (orm) => {
       const [ch] = await orm.select().from(channels).where(eq(channels.id, channelId)).limit(1);
@@ -197,7 +80,7 @@ export function createConsoleCatalogSync(
       .from(channels)
       .where(eq(channels.id, channelId));
     if (!initial) throw new GatewayError(404, "not_found", "Channel not found");
-    await syncUpstreamAccount(changes.accountId ?? initial.accountId);
+    await accounts.syncUpstreamAccount(changes.accountId ?? initial.accountId);
     return withEntityLock(LOCK_NS.channel, channelId, async (orm) => {
       const [existing] = await orm.select().from(channels).where(eq(channels.id, channelId));
       if (!existing) throw new GatewayError(404, "not_found", "Channel not found");
@@ -310,89 +193,9 @@ export function createConsoleCatalogSync(
     }
   }
 
-  async function syncPricingTemplate(templateId: string) {
-    return withEntityLock(LOCK_NS.template, templateId, async (orm) => {
-      const [tpl] = await orm
-        .select()
-        .from(pricingTemplates)
-        .where(eq(pricingTemplates.id, templateId))
-        .limit(1);
-      if (!tpl) throw new GatewayError(404, "not_found", "Pricing template not found");
-      if (
-        tpl.currentPriceVersionId &&
-        tpl.syncStatus === "SYNCED" &&
-        tpl.syncedRevision >= tpl.desiredRevision
-      ) {
-        return tpl;
-      }
-      const targetRev = tpl.desiredRevision;
-      let priceId =
-        tpl.pendingPriceVersionId && tpl.pendingPriceRevision === targetRev
-          ? tpl.pendingPriceVersionId
-          : null;
-      if (!priceId) {
-        priceId = crypto.randomUUID();
-        await orm
-          .update(pricingTemplates)
-          .set({ pendingPriceVersionId: priceId, pendingPriceRevision: targetRev })
-          .where(eq(pricingTemplates.id, tpl.id));
-      }
-      try {
-        const created = await gateway.createPrice({
-          id: priceId,
-          side: tpl.side,
-          currency: tpl.currency,
-          basis: tpl.basis,
-          rates: tpl.rates,
-          ceilings: tpl.ceilings,
-          ...(tpl.pricingSpec ? { pricing_spec: tpl.pricingSpec } : {}),
-        });
-        const resolvedId = created.id;
-        const updated = await orm.transaction(async (tx) => {
-          await tx
-            .insert(priceVersionSnapshots)
-            .values({
-              id: resolvedId,
-              templateId: tpl.id,
-              side: tpl.side,
-              currency: tpl.currency,
-              basis: tpl.basis,
-              rates: tpl.rates,
-              ceilings: tpl.ceilings,
-              pricingSpec: tpl.pricingSpec ?? null,
-            })
-            .onConflictDoNothing({ target: priceVersionSnapshots.id });
-          const [row] = await tx
-            .update(pricingTemplates)
-            .set({
-              currentPriceVersionId: resolvedId,
-              pendingPriceVersionId: sql`CASE WHEN ${pricingTemplates.desiredRevision} <= ${targetRev} THEN NULL ELSE ${pricingTemplates.pendingPriceVersionId} END`,
-              pendingPriceRevision: sql`CASE WHEN ${pricingTemplates.desiredRevision} <= ${targetRev} THEN NULL ELSE ${pricingTemplates.pendingPriceRevision} END`,
-              syncedRevision: sql`GREATEST(${pricingTemplates.syncedRevision}, ${targetRev})`,
-              syncStatus: sql`CASE WHEN ${pricingTemplates.desiredRevision} <= ${targetRev} THEN 'SYNCED' ELSE 'PENDING' END`,
-              lastSyncError: sql`CASE WHEN ${pricingTemplates.desiredRevision} <= ${targetRev} THEN NULL ELSE ${pricingTemplates.lastSyncError} END`,
-              updatedAt: sql`now()`,
-            })
-            .where(eq(pricingTemplates.id, tpl.id))
-            .returning();
-          return row;
-        });
-        return updated ?? tpl;
-      } catch (err) {
-        await orm
-          .update(pricingTemplates)
-          .set({
-            syncStatus: sql`CASE WHEN ${pricingTemplates.desiredRevision} <= ${targetRev} THEN 'FAILED' ELSE 'PENDING' END`,
-            lastSyncError: errMsg(err),
-            updatedAt: sql`now()`,
-          })
-          .where(eq(pricingTemplates.id, tpl.id));
-        throw err;
-      }
-    });
-  }
+  const syncPricingTemplate = createPricingTemplateSync(gateway, withEntityLock, syncRoute);
 
-  async function upsertModel(input: ModelSettings) {
+  async function upsertModel(input: ModelSettings, templateId?: string) {
     const { name, adaptiveRouting, ...settings } = input;
     return withEntityLock(LOCK_NS.model, name, async (orm) => {
       const where = eq(modelCatalog.name, name);
@@ -406,47 +209,73 @@ export function createConsoleCatalogSync(
         }
       }
 
-      const changes = {
-        ...settings,
-        ...(adaptiveRouting !== undefined
-          ? {
-              adaptiveRouting:
-                adaptiveRouting === null
-                  ? null
-                  : sql`${JSON.stringify(adaptiveRouting)}::text::jsonb`,
-            }
-          : {}),
-        syncStatus: "PENDING" as const,
+      const save = async (tx: Pick<ConsoleDrizzle, "insert" | "select">) => {
+        const { billingPriceId } = await readLockedRouteTemplatePrices(tx, {
+          customer: templateId,
+        });
+        const price = await readModelPrice(tx, billingPriceId);
+        if (templateId && !price)
+          throw new GatewayError(500, "template_sync_error", "Template price version missing");
+        const changes = {
+          ...settings,
+          ...(price
+            ? { listPriceVersionId: price.id, listRates: price.rates, currency: price.currency }
+            : {}),
+          ...(adaptiveRouting !== undefined
+            ? {
+                adaptiveRouting:
+                  adaptiveRouting === null
+                    ? null
+                    : sql`${JSON.stringify(adaptiveRouting)}::text::jsonb`,
+              }
+            : {}),
+          syncStatus: "PENDING" as const,
+        };
+        return tx
+          .insert(modelCatalog)
+          .values({ name, ...changes })
+          .onConflictDoUpdate({
+            target: modelCatalog.name,
+            set: {
+              ...changes,
+              desiredRevision: sql`${modelCatalog.desiredRevision} + 1`,
+              updatedAt: sql`now()`,
+            },
+          })
+          .returning();
       };
-      const [saved] = await orm
-        .insert(modelCatalog)
-        .values({ name, ...changes })
-        .onConflictDoUpdate({
-          target: modelCatalog.name,
-          set: {
-            ...changes,
-            desiredRevision: sql`${modelCatalog.desiredRevision} + 1`,
-            updatedAt: sql`now()`,
-          },
-        })
-        .returning();
+      const [saved] = templateId ? await orm.transaction(save) : await save(orm);
       try {
         return { created: !existing, model: await applyModel(orm, saved!) };
       } catch (err) {
         if (err instanceof GatewayError && err.status >= 400 && err.status < 500) {
           if (existing) {
             const { name: _name, createdAt: _createdAt, ...previous } = existing;
-            await orm
-              .update(modelCatalog)
-              .set({
-                ...previous,
-                adaptiveRouting:
-                  previous.adaptiveRouting === false
-                    ? sql`'false'::jsonb`
-                    : previous.adaptiveRouting,
-                updatedAt: sql`now()`,
-              })
-              .where(where);
+            await orm.transaction(async (tx) => {
+              const id = previous.listPriceVersionId;
+              const latest = id
+                ? (await readCurrentBoundTemplatePrices(tx, [id])).get(id)
+                : undefined;
+              const price = await readModelPrice(tx, latest);
+              await tx
+                .update(modelCatalog)
+                .set({
+                  ...previous,
+                  ...(price
+                    ? {
+                        listPriceVersionId: price.id,
+                        listRates: price.rates,
+                        currency: price.currency,
+                      }
+                    : {}),
+                  adaptiveRouting:
+                    previous.adaptiveRouting === false
+                      ? sql`'false'::jsonb`
+                      : previous.adaptiveRouting,
+                  updatedAt: sql`now()`,
+                })
+                .where(where);
+            });
           } else {
             await orm.delete(modelCatalog).where(where);
           }
@@ -501,11 +330,15 @@ export function createConsoleCatalogSync(
     }
   }
 
-  async function syncRoute(routeId: string) {
-    return withEntityLock(LOCK_NS.route, routeId, async (orm) => {
-      const [route] = await orm.select().from(routes).where(eq(routes.id, routeId));
+  async function syncRoute(routeId: string, refreshTemplate = true) {
+    return withEntityLock(LOCK_NS.route, routeId.toLowerCase(), async (orm) => {
+      let [route] = await orm.select().from(routes).where(eq(routes.id, routeId));
       if (!route) throw new GatewayError(404, "not_found", "Route not found");
-      return route.pendingReleaseId ? route : applyRoute(orm, route);
+      if (route.pendingReleaseId) return route;
+      if (route.syncStatus !== "SYNCED") route = await applyRoute(orm, route);
+      if (!refreshTemplate || route.syncStatus !== "SYNCED") return route;
+      const pending = await stageRouteTemplatePrice(orm, route);
+      return pending ? applyRoute(orm, pending) : route;
     });
   }
 
@@ -527,8 +360,34 @@ export function createConsoleCatalogSync(
         | "enabled"
       >
     >,
+    templates: RoutePriceTemplates,
   ) {
-    return withEntityLock(LOCK_NS.route, routeId, async (orm) => {
+    return withEntityLock(LOCK_NS.route, routeId.toLowerCase(), async (orm, lock) => {
+      const [binding] = await orm
+        .select({ billingPriceId: routes.billingPriceId, costVersionId: routes.costVersionId })
+        .from(routes)
+        .where(eq(routes.id, routeId));
+      if (!binding) throw new GatewayError(404, "not_found", "Route not found");
+      const priceIds = [
+        binding.billingPriceId,
+        binding.costVersionId,
+        changes.billingPriceId,
+        changes.costVersionId,
+      ].filter((id): id is string => typeof id === "string");
+      const referenced = await orm
+        .selectDistinct({ templateId: priceVersionSnapshots.templateId })
+        .from(priceVersionSnapshots)
+        .where(inArray(priceVersionSnapshots.id, priceIds));
+      const templateIds = new Set([
+        templates.customer,
+        templates.supplier,
+        ...referenced.map(({ templateId }) => templateId),
+      ]);
+      for (const id of [...templateIds]
+        .filter((id): id is string => typeof id === "string")
+        .sort()) {
+        await lock(LOCK_NS.template, id);
+      }
       let [existing] = await orm.select().from(routes).where(eq(routes.id, routeId));
       if (!existing) throw new GatewayError(404, "not_found", "Route not found");
       if (existing.pendingReleaseId)
@@ -539,22 +398,26 @@ export function createConsoleCatalogSync(
           throw new GatewayError(409, "stale_revision", "Previous route edit is not synced");
         }
       }
-      const [changed] = await orm
-        .update(routes)
-        .set({
-          ...changes,
-          desiredRevision: existing.desiredRevision + 1,
-          syncStatus: "PENDING",
-          updatedAt: sql`now()`,
-        })
-        .where(
-          and(
-            eq(routes.id, routeId),
-            eq(routes.desiredRevision, existing.desiredRevision),
-            isNull(routes.pendingReleaseId),
-          ),
-        )
-        .returning();
+      const [changed] = await orm.transaction(async (tx) => {
+        const prices = await readLockedRouteTemplatePrices(tx, templates);
+        return tx
+          .update(routes)
+          .set({
+            ...changes,
+            ...prices,
+            desiredRevision: existing.desiredRevision + 1,
+            syncStatus: "PENDING",
+            updatedAt: sql`now()`,
+          })
+          .where(
+            and(
+              eq(routes.id, routeId),
+              eq(routes.desiredRevision, existing.desiredRevision),
+              isNull(routes.pendingReleaseId),
+            ),
+          )
+          .returning();
+      });
       if (!changed)
         throw new GatewayError(
           409,
@@ -589,6 +452,12 @@ export function createConsoleCatalogSync(
 
   async function applyRoute(orm: ConsoleDrizzle, r: typeof routes.$inferSelect) {
     const targetRev = r.desiredRevision;
+    const attempt = and(
+      eq(routes.id, r.id),
+      eq(routes.syncedRevision, r.syncedRevision),
+      eq(routes.desiredRevision, targetRev),
+      isNull(routes.pendingReleaseId),
+    );
     try {
       const res = await gateway.upsertRoute({
         id: r.id,
@@ -607,16 +476,16 @@ export function createConsoleCatalogSync(
         source_revision: targetRev,
         expected_source_revision: r.syncedRevision,
       });
-      const acceptedRev = Math.max(targetRev, res.source_revision ?? targetRev);
       const [updated] = await orm
         .update(routes)
         .set({
-          syncedRevision: sql`GREATEST(${routes.syncedRevision}, ${acceptedRev})`,
-          syncStatus: sql`CASE WHEN ${routes.desiredRevision} <= ${acceptedRev} THEN 'SYNCED' ELSE 'PENDING' END`,
-          lastSyncError: sql`CASE WHEN ${routes.desiredRevision} <= ${acceptedRev} THEN NULL ELSE ${routes.lastSyncError} END`,
+          syncedRevision: Math.max(targetRev, res.source_revision ?? targetRev),
+          templatePriceSync: false,
+          syncStatus: "SYNCED",
+          lastSyncError: null,
           updatedAt: sql`now()`,
         })
-        .where(eq(routes.id, r.id))
+        .where(attempt)
         .returning();
       return updated ?? r;
     } catch (err) {
@@ -626,12 +495,8 @@ export function createConsoleCatalogSync(
       }
       await orm
         .update(routes)
-        .set({
-          syncStatus: sql`CASE WHEN ${routes.desiredRevision} <= ${targetRev} THEN 'FAILED' ELSE 'PENDING' END`,
-          lastSyncError: errMsg(err),
-          updatedAt: sql`now()`,
-        })
-        .where(eq(routes.id, r.id));
+        .set({ syncStatus: "FAILED", lastSyncError: errMsg(err), updatedAt: sql`now()` })
+        .where(attempt);
       throw err;
     }
   }
@@ -780,8 +645,7 @@ export function createConsoleCatalogSync(
   }
 
   return {
-    updateUpstreamAccount,
-    syncUpstreamAccount,
+    ...accounts,
     syncChannel,
     updateChannel,
     syncPricingTemplate,
@@ -795,3 +659,16 @@ export function createConsoleCatalogSync(
 }
 
 export type ConsoleCatalogSync = ReturnType<typeof createConsoleCatalogSync>;
+
+async function readModelPrice(tx: Pick<ConsoleDrizzle, "select">, id?: string) {
+  if (!id) return undefined;
+  const [price] = await tx
+    .select({
+      id: priceVersionSnapshots.id,
+      rates: priceVersionSnapshots.rates,
+      currency: priceVersionSnapshots.currency,
+    })
+    .from(priceVersionSnapshots)
+    .where(eq(priceVersionSnapshots.id, id));
+  return price;
+}

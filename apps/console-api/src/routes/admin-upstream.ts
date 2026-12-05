@@ -14,7 +14,7 @@ import {
   type ConsoleEnv,
 } from "./shared.ts";
 import { upstreamAccounts, channels } from "../db/schema.ts";
-import { desc, eq, sql } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { recordAuditLog, maskSecret } from "../auth.ts";
 import { GatewayError } from "@gateway/contracts";
 import { AMOUNT_DECIMALS } from "@gateway/kernel";
@@ -214,18 +214,13 @@ export function registerAdminUpstreamRoutes({
       allowNegative: true,
       allowZero: false,
     });
-    await deps.sync.catalog.syncUpstreamAccount(id);
-    const res = await deps.gateway.adjustSupplierBalance(id, {
+    const res = await deps.sync.catalog.adjustSupplierBalance(id, {
       currency: body.currency,
       external_ref: body.external_ref,
       delta_atoms: deltaAtoms,
       ...(body.allow_negative !== undefined ? { allow_negative: body.allow_negative } : {}),
       reason: body.reason,
     });
-    await deps.orm
-      .update(upstreamAccounts)
-      .set({ state: res.account_state, updatedAt: sql`now()` })
-      .where(eq(upstreamAccounts.id, id));
     await recordAuditLog(deps.orm, {
       actor,
       action: "admin.upstream_account.adjustment",

@@ -335,6 +335,7 @@ export const routes = pgTable("routes", {
   retryPolicy: jsonb("retry_policy").$type<Record<string, unknown>>().notNull().default({}),
   enabled: boolean("enabled").notNull().default(true),
   pendingReleaseId: uuid("pending_release_id").references(() => routeReleaseRequests.id),
+  templatePriceSync: boolean("template_price_sync").notNull().default(false),
   desiredRevision: integer("desired_revision").notNull().default(1),
   syncedRevision: integer("synced_revision").notNull().default(0),
   syncStatus: text("sync_status").$type<SyncStatus>().notNull().default("PENDING"),

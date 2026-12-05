@@ -87,7 +87,7 @@ Gateway 私网目录使用 `PUT /internal/v1/billing-accounts`。账单、Outbox
 
 Gateway 在一个事务写入两条路由、发布记录和一个新纪元。返回的 `config_epoch` 为提交证明，`nodes[].status` 分别报告 `APPLIED`、`PENDING`、`SUPERSEDED`、`OFFLINE`。Console 会持久化请求意图并在单独的后台任务重放待处理请求。响应不明时，可用同一 ID 查询或原样重试。在 Console 等待确认时，对目标路由的单项编辑返回 409。已发布的路由仍可做单项编辑，Gateway 要求这些写入带上当前已确认版本。
 
-Console 管理的路由通过 Console 发布。若已从 Gateway 私网提交，平台管理员可按发布顺序在 Console 查询对应发布 ID。两条本地路由都仍是发布前的已同步版本时，查询会一起更新投影视图。Gateway 私网使用对应的 `/internal/v1/models/:model/...` 路径和 `catalog` 角色。 [私网契约](../api-contracts.md#管理面)
+Console 管理的路由通过 Console 发布。若已从 Gateway 私网提交，平台管理员可按发布顺序在 Console 查询对应发布 ID。两条本地路由都仍基于发布前的已同步版本时，查询会一起更新投影视图，外部发布只修改权重和优先级。若模板费率与发布争用同一版本，Console 用已确认的发布版本重试费率；若发布读取到费率已提交，则用发布记录中的不可变价卡 ID 确认该次费率写入。Gateway 私网使用对应的 `/internal/v1/models/:model/...` 路径和 `catalog` 角色。 [私网契约](../api-contracts.md#管理面)
 
 ## 新模型上架与价格预览
 
@@ -101,7 +101,7 @@ Console 管理的路由通过 Console 发布。若已从 Gateway 私网提交，
 
 发布请求包含 UUID `id`、`expected_epoch`、`model`、`billing_price_id` 和 `deployments`。模型包含名称、展示名、操作集和可选的展示及路由设置。每项部署包含 UUID `id`、`channel_id`、`upstream_model`、`cost_version_id`，以及可选的 `priority` 和 `weight`。部署使用同一客户价卡和模型的全部操作，供应商价卡可以不同。渠道须已同步，预检检查启用的账号和适配器。视频部署须使用可以按任务 ID 查询状态的声明式适配器。Multipart 部署按实际出站规则解析端点。已有模型依旧通过普通编辑或主备发布管理。
 
-价格预览的请求体包含 `release` 和 `quote`。报价指定待发布的 `route_id`、`operation` 和 `currency`，并可输入 `billing_account_id`、`usage`、`rated_at`、`estimated_input_tokens` 和 `output_bound`。账户报价使用账户币种。Gateway 按样例上下文应用费率、账户覆盖、定价规则和 FX，金额以 atoms 返回。市场详情展示所绑定客户价卡的基础费率。正式结算使用实际计量与当时有效的价格规则，预检和试算没有供应商出站调用。
+价格预览的请求体包含 `release` 和 `quote`。报价指定待发布的 `route_id`、`operation` 和 `currency`，并可输入 `billing_account_id`、`usage`、`rated_at`、`estimated_input_tokens` 和 `output_bound`。账户报价使用账户币种。Gateway 按样例上下文应用费率、账户覆盖、定价规则和 FX，金额以 atoms 返回。市场详情展示所绑定客户价卡的基础费率。指定获授权的账务账户时，列表和详情还返回账户覆盖后的币种与费率。最优先的精确价卡币种不适用时，使用基础价，较低优先级的通配折扣被遮蔽。正式结算使用实际计量与当时有效的价格规则，预检和试算没有供应商出站调用。
 
 Gateway 在一个事务写入模型、全部部署、发布记录和目录纪元。节点从同一快照读取模型与部署。Console 读取不可变客户价卡后再次核对 Gateway 当前配置和节点状态。只有配置仍可用，且发布时在线的节点已应用、已推进或离线时，才一起确认草稿并公开市场信息。首次可见前，单项模型和路由写入返回 409。
 
@@ -110,6 +110,10 @@ Gateway 在一个事务写入模型、全部部署、发布记录和目录纪元
 `GET /api/v1/models/:name/endpoints` 按 Console 的模型可见性授权，返回 Gateway 当前快照中的路由、渠道与基础客户费率。路由编辑等待同步或同步失败时，端点仍反映 Gateway 实际用于推理的配置。
 
 连接中断可按原 ID 查询或提交相同请求。需要改动意图时使用新的 ID 和最新纪元。上线后的停用走现有模型接口。已发布的模型及部署要求 Gateway 单项写入携带已接受的来源版本，Console 自动提供此值。前一次单项编辑的提交结果不明时，Console 先确认该版本，再保存和同步后续编辑。编辑模型时省略市场价格字段会沿用已发布的展示费率和币种。
+
+## 渠道连通性探测
+
+管理端 `POST /admin/v1/channels/:id/test` 的实时探测在省略 `upstream_model` 时请求上游模型列表。使用官方 DeepSeek Anthropic Base URL 的渠道通过 `GET https://api.deepseek.com/models` 探测，凭据使用 Bearer 头。模型列表返回 `404` 或 `405` 时，`probe.reachable` 为 `true`，`probe.ok` 和汇总 `ok` 为 `false`，渠道页显示「上游可达」。传入 `upstream_model` 时，支持对话探测的渠道使用配置的推理端点。
 
 ## 部署与验收
 

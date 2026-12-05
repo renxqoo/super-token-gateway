@@ -14,6 +14,8 @@ export const LOCK_NS = {
   organization: 88421109,
 } as const;
 
+type EntityLock = (namespace: number, entityKey: string) => Promise<void>;
+
 export function errMsg(err: unknown): string {
   return err instanceof Error ? err.message.slice(0, 500) : String(err).slice(0, 500);
 }
@@ -26,16 +28,20 @@ export function createEntityLocker(db: SQL) {
   async function withEntityLock<T>(
     namespace: number,
     entityKey: string,
-    fn: (orm: ConsoleDrizzle) => Promise<T>,
+    fn: (orm: ConsoleDrizzle, lock: EntityLock) => Promise<T>,
   ): Promise<T> {
     const conn = await db.reserve();
-    let locked = false;
-    try {
+    const held: { namespace: number; entityKey: string }[] = [];
+    const lock: EntityLock = async (namespace, entityKey) => {
       await conn`SELECT pg_advisory_lock(${namespace}::int, hashtext(${entityKey}))`;
-      locked = true;
-      return await fn(createConsoleDrizzle(conn));
+      held.push({ namespace, entityKey });
+    };
+    try {
+      await lock(namespace, entityKey);
+      return await fn(createConsoleDrizzle(conn), lock);
     } finally {
-      if (locked) {
+      for (let i = held.length - 1; i >= 0; i--) {
+        const { namespace, entityKey } = held[i]!;
         await conn`SELECT pg_advisory_unlock(${namespace}::int, hashtext(${entityKey}))`.catch(
           () => undefined,
         );

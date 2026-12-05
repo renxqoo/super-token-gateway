@@ -74,6 +74,11 @@
       "version": 2026120402,
       "path": "./migrations/0014_playground_key_leases.sql",
       "checksum": "a8fd78150740df39c72598130abcd9fb00b6f505d754c71335453cb27ea3f009"
+    },
+    {
+      "version": 2026120501,
+      "path": "./migrations/0015_route_template_price_sync.sql",
+      "checksum": "ddaf6e14daf7750874cddee29153738ea13b055092a713737bd02585c00d2323"
     }
   ]
 }
