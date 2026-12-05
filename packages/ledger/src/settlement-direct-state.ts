@@ -1,6 +1,15 @@
 import { lockSupplierFunding } from "./supplier-coverage.ts";
-import type { CommitTerminalInput, HoldLotAllocation, SupplierHoldEntry } from "./types.ts";
-import { detachHoldFromLeaseTx } from "./leases.ts";
+import {
+  allSupplierAttemptsKnown,
+  backedSupplierCells,
+  decodeSupplierHolds,
+  readSupplierAttemptFunding,
+  readSupplierReserves,
+  type StoredSupplierHoldEntry,
+} from "./supplier-reservations.ts";
+import { lockExactCells, type CellTarget } from "./supplier-cell-locks.ts";
+import { readWalletReserves } from "./leases.ts";
+import type { CommitTerminalInput, HoldLotAllocation } from "./types.ts";
 import { type KeySpendRow, keySpendColumns, toKeySpendRow } from "./key-spend.ts";
 import {
   type WalletRow,
@@ -8,12 +17,13 @@ import {
   type LotRow,
   sortLots,
   cellKey,
-  toCellRow,
   type SupplierCellRow,
   walletColumns,
   lockLots,
   timestampMs,
   parseAtoms,
+  readWalletLotReservations,
+  UUID_PATTERN,
 } from "./funds.ts";
 import type { SQL } from "bun";
 
@@ -33,12 +43,17 @@ export type DetachedHold = {
 export async function hasBlockingReconciliationReceipt(
   tx: SQL,
   requestId: string,
-  attempts: readonly SupplierHoldEntry[],
+  attempts: readonly StoredSupplierHoldEntry[],
   action: "SETTLE" | "RELEASE",
   applyingAuthorizedReceipt = false,
 ) {
   const closedWithoutExecution = attempts
-    .filter((attempt) => attempt.state === "RELEASED")
+    .filter(
+      (attempt) =>
+        attempt?.state === "RELEASED" &&
+        typeof attempt.attempt_id === "string" &&
+        UUID_PATTERN.test(attempt.attempt_id),
+    )
     .map((attempt) => attempt.attempt_id);
   const [blocked] = await tx`SELECT 1 FROM public.billing_reconciliation_receipts
     WHERE request_id=${requestId} AND state<>'DISMISSED'
@@ -54,7 +69,7 @@ export async function hasBlockingReconciliationReceipt(
 async function recoverSupplierSettlement(
   tx: SQL,
   item: CommitTerminalInput,
-  attempt: SupplierHoldEntry,
+  attempt: StoredSupplierHoldEntry,
 ): Promise<{ atoms: string; journalId: string | null } | undefined> {
   if (attempt.resolution?.action !== "SETTLE") return;
   const atoms = attempt.resolution.supplier_cost_atoms;
@@ -79,12 +94,10 @@ async function recoverSupplierSettlement(
 export async function loadDirectSettlementState({
   tx,
   entries,
-  detachedNotifications,
   lockAccounts,
 }: {
   tx: SQL;
   entries: readonly DirectSettlementEntry[];
-  detachedNotifications: DetachedHold[];
   lockAccounts: boolean;
 }) {
   const requestIds = [...new Set(entries.map(({ item }) => item.request_id))].sort();
@@ -92,7 +105,7 @@ export async function loadDirectSettlementState({
         SELECT request_id, billing_account_id, wallet_id, api_key_id, enterprise_member_id, key_reserved_atoms::text,
           pricing_override_id, discount_numerator::text, discount_denominator::text,
           operation, model, held_atoms::text, credit_atoms::text,
-          lot_allocations, supplier_holds, wallet_lease_id, supplier_lease_id, state, created_at
+          lot_allocations, supplier_holds::text, wallet_lease_id, supplier_lease_id, state, created_at
         FROM public.billing_holds
         WHERE request_id = ANY(${requestIds}::uuid[])
         ORDER BY request_id
@@ -115,7 +128,7 @@ export async function loadDirectSettlementState({
       held_atoms: bigint;
       credit_atoms: bigint;
       lot_allocations: HoldLotAllocation[];
-      supplier_holds: SupplierHoldEntry[];
+      supplier_holds: StoredSupplierHoldEntry[];
       wallet_lease_id: string | null;
       supplier_lease_id: string | null;
       state: string;
@@ -138,7 +151,7 @@ export async function loadDirectSettlementState({
       held_atoms: BigInt(String(r.held_atoms)),
       credit_atoms: BigInt(String(r.credit_atoms)),
       lot_allocations: (r.lot_allocations ?? []) as HoldLotAllocation[],
-      supplier_holds: (r.supplier_holds ?? []) as SupplierHoldEntry[],
+      supplier_holds: decodeSupplierHolds(r.supplier_holds),
       wallet_lease_id: r.wallet_lease_id ? String(r.wallet_lease_id) : null,
       supplier_lease_id: r.supplier_lease_id ? String(r.supplier_lease_id) : null,
       state: String(r.state),
@@ -148,7 +161,10 @@ export async function loadDirectSettlementState({
 
   const selectedAttempts = new Map<
     DirectSettlementEntry,
-    { attempt: SupplierHoldEntry; settled?: Awaited<ReturnType<typeof recoverSupplierSettlement>> }
+    {
+      attempt: StoredSupplierHoldEntry;
+      settled?: Awaited<ReturnType<typeof recoverSupplierSettlement>>;
+    }
   >();
   const reconciliationConflicts = new Set<DirectSettlementEntry>();
   const approvedRequests = new Set<string>();
@@ -156,6 +172,7 @@ export async function loadDirectSettlementState({
     const { item, source } = entry;
     const hold = holdsByReq.get(item.request_id);
     if (hold?.state !== "HELD" && hold?.state !== "UNKNOWN") continue;
+    if (!allSupplierAttemptsKnown(hold.supplier_holds)) continue;
     const attempt =
       source === "manual"
         ? hold.supplier_holds.findLast((supplier) => supplier.state !== "RELEASED")
@@ -165,7 +182,7 @@ export async function loadDirectSettlementState({
       attempt.attempt_id !== item.selected_attempt_id ||
       attempt.channel_id !== item.channel_id ||
       attempt.currency !== item.supplier_currency ||
-      attempt.state === "RELEASED"
+      (attempt.state !== "HELD" && attempt.state !== "UNKNOWN" && attempt.state !== "SETTLED")
     )
       continue;
     if (hold.state === "UNKNOWN") {
@@ -196,6 +213,45 @@ export async function loadDirectSettlementState({
   }
 
   const approvedHolds = [...holdsByReq.values()].filter((h) => approvedRequests.has(h.request_id));
+  const walletReservations = new Map<string, ReadonlyMap<string, bigint>>();
+  const zeroLotIds = new Set<string>();
+  function recordZeroLots(reservations: ReadonlyMap<string, bigint>) {
+    for (const [id, amount] of reservations) {
+      if (amount === 0n) zeroLotIds.add(id);
+    }
+  }
+  for (const hold of approvedHolds) {
+    if (hold.wallet_lease_id !== null) continue;
+    const reservations = readWalletLotReservations(
+      hold.lot_allocations,
+      hold.held_atoms - hold.credit_atoms,
+    );
+    if (!reservations) continue;
+    walletReservations.set(hold.request_id, reservations);
+    recordZeroLots(reservations);
+  }
+  const keyIdsWithTracking = [
+    ...new Set(
+      approvedHolds
+        .filter((h) => h.api_key_id !== null && h.key_reserved_atoms > 0n)
+        .map((h) => h.api_key_id!),
+    ),
+  ].sort();
+  const keySpendsById = new Map<string, KeySpendRow>();
+  if (keyIdsWithTracking.length > 0) {
+    const lockedKeys = await tx`
+      SELECT ${keySpendColumns(tx)}
+      FROM public.api_keys
+      WHERE id = ANY(${keyIdsWithTracking}::uuid[])
+      ORDER BY id
+      FOR NO KEY UPDATE
+    `;
+    for (const r of lockedKeys) {
+      const row = toKeySpendRow(r);
+      keySpendsById.set(row.id, row);
+    }
+  }
+
   const walletIds = [...new Set(approvedHolds.map((h) => h.wallet_id))].sort();
   const holdsNeedingDetach = approvedHolds.filter(
     (h) => h.wallet_lease_id !== null || h.supplier_lease_id !== null,
@@ -211,30 +267,34 @@ export async function loadDirectSettlementState({
     ),
   ].sort();
   if (wlIds.length > 0 || walletIds.length > 0) {
-    await tx`
-      SELECT id FROM public.wallet_leases
+    const lockedLeases = await tx<
+      {
+        lot_allocations: HoldLotAllocation[] | null;
+        remaining_atoms: string;
+        spent_lot_id: string | null;
+      }[]
+    >`
+      SELECT CASE WHEN id = ANY(${wlIds}::uuid[]) THEN lot_allocations END AS lot_allocations,
+        remaining_atoms::text,
+        CASE WHEN id = ANY(${wlIds}::uuid[]) THEN spent_lot_id::text END AS spent_lot_id
+      FROM public.wallet_leases
       WHERE id = ANY(${wlIds}::uuid[]) OR (wallet_id = ANY(${walletIds}::uuid[]) AND state = 'ACTIVE')
       ORDER BY id
-      FOR NO KEY UPDATE
+      FOR ${wlIds.length > 0 ? tx`UPDATE` : tx`NO KEY UPDATE`}
     `;
+    for (const lease of lockedLeases) {
+      if (!lease.lot_allocations) continue;
+      const reservations = readWalletLotReservations(
+        lease.lot_allocations,
+        BigInt(lease.remaining_atoms),
+      );
+      if (reservations) recordZeroLots(reservations);
+      if (lease.spent_lot_id) zeroLotIds.add(lease.spent_lot_id);
+    }
   }
   if (slIds.length > 0) {
-    await tx`SELECT id FROM public.supplier_leases WHERE id = ANY(${slIds}::uuid[]) ORDER BY id FOR NO KEY UPDATE`;
+    await tx`SELECT id FROM public.supplier_leases WHERE id = ANY(${slIds}::uuid[]) ORDER BY id FOR UPDATE`;
   }
-  for (const h of holdsNeedingDetach) {
-    const det = await detachHoldFromLeaseTx(tx, h);
-    h.lot_allocations = det.lot_allocations;
-    h.wallet_lease_id = null;
-    h.supplier_lease_id = null;
-    detachedNotifications.push({
-      requestId: h.request_id,
-      wlId: det.detachedWalletLeaseId,
-      heldCust: h.held_atoms,
-      slId: det.detachedSupplierLeaseId,
-      supAtoms: det.detachedSupplierAtoms,
-    });
-  }
-
   const mayHaveExistingCharge =
     holdsByReq.size < requestIds.length || [...holdsByReq.values()].some((h) => h.state !== "HELD");
   const existingChargesRaw = mayHaveExistingCharge
@@ -273,28 +333,6 @@ export async function loadDirectSettlementState({
     });
   }
 
-  const keyIdsWithTracking = [
-    ...new Set(
-      approvedHolds
-        .filter((h) => h.api_key_id !== null && h.key_reserved_atoms > 0n)
-        .map((h) => h.api_key_id!),
-    ),
-  ].sort();
-  const keySpendsById = new Map<string, KeySpendRow>();
-  if (keyIdsWithTracking.length > 0) {
-    const lockedKeys = await tx`
-      SELECT ${keySpendColumns(tx)}
-      FROM public.api_keys
-      WHERE id = ANY(${keyIdsWithTracking}::uuid[])
-      ORDER BY id
-      FOR NO KEY UPDATE
-    `;
-    for (const r of lockedKeys) {
-      const row = toKeySpendRow(r);
-      keySpendsById.set(row.id, row);
-    }
-  }
-
   const lockedWallets = walletIds.length
     ? await tx`
             SELECT ${walletColumns(tx)}
@@ -313,7 +351,8 @@ export async function loadDirectSettlementState({
   const lockedLots = walletIds.length
     ? await lockLots(
         tx,
-        tx`wallet_id = ANY(${walletIds}::uuid[]) AND (available_atoms > 0 OR reserved_atoms > 0)`,
+        tx`wallet_id = ANY(${walletIds}::uuid[]) AND (available_atoms > 0 OR reserved_atoms > 0
+          ${zeroLotIds.size > 0 ? tx`OR id = ANY(${[...zeroLotIds]}::uuid[])` : tx``})`,
       )
     : [];
   const lotsById = new Map<string, LotRow>();
@@ -329,26 +368,16 @@ export async function loadDirectSettlementState({
     lotsByWallet.set(wid, sortLots(arr, w.policy));
   }
 
-  const neededCellMap = new Map<string, { account_id: string; currency: string; cell: number }>();
+  const neededCellMap = new Map<string, CellTarget>();
   for (const h of approvedHolds) {
     for (const s of h.supplier_holds) {
-      const k = cellKey(s.account_id, s.currency, s.cell);
-      if (!neededCellMap.has(k)) {
-        neededCellMap.set(k, {
-          account_id: s.account_id,
-          currency: s.currency,
-          cell: s.cell,
-        });
-      }
+      if (s.state !== "HELD" && s.state !== "UNKNOWN") continue;
+      const target = readSupplierAttemptFunding(s);
+      if (target)
+        neededCellMap.set(cellKey(target.account_id, target.currency, target.cell), target);
     }
   }
-  const neededCells = [...neededCellMap.values()].sort((a, b) =>
-    a.account_id !== b.account_id
-      ? a.account_id.localeCompare(b.account_id)
-      : a.currency !== b.currency
-        ? a.currency.localeCompare(b.currency)
-        : a.cell - b.cell,
-  );
+  const neededCells = [...neededCellMap.values()];
   if (lockAccounts && neededCells.length) {
     await tx`
       SELECT id FROM public.upstream_accounts
@@ -357,28 +386,15 @@ export async function loadDirectSettlementState({
       FOR NO KEY UPDATE
     `;
   }
-  const cellRowsRaw =
-    !lockAccounts && neededCells.length
-      ? await tx<Record<string, unknown>[]>`
-            SELECT c.account_id, c.currency, c.cell, c.balance_atoms::text, c.reserved_atoms::text, c.spent_atoms::text, c.revision::text
-            FROM public.supplier_cells c
-            JOIN unnest(
-              ${neededCells.map((x) => x.account_id)}::uuid[],
-              ${neededCells.map((x) => x.currency)}::text[],
-              ${neededCells.map((x) => x.cell)}::smallint[]
-            ) AS k(account_id, currency, cell)
-              ON c.account_id = k.account_id AND c.currency = k.currency AND c.cell = k.cell
-            ORDER BY c.account_id, c.currency, c.cell
-            FOR NO KEY UPDATE
-          `
-      : [];
   const funding =
     lockAccounts && neededCells.length
       ? await lockSupplierFunding(tx, neededCells)
-      : { roots: [], cells: cellRowsRaw.map(toCellRow) };
+      : { roots: [], cells: await lockExactCells(tx, neededCells) };
   const cellsByKey = new Map<string, SupplierCellRow>(
     funding.cells.map((cell) => [cellKey(cell.account_id, cell.currency, cell.cell), cell]),
   );
+
+  const walletReserves = await readWalletReserves(tx, walletIds);
 
   return {
     holdsByReq,
@@ -387,9 +403,12 @@ export async function loadDirectSettlementState({
     existingCharges,
     keySpendsById,
     walletsById,
+    walletReservations,
+    walletReserves,
     lotsById,
     lotsByWallet,
     cellsByKey,
+    backedCells: backedSupplierCells(funding.cells, await readSupplierReserves(tx, neededCells)),
     supplierRoots: funding.roots,
   };
 }

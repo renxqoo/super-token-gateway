@@ -202,6 +202,12 @@ test.each([
         success ? { n: 1, u: 1, atoms: "9" } : { n: 0, u: 0, atoms: "0" },
       );
       if (uncertain >= 0) {
+        expect(await fixture.audit()).toMatchObject({
+          ok: true,
+          reservation_mismatches: 0,
+          open_holds: 0,
+          unknown_holds: 0,
+        });
         expect(
           await runtime.ledger.resolveSupplierAttempt({
             request_id: requestId,

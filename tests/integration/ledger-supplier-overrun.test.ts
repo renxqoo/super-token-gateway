@@ -418,42 +418,61 @@ test.each([{ role: "data" }, { role: "worker" }])(
     }),
 );
 
-test("symptom: an overrun review can close with an unmatched supplier statement", () =>
-  withLedgerDb(async (db) => {
-    const f = await seedFixture(db);
-    const hold = await seedHold(f);
-    expect(await f.ledger.commitTerminal(settlement(f, hold, "80"))).toMatchObject({ ok: true });
-    const confirm = () =>
-      f.ledger.resolveSupplierAttempt({
-        request_id: hold.requestId,
-        attempt_id: hold.attemptId,
-        action: "CONFIRM_OVERRUN",
-        supplier_cost_atoms: "35",
-        evidence_ref: "supplier-bill-2",
-        reason: "Supplier statement differs by five atoms",
-        actor: "test",
+test.each([
+  { confirmed: "0", firstDelta: "27", finalDelta: "13" },
+  { confirmed: "35", firstDelta: "12", finalDelta: "-7" },
+  { confirmed: "39", firstDelta: "-2", finalDelta: "3" },
+  { confirmed: "41", firstDelta: "5", finalDelta: "-6" },
+  { confirmed: "61", firstDelta: "-11", finalDelta: "-10" },
+])(
+  "symptom: overrun review accepts a partial or replayed adjustment for a $confirmed atom supplier statement",
+  ({ confirmed, firstDelta, finalDelta }) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      const hold = await seedHold(f);
+      expect(await f.ledger.commitTerminal(settlement(f, hold, "80"))).toMatchObject({
+        ok: true,
+        supplier_cost_atoms: "40",
       });
-    expect(await confirm()).toEqual({ ok: false, code: "supplier_attempt_conflict" });
-    const adjustment = {
-      account_id: f.accountA.id,
-      currency: "USD",
-      external_ref: `supplier-overrun:${hold.requestId}:${hold.attemptId}`,
-      delta_atoms: "12",
-      reason: "Supplier bill correction",
-    };
-    expect(await f.ledger.adjustSupplierBalance(adjustment)).toMatchObject({ replayed: false });
-    expect(await confirm()).toEqual({ ok: false, code: "supplier_attempt_conflict" });
-    const reversal = {
-      ...adjustment,
-      delta_atoms: "-7",
-      external_ref: `${adjustment.external_ref}:1`,
-    };
-    expect(await f.ledger.adjustSupplierBalance(reversal)).toMatchObject({ replayed: false });
-    expect(await confirm()).toMatchObject({ ok: true, replayed: false });
-    expect(await f.ledger.adjustSupplierBalance(reversal)).toMatchObject({ replayed: true });
-    expect(await f.ledger.listReconciliationCases(10, 0)).toHaveLength(0);
-    expect(await f.ledger.auditConservation()).toMatchObject({ ok: true });
-  }));
+      const confirm = () =>
+        f.ledger.resolveSupplierAttempt({
+          request_id: hold.requestId,
+          attempt_id: hold.attemptId,
+          action: "CONFIRM_OVERRUN",
+          supplier_cost_atoms: confirmed,
+          evidence_ref: "supplier-bill-2",
+          reason: "Supplier statement differs from the recorded cost",
+          actor: "test",
+        });
+      const reference = `supplier-overrun:${hold.requestId}:${hold.attemptId}`;
+      const adjust = (external_ref: string, delta_atoms: string) =>
+        f.ledger.adjustSupplierBalance({
+          account_id: f.accountA.id,
+          currency: "USD",
+          external_ref,
+          delta_atoms,
+          reason: "Supplier bill correction",
+        });
+      expect(await confirm()).toEqual({ ok: false, code: "supplier_attempt_conflict" });
+      expect(await adjust(reference, firstDelta)).toMatchObject({ replayed: false });
+      expect(await adjust(reference, firstDelta)).toMatchObject({ replayed: true });
+      expect(await confirm()).toEqual({ ok: false, code: "supplier_attempt_conflict" });
+      expect(await f.ledger.listReconciliationCases(10, 0)).toHaveLength(1);
+
+      expect(await adjust(`${reference}:1`, finalDelta)).toMatchObject({ replayed: false });
+      expect(await confirm()).toMatchObject({ ok: true, replayed: false });
+      expect(await adjust(`${reference}:1`, finalDelta)).toMatchObject({ replayed: true });
+      expect(await confirm()).toMatchObject({ ok: true, replayed: true });
+      await expect(adjust(`${reference}:2`, "-1")).rejects.toMatchObject({
+        code: "adjustment_conflict",
+      });
+      expect(await f.ledger.listReconciliationCases(10, 0)).toHaveLength(0);
+      expect(await f.ledger.getSupplierBalance(f.accountA.id, "USD")).toMatchObject({
+        balance_atoms: String(1_000_000n - BigInt(confirmed)),
+      });
+      expect(await f.ledger.auditConservation()).toMatchObject({ ok: true });
+    }),
+);
 
 test.each([
   { name: "above the hold with covered funds", tokens: "80", state: "ACTIVE", epochs: 0n },

@@ -22,6 +22,69 @@ import {
   type SupplierFundingScope,
 } from "./funds.ts";
 
+type SupplierBalance = {
+  balance_atoms: string;
+  reserved_atoms: string;
+  spent_atoms: string;
+};
+
+type SupplierAccountBalances = {
+  account_id: string;
+  state: AdjustSupplierBalanceResult["account_state"];
+  balances: (SupplierBalance & { currency: string })[];
+};
+
+async function readSupplierBalances(db: SQL, accountIds: string[], currency?: string) {
+  if (accountIds.length === 0) return [];
+
+  const scope =
+    currency === undefined
+      ? db`account_id = ANY(${accountIds}::uuid[])`
+      : db`account_id = ANY(${accountIds}::uuid[]) AND currency = ${currency}`;
+  const rows = await db<
+    (SupplierBalance & {
+      account_id: string;
+      state: SupplierAccountBalances["state"];
+      currency: string | null;
+    })[]
+  >`
+    WITH entries AS (
+      SELECT account_id, currency, balance_atoms, 0::numeric AS reserved_atoms, spent_atoms
+      FROM public.supplier_root_balances WHERE ${scope}
+      UNION ALL
+      SELECT account_id, currency, balance_atoms, reserved_atoms, spent_atoms
+      FROM public.supplier_cells WHERE ${scope}
+      UNION ALL
+      SELECT account_id, currency, -spent_atoms, -spent_atoms, spent_atoms
+      FROM public.supplier_leases WHERE ${scope} AND state = 'ACTIVE'
+    ),
+    totals AS (
+      SELECT account_id, currency, sum(balance_atoms) AS balance_atoms,
+        sum(reserved_atoms) AS reserved_atoms, sum(spent_atoms) AS spent_atoms
+      FROM entries
+      GROUP BY account_id, currency
+    )
+    SELECT a.id::text AS account_id, a.state, t.currency,
+      coalesce(t.balance_atoms, 0)::text AS balance_atoms,
+      coalesce(t.reserved_atoms, 0)::text AS reserved_atoms,
+      coalesce(t.spent_atoms, 0)::text AS spent_atoms
+    FROM public.upstream_accounts a
+    LEFT JOIN totals t ON t.account_id = a.id
+    WHERE a.id = ANY(${accountIds}::uuid[])
+    ORDER BY a.id, t.currency
+  `;
+  const accounts = new Map<string, SupplierAccountBalances>();
+  for (const { account_id, state, currency, ...amounts } of rows) {
+    let account = accounts.get(account_id);
+    if (!account) {
+      account = { account_id, state, balances: [] };
+      accounts.set(account_id, account);
+    }
+    if (currency !== null) account.balances.push({ currency, ...amounts });
+  }
+  return [...accounts.values()];
+}
+
 async function lockFundingAccount(tx: SQL, accountId: string) {
   const [account] = await tx<{ state: AdjustSupplierBalanceResult["account_state"] }[]>`
     SELECT state FROM public.upstream_accounts WHERE id = ${accountId}::uuid FOR NO KEY UPDATE
@@ -405,61 +468,16 @@ export function createSupplierFunds(db: SQL) {
       });
     },
 
-    async getSupplierBalance(
-      accountId: string,
-      currency: string,
-    ): Promise<{ balance_atoms: string; reserved_atoms: string; spent_atoms: string }> {
-      const [row] = await db<
-        {
-          root_bal: string;
-          root_spent: string;
-          cell_bal: string;
-          cell_res: string;
-          cell_spent: string;
-          lease_spent: string;
-        }[]
-      >`
-        SELECT
-          coalesce((
-            SELECT r.balance_atoms
-            FROM public.supplier_root_balances r
-            WHERE r.account_id = ${accountId}::uuid AND r.currency = ${currency}
-          ), 0)::text AS root_bal,
-          coalesce((
-            SELECT r.spent_atoms
-            FROM public.supplier_root_balances r
-            WHERE r.account_id = ${accountId}::uuid AND r.currency = ${currency}
-          ), 0)::text AS root_spent,
-          coalesce(c.bal, 0)::text AS cell_bal,
-          coalesce(c.res, 0)::text AS cell_res,
-          coalesce(c.spent, 0)::text AS cell_spent,
-          coalesce((
-            SELECT sum(sl.spent_atoms)
-            FROM public.supplier_leases sl
-            WHERE sl.account_id = ${accountId}::uuid
-              AND sl.currency = ${currency}
-              AND sl.state = 'ACTIVE'
-          ), 0)::text AS lease_spent
-        FROM (
-          SELECT
-            coalesce(sum(balance_atoms), 0) AS bal,
-            coalesce(sum(reserved_atoms), 0) AS res,
-            coalesce(sum(spent_atoms), 0) AS spent
-          FROM public.supplier_cells
-          WHERE account_id = ${accountId}::uuid AND currency = ${currency}
-        ) c
-      `;
-      const rootBal = BigInt(row?.root_bal ?? "0");
-      const rootSpent = BigInt(row?.root_spent ?? "0");
-      const cellBal = BigInt(row?.cell_bal ?? "0");
-      const cellRes = BigInt(row?.cell_res ?? "0");
-      const cellSpent = BigInt(row?.cell_spent ?? "0");
-      const leaseSpent = BigInt(row?.lease_spent ?? "0");
-      return {
-        balance_atoms: (rootBal + cellBal - leaseSpent).toString(),
-        reserved_atoms: (cellRes - leaseSpent).toString(),
-        spent_atoms: (rootSpent + cellSpent + leaseSpent).toString(),
-      };
+    async getSupplierBalance(accountId: string, currency: string): Promise<SupplierBalance> {
+      const [account] = await readSupplierBalances(db, [accountId], currency);
+      const balance = account?.balances[0];
+      if (!balance) return { balance_atoms: "0", reserved_atoms: "0", spent_atoms: "0" };
+      const { balance_atoms, reserved_atoms, spent_atoms } = balance;
+      return { balance_atoms, reserved_atoms, spent_atoms };
+    },
+
+    listSupplierBalances(accountIds: string[]) {
+      return readSupplierBalances(db, accountIds);
     },
   };
 }

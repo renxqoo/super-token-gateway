@@ -4,22 +4,20 @@ import { segment, type JsonObject, type SyncedRow } from './shared'
 
 export type UpstreamState = 'ACTIVE' | 'DISABLED' | 'RECONCILE_REQUIRED'
 
+export type UpstreamBalance = {
+  currency: string
+  balance_atoms: string
+  reserved_atoms: string
+  spent_atoms: string
+}
+
 export type UpstreamAccount = SyncedRow & {
   id: string
   name: string
   state: UpstreamState
   console_state?: UpstreamState
   gateway_state?: UpstreamState
-}
-
-type UpstreamBalance = {
-  currency: string
-  balance_decimal: string
-  reserved_decimal: string
-  spent_decimal: string
-  balance_atoms: string
-  reserved_atoms: string
-  spent_atoms: string
+  balances?: UpstreamBalance[]
 }
 
 export type Channel = SyncedRow & {
@@ -104,6 +102,10 @@ export const upstreamApi = {
     http.get<UpstreamBalance>(`/upstream-accounts/${segment(id)}/balance`, {
       currency,
     }),
+  listBalances: (id: string) =>
+    http.get<{ items: UpstreamBalance[] }>(
+      `/upstream-accounts/${segment(id)}/balances`
+    ),
   listChannels: (query: PageQuery) =>
     http.get<OffsetPage<Channel>>('/channels', query),
   getChannelHealth: () =>

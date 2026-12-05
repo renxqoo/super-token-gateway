@@ -209,7 +209,7 @@ export function createTransactionalHoldBatch(
                 wallet_id: prev.wallet_id,
                 held_atoms: prev.held_atoms,
                 credit_atoms: prev.credit_atoms,
-                supplier_cell: prev.supplier_holds[0]?.cell ?? 0,
+                supplier_cell: prev.supplier_cell,
                 existing_state: prev.state,
               };
             }
@@ -411,7 +411,7 @@ export function createTransactionalHoldBatch(
             held_atoms: customerAtoms.toString(),
             credit_atoms: creditPart.toString(),
             state: "HELD",
-            supplier_holds: [supplierHold],
+            supplier_cell: chosenCell.cell,
           });
         } else if (
           !enterprise &&

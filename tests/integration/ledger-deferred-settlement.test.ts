@@ -1,15 +1,12 @@
 import { expect, test } from "bun:test";
+import { createLedgerEngine, createLedgerQueries, fastUuid } from "@gateway/ledger";
 import {
-  createLedgerEngine,
-  createLedgerQueries,
-  fastUuid,
-  type AcquireHoldInput,
-  type CommitTerminalInput,
-} from "@gateway/ledger";
-import { withLedgerDb, seedFixture } from "./ledger-fixture.ts";
-
-type Fixture = Awaited<ReturnType<typeof seedFixture>>;
-type LedgerEngine = ReturnType<typeof createLedgerEngine>;
+  withLedgerDb,
+  seedFixture,
+  acquireChatHold,
+  makeChatCommit,
+  warmChatLeases,
+} from "./ledger-fixture.ts";
 
 const CONSERVATION_CLEAN = {
   ok: true,
@@ -22,74 +19,6 @@ const CONSERVATION_CLEAN = {
   open_holds: 0,
   unknown_holds: 0,
 };
-
-function makeCommit(
-  f: Fixture,
-  requestId: string,
-  attemptId: string,
-  billingAccountId: string,
-  inputTokens = "60",
-  outputTokens = "40",
-  extra: Partial<CommitTerminalInput> = {},
-): CommitTerminalInput {
-  return {
-    request_id: requestId,
-    billing_account_id: billingAccountId,
-    selected_attempt_id: attemptId,
-    channel_id: f.channelA.id,
-    billing_price_id: f.flatBillingPrice.id,
-    cost_version_id: f.costPrice.id,
-    usage: { input_tokens: inputTokens, output_tokens: outputTokens },
-    billing_pricing: { currency: "PTS", rates: f.flatBillingPrice.rates },
-    billing_basis: "PROVIDER_USAGE",
-    supplier_pricing: { currency: "USD", rates: f.costPrice.rates },
-    supplier_currency: "USD",
-    ...extra,
-  };
-}
-
-async function acquireChatHold(
-  ledger: LedgerEngine,
-  f: Fixture,
-  billingAccountId: string,
-  expiresAt: string,
-  overrides: Partial<AcquireHoldInput> = {},
-) {
-  const requestId = overrides.request_id ?? crypto.randomUUID();
-  const attemptId = overrides.attempt_id ?? crypto.randomUUID();
-  const res = await ledger.acquireHold({
-    request_id: requestId,
-    attempt_id: attemptId,
-    billing_account_id: billingAccountId,
-    currency: "PTS",
-    operation: "chat",
-    model: "gpt-4o",
-    idempotency_key: null,
-    fingerprint: "",
-    customer_atoms: "200",
-    supplier_account_id: f.accountA.id,
-    supplier_channel_id: f.channelA.id,
-    supplier_currency: "USD",
-    supplier_atoms: "100",
-    expires_at: expiresAt,
-    ...overrides,
-  });
-  return { res, requestId, attemptId };
-}
-
-async function warmLeases(
-  ledger: LedgerEngine,
-  f: Fixture,
-  billingAccountId: string,
-  expiresAt: string,
-  count = 16,
-) {
-  const warm = await Promise.all(
-    Array.from({ length: count }, () => acquireChatHold(ledger, f, billingAccountId, expiresAt)),
-  );
-  expect(warm.every((w) => w.res.ok)).toBe(true);
-  await Promise.all(warm.map((w) => ledger.releaseHold(w.requestId)));
-}
 
 test("deferred lease spend is visible in live reads, conservation, and refunds before drain and flushes cleanly on drain", () =>
   withLedgerDb(async (db) => {
@@ -116,7 +45,7 @@ test("deferred lease spend is visible in live reads, conservation, and refunds b
         amount_atoms: "500000000",
       });
 
-      await warmLeases(ledger, f, f.billingAccount.id, expiry);
+      await warmChatLeases(ledger, f, f.billingAccount.id, expiry);
 
       const from = new Date(Date.now() - 1000);
       const leasedReqs = await Promise.all(
@@ -127,7 +56,7 @@ test("deferred lease spend is visible in live reads, conservation, and refunds b
       expect(leasedReqs.every((r) => r.res.ok)).toBe(true);
       const committed = await Promise.all(
         leasedReqs.map((r) =>
-          ledger.commitTerminal(makeCommit(f, r.requestId, r.attemptId, f.billingAccount.id)),
+          ledger.commitTerminal(makeChatCommit(f, r.requestId, r.attemptId, f.billingAccount.id)),
         ),
       );
       expect(
@@ -201,6 +130,13 @@ test("deferred lease spend is visible in live reads, conservation, and refunds b
       const liveSup = await ledger.getSupplierBalance(f.accountA.id, "USD");
       expect(liveSup.spent_atoms).toBe("250");
       expect(liveSup.balance_atoms).toBe(String(501_000_000 - 250));
+      expect(await ledger.listSupplierBalances([f.accountA.id])).toEqual([
+        {
+          account_id: f.accountA.id,
+          state: "ACTIVE",
+          balances: [{ currency: "USD", ...liveSup }],
+        },
+      ]);
 
       expect(
         await f.ledger.configureWalletCredit({
@@ -301,7 +237,12 @@ test("deferred lease spend is visible in live reads, conservation, and refunds b
       expect(afterRefundReq.res.ok).toBe(true);
       expect(
         await ledger.commitTerminal(
-          makeCommit(f, afterRefundReq.requestId, afterRefundReq.attemptId, f.billingAccount.id),
+          makeChatCommit(
+            f,
+            afterRefundReq.requestId,
+            afterRefundReq.attemptId,
+            f.billingAccount.id,
+          ),
         ),
       ).toMatchObject({ ok: true, customer_atoms: "100", supplier_cost_atoms: "50" });
 
@@ -334,6 +275,15 @@ test("deferred lease spend is visible in live reads, conservation, and refunds b
       res: "0",
       spent: "300",
     });
+    expect(await f.ledger.listSupplierBalances([f.accountA.id])).toEqual([
+      {
+        account_id: f.accountA.id,
+        state: "ACTIVE",
+        balances: [
+          { currency: "USD", balance_atoms: "501000600", reserved_atoms: "0", spent_atoms: "300" },
+        ],
+      },
+    ]);
     expect(await f.ledger.auditConservation()).toEqual(CONSERVATION_CLEAN);
   }));
 
@@ -363,7 +313,7 @@ test("SIGKILL crash path: worker sweepExpiredLeases flushes deferred wallet and 
         amount_atoms: "500000000",
       });
 
-      await warmLeases(crashedNode, f, f.billingAccount.id, expiry);
+      await warmChatLeases(crashedNode, f, f.billingAccount.id, expiry);
 
       const settled = await Promise.all(
         Array.from({ length: 4 }, () =>
@@ -375,7 +325,9 @@ test("SIGKILL crash path: worker sweepExpiredLeases flushes deferred wallet and 
       expect(inFlight.res.ok).toBe(true);
       await Promise.all(
         settled.map((r) =>
-          crashedNode.commitTerminal(makeCommit(f, r.requestId, r.attemptId, f.billingAccount.id)),
+          crashedNode.commitTerminal(
+            makeChatCommit(f, r.requestId, r.attemptId, f.billingAccount.id),
+          ),
         ),
       );
 
@@ -471,7 +423,7 @@ test("exhausted wallet and supplier leases (remaining_atoms = 0 and spent_atoms 
           amount_atoms: "100000000",
           kind: "CASH",
         });
-        await warmLeases(ledger, f, acct.id, expiry);
+        await warmChatLeases(ledger, f, acct.id, expiry);
       }
 
       const activeWls = await db<{ id: string }[]>`
@@ -498,7 +450,7 @@ test("exhausted wallet and supplier leases (remaining_atoms = 0 and spent_atoms 
         expect(hold.res.ok).toBe(true);
         expect(
           await ledger.commitTerminal(
-            makeCommit(
+            makeChatCommit(
               f,
               hold.requestId,
               hold.attemptId,
@@ -519,7 +471,7 @@ test("exhausted wallet and supplier leases (remaining_atoms = 0 and spent_atoms 
       expect(probe.res.ok).toBe(true);
       expect(
         await ledger.commitTerminal(
-          makeCommit(
+          makeChatCommit(
             f,
             probe.requestId,
             probe.attemptId,
@@ -551,7 +503,7 @@ test("exhausted wallet and supplier leases (remaining_atoms = 0 and spent_atoms 
       expect(exhaustBoth.res.ok).toBe(true);
       expect(
         await ledger.commitTerminal(
-          makeCommit(
+          makeChatCommit(
             f,
             exhaustBoth.requestId,
             exhaustBoth.attemptId,
@@ -683,7 +635,7 @@ test("property: deferred spend is reflected in the wallet view and debt blocks b
         amount_atoms: "500000000",
       });
 
-      await warmLeases(ledger, f, f.billingAccount.id, expiry);
+      await warmChatLeases(ledger, f, f.billingAccount.id, expiry);
 
       const leasedSpend = await acquireChatHold(ledger, f, f.billingAccount.id, expiry, {
         customer_atoms: "1000000",
@@ -693,7 +645,7 @@ test("property: deferred spend is reflected in the wallet view and debt blocks b
       expect(leasedSpend.res).toMatchObject({ ok: true });
       expect(
         await ledger.commitTerminal(
-          makeCommit(
+          makeChatCommit(
             f,
             leasedSpend.requestId,
             leasedSpend.attemptId,
@@ -724,7 +676,7 @@ test("property: deferred spend is reflected in the wallet view and debt blocks b
       expect(unleasedCharge.res).toMatchObject({ ok: true });
       const excessUsage = (freePlusLiveReserved + 100n).toString();
       await ledger.commitTerminal(
-        makeCommit(
+        makeChatCommit(
           f,
           unleasedCharge.requestId,
           unleasedCharge.attemptId,

@@ -73,37 +73,51 @@ test.each(["CUSTOMER", "SUPPLIER"] as const)(
   },
 );
 
-test("symptom: measured visible output above the safe integer range loses precision when billed units are rounded", () => {
-  const card: RateCard = {
-    id: "exact-visible-output",
-    side: "CUSTOMER",
-    currency: "USD",
-    basis: "PROVIDER_USAGE",
-    rates: { output_tokens: R("1") },
-    reasoning_rate: R("7"),
-    ceilings: { output_tokens: "9007199254741010" },
-    quantizers: { output_tokens: { step: "8" } },
-  };
-  const snapshot = resolvePricingSnapshot(compileRatingPlan({ rateCards: [card] }), {
-    side: "CUSTOMER",
-    currency: "USD",
-    model: "test",
-    operation: "chat",
-    rated_at: "2026-06-15T12:00:00Z",
-  });
+test.each([2n, 8n, 17n])(
+  "symptom: measured visible output loses integer precision at billing step %s",
+  (step) => {
+    for (const side of ["CUSTOMER", "SUPPLIER"] as const) {
+      const card: RateCard = {
+        id: "exact-visible-output",
+        side,
+        currency: "USD",
+        basis: "PROVIDER_USAGE",
+        rates: { output_tokens: R("1") },
+        reasoning_rate: R("7"),
+        ceilings: { output_tokens: String(2n * 10n ** 37n) },
+        quantizers: { output_tokens: { step: String(step) } },
+      };
+      const snapshot = resolvePricingSnapshot(compileRatingPlan({ rateCards: [card] }), {
+        side,
+        currency: "USD",
+        model: "test",
+        operation: "chat",
+        rated_at: "2026-06-15T12:00:00Z",
+      });
 
-  const breakdown = evaluateSnapshotBreakdown(snapshot, {
-    output_tokens: "9007199254740999",
-    reasoning_tokens: "4",
-  });
-  expect(
-    breakdown.components.find((component) => component.dimension === "output_tokens"),
-  ).toMatchObject({
-    raw_quantity: "9007199254740995",
-    quantized_quantity: "9007199254740996",
-  });
-  expect(breakdown.total_atoms).toBe(9007199254741024n);
-});
+      for (const anchor of [2n ** 53n, 2n ** 63n, 10n ** 37n]) {
+        const boundary = (anchor / step) * step;
+        for (const offset of [-1n, 0n, 1n, step - 1n]) {
+          const output = boundary + offset;
+          const expectedBilled = offset <= 0n ? boundary : boundary + step;
+          for (const reasoning of [1n, 4n, output - 1n]) {
+            const breakdown = evaluateSnapshotBreakdown(snapshot, {
+              output_tokens: String(output),
+              reasoning_tokens: String(reasoning),
+            });
+            expect(
+              breakdown.components.find(({ dimension }) => dimension === "output_tokens"),
+            ).toMatchObject({
+              raw_quantity: String(output - reasoning),
+              quantized_quantity: String(expectedBilled - reasoning),
+            });
+            expect(breakdown.total_atoms).toBe(expectedBilled + 6n * reasoning);
+          }
+        }
+      }
+    }
+  },
+);
 
 test.each(["CUSTOMER", "SUPPLIER"] as const)(
   "symptom: %s rejects known zero output when the reasoning subtotal is omitted",

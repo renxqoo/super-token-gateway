@@ -1,10 +1,13 @@
 import { SQL } from "bun";
+import { expect } from "bun:test";
 import {
   createCatalogRepository,
   createDatabase,
   createLedgerEngine,
   migrate,
   type AsyncTaskRecord,
+  type AcquireHoldInput,
+  type CommitTerminalInput,
 } from "@gateway/ledger";
 
 import gatewayManifest from "../../packages/ledger/src/migrations/manifest.json";
@@ -336,4 +339,75 @@ export async function insertAsyncTaskFixture(
 export async function getAsyncTaskFixture(db: SQL, id: string): Promise<AsyncTaskRecord | null> {
   const [task] = await db<AsyncTaskRecord[]>`SELECT * FROM public.async_tasks WHERE id = ${id}`;
   return task ?? null;
+}
+
+type Fixture = Awaited<ReturnType<typeof seedFixture>>;
+type LedgerEngine = ReturnType<typeof createLedgerEngine>;
+
+export function makeChatCommit(
+  f: Fixture,
+  requestId: string,
+  attemptId: string,
+  billingAccountId: string,
+  inputTokens = "60",
+  outputTokens = "40",
+  extra: Partial<CommitTerminalInput> = {},
+): CommitTerminalInput {
+  return {
+    request_id: requestId,
+    billing_account_id: billingAccountId,
+    selected_attempt_id: attemptId,
+    channel_id: f.channelA.id,
+    billing_price_id: f.flatBillingPrice.id,
+    cost_version_id: f.costPrice.id,
+    usage: { input_tokens: inputTokens, output_tokens: outputTokens },
+    billing_pricing: { currency: "PTS", rates: f.flatBillingPrice.rates },
+    billing_basis: "PROVIDER_USAGE",
+    supplier_pricing: { currency: "USD", rates: f.costPrice.rates },
+    supplier_currency: "USD",
+    ...extra,
+  };
+}
+
+export async function acquireChatHold(
+  ledger: LedgerEngine,
+  f: Fixture,
+  billingAccountId: string,
+  expiresAt: string,
+  overrides: Partial<AcquireHoldInput> = {},
+) {
+  const requestId = overrides.request_id ?? crypto.randomUUID();
+  const attemptId = overrides.attempt_id ?? crypto.randomUUID();
+  const res = await ledger.acquireHold({
+    request_id: requestId,
+    attempt_id: attemptId,
+    billing_account_id: billingAccountId,
+    currency: "PTS",
+    operation: "chat",
+    model: "gpt-4o",
+    idempotency_key: null,
+    fingerprint: "",
+    customer_atoms: "200",
+    supplier_account_id: f.accountA.id,
+    supplier_channel_id: f.channelA.id,
+    supplier_currency: "USD",
+    supplier_atoms: "100",
+    expires_at: expiresAt,
+    ...overrides,
+  });
+  return { res, requestId, attemptId };
+}
+
+export async function warmChatLeases(
+  ledger: LedgerEngine,
+  f: Fixture,
+  billingAccountId: string,
+  expiresAt: string,
+  count = 16,
+) {
+  const warm = await Promise.all(
+    Array.from({ length: count }, () => acquireChatHold(ledger, f, billingAccountId, expiresAt)),
+  );
+  expect(warm.every((w) => w.res.ok)).toBe(true);
+  await Promise.all(warm.map((w) => ledger.releaseHold(w.requestId)));
 }

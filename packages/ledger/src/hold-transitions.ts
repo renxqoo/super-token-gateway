@@ -1,16 +1,18 @@
 import type { SQL } from "bun";
-import { detachHoldFromLeaseTx } from "./leases.ts";
-import type {
-  HoldLotAllocation,
-  SupplierHoldEntry,
-  SwitchSupplierInput,
-  SwitchSupplierResult,
-} from "./types.ts";
+import {
+  detachHoldFromLeaseTx,
+  HoldFundingError,
+  LeaseFundingMismatch,
+  readWalletReserves,
+  walletBacksSharedReservation,
+} from "./leases.ts";
+import type { HoldLotAllocation, SwitchSupplierInput, SwitchSupplierResult } from "./types.ts";
 import type { LeaseManager } from "./lease-manager.ts";
 import { releaseKeyReservationInTx } from "./key-spend.ts";
 import {
   isTransientPgConcurrencyError,
   parseAtoms,
+  readWalletLotReservations,
   withPgConcurrencyRetry,
   computeFreezeReason,
   cellKey,
@@ -27,7 +29,16 @@ import {
 } from "./funds.ts";
 import { createSupplierSwitchQueues } from "./supplier-switch-queues.ts";
 import { createSupplierSwitch } from "./supplier-switch.ts";
-import { lockExactCells } from "./supplier-cell-locks.ts";
+import { lockExactCells, type CellTarget } from "./supplier-cell-locks.ts";
+import {
+  allSupplierAttemptsKnown,
+  backedSupplierCells,
+  decodeSupplierHolds,
+  readSupplierAttemptFunding,
+  readSupplierDebits,
+  readSupplierReserves,
+  type StoredSupplierHoldEntry,
+} from "./supplier-reservations.ts";
 import { returnClosedEnterpriseAllocations } from "./enterprise-allocations.ts";
 
 type HoldRelease = {
@@ -40,15 +51,62 @@ type HoldRelease = {
   };
 };
 
+type DetachableHoldRow = {
+  request_id: unknown;
+  wallet_id: unknown;
+  state: unknown;
+  wallet_lease_id: unknown;
+  supplier_lease_id: unknown;
+  lot_allocations: unknown;
+};
+
+async function detachHoldRow(
+  tx: SQL,
+  hold: DetachableHoldRow,
+  heldAtoms: bigint,
+  creditAtoms: bigint,
+  supHolds: readonly StoredSupplierHoldEntry[],
+  options?: Parameters<typeof detachHoldFromLeaseTx>[2],
+): Promise<{
+  lotAllocs: HoldLotAllocation[];
+  detachment?: HoldRelease["detachment"];
+}> {
+  const lotAllocs = (hold.lot_allocations ?? []) as HoldLotAllocation[];
+  if (!hold.wallet_lease_id && !hold.supplier_lease_id) return { lotAllocs };
+  const det = await detachHoldFromLeaseTx(
+    tx,
+    {
+      request_id: String(hold.request_id),
+      wallet_id: String(hold.wallet_id),
+      held_atoms: heldAtoms,
+      credit_atoms: creditAtoms,
+      state: String(hold.state),
+      wallet_lease_id: hold.wallet_lease_id ? String(hold.wallet_lease_id) : null,
+      supplier_lease_id: hold.supplier_lease_id ? String(hold.supplier_lease_id) : null,
+      lot_allocations: lotAllocs,
+      supplier_holds: supHolds,
+    },
+    options,
+  );
+  return {
+    lotAllocs: det.lot_allocations,
+    detachment: {
+      wlId: det.detachedWalletLeaseId,
+      heldCust: heldAtoms,
+      slId: det.detachedSupplierLeaseId,
+      supAtoms: det.detachedSupplierAtoms,
+    },
+  };
+}
+
 export async function releaseHoldInTx(
   tx: SQL,
   requestId: string,
   scope: "ALL" | "CUSTOMER" = "ALL",
   providerRequestIds?: ReadonlyMap<string, string>,
 ): Promise<HoldRelease> {
-  let detachment: HoldRelease["detachment"];
   const rows = await tx`
-          SELECT request_id, wallet_id, api_key_id, key_reserved_atoms::text, held_atoms::text, credit_atoms::text, lot_allocations, supplier_holds, wallet_lease_id, supplier_lease_id, state
+          SELECT request_id, wallet_id, api_key_id, key_reserved_atoms::text, held_atoms::text, credit_atoms::text, lot_allocations, supplier_holds::text, wallet_lease_id, supplier_lease_id, state
           FROM public.billing_holds WHERE request_id = ${requestId} FOR NO KEY UPDATE
         `;
   if (!rows.length) return { released: false };
@@ -58,36 +116,116 @@ export async function releaseHoldInTx(
 
   const heldAtoms = BigInt(String(hold.held_atoms));
   const creditAtoms = BigInt(String(hold.credit_atoms));
+  const heldFunded = heldAtoms - creditAtoms;
   const holdApiKeyId = hold.api_key_id ? String(hold.api_key_id) : null;
   const keyReservedAtoms = BigInt(String(hold.key_reserved_atoms ?? "0"));
   let lotAllocs = (hold.lot_allocations ?? []) as HoldLotAllocation[];
-  const supHolds = (hold.supplier_holds ?? []) as SupplierHoldEntry[];
-  if (hold.wallet_lease_id || hold.supplier_lease_id) {
-    const det = await detachHoldFromLeaseTx(tx, {
-      request_id: String(hold.request_id),
-      held_atoms: heldAtoms,
-      wallet_lease_id: hold.wallet_lease_id ? String(hold.wallet_lease_id) : null,
-      supplier_lease_id: hold.supplier_lease_id ? String(hold.supplier_lease_id) : null,
-      lot_allocations: lotAllocs,
-      supplier_holds: supHolds,
-    });
-    lotAllocs = det.lot_allocations;
-    detachment = {
-      wlId: det.detachedWalletLeaseId,
-      heldCust: heldAtoms,
-      slId: det.detachedSupplierLeaseId,
-      supAtoms: det.detachedSupplierAtoms,
-    };
+  const supHolds = decodeSupplierHolds(hold.supplier_holds);
+  const directReservations = hold.wallet_lease_id
+    ? null
+    : readWalletLotReservations(lotAllocs, heldFunded);
+  if (!hold.wallet_lease_id && !directReservations) {
+    throw new HoldFundingError(`Wallet funding allocation is invalid for hold ${requestId}`);
   }
+  if (scope === "ALL" && !allSupplierAttemptsKnown(supHolds)) {
+    throw new LeaseFundingMismatch(`Supplier funding does not cover hold ${requestId}`);
+  }
+  const cellTargets =
+    scope === "ALL" ? supHolds.filter((sh) => sh?.state === "HELD" || sh?.state === "UNKNOWN") : [];
+  const targets: CellTarget[] = cellTargets.map((attempt) => {
+    const funding = readSupplierAttemptFunding(attempt);
+    if (!funding)
+      throw new LeaseFundingMismatch(`Supplier funding does not cover hold ${requestId}`);
+    return funding;
+  });
 
   await releaseKeyReservationInTx(tx, holdApiKeyId, keyReservedAtoms);
+
+  const leaseLotIds = new Set<string>();
+  if (hold.wallet_lease_id) {
+    const [wl] = await tx<
+      {
+        lot_allocations: HoldLotAllocation[] | null;
+        remaining_atoms: string;
+        spent_lot_id: string | null;
+      }[]
+    >`
+      SELECT lot_allocations, remaining_atoms::text, spent_lot_id::text
+      FROM public.wallet_leases WHERE id = ${hold.wallet_lease_id} FOR UPDATE
+    `;
+    if (wl) {
+      const leaseRes = readWalletLotReservations(
+        wl.lot_allocations ?? [],
+        BigInt(wl.remaining_atoms),
+      );
+      if (leaseRes) {
+        for (const id of leaseRes.keys()) leaseLotIds.add(id);
+      }
+      if (wl.spent_lot_id) leaseLotIds.add(wl.spent_lot_id);
+    }
+  }
+  const allCellTargets = [...targets];
+  if (hold.supplier_lease_id) {
+    const [sl] = await tx<{ account_id: string; currency: string; cell: number }[]>`
+      SELECT account_id, currency, cell
+      FROM public.supplier_leases WHERE id = ${hold.supplier_lease_id} FOR UPDATE
+    `;
+    if (sl) {
+      allCellTargets.push({
+        account_id: sl.account_id,
+        currency: sl.currency,
+        cell: Number(sl.cell),
+      });
+    }
+  }
+
   const wRows = await tx`
           SELECT ${walletColumns(tx)}
           FROM public.wallets WHERE id = ${hold.wallet_id} FOR NO KEY UPDATE
         `;
+  if (!wRows.length) {
+    throw new HoldFundingError(`Wallet funding does not cover hold ${requestId}`);
+  }
   const wallet = toWalletRow(wRows[0]!);
-  const lotIds = lotAllocs.map((a) => a.lot_id);
-  const lotsById = await lockLotsById(tx, lotIds);
+  const neededLotIds = [
+    ...new Set([...(directReservations ? directReservations.keys() : []), ...leaseLotIds]),
+  ].sort();
+  const lotsById = await lockLotsById(tx, neededLotIds);
+  const sharedReserves = (await readWalletReserves(tx, [wallet.id])).get(wallet.id);
+
+  const cells = await lockExactCells(tx, allCellTargets);
+  const cellsByKey = new Map<string, SupplierCellRow>();
+  for (const c of cells) cellsByKey.set(cellKey(c.account_id, c.currency, c.cell), c);
+  const required = await readSupplierReserves(tx, cells);
+  const backedCells = backedSupplierCells(cells, required);
+
+  const detached = await detachHoldRow(tx, hold, heldAtoms, creditAtoms, supHolds, {
+    walletFunding: { wallet, lotsById, sharedReserves: sharedReserves ?? null },
+    backedSupplierCells: backedCells,
+  });
+  lotAllocs = detached.lotAllocs;
+  const detachment = detached.detachment;
+
+  const reservations = directReservations ?? readWalletLotReservations(lotAllocs, heldFunded);
+  if (
+    !reservations ||
+    !walletBacksSharedReservation(
+      wallet,
+      heldFunded,
+      creditAtoms,
+      reservations,
+      lotsById,
+      sharedReserves,
+    )
+  ) {
+    throw new HoldFundingError(`Wallet funding does not cover hold ${requestId}`);
+  }
+
+  const debits =
+    scope === "ALL" ? readSupplierDebits(cellTargets, cellsByKey, backedCells) : new Map();
+  if (!debits) {
+    throw new LeaseFundingMismatch(`Supplier funding does not cover hold ${requestId}`);
+  }
 
   const journals: JournalLine[] = [];
   let returnedAvail = 0n;
@@ -133,20 +271,15 @@ export async function releaseHoldInTx(
     lot.dirty = true;
   }
 
-  wallet.reserved_atoms -= heldAtoms - creditAtoms;
+  wallet.reserved_atoms -= heldFunded;
   wallet.credit_reserved_atoms -= creditAtoms;
   wallet.available_atoms += returnedAvail;
   wallet.expired_atoms += expiredHold;
   wallet.freeze_reason = computeFreezeReason(wallet);
   wallet.dirty = true;
 
-  const cellTargets =
-    scope === "ALL" ? supHolds.filter((sh) => sh.state === "HELD" || sh.state === "UNKNOWN") : [];
-  const cells = await lockExactCells(tx, cellTargets);
-  const cellsByKey = new Map<string, SupplierCellRow>();
-  for (const c of cells) cellsByKey.set(cellKey(c.account_id, c.currency, c.cell), c);
   const updatedSup = supHolds.map((sh) => {
-    if (sh.state === "HELD" || sh.state === "UNKNOWN") {
+    if (sh && (sh.state === "HELD" || sh.state === "UNKNOWN")) {
       if (scope === "CUSTOMER") {
         const providerRequestId = sh.provider_request_id ?? providerRequestIds?.get(sh.attempt_id);
         return {
@@ -155,12 +288,10 @@ export async function releaseHoldInTx(
           state: "UNKNOWN" as const,
         };
       }
-      const c = cellsByKey.get(cellKey(sh.account_id, sh.currency, sh.cell));
-      if (c) {
-        c.reserved_atoms -= BigInt(sh.held_atoms);
-        c.revision += 1n;
-        c.dirty = true;
-      }
+      const { cell, atoms } = debits.get(sh)!;
+      cell.reserved_atoms -= atoms;
+      cell.revision += 1n;
+      cell.dirty = true;
       return { ...sh, state: "RELEASED" as const };
     }
     return sh;
@@ -177,7 +308,7 @@ export async function releaseHoldInTx(
           UPDATE public.billing_holds
           SET state = 'RELEASED', supplier_holds = ${updatedSup}::jsonb, closed_at = now(),
             reconciliation_started_at = CASE
-              WHEN ${scope === "CUSTOMER"} AND ${updatedSup.some(({ state }) => state === "UNKNOWN")}
+              WHEN ${scope === "CUSTOMER"} AND ${updatedSup.some((entry) => entry?.state === "UNKNOWN")}
               THEN COALESCE(reconciliation_started_at, now()) ELSE reconciliation_started_at END
           WHERE request_id = ${requestId}
         `;
@@ -240,6 +371,9 @@ export function createHoldTransitions(
   }
 
   const pendingSwitches = new Set<Promise<unknown>>();
+
+  type HoldSweepCursor = { request_id: string; expires_at: string };
+  let timeoutSweepAfter: HoldSweepCursor | undefined;
 
   return {
     switchSupplierAttempt(input: SwitchSupplierInput): Promise<SwitchSupplierResult> {
@@ -319,9 +453,8 @@ export function createHoldTransitions(
       const result = await runHoldTransition(requestId, () =>
         withPgConcurrencyRetry(() =>
           db.begin(async (tx) => {
-            let detachment: HoldRelease["detachment"];
             const rows = await tx`
-            SELECT request_id, held_atoms::text, lot_allocations, supplier_holds, wallet_lease_id, supplier_lease_id, state
+            SELECT request_id, wallet_id, held_atoms::text, credit_atoms::text, lot_allocations, supplier_holds::text, wallet_lease_id, supplier_lease_id, state
             FROM public.billing_holds WHERE request_id = ${requestId} FOR NO KEY UPDATE
           `;
             if (
@@ -332,25 +465,12 @@ export function createHoldTransitions(
               return { marked: false };
             const h = rows[0]!;
             const heldAtoms = BigInt(String(h.held_atoms));
-            const supHolds = (h.supplier_holds ?? []) as SupplierHoldEntry[];
-            if (h.wallet_lease_id || h.supplier_lease_id) {
-              const det = await detachHoldFromLeaseTx(tx, {
-                request_id: String(h.request_id),
-                held_atoms: heldAtoms,
-                wallet_lease_id: h.wallet_lease_id ? String(h.wallet_lease_id) : null,
-                supplier_lease_id: h.supplier_lease_id ? String(h.supplier_lease_id) : null,
-                lot_allocations: (h.lot_allocations ?? []) as HoldLotAllocation[],
-                supplier_holds: supHolds,
-              });
-              detachment = {
-                wlId: det.detachedWalletLeaseId,
-                heldCust: heldAtoms,
-                slId: det.detachedSupplierLeaseId,
-                supAtoms: det.detachedSupplierAtoms,
-              };
-            }
+            const creditAtoms = BigInt(String(h.credit_atoms));
+            const supHolds = decodeSupplierHolds(h.supplier_holds);
+            const { detachment } = await detachHoldRow(tx, h, heldAtoms, creditAtoms, supHolds);
             const unknown = supHolds.map((attempt) => {
-              if (attempt.state !== "HELD" && attempt.state !== "UNKNOWN") return attempt;
+              if (!attempt || (attempt.state !== "HELD" && attempt.state !== "UNKNOWN"))
+                return attempt;
               const providerRequestId = providerRequestIds?.get(attempt.attempt_id);
               return {
                 ...attempt,
@@ -397,45 +517,37 @@ export function createHoldTransitions(
       const deadline = performance.now() + 750;
       const scanCap = Math.min(Math.max((limit - swept) * 4, 200), 2000);
       let scanned = 0;
-      let cursorExpires: string | null = null;
-      let cursorReqId: string | null = null;
-
+      const load = (pageSize: number, after?: HoldSweepCursor) => db<HoldSweepCursor[]>`
+        SELECT h.request_id, h.expires_at::text FROM public.billing_holds h
+        WHERE h.state = 'HELD' AND h.expires_at <= now()
+          AND (h.wallet_lease_id IS NOT NULL OR h.supplier_lease_id IS NOT NULL)
+          ${after ? db`AND (h.expires_at, h.request_id) > (${after.expires_at}::timestamptz, ${after.request_id}::uuid)` : db``}
+        ORDER BY h.expires_at, h.request_id
+        LIMIT ${pageSize}
+      `;
+      let after = timeoutSweepAfter;
       while (swept < limit && scanned < scanCap && performance.now() < deadline) {
         const pageSize = Math.min(100, scanCap - scanned);
-        const page: { request_id: string; expires_at: string }[] =
-          cursorExpires !== null && cursorReqId !== null
-            ? await db<{ request_id: string; expires_at: string }[]>`
-                SELECT request_id, expires_at::text AS expires_at
-                FROM public.billing_holds
-                WHERE state = 'HELD'
-                  AND expires_at <= now()
-                  AND (wallet_lease_id IS NOT NULL OR supplier_lease_id IS NOT NULL)
-                  AND (expires_at, request_id) > (${cursorExpires}::timestamptz, ${cursorReqId}::uuid)
-                ORDER BY expires_at, request_id
-                LIMIT ${pageSize}
-              `
-            : await db<{ request_id: string; expires_at: string }[]>`
-                SELECT request_id, expires_at::text AS expires_at
-                FROM public.billing_holds
-                WHERE state = 'HELD'
-                  AND expires_at <= now()
-                  AND (wallet_lease_id IS NOT NULL OR supplier_lease_id IS NOT NULL)
-                ORDER BY expires_at, request_id
-                LIMIT ${pageSize}
-              `;
-        if (page.length === 0) break;
+        let page = await load(pageSize, after);
+        if (page.length === 0) {
+          if (!after || scanned > 0) {
+            after = undefined;
+            break;
+          }
+          after = undefined;
+          page = await load(pageSize);
+          if (page.length === 0) break;
+        }
         for (const row of page) {
-          scanned++;
-          cursorExpires = String(row.expires_at);
-          cursorReqId = String(row.request_id);
           if (swept >= limit || performance.now() >= deadline) break;
-          const requestId = cursorReqId;
+          scanned++;
+          after = row;
+          const requestId = row.request_id;
           const result = await runHoldTransition(requestId, () =>
             db
               .begin(async (tx) => {
-                let detachment: HoldRelease["detachment"];
                 const rows = await tx`
-                SELECT request_id, held_atoms::text, lot_allocations, supplier_holds,
+                SELECT request_id, wallet_id, held_atoms::text, credit_atoms::text, lot_allocations, supplier_holds::text,
                   wallet_lease_id, supplier_lease_id, state
                 FROM public.billing_holds
                 WHERE request_id = ${requestId}
@@ -446,27 +558,16 @@ export function createHoldTransitions(
                 if (!rows.length) return { marked: false, resync: false };
                 const h = rows[0]!;
                 const heldAtoms = BigInt(String(h.held_atoms));
-                const supHolds = (h.supplier_holds ?? []) as SupplierHoldEntry[];
-                if (h.wallet_lease_id || h.supplier_lease_id) {
-                  const det = await detachHoldFromLeaseTx(
-                    tx,
-                    {
-                      request_id: String(h.request_id),
-                      held_atoms: heldAtoms,
-                      wallet_lease_id: h.wallet_lease_id ? String(h.wallet_lease_id) : null,
-                      supplier_lease_id: h.supplier_lease_id ? String(h.supplier_lease_id) : null,
-                      lot_allocations: (h.lot_allocations ?? []) as HoldLotAllocation[],
-                      supplier_holds: supHolds,
-                    },
-                    { nowait: true },
-                  );
-                  detachment = {
-                    wlId: det.detachedWalletLeaseId,
-                    heldCust: heldAtoms,
-                    slId: det.detachedSupplierLeaseId,
-                    supAtoms: det.detachedSupplierAtoms,
-                  };
-                }
+                const creditAtoms = BigInt(String(h.credit_atoms));
+                const supHolds = decodeSupplierHolds(h.supplier_holds);
+                const { detachment } = await detachHoldRow(
+                  tx,
+                  h,
+                  heldAtoms,
+                  creditAtoms,
+                  supHolds,
+                  { nowait: true },
+                );
                 await tx`
                 UPDATE public.billing_holds
                 SET state = 'UNKNOWN', reconciliation_started_at = now()
@@ -475,7 +576,8 @@ export function createHoldTransitions(
                 return { marked: true, detachment };
               })
               .catch((error: unknown) => {
-                if (isTransientPgConcurrencyError(error)) return { marked: false, resync: false };
+                if (error instanceof LeaseFundingMismatch || isTransientPgConcurrencyError(error))
+                  return { marked: false, resync: false };
                 throw error;
               }),
           );
@@ -483,6 +585,7 @@ export function createHoldTransitions(
         }
         if (page.length < pageSize) break;
       }
+      timeoutSweepAfter = after;
       return swept;
     },
   };

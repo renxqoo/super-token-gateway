@@ -1,6 +1,10 @@
 import { createEnterpriseGatewayClient } from "./enterprise-gateway-client.ts";
 import { createGatewayExtensionsClient } from "./gateway-extensions-client.ts";
-import { GatewayError } from "@gateway/contracts";
+import {
+  GatewayError,
+  SUPPLIER_BALANCE_QUERY_PATH,
+  supplierBalanceQueryResponseSchema,
+} from "@gateway/contracts";
 import type { GatewayRoleTokens } from "./config.ts";
 import type {
   GatewayClientOptions,
@@ -253,6 +257,24 @@ export class GatewayClient {
       "GET",
       `/internal/v1/upstream-accounts/${accountId}/balance?currency=${encodeURIComponent(currency)}`,
     );
+  }
+
+  async listSupplierBalances(accountIds: string[]) {
+    const ids = accountIds.map(encodeURIComponent).join(",");
+    const body = await this.request<unknown>(
+      "auditor",
+      "GET",
+      `${SUPPLIER_BALANCE_QUERY_PATH}?account_ids=${ids}`,
+    );
+    const result = supplierBalanceQueryResponseSchema.safeParse(body);
+    const requested = new Set(accountIds.map((id) => id.toLowerCase()));
+    if (
+      result.success &&
+      result.data.items.every(({ account_id }) => requested.delete(account_id.toLowerCase()))
+    ) {
+      return result.data;
+    }
+    throw new GatewayError(502, "gateway_invalid_response", "Invalid supplier balance response");
   }
 
   readChannelBindingSnapshot() {

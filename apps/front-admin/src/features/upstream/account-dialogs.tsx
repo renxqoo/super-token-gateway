@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { z } from 'zod'
 import { useQuery } from '@tanstack/react-query'
 import { upstreamApi } from '@/api'
-import { type UpstreamAccount } from '@/api/upstream'
+import { type UpstreamAccount, type UpstreamBalance } from '@/api/upstream'
 import {
   amount,
   currencySchema,
@@ -11,6 +11,7 @@ import {
   referenceSchema,
   requiredText,
 } from '@/lib/validation'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -26,6 +27,10 @@ import {
 } from '@/components/form'
 import { QueryContent } from '@/components/page/query-content'
 import { createReference } from '@/features/shared/external-reference'
+import {
+  defaultUpstreamCurrency,
+  sortUpstreamBalances,
+} from './upstream-balance-utils'
 import { upstreamStateOptions } from './upstream-options'
 
 type AccountDialogProps = { account: UpstreamAccount; onClose: () => void }
@@ -52,7 +57,12 @@ const adjustmentSchema = z.object({
   reason: reasonSchema,
 })
 
-const balanceRefresh = ['upstream-balance', 'upstream-accounts', 'transactions']
+const balanceRefresh = [
+  'upstream-balances',
+  'upstream-balance',
+  'upstream-accounts',
+  'transactions',
+]
 
 export function UpstreamAccountDialog({
   account,
@@ -107,7 +117,7 @@ export function UpstreamRechargeDialog({
       description={`账户：${account.name}。这里只登记已完成的充值，不会向供应商付款。`}
       schema={rechargeSchema}
       defaultValues={{
-        currency: 'USD',
+        currency: defaultUpstreamCurrency(account.balances),
         amount_decimal: '',
         external_ref: createReference('upstream-recharge'),
         reason: '',
@@ -121,7 +131,12 @@ export function UpstreamRechargeDialog({
       {({ control }) => (
         <>
           <TextField control={control} name='amount_decimal' label='充值金额' />
-          <TextField control={control} name='currency' label='币种' />
+          <TextField
+            control={control}
+            name='currency'
+            label='币种'
+            placeholder='例如 CNY / USD'
+          />
           <div className='full'>
             <TextField
               control={control}
@@ -150,7 +165,7 @@ export function UpstreamAdjustDialog({ account, onClose }: AccountDialogProps) {
       description={`账户：${account.name}。正数增加余额，负数减少余额。`}
       schema={adjustmentSchema}
       defaultValues={{
-        currency: 'USD',
+        currency: defaultUpstreamCurrency(account.balances),
         delta_decimal: '',
         external_ref: createReference('upstream-adjust'),
         allow_negative: false,
@@ -166,7 +181,12 @@ export function UpstreamAdjustDialog({ account, onClose }: AccountDialogProps) {
       {({ control }) => (
         <>
           <TextField control={control} name='delta_decimal' label='调整金额' />
-          <TextField control={control} name='currency' label='币种' />
+          <TextField
+            control={control}
+            name='currency'
+            label='币种'
+            placeholder='例如 CNY / USD'
+          />
           <div className='full'>
             <TextField
               control={control}
@@ -191,43 +211,78 @@ export function UpstreamAdjustDialog({ account, onClose }: AccountDialogProps) {
   )
 }
 
-function Balance({ id, currency }: { id: string; currency: string }) {
+function CurrencyBalanceCard({ balance }: { balance: UpstreamBalance }) {
+  const { currency, balance_atoms, reserved_atoms, spent_atoms } = balance
+  return (
+    <div className='space-y-2 rounded-md border p-3'>
+      <Badge variant='outline' className='font-mono'>
+        {currency}
+      </Badge>
+      <DetailList
+        items={[
+          {
+            label: '余额',
+            value: <Amount atoms={balance_atoms} currency={currency} />,
+          },
+          {
+            label: '预占',
+            value: <Amount atoms={reserved_atoms} currency={currency} />,
+          },
+          {
+            label: '已用',
+            value: <Amount atoms={spent_atoms} currency={currency} />,
+          },
+        ]}
+      />
+    </div>
+  )
+}
+
+function AllBalances({ id }: { id: string }) {
+  const query = useQuery({
+    queryKey: ['upstream-balances', id],
+    queryFn: () => upstreamApi.listBalances(id),
+  })
+  return (
+    <QueryContent query={query}>
+      {({ items }) => {
+        const sorted = sortUpstreamBalances(items)
+        if (sorted.length === 0) {
+          return (
+            <p className='rounded-md border border-dashed p-3 text-sm text-muted-foreground'>
+              该上游账户暂无已入账币种，可先登记充值或在下方按币种查询。
+            </p>
+          )
+        }
+        return (
+          <div className='space-y-3'>
+            {sorted.map((item) => (
+              <CurrencyBalanceCard key={item.currency} balance={item} />
+            ))}
+          </div>
+        )
+      }}
+    </QueryContent>
+  )
+}
+
+function BalanceLookup({ id, currency }: { id: string; currency: string }) {
   const query = useQuery({
     queryKey: ['upstream-balance', id, currency],
     queryFn: () => upstreamApi.getBalance(id, currency),
   })
   return (
     <QueryContent query={query}>
-      {(balance) => (
-        <DetailList
-          items={[
-            {
-              label: '余额',
-              value: (
-                <Amount atoms={balance.balance_atoms} currency={currency} />
-              ),
-            },
-            {
-              label: '预占',
-              value: (
-                <Amount atoms={balance.reserved_atoms} currency={currency} />
-              ),
-            },
-            {
-              label: '已用',
-              value: <Amount atoms={balance.spent_atoms} currency={currency} />,
-            },
-          ]}
-        />
-      )}
+      {(balance) => <CurrencyBalanceCard balance={balance} />}
     </QueryContent>
   )
 }
 
 export function UpstreamBalanceSheet({ account, onClose }: AccountDialogProps) {
-  const [currency, setCurrency] = useState('USD')
-  const [draft, setDraft] = useState('USD')
-  const valid = currencySchema.safeParse(draft).success
+  const [lookupCurrency, setLookupCurrency] = useState<string | null>(null)
+  const [draft, setDraft] = useState('')
+  const trimmed = draft.trim()
+  const valid = currencySchema.safeParse(trimmed).success
   return (
     <DetailSheet
       open
@@ -235,27 +290,36 @@ export function UpstreamBalanceSheet({ account, onClose }: AccountDialogProps) {
       title='上游账户余额'
       description={account.name}
     >
-      <form
-        className='flex items-end gap-2'
-        onSubmit={(event) => {
-          event.preventDefault()
-          if (valid) setCurrency(draft.trim())
-        }}
-      >
-        <div className='grid flex-1 gap-2'>
-          <Label htmlFor='balance-currency'>币种</Label>
-          <Input
-            id='balance-currency'
-            value={draft}
-            aria-invalid={!valid}
-            onChange={(event) => setDraft(event.target.value.toUpperCase())}
-          />
-        </div>
-        <Button type='submit' disabled={!valid}>
-          查询
-        </Button>
-      </form>
-      <Balance id={account.id} currency={currency} />
+      <div className='space-y-2'>
+        <h3 className='text-sm font-medium'>全部已入账币种</h3>
+        <AllBalances id={account.id} />
+      </div>
+      <div className='space-y-3 border-t pt-4'>
+        <form
+          className='flex items-end gap-2'
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (valid) setLookupCurrency(trimmed)
+          }}
+        >
+          <div className='grid flex-1 gap-2'>
+            <Label htmlFor='balance-currency'>查询其他币种</Label>
+            <Input
+              id='balance-currency'
+              placeholder='例如 EUR / JPY'
+              value={draft}
+              aria-invalid={trimmed.length > 0 && !valid}
+              onChange={(event) => setDraft(event.target.value.toUpperCase())}
+            />
+          </div>
+          <Button type='submit' disabled={!valid}>
+            查询
+          </Button>
+        </form>
+        {lookupCurrency && (
+          <BalanceLookup id={account.id} currency={lookupCurrency} />
+        )}
+      </div>
     </DetailSheet>
   )
 }

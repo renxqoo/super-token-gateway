@@ -9,12 +9,44 @@ import type {
   SupplierHoldEntry,
 } from "./types.ts";
 import { notifyHoldRelease, releaseHoldInTx } from "./hold-transitions.ts";
+import { HoldFundingError } from "./leases.ts";
 import { applyDirectSettlements } from "./settlement-direct.ts";
 import { findSupplierAttempt } from "./supplier-overrun.ts";
+import {
+  allSupplierAttemptsKnown,
+  decodeSupplierHolds,
+  type StoredSupplierHoldEntry,
+} from "./supplier-reservations.ts";
 import { priceSettlement } from "./settlement-pricing.ts";
 import { resolveSupplierAttemptInTx, scalePricingRates } from "./reconciliation.ts";
 import type { LeaseManager } from "./lease-manager.ts";
-import { postgresState, withPgConcurrencyRetry } from "./funds.ts";
+import { parseAtoms, postgresState, UUID_PATTERN, withPgConcurrencyRetry } from "./funds.ts";
+
+const RECEIPT_CONSTRAINT_SQLSTATES = new Set(["22003", "23514", "23503", "22P02", "23505"]);
+
+function hasValidPriceAdjustment(
+  adjustment: unknown,
+): adjustment is NonNullable<StoredSupplierHoldEntry["customer_price_adjustment"]> {
+  if (typeof adjustment !== "object" || adjustment === null || Array.isArray(adjustment))
+    return false;
+  const { override_id, discount_numerator, discount_denominator } = adjustment as Record<
+    string,
+    unknown
+  >;
+  if (override_id !== null && (typeof override_id !== "string" || !UUID_PATTERN.test(override_id)))
+    return false;
+  if (
+    discount_numerator !== null &&
+    (typeof discount_numerator !== "string" || (parseAtoms(discount_numerator) ?? 0n) <= 0n)
+  )
+    return false;
+  if (
+    discount_denominator !== null &&
+    (typeof discount_denominator !== "string" || (parseAtoms(discount_denominator) ?? 0n) <= 0n)
+  )
+    return false;
+  return true;
+}
 
 type ReceiptRow = {
   attempt_id: string;
@@ -35,38 +67,47 @@ type ReceiptRow = {
 type UnknownHold = {
   request_id: string;
   state: string;
-  supplier_holds: SupplierHoldEntry[];
+  supplier_holds: StoredSupplierHoldEntry[];
   supplier_lease_id: string | null;
   wallet_lease_id: string | null;
   enterprise_member_id: string | null;
   held_atoms: string;
 };
 
+type UnknownHoldRow = Omit<UnknownHold, "supplier_holds"> & { supplier_holds: string };
+
 function identifiesAttempt(
-  attempt: SupplierHoldEntry | undefined,
+  attempt: StoredSupplierHoldEntry | undefined,
   receipt: ReconciliationReceipt | ReceiptRow,
 ) {
   return (
-    attempt?.account_id.toLowerCase() === receipt.account_id &&
+    typeof attempt?.account_id === "string" &&
+    typeof attempt.channel_id === "string" &&
+    typeof attempt.currency === "string" &&
+    attempt.account_id.toLowerCase() === receipt.account_id &&
     attempt.channel_id.toLowerCase() === receipt.channel_id &&
     attempt.currency === receipt.currency &&
-    (!attempt.provider_request_id || attempt.provider_request_id === receipt.provider_request_id)
+    (attempt.provider_request_id === undefined ||
+      attempt.provider_request_id === null ||
+      attempt.provider_request_id === receipt.provider_request_id)
   );
 }
 
 async function settleAuthorizedCustomer(
   tx: SQL,
   hold: UnknownHold,
-  attempt: SupplierHoldEntry,
+  attempt: StoredSupplierHoldEntry,
   evidence: ReceiptRow,
 ): Promise<string> {
   if (
     hold.state !== "UNKNOWN" ||
     hold.supplier_lease_id ||
     hold.wallet_lease_id ||
-    !attempt.customer_price_version_id ||
-    !attempt.customer_price_adjustment ||
-    !attempt.cost_version_id ||
+    typeof attempt.customer_price_version_id !== "string" ||
+    !UUID_PATTERN.test(attempt.customer_price_version_id) ||
+    !hasValidPriceAdjustment(attempt.customer_price_adjustment) ||
+    typeof attempt.cost_version_id !== "string" ||
+    !UUID_PATTERN.test(attempt.cost_version_id) ||
     !evidence.customer_usage
   ) {
     return "customer_authorization_unavailable";
@@ -94,6 +135,8 @@ async function settleAuthorizedCustomer(
       price.side === "SUPPLIER" &&
       (price.currency === attempt.currency ||
         (attempt.supplier_pricing_snapshot !== undefined &&
+          attempt.supplier_pricing_snapshot !== null &&
+          typeof attempt.supplier_pricing_snapshot === "object" &&
           price.currency === attempt.supplier_pricing_snapshot.base_currency)),
   );
   if (!customer || !supplier) return "historical_price_unavailable";
@@ -149,16 +192,27 @@ async function settleAuthorizedCustomer(
   return "settled";
 }
 
-async function applyReceipt(tx: SQL, hold: UnknownHold, evidence: ReceiptRow): Promise<string> {
+type ReceiptApplication = {
+  result: string;
+  release?: Awaited<ReturnType<typeof releaseHoldInTx>>;
+};
+
+async function applyReceipt(
+  tx: SQL,
+  hold: UnknownHold,
+  evidence: ReceiptRow,
+): Promise<ReceiptApplication> {
   const attempt = findSupplierAttempt(hold.supplier_holds, evidence.attempt_id);
-  if (!attempt || !identifiesAttempt(attempt, evidence)) return "identity_conflict";
+  if (!attempt || !identifiesAttempt(attempt, evidence)) return { result: "identity_conflict" };
+  if (!allSupplierAttemptsKnown(hold.supplier_holds))
+    return { result: "supplier_attempt_conflict" };
   if (
     evidence.verdict === "FINAL" &&
     evidence.customer_usage &&
     hold.state === "UNKNOWN" &&
     hold.supplier_holds.at(-1) === attempt
   ) {
-    return settleAuthorizedCustomer(tx, hold, attempt, evidence);
+    return { result: await settleAuthorizedCustomer(tx, hold, attempt, evidence) };
   }
   const common = {
     request_id: hold.request_id,
@@ -173,19 +227,19 @@ async function applyReceipt(tx: SQL, hold: UnknownHold, evidence: ReceiptRow): P
       ? { ...common, action: "SETTLE", supplier_cost_atoms: evidence.supplier_cost_atoms! }
       : { ...common, action: "RELEASE" },
   );
-  if (!outcome.ok) return outcome.code;
+  if (!outcome.ok) return { result: outcome.code };
   if (
     evidence.verdict === "NOT_EXECUTED" &&
     hold.state === "UNKNOWN" &&
     hold.supplier_holds.every(
-      (entry) => entry.attempt_id === attempt.attempt_id || entry.state === "RELEASED",
+      (entry) => entry?.attempt_id === attempt.attempt_id || entry?.state === "RELEASED",
     )
   ) {
-    if (!(await releaseHoldInTx(tx, hold.request_id)).released)
-      throw Error("Reconciliation release failed");
-    return "released";
+    const release = await releaseHoldInTx(tx, hold.request_id);
+    if (!release.released) throw Error("Reconciliation release failed");
+    return { result: "released", release };
   }
-  return evidence.verdict === "FINAL" ? "supplier_settled" : "supplier_released";
+  return { result: evidence.verdict === "FINAL" ? "supplier_settled" : "supplier_released" };
 }
 
 function sameSupplierReceipt(row: ReceiptRow, input: ReconciliationReceipt) {
@@ -221,51 +275,81 @@ export function createEvidenceReconciliation(
   notifyDetachedLocal: LeaseManager["notifyDetachedLocal"],
 ) {
   async function processReceipt() {
-    return withPgConcurrencyRetry(() =>
+    const outcome = await withPgConcurrencyRetry(() =>
       db.begin(async (tx) => {
-        const [hold] = await tx<UnknownHold[]>`
-        SELECT h.request_id, h.state, h.supplier_holds, h.supplier_lease_id, h.wallet_lease_id,
+        const [holdRow] = await tx<UnknownHoldRow[]>`
+        SELECT h.request_id, h.state, h.supplier_holds::text, h.supplier_lease_id, h.wallet_lease_id,
           h.held_atoms::text, h.enterprise_member_id
         FROM public.billing_reconciliation_receipts r JOIN public.billing_holds h USING (request_id)
         WHERE r.state='PENDING' AND h.state<>'HELD'
         ORDER BY r.created_at, r.attempt_id LIMIT 1 FOR NO KEY UPDATE OF h SKIP LOCKED
       `;
-        if (!hold) return false;
+        if (!holdRow) return null;
+        const hold: UnknownHold = {
+          ...holdRow,
+          supplier_holds: decodeSupplierHolds(holdRow.supplier_holds),
+        };
         const [evidence] = await tx<ReceiptRow[]>`
         SELECT *, supplier_cost_atoms::text FROM public.billing_reconciliation_receipts
         WHERE request_id=${hold.request_id} AND state='PENDING'
         ORDER BY created_at, attempt_id LIMIT 1 FOR NO KEY UPDATE
       `;
-        if (!evidence) return false;
-        const result = await tx
+        if (!evidence) return null;
+        const appliedOutcome = await tx
           .savepoint((sp) => applyReceipt(sp, hold, evidence))
-          .catch((error: unknown) => {
+          .catch((error: unknown): ReceiptApplication => {
+            if (error instanceof HoldFundingError) return { result: "accounting_constraint" };
             const sqlState = postgresState(error);
-            if (sqlState !== "22003" && sqlState !== "23514" && sqlState !== "23503") throw error;
-            return "accounting_constraint";
+            if (!sqlState || !RECEIPT_CONSTRAINT_SQLSTATES.has(sqlState)) throw error;
+            return { result: "accounting_constraint" };
           });
         const applied = ["settled", "released", "supplier_settled", "supplier_released"].includes(
-          result,
+          appliedOutcome.result,
         );
         await tx`UPDATE public.billing_reconciliation_receipts
-        SET state=${applied ? "APPLIED" : "REVIEW"}, result=${result}, reviewed_at=now()
+        SET state=${applied ? "APPLIED" : "REVIEW"}, result=${appliedOutcome.result}, reviewed_at=now()
         WHERE attempt_id=${evidence.attempt_id}`;
-        return true;
+        return { requestId: hold.request_id, release: appliedOutcome.release };
       }),
     );
+    if (!outcome) return false;
+    if (outcome.release) {
+      notifyHoldRelease(notifyDetachedLocal, outcome.requestId, outcome.release);
+    }
+    return true;
   }
 
-  async function applyWaiver() {
+  type WaiverCursor = { created_at: string; request_id: string };
+  let waiverAfter: WaiverCursor | undefined;
+
+  async function applyWaiver(
+    after?: WaiverCursor,
+  ): Promise<
+    | { kind: "applied"; cursor: WaiverCursor }
+    | { kind: "skip"; cursor: WaiverCursor }
+    | { kind: "empty" }
+  > {
     const outcome = await db.begin(async (tx) => {
       const [hold] = await tx`
-        SELECT h.request_id, h.billing_account_id, h.held_atoms::text, h.supplier_holds->0 AS attempt,
-          p.id AS policy_id
+        SELECT h.request_id, h.created_at::text AS created_at, h.billing_account_id,
+          h.held_atoms::text, h.supplier_holds->0 AS attempt, p.id AS policy_id
         FROM public.billing_holds h
+        CROSS JOIN LATERAL (
+          SELECT
+            CASE WHEN h.supplier_holds->0->>'channel_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+              THEN (h.supplier_holds->0->>'channel_id')::uuid END AS channel_id,
+            CASE WHEN h.supplier_holds->0->>'attempt_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+              THEN (h.supplier_holds->0->>'attempt_id')::uuid END AS attempt_id,
+            CASE WHEN jsonb_typeof(h.supplier_holds->0->'held_atoms')='string'
+              AND h.supplier_holds->0->>'held_atoms' ~ '^(0|[1-9][0-9]{0,37})$'
+              THEN (h.supplier_holds->0->>'held_atoms')::numeric END AS held_atoms
+        ) parsed
         JOIN LATERAL (
           SELECT p.id, p.enabled, p.include_historical, p.eligible_since, p.age_seconds,
             p.max_customer_atoms, p.limit_atoms, p.used_atoms, p.supplier_currency
           FROM public.billing_reconciliation_policies p
-          WHERE p.channel_id=(h.supplier_holds->0->>'channel_id')::uuid
+          WHERE parsed.channel_id IS NOT NULL
+            AND p.channel_id=parsed.channel_id
             AND p.supplier_currency=h.supplier_holds->0->>'currency'
             AND (p.billing_account_id=h.billing_account_id OR p.billing_account_id IS NULL)
           ORDER BY (p.billing_account_id IS NULL) ASC
@@ -273,53 +357,75 @@ export function createEvidenceReconciliation(
         ) p ON true
         JOIN public.billing_reconciliation_budgets b ON b.currency=p.supplier_currency
         WHERE h.state='UNKNOWN' AND h.wallet_lease_id IS NULL AND h.supplier_lease_id IS NULL
+          ${after ? tx`AND (h.created_at, h.request_id) > (${after.created_at}::timestamptz, ${after.request_id}::uuid)` : tx``}
           AND jsonb_array_length(h.supplier_holds)=1 AND h.supplier_holds->0->>'state' IN ('HELD','UNKNOWN')
+          AND parsed.attempt_id IS NOT NULL
+          AND parsed.held_atoms IS NOT NULL
           AND p.enabled AND (p.include_historical OR h.created_at>=p.eligible_since)
           AND COALESCE(h.reconciliation_started_at, h.expires_at) <= now() - p.age_seconds * interval '1 second'
           AND h.held_atoms > 0 AND h.held_atoms <= p.max_customer_atoms
-          AND (h.supplier_holds->0->>'held_atoms')::numeric <= LEAST(p.limit_atoms-p.used_atoms, b.limit_atoms-b.used_atoms)
+          AND parsed.held_atoms <= LEAST(p.limit_atoms-p.used_atoms, b.limit_atoms-b.used_atoms)
           AND NOT EXISTS (SELECT 1 FROM public.billing_reconciliation_receipts r WHERE r.request_id=h.request_id)
         ORDER BY h.created_at, h.request_id LIMIT 1 FOR NO KEY UPDATE OF h SKIP LOCKED
       `;
-      if (!hold) return null;
+      if (!hold) return { kind: "empty" as const };
+      const cursor: WaiverCursor = {
+        created_at: String(hold.created_at),
+        request_id: String(hold.request_id),
+      };
       const attempt = hold.attempt as SupplierHoldEntry;
       const [known] =
         await tx`SELECT 1 FROM public.billing_reconciliation_receipts WHERE request_id=${hold.request_id} LIMIT 1`;
-      if (known) return null;
-      const [budget] = await tx`SELECT (limit_atoms-used_atoms)::text AS available
-        FROM public.billing_reconciliation_budgets WHERE currency=${attempt.currency} FOR NO KEY UPDATE`;
-      if (!budget || BigInt(budget.available) < BigInt(attempt.held_atoms)) return null;
-      const [policy] = await tx`UPDATE public.billing_reconciliation_policies p
-        SET used_atoms=used_atoms+${attempt.held_atoms}::numeric
-        FROM public.billing_holds h WHERE h.request_id=${hold.request_id}
-          AND p.id=${hold.policy_id}::uuid
-          AND p.channel_id=${attempt.channel_id} AND p.supplier_currency=${attempt.currency}
-          AND (p.billing_account_id=h.billing_account_id OR (
-            p.billing_account_id IS NULL AND NOT EXISTS (
-              SELECT 1 FROM public.billing_reconciliation_policies exact
-              WHERE exact.billing_account_id=h.billing_account_id
-                AND exact.channel_id=p.channel_id
-                AND exact.supplier_currency=p.supplier_currency
-            )
-          ))
-          AND p.enabled AND (p.include_historical OR h.created_at>=p.eligible_since)
-          AND COALESCE(h.reconciliation_started_at, h.expires_at) <= now() - p.age_seconds * interval '1 second'
-          AND h.held_atoms <= p.max_customer_atoms AND p.limit_atoms-p.used_atoms >= ${attempt.held_atoms}::numeric
-        RETURNING p.id`;
-      if (!policy) return null;
-      await tx`UPDATE public.billing_reconciliation_budgets SET used_atoms=used_atoms+${attempt.held_atoms}::numeric
-        WHERE currency=${attempt.currency}`;
-      const release = await releaseHoldInTx(tx, hold.request_id, "CUSTOMER");
-      if (!release.released) throw Error("Reconciliation waiver release failed");
-      await tx`INSERT INTO public.billing_reconciliation_waivers
-        (request_id, attempt_id, policy_id, billing_account_id, channel_id, supplier_currency, supplier_risk_atoms, customer_released_atoms)
-        VALUES (${hold.request_id}, ${attempt.attempt_id}, ${hold.policy_id}, ${hold.billing_account_id}, ${attempt.channel_id}, ${attempt.currency},
-          ${attempt.held_atoms}::numeric, ${hold.held_atoms}::numeric)`;
-      return { requestId: String(hold.request_id), release };
+      if (known) return { kind: "skip" as const, cursor };
+      return tx
+        .savepoint(async (sp) => {
+          const [budget] = await sp`SELECT (limit_atoms-used_atoms)::text AS available
+            FROM public.billing_reconciliation_budgets WHERE currency=${attempt.currency} FOR NO KEY UPDATE`;
+          if (!budget || BigInt(budget.available) < BigInt(attempt.held_atoms))
+            return { kind: "skip" as const, cursor };
+          const [policy] = await sp`UPDATE public.billing_reconciliation_policies p
+            SET used_atoms=used_atoms+${attempt.held_atoms}::numeric
+            FROM public.billing_holds h WHERE h.request_id=${hold.request_id}
+              AND p.id=${hold.policy_id}::uuid
+              AND p.channel_id=${attempt.channel_id} AND p.supplier_currency=${attempt.currency}
+              AND (p.billing_account_id=h.billing_account_id OR (
+                p.billing_account_id IS NULL AND NOT EXISTS (
+                  SELECT 1 FROM public.billing_reconciliation_policies exact
+                  WHERE exact.billing_account_id=h.billing_account_id
+                    AND exact.channel_id=p.channel_id
+                    AND exact.supplier_currency=p.supplier_currency
+                )
+              ))
+              AND p.enabled AND (p.include_historical OR h.created_at>=p.eligible_since)
+              AND COALESCE(h.reconciliation_started_at, h.expires_at) <= now() - p.age_seconds * interval '1 second'
+              AND h.held_atoms <= p.max_customer_atoms AND p.limit_atoms-p.used_atoms >= ${attempt.held_atoms}::numeric
+            RETURNING p.id`;
+          if (!policy) return { kind: "skip" as const, cursor };
+          await sp`UPDATE public.billing_reconciliation_budgets SET used_atoms=used_atoms+${attempt.held_atoms}::numeric
+            WHERE currency=${attempt.currency}`;
+          const release = await releaseHoldInTx(sp, hold.request_id, "CUSTOMER");
+          if (!release.released) throw Error("Reconciliation waiver release failed");
+          await sp`INSERT INTO public.billing_reconciliation_waivers
+            (request_id, attempt_id, policy_id, billing_account_id, channel_id, supplier_currency, supplier_risk_atoms, customer_released_atoms)
+            VALUES (${hold.request_id}, ${attempt.attempt_id}, ${hold.policy_id}, ${hold.billing_account_id}, ${attempt.channel_id}, ${attempt.currency},
+              ${attempt.held_atoms}::numeric, ${hold.held_atoms}::numeric)`;
+          return { kind: "applied" as const, cursor, release };
+        })
+        .catch((error: unknown) => {
+          const sqlState = postgresState(error);
+          if (
+            error instanceof HoldFundingError ||
+            (sqlState !== undefined && RECEIPT_CONSTRAINT_SQLSTATES.has(sqlState))
+          ) {
+            return { kind: "skip" as const, cursor };
+          }
+          throw error;
+        });
     });
-    if (!outcome) return false;
-    notifyHoldRelease(notifyDetachedLocal, outcome.requestId, outcome.release);
-    return true;
+    if (outcome.kind === "empty") return outcome;
+    if (outcome.kind === "skip") return outcome;
+    notifyHoldRelease(notifyDetachedLocal, outcome.cursor.request_id, outcome.release);
+    return { kind: "applied", cursor: outcome.cursor };
   }
 
   return {
@@ -336,18 +442,24 @@ export function createEvidenceReconciliation(
             provider_request_id: string;
           }[]
         >`
-          SELECT h.request_id, (a->>'attempt_id')::uuid AS attempt_id, a->>'provider_request_id' AS provider_request_id
+          SELECT h.request_id, parsed.attempt_id, a->>'provider_request_id' AS provider_request_id
           FROM public.billing_holds h
           CROSS JOIN LATERAL jsonb_array_elements(h.supplier_holds) a
-          LEFT JOIN public.billing_reconciliation_polls p ON p.attempt_id=(a->>'attempt_id')::uuid
+          CROSS JOIN LATERAL (
+            SELECT CASE WHEN a->>'attempt_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+              THEN (a->>'attempt_id')::uuid END AS attempt_id
+          ) parsed
+          LEFT JOIN public.billing_reconciliation_polls p ON p.attempt_id=parsed.attempt_id
           WHERE (h.state='UNKNOWN' OR h.state IN ('SETTLED','RELEASED')
             AND h.supplier_holds @> '[{"state":"UNKNOWN"}]' AND a->>'state'='UNKNOWN')
+            AND parsed.attempt_id IS NOT NULL
             AND a->>'state' IN ('HELD','UNKNOWN') AND h.supplier_lease_id IS NULL
-            AND a->>'account_id'=${scope.account_id} AND a->>'channel_id'=${scope.channel_id}
+            AND lower(a->>'account_id')=${scope.account_id.toLowerCase()}
+            AND lower(a->>'channel_id')=${scope.channel_id.toLowerCase()}
             AND a->>'currency'=${scope.currency} AND a->>'provider_request_id' IS NOT NULL
             AND (p.next_at IS NULL OR p.next_at<=now())
             AND NOT EXISTS (SELECT 1 FROM public.billing_reconciliation_receipts r
-              WHERE r.attempt_id=(a->>'attempt_id')::uuid)
+              WHERE r.attempt_id=parsed.attempt_id)
           ORDER BY p.next_at NULLS FIRST, h.created_at, h.request_id
           LIMIT 1 FOR NO KEY UPDATE OF h SKIP LOCKED
         `;
@@ -374,9 +486,11 @@ export function createEvidenceReconciliation(
       };
       return withPgConcurrencyRetry(() =>
         db.begin(async (tx) => {
-          const [hold] = await tx`SELECT supplier_holds, state FROM public.billing_holds
+          const [hold] = await tx<Pick<UnknownHoldRow, "supplier_holds" | "state">[]>`
+          SELECT supplier_holds::text, state FROM public.billing_holds
           WHERE request_id=${input.request_id} FOR NO KEY UPDATE`;
-          const attempt = findSupplierAttempt(hold?.supplier_holds, input.attempt_id);
+          const attempts = hold ? decodeSupplierHolds(hold.supplier_holds) : undefined;
+          const attempt = findSupplierAttempt(attempts, input.attempt_id);
           if (!attempt || !identifiesAttempt(attempt, input))
             return { status: "identity_conflict" as const };
           if (!attempt.provider_request_id && !input.match_reason)
@@ -419,7 +533,26 @@ export function createEvidenceReconciliation(
       let receipts = 0;
       let waivers = 0;
       while (receipts < limit && (await processReceipt())) receipts++;
-      while (waivers < limit && (await applyWaiver())) waivers++;
+      const waiverScanCap = Math.max(limit * 4, 64);
+      let scanned = 0;
+      let after = waiverAfter;
+      let wrapped = false;
+      while (waivers < limit && scanned < waiverScanCap) {
+        const step = await applyWaiver(after);
+        if (step.kind === "empty") {
+          if (!after || wrapped) {
+            after = undefined;
+            break;
+          }
+          after = undefined;
+          wrapped = true;
+          continue;
+        }
+        scanned++;
+        after = step.cursor;
+        if (step.kind === "applied") waivers++;
+      }
+      waiverAfter = after;
       return { receipts, waivers };
     },
 

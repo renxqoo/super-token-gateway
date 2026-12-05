@@ -24,6 +24,18 @@ Gateway 迁移 `2026120503` 将有来源凭证的负向账单调账归入有符�
 
 Gateway 迁移 `2026120504` 替换租约预扣函数，统一零欠款准入，并保留存量预扣和租约数据。生产环境按 [发布步骤](docs/decisions/0005-credit-boundaries-and-capacity.md#原子边界和迁移) 同步更新 Gateway 和数据库角色。
 
+Gateway 迁移 `2026120505` 为租约结算增加持久化资金校验，沿用已有结算函数签名和存量账务记录。迁移后应用账本角色脚本并启动匹配版本。 [租约结算迁移](packages/ledger/src/migrations/0032_leased_settlement_funding.sql)
+
+Gateway 迁移 `2026120601` 为共享供应商分片增加按键汇总的租约资金校验，沿用已有索引、角色权限和账务记录。迁移后启动匹配版本。 [共享分片迁移](packages/ledger/src/migrations/0033_shared_supplier_lease_reserves.sql)
+
+Gateway 迁移 `2026120602` 为未绑定租约的未决供应商预扣建立部分 GIN 索引，将其纳入共享分片的结算校验。按停写流程构建索引并启动匹配版本，窗口按预扣表规模评估。建索引使用 15 分钟的迁移事务局部语句时限。 [直接预扣迁移](packages/ledger/src/migrations/0034_shared_supplier_direct_reserves.sql)
+
+Gateway 迁移 `2026120603` 统一租约结算的供应商分片值比较。精确整数 JSON 数字及规范整数字符串沿用原租约资金路径。迁移替换现有函数定义，沿用现有角色权限和账务记录。 [分片精度迁移](packages/ledger/src/migrations/0035_exact_leased_supplier_cell.sql)
+
+Gateway 迁移 `2026120604` 为关联供应商租约的开放预扣增加部分索引。同额重绑按租约读取全部相关预扣，到期关闭也使用该索引。迁移同步要求租约结算校验供应商尝试的状态。按停写流程建索引，迁移事务使用 15 分钟的语句时限。 [租约索引与结算校验](packages/ledger/src/migrations/0036_open_supplier_lease_claims.sql)
+
+Gateway 迁移 `2026120605` 为关联钱包租约与未绑定租约的开放预扣分别增加部分索引 `billing_holds_open_wallet_lease_idx` 与 `billing_holds_open_direct_wallet_idx`，重建 `funded_leased_settlements` 以校验双侧共享租约全部开放预扣的归属、零授信、有效供应商尝试、合计额度及同钱包/同批次全量共享预占，并将 `commit_leased_batch` 的双侧租约锁提升为 `FOR UPDATE` 以与并发租约准入串行化。按停写流程建索引并启动匹配版本，迁移事务使用 15 分钟的语句时限，沿用现有角色权限和账务记录。 [共享租约全量校验](packages/ledger/src/migrations/0037_shared_lease_budget_funding.sql)
+
 Console 迁移 `2026120504` 为账户授信保存待确认的 Gateway 写入，并将已迁移的旧企业加入授信清零队列。同步器以账户锁串行确认写入和最新同币种默认配置。 [Console 授信迁移](apps/console-api/src/db/migrations/0018_credit_policy_write_receipts.sql)
 
 生产由迁移身份持有应用对象。在相应数据库应用 [账本角色脚本](infra/postgres/roles.sql)，再将 `stg_data`、`stg_control`、`stg_worker`、`stg_audit` 分别授予对应服务登录。Gateway 分开配置数据与管理登录，Worker 使用独立登录，归档使用审计登录。Console 单独执行 `bun run console:migrate`，应用其 [角色脚本](infra/postgres/console-roles.sql)。

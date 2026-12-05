@@ -412,13 +412,23 @@ test.each(["chat", "responses"] as const)(
   },
 );
 
-test("symptom: Chat assistant refusal text is omitted from input character metering", () => {
-  expect(
-    requestCharacters("chat", {
-      messages: [{ role: "assistant", content: "Hi", refusal: "No🙂" }],
-    }),
-  ).toBe(5);
-});
+test.each([
+  { refusal: "", count: 0 },
+  { refusal: "No🙂", count: 3 },
+  { refusal: "e\u0301", count: 2 },
+  { refusal: "无法提供", count: 4 },
+  { refusal: "👩\u200d🔬", count: 3 },
+])(
+  "symptom: Chat assistant refusal $refusal is omitted from input character metering",
+  ({ refusal, count }) => {
+    const history = [
+      { role: "user", content: "Why?" },
+      { role: "assistant", content: "Hi", refusal },
+      { role: "assistant", content: null, refusal },
+    ];
+    expect(requestCharacters("chat", { messages: history })).toBe(6 + 2 * count);
+  },
+);
 
 test("symptom: Responses history with text and refusals produces an invalid mixed Chat content array", async () => {
   const result = await invokeInference(JSON.stringify(chatResponse()), {

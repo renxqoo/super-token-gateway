@@ -119,6 +119,9 @@ GRANT EXECUTE ON FUNCTION public.commit_leased_batch(
   TEXT[], TEXT[], NUMERIC[], NUMERIC[], TEXT[], TEXT[], TEXT[],
   TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ
 ) TO stg_data;
+GRANT EXECUTE ON FUNCTION public.funded_leased_settlements(
+  UUID[], UUID[], UUID[], UUID[], UUID[], NUMERIC[], NUMERIC[], TIMESTAMPTZ
+) TO stg_data;
 GRANT EXECUTE ON FUNCTION public.acquire_leased_holds(
   TEXT, UUID[], UUID[],
   UUID[], UUID[], UUID[], UUID[], UUID[], NUMERIC[], NUMERIC[],

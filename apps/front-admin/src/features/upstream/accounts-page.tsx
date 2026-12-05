@@ -17,6 +17,7 @@ import {
   UpstreamBalanceSheet,
   UpstreamRechargeDialog,
 } from './account-dialogs'
+import { UpstreamBalancesCell } from './upstream-balances-cell'
 
 const dialogs = {
   edit: UpstreamAccountDialog,
@@ -34,6 +35,16 @@ export function UpstreamAccountsPage() {
 
   const columns: ColumnDef<UpstreamAccount>[] = [
     { accessorKey: 'name', header: '账户名称' },
+    {
+      id: 'balances',
+      header: '余额 / 已用',
+      cell: ({ row }) => (
+        <UpstreamBalancesCell
+          balances={row.original.balances}
+          onSelect={() => setActive({ name: 'balance', account: row.original })}
+        />
+      ),
+    },
     {
       accessorKey: 'state',
       header: 'Console 状态',

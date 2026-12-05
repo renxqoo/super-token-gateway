@@ -31,7 +31,12 @@ import type {
 } from "@gateway/ledger";
 import type { Usage } from "@gateway/kernel";
 import { z } from "zod";
-import { usageSchema, assertKnownQueryParameters } from "@gateway/contracts";
+import {
+  usageSchema,
+  assertKnownQueryParameters,
+  SUPPLIER_BALANCE_QUERY_PATH,
+  supplierBalanceAccountIdsSchema,
+} from "@gateway/contracts";
 import type { InternalApiDeps, InternalJsonRoute, InternalRoute } from "./internal-route-types.ts";
 
 export function registerInternalFinanceRoutes({
@@ -216,6 +221,16 @@ export function registerInternalFinanceRoutes({
     const currency = parseBody(currencySchema, c.req.query("currency") ?? "USD");
     const bal = await deps.ledger.getSupplierBalance(accountId, currency);
     return c.json(bal);
+  });
+
+  route("GET", SUPPLIER_BALANCE_QUERY_PATH, "auditor", async (c) => {
+    assertKnownQueryParameters(c.req.query(), ["account_ids"]);
+    const [raw, repeated] = c.req.queries("account_ids") ?? [];
+    const accountIds = parseBody(
+      supplierBalanceAccountIdsSchema,
+      raw && repeated === undefined ? raw.split(",") : [],
+    );
+    return c.json({ items: await deps.ledger.listSupplierBalances(accountIds) });
   });
 
   jsonRoute(

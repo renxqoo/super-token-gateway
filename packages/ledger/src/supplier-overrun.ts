@@ -1,11 +1,11 @@
 import type { SQL } from "bun";
 import { DomainError } from "@gateway/kernel";
 import { parseAtoms } from "./funds.ts";
+import { decodeSupplierHolds, type StoredSupplierHoldEntry } from "./supplier-reservations.ts";
 import type {
   AdjustSupplierBalanceInput,
   ResolveSupplierAttemptInput,
   ResolveSupplierAttemptResult,
-  SupplierHoldEntry,
 } from "./types.ts";
 
 export type SupplierAttemptAction =
@@ -17,12 +17,15 @@ const adjustmentPrefix = "supplier-overrun:";
 const adjustmentRefPattern =
   /^([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}):([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})(?::[1-9][0-9]*)?$/;
 
-export function findSupplierAttempt(
-  attempts: readonly SupplierHoldEntry[] | undefined,
+export function findSupplierAttempt<T extends { attempt_id: string }>(
+  attempts: readonly (T | null | undefined)[] | undefined,
   id: string,
 ) {
   const canonicalId = id.toLowerCase();
-  return attempts?.find((attempt) => attempt.attempt_id.toLowerCase() === canonicalId);
+  return attempts?.find(
+    (attempt): attempt is T =>
+      typeof attempt?.attempt_id === "string" && attempt.attempt_id.toLowerCase() === canonicalId,
+  );
 }
 
 function supplierOverrunReference(requestId: string, attemptId: string) {
@@ -30,11 +33,11 @@ function supplierOverrunReference(requestId: string, attemptId: string) {
 }
 
 async function lockSupplierHolds(tx: SQL, requestId: string) {
-  const [hold] = await tx<{ supplier_holds: SupplierHoldEntry[] }[]>`
-    SELECT supplier_holds FROM public.billing_holds
+  const [hold] = await tx<{ supplier_holds: string }[]>`
+    SELECT supplier_holds::text FROM public.billing_holds
     WHERE request_id = ${requestId}::uuid FOR NO KEY UPDATE
   `;
-  return hold?.supplier_holds;
+  return hold ? decodeSupplierHolds(hold.supplier_holds) : undefined;
 }
 
 export async function lockSupplierOverrunAdjustment(tx: SQL, input: AdjustSupplierBalanceInput) {
@@ -51,6 +54,7 @@ export async function lockSupplierOverrunAdjustment(tx: SQL, input: AdjustSuppli
   if (
     !attempt?.overrun ||
     attempt.state !== "SETTLED" ||
+    typeof attempt.account_id !== "string" ||
     attempt.account_id.toLowerCase() !== input.account_id.toLowerCase() ||
     attempt.currency !== input.currency
   ) {
@@ -107,7 +111,10 @@ export function reviewedSupplierCost(
   )`;
 }
 
-export function settleSupplierAttempt(attempt: SupplierHoldEntry, cost: bigint): SupplierHoldEntry {
+export function settleSupplierAttempt(
+  attempt: StoredSupplierHoldEntry,
+  cost: bigint,
+): StoredSupplierHoldEntry {
   const excess = cost - BigInt(attempt.held_atoms);
   return {
     ...attempt,
@@ -149,8 +156,10 @@ export async function confirmSupplierOverrun(
   const delta = BigInt(overrun.supplier_cost_atoms) - cost;
   const reference = supplierOverrunReference(input.request_id, attempt.attempt_id);
   if (
+    typeof attempt.account_id !== "string" ||
+    typeof attempt.currency !== "string" ||
     (await supplierOverrunAdjustmentTotal(tx, attempt.account_id, attempt.currency, reference)) !==
-    delta
+      delta
   ) {
     return { ok: false, code: "supplier_attempt_conflict" };
   }

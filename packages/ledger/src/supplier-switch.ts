@@ -6,7 +6,22 @@ import type {
 } from "./types.ts";
 import { lockExactCells, type CellTarget } from "./supplier-cell-locks.ts";
 import type { HoldTransitionLeaseHooks } from "./hold-transitions.ts";
-import { detachHoldFromLeaseTx } from "./leases.ts";
+import {
+  detachHoldFromLeaseTx,
+  LeaseFundingMismatch,
+  readWalletReserves,
+  walletBacksSharedReservation,
+} from "./leases.ts";
+import {
+  allSupplierAttemptsKnown,
+  backedSupplierCells,
+  decodeSupplierHolds,
+  readBackedSupplierLeaseIds,
+  readSupplierAttemptFunding,
+  readSupplierReserves,
+  type StoredSupplierHoldEntry,
+  type SupplierLeaseReservation,
+} from "./supplier-reservations.ts";
 import {
   type KeySpendRow,
   keySpendColumns,
@@ -31,16 +46,24 @@ import {
   flushDirtyCells,
   walletColumns,
   lockLots,
+  readWalletLotReservations,
 } from "./funds.ts";
 import type { SQL } from "bun";
 import { readEnterpriseFunding } from "./enterprise-allocations.ts";
 import { allocateOrClampSwitchCustomerHold } from "./hold-clamping.ts";
 
 export function activeSupplierAttemptIndex(
-  holds: readonly SupplierHoldEntry[],
+  holds: readonly StoredSupplierHoldEntry[],
   { failed_attempt_id, next_attempt_id }: SwitchSupplierInput,
 ): number {
-  if (holds.some((hold) => hold.attempt_id === next_attempt_id)) return -1;
+  if (
+    !allSupplierAttemptsKnown(holds) ||
+    holds.some(
+      (hold) => typeof hold?.attempt_id !== "string" || hold.attempt_id === next_attempt_id,
+    )
+  ) {
+    return -1;
+  }
   return holds.findIndex((hold) => hold.attempt_id === failed_attempt_id && hold.state === "HELD");
 }
 
@@ -50,6 +73,99 @@ export function inactiveSupplierAttempt(): Extract<SwitchSupplierResult, { ok: f
     code: "hold_not_active",
     message: "Supplier attempt is no longer active or the next attempt ID already exists",
   };
+}
+
+export function inactiveSwitchFunding(): Extract<SwitchSupplierResult, { ok: false }> {
+  return {
+    ok: false,
+    code: "hold_not_active",
+    message: "Billing hold funding does not match its reservations",
+  };
+}
+
+export type SupplierRebindFunding = {
+  requestId: string;
+  supplierLeaseId: string | null;
+  source: CellTarget;
+};
+
+export async function checkSupplierRebindFunding(
+  tx: SQL,
+  candidates: readonly SupplierRebindFunding[],
+): Promise<Map<string, Extract<SwitchSupplierResult, { ok: false }>>> {
+  const rejected = new Map<string, Extract<SwitchSupplierResult, { ok: false }>>();
+  if (candidates.length === 0) return rejected;
+
+  const leaseIds = [
+    ...new Set(
+      candidates.flatMap(({ supplierLeaseId }) => (supplierLeaseId ? [supplierLeaseId] : [])),
+    ),
+  ];
+  const accountIds = [...new Set(candidates.map(({ source }) => source.account_id))];
+  const [snapshot] = await tx<
+    {
+      leases: (CellTarget & {
+        id: string;
+        state: string;
+        remaining_atoms: string;
+        spent_atoms: string;
+      })[];
+      accounts: { id: string; state: string }[];
+    }[]
+  >`
+    WITH locked_leases AS MATERIALIZED (
+      SELECT id, state, account_id, currency, cell, remaining_atoms::text, spent_atoms::text
+      FROM public.supplier_leases WHERE id = ANY(${leaseIds}::uuid[])
+      ORDER BY id FOR UPDATE
+    ), locked_accounts AS MATERIALIZED (
+      SELECT id, state FROM public.upstream_accounts
+      WHERE (SELECT count(*) FROM locked_leases) >= 0 AND id = ANY(${accountIds}::uuid[])
+      ORDER BY id FOR SHARE
+    )
+    SELECT COALESCE((SELECT jsonb_agg(locked_leases) FROM locked_leases), '[]'::jsonb) AS leases,
+      COALESCE((SELECT jsonb_agg(locked_accounts) FROM locked_accounts), '[]'::jsonb) AS accounts
+  `;
+  const activeAccounts = new Set(
+    snapshot!.accounts.filter(({ state }) => state === "ACTIVE").map(({ id }) => id),
+  );
+  const leaseById = new Map<string, SupplierLeaseReservation>(
+    snapshot!.leases.map((lease) => [
+      lease.id,
+      {
+        account_id: lease.account_id,
+        currency: lease.currency,
+        cell: lease.cell,
+        state: lease.state,
+        remaining: BigInt(lease.remaining_atoms),
+        spent: BigInt(lease.spent_atoms),
+      },
+    ]),
+  );
+  const backedLeases = await readBackedSupplierLeaseIds(tx, leaseById);
+  const eligible: SupplierRebindFunding[] = [];
+  for (const candidate of candidates) {
+    const { requestId, supplierLeaseId, source } = candidate;
+    if (!activeAccounts.has(source.account_id)) {
+      rejected.set(requestId, {
+        ok: false,
+        code: "supplier_unavailable",
+        message: "Fallback supplier account is not active",
+      });
+    } else if (supplierLeaseId && !backedLeases.has(supplierLeaseId)) {
+      rejected.set(requestId, inactiveSwitchFunding());
+    } else {
+      eligible.push(candidate);
+    }
+  }
+  const scopes = eligible.map(({ source }) => source);
+  const cells = await lockExactCells(tx, scopes);
+  const backed = backedSupplierCells(cells, await readSupplierReserves(tx, scopes));
+  for (const { requestId, source } of eligible) {
+    if (!backed.has(cellKey(source.account_id, source.currency, source.cell))) {
+      rejected.set(requestId, inactiveSwitchFunding());
+    }
+  }
+  return rejected;
 }
 
 export function nextSupplierHold(
@@ -124,18 +240,18 @@ export function createSupplierSwitch({
       reclaimedWalletLease: boolean,
     ): Promise<SwitchSupplierResult> => {
       let reboundAttempt = false;
-      let detached: {
+      let keptWalletLease = false;
+      const detached: {
         wlId: string | null;
         heldCust: bigint;
         slId: string | null;
         supAtoms: bigint;
-        keptWalletLease: boolean;
-      } | null = null;
+      } = { wlId: null, heldCust: 0n, slId: null, supAtoms: 0n };
       const result = await db
         .begin(async (tx): Promise<SwitchSupplierResult> => {
           const holdRows = await tx`
             SELECT request_id, billing_account_id, wallet_id, api_key_id, enterprise_member_id, key_reserved_atoms::text, operation, model, held_atoms::text, credit_atoms::text,
-              lot_allocations, supplier_holds, wallet_lease_id, supplier_lease_id, state
+              lot_allocations, supplier_holds::text, wallet_lease_id, supplier_lease_id, state
             FROM public.billing_holds WHERE request_id = ${input.request_id} FOR NO KEY UPDATE
           `;
           if (!holdRows.length || holdRows[0]!.state !== "HELD") {
@@ -151,7 +267,7 @@ export function createSupplierSwitch({
           const holdApiKeyId = hold.api_key_id ? String(hold.api_key_id) : null;
           let keyReservedAtoms = BigInt(String(hold.key_reserved_atoms ?? "0"));
           let lotAllocs = [...((hold.lot_allocations ?? []) as HoldLotAllocation[])];
-          const supplierHolds = [...((hold.supplier_holds ?? []) as SupplierHoldEntry[])];
+          const supplierHolds = decodeSupplierHolds(hold.supplier_holds);
           const previousModel = String(hold.model);
           const model = input.next_model ?? previousModel;
           const switchingModel = model !== previousModel;
@@ -163,7 +279,7 @@ export function createSupplierSwitch({
           if (
             switchingModel &&
             (input.failed_outcome === "UNKNOWN" ||
-              supplierHolds.some(({ state }) => state === "UNKNOWN"))
+              supplierHolds.some((hold) => hold?.state === "UNKNOWN"))
           ) {
             throw new SupplierSwitchRejected({
               ok: false,
@@ -173,27 +289,27 @@ export function createSupplierSwitch({
           }
           const failedIdx = activeSupplierAttemptIndex(supplierHolds, input);
           if (failedIdx < 0) throw new SupplierSwitchRejected(inactiveSupplierAttempt());
+          const previousFunding = readSupplierAttemptFunding(supplierHolds[failedIdx]);
+          if (!previousFunding) throw new SupplierSwitchRejected(inactiveSwitchFunding());
 
           if (!reallocateCustomer && input.failed_outcome === "FAILED") {
             const oldSh = supplierHolds[failedIdx]!;
             if (
-              oldSh.account_id === input.next_account_id &&
-              oldSh.currency === input.next_currency &&
-              BigInt(oldSh.held_atoms) === nextSup
+              previousFunding.account_id === input.next_account_id &&
+              previousFunding.currency === input.next_currency &&
+              previousFunding.atoms === nextSup
             ) {
-              const acctRows = await tx`
-                SELECT id, state FROM public.upstream_accounts
-                WHERE id = ${input.next_account_id} FOR SHARE
-              `;
-              if (!acctRows.length || acctRows[0]!.state !== "ACTIVE") {
-                throw new SupplierSwitchRejected({
-                  ok: false,
-                  code: "supplier_unavailable",
-                  message: "Fallback supplier account is not active",
-                });
-              }
+              const rejected = await checkSupplierRebindFunding(tx, [
+                {
+                  requestId: input.request_id,
+                  supplierLeaseId: hold.supplier_lease_id,
+                  source: previousFunding,
+                },
+              ]);
+              const failure = rejected.get(input.request_id);
+              if (failure) throw new SupplierSwitchRejected(failure);
               supplierHolds[failedIdx] = { ...oldSh, state: "RELEASED" };
-              supplierHolds.push(nextSupplierHold(input, nextSup, oldSh.cell));
+              supplierHolds.push(nextSupplierHold(input, nextSup, previousFunding.cell));
               await tx`
                 UPDATE public.billing_holds
                 SET supplier_holds = ${supplierHolds}::jsonb,
@@ -204,77 +320,136 @@ export function createSupplierSwitch({
                 WHERE request_id = ${input.request_id}
               `;
               reboundAttempt = true;
-              return { ok: true, next_cell: oldSh.cell, held_atoms: heldAtoms.toString() };
+              return {
+                ok: true,
+                next_cell: previousFunding.cell,
+                held_atoms: heldAtoms.toString(),
+              };
             }
           }
 
           const hasWalletLease = hold.wallet_lease_id !== null;
           const hasSupplierLease = hold.supplier_lease_id !== null;
           const detachWallet = reallocateCustomer && hasWalletLease;
-          if (detachWallet || hasSupplierLease) {
-            const det = await detachHoldFromLeaseTx(
-              tx,
+          keptWalletLease = hasWalletLease && !detachWallet;
+          let lockedKeySpend: KeySpendRow | null = null;
+          if (reallocateCustomer && holdApiKeyId) {
+            const kRows = await tx`
+                SELECT ${keySpendColumns(tx)}
+                FROM public.api_keys
+                WHERE id = ${holdApiKeyId} AND (spend_limit_atoms IS NOT NULL OR reserved_atoms > 0)
+                FOR NO KEY UPDATE
+              `;
+            if (kRows.length > 0) lockedKeySpend = toKeySpendRow(kRows[0]!);
+          }
+          const leaseLotIds = new Set<string>();
+          if (detachWallet) {
+            const [wl] = await tx<
               {
-                request_id: String(hold.request_id),
-                held_atoms: heldAtoms,
-                wallet_lease_id: hold.wallet_lease_id ? String(hold.wallet_lease_id) : null,
-                supplier_lease_id: hold.supplier_lease_id ? String(hold.supplier_lease_id) : null,
-                lot_allocations: lotAllocs,
-                supplier_holds: supplierHolds,
-              },
-              { detachWallet, detachSupplier: hasSupplierLease },
-            );
-            lotAllocs = det.lot_allocations;
-            detached = {
-              wlId: det.detachedWalletLeaseId,
-              heldCust: heldAtoms,
-              slId: det.detachedSupplierLeaseId,
-              supAtoms: det.detachedSupplierAtoms,
-              keptWalletLease: hasWalletLease && !detachWallet,
-            };
+                lot_allocations: HoldLotAllocation[] | null;
+                remaining_atoms: string;
+                spent_lot_id: string | null;
+              }[]
+            >`
+              SELECT lot_allocations, remaining_atoms::text, spent_lot_id::text
+              FROM public.wallet_leases WHERE id = ${hold.wallet_lease_id} FOR UPDATE
+            `;
+            if (wl) {
+              const leaseReservations = readWalletLotReservations(
+                wl.lot_allocations ?? [],
+                BigInt(wl.remaining_atoms),
+              );
+              if (leaseReservations) {
+                for (const id of leaseReservations.keys()) leaseLotIds.add(id);
+              }
+              if (wl.spent_lot_id) leaseLotIds.add(wl.spent_lot_id);
+            }
+          }
+          if (hasSupplierLease) {
+            await tx`SELECT id FROM public.supplier_leases WHERE id = ${hold.supplier_lease_id} FOR UPDATE`;
           }
 
           if (reallocateCustomer) {
-            let lockedKeySpend: KeySpendRow | null = null;
-            if (holdApiKeyId) {
-              const kRows = await tx`
-                  SELECT ${keySpendColumns(tx)}
-                  FROM public.api_keys
-                  WHERE id = ${holdApiKeyId} AND (spend_limit_atoms IS NOT NULL OR reserved_atoms > 0)
-                  FOR NO KEY UPDATE
-                `;
-              if (kRows.length > 0) lockedKeySpend = toKeySpendRow(kRows[0]!);
-            }
+            const existingFunded = heldAtoms - creditAtoms;
+            const directReservations = detachWallet
+              ? null
+              : readWalletLotReservations(lotAllocs, existingFunded);
+            if (!detachWallet && !directReservations)
+              throw new SupplierSwitchRejected(inactiveSwitchFunding());
 
             const walletId = String(hold.wallet_id);
             const wRows = await tx`
                 SELECT ${walletColumns(tx)}
                 FROM public.wallets WHERE id = ${walletId} FOR NO KEY UPDATE
               `;
+            if (!wRows.length) throw new SupplierSwitchRejected(inactiveSwitchFunding());
             const wallet = toWalletRow(wRows[0]!);
             const journals: JournalLine[] = [];
 
             const operation = String(hold.operation);
             const memberId = hold.enterprise_member_id ? String(hold.enterprise_member_id) : null;
+            const neededLotIds = [
+              ...new Set([
+                ...(directReservations ? directReservations.keys() : []),
+                ...leaseLotIds,
+              ]),
+            ];
             const allLots = await lockLots(
               tx,
-              switchingModel
-                ? tx`wallet_id = ${walletId} AND (available_atoms > 0 OR id = ANY(${lotAllocs.map((entry) => entry.lot_id)}::uuid[]))`
-                : tx`wallet_id = ${walletId} AND available_atoms > 0`,
+              tx`wallet_id = ${walletId} AND (available_atoms > 0 ${
+                neededLotIds.length > 0 ? tx`OR id = ANY(${neededLotIds}::uuid[])` : tx``
+              })`,
             );
+            const lotsById = new Map(allLots.map((lot) => [lot.id, lot]));
+            const sharedReserves = (await readWalletReserves(tx, [walletId])).get(walletId);
+            if (detachWallet) {
+              const det = await detachHoldFromLeaseTx(
+                tx,
+                {
+                  request_id: String(hold.request_id),
+                  wallet_id: walletId,
+                  held_atoms: heldAtoms,
+                  credit_atoms: creditAtoms,
+                  state: String(hold.state),
+                  wallet_lease_id: String(hold.wallet_lease_id),
+                  supplier_lease_id: null,
+                  lot_allocations: lotAllocs,
+                  supplier_holds: supplierHolds,
+                },
+                {
+                  detachWallet: true,
+                  detachSupplier: false,
+                  walletFunding: { wallet, lotsById, sharedReserves: sharedReserves ?? null },
+                },
+              );
+              lotAllocs = det.lot_allocations;
+              detached.wlId = det.detachedWalletLeaseId;
+              detached.heldCust = heldAtoms;
+            }
+            const reservations =
+              directReservations ?? readWalletLotReservations(lotAllocs, existingFunded);
+            if (
+              !reservations ||
+              !walletBacksSharedReservation(
+                wallet,
+                existingFunded,
+                creditAtoms,
+                reservations,
+                lotsById,
+                sharedReserves,
+              )
+            ) {
+              throw new SupplierSwitchRejected(inactiveSwitchFunding());
+            }
             if (switchingModel) {
-              const lotsById = new Map(allLots.map((lot) => [lot.id, lot]));
-              for (const allocation of lotAllocs) {
-                const lot = lotsById.get(allocation.lot_id);
-                if (!lot) throw new Error("Reserved lot not found during model switch");
-                const atoms = BigInt(allocation.amount_atoms);
+              for (const [lotId, atoms] of reservations) {
+                const lot = lotsById.get(lotId)!;
                 lot.available_atoms += atoms;
                 lot.reserved_atoms -= atoms;
                 lot.dirty = true;
               }
-              const funded = heldAtoms - creditAtoms;
-              wallet.available_atoms += funded;
-              wallet.reserved_atoms -= funded;
+              wallet.available_atoms += existingFunded;
+              wallet.reserved_atoms -= existingFunded;
               wallet.credit_reserved_atoms -= creditAtoms;
               lotAllocs = [];
               creditAtoms = 0n;
@@ -353,15 +528,7 @@ export function createSupplierSwitch({
             });
           }
 
-          const oldRelease = input.failed_outcome === "FAILED" ? supplierHolds[failedIdx]! : null;
-          const cellTargets: CellTarget[] = [];
-          if (oldRelease) {
-            cellTargets.push({
-              account_id: oldRelease.account_id,
-              currency: oldRelease.currency,
-              cell: oldRelease.cell,
-            });
-          }
+          const cellTargets: CellTarget[] = [previousFunding];
           if (lockAllNextCells) {
             for (let c = 0; c < CELL_COUNT; c++) {
               cellTargets.push({
@@ -381,16 +548,45 @@ export function createSupplierSwitch({
           const cells = await lockExactCells(tx, cellTargets);
           const cellsByKey = new Map<string, SupplierCellRow>();
           for (const c of cells) cellsByKey.set(cellKey(c.account_id, c.currency, c.cell), c);
+          const previousKey = cellKey(
+            previousFunding.account_id,
+            previousFunding.currency,
+            previousFunding.cell,
+          );
+          const oldCell = cellsByKey.get(previousKey);
+          const backedCells = backedSupplierCells(
+            cells,
+            await readSupplierReserves(tx, [previousFunding]),
+          );
+          if (!oldCell || !backedCells.has(previousKey)) {
+            throw new SupplierSwitchRejected(inactiveSwitchFunding());
+          }
+          if (hasSupplierLease) {
+            const det = await detachHoldFromLeaseTx(
+              tx,
+              {
+                request_id: String(hold.request_id),
+                wallet_id: String(hold.wallet_id),
+                held_atoms: heldAtoms,
+                credit_atoms: creditAtoms,
+                state: String(hold.state),
+                wallet_lease_id: null,
+                supplier_lease_id: String(hold.supplier_lease_id),
+                lot_allocations: lotAllocs,
+                supplier_holds: supplierHolds,
+              },
+              { detachWallet: false, detachSupplier: true, backedSupplierCells: backedCells },
+            );
+            detached.slId = det.detachedSupplierLeaseId;
+            detached.supAtoms = det.detachedSupplierAtoms;
+          }
 
           const entry = supplierHolds[failedIdx]!;
           const sh = switchingModel && !entry.model ? { ...entry, model: previousModel } : entry;
           if (input.failed_outcome === "FAILED") {
-            const oldCell = cellsByKey.get(cellKey(sh.account_id, sh.currency, sh.cell));
-            if (oldCell) {
-              oldCell.reserved_atoms -= BigInt(sh.held_atoms);
-              oldCell.revision += 1n;
-              oldCell.dirty = true;
-            }
+            oldCell.reserved_atoms -= previousFunding.atoms;
+            oldCell.revision += 1n;
+            oldCell.dirty = true;
             supplierHolds[failedIdx] = { ...sh, state: "RELEASED" };
           } else {
             supplierHolds[failedIdx] = {
@@ -485,26 +681,17 @@ export function createSupplierSwitch({
         })
         .catch((error: unknown) => {
           if (error instanceof SupplierSwitchRejected) return error.result;
+          if (error instanceof LeaseFundingMismatch) return inactiveSwitchFunding();
           throw error;
         });
       if (result.ok) {
         if (reboundAttempt) {
           leases.rebindHoldAttempt(input.request_id, input.next_attempt_id, input.next_channel_id);
-        } else if (detached) {
-          const d = detached as {
-            wlId: string | null;
-            heldCust: bigint;
-            slId: string | null;
-            supAtoms: bigint;
-            keptWalletLease: boolean;
-          };
-          if (d.keptWalletLease) {
-            leases.notifySupplierDetachedLocal(input.request_id, d.slId, d.supAtoms);
-          } else {
-            leases.notifyDetachedLocal(input.request_id, d.wlId, d.heldCust, d.slId, d.supAtoms);
-          }
+        } else if (keptWalletLease) {
+          leases.notifySupplierDetachedLocal(input.request_id, detached.slId, detached.supAtoms);
         } else {
-          leases.notifyDetachedLocal(input.request_id, null, 0n, null, 0n);
+          const { wlId, heldCust, slId, supAtoms } = detached;
+          leases.notifyDetachedLocal(input.request_id, wlId, heldCust, slId, supAtoms);
         }
       }
       return result;

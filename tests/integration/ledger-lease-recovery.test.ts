@@ -163,6 +163,11 @@ test("same-account confirmed-FAILED switchSupplierAttempt preserves active lease
     >`SELECT wallet_lease_id, supplier_lease_id FROM public.billing_holds WHERE request_id = ${reqCross}`;
     expect(crossHold?.wallet_lease_id).toBe(beforeByReq.get(reqCross)!.wallet_lease_id);
     expect(crossHold?.supplier_lease_id).toBeNull();
+    expect(await f.ledger.auditConservation()).toMatchObject({
+      ok: true,
+      reservation_mismatches: 0,
+      open_holds: 3,
+    });
 
     const commitFast = await f.ledger.commitTerminal({
       request_id: reqCommit,

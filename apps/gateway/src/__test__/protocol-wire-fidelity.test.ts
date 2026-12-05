@@ -410,22 +410,41 @@ test.each(["chat", "responses"] as const)(
   },
 );
 
-test("symptom: transformed Responses JSON retains citation offsets from the original text", async () => {
-  const result = await invokeInference(
-    JSON.stringify(chatReply({ content: citedText, annotations: [chatCitation] })),
-    {
+test.each([
+  { source: "chat", replacement: citedText },
+  { source: "chat", replacement: "Reviewed" },
+  { source: "chat", replacement: "Notice" },
+  { source: "chat", replacement: "🔎" },
+  { source: "responses", replacement: citedText },
+  { source: "responses", replacement: "Reviewed" },
+  { source: "responses", replacement: "Notice" },
+  { source: "responses", replacement: "🔎" },
+] as const)(
+  "symptom: transformed Responses JSON from $source retains original citation offsets after a rewrite to $replacement",
+  async ({ source, replacement }) => {
+    const fromChat = source === "chat";
+    const reference = { ...citation, title: "Policy reference" };
+    const { type, ...url_citation } = reference;
+    const upstream = fromChat
+      ? chatReply({ content: citedText, annotations: [{ type, url_citation }] })
+      : responsesReply([{ type: "output_text", text: citedText, annotations: [reference] }]);
+    const result = await invokeInference(JSON.stringify(upstream), {
       operation: "responses",
       fields: { input: prompt.content },
-      upstreamConfig: chatUpstream,
+      upstreamConfig: fromChat ? chatUpstream : responsesUpstream,
       outputPolicy: "on_response",
-      transformStreamContent: () => "Reviewed",
-    },
-  );
-  expect(result.finalized).toEqual(["SETTLED"]);
-  expect(JSON.parse(result.wire).output[0].content).toEqual([
-    { type: "output_text", text: "Reviewed", annotations: [] },
-  ]);
-});
+      transformStreamContent: (text) => (text === citedText ? replacement : text),
+    });
+    expect(result.finalized).toEqual(["SETTLED"]);
+    expect(JSON.parse(result.wire).output[0].content).toEqual([
+      {
+        type: "output_text",
+        text: replacement,
+        annotations: replacement === citedText ? [reference] : [],
+      },
+    ]);
+  },
+);
 
 test.each([false, true])(
   "symptom: the requested Chat SSE tail reports zero for estimated output tokens (buffered=%s)",

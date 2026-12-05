@@ -1,11 +1,30 @@
 import {
   activeSupplierAttemptIndex,
+  checkSupplierRebindFunding,
   inactiveSupplierAttempt,
+  inactiveSwitchFunding,
   nextSupplierHold,
+  type SupplierRebindFunding,
 } from "./supplier-switch.ts";
-import type { SwitchSupplierInput, SwitchSupplierResult, SupplierHoldEntry } from "./types.ts";
+import type { SwitchSupplierInput, SwitchSupplierResult } from "./types.ts";
 import { MicroBatchQueue } from "./micro-batch.ts";
-import { type SupplierCellRow, toCellRow, preferredCell, withPgConcurrencyRetry } from "./funds.ts";
+import {
+  cellKey,
+  type SupplierCellRow,
+  toCellRow,
+  preferredCell,
+  withPgConcurrencyRetry,
+} from "./funds.ts";
+import {
+  backedSupplierCells,
+  decodeSupplierHolds,
+  readBackedSupplierLeaseIds,
+  readSupplierAttemptFunding,
+  readSupplierLeaseClaim,
+  readSupplierReserves,
+  type StoredSupplierHoldEntry,
+  type SupplierLeaseReservation,
+} from "./supplier-reservations.ts";
 import type { SQL } from "bun";
 import type { HoldTransitionLeaseHooks } from "./hold-transitions.ts";
 
@@ -66,49 +85,30 @@ export function createSupplierSwitchQueues({
   const fastSwitchQueue = new MicroBatchQueue<FastSwitchJob, SwitchSupplierResult>(
     batchSwitches(async (uniqueJobs, out, fallbackIndexes) => {
       const reqIds = uniqueJobs.map((u) => u.job.input.request_id).sort();
-      const acctIds = [...new Set(uniqueJobs.map((u) => u.job.input.next_account_id))].sort();
       const rebound: { requestId: string; nextAttemptId: string; nextChannelId: string }[] = [];
 
       await db.begin(async (tx) => {
-        const [snap] = await tx<
+        const holdRows = await tx<
           {
-            holds: {
-              request_id: string;
-              held_atoms: string;
-              supplier_holds: SupplierHoldEntry[];
-              state: string;
-            }[];
-            accounts: { id: string; state: string }[];
+            request_id: string;
+            held_atoms: string;
+            supplier_holds: string;
+            supplier_lease_id: string | null;
+            state: string;
           }[]
         >`
-          WITH
-            h AS MATERIALIZED (
-              SELECT request_id, held_atoms::text, supplier_holds, state
-              FROM public.billing_holds
-              WHERE request_id = ANY(${reqIds}::uuid[])
-              ORDER BY request_id
-              FOR NO KEY UPDATE
-            ),
-            a AS MATERIALIZED (
-              SELECT id, state
-              FROM public.upstream_accounts
-              WHERE (SELECT count(*) FROM h) >= 0 AND id = ANY(${acctIds}::uuid[])
-              ORDER BY id
-              FOR SHARE
-            )
-          SELECT
-            COALESCE((SELECT jsonb_agg(h) FROM h), '[]'::jsonb) AS holds,
-            COALESCE((SELECT jsonb_agg(a) FROM a), '[]'::jsonb) AS accounts
+          SELECT request_id, held_atoms::text, supplier_holds::text, supplier_lease_id, state
+          FROM public.billing_holds WHERE request_id = ANY(${reqIds}::uuid[])
+          ORDER BY request_id FOR NO KEY UPDATE
         `;
-        const holdByReq = new Map((snap?.holds ?? []).map((h) => [String(h.request_id), h]));
-        const activeAccounts = new Set(
-          (snap?.accounts ?? []).filter((a) => a.state === "ACTIVE").map((a) => String(a.id)),
-        );
-        const updates: {
-          request_id: string;
-          supplier_holds: string;
-          expires_at: string | null;
-        }[] = [];
+        const holdByReq = new Map(holdRows.map((h) => [h.request_id, h]));
+        const candidates: (SupplierRebindFunding & {
+          index: number;
+          job: FastSwitchJob;
+          failedIdx: number;
+          heldAtoms: string;
+          attempts: StoredSupplierHoldEntry[];
+        })[] = [];
         for (const { index, job } of uniqueJobs) {
           const { input, nextSup } = job;
           const hold = holdByReq.get(input.request_id);
@@ -120,34 +120,62 @@ export function createSupplierSwitchQueues({
             };
             continue;
           }
-          const supplierHolds = [...((hold.supplier_holds ?? []) as SupplierHoldEntry[])];
+          const supplierHolds = decodeSupplierHolds(hold.supplier_holds);
           const failedIdx = activeSupplierAttemptIndex(supplierHolds, input);
           if (failedIdx < 0) {
             out[index] = inactiveSupplierAttempt();
             continue;
           }
           const oldSh = supplierHolds[failedIdx]!;
+          const source = readSupplierAttemptFunding(oldSh);
+          if (!source) {
+            out[index] = inactiveSwitchFunding();
+            continue;
+          }
           if (
-            oldSh.account_id !== input.next_account_id ||
-            oldSh.currency !== input.next_currency ||
-            BigInt(oldSh.held_atoms) !== nextSup
+            source.account_id !== input.next_account_id ||
+            source.currency !== input.next_currency ||
+            source.atoms !== nextSup
           ) {
             fallbackIndexes.push(index);
             continue;
           }
-          if (!activeAccounts.has(input.next_account_id)) {
-            out[index] = {
-              ok: false,
-              code: "supplier_unavailable",
-              message: "Fallback supplier account is not active",
-            };
+          candidates.push({
+            index,
+            job,
+            failedIdx,
+            heldAtoms: hold.held_atoms,
+            requestId: input.request_id,
+            supplierLeaseId: hold.supplier_lease_id,
+            attempts: supplierHolds,
+            source,
+          });
+        }
+        const rejected = await checkSupplierRebindFunding(tx, candidates);
+        const updates: {
+          request_id: string;
+          supplier_holds: string;
+          expires_at: string | null;
+        }[] = [];
+        for (const {
+          index,
+          job: { input, nextSup },
+          failedIdx,
+          heldAtoms,
+          requestId,
+          attempts,
+          source,
+        } of candidates) {
+          const failure = rejected.get(requestId);
+          if (failure) {
+            out[index] = failure;
             continue;
           }
-          supplierHolds[failedIdx] = { ...oldSh, state: "RELEASED" };
-          supplierHolds.push(nextSupplierHold(input, nextSup, oldSh.cell));
+          attempts[failedIdx] = { ...attempts[failedIdx]!, state: "RELEASED" };
+          attempts.push(nextSupplierHold(input, nextSup, source.cell));
           updates.push({
             request_id: input.request_id,
-            supplier_holds: JSON.stringify(supplierHolds),
+            supplier_holds: JSON.stringify(attempts),
             expires_at: input.expires_at ?? null,
           });
           rebound.push({
@@ -157,8 +185,8 @@ export function createSupplierSwitchQueues({
           });
           out[index] = {
             ok: true,
-            next_cell: oldSh.cell,
-            held_atoms: String(hold.held_atoms),
+            next_cell: source.cell,
+            held_atoms: heldAtoms,
           };
         }
         if (updates.length > 0) {
@@ -192,7 +220,7 @@ export function createSupplierSwitchQueues({
 
       await db.begin(async (tx) => {
         const holdRows = await tx`
-          SELECT request_id, held_atoms::text, supplier_holds, supplier_lease_id, state
+          SELECT request_id, held_atoms::text, supplier_holds::text, supplier_lease_id, state
           FROM public.billing_holds
           WHERE request_id = ANY(${reqIds}::uuid[])
           ORDER BY request_id
@@ -203,7 +231,7 @@ export function createSupplierSwitchQueues({
           {
             request_id: string;
             held_atoms: string;
-            supplier_holds: SupplierHoldEntry[];
+            supplier_holds: StoredSupplierHoldEntry[];
             supplier_lease_id: string | null;
             state: string;
           }
@@ -215,34 +243,36 @@ export function createSupplierSwitchQueues({
           holdByReq.set(String(r.request_id), {
             request_id: String(r.request_id),
             held_atoms: String(r.held_atoms),
-            supplier_holds: (r.supplier_holds ?? []) as SupplierHoldEntry[],
+            supplier_holds: decodeSupplierHolds(r.supplier_holds),
             supplier_lease_id: slId,
             state: String(r.state),
           });
         }
 
         const slIds = [...slIdSet].sort();
-        const slById = new Map<
-          string,
-          { id: string; remaining: bigint; state: string; dirty: boolean }
-        >();
+        const slById = new Map<string, SupplierLeaseReservation & { id: string; dirty: boolean }>();
         if (slIds.length > 0) {
           const slRows = await tx`
-            SELECT id, remaining_atoms::text, state
+            SELECT id, account_id, currency, cell, remaining_atoms::text, spent_atoms::text, state
             FROM public.supplier_leases
             WHERE id = ANY(${slIds}::uuid[])
             ORDER BY id
-            FOR NO KEY UPDATE
+            FOR UPDATE
           `;
           for (const r of slRows) {
             slById.set(String(r.id), {
               id: String(r.id),
+              account_id: String(r.account_id),
+              currency: String(r.currency),
+              cell: Number(r.cell),
               remaining: BigInt(String(r.remaining_atoms)),
+              spent: BigInt(String(r.spent_atoms)),
               state: String(r.state),
               dirty: false,
             });
           }
         }
+        const backedLeases = await readBackedSupplierLeaseIds(tx, slById);
 
         const acctRows = await tx`
           SELECT id, state FROM public.upstream_accounts
@@ -255,18 +285,45 @@ export function createSupplierSwitchQueues({
           if (r.state === "ACTIVE") activeAccounts.add(String(r.id));
         }
 
-        const cellRowsRaw = await tx`
-          SELECT account_id, currency, cell, balance_atoms::text, reserved_atoms::text, spent_atoms::text, revision::text
-          FROM public.supplier_cells
-          WHERE account_id = ANY(${acctIds}::uuid[])
-          ORDER BY account_id, currency, cell
+        const directSources = new Map<
+          string,
+          NonNullable<ReturnType<typeof readSupplierAttemptFunding>>
+        >();
+        for (const {
+          job: { input },
+        } of uniqueJobs) {
+          const hold = holdByReq.get(input.request_id);
+          if (hold?.state !== "HELD" || hold.supplier_lease_id) continue;
+          const source = readSupplierAttemptFunding(
+            hold.supplier_holds[activeSupplierAttemptIndex(hold.supplier_holds, input)],
+          );
+          if (source) directSources.set(input.request_id, source);
+        }
+        const fundingScopes = [
+          ...slById.values().filter(({ state }) => state === "ACTIVE"),
+          ...directSources.values(),
+        ];
+        const cellRowsRaw = await tx<Record<string, unknown>[]>`
+          SELECT c.account_id, c.currency, c.cell, c.balance_atoms::text, c.reserved_atoms::text, c.spent_atoms::text, c.revision::text
+          FROM public.supplier_cells c
+          WHERE c.account_id = ANY(${acctIds}::uuid[]) ${
+            fundingScopes.length > 0
+              ? tx`OR (c.account_id, c.currency, c.cell) IN (
+            SELECT * FROM unnest(${fundingScopes.map((scope) => scope.account_id)}::uuid[],
+              ${fundingScopes.map((scope) => scope.currency)}::text[], ${fundingScopes.map((scope) => scope.cell)}::smallint[])
+          )`
+              : tx``
+          }
+          ORDER BY c.account_id, c.currency, c.cell
           FOR NO KEY UPDATE
         `;
         const cellsByAcctCur = new Map<string, SupplierCellRow[]>();
-        const allCells: SupplierCellRow[] = [];
-        for (const r of cellRowsRaw) {
-          const c = toCellRow(r);
-          allCells.push(c);
+        const allCells = cellRowsRaw.map(toCellRow);
+        const backedCells = backedSupplierCells(
+          allCells,
+          await readSupplierReserves(tx, fundingScopes),
+        );
+        for (const c of allCells) {
           const k = `${c.account_id}:${c.currency}`;
           const list = cellsByAcctCur.get(k);
           if (list) list.push(c);
@@ -304,6 +361,18 @@ export function createSupplierSwitchQueues({
             out[index] = inactiveSupplierAttempt();
             continue;
           }
+          if (!hold.supplier_lease_id) {
+            const source = directSources.get(input.request_id);
+            if (!source) {
+              out[index] = inactiveSwitchFunding();
+              continue;
+            }
+            const key = cellKey(source.account_id, source.currency, source.cell);
+            if (!backedCells.has(key)) {
+              out[index] = inactiveSwitchFunding();
+              continue;
+            }
+          }
           const acctCells =
             cellsByAcctCur.get(`${input.next_account_id}:${input.next_currency}`) ?? [];
           const start = preferredCell(input.next_attempt_id);
@@ -327,27 +396,20 @@ export function createSupplierSwitchQueues({
           let clearSl = false;
           if (hold.supplier_lease_id) {
             const sl = slById.get(hold.supplier_lease_id);
-            if (sl && sl.state === "ACTIVE") {
-              const supAtoms = supplierHolds.reduce(
-                (sum, s) =>
-                  s.state === "HELD" || s.state === "UNKNOWN" ? sum + BigInt(s.held_atoms) : sum,
-                0n,
-              );
-              sl.remaining = sl.remaining >= supAtoms ? sl.remaining - supAtoms : 0n;
-              sl.dirty = true;
-              clearSl = true;
-              detachedSuppliers.push({
-                requestId: input.request_id,
-                slId: sl.id,
-                supAtoms,
-              });
-            } else {
-              detachedSuppliers.push({
-                requestId: input.request_id,
-                slId: null,
-                supAtoms: 0n,
-              });
+            const supAtoms = readSupplierLeaseClaim(sl, supplierHolds, hold.state);
+            if (!sl || !backedLeases.has(sl.id) || supAtoms === null) {
+              out[index] = inactiveSwitchFunding();
+              continue;
             }
+            const key = cellKey(sl.account_id, sl.currency, sl.cell);
+            if (!backedCells.has(key)) {
+              out[index] = inactiveSwitchFunding();
+              continue;
+            }
+            sl.remaining -= supAtoms;
+            sl.dirty = true;
+            clearSl = true;
+            detachedSuppliers.push({ requestId: input.request_id, slId: sl.id, supAtoms });
           } else {
             detachedSuppliers.push({
               requestId: input.request_id,

@@ -8,6 +8,7 @@ import type {
   SupplierHoldEntry,
 } from "./types.ts";
 import type { LeaseManager } from "./lease-manager.ts";
+import { lockExactCells } from "./supplier-cell-locks.ts";
 import {
   cellKey,
   fastUuid,
@@ -15,6 +16,8 @@ import {
   usageCanonicalAndDigest,
   type JournalLine,
   journalInsert,
+  lockLotsById,
+  readWalletLotReservations,
   timestampMs,
 } from "./funds.ts";
 
@@ -86,9 +89,17 @@ export async function commitLeasedBatch(
     pBillingAccountIds.push(meta.billingAccountId);
     pWalletIds.push(meta.walletId);
     pApiKeyIds.push(item.api_key_id ?? meta.apiKeyId ?? null);
-    pPricingOverrideIds.push(item.pricing_override_id ?? meta.pricingOverrideId ?? null);
-    pDiscountNumerators.push(item.discount_numerator ?? meta.discountNumerator ?? null);
-    pDiscountDenominators.push(item.discount_denominator ?? meta.discountDenominator ?? null);
+    pPricingOverrideIds.push(
+      item.pricing_override_id === undefined ? meta.pricingOverrideId : item.pricing_override_id,
+    );
+    pDiscountNumerators.push(
+      item.discount_numerator === undefined ? meta.discountNumerator : item.discount_numerator,
+    );
+    pDiscountDenominators.push(
+      item.discount_denominator === undefined
+        ? meta.discountDenominator
+        : item.discount_denominator,
+    );
     pWalletLeaseIds.push(meta.walletLeaseId);
     pSupplierLeaseIds.push(meta.supplierLeaseId);
     pSelectedAttemptIds.push(item.selected_attempt_id);
@@ -186,6 +197,9 @@ export async function commitLeasedBatch(
     pluginAuditJson: pPluginAudits[i]!,
     customerAtomsText: pCustomerAtoms[i]!,
     supplierAtomsText: pSupplierAtoms[i]!,
+    pricingOverrideId: pPricingOverrideIds[i] ?? null,
+    discountNumerator: pDiscountNumerators[i] ?? null,
+    discountDenominator: pDiscountDenominators[i] ?? null,
   }));
   const committed: FastCommitCandidate[] = [];
   let slowWlExp: Record<string, number> = {};
@@ -220,11 +234,11 @@ export async function commitLeasedBatch(
     }
 
     const wlRows = await tx`
-        SELECT id, wallet_id, currency, lot_allocations, remaining_atoms::text, earliest_lot_expires_at, expires_at, state
+        SELECT id, wallet_id, currency, lot_allocations, remaining_atoms::text, spent_lot_id, earliest_lot_expires_at, expires_at, state
         FROM public.wallet_leases
         WHERE id = ANY(${wLeaseIds}::uuid[])
         ORDER BY id
-        FOR NO KEY UPDATE
+        FOR UPDATE
       `;
     const wlById = new Map<
       string,
@@ -234,6 +248,7 @@ export async function commitLeasedBatch(
         currency: string;
         lots: LeaseLotAllocation[];
         remaining: bigint;
+        spentLotId: string | null;
         earliestMs: number | null;
         expiresMs: number;
         state: string;
@@ -247,6 +262,7 @@ export async function commitLeasedBatch(
         currency: String(r.currency),
         lots: (r.lot_allocations ?? []) as LeaseLotAllocation[],
         remaining: BigInt(String(r.remaining_atoms)),
+        spentLotId: r.spent_lot_id ? String(r.spent_lot_id) : null,
         earliestMs: r.earliest_lot_expires_at ? timestampMs(r.earliest_lot_expires_at) : null,
         expiresMs: timestampMs(r.expires_at),
         state: String(r.state),
@@ -259,7 +275,7 @@ export async function commitLeasedBatch(
         FROM public.supplier_leases
         WHERE id = ANY(${sLeaseIds}::uuid[])
         ORDER BY id
-        FOR NO KEY UPDATE
+        FOR UPDATE
       `;
     const slById = new Map<
       string,
@@ -299,48 +315,21 @@ export async function commitLeasedBatch(
       wAvailAfter.set(String(r.id), BigInt(String(r.available_atoms)));
     }
 
-    const allLotIds = [
-      ...new Set([...wlById.values()].flatMap((wl) => wl.lots.map((l) => l.lot_id))),
-    ].sort();
-    const cellMap = new Map<string, { account_id: string; currency: string; cell: number }>();
-    for (const sl of slById.values()) {
-      cellMap.set(cellKey(sl.account_id, sl.currency, sl.cell), {
-        account_id: sl.account_id,
-        currency: sl.currency,
-        cell: sl.cell,
-      });
+    const allLotIds = new Set<string>();
+    for (const wl of wlById.values()) {
+      const reservations = readWalletLotReservations(wl.lots, wl.remaining);
+      if (reservations) for (const lotId of reservations.keys()) allLotIds.add(lotId);
+      if (wl.spentLotId) allLotIds.add(wl.spentLotId);
     }
-    const cellsSorted = [...cellMap.values()].sort((a, b) =>
-      a.account_id !== b.account_id
-        ? a.account_id.localeCompare(b.account_id)
-        : a.currency !== b.currency
-          ? a.currency.localeCompare(b.currency)
-          : a.cell - b.cell,
-    );
-    if (allLotIds.length > 0 || cellsSorted.length > 0) {
-      await tx`
-          WITH
-            lock_l AS (
-              SELECT id FROM public.wallet_lots
-              WHERE id = ANY(${allLotIds}::uuid[])
-              ORDER BY id
-              FOR NO KEY UPDATE
-            ),
-            lock_c AS (
-              SELECT c.account_id
-              FROM public.supplier_cells c
-              JOIN unnest(
-                ${cellsSorted.map((x) => x.account_id)}::uuid[],
-                ${cellsSorted.map((x) => x.currency)}::text[],
-                ${cellsSorted.map((x) => x.cell)}::smallint[]
-              ) AS k(account_id, currency, cell)
-                ON c.account_id = k.account_id AND c.currency = k.currency AND c.cell = k.cell
-              ORDER BY c.account_id, c.currency, c.cell
-              FOR NO KEY UPDATE
-            )
-          SELECT (SELECT count(*) FROM lock_l), (SELECT count(*) FROM lock_c)
-        `;
-    }
+    const lockedLots = await lockLotsById(tx, [...allLotIds]);
+    await lockExactCells(tx, [...slById.values()]);
+    const fundedRows = await tx<{ request_id: string }[]>`
+      SELECT * FROM public.funded_leased_settlements(
+        ${pRequestIds}::uuid[], ${pWalletIds}::uuid[], ${pWalletLeaseIds}::uuid[], ${pSupplierLeaseIds}::uuid[],
+        ${pSelectedAttemptIds}::uuid[], ${pCustomerAtoms}::numeric[], ${pSupplierAtoms}::numeric[], clock_timestamp()
+      )
+    `;
+    const fundedRequests = new Set(fundedRows.map(({ request_id }) => request_id));
 
     const walletSpentDelta = new Map<string, bigint>();
     const lotSpentDelta = new Map<string, bigint>();
@@ -384,11 +373,12 @@ export async function commitLeasedBatch(
       const wl = wlById.get(cand.meta.walletLeaseId);
       const sl = slById.get(cand.meta.supplierLeaseId);
       if (
+        !fundedRequests.has(cand.item.request_id) ||
         !h ||
         h.state !== "HELD" ||
         !h.supplier_holds.some(
           (attempt) =>
-            attempt.attempt_id === cand.item.selected_attempt_id &&
+            attempt?.attempt_id === cand.item.selected_attempt_id &&
             attempt.channel_id === cand.item.channel_id &&
             attempt.currency === cand.item.supplier_currency &&
             attempt.state === "HELD",
@@ -410,7 +400,11 @@ export async function commitLeasedBatch(
         continue;
       }
 
-      const carved = carveFromLeaseLots(wl.lots, cand.customerAtoms);
+      const normalized = wl.lots.map((lot) => ({
+        ...lot,
+        expires_at_ms: lockedLots.get(lot.lot_id)!.expires_at_ms,
+      }));
+      const carved = carveFromLeaseLots(normalized, cand.customerAtoms);
       if (carved.taken !== cand.customerAtoms) {
         fallback.push({ index: cand.index, item: cand.item });
         continue;
@@ -687,9 +681,9 @@ export async function commitLeasedBatch(
               ${prepared.map((p) => p.cand.meta.currency)}::text[],
               ${prepared.map((p) => p.cand.item.billing_price_id)}::uuid[],
               ${prepared.map((p) => p.cand.item.cost_version_id)}::uuid[],
-              ${prepared.map((p) => p.cand.item.pricing_override_id ?? p.cand.meta.pricingOverrideId)}::uuid[],
-              ${prepared.map((p) => p.cand.item.discount_numerator ?? p.cand.meta.discountNumerator)}::numeric[],
-              ${prepared.map((p) => p.cand.item.discount_denominator ?? p.cand.meta.discountDenominator)}::numeric[],
+              ${prepared.map((p) => p.pricingOverrideId)}::uuid[],
+              ${prepared.map((p) => p.discountNumerator)}::numeric[],
+              ${prepared.map((p) => p.discountDenominator)}::numeric[],
               ${prepared.map((p) => p.usageJson)}::text[],
               ${prepared.map((p) => p.usageDigest)}::text[],
               ${prepared.map((p) => p.customerAtomsText)}::numeric[],
@@ -737,7 +731,7 @@ export async function commitLeasedBatch(
               model: p.cand.meta.model,
               operation: p.cand.meta.operation,
               currency: p.cand.meta.currency,
-              pricing_override_id: p.cand.item.pricing_override_id ?? p.cand.meta.pricingOverrideId,
+              pricing_override_id: p.pricingOverrideId,
               usage: p.cand.item.usage,
               customer_atoms: p.customerAtomsText,
               funded_atoms: p.customerAtomsText,

@@ -426,17 +426,17 @@ export type AcquireHoldInput = {
 };
 
 export type AcquireHoldResult =
-  | {
+  | ({
       ok: true;
-      replayed: boolean;
       request_id: string;
       wallet_id: string;
       held_atoms: string;
       credit_atoms: string;
-      supplier_cell: number;
       effective_output_bound?: number;
-      existing_state?: string;
-    }
+    } & (
+      | { replayed: false; supplier_cell: number; existing_state?: never }
+      | { replayed: true; supplier_cell: number | null; existing_state: string }
+    ))
   | {
       ok: false;
       code:

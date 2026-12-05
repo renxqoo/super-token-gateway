@@ -1,18 +1,233 @@
 import type { SQL } from "bun";
-import type { HoldLotAllocation, LeaseLotAllocation, SupplierHoldEntry } from "./types.ts";
+import type { HoldLotAllocation, LeaseLotAllocation } from "./types.ts";
 import {
-  computeFreezeReason,
-  flushDirtyLots,
-  flushDirtyWallets,
-  insertJournalLines,
-  postgresState,
-  toWalletRow,
-  type JournalLine,
-  type WalletRow,
-  walletColumns,
+  cellKey,
   lockLotsById,
-  lotExpired,
+  readWalletLotReservations,
+  toWalletRow,
+  type LotRow,
+  type WalletRow,
+  walletBacksReservation,
+  walletColumns,
 } from "./funds.ts";
+import {
+  readBackedSupplierLeaseIds,
+  readSupplierLeaseClaim,
+  readSupplierReserves,
+  supplierCellBacked,
+  type StoredSupplierHoldEntry,
+  type SupplierLeaseReservation,
+} from "./supplier-reservations.ts";
+
+export class HoldFundingError extends Error {}
+
+export class LeaseFundingMismatch extends HoldFundingError {}
+
+export type WalletReserveRequirement = {
+  reserved: bigint;
+  credit: bigint;
+  byLot: Map<string, bigint>;
+};
+
+export function walletBacksSharedReservation(
+  wallet: WalletRow,
+  fundedAtoms: bigint,
+  creditAtoms: bigint,
+  reservations: ReadonlyMap<string, bigint>,
+  lots: ReadonlyMap<string, LotRow>,
+  sharedRequired: WalletReserveRequirement | null | undefined,
+): boolean {
+  if (!sharedRequired) return false;
+  if (!walletBacksReservation(wallet, fundedAtoms, creditAtoms, reservations, lots)) return false;
+  if (
+    wallet.reserved_atoms < sharedRequired.reserved ||
+    wallet.credit_reserved_atoms < sharedRequired.credit
+  ) {
+    return false;
+  }
+  for (const id of reservations.keys()) {
+    const lot = lots.get(id);
+    const required = sharedRequired.byLot.get(id) ?? 0n;
+    if (!lot || lot.reserved_atoms < required) return false;
+  }
+  return true;
+}
+
+export function consumeSharedWalletReserve(
+  shared: WalletReserveRequirement | null | undefined,
+  fundedAtoms: bigint,
+  creditAtoms: bigint,
+  allocations: readonly HoldLotAllocation[],
+): void {
+  if (!shared) return;
+  shared.reserved -= fundedAtoms;
+  shared.credit -= creditAtoms;
+  for (const alloc of allocations) {
+    shared.byLot.set(
+      alloc.lot_id,
+      (shared.byLot.get(alloc.lot_id) ?? 0n) - BigInt(alloc.amount_atoms),
+    );
+  }
+}
+
+export async function readWalletReserves(
+  tx: SQL,
+  walletIds: readonly string[],
+): Promise<Map<string, WalletReserveRequirement | null>> {
+  const uniqueIds = [...new Set(walletIds)];
+  if (uniqueIds.length === 0) return new Map();
+  const rows = await tx<
+    {
+      wallet_id: string;
+      reserved_atoms: string;
+      credit_atoms: string;
+      invalid: boolean;
+      lots: Record<string, string> | string;
+    }[]
+  >`
+    WITH target_wallets AS (
+      SELECT id FROM unnest(${uniqueIds}::uuid[]) AS id
+    ), lease_rows AS MATERIALIZED (
+      SELECT id, wallet_id, remaining_atoms, spent_atoms, spent_lot_id, lot_allocations
+      FROM public.wallet_leases
+      WHERE wallet_id = ANY(${uniqueIds}::uuid[]) AND state = 'ACTIVE'
+    ), direct_holds AS MATERIALIZED (
+      SELECT wallet_id, held_atoms, credit_atoms, lot_allocations
+      FROM public.billing_holds
+      WHERE wallet_id = ANY(${uniqueIds}::uuid[])
+        AND wallet_lease_id IS NULL AND state IN ('HELD', 'UNKNOWN')
+    ), raw_allocs AS (
+      SELECT l.wallet_id, l.id AS lease_id,
+        CASE WHEN entry->>'lot_id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          THEN (entry->>'lot_id')::uuid END AS lot_id,
+        CASE WHEN jsonb_typeof(entry->'amount_atoms') = 'string'
+            AND entry->>'amount_atoms' ~ '^(0|[1-9][0-9]{0,37})$'
+          THEN (entry->>'amount_atoms')::numeric END AS atoms
+      FROM lease_rows l CROSS JOIN LATERAL jsonb_array_elements(l.lot_allocations) entry
+      UNION ALL
+      SELECT l.wallet_id, NULL::uuid AS lease_id, l.spent_lot_id AS lot_id, l.spent_atoms AS atoms
+      FROM lease_rows l WHERE l.spent_atoms > 0 AND l.spent_lot_id IS NOT NULL
+      UNION ALL
+      SELECT h.wallet_id, NULL::uuid AS lease_id,
+        CASE WHEN entry->>'lot_id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          THEN (entry->>'lot_id')::uuid END AS lot_id,
+        CASE WHEN jsonb_typeof(entry->'amount_atoms') = 'string'
+            AND entry->>'amount_atoms' ~ '^(0|[1-9][0-9]{0,37})$'
+          THEN (entry->>'amount_atoms')::numeric END AS atoms
+      FROM direct_holds h CROSS JOIN LATERAL jsonb_array_elements(h.lot_allocations) entry
+    ), lease_alloc_sums AS (
+      SELECT l.id AS lease_id, l.wallet_id, l.remaining_atoms,
+        coalesce(sum(a.atoms) FILTER (WHERE a.lot_id IS NOT NULL AND a.atoms IS NOT NULL), 0) AS alloc_sum
+      FROM lease_rows l
+      LEFT JOIN raw_allocs a ON a.lease_id = l.id
+      GROUP BY l.id, l.wallet_id, l.remaining_atoms
+    )
+    SELECT tw.id AS wallet_id,
+      (
+        coalesce((SELECT sum(l.remaining_atoms + l.spent_atoms) FROM lease_rows l WHERE l.wallet_id = tw.id), 0)
+        + coalesce((SELECT sum(h.held_atoms - h.credit_atoms) FROM direct_holds h WHERE h.wallet_id = tw.id), 0)
+      )::text AS reserved_atoms,
+      coalesce((SELECT sum(h.credit_atoms) FROM direct_holds h WHERE h.wallet_id = tw.id), 0)::text AS credit_atoms,
+      (
+        EXISTS (SELECT 1 FROM lease_rows l WHERE l.wallet_id = tw.id AND l.spent_atoms > 0 AND l.spent_lot_id IS NULL)
+        OR EXISTS (SELECT 1 FROM lease_alloc_sums ls WHERE ls.wallet_id = tw.id AND ls.alloc_sum <> ls.remaining_atoms)
+        OR EXISTS (SELECT 1 FROM raw_allocs a WHERE a.wallet_id = tw.id AND (a.lot_id IS NULL OR a.atoms IS NULL))
+      ) AS invalid,
+      coalesce(
+        (SELECT jsonb_object_agg(lot_id::text, total::text)
+         FROM (
+           SELECT lot_id, sum(atoms) AS total
+           FROM raw_allocs r
+           WHERE r.wallet_id = tw.id AND r.lot_id IS NOT NULL AND r.atoms IS NOT NULL
+           GROUP BY lot_id
+         ) grouped),
+        '{}'::jsonb
+      ) AS lots
+    FROM target_wallets tw
+  `;
+  const result = new Map<string, WalletReserveRequirement | null>();
+  for (const row of rows) {
+    if (row.invalid) {
+      result.set(row.wallet_id, null);
+      continue;
+    }
+    const rawLots =
+      typeof row.lots === "string" ? (JSON.parse(row.lots) as Record<string, string>) : row.lots;
+    const byLot = new Map<string, bigint>();
+    for (const [lotId, amount] of Object.entries(rawLots ?? {})) {
+      byLot.set(lotId, BigInt(amount));
+    }
+    result.set(row.wallet_id, {
+      reserved: BigInt(row.reserved_atoms),
+      credit: BigInt(row.credit_atoms),
+      byLot,
+    });
+  }
+  return result;
+}
+
+async function isWalletLeaseBacked(
+  tx: SQL,
+  leaseId: string,
+  walletId: string,
+  remaining: bigint,
+): Promise<boolean> {
+  const holds = await tx<{ wallet_id: string; held_atoms: string; credit_atoms: string }[]>`
+    SELECT wallet_id, held_atoms::text, credit_atoms::text
+    FROM public.billing_holds
+    WHERE wallet_lease_id = ${leaseId}::uuid
+      AND state IN ('HELD', 'UNKNOWN')
+  `;
+  let available = remaining;
+  for (const hold of holds) {
+    const claimed = BigInt(hold.held_atoms);
+    if (hold.wallet_id !== walletId || BigInt(hold.credit_atoms) !== 0n || claimed > available) {
+      return false;
+    }
+    available -= claimed;
+  }
+  return true;
+}
+
+export function walletLeaseReservations(
+  lots: readonly LeaseLotAllocation[],
+  remaining: bigint,
+  spent: bigint,
+  spentLotId: string | null,
+) {
+  const reservations = readWalletLotReservations(lots, remaining);
+  if (!reservations || (spent > 0n && !spentLotId)) return null;
+  if (spentLotId) reservations.set(spentLotId, (reservations.get(spentLotId) ?? 0n) + spent);
+  return reservations;
+}
+
+export async function lockWalletLeaseFunding(
+  tx: SQL,
+  funding: {
+    walletId: string;
+    reserved: bigint;
+    reservedByLot: Map<string, bigint>;
+  },
+  nowait = false,
+) {
+  const { walletId, reserved, reservedByLot } = funding;
+  const [row] = await tx`
+    SELECT ${walletColumns(tx)} FROM public.wallets WHERE id = ${walletId}::uuid
+    FOR NO KEY UPDATE ${nowait ? tx`NOWAIT` : tx``}
+  `;
+  if (!row) return null;
+  const wallet = toWalletRow(row);
+  const lotsById = await lockLotsById(tx, [...reservedByLot.keys()].sort(), nowait);
+  const sharedReserves =
+    reserved > 0n ? (await readWalletReserves(tx, [walletId])).get(walletId) : undefined;
+  if (
+    reserved > 0n &&
+    !walletBacksSharedReservation(wallet, reserved, 0n, reservedByLot, lotsById, sharedReserves)
+  ) {
+    return null;
+  }
+  return { wallet, lotsById };
+}
 
 export type PendingLeaseSpend = {
   id: string;
@@ -36,7 +251,7 @@ export async function lockActiveWalletLeaseSpendTx(
     const spent = BigInt(r.spent_atoms);
     if (spent <= 0n) continue;
     if (!r.spent_lot_id) {
-      throw new Error(`Wallet lease ${r.id} has spent_atoms without spent_lot_id`);
+      throw new LeaseFundingMismatch(`Wallet lease ${r.id} has spent_atoms without spent_lot_id`);
     }
     pending.push({
       id: r.id,
@@ -63,18 +278,38 @@ export async function flushActiveWalletLeaseSpendTx(
   const lotSpents = lotIds.map((id) => spentByLot.get(id)!.toString());
   const leaseIds = leases.map((l) => l.id);
 
-  await tx`
-    SELECT id FROM public.wallet_lots
-    WHERE id = ANY(${lotIds}::uuid[])
+  const lockedLots = await tx<{ id: string; reserved_atoms: string }[]>`
+    SELECT id::text AS id, reserved_atoms::text AS reserved_atoms
+    FROM public.wallet_lots
+    WHERE id = ANY(${lotIds}::uuid[]) AND wallet_id = ${wallet.id}::uuid
     ORDER BY id
     FOR NO KEY UPDATE
   `;
+  const sharedReserves = (await readWalletReserves(tx, [wallet.id])).get(wallet.id);
+  if (
+    lockedLots.length !== lotIds.length ||
+    !sharedReserves ||
+    wallet.reserved_atoms < totalSpent ||
+    wallet.reserved_atoms < sharedReserves.reserved
+  ) {
+    throw new LeaseFundingMismatch(
+      `Wallet lease deferred spend is unbacked for wallet ${wallet.id}`,
+    );
+  }
+  for (const lot of lockedLots) {
+    const reserved = BigInt(lot.reserved_atoms);
+    const spent = spentByLot.get(lot.id)!;
+    const required = sharedReserves.byLot.get(lot.id) ?? 0n;
+    if (reserved < spent || reserved < required) {
+      throw new LeaseFundingMismatch(`Wallet lease deferred spend lot ${lot.id} is unbacked`);
+    }
+  }
   await tx`
     UPDATE public.wallet_lots AS l
     SET reserved_atoms = l.reserved_atoms - u.spent,
         spent_atoms = l.spent_atoms + u.spent
     FROM unnest(${lotIds}::uuid[], ${lotSpents}::numeric[]) AS u(id, spent)
-    WHERE l.id = u.id
+    WHERE l.id = u.id AND l.wallet_id = ${wallet.id}::uuid
   `;
   wallet.reserved_atoms -= totalSpent;
   wallet.spent_atoms += totalSpent;
@@ -193,13 +428,26 @@ export async function detachHoldFromLeaseTx(
   tx: SQL,
   hold: {
     request_id: string;
+    wallet_id: string;
     held_atoms: bigint;
+    credit_atoms: bigint;
+    state: string;
     wallet_lease_id: string | null;
     supplier_lease_id: string | null;
     lot_allocations: HoldLotAllocation[];
-    supplier_holds: { held_atoms: string; state: string }[];
+    supplier_holds: readonly StoredSupplierHoldEntry[];
   },
-  options: { detachWallet?: boolean; detachSupplier?: boolean; nowait?: boolean } = {},
+  options: {
+    detachWallet?: boolean;
+    detachSupplier?: boolean;
+    nowait?: boolean;
+    walletFunding?: {
+      wallet: WalletRow;
+      lotsById: ReadonlyMap<string, LotRow>;
+      sharedReserves?: WalletReserveRequirement | null;
+    };
+    backedSupplierCells?: ReadonlySet<string>;
+  } = {},
 ): Promise<{
   lot_allocations: HoldLotAllocation[];
   detachedWalletLeaseId: string | null;
@@ -213,74 +461,179 @@ export async function detachHoldFromLeaseTx(
   let detachedWalletLeaseId: string | null = null;
   let detachedSupplierLeaseId: string | null = null;
   let detachedSupplierAtoms = 0n;
+  let lockedWalletLease:
+    | {
+        id: string;
+        walletId: string;
+        lots: LeaseLotAllocation[];
+        remaining: bigint;
+        reserved: bigint;
+        reservedByLot: Map<string, bigint>;
+      }
+    | undefined;
+  let lockedSupplierLease:
+    | {
+        id: string;
+        reservation: SupplierLeaseReservation;
+        claim: bigint;
+      }
+    | undefined;
 
   if (detachWallet && hold.wallet_lease_id) {
-    const wlRows = nowait
-      ? await tx`
-          SELECT id, lot_allocations, remaining_atoms::text, state
-          FROM public.wallet_leases
-          WHERE id = ${hold.wallet_lease_id}
-          FOR NO KEY UPDATE NOWAIT
-        `
-      : await tx`
-          SELECT id, lot_allocations, remaining_atoms::text, state
-          FROM public.wallet_leases
-          WHERE id = ${hold.wallet_lease_id}
-          FOR NO KEY UPDATE
-        `;
-    if (wlRows.length > 0 && wlRows[0]!.state === "ACTIVE") {
-      const leaseLots = (wlRows[0]!.lot_allocations ?? []) as LeaseLotAllocation[];
-      const leaseRem = BigInt(String(wlRows[0]!.remaining_atoms));
-      const { carved, remaining, taken } = carveFromLeaseLots(leaseLots, hold.held_atoms);
-      if (taken !== hold.held_atoms) {
-        throw new Error(`Wallet lease ${hold.wallet_lease_id} lacks atoms to detach hold`);
-      }
-      const nextRem = leaseRem - taken;
-      const nextEarliest = earliestExpiryOf(remaining);
-      await tx`
-        UPDATE public.wallet_leases
-        SET lot_allocations = ${remaining}::jsonb,
-            remaining_atoms = ${nextRem.toString()}::numeric,
-            earliest_lot_expires_at = ${nextEarliest === null ? null : new Date(nextEarliest).toISOString()}::timestamptz,
-            updated_at = now()
-        WHERE id = ${hold.wallet_lease_id}
-      `;
-      lotAllocations = carved;
-      detachedWalletLeaseId = hold.wallet_lease_id;
+    const [wl] = await tx`
+      SELECT id, wallet_id, lot_allocations, remaining_atoms::text, spent_atoms::text, spent_lot_id, state
+      FROM public.wallet_leases WHERE id = ${hold.wallet_lease_id}
+      FOR UPDATE ${nowait ? tx`NOWAIT` : tx``}
+    `;
+    if (wl?.state !== "ACTIVE") {
+      throw new LeaseFundingMismatch(`Wallet lease ${hold.wallet_lease_id} is not active`);
     }
+    const leaseLots = (wl.lot_allocations ?? []) as LeaseLotAllocation[];
+    const leaseRem = BigInt(wl.remaining_atoms);
+    const spent = BigInt(wl.spent_atoms);
+    const reservedByLot = walletLeaseReservations(leaseLots, leaseRem, spent, wl.spent_lot_id);
+    if (
+      wl.wallet_id !== hold.wallet_id ||
+      hold.credit_atoms !== 0n ||
+      hold.held_atoms > leaseRem ||
+      !reservedByLot
+    ) {
+      throw new LeaseFundingMismatch(`Wallet lease ${hold.wallet_lease_id} cannot back hold`);
+    }
+    lockedWalletLease = {
+      id: hold.wallet_lease_id,
+      walletId: String(wl.wallet_id),
+      lots: leaseLots,
+      remaining: leaseRem,
+      reserved: leaseRem + spent,
+      reservedByLot,
+    };
   }
 
   if (detachSupplier && hold.supplier_lease_id) {
-    const slRows = nowait
-      ? await tx`
-          SELECT id, remaining_atoms::text, state
-          FROM public.supplier_leases
-          WHERE id = ${hold.supplier_lease_id}
-          FOR NO KEY UPDATE NOWAIT
-        `
-      : await tx`
-          SELECT id, remaining_atoms::text, state
-          FROM public.supplier_leases
-          WHERE id = ${hold.supplier_lease_id}
-          FOR NO KEY UPDATE
-        `;
-    if (slRows.length > 0 && slRows[0]!.state === "ACTIVE") {
-      const supAtoms = hold.supplier_holds.reduce(
-        (sum, s) =>
-          s.state === "HELD" || s.state === "UNKNOWN" ? sum + BigInt(s.held_atoms) : sum,
-        0n,
-      );
-      const slRem = BigInt(String(slRows[0]!.remaining_atoms));
-      const nextRem = slRem >= supAtoms ? slRem - supAtoms : 0n;
-      await tx`
-        UPDATE public.supplier_leases
-        SET remaining_atoms = ${nextRem.toString()}::numeric,
-            updated_at = now()
-        WHERE id = ${hold.supplier_lease_id}
-      `;
-      detachedSupplierLeaseId = hold.supplier_lease_id;
-      detachedSupplierAtoms = supAtoms;
+    const [sl] = await tx`
+      SELECT account_id, currency, cell, remaining_atoms::text, spent_atoms::text, state
+      FROM public.supplier_leases WHERE id = ${hold.supplier_lease_id}
+      FOR UPDATE ${nowait ? tx`NOWAIT` : tx``}
+    `;
+    if (!sl) {
+      throw new LeaseFundingMismatch(`Supplier lease ${hold.supplier_lease_id} is not active`);
     }
+    const reservation: SupplierLeaseReservation = {
+      account_id: sl.account_id,
+      currency: sl.currency,
+      cell: Number(sl.cell),
+      state: sl.state,
+      remaining: BigInt(sl.remaining_atoms),
+      spent: BigInt(sl.spent_atoms),
+    };
+    const claim = readSupplierLeaseClaim(reservation, hold.supplier_holds, hold.state);
+    if (claim === null)
+      throw new LeaseFundingMismatch(`Supplier lease ${hold.supplier_lease_id} cannot back hold`);
+    lockedSupplierLease = {
+      id: hold.supplier_lease_id,
+      reservation,
+      claim,
+    };
+  }
+
+  let walletUpdate:
+    { lots: LeaseLotAllocation[]; remaining: bigint; earliest: number | null } | undefined;
+
+  if (lockedWalletLease) {
+    const backed = await isWalletLeaseBacked(
+      tx,
+      lockedWalletLease.id,
+      lockedWalletLease.walletId,
+      lockedWalletLease.remaining,
+    );
+    if (!backed) {
+      throw new LeaseFundingMismatch(`Wallet lease ${lockedWalletLease.id} cannot back hold`);
+    }
+    const funding =
+      options.walletFunding ??
+      (await lockWalletLeaseFunding(
+        tx,
+        {
+          walletId: lockedWalletLease.walletId,
+          reserved: lockedWalletLease.reserved,
+          reservedByLot: lockedWalletLease.reservedByLot,
+        },
+        nowait,
+      ));
+    if (!funding) {
+      throw new LeaseFundingMismatch(`Wallet lease ${lockedWalletLease.id} has unbacked lots`);
+    }
+    if (options.walletFunding) {
+      const sharedReserves =
+        options.walletFunding.sharedReserves !== undefined
+          ? options.walletFunding.sharedReserves
+          : (await readWalletReserves(tx, [lockedWalletLease.walletId])).get(
+              lockedWalletLease.walletId,
+            );
+      if (
+        !walletBacksSharedReservation(
+          funding.wallet,
+          lockedWalletLease.reserved,
+          0n,
+          lockedWalletLease.reservedByLot,
+          funding.lotsById,
+          sharedReserves,
+        )
+      ) {
+        throw new LeaseFundingMismatch(`Wallet lease ${lockedWalletLease.id} has unbacked lots`);
+      }
+    }
+    const leaseLots = lockedWalletLease.lots.map((lot) => ({
+      ...lot,
+      expires_at_ms: funding.lotsById.get(lot.lot_id)!.expires_at_ms,
+    }));
+    const { carved, remaining, taken } = carveFromLeaseLots(leaseLots, hold.held_atoms);
+    walletUpdate = {
+      lots: remaining,
+      remaining: lockedWalletLease.remaining - taken,
+      earliest: earliestExpiryOf(remaining),
+    };
+    lotAllocations = carved;
+    detachedWalletLeaseId = lockedWalletLease.id;
+  }
+
+  if (lockedSupplierLease) {
+    const { id, reservation, claim } = lockedSupplierLease;
+    const backedSupplierLeases = await readBackedSupplierLeaseIds(tx, new Map([[id, reservation]]));
+    if (!backedSupplierLeases.has(id)) {
+      throw new LeaseFundingMismatch(`Supplier lease ${id} cannot back hold`);
+    }
+    const key = cellKey(reservation.account_id, reservation.currency, reservation.cell);
+    if (options.backedSupplierCells) {
+      if (!options.backedSupplierCells.has(key)) {
+        throw new LeaseFundingMismatch(`Supplier lease ${id} has no funded cell`);
+      }
+    } else {
+      const [funding] = await tx`
+        SELECT reserved_atoms::text FROM public.supplier_cells
+        WHERE account_id = ${reservation.account_id}::uuid AND currency = ${reservation.currency} AND cell = ${reservation.cell}
+        FOR NO KEY UPDATE ${nowait ? tx`NOWAIT` : tx``}
+      `;
+      const required = (await readSupplierReserves(tx, [reservation])).get(key);
+      if (!funding || !supplierCellBacked(BigInt(funding.reserved_atoms), required))
+        throw new LeaseFundingMismatch(`Supplier lease ${id} has no funded cell`);
+    }
+    await tx`
+      UPDATE public.supplier_leases SET remaining_atoms = ${(reservation.remaining - claim).toString()}::numeric,
+        updated_at = now() WHERE id = ${id}
+    `;
+    detachedSupplierLeaseId = id;
+    detachedSupplierAtoms = claim;
+  }
+
+  if (walletUpdate) {
+    await tx`
+      UPDATE public.wallet_leases SET lot_allocations = ${walletUpdate.lots}::jsonb,
+        remaining_atoms = ${walletUpdate.remaining.toString()}::numeric,
+        earliest_lot_expires_at = ${walletUpdate.earliest === null ? null : new Date(walletUpdate.earliest).toISOString()}::timestamptz,
+        updated_at = now() WHERE id = ${detachedWalletLeaseId}
+    `;
   }
 
   if (detachedWalletLeaseId && detachedSupplierLeaseId) {
@@ -312,308 +665,4 @@ export async function detachHoldFromLeaseTx(
     detachedSupplierLeaseId,
     detachedSupplierAtoms,
   };
-}
-
-export async function closeIdleWalletLeaseBatch(
-  db: SQL,
-  nodeId: string,
-  leaseIds: string[],
-): Promise<string[]> {
-  return db.begin(async (tx) => {
-    const locked = await tx<{ id: string }[]>`
-      SELECT id FROM public.wallet_leases
-      WHERE id = ANY(${leaseIds}::uuid[]) AND node_id = ${nodeId} AND state = 'ACTIVE'
-        AND earliest_lot_expires_at IS NULL
-        AND remaining_atoms >= 0
-        AND (remaining_atoms > 0 OR spent_atoms > 0)
-        AND (
-          (remaining_atoms > 0 AND jsonb_array_length(lot_allocations) = 1
-            AND (spent_atoms = 0 OR spent_lot_id = (lot_allocations->0->>'lot_id')::uuid))
-          OR
-          (remaining_atoms = 0 AND jsonb_array_length(lot_allocations) = 0 AND spent_lot_id IS NOT NULL)
-        )
-      ORDER BY id FOR UPDATE SKIP LOCKED
-    `;
-    if (locked.length === 0) return [];
-    const closed = await tx<{ id: string }[]>`
-      WITH open_wl AS MATERIALIZED (
-        SELECT DISTINCT wallet_lease_id
-        FROM public.billing_holds
-        WHERE state IN ('HELD', 'UNKNOWN') AND wallet_lease_id IS NOT NULL
-      ), idle AS MATERIALIZED (
-        SELECT DISTINCT ON (l.wallet_id)
-          l.id,
-          l.wallet_id,
-          l.remaining_atoms,
-          l.spent_atoms,
-          (l.remaining_atoms + l.spent_atoms) AS total_reserved,
-          CASE WHEN l.spent_atoms > 0 THEN l.spent_lot_id ELSE (l.lot_allocations->0->>'lot_id')::uuid END AS lot_id
-        FROM public.wallet_leases l
-        LEFT JOIN open_wl o ON o.wallet_lease_id = l.id
-        WHERE l.id = ANY(${locked.map(({ id }) => id)}::uuid[])
-          AND (
-            (l.remaining_atoms = 0 AND jsonb_array_length(l.lot_allocations) = 0)
-            OR (l.remaining_atoms > 0 AND (l.lot_allocations->0->>'amount_atoms')::numeric = l.remaining_atoms)
-          )
-          AND o.wallet_lease_id IS NULL
-        ORDER BY l.wallet_id, l.id
-      ), wallets AS MATERIALIZED (
-        SELECT i.id, i.wallet_id, i.lot_id, i.remaining_atoms, i.spent_atoms, i.total_reserved
-        FROM idle i JOIN public.wallets w ON w.id = i.wallet_id
-        WHERE w.reserved_atoms >= i.total_reserved
-          AND w.freeze_reason IS NULL AND NOT w.manual_frozen AND NOT w.evidence_disputed
-          AND w.debt_atoms + w.credit_reserved_atoms <= w.credit_limit_atoms
-        ORDER BY w.id FOR NO KEY UPDATE OF w SKIP LOCKED
-      ), releasable AS MATERIALIZED (
-        SELECT w.id, w.wallet_id, w.lot_id, w.remaining_atoms, w.spent_atoms, w.total_reserved
-        FROM wallets w JOIN public.wallet_lots l ON l.id = w.lot_id AND l.wallet_id = w.wallet_id
-        WHERE (w.remaining_atoms = 0 OR l.expires_at IS NULL)
-          AND l.reserved_atoms >= w.total_reserved
-        ORDER BY l.id FOR NO KEY UPDATE OF l SKIP LOCKED
-      ), credit_lots AS (
-        UPDATE public.wallet_lots l
-        SET available_atoms = l.available_atoms + r.remaining_atoms,
-            reserved_atoms = l.reserved_atoms - r.total_reserved,
-            spent_atoms = l.spent_atoms + r.spent_atoms
-        FROM releasable r WHERE l.id = r.lot_id
-      ), credit_wallets AS (
-        UPDATE public.wallets w
-        SET available_atoms = w.available_atoms + r.remaining_atoms,
-            reserved_atoms = w.reserved_atoms - r.total_reserved,
-            spent_atoms = w.spent_atoms + r.spent_atoms
-        FROM releasable r WHERE w.id = r.wallet_id
-      )
-      UPDATE public.wallet_leases l
-      SET state = 'CLOSED',
-          remaining_atoms = 0,
-          spent_atoms = 0,
-          spent_lot_id = NULL,
-          lot_allocations = '[]'::jsonb,
-          updated_at = now()
-      FROM releasable r WHERE l.id = r.id
-      RETURNING l.id
-    `;
-    return closed.map(({ id }) => id);
-  });
-}
-
-export async function closeWalletLease(
-  db: SQL,
-  leaseId: string,
-  expiredOnly: boolean,
-): Promise<boolean | null> {
-  return db
-    .begin(async (tx) => {
-      const wlRows = await tx`
-          SELECT id, wallet_id, currency, lot_allocations, remaining_atoms::text,
-            spent_atoms::text, spent_lot_id, state
-          FROM public.wallet_leases
-          WHERE id = ${leaseId}
-            AND state = 'ACTIVE'
-            AND (NOT ${expiredOnly}::boolean OR expires_at <= clock_timestamp())
-          FOR UPDATE
-        `;
-      if (!wlRows.length) return false;
-      const wl = wlRows[0]!;
-      const candidateHoldRows = await tx<{ request_id: string }[]>`
-          SELECT request_id::text AS request_id
-          FROM public.billing_holds
-          WHERE state IN ('HELD', 'UNKNOWN') AND wallet_lease_id = ${leaseId}::uuid
-          ORDER BY request_id
-        `;
-      const candidateIds = candidateHoldRows.map((r) => r.request_id);
-      const openHolds = candidateIds.length
-        ? await tx<{ request_id: string; held_atoms: string }[]>`
-            SELECT request_id, held_atoms::text
-            FROM public.billing_holds
-            WHERE request_id = ANY(${candidateIds}::uuid[])
-              AND wallet_lease_id = ${leaseId}::uuid
-              AND state IN ('HELD', 'UNKNOWN')
-            ORDER BY request_id
-            FOR NO KEY UPDATE NOWAIT
-          `
-        : [];
-      let leaseLots = (wl.lot_allocations ?? []) as LeaseLotAllocation[];
-      let remainingAtoms = BigInt(String(wl.remaining_atoms));
-      const spentAtoms = BigInt(String(wl.spent_atoms ?? "0"));
-      const spentLotId = wl.spent_lot_id ? String(wl.spent_lot_id) : null;
-
-      for (const oh of openHolds) {
-        const amt = BigInt(String(oh.held_atoms));
-        const { carved, remaining, taken } = carveFromLeaseLots(leaseLots, amt);
-        leaseLots = remaining;
-        remainingAtoms -= taken;
-        await tx`
-            UPDATE public.billing_holds
-            SET lot_allocations = ${carved}::jsonb, wallet_lease_id = NULL
-            WHERE request_id = ${oh.request_id}
-          `;
-      }
-
-      const wRows = await tx`
-          SELECT ${walletColumns(tx)}
-          FROM public.wallets WHERE id = ${wl.wallet_id} FOR NO KEY UPDATE
-        `;
-      const wallet = toWalletRow(wRows[0]!);
-      const lotIdSet = new Set(leaseLots.map((l) => l.lot_id));
-      if (spentAtoms > 0n && spentLotId) lotIdSet.add(spentLotId);
-      const lotIds = [...lotIdSet].sort();
-      const lotsById = await lockLotsById(tx, lotIds);
-
-      const journals: JournalLine[] = [];
-      let returnedAvail = 0n;
-      let expiredAmt = 0n;
-      for (const entry of leaseLots) {
-        const amt = BigInt(entry.amount_atoms);
-        if (amt <= 0n) continue;
-        const lot = lotsById.get(entry.lot_id);
-        if (!lot) continue;
-        lot.reserved_atoms -= amt;
-        if (lotExpired(lot)) {
-          lot.expired_atoms += amt;
-          expiredAmt += amt;
-          const jid = crypto.randomUUID();
-          journals.push(
-            {
-              journal_id: jid,
-              ordinal: 0,
-              side: "CUSTOMER",
-              entity_id: wallet.id,
-              request_id: null,
-              reference: `lease_expire:${leaseId}:${lot.id}`,
-              kind: "EXPIRE",
-              currency: wallet.currency,
-              account: `lot:${lot.id}:available`,
-              atoms: -amt,
-            },
-            {
-              journal_id: jid,
-              ordinal: 1,
-              side: "CUSTOMER",
-              entity_id: wallet.id,
-              request_id: null,
-              reference: `lease_expire:${leaseId}:${lot.id}`,
-              kind: "EXPIRE",
-              currency: wallet.currency,
-              account: `lot:${lot.id}:expired`,
-              atoms: amt,
-            },
-          );
-        } else {
-          lot.available_atoms += amt;
-          returnedAvail += amt;
-        }
-        lot.dirty = true;
-      }
-
-      if (spentAtoms > 0n) {
-        if (!spentLotId) throw new Error(`Wallet lease ${leaseId} missing spent_lot_id`);
-        const spentLot = lotsById.get(spentLotId);
-        if (!spentLot) throw new Error(`Wallet lease ${leaseId} missing spent lot ${spentLotId}`);
-        spentLot.reserved_atoms -= spentAtoms;
-        spentLot.spent_atoms += spentAtoms;
-        spentLot.dirty = true;
-      }
-
-      if (remainingAtoms > 0n || spentAtoms > 0n) {
-        wallet.reserved_atoms -= remainingAtoms + spentAtoms;
-        wallet.available_atoms += returnedAvail;
-        wallet.expired_atoms += expiredAmt;
-        wallet.spent_atoms += spentAtoms;
-        wallet.freeze_reason = computeFreezeReason(wallet);
-        wallet.dirty = true;
-      }
-
-      await flushDirtyWallets(tx, [wallet]);
-      await flushDirtyLots(tx, lotsById.values());
-      await insertJournalLines(tx, journals);
-      await tx`
-          UPDATE public.wallet_leases
-          SET state = 'CLOSED',
-              remaining_atoms = 0,
-              spent_atoms = 0,
-              spent_lot_id = NULL,
-              lot_allocations = '[]'::jsonb,
-              updated_at = now()
-          WHERE id = ${leaseId}
-        `;
-      return true;
-    })
-    .catch((error: unknown) => {
-      if (postgresState(error) === "55P03") return null;
-      throw error;
-    });
-}
-
-export async function closeSupplierLease(
-  db: SQL,
-  leaseId: string,
-  expiredOnly: boolean,
-): Promise<boolean | null> {
-  return db
-    .begin(async (tx) => {
-      const slRows = await tx`
-          SELECT id, account_id, currency, cell, remaining_atoms::text, spent_atoms::text, state
-          FROM public.supplier_leases
-          WHERE id = ${leaseId}
-            AND state = 'ACTIVE'
-            AND (NOT ${expiredOnly}::boolean OR expires_at <= clock_timestamp())
-          FOR UPDATE
-        `;
-      if (!slRows.length) return false;
-      const sl = slRows[0]!;
-      const candidateHoldRows = await tx<{ request_id: string }[]>`
-          SELECT request_id::text AS request_id
-          FROM public.billing_holds
-          WHERE state IN ('HELD', 'UNKNOWN') AND supplier_lease_id = ${leaseId}::uuid
-          ORDER BY request_id
-        `;
-      const candidateIds = candidateHoldRows.map((r) => r.request_id);
-      const openHolds = candidateIds.length
-        ? await tx<{ request_id: string; supplier_holds: SupplierHoldEntry[] }[]>`
-            SELECT request_id, supplier_holds
-            FROM public.billing_holds
-            WHERE request_id = ANY(${candidateIds}::uuid[])
-              AND supplier_lease_id = ${leaseId}::uuid
-              AND state IN ('HELD', 'UNKNOWN')
-            ORDER BY request_id
-            FOR NO KEY UPDATE NOWAIT
-          `
-        : [];
-      let remainingAtoms = BigInt(String(sl.remaining_atoms));
-      const spentAtoms = BigInt(String(sl.spent_atoms ?? "0"));
-      for (const oh of openHolds) {
-        const holds = (oh.supplier_holds ?? []) as SupplierHoldEntry[];
-        const heldSum = holds.reduce(
-          (acc, s) =>
-            s.state === "HELD" || s.state === "UNKNOWN" ? acc + BigInt(s.held_atoms) : acc,
-          0n,
-        );
-        remainingAtoms = remainingAtoms >= heldSum ? remainingAtoms - heldSum : 0n;
-        await tx`
-            UPDATE public.billing_holds SET supplier_lease_id = NULL WHERE request_id = ${oh.request_id}
-          `;
-      }
-      const totalReserved = remainingAtoms + spentAtoms;
-      if (totalReserved > 0n) {
-        await tx`
-            UPDATE public.supplier_cells
-            SET reserved_atoms = reserved_atoms - ${totalReserved.toString()}::numeric,
-                balance_atoms = balance_atoms - ${spentAtoms.toString()}::numeric,
-                spent_atoms = spent_atoms + ${spentAtoms.toString()}::numeric,
-                revision = revision + 1
-            WHERE account_id = ${sl.account_id} AND currency = ${sl.currency} AND cell = ${Number(sl.cell)}
-          `;
-      }
-      await tx`
-          UPDATE public.supplier_leases
-          SET state = 'CLOSED', remaining_atoms = 0, spent_atoms = 0, updated_at = now()
-          WHERE id = ${leaseId}
-        `;
-      return true;
-    })
-    .catch((error: unknown) => {
-      if (postgresState(error) === "55P03") return null;
-      throw error;
-    });
 }

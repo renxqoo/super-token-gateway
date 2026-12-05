@@ -51,6 +51,8 @@ Console 创建和轮换计费账户的 API Key 时，Gateway 签发 `sk_` 加 43
 
 组织开发者可创建、修改和轮换本人持有的 INVOKER 或 VIEWER 密钥，其他限制仍按账单账户策略执行。管理员应在成员降级时按组织策略审查此前签发的凭据。告警规则和投递历史的客户响应仅返回投递状态及 `webhookConfigured`，回调地址作为写入字段提供。
 
+`GET /admin/v1/upstream-accounts` 为当前页最多 200 个账户向 Gateway 批量读取状态和余额。`balances: []` 表示该账户在 Gateway 尚无已入账币种。网关中没有该账户或余额读取失败时，列表省略该字段，账户状态仍可单独读取。`GET /admin/v1/upstream-accounts/:id/balances` 返回该账户的全部已入账币种，未知账户返回 404。两处余额条目均有 `currency`、18 位小数的 `balance_decimal`、`reserved_decimal` 和 `spent_decimal`，以及对应的整数字符串 `*_atoms` 与 `scale`。已有的 `/balance?currency=...` 可查询单币种，未入账的币种返回零。管理前端按是否有消费或预占排列币种，多个同优先级币种需明确选择充值或调账币种。
+
 变更已有渠道的上游来源时，请在同一次管理请求中提供用于新目标的 `api_key`。目录配置变更保留同来源的现有凭据。供应商修订绑定继续通过独立的安全发布流程管理。
 
 渠道列表读取 Console 已提交的绑定和对应渠道版本。正常发布响应即时更新投影，发布响应丢失及存量迁移通过 Outbox 投影补齐。关闭周期拉取时，管理列表仍可获取 Gateway 当前绑定，通过同一版本投影写入后读取。

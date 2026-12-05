@@ -16,7 +16,11 @@ import {
 import { upstreamAccounts, channels } from "../db/schema.ts";
 import { desc, eq } from "drizzle-orm";
 import { recordAuditLog, maskSecret } from "../auth.ts";
-import { GatewayError } from "@gateway/contracts";
+import {
+  GatewayError,
+  SUPPLIER_BALANCE_QUERY_LIMIT,
+  type SupplierCurrencyBalanceView,
+} from "@gateway/contracts";
 import { AMOUNT_DECIMALS } from "@gateway/kernel";
 import { Hono } from "hono";
 
@@ -90,6 +94,16 @@ const updateChannelSchema = z
   })
   .strict();
 
+function formatSupplierBalance(bal: SupplierCurrencyBalanceView) {
+  return {
+    ...bal,
+    scale: AMOUNT_DECIMALS,
+    balance_decimal: safeFormatAtoms(bal.balance_atoms),
+    reserved_decimal: safeFormatAtoms(bal.reserved_atoms),
+    spent_decimal: safeFormatAtoms(bal.spent_atoms),
+  };
+}
+
 export function registerAdminUpstreamRoutes({
   app,
   deps,
@@ -98,24 +112,41 @@ export function registerAdminUpstreamRoutes({
   deps: ConsoleDeps;
 }) {
   app.get("/upstream-accounts", async (c) => {
-    const { limit, offset } = parseLimitOffset(c, 100, 200);
+    const { limit, offset } = parseLimitOffset(c, 100, SUPPLIER_BALANCE_QUERY_LIMIT);
     const localItems = await deps.orm
       .select()
       .from(upstreamAccounts)
       .orderBy(desc(upstreamAccounts.createdAt))
       .limit(limit)
       .offset(offset);
-    const gwRes = await deps.gateway.listUpstreamAccounts().catch(() => null);
-    const gwMap = new Map((gwRes?.items ?? []).map((a) => [a.id, a]));
+    if (localItems.length === 0) {
+      return c.json({ items: [], limit, offset, gateway_state_available: true });
+    }
+    const requestedIds = localItems.map(({ id }) => id);
+    const balancePage = await deps.gateway.listSupplierBalances(requestedIds).catch(() => null);
+    const directory = balancePage
+      ? null
+      : await deps.gateway.listUpstreamAccounts().catch(() => null);
+    const balancesById = new Map(balancePage?.items.map((item) => [item.account_id, item]));
+    const statesById = new Map(directory?.items.map((item) => [item.id, item.state]));
     const items = localItems.map(
       ({ pendingState: _pendingState, expectedState: _expectedState, ...item }) => {
-        const gw = gwMap.get(item.id);
-        return gw
-          ? { ...item, state: gw.state, console_state: item.state, gateway_state: gw.state }
-          : { ...item, console_state: item.state };
+        const summary = balancesById.get(item.id);
+        const gatewayState = summary?.state ?? statesById.get(item.id);
+        return {
+          ...item,
+          console_state: item.state,
+          ...(gatewayState ? { state: gatewayState, gateway_state: gatewayState } : {}),
+          ...(summary ? { balances: summary.balances.map(formatSupplierBalance) } : {}),
+        };
       },
     );
-    return c.json({ items, limit, offset, gateway_state_available: gwRes !== null });
+    return c.json({
+      items,
+      limit,
+      offset,
+      gateway_state_available: balancePage !== null || directory !== null,
+    });
   });
 
   app.post("/upstream-accounts", async (c) => {
@@ -248,14 +279,15 @@ export function registerAdminUpstreamRoutes({
     const id = parseUuid(c.req.param("id"), "id");
     const currency = c.req.query("currency") ?? "USD";
     const bal = await deps.gateway.getSupplierBalance(id, currency);
-    return c.json({
-      ...bal,
-      currency,
-      scale: AMOUNT_DECIMALS,
-      balance_decimal: safeFormatAtoms(bal.balance_atoms),
-      reserved_decimal: safeFormatAtoms(bal.reserved_atoms),
-      spent_decimal: safeFormatAtoms(bal.spent_atoms),
-    });
+    return c.json(formatSupplierBalance({ ...bal, currency }));
+  });
+
+  app.get("/upstream-accounts/:id/balances", async (c) => {
+    const id = parseUuid(c.req.param("id"), "id");
+    const { items } = await deps.gateway.listSupplierBalances([id]);
+    const account = items[0];
+    if (!account) throw new GatewayError(404, "not_found", "Upstream account not found");
+    return c.json({ items: account.balances.map(formatSupplierBalance) });
   });
 
   app.get("/channels", async (c) => {

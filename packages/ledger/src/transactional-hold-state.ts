@@ -15,7 +15,8 @@ import {
   walletColumns,
   lockLots,
 } from "./funds.ts";
-import type { SupplierHoldEntry, AcquireHoldInput } from "./types.ts";
+import type { AcquireHoldInput } from "./types.ts";
+import { readStoredSupplierCell } from "./supplier-reservations.ts";
 import type { SQL } from "bun";
 
 async function lockFundedSupplierCell(
@@ -204,13 +205,13 @@ export async function lockTransactionalHoldState({
       held_atoms: string;
       credit_atoms: string;
       state: string;
-      supplier_holds: SupplierHoldEntry[];
+      supplier_cell: number | null;
     }
   >();
   if (idempotencyKeys.length > 0) {
     const rows = await tx`
           SELECT request_id, billing_account_id, operation, idempotency_key, wallet_id, fingerprint,
-            held_atoms::text, credit_atoms::text, state, supplier_holds
+            held_atoms::text, credit_atoms::text, state, (supplier_holds->0->'cell')::text AS supplier_cell
           FROM public.billing_holds
           WHERE billing_account_id = ANY(${billingAccountIds}::uuid[])
             AND idempotency_key = ANY(${idempotencyKeys}::text[])
@@ -223,7 +224,7 @@ export async function lockTransactionalHoldState({
         held_atoms: String(r.held_atoms),
         credit_atoms: String(r.credit_atoms),
         state: String(r.state),
-        supplier_holds: (r.supplier_holds ?? []) as SupplierHoldEntry[],
+        supplier_cell: readStoredSupplierCell(r.supplier_cell),
       });
     }
   }

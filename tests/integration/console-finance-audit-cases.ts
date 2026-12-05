@@ -65,14 +65,70 @@ export function registerFinanceAuditCases() {
     expect(supRestore.status).toBe(200);
     expect(BigInt(supRestore.data.total_balance_atoms) > 0n).toBe(true);
 
-    const supBal = await h.adminApi<{ balance_decimal: string; scale: number }>(
-      "GET",
-      `/admin/v1/upstream-accounts/${accountId}/balance?currency=USD`,
-      adminAccess,
-    );
+    const supBal = await h.adminApi<{
+      balance_decimal: string;
+      spent_decimal: string;
+      scale: number;
+    }>("GET", `/admin/v1/upstream-accounts/${accountId}/balance?currency=USD`, adminAccess);
     expect(supBal.status).toBe(200);
     expect(supBal.data.scale).toBe(18);
     expect(supBal.data.balance_decimal).toMatch(/^\d+\.\d{18}$/);
+
+    const cnyRecharge = await h.adminApi(
+      "POST",
+      `/admin/v1/upstream-accounts/${accountId}/recharges`,
+      adminAccess,
+      {
+        currency: "CNY",
+        external_ref: "sup-cny-multi-currency",
+        amount_decimal: "500",
+        reason: "Seed second currency on supplier account",
+      },
+    );
+    expect(cnyRecharge.status).toBe(200);
+
+    const supBalances = await h.adminApi<{
+      items: {
+        currency: string;
+        balance_decimal: string;
+        spent_decimal: string;
+        scale: number;
+      }[];
+    }>("GET", `/admin/v1/upstream-accounts/${accountId}/balances`, adminAccess);
+    expect(supBalances.status).toBe(200);
+    expect(supBalances.data.items).toEqual([
+      expect.objectContaining({
+        currency: "CNY",
+        scale: 18,
+        balance_decimal: "500.000000000000000000",
+        spent_decimal: "0.000000000000000000",
+      }),
+      expect.objectContaining({
+        currency: "USD",
+        scale: 18,
+        balance_decimal: supBal.data.balance_decimal,
+        spent_decimal: supBal.data.spent_decimal,
+      }),
+    ]);
+
+    const upstreamList = await h.adminApi<{
+      items: {
+        id: string;
+        balances?: { currency: string; balance_decimal: string; spent_decimal: string }[];
+      }[];
+    }>("GET", "/admin/v1/upstream-accounts", adminAccess);
+    expect(upstreamList.status).toBe(200);
+    expect(upstreamList.data.items.find((item) => item.id === accountId)?.balances).toEqual([
+      expect.objectContaining({
+        currency: "CNY",
+        balance_decimal: "500.000000000000000000",
+      }),
+      expect.objectContaining({
+        currency: "USD",
+        balance_decimal: supBal.data.balance_decimal,
+        spent_decimal: supBal.data.spent_decimal,
+      }),
+    ]);
 
     const adminCharges = await h.adminApi<{
       scale: number;

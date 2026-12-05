@@ -85,7 +85,7 @@ test.each(["recharge", "adjustment"] as const)(
   "symptom: partial %s funding permits a debit against a net supplier deficit",
   (fund) =>
     withLedgerDb(async (db) => {
-      const { ledger, accountA } = await seedFixture(db);
+      const { ledger, accountA, accountB } = await seedFixture(db);
       const scope = { account_id: accountA.id, currency: "USD" };
       const adjust = (delta_atoms: string, external_ref: string, allow_negative = false) =>
         ledger.adjustSupplierBalance({
@@ -100,6 +100,19 @@ test.each(["recharge", "adjustment"] as const)(
         fund === "recharge"
           ? ledger.rechargeSupplier({ ...scope, amount_atoms, external_ref })
           : adjust(amount_atoms, external_ref);
+      await ledger.rechargeSupplier({
+        account_id: accountA.id,
+        currency: "EUR",
+        external_ref: "unrelated-currency",
+        amount_atoms: "9007199254740993",
+      });
+      const balances = async () =>
+        new Map(
+          (await ledger.listSupplierBalances([accountA.id, accountB.id])).map((item) => [
+            item.account_id,
+            item,
+          ]),
+        );
       await add("5", "partial");
       expect(await ledger.getSupplierBalance(accountA.id, "USD")).toMatchObject({
         balance_atoms: "-5",
@@ -108,14 +121,41 @@ test.each(["recharge", "adjustment"] as const)(
       await expect(adjust("-1", "debit")).rejects.toMatchObject({
         code: "supplier_insufficient_balance",
       });
-      expect(await ledger.getSupplierBalance(accountA.id, "USD")).toMatchObject({
-        balance_atoms: "-5",
+      const afterRejection = await balances();
+      expect(afterRejection.get(accountA.id)).toMatchObject({
+        state: "RECONCILE_REQUIRED",
+        balances: [
+          {
+            currency: "EUR",
+            balance_atoms: "9007199254740993",
+            reserved_atoms: "0",
+            spent_atoms: "0",
+          },
+          { currency: "USD", balance_atoms: "-5", reserved_atoms: "0", spent_atoms: "0" },
+        ],
+      });
+      expect(afterRejection.get(accountB.id)).toMatchObject({
+        state: "ACTIVE",
+        balances: [
+          { currency: "USD", balance_atoms: "1000000", reserved_atoms: "0", spent_atoms: "0" },
+        ],
       });
       await add("6", "cover");
       expect(await adjust("-1", "debit")).toMatchObject({
         replayed: false,
         total_balance_atoms: "0",
       });
+      const recovered = await balances();
+      expect(recovered.get(accountA.id)?.balances).toEqual([
+        {
+          currency: "EUR",
+          balance_atoms: "9007199254740993",
+          reserved_atoms: "0",
+          spent_atoms: "0",
+        },
+        { currency: "USD", balance_atoms: "0", reserved_atoms: "0", spent_atoms: "0" },
+      ]);
+      expect(recovered.get(accountB.id)).toEqual(afterRejection.get(accountB.id));
       expect((await ledger.auditConservation()).ok).toBe(true);
     }),
 );

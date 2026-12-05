@@ -287,6 +287,60 @@
           "checksum": "fef529c7f7a9c47f110112d183e93df0ebb36706240c38c2c94850e269bb59e3"
         }
       ]
+    },
+    {
+      "version": 2026120505,
+      "files": [
+        {
+          "path": "./migrations/0032_leased_settlement_funding.sql",
+          "checksum": "7ed348103e797e79a8f4ba486ac74bbe6fe32656e5cdd86d9170ea89599557ef"
+        }
+      ]
+    },
+    {
+      "version": 2026120601,
+      "files": [
+        {
+          "path": "./migrations/0033_shared_supplier_lease_reserves.sql",
+          "checksum": "ead30e07a147ffcef2dd398aac52456b78ed7b777a9925b6d9ce33fed5778d56"
+        }
+      ]
+    },
+    {
+      "version": 2026120602,
+      "files": [
+        {
+          "path": "./migrations/0034_shared_supplier_direct_reserves.sql",
+          "checksum": "0c23bd8c56aa22d7f475b70cc5faa8a949e653dc8c05c184bb8d4e694dc545ed"
+        }
+      ]
+    },
+    {
+      "version": 2026120603,
+      "files": [
+        {
+          "path": "./migrations/0035_exact_leased_supplier_cell.sql",
+          "checksum": "d9fc99d2cd8909526832cf66a50e95e0cd8f37a549d4244a4317ea3f062b6de8"
+        }
+      ]
+    },
+    {
+      "version": 2026120604,
+      "files": [
+        {
+          "path": "./migrations/0036_open_supplier_lease_claims.sql",
+          "checksum": "cf806709762a1df2ced446eb77161b10f67a979f5d5c81318a24cb7bfaafa9bd"
+        }
+      ]
+    },
+    {
+      "version": 2026120605,
+      "files": [
+        {
+          "path": "./migrations/0037_shared_lease_budget_funding.sql",
+          "checksum": "9f1658bb42aca9340bef9ce930583129c293a40239f2799114840f5d8b416574"
+        }
+      ]
     }
   ]
 }

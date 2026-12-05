@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  SUPPLIER_BALANCE_QUERY_PATH,
+  supplierBalanceAccountIdsSchema,
+  supplierBalanceQueryResponseSchema,
+} from "@gateway/contracts";
 import { SCHEMA_VERSION } from "@gateway/ledger";
 import { fileURLToPath } from "node:url";
 import { createGatewayRuntime } from "../apps/gateway/src/app.ts";
@@ -156,21 +161,23 @@ try {
       ) {
         security.push({ geminiHeaderKey: [] }, { geminiQueryKey: [] });
       }
-      const parameters = [...path.matchAll(/:([\w]+)/g)].map(([, name]) => ({
-        name,
-        in: "path",
-        required: true,
-        schema:
-          name?.endsWith("Id") && name !== "taskId"
-            ? { type: "string", format: "uuid" }
-            : { type: "string" },
-        ...(name === "action"
-          ? {
-              description:
-                "MODEL:generateContent, MODEL:streamGenerateContent, or MODEL:countTokens",
-            }
-          : {}),
-      }));
+      const parameters: Record<string, unknown>[] = [...path.matchAll(/:([\w]+)/g)].map(
+        ([, name]) => ({
+          name,
+          in: "path",
+          required: true,
+          schema:
+            name?.endsWith("Id") && name !== "taskId"
+              ? { type: "string", format: "uuid" }
+              : { type: "string" },
+          ...(name === "action"
+            ? {
+                description:
+                  "MODEL:generateContent, MODEL:streamGenerateContent, or MODEL:countTokens",
+              }
+            : {}),
+        }),
+      );
       if (inference) {
         parameters.push({
           name: "Idempotency-Key",
@@ -188,6 +195,17 @@ try {
             schema: name.endsWith("_id") ? { type: "string", format: "uuid" } : { type: "string" },
           });
         }
+      }
+      if (path === SUPPLIER_BALANCE_QUERY_PATH && method === "GET") {
+        const { $schema: _schema, ...schema } = z.toJSONSchema(supplierBalanceAccountIdsSchema);
+        parameters.push({
+          name: "account_ids",
+          in: "query",
+          required: true,
+          style: "form",
+          explode: false,
+          schema,
+        });
       }
       const jsonBody = internalRequestBodies.get(`${method} ${path}`);
       const role = internalRouteRoles.get(`${method} ${path}`);
@@ -214,10 +232,15 @@ try {
       if (multipartPaths.has(path)) {
         requestContent["multipart/form-data"] = { schema: jsonObject };
       }
+      let responseSchema = {};
+      if (path === SUPPLIER_BALANCE_QUERY_PATH && method === "GET") {
+        const { $schema: _schema, ...schema } = z.toJSONSchema(supplierBalanceQueryResponseSchema);
+        responseSchema = schema;
+      }
       const responseContent: Record<string, unknown> =
         path === "/metrics"
           ? { "text/plain": { schema: { type: "string" } } }
-          : { "application/json": { schema: {} } };
+          : { "application/json": { schema: responseSchema } };
       if (inference) {
         responseContent["text/event-stream"] = { schema: { type: "string" } };
         responseContent["*/*"] = { schema: { type: "string", format: "binary" } };

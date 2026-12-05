@@ -1,6 +1,6 @@
 import type { SQL } from "bun";
 import { canonical, DomainError } from "@gateway/kernel";
-import type { WalletPolicy, WalletSnapshot } from "./types.ts";
+import type { HoldLotAllocation, WalletPolicy, WalletSnapshot } from "./types.ts";
 
 export const MAX_ATOMS = 10n ** 38n - 1n;
 export const CELL_COUNT = 16;
@@ -242,6 +242,46 @@ export function parseAtoms(value: string): bigint | null {
   const n = BigInt(value);
   if (n < 0n || n > MAX_ATOMS) return null;
   return n;
+}
+
+export function readWalletLotReservations(
+  allocations: readonly HoldLotAllocation[],
+  expectedAtoms: bigint,
+): Map<string, bigint> | null {
+  const reservations = new Map<string, bigint>();
+  let total = 0n;
+  for (const allocation of allocations) {
+    if (
+      typeof allocation?.lot_id !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(allocation.lot_id) ||
+      typeof allocation.amount_atoms !== "string"
+    ) {
+      return null;
+    }
+    const amount = parseAtoms(allocation.amount_atoms);
+    if (amount === null) return null;
+    total += amount;
+    reservations.set(allocation.lot_id, (reservations.get(allocation.lot_id) ?? 0n) + amount);
+  }
+  return total === expectedAtoms ? reservations : null;
+}
+
+export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function walletBacksReservation(
+  wallet: WalletRow,
+  fundedAtoms: bigint,
+  creditAtoms: bigint,
+  reservations: ReadonlyMap<string, bigint>,
+  lots: ReadonlyMap<string, LotRow>,
+): boolean {
+  if (wallet.reserved_atoms < fundedAtoms || wallet.credit_reserved_atoms < creditAtoms)
+    return false;
+  for (const [id, amount] of reservations) {
+    const lot = lots.get(id);
+    if (!lot || lot.wallet_id !== wallet.id || lot.reserved_atoms < amount) return false;
+  }
+  return true;
 }
 
 export function parseSignedAtoms(value: string): bigint | null {
@@ -610,7 +650,11 @@ export async function isolateSupplierAccounts(
   return epoch?.version ?? undefined;
 }
 
-export async function lockLots(tx: SQL, condition: SQL.Query<unknown>): Promise<LotRow[]> {
+export async function lockLots(
+  tx: SQL,
+  condition: SQL.Query<unknown>,
+  nowait = false,
+): Promise<LotRow[]> {
   const rows = await tx`
     SELECT locked.*,
       floor(extract(epoch from max(clock_timestamp()) OVER ()) * 1000)::bigint AS now_ms
@@ -618,7 +662,7 @@ export async function lockLots(tx: SQL, condition: SQL.Query<unknown>): Promise<
       SELECT id, wallet_id, enterprise_allocation_id, kind, priority, models, operations, expires_at, created_at,
         issued_atoms::text, available_atoms::text, reserved_atoms::text, spent_atoms::text,
         expired_atoms::text
-      FROM public.wallet_lots WHERE ${condition} ORDER BY id FOR NO KEY UPDATE
+      FROM public.wallet_lots WHERE ${condition} ORDER BY id FOR NO KEY UPDATE ${nowait ? tx`NOWAIT` : tx``}
     ) locked
   `;
   return rows.map((row: Record<string, unknown>) => toLotRow(row));
@@ -636,10 +680,11 @@ export function walletColumns(tx: SQL) {
 export async function lockLotsById(
   tx: SQL,
   lotIds: readonly string[],
+  nowait = false,
 ): Promise<Map<string, LotRow>> {
   const lotsById = new Map<string, LotRow>();
   if (!lotIds.length) return lotsById;
-  for (const lot of await lockLots(tx, tx`id = ANY(${lotIds}::uuid[])`)) {
+  for (const lot of await lockLots(tx, tx`id = ANY(${lotIds}::uuid[])`, nowait)) {
     lotsById.set(lot.id, lot);
   }
   return lotsById;

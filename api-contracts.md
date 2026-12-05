@@ -22,6 +22,8 @@ Gateway 路由的完整规范由 `bun run openapi` 生成，见 [OpenAPI](docs/o
 
 管理路由的方法、角色及请求形状见 [OpenAPI](docs/openapi.json)。事件认领返回租约令牌，确认时用该令牌提交已消费序号。签发后的 API Key 只返回一次明文。
 
+`GET /internal/v1/supplier-balances` 由 `auditor` 调用，查询参数 `account_ids` 接收 1 至 200 个逗号分隔的 UUID。每个已存在的账户返回一条记录，包含同一数据库快照中的状态和按币种聚合的余额。重复 ID 只返回一次，未知账户省略，已存在但没有已入账币种的账户返回空余额数组。此读请求遵循管理 GET 的审计规则。目录账户列表继续只返回目录信息。
+
 模型路由视图和发布使用 `/internal/v1/models/:model/routing` 与 `/internal/v1/models/:model/route-releases`，使用 `catalog` 角色。发布支持预检、按 ID 查询和反向发布。发布过的路径执行来源版本保护，单项 `PUT /internal/v1/routes` 携带 `expected_source_revision` 和推进的 `source_revision`。相同版本和配置可重放。 [请求与状态契约](docs/console-api.md#模型主备路由发布)
 
 目录、财务、审计和事件使用各自的管理角色。变更渠道上游来源时提供新目标凭据，已有上游任务依其记录的渠道处理。客户通过 Console 的 `/api/v1/billing-accounts/:billingAccountId/api-keys` 管理账户 Key。

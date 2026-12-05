@@ -1,12 +1,10 @@
 import type { SQL } from "bun";
+import { type ActiveSupplierLease, type ActiveWalletLease, type LeasedHoldMeta } from "./leases.ts";
 import {
   closeIdleWalletLeaseBatch,
   closeSupplierLease,
   closeWalletLease,
-  type ActiveSupplierLease,
-  type ActiveWalletLease,
-  type LeasedHoldMeta,
-} from "./leases.ts";
+} from "./lease-closure.ts";
 import type { AcquireHoldInput } from "./types.ts";
 import { walletKey, supplierKey, walletLane } from "./funds.ts";
 
@@ -445,34 +443,43 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
     }
     return null;
   }
-  async function sweepExpiredLeases(limit = 100): Promise<number> {
-    let swept = 0;
-    const expiredWalletLeases = await db`
-        SELECT id
-        FROM public.wallet_leases
-        WHERE state = 'ACTIVE' AND expires_at <= now()
-        ORDER BY expires_at
-        LIMIT ${limit}
-      `;
-    for (const row of expiredWalletLeases) {
-      const lid = String(row.id);
-      const closed = await closeWalletLeaseInPg(lid, true);
-      if (closed) swept++;
-    }
+  type LeaseSweepCursor = { id: string; expires_at: string };
+  let walletSweepAfter: LeaseSweepCursor | undefined;
+  let supplierSweepAfter: LeaseSweepCursor | undefined;
 
-    const expiredSupplierLeases = await db`
-        SELECT id
-        FROM public.supplier_leases
-        WHERE state = 'ACTIVE' AND expires_at <= now()
-        ORDER BY expires_at
-        LIMIT ${limit}
-      `;
-    for (const row of expiredSupplierLeases) {
-      const lid = String(row.id);
-      const closed = await closeSupplierLeaseInPg(lid, true);
-      if (closed) swept++;
+  async function sweepExpiredLeaseBatch(
+    side: "wallet" | "supplier",
+    limit: number,
+    after: LeaseSweepCursor | undefined,
+  ) {
+    const table = side === "wallet" ? db`public.wallet_leases` : db`public.supplier_leases`;
+    const close = side === "wallet" ? closeWalletLeaseInPg : closeSupplierLeaseInPg;
+    const load = (cursor?: LeaseSweepCursor) => db<LeaseSweepCursor[]>`
+      SELECT l.id::text, l.expires_at::text FROM ${table} l
+      WHERE l.state = 'ACTIVE' AND l.expires_at <= now()
+        ${cursor ? db`AND (l.expires_at, l.id) > (${cursor.expires_at}::timestamptz, ${cursor.id}::uuid)` : db``}
+      ORDER BY l.expires_at, l.id
+      LIMIT ${limit}
+    `;
+    let rows = await load(after);
+    if (after && rows.length === 0) {
+      after = undefined;
+      rows = await load();
     }
-    return swept;
+    let closed = 0;
+    for (const row of rows) {
+      if (await close(row.id, true)) closed++;
+    }
+    const next = rows.length === limit && (after || closed < rows.length) ? rows.at(-1) : undefined;
+    return { closed, next };
+  }
+
+  async function sweepExpiredLeases(limit = 100): Promise<number> {
+    const wallet = await sweepExpiredLeaseBatch("wallet", limit, walletSweepAfter);
+    walletSweepAfter = wallet.next;
+    const supplier = await sweepExpiredLeaseBatch("supplier", limit, supplierSweepAfter);
+    supplierSweepAfter = supplier.next;
+    return wallet.closed + supplier.closed;
   }
 
   function settleHold(

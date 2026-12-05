@@ -1,20 +1,21 @@
 import { restoreSupplierCoverage } from "./supplier-coverage.ts";
+import { readSupplierDebits, type StoredSupplierHoldEntry } from "./supplier-reservations.ts";
 import { settleSupplierAttempt } from "./supplier-overrun.ts";
 import type { SQL } from "bun";
 import { returnClosedEnterpriseAllocations } from "./enterprise-allocations.ts";
 import { DomainError, type Usage } from "@gateway/kernel";
-import type {
-  ChargeLotAllocation,
-  ChargePricingSnapshot,
-  CommitTerminalResult,
-  SupplierHoldEntry,
-} from "./types.ts";
+import type { ChargeLotAllocation, ChargePricingSnapshot, CommitTerminalResult } from "./types.ts";
 import type { LeaseManager } from "./lease-manager.ts";
+import {
+  consumeSharedWalletReserve,
+  detachHoldFromLeaseTx,
+  LeaseFundingMismatch,
+  walletBacksSharedReservation,
+} from "./leases.ts";
 import {
   sha256Hex,
   computeFreezeReason,
   lotEligible,
-  cellKey,
   expireLotsInMemory,
   classifyLedgerStatementCancellation,
   fundStateUpdates,
@@ -76,14 +77,16 @@ export async function applyDirectSettlements(
     existingCharges,
     keySpendsById,
     walletsById,
+    walletReservations,
+    walletReserves,
     lotsById,
     lotsByWallet,
     cellsByKey,
+    backedCells,
     supplierRoots,
   } = await loadDirectSettlementState({
     tx,
     entries: directEntries,
-    detachedNotifications,
     lockAccounts,
   });
 
@@ -93,7 +96,7 @@ export async function applyDirectSettlements(
   const holdUpdates: {
     request_id: string;
     state: string;
-    supplier_holds: SupplierHoldEntry[];
+    supplier_holds: StoredSupplierHoldEntry[];
   }[] = [];
   const newCharges: {
     id: string;
@@ -200,7 +203,41 @@ export async function applyDirectSettlements(
       continue;
     }
     const { attempt: selectedAttempt, settled } = selection;
-    const wallet = walletsById.get(hold.wallet_id)!;
+    const wallet = walletsById.get(hold.wallet_id);
+    const sharedReserves = walletReserves.get(hold.wallet_id);
+    const heldFunded = hold.held_atoms - hold.credit_atoms;
+    if (!wallet) {
+      results[i] = {
+        ok: false,
+        code: "invalid_state",
+        message: "Wallet funding does not cover the hold",
+      };
+      continue;
+    }
+    if (hold.wallet_lease_id === null) {
+      const reservations = walletReservations.get(hold.request_id);
+      if (
+        !reservations ||
+        !walletBacksSharedReservation(
+          wallet,
+          heldFunded,
+          hold.credit_atoms,
+          reservations,
+          lotsById,
+          sharedReserves,
+        )
+      ) {
+        results[i] = {
+          ok: false,
+          code: "invalid_state",
+          message: "Wallet funding does not cover the hold",
+        };
+        continue;
+      }
+    } else if (hold.credit_atoms > 0n) {
+      results[i] = { ok: false, code: "invalid_state", message: "Wallet lease cannot back credit" };
+      continue;
+    }
     if (
       item.billing_pricing.currency !== wallet.currency ||
       (item.customer_pricing_snapshot &&
@@ -231,6 +268,47 @@ export async function applyDirectSettlements(
         message: err instanceof Error ? err.message : "Pricing error",
       };
       continue;
+    }
+
+    const supplierDebits = readSupplierDebits(
+      hold.supplier_holds.filter(
+        (sh) => sh.state === "HELD" || (sh === selectedAttempt && sh.state === "UNKNOWN"),
+      ),
+      cellsByKey,
+      backedCells,
+    );
+    if (!supplierDebits) {
+      results[i] = {
+        ok: false,
+        code: "invalid_state",
+        message: "Supplier funding does not cover the hold",
+      };
+      continue;
+    }
+    if (hold.wallet_lease_id || hold.supplier_lease_id) {
+      const detachment = await detachHoldFromLeaseTx(tx, hold, {
+        walletFunding: { wallet, lotsById, sharedReserves: sharedReserves ?? null },
+        backedSupplierCells: backedCells,
+      }).catch((error: unknown) => {
+        if (error instanceof LeaseFundingMismatch) return null;
+        throw error;
+      });
+      if (!detachment) {
+        results[i] = {
+          ok: false,
+          code: "invalid_state",
+          message: "Lease funding does not cover the hold",
+        };
+        continue;
+      }
+      hold.lot_allocations = detachment.lot_allocations;
+      detachedNotifications.push({
+        requestId: hold.request_id,
+        wlId: detachment.detachedWalletLeaseId,
+        heldCust: hold.held_atoms,
+        slId: detachment.detachedSupplierLeaseId,
+        supAtoms: detachment.detachedSupplierAtoms,
+      });
     }
 
     const chargePolicy = item.charge_policy ?? "CHARGE_CUSTOMER";
@@ -317,9 +395,9 @@ export async function applyDirectSettlements(
       custLines.push({ account: "system:revenue", atoms: billableCustomerAtoms });
     }
 
-    const heldFunded = hold.held_atoms - hold.credit_atoms;
     wallet.reserved_atoms -= heldFunded;
     wallet.credit_reserved_atoms -= hold.credit_atoms;
+    consumeSharedWalletReserve(sharedReserves, heldFunded, hold.credit_atoms, hold.lot_allocations);
     wallet.available_atoms = wallet.available_atoms + releasedToAvailable - extraFromAvailable;
     wallet.spent_atoms += funded;
     wallet.expired_atoms += expiredFromHold;
@@ -380,18 +458,20 @@ export async function applyDirectSettlements(
     }
 
     let supplierJournalId = settled?.journalId ?? null;
-    const updatedSupplierHolds: SupplierHoldEntry[] = [];
+    const updatedSupplierHolds: StoredSupplierHoldEntry[] = [];
     for (const sh of hold.supplier_holds) {
-      if (sh === selectedAttempt && sh.state !== "SETTLED") {
-        const cell = cellsByKey.get(cellKey(sh.account_id, sh.currency, sh.cell));
-        if (cell) {
-          const heldSup = BigInt(sh.held_atoms);
-          cell.reserved_atoms -= heldSup;
-          cell.balance_atoms -= supplierCostAtoms;
-          cell.spent_atoms += supplierCostAtoms;
-          cell.revision += 1n;
-          cell.dirty = true;
-        }
+      const debit = supplierDebits.get(sh);
+      if (!debit) {
+        updatedSupplierHolds.push(sh);
+        continue;
+      }
+      const { cell, atoms } = debit;
+      cell.reserved_atoms -= atoms;
+      cell.revision += 1n;
+      cell.dirty = true;
+      if (sh === selectedAttempt) {
+        cell.balance_atoms -= supplierCostAtoms;
+        cell.spent_atoms += supplierCostAtoms;
         if (supplierCostAtoms > 0n) {
           const sj = crypto.randomUUID();
           supplierJournalId = sj;
@@ -423,16 +503,8 @@ export async function applyDirectSettlements(
           );
         }
         updatedSupplierHolds.push(settleSupplierAttempt(sh, supplierCostAtoms));
-      } else if (sh.state === "HELD") {
-        const cell = cellsByKey.get(cellKey(sh.account_id, sh.currency, sh.cell));
-        if (cell) {
-          cell.reserved_atoms -= BigInt(sh.held_atoms);
-          cell.revision += 1n;
-          cell.dirty = true;
-        }
-        updatedSupplierHolds.push({ ...sh, state: "RELEASED" });
       } else {
-        updatedSupplierHolds.push(sh);
+        updatedSupplierHolds.push({ ...sh, state: "RELEASED" });
       }
     }
 

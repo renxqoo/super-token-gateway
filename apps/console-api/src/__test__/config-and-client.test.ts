@@ -76,6 +76,13 @@ test("loadConsoleConfigFromEnv enforces required tokens, bootstrap secret, CIDR 
 
 test("GatewayClient sends least-privilege role tokens and maps timeout, auth, non-JSON, and conservation errors", async () => {
   const seenAuth = new Map<string, string>();
+  const supplierId = "40000000-0000-4000-8000-000000000011";
+  const supplierBalance = {
+    currency: "CNY",
+    balance_atoms: "100",
+    reserved_atoms: "0",
+    spent_atoms: "25",
+  };
   const client = new GatewayClient({
     baseUrl: "http://gateway.internal/",
     tokens: {
@@ -94,6 +101,13 @@ test("GatewayClient sends least-privilege role tokens and maps timeout, auth, no
       seenAuth.set(pathname, auth);
       if (pathname === "/internal/v1/health") return Response.json({ ok: true });
       if (pathname === "/internal/v1/upstream-accounts") return Response.json({ items: [] });
+      if (pathname === "/internal/v1/supplier-balances") {
+        expect(init?.method).toBe("GET");
+        expect(new URL(url).searchParams.get("account_ids")).toBe(supplierId);
+        return Response.json({
+          items: [{ account_id: supplierId, state: "ACTIVE", balances: [supplierBalance] }],
+        });
+      }
       if (pathname === "/internal/v1/plugins") return Response.json({ items: [] });
       if (pathname === "/internal/v1/events/claim") {
         return Response.json({ lease_token: "l1", events: [] });
@@ -131,6 +145,7 @@ test("GatewayClient sends least-privilege role tokens and maps timeout, auth, no
 
   await client.getHealth();
   await client.listUpstreamAccounts();
+  const supBalances = await client.listSupplierBalances([supplierId]);
   await client.listPlugins();
   await client.claimOutboxEvents("c1", 10);
   const budget = await client.putReconciliationBudget("USD", "5000");
@@ -147,6 +162,10 @@ test("GatewayClient sends least-privilege role tokens and maps timeout, auth, no
   const cases = await client.listReconciliationCases({ limit: "25", min_age_days: "1" });
   expect(seenAuth.get("/internal/v1/health")).toBe("Bearer tok-ops");
   expect(seenAuth.get("/internal/v1/upstream-accounts")).toBe("Bearer tok-auditor");
+  expect(seenAuth.get("/internal/v1/supplier-balances")).toBe("Bearer tok-auditor");
+  expect(supBalances).toEqual({
+    items: [{ account_id: supplierId, state: "ACTIVE", balances: [supplierBalance] }],
+  });
   expect(seenAuth.get("/internal/v1/plugins")).toBe("Bearer tok-security");
   expect(seenAuth.get("/internal/v1/events/claim")).toBe("Bearer tok-events");
   expect(seenAuth.get("/internal/v1/reconciliation/budgets/USD")).toBe("Bearer tok-finance");
