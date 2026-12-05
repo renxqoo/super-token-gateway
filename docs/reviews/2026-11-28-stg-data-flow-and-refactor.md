@@ -47,7 +47,7 @@ sequenceDiagram
 
 1. Console 平台管理端把上游账户、渠道、价格模板、模型和路由作为不同资源同步。目录更新包含角色授权，Gateway 私网写入口先持久化审计开始记录。每个资源各自校验和提交，并推进纪元。Console 的实体锁可跨私网请求，其作用域为单一资源。普通后台补偿处理符合重试条件的待同步版本。 [Console 同步](../../apps/console-api/src/sync-catalog.ts) · [实体锁](../../apps/console-api/src/sync-state.ts) · [后台补偿](../../apps/console-api/src/sync-reconciler.ts) · [Gateway 写入口](../../apps/gateway/src/internal-api.ts)
 
-2. 渠道明文凭据随同步请求进入 Gateway，由 Gateway 按渠道加密。Console 保存凭据提示和待同步状态。凭据提交失败或响应丢失时，后台没有原明文可重发。管理方按同一渠道 ID 补交，Gateway 可能已经提交对应版本。变更渠道的上游来源时需要对应的新凭据。 [渠道入口](../../apps/console-api/src/routes/admin-upstream.ts) · [渠道同步](../../apps/console-api/src/sync-catalog.ts#L234) · [Gateway 渠道事务](../../packages/ledger/src/catalog.ts#L176)
+2. 渠道明文凭据随同步请求进入 Gateway，由 Gateway 按渠道加密。Console 保存凭据提示和待同步状态。凭据提交失败或响应丢失时，后台没有原明文可重发。管理方按同一渠道 ID 补交，Gateway 可能已经提交对应版本。变更渠道的上游来源时需要对应的新凭据。 [渠道入口](../../apps/console-api/src/routes/admin-upstream.ts) · [渠道同步](../../apps/console-api/src/sync-catalog.ts#L130) · [Gateway 渠道事务](../../packages/ledger/src/catalog.ts#L176)
 
 3. Gateway 目录快照通过 PostgreSQL 的只读可重复读事务装载。节点核对世代、纪元与撤销历史，验证修订并安装快照。Redis 通知加速，轮询补齐失联和漏通知，超过新鲜度阈值时准入拒绝。Gateway 通用上报有最高应用纪元，精确确认记录当前绑定已有的插件发布记录。普通目录同步的 `SYNCED` 与节点应用是两个事实。 [快照读取](../../packages/ledger/src/catalog-snapshot.ts#L198) · [快照安装](../../apps/gateway/src/snapshot.ts#L144) · [节点报告](../../packages/ledger/src/plugin-releases.ts#L25)
 

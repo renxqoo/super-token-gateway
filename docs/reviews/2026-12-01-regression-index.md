@@ -85,7 +85,7 @@
 - [a Chat refusal overtakes earlier text before end review](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/conversation-shared-review.test.ts#L321) · `7f2c17b`
   在普通文本及两个具名工具之前、之间或之后放置 Chat 拒绝文本，交叉两种审核时机与两种传输。核对客户端字段种类及相对顺序。 [现行见证](../../apps/gateway/src/__test__/reviewed-stream-order-properties.test.ts)
 - [approved %s text coalesced with completion escapes a failed settlement](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/conversation-shared-review.test.ts#L342) · `7f2c17b`
-  有限枚举：Chat 和 Gemini 的完成帧同带文本时，账本失败后文本及成功完成均不能释放；只测一个合帧位置。 [现行见证](../../apps/gateway/src/__test__/conversation-shared-review.test.ts)
+  Chat 与 Gemini 交叉两种读取模式及三种正文长度和编码。完成帧内合并的正文随结算结果一起交付或扣留；失败无成功终帧。 [现行见证](../../apps/gateway/src/__test__/conversation-shared-review.test.ts)
 - [a WASM Messages adapter emits a contradictory use after message_stop](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/conversation-shared-review.test.ts#L365) · `7f2c17b`
   WASM 转 Messages，message_stop 后的新语义帧不能修改完成原因、用量或进入成功流。 wasmHoldingTerminal 与 wasmMessageStopped 单调只置为 true。遍历同一适配批次的每个 chunk 时，message_stop 之后下一项在传给输出前被拒绝；插件已 done 后的后续非空事件在下一次适配前也被拒绝。成功终帧只有结算后才释放，unexpected_trailing_event 不属于允许估算的中断类型。 尚未出现 message_stop 而只出现 stop_reason 时，允许白名单内协议尾帧。空 SSE 心跳和客户端取消有独立处理，不属于新的语义帧。 [现行见证](../../apps/gateway/src/__test__/conversation-shared-review.test.ts)
 - [a converted text frame within the approval budget exceeds the raw frame parser limit](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/conversation-shared-review.test.ts#L389) · `7f2c17b`
@@ -100,7 +100,7 @@
 - [estimated prompt total counted the observed cache partition twice](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/estimated-stream-cliff-pricing.test.ts#L128) · `97f7ace`
   有限枚举：4 个 cacheRead × 3 个 cacheWrite × 3 种总数/TTL 表示，已知总输入减缓存后必须有 27 个未缓存 token。 [现行见证](../../apps/gateway/src/__test__/estimated-stream-cliff-pricing.test.ts)
 - [a shared permit revoked during tokenization still allows interrupted settlement](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/estimated-stream-cliff-pricing.test.ts#L171) · `97f7ace`
-  受控单一交错：tokenizer 已开始后撤销 permit，再让其完成，不得写账。可比较撤销在 tokenizer 前、等待中和成功提交后。 [现行见证](../../apps/gateway/src/__test__/estimated-stream-cliff-pricing.test.ts)
+  受控顺序覆盖 tokenizer 前撤销、tokenizer 等待中撤销与真实结算后撤销。前两者不落账，结算后只保留已承诺的一次写入。 [现行见证](../../apps/gateway/src/__test__/estimated-stream-cliff-pricing.test.ts)
 
 ## `apps/gateway/src/__test__/input-reservation.test.ts`
 
@@ -141,7 +141,7 @@
 - [crossed-source Chat alias verification misreads a partial alternate usage dialect](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/provider-stream-billing.test.ts#L355) · `7f2c17b`
   有限枚举：Chat 用 Gemini 方言计量，新的 candidate 仅部分更新时，3 个已测 thought 数 × 2 个 candidate 数 × 2 种传输，最终别名比较应使用二者之和。 [现行见证](../../apps/gateway/src/__test__/interrupted-provider-billing-properties.test.ts)
 - [a configured alias treats a provisional zero Chat input as final before cache details arrive (buffered=%s)](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/provider-stream-billing.test.ts#L386) · `7f2c17b`
-  Chat 开场输入为零，最终 7 个输入中命中缓存 0、3、7 个。明细分别出现在正文、结束、总数同帧或总数之后。两种传输均须只结一次，缓存与未缓存输入合计为 7，最终输出为 5。 [现行见证](../../apps/gateway/src/__test__/provider-stream-billing.test.ts)
+  Chat 开场输入为零，最终 7 个输入中命中缓存 0、3、7 个。明细分别出现在正文、结束、总数同帧或总数之后。两种传输均须只结一次，缓存与未缓存输入合计为 7，最终输出为 5。进一步核对标准缓存和思考明细分帧时出现在同一条最终尾帧，并检查完整快照后仅增加输入或输出时尾帧与账本一致。四种目标协议另核对总量先到、中间到和最后到达均使用相同的加总规则。 [现行见证](../../apps/gateway/src/__test__/provider-stream-billing.test.ts) · [尾帧更新](../../apps/gateway/src/__test__/native-chat-usage-properties.test.ts) · [跨帧总量](../../apps/gateway/src/__test__/provider-wire-billing-properties.test.ts)
 
 ## `apps/gateway/src/__test__/proxy-admission.test.ts`
 
@@ -187,7 +187,7 @@
 - [client disconnect at upstream step.done boundary settles observed output instead of marking UNKNOWN](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/proxy-grace-and-stream-settlement.test.ts#L421) · `12c32a8`
   阶段枚举：已取输出再断开，按所收证据、估算开关与取消来源决定终结；原回归还控制 reader 第一次返回 done 的交错。 [现行见证](../../apps/gateway/src/__test__/stream-disconnect-properties.test.ts)
 - [normalizing an Anthropic model mutates the source of a metering alias (fast=%s)](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/proxy-grace-and-stream-settlement.test.ts#L589) · `97f7ace`
-  有限对照：改写 Anthropic model 之前读取原始字段的计量别名，快慢传输都应记原输入 7 与输出 2。别名路径和数值固定。 [现行见证](../../apps/gateway/src/__test__/proxy-grace-and-stream-settlement.test.ts)
+  改写 Anthropic model 之前读取原始字段的计量别名。两条传输路径都核对输入 1、7、31 的实扣分项，以及开场占位零缺少最终确证时进入核账。 [现行见证](../../apps/gateway/src/__test__/proxy-grace-and-stream-settlement.test.ts)
 
 ## `apps/gateway/src/__test__/proxy-hardening.test.ts`
 
@@ -339,13 +339,13 @@
 ## `apps/gateway/src/__test__/stream-usage-estimate.test.ts`
 
 - [buildEstimatedStreamUsage returns null instead of fabricating debt when observed usage exceeds customer or supplier hold](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/stream-usage-estimate.test.ts#L35) · `12c32a8`
-  有限分支：客户或供应商预算不足、零额度、剩余额度不足覆盖已观测输入等例，估算须返回 null，不能削减已知用量；金额未系统化地取全部邻界。 [现行见证](../../apps/gateway/src/__test__/stream-usage-estimate.test.ts)
+  四协议各用三组实测用量，包含超安全整数。独立计算两侧不同分数费率的原子金额，再枚举预算各少一原子、相等和多一原子。任何一侧不足时拒绝，足额时保留实测值。 [现行见证](../../apps/gateway/src/__test__/stream-usage-estimate.test.ts)
 - [interrupted non-PROVIDER_USAGE streams return null while completed streams settle normally](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/stream-usage-estimate.test.ts#L109) · `12c32a8`
-  有限分支：按请求/输入字符计价的中断请求无结算估值，按请求计价正常结束仍可估算；未遍历两侧 basis 的所有组合。 [现行见证](../../apps/gateway/src/__test__/stream-usage-estimate.test.ts)
+  四协议枚举客户、供应商各三种计费依据的九种组合，比较正常结束与已收到最终计数后断开。断开时仅双方均按提供方用量计费可结算，正常结束保留实测值。 [现行见证](../../apps/gateway/src/__test__/stream-usage-estimate.test.ts)
 - [an insufficient hold can reduce provider-reported Gemini reasoning usage](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/stream-usage-estimate.test.ts#L280) · `0ae96be`
   报告 4、11、40、81 个思考 token。两侧平价预算恰好覆盖输入和思考时保留实测数，单独降低任一侧一个原子后拒绝估算。 [现行见证](../../apps/gateway/src/__test__/stream-usage-estimate.test.ts)
 - [moderation estimation miscounts CJK text or reduces provider-reported reasoning usage](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/stream-usage-estimate.test.ts#L321) · `0ae96be`
-  有限分支：审核文本估算区分 CJK/ASCII、双边限额、输出推理下限；已报告推理不可因短缺而减少，缺少 TTL 价格驱动须停止估算。 [现行见证](../../apps/gateway/src/__test__/stream-usage-estimate.test.ts)
+  审核文本区分 CJK/ASCII、双边限额、输出推理下限。相同 Unicode 码点的字符串和 UTF-8 表示在审核及中断估算中产生相同的计费数。测试包含 BMP、补充字符和混合文本。 [原性质](../../apps/gateway/src/__test__/stream-usage-estimate.test.ts) · [编码等价](../../apps/gateway/src/__test__/unicode-billing-estimate-properties.test.ts)
 - [a blocked stream without input usage bills cached prompt tokens twice (%j)](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/stream-usage-estimate.test.ts#L450) · `31ba9a4`
   有限枚举：cache 写、读、混合三组分区，加回未缓存输入后均等于相同未分区对照的 100；另一个阶梯测试泛化的是中断估算入口。 [现行见证](../../apps/gateway/src/__test__/stream-usage-estimate.test.ts)
 - [stream and moderation fallbacks fail closed when authorized hosted tools or priced non-token snapshot dimensions are unobserved](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/stream-usage-estimate.test.ts#L602) · `0ae96be`
@@ -766,7 +766,7 @@
 - [a freshly issued Key is rejected as expired when Gateway runs outside UTC](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/adversarial-cancellation-cases.ts#L16) · `077fdd0`
   新发及已过期两个 UTC 时间戳原样返回，前者可列模型，后者 401 key_expired。缺少多时区及夏令切换时点的交叉对照。 [现行见证](../../tests/integration/adversarial-cancellation-cases.ts)
 - [fixed input ceilings reject short text on a Key that can pay for the request](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/adversarial-cancellation-cases.ts#L65) · `077fdd0`
-  短文本在 1000 额度内收费 9，实扣小于额度；超长文本、1 atom 额度拒绝。固定文本，未生成价格与长度的边界组合。 同一路由的短文本成功及两个不足额度样本可核对。用户级涉价路径尚未枚举 UTF-8 长度变化与客户价格边界的组合。 [现行见证](../../tests/integration/adversarial-cancellation-cases.ts)
+  对三种 Unicode 短文本，分别在预扣金额减一和恰好足额时发起请求，核对准入边界、实际收费与释放的差额。 [现行见证](../../tests/integration/adversarial-cancellation-cases.ts)
 - [client cancels SSE mid-stream after consuming output -> settles via plaintext estimate with exact conservation](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/adversarial-cancellation-cases.ts#L144) · `12c32a8`
   收到 Hello 后取消，客户实扣等于账单且介于零和预扣之间，输入输出均有计数，余额、保留额和开放请求核销。只覆盖这一处取消点。 Chat 实际读到 Hello 后断开时有真实钱包核对。其他 harness 可验证 reader/request 取消及已冻结用量，但不能等同于每个已输出字节数都有 PG 对账。 [现行见证](../../tests/integration/adversarial-cancellation-cases.ts)
 - [strict-mode SSE cancel enters UNKNOWN and manual HTTP resolve SETTLE settles once with replay idempotency](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/adversarial-cancellation-cases.ts#L230) · `12c32a8`
@@ -774,7 +774,7 @@
 - [RELEASE on a cancelled request refunds exactly the hold and never more](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/adversarial-cancellation-cases.ts#L311) · `077fdd0`
   取消后两次以相同决定释放，第一次与重放后钱包均逐字段等于请求前。单笔固定预扣。 人工处置覆盖两种 UNKNOWN 来源、两种金额、两种决定及审计写失败后重放。[补充验证](../../tests/integration/ledger-resolution-retry-properties.test.ts) [现行见证](../../tests/integration/adversarial-cancellation-cases.ts)
 - [a cancel storm of 100 concurrent SSE requests leaves funds exactly conserved with no negative balances and no duplicates](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/adversarial-cancellation-cases.ts#L381) · `077fdd0`
-  100 个均读到首块的请求取消后，上游取消数、独立请求 ID 和 SETTLED 预扣均为 100，合计守恒；用未记录 Math.random 延迟，未逐请求对账。 [现行见证](../../tests/integration/adversarial-cancellation-cases.ts)
+  100 路真实请求分别在读取第 1、2、3 个正文事件后取消。逐 ID 复核客户与供应商收费等于账单记录的输入用量、客户未超预扣、零债务、每笔恰有一个结算事件。钱包支出等于所有账单之和。 [现行见证](../../tests/integration/adversarial-cancellation-cases.ts)
 
 ## `tests/integration/adversarial-recovery-cases.ts`
 
@@ -793,18 +793,20 @@
 - [an upstream business error prematurely releases an evidence-required hold](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/adversarial-recovery-cases.ts#L518) · `077fdd0`
   同一上游 429 在有无未执行证明时分别 RELEASED 和 UNKNOWN；错身份回执不释放，正确回执处理后保留额归零。 [现行见证](../../tests/integration/adversarial-recovery-cases.ts)
 
+重新启动后的属性测试在 1 和 2 次真实供应商切换后从同一数据库重放，核对原请求返回、冲突拒绝、派发不增加及唯一双边账单。同一公开幂等请求走无租约的预扣，租约切换另用隔离账本验证。 [重启回放](../../tests/integration/gateway-billing-restart-replay-properties.test.ts) · [租约切换](../../tests/integration/ledger-lease-transition-replay.test.ts)
+
 ## `tests/integration/anthropic-stream-cases.ts`
 
 - [an aggregate tariff finalizes an undercharged stream with only one cache write TTL detail](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/anthropic-stream-cases.ts#L336) · `24e8809`
   无总额且仅 5m TTL 明细时，聚合价返回 invalid_upstream_usage、无 DONE、无账单、UNKNOWN；双 TTL 明细的相邻对照成功。 [现行见证](../../tests/integration/anthropic-stream-cases.ts)
 - [a cache total without customer TTL details finalizes an undercharged Anthropic stream](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/anthropic-stream-cases.ts#L364) · `24e8809`
-  只有写缓存总额时客户采用 TTL 价即缺证据，返回 invalid_upstream_usage，无终帧、无账单并进入 UNKNOWN；聚合价相邻用例成功。 [现行见证](../../tests/integration/anthropic-stream-cases.ts)
+  只有写缓存总额时客户采用 TTL 价即缺证据，返回 invalid_upstream_usage，无终帧、无账单并进入 UNKNOWN。配置别名的版本用两组总量及四种快照布局验证此前 TTL 不可沿用，客户或供应商单独采用 TTL 价均保留待核账；双方采用聚合价则按新合计结算。 同一请求在原生字段和别名之间切换时，30 笔真实调用核对新合计、分帧明细、同帧冲突和双边金额。另验证显式零、零未缓存输入和后续纠正无法掩盖同帧矛盾。 [混合缓存](../../tests/integration/stream-mixed-cache-properties.test.ts) · [计量边界](../../apps/gateway/src/__test__/mixed-usage-settlement-properties.test.ts) [现行见证](../../tests/integration/anthropic-stream-cases.ts)
 - [one missing supplier TTL detail finalizes an underpriced Anthropic stream](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/anthropic-stream-cases.ts#L370) · `24e8809`
   客户聚合价可计算但供应商 TTL 价缺 1h 项，同样不出成功终帧及账单。两侧都有合法用量才允许结算。 [现行见证](../../tests/integration/anthropic-stream-cases.ts)
 - [an aggregate tariff settles a stream whose only cache TTL detail exceeds the total](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/anthropic-stream-cases.ts#L380) · `24e8809`
   单项 5m 值 4 超过总数 2 时返回 usage_alias_conflict，无收费；同测试表 4 小于总数 6 的对照可结算。 [现行见证](../../tests/integration/anthropic-stream-cases.ts)
 - [an Anthropic JSON response with missing priced cache TTL usage returns success](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/anthropic-stream-cases.ts#L504) · `24e8809`
-  非流式 Anthropic 回复缺已定价 TTL 维度，返回 502 invalid_upstream_usage、零账单一个 UNKNOWN，路由不记 complete。一个缺项样本。 非流式 Anthropic+TTL 的实网关计费只测这一个缺项组合。流式可交叉枚举分区但并不能直接证明非流路径两侧和两种 TTL 的全排列。 [现行见证](../../tests/integration/anthropic-stream-cases.ts)
+  对客户独立采用 TTL、供应商独立采用 TTL、双侧采用 TTL 枚举四种分项子集和三组拆分。缺证据时无账单并进入 UNKNOWN。合法时逐笔对照双边费用、实际成功指标与账单唯一性。 [现行见证](../../tests/integration/anthropic-stream-cases.ts)
 
 ## `tests/integration/builtin-provider-upgrade.test.ts`
 
@@ -818,7 +820,7 @@
 - [unary client abort during retryable primary failure does not fail over to backup channel](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/channel-failover-cases.ts#L572) · `12c32a8`
   单次主渠道已收到请求时取消，响应 499，备用零调用；先观察主渠道到达再取消，延迟 20ms 后允许主渠道返回 503。缺少先失败/后取消对照。 已用 primaryArrived 确保上游收到首请求，客户端先 abort 后延迟 20ms 放主渠道返回，备用未调用。相反顺序不属此例，对近同时成功探测/取消没有全调度保证。 [现行见证](../../tests/integration/channel-failover-cases.ts)
 - [unary failover from short-timeout primary to long-timeout backup extends hold expires_at](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/channel-failover-cases.ts#L611) · `12c32a8`
-  由短超时主转长超时备时，在备端处理期间读取 DB 的当前预扣到期至少晚 200 秒；两边各派发一次且审计通过。固定超时组合。 这里只验证短主长备的一对超时及到期下界；连续第三次切换、两侧超时相等及备更短未由该例的数据库观测覆盖。 [现行见证](../../tests/integration/channel-failover-cases.ts)
+  短超时主路由转长超时备路由时，按备端截止延长存储的预扣有效期。另覆盖多路切换和歧义前序尝试，并逐笔核对预扣生存期和最终单一账单。 [原回归](../../tests/integration/channel-failover-cases.ts) · [多路切换](../../tests/integration/routing-failover-retention-properties.test.ts)
 
 ## `tests/integration/cluster-and-media.test.ts`
 
@@ -877,7 +879,7 @@
 - [delayed %s still changes enterprise membership after the organisation is suspended](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/console-enterprise-properties.test.ts#L489) · `d6c901f`
   在数据库锁等待已建立后暂停组织，再放行修改/删除。请求返回 403，成员角色和待删除标识保持原值。 [现行见证](../../tests/integration/console-enterprise-properties.test.ts)
 - [one revocation ID can target two grants without a stable conflict response (parallel=%s)](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/console-enterprise-properties.test.ts#L574) · `d6c901f`
-  顺序及并发时，同一 revoke ID 指向两个有效分配只能一次成功，另一笔 409；胜者可重放，另一笔成员可用资金保留。 [现行见证](../../tests/integration/console-enterprise-properties.test.ts)
+  同一撤销 ID 以顺序和并发方式指向 2、3、4 笔不同金额分配。只能成功一次，其他目标均返回 409。胜者可原样重放，成员余额等于所有失败目标金额的和。 [现行见证](../../tests/integration/console-enterprise-properties.test.ts)
 
 ## `tests/integration/console-model-onboarding-media.test.ts`
 
@@ -902,7 +904,7 @@
 - [a video response without a task ID settles or reports a usage error (metered=%p, conflicting usage=%p)](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/console-video-task-cases.ts#L267) · `8acc06a`
   缺 task ID 时无论固定价、按量和别名冲突均先报 invalid_upstream_task；回读 UNKNOWN、零账单零任务、一个 admission。 [现行见证](../../tests/integration/console-video-task-cases.ts)
 - [failed video task registration leaves a committed charge without a task](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/console-video-task-cases.ts#L322) · `0ae96be`
-  已验证控制请求会落任务和账单；任务写失败时 503，账单、任务及结算事件一起回滚，admission 保留，预扣 UNKNOWN。 任务注册写故障能令同事务的收费和事件回滚，原例有成功入口对照。没有对每一条写入语句分别注入故障。 [现行见证](../../tests/integration/console-video-task-cases.ts)
+  依次阻断任务、收费或结算事件三处写入，每次核对 503、UNKNOWN、保留准入，以及按请求 ID 查询时三种产物均为空。成功对照关联同一任务与账单，客户 5000、供应商 1000 原子，结算事件可查。 [现行见证](../../tests/integration/console-video-task-cases.ts)
 - [a video poll blames the client or the gateway for $name from the provider](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/console-video-task-cases.ts#L514) · `31ba9a4`
   不同不合法上游轮询回复都给 502 upstream_poll_failed，原任务状态保留，下一次正常轮询转 PROCESSING。 [现行见证](../../tests/integration/console-video-task-cases.ts)
 - [a stale Gateway can read or cancel video tasks after a Key policy is tightened](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/console-video-task-cases.ts#L597) · `077fdd0`
@@ -921,9 +923,9 @@
 ## `tests/integration/ledger-concurrency.test.ts`
 
 - [a leased precharge succeeds after the supplier is disabled while waiting on a wallet lock](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-concurrency.test.ts#L142) · `077fdd0`
-  已确认走租约且钱包锁被等待时停用供应商；解锁拒绝 supplier_unavailable，请求 ID 没有预扣行。固定单一交错。 停用供应商时已确定租约预扣在钱包锁后等待，拒绝结果可信。未枚举锁在获取供应商行前后的所有阶段。 [现行见证](../../tests/integration/ledger-concurrency.test.ts)
+  钱包行锁阻塞租约预扣后，分别提交停用、停用后恢复、恢复后再停用。解锁后按供应商最后一次提交的状态接受或拒绝。核对持久化预扣行、返回错误码和双边守恒。 [现行性质](../../tests/integration/ledger-supplier-admission-properties.test.ts)
 - [a hold waiting for the sole funded cell blocks a settlement on another cell](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-concurrency.test.ts#L482) · `077fdd0`
-  唯一有资金的 cell 被锁时，已确认其他请求在等待；另一个 cell 可 NOWAIT 取得，随后正确 cell 预扣并释放且守恒。此例未实际在另一 cell 提交终态。 [现行见证](../../tests/integration/ledger-concurrency.test.ts)
+  交换两个资金单元的角色，在 PostgreSQL 确认新预扣阻塞后，让另一钱包实际结算。在解锁前回读客户收费 100、独立单元供应商支出 50。解锁后仅目标单元接受预扣，释放后双方资金守恒。 [现行性质](../../tests/integration/ledger-supplier-admission-properties.test.ts)
 - [commit_leased_batch succeeds under least-privilege stg_data outbox column grants](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-concurrency.test.ts#L561) · `077fdd0`
   以受限 DB 角色执行两批各 20 笔实际预扣和结算，检查 Outbox 数量、租约路径、切供应商期限，直接写序列和分片均因 42501 拒绝。 [现行见证](../../tests/integration/ledger-concurrency.test.ts)
 
@@ -953,7 +955,7 @@
 - [a charge held without a Key cap uses the budget of a cap set before settlement](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-key-spend-properties.test.ts#L316) · `31ba9a4`
   无额度时建立的未计入预扣在重开限额后结算仍不占用该限额，模型在 cap 变更与结算之间保留原身份。 [现行见证](../../tests/integration/ledger-key-window-properties.test.ts)
 - [a charge held without a Key cap uses the budget when it settles with a counted charge](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-key-spend-properties.test.ts#L329) · `31ba9a4`
-  并行提交无额度预扣 40 和计入额度的预扣 30，仅计入 30；随机窗口模型另覆盖逐笔，本例未探测两笔是否进入同一 SQL 批次。 两笔不同计入标志的并行结算最终只计 30；此用例没有观察两笔确实归入同一 SQL 批次，因此不把同批执行作为已证明前提。 [现行见证](../../tests/integration/ledger-key-spend-properties.test.ts)
+  两个计入、两个未计入的预扣轮换提交次序。以 PostgreSQL 行的事务号和命令号确认同一写入语句生成四张账单。Key 支出只计 41、钱包实际支出 101，批次重放返回同一组账单。 [现行见证](../../tests/integration/ledger-key-spend-properties.test.ts)
 - [a top-up made while a Key cap is removed lets later requests exceed the restored cap](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-key-spend-properties.test.ts#L344) · `31ba9a4`
   计入额度的 hold 在关闭额度时补款后，恢复额度须含补款。原例 130 对 150 余 20；模型强制命中补款与拒绝分支。 [现行见证](../../tests/integration/ledger-key-window-properties.test.ts)
 - [changing a lifetime Key cap to $window clears the amount already used](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-key-spend-properties.test.ts#L377) · `31ba9a4`
@@ -968,12 +970,12 @@
 ## `tests/integration/ledger-lease-recovery.test.ts`
 
 - [a stale lease owner settles a supplier attempt replaced by another ledger engine](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-lease-recovery.test.ts#L429) · `077fdd0`
-  两个引擎共享预扣，另一引擎替换供应商尝试且租约 ID 未变，旧所有者的旧尝试结算被拒、双方零支付，当前尝试可成功。 两引擎共享相同租约 ID，替换后旧尝试被拒。只覆盖一次切换，未验证多次替换及崩溃/重启的组合。 [现行见证](../../tests/integration/ledger-lease-recovery.test.ts)
+  保留两侧租约 ID 并替换 1、3、6 次，原所有者及另一引擎竞争提交所有旧尝试，双边仍零支出。随后从两个引擎重放最终尝试，仅生成一张收费账单及一个结算事件。替换引擎已排空，未联合注入进程强退。 [现行见证](../../tests/integration/ledger-lease-recovery.test.ts)
 
 ## `tests/integration/ledger-leases.test.ts`
 
 - [a wallet lease is recreated between bursts inside the configured retention window](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-leases.test.ts#L5) · `077fdd0`
-  配置保留期内 800ms 间隔两波预扣共用同一 ACTIVE 钱包租约，关闭后租约结清，客户/供应商支出为 3200/1600。单个实时间隔。 实际 800ms 间隔与 2 次负载波只证明该配置，无虚拟时钟逐点检查保留时间前一毫秒、恰等于阈值及后一毫秒。 [现行见证](../../tests/integration/ledger-leases.test.ts)
+  两种保留时间及阈值前一毫秒、恰好到期和到期后一毫秒分别验证复用或闭合。另覆盖有在途预扣、三种波间空隙及第二波请求数。 [租约性质](../../tests/integration/ledger-lease-retention-properties.test.ts) · [原回归](../../tests/integration/ledger-leases.test.ts)
 - [default wallet lease retention survives 900ms inter-arrival gaps and short retention prevents demand thrashing](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-leases.test.ts#L687) · `147759e`
   默认配置下 900ms 空隙仍复用原钱包与供应商租约，短保留配置低需求下六波未创建钱包租约。只覆盖两条负载轨迹。 默认 900ms 和短期六波 290ms 的实际样本覆盖不同负载。不能据此得到任意到达频率下的租约数量或创建上界。 [现行见证](../../tests/integration/ledger-leases.test.ts)
 
@@ -1005,28 +1007,30 @@
 - [a settlement statement timeout discards measured usage for other requests in its batch](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-reconciliation.test.ts#L16) · `077fdd0`
   三笔不同用量逐位成为阻塞项；剩余两笔独立入账，释放后重复提交仍一请求一单，实际客户和供应商金额分别吻合。[补充验证](../../tests/integration/ledger-settlement-progress-properties.test.ts) [现行见证](../../tests/integration/ledger-reconciliation.test.ts)
 - [unknown holds stay pending without evidence and duplicate receipts can settle or release only once](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-reconciliation.test.ts#L239) · `077fdd0`
-  同一持久预扣在无回执时保持未决；FINAL 和 NOT_EXECUTED 经重复提交、重跑各生效一次，冲突回执转 REVIEW，单笔账单及两侧余额可回读。 两个已知供应商裁决、重复/冲突回执及丢失证据有回读。手工处置审计及 Outbox 重投的额外检查没有代替供应商对所有缺字段组合的证据验证。 [现行见证](../../tests/integration/ledger-reconciliation.test.ts)
+  同一持久预扣在无回执时保持未决；FINAL 和 NOT_EXECUTED 经重复提交、重跑各生效一次，冲突回执转 REVIEW，单笔账单及两侧余额可回读。 两个已知供应商裁决、重复/冲突回执及丢失证据有回读。另验证待处理回执的阻断与已经关闭的旧尝试不阻断后续人工结算。真实锁等待后回读唯一账单、审计和 Outbox。已驳回的 FINAL 回执追加已批准用量仍冲突，留存审核历史。显式恢复后两引擎竞争接收和消费同一回执，完成一次双边结算。 跨请求复用供应商请求标识、证据引用或分别命中两条回执时，冲突提交方也留下待复核记录，阻断豁免和普通人工决议。用真实 PostgreSQL 行锁覆盖 Worker 先应用与先冲突两类次序，并验证升级保留既有标识占用。 当 2 或 3 个请求各占用两个已有请求的标识时，重新创建 Worker 后仍保留争议证据和人工复核约束。 [跨请求争议](../../tests/integration/ledger-receipt-identity-properties.test.ts) [现行见证](../../tests/integration/ledger-reconciliation.test.ts) · [人工核账补充验证](../../tests/integration/ledger-resolution-retry-properties.test.ts) · [驳回与恢复](../../tests/integration/ledger-receipt-review-properties.test.ts)
 - [a late supplier receipt after a bounded customer waiver never reopens the customer charge](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-reconciliation.test.ts#L455) · `077fdd0`
   waiver 需预算达到 40，晚到 FINAL 的 1/16/40 或 NOT_EXECUTED 经不同批长只处置供应商，客户余额仍 500、保留及支出为 0，再跑零处置。 [现行见证](../../tests/integration/ledger-waiver-properties.test.ts)
+
+接管与重放补充见证使用真实 PostgreSQL 和 SIGKILL。供应商先入账以及旧尝试独立结算时，客户保留唯一的末次尝试账单，并引用原供应商凭证。独立回执以两种顺序入队，分别回读两边的余额、终态及结算事件。钱包及供应商租约覆盖独立到期、同时到期、时钟偏差及等待行锁后到期。 [跨进程性质](../../tests/integration/ledger-crash-takeover-properties.test.ts) · [回执与人工决议](../../tests/integration/ledger-reconciliation-takeover-properties.test.ts) · [租约到期](../../tests/integration/ledger-lease-expiry-settlement-properties.test.ts)
 
 ## `tests/integration/ledger-settlement.test.ts`
 
 - [aggregate cache settlement charges usage %s before correction](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-settlement.test.ts#L24) · `24e8809`
-  聚合价仅一项 TTL 无总数或单项超总数时不收费，保留原预扣；纠正后可结算并重放且仅扣一次。两种错误类型分别检查。 [现行见证](../../tests/integration/ledger-settlement.test.ts)
+  聚合价仅一项 TTL 无总数或单项超总数时不收费，保留原预扣。5m 与 1h 的四种错误形状交叉四组拆分，含合法的零分项。纠正后逐笔核对双边原子金额、重放及资金守恒。 [现行见证](../../tests/integration/ledger-cache-settlement-properties.test.ts)
 - [direct settlement can charge a hold using the %s](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-settlement.test.ts#L555) · `077fdd0`
-  换渠道后以旧 attempt 或错 channel 结算均 invalid_state、保留双方资金且零账单；换成正确 attempt 和 channel 可结算。 [现行见证](../../tests/integration/ledger-settlement.test.ts)
+  经过 1、2、5 次切换后，历史 attempt 在原渠道与当前渠道提交均拒绝，当前 attempt 配错渠道亦拒绝。失败时双方资金和零账单状态不变，正确证据结算及重放仅产生一笔实际费用。 [现行见证](../../tests/integration/ledger-settlement.test.ts)
 
 ## `tests/integration/ledger-state-machine-properties.test.ts`
 
 - [supplier %s rejects a valid revision above the bigint limit](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-state-machine-properties.test.ts#L525) · `f7d6170`
-  acquire/switch 两入口把供应商 cell 的版本从 int64 上限推进两步到 9223372036854775809；预扣、实际结算金额和守恒均验证。仅一个起始版本。 供应商 revision 精确经过 int64 上界。不能仅由一个起始值推断 NUMERIC 列的所有合法位数、最大值增长及各类异常处理。 [现行见证](../../tests/integration/ledger-state-machine-properties.test.ts)
+  在两个入口分别从 2⁶³−1、2⁶³+1 和 10³⁸−3 开始执行预扣或切换，再结算。回读版本精确加二、客户收取 70、供应商支出 35，审计资金守恒。最高起点的终态恰好到达 NUMERIC(38,0) 上限。 [现行性质](../../tests/integration/ledger-state-machine-properties.test.ts)
 
 ## `tests/integration/ledger-supplier-overrun.test.ts`
 
 - [a failed isolation write leaves an overrun account active after the settlement is retried](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-supplier-overrun.test.ts#L75) · `31ba9a4`
-  自动结算中供应商隔离写失败，账户仍 ACTIVE 且零账单；解除故障并重试，进入 RECONCILE_REQUIRED 且只生成一笔成本。 独立变化预扣与实付，检查实际双网关路由及重复终态的唯一账单。[补充验证](../../tests/integration/ledger-replay-properties.test.ts) · [补充验证](../../tests/integration/supplier-isolation-routing-properties.test.ts) [现行见证](../../tests/integration/ledger-supplier-overrun.test.ts)
+  可用 10 时分别尝试支出 9、10、11、40。前两种在阻断隔离写的情况下正常结算，后两种返回故障注入的 SQLSTATE。失败前后双边余额、账单、事件和账户状态一致。恢复后重试只生成一笔成本和一个结算事件。 独立变化预扣与实付，检查实际双网关路由及重复终态的唯一账单。[补充验证](../../tests/integration/ledger-replay-properties.test.ts) · [补充验证](../../tests/integration/supplier-isolation-routing-properties.test.ts) [现行见证](../../tests/integration/ledger-supplier-overrun.test.ts)
 - [a manual settlement commits funds when isolating the overrun account fails](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-supplier-overrun.test.ts#L96) · `31ba9a4`
-  手工处理 UNKNOWN 时隔离写失败整个事务回滚，恢复后供应商一次扣 40 并隔离。首次调用吞掉任意异常，仅以事后状态验证。 独立变化预扣与实付，检查实际双网关路由及重复终态的唯一账单。[补充验证](../../tests/integration/ledger-replay-properties.test.ts) · [补充验证](../../tests/integration/supplier-isolation-routing-properties.test.ts) 原手工结算首次调用吞掉任意异常，证明来自提交后实态。新人工处置用特定审计约束故障精确验证回滚，但不能代替该隔离写故障本身的错误类别。 [现行见证](../../tests/integration/ledger-supplier-overrun.test.ts)
+  手工处理 UNKNOWN 时隔离写失败，核对 PostgreSQL 错误码、两侧金额及预扣、审计、事件和配置纪元全部回滚。上游余额与实付分别为 10/11、10/40、21/22，恢复后并发三次，只有一次扣款并推进一个纪元。 [现行见证](../../tests/integration/ledger-supplier-overrun.test.ts) · [实际路由状态补充验证](../../tests/integration/supplier-isolation-routing-properties.test.ts)
 - [gateways keep routing to an isolated account when the supplier cost is $name](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-supplier-overrun.test.ts#L130) · `31ba9a4`
   成本超/等于预扣时，DB 账户状态与 epoch 增量分别为隔离/+1 与有效/0。没有观察网关刷新及实际派发，也未枚举低于阈值。 独立变化预扣与实付，检查实际双网关路由及重复终态的唯一账单。[补充验证](../../tests/integration/ledger-replay-properties.test.ts) · [补充验证](../../tests/integration/supplier-isolation-routing-properties.test.ts) [现行见证](../../tests/integration/ledger-supplier-overrun.test.ts)
 
@@ -1047,11 +1051,11 @@
 ## `tests/integration/ledger-v4.test.ts`
 
 - [concurrent requests with zero settled balance can all draw new credit](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-v4.test.ts#L279) · `cac90e4`
-  零现款的两个节点竞争新信用，四个请求只允许一笔；UNKNOWN、处置、还款后重试依据剩余额度拒绝或准入，审计守恒。 两个账本引擎四个请求为固定初始信用条件，唯一胜者、后续偿还及继续准入已有回读；缺少任意请求数与可支用信用额关系的关系式检验。 [现行见证](../../tests/integration/ledger-v4.test.ts)
+  零现款时用两个账本引擎交叉请求数、单笔金额和信用额度，准入笔数受到可支用信用额限制。待核账、处置、还款后的同一判据有逐步回读，并审计双边资金守恒。 [现行见证](../../tests/integration/ledger-v4.test.ts)
 - [a %s must not discard an active funded lease](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-v4.test.ts#L389) · `0990f82`
   为已全额预留资金的活租约注入 lock/statement timeout，后续 200 仍从租约获得、无需信用，守恒。 [现行见证](../../tests/integration/ledger-v4.test.ts)
 - [expired unused credit grants must not hide negative wallet balance on leased holds](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-v4.test.ts#L460) · `cac90e4`
-  已有债务和活动租约时，尚有效 grant 可准入；相同余额的未用 grant 过期后拒绝。核对净保留为 -50 及守恒。 活动租约、到期赠金与债务构成一份固定资金组合，观察具体资不抵债时准入变化。未跨礼金排序和多债务组合穷举。 [现行见证](../../tests/integration/ledger-v4.test.ts)
+  已有债务和活动租约时，尚有效 grant 可准入；相同余额的未用 grant 过期后拒绝。核对净保留为 -50 及守恒。 活动租约与三类过期赠额、资不抵债差额的组合已验证。另有固定种子的多 lot、到期、限制范围、授信、还款及退款状态序列。 [现行见证](../../tests/integration/ledger-v4.test.ts)
 - [a grant that expires while waiting for a %s lock cannot fund a new hold](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-v4.test.ts#L554) · `992fa51`
   确认准入在钱包、lot 或供应商 cell 的锁后等待，先等 grant 到期再放行，各入口均拒绝 insufficient_balance。 [现行见证](../../tests/integration/ledger-v4.test.ts)
 - [a demoted Key can cancel a task while waiting for its row lock](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-v4.test.ts#L625) · `077fdd0`
@@ -1067,7 +1071,7 @@
 - [pricing simulation mishandles a fixed %s fee when usage is omitted](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/pricing-simulation.test.ts#L21) · `8acc06a`
   缺 usage 时两种固定价侧都只报价本侧 7，完整证据时报另一侧 13 并核对差额正负；半份证据 400，上游零调用。 固定价在客户/供应商两侧的互换有报价与毛利对照；模拟接口自身不会派发。对实际计费一致性的保证限于另有实际入口对照的那些价卡。 [现行见证](../../tests/integration/pricing-simulation.test.ts)
 - [fixed-fee pricing simulation accepts invalid usage evidence](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/pricing-simulation.test.ts#L68) · `8acc06a`
-  固定费仍验证用户显式提供的数字及分区；分数、推理超输出、TTL 超总数均 400，合法部分 TTL 仍报 7。固定四个样本。 四个提交的 usage 样本能区分总数/分区及分数错误。未证明每种 usage 字段/数值模式在固定费下都具有等价拒绝。 [现行见证](../../tests/integration/pricing-simulation.test.ts)
+  遍历 Kernel 计量维度及思考量，验证 38/39 位整数、媒体秒数的 18/19 位小数以及其他计数拒绝分数。对安全整数内外的总数上下扰动一个单位，分别核对思考子集、单档 TTL 与完整 TTL 分区。合法证据客户与供应商各报 7，错误证据返回 400，测试期间零供应商调用。 [现行性质](../../tests/integration/pricing-simulation.test.ts)
 - [character-only simulation cannot quote a character price beside a metered supplier price](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/pricing-simulation.test.ts#L101) · `8acc06a`
   在同一语音路由上，用 1、8、3 个 Unicode 码点（包括汉字和 emoji）计算客户每字符 3 原子的报价与预扣。实际调网关完成三笔合成，客户账单匹配各自报价，供应商按真实报告的两秒另收 8 原子。仅给字符数时没有供应商报价或毛利，显式不完整用量返回 400。 [现行见证](../../tests/integration/pricing-simulation.test.ts)
 
