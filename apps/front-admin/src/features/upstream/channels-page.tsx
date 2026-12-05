@@ -134,6 +134,16 @@ export function ChannelsPage() {
       ),
     [healthQuery.data]
   )
+  const probe = testResult?.probe
+  const modelListUnavailable =
+    probe?.probe_method === 'GET' &&
+    probe.reachable &&
+    (probe.http_status === 404 || probe.http_status === 405)
+  const testTitle = modelListUnavailable
+    ? '上游可达'
+    : testResult?.ok
+      ? '渠道检查通过'
+      : '渠道存在异常'
 
   const columns: ColumnDef<Channel>[] = [
     { accessorKey: 'name', header: '渠道名称' },
@@ -257,7 +267,7 @@ export function ChannelsPage() {
               <Label htmlFor='channel-probe-model'>上游探测模型（选填）</Label>
               <Input
                 id='channel-probe-model'
-                placeholder='留空探测 /v1/models，或填写模型名执行实时对话探测'
+                placeholder='留空探测模型列表，或填写模型名执行实时对话探测'
                 value={probeModel}
                 onChange={(event) => setProbeModel(event.target.value)}
               />
@@ -292,10 +302,14 @@ export function ChannelsPage() {
         )}
         {testResult && (
           <div className='space-y-4'>
-            <Alert variant={testResult.ok ? 'default' : 'destructive'}>
-              <AlertTitle>
-                {testResult.ok ? '渠道检查通过' : '渠道存在异常'}
-              </AlertTitle>
+            <Alert
+              variant={
+                testResult.ok || modelListUnavailable
+                  ? 'default'
+                  : 'destructive'
+              }
+            >
+              <AlertTitle>{testTitle}</AlertTitle>
               <AlertDescription>
                 同步状态：{testResult.sync_status} · 启用：
                 {testResult.enabled ? '是' : '否'}

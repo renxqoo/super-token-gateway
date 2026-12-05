@@ -17,14 +17,30 @@ import type { InternalApiDeps } from "./internal-route-types.ts";
 const probeExcerptLength = 500;
 const probeExcerptByteLimit = probeExcerptLength * 4 + 3;
 
+type ChannelProbeDeps = {
+  config: Pick<InternalApiDeps["config"], "allowPrivateUpstreams" | "privateUpstreamCidrs">;
+  snapshot: Pick<InternalApiDeps["snapshot"], "isLoaded" | "get" | "load" | "decryptChannelSecret">;
+  transport?: Pick<NonNullable<InternalApiDeps["transport"]>, "fetch">;
+  vertexTokens?: InternalApiDeps["vertexTokens"];
+};
+
+type PreparedProbe = {
+  method: "GET" | "POST";
+  url: URL;
+  headers: Headers;
+  auth: ResolvedProvider["config"]["auth"];
+  payload?: string;
+};
+
 function prepareProbe(
   channel: ChannelRecord,
   resolved: ResolvedProvider,
   upstreamModel: string | undefined,
   requestedOperation: Operation | undefined,
-): { method: "GET" | "POST"; url: URL; headers: Headers; payload?: string } {
+): PreparedProbe {
   const merged = mergeOverridesForResolved(resolved, upstreamModel ?? "", channel.adapter_config);
   const headers = new Headers(sanitizeProviderHeaders(merged.extra_headers));
+  const auth = resolved.config.auth;
   if (upstreamModel && resolved.kind === "DECLARATIVE") {
     const operation =
       requestedOperation ?? upstreamProtocolFor(resolved, "chat", upstreamModel) ?? "chat";
@@ -63,14 +79,30 @@ function prepareProbe(
           extraQuery: merged.query_params,
         });
         headers.set("content-type", "application/json");
-        return { method: "POST", url, headers, payload: JSON.stringify(payload) };
+        return { method: "POST", url, headers, auth, payload: JSON.stringify(payload) };
       }
     }
+  }
+  const baseUrl = new URL(channel.base_url);
+  if (
+    baseUrl.origin === "https://api.deepseek.com" &&
+    baseUrl.pathname.replace(/\/+$/, "") === "/anthropic"
+  ) {
+    return {
+      method: "GET",
+      url: new URL("/models", baseUrl),
+      headers,
+      auth:
+        auth.scheme === "header" && auth.header_name.toLowerCase() === "x-api-key"
+          ? { scheme: "bearer" }
+          : auth,
+    };
   }
   return {
     method: "GET",
     url: new URL(`${channel.base_url.replace(/\/+$/, "")}/v1/models`),
     headers,
+    auth,
   };
 }
 
@@ -108,7 +140,7 @@ async function readProbeExcerpt(body: ReadableStream<Uint8Array> | null, signal:
 }
 
 export async function probeChannelConnectivity(
-  deps: InternalApiDeps,
+  deps: ChannelProbeDeps,
   channelId: string,
   body: {
     upstream_model?: string | undefined;
@@ -136,13 +168,13 @@ export async function probeChannelConnectivity(
   const timer = setTimeout(() => ac.abort(), body.timeout_ms);
   const vertexTokens = deps.vertexTokens ?? new VertexTokens((url, init) => fetch(url, init));
   const started = performance.now();
-  let probe: ReturnType<typeof prepareProbe> | undefined;
+  let probe: PreparedProbe | undefined;
   try {
     probe = prepareProbe(channel, resolved, body.upstream_model, body.operation);
-    const { method, url, headers, payload } = probe;
+    const { method, url, headers, auth, payload } = probe;
     const bodyBytes = payload ? new TextEncoder().encode(payload) : new Uint8Array();
     await applyAuthToRequest({
-      auth: resolved.config.auth,
+      auth,
       secret,
       url,
       headers,
@@ -175,7 +207,7 @@ export async function probeChannelConnectivity(
     return {
       status: 200 as const,
       body: {
-        ok: resp.ok || (method === "GET" && (resp.status === 404 || resp.status === 405)),
+        ok: resp.ok,
         reachable,
         http_status: resp.status,
         latency_ms: latencyMs,
