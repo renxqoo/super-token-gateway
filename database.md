@@ -4,19 +4,6 @@ Gateway 和 Worker 通过 `@gateway/ledger` 连接同一账本 PostgreSQL。Cons
 
 ## 账本数据
 
-| 表或数据                                                         | 职责与约束                                                                |
-| ---------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `billing_accounts`、`api_keys`、`console_organization_admission` | 账单账户、Key 验证材料、权限与用量限额、Console 组织准入的已生效状态      |
-| `models`、`routes`、`channels`、`upstream_accounts`              | 技术目录、渠道和供应商账户。渠道凭据加密存储，插件绑定使用明确修订        |
-| `price_versions`、`pricing_modifiers`、`fx_rate_versions`        | 版本化基础费率、产品与商业修饰器、汇率。预扣可冻结客户和供应商的有效价卡  |
-| `wallets`、`wallet_lots`、`wallet_leases`                        | 按账单账户、币种管理客户余额、赠额、授信及运行租约                        |
-| `supplier_root_balances`、`supplier_cells`、`supplier_leases`    | 供应商资金及分片租约                                                      |
-| `billing_holds`                                                  | 以请求 ID 记录幂等、资金分配、预扣和供应商尝试，尝试写入 `supplier_holds` |
-| `billing_charges`、`ledger_entries`                              | 每个已结算逻辑请求的唯一客户账单、数字用量及双方平衡分录                  |
-| `billing_reconciliation_*`、`billing_resolutions`                | 待核账任务、收据、受限豁免和人工处置                                      |
-| `async_task_admissions`、`async_tasks`                           | 视频创建名额、已登记任务、上游任务标识和查询结果                          |
-| `outbox_events`、`outbox_consumers`、`outbox_consumer_shards`    | 已提交业务事件、消费方和带租约的分片游标                                  |
-
 配置发布使用 `config_releases`、`config_release_acks` 与 `gateway_config_nodes`。插件、路由调整和新模型上架分别保存发布类型和配置，按同一纪元机制确认。新模型与全部部署共享一个客户价卡引用，每项部署记录各自的供应商价卡。Console 的 `route_release_requests` 保存两类目录发布意图和拒绝原因，通过模型及路由上的待发布 ID 协调单项编辑和提交投影。 [上架与投影契约](docs/console-api.md#新模型上架与价格预览)
 
 类型定义见 [账本 schema](packages/ledger/src/schema.ts)，运行时以 [SQL 迁移清单](packages/ledger/src/migrations/manifest.json) 为准。

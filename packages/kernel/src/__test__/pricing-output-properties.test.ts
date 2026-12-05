@@ -60,8 +60,8 @@ test.each(["CUSTOMER", "SUPPLIER"] as const)(
               reasoning_tokens: String(reasoning),
             });
             const visible = breakdown.components.find((c) => c.dimension === "output_tokens");
-            expect(Number(visible?.raw_quantity ?? 0)).toBe(output - reasoning);
-            expect(Number(visible?.quantized_quantity ?? 0)).toBe(billed - reasoning);
+            expect(BigInt(visible?.raw_quantity ?? 0)).toBe(BigInt(output - reasoning));
+            expect(BigInt(visible?.quantized_quantity ?? 0)).toBe(BigInt(billed - reasoning));
             const chargedVisible = billed - reasoning;
             const cost =
               curve === "progressive"
@@ -72,6 +72,38 @@ test.each(["CUSTOMER", "SUPPLIER"] as const)(
       }
   },
 );
+
+test("symptom: measured visible output above the safe integer range loses precision when billed units are rounded", () => {
+  const card: RateCard = {
+    id: "exact-visible-output",
+    side: "CUSTOMER",
+    currency: "USD",
+    basis: "PROVIDER_USAGE",
+    rates: { output_tokens: R("1") },
+    reasoning_rate: R("7"),
+    ceilings: { output_tokens: "9007199254741010" },
+    quantizers: { output_tokens: { step: "8" } },
+  };
+  const snapshot = resolvePricingSnapshot(compileRatingPlan({ rateCards: [card] }), {
+    side: "CUSTOMER",
+    currency: "USD",
+    model: "test",
+    operation: "chat",
+    rated_at: "2026-06-15T12:00:00Z",
+  });
+
+  const breakdown = evaluateSnapshotBreakdown(snapshot, {
+    output_tokens: "9007199254740999",
+    reasoning_tokens: "4",
+  });
+  expect(
+    breakdown.components.find((component) => component.dimension === "output_tokens"),
+  ).toMatchObject({
+    raw_quantity: "9007199254740995",
+    quantized_quantity: "9007199254740996",
+  });
+  expect(breakdown.total_atoms).toBe(9007199254741024n);
+});
 
 test.each(["CUSTOMER", "SUPPLIER"] as const)(
   "symptom: %s rejects known zero output when the reasoning subtotal is omitted",

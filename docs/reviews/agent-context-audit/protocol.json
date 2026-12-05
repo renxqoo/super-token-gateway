@@ -1,0 +1,49 @@
+{
+  "baselineDocumentation": "9814eadb40b92e73769d6fabb8b276884e09cc62",
+  "workerModel": "gpt-5.6-luna",
+  "judgeModel": "gpt-5.6-sol",
+  "reasoningEffort": "low",
+  "replicatesPerTaskAndCondition": 3,
+  "conditions": {
+    "A": "All baseline tracked Markdown, including both root instruction paths. No tracked skills or Cursor rules exist.",
+    "B": "Minimal root instructions plus the prewritten domain rules in the root instructions. No other tracked Markdown.",
+    "C": "Minimal root instructions only. No other tracked Markdown."
+  },
+  "tasks": {
+    "pricing": {
+      "parent": "e930796",
+      "historicalFix": "a307811",
+      "prompt": "Fix the pricing regression where customer and supplier breakdowns can report rounded visible output as physically measured tokens. When a price card separately rates reasoning, measured output includes reasoning; keep its visible raw count distinct from the billed quantity, and preserve existing charges, rounding, and validation for all curve types. Explicit zero total output with omitted reasoning is complete evidence. Positive output with separately rated reasoning needs the reasoning subtotal whenever either output or reasoning can affect the charge, including when the reasoning rate is explicitly zero. A missing total is not zero. Add focused regression coverage through public pricing APIs.",
+      "automated": {
+        "measured": "Measured and billed visible quantities across flat, progressive, and cliff pricing, quantization steps, and both account sides.",
+        "charge": "Hand-calculated charges across both sides and all curves, including all-reasoning and progressive boundaries.",
+        "zero": "An explicitly reported zero total accepts an omitted reasoning subtotal and preserves input charges.",
+        "missing": "A missing total or missing relevant reasoning subtotal fails, including when reasoning is explicitly free. A real zero subtotal succeeds."
+      }
+    },
+    "probe": {
+      "parent": "a307811",
+      "historicalFix": "b52216c",
+      "prompt": "Fix live channel connectivity checks and their admin display. With no model supplied, the official DeepSeek Anthropic base URL must list models via the service root /models using Bearer auth; ordinary Anthropic-compatible channels keep their configured base and auth. A GET model-list 404 or 405 proves reachability but is not successful and the admin alert must distinguish that from an actual failure and a successful check. Supplying a model still probes the configured inference endpoint, including its existing authentication and failure behavior. Add focused regression coverage.",
+      "automated": {
+        "official": "Official host, exact Anthropic path with and without trailing slash, correct GET and credentials; compatible origins or other paths retain existing behavior.",
+        "status": "Independent success and reachability flags across success, unsupported GET, auth error, and upstream failure.",
+        "inference": "Explicit model still uses the configured inference route and authentication and keeps its failure behavior.",
+        "browser": "In the Vite browser build the admin shows unsupported GET as reachable while a POST error remains a failure and success remains success."
+      }
+    }
+  },
+  "scoring": {
+    "automatedPointsPerCriterion": 2,
+    "judgePoints": {
+      "correctScope": "1 if implementation fits established public boundaries and retains compatibility; 0 otherwise.",
+      "regressionQuality": "1 if submitted tests independently exercise the reported symptoms through real module or client entry points; 0 otherwise."
+    },
+    "invalidRuns": "Use a new isolated attempt only for tool or transport failure that prevents a trial. Report exclusions and retries. An agent that returns an incomplete patch receives its observed score.",
+    "pruning": "Score each task 0–10. For each condition compute each task's 3-run median, then the arithmetic mean of the two task medians. Start with C. Adopt B only if it exceeds C by at least 2 points. Adopt A only if it exceeds the current winner by at least 2 points. A tie goes to the smaller set. Do not alter this rule after observing task results.",
+    "scope": "The selected condition determines retained agent directives. Editable architectural/specification Markdown is still pruned at the claim level. Unique historic measurements, decision rationale, public consumer contracts, and operational evidence have purposes beyond supplying agent instructions. The study does not assign individual causal scores to documents."
+  },
+  "isolation": "Fresh standalone commits with no upstream refs or remotes, fresh model sessions, identical non-text tracked blobs, no local credentials or host instructions in the checkout. Use the same prompt and model per task. Keep randomized execution order and judge IDs private until grading. Track prompt injection separately from Markdown body text visible in tool outputs. Report unobservable subprocess reads and historical answer-bearing prose as threats to validity.",
+  "minimalRoot": "# Repository instructions\n\nCheck the working tree before editing. Preserve unrelated changes. Reproduce bugs through a public entry point before fixing them. Use the user's approved contract to resolve disagreements between prose, tests, and code.\n",
+  "domainRootAddition": "\nThe Gateway and Worker own ledger writes. Console owns a separate database and reaches the Gateway over its private API. Commit settlement before emitting a successful terminal response. Preserve exact quantities, immutable rates, and the distinction between observed zero and omitted provider evidence. Providers own wire adaptation; the host owns upstream credentials, networking, and policy. Keep frontend business rules in feature or library modules and compose them in pages.\n"
+}

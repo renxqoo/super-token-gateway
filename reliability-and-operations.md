@@ -8,6 +8,8 @@
 
 `bun run db:migrate` 初始化或升级账本，`bun run dev` 启动 mock 与内置 Worker 的 Gateway。Console 单独使用 `bun run console:migrate` 和 `bun run console`，并配置自己的数据库和 Gateway 私网 API 凭证。[本地配置脚本](scripts/setup-local.ts) · [开发启动脚本](scripts/dev.ts)
 
+使用本机长期账本时，从仓库根目录运行 `bun run gateway --mode=all-in-one`，并查询 `http://127.0.0.1:8080/readyz`。Gateway 与 Worker 的本地启动命令会验证账本连接地址。Console 使用独立数据库迁移，账务查询经由 Gateway 私网 API。
+
 ## 生产发布
 
 1. 按 [.bun-version](.bun-version) 使用锁定的 Bun，执行 `bun install --frozen-lockfile`。在目标平台准备原生 Wasmtime 库，再执行 `bun run verify` 生成和验证构建产物。验证依赖见 [交付手册](delivery-and-validation.md)。

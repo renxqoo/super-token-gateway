@@ -13,8 +13,8 @@
   "scripts": {
     "dev": "bun --env-file=.env.local scripts/dev.ts",
     "dev:aot": "bun --env-file=.env.local scripts/dev.ts --aot",
-    "gateway": "bun --env-file=.env.local apps/gateway/src/main.ts",
-    "worker": "bun --env-file=.env.local apps/worker/src/main.ts",
+    "gateway": "bun --env-file=.env.local scripts/local-service.ts gateway",
+    "worker": "bun --env-file=.env.local scripts/local-service.ts worker",
     "console": "bun --env-file=.env.local apps/console-api/src/main.ts",
     "mock": "bun --env-file=.env.local apps/mock-providers/src/main.ts",
     "infra:up": "bun --env-file=.env.local scripts/native-services.ts start",

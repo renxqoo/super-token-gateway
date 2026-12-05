@@ -1,0 +1,143 @@
+path	git_blob_bytes	resolved_bytes	role	R	E	J
+AGENTS.md	14057	14057	root instructions	34	12	102
+CLAUDE.md	9	14057	root instruction symlink	1	0	0
+README.md	22163	22163	documentation	18	15	88
+api-contracts.md	10921	10921	documentation	0	6	111
+apps/front-admin/.github/CODE_OF_CONDUCT.md	5202	5202	documentation	0	1	80
+apps/front-admin/.github/CONTRIBUTING.md	2463	2463	documentation	0	0	42
+apps/front-admin/.github/ISSUE_TEMPLATE/✨-feature-request.md	638	638	documentation	0	0	13
+apps/front-admin/.github/ISSUE_TEMPLATE/🐞-bug-report.md	573	573	documentation	0	0	19
+apps/front-admin/.github/PULL_REQUEST_TEMPLATE.md	1225	1225	documentation	0	0	7
+apps/front-admin/CHANGELOG.md	8543	8543	documentation	0	0	168
+apps/front-admin/README.md	5224	5224	documentation	0	8	52
+apps/gateway/test/litellm/README.md	4762	4762	documentation	0	1	38
+apps/mock-providers/README.md	8800	8800	documentation	0	4	44
+architecture.md	9484	9484	documentation	12	3	66
+bun-runtime.md	2579	2579	documentation	13	2	7
+database.md	7741	7741	documentation	13	7	54
+delivery-and-validation.md	2352	2352	documentation	6	1	11
+diagrams.md	23765	23765	documentation	0	3	69
+docs/adaptive-provider-routing.md	27548	27548	documentation	57	10	169
+docs/console-api.md	34525	34525	documentation	0	19	291
+docs/console-enterprise-acceptance.md	19303	19303	documentation	0	10	176
+docs/console-enterprise-flow.md	4098	4098	documentation	0	1	7
+docs/console-enterprise-organizations.md	25808	25808	documentation	0	21	213
+docs/decisions/0001-independent-gateway.md	1686	1686	documentation	0	2	18
+docs/decisions/0002-gateway-wallet-worker.md	2796	2796	documentation	0	8	34
+docs/decisions/0003-durable-usage-queue.md	3918	3918	documentation	0	8	34
+docs/decisions/0004-architecture-hardening.md	2751	2751	documentation	0	7	25
+docs/decisions/0005-credit-boundaries-and-capacity.md	7533	7533	documentation	0	12	83
+docs/decisions/0006-review-remediation.md	4146	4146	documentation	0	4	33
+docs/decisions/0007-money-and-model-compatibility.md	11728	11728	documentation	0	15	108
+docs/decisions/0008-performance-and-production-reliability.md	5219	5219	documentation	0	12	50
+docs/decisions/0009-enterprise-gateway-worker-architecture.md	61794	61794	documentation	0	51	398
+docs/decisions/0010-provider-plugin-architecture.md	76703	76703	documentation	0	48	336
+docs/decisions/0011-production-operations.md	32213	32213	documentation	0	34	274
+docs/decisions/0012-plugin-revisions-and-provider-verification.md	23953	23953	documentation	0	22	219
+docs/decisions/0013-personal-and-team-billing-accounts.md	2217	2217	documentation	0	2	18
+docs/decisions/0014-upstream-usage-monitoring.md	19491	19491	documentation	0	5	166
+docs/design-2026-11-08/README.md	2955	2955	historical evidence	0	0	30
+docs/design-2026-11-08/api-contracts.md	8912	8912	historical evidence	0	0	97
+docs/design-2026-11-08/architecture.md	14956	14956	historical evidence	0	0	182
+docs/design-2026-11-08/bun-runtime.md	10497	10497	historical evidence	0	0	137
+docs/design-2026-11-08/database.md	22774	22774	historical evidence	0	0	285
+docs/design-2026-11-08/delivery-and-validation.md	7700	7700	historical evidence	0	0	77
+docs/design-2026-11-08/diagrams.md	8790	8790	historical evidence	0	0	32
+docs/design-2026-11-08/funds-and-billing.md	15605	15605	historical evidence	0	0	209
+docs/design-2026-11-08/references.md	4167	4167	historical evidence	0	0	43
+docs/design-2026-11-08/reliability-and-operations.md	12315	12315	historical evidence	0	0	128
+docs/design-2026-11-08/routing-and-execution.md	11494	11494	historical evidence	0	0	136
+docs/design-2026-11-08/validation-model.md	9754	9754	historical evidence	0	0	14
+docs/design-2026-11-08/validation.md	3586	3586	historical evidence	0	0	32
+docs/migrations/enterprise-v2-core-execution.md	140558	140558	historical evidence	0	0	1201
+docs/migrations/enterprise-v2-customer-funds.md	27390	27390	historical evidence	0	0	154
+docs/migrations/enterprise-v2-events.md	10413	10413	historical evidence	0	0	79
+docs/migrations/enterprise-v2-financial-admission.md	18283	18283	historical evidence	0	0	197
+docs/migrations/enterprise-v2-foundation.md	8256	8256	historical evidence	0	0	89
+docs/migrations/enterprise-v2-identity-implementation.md	9312	9312	historical evidence	0	0	16
+docs/migrations/enterprise-v2-identity-routing.md	25648	25648	historical evidence	0	0	107
+docs/migrations/enterprise-v2-internal-identity.md	85392	85392	historical evidence	0	0	680
+docs/migrations/enterprise-v2-jsonb.md	3379	3379	historical evidence	0	0	36
+docs/migrations/enterprise-v2-legacy-removal.md	80752	80752	historical evidence	0	0	426
+docs/migrations/enterprise-v2-media.md	13131	13131	historical evidence	0	0	100
+docs/migrations/enterprise-v2-native-durability.md	15876	15876	historical evidence	0	0	140
+docs/migrations/enterprise-v2-native-operations.md	32399	32399	historical evidence	0	0	225
+docs/migrations/enterprise-v2-native-startup.md	6514	6514	historical evidence	0	0	72
+docs/migrations/enterprise-v2-plugin-catalog.md	14388	14388	historical evidence	0	0	138
+docs/migrations/enterprise-v2-plugin-lifecycle.md	7801	7801	historical evidence	0	0	64
+docs/migrations/enterprise-v2-plugin-sdk.md	23022	23022	historical evidence	0	0	33
+docs/migrations/enterprise-v2-progress.md	8194	8194	historical evidence	0	0	51
+docs/migrations/enterprise-v2-provider-adapters.md	30509	30509	historical evidence	0	0	212
+docs/migrations/enterprise-v2-resources.md	29370	29370	historical evidence	0	0	248
+docs/migrations/enterprise-v2-review.md	87999	87999	historical evidence	0	0	374
+docs/migrations/enterprise-v2-signed-settlement.md	49987	49987	historical evidence	0	0	371
+docs/migrations/enterprise-v2-three-process.md	60541	60541	historical evidence	0	0	334
+docs/migrations/enterprise-v2-upstream-funding.md	8247	8247	historical evidence	0	0	73
+docs/migrations/enterprise-v2-upstream-funds.md	9842	9842	historical evidence	0	0	61
+docs/migrations/enterprise-v2-upstream-math.md	5977	5977	historical evidence	0	0	70
+docs/migrations/enterprise-v2.md	232942	232942	historical evidence	0	0	1905
+docs/performance/capacity-2026-11-16.md	15000	15000	historical evidence	0	0	127
+docs/performance/capacity-contract.md	21715	21715	documentation	0	18	104
+docs/performance/capacity-improvement-plan.md	6769	6769	documentation	0	4	63
+docs/performance/compare-newapi-2026-11-23.md	13454	13454	historical evidence	0	0	95
+docs/performance/evidence-p0-2026-11-17/gateway-profile/CPU.20261117.105927.3713.0.002.md	1052290	1052290	historical evidence	10825	0	0
+docs/performance/evidence-p0-2026-11-17/validation/regression-notes.md	1181	1181	historical evidence	0	0	16
+docs/performance/evidence-stream-2026-11-20/README.md	822	822	historical evidence	0	0	8
+docs/performance/evidence-stream-2026-11-20/prototype-1.9.2/RESULTS.zh.md	2149	2149	historical evidence	0	0	24
+docs/performance/evidence-stream-2026-11-20/prototype-steady/RESULTS.zh.md	3017	3017	historical evidence	0	0	30
+docs/performance/evidence-stream-2026-11-20/prototype-terminal/DIAGNOSIS.zh.md	3898	3898	historical evidence	0	0	34
+docs/performance/evidence-stream-2026-11-20/prototype-terminal/RESULTS.zh.md	1869	1869	historical evidence	0	0	20
+docs/performance/evidence-stream-2026-11-20/prototype/RESULTS.zh.md	3766	3766	historical evidence	0	0	38
+docs/performance/execution-budget-2026-11-19.md	14288	14288	historical evidence	0	0	135
+docs/performance/funds-capacity-2026-11-11.md	6016	6016	historical evidence	0	0	68
+docs/performance/gateway-capacity-2026-11-25.md	7161	7161	historical evidence	0	0	76
+docs/performance/gateway-mixed-soak-2026-11-22.md	11433	11433	historical evidence	0	0	119
+docs/performance/historical-validation-2026-11-10.md	7172	7172	historical evidence	0	0	81
+docs/performance/implementation-2026-11-17.md	125384	125384	historical evidence	0	0	1259
+docs/performance/leased-settlement-2026-11-29.md	4761	4761	historical evidence	0	0	48
+docs/performance/p0-2026-11-17.md	39480	39480	historical evidence	0	0	349
+docs/performance/plugin-consolidation-2026-11-29.md	4912	4912	historical evidence	0	0	46
+docs/performance/plugin-revisions-2026-11-22.md	9955	9955	historical evidence	0	0	97
+docs/performance/plugin-runtime-probe-2026-11-12.md	7144	7144	historical evidence	0	0	77
+docs/performance/redis-quota-batching.md	1234	1234	historical evidence	0	0	16
+docs/performance/reference-comparison.md	3140	3140	historical evidence	0	0	17
+docs/performance/smart-routing-and-10k-sse-2026-11-23.md	8709	8709	historical evidence	0	0	66
+docs/performance/sse-87k-long-stream-2026-11-23.md	29108	29108	historical evidence	0	0	93
+docs/performance/stream-2026-11-20.md	25078	25078	historical evidence	0	0	232
+docs/performance/supplier-lease-settlement-2026-11-22.md	14856	14856	historical evidence	0	0	158
+docs/reviews/2026-11-21-architecture-review.md	97553	97553	historical evidence	0	0	870
+docs/reviews/2026-11-21-production-readiness-ffdcbc6.md	44836	44836	historical evidence	0	0	325
+docs/reviews/2026-11-22-plugin-system-review.md	74602	74602	historical evidence	0	0	641
+docs/reviews/2026-11-23-gateway-deep-analysis.md	38696	38696	historical evidence	0	0	275
+docs/reviews/2026-11-25-gateway-production-evidence.md	14353	14353	historical evidence	0	0	131
+docs/reviews/2026-11-28-stg-data-flow-and-refactor.md	48302	48302	historical evidence	0	0	395
+docs/reviews/2026-11-29-gateway-invariants.md	37720	37720	historical evidence	0	0	271
+docs/reviews/2026-11-29-module-cleanup-followup.md	6700	6700	historical evidence	0	0	77
+docs/reviews/2026-11-29-module-cleanup.md	12495	12495	historical evidence	0	0	131
+docs/reviews/2026-11-29-responses-empty-moderation.md	4657	4657	historical evidence	0	0	56
+docs/reviews/2026-11-29-responses-order.md	2494	2494	historical evidence	0	0	31
+docs/reviews/2026-11-30-conversation-stream-order.md	2879	2879	historical evidence	0	0	37
+docs/reviews/2026-11-30-gateway-core-review.md	41282	41282	historical evidence	0	0	226
+docs/reviews/2026-12-01-gateway-history.md	23111	23111	historical evidence	0	0	148
+docs/reviews/2026-12-01-gateway-protocol-review.md	29551	29551	historical evidence	0	0	87
+docs/reviews/2026-12-01-historical-invariants.md	21946	21946	historical evidence	0	0	183
+docs/reviews/2026-12-01-historical-witnesses.md	119097	119097	historical evidence	0	0	1033
+docs/reviews/2026-12-01-minimax-gateway.md	13375	13375	historical evidence	0	0	114
+docs/reviews/2026-12-01-provider-boundaries.md	16479	16479	historical evidence	0	0	154
+docs/reviews/2026-12-01-regression-index.md	236035	236035	historical evidence	0	0	1898
+docs/reviews/2026-12-02-real-channels.md	20038	20038	historical evidence	0	0	133
+docs/reviews/2026-12-03-openrouter-litellm-parity-e2e.md	16431	16431	historical evidence	0	0	75
+docs/reviews/2026-12-04-account-pricing-review.md	40069	40069	historical evidence	0	0	294
+docs/reviews/2026-12-04-parity-invariants.md	17091	17091	historical evidence	0	0	147
+docs/reviews/2026-12-05-account-pricing-review.md	49770	49770	historical evidence	0	0	407
+docs/reviews/enterprise-invariants.md	19862	19862	historical evidence	0	0	153
+funds-and-billing.md	21951	21951	documentation	0	18	208
+native/tokenizer-wasm/README.md	4077	4077	documentation	0	0	42
+plugins/apimart/README.md	2304	2304	documentation	0	0	15
+references.md	4672	4672	documentation	0	0	30
+reliability-and-operations.md	8455	8455	documentation	0	10	71
+routing-and-execution.md	18186	18186	documentation	0	28	161
+tests/fixtures/agent-replay/README.md	3292	3292	documentation	0	1	28
+tests/fixtures/provider-billing/README.md	6578	6578	documentation	0	2	58
+validation-model.md	1933	1933	documentation	0	16	0
+validation.md	44970	44970	documentation	0	0	412

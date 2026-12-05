@@ -4,20 +4,6 @@
 
 ## 模块边界
 
-| 模块                     | 职责                                                                                                            |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------- |
-| `apps/gateway`           | 公开推理和资源接口、私网 `/internal/v1` 管理 API、配置快照、准入、选路和响应编排                                |
-| `apps/worker`            | 使用 PostgreSQL advisory lock 选主，清扫过期预扣和租约、处理核账和欠款、维护分区、清理过期视频名额、投递 Outbox |
-| `apps/console-api`       | 客户与平台管理接口，管理账号、会话、组织和成员、计费账户业务配置、用量投影及告警                                |
-| `apps/mock-providers`    | 可独立运行的开发与测试供应商替身                                                                                |
-| `packages/kernel`        | 精确金额、用量维度、费率规则、预扣报价和结算计算                                                                |
-| `packages/contracts`     | 共享输入校验、HTTP 数据契约和错误表示                                                                           |
-| `packages/protocol`      | 请求与响应转换、SSE 解析、用量提取和精确数字处理                                                                |
-| `packages/plugin-engine` | 内容插件、供应商插件、Webhook 与 Wasmtime 执行，以及内置对账和告警适配                                          |
-| `packages/runtime`       | 安全出站传输、云认证、限流、路由健康、背压与生命周期管理                                                        |
-| `packages/ledger`        | PostgreSQL 迁移、配置目录、客户与供应商账本、预扣、结算、对账、异步任务和 Outbox                                |
-| `native/`                | Rust Wasmtime 沙箱、内置 PII 防护 WASM 和供应商适配 WASM 示例                                                   |
-
 Gateway 负责何时执行账务操作，Kernel 决定金额，Ledger 执行事务并保存权威状态。Worker 与 Gateway 共用 Ledger 实现。模块边界和推理阶段依赖由 [架构测试](tests/unit/architecture.test.ts) 核对。供应商协议适配与修订发布见 [ADR 0010](docs/decisions/0010-provider-plugin-architecture.md) 和 [ADR 0012](docs/decisions/0012-plugin-revisions-and-provider-verification.md)。
 
 Worker 和 Console 通过 `@gateway/plugin-engine/operations` 调用内置规则和格式适配。服务负责验证目标、获取凭证、执行网络请求、管理重试和写入权威状态。
@@ -38,12 +24,7 @@ Console 按 revision 同步管理与准入配置。Gateway 持有推理使用的
 
 ## 请求与账务数据流
 
-1. 公网监听执行节点与可选 IP 准入，验证 Key、计费账户、模型与操作，再按账户获取运行配额。Console 管理的账号在 Gateway 数据库复核组织和最新 Key 策略。
-2. Gateway 从目录快照取候选，按渠道执行内容策略和协议准备，确定客户售价、供应商成本及预扣上界。账本以请求 ID 和幂等指纹建立客户预扣与首次供应商尝试。支持预建连接的路径可先准备连接，实际派发等待预扣确认。
-3. 请求由受控传输发往上游。失败是否允许切换取决于发送状态、执行证据、路由预算和是否已交付正文。切换沿用原客户预扣，原子转换供应商尝试，必要时补足预扣。未明的供应商成本继续待核账。
-4. Gateway 从响应提取用量，通过 `commitTerminal` 提交结算。PostgreSQL 提交成功后才返回成功 JSON 或 SSE 成功终态。可背压转发的 SSE 内容增量可以先送出。标准化定价使用预扣时冻结的费率快照。正常结算通过账单和 Outbox 保存用量与费用。常规租约结算可把余额归并延后到租约关闭。
-5. 派发后缺少足以结算的证据时，账本保留 `UNKNOWN` 预扣。对话流可按配置，以可观测文本和已有用量估算，并以两侧预扣作为上界。Worker 根据已配置的核账证据、超时和资金规则推进恢复。视频任务登记、初始结算与名额转换可在同一 PostgreSQL 事务完成。
-6. Console 通过内部事件接口拉取 Outbox，也可接收 Worker 推送。事件至少一次投递。Console 按事件 ID 在自己的 PostgreSQL 事务内去重、更新用量投影并保存告警任务，提交后确认。
+推理请求横跨授权、上游派发和本地结算三个边界。Gateway 先持久化预扣再派发，提交结算后交付成功终态。无法判断是否执行的上游尝试进入核账。Console 在自己的数据库提交事件投影后确认消费。
 
 [路由、重试和流式收口](routing-and-execution.md) · [资金与定价](funds-and-billing.md)
 

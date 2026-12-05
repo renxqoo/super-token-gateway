@@ -20,17 +20,7 @@ Gateway 路由的完整规范由 `bun run openapi` 生成，见 [OpenAPI](docs/o
 
 路由的 `request_policy.upstream` 可按出站协议配置目标模型的参数白名单、禁止路径、数值范围和允许的字符串值。出站载荷不符合策略时返回 `422/unsupported_capability`。具体配置见[路由设计](routing-and-execution.md)。
 
-| 方法和路径                                                         | 用途                                                            |
-| ------------------------------------------------------------------ | --------------------------------------------------------------- |
-| `PUT /internal/v1/billing-accounts`                                | 创建或更新计费账户与额度配置                                    |
-| `PUT /internal/v1/api-keys`                                        | 签发或更新账户的 Key。明文只在签发时返回                        |
-| `GET /internal/v1/channels`、`PUT /internal/v1/channels`           | 查询或配置渠道                                                  |
-| `PUT /internal/v1/models`、`PUT /internal/v1/routes`               | 配置模型能力和渠道路由                                          |
-| `POST /internal/v1/prices`、`GET /internal/v1/prices/:priceId`     | 创建或读取不可变价卡                                            |
-| `GET /internal/v1/charges`、`GET /internal/v1/requests/:requestId` | 查询账单和请求预扣、尝试                                        |
-| `POST /internal/v1/events/claim`                                   | 以 `consumer`、`limit` 认领事件，返回 `events` 和 `lease_token` |
-| `POST /internal/v1/events/ack`                                     | 以 `consumer`、`lease_token`、`through_seq` 确认消费            |
-| `GET /internal/v1/health`                                          | 查询 Gateway 配置纪元、Redis 连接及渠道健康                     |
+管理路由的方法、角色及请求形状见 [OpenAPI](docs/openapi.json)。事件认领返回租约令牌，确认时用该令牌提交已消费序号。签发后的 API Key 只返回一次明文。
 
 模型路由视图和发布使用 `/internal/v1/models/:model/routing` 与 `/internal/v1/models/:model/route-releases`，使用 `catalog` 角色。发布支持预检、按 ID 查询和反向发布。发布过的路径执行来源版本保护，单项 `PUT /internal/v1/routes` 携带 `expected_source_revision` 和推进的 `source_revision`。相同版本和配置可重放。 [请求与状态契约](docs/console-api.md#模型主备路由发布)
 

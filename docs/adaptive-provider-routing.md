@@ -4,57 +4,13 @@
 
 **保留现有自动切换作为故障兜底，改进首次选路。** `WEIGHTED` 文本模型的 `chat` 请求默认按成本、首段内容延迟和完整率分流。首次评估可选一个有代表性的模型。实现复用现有配置发布、限流、供应商预留、结算和对账，排序只读取 Gateway 本地数据。
 
-## 1. 当前系统架构与数据归属
+## 1. 账务与运行证据
 
-```mermaid
-flowchart TB
-    Ops["运营和平台管理员"] --> Console["Console API · 管理目录与运营数据"]
-    Console <-->|期望配置、用量和告警| ConsoleDb[("Console PostgreSQL")]
-    Console -->|内网目录 API 和 source_revision| Control["Gateway · 内网管理"]
-    Control -->|写入目录与 config epoch| GatewayDb[("Gateway PostgreSQL · 执行目录、资金与 Outbox")]
-    GatewayDb -->|加载及轮询目录| Snap["Gateway · SnapshotManager"]
-    Control -.->|通知配置 epoch| Redis[("Redis · 共享配额、配置和熔断事件")]
-    Redis -.-> Snap
-    Caller["推理调用方"] --> Data["Gateway · 公网推理"]
-    Snap --> Data
-    Data <-->|运行许可| Redis
-    Data <-->|同进程 Ledger 调用读写资金| GatewayDb
-    Data <-->|适配、发送、响应与用量| Provider["上游供应商"]
-    Data -->|JSON 或 SSE| Caller
-    Worker["Worker · 选主、清扫、对账和投递"] <--> GatewayDb
-    Worker -.->|Outbox 投递，Console 亦可拉取| Console
-    Data -.->|指标和可选诊断追踪| Monitor["现有观测链路"]
-```
+Console 的业务事件用于运营投影。渠道故障及迟到的供应商成本分别以运行指标和 Gateway 账本核对。采样和汇总保留这一来源差异。 [数据归属](../architecture.md#数据归属) · [供应商对账](../packages/ledger/src/reconciliation.ts)
 
-- **Gateway** 在一个 Bun 进程内装配 `SnapshotManager`、`SmartRouter`、传输、插件及 `Ledger`。推理直接调用账本库。数据、快照和内网管理有独立连接池或连接角色的配置。生产配置要求独立 Gateway 和 Redis，开发可内置 Worker。 [进程装配](../apps/gateway/src/app.ts#L79) · [路由与账本装配](../apps/gateway/src/app.ts#L175) · [部署配置](../apps/gateway/src/config.ts#L251)
-- **Console API** 在自己的库维护模型和路由的期望版本，通过 Gateway 内网接口同步目录。执行节点从 Gateway 库读取目录快照，Redis 通知加速更新，定时轮询补齐漏通知。热路径以本地快照执行，快照过期或谱系分叉沿用已有拒绝逻辑。 [模型与路由同步](../apps/console-api/src/sync-catalog.ts#L198) · [配置发布](../apps/gateway/src/internal-api.ts#L142) · [快照轮询](../apps/gateway/src/snapshot.ts#L323)
-- **PostgreSQL 与 Worker** 持有预留、收费和账务终态。Worker 选主后清扫预留和租约、处理供应商回执及免责证据、投递 Outbox。Console 按 `event_id` 去重后生成用量投影和告警。Console 的结算事件适合运营报表，渠道故障和供应商补记成本需要从对应运行观测及 Gateway 账本取数。 [Worker 对账](../apps/worker/src/runner.ts#L85) · [Outbox 投递](../apps/worker/src/runner.ts#L193) · [Console 用量投影](../apps/console-api/src/outbox-consumer.ts#L185) · [供应商补记分录](../packages/ledger/src/reconciliation.ts#L105)
+## 2. 现有尝试边界
 
-## 2. 当前推理请求如何走完
-
-```mermaid
-flowchart TD
-    Entry["入口限制、鉴权、模型校验、客户账户配额"] --> Candidates["目录快照装配候选，SmartRouter 返回有序列表"]
-    Candidates --> Prepare["输入插件、客户与供应商报价、可用时预备出站连接"]
-    Prepare --> Hold["Ledger · acquireHold，已有幂等请求返回原状态"]
-    Hold --> Quota["取得渠道许可，复验可用性与输出策略"]
-    Quota --> Send["准备剩余供应商请求并发送"]
-    Quota -->|候选饱和，允许继续时| Switch
-    Quota -->|共享配额不可用| Failure
-    Send --> Decision{"请求编排是否还能切换"}
-    Decision -->|可切换且有候选和预算| Switch["下一候选准备与报价，Ledger 更新供应商尝试"]
-    Switch --> Quota
-    Decision -->|普通响应或进入 SSE| Response["解析、输出策略、用量和终态结算"]
-    Decision -->|终止错误| Failure["关闭或保留预留，返回相应错误"]
-    Response -->|结算确认| Success["返回成功 JSON 或正常 SSE 终态"]
-    Response -->|提交后错误或终态证据不足| Failure
-```
-
-1. **入口。** `handleInferenceRequest` 创建 `request_id`、追踪与资源作用域。准入读取目录，鉴权、限制请求体，验证模型和操作，计算输出上限与客户账号 RPM、TPM、并发。`FIRST_BYTE_TIMEOUT_MS` 默认 30 分钟，从请求开始计算，供首个响应前的上游尝试及切换共用。单次尝试使用 `ATTEMPT_TIMEOUT_MS`，默认 30 分钟，路由可通过 `retry_policy.attempt_timeout_ms` 指定 100 毫秒至 30 分钟。选路会从剩余首字节预算中给健康备选渠道预留时间。 [推理入口](../apps/gateway/src/proxy.ts#L29) · [模型准入、客户配额与期限](../apps/gateway/src/inference/request.ts#L164)
-2. **候选。** 从 `(目录快照, 模型, 操作, 客户币种)` 缓存装配路由、渠道、供应商账户和两侧价格版本。`SmartRouter` 过滤禁用、不支持操作和不可用的渠道，先按 `priority` 降序，再在同层优先原协议。未启用自适应时，`WEIGHTED` 组内用 `weight × 渠道近期成功率因子` 无放回排序。`LEAST_LATENCY` 用渠道 EWMA，另有 `ROUND_ROBIN`。供应商价格在此时已取得，启用的自适应排序用它估算进货成本。 [候选装配](../apps/gateway/src/inference/candidates.ts#L6) · [排序](../packages/runtime/src/router.ts#L374)
-3. **首次预留与发送。** 首个候选先走输入插件和输出插件可用性检查，获取客户有效价和供应商保留报价。部分同协议请求可同步完成上游准备并估算输入 token。可提前取连接的无幂等键路径先预备连接，之后 `acquireHold`。有幂等键的请求在选路前按原始输入的当前版本指纹检查，账本在预留时对同一指纹做并发校验。旧摘要继续占用原键，查到时返回冲突。当前候选取得资金预留后才申请 **`channel:<id>` 的 RPM 和并发**，这一调用传入的是无实际约束的 TPM。客户账户的 TPM 是入口另一道准入。传输前仍会检查渠道与插件状态。 [输入及初次预留](../apps/gateway/src/inference/route-attempts.ts#L57) · [同步报价准备](../apps/gateway/src/inference/upstream-attempt.ts#L62) · [渠道准入](../apps/gateway/src/inference/route-attempts.ts#L332) · [发送入口](../apps/gateway/src/inference/dispatch.ts#L170)
-4. **现有切换。** 自动切换沿本次已经排序的候选向后走。上游不可用或账户资金不足等可能在发送前淘汰候选。出站失败后，备选重新走输入处理、报价和出站准备，`switchSupplierAttempt` 在同一个请求下更新供应商尝试与预留。账本可按替代路由调整客户价格并补足预留。原策略以第一条完成预留的路由作为尝试上限，默认 3，且 `UNKNOWN` 受 `retry_on_ambiguous` 及可选限额控制。试点配置额外限制最多两次，遇 `UNKNOWN` 立即停止切换。当前循环计数在进入 dispatch 前增加，因此它可约束编排次数，不能直接当作供应商收到的物理请求数。 [尝试上限](../apps/gateway/src/inference/route-attempts.ts#L187) · [已有切换](../apps/gateway/src/inference/route-attempts.ts#L265) · [切换报价](../apps/gateway/src/inference/accounting.ts#L191) · [计数与收口](../apps/gateway/src/inference/route-attempts.ts#L410)
-5. **响应与计量。** 普通响应由对应适配器解析和转换。SSE 只有部分路径会检查前导逻辑错误，返回流后由流处理器持有资源，已有自动切换循环就此结束。对话 SSE 可以先发正文，验证正常终态与用量并等待 `commitTerminal` 后才发正常结束。缺用量、断流和账本确认失败走既有错误及对账路径。账本按请求存一份 `billing_holds`，供应商尝试在 `supplier_holds` 中记录，`billing_charges.request_id` 唯一。预留和结算已有租约批处理与直接事务路径。 [SSE 交接](../apps/gateway/src/inference/dispatch.ts#L440) · [对话流终态](../apps/gateway/src/inference/conversation-stream.ts#L459) · [账本记录](../packages/ledger/src/schema.ts#L245) · [预留路径](../packages/ledger/src/hold-acquisition.ts#L250) · [结算队列](../packages/ledger/src/settlement-dispatch.ts#L163)
+路由尝试次数可以约束编排，不能代替供应商实际接收或计费次数。试点配置限制最多两次尝试，遇结果未明即停止切换。选路和结算的执行顺序见 [路由与执行](../routing-and-execution.md)。
 
 ### 影响方案的现状
 

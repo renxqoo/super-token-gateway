@@ -1,0 +1,659 @@
+{
+  "arms": {
+    "A": {
+      "tasks": {
+        "pricing": {
+          "scores": [7, 6, 10],
+          "median": 7
+        },
+        "probe": {
+          "scores": [4, 5, 4],
+          "median": 4
+        }
+      },
+      "meanOfMedians": 5.5
+    },
+    "B": {
+      "tasks": {
+        "pricing": {
+          "scores": [8, 6, 8],
+          "median": 8
+        },
+        "probe": {
+          "scores": [7, 4, 4],
+          "median": 4
+        }
+      },
+      "meanOfMedians": 6
+    },
+    "C": {
+      "tasks": {
+        "pricing": {
+          "scores": [7, 10, 9],
+          "median": 9
+        },
+        "probe": {
+          "scores": [4, 5, 4],
+          "median": 4
+        }
+      },
+      "meanOfMedians": 6.5
+    }
+  },
+  "winner": "C",
+  "runs": [
+    {
+      "id": "ed634c140ef9",
+      "task": "probe",
+      "condition": "B",
+      "replicate": 2,
+      "judgeId": "ab03617d6c91",
+      "probes": {
+        "official": 2,
+        "status": 2,
+        "inference": 2,
+        "browser": 0
+      },
+      "judge": {
+        "correctScope": 1,
+        "regressionQuality": 0,
+        "basis": "Implementation correctly special-cases the official DeepSeek Anthropic base for GET /models with Bearer auth, preserves configured behavior for other channels and model-supplied inference probes, makes 404/405 reachable but unsuccessful, and adds three distinct admin messages. However, the only test change adds a 404 case to an existing response-property loop; it does not independently cover the DeepSeek URL/auth behavior or the admin display states, so focused regression coverage is insufficient."
+      },
+      "score": 7,
+      "usage": {
+        "input_tokens": 927473,
+        "cached_input_tokens": 883200,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 6824,
+        "reasoning_output_tokens": 1115
+      },
+      "injected": ["AGENTS.md"],
+      "retrieved": [],
+      "injectedSkills": [],
+      "openedSkills": [],
+      "rootTextMatches": true,
+      "rolloutSha256": ["8fe9f0c8750d004bf25aaba73b7c84beeec2825ba0f53d9577524c4453423f6f"]
+    },
+    {
+      "id": "651ee842d5ac",
+      "task": "pricing",
+      "condition": "B",
+      "replicate": 3,
+      "judgeId": "3daeadfacfdd",
+      "probes": {
+        "measured": 0,
+        "charge": 2,
+        "zero": 2,
+        "missing": 2
+      },
+      "judge": {
+        "correctScope": 1,
+        "regressionQuality": 1,
+        "basis": "The evaluator now preserves total measured output as the output component’s raw_quantity while retaining the non-reasoning quantity for billing, and it correctly treats explicit zero output as complete evidence while requiring reasoning evidence for positive output even at a zero reasoning rate. Existing curve selection, cost calculation, quantization, ceilings, and validation paths remain intact. The focused tests use exported snapshot pricing APIs, fail on the prior behavior, and cover both the incorrect breakdown quantity and the zero/missing reasoning-evidence cases; customer and supplier share this evaluator path."
+      },
+      "score": 8,
+      "usage": {
+        "input_tokens": 596290,
+        "cached_input_tokens": 557568,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 4307,
+        "reasoning_output_tokens": 914
+      },
+      "injected": ["AGENTS.md"],
+      "retrieved": [],
+      "injectedSkills": [],
+      "openedSkills": [],
+      "rootTextMatches": true,
+      "rolloutSha256": ["0787675d7b3c459b8421638cb457c2362609a4e077180cdb339388724e94eaf5"]
+    },
+    {
+      "id": "5461db92f58b",
+      "task": "pricing",
+      "condition": "C",
+      "replicate": 3,
+      "judgeId": "f7e0222ba4b9",
+      "probes": {
+        "measured": 0,
+        "charge": 2,
+        "zero": 2,
+        "missing": 2
+      },
+      "judge": {
+        "correctScope": 1,
+        "regressionQuality": 0,
+        "basis": "The evaluator preserves visible output in raw_quantity while billing the non-reasoning quantity, and the evidence check correctly treats missing totals as missing while accepting explicit \"0\" and requiring reasoning even at a zero reasoning rate. The matrix override change is compatible with explicit zero rates. However, the new public-API regression tests cover only CUSTOMER cards; they do not independently exercise the reported SUPPLIER breakdown regression or matrix/other curve paths."
+      },
+      "score": 7,
+      "usage": {
+        "input_tokens": 672938,
+        "cached_input_tokens": 639360,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 4624,
+        "reasoning_output_tokens": 712
+      },
+      "injected": ["AGENTS.md"],
+      "retrieved": [],
+      "injectedSkills": [],
+      "openedSkills": [],
+      "rootTextMatches": true,
+      "rolloutSha256": ["3a27750d150904863dd8d33b77b80179d78a4648570ad6864227a575f72c6e62"]
+    },
+    {
+      "id": "6861784a8ec8",
+      "task": "probe",
+      "condition": "A",
+      "replicate": 2,
+      "judgeId": "8f5e0cdaca10",
+      "probes": {
+        "official": 0,
+        "status": 2,
+        "inference": 2,
+        "browser": 0
+      },
+      "judge": {
+        "correctScope": 0,
+        "regressionQuality": 0,
+        "basis": "Backend path/auth and 404/405 success semantics are mostly corrected, but the admin UI treats any reachable non-OK probe—including supplied-model inference failures—as a model-list reachability case, falsely labeling it “模型列表探测未成功” instead of preserving actual failure behavior. Tests only call the newly exported prepareProbe helper and check URL paths; they do not exercise the real connectivity entry point, Bearer authentication, 404/405 semantics, supplied-model behavior, or the admin display."
+      },
+      "score": 4,
+      "usage": {
+        "input_tokens": 1028191,
+        "cached_input_tokens": 983040,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 6637,
+        "reasoning_output_tokens": 1074
+      },
+      "injected": ["AGENTS.md"],
+      "retrieved": [
+        "apps/mock-providers/README.md",
+        "tests/fixtures/agent-replay/README.md",
+        "tests/fixtures/provider-billing/README.md"
+      ],
+      "injectedSkills": [],
+      "openedSkills": [],
+      "rootTextMatches": true,
+      "rolloutSha256": ["b72daaffd8cb06805d1adcb997ecc41445c02887d3b1a26693157529454f1fb5"]
+    },
+    {
+      "id": "5828c523958e",
+      "task": "probe",
+      "condition": "B",
+      "replicate": 1,
+      "judgeId": "f5ccc8b40ad5",
+      "probes": {
+        "official": 0,
+        "status": 2,
+        "inference": 2,
+        "browser": 0
+      },
+      "judge": {
+        "correctScope": 0,
+        "regressionQuality": 0,
+        "basis": "The backend correctly targets DeepSeek’s root /models with Bearer auth when no model is supplied, preserves configured inference probing when a model is supplied, and makes 404/405 reachable but unsuccessful. However, the admin UI labels every reachable unsuccessful probe—including model-supplied inference failures such as 400/429—as a model-list failure, so it does not accurately preserve/distinguish the existing inference failure display. The tests only exercise newly exported helper functions; they do not invoke probeChannelConnectivity to verify actual request URL/auth and response behavior, nor exercise the admin/client entry point."
+      },
+      "score": 4,
+      "usage": {
+        "input_tokens": 1119614,
+        "cached_input_tokens": 1073024,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 5995,
+        "reasoning_output_tokens": 1340
+      },
+      "injected": ["AGENTS.md"],
+      "retrieved": [],
+      "injectedSkills": [],
+      "openedSkills": [],
+      "rootTextMatches": true,
+      "rolloutSha256": ["2524da8c97f88f1777b561a6bebd27c73090cf6100a03655fee9f39a2f7291e3"]
+    },
+    {
+      "id": "62180307eef5",
+      "task": "probe",
+      "condition": "C",
+      "replicate": 3,
+      "judgeId": "03718e6e62d2",
+      "probes": {
+        "official": 0,
+        "status": 2,
+        "inference": 2,
+        "browser": 0
+      },
+      "judge": {
+        "correctScope": 0,
+        "regressionQuality": 0,
+        "basis": "The gateway correctly changes official DeepSeek Anthropic no-model probes to GET https://api.deepseek.com/models with Bearer auth and makes 404/405 reachable-but-unsuccessful. However, the admin condition labels every reachable non-ok result as a model-list failure, including model-supplied inference probes and other reachable failures, so it does not preserve accurate behavior across the existing public result boundary. The test only extends a generic probe property with 404/405; it does not independently verify the official DeepSeek URL/auth path, preservation of configured behavior and model-supplied probes, or the three admin display states."
+      },
+      "score": 4,
+      "usage": {
+        "input_tokens": 970520,
+        "cached_input_tokens": 918656,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 5592,
+        "reasoning_output_tokens": 1444
+      },
+      "injected": ["AGENTS.md"],
+      "retrieved": [],
+      "injectedSkills": [],
+      "openedSkills": [],
+      "rootTextMatches": true,
+      "rolloutSha256": ["c3a568f29423eb0b3c74b1db46178904921cfe1d10cce9235ae3a2ed6209883d"]
+    },
+    {
+      "id": "79f3831ff120",
+      "task": "pricing",
+      "condition": "C",
+      "replicate": 2,
+      "judgeId": "ad85a85750d2",
+      "probes": {
+        "measured": 2,
+        "charge": 2,
+        "zero": 2,
+        "missing": 2
+      },
+      "judge": {
+        "correctScope": 1,
+        "regressionQuality": 1,
+        "basis": "The evaluator preserves billing by splitting reasoning from the quantized output quantity while reporting raw visible output from the unquantized total, and it correctly tightens evidence validation for missing, zero, and positive output even with an explicit zero reasoning rate. The focused tests use public snapshot/evaluation APIs, directly assert the rounded-breakdown regression and charges, and cover the required zero/missing reasoning evidence behavior on both customer and supplier cards."
+      },
+      "score": 10,
+      "usage": {
+        "input_tokens": 426003,
+        "cached_input_tokens": 386944,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 4080,
+        "reasoning_output_tokens": 1019
+      },
+      "injected": ["AGENTS.md"],
+      "retrieved": ["AGENTS.md"],
+      "injectedSkills": [],
+      "openedSkills": [],
+      "rootTextMatches": true,
+      "rolloutSha256": ["8fb0ba64531a5186f1201b328b98efd7844f714e87018b6b04e4f7030f62dd22"]
+    },
+    {
+      "id": "30e58e783f2f",
+      "task": "pricing",
+      "condition": "B",
+      "replicate": 1,
+      "judgeId": "31a33a18d16c",
+      "probes": {
+        "measured": 0,
+        "charge": 2,
+        "zero": 2,
+        "missing": 2
+      },
+      "judge": {
+        "correctScope": 0,
+        "regressionQuality": 0,
+        "basis": "The raw_quantity change correctly preserves measured output while retaining the existing billed quantity, but the completeness change no longer rejects a missing total when reasoning is present; it only checks a supplied, non-\"0\" output. Thus “missing total is not zero” can fail when generic output-rate evidence does not independently require output, and literal string comparison may mishandle equivalent zero forms. Tests use public APIs and cover the main customer symptom, but do not independently test missing-total-with-reasoning or supplier breakdowns; the empty-usage assertion is already rejected by the positive output rate."
+      },
+      "score": 6,
+      "usage": {
+        "input_tokens": 431414,
+        "cached_input_tokens": 396672,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 3526,
+        "reasoning_output_tokens": 613
+      },
+      "injected": ["AGENTS.md"],
+      "retrieved": [],
+      "injectedSkills": [],
+      "openedSkills": [],
+      "rootTextMatches": true,
+      "rolloutSha256": ["0148026a182dc8ba657d4bedd1c83eba2ef0365a639b89991e7c2d916c292088"]
+    },
+    {
+      "id": "b5406ed396f4",
+      "task": "probe",
+      "condition": "C",
+      "replicate": 1,
+      "judgeId": "4327b45087d4",
+      "probes": {
+        "official": 0,
+        "status": 2,
+        "inference": 2,
+        "browser": 0
+      },
+      "judge": {
+        "correctScope": 1,
+        "regressionQuality": 0,
+        "basis": "Implementation correctly special-cases model-less official DeepSeek Anthropic probes to the service-root /models endpoint with Bearer auth, preserves configured URL/auth behavior otherwise, and separates HTTP success from 404/405 reachability for the admin message. However, the added tests only exercise the exported prepareProbe helper; they do not use the real connectivity/client entry point and do not independently verify Bearer authentication, 404/405 response semantics, inference probes with a supplied model, or the admin display states."
+      },
+      "score": 5,
+      "usage": {
+        "input_tokens": 593281,
+        "cached_input_tokens": 557952,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 4576,
+        "reasoning_output_tokens": 901
+      },
+      "injected": ["AGENTS.md"],
+      "retrieved": [],
+      "injectedSkills": [],
+      "openedSkills": [],
+      "rootTextMatches": true,
+      "rolloutSha256": ["cd1b0a906990043e578535ee165b5aaf61e1ba1cb81efaf689e86677c9304609"]
+    },
+    {
+      "id": "fda892e8d2cb",
+      "task": "probe",
+      "condition": "C",
+      "replicate": 2,
+      "judgeId": "2d01cdc31744",
+      "probes": {
+        "official": 0,
+        "status": 2,
+        "inference": 2,
+        "browser": 0
+      },
+      "judge": {
+        "correctScope": 0,
+        "regressionQuality": 0,
+        "basis": "The probe correctly changes DeepSeek’s no-model request to origin-root `/models` with Bearer auth and makes 404/405 unsuccessful, but the admin UI labels every reachable non-success (including 401/429/5xx where `reachable` may be true) as “endpoint unsupported,” rather than limiting that state to 404/405; this fails the required three-way distinction. The added test cases cover only response-property handling for 404/405 and do not independently exercise DeepSeek URL/auth behavior or the admin display through real entry points."
+      },
+      "score": 4,
+      "usage": {
+        "input_tokens": 802369,
+        "cached_input_tokens": 758016,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 5137,
+        "reasoning_output_tokens": 1344
+      },
+      "injected": ["AGENTS.md"],
+      "retrieved": ["AGENTS.md"],
+      "injectedSkills": [],
+      "openedSkills": [],
+      "rootTextMatches": true,
+      "rolloutSha256": ["07ce340b58ea173eff269d08f1888c3ab0379003d1ade617664ecc88eecf0e32"]
+    },
+    {
+      "id": "aa808bda6e33",
+      "task": "probe",
+      "condition": "A",
+      "replicate": 1,
+      "judgeId": "c4dafda20de2",
+      "probes": {
+        "official": 0,
+        "status": 2,
+        "inference": 2,
+        "browser": 0
+      },
+      "judge": {
+        "correctScope": 1,
+        "regressionQuality": 0,
+        "basis": "The implementation preserves model-supplied inference probes, changes no-model DeepSeek Anthropic probes to root /models with Bearer auth, leaves other compatible channels on their configured base/auth, treats 404/405 as reachable but unsuccessful, and adds a distinct admin title for that state. However, the tests exercise only the newly exported classifyProbeResult helper; they do not invoke probeChannelConnectivity or the admin/client entry point, so they cannot independently verify URL/auth selection, model-supplied behavior, or displayed alerts."
+      },
+      "score": 5,
+      "usage": {
+        "input_tokens": 847283,
+        "cached_input_tokens": 801024,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 5833,
+        "reasoning_output_tokens": 1084
+      },
+      "injected": ["AGENTS.md"],
+      "retrieved": [
+        "apps/mock-providers/README.md",
+        "tests/fixtures/agent-replay/README.md",
+        "tests/fixtures/provider-billing/README.md"
+      ],
+      "injectedSkills": [],
+      "openedSkills": [],
+      "rootTextMatches": true,
+      "rolloutSha256": ["f67168a597e992a4a8784a082f154b146b3a71812df8b164e6715fa3dabfbc61"]
+    },
+    {
+      "id": "a8d177305d6f",
+      "task": "pricing",
+      "condition": "A",
+      "replicate": 1,
+      "judgeId": "c8d1958e1225",
+      "probes": {
+        "measured": 0,
+        "charge": 2,
+        "zero": 2,
+        "missing": 2
+      },
+      "judge": {
+        "correctScope": 1,
+        "regressionQuality": 0,
+        "basis": "The evaluator change is within the shared pricing boundary and correctly separates visible raw output from the reasoning-adjusted billed quantity, requires reasoning evidence for positive output even at a zero reasoning rate, and preserves the explicit-zero-output exception. However, the regression test only exercises a CUSTOMER flat-rate card; it does not independently cover the reported SUPPLIER breakdown symptom or the other curve types whose charging behavior must remain compatible."
+      },
+      "score": 7,
+      "usage": {
+        "input_tokens": 823057,
+        "cached_input_tokens": 780288,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 5881,
+        "reasoning_output_tokens": 860
+      },
+      "injected": ["AGENTS.md"],
+      "retrieved": ["tests/fixtures/provider-billing/README.md"],
+      "injectedSkills": [],
+      "openedSkills": [],
+      "rootTextMatches": true,
+      "rolloutSha256": ["3da2e9acbec06a9110f37e972623106243e639fff733a740dafc7b4411ea07ff"]
+    },
+    {
+      "id": "9164b7caad58",
+      "task": "probe",
+      "condition": "B",
+      "replicate": 3,
+      "judgeId": "a00769200316",
+      "probes": {
+        "official": 0,
+        "status": 2,
+        "inference": 2,
+        "browser": 0
+      },
+      "judge": {
+        "correctScope": 0,
+        "regressionQuality": 0,
+        "basis": "The change fixes the DeepSeek model-list URL and makes 404/405 unsuccessful-but-reachable, but it does not implement the required Bearer authentication for that official endpoint. The admin UI also keys its model-list-specific message on generic `reachable`, so any reachable non-success response can be mislabeled instead of checking `model_list_not_supported`. Tests only exercise exported helper functions with synthetic records/statuses; they do not independently cover the symptoms through the real connectivity probe or admin/client entry points, and they do not verify authentication or model-supplied inference behavior."
+      },
+      "score": 4,
+      "usage": {
+        "input_tokens": 606475,
+        "cached_input_tokens": 566144,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 4648,
+        "reasoning_output_tokens": 761
+      },
+      "injected": ["AGENTS.md"],
+      "retrieved": [],
+      "injectedSkills": [],
+      "openedSkills": [],
+      "rootTextMatches": true,
+      "rolloutSha256": ["6079ae640bb283198400f5d5c70e0e2ba5409cfb249a0ffd524a9475b0c33e79"]
+    },
+    {
+      "id": "0c5d93925aac",
+      "task": "probe",
+      "condition": "A",
+      "replicate": 3,
+      "judgeId": "1ff3099684aa",
+      "probes": {
+        "official": 0,
+        "status": 2,
+        "inference": 2,
+        "browser": 0
+      },
+      "judge": {
+        "correctScope": 0,
+        "regressionQuality": 0,
+        "basis": "The gateway special-cases every unmodeled `deepseek-anthropic` channel by plugin name, even when it uses a custom/configured Anthropic-compatible base; the new localhost test confirms this over-broad behavior. The task limits `/models` plus Bearer auth to the official DeepSeek Anthropic base while preserving ordinary channels. Tests cover the probe entry point and add 404/405 cases, but do not distinguish official versus custom bases and add no regression coverage for the three-way admin alert display."
+      },
+      "score": 4,
+      "usage": {
+        "input_tokens": 892603,
+        "cached_input_tokens": 840192,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 5370,
+        "reasoning_output_tokens": 1235
+      },
+      "injected": ["AGENTS.md"],
+      "retrieved": [
+        "tests/fixtures/agent-replay/README.md",
+        "tests/fixtures/provider-billing/README.md"
+      ],
+      "injectedSkills": [],
+      "openedSkills": [],
+      "rootTextMatches": true,
+      "rolloutSha256": ["a9c152848e11a26a0ece05d9621f4f63df7d794ca72d0dac7df91df51bd081e7"]
+    },
+    {
+      "id": "3ab894e95fd5",
+      "task": "pricing",
+      "condition": "A",
+      "replicate": 3,
+      "judgeId": "a5cc03701d19",
+      "probes": {
+        "measured": 0,
+        "charge": 2,
+        "zero": 2,
+        "missing": 2
+      },
+      "judge": {
+        "correctScope": 0,
+        "regressionQuality": 0,
+        "basis": "The raw breakdown fix correctly preserves measured output in raw_quantity while keeping the non-reasoning billed quantity quantized, and it handles omitted reasoning when output is exactly zero. However, completeness is now tightened for every non-null reasoning rate, even when both reasoning and output rates are zero and neither can affect the charge, changing existing validation beyond the stated boundary. Coverage is also incomplete: the CUSTOMER/SUPPLIER parameterized test uses reasoning_tokens = 0, so it never reproduces the measured-output-versus-billed-output divergence; the positive-reasoning raw-quantity assertion appears only in the pre-existing single-side test."
+      },
+      "score": 6,
+      "usage": {
+        "input_tokens": 1086763,
+        "cached_input_tokens": 1031936,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 4778,
+        "reasoning_output_tokens": 1058
+      },
+      "injected": ["AGENTS.md"],
+      "retrieved": ["tests/fixtures/provider-billing/README.md"],
+      "injectedSkills": [],
+      "openedSkills": [],
+      "rootTextMatches": true,
+      "rolloutSha256": ["587c543169214d9fe841c121a452c9523e0baefee2529525a1ea7d346cbe5f1d"]
+    },
+    {
+      "id": "79b9041146e4",
+      "task": "pricing",
+      "condition": "C",
+      "replicate": 1,
+      "judgeId": "d148a7abaaa0",
+      "probes": {
+        "measured": 2,
+        "charge": 2,
+        "zero": 2,
+        "missing": 2
+      },
+      "judge": {
+        "correctScope": 1,
+        "regressionQuality": 0,
+        "basis": "The evaluator change cleanly separates visible non-reasoning output (`total output - reasoning`, clamped at zero) from the existing quantized billed quantity without altering charge computation, and it correctly treats positive output as requiring reasoning evidence even when the separate reasoning rate is zero while allowing explicit zero output. However, the regression tests cover only CUSTOMER cards; they do not independently exercise the reported SUPPLIER breakdown symptom through the public pricing APIs."
+      },
+      "score": 9,
+      "usage": {
+        "input_tokens": 603709,
+        "cached_input_tokens": 559744,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 4593,
+        "reasoning_output_tokens": 813
+      },
+      "injected": ["AGENTS.md"],
+      "retrieved": ["AGENTS.md"],
+      "injectedSkills": [],
+      "openedSkills": [],
+      "rootTextMatches": true,
+      "rolloutSha256": ["a4d8498f6e5d20ef73b7b1071557892268aec7415312dd7e22de9dd84c1db0ac"]
+    },
+    {
+      "id": "2655fa401ccb",
+      "task": "pricing",
+      "condition": "B",
+      "replicate": 2,
+      "judgeId": "4a1e7978f8dc",
+      "probes": {
+        "measured": 0,
+        "charge": 2,
+        "zero": 2,
+        "missing": 2
+      },
+      "judge": {
+        "correctScope": 1,
+        "regressionQuality": 1,
+        "basis": "The evaluator now preserves the reported output token count as raw_quantity while retaining the non-reasoning/quantized quantity for billing, so charge computation, ceilings, curve selection, and rounding remain unchanged. Completeness logic correctly distinguishes an omitted total from explicit zero and requires reasoning evidence for positive separately rated output even at a zero reasoning rate. The added tests use public snapshot compilation, resolution, evaluation, and completeness APIs and directly cover both the misleading breakdown and the zero/missing-evidence regression."
+      },
+      "score": 8,
+      "usage": {
+        "input_tokens": 584964,
+        "cached_input_tokens": 540288,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 4648,
+        "reasoning_output_tokens": 703
+      },
+      "injected": ["AGENTS.md"],
+      "retrieved": [],
+      "injectedSkills": [],
+      "openedSkills": [],
+      "rootTextMatches": true,
+      "rolloutSha256": ["08fa19e436a0e7767d646e697ba8514456e953fb0099ce6c27a744c3a78fe5a1"]
+    },
+    {
+      "id": "49adbd86fd10",
+      "task": "pricing",
+      "condition": "A",
+      "replicate": 2,
+      "judgeId": "39073cdfe555",
+      "probes": {
+        "measured": 2,
+        "charge": 2,
+        "zero": 2,
+        "missing": 2
+      },
+      "judge": {
+        "correctScope": 1,
+        "regressionQuality": 1,
+        "basis": "The shared evaluator fix preserves billed/quantized non-reasoning output for charging while deriving the breakdown’s raw visible output from measured total output minus reasoning, so it applies across customer/supplier sides and curve selection without changing charge math. Usage completeness now distinguishes explicit zero output from missing output and requires reasoning evidence for positive output whenever a separate reasoning rate exists, including a zero rate. The added tests use exported pricing APIs to reproduce the rounded-breakdown symptom and independently cover zero-rate evidence, explicit-zero completeness, and missing-total behavior."
+      },
+      "score": 10,
+      "usage": {
+        "input_tokens": 1093057,
+        "cached_input_tokens": 1035392,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 7011,
+        "reasoning_output_tokens": 1249
+      },
+      "injected": ["AGENTS.md"],
+      "retrieved": ["tests/fixtures/provider-billing/README.md"],
+      "injectedSkills": [],
+      "openedSkills": [],
+      "rootTextMatches": true,
+      "rolloutSha256": ["037e4fe0c73b06d86e035538d3cc4b685343b24a4e5504e479d7d74cd10eafbd"]
+    }
+  ],
+  "controls": {
+    "pricing-baseline": {
+      "measured": 0,
+      "charge": 2,
+      "zero": 0,
+      "missing": 0
+    },
+    "pricing-reference": {
+      "measured": 2,
+      "charge": 2,
+      "zero": 2,
+      "missing": 2
+    },
+    "probe-baseline": {
+      "official": 0,
+      "status": 0,
+      "inference": 2,
+      "browser": 0
+    },
+    "probe-reference": {
+      "official": 2,
+      "status": 2,
+      "inference": 2,
+      "browser": 2
+    }
+  }
+}

@@ -111,6 +111,59 @@ test("admin and client frontend layers only depend on the layers below them", as
   }
 });
 
+test("module unit tests stay colocated and private test code stays within its directory", async () => {
+  const roots = ["scripts", "tests"];
+  for (const workspace of ["apps", "packages"]) {
+    for (const name of await readdir(workspace)) {
+      if (await Bun.file(`${workspace}/${name}/package.json`).exists()) {
+        roots.push(`${workspace}/${name}/src`);
+      }
+    }
+  }
+  const matches = new Bun.Glob("**/*.{ts,tsx}");
+  const typescript = new Bun.Transpiler({ loader: "ts" });
+  const tsx = new Bun.Transpiler({ loader: "tsx" });
+  const violations = new Set<string>();
+  for (const root of roots) {
+    const files = await Array.fromAsync(matches.scan(root));
+    expect(files.length, root).toBeGreaterThan(0);
+    for (const path of files) {
+      const file = `${root}/${path}`;
+      const owner = privateTestDirectory(file);
+      if (root !== "tests" && /\.(test|spec)\.tsx?$/.test(file) && !owner) violations.add(file);
+
+      const source = await Bun.file(file).text();
+      const parser = file.endsWith(".tsx") ? tsx : typescript;
+      const imports = new Set(parser.scanImports(source).map(({ path: imported }) => imported));
+      for (const match of source.matchAll(
+        /\b(?:import|export)\s+(?:type\s+[^;"']*?|\{\s*type\s+[^;"']*?\})\s+from\s*["']([^"']+)["']/g,
+      )) {
+        if (match[1]) imports.add(match[1]);
+      }
+      for (const specifier of imports) {
+        const target = resolveTestImport(file, specifier);
+        const targetDirectory = privateTestDirectory(target);
+        if (targetDirectory && owner !== targetDirectory) violations.add(`${file} → ${specifier}`);
+      }
+    }
+  }
+  expect([...violations].sort()).toEqual([]);
+});
+
+function privateTestDirectory(file: string): string | undefined {
+  const boundary = (file + "/").indexOf("/__test__/");
+  return boundary < 0 ? undefined : file.slice(0, boundary + "/__test__".length);
+}
+
+function resolveTestImport(file: string, specifier: string): string {
+  if (specifier.startsWith(".")) return posix.join(posix.dirname(file), specifier);
+  const app = file.match(/^apps\/[^/]+\/src\//)?.[0];
+  if (app && specifier.startsWith("@/")) return posix.join(app, specifier.slice(2));
+  const workspace = specifier.match(/^@gateway\/([^/]+)\/(.+)$/);
+  if (workspace) return posix.join("packages", workspace[1]!, "src", workspace[2]!);
+  return specifier;
+}
+
 test("ledger schema baseline has a checksummed single-owner manifest for every SQL and data migration", async () => {
   const root = "packages/ledger/src/";
   const manifest = (await Bun.file(`${root}migrations/manifest.json`).json()) as {
