@@ -1,4 +1,4 @@
-import { coverSupplierCells } from "./supplier-coverage.ts";
+import { coverSupplierCells, lockSupplierFunding } from "./supplier-coverage.ts";
 import {
   lockSupplierOverrunAdjustment,
   supplierOverrunAdjustmentTotal,
@@ -15,12 +15,54 @@ import {
   parseAtoms,
   parseSignedAtoms,
   sha256Hex,
-  toCellRow,
   insertJournalLines,
   isolateSupplierAccounts,
   flushDirtyCells,
   type SupplierCellRow,
+  type SupplierFundingScope,
 } from "./funds.ts";
+
+async function lockFundingAccount(tx: SQL, accountId: string) {
+  const [account] = await tx<{ state: AdjustSupplierBalanceResult["account_state"] }[]>`
+    SELECT state FROM public.upstream_accounts WHERE id = ${accountId}::uuid FOR NO KEY UPDATE
+  `;
+  if (!account) throw new DomainError("not_found", "Upstream account not found");
+  return account;
+}
+
+async function openSupplierFunding(tx: SQL, scope: SupplierFundingScope) {
+  await tx`
+    INSERT INTO public.supplier_root_balances (account_id, currency, balance_atoms)
+    VALUES (${scope.account_id}::uuid, ${scope.currency}, 0)
+    ON CONFLICT (account_id, currency) DO NOTHING
+  `;
+  await tx`
+    INSERT INTO public.supplier_cells (account_id, currency, cell, balance_atoms)
+    SELECT ${scope.account_id}::uuid, ${scope.currency}, g::smallint, 0
+    FROM generate_series(0, ${CELL_COUNT - 1}) AS g
+    ON CONFLICT (account_id, currency, cell) DO NOTHING
+  `;
+  return lockSupplierFunding(tx, [scope]);
+}
+
+function distributeRoot(cells: SupplierCellRow[], root: bigint) {
+  if (root <= 0n) return root;
+  const count = BigInt(cells.length);
+  const perCell = root / count;
+  const remainder = root % count;
+  for (const [i, cell] of cells.entries()) {
+    const share = perCell + (BigInt(i) < remainder ? 1n : 0n);
+    if (share === 0n) continue;
+    cell.balance_atoms += share;
+    cell.revision += 1n;
+    cell.dirty = true;
+  }
+  return 0n;
+}
+
+function creditFunding(cells: SupplierCellRow[], root: bigint, credit: bigint) {
+  return distributeRoot(cells, coverSupplierCells(cells, root + credit).rootBalance);
+}
 
 export function createSupplierFunds(db: SQL) {
   return {
@@ -32,18 +74,20 @@ export function createSupplierFunds(db: SQL) {
       const atoms = parseAtoms(input.amount_atoms);
       if (atoms === null || atoms <= 0n) throw new Error("Recharge amount must be positive");
       const fingerprint = sha256Hex({
-        account_id: input.account_id,
+        account_id: input.account_id.toLowerCase(),
         currency: input.currency,
         amount_atoms: input.amount_atoms,
         reason: input.reason ?? "",
       });
       return db.begin(async (tx) => {
+        await lockFundingAccount(tx, input.account_id);
         const existingOp = await tx`
-          SELECT id, fingerprint, receipt FROM public.funding_operations
+          SELECT id, receipt, currency = ${input.currency} AND amount_atoms = ${atoms.toString()}::numeric
+            AND reason = ${input.reason ?? ""} AS matches FROM public.funding_operations
           WHERE side = 'SUPPLIER' AND entity_id = ${input.account_id} AND kind = 'SUPPLIER_RECHARGE' AND external_ref = ${input.external_ref}
         `;
         if (existingOp.length > 0) {
-          if (String(existingOp[0]!.fingerprint) !== fingerprint) {
+          if (!existingOp[0]!.matches) {
             throw new DomainError("adjustment_conflict", "Supplier recharge external_ref conflict");
           }
           const rec = existingOp[0]!.receipt as { total_balance_atoms: string };
@@ -54,49 +98,12 @@ export function createSupplierFunds(db: SQL) {
           };
         }
 
-        await tx`
-          INSERT INTO public.supplier_root_balances (account_id, currency, balance_atoms)
-          VALUES (${input.account_id}, ${input.currency}, 0)
-          ON CONFLICT (account_id, currency) DO NOTHING
-        `;
-        await tx`
-          INSERT INTO public.supplier_cells (account_id, currency, cell, balance_atoms)
-          SELECT ${input.account_id}, ${input.currency}, g::smallint, 0
-          FROM generate_series(0, ${CELL_COUNT - 1}) AS g
-          ON CONFLICT (account_id, currency, cell) DO NOTHING
-        `;
-        const rootRows = await tx`
-          SELECT balance_atoms::text, revision::text
-          FROM public.supplier_root_balances
-          WHERE account_id = ${input.account_id} AND currency = ${input.currency}
-          FOR NO KEY UPDATE
-        `;
-        const cellsRaw = await tx`
-          SELECT account_id, currency, cell, balance_atoms::text, reserved_atoms::text, spent_atoms::text, revision::text
-          FROM public.supplier_cells
-          WHERE account_id = ${input.account_id} AND currency = ${input.currency}
-          ORDER BY cell
-          FOR NO KEY UPDATE
-        `;
-        const cells: SupplierCellRow[] = cellsRaw.map((r: Record<string, unknown>) => toCellRow(r));
-        const funding = coverSupplierCells(
-          cells,
-          BigInt(String(rootRows[0]!.balance_atoms)) + atoms,
-        );
-        const rootBal = funding.rootBalance;
-        const distributable = rootBal > 0n ? rootBal : 0n;
-        const perCell = distributable / BigInt(CELL_COUNT);
-        const rem = distributable % BigInt(CELL_COUNT);
-        for (let i = 0; i < cells.length; i++) {
-          const share = perCell + (BigInt(i) < rem ? 1n : 0n);
-          cells[i]!.balance_atoms += share;
-          cells[i]!.revision += 1n;
-          cells[i]!.dirty = true;
-        }
+        const { roots, cells } = await openSupplierFunding(tx, input);
+        const rootBal = creditFunding(cells, BigInt(roots[0]!.balance_atoms), atoms);
         await flushDirtyCells(tx, cells);
         await tx`
           UPDATE public.supplier_root_balances
-          SET balance_atoms = ${(rootBal - distributable).toString()}::numeric, revision = revision + 1
+          SET balance_atoms = ${rootBal.toString()}::numeric, revision = revision + 1
           WHERE account_id = ${input.account_id} AND currency = ${input.currency}
         `;
         const [leaseSpend] = await tx<{ spent: string }[]>`
@@ -107,8 +114,7 @@ export function createSupplierFunds(db: SQL) {
             AND state = 'ACTIVE'
         `;
         const deferredSpent = BigInt(leaseSpend?.spent ?? "0");
-        const total =
-          cells.reduce((acc, c) => acc + c.balance_atoms, rootBal - distributable) - deferredSpent;
+        const total = cells.reduce((acc, c) => acc + c.balance_atoms, rootBal) - deferredSpent;
         const opId = crypto.randomUUID();
         await insertJournalLines(tx, [
           {
@@ -157,7 +163,7 @@ export function createSupplierFunds(db: SQL) {
       }
       const allowNegative = Boolean(input.allow_negative);
       const fingerprint = sha256Hex({
-        account_id: input.account_id,
+        account_id: input.account_id.toLowerCase(),
         currency: input.currency,
         delta_atoms: input.delta_atoms,
         allow_negative: allowNegative,
@@ -166,26 +172,16 @@ export function createSupplierFunds(db: SQL) {
 
       return db.begin(async (tx) => {
         const overrun = await lockSupplierOverrunAdjustment(tx, input);
-        const acctRows = await tx<
-          { id: string; state: "ACTIVE" | "DISABLED" | "RECONCILE_REQUIRED" }[]
-        >`
-          SELECT id::text AS id, state
-          FROM public.upstream_accounts
-          WHERE id = ${input.account_id}::uuid
-          FOR NO KEY UPDATE
-        `;
-        const acct = acctRows[0];
-        if (!acct) {
-          throw new DomainError("not_found", "Upstream account not found");
-        }
-
+        const acct = await lockFundingAccount(tx, input.account_id);
         const existingOp = await tx`
-          SELECT id, fingerprint, receipt FROM public.funding_operations
+          SELECT id, receipt, currency = ${input.currency} AND amount_atoms = ${delta.toString()}::numeric
+            AND reason = ${input.reason} AND (payload->>'allow_negative')::boolean = ${allowNegative} AS matches
+          FROM public.funding_operations
           WHERE side = 'SUPPLIER' AND entity_id = ${input.account_id}::uuid
             AND kind = 'SUPPLIER_ADJUST' AND external_ref = ${input.external_ref}
         `;
         if (existingOp.length > 0) {
-          if (String(existingOp[0]!.fingerprint) !== fingerprint) {
+          if (!existingOp[0]!.matches) {
             throw new DomainError(
               "adjustment_conflict",
               "Supplier adjustment external_ref conflict",
@@ -227,55 +223,19 @@ export function createSupplierFunds(db: SQL) {
           }
         }
 
-        await tx`
-          INSERT INTO public.supplier_root_balances (account_id, currency, balance_atoms)
-          VALUES (${input.account_id}::uuid, ${input.currency}, 0)
-          ON CONFLICT (account_id, currency) DO NOTHING
-        `;
-        await tx`
-          INSERT INTO public.supplier_cells (account_id, currency, cell, balance_atoms)
-          SELECT ${input.account_id}::uuid, ${input.currency}, g::smallint, 0
-          FROM generate_series(0, ${CELL_COUNT - 1}) AS g
-          ON CONFLICT (account_id, currency, cell) DO NOTHING
-        `;
-        const rootRows = await tx`
-          SELECT balance_atoms::text, revision::text
-          FROM public.supplier_root_balances
-          WHERE account_id = ${input.account_id}::uuid AND currency = ${input.currency}
-          FOR NO KEY UPDATE
-        `;
-        const cellsRaw = await tx`
-          SELECT account_id, currency, cell, balance_atoms::text, reserved_atoms::text, spent_atoms::text, revision::text
-          FROM public.supplier_cells
-          WHERE account_id = ${input.account_id}::uuid AND currency = ${input.currency}
-          ORDER BY cell
-          FOR NO KEY UPDATE
-        `;
-        const cells: SupplierCellRow[] = cellsRaw.map((r: Record<string, unknown>) => toCellRow(r));
-        let rootBal = BigInt(String(rootRows[0]!.balance_atoms));
+        const { roots, cells } = await openSupplierFunding(tx, input);
+        let rootBal = BigInt(roots[0]!.balance_atoms);
         let accountState = acct.state;
         let bumpedEpoch: number | undefined;
 
         if (delta > 0n) {
-          rootBal = coverSupplierCells(cells, rootBal + delta).rootBalance;
-          if (rootBal > 0n) {
-            const perCell = rootBal / BigInt(CELL_COUNT);
-            const rem = rootBal % BigInt(CELL_COUNT);
-            for (let i = 0; i < cells.length; i++) {
-              const share = perCell + (BigInt(i) < rem ? 1n : 0n);
-              cells[i]!.balance_atoms += share;
-              cells[i]!.revision += 1n;
-              cells[i]!.dirty = true;
-            }
-            rootBal = 0n;
-          }
+          rootBal = creditFunding(cells, rootBal, delta);
         } else {
           const amount = -delta;
-          let totalFree = rootBal > 0n ? rootBal : 0n;
-          for (const c of cells) {
-            const free = c.balance_atoms - c.reserved_atoms;
-            if (free > 0n) totalFree += free;
-          }
+          const totalFree = cells.reduce(
+            (total, cell) => total + cell.balance_atoms - cell.reserved_atoms,
+            rootBal,
+          );
           if (!allowNegative && amount > totalFree) {
             throw new DomainError(
               "supplier_insufficient_balance",
@@ -309,7 +269,6 @@ export function createSupplierFunds(db: SQL) {
             cells[0]!.balance_atoms -= rem;
             cells[0]!.revision += 1n;
             cells[0]!.dirty = true;
-            rem = 0n;
           }
         }
 
@@ -418,39 +377,24 @@ export function createSupplierFunds(db: SQL) {
 
     async rebalanceSupplierCells(accountId: string, currency: string): Promise<boolean> {
       return db.begin(async (tx) => {
-        const rootRows = await tx`
-          SELECT balance_atoms::text FROM public.supplier_root_balances
-          WHERE account_id = ${accountId} AND currency = ${currency} FOR NO KEY UPDATE
-        `;
-        if (!rootRows.length) return false;
-        const cellsRaw = await tx`
-          SELECT account_id, currency, cell, balance_atoms::text, reserved_atoms::text, spent_atoms::text, revision::text
-          FROM public.supplier_cells
-          WHERE account_id = ${accountId} AND currency = ${currency}
-          ORDER BY cell FOR NO KEY UPDATE
-        `;
-        if (!cellsRaw.length) return false;
-        const cells: SupplierCellRow[] = cellsRaw.map((r: Record<string, unknown>) => toCellRow(r));
-        const funding = coverSupplierCells(cells, BigInt(String(rootRows[0]!.balance_atoms)));
+        const { roots, cells } = await lockSupplierFunding(tx, [
+          { account_id: accountId, currency },
+        ]);
+        if (!roots.length || !cells.length) return false;
+        const funding = coverSupplierCells(cells, BigInt(roots[0]!.balance_atoms));
         if (!funding.covered) return false;
         let freePool = funding.rootBalance;
         for (const c of cells) {
           const free = c.balance_atoms - c.reserved_atoms;
           if (free > 0n) {
             c.balance_atoms -= free;
+            c.revision += 1n;
             freePool += free;
             c.dirty = true;
           }
         }
         if (freePool === 0n && !cells.some((cell) => cell.dirty)) return false;
-        const perCell = freePool / BigInt(cells.length);
-        const rem = freePool % BigInt(cells.length);
-        for (let i = 0; i < cells.length; i++) {
-          const grant = perCell + (BigInt(i) < rem ? 1n : 0n);
-          cells[i]!.balance_atoms += grant;
-          cells[i]!.revision += 1n;
-          cells[i]!.dirty = true;
-        }
+        distributeRoot(cells, freePool);
         await flushDirtyCells(tx, cells);
         await tx`
           UPDATE public.supplier_root_balances
