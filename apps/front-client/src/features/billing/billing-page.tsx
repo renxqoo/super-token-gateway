@@ -185,10 +185,30 @@ export function BillingPage() {
     },
     {
       accessorKey: 'customer_atoms',
-      header: '费用',
+      header: '原费用',
       cell: ({ row }) => (
         <Amount
           atoms={row.original.customer_atoms}
+          currency={row.original.currency}
+        />
+      ),
+    },
+    {
+      accessorKey: 'refunded_atoms',
+      header: '退款',
+      cell: ({ row }) => (
+        <Amount
+          atoms={row.original.refunded_atoms}
+          currency={row.original.currency}
+        />
+      ),
+    },
+    {
+      accessorKey: 'net_customer_atoms',
+      header: '净费用',
+      cell: ({ row }) => (
+        <Amount
+          atoms={row.original.net_customer_atoms}
           currency={row.original.currency}
         />
       ),

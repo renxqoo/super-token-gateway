@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createConsoleDatabase } from "@gateway/console-api";
 import { adminAccess, h } from "./console-finance-fixture.ts";
 import {
   accept,
@@ -533,7 +534,8 @@ test.each(["PATCH", "DELETE"] as const)(
     const invite = await inviteMember(e, `member-fence-target-${method}@test.invalid`);
     const scope = await accept(invite);
     const path = `/api/v1/orgs/${e.organization_id}/members`;
-    const request = await h.consoleRuntime.db.begin(async (tx) => {
+    await using blocker = createConsoleDatabase(h.conDbUrl, 1);
+    const request = await blocker.begin(async (tx) => {
       await tx`SELECT pg_advisory_xact_lock(88421001)`;
       const queued = h.clientApi(
         method,
@@ -547,6 +549,7 @@ test.each(["PATCH", "DELETE"] as const)(
         const [lock] = await tx`
           SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND classid = 0
             AND objid = 88421001 AND objsubid = 1 AND NOT granted
+            AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
         `;
         waiting = Boolean(lock);
         if (!waiting) await Bun.sleep(5);
@@ -611,18 +614,22 @@ test.each(["demote", "remove", "suspend"] as const)(
   },
 );
 
-test.each([false, true])(
-  "symptom: one revocation ID can target two grants without a stable conflict response (parallel=%s)",
-  async (parallel) => {
-    const enterprise = await createEnterprise(`revocation-property-${parallel}@test.invalid`);
-    const member = await accept(
-      await inviteMember(enterprise, `revocation-target-${parallel}@test.invalid`),
+test.each([false, true].flatMap((parallel) => [2, 3, 4].map((count) => ({ parallel, count }))))(
+  "symptom: one revocation ID can revoke multiple of $count grants (parallel $parallel)",
+  async ({ parallel, count }) => {
+    const enterprise = await createEnterprise(
+      `revocation-property-${parallel}-${count}@test.invalid`,
     );
-    const grants = [grant(member, 10), grant(member, 20)];
+    const member = await accept(
+      await inviteMember(enterprise, `revocation-target-${parallel}-${count}@test.invalid`),
+    );
+    const grants = Array.from({ length: count }, (_, index) => grant(member, 10 + index * 7));
     const apply = grants.map((body) =>
       h.clientApi("POST", allocations(enterprise), enterprise.owner.accessToken, body),
     );
-    expect((await Promise.all(apply)).map((result) => result.status)).toEqual([201, 201]);
+    expect((await Promise.all(apply)).map((result) => result.status)).toEqual(
+      grants.map(() => 201),
+    );
     const operation = { operation_id: crypto.randomUUID(), reason: "Revocation property" };
     const revoke = (position: number) =>
       h.clientApi(
@@ -631,20 +638,28 @@ test.each([false, true])(
         enterprise.owner.accessToken,
         operation,
       );
-    const results = parallel
-      ? await Promise.all([revoke(0), revoke(1)])
-      : [await revoke(0), await revoke(1)];
-    const winner = results.findIndex((result) => result.status === 200);
-    expect(winner).toBeGreaterThanOrEqual(0);
-    expect(results[1 - winner]).toMatchObject({
-      status: 409,
-      data: { error: { code: "idempotency_conflict" } },
-    });
-    expect(await revoke(winner)).toMatchObject({ status: 200, data: { replayed: true } });
+    const order = grants.map((_, index) => index).reverse();
+    const results = [];
+    if (parallel) results.push(...(await Promise.all(order.map(revoke))));
+    else for (const position of order) results.push(await revoke(position));
+    const winners = results.flatMap(({ status }, index) => (status === 200 ? [order[index]!] : []));
+    expect(winners).toHaveLength(1);
+    const [winner] = winners;
+    for (const result of results.filter(({ status }) => status !== 200)) {
+      expect(result).toMatchObject({
+        status: 409,
+        data: { error: { code: "idempotency_conflict" } },
+      });
+    }
+    expect(await revoke(winner!)).toMatchObject({ status: 200, data: { replayed: true } });
     const wallet = await h.gatewayInternalApi(
       "GET",
       `/internal/v1/console/billing-accounts/${enterprise.billing_account_id}/enterprise/balance`,
     );
-    expect(wallet.data).toMatchObject({ member_available_atoms: grants[1 - winner]!.amount_atoms });
+    const expected = grants.reduce(
+      (sum, entry, index) => (index === winner ? sum : sum + BigInt(entry.amount_atoms)),
+      0n,
+    );
+    expect(wallet.data).toMatchObject({ member_available_atoms: String(expected) });
   },
 );

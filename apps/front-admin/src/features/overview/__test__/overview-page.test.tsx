@@ -29,3 +29,53 @@ it('symptom: the overview shows zero configured channels when the router has no 
     .element(detailLink, { timeout: 2500 })
     .toHaveTextContent('共 10 个渠道，查看详情')
 })
+
+it.each([{ currencies: ['EUR'] }, { currencies: ['EUR', 'USD'] }])(
+  'marks cost and margin as pending without conversion rates for $currencies',
+  async ({ currencies }) => {
+    adminServer.reset()
+    useAuthStore.getState().setSession(testSession)
+    adminServer.on('GET /finance/summary', () => ({
+      body: {
+        by_currency: [
+          {
+            currency: 'PTS',
+            customer_billed_atoms: '0',
+            net_customer_revenue_atoms: '0',
+            supplier_cost_atoms: null,
+            gross_margin_atoms: null,
+            unconverted_supplier_currencies: currencies,
+            charge_count: 1,
+            moderation_absorbed_count: 0,
+          },
+        ],
+        by_billing_account: [],
+        by_model: [],
+        by_channel: [],
+      },
+    }))
+    for (const path of [
+      '/billing-accounts',
+      '/channels',
+      '/analytics/timeseries',
+    ]) {
+      adminServer.on('GET ' + path, () => ({ body: { items: [] } }))
+    }
+    adminServer.on('GET /channels/health', () => ({ body: { channels: [] } }))
+    adminServer.on('GET /gateway/health', () => ({ body: { ok: true } }))
+    adminServer.on('GET /sync/organizations', () => ({ body: { pending: 0 } }))
+    const { screen } = await renderApp('/')
+    await expect
+      .element(screen.getByText('待折算', { exact: true }).nth(1), {
+        timeout: 1500,
+      })
+      .toBeVisible()
+    await expect
+      .element(
+        screen.getByText('缺少汇率（' + currencies.join('、') + '）', {
+          exact: true,
+        })
+      )
+      .toBeVisible()
+  }
+)

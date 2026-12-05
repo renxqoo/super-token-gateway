@@ -2,7 +2,7 @@ import { formatAtomsToDecimal, parseDecimalToAtoms } from '@gateway/kernel'
 
 type AmountRule = { allowZero?: boolean; allowNegative?: boolean }
 
-const atomsPattern = /^-?(0|[1-9][0-9]{0,37})$/
+const atomsPattern = /^-?(0|[1-9][0-9]*)$/
 
 function groupThousands(decimal: string) {
   const negative = decimal.startsWith('-')

@@ -77,3 +77,58 @@ it('symptom: the hourly chart omits returned usage outside its plotted window fr
     .element(screen.getByText(/区间合计/))
     .toHaveTextContent(/^区间合计（请求数）：13$/)
 })
+
+it.each(['1', '17'])(
+  'symptom: a net spend of %s atoms disappears when a charge and refund nearly cancel',
+  async (net) => {
+    const charge = 10n ** 37n
+    const items = [charge, BigInt(net) - charge].map((atoms, index) => ({
+      bucket: '2026-12-0' + (index + 1),
+      request_count: 1,
+      input_tokens: 0,
+      cached_input_tokens: 0,
+      output_tokens: 0,
+      reasoning_tokens: 0,
+      customer_atoms: atoms.toString(),
+      customer_decimal:
+        index === 0
+          ? '10000000000000000000'
+          : '-9999999999999999999.' + (10n ** 18n - BigInt(net)).toString(),
+    }))
+    const screen = await render(
+      <UsageChart currency='USD' granularity='day' items={items} />
+    )
+    await expect
+      .element(screen.getByText(/区间合计/))
+      .toHaveTextContent('0.' + net.padStart(18, '0') + ' USD')
+  }
+)
+
+it.each([
+  ['9007199254740993', '9,007,199,254,740,999'],
+  ['4', '10'],
+])('counts %s cache-write tokens exactly once', async (writes, total) => {
+  const screen = await render(
+    <UsageChart
+      currency='USD'
+      granularity='day'
+      items={[
+        {
+          bucket: '2026-12-01',
+          request_count: 1,
+          customer_atoms: '0',
+          customer_decimal: '0',
+          input_tokens: 1,
+          output_tokens: 2,
+          cached_input_tokens: 3,
+          reasoning_tokens: 1,
+          cache_write_tokens: writes,
+        },
+      ]}
+    />
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Token 用量' }))
+  await expect
+    .element(screen.getByText(/区间合计/))
+    .toHaveTextContent('区间合计（Token 用量）：' + total)
+})

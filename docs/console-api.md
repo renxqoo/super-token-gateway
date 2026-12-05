@@ -63,10 +63,10 @@ Gateway 私网目录使用 `PUT /internal/v1/billing-accounts`。账单、Outbox
 - 管理员通过 `POST /admin/v1/users` 直接创建待激活客户账号，通过 `POST /admin/v1/user-invitations` 向新邮箱或待激活客户发送激活邮件。用户设置自己的密码，激活时保留已创建的账号 ID。通过 `POST /admin/v1/enterprise-openings` 可为活跃用户代开，或指定邮箱并等用户激活。
 - 企业 `OWNER` 邀请成员。成员以受邀邮箱登录确认并完成 Gateway 同步后才进入可分配名单。成员邀请有效期 7 天，账号激活邮件 24 小时有效。过期邀请可重发，同一链接只完成一次加入或激活。企业成员接受邀请可重试，响应始终引用原成员资格。邮箱存在有效激活邀请时，从邀请链接激活。
 - 成员调整和移除使用 `PATCH/DELETE /api/v1/orgs/:orgId/members/:memberId`。参数取成员列表的 `member_id`，重新加入时产生新值。账号注册和激活分别使用 `/api/v1/auth/register` 和 `/api/v1/auth/user-invitations/accept`。新邮箱代开的激活页面展示指定企业并要求确认所有权。
-- 企业钱包由平台实付入账。企业成员通过 `/api/v1/billing-accounts/:billingAccountId/member-allocations` 查看已分配额度，`OWNER` 或有权限的财务在同一路径创建分配。截止时间使用带时区且整分钟的时间戳，永久用 `null`。所有绑定到同一成员资格的 Key 共用已分配资金。
+- 企业钱包由平台实付入账或发放赠额。分配后保留资金批次的模型、操作限制和有效期。企业成员通过 `/api/v1/billing-accounts/:billingAccountId/member-allocations` 查看已分配额度，`OWNER` 或有权限的财务在同一路径创建分配。截止时间使用带时区且整分钟的时间戳，未设置额外截止时间用 `null`。所有绑定到同一成员资格的 Key 共用已分配资金。
 - 企业 Key 访问 Gateway 的 `/v1/credits` 时，仅返回绑定成员的可用、预留和已消费额度。查询 `/v1/generation` 或 `/v1/generations/:id` 时仅能读取属于该成员的请求。企业账户汇总仍通过 Console 的财务权限读取。
-- 分配或回收的结果无法确认时返回 202、`PENDING_CONFIRMATION` 和操作 ID。可用 `GET .../member-allocation-operations/:operationId` 查询已提交状态和该笔额度的可用金额，也可用原 ID 重试同一意图。门户在当前标签页保留待确认的发放或回收意图。
-- 个人和各企业的账务按计费账户隔离。企业汇总支持 `/usage/by-member`，按请求对账使用 `/charges/by-request/:requestId`。OWNER 和 FINANCE 可以查询企业账单与任务列表，其他成员只可查询属于当前资格的记录。超出预扣的实际费用不增加成员实扣额，平台可查询 `GET /admin/v1/finance/enterprise-overruns`。
+- 分配或回收的结果无法确认时返回 202、`PENDING_CONFIRMATION` 和操作 ID。可用 `GET .../member-allocation-operations/:operationId` 查询已提交状态和该笔额度的可用金额，也可用原 ID 重试同一意图。门户在当前标签页保留待确认的发放或回收意图，确认完成后，相同输入的新操作使用新 ID。
+- 个人和各企业的账务按计费账户隔离。企业汇总支持 `/usage/by-member`，按请求对账使用 `/charges/by-request/:requestId`。OWNER 和 FINANCE 可以查询企业账单与任务列表，其他成员只可查询属于当前资格的记录。消费明细和消费 CSV 均提供原费用、退款金额和净费用。超出预扣的实际费用不增加成员实扣额，平台可查询 `GET /admin/v1/finance/enterprise-overruns`。
 - 存量企业先由平台暂停并确认 Gateway 状态，再调用 `POST /admin/v1/enterprise-migrations/:orgId`。迁移保留原钱包，旧 Key 撤销。迁移为 `READY` 后可恢复企业，按成员分配额度并签发替代 Key。具体顺序见[方案与发布步骤](console-enterprise-organizations.md)。
 
 邮件配置使用 `CONSOLE_PUBLIC_URL`、`CONSOLE_MAIL_URL`、`CONSOLE_MAIL_TOKEN`、`CONSOLE_MAIL_FROM` 和 `CONSOLE_MAIL_ENCRYPTION_KEY`。前两个 URL 使用 HTTPS，公网 URL 为客户监听的公网 origin。发送端需接受带 Bearer 认证、`Idempotency-Key` 和 JSON `from`、`to`、`subject`、`text` 的 POST，并以 2xx 确认受理。用独立的 32 字节十六进制密钥加密待投递内容。所有 Console 副本共享相同邮件配置。部署前分别迁移 Gateway 与 Console 数据库并应用两份角色授权脚本，待 Gateway 服务节点全数升级后再开始存量企业迁移。
@@ -137,7 +137,7 @@ Gateway 在一个事务写入模型、全部部署、发布记录和目录纪元
 
 开发者门户与管理端的 Playground 优先使用顶层 `stream` 选择流式或非流式响应。缺省时读取 `body.stream`。Gemini 流式调用转发到 `streamGenerateContent`，普通调用转发到 `generateContent`。Gemini 转发时从原生请求体移除 `stream`。客户端断开连接后，Console 会取消到 Gateway 的转发。开发者门户切换计费账户时清空当前对话和手工输入的密钥。
 
-管理端趋势图按币种分别显示金额，请求数和 Token 可跨币种合计。Token 总数包括非缓存输入、缓存命中和输出，推理 Token 已计入输出。登记对账凭证时，响应中逐项返回 `accepted`、`replayed` 或拒绝原因。界面展示拒绝原因，并保留表单内容供更正。
+管理端趋势图按币种分别显示金额，请求数和 Token 可跨币种合计。Token 总数包括非缓存输入、缓存读取、缓存写入和输出，推理 Token 已计入输出。登记对账凭证时，响应中逐项返回 `accepted`、`replayed` 或拒绝原因。界面展示拒绝原因，并保留表单内容供更正。
 
 Playground 仅允许 `OWNER`、`ADMIN` 和 `DEVELOPER` 调用。自动签发的短期密钥遵守常规角色、额度与数量策略，关联当前用户和企业成员，并可在密钥管理界面停用。账户路由与 ZDR 偏好由 `OWNER` 或 `ADMIN` 管理，同步至 Gateway，应用于该账户的推理请求。ZDR 仅允许管理员已核实并在渠道 `routing_policy` 中设置 `zdr: true` 的渠道。
 

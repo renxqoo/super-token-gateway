@@ -235,3 +235,33 @@ export function registerBillingFixture(usageMonitor?: ConsoleConfig["usageMonito
     await h?.close();
   });
 }
+
+export async function submitFundedVideo(name: string, externalRef: string) {
+  const accountId = await createTeamBillingAccount(name, externalRef);
+  const topup = await h.adminApi(
+    "POST",
+    `/admin/v1/finance/billing-accounts/${accountId}/topups`,
+    adminAccess,
+    { external_ref: externalRef, amount_atoms: "10000" },
+  );
+  expect(topup.status).toBe(200);
+  const key = await h.clientApi<{ key: string }>(
+    "POST",
+    `/api/v1/billing-accounts/${accountId}/api-keys`,
+    customerAccess,
+    { name: "Video refund fixture", operations: ["videos"] },
+  );
+  expect(key.status).toBe(201);
+  const headers = { authorization: `Bearer ${key.data.key}`, "content-type": "application/json" };
+  const submitted = await fetch(`${h.gatewayPublicUrl}/v1/videos`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ model: "bill-video", prompt: "clouds" }),
+  });
+  expect(submitted.status).toBe(200);
+  const { gateway_task_id: taskId, task_id: upstreamId } = (await submitted.json()) as {
+    gateway_task_id: string;
+    task_id: string;
+  };
+  return { accountId, headers, taskId, upstreamId };
+}

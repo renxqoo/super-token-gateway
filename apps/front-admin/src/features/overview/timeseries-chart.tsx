@@ -1,7 +1,12 @@
 import { useId, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { parityApi } from '@/api'
-import { hourlyUsageBuckets, usageBucketLayout } from '@gateway/kernel'
+import {
+  hourlyUsageBuckets,
+  usageBucketLayout,
+  sumUsageTokenCounts,
+  totalUsageTokens,
+} from '@gateway/kernel'
 import { type AdminTimeseriesPoint } from '@/api/parity'
 import { formatDateTime } from '@/lib/datetime'
 import { atomsToDecimal } from '@/lib/money'
@@ -19,8 +24,7 @@ const metricLabels: Record<Metric, string> = {
 
 function metricValue(point: AdminTimeseriesPoint, metric: Metric): number {
   if (metric === 'requests') return point.request_count
-  if (metric === 'tokens')
-    return point.input_tokens + point.output_tokens + point.cached_input_tokens
+  if (metric === 'tokens') return Number(totalUsageTokens(point))
   const parsed = Number(point.customer_decimal)
   return Number.isFinite(parsed) ? parsed : 0
 }
@@ -157,10 +161,7 @@ function buildContinuousAdminSeries(
       const point = { ...first, bucket }
       for (const item of entries.slice(1)) {
         point.request_count += item.request_count
-        point.input_tokens += item.input_tokens
-        point.output_tokens += item.output_tokens
-        point.cached_input_tokens += item.cached_input_tokens
-        point.reasoning_tokens += item.reasoning_tokens
+        Object.assign(point, sumUsageTokenCounts(point, item))
         if (point.currency === item.currency) {
           point.customer_atoms = (
             BigInt(point.customer_atoms) + BigInt(item.customer_atoms)
@@ -188,10 +189,7 @@ function buildContinuousAdminSeries(
       byDay.set(dayStr, { ...item, bucket: dayStr })
     } else {
       existing.request_count += item.request_count
-      existing.input_tokens += item.input_tokens
-      existing.output_tokens += item.output_tokens
-      existing.cached_input_tokens += item.cached_input_tokens
-      existing.reasoning_tokens += item.reasoning_tokens
+      Object.assign(existing, sumUsageTokenCounts(existing, item))
       if (existing.currency === item.currency) {
         existing.customer_atoms = (
           BigInt(existing.customer_atoms) + BigInt(item.customer_atoms)
@@ -386,9 +384,13 @@ function TimeseriesChart({
           items.reduce((acc, item) => acc + BigInt(item.customer_atoms), 0n),
           currency!
         )
-      : formatMetric(
-          items.reduce((acc, item) => acc + metricValue(item, metric), 0)
-        )
+      : metric === 'tokens'
+        ? items
+            .reduce((sum, point) => sum + totalUsageTokens(point), 0n)
+            .toLocaleString('zh-CN')
+        : formatMetric(
+            items.reduce((acc, item) => acc + metricValue(item, metric), 0)
+          )
 
   const svgWidth = 1080
   const svgHeight = 224
@@ -458,14 +460,16 @@ function TimeseriesChart({
             <div className='mt-0.5 font-mono text-sm font-semibold text-chart-1'>
               {metric === 'revenue'
                 ? formatRevenue(hovered.point.customer_atoms, currency!)
-                : formatMetric(hovered.value)}
+                : metric === 'tokens'
+                  ? totalUsageTokens(hovered.point).toLocaleString('zh-CN')
+                  : formatMetric(hovered.value)}
             </div>
             <div className='mt-1 text-[11px] text-muted-foreground'>
               请求 {hovered.point.request_count} · 输入{' '}
-              {hovered.point.input_tokens.toLocaleString('zh-CN')} · 输出{' '}
-              {hovered.point.output_tokens.toLocaleString('zh-CN')}
-              {hovered.point.cached_input_tokens > 0
-                ? ` · 缓存 ${hovered.point.cached_input_tokens.toLocaleString('zh-CN')}`
+              {BigInt(hovered.point.input_tokens).toLocaleString('zh-CN')} ·
+              输出 {BigInt(hovered.point.output_tokens).toLocaleString('zh-CN')}
+              {BigInt(hovered.point.cached_input_tokens) > 0n
+                ? ` · 缓存 ${BigInt(hovered.point.cached_input_tokens).toLocaleString('zh-CN')}`
                 : ''}
             </div>
           </div>

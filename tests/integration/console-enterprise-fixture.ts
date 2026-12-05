@@ -18,7 +18,7 @@ export function registerEnterpriseFixture({ reconcileIntervalMs = 50 } = {}) {
 export type Account = { organization_id: string; billing_account_id: string; status: string };
 export const atoms = (cents: number) => (BigInt(cents) * 10n ** 16n).toString();
 
-export async function createEnterprise(email: string) {
+export async function createEnterprise(email: string, cashCents = 100) {
   const owner = await h.registerUser(email);
   const id = crypto.randomUUID();
   const application = {
@@ -45,13 +45,15 @@ export async function createEnterprise(email: string) {
   expect(opened).toMatchObject({ status: 200, data: { status: "OPEN" } });
   const repeated = await h.adminApi<Account>("POST", path, adminAccess, decision);
   expect(repeated.data).toEqual(opened.data);
-  const funding = await h.adminApi(
-    "POST",
-    `/admin/v1/finance/billing-accounts/${opened.data.billing_account_id}/topups`,
-    adminAccess,
-    { external_ref: crypto.randomUUID(), amount_atoms: atoms(100) },
-  );
-  expect(funding.status).toBe(200);
+  if (cashCents > 0) {
+    const funding = await h.adminApi(
+      "POST",
+      `/admin/v1/finance/billing-accounts/${opened.data.billing_account_id}/topups`,
+      adminAccess,
+      { external_ref: crypto.randomUUID(), amount_atoms: atoms(cashCents) },
+    );
+    expect(funding.status).toBe(200);
+  }
   return { ...opened.data, owner };
 }
 

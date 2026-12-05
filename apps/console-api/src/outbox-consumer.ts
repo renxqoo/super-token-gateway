@@ -1,5 +1,6 @@
 import type { SQL } from "bun";
 import { and, eq, inArray, sql } from "drizzle-orm";
+import { count } from "@gateway/kernel";
 import { webhookAlertAdapter } from "@gateway/plugin-engine/operations";
 import { fetchPublicWebhook } from "./auth.ts";
 import { applyChannelBindings, readChannelBindings } from "./channel-bindings.ts";
@@ -32,10 +33,11 @@ type RollupAgg = {
   requestCount: number;
   customerAtoms: bigint;
   supplierCostAtoms: bigint;
-  inputTokens: number;
-  outputTokens: number;
-  cachedInputTokens: number;
-  reasoningTokens: number;
+  inputTokens: bigint;
+  outputTokens: bigint;
+  cachedInputTokens: bigint;
+  cacheWriteTokens: bigint;
+  reasoningTokens: bigint;
 };
 
 type ParsedEvent = {
@@ -55,10 +57,11 @@ type ParsedEvent = {
   customerAtoms: bigint;
   supplierCostAtoms: bigint;
   reqCountDelta: number;
-  inputTokens: number;
-  outputTokens: number;
-  cachedInputTokens: number;
-  reasoningTokens: number;
+  inputTokens: bigint;
+  outputTokens: bigint;
+  cachedInputTokens: bigint;
+  cacheWriteTokens: bigint;
+  reasoningTokens: bigint;
   pricingOverrideId: string | null;
   payload: Record<string, unknown>;
   occurredAt: string;
@@ -113,6 +116,7 @@ function addRollupDelta(
     existing.inputTokens += delta.inputTokens;
     existing.outputTokens += delta.outputTokens;
     existing.cachedInputTokens += delta.cachedInputTokens;
+    existing.cacheWriteTokens += delta.cacheWriteTokens;
     existing.reasoningTokens += delta.reasoningTokens;
   } else {
     map.set(key, { bucket, ...delta });
@@ -176,10 +180,11 @@ export async function ingestOutboxEvents(
     let customerAtoms = 0n;
     let supplierCostAtoms = 0n;
     let reqCountDelta = 0;
-    let inputTokens = 0;
-    let outputTokens = 0;
-    let cachedInputTokens = 0;
-    let reasoningTokens = 0;
+    let inputTokens = 0n;
+    let outputTokens = 0n;
+    let cachedInputTokens = 0n;
+    let cacheWriteTokens = 0n;
+    let reasoningTokens = 0n;
 
     if (ev.kind === "billing.refunded" || ev.kind === "billing.adjusted") {
       customerAtoms = parseBigIntSafe(payload.delta_atoms);
@@ -187,10 +192,16 @@ export async function ingestOutboxEvents(
       reqCountDelta = 1;
       customerAtoms = parseBigIntSafe(payload.customer_atoms);
       supplierCostAtoms = parseBigIntSafe(payload.supplier_cost_atoms);
-      inputTokens = parseIntSafe(usage.input_tokens);
-      outputTokens = parseIntSafe(usage.output_tokens);
-      cachedInputTokens = parseIntSafe(usage.cached_input_tokens);
-      reasoningTokens = parseIntSafe(usage.reasoning_tokens);
+      inputTokens = BigInt(count(usage.input_tokens) ?? "0");
+      outputTokens = BigInt(count(usage.output_tokens ?? usage.reasoning_tokens) ?? "0");
+      const cacheWrite = count(usage.cache_write_tokens);
+      cacheWriteTokens =
+        cacheWrite === undefined
+          ? BigInt(count(usage.cache_write_5m_tokens) ?? "0") +
+            BigInt(count(usage.cache_write_1h_tokens) ?? "0")
+          : BigInt(cacheWrite);
+      cachedInputTokens = BigInt(count(usage.cached_input_tokens) ?? "0");
+      reasoningTokens = BigInt(count(usage.reasoning_tokens) ?? "0");
     }
 
     const seqNum = ev.seq !== undefined && ev.seq !== null ? parseIntSafe(ev.seq) : null;
@@ -219,6 +230,7 @@ export async function ingestOutboxEvents(
       inputTokens,
       outputTokens,
       cachedInputTokens,
+      cacheWriteTokens,
       reasoningTokens,
       pricingOverrideId: asNullableUuid(payload.pricing_override_id),
       payload,
@@ -236,14 +248,14 @@ export async function ingestOutboxEvents(
       INSERT INTO public.usage_events (
         event_id, seq, kind, request_id, charge_id, billing_account_id, org_id, api_key_id,
         model, operation, channel_id, outcome, currency, customer_atoms, supplier_cost_atoms,
-        input_tokens, output_tokens, cached_input_tokens, reasoning_tokens,
+        input_tokens, output_tokens, cached_input_tokens, cache_write_tokens, reasoning_tokens,
         pricing_override_id, payload, occurred_at
       )
       SELECT
         u.event_id, u.seq, u.kind, u.request_id, u.charge_id, u.billing_account_id, u.org_id, u.api_key_id,
         u.model, u.operation, u.channel_id, u.outcome, u.currency, u.customer_atoms, u.supplier_cost_atoms,
-        u.input_tokens, u.output_tokens, u.cached_input_tokens, u.reasoning_tokens,
-        u.pricing_override_id, u.payload, u.occurred_at
+        u.input_tokens, u.output_tokens, u.cached_input_tokens, u.cache_write_tokens, u.reasoning_tokens,
+        u.pricing_override_id, u.payload::jsonb, u.occurred_at
       FROM unnest(
         ${parsedEvents.map((e) => e.eventId)}::uuid[],
         ${parsedEvents.map((e) => e.seqNum)}::bigint[],
@@ -260,17 +272,18 @@ export async function ingestOutboxEvents(
         ${parsedEvents.map((e) => e.currency)}::text[],
         ${parsedEvents.map((e) => e.customerAtoms.toString())}::numeric[],
         ${parsedEvents.map((e) => e.supplierCostAtoms.toString())}::numeric[],
-        ${parsedEvents.map((e) => e.inputTokens)}::bigint[],
-        ${parsedEvents.map((e) => e.outputTokens)}::bigint[],
-        ${parsedEvents.map((e) => e.cachedInputTokens)}::bigint[],
-        ${parsedEvents.map((e) => e.reasoningTokens)}::bigint[],
+        ${parsedEvents.map((e) => e.inputTokens.toString())}::numeric[],
+        ${parsedEvents.map((e) => e.outputTokens.toString())}::numeric[],
+        ${parsedEvents.map((e) => e.cachedInputTokens.toString())}::numeric[],
+        ${parsedEvents.map((e) => e.cacheWriteTokens.toString())}::numeric[],
+        ${parsedEvents.map((e) => e.reasoningTokens.toString())}::numeric[],
         ${parsedEvents.map((e) => e.pricingOverrideId)}::uuid[],
-        ${parsedEvents.map((e) => JSON.stringify(e.payload))}::jsonb[],
+        ${parsedEvents.map((e) => JSON.stringify(e.payload))}::text[],
         ${parsedEvents.map((e) => e.occurredAt)}::timestamptz[]
       ) AS u(
         event_id, seq, kind, request_id, charge_id, billing_account_id, org_id, api_key_id,
         model, operation, channel_id, outcome, currency, customer_atoms, supplier_cost_atoms,
-        input_tokens, output_tokens, cached_input_tokens, reasoning_tokens,
+        input_tokens, output_tokens, cached_input_tokens, cache_write_tokens, reasoning_tokens,
         pricing_override_id, payload, occurred_at
       )
       ON CONFLICT (event_id) DO NOTHING
@@ -321,6 +334,7 @@ export async function ingestOutboxEvents(
         inputTokens: ev.inputTokens,
         outputTokens: ev.outputTokens,
         cachedInputTokens: ev.cachedInputTokens,
+        cacheWriteTokens: ev.cacheWriteTokens,
         reasoningTokens: ev.reasoningTokens,
       };
       addRollupDelta(hourlyMap, bucketHour, delta);
@@ -335,7 +349,7 @@ export async function ingestOutboxEvents(
         INSERT INTO public.usage_hourly_rollups (
           bucket_hour, billing_account_id, api_key_id, model, operation, currency,
           request_count, customer_atoms, supplier_cost_atoms,
-          input_tokens, output_tokens, cached_input_tokens, reasoning_tokens
+          input_tokens, output_tokens, cached_input_tokens, cache_write_tokens, reasoning_tokens
         )
         SELECT * FROM unnest(
           ${hourlySorted.map((r) => r.bucket)}::timestamptz[],
@@ -347,10 +361,11 @@ export async function ingestOutboxEvents(
           ${hourlySorted.map((r) => r.requestCount)}::bigint[],
           ${hourlySorted.map((r) => r.customerAtoms.toString())}::numeric[],
           ${hourlySorted.map((r) => r.supplierCostAtoms.toString())}::numeric[],
-          ${hourlySorted.map((r) => r.inputTokens)}::bigint[],
-          ${hourlySorted.map((r) => r.outputTokens)}::bigint[],
-          ${hourlySorted.map((r) => r.cachedInputTokens)}::bigint[],
-          ${hourlySorted.map((r) => r.reasoningTokens)}::bigint[]
+          ${hourlySorted.map((r) => r.inputTokens.toString())}::numeric[],
+          ${hourlySorted.map((r) => r.outputTokens.toString())}::numeric[],
+          ${hourlySorted.map((r) => r.cachedInputTokens.toString())}::numeric[],
+          ${hourlySorted.map((r) => r.cacheWriteTokens.toString())}::numeric[],
+          ${hourlySorted.map((r) => r.reasoningTokens.toString())}::numeric[]
         )
         ON CONFLICT (bucket_hour, billing_account_id, api_key_id, model, operation, currency)
         DO UPDATE SET
@@ -360,6 +375,7 @@ export async function ingestOutboxEvents(
           input_tokens = public.usage_hourly_rollups.input_tokens + EXCLUDED.input_tokens,
           output_tokens = public.usage_hourly_rollups.output_tokens + EXCLUDED.output_tokens,
           cached_input_tokens = public.usage_hourly_rollups.cached_input_tokens + EXCLUDED.cached_input_tokens,
+          cache_write_tokens = public.usage_hourly_rollups.cache_write_tokens + EXCLUDED.cache_write_tokens,
           reasoning_tokens = public.usage_hourly_rollups.reasoning_tokens + EXCLUDED.reasoning_tokens
       `;
     }
@@ -370,7 +386,7 @@ export async function ingestOutboxEvents(
         INSERT INTO public.usage_daily_rollups (
           bucket_day, billing_account_id, api_key_id, model, operation, currency,
           request_count, customer_atoms, supplier_cost_atoms,
-          input_tokens, output_tokens, cached_input_tokens, reasoning_tokens
+          input_tokens, output_tokens, cached_input_tokens, cache_write_tokens, reasoning_tokens
         )
         SELECT * FROM unnest(
           ${dailySorted.map((r) => r.bucket)}::date[],
@@ -382,10 +398,11 @@ export async function ingestOutboxEvents(
           ${dailySorted.map((r) => r.requestCount)}::bigint[],
           ${dailySorted.map((r) => r.customerAtoms.toString())}::numeric[],
           ${dailySorted.map((r) => r.supplierCostAtoms.toString())}::numeric[],
-          ${dailySorted.map((r) => r.inputTokens)}::bigint[],
-          ${dailySorted.map((r) => r.outputTokens)}::bigint[],
-          ${dailySorted.map((r) => r.cachedInputTokens)}::bigint[],
-          ${dailySorted.map((r) => r.reasoningTokens)}::bigint[]
+          ${dailySorted.map((r) => r.inputTokens.toString())}::numeric[],
+          ${dailySorted.map((r) => r.outputTokens.toString())}::numeric[],
+          ${dailySorted.map((r) => r.cachedInputTokens.toString())}::numeric[],
+          ${dailySorted.map((r) => r.cacheWriteTokens.toString())}::numeric[],
+          ${dailySorted.map((r) => r.reasoningTokens.toString())}::numeric[]
         )
         ON CONFLICT (bucket_day, billing_account_id, api_key_id, model, operation, currency)
         DO UPDATE SET
@@ -395,6 +412,7 @@ export async function ingestOutboxEvents(
           input_tokens = public.usage_daily_rollups.input_tokens + EXCLUDED.input_tokens,
           output_tokens = public.usage_daily_rollups.output_tokens + EXCLUDED.output_tokens,
           cached_input_tokens = public.usage_daily_rollups.cached_input_tokens + EXCLUDED.cached_input_tokens,
+          cache_write_tokens = public.usage_daily_rollups.cache_write_tokens + EXCLUDED.cache_write_tokens,
           reasoning_tokens = public.usage_daily_rollups.reasoning_tokens + EXCLUDED.reasoning_tokens
       `;
     }

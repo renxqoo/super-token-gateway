@@ -103,7 +103,7 @@ function SystemStatus() {
 
 function CurrencySummary({ summary }: { summary: SummaryCurrency }) {
   const { currency } = summary
-  const amountOf = (atoms: string) => (
+  const amountOf = (atoms: string | null) => (
     <Amount atoms={atoms} currency={currency} className='whitespace-normal' />
   )
   return (
@@ -115,9 +115,25 @@ function CurrencySummary({ summary }: { summary: SummaryCurrency }) {
         />
         <StatCard
           label='上游成本'
-          value={amountOf(summary.supplier_cost_atoms)}
+          value={
+            summary.supplier_cost_atoms === null
+              ? '待折算'
+              : amountOf(summary.supplier_cost_atoms)
+          }
+          hint={
+            summary.unconverted_supplier_currencies?.length
+              ? `缺少汇率（${summary.unconverted_supplier_currencies.join('、')}）`
+              : undefined
+          }
         />
-        <StatCard label='毛利' value={amountOf(summary.gross_margin_atoms)} />
+        <StatCard
+          label='毛利'
+          value={
+            summary.gross_margin_atoms === null
+              ? '待折算'
+              : amountOf(summary.gross_margin_atoms)
+          }
+        />
         <StatCard
           label='费用笔数'
           value={summary.charge_count}
@@ -184,7 +200,7 @@ export function OverviewPage() {
   return (
     <PageLayout
       title='经营概览'
-      description='按客户币种分别统计，不跨币种相加。上游成本按计费时的汇率换算。缺少汇率的成本按 0 计，因此毛利可能偏高。'
+      description='按客户币种分别统计收入、成本和毛利。上游成本按定价时的汇率折算。'
     >
       <div className='flex flex-wrap items-end gap-3'>
         <div

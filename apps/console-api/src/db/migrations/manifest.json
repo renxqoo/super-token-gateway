@@ -79,6 +79,11 @@
       "version": 2026120501,
       "path": "./migrations/0015_route_template_price_sync.sql",
       "checksum": "ddaf6e14daf7750874cddee29153738ea13b055092a713737bd02585c00d2323"
+    },
+    {
+      "version": 2026120502,
+      "path": "./migrations/0016_exact_usage_counts.sql",
+      "checksum": "79bdc8e5813b422186386d300e5878988967ec4acee391004e572119e4d9c22c"
     }
   ]
 }

@@ -8,37 +8,8 @@ import {
   adminAccess,
   customerAccess,
   videoChannelId,
+  submitFundedVideo,
 } from "./console-billing-fixture.ts";
-
-async function submitFundedVideo(name: string, externalRef: string) {
-  const accountId = await createTeamBillingAccount(name, externalRef);
-  const topup = await h.adminApi(
-    "POST",
-    `/admin/v1/finance/billing-accounts/${accountId}/topups`,
-    adminAccess,
-    { external_ref: externalRef, amount_atoms: "10000" },
-  );
-  expect(topup.status).toBe(200);
-  const key = await h.clientApi<{ key: string }>(
-    "POST",
-    `/api/v1/billing-accounts/${accountId}/api-keys`,
-    customerAccess,
-    { name: "Video refund fixture", operations: ["videos"] },
-  );
-  expect(key.status).toBe(201);
-  const headers = { authorization: `Bearer ${key.data.key}`, "content-type": "application/json" };
-  const submitted = await fetch(`${h.gatewayPublicUrl}/v1/videos`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ model: "bill-video", prompt: "clouds" }),
-  });
-  expect(submitted.status).toBe(200);
-  const { gateway_task_id: taskId, task_id: upstreamId } = (await submitted.json()) as {
-    gateway_task_id: string;
-    task_id: string;
-  };
-  return { accountId, headers, taskId, upstreamId };
-}
 
 export function registerVideoTaskCases() {
   test.each([true, false])(
@@ -160,50 +131,6 @@ export function registerVideoTaskCases() {
       h.videoStates.delete(upstreamId);
     }
   });
-
-  test.each([
-    ["5000", "NOT_APPLICABLE", false],
-    ["1000", "MANUAL_REVIEW", false],
-    ["1000", "MANUAL_REVIEW", true],
-  ] as const)(
-    "symptom: a manual refund using the automatic reference leaves the task unresolved or mislabels the receipt (%s, %s, same reason=%p)",
-    async (amount, eligibility, sameReason) => {
-      const { headers, taskId, upstreamId } = await submitFundedVideo(
-        "Manual Video Refund",
-        `manual-video-refund-${amount}-${sameReason}`,
-      );
-      const task = (await getAsyncTaskFixture(h.gwDb, taskId))!;
-      expect(task.charge_id).toBeTruthy();
-      const manual = await h.adminApi(
-        "POST",
-        `/admin/v1/finance/charges/${task.charge_id}/refunds`,
-        adminAccess,
-        {
-          external_ref: `auto-refund:async-task:${taskId}`,
-          amount_atoms: amount,
-          reason: sameReason
-            ? "Verified upstream system failure (5001)"
-            : "Manual refund before provider polling",
-        },
-      );
-      expect(manual.status).toBe(200);
-      h.videoStates.set(upstreamId, { body: { status: "Fail", error_code: 5001 } });
-      try {
-        const polled = await fetch(`${h.gatewayPublicUrl}/v1/videos/${taskId}`, { headers });
-        expect(polled.status).toBe(200);
-        expect(await polled.json()).toMatchObject({
-          status: "FAILED",
-          refund_eligibility: eligibility,
-          refund_id: null,
-        });
-        const [charge] = await h.gwDb`SELECT refunded_atoms::text FROM public.billing_charges
-          WHERE id = ${task.charge_id}`;
-        expect(charge?.refunded_atoms).toBe(amount);
-      } finally {
-        h.videoStates.delete(upstreamId);
-      }
-    },
-  );
 
   test("symptom: the task sweeper expires a video refreshed by a concurrent provider poll", async () => {
     const accountId = await createTeamBillingAccount("Video Task Liveness", "video-task-liveness");
@@ -387,62 +314,80 @@ export function registerVideoTaskCases() {
     },
   );
 
-  test("symptom: failed video task registration leaves a committed charge without a task", async () => {
-    const accountId = await createTeamBillingAccount("Video Task Write", "video-task-write");
-    const topup = await h.adminApi(
-      "POST",
-      `/admin/v1/finance/billing-accounts/${accountId}/topups`,
-      adminAccess,
-      { external_ref: "video-task-write", amount_atoms: "20000" },
-    );
-    expect(topup.status).toBe(200);
-    const key = await h.clientApi<{ key: string }>(
-      "POST",
-      `/api/v1/billing-accounts/${accountId}/api-keys`,
-      customerAccess,
-      { name: "Video task write fixture", operations: ["videos"] },
-    );
-    expect(key.status).toBe(201);
-    const submit = () =>
-      fetch(`${h.gatewayPublicUrl}/v1/videos`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${key.data.key}`, "content-type": "application/json" },
-        body: JSON.stringify({ model: "bill-video", prompt: "clouds" }),
-      });
+  test.each(["async_tasks", "billing_charges", "outbox_events"] as const)(
+    "symptom: failed video write to %s leaves a partial charge, task or settlement event",
+    async (table) => {
+      const accountId = await createTeamBillingAccount(
+        "Video Task Write",
+        "video-task-write-" + table.replaceAll("_", "-"),
+      );
+      const topup = await h.adminApi(
+        "POST",
+        `/admin/v1/finance/billing-accounts/${accountId}/topups`,
+        adminAccess,
+        { external_ref: "video-task-write", amount_atoms: "20000" },
+      );
+      expect(topup.status).toBe(200);
+      const key = await h.clientApi<{ key: string }>(
+        "POST",
+        `/api/v1/billing-accounts/${accountId}/api-keys`,
+        customerAccess,
+        { name: "Video task write fixture", operations: ["videos"] },
+      );
+      expect(key.status).toBe(201);
+      const submit = () =>
+        fetch(`${h.gatewayPublicUrl}/v1/videos`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${key.data.key}`, "content-type": "application/json" },
+          body: JSON.stringify({ model: "bill-video", prompt: "clouds" }),
+        });
 
-    const control = await submit();
-    expect(control.status).toBe(200);
-    const { gateway_task_id: taskId } = (await control.json()) as { gateway_task_id: string };
-    const [stored] = await h.gwDb`SELECT t.id, c.request_id::text, c.customer_atoms::text
+      const control = await submit();
+      expect(control.status).toBe(200);
+      const { gateway_task_id: taskId } = (await control.json()) as { gateway_task_id: string };
+      const [stored] =
+        await h.gwDb`SELECT t.id, c.request_id::text, c.customer_atoms::text,c.supplier_cost_atoms::text,
+        EXISTS (SELECT 1 FROM public.outbox_events WHERE request_id = c.request_id AND kind = 'billing.settled') AS published
       FROM public.async_tasks AS t JOIN public.billing_charges AS c ON c.id = t.charge_id
       WHERE t.id = ${taskId}`;
-    expect(stored).toMatchObject({ id: taskId, customer_atoms: "5000" });
+      expect(stored).toMatchObject({
+        id: taskId,
+        request_id: control.headers.get("x-request-id"),
+        customer_atoms: "5000",
+        supplier_cost_atoms: "1000",
+        published: true,
+      });
 
-    await h.gwDb`ALTER TABLE public.async_tasks ADD CONSTRAINT fixture_task_write_failure
-      CHECK (false) NOT VALID`;
-    try {
-      const failed = await submit();
-      const body = (await failed.json()) as { error: { code: string; request_id: string } };
-      const id = body.error.request_id;
-      const [state] = await h.gwDb`SELECT state,
+      const reject = table === "outbox_events" ? "kind <> 'billing.settled'" : "false";
+      await h.gwDb.unsafe(
+        `ALTER TABLE public.${table} ADD CONSTRAINT fixture_task_write_failure CHECK (${reject}) NOT VALID`,
+      );
+      try {
+        const failed = await submit();
+        const body = (await failed.json()) as { error: { code: string; request_id: string } };
+        const id = body.error.request_id;
+        const [state] = await h.gwDb`SELECT state,
         EXISTS (SELECT 1 FROM public.billing_charges WHERE request_id = ${id}) AS charged,
         EXISTS (SELECT 1 FROM public.async_tasks WHERE request_id = ${id}) AS registered,
         EXISTS (SELECT 1 FROM public.outbox_events WHERE request_id = ${id} AND kind = 'billing.settled') AS published,
         EXISTS (SELECT 1 FROM public.async_task_admissions WHERE request_id = ${id}) AS admitted
         FROM public.billing_holds WHERE request_id = ${id}`;
-      expect(state).toEqual({
-        state: "UNKNOWN",
-        charged: false,
-        registered: false,
-        published: false,
-        admitted: true,
-      });
-      expect(failed.status).toBe(503);
-      expect(body.error.code).toBe("ledger_commit_failed");
-    } finally {
-      await h.gwDb`ALTER TABLE public.async_tasks DROP CONSTRAINT fixture_task_write_failure`;
-    }
-  });
+        expect(state).toEqual({
+          state: "UNKNOWN",
+          charged: false,
+          registered: false,
+          published: false,
+          admitted: true,
+        });
+        expect(failed.status).toBe(503);
+        expect(body.error.code).toBe("ledger_commit_failed");
+      } finally {
+        await h.gwDb.unsafe(
+          `ALTER TABLE public.${table} DROP CONSTRAINT fixture_task_write_failure`,
+        );
+      }
+    },
+  );
 
   test("an uncertain video creation holds its admission slot for two hours under a 30-minute submission budget", async () => {
     const accountId = await createTeamBillingAccount("Uncertain Video", "uncertain-video");

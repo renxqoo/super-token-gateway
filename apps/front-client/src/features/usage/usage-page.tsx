@@ -24,7 +24,7 @@ const ranges = [
   { key: '90d', label: '近 90 天', days: 90 },
 ] as const
 
-const fmt = (n: number) => new Intl.NumberFormat('zh-CN').format(n)
+const fmt = (n: number | string | bigint) => BigInt(n).toLocaleString('zh-CN')
 
 export function UsagePage() {
   const workspace = useWorkspace()
@@ -179,27 +179,27 @@ export function UsagePage() {
     {
       accessorKey: 'request_count',
       header: '请求数',
-      cell: ({ row }) => fmt(Number(row.original.request_count)),
+      cell: ({ row }) => fmt(row.original.request_count),
     },
     {
       accessorKey: 'input_tokens',
       header: '输入 Token',
-      cell: ({ row }) => fmt(Number(row.original.input_tokens)),
+      cell: ({ row }) => fmt(row.original.input_tokens),
     },
     {
       accessorKey: 'output_tokens',
       header: '输出 Token',
-      cell: ({ row }) => fmt(Number(row.original.output_tokens)),
+      cell: ({ row }) => fmt(row.original.output_tokens),
     },
     {
       accessorKey: 'cached_input_tokens',
       header: '缓存命中',
-      cell: ({ row }) => fmt(Number(row.original.cached_input_tokens ?? 0)),
+      cell: ({ row }) => fmt(row.original.cached_input_tokens ?? 0),
     },
     {
       accessorKey: 'reasoning_tokens',
       header: '推理 Token',
-      cell: ({ row }) => fmt(Number(row.original.reasoning_tokens ?? 0)),
+      cell: ({ row }) => fmt(row.original.reasoning_tokens ?? 0),
     },
     {
       accessorKey: 'customer_atoms',
@@ -244,13 +244,16 @@ export function UsagePage() {
             <StatCard label='总请求数' value={fmt(summary.request_count)} />
             <StatCard
               label='输入 / 输出 Token'
-              value={fmt(summary.input_tokens + summary.output_tokens)}
+              value={fmt(
+                BigInt(summary.input_tokens) + BigInt(summary.output_tokens)
+              )}
               hint={`输入 ${fmt(summary.input_tokens)} · 输出 ${fmt(summary.output_tokens)}`}
             />
             <StatCard
               label='缓存 / 推理 Token'
               value={fmt(
-                summary.cached_input_tokens + summary.reasoning_tokens
+                BigInt(summary.cached_input_tokens) +
+                  BigInt(summary.reasoning_tokens)
               )}
               hint={`缓存 ${fmt(summary.cached_input_tokens)} · 推理 ${fmt(summary.reasoning_tokens)}`}
             />

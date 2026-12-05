@@ -109,7 +109,9 @@ export function OrganizationPage() {
     null
   )
   const [pendingOpId, setPendingOpId] = useState<string | null>(null)
-  const [submitIntent] = useState(() => createIntentSubmitter(sessionStorage))
+  const [{ submit: submitIntent, confirm: confirmIntent }] = useState(() =>
+    createIntentSubmitter(sessionStorage)
+  )
 
   const orgQuery = useQuery({
     queryKey: ['client-org', orgId],
@@ -143,8 +145,14 @@ export function OrganizationPage() {
   })
   const pendingOpQuery = useQuery({
     queryKey: ['client-alloc-op', accountId, pendingOpId],
-    queryFn: () =>
-      enterpriseApi.getAllocationOperation(accountId!, pendingOpId!),
+    queryFn: async () => {
+      const receipt = await enterpriseApi.getAllocationOperation(
+        accountId!,
+        pendingOpId!
+      )
+      if (receipt.status === 'APPLIED') confirmIntent(pendingOpId!)
+      return receipt
+    },
     enabled: Boolean(accountId && pendingOpId),
     refetchInterval: (q) => {
       const st = (q.state.data as { status?: string } | undefined)?.status

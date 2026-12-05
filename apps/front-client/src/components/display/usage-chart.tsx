@@ -1,7 +1,13 @@
 import { useId, useMemo, useState } from 'react'
-import { hourlyUsageBuckets, usageBucketLayout } from '@gateway/kernel'
+import {
+  hourlyUsageBuckets,
+  usageBucketLayout,
+  sumUsageTokenCounts,
+  totalUsageTokens,
+} from '@gateway/kernel'
 import { type UsageTimeseriesPoint } from '@/api/billing'
 import { formatDateTime } from '@/lib/datetime'
+import { atomsToDecimal } from '@/lib/money'
 import { cn } from '@/lib/utils'
 
 type ChartMetric = 'spend' | 'requests' | 'tokens'
@@ -14,19 +20,37 @@ const labels: Record<ChartMetric, string> = {
 
 function pointMetric(point: UsageTimeseriesPoint, metric: ChartMetric) {
   if (metric === 'requests') return point.request_count
-  if (metric === 'tokens')
-    return point.input_tokens + point.cached_input_tokens + point.output_tokens
+  if (metric === 'tokens') return Number(totalUsageTokens(point))
   const value = Number(point.customer_decimal)
   return Number.isFinite(value) ? value : 0
 }
 
-function formatVal(value: number, metric: ChartMetric, currency: string) {
-  if (metric === 'spend') {
-    const formatted =
-      value === 0 ? '0' : value >= 1 ? value.toFixed(4) : value.toPrecision(4)
-    return `${formatted} ${currency}`
+function formatValue(
+  point: UsageTimeseriesPoint,
+  metric: ChartMetric,
+  currency: string
+) {
+  if (metric === 'spend')
+    return atomsToDecimal(point.customer_atoms) + ' ' + currency
+  if (metric === 'tokens')
+    return totalUsageTokens(point).toLocaleString('zh-CN')
+  return point.request_count.toLocaleString('zh-CN')
+}
+
+function combineUsage(
+  left: UsageTimeseriesPoint,
+  right: UsageTimeseriesPoint
+): UsageTimeseriesPoint {
+  const customer_atoms = (
+    BigInt(left.customer_atoms) + BigInt(right.customer_atoms)
+  ).toString()
+  return {
+    ...left,
+    ...sumUsageTokenCounts(left, right),
+    customer_atoms,
+    customer_decimal: atomsToDecimal(customer_atoms),
+    request_count: left.request_count + right.request_count,
   }
-  return new Intl.NumberFormat('zh-CN').format(Math.round(value))
 }
 
 function formatAxisTick(value: number, metric: ChartMetric) {
@@ -145,19 +169,7 @@ function buildContinuousSeries(
     const points = buckets.map(({ bucket, entries }) => {
       const first = entries[0]
       if (!first) return emptyPoint(bucket)
-      const point = { ...first, bucket }
-      for (const item of entries.slice(1)) {
-        point.request_count += item.request_count
-        point.input_tokens += item.input_tokens
-        point.output_tokens += item.output_tokens
-        point.cached_input_tokens += item.cached_input_tokens
-        point.reasoning_tokens += item.reasoning_tokens
-        point.customer_decimal = String(
-          (Number(point.customer_decimal) || 0) +
-            (Number(item.customer_decimal) || 0)
-        )
-      }
-      return point
+      return entries.slice(1).reduce(combineUsage, { ...first, bucket })
     })
     return { points, singleLocalDay }
   }
@@ -176,15 +188,7 @@ function buildContinuousSeries(
     if (!prev) {
       byDay.set(dayStr, { ...item, bucket: dayStr })
     } else {
-      prev.request_count += item.request_count
-      prev.input_tokens += item.input_tokens
-      prev.output_tokens += item.output_tokens
-      prev.cached_input_tokens += item.cached_input_tokens
-      prev.reasoning_tokens += item.reasoning_tokens
-      prev.customer_decimal = String(
-        (Number(prev.customer_decimal) || 0) +
-          (Number(item.customer_decimal) || 0)
-      )
+      byDay.set(dayStr, combineUsage(prev, item))
     }
   }
   if (!Number.isFinite(minDayMs))
@@ -242,9 +246,10 @@ export function UsageChart({
   const values = points.map((point) => pointMetric(point, metric))
   const rawMax = Math.max(...values, 0)
   const yMax = niceAxisMax(rawMax, metric)
-  const total = items.reduce(
-    (acc, point) => acc + pointMetric(point, metric),
-    0
+  const total = formatValue(
+    items.reduce(combineUsage, emptyPoint('')),
+    metric,
+    currency
   )
 
   const svgWidth = 1080
@@ -287,9 +292,7 @@ export function UsageChart({
       <div className='flex flex-wrap items-center justify-between gap-2'>
         <div className='text-xs text-muted-foreground'>
           区间合计（{labels[metric]}）：
-          <strong className='font-mono text-sm text-foreground'>
-            {formatVal(total, metric, currency)}
-          </strong>
+          <strong className='font-mono text-sm text-foreground'>{total}</strong>
         </div>
         <div
           className='inline-flex items-center rounded-lg bg-muted p-0.5'
@@ -331,14 +334,14 @@ export function UsageChart({
                 : hovered.point.bucket}
             </div>
             <div className='mt-0.5 font-mono text-sm font-semibold text-chart-1'>
-              {formatVal(hovered.value, metric, currency)}
+              {formatValue(hovered.point, metric, currency)}
             </div>
             <div className='mt-1 text-[11px] text-muted-foreground'>
               请求 {hovered.point.request_count} · 输入{' '}
-              {hovered.point.input_tokens.toLocaleString('zh-CN')} · 输出{' '}
-              {hovered.point.output_tokens.toLocaleString('zh-CN')}
-              {hovered.point.cached_input_tokens > 0
-                ? ` · 缓存 ${hovered.point.cached_input_tokens.toLocaleString('zh-CN')}`
+              {BigInt(hovered.point.input_tokens).toLocaleString('zh-CN')} ·
+              输出 {BigInt(hovered.point.output_tokens).toLocaleString('zh-CN')}
+              {BigInt(hovered.point.cached_input_tokens) > 0n
+                ? ` · 缓存 ${BigInt(hovered.point.cached_input_tokens).toLocaleString('zh-CN')}`
                 : ''}
             </div>
           </div>

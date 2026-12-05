@@ -331,8 +331,9 @@ type SummaryAmounts = {
   customer_billed_atoms: string
   customer_refunded_atoms: string
   net_customer_revenue_atoms: string
-  supplier_cost_atoms: string
-  gross_margin_atoms: string
+  supplier_cost_atoms: string | null
+  gross_margin_atoms: string | null
+  unconverted_supplier_currencies?: string[]
 }
 
 export type SummaryCurrency = SummaryAmounts & {

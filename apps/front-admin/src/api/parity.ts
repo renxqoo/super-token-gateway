@@ -73,10 +73,11 @@ export type AdminTimeseriesPoint = {
   request_count: number
   customer_atoms: string
   customer_decimal: string
-  input_tokens: number
-  output_tokens: number
-  cached_input_tokens: number
-  reasoning_tokens: number
+  input_tokens: number | string
+  output_tokens: number | string
+  cached_input_tokens: number | string
+  cache_write_tokens?: number | string
+  reasoning_tokens: number | string
 }
 
 export type AdminGatewayHealth = {

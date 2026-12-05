@@ -392,10 +392,11 @@ export const usageEvents = pgTable("usage_events", {
   supplierCostAtoms: numeric("supplier_cost_atoms", { precision: 38, scale: 0 })
     .notNull()
     .default("0"),
-  inputTokens: bigint("input_tokens", { mode: "number" }).notNull().default(0),
-  outputTokens: bigint("output_tokens", { mode: "number" }).notNull().default(0),
-  cachedInputTokens: bigint("cached_input_tokens", { mode: "number" }).notNull().default(0),
-  reasoningTokens: bigint("reasoning_tokens", { mode: "number" }).notNull().default(0),
+  inputTokens: numeric("input_tokens").notNull().default("0"),
+  outputTokens: numeric("output_tokens").notNull().default("0"),
+  cachedInputTokens: numeric("cached_input_tokens").notNull().default("0"),
+  cacheWriteTokens: numeric("cache_write_tokens").notNull().default("0"),
+  reasoningTokens: numeric("reasoning_tokens").notNull().default("0"),
   pricingOverrideId: uuid("pricing_override_id"),
   payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
   occurredAt: timestamp("occurred_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
@@ -409,14 +410,13 @@ function usageRollupColumns() {
     operation: text("operation").notNull(),
     currency: text("currency").notNull(),
     requestCount: bigint("request_count", { mode: "number" }).notNull().default(0),
-    customerAtoms: numeric("customer_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
-    supplierCostAtoms: numeric("supplier_cost_atoms", { precision: 38, scale: 0 })
-      .notNull()
-      .default("0"),
-    inputTokens: bigint("input_tokens", { mode: "number" }).notNull().default(0),
-    outputTokens: bigint("output_tokens", { mode: "number" }).notNull().default(0),
-    cachedInputTokens: bigint("cached_input_tokens", { mode: "number" }).notNull().default(0),
-    reasoningTokens: bigint("reasoning_tokens", { mode: "number" }).notNull().default(0),
+    customerAtoms: numeric("customer_atoms").notNull().default("0"),
+    supplierCostAtoms: numeric("supplier_cost_atoms").notNull().default("0"),
+    inputTokens: numeric("input_tokens").notNull().default("0"),
+    outputTokens: numeric("output_tokens").notNull().default("0"),
+    cachedInputTokens: numeric("cached_input_tokens").notNull().default("0"),
+    cacheWriteTokens: numeric("cache_write_tokens").notNull().default("0"),
+    reasoningTokens: numeric("reasoning_tokens").notNull().default("0"),
   };
 }
 

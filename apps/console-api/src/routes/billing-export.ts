@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { GatewayError } from "@gateway/contracts";
 import { canReadEnterpriseFinance, requireBillingAccountAccess } from "../auth.ts";
 import {
+  enrichChargeAmountDecimals,
   parseUuid,
   requireClientAuth,
   safeFormatAtoms,
@@ -14,7 +15,8 @@ type Cursor = { before_created_at: string; before_id: string };
 type Page = { items: Row[]; next_cursor: Cursor | null };
 
 const exportPageSize = 200;
-const chargeColumns = "id,request_id,model,operation,outcome,currency,customer_decimal,created_at";
+const chargeColumns =
+  "id,request_id,model,operation,outcome,currency,customer_decimal,created_at,refunded_decimal,net_customer_decimal";
 const transactionColumns = "id,kind,currency,amount_decimal,external_ref,reason,created_at";
 
 function csvCell(value: unknown): string {
@@ -41,6 +43,7 @@ function transactionCells(item: Row) {
 }
 
 function chargeCells(item: Row) {
+  const amounts = enrichChargeAmountDecimals(item);
   return [
     item.id,
     item.requestId ?? item.request_id,
@@ -48,8 +51,10 @@ function chargeCells(item: Row) {
     item.operation,
     item.outcome,
     item.currency,
-    safeFormatAtoms(item.customerAtoms ?? item.customer_atoms),
+    amounts.customer_decimal,
     item.createdAt ?? item.created_at,
+    amounts.refunded_decimal,
+    amounts.net_customer_decimal,
   ];
 }
 

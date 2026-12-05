@@ -166,6 +166,105 @@ describe('front-client enterprise and bug regressions', () => {
     }
   })
 
+  it('symptom: a confirmed allocation reuses its ID when the same amount is allocated again', async () => {
+    seedEnterpriseWorkspace('OWNER')
+    const memberId = '60000000-0000-4000-8000-000000000002'
+    clientServer.on(`GET /orgs/${orgId}/members`, () => ({
+      body: {
+        items: [
+          {
+            user_id: '70000000-0000-4000-8000-000000000002',
+            member_id: memberId,
+            email: 'allocation@acme.test',
+            display_name: 'Allocation Developer',
+            role: 'DEVELOPER',
+            membership_active: true,
+          },
+        ],
+      },
+    }))
+    const base = `/billing-accounts/${acctId}`
+    const allocationPath = base + '/member-allocations'
+    clientServer.on(`GET ${allocationPath}`, () => ({ body: { items: [] } }))
+    const applied = new Set<string>()
+    clientServer.on(`POST ${allocationPath}`, ({ body }) => {
+      const { operation_id } = body as { operation_id: string }
+      applied.add(operation_id)
+      if (applied.size === 1) {
+        clientServer.on(
+          `GET ${base}/member-allocation-operations/${operation_id}`,
+          () => ({
+            body: { operation_id, status: 'APPLIED' },
+          })
+        )
+        if (clientServer.requestsTo(`POST ${allocationPath}`).length === 1) {
+          return {
+            status: 202,
+            body: { operation_id, status: 'PENDING_CONFIRMATION' },
+          }
+        }
+      }
+      return { status: 201, body: { operation_id, status: 'APPLIED' } }
+    })
+
+    const { screen } = await renderApp('/organization')
+    await userEvent.click(screen.getByRole('tab', { name: '成员额度分配' }))
+    const allocate = screen.getByRole('button', {
+      name: '分配额度',
+      exact: true,
+    })
+    const confirm = screen.getByRole('button', { name: '确认分配' })
+    const allocateOnce = async () => {
+      await userEvent.click(allocate)
+      await userEvent.fill(
+        screen.getByRole('textbox', { name: '分配金额' }),
+        '3'
+      )
+      await userEvent.fill(
+        screen.getByRole('textbox', { name: '原因' }),
+        'Quarterly grant'
+      )
+      await userEvent.click(confirm)
+      await expect.element(confirm).not.toBeInTheDocument()
+    }
+    await allocateOnce()
+    await expect.element(screen.getByText(/"status":"APPLIED"/)).toBeVisible()
+    await allocateOnce()
+    expect(applied.size).toBe(2)
+  })
+
+  it('symptom: the member billing table hides the refunded amount and net charge', async () => {
+    seedEnterpriseWorkspace('DEVELOPER')
+    clientServer.on(`GET /billing-accounts/${acctId}`, () => ({ body: {} }))
+    clientServer.on(`GET /billing-accounts/${acctId}/charges`, () => ({
+      body: {
+        items: [
+          {
+            id: 'member-charge',
+            request_id: 'request-refunded',
+            model: 'audit-gpt',
+            operation: 'chat',
+            outcome: 'SETTLED',
+            currency: 'CNY',
+            customer_atoms: '20000000000000000000',
+            refunded_atoms: '8000000000000000000',
+            net_customer_atoms: '12000000000000000000',
+            created_at: '2026-12-03T00:00:00.000Z',
+          },
+        ],
+        total: 1,
+      },
+    }))
+    const { screen } = await renderApp('/billing')
+    await userEvent.click(screen.getByRole('tab', { name: '消费明细' }))
+    const charge = screen
+      .getByRole('row')
+      .filter({ hasText: 'request-refunded' })
+    await expect.element(charge.getByText(/20\.00\s*CNY/)).toBeVisible()
+    await expect.element(charge.getByText(/8\.00\s*CNY/)).toBeVisible()
+    await expect.element(charge.getByText(/12\.00\s*CNY/)).toBeVisible()
+  })
+
   it('symptom: KeySpendSheet read wrong field names instead of spend_limit_window/spend_limit_atoms/currency', async () => {
     seedEnterpriseWorkspace('OWNER')
     const keyId = '50000000-0000-4000-8000-000000000099'

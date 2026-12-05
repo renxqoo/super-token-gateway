@@ -61,7 +61,7 @@ export function formatAtomsToDecimal(
   if (typeof raw === "bigint") {
     value = raw;
   } else {
-    if (!/^-?(0|[1-9][0-9]{0,37})$/.test(raw)) {
+    if (!/^-?(0|[1-9][0-9]*)$/.test(raw)) {
       throw new TypeError("Invalid integer atoms string");
     }
     value = BigInt(raw);

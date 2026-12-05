@@ -356,29 +356,52 @@ test("symptom: Playground uses an outdated routing revision or drops a configure
 
 test("symptom: enterprise public credits expose balances beyond the key's member allocation", async () => {
   const enterprise = await createEnterprise("public-credits-owner@test.invalid");
-  const member = await inviteMember(enterprise, "public-credits-member@test.invalid");
-  const memberId = await accept(member);
-  const assigned = await h.clientApi(
-    "POST",
-    allocations(enterprise),
-    enterprise.owner.accessToken,
-    grant(memberId, 35),
-  );
-  expect(assigned.status).toBe(201);
-  const key = await issueKey(enterprise.billing_account_id, member.user.accessToken);
-  const response = await fetch(`${h.gatewayPublicUrl}/v1/credits`, {
-    headers: { authorization: `Bearer ${key}` },
-  });
-  expect(response.status).toBe(200);
-  const { data } = await response.json();
-  expect(data).toMatchObject({
-    currency: "USD",
-    total_credits_atoms: atoms(35),
-    reserved_atoms: "0",
-    spent_atoms: "0",
-  });
-  expect(data).not.toHaveProperty("credit_limit_atoms");
-  expect(data).not.toHaveProperty("debt_atoms");
+  const members = [];
+  for (const [allocated, spent] of [
+    [0, 0],
+    [35, 0],
+    [45, 20],
+  ] as const) {
+    const member = await inviteMember(
+      enterprise,
+      `public-credits-member-${allocated}@test.invalid`,
+    );
+    const memberId = await accept(member);
+    if (allocated > 0) {
+      expect(
+        (
+          await h.clientApi(
+            "POST",
+            allocations(enterprise),
+            enterprise.owner.accessToken,
+            grant(memberId, allocated),
+          )
+        ).status,
+      ).toBe(201);
+    }
+    const key = await issueKey(enterprise.billing_account_id, member.user.accessToken);
+    if (spent > 0) {
+      const response = await inference(key, `credits-spend-${allocated}`);
+      expect(response.status).toBe(200);
+      await response.json();
+    }
+    members.push({ key, allocated, spent });
+  }
+  for (const { key, allocated, spent } of members) {
+    const response = await fetch(`${h.gatewayPublicUrl}/v1/credits`, {
+      headers: { authorization: `Bearer ${key}` },
+    });
+    expect(response.status).toBe(200);
+    const { data } = await response.json();
+    expect(data).toMatchObject({
+      currency: "USD",
+      total_credits_atoms: atoms(allocated - spent),
+      reserved_atoms: "0",
+      spent_atoms: atoms(spent),
+    });
+    expect(data).not.toHaveProperty("credit_limit_atoms");
+    expect(data).not.toHaveProperty("debt_atoms");
+  }
 });
 
 test("symptom: enterprise administrative API keys can read another member's generation", async () => {
@@ -397,16 +420,18 @@ test("symptom: enterprise administrative API keys can read another member's gene
       )
     ).status,
   ).toBe(200);
-  expect(
-    (
-      await h.clientApi(
-        "POST",
-        allocations(enterprise),
-        enterprise.owner.accessToken,
-        grant(writerId, 45),
-      )
-    ).status,
-  ).toBe(201);
+  for (const id of [writerId, readerId]) {
+    expect(
+      (
+        await h.clientApi(
+          "POST",
+          allocations(enterprise),
+          enterprise.owner.accessToken,
+          grant(id, 45),
+        )
+      ).status,
+    ).toBe(201);
+  }
   const writerKey = await issueKey(enterprise.billing_account_id, writer.user.accessToken);
   const readerKey = await h.clientApi<{ key: string }>(
     "POST",
@@ -415,16 +440,22 @@ test("symptom: enterprise administrative API keys can read another member's gene
     { name: "Member administration", role: "ADMIN" },
   );
   expect(readerKey.status).toBe(201);
-  const generated = await inference(writerKey, "enterprise-generation-ownership");
-  expect(generated.status).toBe(200);
-  const requestId = generated.headers.get("x-request-id");
-  expect(requestId).toBeTruthy();
-  const lookup = (key: string) =>
-    fetch(`${h.gatewayPublicUrl}/v1/generations/${requestId}`, {
-      headers: { authorization: `Bearer ${key}` },
-    });
-  const own = await lookup(writerKey);
-  const foreign = await lookup(readerKey.data.key);
-  expect(own.status).toBe(200);
-  expect(foreign.status).toBe(404);
+  const keys = [writerKey, readerKey.data.key];
+  for (const [index, ownKey] of keys.entries()) {
+    const generated = await inference(ownKey, `enterprise-generation-ownership-${index}`);
+    expect(generated.status).toBe(200);
+    await generated.json();
+    const requestId = generated.headers.get("x-request-id");
+    expect(requestId).toBeTruthy();
+    for (const id of [requestId, `gen_${requestId}`]) {
+      const lookup = (key: string) =>
+        fetch(`${h.gatewayPublicUrl}/v1/generations/${id}`, {
+          headers: { authorization: `Bearer ${key}` },
+        });
+      const own = await lookup(ownKey);
+      expect(own.status).toBe(200);
+      expect(await own.json()).toMatchObject({ data: { id: requestId } });
+      expect((await lookup(keys[1 - index]!)).status).toBe(404);
+    }
+  }
 });

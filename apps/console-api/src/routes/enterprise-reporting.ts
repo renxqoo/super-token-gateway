@@ -55,6 +55,7 @@ export function createEnterpriseReportingRoutes(deps: ConsoleDeps) {
         sum(r.request_count)::text AS request_count, sum(r.customer_atoms)::text AS customer_atoms,
         sum(r.input_tokens)::text AS input_tokens, sum(r.output_tokens)::text AS output_tokens,
         sum(r.cached_input_tokens)::text AS cached_input_tokens,
+        sum(r.cache_write_tokens)::text AS cache_write_tokens,
         sum(r.reasoning_tokens)::text AS reasoning_tokens
       FROM public.usage_daily_rollups r
       JOIN public.api_key_records k ON k.id::text = r.api_key_id AND k.billing_account_id = r.billing_account_id

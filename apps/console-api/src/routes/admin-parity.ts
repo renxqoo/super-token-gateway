@@ -35,6 +35,7 @@ import {
   parseOptionalJsonObject,
   parseUuid,
   safeFormatAtoms,
+  usageCountFields,
   type ConsoleDeps,
   type ConsoleEnv,
 } from "./shared.ts";
@@ -449,10 +450,11 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
             currency: usageHourlyRollups.currency,
             request_count: sql<string>`sum(${usageHourlyRollups.requestCount})::bigint::text`,
             customer_atoms: sql<string>`sum(${usageHourlyRollups.customerAtoms})::text`,
-            input_tokens: sql<string>`sum(${usageHourlyRollups.inputTokens})::bigint::text`,
-            output_tokens: sql<string>`sum(${usageHourlyRollups.outputTokens})::bigint::text`,
-            cached_input_tokens: sql<string>`sum(${usageHourlyRollups.cachedInputTokens})::bigint::text`,
-            reasoning_tokens: sql<string>`sum(${usageHourlyRollups.reasoningTokens})::bigint::text`,
+            input_tokens: sql<string>`sum(${usageHourlyRollups.inputTokens})::text`,
+            output_tokens: sql<string>`sum(${usageHourlyRollups.outputTokens})::text`,
+            cached_input_tokens: sql<string>`sum(${usageHourlyRollups.cachedInputTokens})::text`,
+            cache_write_tokens: sql<string>`sum(${usageHourlyRollups.cacheWriteTokens})::text`,
+            reasoning_tokens: sql<string>`sum(${usageHourlyRollups.reasoningTokens})::text`,
           })
           .from(usageHourlyRollups)
           .where(conds.length > 0 ? and(...conds) : undefined)
@@ -468,10 +470,7 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
           request_count: Number(r.request_count),
           customer_atoms: r.customer_atoms,
           customer_decimal: safeFormatAtoms(r.customer_atoms),
-          input_tokens: Number(r.input_tokens),
-          output_tokens: Number(r.output_tokens),
-          cached_input_tokens: Number(r.cached_input_tokens),
-          reasoning_tokens: Number(r.reasoning_tokens),
+          ...usageCountFields(r),
         })),
       });
     }
@@ -492,10 +491,11 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
         currency: usageDailyRollups.currency,
         request_count: sql<string>`sum(${usageDailyRollups.requestCount})::bigint::text`,
         customer_atoms: sql<string>`sum(${usageDailyRollups.customerAtoms})::text`,
-        input_tokens: sql<string>`sum(${usageDailyRollups.inputTokens})::bigint::text`,
-        output_tokens: sql<string>`sum(${usageDailyRollups.outputTokens})::bigint::text`,
-        cached_input_tokens: sql<string>`sum(${usageDailyRollups.cachedInputTokens})::bigint::text`,
-        reasoning_tokens: sql<string>`sum(${usageDailyRollups.reasoningTokens})::bigint::text`,
+        input_tokens: sql<string>`sum(${usageDailyRollups.inputTokens})::text`,
+        output_tokens: sql<string>`sum(${usageDailyRollups.outputTokens})::text`,
+        cached_input_tokens: sql<string>`sum(${usageDailyRollups.cachedInputTokens})::text`,
+        cache_write_tokens: sql<string>`sum(${usageDailyRollups.cacheWriteTokens})::text`,
+        reasoning_tokens: sql<string>`sum(${usageDailyRollups.reasoningTokens})::text`,
       })
       .from(usageDailyRollups)
       .where(conds.length > 0 ? and(...conds) : undefined)
@@ -510,10 +510,7 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
         request_count: Number(r.request_count),
         customer_atoms: r.customer_atoms,
         customer_decimal: safeFormatAtoms(r.customer_atoms),
-        input_tokens: Number(r.input_tokens),
-        output_tokens: Number(r.output_tokens),
-        cached_input_tokens: Number(r.cached_input_tokens),
-        reasoning_tokens: Number(r.reasoning_tokens),
+        ...usageCountFields(r),
       })),
     });
   });

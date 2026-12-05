@@ -13,6 +13,7 @@ import { registerBillingFixture } from "./console-billing-fixture.ts";
 import { registerAlertCases } from "./console-billing-alert-cases.ts";
 import { registerOutboxPropertyCases } from "./console-outbox-cases.ts";
 import { registerVideoTaskCases } from "./console-video-task-cases.ts";
+import { registerManualVideoRefundCases } from "./console-video-refund-properties.ts";
 
 const monitorWidth = 60_000;
 const monitorWindow = Math.floor(Date.now() / monitorWidth) * monitorWidth;
@@ -650,6 +651,7 @@ test("outbox push/pull, concurrent replay idempotency, refunds/adjustments, usag
 registerOutboxPropertyCases();
 registerAlertCases();
 registerVideoTaskCases();
+registerManualVideoRefundCases();
 
 test("real Gateway settlement and Console outbox ACK complete while the monitor is blocked on its write", async () => {
   const billingAccount = await createTeamBillingAccount(

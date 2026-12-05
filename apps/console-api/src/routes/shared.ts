@@ -85,7 +85,7 @@ export function resolveAtomsAmount(
 
 export function safeFormatAtoms(value: unknown): string {
   if (typeof value === "bigint") return formatAtomsToDecimal(value);
-  if (typeof value === "string" && /^-?(0|[1-9][0-9]{0,37})$/.test(value)) {
+  if (typeof value === "string" && /^-?(0|[1-9][0-9]*)$/.test(value)) {
     return formatAtomsToDecimal(value);
   }
   return formatAtomsToDecimal("0");
@@ -140,10 +140,11 @@ export function enrichFundingOperationDecimals(op: Record<string, unknown>) {
 }
 
 export function enrichChargeAmountDecimals(raw: Record<string, unknown>) {
-  const customerAtoms = String(raw.customerAtoms ?? "0");
+  const customerAtoms = String(raw.customerAtoms ?? raw.customer_atoms ?? "0");
   const fundedAtoms = String(raw.fundedAtoms ?? "0");
   const debtAtoms = String(raw.debtAtoms ?? "0");
-  const refundedAtoms = String(raw.refundedAtoms ?? "0");
+  const refundedAtoms = String(raw.refundedAtoms ?? raw.refunded_atoms ?? "0");
+  const netCustomerAtoms = (BigInt(customerAtoms) - BigInt(refundedAtoms)).toString();
   return {
     scale: AMOUNT_DECIMALS,
     customer_atoms: customerAtoms,
@@ -154,13 +155,15 @@ export function enrichChargeAmountDecimals(raw: Record<string, unknown>) {
     debt_decimal: safeFormatAtoms(debtAtoms),
     refunded_atoms: refundedAtoms,
     refunded_decimal: safeFormatAtoms(refundedAtoms),
+    net_customer_atoms: netCustomerAtoms,
+    net_customer_decimal: safeFormatAtoms(netCustomerAtoms),
   };
 }
 
 export function enrichAdminChargeDecimals(raw: Record<string, unknown>) {
   const amounts = enrichChargeAmountDecimals(raw);
   const supplierCostAtoms = String(raw.supplierCostAtoms ?? "0");
-  const netRevenue = BigInt(amounts.customer_atoms) - BigInt(amounts.refunded_atoms);
+  const netRevenue = BigInt(amounts.net_customer_atoms);
   const supplierCurrency = raw.supplierCurrency ?? null;
   const grossMargin =
     supplierCurrency === null || supplierCurrency === raw.currency
@@ -214,6 +217,28 @@ export function enrichLedgerEntryDecimals(raw: Record<string, unknown>) {
   };
 }
 
+type UsageCounts = {
+  input_tokens: string;
+  output_tokens: string;
+  cached_input_tokens: string;
+  cache_write_tokens: string;
+  reasoning_tokens: string;
+};
+
+export function usageCountFields(row?: UsageCounts) {
+  const encode = (value = "0") => {
+    const numeric = Number(value);
+    return Number.isSafeInteger(numeric) ? numeric : value;
+  };
+  return {
+    input_tokens: encode(row?.input_tokens),
+    output_tokens: encode(row?.output_tokens),
+    cached_input_tokens: encode(row?.cached_input_tokens),
+    cache_write_tokens: encode(row?.cache_write_tokens),
+    reasoning_tokens: encode(row?.reasoning_tokens),
+  };
+}
+
 export function enrichFinanceSummaryDecimals(
   report: Record<string, unknown>,
   accountIds: ReadonlyMap<string, string>,
@@ -228,8 +253,10 @@ export function enrichFinanceSummaryDecimals(
         customer_debt_decimal: safeFormatAtoms(r.customer_debt_atoms),
         customer_refunded_decimal: safeFormatAtoms(r.customer_refunded_atoms),
         net_customer_revenue_decimal: safeFormatAtoms(r.net_customer_revenue_atoms),
-        supplier_cost_decimal: safeFormatAtoms(r.supplier_cost_atoms),
-        gross_margin_decimal: safeFormatAtoms(r.gross_margin_atoms),
+        supplier_cost_decimal:
+          r.supplier_cost_atoms === null ? null : safeFormatAtoms(r.supplier_cost_atoms),
+        gross_margin_decimal:
+          r.gross_margin_atoms === null ? null : safeFormatAtoms(r.gross_margin_atoms),
         cash_topup_decimal: safeFormatAtoms(r.cash_topup_atoms),
         grant_issued_decimal: safeFormatAtoms(r.grant_issued_atoms),
         customer_adjustment_net_decimal: safeFormatAtoms(r.customer_adjustment_net_atoms),
@@ -246,8 +273,10 @@ export function enrichFinanceSummaryDecimals(
           customer_billed_decimal: safeFormatAtoms(r.customer_billed_atoms),
           customer_refunded_decimal: safeFormatAtoms(r.customer_refunded_atoms),
           net_customer_revenue_decimal: safeFormatAtoms(r.net_customer_revenue_atoms),
-          supplier_cost_decimal: safeFormatAtoms(r.supplier_cost_atoms),
-          gross_margin_decimal: safeFormatAtoms(r.gross_margin_atoms),
+          supplier_cost_decimal:
+            r.supplier_cost_atoms === null ? null : safeFormatAtoms(r.supplier_cost_atoms),
+          gross_margin_decimal:
+            r.gross_margin_atoms === null ? null : safeFormatAtoms(r.gross_margin_atoms),
         }))
       : [];
   return {

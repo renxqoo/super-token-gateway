@@ -1,7 +1,141 @@
 import { expect, test } from "bun:test";
-import { createTeamBillingAccount, h } from "./console-billing-fixture.ts";
+import { extractUsage, parseProviderJson } from "@gateway/protocol";
+import {
+  adminAccess,
+  createTeamBillingAccount,
+  customerAccess,
+  h,
+} from "./console-billing-fixture.ts";
 
 export function registerOutboxPropertyCases(): void {
+  test.each(["17", "9007199254740993"])(
+    "property: protocol usage survives Console projection for %s fresh input tokens",
+    async (fresh) => {
+      const id = await createTeamBillingAccount(
+        "Cross protocol " + fresh,
+        "cross-protocol-" + fresh,
+      );
+      const prompt = BigInt(fresh) + 3n;
+      const bodies = [
+        [
+          "openai",
+          `{"usage":{"prompt_tokens":${prompt},"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":3},"completion_tokens_details":{"reasoning_tokens":2}}}`,
+        ],
+        [
+          "openai",
+          `{"usage":{"input_tokens":${prompt},"output_tokens":5,"input_tokens_details":{"cached_tokens":3},"output_tokens_details":{"reasoning_tokens":2}}}`,
+        ],
+        [
+          "gemini",
+          `{"usageMetadata":{"promptTokenCount":${prompt},"cachedContentTokenCount":3,"candidatesTokenCount":3,"thoughtsTokenCount":2}}`,
+        ],
+        [
+          "anthropic",
+          `{"usage":{"input_tokens":${fresh},"output_tokens":5,"cache_read_input_tokens":3,"cache_creation_input_tokens":7,"cache_creation":{"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":5}}}`,
+        ],
+      ] as const;
+      const events = bodies.map(([dialect, body]) => ({
+        kind: "billing.settled",
+        billing_account_id: id,
+        event_id: crypto.randomUUID(),
+        created_at: "2026-03-01T16:15:00Z",
+        payload: {
+          model: "cross-protocol",
+          operation: "chat",
+          currency: "USD",
+          customer_atoms: "1",
+          usage: extractUsage(parseProviderJson(body), dialect),
+        },
+      }));
+      expect(
+        await h.adminApi("POST", "/internal/outbox/events", h.outboxToken, { events }),
+      ).toMatchObject({ status: 200, data: { ingested: 4 } });
+      const input = fresh === "17" ? 68 : "36028797018963972";
+      const expected = {
+        input_tokens: input,
+        cached_input_tokens: 12,
+        output_tokens: 20,
+        reasoning_tokens: 6,
+        cache_write_tokens: 7,
+        request_count: 4,
+      };
+      for (const endpoint of ["by-key", "by-model"]) {
+        expect(
+          await h.clientApi(
+            "GET",
+            "/api/v1/billing-accounts/" + id + "/usage/" + endpoint,
+            customerAccess,
+          ),
+        ).toMatchObject({ status: 200, data: { items: [expected] } });
+      }
+    },
+  );
+
+  test.each([
+    ["9007199254740991", "2"],
+    ["9223372036854775808", "3"],
+    ["99999999999999999999999999999999999999", "4"],
+  ])("symptom: projecting %s plus %s tokens loses usage or overflows", async (large, small) => {
+    const id = await createTeamBillingAccount("Exact usage " + small, "exact-usage-" + small);
+    const counts = [large, small];
+    const events = counts.map((count, index) => ({
+      event_id: crypto.randomUUID(),
+      kind: "billing.settled",
+      billing_account_id: id,
+      created_at: "2026-01-02T13:00:00Z",
+      payload: {
+        model: "exact",
+        operation: "chat",
+        currency: "USD",
+        customer_atoms: count,
+        supplier_cost_atoms: count,
+        usage: {
+          input_tokens: count,
+          output_tokens: count,
+          cached_input_tokens: count,
+          reasoning_tokens: count,
+          ...(index === 0
+            ? { cache_write_tokens: "7", cache_write_5m_tokens: "3", cache_write_1h_tokens: "4" }
+            : { cache_write_5m_tokens: "2", cache_write_1h_tokens: "5" }),
+        },
+      },
+    }));
+    const push = () => h.adminApi("POST", "/internal/outbox/events", h.outboxToken, { events });
+    expect(await push()).toMatchObject({ status: 200, data: { ingested: 2 } });
+    expect(await push()).toMatchObject({ status: 200, data: { ingested: 0 } });
+    const total = (BigInt(large) + BigInt(small)).toString();
+    const expected = {
+      input_tokens: total,
+      output_tokens: total,
+      cached_input_tokens: total,
+      reasoning_tokens: total,
+      cache_write_tokens: 14,
+      request_count: 2,
+      customer_atoms: total,
+      customer_decimal:
+        (BigInt(total) / 10n ** 18n).toString() +
+        "." +
+        (BigInt(total) % 10n ** 18n).toString().padStart(18, "0"),
+    };
+    const base = "/api/v1/billing-accounts/" + id + "/usage/";
+    expect(await h.clientApi("GET", base + "summary", customerAccess)).toMatchObject({
+      status: 200,
+      data: expected,
+    });
+    for (const granularity of ["hour", "day"]) {
+      expect(
+        await h.clientApi("GET", base + "timeseries?granularity=" + granularity, customerAccess),
+      ).toMatchObject({ status: 200, data: { items: [expected] } });
+      expect(
+        await h.adminApi(
+          "GET",
+          "/admin/v1/analytics/timeseries?billing_account_id=" + id + "&granularity=" + granularity,
+          adminAccess,
+        ),
+      ).toMatchObject({ status: 200, data: { items: [expected] } });
+    }
+  });
+
   test("property: UUID spelling, event order, batch partition and replay do not change Console billing projections", async () => {
     const billingAccountId = await createTeamBillingAccount(
       "Outbox Properties",

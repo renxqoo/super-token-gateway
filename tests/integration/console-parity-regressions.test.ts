@@ -19,6 +19,30 @@ const playgroundRequest = {
   body: { messages: [{ role: "user", content: "Hello" }] },
 };
 
+async function requestLogIds(root: string, accessToken: string, limit: number, count: number) {
+  const ids: string[] = [];
+  const pages = Math.ceil(count / limit);
+  const query = new URLSearchParams({ limit: String(limit) });
+  for (let i = 0; i < pages; i++) {
+    const result = await h.clientApi<{
+      items: { request_id: string }[];
+      next_cursor: { before_started_at: string; before_request_id: string } | null;
+    }>("GET", `${root}/request-logs?${query}`, accessToken);
+    expect(result.status).toBe(200);
+    expect(result.data.items).toHaveLength(Math.min(limit, count - ids.length));
+    ids.push(...result.data.items.map((item) => item.request_id));
+    if (i + 1 < pages) {
+      const cursor = result.data.next_cursor;
+      expect(cursor?.before_request_id).toBe(ids.at(-1)!);
+      query.set("before_request_id", cursor!.before_request_id);
+      query.set("before_started_at", cursor!.before_started_at);
+    } else {
+      expect(result.data.next_cursor).toBeNull();
+    }
+  }
+  return ids;
+}
+
 test("symptom: Playground grants a temporary Key to a finance-only member", async () => {
   const owner = await h.registerUser("playground-role-owner@example.test");
   const member = await h.registerUser("playground-role-member@example.test");
@@ -37,65 +61,93 @@ test("symptom: Playground grants a temporary Key to a finance-only member", asyn
   expect(admitted).toMatchObject({ status: 404, data: { error: { code: "model_not_found" } } });
 });
 
-test("symptom: Playground bypasses a developer's active Key cap", async () => {
-  const owner = await h.registerUser("playground-cap-owner@example.test");
-  const member = await h.registerUser("playground-cap-member@example.test");
-  const org = await h.seedLegacyOrganization(owner.accessToken, {
-    name: "Playground active Key cap",
-    slug: "playground-active-cap",
-  });
-  const account = org.data.default_billing_account_id;
-  await h.conDb`INSERT INTO public.org_members (org_id, user_id, role)
+test.each([1, 2, 4])(
+  "symptom: Playground bypasses a developer's active Key cap of %i",
+  async (cap) => {
+    const owner = await h.registerUser(`playground-cap-owner-${cap}@example.test`);
+    const member = await h.registerUser(`playground-cap-member-${cap}@example.test`);
+    const org = await h.seedLegacyOrganization(owner.accessToken, {
+      name: "Playground active Key cap",
+      slug: `playground-active-cap-${cap}`,
+    });
+    const account = org.data.default_billing_account_id;
+    await h.conDb`INSERT INTO public.org_members (org_id, user_id, role)
     VALUES (${org.data.id}, ${member.user.id}, 'DEVELOPER')`;
-  await h.conDb`UPDATE public.billing_accounts SET developer_max_active_keys = 1
+    await h.conDb`UPDATE public.billing_accounts SET developer_max_active_keys = ${cap}
     WHERE id = ${account}`;
-  const root = `/api/v1/billing-accounts/${account}`;
-  expect(
-    (await h.clientApi("POST", `${root}/api-keys`, member.accessToken, { name: "Ordinary Key" }))
-      .status,
-  ).toBe(201);
-  const attempted = await h.clientApi(
-    "POST",
-    `${root}/playground/invoke`,
-    member.accessToken,
-    playgroundRequest,
-  );
-  expect(attempted).toMatchObject({
-    status: 403,
-    data: { error: { code: "key_limit_exceeded" } },
-  });
-});
+    const root = `/api/v1/billing-accounts/${account}`;
+    const ordinary = [];
+    for (let i = 0; i < cap; i++) {
+      const created = await h.clientApi<{ id: string }>(
+        "POST",
+        `${root}/api-keys`,
+        member.accessToken,
+        { name: `Ordinary Key ${i}` },
+      );
+      expect(created.status).toBe(201);
+      ordinary.push(created.data.id);
+    }
+    const attempted = await h.clientApi(
+      "POST",
+      `${root}/playground/invoke`,
+      member.accessToken,
+      playgroundRequest,
+    );
+    expect(attempted).toMatchObject({
+      status: 403,
+      data: { error: { code: "key_limit_exceeded" } },
+    });
+    const listed = await h.clientApi<{ items: { id: string }[] }>(
+      "GET",
+      `${root}/api-keys`,
+      member.accessToken,
+    );
+    expect(listed.status).toBe(200);
+    expect(listed.data.items.map((item) => item.id).sort()).toEqual(ordinary.sort());
+  },
+);
 
-test("symptom: reactivating an expired developer key can exceed the active key limit", async () => {
-  const owner = await h.registerUser("key-expiry-cap-owner@example.test");
-  const member = await h.registerUser("key-expiry-cap-member@example.test");
-  const org = await h.seedLegacyOrganization(owner.accessToken, {
-    name: "Key expiration cap",
-    slug: "key-expiration-cap",
-  });
-  const account = org.data.default_billing_account_id;
-  await h.conDb`INSERT INTO public.org_members (org_id, user_id, role)
+test.each([1, 2, 4])(
+  "symptom: reactivating an expired developer key can exceed an active key limit of %i",
+  async (cap) => {
+    const owner = await h.registerUser(`key-expiry-cap-owner-${cap}@example.test`);
+    const member = await h.registerUser(`key-expiry-cap-member-${cap}@example.test`);
+    const org = await h.seedLegacyOrganization(owner.accessToken, {
+      name: "Key expiration cap",
+      slug: `key-expiration-cap-${cap}`,
+    });
+    const account = org.data.default_billing_account_id;
+    await h.conDb`INSERT INTO public.org_members (org_id, user_id, role)
     VALUES (${org.data.id}, ${member.user.id}, 'DEVELOPER')`;
-  await h.conDb`UPDATE public.billing_accounts SET developer_max_active_keys = 1 WHERE id = ${account}`;
-  const root = `/api/v1/billing-accounts/${account}/api-keys`;
-  const create = (name: string, expires_at?: string) =>
-    h.clientApi<{ id: string }>("POST", root, member.accessToken, { name, expires_at });
-  const expired = await create("Expired", "2020-01-01T00:00:00.000Z");
-  expect(expired.status).toBe(201);
-  const replacement = await create("Replacement");
-  expect(replacement.status).toBe(201);
+    await h.conDb`UPDATE public.billing_accounts SET developer_max_active_keys = ${cap} WHERE id = ${account}`;
+    const root = `/api/v1/billing-accounts/${account}/api-keys`;
+    const create = (name: string, expires_at?: string) =>
+      h.clientApi<{ id: string }>("POST", root, member.accessToken, { name, expires_at });
+    const expired = await create("Expired", "2020-01-01T00:00:00.000Z");
+    expect(expired.status).toBe(201);
+    const replacements = [];
+    for (let i = 0; i < cap; i++) {
+      const replacement = await create(`Replacement ${i}`);
+      expect(replacement.status).toBe(201);
+      replacements.push(replacement.data.id);
+    }
 
-  const reactivate = () =>
-    h.clientApi("PATCH", `${root}/${expired.data.id}`, member.accessToken, { expires_at: null });
-  expect(await reactivate()).toMatchObject({
-    status: 403,
-    data: { error: { code: "key_limit_exceeded" } },
-  });
-  expect(
-    (await h.clientApi("DELETE", `${root}/${replacement.data.id}`, member.accessToken)).status,
-  ).toBe(200);
-  expect((await reactivate()).status).toBe(200);
-});
+    const reactivate = () =>
+      h.clientApi("PATCH", `${root}/${expired.data.id}`, member.accessToken, { expires_at: null });
+    expect(await reactivate()).toMatchObject({
+      status: 403,
+      data: { error: { code: "key_limit_exceeded" } },
+    });
+    expect(
+      (await h.clientApi("DELETE", `${root}/${replacements.at(-1)!}`, member.accessToken)).status,
+    ).toBe(200);
+    expect((await reactivate()).status).toBe(200);
+    expect(await create("Extra Key")).toMatchObject({
+      status: 403,
+      data: { error: { code: "key_limit_exceeded" } },
+    });
+  },
+);
 
 test("symptom: newer records from other tenants hide a tenant's own request logs", async () => {
   const owner = await h.registerUser("paged-logs-owner@example.test");
@@ -110,62 +162,84 @@ test("symptom: newer records from other tenants hide a tenant's own request logs
       )
     ).status,
   ).toBe(201);
-  const [older, newer, foreign] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
-  await h.gwDb`INSERT INTO public.inference_request_logs
-    (request_id, billing_account_id, started_at, duration_ms, operation, status, attempts)
-    VALUES
-      (${older}, ${owner.defaultBillingAccountId}, '2026-01-01T00:00:00Z', 1, 'chat', 200, '[]'::jsonb),
-      (${newer}, ${owner.defaultBillingAccountId}, '2026-01-02T00:00:00Z', 1, 'chat', 200, '[]'::jsonb),
-      (${foreign}, ${other.defaultBillingAccountId}, '2026-01-03T00:00:00Z', 1, 'chat', 200, '[]'::jsonb)`;
-  const root = `/api/v1/billing-accounts/${owner.defaultBillingAccountId}/request-logs`;
-  const page = await h.clientApi<{
-    items: { request_id: string }[];
-    next_cursor: { before_started_at: string; before_request_id: string };
-  }>("GET", `${root}?limit=1`, owner.accessToken);
-  expect(page.status).toBe(200);
-  expect(page.data.items.map((item) => item.request_id)).toEqual([newer]);
-  expect(page.data.next_cursor.before_request_id).toBe(newer);
-  const cursor = new URLSearchParams(page.data.next_cursor);
-  const next = await h.clientApi<{
-    items: { request_id: string }[];
-    next_cursor: null;
-  }>("GET", `${root}?limit=1&${cursor}`, owner.accessToken);
-  expect(next.status).toBe(200);
-  expect(next.data.items.map((item) => item.request_id)).toEqual([older]);
-  expect(next.data.next_cursor).toBeNull();
+  const expected: string[] = [];
+  for (const [day, count, visible] of [
+    [1, 3, true],
+    [2, 4, true],
+    [3, 8, false],
+    [2, 2, false],
+  ] as const) {
+    const ids = Array.from({ length: count }, () => crypto.randomUUID())
+      .sort()
+      .reverse();
+    for (const id of ids) {
+      await h.gwDb`INSERT INTO public.inference_request_logs
+        (request_id, billing_account_id, started_at, duration_ms, operation, status, attempts)
+        VALUES (${id}, ${visible ? owner.defaultBillingAccountId : other.defaultBillingAccountId},
+          ${`2026-01-0${day}T00:00:00Z`}, 1, 'chat', 200, '[]'::jsonb)`;
+    }
+    if (visible) expected.unshift(...ids);
+  }
+  const root = `/api/v1/billing-accounts/${owner.defaultBillingAccountId}`;
+  for (const limit of [1, 2, 4, 10]) {
+    expect(await requestLogIds(root, owner.accessToken, limit, expected.length)).toEqual(expected);
+  }
 });
 
-test("symptom: CSV export drops transactions beyond the first 200 and ignores the requested kind", async () => {
-  const owner = await h.registerUser("csv-pagination-owner@example.test");
-  const account = owner.defaultBillingAccountId;
-  const credit = await h.adminApi(
-    "POST",
-    `/admin/v1/finance/billing-accounts/${account}/topups`,
-    adminAccess,
-    { currency: "USD", external_ref: "export-boundary-seed", amount_atoms: "1" },
-  );
-  expect(credit.status).toBe(200);
-  await h.gwDb`INSERT INTO public.funding_operations
-    (id, side, entity_id, kind, external_ref, currency, amount_atoms, fingerprint)
+test.each([199, 200, 201, 401])(
+  "symptom: a %i-row CSV export drops transactions past the first page or ignores kind",
+  async (count) => {
+    const owner = await h.registerUser(`csv-pagination-owner-${count}@example.test`);
+    const account = owner.defaultBillingAccountId;
+    const other = await h.registerUser(`csv-pagination-other-${count}@example.test`);
+    const credit = await h.adminApi(
+      "POST",
+      `/admin/v1/finance/billing-accounts/${account}/topups`,
+      adminAccess,
+      { currency: "USD", external_ref: "export-boundary-seed", amount_atoms: "1" },
+    );
+    expect(credit.status).toBe(200);
+    expect(
+      (
+        await h.adminApi(
+          "POST",
+          `/admin/v1/finance/billing-accounts/${other.defaultBillingAccountId}/topups`,
+          adminAccess,
+          { currency: "USD", external_ref: "export-invisible", amount_atoms: "1" },
+        )
+      ).status,
+    ).toBe(200);
+    await h.gwDb`INSERT INTO public.funding_operations
+    (id, side, entity_id, kind, external_ref, currency, amount_atoms, fingerprint, created_at)
     SELECT gen_random_uuid(), 'CUSTOMER', w.id,
-      CASE WHEN i <= 200 THEN 'CREDIT' ELSE 'ADJUST' END, 'export-fixture-' || i,
-      'USD', 1, repeat('a', 64)
-    FROM public.wallets w CROSS JOIN generate_series(1, 201) i
+      CASE WHEN i % 2 = 0 THEN 'CREDIT' ELSE 'ADJUST' END, 'export-fixture-' || i,
+      'USD', 1, repeat('a', 64), '2026-01-01T00:00:00Z'
+    FROM public.wallets w CROSS JOIN generate_series(1, ${count - 1}::integer) i
     WHERE w.billing_account_id = ${account}`;
-  const route = `${h.clientUrl}/api/v1/billing-accounts/${account}/export?type=transactions`;
-  const headers = { authorization: `Bearer ${owner.accessToken}` };
-  const response = await fetch(route, { headers });
-  expect(response.status).toBe(200);
-  const rows = (await response.text()).trim().split("\n");
-  expect(rows).toHaveLength(203);
-  expect(new Set(rows.slice(1).map((row) => row.split(",")[4])).size).toBe(202);
-  const filtered = await fetch(`${route}&kind=ADJUST`, { headers });
-  expect(filtered.status).toBe(200);
-  const matching = (await filtered.text()).trim().split("\n");
-  expect(matching).toHaveLength(2);
-  expect(matching[1]).toContain(",ADJUST,USD,");
-  expect(matching[1]).toContain(",export-fixture-201,");
-});
+    const route = `${h.clientUrl}/api/v1/billing-accounts/${account}/export?type=transactions`;
+    const headers = { authorization: `Bearer ${owner.accessToken}` };
+    const expected: [string, string][] = [["export-boundary-seed", "CREDIT"]];
+    for (let i = 1; i < count; i++) {
+      expected.push([`export-fixture-${i}`, i % 2 === 0 ? "CREDIT" : "ADJUST"]);
+    }
+    const csv = async (kind?: string) => {
+      const response = await fetch(kind ? `${route}&kind=${kind}` : route, { headers });
+      expect(response.status).toBe(200);
+      const [header, ...rows] = (await response.text()).trim().split("\n");
+      expect(header).toContain("id,kind,currency,amount_decimal,external_ref");
+      return rows.map((row) => {
+        const [id, actualKind, , , ref] = row.split(",");
+        return { id, actualKind, ref };
+      });
+    };
+    const all = await csv();
+    expect(new Set(all.map((row) => row.id)).size).toBe(count);
+    expect(all.map((row) => [row.ref, row.actualKind]).sort()).toEqual(expected.sort());
+    for (const kind of ["CREDIT", "ADJUST"]) {
+      expect(await csv(kind)).toEqual(all.filter((row) => row.actualKind === kind));
+    }
+  },
+);
 
 test("symptom: a developer can send Playground requests without a tracked key or spend policy", async () => {
   const owner = await h.registerUser("playground-spend-owner@example.test");
@@ -346,46 +420,56 @@ test("symptom: a Playground default provider sort overrides an explicit routing 
   expect(await invoke(model)).toBe(routeChannels.get("cheaper"));
 });
 
-test("symptom: credit policy first-sync lifts a stale expected version and overwrites an existing wallet policy", async () => {
-  const owner = await h.registerUser("credit-cas-owner@example.test");
-  const org = await h.seedLegacyOrganization(owner.accessToken, {
-    name: "Existing credit policy",
-    slug: "existing-credit-policy",
-  });
-  const account = org.data.default_billing_account_id;
-  const synced = await h.gatewayInternalApi("PUT", "/internal/v1/billing-accounts", {
-    id: account,
-    external_ref: `console:org:${org.data.id}:billing-account:${account}`,
-    name: "Existing credit policy",
-    currency: "USD",
-  });
-  expect(synced.status).toBe(200);
-  const route = `/internal/v1/wallets/${account}/credit-policy`;
-  expect(
-    (
-      await h.gatewayInternalApi("POST", route, {
+test.each([1, 3, 5])(
+  "symptom: credit policy first-sync overwrites wallet version %i with a stale expected version",
+  async (version) => {
+    const owner = await h.registerUser(`credit-cas-owner-${version}@example.test`);
+    const org = await h.seedLegacyOrganization(owner.accessToken, {
+      name: "Existing credit policy",
+      slug: `existing-credit-policy-${version}`,
+    });
+    const account = org.data.default_billing_account_id;
+    const synced = await h.gatewayInternalApi("PUT", "/internal/v1/billing-accounts", {
+      id: account,
+      external_ref: `console:org:${org.data.id}:billing-account:${account}`,
+      name: "Existing credit policy",
+      currency: "USD",
+    });
+    expect(synced.status).toBe(200);
+    const route = `/internal/v1/wallets/${account}`;
+    for (let current = 0; current < version; current++) {
+      const write = await h.gatewayInternalApi("POST", route + "/credit-policy", {
         currency: "USD",
-        expected_version: "0",
-        credit_limit_atoms: "500",
-      })
-    ).status,
-  ).toBe(200);
-  const stale = await h.adminApi(
-    "POST",
-    `/admin/v1/finance/billing-accounts/${account}/credit-policy`,
-    adminAccess,
-    { currency: "USD", expected_version: "0", credit_limit_atoms: "900" },
-  );
-  expect(stale).toMatchObject({
-    status: 409,
-    data: { error: { code: "credit_policy_version_conflict" } },
-  });
-  const wallet = await h.gatewayInternalApi("GET", `/internal/v1/wallets/${account}?currency=USD`);
-  expect(wallet).toMatchObject({
-    status: 200,
-    data: { credit_policy_version: "1", credit_limit_atoms: "500" },
-  });
-});
+        expected_version: String(current),
+        credit_limit_atoms: String(500 + current),
+      });
+      expect(write.status).toBe(200);
+    }
+    const write = (expected: number) =>
+      h.adminApi(
+        "POST",
+        `/admin/v1/finance/billing-accounts/${account}/credit-policy`,
+        adminAccess,
+        { currency: "USD", expected_version: String(expected), credit_limit_atoms: "900" },
+      );
+    const wallet = () => h.gatewayInternalApi("GET", route + "?currency=USD");
+    for (let stale = 0; stale < version; stale++) {
+      expect(await write(stale)).toMatchObject({
+        status: 409,
+        data: { error: { code: "credit_policy_version_conflict" } },
+      });
+      expect(await wallet()).toMatchObject({
+        status: 200,
+        data: { credit_policy_version: String(version), credit_limit_atoms: String(499 + version) },
+      });
+    }
+    expect((await write(version)).status).toBe(200);
+    expect(await wallet()).toMatchObject({
+      status: 200,
+      data: { credit_policy_version: String(version + 1), credit_limit_atoms: "900" },
+    });
+  },
+);
 
 test("symptom: enterprise members see no request logs when the Gateway uses member identity internally", async () => {
   const owner = await h.registerUser("member-logs-owner@example.test");
@@ -408,28 +492,33 @@ test("symptom: enterprise members see no request logs when the Gateway uses memb
     INSERT INTO public.org_members (org_id, user_id, role, enterprise_synced)
     VALUES (${org.data.id}, ${member.user.id}, 'DEVELOPER', true) RETURNING scope_id`;
   await h.conDb`UPDATE public.billing_accounts SET enterprise_managed = true WHERE id = ${account}`;
-  const [ownRequest, hiddenRequest] = [crypto.randomUUID(), crypto.randomUUID()];
-  await h.gwDb`INSERT INTO public.inference_request_logs
-    (request_id, billing_account_id, enterprise_member_id, started_at, duration_ms, operation, status, attempts)
-    VALUES
-      (${ownRequest}, ${account}, ${memberScope!.scope_id}, '2026-01-01T00:00:00Z', 1, 'chat', 200, '[]'::jsonb),
-      (${hiddenRequest}, ${account}, ${ownerScope!.scope_id}, '2026-01-02T00:00:00Z', 1, 'chat', 200, '[]'::jsonb)`;
-  const limited = await h.clientApi<{ items: { request_id: string }[]; next_cursor: null }>(
-    "GET",
-    `${root}/request-logs?limit=1`,
-    member.accessToken,
-  );
-  expect(limited.status).toBe(200);
-  expect(limited.data.items.map((item) => item.request_id)).toEqual([ownRequest]);
-  expect(limited.data.next_cursor).toBeNull();
-  const unrestricted = await h.clientApi<{ items: { request_id: string }[] }>(
-    "GET",
-    `${root}/request-logs?limit=2`,
-    owner.accessToken,
-  );
-  expect(unrestricted.status).toBe(200);
-  expect(unrestricted.data.items.map((item) => item.request_id)).toEqual([
-    hiddenRequest,
-    ownRequest,
-  ]);
+  const expectedForOwner: string[] = [];
+  const expectedForMember: string[] = [];
+  for (const [day, count] of [
+    [1, 4],
+    [2, 7],
+  ] as const) {
+    const ids = Array.from({ length: count }, () => crypto.randomUUID())
+      .sort()
+      .reverse();
+    const memberIds: string[] = [];
+    for (const [i, id] of ids.entries()) {
+      const isMember = i % 2 === day % 2;
+      await h.gwDb`INSERT INTO public.inference_request_logs
+        (request_id, billing_account_id, enterprise_member_id, started_at, duration_ms, operation, status, attempts)
+        VALUES (${id}, ${account}, ${isMember ? memberScope!.scope_id : ownerScope!.scope_id},
+          ${`2026-01-0${day}T00:00:00Z`}, 1, 'chat', 200, '[]'::jsonb)`;
+      if (isMember) memberIds.push(id);
+    }
+    expectedForOwner.unshift(...ids);
+    expectedForMember.unshift(...memberIds);
+  }
+  for (const limit of [1, 2, 4, 10]) {
+    expect(await requestLogIds(root, member.accessToken, limit, expectedForMember.length)).toEqual(
+      expectedForMember,
+    );
+    expect(await requestLogIds(root, owner.accessToken, limit, expectedForOwner.length)).toEqual(
+      expectedForOwner,
+    );
+  }
 });

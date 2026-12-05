@@ -52,7 +52,8 @@ export type CustomerCharge = {
   customer_decimal?: string
   funded_atoms?: string
   debt_atoms?: string
-  refunded_atoms?: string
+  refunded_atoms: string
+  net_customer_atoms: string
   api_key_id?: string | null
   usage?: JsonObject
   created_at: string
@@ -104,10 +105,11 @@ export type UsageSummary = {
   request_count: number
   customer_atoms: string
   customer_decimal: string
-  input_tokens: number
-  output_tokens: number
-  cached_input_tokens: number
-  reasoning_tokens: number
+  input_tokens: number | string
+  output_tokens: number | string
+  cached_input_tokens: number | string
+  cache_write_tokens?: number | string
+  reasoning_tokens: number | string
 }
 
 export type UsageTimeseriesPoint = {
@@ -115,10 +117,11 @@ export type UsageTimeseriesPoint = {
   request_count: number
   customer_atoms: string
   customer_decimal: string
-  input_tokens: number
-  output_tokens: number
-  cached_input_tokens: number
-  reasoning_tokens: number
+  input_tokens: number | string
+  output_tokens: number | string
+  cached_input_tokens: number | string
+  cache_write_tokens?: number | string
+  reasoning_tokens: number | string
 }
 
 export type UsageByKeyRow = {
@@ -128,10 +131,11 @@ export type UsageByKeyRow = {
   request_count: number
   customer_atoms: string
   customer_decimal: string
-  input_tokens: number
-  output_tokens: number
-  cached_input_tokens: number
-  reasoning_tokens: number
+  input_tokens: number | string
+  output_tokens: number | string
+  cached_input_tokens: number | string
+  cache_write_tokens?: number | string
+  reasoning_tokens: number | string
 }
 
 export type UsageByModelRow = {
@@ -140,10 +144,11 @@ export type UsageByModelRow = {
   request_count: number
   customer_atoms: string
   customer_decimal: string
-  input_tokens: number
-  output_tokens: number
-  cached_input_tokens: number
-  reasoning_tokens: number
+  input_tokens: number | string
+  output_tokens: number | string
+  cached_input_tokens: number | string
+  cache_write_tokens?: number | string
+  reasoning_tokens: number | string
 }
 
 export type UsageByMemberRow = {
@@ -158,6 +163,7 @@ export type UsageByMemberRow = {
   input_tokens: string | number
   output_tokens: string | number
   cached_input_tokens?: string | number
+  cache_write_tokens?: string | number
   reasoning_tokens?: string | number
 }
 

@@ -194,19 +194,13 @@ export async function readUsageSamples(
         ) e
         LIMIT ${policy.max_rows + 1}
       ),
-      decoded AS (
-        SELECT *, CASE WHEN jsonb_typeof(payload) = 'object' THEN payload
-          WHEN jsonb_typeof(payload) = 'string' AND pg_input_is_valid(payload #>> '{}', 'jsonb')
-          THEN (payload #>> '{}')::jsonb END AS document
-        FROM source
-      ),
       dimensions AS (
         SELECT *,
-          document -> 'usage' AS usage,
-          jsonb_typeof(document) IS DISTINCT FROM 'object' AS invalid_document,
-          document #> '{usage,input_tokens}' AS input_value,
-          document #> '{usage,output_tokens}' AS output_value
-        FROM decoded
+          payload -> 'usage' AS usage,
+          jsonb_typeof(payload) IS DISTINCT FROM 'object' AS invalid_document,
+          payload #> '{usage,input_tokens}' AS input_value,
+          payload #> '{usage,output_tokens}' AS output_value
+        FROM source
       ),
       quantities AS (
         SELECT *,

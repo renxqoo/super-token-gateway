@@ -82,3 +82,34 @@ export function usageBucketLayout(items: readonly { bucket: string }[], maxLabel
     };
   });
 }
+
+type UsageTokenCounts = {
+  input_tokens: number | string;
+  output_tokens: number | string;
+  cached_input_tokens: number | string;
+  cache_write_tokens?: number | string;
+  reasoning_tokens: number | string;
+};
+
+export function sumUsageTokenCounts(left: UsageTokenCounts, right: UsageTokenCounts) {
+  return {
+    input_tokens: (BigInt(left.input_tokens) + BigInt(right.input_tokens)).toString(),
+    output_tokens: (BigInt(left.output_tokens) + BigInt(right.output_tokens)).toString(),
+    cache_write_tokens: (
+      BigInt(left.cache_write_tokens ?? 0) + BigInt(right.cache_write_tokens ?? 0)
+    ).toString(),
+    cached_input_tokens: (
+      BigInt(left.cached_input_tokens) + BigInt(right.cached_input_tokens)
+    ).toString(),
+    reasoning_tokens: (BigInt(left.reasoning_tokens) + BigInt(right.reasoning_tokens)).toString(),
+  };
+}
+
+export function totalUsageTokens(point: UsageTokenCounts): bigint {
+  return (
+    BigInt(point.input_tokens) +
+    BigInt(point.cached_input_tokens) +
+    BigInt(point.cache_write_tokens ?? 0) +
+    BigInt(point.output_tokens)
+  );
+}

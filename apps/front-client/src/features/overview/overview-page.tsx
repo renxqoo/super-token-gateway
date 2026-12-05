@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { billingApi } from '@/api'
+import { totalUsageTokens } from '@gateway/kernel'
 import { ArrowRight, KeyRound, Sparkles, Terminal } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useWorkspace } from '@/hooks/use-workspace'
@@ -63,7 +64,7 @@ export function OverviewPage() {
     enabled: Boolean(accountId),
   })
 
-  const fmt = (n: number) => new Intl.NumberFormat('zh-CN').format(n)
+  const fmt = (n: number | string | bigint) => BigInt(n).toLocaleString('zh-CN')
 
   return (
     <PageLayout
@@ -137,13 +138,14 @@ export function OverviewPage() {
               />
               <StatCard
                 label='近 30 天 Token 总量'
-                value={fmt(summary.input_tokens + summary.output_tokens)}
+                value={fmt(totalUsageTokens(summary))}
                 hint={`输入 ${fmt(summary.input_tokens)} · 输出 ${fmt(summary.output_tokens)}`}
               />
               <StatCard
                 label='缓存命中 / 推理 Token'
                 value={fmt(
-                  summary.cached_input_tokens + summary.reasoning_tokens
+                  BigInt(summary.cached_input_tokens) +
+                    BigInt(summary.reasoning_tokens)
                 )}
                 hint={`缓存 ${fmt(summary.cached_input_tokens)} · 推理 ${fmt(summary.reasoning_tokens)}`}
               />

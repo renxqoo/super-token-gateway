@@ -4,15 +4,26 @@ export function createIntentSubmitter(
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>,
   generate: () => string = createUuid
 ) {
-  return async function submitIntent<T extends { pending: boolean }>(
+  const pendingKey = (id: string) => `stg:console-pending-intent:${id}`
+
+  function confirm(id: string) {
+    const key = storage.getItem(pendingKey(id))
+    if (key && storage.getItem(key) === id) storage.removeItem(key)
+    storage.removeItem(pendingKey(id))
+  }
+
+  async function submit<T extends { pending: boolean }>(
     intent: unknown,
-    submit: (id: string) => Promise<T>
+    send: (id: string) => Promise<T>
   ) {
     const key = `stg:console-intent:${JSON.stringify(intent)}`
     const id = storage.getItem(key) ?? generate()
     storage.setItem(key, id)
-    const result = await submit(id)
-    if (!result.pending && storage.getItem(key) === id) storage.removeItem(key)
+    storage.setItem(pendingKey(id), key)
+    const result = await send(id)
+    if (!result.pending) confirm(id)
     return result
   }
+
+  return { submit, confirm }
 }

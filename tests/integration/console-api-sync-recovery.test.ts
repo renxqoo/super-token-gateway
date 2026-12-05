@@ -406,3 +406,45 @@ test("a rejected key update preserves a concurrent revocation for reconciliation
 registerCatalogRecoveryCases();
 registerPricingTemplatePropagationCases();
 registerChannelBindingCases();
+
+test("symptom: upgrading rounded history leaves the complete hourly and daily usage buckets wrong", () =>
+  withLedgerDb(
+    async (db) => {
+      const id = crypto.randomUUID();
+      const at = "2026-01-02T23:00:00Z";
+      for (const input of ["9007199254740991", "2", "9223372036854775809"]) {
+        const payload = {
+          usage: { input_tokens: input, cache_write_5m_tokens: "2", cache_write_1h_tokens: "3" },
+        };
+        await db`INSERT INTO public.usage_events (event_id,kind,billing_account_id,model,operation,currency,payload,input_tokens,occurred_at)
+        VALUES (${crypto.randomUUID()}, 'billing.settled', ${id}, 'exact', 'chat', 'USD', CASE WHEN ${input.length === 19} THEN to_jsonb(${JSON.stringify(payload)}::text) ELSE ${payload}::jsonb END,
+          ${input.length === 19 ? "0" : input}::bigint, ${at})`;
+      }
+      await db`INSERT INTO public.usage_hourly_rollups (bucket_hour,billing_account_id,api_key_id,model,operation,currency,request_count,input_tokens)
+      VALUES (${at}, ${id}, '', 'exact', 'chat', 'USD', 3, 9007199254740992)`;
+      await db`INSERT INTO public.usage_daily_rollups (bucket_day,billing_account_id,api_key_id,model,operation,currency,request_count,input_tokens)
+      VALUES ('2026-01-02', ${id}, '', 'exact', 'chat', 'USD', 3, 9007199254740992),
+       ('2026-01-03', ${id}, '', 'missing-source', 'chat', 'USD', 1, 7)`;
+      await migrateConsoleDb(db);
+      await migrateConsoleDb(db);
+      expect(
+        await db`SELECT input_tokens::text AS n FROM public.usage_events ORDER BY input_tokens`,
+      ).toEqual([{ n: "2" }, { n: "9007199254740991" }, { n: "9223372036854775809" }]);
+      const total = String(9007199254740993n + 9223372036854775809n);
+      expect(
+        await db`SELECT input_tokens::text AS n, cache_write_tokens::text AS writes FROM public.usage_hourly_rollups`,
+      ).toEqual([{ n: total, writes: "15" }]);
+      expect(
+        await db`SELECT input_tokens::text AS n FROM public.usage_daily_rollups ORDER BY bucket_day`,
+      ).toEqual([{ n: total }, { n: "7" }]);
+    },
+    async (db) => {
+      const root = new URL("../../apps/console-api/src/db/migrate.ts", import.meta.url);
+      await db`CREATE TABLE public.console_schema_migrations (
+      version integer PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`;
+      for (const m of consoleManifest.migrations.filter((m) => m.version <= 2026120501)) {
+        await db.unsafe(await Bun.file(new URL(m.path, root)).text());
+        await db`INSERT INTO public.console_schema_migrations (version,checksum) VALUES (${m.version},${m.checksum})`;
+      }
+    },
+  ));
