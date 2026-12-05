@@ -281,7 +281,7 @@ test.each([
   { contenders: 7, amount: 11, extra: 2, limit: 1000 },
   { contenders: 11, amount: 40, extra: 4, limit: 44 },
 ])(
-  "symptom: zero balance allows all $contenders concurrent requests of $amount to draw credit (limit $limit)",
+  "symptom: zero balance allows credit draw or positive balance allows all $contenders concurrent requests of $amount to draw credit (limit $limit)",
   ({ contenders, amount, extra, limit }) =>
     withLedgerDb(async (db) => {
       const {
@@ -302,7 +302,7 @@ test.each([
           expected_version: "0",
           credit_limit_atoms: String(limit),
         });
-        const reservation = () => ({
+        const reservation = (customerAtoms = String(amount + 1)) => ({
           request_id: crypto.randomUUID(),
           attempt_id: crypto.randomUUID(),
           billing_account_id: billingAccount.id,
@@ -310,8 +310,8 @@ test.each([
           operation: "chat" as const,
           model: "gpt-4o",
           idempotency_key: null,
-          fingerprint: "credit-draw-at-zero",
-          customer_atoms: String(amount),
+          fingerprint: "credit-draw-at-positive-balance",
+          customer_atoms: customerAtoms,
           supplier_account_id: accountA.id,
           supplier_cost_version_id: costPrice.id,
           supplier_channel_id: channelA.id,
@@ -319,7 +319,30 @@ test.each([
           supplier_atoms: "10",
           expires_at: new Date(Date.now() + 30000).toISOString(),
         });
-        const inputs = Array.from({ length: contenders }, reservation);
+        const zeroBalanceResults = await Promise.all(
+          Array.from({ length: contenders }, () => reservation(String(amount))).map((input, i) =>
+            (i % 2 === 0 ? ledger : otherNode).acquireHold(input),
+          ),
+        );
+        expect(zeroBalanceResults).toEqual(
+          Array.from({ length: contenders }, () =>
+            expect.objectContaining({ ok: false, code: "insufficient_balance" }),
+          ),
+        );
+        expect(await ledger.getWallet(billingAccount.id, "PTS")).toMatchObject({
+          available_atoms: "0",
+          debt_atoms: "0",
+          credit_reserved_atoms: "0",
+        });
+
+        await ledger.creditWallet({
+          billing_account_id: billingAccount.id,
+          currency: "PTS",
+          amount_atoms: "1",
+          external_ref: "seed-minimal-cash-before-credit-race",
+          kind: "CASH",
+        });
+        const inputs = Array.from({ length: contenders }, () => reservation());
         const results = await Promise.all(
           inputs.map((input, i) => (i % 2 === 0 ? ledger : otherNode).acquireHold(input)),
         );
@@ -346,9 +369,9 @@ test.each([
             next_currency: "USD",
             next_supplier_atoms: "10",
             next_supplier_cost_version_id: costPrice.id,
-            required_customer_atoms: String(amount + extra),
+            required_customer_atoms: String(amount + 1 + extra),
           }),
-        ).toMatchObject({ ok: true, held_atoms: String(amount + extra) });
+        ).toMatchObject({ ok: true, held_atoms: String(amount + 1 + extra) });
         expect(await ledger.markUnknown(winner.request_id)).toBe(true);
         expect(await otherNode.acquireHold(reservation())).toMatchObject({
           ok: false,
@@ -358,7 +381,7 @@ test.each([
           request_id: winner.request_id,
           action: "SETTLE",
           billing_price_id: flatBillingPrice.id,
-          usage: { input_tokens: String(amount), output_tokens: "0" },
+          usage: { input_tokens: String(amount + 1), output_tokens: "0" },
           supplier_cost_atoms: "10",
           actor: "credit-operator",
           reason: "Confirmed upstream usage",
@@ -383,6 +406,17 @@ test.each([
         expect(await ledger.getWallet(billingAccount.id, "PTS")).toMatchObject({
           available_atoms: "0",
           debt_atoms: "0",
+        });
+        expect(await otherNode.acquireHold(reservation(String(amount)))).toMatchObject({
+          ok: false,
+          code: "insufficient_balance",
+        });
+        await ledger.creditWallet({
+          billing_account_id: billingAccount.id,
+          currency: "PTS",
+          amount_atoms: "1",
+          external_ref: "seed-minimal-cash-after-repay",
+          kind: "CASH",
         });
         const next = reservation();
         expect(await otherNode.acquireHold(next)).toMatchObject({
@@ -474,7 +508,7 @@ test.each([
   [50, 100],
   [99, 100],
 ] as const)(
-  "symptom: an expired grant hides a leased wallet shortfall of %i atoms (%i grant atoms)",
+  "symptom: an unexpired or expired restricted grant hides a leased wallet debt shortfall of %i atoms (%i grant atoms)",
   (shortfall, grantAmount) =>
     withLedgerDb(async (db) => {
       const { ledger, billingAccount, accountA, channelA, flatBillingPrice, costPrice } =
@@ -500,13 +534,17 @@ test.each([
           external_ref: "lease-expiry-supplier",
           amount_atoms: "100000000",
         });
-        const request = (amount = "200", idempotencyKey: string | null = null) => ({
+        const request = (
+          amount = "200",
+          idempotencyKey: string | null = null,
+          model = "gpt-4o",
+        ) => ({
           request_id: crypto.randomUUID(),
           attempt_id: crypto.randomUUID(),
           billing_account_id: billingAccount.id,
           currency: "PTS",
           operation: "chat" as const,
-          model: "gpt-4o",
+          model,
           idempotency_key: idempotencyKey,
           fingerprint: "lease-expiry",
           customer_atoms: amount,
@@ -555,12 +593,22 @@ test.each([
         const wallet = (await ledger.getWallet(billingAccount.id, "PTS"))!;
         expect(wallet.available_atoms).toBe(String(grantAmount));
         expect(BigInt(wallet.reserved_atoms) - BigInt(wallet.debt_atoms)).toBe(-BigInt(shortfall));
-        expect(await ledger.acquireHold(request())).toMatchObject({ ok: true, credit_atoms: "0" });
-        await db`UPDATE public.wallet_lots SET expires_at = statement_timestamp() - interval '1 second'
-        WHERE id = ${grant.lot_id}`;
-        expect(await ledger.acquireHold(request())).toMatchObject({
+        expect(await ledger.acquireHold(request())).toEqual({
           ok: false,
           code: "insufficient_balance",
+          message: "Wallet has unsettled debt",
+        });
+        expect(await ledger.acquireHold(request("1", null, "other-model"))).toEqual({
+          ok: false,
+          code: "insufficient_balance",
+          message: "Wallet has unsettled debt",
+        });
+        await db`UPDATE public.wallet_lots SET expires_at = statement_timestamp() - interval '1 second'
+        WHERE id = ${grant.lot_id}`;
+        expect(await ledger.acquireHold(request())).toEqual({
+          ok: false,
+          code: "insufficient_balance",
+          message: "Wallet has unsettled debt",
         });
         expect((await ledger.auditConservation()).ok).toBe(true);
       } finally {

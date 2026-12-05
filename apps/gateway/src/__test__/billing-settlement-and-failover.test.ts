@@ -22,6 +22,8 @@ import { invokeInference, jsonBody } from "./proxy-response-harness.ts";
 async function runFailover(options: {
   primaryOutputRate: string;
   backupOutputRate: string;
+  lastOutputRate?: string;
+  frozenAfterPrimary?: boolean;
   switchError?: Pick<Extract<SwitchSupplierResult, { ok: false }>, "code" | "message">;
 }) {
   const billingAccount = makeBillingAccount(crypto.randomUUID(), 10);
@@ -106,6 +108,7 @@ async function runFailover(options: {
   snap.routesByModel.set("failover-chat", [
     makeRouteFixture("primary", options.primaryOutputRate, 10),
     makeRouteFixture("backup", options.backupOutputRate, 5),
+    ...(options.lastOutputRate ? [makeRouteFixture("last", options.lastOutputRate, 1)] : []),
   ]);
 
   const deps = makeFakeDeps(snap, makeConfig());
@@ -121,6 +124,9 @@ async function runFailover(options: {
       switchInputs.push(input);
       if (options.switchError) {
         return { ok: false, ...options.switchError };
+      }
+      if (options.frozenAfterPrimary && input.required_customer_atoms !== undefined) {
+        return { ok: false, code: "wallet_frozen", message: "Wallet frozen: MANUAL" };
       }
       heldAtoms = input.required_customer_atoms ?? heldAtoms;
       return { ok: true, held_atoms: heldAtoms };
@@ -219,6 +225,37 @@ test("failover switchSupplier tops up only when backup route is pricier and rele
     expect(rejected.attemptCount, code).toBe(1);
   }
 });
+
+test.each([
+  ["1", 200],
+  ["2", 200],
+  ["3", 403],
+] as const)(
+  "symptom: a frozen-wallet top-up hides a later fallback with rate %s under an original rate of 2",
+  async (lastOutputRate, status) => {
+    const result = await runFailover({
+      primaryOutputRate: "2",
+      backupOutputRate: "4",
+      lastOutputRate,
+      frozenAfterPrimary: true,
+    });
+    expect(result.switchInputs).toHaveLength(2);
+    expect(result.switchInputs[0]!.required_customer_atoms).toBeDefined();
+    expect(result.switchInputs[1]!.failed_attempt_id).toBe(
+      result.switchInputs[0]!.failed_attempt_id,
+    );
+    expect(result.status, result.body).toBe(status);
+    if (status === 200) {
+      expect(result.switchInputs[1]!.required_customer_atoms).toBeUndefined();
+      expect(result.attemptCount).toBe(2);
+      expect(result.finalized).toEqual(["SETTLED"]);
+    } else {
+      expect(result.attemptCount).toBe(1);
+      expect(JSON.parse(result.body)).toMatchObject({ error: { code: "wallet_frozen" } });
+      expect(result.finalized).toEqual(["RELEASED"]);
+    }
+  },
+);
 
 test.each([
   ["1", "1"],

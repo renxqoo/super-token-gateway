@@ -8,6 +8,7 @@ import {
 } from "@gateway/ledger";
 
 import gatewayManifest from "../../packages/ledger/src/migrations/manifest.json";
+import { insertJournalLines } from "../../packages/ledger/src/funds.ts";
 import { repairProviderRevisionDigests } from "../../packages/ledger/src/migrations/0020_provider_revision_digests.ts";
 
 const fixtureResources = new WeakMap<SQL, AsyncDisposableStack>();
@@ -68,6 +69,59 @@ export async function migrateGatewayThrough(
       await tx`INSERT INTO public.schema_migrations (version, checksum, manifest)
     VALUES (${migration.version}, ${checksum}, ${migration}::jsonb)`;
     }
+  });
+}
+
+export async function seedLegacyCashCredit(
+  db: SQL,
+  billingAccountId: string,
+  currency: string,
+  amount: bigint,
+): Promise<void> {
+  await db.begin(async (tx) => {
+    const [wallet] = await tx<{ id: string }[]>`
+      SELECT id::text FROM public.wallets
+      WHERE billing_account_id = ${billingAccountId} AND currency = ${currency}
+      FOR NO KEY UPDATE
+    `;
+    if (!wallet) throw new Error("Legacy funding fixture requires an existing wallet");
+    const lotId = crypto.randomUUID();
+    const reference = `legacy-credit:${lotId}`;
+    const journalId = crypto.randomUUID();
+    await tx`
+      INSERT INTO public.wallet_lots (id, wallet_id, external_ref, kind, issued_atoms, available_atoms)
+      VALUES (${lotId}, ${wallet.id}, ${reference}, 'CASH', ${String(amount)}::numeric, ${String(amount)}::numeric)
+    `;
+    await tx`
+      UPDATE public.wallets SET available_atoms = available_atoms + ${String(amount)}::numeric
+      WHERE id = ${wallet.id}
+    `;
+    await insertJournalLines(tx, [
+      {
+        journal_id: journalId,
+        ordinal: 0,
+        side: "CUSTOMER",
+        entity_id: wallet.id,
+        request_id: null,
+        reference,
+        kind: "CREDIT",
+        currency,
+        account: `lot:${lotId}:available`,
+        atoms: amount,
+      },
+      {
+        journal_id: journalId,
+        ordinal: 1,
+        side: "CUSTOMER",
+        entity_id: wallet.id,
+        request_id: null,
+        reference,
+        kind: "CREDIT",
+        currency,
+        account: "system:funding",
+        atoms: -amount,
+      },
+    ]);
   });
 }
 

@@ -8,7 +8,7 @@ Gateway 路由的完整规范由 `bun run openapi` 生成，见 [OpenAPI](docs/o
 
 推理响应通过 `x-request-id` 标识请求。已有预扣和账单可用该标识查询。响应还携带 `x-trace-id` 和 `traceparent`。网关在选路前检查 `Idempotency-Key` 和当前版本的原始输入指纹。匹配时返回 409 及已有请求的 ID 和状态。不同输入或已保存的旧版摘要占用同一键时返回 `idempotency_conflict`，已有请求和账单继续按请求 ID 查询。响应体不作为幂等回放缓存。含路由扩展、模型后缀或历史裁剪的请求使用 `v2` 原始请求指纹，普通请求沿用 `v1`。过去按裁剪或改写后请求保存的指纹按旧版摘要规则处理。
 
-400 输入无效；401 未认证；402 合资格资金或授信不足、钱包冻结（insufficient_funds）；403 操作/模型越权；404 自有资源不存在；409 意图/配置冲突；413 字节超限；422 能力不可表达；429 准入超限；502 上游或转换失败；503 依赖、容量或提交不可用；504 超时。
+400 输入无效；401 未认证；402 合资格资金或授信不足、钱包存在未结清欠款（`insufficient_balance`）；403 操作/模型越权或钱包冻结（`wallet_frozen`）；404 自有资源不存在；409 意图/配置冲突；413 字节超限；422 能力不可表达；429 准入超限；502 上游或转换失败；503 依赖、容量或提交不可用；504 超时。
 
 非流式会话推理收到上游 SSE 时返回 HTTP 502 和 `invalid_upstream`，并关闭上游响应体。供应商以 HTTP 200 返回协议错误对象，或 Responses 返回失败、取消、处理中状态时，网关保留待核账预扣并返回 HTTP 502。Responses 的 `incomplete` 是协议终态，携带足够证据时可以结算。网关读取缓冲的上游推理 JSON 时，非法 UTF-8 与畸形 JSON 均返回 HTTP 502 和 `invalid_upstream_json`。两种情况都保留已派发请求的 `UNKNOWN` 预扣待核账，停止自动切换并且不产生客户扣费。
 
@@ -25,6 +25,8 @@ Gateway 路由的完整规范由 `bun run openapi` 生成，见 [OpenAPI](docs/o
 模型路由视图和发布使用 `/internal/v1/models/:model/routing` 与 `/internal/v1/models/:model/route-releases`，使用 `catalog` 角色。发布支持预检、按 ID 查询和反向发布。发布过的路径执行来源版本保护，单项 `PUT /internal/v1/routes` 携带 `expected_source_revision` 和推进的 `source_revision`。相同版本和配置可重放。 [请求与状态契约](docs/console-api.md#模型主备路由发布)
 
 目录、财务、审计和事件使用各自的管理角色。变更渠道上游来源时提供新目标凭据，已有上游任务依其记录的渠道处理。客户通过 Console 的 `/api/v1/billing-accounts/:billingAccountId/api-keys` 管理账户 Key。
+
+当充值、赠额、调账或退款会使钱包可用余额与仍记在预留中的实有资金之和超出金额上限时，财务管理接口返回 HTTP 409 和 `wallet_balance_limit_exceeded`。计算时从预留中扣除租约内已结算、待归并的消费。被拒请求可在余额有足够空间时重提。异步任务的自动退款遇到此限制时转人工处理。
 
 新模型上架使用 `GET/POST /internal/v1/models/onboarding`、`POST /internal/v1/models/onboarding/validate` 和 `GET /internal/v1/models/:model/onboarding/:id`，使用 `catalog` 角色并返回价格版本引用。 `POST /internal/v1/models/onboarding/preview` 复用价格试算权限，使用 `auditor` 角色。单项 `PUT /internal/v1/models` 修改已上架模型时需要 `expected_source_revision` 和推进的 `source_revision`。同一版本及同一配置可重放。 [上架契约](docs/console-api.md#新模型上架与价格预览)
 
@@ -50,8 +52,10 @@ Gateway 路由的完整规范由 `bun run openapi` 生成，见 [OpenAPI](docs/o
 }
 ```
 
-成功时返回 HTTP 200 和更新后的钱包，包含 `id`、`credit_policy_version` 和 `credit_limit_atoms`。每次成功更新使版本加一。再次提交旧版本或钱包不存在时，返回 HTTP 400 和 `internal_api_error`。请求体格式错误返回 HTTP 400。降低额度后，系统按新额度和现有敞口重新计算钱包冻结状态。
+成功时返回 HTTP 200 和更新后的钱包，包含 `id`、`credit_policy_version` 和 `credit_limit_atoms`。每次成功更新使版本加一。再次提交旧版本时，返回 HTTP 409 和 `credit_policy_version_conflict`。钱包不存在时返回 HTTP 400 和 `internal_api_error`。请求体格式错误返回 HTTP 400。降低额度后，系统按新额度和现有敞口重新计算钱包冻结状态。
 
-钱包查询新增credit_limit_atoms、credit_reserved_atoms、available_credit_atoms、credit_excess_atoms、credit_policy_version，均为整数串；available_credit_atoms不包含模型受限赠额。`GET /internal/v1/requests/:requestId` 新增该请求credit_reserved_atoms，描述原预扣中的信用部分，终态后的实际欠费看debt_atoms。现金/赠额available最低0；异常应收超过授信时保留全额债务并冻结。
+公开 `GET /v1/credits` 返回账户级授信余量。钱包冻结、存在欠款或钱包可用资金为零时，`available_credit_atoms` 为 `0`。其余情况报告额度减去在途占用后的非负差额。针对指定模型、操作和请求的预扣仍按资金批次资格与在途授信规则判定。
+
+私网钱包查询返回 `credit_limit_atoms`、`credit_reserved_atoms`、`credit_policy_version` 和 `debt_atoms`，均为整数串。`GET /internal/v1/requests/:requestId` 的 `hold.creditAtoms` 记录原预扣中的信用部分。实际应收超出可用资金时完整记入欠款，敞口超过额度时冻结钱包。
 
 `PUT /internal/v1/routes` 支持可选 `request_policy`，策略整体替换，`{}` 清空。Gateway 和 Console 在写入前校验 `allowed_parameters`、`blocked_parameters`、`parameter_ranges` 和 `conversion_mode`。转换模式可选 `strict` 或 `compat`，省略时使用 `strict`。形状无效或包含未定义字段的策略返回 HTTP 400。校验阶段和扩展约束见 [路由设计](routing-and-execution.md) 与 [ADR 0007](docs/decisions/0007-money-and-model-compatibility.md)。缓存写入维度 `cache_write_5m_tokens`、`cache_write_1h_tokens` 均为精确非负整数字符串。同一费率只使用合计或明细中的一种。金额和用量通过 PostgreSQL 账单与 Outbox 交付，见 [资金与定价](funds-and-billing.md)。

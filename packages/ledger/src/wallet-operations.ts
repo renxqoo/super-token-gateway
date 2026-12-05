@@ -18,6 +18,7 @@ import {
   computeFreezeReason,
   toWalletRow,
   leaseAdjustedWallet,
+  addAvailableWalletFunds,
   insertJournalLines,
   flushDirtyWallets,
   flushDirtyLots,
@@ -206,7 +207,7 @@ export async function refundChargeInTransaction(
   }
   if (rem !== 0n) throw new Error("Refund allocation invariant violation");
 
-  wallet.available_atoms += availBack;
+  await addAvailableWalletFunds(tx, wallet, availBack);
   wallet.expired_atoms += expBack;
   wallet.spent_atoms -= refundedFromFunded;
   wallet.debt_atoms -= waivedDebt;
@@ -365,6 +366,7 @@ export function createWalletOperations(
           };
         }
 
+        await addAvailableWalletFunds(tx, wallet, atoms);
         const lotId = crypto.randomUUID();
         const opId = crypto.randomUUID();
         const priority = input.priority ?? 100;
@@ -376,8 +378,6 @@ export function createWalletOperations(
           INSERT INTO public.wallet_lots (id, wallet_id, external_ref, kind, priority, models, operations, expires_at, issued_atoms, available_atoms)
           VALUES (${lotId}, ${wallet.id}, ${input.external_ref}, ${input.kind}, ${priority}, ${models}, ${operations}, ${expiresAt}::timestamptz, ${atoms.toString()}::numeric, ${atoms.toString()}::numeric)
         `;
-        wallet.available_atoms += atoms;
-        wallet.dirty = true;
         await flushDirtyWallets(tx, [wallet]);
 
         const jid = crypto.randomUUID();

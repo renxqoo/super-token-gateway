@@ -666,7 +666,21 @@ test("property: cross-format OpenAI requests retain prompt cache keys and report
     }
   }
 });
-test("symptom: generic Chat conversion treats a vendor reasoning alias as a public request field", () => {
-  const request = { messages: [{ role: "assistant", content: "hi", reasoning: "vendor thought" }] };
-  expect(() => decodeRequest(request, "chat")).toThrow("message.reasoning");
-});
+test.each([1, 3, 6])(
+  "symptom: generic Chat accepts a private reasoning alias in a %i-turn history",
+  (turns) => {
+    const messages = Array.from({ length: turns }, (_, turn) => [
+      { role: "user", content: `Question ${turn}` },
+      { role: "assistant", content: `Answer ${turn}` },
+    ]).flat();
+    expect(decodeRequest({ messages }, "chat").messages).toHaveLength(turns * 2);
+    for (let turn = 0; turn < turns; turn++) {
+      const invalid = messages.map((message, index) =>
+        index === 2 * turn + 1 ? { ...message, reasoning: `Vendor thought ${turn}` } : message,
+      );
+      expect(() => decodeRequest({ messages: invalid }, "chat"), `assistant turn ${turn}`).toThrow(
+        "message.reasoning",
+      );
+    }
+  },
+);

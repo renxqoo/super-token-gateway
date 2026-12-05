@@ -5,10 +5,55 @@ import {
   type CommitTerminalInput,
   type PluginAuditEntry,
 } from "@gateway/ledger";
-import { withLedgerDb, seedFixture } from "./ledger-fixture.ts";
+import { withLedgerDb, seedFixture, seedLegacyCashCredit } from "./ledger-fixture.ts";
 
 type Fixture = Awaited<ReturnType<typeof seedFixture>>;
 type LedgerEngine = ReturnType<typeof createLedgerEngine>;
+
+test.each([7n, 80n])(
+  "symptom: optional wallet lease above the storage limit aborts valid holds with %s atoms of headroom",
+  (headroom) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      const max = 10n ** 38n - 1n;
+      const billing = { billing_account_id: f.billingAccount.id, currency: "PTS" };
+      const deposit = (external_ref: string, amount: bigint) =>
+        f.ledger.creditWallet({
+          ...billing,
+          external_ref,
+          amount_atoms: String(amount),
+          kind: "CASH",
+        });
+      const acquire = (amount: bigint, idempotency_key: string | null) =>
+        f.ledger.acquireHold({
+          ...billing,
+          request_id: crypto.randomUUID(),
+          attempt_id: crypto.randomUUID(),
+          operation: "chat",
+          model: "gpt-4o",
+          idempotency_key,
+          fingerprint: "wallet-lease-storage",
+          customer_atoms: String(amount),
+          supplier_account_id: f.accountA.id,
+          supplier_channel_id: f.channelA.id,
+          supplier_currency: "USD",
+          supplier_atoms: "1",
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+        });
+      await deposit("lease-storage-initial", max - headroom);
+      expect(await acquire(max - headroom, "initial")).toMatchObject({ ok: true });
+      await seedLegacyCashCredit(db, billing.billing_account_id, billing.currency, 1_000n);
+      const results = await Promise.all(Array.from({ length: 5 }, () => acquire(1n, null)));
+      for (const result of results) expect(result).toMatchObject({ ok: true, held_atoms: "1" });
+      const wallet = await f.ledger.getWallet(f.billingAccount.id, "PTS");
+      expect(wallet).toMatchObject(
+        headroom === 7n
+          ? { available_atoms: "995", reserved_atoms: String(max - 2n) }
+          : { available_atoms: "920", reserved_atoms: String(max) },
+      );
+      expect(await f.ledger.auditConservation()).toMatchObject({ ok: true, open_holds: 6 });
+    }),
+);
 
 const CONSERVATION_CLEAN = {
   ok: true,
@@ -197,15 +242,6 @@ test("mixed-null typed arrays and special-character JSONB payloads round-trip cl
       `;
       expect(walletAfterFast?.spent_atoms).toBe("0");
 
-      await f.ledger.adjustWallet({
-        billing_account_id: f.billingAccount.id,
-        currency: "PTS",
-        external_ref: "mixed-null-force-slow",
-        delta_atoms: (-(BigInt(walletAfterFast!.available_atoms) + 10n)).toString(),
-        force_debt: true,
-        reason: "trigger slow fallback path",
-      });
-
       const [slowA, slowB] = await Promise.all([
         acquireChatHold(ledger, f, f.billingAccount.id, expiry, {
           api_key_id: apiKey.id,
@@ -225,6 +261,15 @@ test("mixed-null typed arrays and special-character JSONB payloads round-trip cl
         }),
       ]);
       expect(slowA.res.ok && slowB.res.ok).toBe(true);
+
+      await f.ledger.adjustWallet({
+        billing_account_id: f.billingAccount.id,
+        currency: "PTS",
+        external_ref: "mixed-null-force-slow",
+        delta_atoms: (-(BigInt(walletAfterFast!.available_atoms) + 10n)).toString(),
+        force_debt: true,
+        reason: "trigger slow fallback path",
+      });
 
       const [slowCommitA, slowCommitB] = await Promise.all([
         ledger.commitTerminal(
@@ -426,6 +471,9 @@ test("commit_leased_batch falls back to slow path when wallets.debt_atoms > 0 an
       `;
       expect(w1Before?.spent_atoms).toBe("0");
 
+      const h2 = await acquireChatHold(ledger, f, f.billingAccount.id, expiry);
+      expect(h2.res.ok).toBe(true);
+
       const drainW1 = BigInt(w1Before!.available_atoms);
       await f.ledger.adjustWallet({
         billing_account_id: f.billingAccount.id,
@@ -454,8 +502,13 @@ test("commit_leased_batch falls back to slow path when wallets.debt_atoms > 0 an
         debt_atoms: "50",
       });
 
-      const h2 = await acquireChatHold(ledger, f, f.billingAccount.id, expiry);
-      expect(h2.res.ok).toBe(true);
+      const blockedW1 = await acquireChatHold(ledger, f, f.billingAccount.id, expiry);
+      expect(blockedW1.res).toEqual({
+        ok: false,
+        code: "insufficient_balance",
+        message: "Wallet has unsettled debt",
+      });
+
       expect(
         await ledger.commitTerminal(makeCommit(f, h2.requestId, h2.attemptId, f.billingAccount.id)),
       ).toMatchObject({ ok: true, customer_atoms: "100" });
@@ -520,6 +573,9 @@ test("commit_leased_batch falls back to slow path when wallets.debt_atoms > 0 an
       `;
       expect(wl2BeforeAdj?.spent_atoms).toBe("100");
 
+      const h4 = await acquireChatHold(ledger, f, secondAccount.id, expiry);
+      expect(h4.res.ok).toBe(true);
+
       await f.ledger.adjustCharge({
         charge_id: c3.charge_id,
         external_ref: "debt-fallback-pos-charge-adjust",
@@ -544,8 +600,13 @@ test("commit_leased_batch falls back to slow path when wallets.debt_atoms > 0 an
       `;
       expect(w2AfterAdj?.debt_atoms).toBe("25");
 
-      const h4 = await acquireChatHold(ledger, f, secondAccount.id, expiry);
-      expect(h4.res.ok).toBe(true);
+      const blockedW2 = await acquireChatHold(ledger, f, secondAccount.id, expiry);
+      expect(blockedW2.res).toEqual({
+        ok: false,
+        code: "insufficient_balance",
+        message: "Wallet has unsettled debt",
+      });
+
       expect(
         await ledger.commitTerminal(makeCommit(f, h4.requestId, h4.attemptId, secondAccount.id)),
       ).toMatchObject({ ok: true, customer_atoms: "100" });

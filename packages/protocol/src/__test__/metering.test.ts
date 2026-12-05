@@ -722,26 +722,43 @@ test("symptom: hosted tool counts are extracted from OpenAI Responses output[] a
   ).toThrow("Provider code execution usage aliases disagree");
 });
 
-test("symptom: an OpenAI-compatible response applies undeclared DeepSeek cache fields", () => {
-  expect(
-    extractUsage(
-      {
-        usage: {
-          prompt_tokens: 100,
-          completion_tokens: 5,
-          prompt_cache_hit_tokens: 40,
-          prompt_cache_miss_tokens: 50,
-        },
-      },
-      "openai",
-    ),
-  ).toEqual({ input_tokens: "100", output_tokens: "5" });
-});
-
 const partitionFields = {
   hit_field: "prompt_cache_hit_tokens",
   miss_field: "prompt_cache_miss_tokens",
 };
+
+test.each([
+  { prompt: 100, hit: 40, miss: 50 },
+  { prompt: 100, hit: 40, miss: 60 },
+  { prompt: 19, hit: 19, miss: 0 },
+  { prompt: 10, hit: 3, miss: 8 },
+])(
+  "symptom: native OpenAI uses foreign hit=$hit and miss=$miss for a $prompt-token prompt",
+  ({ prompt, hit, miss }) => {
+    const body = {
+      usage: {
+        prompt_tokens: prompt,
+        completion_tokens: 5,
+        prompt_cache_hit_tokens: hit,
+        prompt_cache_miss_tokens: miss,
+      },
+    };
+    expect(extractUsage(body, "openai")).toEqual({
+      input_tokens: String(prompt),
+      output_tokens: "5",
+    });
+    const withPartition = () => extractUsage(body, "openai", undefined, partitionFields);
+    if (prompt === hit + miss) {
+      expect(withPartition()).toEqual({
+        input_tokens: String(miss),
+        cached_input_tokens: String(hit),
+        output_tokens: "5",
+      });
+    } else {
+      expect(withPartition).toThrow(expect.objectContaining({ code: "usage_alias_conflict" }));
+    }
+  },
+);
 
 test("property: DeepSeek cache partition evidence agrees across every ordering of split frames", () => {
   for (const [miss, valid] of [

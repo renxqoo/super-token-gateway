@@ -131,7 +131,7 @@ test("allocateOrClampCustomerHold enforces tightest limit across credit, key spe
   const wallet = makeWallet({
     available_atoms: 1000n,
     credit_limit_atoms: 500n,
-    debt_atoms: 100n,
+    debt_atoms: 0n,
   });
   const lot = makeLot({ available_atoms: 1000n });
   const key = makeKeySpend(1200n, 300n, 200n);
@@ -145,9 +145,20 @@ test("allocateOrClampCustomerHold enforces tightest limit across credit, key spe
     keySpendRow: key,
   });
   expect(cap.eligibleLotsAtoms).toBe(1000n);
-  expect(cap.creditHeadroom).toBe(400n);
+  expect(cap.creditHeadroom).toBe(500n);
   expect(cap.keyHeadroom).toBe(700n);
   expect(cap.maxCustomerAtoms).toBe(700n);
+
+  const indebtedCap = computeCustomerSpendCapacity({
+    wallet: makeWallet({ available_atoms: 1000n, credit_limit_atoms: 500n, debt_atoms: 100n }),
+    lots: [lot],
+    model: "MiniMax-M4",
+    operation: "messages",
+    enterprise: false,
+    keySpendRow: null,
+  });
+  expect(indebtedCap.creditHeadroom).toBe(0n);
+  expect(indebtedCap.walletCapacity).toBe(1000n);
 
   const entCap = computeCustomerSpendCapacity({
     wallet,
@@ -398,5 +409,135 @@ test("allocateOrClampSwitchCustomerHold handles switchingModel clamping and repo
     code: "insufficient_balance",
     message:
       "Insufficient balance for fallback route top-up: requested up to 1200 output tokens, current balance can afford at most 100 output tokens (minimum required: 512)",
+  });
+});
+
+test("symptom: credit limit bypasses model-restricted grants when target model has zero eligible balance", () => {
+  const wallet = makeWallet({ available_atoms: 997n, credit_limit_atoms: 1000n });
+  const otherModelGrant = makeLot({
+    kind: "GRANT",
+    models: ["deepseek-flash"],
+    available_atoms: 997n,
+  });
+
+  const cap = computeCustomerSpendCapacity({
+    wallet,
+    lots: [otherModelGrant],
+    model: "MiniMax-M4",
+    operation: "messages",
+    enterprise: false,
+  });
+  expect(cap.eligibleLotsAtoms).toBe(0n);
+  expect(cap.creditHeadroom).toBe(0n);
+  expect(cap.walletCapacity).toBe(0n);
+
+  const rejected = allocateOrClampCustomerHold({
+    wallet,
+    lots: [otherModelGrant],
+    model: "MiniMax-M4",
+    operation: "messages",
+    enterprise: false,
+    keySpendRow: null,
+    customerAtoms: 317n,
+    supplierAtoms: 200n,
+    clamp: undefined,
+  });
+  expect(rejected).toEqual({
+    ok: false,
+    code: "insufficient_balance",
+    message:
+      "Insufficient eligible balance for this model; credit limit requires positive eligible balance",
+  });
+
+  const positiveLot = makeLot({
+    kind: "GRANT",
+    models: ["MiniMax-M4"],
+    available_atoms: 38n,
+  });
+  const buffered = allocateOrClampCustomerHold({
+    wallet: makeWallet({ available_atoms: 1035n, credit_limit_atoms: 1000n }),
+    lots: [otherModelGrant, positiveLot],
+    model: "MiniMax-M4",
+    operation: "messages",
+    enterprise: false,
+    keySpendRow: null,
+    customerAtoms: 317n,
+    supplierAtoms: 200n,
+    clamp: undefined,
+  });
+  expect(buffered).toMatchObject({
+    ok: true,
+    fundedPart: 38n,
+    creditPart: 279n,
+    customerAtoms: 317n,
+  });
+
+  const exceedsBuffer = allocateOrClampCustomerHold({
+    wallet: makeWallet({ available_atoms: 1035n, credit_limit_atoms: 1000n }),
+    lots: [otherModelGrant, positiveLot],
+    model: "MiniMax-M4",
+    operation: "messages",
+    enterprise: false,
+    keySpendRow: null,
+    customerAtoms: 1200n,
+    supplierAtoms: 600n,
+    clamp: undefined,
+  });
+  expect(exceedsBuffer).toEqual({
+    ok: false,
+    code: "insufficient_balance",
+    message: "Insufficient wallet balance and credit limit",
+  });
+});
+
+test("symptom: same-model failover preserves prior funded eligibility while cross-model failover blocks pure credit on unfunded model", () => {
+  const wallet = makeWallet({
+    available_atoms: 0n,
+    reserved_atoms: 50n,
+    credit_limit_atoms: 500n,
+    credit_reserved_atoms: 100n,
+  });
+  const sameModelTopUp = allocateOrClampSwitchCustomerHold({
+    wallet,
+    lots: [],
+    model: "MiniMax-M4",
+    operation: "messages",
+    enterprise: false,
+    keySpendRow: null,
+    switchingModel: false,
+    heldAtoms: 150n,
+    creditAtoms: 100n,
+    keyReservedAtoms: 0n,
+    nextHeldAtoms: 250n,
+    nextSupplierAtoms: 200n,
+    clamp: undefined,
+  });
+  expect(sameModelTopUp).toMatchObject({
+    ok: true,
+    addFunded: 0n,
+    addCredit: 100n,
+    nextHeldAtoms: 250n,
+  });
+
+  const crossModelUnfunded = allocateOrClampSwitchCustomerHold({
+    wallet: makeWallet({ available_atoms: 997n, credit_limit_atoms: 1000n }),
+    lots: [makeLot({ kind: "GRANT", models: ["deepseek-flash"], available_atoms: 997n })],
+    model: "MiniMax-M4",
+    operation: "messages",
+    enterprise: false,
+    keySpendRow: null,
+    switchingModel: true,
+    heldAtoms: 100n,
+    creditAtoms: 0n,
+    keyReservedAtoms: 0n,
+    nextHeldAtoms: 300n,
+    nextSupplierAtoms: 200n,
+    clamp: undefined,
+  });
+  expect(crossModelUnfunded).toEqual({
+    ok: false,
+    code: "insufficient_balance",
+    message:
+      "Insufficient eligible balance for this model; credit limit requires positive eligible balance",
   });
 });

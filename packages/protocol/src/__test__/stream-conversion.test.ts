@@ -602,21 +602,6 @@ test("symptom: fragmented streamed tool function names overwrite earlier fragmen
   }
 });
 
-test("symptom: fragmented tool names can exceed the response conversion byte budget", () => {
-  const translator = new StreamTranslator("chat", "responses", "openai", "model", {
-    maxAggregate: 5,
-  });
-  const consume = (name: string) =>
-    translator.consume({
-      event: "message",
-      id: "",
-      wire: "",
-      data: JSON.stringify({ choices: [{ delta: { tool_calls: [{ function: { name } }] } }] }),
-    });
-  consume("雪");
-  expect(() => consume("山")).toThrow("Converted response aggregate exceeds limit");
-});
-
 test("symptom: text after a deferred function call announces a later Responses item first", () => {
   const translator = new StreamTranslator("chat", "responses", "openai", "model");
   const consume = (data: string) =>

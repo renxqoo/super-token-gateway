@@ -1,7 +1,100 @@
 import { expect, test } from "bun:test";
 import type { SQL } from "bun";
 import { getApiKeySpend, resetApiKeySpend, type SpendLimitWindow } from "@gateway/ledger";
+import { createOutputBudgetClamper } from "../../apps/gateway/src/inference/output-clamping.ts";
 import { withLedgerDb, seedFixture } from "./ledger-fixture.ts";
+
+test("symptom: removing a key cap lets fallback overflow its outstanding reservation", () =>
+  withLedgerDb(async (db) => {
+    const f = await seedFixture(db);
+    const max = 10n ** 38n - 1n;
+    const wallet = { billing_account_id: f.billingAccount.id, currency: "PTS" };
+    const keyFields = {
+      billing_account_id: f.billingAccount.id,
+      name: "fallback-removed-cap",
+      verifier: "v-fallback-removed-cap",
+      prefix: "stg_removed_cap",
+    };
+    const key = await f.catalog.upsertApiKey({ ...keyFields, spend_limit_atoms: String(max) });
+    await f.ledger.creditWallet({
+      ...wallet,
+      kind: "CASH",
+      external_ref: "fallback-key-cash",
+      amount_atoms: String(max),
+    });
+    await f.ledger.configureWalletCredit({
+      ...wallet,
+      expected_version: "0",
+      credit_limit_atoms: "10",
+    });
+    const first = crypto.randomUUID();
+    const request = crypto.randomUUID();
+    for (const [id, attempt, atoms] of [
+      [crypto.randomUUID(), crypto.randomUUID(), max - 80n],
+      [request, first, 60n],
+    ] as const) {
+      expect(
+        await f.ledger.acquireHold({
+          ...wallet,
+          request_id: id,
+          attempt_id: attempt,
+          api_key_id: key.id,
+          operation: "chat",
+          model: "gpt-4o",
+          idempotency_key: null,
+          fingerprint: "fallback-key-storage-bound",
+          customer_atoms: String(atoms),
+          supplier_account_id: f.accountA.id,
+          supplier_channel_id: f.channelA.id,
+          supplier_currency: "USD",
+          supplier_atoms: "31",
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+        }),
+      ).toMatchObject({ ok: true, credit_atoms: "0" });
+    }
+    const switchTo = (amount: string, clamp = false) =>
+      f.ledger.switchSupplierAttempt({
+        request_id: request,
+        failed_attempt_id: first,
+        failed_outcome: "FAILED",
+        next_attempt_id: crypto.randomUUID(),
+        next_account_id: f.accountB.id,
+        next_channel_id: f.channelB.id,
+        next_currency: "USD",
+        next_supplier_atoms: "73",
+        required_customer_atoms: amount,
+        ...(clamp
+          ? {
+              clamp_to_budget: createOutputBudgetClamper({
+                operation: "chat",
+                body: { max_tokens: Number(amount) },
+                requestedOutputBound: Number(amount),
+                minClampedOutputTokens: 1,
+                originalSupplierAtoms: 73n,
+                quoteForBound: (bound) => ({ customerAtoms: String(bound), supplierAtoms: "73" }),
+              })!,
+            }
+          : {}),
+      });
+    expect(await switchTo("81")).toMatchObject({ ok: false, code: "key_spend_limit_exceeded" });
+    await f.catalog.upsertApiKey({ ...keyFields, id: key.id, spend_limit_atoms: null });
+    expect(await getApiKeySpend(db, key.id)).toMatchObject({
+      spend_limit_atoms: null,
+      reserved_atoms: String(max - 20n),
+    });
+    const before = await f.ledger.getWallet(f.billingAccount.id, "PTS");
+    expect(await switchTo("81")).toMatchObject({ ok: false, code: "invalid_amount" });
+    expect(await f.ledger.getWallet(f.billingAccount.id, "PTS")).toEqual(before);
+    expect(await getApiKeySpend(db, key.id)).toMatchObject({ reserved_atoms: String(max - 20n) });
+    expect((await f.ledger.getSupplierBalance(f.accountB.id, "USD")).reserved_atoms).toBe("0");
+    expect(await switchTo("81", true)).toMatchObject({
+      ok: true,
+      held_atoms: "80",
+      effective_output_bound: 80,
+    });
+    expect(await getApiKeySpend(db, key.id)).toMatchObject({ reserved_atoms: String(max) });
+    expect(await f.ledger.auditConservation()).toMatchObject({ ok: true, open_holds: 2 });
+  }));
 
 test.each([49, 50, 51])(
   "property: supplier-switch top-up of %i atoms honors an API key cap activated after admission",

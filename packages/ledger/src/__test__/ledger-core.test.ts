@@ -411,7 +411,7 @@ test("priceSettlement synthesizes aggregate cache write totals, rejects partial 
   );
 });
 
-test("2-lane sharding partitions 16 cells evenly and walletAdmissionError accounts for deferred lease spend", () => {
+test("2-lane sharding partitions 16 cells evenly and walletAdmissionError rejects frozen wallets and unsettled debt", () => {
   expect(SETTLEMENT_LANES).toBe(2);
   expect(CELL_COUNT).toBe(16);
   expect(SUPPLIER_CELLS_PER_LANE).toBe(8);
@@ -443,11 +443,14 @@ test("2-lane sharding partitions 16 cells evenly and walletAdmissionError accoun
     freeze_reason: null,
     dirty: false,
   };
-  expect(walletAdmissionError(wallet, 0n)).toBeNull();
-  expect(walletAdmissionError(wallet, 150n)).toBeNull();
-  expect(walletAdmissionError(wallet, 151n)).toEqual({
+  expect(walletAdmissionError({ ...wallet, debt_atoms: 0n })).toBeNull();
+  expect(walletAdmissionError(wallet)).toEqual({
     code: "insufficient_balance",
-    message: "Wallet has a negative settled balance",
+    message: "Wallet has unsettled debt",
+  });
+  expect(walletAdmissionError({ ...wallet, debt_atoms: 501n })).toEqual({
+    code: "wallet_frozen",
+    message: "Wallet frozen: DEBT_EXCEEDS_CREDIT_LIMIT",
   });
 });
 

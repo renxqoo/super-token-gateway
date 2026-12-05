@@ -652,7 +652,7 @@ test("exhausted wallet and supplier leases (remaining_atoms = 0 and spent_atoms 
     }
   }));
 
-test("debt coverage guard subtracts deferred active wallet lease spend on leased and transactional holds", () =>
+test("property: deferred spend is reflected in the wallet view and debt blocks both admission paths", () =>
   withLedgerDb(async (db) => {
     const f = await seedFixture(db);
     const ledger = createLedgerEngine(db, {

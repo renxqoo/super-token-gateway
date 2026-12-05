@@ -393,8 +393,13 @@ export function registerPublicMetadataRoutes(publicApp: Hono, deps: PublicMetada
       const creditLimitAtoms = wallet?.credit_limit_atoms ?? "0";
       const creditReservedAtoms = wallet?.credit_reserved_atoms ?? "0";
       const debtAtoms = wallet?.debt_atoms ?? "0";
+      const frozen = Boolean(
+        wallet?.freeze_reason || wallet?.manual_frozen || wallet?.evidence_disputed,
+      );
       const availableCreditBig =
-        BigInt(creditLimitAtoms) - BigInt(creditReservedAtoms) - BigInt(debtAtoms);
+        !frozen && BigInt(availableAtoms) > 0n && BigInt(debtAtoms) === 0n
+          ? BigInt(creditLimitAtoms) - BigInt(creditReservedAtoms)
+          : 0n;
       const availableCreditAtoms = (availableCreditBig > 0n ? availableCreditBig : 0n).toString();
       return c.json({
         data: {
@@ -411,7 +416,7 @@ export function registerPublicMetadataRoutes(publicApp: Hono, deps: PublicMetada
           available_credit_decimal: formatAtomsToDecimal(availableCreditAtoms),
           debt_atoms: debtAtoms,
           debt_decimal: formatAtomsToDecimal(debtAtoms),
-          frozen: Boolean(wallet?.manual_frozen || wallet?.evidence_disputed),
+          frozen,
         },
       });
     } catch (err) {

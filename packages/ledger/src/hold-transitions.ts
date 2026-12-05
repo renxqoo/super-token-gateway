@@ -255,6 +255,13 @@ export function createHoldTransitions(
         input.required_customer_atoms !== undefined
           ? parseAtoms(input.required_customer_atoms)
           : null;
+      if (input.required_customer_atoms !== undefined && reqCust === null) {
+        return Promise.resolve({
+          ok: false,
+          code: "invalid_amount",
+          message: "Invalid customer atoms",
+        });
+      }
       const run = leases.trackHoldDetachment(input.request_id, () => {
         if (reqCust === null && input.next_model === undefined) {
           const queue = input.failed_outcome === "FAILED" ? fastSwitchQueue : unknownSwitchQueue;

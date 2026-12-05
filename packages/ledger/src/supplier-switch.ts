@@ -19,7 +19,6 @@ import {
   sortLots,
   expireLotsInMemory,
   walletAdmissionError,
-  loadDeferredWalletLeaseSpend,
   flushDirtyLots,
   flushDirtyWallets,
   insertJournalLines,
@@ -284,18 +283,15 @@ export function createSupplierSwitch({
             const scopedLots = fundingLots(allLots, memberId);
             const lots = memberId ? scopedLots : sortLots(scopedLots, wallet.policy);
             expireLotsInMemory(wallet, switchingModel ? allLots : lots, journals);
-            const deferredSpend =
-              wallet.debt_atoms > 0n
-                ? ((await loadDeferredWalletLeaseSpend(tx, [wallet.id])).get(wallet.id) ?? 0n)
-                : 0n;
-            const admissionError = walletAdmissionError(wallet, deferredSpend);
-            if (admissionError) throw new SupplierSwitchRejected({ ok: false, ...admissionError });
+            const admissionError = walletAdmissionError(wallet);
             const attachedLeaseId = hold.wallet_lease_id ? String(hold.wallet_lease_id) : null;
             const canReclaimLocalLease =
+              !admissionError &&
               !reclaimedWalletLease &&
               leases.hasIdleWalletLeaseByWalletId(wallet.id, attachedLeaseId);
             const switched = allocateOrClampSwitchCustomerHold({
               wallet,
+              admissionError,
               lots,
               model,
               operation,
@@ -331,14 +327,10 @@ export function createSupplierSwitch({
             wallet.available_atoms -= switched.addFunded;
             wallet.reserved_atoms += switched.addFunded;
             wallet.credit_reserved_atoms += switched.addCredit;
-            wallet.dirty = true;
+            wallet.dirty ||= switchingModel || switched.addFunded > 0n || switched.addCredit > 0n;
             heldAtoms = switched.nextHeldAtoms;
             creditAtoms += switched.addCredit;
-            if (
-              lockedKeySpend &&
-              (lockedKeySpend.spend_limit_atoms !== null || keyReservedAtoms > 0n) &&
-              switched.keyReservationDelta !== 0n
-            ) {
+            if (lockedKeySpend && switched.keyReservationDelta !== 0n) {
               lockedKeySpend.reserved_atoms += switched.keyReservationDelta;
               lockedKeySpend.dirty = true;
               keyReservedAtoms += switched.keyReservationDelta;

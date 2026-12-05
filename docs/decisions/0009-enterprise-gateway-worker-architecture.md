@@ -209,7 +209,7 @@ Redis 连接组件负责主节点发现、连接切换及健康探测。配额�
 
 1. **双轨自适应快慢路径（同一账本引擎内，无旧代码）**：
    - **冷钱包 / 授信 / 限模型 Lot / 幂等键请求**：走 2 ms 同钱包微批聚合器（`acquireQueues`，2 条 `SETTLEMENT_LANES` 分片队列），按全局升序 `FOR NO KEY UPDATE` 锁序批量完成 lot 预扣与 `billing_holds` 写入；达到热度条件后在同一事务内无缝签发 `wallet_leases` + `supplier_leases`。
-   - **热钱包租赁快路径（`fastHoldQueues`，按钱包分入 2 条队列）**：先在内存中从活跃租约划拨预扣额度。普通 API Key 批次以一条 SQL 按 Key 主键顺序取得 `FOR SHARE` 并校验归属与支出限额，再调用 `public.acquire_leased_holds`。有支出限额或归属校验不匹配的项使用普通预扣，剩余项各自重新验证后尝试租约预扣。不带 Key 的批次直接调用预扣函数。租约和钱包等待行锁结束后，以锁后的时间重新校验供应商、租约、钱包及欠款覆盖。预扣持久化后才派发，单个 Key 或钱包等待行锁时，另一条队列可继续处理请求。
+   - **热钱包租赁快路径（`fastHoldQueues`，按钱包分入 2 条队列）**：先在内存中从活跃租约划拨预扣额度。普通 API Key 批次以一条 SQL 按 Key 主键顺序取得 `FOR SHARE` 并校验归属与支出限额，再调用 `public.acquire_leased_holds`。有支出限额或归属校验不匹配的项使用普通预扣，剩余项各自重新验证后尝试租约预扣。不带 Key 的批次直接调用预扣函数。租约和钱包等待行锁结束后，以锁后的时间重新校验供应商、租约、钱包冻结状态及零欠款（`debt_atoms = 0`）。预扣持久化后才派发，单个 Key 或钱包等待行锁时，另一条队列可继续处理请求。
 2. **微批结算（`commitQueue`，`SETTLEMENT_LANES = 2` 条分片队列、每车道 `SUPPLIER_CELLS_PER_LANE = 8` 个供应商 Cell、单批上限 1024）**：
    - 严格遵循全局锁序：`1. billing_holds → 2. wallet_leases → 3. supplier_leases → 4. api_keys → 5. wallets → 6. wallet_lots → 7. upstream_accounts → 8. supplier_root_balances → 9. supplier_cells`，结算行使用 **`FOR NO KEY UPDATE`** 避免与并发 `INSERT INTO billing_holds` 外键 `FOR KEY SHARE` 产生锁冲突或死锁。
    - **供应商超额与资金覆盖**：实际成本超过该次供应商预扣时，正常入账，并在对应尝试记录超额及待复核状态。结算后分片可用资金不足时，在账户、根余额、分片的锁序下重算同币种覆盖，优先用根余额和其他分片的未占用资金补缺。只有同币种合计无法覆盖已有承诺时才把账户置为 `RECONCILE_REQUIRED` 并递增 `config_epoch`。异常记录、结算及账户状态在同一事务提交。正常结算保持原锁范围；发现资金缺口时回滚并按完整锁序重试。人工和回执补结算共用该规则。

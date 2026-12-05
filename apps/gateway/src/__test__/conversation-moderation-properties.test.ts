@@ -19,13 +19,22 @@ import {
 
 const encoder = new TextEncoder();
 
-test.each([false, true])(
-  "symptom: Messages moderation moves approved text into another content block (tool only=%s)",
-  async (toolOnly) => {
-    const input = toolOnly
-      ? [start, ...toolBlock(0), ...messageEnd]
-      : [start, ...textBlock(0, "first"), ...toolBlock(1), ...textBlock(2, "last"), ...messageEnd];
-    const result = await invokeInference(sourceFrames(input), {
+test.each([
+  "T",
+  ...[1, 2, 4].flatMap((texts) =>
+    Array.from(
+      { length: texts + 1 },
+      (_, index) => "X".repeat(index) + "T" + "X".repeat(texts - index),
+    ),
+  ),
+])(
+  "symptom: Messages moderation moves approved text across block positions in %s",
+  async (layout) => {
+    const textAt = (index: number) => `text ${index} 雪`;
+    const body = [...layout].flatMap((block, index) =>
+      block === "T" ? toolBlock(index) : textBlock(index, textAt(index)),
+    );
+    const result = await invokeInference(sourceFrames([start, ...body, ...messageEnd]), {
       ...options,
       ...policy,
       operation: "messages",
@@ -34,6 +43,11 @@ test.each([false, true])(
     expect(result.finalized).toEqual(["SETTLED"]);
     expect(result.settledUsages).toEqual([usage]);
     const frames = jsonFrames(result.wire);
+    const expected = [...layout].map((block, index) => ({
+      type: block === "T" ? "tool_use" : "text",
+      data: block === "T" ? "{}" : `TEXT ${index} 雪`,
+    }));
+    if (layout === "T") expected.push({ type: "text", data: "approved()" });
     expect(
       frames
         .filter(({ type }) => type.startsWith("content_block_"))
@@ -43,26 +57,11 @@ test.each([false, true])(
           frame.content_block?.type ?? frame.delta?.text ?? frame.delta?.partial_json ?? null,
         ]),
     ).toEqual(
-      toolOnly
-        ? [
-            ["content_block_start", 0, "tool_use"],
-            ["content_block_delta", 0, "{}"],
-            ["content_block_stop", 0, null],
-            ["content_block_start", 1, "text"],
-            ["content_block_delta", 1, "approved()"],
-            ["content_block_stop", 1, null],
-          ]
-        : [
-            ["content_block_start", 0, "text"],
-            ["content_block_delta", 0, "FIRST"],
-            ["content_block_stop", 0, null],
-            ["content_block_start", 1, "tool_use"],
-            ["content_block_delta", 1, "{}"],
-            ["content_block_stop", 1, null],
-            ["content_block_start", 2, "text"],
-            ["content_block_delta", 2, "LAST"],
-            ["content_block_stop", 2, null],
-          ],
+      expected.flatMap(({ type, data }, index) => [
+        ["content_block_start", index, type],
+        ["content_block_delta", index, data],
+        ["content_block_stop", index, null],
+      ]),
     );
     expect(frames.at(-2)?.delta.stop_reason).toBe("tool_use");
     expect(frames.at(-1)?.type).toBe("message_stop");

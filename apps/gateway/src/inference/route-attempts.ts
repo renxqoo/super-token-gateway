@@ -585,7 +585,10 @@ export async function routeInference(
             continue;
           }
           const rejection = mapHoldError(sw.code, sw.message);
-          if (!singleProviderAttempt && customerBudgetRejections.has(sw.code)) {
+          if (
+            !singleProviderAttempt &&
+            (sw.code === "wallet_frozen" || customerBudgetRejections.has(sw.code))
+          ) {
             lastError = rejection;
             continue;
           }

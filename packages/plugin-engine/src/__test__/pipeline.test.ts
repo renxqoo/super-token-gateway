@@ -176,60 +176,78 @@ test.each([
   },
 );
 
-test("symptom: a fragment released by HOLD at EOF skips downstream WASM chunk review", async () => {
-  const wasmBytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
-  const wasm: PluginRecord = {
-    id: "review-tail",
-    name: "review-tail",
-    version: "1",
-    kind: "WASM",
-    capability: "CONTENT",
-    provider_config: null,
-    digest: new Bun.CryptoHasher("sha256").update(wasmBytes).digest("hex"),
-    wasm_bytes: wasmBytes,
-    webhook_config: null,
-    signature: null,
-    signing_key_id: null,
-    manifest: { hooks: ["on_stream_chunk"] },
-    enabled: true,
-  };
-  const hold: PluginRecord = {
-    ...wasm,
-    id: "hold-first",
-    kind: "WEBHOOK",
-    wasm_bytes: null,
-    webhook_config: { url: "http://review.invalid", stream_mode: "HOLD_UNTIL_APPROVED" },
-    manifest: { hooks: ["on_stream_end"] },
-  };
-  const engine = new PluginPipelineEngine({
-    wasmExecutor: makeMockWasmExecutor((_hook, text) =>
-      text.includes("private fragment")
-        ? { action: "BLOCK", rule_code: "PRIVATE_FRAGMENT" }
-        : { action: "PASS" },
-    ),
-    webhookExecutor: new WebhookPluginExecutor({
-      fetchImpl: async () => Response.json({ action: "PASS" }),
-    }),
-  });
-  const session = engine.createStreamSession(
-    [
-      { plugin_id: hold.id, priority: 0 },
-      { plugin_id: wasm.id, priority: 1 },
-    ],
-    new Map([
-      [wasm.id, wasm],
-      [hold.id, hold],
-    ]),
-    { request_id: "review-tail", billing_account_id: "tenant", model: "model", operation: "chat" },
-    () => undefined,
-  );
-  expect(await session.push("private fragment")).toMatchObject({ emit: "", blocked: false });
-  expect(await session.finalize()).toMatchObject({
-    emit: "",
-    blocked: true,
-    rule_code: "PRIVATE_FRAGMENT",
-  });
-});
+test.each([
+  ["private fragment", ["private fragment"], true],
+  ["private fragment", ["pri", "vate ", "fragment"], true],
+  ["private fragment", ["备注 ", "private fragment"], true],
+  ["private fragment", ["pri", "mer ", "fragment"], false],
+] as const)(
+  "symptom: HOLD at EOF skips downstream WASM chunk review (%s, chunks %p)",
+  async (blockedText, chunks, blocked) => {
+    const reviewed: string[] = [];
+    const wasmBytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+    const wasm: PluginRecord = {
+      id: "review-tail",
+      name: "review-tail",
+      version: "1",
+      kind: "WASM",
+      capability: "CONTENT",
+      provider_config: null,
+      digest: new Bun.CryptoHasher("sha256").update(wasmBytes).digest("hex"),
+      wasm_bytes: wasmBytes,
+      webhook_config: null,
+      signature: null,
+      signing_key_id: null,
+      manifest: { hooks: ["on_stream_chunk"] },
+      enabled: true,
+    };
+    const hold: PluginRecord = {
+      ...wasm,
+      id: "hold-first",
+      kind: "WEBHOOK",
+      wasm_bytes: null,
+      webhook_config: { url: "http://review.invalid", stream_mode: "HOLD_UNTIL_APPROVED" },
+      manifest: { hooks: ["on_stream_end"] },
+    };
+    const engine = new PluginPipelineEngine({
+      wasmExecutor: makeMockWasmExecutor((_hook, text) => {
+        reviewed.push(text);
+        return text.includes(blockedText)
+          ? { action: "BLOCK", rule_code: "PRIVATE_FRAGMENT" }
+          : { action: "PASS" };
+      }),
+      webhookExecutor: new WebhookPluginExecutor({
+        fetchImpl: async () => Response.json({ action: "PASS" }),
+      }),
+    });
+    const session = engine.createStreamSession(
+      [
+        { plugin_id: hold.id, priority: 0 },
+        { plugin_id: wasm.id, priority: 1 },
+      ],
+      new Map([
+        [wasm.id, wasm],
+        [hold.id, hold],
+      ]),
+      {
+        request_id: "review-tail",
+        billing_account_id: "tenant",
+        model: "model",
+        operation: "chat",
+      },
+      () => undefined,
+    );
+    for (const fragment of chunks) {
+      expect(await session.push(fragment)).toMatchObject({ emit: "", blocked: false });
+    }
+    expect(reviewed).toEqual([]);
+    const finished = await session.finalize();
+    expect(reviewed).toEqual([chunks.join("")]);
+    if (blocked)
+      expect(finished).toMatchObject({ emit: "", blocked: true, rule_code: "PRIVATE_FRAGMENT" });
+    else expect(finished).toMatchObject({ emit: chunks.join(""), blocked: false });
+  },
+);
 
 test("symptom: a WASM end transform skips the next WASM chunk reviewer", async () => {
   const wasmBytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
@@ -283,62 +301,80 @@ test("symptom: a WASM end transform skips the next WASM chunk reviewer", async (
   });
 });
 
-test("symptom: a terminal drain can exceed the downstream Webhook byte limit", async () => {
-  const wasmBytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
-  const wasm: PluginRecord = {
-    id: "tail-buffer",
-    name: "tail-buffer",
-    version: "1",
-    kind: "WASM",
-    capability: "CONTENT",
-    provider_config: null,
-    digest: new Bun.CryptoHasher("sha256").update(wasmBytes).digest("hex"),
-    wasm_bytes: wasmBytes,
-    webhook_config: null,
-    signature: null,
-    signing_key_id: null,
-    manifest: { hooks: ["on_stream_chunk", "on_stream_end"], window_bytes: 128 },
-    enabled: true,
-  };
-  const hold: PluginRecord = {
-    ...wasm,
-    id: "bounded-hold",
-    kind: "WEBHOOK",
-    wasm_bytes: null,
-    webhook_config: { url: "http://review.invalid", max_buffer_bytes: 64 },
-    manifest: { hooks: ["on_stream_end"] },
-  };
-  let sent = 0;
-  const engine = new PluginPipelineEngine({
-    wasmExecutor: makeMockWasmExecutor(() => ({ action: "PASS" })),
-    webhookExecutor: new WebhookPluginExecutor({
-      fetchImpl: async () => {
-        sent++;
-        return Response.json({ action: "PASS" });
-      },
-    }),
-  });
-  const session = engine.createStreamSession(
-    [
-      { plugin_id: wasm.id, priority: 0 },
-      { plugin_id: hold.id, priority: 1 },
-    ],
-    new Map([
-      [wasm.id, wasm],
-      [hold.id, hold],
-    ]),
-    { request_id: "bounded-tail", billing_account_id: "p", model: "m", operation: "chat" },
-    () => undefined,
-  );
-  expect(await session.push("界".repeat(22))).toEqual({ emit: "", blocked: false });
-  expect(await session.finalize()).toMatchObject({
-    emit: "",
-    blocked: true,
-    rule_code: "webhook_buffer_limit",
-    outcome_kind: "host_capacity",
-  });
-  expect(sent).toBe(0);
-});
+test.each([
+  ["ASCII", 63],
+  ["ASCII", 64],
+  ["ASCII", 65],
+  ["mixed UTF-8", 63],
+  ["mixed UTF-8", 64],
+  ["mixed UTF-8", 65],
+] as const)(
+  "symptom: a terminal drain crosses a 64-byte Webhook limit (%s, %i bytes)",
+  async (encoding, bytes) => {
+    const wide = encoding === "mixed UTF-8" ? Math.floor(bytes / 3) : 0;
+    const text = "界".repeat(wide) + "a".repeat(bytes - 3 * wide);
+    const wasmBytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+    const wasm: PluginRecord = {
+      id: "tail-buffer",
+      name: "tail-buffer",
+      version: "1",
+      kind: "WASM",
+      capability: "CONTENT",
+      provider_config: null,
+      digest: new Bun.CryptoHasher("sha256").update(wasmBytes).digest("hex"),
+      wasm_bytes: wasmBytes,
+      webhook_config: null,
+      signature: null,
+      signing_key_id: null,
+      manifest: { hooks: ["on_stream_chunk", "on_stream_end"], window_bytes: 128 },
+      enabled: true,
+    };
+    const hold: PluginRecord = {
+      ...wasm,
+      id: "bounded-hold",
+      kind: "WEBHOOK",
+      wasm_bytes: null,
+      webhook_config: { url: "http://review.invalid", max_buffer_bytes: 64 },
+      manifest: { hooks: ["on_stream_end"] },
+    };
+    const reviewed: string[] = [];
+    const engine = new PluginPipelineEngine({
+      wasmExecutor: makeMockWasmExecutor(() => ({ action: "PASS" })),
+      webhookExecutor: new WebhookPluginExecutor({
+        fetchImpl: async (_, init) => {
+          reviewed.push(JSON.parse(String(init?.body)).text);
+          return Response.json({ action: "PASS" });
+        },
+      }),
+    });
+    const session = engine.createStreamSession(
+      [
+        { plugin_id: wasm.id, priority: 0 },
+        { plugin_id: hold.id, priority: 1 },
+      ],
+      new Map([
+        [wasm.id, wasm],
+        [hold.id, hold],
+      ]),
+      { request_id: "bounded-tail", billing_account_id: "p", model: "m", operation: "chat" },
+      () => undefined,
+    );
+    expect(await session.push(text)).toEqual({ emit: "", blocked: false });
+    const finished = await session.finalize();
+    if (bytes > 64) {
+      expect(finished).toMatchObject({
+        emit: "",
+        blocked: true,
+        rule_code: "webhook_buffer_limit",
+        outcome_kind: "host_capacity",
+      });
+      expect(reviewed).toEqual([]);
+    } else {
+      expect(finished).toMatchObject({ emit: text, blocked: false });
+      expect(reviewed).toEqual([text]);
+    }
+  },
+);
 
 test("symptom: a configured WASM cannot handle an explicitly empty stream fragment", async () => {
   const wasmBytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);

@@ -1,5 +1,5 @@
 import type { SQL } from "bun";
-import { canonical } from "@gateway/kernel";
+import { canonical, DomainError } from "@gateway/kernel";
 import type { WalletPolicy, WalletSnapshot } from "./types.ts";
 
 export const MAX_ATOMS = 10n ** 38n - 1n;
@@ -369,41 +369,15 @@ export function computeFreezeReason(w: WalletRow): string | null {
 
 export function walletAdmissionError(
   w: WalletRow,
-  deferredLeaseSpent = 0n,
 ): { code: "wallet_frozen" | "insufficient_balance"; message: string } | null {
   const freeze = w.freeze_reason ?? computeFreezeReason(w);
   if (freeze !== null) {
     return { code: "wallet_frozen", message: `Wallet frozen: ${freeze}` };
   }
-  if (w.available_atoms + w.reserved_atoms - deferredLeaseSpent < w.debt_atoms) {
-    return { code: "insufficient_balance", message: "Wallet has a negative settled balance" };
+  if (w.debt_atoms > 0n) {
+    return { code: "insufficient_balance", message: "Wallet has unsettled debt" };
   }
   return null;
-}
-
-export async function loadDeferredWalletLeaseSpend(
-  tx: SQL,
-  walletIds: readonly string[],
-): Promise<Map<string, bigint>> {
-  const spentByWallet = new Map<string, bigint>();
-  if (walletIds.length === 0) return spentByWallet;
-  const rows = await tx<{ wallet_id: string; spent: string }[]>`
-    SELECT wallet_id::text AS wallet_id, coalesce(sum(spent_atoms), 0)::text AS spent
-    FROM public.wallet_leases
-    WHERE wallet_id = ANY(${walletIds}::uuid[]) AND state = 'ACTIVE' AND spent_atoms > 0
-    GROUP BY wallet_id
-  `;
-  for (const row of rows) {
-    spentByWallet.set(row.wallet_id, BigInt(row.spent));
-  }
-  return spentByWallet;
-}
-
-export function canReserveWalletCredit(w: WalletRow, additional: bigint, existing = 0n): boolean {
-  return (
-    w.debt_atoms + w.credit_reserved_atoms + additional <= w.credit_limit_atoms &&
-    (additional === 0n || w.credit_reserved_atoms === existing)
-  );
 }
 
 export function sortLots(lots: LotRow[], policy: WalletPolicy): LotRow[] {
@@ -485,13 +459,38 @@ export function supplierKey(accountId: string, currency: string): string {
   return `${accountId}:${currency}`;
 }
 
-export async function leaseAdjustedWallet(tx: SQL, w: WalletRow): Promise<WalletSnapshot> {
+async function readDeferredWalletSpend(tx: SQL, walletId: string): Promise<bigint> {
   const [leaseSpend] = await tx<{ spent: string }[]>`
     SELECT coalesce(sum(spent_atoms), 0)::text AS spent
     FROM public.wallet_leases
-    WHERE wallet_id = ${w.id}::uuid AND state = 'ACTIVE'
+    WHERE wallet_id = ${walletId}::uuid AND state = 'ACTIVE'
   `;
-  const deferredSpent = BigInt(leaseSpend?.spent ?? "0");
+  return BigInt(leaseSpend?.spent ?? "0");
+}
+
+export async function addAvailableWalletFunds(
+  tx: SQL,
+  wallet: WalletRow,
+  amount: bigint,
+): Promise<void> {
+  if (amount === 0n) return;
+  const available = wallet.available_atoms + amount;
+  const total = available + wallet.reserved_atoms;
+  if (
+    available > MAX_ATOMS ||
+    (total > MAX_ATOMS && total - (await readDeferredWalletSpend(tx, wallet.id)) > MAX_ATOMS)
+  ) {
+    throw new DomainError(
+      "wallet_balance_limit_exceeded",
+      "Available balance and returnable reservations exceed the wallet amount limit",
+    );
+  }
+  wallet.available_atoms = available;
+  wallet.dirty = true;
+}
+
+export async function leaseAdjustedWallet(tx: SQL, w: WalletRow): Promise<WalletSnapshot> {
+  const deferredSpent = await readDeferredWalletSpend(tx, w.id);
   return {
     id: w.id,
     billing_account_id: w.billing_account_id,

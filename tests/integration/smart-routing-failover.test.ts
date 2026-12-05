@@ -509,7 +509,11 @@ test.each(["commits", "fails"] as const)(
   },
 );
 
-test("symptom: chat SSE bills and emits DONE when EOF leaves a partial trailing event", async () => {
+test.each([
+  'event: error\ndata: {"error":',
+  'data: {"choices":[{"delta":{"content":"未完',
+  'data: {"usage":{"completion_tokens":',
+])("symptom: completed Chat SSE bills with an incomplete trailer %j", async (trailer) => {
   const up = fakeUpstream("partial-trailer");
   const runtime = createGatewayRuntime({
     config: makeConfig({ streamEstimatedSettlement: false }),
@@ -527,7 +531,7 @@ test("symptom: chat SSE bills and emits DONE when EOF leaves a partial trailing 
       expect((await control.text()).trimEnd()).toEndWith("data: [DONE]");
       expect(await charges()).toMatchObject({ n: 1, u: 1 });
 
-      up.set({ streamFrames: complete + 'event: error\ndata: {"error":' });
+      up.set({ streamFrames: complete + trailer });
       const response = await chat(true);
       expect(response.status).toBe(200);
       const wire = await response.text();

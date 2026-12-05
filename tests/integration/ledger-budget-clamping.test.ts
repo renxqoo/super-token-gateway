@@ -178,7 +178,7 @@ test("low-balance restricted grant clamps output atomically, blocks concurrent s
     expect(conservation.ok).toBe(true);
   }));
 
-test("credit limit coexists with clamping and negative settled balance rejects without clamping", () =>
+test("credit limit coexists with clamping and unsettled debt rejects without clamping", () =>
   withLedgerDb(async (db) => {
     const f = await seedFixture(db);
     await f.ledger.creditWallet({
@@ -313,7 +313,7 @@ test("credit limit coexists with clamping and negative settled balance rejects w
     expect(blocked).toEqual({
       ok: false,
       code: "insufficient_balance",
-      message: "Wallet has a negative settled balance",
+      message: "Wallet has unsettled debt",
     });
     expect(clampCalledOnNegative).toBe(false);
 

@@ -39,7 +39,6 @@ export function createHoldAcquirer(
   async function runFastHoldBatch(
     items: FastHoldRequest[],
     retry = false,
-    checkDebtGrants = false,
   ): Promise<(AcquireHoldResult | Promise<AcquireHoldResult>)[]> {
     const retireLeases = (item: FastHoldRequest) => {
       if (item.walletLease.inFlightHolds > 0) item.walletLease.inFlightHolds--;
@@ -105,7 +104,6 @@ export function createHoldAcquirer(
           ${leases.nodeId},
           ${uniqueWalletLeaseIds}::uuid[],
           ${uniqueSupplierLeaseIds}::uuid[],
-          ${checkDebtGrants}::boolean,
           ${requestIds}::uuid[],
           ${billingAccountIds}::uuid[],
           ${walletIds}::uuid[],
@@ -181,21 +179,15 @@ export function createHoldAcquirer(
     const out: (AcquireHoldResult | Promise<AcquireHoldResult>)[] = Array.from({
       length: items.length,
     });
-    const rejectedIndices: number[] = [];
-    const rejectedItems: FastHoldRequest[] = [];
     for (let i = 0; i < items.length; i++) {
       const x = items[i]!;
       if (!admitted.has(x.input.request_id)) {
         if (requiresTransactional.has(x.input.request_id)) {
           restorePendingReservation(x);
-          out[i] = enqueueTransactional(x.input);
-        } else if (!checkDebtGrants) {
-          rejectedIndices.push(i);
-          rejectedItems.push(x);
         } else {
           retireLeases(x);
-          out[i] = enqueueTransactional(x.input);
         }
+        out[i] = enqueueTransactional(x.input);
         continue;
       }
       leases.trackHold({
@@ -228,14 +220,6 @@ export function createHoldAcquirer(
         credit_atoms: "0",
         supplier_cell: x.supplierLease.cell,
       };
-    }
-    if (rejectedItems.length > 0) {
-      const retried = await runFastHoldBatch(rejectedItems, retry, true).catch((err: unknown) =>
-        rejectedItems.map(() => Promise.reject<AcquireHoldResult>(err)),
-      );
-      for (let i = 0; i < rejectedIndices.length; i++) {
-        out[rejectedIndices[i]!] = retried[i]!;
-      }
     }
     return out;
   }

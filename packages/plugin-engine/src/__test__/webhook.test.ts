@@ -182,30 +182,54 @@ test.each([
   },
 );
 
-test("symptom: a successful Webhook callback from before the failure incorrectly closes the circuit", async () => {
-  const stale = Promise.withResolvers<Response>();
-  let calls = 0;
-  const executor = new WebhookPluginExecutor({
-    fetchImpl: async () => (++calls === 1 ? stale.promise : new Response(null, { status: 503 })),
-  });
-  const config = { url: "http://fixture.local", circuit_failure_threshold: 1 };
-  const input = {
-    hook: "on_response" as const,
-    request_id: "old",
-    billing_account_id: "p",
-    model: "m",
-    operation: "chat",
-    text: "fixture",
-  };
-  const old = executor.invoke("webhook", config, input);
-  const opening = await executor.invoke("webhook", config, { ...input, request_id: "open" });
-  expect(opening).toMatchObject({ action: "BLOCK", rule_code: "webhook_http_503" });
-  stale.resolve(Response.json({ action: "PASS" }));
-  expect(await old).toMatchObject({ action: "PASS" });
-  const after = await executor.invoke("webhook", config, { ...input, request_id: "after" });
-  expect(after).toMatchObject({ action: "BLOCK", rule_code: "webhook_circuit_open" });
-  expect(calls).toBe(2);
-});
+test.each([
+  { pending: 1, threshold: 1, reverse: false },
+  { pending: 3, threshold: 2, reverse: false },
+  { pending: 3, threshold: 2, reverse: true },
+  { pending: 5, threshold: 3, reverse: true },
+])(
+  "symptom: $pending older Webhook successes close a circuit opened by $threshold failures (reverse=$reverse)",
+  async ({ pending, threshold, reverse }) => {
+    const replies = Array.from({ length: pending }, () => Promise.withResolvers<Response>());
+    let calls = 0;
+    const executor = new WebhookPluginExecutor({
+      fetchImpl: async () => replies[calls++]?.promise ?? new Response(null, { status: 503 }),
+    });
+    const config = { url: "http://fixture.local", circuit_failure_threshold: threshold };
+    const invoke = (request_id: string) =>
+      executor.invoke("webhook", config, {
+        hook: "on_response",
+        request_id,
+        billing_account_id: "p",
+        model: "m",
+        operation: "chat",
+        text: "fixture",
+      });
+    const old = replies.map((_, index) => invoke(`old-${index}`));
+    const order = replies.map((_, index) => index);
+    if (reverse) order.reverse();
+    try {
+      for (let i = 0; i < threshold; i++) {
+        expect(await invoke(`failure-${i}`)).toMatchObject({
+          action: "BLOCK",
+          rule_code: "webhook_http_503",
+        });
+      }
+      for (const index of order) {
+        replies[index]!.resolve(Response.json({ action: "PASS" }));
+        expect(await old[index]).toMatchObject({ action: "PASS" });
+        expect(await invoke(`after-${index}`)).toMatchObject({
+          action: "BLOCK",
+          rule_code: "webhook_circuit_open",
+        });
+      }
+      expect(calls).toBe(pending + threshold);
+    } finally {
+      for (const reply of replies) reply.resolve(Response.json({ action: "PASS" }));
+      await Promise.allSettled(old);
+    }
+  },
+);
 
 test("G3.2 webhook FAIL_CLOSED blocks and trips circuit while FAIL_OPEN passes through on outage", async () => {
   let calls = 0;

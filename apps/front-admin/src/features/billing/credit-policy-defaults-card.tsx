@@ -387,7 +387,7 @@ export function DefaultCreditPoliciesCard() {
   return (
     <SectionCard
       title='按币种配置平台默认信用策略'
-      description='按币种分别配置默认信用额度与扣款顺序。修改后仅同步至同币种“跟随平台默认”的账户，不会覆盖“个人单独配置”的账户，也不向企业账户发放平台默认授信。'
+      description='按币种分别配置默认信用额度与扣款顺序。信用额度仅在目标模型有可用余额且钱包无欠款时作为预扣缓冲生效（禁止 0 余额纯授信），普通账户建议平台默认保持 0；修改仅同步至同币种“跟随平台默认”的账户，不覆盖个人配置，也不向企业账户发放授信。'
     >
       <QueryContent query={query}>
         {(data) => {

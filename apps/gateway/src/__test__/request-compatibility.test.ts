@@ -479,25 +479,40 @@ test("symptom: target model receives unsupported reasoning effort from another p
   expect(JSON.parse(supported.dispatchedBodies[0]!).output_config).toEqual({ effort: "low" });
 });
 
-test("symptom: a primary route rejecting a parameter blocks a compatible backup", async () => {
-  const options = {
-    requestPolicy: { blocked_parameters: ["seed"] },
-    backupRequestPolicy: {},
-  };
-  const preferred = await invokeInference(jsonBody, options);
-  expect(preferred.status).toBe(200);
-  expect(preferred.dispatchedBodies).toHaveLength(1);
-  expect(JSON.parse(preferred.dispatchedBodies[0]!).model).toBe("test-chat");
+test.each([
+  ["seed", 7],
+  ["temperature", 0.25],
+  ["top_p", 0.75],
+] as const)(
+  "symptom: a primary route rejecting %s blocks a compatible backup",
+  async (parameter, value) => {
+    const restricted = { blocked_parameters: [parameter] };
+    const options = { requestPolicy: restricted, backupRequestPolicy: {} };
 
-  const fallback = await invokeInference(jsonBody, { ...options, fields: { seed: 7 } });
-  expect(fallback.status).toBe(200);
-  expect(fallback.holds).toBe(1);
-  expect(fallback.dispatchedBodies).toHaveLength(1);
-  expect(JSON.parse(fallback.dispatchedBodies[0]!)).toMatchObject({
-    model: "backup-model",
-    seed: 7,
-  });
-});
+    const preferred = await invokeInference(jsonBody, options);
+    expect(preferred.status).toBe(200);
+    expect(preferred.holds).toBe(1);
+    expect(preferred.dispatchedBodies.map((body) => JSON.parse(body).model)).toEqual(["test-chat"]);
+
+    const fields = { [parameter]: value };
+    const fallback = await invokeInference(jsonBody, { ...options, fields });
+    expect(fallback.status).toBe(200);
+    expect(fallback.holds).toBe(1);
+    expect(fallback.dispatchedBodies.map((body) => JSON.parse(body))).toEqual([
+      expect.objectContaining({ model: "backup-model", ...fields }),
+    ]);
+
+    const rejected = await invokeInference(jsonBody, {
+      ...options,
+      backupRequestPolicy: restricted,
+      fields,
+    });
+    expect(rejected.status).toBe(422);
+    expect(rejected.wire).toContain(parameter);
+    expect(rejected.holds).toBe(0);
+    expect(rejected.dispatchedBodies).toEqual([]);
+  },
+);
 
 test("target model policy checks parameters added by the provider adapter", async () => {
   const res = await invokeInference(messagesOkBody, {

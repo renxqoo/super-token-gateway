@@ -220,30 +220,40 @@ test("symptom: cutoff overflow defers a sentence-ending suffix to the wrong hook
   expect(await session.finalize()).toMatchObject({ blocked: true, rule_code: "CUTOFF_SENTENCE" });
 });
 
-test("symptom: a cutoff overflow sends the partial next window before its text arrives", async () => {
-  const webhook = streamWebhook("review", { hooks: ["on_stream_chunk"] }, "STREAM_AND_CUTOFF");
-  const engine = new PluginPipelineEngine({
-    webhookExecutor: new WebhookPluginExecutor({
-      fetchImpl: async (_url, init) => {
-        const { text } = JSON.parse(String(init?.body));
-        return Response.json(
-          text.includes("secret")
-            ? { action: "BLOCK", rule_code: "CUTOFF_SECRET" }
-            : { action: "PASS" },
-        );
-      },
-    }),
-  });
-  const session = engine.createStreamSession(
-    [{ plugin_id: webhook.id, priority: 0 }],
-    new Map([[webhook.id, webhook]]),
-    { request_id: "cutoff-next-window", billing_account_id: "p", model: "m", operation: "chat" },
-    () => undefined,
-  );
-  await session.push("a".repeat(64) + "se");
-  await session.push("cret.");
-  expect(await session.finalize()).toMatchObject({ blocked: true, rule_code: "CUTOFF_SECRET" });
-});
+test.each([1, 2, 3, 4, 5])(
+  "symptom: cutoff reviews a partial next window before the last %i bytes arrive",
+  async (tail) => {
+    const complete = "secret";
+    const split = complete.length - tail;
+    const prefix = "a".repeat(64);
+    const reviewed: string[] = [];
+    const webhook = streamWebhook("review", { hooks: ["on_stream_chunk"] }, "STREAM_AND_CUTOFF");
+    const engine = new PluginPipelineEngine({
+      webhookExecutor: new WebhookPluginExecutor({
+        fetchImpl: async (_url, init) => {
+          const { text } = JSON.parse(String(init?.body));
+          reviewed.push(text);
+          return Response.json(
+            text.includes("secret")
+              ? { action: "BLOCK", rule_code: "CUTOFF_SECRET" }
+              : { action: "PASS" },
+          );
+        },
+      }),
+    });
+    const session = engine.createStreamSession(
+      [{ plugin_id: webhook.id, priority: 0 }],
+      new Map([[webhook.id, webhook]]),
+      { request_id: "cutoff-next-window", billing_account_id: "p", model: "m", operation: "chat" },
+      () => undefined,
+    );
+    await session.push(prefix + complete.slice(0, split));
+    expect(reviewed).toEqual([prefix]);
+    await session.push(complete.slice(split) + ".");
+    expect(await session.finalize()).toMatchObject({ blocked: true, rule_code: "CUTOFF_SECRET" });
+    expect(reviewed).toEqual([prefix, complete + "."]);
+  },
+);
 
 test("symptom: a cutoff transformation exceeds the next Webhook byte limit", async () => {
   const reviewed: string[] = [];

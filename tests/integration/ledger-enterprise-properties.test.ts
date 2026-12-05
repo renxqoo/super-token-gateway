@@ -104,6 +104,61 @@ const balance = (assignable: number, available: number, reserved: number, spent:
   member_spent_atoms: String(spent),
 });
 
+test.each(["active", "member revoked", "allocation revoked"] as const)(
+  "symptom: zero-priced cross-model fallback skips enterprise authorization (%s)",
+  (state) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      const e = await enterprise(f, f.ledger);
+      await e.credit(50);
+      const allocation = await e.grant(e.a.memberId, 30);
+      const key = await e.key(e.a.memberId);
+      const original = await e.hold(key.id, 20);
+      expect(original.result).toMatchObject({ ok: true, held_atoms: "20" });
+      if (state === "member revoked") {
+        await f.ledger.applyEnterpriseMember({
+          billing_account_id: e.id,
+          member_id: e.a.memberId,
+          user_id: e.a.userId,
+          active: false,
+          source_revision: 2,
+        });
+      } else if (state === "allocation revoked") {
+        await e.revoke(allocation);
+      }
+
+      const fallback = {
+        request_id: original.requestId,
+        failed_attempt_id: original.attemptId,
+        failed_outcome: "FAILED" as const,
+        next_account_id: f.accountB.id,
+        next_channel_id: f.channelB.id,
+        next_currency: "USD",
+        next_supplier_atoms: "73",
+      };
+      const switched = await f.ledger.switchSupplierAttempt({
+        ...fallback,
+        next_attempt_id: crypto.randomUUID(),
+        next_model: "other-model",
+        required_customer_atoms: "0",
+      });
+      if (state === "active") {
+        expect(switched).toMatchObject({ ok: true, held_atoms: "0" });
+      } else {
+        expect(switched).toMatchObject({ ok: false, code: "member_allocation_insufficient" });
+        expect((await f.ledger.getSupplierBalance(f.accountB.id, "USD")).reserved_atoms).toBe("0");
+        expect(
+          await f.ledger.switchSupplierAttempt({
+            ...fallback,
+            next_attempt_id: crypto.randomUUID(),
+          }),
+        ).toMatchObject({ ok: true, held_atoms: "20" });
+      }
+      expect(await f.ledger.releaseHold(original.requestId)).toBe(true);
+      expect(await f.ledger.auditConservation()).toMatchObject({ ok: true, open_holds: 0 });
+    }),
+);
+
 test.each([9, 10, 11, 17])(
   "symptom: verified UNKNOWN enterprise usage of %i can strand an authorized ten-atom hold",
   (actual) =>

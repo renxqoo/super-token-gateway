@@ -253,6 +253,7 @@ export function createInternalApi(deps: InternalApiDeps) {
         "fx_rate_version_conflict",
         "reconcile_required_conflict",
         "insufficient_balance",
+        "wallet_balance_limit_exceeded",
         "credit_limit_exceeded",
         "credit_policy_version_conflict",
         "supplier_insufficient_balance",

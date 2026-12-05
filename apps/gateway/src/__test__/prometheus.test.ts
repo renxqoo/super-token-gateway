@@ -19,6 +19,34 @@ test("symptom: escapeLabel leaves CR and Unicode line separators unescaped in Pr
   }
 });
 
+test("property: labels preserve escaped text and keep each rendered sample on one line", () => {
+  const parts = [
+    ["plain", "plain"],
+    ["温度😀", "温度😀"],
+    ['"', String.raw`\"`],
+    ["\\", "\\\\"],
+    ["\r", " "],
+    ["\n", " "],
+    ["\r\n", " "],
+    ["\u2028", " "],
+    ["\u2029", " "],
+  ] as const;
+  const histogram = new Histogram([10]);
+  histogram.observe(5);
+  for (const [left, escapedLeft] of parts) {
+    for (const [right, escapedRight] of parts) {
+      const source = left + right;
+      const expected = left === "\r" && right === "\n" ? " " : escapedLeft + escapedRight;
+      const escaped = escapeLabel(source);
+      expect(escaped, JSON.stringify(source)).toBe(expected);
+      const sample = histogram.render("gw_test", "help", `channel="${escaped}"`);
+      expect(sample.filter((line) => line.startsWith("gw_test_count"))).toEqual([
+        `gw_test_count{channel="${expected}"} 1`,
+      ]);
+    }
+  }
+});
+
 test("Histogram clamps non-finite or negative observations and preserves monotonic cumulative buckets", () => {
   const hist = new Histogram([10, 50, 100]);
   hist.observe(-5);

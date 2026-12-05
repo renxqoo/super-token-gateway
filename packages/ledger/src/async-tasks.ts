@@ -438,16 +438,21 @@ export function createAsyncTasksRepository(db: SQL) {
             refundEligibility = "DENIED_ABUSE_LIMIT";
           } else {
             try {
-              const refund = await refundChargeInTransaction(tx, {
-                charge_id: task.chargeId,
-                external_ref: `auto-refund:async-task:${task.id}`,
-                reason: input.reason,
-              });
+              const chargeId = task.chargeId;
+              const refund = await tx.savepoint((refundTx) =>
+                refundChargeInTransaction(refundTx, {
+                  charge_id: chargeId,
+                  external_ref: `auto-refund:async-task:${task.id}`,
+                  reason: input.reason,
+                }),
+              );
               refundId = refund?.operation_id ?? null;
               refundEligibility = refundId ? "AUTO_REFUNDED" : "NOT_APPLICABLE";
             } catch (error) {
               if (!(
-                error instanceof DomainError && error.code === "refund_external_ref_conflict"
+                error instanceof DomainError &&
+                (error.code === "refund_external_ref_conflict" ||
+                  error.code === "wallet_balance_limit_exceeded")
               )) {
                 throw error;
               }

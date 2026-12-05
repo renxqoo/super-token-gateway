@@ -12,6 +12,7 @@ import {
   toWalletRow,
   computeFreezeReason,
   leaseAdjustedWallet,
+  addAvailableWalletFunds,
   flushDirtyWallets,
   insertJournalLines,
   sortLots,
@@ -158,6 +159,7 @@ export function createWalletAdministration({
           };
         };
         if (delta > 0n) {
+          await addAvailableWalletFunds(tx, wallet, delta);
           const lotId = crypto.randomUUID();
           await tx`
             INSERT INTO public.wallet_lots (
@@ -169,9 +171,7 @@ export function createWalletAdministration({
               ${delta.toString()}::numeric, ${delta.toString()}::numeric
             )
           `;
-          wallet.available_atoms += delta;
           wallet.freeze_reason = computeFreezeReason(wallet);
-          wallet.dirty = true;
           await flushDirtyWallets(tx, [wallet]);
           await insertJournalLines(tx, [
             {

@@ -34,7 +34,7 @@
 ## `apps/gateway/src/__test__/conversation-moderation-properties.test.ts`
 
 - [Messages moderation moves approved text into another content block (tool only=%s)](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/conversation-moderation-properties.test.ts#L23) · `7f2c17b`
-  有限对照：只有工具和混合文本/工具两条 Messages 轨迹；审核后按原 block index 和结构发出内容，结束原因和账本用量保留。未生成 block 的任意排列。 [现行见证](../../apps/gateway/src/__test__/conversation-moderation-properties.test.ts)
+  穷举唯一工具在 1、2、4 段文本间的全部插入位置，附仅工具对照。批准后的块索引、类型、文本和结束原因保持对应，账本用量保持原样。 [现行见证](../../apps/gateway/src/__test__/conversation-moderation-properties.test.ts)
 - [Chat moderation gives approved chunks a different response identity (converted=%s)](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/conversation-moderation-properties.test.ts#L73) · `7f2c17b`
   有限对照：Chat 原生与 Messages 转 Chat 两条，审核后文本 id 与首帧相同，原生 created 保留，finish 在文本之后。 [现行见证](../../apps/gateway/src/__test__/conversation-moderation-properties.test.ts)
 - [Gemini moderation reorders tools and rounds an exact numeric argument](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/conversation-moderation-properties.test.ts#L102) · `7f2c17b`
@@ -110,7 +110,7 @@
 ## `apps/gateway/src/__test__/multipart.test.ts`
 
 - [multipart forwarding drops extensionless file Content-Type and rewrites audio/wav to audio/x-wav](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/multipart.test.ts#L104) · `0ae96be`
-  有限枚举：真实 HTTP 转发三种文件名及 MIME 组合（含有无扩展和参数），逐字节比较名称、MIME、文件正文。字节样本固定。 [现行见证](../../apps/gateway/src/__test__/multipart.test.ts)
+  文件名、原生和带参数 MIME、3 种确定性二进制载荷交叉组合共 18 组。原始 HTTP 上游逐项回读文件名、MIME、全部字节和模型改写。 [现行见证](../../apps/gateway/src/__test__/multipart.test.ts)
 
 ## `apps/gateway/src/__test__/pricing-and-async.test.ts`
 
@@ -122,7 +122,7 @@
 ## `apps/gateway/src/__test__/prometheus.test.ts`
 
 - [escapeLabel leaves CR and Unicode line separators unescaped in Prometheus exposition](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/prometheus.test.ts#L4) · `0ae96be`
-  构造依据：全局转义反斜杠与双引号，再全局将 CRLF 或单个 CR/LF/U+2028/U+2029 化为空格，所有剩余字符不变。现有组合断言另检查渲染后的每一行。 [转义规则](../../apps/gateway/src/prometheus.ts) · [现行见证](../../apps/gateway/src/__test__/prometheus.test.ts)
+  9 类文字或转义片段的 81 个有序组合，包含分属两段的 CRLF、引号、反斜杠和 Unicode 分隔符；对照预期且检查实际指标输出。 [现行见证](../../apps/gateway/src/__test__/prometheus.test.ts)
 
 ## `apps/gateway/src/__test__/provider-stream-billing.test.ts`
 
@@ -146,15 +146,15 @@
 ## `apps/gateway/src/__test__/proxy-admission.test.ts`
 
 - [F1 slow JSON upload times out with 408 and frees admission slot instead of hanging indefinitely](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/proxy-admission.test.ts#L80) · `077fdd0`
-  边界对照：固定长度与第 127 行 chunked 的真实 HTTP 请求在 body 未完成即超过截止时，各自收到 408 且 lifecycle 归零。超时前完成的正常路径和不同预算另需对照。 [现行见证](../../apps/gateway/src/__test__/proxy-admission.test.ts)
+  固定长度和 chunked 两种真实 HTTP 封装分别在 60 与 120 ms 截止后返回 408，槽位归零；同一入口的完整请求成功进入模型匹配。 [现行见证](../../apps/gateway/src/__test__/proxy-admission.test.ts)
 - [F1 slow chunked JSON upload times out with 408 and frees admission slot](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/proxy-admission.test.ts#L127) · `077fdd0`
-  边界对照：chunked 已送前缀但无结束块时，body 超时应返回 request_timeout 并释放槽。与第 80 行共同覆盖两种传输分帧。 [现行见证](../../apps/gateway/src/__test__/proxy-admission.test.ts)
+  请求只送前缀且不发送结束块，在两种读体截止下均返回 408 并释放槽位。固定长度路径与正常完整请求为对照。 [现行见证](../../apps/gateway/src/__test__/proxy-admission.test.ts)
 - [F1 single tenant slow uploads are capped at billingAccount concurrency before body read and cannot starve other tenants](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/proxy-admission.test.ts#L174) · `077fdd0`
-  单一并发边界：同一账单账户两个上传占满其两个槽后，第三个收到 429，另一账户仍可通过并到达路由。可参数化每租户配额与占用后回收。 [现行见证](../../apps/gateway/src/__test__/proxy-admission.test.ts)
+  并发额度 1、2、4 都以实际活跃请求占满后测试。超额同租户请求在读体前收到 429，另一租户进入模型匹配。 [现行见证](../../apps/gateway/src/__test__/proxy-admission.test.ts)
 - [F8 distinct runtime instances isolate auth caches instead of sharing module globals](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/proxy-admission.test.ts#L240) · `077fdd0`
-  有限对照：同一原始 key 在两个运行时分别属于不同账单账户；有缓存/无运行时状态都须返回当前快照归属。实例访问顺序固定。 [现行见证](../../apps/gateway/src/__test__/proxy-admission.test.ts)
+  三个运行时用同一 Key 对应不同账单账户，穷举六种暖机顺序并交替重复命中，另外同步核对无缓存路径的账户归属。 [现行见证](../../apps/gateway/src/__test__/proxy-admission.test.ts)
 - [native HTTP mid-body drain leaves stalled keep-alive upload open without connection close](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/proxy-admission.test.ts#L295) · `077fdd0`
-  单一受控路径：真实 socket 在 body 中途开始 drain 后收到 503/connection: close，连接关闭、lifecycle 与内存预算回到零。可交叉内容长度、分块和进行中请求数。 [现行见证](../../apps/gateway/src/__test__/proxy-admission.test.ts)
+  真实固定长度和 chunked keep-alive socket 已进入读体时开始 drain。双方均回读 503 与关闭头，客户端连接关闭，准入和缓冲已归零。 [现行见证](../../apps/gateway/src/__test__/proxy-admission.test.ts)
 
 ## `apps/gateway/src/__test__/proxy-grace-and-stream-settlement.test.ts`
 
@@ -256,7 +256,7 @@
 - [target model receives unsupported reasoning effort from another protocol](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/request-compatibility.test.ts#L399) · `30ec897`
   有限对照：仅允许 low 的 Messages 目标分别接收支持/不支持的跨协议 effort；前者保真派发，后者 422、零 hold。 [现行见证](../../apps/gateway/src/__test__/request-compatibility.test.ts)
 - [a primary route rejecting a parameter blocks a compatible backup](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/request-compatibility.test.ts#L425) · `30ec897`
-  有限对照：请求不带/带被主路禁用的 seed；两种情况下只派发兼容路由，备用请求只取得一次 hold。主备顺序和路由数量固定。 [现行见证](../../apps/gateway/src/__test__/request-compatibility.test.ts)
+  seed、temperature、top_p 三类参数分别覆盖主路可用、仅备路可用和全被拒。断言实际出站模型与字段，核对前两态仅一笔预扣，最后一态无预扣无派发。 [现行见证](../../apps/gateway/src/__test__/request-compatibility.test.ts)
 - [a billed service tier is dropped in compat mode while the request still succeeds](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/request-compatibility.test.ts#L495) · `30ec897`
   有限对照：已计价 priority tier 在兼容转换中必须保留，可保留则送达，不可保留则 422、零预扣派发。 [现行见证](../../apps/gateway/src/__test__/request-compatibility.test.ts)
 - [conflicting Gemini tier aliases bypass preservation of the priced tier](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/request-compatibility.test.ts#L513) · `30ec897`
@@ -451,7 +451,7 @@
 - [cutoff overflow defers a sentence-ending suffix to the wrong hook](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/plugin-engine/src/__test__/pipeline-webhook-stream.test.ts#L195) · `97f7ace`
   一个完整窗口之后的带句末标点尾段必须在 chunk 钩子被审查。 仅 chunk 钩子能拦截该尾段，观察 finalize 的规则；只有一个窗口尺寸及一个句末符号样本。 [现行见证](../../packages/plugin-engine/src/__test__/pipeline-webhook-stream.test.ts)
 - [a cutoff overflow sends the partial next window before its text arrives](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/plugin-engine/src/__test__/pipeline-webhook-stream.test.ts#L223) · `97f7ace`
-  已满窗口之后留存的未完成尾段与后续推入组成下一次审查文本。 跨两次推入的尾词只有合并才命中，观察最终拦截；仅固定切分。 [现行见证](../../packages/plugin-engine/src/__test__/pipeline-webhook-stream.test.ts)
+  穷举 6 字节词的全部 5 个内部切分。第一推只审核已满的 64 字节前缀，下一推将剩余词完整合并，最终由 Webhook 拦截。 [现行见证](../../packages/plugin-engine/src/__test__/pipeline-webhook-stream.test.ts)
 - [a cutoff transformation exceeds the next Webhook byte limit](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/plugin-engine/src/__test__/pipeline-webhook-stream.test.ts#L248) · `97f7ace`
   两种 Webhook 模式 × 64/96 字节限制 × 四种正文分片 × 有无句号，比较 benign 扩写全文、最终交付、UTF-8 有界送审片段。 检查正向转换的完整性；异步截止、重叠命中、不同 plugin 优先级裁决仍由原有各自测试证明。 [现行见证](../../packages/plugin-engine/src/__test__/webhook-window-families.test.ts)
 - [HOLD review with an overlap releases a blocked word split by $where](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/plugin-engine/src/__test__/pipeline-webhook-stream.test.ts#L316) · `f7d6170`
@@ -472,11 +472,11 @@
 - [a lower-priority cutoff decides how a blocked stream is charged (%s)](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/plugin-engine/src/__test__/pipeline.test.ts#L103) · `c39fd7f`
   两个 cutoff 都会阻断时，较低优先级回调不能抢先决定扣费，包含中间 WASM 扩写的情形。 受控挂起首个裁决，三种窗口/扩写条件核对规则、费用和已启动回调。 [现行见证](../../packages/plugin-engine/src/__test__/pipeline.test.ts)
 - [a fragment released by HOLD at EOF skips downstream WASM chunk review](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/plugin-engine/src/__test__/pipeline.test.ts#L179) · `c39fd7f`
-  上游 HOLD 在 EOF 释放一段文字，仍须经过后级 WASM 的 chunk 审查。 WASM 仅在 chunk 钩子拒绝该尾段，核对最终不发正文及阻断规则；固定输入。 三种 WASM/HOLD 组合在 EOF 发生正常改写后，后续阶段和消费者得到正确正文。 [现行见证](../../packages/plugin-engine/src/__test__/pipeline.test.ts)
+  单片段、分片和 Unicode 前缀都在 EOF 一次交给下游 WASM，实际核对其输入。词命中与未命中的对照分别拦截和完整放行。 [现行见证](../../packages/plugin-engine/src/__test__/pipeline.test.ts)
 - [a WASM end transform skips the next WASM chunk reviewer](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/plugin-engine/src/__test__/pipeline.test.ts#L234) · `c39fd7f`
   WASM end 追加的正文也属于下一 WASM 的 chunk 输入。 后级仅在 chunk 审查追加的页脚时拒绝；核对已批准前缀和最终阻断。仅单组页脚。 三种 WASM/HOLD 组合在 EOF 发生正常改写后，后续阶段和消费者得到正确正文。 [现行见证](../../packages/plugin-engine/src/__test__/pipeline.test.ts)
 - [a terminal drain can exceed the downstream Webhook byte limit](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/plugin-engine/src/__test__/pipeline.test.ts#L286) · `c39fd7f`
-  EOF 流入只支持 end 的下游 Webhook 时，超限正文在发送前返回 host_capacity。 22 个三字节字符越过 64 字节预算，观察阻断、错误种类和零次发送；单一超界样本。 三种 WASM/HOLD 组合在 EOF 发生正常改写后，后续阶段和消费者得到正确正文。 [现行见证](../../packages/plugin-engine/src/__test__/pipeline.test.ts)
+  ASCII 和混合 UTF-8 文本分别取 63、64、65 字节。上限和以下允许提交原文，上限加一时返回 host_capacity 且无 Webhook 发送。 [现行见证](../../packages/plugin-engine/src/__test__/pipeline.test.ts)
 - [a configured WASM cannot handle an explicitly empty stream fragment](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/plugin-engine/src/__test__/pipeline.test.ts#L343) · `c39fd7f`
   显式 push 空字符串仍触发已声明 chunk 钩子的 WASM。 替身只为空字符串生成可区分的变换，核对可观察的 emit；空串本身是本性质的唯一正文。 [现行见证](../../packages/plugin-engine/src/__test__/pipeline.test.ts)
 
@@ -511,7 +511,7 @@
 - [HOLD text escapes approval with only $hook declared](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/plugin-engine/src/__test__/webhook.test.ts#L139) · `c39fd7f`
   单独声明 chunk 或 end 的 HOLD Webhook 在审批完成前不得发出文本，拒绝后正文仍为空。 两个声明与相异的触发窗口，以回调实收正文和最终 rule_code 为判据；没有覆盖全部钩子和窗口组合。 [现行见证](../../packages/plugin-engine/src/__test__/webhook.test.ts)
 - [a successful Webhook callback from before the failure incorrectly closes the circuit](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/plugin-engine/src/__test__/webhook.test.ts#L185) · `077fdd0`
-  断路器开启后，开启前发出的成功回复不能关闭当前一代断路器。 控制旧回调、失败开路、旧回调成功、随后再调用的次序；观察第三次不触发网络且返回开路。单一并发交错。 [现行见证](../../packages/plugin-engine/src/__test__/webhook.test.ts)
+  不同阈值和多个旧回调按顺序或倒序完成。每个迟到成功后重新调用均观察到同一开路结果，HTTP 调用数只含允许通过的原正常回调与开路失败。 [现行见证](../../packages/plugin-engine/src/__test__/webhook.test.ts)
 - [compressed webhook response with small Content-Length buffers past max_response_bytes instead of cancelling stream](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/plugin-engine/src/__test__/webhook.test.ts#L652) · `077fdd0`
   Webhook 读取响应受实际解码字节数约束；超过上限即取消读取，合法小响应通过。 替身产生已解码正文并报告较小 Content-Length，观察取消和特定故障码。未穿过真实内容编码层。 [现行见证](../../packages/plugin-engine/src/__test__/webhook.test.ts)
 
@@ -534,7 +534,7 @@
 - [hosted tool counts are extracted from OpenAI Responses output\[\] and Anthropic server_tool_use with alias conflict checks](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/metering.test.ts#L609) · `0ae96be`
   OpenAI 工具输出项按类别计次，与正文项或次序无关；Anthropic 读取 server_tool_use；已报别名冲突必须报错。 1/2/5 次搜索交叉三种排列，有无冲突对照；同文件具名回归另外验证 Anthropic、代码执行和 Responses 终帧。 [现行见证](../../packages/protocol/src/__test__/metering.test.ts)
 - [an OpenAI-compatible response applies undeclared DeepSeek cache fields](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/metering.test.ts#L713) · `d232e84`
-  OpenAI 方言未声明 DeepSeek 字段时，该字段不能拆分缓存桶；声明两分量后才校验合计与提示总数。 固定未声明的矛盾分区仍返回原始总数；相邻性质在显式声明后穷举三个分帧字段的六种顺序与两个总数结果。 [现行见证](../../packages/protocol/src/__test__/metering.test.ts)
+  以总量相符、相邻冲突和全命中为对照。默认 OpenAI 保留输入输出并忽略外来拆分，显式配置后合法拆分精确入账，矛盾拆分拒绝；另测分帧输入的六种顺序。 [现行见证](../../packages/protocol/src/__test__/metering.test.ts)
 
 ## `packages/protocol/src/__test__/request-compat.test.ts`
 
@@ -559,7 +559,7 @@
 - [image tool result without a call ID would emit an empty Messages tool_use_id](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-compat.test.ts#L634) · `30ec897`
   low/high × 1/3 张图，单独比较实际 Chat 图像细节、Messages 严格拒绝或仅一次丢弃；丢失/空/空格 ID 均拒绝。 数据 URI 由已有独立固定测试。 [现行见证](../../packages/protocol/src/__test__/request-compatibility-families.test.ts)
 - [generic Chat conversion treats a vendor reasoning alias as a public request field](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-compat.test.ts#L676) · `d232e84`
-  Chat 公共请求中的私有 message.reasoning 字段必须拒绝。 以同一条含供应商字段的消息观察字段级错误。字段白名单包含公共转换接受的 reasoning_content，未包含 reasoning。 [现行见证](../../packages/protocol/src/__test__/request-compat.test.ts)
+  先确认 1、3、6 轮普通 Chat 历史可解码，再逐位置向每一条助手消息加入供应商私有 reasoning 字段，各自返回字段级拒绝。 [现行见证](../../packages/protocol/src/__test__/request-compat.test.ts)
 
 ## `packages/protocol/src/__test__/request-conversion.test.ts`
 
@@ -650,7 +650,7 @@
 - [fragmented streamed tool function names overwrite earlier fragments across protocols](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/stream-conversion.test.ts#L427) · `0ae96be`
   交错发送的 Chat 工具函数名和参数碎片必须按各工具索引分别拼接并保留。 两个函数名与两组参数，第二帧反向发索引，用完整名称/参数检查多个目标；未对任意分割位置生成用例。 [现行见证](../../packages/protocol/src/__test__/stream-conversion.test.ts)
 - [fragmented tool names can exceed the response conversion byte budget](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/stream-conversion.test.ts#L596) · `0ae96be`
-  分段发送工具名时，聚合限制按所有片段的实际 UTF-8 字节数累计。 5 字节限额下每个汉字 3 字节，第一个通过，第二个触发超额。只覆盖跨界一组。 对完整 UTF-8 编码的合法名字枚举字符间的所有分割，在恰好用满预算及剩余一字节时核对完整名字。[现行见证](../../packages/protocol/src/__test__/stream-evidence-families.test.ts) [现行见证](../../packages/protocol/src/__test__/stream-conversion.test.ts)
+  枚举 4 个 ASCII、汉字和混合 UTF-8 名字的所有字符分割。预算等于或多出 1 字节时输出完整工具名，少 1 字节时在接受超限分片前返回转换限制。 [现行见证](../../packages/protocol/src/__test__/stream-evidence-families.test.ts)
 - [text after a deferred function call announces a later Responses item first](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/stream-conversion.test.ts#L611) · `0ae96be`
   Chat 的未定型工具转 Responses 时，正文可先于该工具公布；输出项索引按公布次序，文本事件引用实际消息 ID。 生成性质以先正文后工具的规范序列为预期；基线另核对 output_index/item_id 以及在名称后缀补齐后公布工具。 [现行见证](../../packages/protocol/src/__test__/stream-order-properties.test.ts)
 
@@ -813,7 +813,7 @@
 - [upgrading channels with no binding event leaves the Console projection without a baseline](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/builtin-provider-upgrade.test.ts#L261) · `97f7ace`
   从旧库无事件状态升级两次，只生成一条含当前绑定和版本的快照事件。这里只读 Gateway Outbox，未通过 Console 消费验证该历史事件。 升级前无绑定事件、升级两次只有一条基准 Outbox 事件；现行另有 Console 消费乱序测试，两者之间没有把同一迁移库的原始事件直接推给 Console 的联合测试。 [现行见证](../../tests/integration/builtin-provider-upgrade.test.ts)
 - [an existing custom version label prevents builtin Provider upgrade](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/builtin-provider-upgrade.test.ts#L485) · `c39fd7f`
-  历史自定义 openai 版本占用目标标签时，迁移后保留原自定义配置及独立内置版本。固定冲突标签。 历史旧 label 冲突测试保留现有自定义插件及备用内置版本；相邻 canonical UUID 冲突有单独拒绝路径，未遍历多个连续备用 label 均已占用。 [现行见证](../../tests/integration/builtin-provider-upgrade.test.ts)
+  在真实旧库预置空集合、单一旧标签、连续冲突和带间隔冲突。升级保留每条自定义配置与身份，内置版本占用预期的首个空闲标签。 [现行见证](../../tests/integration/builtin-provider-upgrade.test.ts)
 
 ## `tests/integration/channel-failover-cases.ts`
 
@@ -918,7 +918,7 @@
 ## `tests/integration/gateway-tokenizer-plugin.test.ts`
 
 - [an unbound tokenizer is compiled before any route references it](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/gateway-tokenizer-plugin.test.ts#L11) · `97f7ace`
-  用会记录 compile 的测试执行器验证上传、发布尚不编译，实际绑入路由后才编译；只测首次绑定，没有解绑重绑或引用计数的覆盖。 编译记录来自受控执行器，结论限于首次发布未绑定及首次绑定；无法由此证明解绑重绑、并发发布及多路由共享引用的编译次数。 [现行见证](../../tests/integration/gateway-tokenizer-plugin.test.ts)
+  同批发布三个 tokenizer 后均不编译，两组不同的路由启用顺序每一步仅预热已绑定集合，未绑定项保持未编译。 [现行见证](../../tests/integration/gateway-tokenizer-plugin.test.ts)
 
 ## `tests/integration/ledger-concurrency.test.ts`
 
@@ -1051,11 +1051,11 @@
 ## `tests/integration/ledger-v4.test.ts`
 
 - [concurrent requests with zero settled balance can all draw new credit](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-v4.test.ts#L279) · `cac90e4`
-  零现款时用两个账本引擎交叉请求数、单笔金额和信用额度，准入笔数受到可支用信用额限制。待核账、处置、还款后的同一判据有逐步回读，并审计双边资金守恒。 [现行见证](../../tests/integration/ledger-v4.test.ts)
+  零合资格余额时禁止纯授信。两个账本引擎争用钱包时，每个模型各有独立赠额且额度足以覆盖全部报价，仍只准一笔新增授信。其他模型可以仅用赠额，授信释放后另一模型可以借用。待核账、处置和清欠另有回读。 [现行见证](../../tests/integration/ledger-credit-buffer-admission.test.ts)
 - [a %s must not discard an active funded lease](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-v4.test.ts#L389) · `0990f82`
   为已全额预留资金的活租约注入 lock/statement timeout，后续 200 仍从租约获得、无需信用，守恒。 [现行见证](../../tests/integration/ledger-v4.test.ts)
 - [expired unused credit grants must not hide negative wallet balance on leased holds](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-v4.test.ts#L460) · `cac90e4`
-  已有债务和活动租约时，尚有效 grant 可准入；相同余额的未用 grant 过期后拒绝。核对净保留为 -50 及守恒。 活动租约与三类过期赠额、资不抵债差额的组合已验证。另有固定种子的多 lot、到期、限制范围、授信、还款及退款状态序列。 [现行见证](../../tests/integration/ledger-v4.test.ts)
+  三组欠款额各自通过活动租约尝试，尚有效或已过期的赠额均不能抵销欠款准入检查。终态结算与原始预留独立核对并验证守恒。 [现行见证](../../tests/integration/ledger-v4.test.ts)
 - [a grant that expires while waiting for a %s lock cannot fund a new hold](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-v4.test.ts#L554) · `992fa51`
   确认准入在钱包、lot 或供应商 cell 的锁后等待，先等 grant 到期再放行，各入口均拒绝 insufficient_balance。 [现行见证](../../tests/integration/ledger-v4.test.ts)
 - [a demoted Key can cancel a task while waiting for its row lock](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/ledger-v4.test.ts#L625) · `077fdd0`
@@ -1111,13 +1111,13 @@
 ## `tests/integration/smart-routing-failover.test.ts`
 
 - [chat SSE bills and emits DONE when EOF leaves a partial trailing event](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/smart-routing-failover.test.ts#L474) · `077fdd0`
-  同一上游正常结束时有 DONE 和一笔账单；改为不完整尾帧则 stream_interrupted、无 DONE、无新收费，一个 UNKNOWN。 [现行见证](../../tests/integration/smart-routing-failover.test.ts)
+  真实上游的完整终止对照先结一单。截断错误、正文和用量三类追加帧分别返回 stream_interrupted，均无 DONE、无新增账单且仅一个 UNKNOWN。 [现行见证](../../tests/integration/smart-routing-failover.test.ts)
 - [a tail heartbeat turns a completed chat SSE stream into UNKNOWN](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/smart-routing-failover.test.ts#L510) · `077fdd0`
-  完整 Chat SSE 之后单个尾心跳仍一次收费 15、正常 DONE，预扣 SETTLED；只测一个尾随布局。 原样例完整终止后追加一个心跳，与截断尾帧行为有对照。未验证任意心跳数量/分片、多个终止标记及非心跳数据排列。 [现行见证](../../tests/integration/smart-routing-failover.test.ts)
+  当前见证交叉 LF 和 CRLF、0/1/3/8 个尾心跳及末行有无终止换行。只收到一次 DONE，收费 15 原子且预扣 SETTLED。 [现行见证](../../tests/integration/chat-terminal-and-header-properties.test.ts)
 - [an ended chat SSE response leaves moderation running (${termination})](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/smart-routing-failover.test.ts#L540) · `077fdd0`
   按中断类型触发审核结束，观察先有 inFlight 再降零、signal 中止、无 DONE、零账单、一个 UNKNOWN。覆盖实际表中终止路径。 [现行见证](../../tests/integration/smart-routing-failover.test.ts)
 - [an accepted Unicode channel name breaks chat response headers with stream=${stream}](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/smart-routing-failover.test.ts#L647) · `077fdd0`
-  配置中文渠道名后，流式及普通响应头均取稳定渠道 ID，正文仍可含中文，各一次上游调用、收费 15。固定一种非 ASCII 名。 非 ASCII 渠道标签选择稳定 ID 的两种响应模式有实际费用回读。具体 header 边界字符、长度上限与代理重写未在此例枚举。 [现行见证](../../tests/integration/smart-routing-failover.test.ts)
+  ASCII、中文、含组合音标及表情的渠道名分别经流式与普通响应。ASCII 保留名字，三个 Unicode 名使用稳定 ID 作为响应头，正文及两次实收仍可核对。 [现行见证](../../tests/integration/chat-terminal-and-header-properties.test.ts)
 - [cancelled or saturated inference waits create reservations before the dial is admitted](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/tests/integration/smart-routing-failover.test.ts#L675) · `cac90e4`
   一个挂起派发占容量时，另两请求取消或被拒分别 499/503，只有第一笔预扣、派发及收费；部分交错靠 15ms 延时。 一笔等待中、两个超限/取消请求的 observable 结果明确，但 15ms 延迟不证明各请求总在同一个排队阶段，且未验证全部队列位置。 [现行见证](../../tests/integration/smart-routing-failover.test.ts)
 

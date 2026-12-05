@@ -133,8 +133,8 @@ test("nested provider cache counters partition input by their declared path", ()
   }
 });
 
-test("every partition of a tool name within its exact UTF-8 byte budget preserves the completed name", () => {
-  for (const name of ["list", "é文a", "🌿雪x"]) {
+test("symptom: a fragmented tool name bypasses its aggregate UTF-8 budget", () => {
+  for (const name of ["list", "é文a", "雪山", "🌿雪x"]) {
     const letters = [...name];
     for (let cuts = 0; cuts < 2 ** (letters.length - 1); cuts++) {
       const fragments = [letters[0]!];
@@ -142,7 +142,7 @@ test("every partition of a tool name within its exact UTF-8 byte budget preserve
         if (cuts & (1 << (i - 1))) fragments.push(letters[i]!);
         else fragments[fragments.length - 1] += letters[i]!;
       }
-      for (const spare of [0, 1]) {
+      for (const spare of [-1, 0, 1]) {
         const translator = new StreamTranslator("chat", "responses", "openai", "m", {
           maxAggregate: Buffer.byteLength(name) + spare,
         });
@@ -151,8 +151,14 @@ test("every partition of a tool name within its exact UTF-8 byte budget preserve
         const frames = fragments.map((part) => ({
           choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { name: part } }] } }],
         }));
+        const fragmentsOutput = () => frames.flatMap((body) => feed(JSON.stringify(body)));
+        const detail = `name=${name} cuts=${cuts} spare=${spare}`;
+        if (spare < 0) {
+          expect(fragmentsOutput, detail).toThrow("Converted response aggregate exceeds limit");
+          continue;
+        }
         const output = [
-          ...frames.flatMap((body) => feed(JSON.stringify(body))),
+          ...fragmentsOutput(),
           ...feed(
             JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }),
           ),
@@ -161,7 +167,7 @@ test("every partition of a tool name within its exact UTF-8 byte budget preserve
         ];
         const events = new SSEParser().feed(Buffer.concat(output), true);
         const completed = events.find(({ event }) => event === "response.completed")!;
-        expect(JSON.parse(completed.data).response.output).toMatchObject([
+        expect(JSON.parse(completed.data).response.output, detail).toMatchObject([
           { type: "function_call", name },
         ]);
       }

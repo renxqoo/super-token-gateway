@@ -125,6 +125,11 @@ test(`property: grants, expiry, restricted lots and credit keep their funding ru
               return usable && cap === undefined ? [state.available] : [];
             }),
           );
+          const requiredCredit = amount > eligible ? amount - eligible : 0n;
+          const shouldAdmit =
+            wallet.debt === 0n &&
+            (requiredCredit === 0n ||
+              (eligible > 0n && wallet.credit === 0n && requiredCredit <= limit));
           const entry = { requestId: crypto.randomUUID(), attemptId: crypto.randomUUID() };
           const result = await f.ledger.acquireHold({
             request_id: entry.requestId,
@@ -143,19 +148,18 @@ test(`property: grants, expiry, restricted lots and credit keep their funding ru
             expires_at: new Date(Date.now() + 600_000).toISOString(),
           });
           const after = await readWallet(db, account.id);
+          expect(
+            result.ok,
+            `${label}, eligible ${eligible}, debt ${wallet.debt}, existing credit ${wallet.credit}, amount ${amount}`,
+          ).toBe(shouldAdmit);
           if (result.ok) {
             open.push({ ...entry, held: amount });
-            const borrowed = after.credit - wallet.credit;
-            expect(borrowed, label).toBe(amount > eligible ? amount - eligible : 0n);
-            expect(after.debt + after.credit <= limit, label).toBe(true);
-            if (borrowed > 0n) seen.credit++;
+            expect(result.credit_atoms, label).toBe(String(requiredCredit));
+            expect(after.credit, label).toBe(wallet.credit + requiredCredit);
+            if (requiredCredit > 0n) seen.credit++;
           } else {
             seen.rejected++;
             expect(after.credit, label).toBe(wallet.credit);
-            const reason = `${label}: ${result.code} ${result.message}`;
-            expect(wallet.debt === 0n && wallet.credit === 0n && amount <= eligible, reason).toBe(
-              false,
-            );
           }
         } else if (action <= 7 && open.length) {
           const [entry] = open.splice(int(0, open.length - 1), 1);

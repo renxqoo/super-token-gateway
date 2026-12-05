@@ -166,18 +166,22 @@ test("symptom: multipart forwarding drops extensionless file Content-Type and re
     async markUnknown() {},
   } as unknown as ProxyDependencies["ledger"];
 
-  const binaryAudio = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x00, 0xff, 0x80, 0xfe]);
-  const uploadCases = [
-    { filename: "recording", mime: "audio/wav" },
-    { filename: "clip.wav", mime: "audio/wav" },
-    { filename: "stream", mime: "audio/wav; rate=16000" },
-  ] as const;
+  const payloads = [
+    new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x00, 0xff, 0x80, 0xfe]),
+    Uint8Array.from({ length: 256 }, (_, value) => value),
+    Uint8Array.from({ length: 513 }, (_, index) => (index * 31) % 256),
+  ];
+  const uploadCases = ["recording", "clip.wav", "stream"].flatMap((filename) =>
+    ["audio/wav", "audio/wav; rate=16000"].flatMap((mime) =>
+      payloads.map((bytes) => ({ filename, mime, bytes })),
+    ),
+  );
 
   try {
     for (const item of uploadCases) {
       const form = new FormData();
       form.append("model", "whisper-mime");
-      form.append("file", new File([binaryAudio], item.filename, { type: item.mime }));
+      form.append("file", new File([item.bytes], item.filename, { type: item.mime }));
       const resp = await handleInferenceRequest(
         {
           req: {
@@ -209,7 +213,9 @@ test("symptom: multipart forwarding drops extensionless file Content-Type and re
       const filePart = parts.find((p) => p.name === "file");
       expect(filePart?.filename).toBe(uploadCases[i]!.filename);
       expect(filePart?.contentType).toBe(uploadCases[i]!.mime);
-      expect(filePart?.bytes).toEqual(binaryAudio);
+      expect(filePart?.bytes, `${uploadCases[i]!.filename} ${uploadCases[i]!.mime}`).toEqual(
+        uploadCases[i]!.bytes,
+      );
     }
   } finally {
     deps.state?.close();

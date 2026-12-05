@@ -596,41 +596,54 @@ test.each([2026112902, 2026112903])(
     ),
 );
 
-test("symptom: an existing custom version label prevents builtin Provider upgrade", () =>
-  withLedgerDb(
-    async (db) => {
-      const existing = await createCatalogRepository(db).upsertPlugin({
-        name: "openai",
-        version: "builtin:1.1.0",
-        capability: "PROVIDER",
-        kind: "DECLARATIVE",
-        provider_config: {
-          base_dialect: "openai_chat",
-          usage_dialect: "custom",
-          auth: { scheme: "none" },
-          endpoints: { chat: { path: "/private-chat" } },
-        },
-      });
-      await migrate(db);
-      const rows =
-        await db`SELECT id, version, provider_config, builtin FROM public.plugins WHERE name = 'openai' ORDER BY builtin`;
-      expect(rows).toEqual([
-        {
-          id: existing.id,
-          version: "builtin:1.1.0",
-          provider_config: existing.provider_config,
-          builtin: false,
-        },
-        {
-          id: newOpenai,
-          version: "builtin:1.1.0+1",
-          provider_config: getBuiltinProvider("openai")!.provider_config,
-          builtin: true,
-        },
-      ]);
-    },
-    (db) => migrateGatewayThrough(db, 2026112902),
-  ));
+test.each([
+  { occupied: [], suffix: "" },
+  { occupied: [""], suffix: "+1" },
+  { occupied: ["+2", "", "+1"], suffix: "+3" },
+  { occupied: ["+4", "", "+1"], suffix: "+2" },
+])(
+  "symptom: occupied custom version labels prevent builtin Provider upgrade ($occupied)",
+  ({ occupied, suffix }) =>
+    withLedgerDb(
+      async (db) => {
+        const catalog = createCatalogRepository(db);
+        const revisions = [];
+        for (const label of occupied) {
+          const existing = await catalog.upsertPlugin({
+            name: "openai",
+            version: "builtin:1.1.0" + label,
+            capability: "PROVIDER",
+            kind: "DECLARATIVE",
+            provider_config: {
+              base_dialect: "openai_chat",
+              usage_dialect: "custom",
+              auth: { scheme: "none" },
+              endpoints: { chat: { path: "/private-chat" + label } },
+            },
+          });
+          revisions.push({
+            id: existing.id,
+            version: existing.version,
+            provider_config: existing.provider_config,
+            builtin: false,
+          });
+        }
+        await migrate(db);
+        const rows =
+          await db`SELECT id, version, provider_config, builtin FROM public.plugins WHERE name = 'openai' ORDER BY builtin, version`;
+        expect(rows).toEqual([
+          ...revisions.sort((left, right) => left.version.localeCompare(right.version)),
+          {
+            id: newOpenai,
+            version: "builtin:1.1.0" + suffix,
+            provider_config: getBuiltinProvider("openai")!.provider_config,
+            builtin: true,
+          },
+        ]);
+      },
+      (db) => migrateGatewayThrough(db, 2026112902),
+    ),
+);
 
 test("a pre-existing revision occupying the canonical builtin UUID aborts before changing the old catalog", () =>
   withLedgerDb(

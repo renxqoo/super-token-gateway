@@ -13,10 +13,10 @@ import {
   CELL_COUNT,
   SETTLEMENT_LANES,
   SUPPLIER_CELLS_PER_LANE,
+  MAX_ATOMS,
   walletLane,
   parseAtoms,
   walletAdmissionError,
-  loadDeferredWalletLeaseSpend,
   preferredCell,
   walletKey,
   supplierKey,
@@ -142,10 +142,6 @@ export function createTransactionalHoldBatch(
         const wLots = lotsByWallet.get(w.id);
         if (wLots) expireLotsInMemory(w, wLots, journals);
       }
-      const debtWalletIds = [...walletsById.values()]
-        .filter((w) => w.debt_atoms > 0n)
-        .map((w) => w.id);
-      const deferredSpendByWallet = await loadDeferredWalletLeaseSpend(tx, debtWalletIds);
 
       const newHolds: {
         request_id: string;
@@ -231,10 +227,7 @@ export function createTransactionalHoldBatch(
           };
           continue;
         }
-        const admissionError = walletAdmissionError(
-          wallet,
-          deferredSpendByWallet.get(wallet.id) ?? 0n,
-        );
+        const admissionError = walletAdmissionError(wallet);
         if (admissionError) {
           results[i] = { ok: false, ...admissionError };
           continue;
@@ -504,7 +497,9 @@ export function createTransactionalHoldBatch(
         const target = demand.maxQuote * LEASE_TARGET_MULTIPLIER;
         const desired = target > LEASE_MIN_WALLET_CHUNK ? target : LEASE_MIN_WALLET_CHUNK;
         const halfAvail = w.available_atoms / 2n;
-        const chunk = desired < halfAvail ? desired : halfAvail;
+        const storageHeadroom = MAX_ATOMS - w.reserved_atoms;
+        const capacity = halfAvail < storageHeadroom ? halfAvail : storageHeadroom;
+        const chunk = desired < capacity ? desired : capacity;
         if (chunk < demand.maxQuote * 8n) continue;
 
         let rem = chunk;

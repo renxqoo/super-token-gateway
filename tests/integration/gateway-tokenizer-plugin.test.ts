@@ -9,76 +9,94 @@ import { buildRealMatchWasm } from "./gateway-wasm-fixture.ts";
 
 registerGatewayFixture();
 
-test("symptom: an unbound tokenizer is compiled before any route references it", async () => {
-  const compiled = new Set<string>();
-  await withBuiltinProviderFixture(
-    async ({ runtime, addModel }) => {
-      const model = "tokenizer-warmup-bound-only";
-      const wasm = buildRealMatchWasm(
-        ["count_tokens"],
-        '"request":',
-        { input_tokens: 4, output_tokens: 6 },
-        { output_tokens: 6 },
-      );
-      const uploaded = await internalCall(runtime.internalApp, "PUT", "/internal/v1/plugins", {
-        name: model,
-        version: "1",
-        capability: "TOKENIZER",
-        kind: "WASM",
-        wasm_bytes_base64: Buffer.from(wasm).toString("base64"),
-        manifest: {
-          tokenizer: {
-            provider: "openai",
-            upstream_model: model,
-            protocol: "chat",
-            model_revision: "fixture",
-            template_sha256: "a".repeat(64),
-          },
-        },
-      });
-      expect(uploaded.status, JSON.stringify(uploaded.data)).toBe(200);
-      const id = String(uploaded.data.id);
-      const sample = {
-        request: '{"messages":[{"role":"user","content":"Test"}]}',
-        output_sequences: [{ kind: "text", index: 0, part: 0, text: "hello" }],
-        input_tokens: 4,
-        output_tokens: 6,
-      };
-      await publishPlugins(runtime, [
-        [
-          id,
-          {
-            tokenizer: [
-              { ...sample, scope: "completed" },
-              { ...sample, scope: "interrupted" },
-            ],
-          },
-        ],
-      ]);
-      expect(compiled.has(id)).toBe(false);
-      await addModel(model, [
-        {
-          provider: "openai",
-          upstreamModel: model,
-          scenario: {},
-          adapterOverrides: { tokenizer: { plugin_id: id, mode: "billing" } },
-        },
-      ]);
-      expect(compiled.has(id)).toBe(true);
-    },
-    { wasmLibPath: resolveWasmtimeLibraryPath()! },
-    {
-      runtimeKind: "mock",
-      compile(id) {
-        compiled.add(id);
+test.each([
+  ["beta", "alpha"],
+  ["alpha", "gamma"],
+] as const)(
+  "symptom: tokenizer publication warms unbound revisions while binding %s then %s",
+  async (first, second) => {
+    const bound = [first, second];
+    const compiled = new Set<string>();
+    await withBuiltinProviderFixture(
+      async ({ runtime, addModel }) => {
+        const wasm = buildRealMatchWasm(
+          ["count_tokens"],
+          '"request":',
+          { input_tokens: 4, output_tokens: 6 },
+          { output_tokens: 6 },
+        );
+        const sample = {
+          request: '{"messages":[{"role":"user","content":"Test"}]}',
+          output_sequences: [{ kind: "text", index: 0, part: 0, text: "hello" }],
+          input_tokens: 4,
+          output_tokens: 6,
+        };
+        const ids = new Map<string, string>();
+        const modelFor = (name: string) => `tokenizer-warmup-${bound.join("-")}-${name}`;
+        for (const name of ["alpha", "beta", "gamma"]) {
+          const model = modelFor(name);
+          const uploaded = await internalCall(runtime.internalApp, "PUT", "/internal/v1/plugins", {
+            name: model,
+            version: "1",
+            capability: "TOKENIZER",
+            kind: "WASM",
+            wasm_bytes_base64: Buffer.from(wasm).toString("base64"),
+            manifest: {
+              tokenizer: {
+                provider: "openai",
+                upstream_model: model,
+                protocol: "chat",
+                model_revision: "fixture",
+                template_sha256: "a".repeat(64),
+              },
+            },
+          });
+          expect(uploaded.status, JSON.stringify(uploaded.data)).toBe(200);
+          ids.set(name, String(uploaded.data.id));
+        }
+        await publishPlugins(
+          runtime,
+          [...ids.values()].map((id) => [
+            id,
+            {
+              tokenizer: [
+                { ...sample, scope: "completed" },
+                { ...sample, scope: "interrupted" },
+              ],
+            },
+          ]),
+        );
+        const warmed = () => [...ids.keys()].filter((name) => compiled.has(ids.get(name)!));
+        expect(warmed()).toEqual([]);
+        const expected = new Set<string>();
+        for (const name of bound) {
+          const model = modelFor(name);
+          await addModel(model, [
+            {
+              provider: "openai",
+              upstreamModel: model,
+              scenario: {},
+              adapterOverrides: { tokenizer: { plugin_id: ids.get(name)!, mode: "billing" } },
+            },
+          ]);
+          expected.add(name);
+          expect(new Set(warmed()), name).toEqual(expected);
+        }
       },
-      async invoke() {
-        throw new Error("Tokenizer warmed without inference");
+      { wasmLibPath: resolveWasmtimeLibraryPath()! },
+      {
+        runtimeKind: "mock",
+        compile(id) {
+          compiled.add(id);
+        },
+        async invoke() {
+          throw new Error("Tokenizer warmed without inference");
+        },
+        close() {},
       },
-      close() {},
-    },
-  );
-});
+    );
+  },
+);
 
 test("a published tokenizer fills missing output once after cancellation and falls back safely on revocation", async () => {
   const wasmLibPath = resolveWasmtimeLibraryPath();

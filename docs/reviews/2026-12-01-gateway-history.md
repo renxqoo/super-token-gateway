@@ -79,6 +79,24 @@
 
 企业权限、资格、账单查询及资金分配的事务和归纳依据另有逐项记录，包括停用期间的已排队操作、成员移除与重新加入、并发申请以及最后一个有效所有者。 [企业不变量与历史修复](enterprise-invariants.md)
 
+## 续审提交的性质入口
+
+对本地集成分支至 `e14a16f` 的后续修复，按实际改动和现行测试核对以下性质。表中列出所查行为的入口与判据。
+
+| 提交      | 核对到的性质                                                                                                                                                                                                                                                                        |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `e930796` | 供应商可扣额由同币种根余额与分片净额共同决定。充值和调账参与相同的串行化，重放保留首次写入结果。 [供应商资金性质](../../tests/integration/ledger-supplier-funding-properties.test.ts)                                                                                               |
+| `a307811` | 两侧的实测可见输出等于实测输出减思考量，计费单位可以单独按步长向上量化。平价、累进和阶梯价分别验证。 [计量与舍入](../../packages/kernel/src/__test__/pricing-output-properties.test.ts)                                                                                             |
+| `b52216c` | 模型列表返回 404 或 405 时记录可达与原状态，请求仍标记为探测失败。明确模型的推理探测沿原协议路径发出。 [渠道探测](../../apps/gateway/src/__test__/channel-probe.test.ts)                                                                                                            |
+| `dff9566` | Chat、Responses、Messages 与 Gemini 的终态计量保留可验证分项。改变分帧、协议或尾随快照不会把矛盾证据变成收费成功。 [终态计量](../../apps/gateway/src/__test__/openai-terminal-usage-properties.test.ts) · [缓存结算](../../tests/integration/stream-mixed-cache-properties.test.ts) |
+| `f51aab4` | 提交前后进程被终止，重放、租约接管或凭证恢复最终只产生一张客户账单。按不同切换次数与恢复顺序验证。 [崩溃接管](../../tests/integration/ledger-crash-takeover-properties.test.ts)                                                                                                     |
+| `f76cf97` | 候选渠道独立计价与裁剪。较贵候选报价失败后，可负担候选按自己的额度和最小输出上限继续。 [候选预扣](../../apps/gateway/src/__test__/output-reservation-routing-properties.test.ts)                                                                                                    |
+| `1011979` | 路由编辑、价格模板发布的响应丢失或冲突后，按写入身份恢复，并在现行版本上收敛。 [模板与路由恢复](../../tests/integration/console-release-template-recovery.test.ts)                                                                                                                  |
+| `5ccb84d` | 大金额和 token 的汇总维持精确整数。重复投影不增加累计值，退款和负向调账反映到客户净额。 [真实账单与事件](../../tests/integration/console-api-billing-outbox.test.ts) · [退款与投影模型](2026-12-05-refund-and-projection-invariants.smt2)                                           |
+| `aa8a0e9` | 个人授信按币种继承，显式覆写优先。企业额度归零后拒绝迟到旧版本，未确认回执须匹配下一版本及完整策略。 [授信故障恢复](../../tests/integration/console-credit-policy-recovery-properties.test.ts) · [授信策略模型](2026-12-05-credit-policy-invariants.smt2)                           |
+
+本工作区新增的授信准入、同模型裁剪、历史预扣迁移和数值边界反例见 [账务链路复审](2026-12-05-billing-lifecycle.md#授信准入复审)。
+
 ## 证据边界
 
 一个状态机可以覆盖多个历史缺陷，一条故障注入也可以只证明一个交错。表中的真实 HTTP、PostgreSQL、进程停止和重启用例均只对执行过的条件有结论。会话轨迹来自固定的历史选段。没有可重建输入或独立契约的退役实现使用退役记录说明去向。

@@ -120,7 +120,7 @@ GRANT EXECUTE ON FUNCTION public.commit_leased_batch(
   TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ
 ) TO stg_data;
 GRANT EXECUTE ON FUNCTION public.acquire_leased_holds(
-  TEXT, UUID[], UUID[], BOOLEAN,
+  TEXT, UUID[], UUID[],
   UUID[], UUID[], UUID[], UUID[], UUID[], NUMERIC[], NUMERIC[],
   TEXT[], TEXT[], TEXT[], NUMERIC[], TEXT[], UUID[], UUID[], TIMESTAMPTZ[]
 ) TO stg_data;

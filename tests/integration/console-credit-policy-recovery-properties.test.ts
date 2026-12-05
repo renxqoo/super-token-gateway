@@ -289,6 +289,13 @@ test("reserved credit crosses the freeze boundary but never qualifies a wallet f
     external_ref: "reserve",
     amount_atoms: "100",
   });
+  await ledger.creditWallet({
+    billing_account_id: id,
+    currency,
+    external_ref: "reserve-positive-cash",
+    amount_atoms: "1",
+    kind: "CASH",
+  });
   const request = crypto.randomUUID();
   try {
     const hold = await ledger.acquireHold({
@@ -300,7 +307,7 @@ test("reserved credit crosses the freeze boundary but never qualifies a wallet f
       model: "gpt-4o",
       idempotency_key: null,
       fingerprint: "",
-      customer_atoms: "80",
+      customer_atoms: "81",
       supplier_account_id: supplier.id,
       supplier_channel_id: channel.id,
       supplier_currency: "USD",

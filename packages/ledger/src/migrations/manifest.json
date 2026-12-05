@@ -278,6 +278,15 @@
           "checksum": "94171734eb424d3671925668c91cb53b96ddb0fcf6d5bac1fe1cee9064cece03"
         }
       ]
+    },
+    {
+      "version": 2026120504,
+      "files": [
+        {
+          "path": "./migrations/0031_strict_credit_buffer_admission.sql",
+          "checksum": "fef529c7f7a9c47f110112d183e93df0ebb36706240c38c2c94850e269bb59e3"
+        }
+      ]
     }
   ]
 }

@@ -487,6 +487,7 @@ export type SwitchSupplierResult =
       code:
         | "hold_not_active"
         | "insufficient_balance"
+        | "invalid_amount"
         | "key_spend_limit_exceeded"
         | "member_allocation_insufficient"
         | "wallet_frozen"
