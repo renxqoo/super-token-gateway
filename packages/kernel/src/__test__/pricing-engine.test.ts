@@ -743,3 +743,51 @@ test("layered modifiers enforce Product multiply, Commercial best-of-customer, E
   ]);
   expect(entSnap.combined_multiplier).toEqual(R("87", "10"));
 });
+
+test.each(["CUSTOMER", "SUPPLIER"] as const)(
+  "symptom: %s bills undisclosed reasoning as visible output when reasoning is free",
+  (side) => {
+    for (const curve of ["flat", "progressive", "cliff"] as const) {
+      const rate = R("7");
+      const card: RateCard = {
+        id: "free-reasoning",
+        side,
+        currency: "USD",
+        basis: "PROVIDER_USAGE",
+        rates: curve === "flat" ? { output_tokens: rate } : {},
+        ceilings: { output_tokens: "10" },
+        ...(curve === "cliff"
+          ? {
+              cliff: {
+                driver: ["output_tokens"],
+                tiers: [
+                  { min_driver: "0", rates: { output_tokens: rate }, reasoning_rate: R("0") },
+                ],
+              },
+            }
+          : { reasoning_rate: R("0") }),
+        ...(curve === "progressive"
+          ? { progressive: { output_tokens: [{ up_to: null, rate }] } }
+          : {}),
+      };
+      const snapshot = resolvePricingSnapshot(compileRatingPlan({ rateCards: [card] }), {
+        side,
+        currency: "USD",
+        model: "m",
+        operation: "chat",
+        rated_at: "2026-01-01T00:00:00Z",
+      });
+      for (const output of [1, 5, 10]) {
+        const total = { output_tokens: String(output) };
+        for (let thoughts = 0; thoughts <= output; thoughts++) {
+          expect(
+            evaluateSnapshotAtoms(snapshot, { ...total, reasoning_tokens: String(thoughts) }),
+          ).toBe(BigInt((output - thoughts) * 7));
+        }
+        expect(() => evaluateSnapshotAtoms(snapshot, total)).toThrow(
+          expect.objectContaining({ code: "invalid_upstream_usage" }),
+        );
+      }
+    }
+  },
+);

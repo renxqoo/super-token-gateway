@@ -1,7 +1,6 @@
 import { DomainError } from "../errors.ts";
-import { hasPricedTokenUsage } from "../cost.ts";
 import { completeCacheWriteUsage, validateUsage } from "../validation.ts";
-import { dimensions, type Dimension, type Pricing, type Usage } from "../values.ts";
+import { dimensions, type Dimension, type Usage } from "../values.ts";
 import {
   compileRateCard,
   type CompiledCliffTier,
@@ -177,6 +176,34 @@ function isDimensionPricedPositive(
   return rate !== undefined && rate.numerator > 0n;
 }
 
+function hasRequiredTokenCounts(
+  usage: Usage,
+  card: CompiledRateCard,
+  tier: CompiledCliffTier | null,
+): boolean {
+  const priced = (dim: Dimension) =>
+    isDimensionPricedPositive(dim, card.rates, card.progressive, tier?.rates);
+  const reasoningRate = tier?.reasoningRate ?? card.reasoningRate;
+  return (
+    (usage.input_tokens !== undefined || !priced("input_tokens")) &&
+    (usage.output_tokens !== undefined || (!priced("output_tokens") && !reasoningRate?.numerator))
+  );
+}
+
+export function hasRequiredSnapshotTokenUsage(snapshot: PricingSnapshot, usage: Usage): boolean {
+  const { card } = compileSnapshot(snapshot);
+  if (card.cliff) {
+    try {
+      usage = withTtlCliffEvidence(usage, card);
+      if (!hasCliffDriverEvidence(usage, card, false)) return false;
+    } catch {
+      return false;
+    }
+  }
+  const tier = selectCliffTierIndex(card, usage);
+  return hasRequiredTokenCounts(usage, card, tier === null ? null : card.cliff!.tiers[tier]!);
+}
+
 function checkCacheWriteCompleteness(
   usage: Usage,
   activeRates: Partial<Record<Dimension, ExactRational>>,
@@ -201,7 +228,14 @@ function hasRatedDimensionUsage(
   const reasoningRate = cliffTier?.reasoningRate ?? card.reasoningRate;
   if (
     reasoningRate !== null &&
-    reasoningRate.numerator > 0n &&
+    usage.output_tokens !== "0" &&
+    (reasoningRate.numerator > 0n ||
+      isDimensionPricedPositive(
+        "output_tokens",
+        activeRates,
+        card.progressive,
+        cliffTier?.rates,
+      )) &&
     (usage.output_tokens === undefined || usage.reasoning_tokens === undefined)
   ) {
     return false;
@@ -318,19 +352,7 @@ export function evaluateCompiledSnapshotInternal(
   const activeReasoningRate = cliffTier?.reasoningRate ?? card.reasoningRate;
 
   if (snapshot.basis === "PROVIDER_USAGE" && !options?.skipRequiredTokenCheck) {
-    const rawRateView: Pricing["rates"] = {};
-    if (
-      isDimensionPricedPositive("input_tokens", activeRates, card.progressive, cliffTier?.rates)
-    ) {
-      rawRateView.input_tokens = { numerator: "1", denominator: "1" };
-    }
-    if (
-      isDimensionPricedPositive("output_tokens", activeRates, card.progressive, cliffTier?.rates) ||
-      (activeReasoningRate !== null && activeReasoningRate.numerator > 0n)
-    ) {
-      rawRateView.output_tokens = { numerator: "1", denominator: "1" };
-    }
-    if (!hasPricedTokenUsage(effectiveUsage, rawRateView)) {
+    if (!hasRequiredTokenCounts(effectiveUsage, card, cliffTier)) {
       throw new DomainError(
         "invalid_upstream_usage",
         "Upstream omitted token usage required by pricing",
@@ -408,7 +430,7 @@ export function evaluateCompiledSnapshotInternal(
           components.push({
             dimension: dim,
             curve: useProgressive ? "PROGRESSIVE" : cliffTier?.rates[dim] ? "CLIFF" : "FLAT",
-            raw_quantity: formatDecimalRational(nonReasoningQty),
+            raw_quantity: (BigInt(rawText) - reasoningQty.numerator).toString(),
             quantized_quantity: formatDecimalRational(nonReasoningQty),
             numerator: outCost.numerator.toString(),
             denominator: outCost.denominator.toString(),

@@ -98,14 +98,29 @@ test("symptom: progressive.output_tokens with reasoning_rate under-reserves inte
     currency: "USD",
     rated_at: "2026-06-15T12:00:00Z",
   });
-  const quote = quoteSnapshotReservation(snap, { estimatedInputTokens: 10 }, 100);
-  const actual = evaluateSnapshotAtoms(snap, {
-    input_tokens: "10",
-    output_tokens: "100",
-    reasoning_tokens: "50",
-  });
-  expect(actual).toBe(7510n);
-  expect(BigInt(quote.amount_atoms)).toBe(7510n);
+  for (const maximum of [1, 49, 50, 51, 75, 100]) {
+    const quoted = BigInt(
+      quoteSnapshotReservation(snap, { estimatedInputTokens: 10 }, maximum).amount_atoms,
+    );
+    let maximumCharge = 0n;
+    for (let output = 0; output <= maximum; output++) {
+      for (let reasoning = 0; reasoning <= output; reasoning++) {
+        const visible = output - reasoning;
+        const expected = BigInt(
+          10 + reasoning * 50 + Math.min(50, visible) * 100 + Math.max(0, visible - 50),
+        );
+        expect(
+          evaluateSnapshotAtoms(snap, {
+            input_tokens: "10",
+            output_tokens: String(output),
+            reasoning_tokens: String(reasoning),
+          }),
+        ).toBe(expected);
+        if (expected > maximumCharge) maximumCharge = expected;
+      }
+    }
+    expect(quoted).toBe(maximumCharge);
+  }
 });
 
 test("symptom: tightened reservation under-reserves subset or unpriced cliff.driver dimensions", () => {
