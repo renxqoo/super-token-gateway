@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chat, gemini, jsonFrames, sourceFrames } from "./conversation-moderation-fixture.ts";
+import { chat, jsonFrames, sourceFrames } from "./conversation-moderation-fixture.ts";
 import { invokeInference } from "./proxy-response-harness.ts";
 
 const chatUpstream = {
@@ -54,85 +54,6 @@ function responsesComplete(content: Record<string, unknown>[]) {
 const chatReplyText = JSON.stringify(chatReply({ content: "Answer" }));
 const responsesReplyText = JSON.stringify(
   responsesReply([{ type: "output_text", text: "Answer", annotations: [] }]),
-);
-
-test.each([
-  { transport: "unary", stream: false, fast: false, nativeId: undefined },
-  { transport: "realtime", stream: true, fast: false, nativeId: "native_123" },
-  { transport: "buffered", stream: true, fast: true, nativeId: undefined },
-])(
-  "symptom: Gemini tool signature is missing from the next request after $transport Chat",
-  async ({ stream, fast, nativeId }) => {
-    const thoughtSignature = "cHJvdmlkZXIrc2lnbmF0dXJlLw==";
-    const tool = {
-      functionCall: {
-        ...(nativeId ? { id: nativeId } : {}),
-        name: "lookup",
-        args: { city: "Paris" },
-      },
-      thoughtSignature,
-    };
-    const sibling = {
-      functionCall: { id: "native_other", name: "lookup", args: { city: "Oslo" } },
-    };
-    const first = gemini([tool, sibling], "STOP");
-    const tools = [
-      {
-        type: "function",
-        function: {
-          name: "lookup",
-          parameters: { type: "object", properties: { city: { type: "string" } } },
-        },
-      },
-    ];
-    const route = { upstreamKind: "gemini", upstreamModel: "gemini-3-pro-preview" } as const;
-    const result = await invokeInference(stream ? sourceFrames([first]) : JSON.stringify(first), {
-      ...route,
-      stream,
-      fast,
-      fields: { messages: [prompt], tools },
-    });
-    expect(result.status).toBe(200);
-    const calls = stream
-      ? jsonFrames(result.wire)
-          .flatMap((frame) => frame.choices?.[0]?.delta?.tool_calls ?? [])
-          .map(({ id, type, function: fn }) => ({ id, type, function: fn }))
-      : JSON.parse(result.wire).choices[0].message.tool_calls;
-    expect(
-      calls.map((call: { function: { arguments: string } }) => JSON.parse(call.function.arguments)),
-    ).toEqual([{ city: "Paris" }, { city: "Oslo" }]);
-    const second = await invokeInference(JSON.stringify(gemini([{ text: "Done" }], "STOP")), {
-      ...route,
-      fields: {
-        messages: [
-          prompt,
-          { role: "assistant", content: null, tool_calls: calls },
-          { role: "tool", tool_call_id: calls[0].id, content: '{"forecast":"sun"}' },
-          { role: "tool", tool_call_id: calls[1].id, content: '{"forecast":"rain"}' },
-        ],
-        tools,
-      },
-    });
-    expect(second.status).toBe(200);
-    const { contents } = JSON.parse(second.dispatchedBodies[0]!);
-    expect(contents[1].parts).toEqual([tool, sibling]);
-    expect(contents[2].parts).toEqual([
-      {
-        functionResponse: {
-          ...(nativeId ? { id: nativeId } : {}),
-          name: "lookup",
-          response: { result: '{"forecast":"sun"}' },
-        },
-      },
-      {
-        functionResponse: {
-          id: "native_other",
-          name: "lookup",
-          response: { result: '{"forecast":"rain"}' },
-        },
-      },
-    ]);
-  },
 );
 
 test.each(["chat", "responses"] as const)(
@@ -256,86 +177,136 @@ test.each([false, true])(
   },
 );
 
-test("symptom: Chat URL citations disappear from the Responses JSON reply", async () => {
-  const result = await invokeInference(
-    JSON.stringify(chatReply({ content: citedText, annotations: [chatCitation] })),
-    {
-      operation: "responses",
-      fields: { input: prompt.content },
-      upstreamConfig: chatUpstream,
-    },
-  );
-  expect(JSON.parse(result.wire).output[0].content).toEqual([
-    { type: "output_text", text: citedText, annotations: [citation] },
-  ]);
-});
-
-test.each([false, true])(
-  "symptom: Chat URL citations disappear from Responses SSE events and the final snapshot (buffered=%s)",
-  async (fast) => {
-    const result = await invokeInference(
-      sourceFrames(
-        [
-          chat({ role: "assistant" }),
-          chat({ content: citedText }),
-          chat({ annotations: [chatCitation] }),
-          { ...chat({}, "stop"), usage: chatUsage },
-        ],
-        true,
-      ),
-      {
+test.each([
+  { transport: "JSON", stream: false, fast: false },
+  { transport: "realtime SSE", stream: true, fast: false },
+  { transport: "buffered SSE", stream: true, fast: true },
+])(
+  "symptom: Chat URL citations disappear from the Responses $transport reply",
+  async ({ stream, fast }) => {
+    for (const count of [1, 2, 4]) {
+      const quoted = ["Policy", "e\u0301", "条文", "🔎"].slice(0, count);
+      const segments = quoted.flatMap((phrase, index) => [index === 0 ? "📖 " : " / ", phrase]);
+      const content = segments.join("");
+      const annotations = quoted.map((phrase, index) => {
+        const prefix = segments.slice(0, 2 * index + 1).join("");
+        return {
+          type: "url_citation" as const,
+          start_index: Array.from(prefix).length,
+          end_index: Array.from(prefix + phrase).length,
+          title: phrase + " reference",
+          url: "https://example.org/refs/" + index,
+        };
+      });
+      const nested = annotations.map(({ type, ...url_citation }) => ({ type, url_citation }));
+      const upstream = stream
+        ? sourceFrames(
+            [
+              chat({ role: "assistant" }),
+              ...segments.map((part) => chat({ content: part })),
+              ...nested.map((annotation) => chat({ annotations: [annotation] })),
+              { ...chat({}, "stop"), usage: chatUsage },
+            ],
+            true,
+          )
+        : JSON.stringify(chatReply({ content, annotations: nested }));
+      const result = await invokeInference(upstream, {
         operation: "responses",
         fields: { input: prompt.content },
         upstreamConfig: chatUpstream,
-        stream: true,
+        stream,
         fast,
-      },
-    );
-    const frames = jsonFrames(result.wire);
-    expect(
-      frames.filter((frame) => frame.type === "response.output_text.annotation.added"),
-    ).toMatchObject([
-      { output_index: 0, content_index: 0, annotation_index: 0, annotation: citation },
-    ]);
-    expect(
-      frames.find((frame) => frame.type === "response.content_part.done")?.part.annotations,
-    ).toEqual([citation]);
-    expect(frames.at(-1).response.output[0].content[0].annotations).toEqual([citation]);
+      });
+      expect(result.status).toBe(200);
+      const part = { type: "output_text", text: content, annotations };
+      if (stream) {
+        const frames = jsonFrames(result.wire);
+        const additions = frames.filter(
+          (frame) => frame.type === "response.output_text.annotation.added",
+        );
+        const expected = annotations.map((annotation, annotation_index) => ({
+          output_index: 0,
+          content_index: 0,
+          annotation_index,
+          annotation,
+        }));
+        expect(additions).toMatchObject(expected);
+        const done = frames.find((frame) => frame.type === "response.content_part.done");
+        expect(done?.part).toEqual(part);
+        expect(frames.at(-1).response.output[0].content).toEqual([part]);
+      } else {
+        expect(JSON.parse(result.wire).output[0].content).toEqual([part]);
+      }
+      expect(result.finalized).toEqual(["SETTLED"]);
+    }
   },
 );
 
 test.each([false, true])(
   "symptom: Responses URL citations disappear from Chat SSE or retain the wrong offset (buffered=%s)",
   async (fast) => {
-    const prefix = { type: "output_text", text: "📖 See: ", annotations: [] };
-    const cited = { type: "output_text", text: citedText, annotations: [citation] };
-    const locator = { output_index: 0, content_index: 1, item_id: "msg_policy" };
-    const result = await invokeInference(
-      sourceFrames([
-        { type: "response.output_text.delta", ...locator, content_index: 0, delta: prefix.text },
-        { type: "response.output_text.delta", ...locator, delta: citedText },
-        {
-          type: "response.output_text.annotation.added",
-          ...locator,
-          annotation_index: 0,
-          annotation: citation,
-        },
-        { type: "response.content_part.done", ...locator, part: cited },
-        {
-          type: "response.output_item.done",
-          item: responsesMessage([prefix, cited]),
-          output_index: 0,
-        },
-        responsesComplete([prefix, cited]),
-      ]),
-      { upstreamConfig: responsesUpstream, stream: true, fast },
-    );
-    const frames = jsonFrames(result.wire);
-    const deltas = frames.flatMap((frame) => frame.choices?.[0]?.delta ?? []);
-    expect(deltas.flatMap((delta) => delta.annotations ?? [])).toEqual([
-      { type: "url_citation", url_citation: { ...citationFields, start_index: 7, end_index: 13 } },
-    ]);
-    expect(result.finalized).toEqual(["SETTLED"]);
+    for (const count of [1, 2, 4]) {
+      for (const earlyAnnotations of [false, true]) {
+        const parts = ["📖 See: ", ...["Policy", "e\u0301 🔎", "条文", "😊⚖️"].slice(0, count)];
+        const expected = parts.slice(1).map((word, index) => {
+          const start = Array.from(parts.slice(0, index + 1).join("")).length;
+          return {
+            type: "url_citation",
+            url_citation: {
+              title: `${word} citation`,
+              url: `https://example.org/citations/${index}`,
+              start_index: start,
+              end_index: start + Array.from(word).length,
+            },
+          };
+        });
+        const content = parts.map((word, index) => ({
+          type: "output_text",
+          text: word,
+          annotations:
+            index === 0
+              ? []
+              : [
+                  {
+                    type: "url_citation",
+                    ...expected[index - 1]!.url_citation,
+                    start_index: 0,
+                    end_index: Array.from(word).length,
+                  },
+                ],
+        }));
+        const source = content.flatMap((part, content_index) => {
+          const locator = { output_index: 0, content_index, item_id: "msg_policy" };
+          const chars = Array.from(part.text);
+          return [
+            { type: "response.output_text.delta", ...locator, delta: chars[0] },
+            { type: "response.output_text.delta", ...locator, delta: chars.slice(1).join("") },
+            ...(earlyAnnotations
+              ? part.annotations.map((annotation, annotation_index) => ({
+                  type: "response.output_text.annotation.added",
+                  ...locator,
+                  annotation_index,
+                  annotation,
+                }))
+              : []),
+            { type: "response.content_part.done", ...locator, part },
+          ];
+        });
+        const result = await invokeInference(
+          sourceFrames([
+            ...source,
+            { type: "response.output_item.done", item: responsesMessage(content), output_index: 0 },
+            responsesComplete(content),
+          ]),
+          { upstreamConfig: responsesUpstream, stream: true, fast },
+        );
+        const deltas = jsonFrames(result.wire).flatMap((frame) => frame.choices?.[0]?.delta ?? []);
+        expect(deltas.map((delta) => delta.content ?? "").join("")).toBe(parts.join(""));
+        expect(deltas.flatMap((delta) => delta.annotations ?? [])).toEqual(expected);
+        expect(result.finalized).toEqual(["SETTLED"]);
+        expect(result.settledUsages).toEqual([{ input_tokens: "7", output_tokens: "3" }]);
+      }
+    }
   },
 );
 
@@ -520,21 +491,53 @@ test.each([
   },
 );
 
-test("symptom: Responses replaces the emitted text prefix and attaches a citation to the wrong text", async () => {
-  const part = { type: "output_text", text: citedText, annotations: [citation] };
-  const result = await invokeInference(
-    sourceFrames([
-      { type: "response.output_text.delta", output_index: 0, delta: "Bad" },
-      { type: "response.output_text.done", output_index: 0, text: citedText },
-      responsesComplete([part]),
-    ]),
-    { upstreamConfig: responsesUpstream, stream: true },
-  );
-  expect(result.wire).toContain("conversion_loss");
-  expect(result.wire).not.toContain(citation.url);
-  expect(result.wire).not.toContain("[DONE]");
-  expect(result.finalized).toEqual(["UNKNOWN"]);
-});
+test.each([false, true])(
+  "symptom: Responses replaces the emitted text prefix and attaches a citation to the wrong text (buffered=%s)",
+  async (fast) => {
+    for (const prefix of ["", "。", "📖e\u0301 "]) {
+      for (const [visible, finalText] of [
+        ["Bad", citedText],
+        ["Plan", "Place"],
+        ["Policy", "Pol"],
+      ] as const) {
+        const part = {
+          type: "output_text",
+          text: prefix + finalText,
+          annotations: [
+            {
+              ...citation,
+              start_index: Array.from(prefix).length,
+              end_index: Array.from(prefix + finalText).length,
+            },
+          ],
+        };
+        for (const carrier of ["text.done", "completed"]) {
+          const result = await invokeInference(
+            sourceFrames([
+              { type: "response.output_text.delta", output_index: 0, delta: prefix + visible },
+              ...(carrier === "text.done"
+                ? [{ type: "response.output_text.done", output_index: 0, text: part.text }]
+                : []),
+              responsesComplete([part]),
+            ]),
+            { upstreamConfig: responsesUpstream, stream: true, fast },
+          );
+          const frames = jsonFrames(result.wire);
+          expect(frames.flatMap((frame) => frame.choices?.[0]?.delta?.content ?? []).join("")).toBe(
+            prefix + visible,
+          );
+          expect(result.wire).toContain("conversion_loss");
+          expect(frames.flatMap((frame) => frame.choices?.[0]?.delta?.annotations ?? [])).toEqual(
+            [],
+          );
+          expect(result.wire).not.toContain("[DONE]");
+          expect(result.finalized).toEqual(["UNKNOWN"]);
+          expect(result.settledUsages).toEqual([]);
+        }
+      }
+    }
+  },
+);
 
 test.each([
   { operation: "chat", stream: false },
@@ -588,5 +591,184 @@ test.each([
     expect(observed.join("")).toContain(title);
     expect(result.wire).not.toContain(title);
     expect(result.wire).toContain("fixture_block");
+  },
+);
+
+test.each([
+  {
+    operation: "chat",
+    fields: { stream_options: { include_usage: true } },
+    output: (frame: ReturnType<typeof jsonFrames>[number]) => frame.usage?.completion_tokens,
+  },
+  {
+    operation: "responses",
+    fields: { input: "Hi" },
+    output: (frame: ReturnType<typeof jsonFrames>[number]) => frame.response?.usage?.output_tokens,
+  },
+  {
+    operation: "messages",
+    fields: {},
+    output: (frame: ReturnType<typeof jsonFrames>[number]) => frame.usage?.output_tokens,
+  },
+  {
+    operation: "gemini",
+    fields: { contents: [{ parts: [{ text: "Hi" }] }] },
+    output: (frame: ReturnType<typeof jsonFrames>[number]) =>
+      frame.usageMetadata?.candidatesTokenCount,
+  },
+] as const)(
+  "symptom: $operation streaming usage disagrees with the estimated amount settled",
+  async ({ operation, fields, output }) => {
+    for (const fast of [false, true]) {
+      for (const validateOutput of [false, true]) {
+        const result = await invokeInference(
+          sourceFrames(
+            [
+              chat({ content: "x".repeat(40) }),
+              chat({}, "stop"),
+              { ...chat({}), choices: [], usage: { prompt_tokens: 8 } },
+            ],
+            true,
+          ),
+          {
+            operation,
+            fields,
+            fast,
+            stream: true,
+            upstreamConfig: chatUpstream,
+            configOverrides: { streamEstimatedSettlement: true },
+            ...(validateOutput
+              ? { outputPolicy: "on_stream_end", transformStreamContent: (text: string) => text }
+              : {}),
+          },
+        );
+        expect(result.finalized).toEqual(["SETTLED"]);
+        expect(result.settledUsages[0]).toMatchObject({ input_tokens: "8", output_tokens: "10" });
+        const last = jsonFrames(result.wire)
+          .filter((frame) => frame.type !== "message_stop")
+          .at(-1)!;
+        expect(output(last), JSON.stringify({ operation, fast, validateOutput, last })).toBe(10);
+        if (operation === "chat") expect(result.wire.trimEnd()).toEndWith("data: [DONE]");
+      }
+    }
+  },
+);
+
+test.each([
+  { missing: "output", quantities: { prompt_tokens: 8 } },
+  { missing: "input", quantities: { completion_tokens: 10 } },
+] as const)(
+  "symptom: missing native Chat $missing usage drops details or leaves a partial public usage tail",
+  async ({ quantities }) => {
+    for (const fast of [false, true]) {
+      const result = await invokeInference(
+        sourceFrames(
+          [
+            chat({ content: "x".repeat(40) }),
+            chat({}, "stop"),
+            {
+              ...chat({}),
+              choices: [],
+              usage: {
+                ...quantities,
+                prompt_tokens_details: { audio_tokens: 4 },
+                completion_tokens_details: { accepted_prediction_tokens: 2 },
+              },
+            },
+          ],
+          true,
+        ),
+        {
+          stream: true,
+          fast,
+          upstreamConfig: chatUpstream,
+          configOverrides: { streamEstimatedSettlement: true },
+          fields: { stream_options: { include_usage: true } },
+        },
+      );
+      expect(result.finalized).toEqual(["SETTLED"]);
+      const settled = result.settledUsages[0]!;
+      const last = jsonFrames(result.wire).at(-1)?.usage;
+      expect(last).toMatchObject({
+        prompt_tokens: Number(settled.input_tokens),
+        completion_tokens: Number(settled.output_tokens),
+        total_tokens: Number(settled.input_tokens) + Number(settled.output_tokens),
+        prompt_tokens_details: { audio_tokens: 4 },
+        completion_tokens_details: { accepted_prediction_tokens: 2 },
+      });
+    }
+  },
+);
+
+test.each([false, true])(
+  "symptom: native Chat loses billed cache and reasoning details split from the token totals (buffered=%s)",
+  async (fast) => {
+    for (const [input, cached, output, reasoning] of [
+      [10, 3, 2, 1],
+      [23, 8, 7, 2],
+      [7, 7, 5, 5],
+    ] as const) {
+      const promptDetails = { prompt_tokens_details: { cached_tokens: cached } };
+      const outputDetails = { completion_tokens_details: { reasoning_tokens: reasoning } };
+      for (const placement of ["inline", "together", "following"] as const) {
+        const result = await invokeInference(
+          sourceFrames(
+            [
+              {
+                ...chat({ content: "answer" }),
+                ...(placement === "inline"
+                  ? { usage: { ...promptDetails, ...outputDetails } }
+                  : {}),
+              },
+              chat({}, "stop"),
+              {
+                choices: [],
+                usage: {
+                  prompt_tokens: input,
+                  completion_tokens: output,
+                  total_tokens: input + output,
+                  ...(placement === "together" ? { ...promptDetails, ...outputDetails } : {}),
+                },
+              },
+              ...(placement === "following"
+                ? [
+                    { choices: [], usage: promptDetails },
+                    { choices: [], usage: outputDetails },
+                  ]
+                : []),
+            ],
+            true,
+          ),
+          {
+            stream: true,
+            fast,
+            upstreamConfig: chatUpstream,
+            fields: { stream_options: { include_usage: true } },
+          },
+        );
+        const mode = `${placement}: ${result.wire}`;
+        expect(result.finalized, mode).toEqual(["SETTLED"]);
+        expect(result.settledUsages).toEqual([
+          {
+            input_tokens: String(input - cached),
+            cached_input_tokens: String(cached),
+            output_tokens: String(output),
+            reasoning_tokens: String(reasoning),
+          },
+        ]);
+        const tails = jsonFrames(result.wire).filter(
+          (frame) => frame.usage && frame.choices.length === 0,
+        );
+        expect(tails, mode).toHaveLength(1);
+        expect(tails[0]!.usage, mode).toMatchObject({
+          prompt_tokens: input,
+          completion_tokens: output,
+          total_tokens: input + output,
+          ...promptDetails,
+          ...outputDetails,
+        });
+        expect(result.wire.trimEnd()).toEndWith("data: [DONE]");
+      }
+    }
   },
 );

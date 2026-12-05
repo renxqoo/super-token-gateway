@@ -403,32 +403,83 @@ test.each([false, true])(
   },
 );
 
-test.each(["responses", "chat"] as const)(
+test.each(["responses", "chat", "messages", "gemini"] as const)(
   "symptom: a failed payload inside response.completed is treated as successful for %s clients",
   async (operation) => {
-    const frames = [
-      { type: "response.output_text.delta", output_index: 0, delta: "Partial" },
-      {
-        type: "response.completed",
-        response: {
-          status: "failed",
-          error: { code: "server_error", message: "upstream failure" },
-          usage: { input_tokens: 3, output_tokens: 1 },
-        },
-      },
-    ];
-    const result = await invokeInference(sourceFrames(frames), {
-      ...options,
-      operation,
-      ...(operation === "responses" ? { fields: { input: "hi" } } : {}),
-      upstreamConfig: responsesUpstream,
-    });
-    expect(result.wire).toContain("Partial");
-    expect(result.wire).toContain("provider_stream_error");
-    expect(result.wire).not.toContain("response.completed");
-    expect(result.wire).not.toContain("[DONE]");
-    expect(result.finalized).toEqual(["UNKNOWN"]);
-    expect(result.settledUsages).toEqual([]);
+    for (const fast of [false, true]) {
+      for (const [event, status, errorCode] of [
+        ["response.completed", "completed", null],
+        ["response.incomplete", "incomplete", null],
+        ["response.completed", "failed", "provider_stream_error"],
+        ["response.incomplete", "cancelled", "provider_stream_error"],
+        ["response.completed", "completed", "provider_stream_error"],
+        ["response.completed", "queued", "invalid_upstream"],
+        ["response.completed", "incomplete", "invalid_upstream"],
+        ["response.incomplete", "completed", "invalid_upstream"],
+      ] as const) {
+        const incomplete = event === "response.incomplete";
+        const scenario = `${operation}/${fast}/${event}/${status}/${errorCode}`;
+        const text = "Partial";
+        const output = [
+          { type: "message", role: "assistant", content: [{ type: "output_text", text }] },
+        ];
+        const result = await invokeInference(
+          sourceFrames([
+            { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: text },
+            {
+              type: event,
+              response: {
+                id: "r1",
+                status,
+                output,
+                usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 },
+                ...(incomplete ? { incomplete_details: { reason: "max_output_tokens" } } : {}),
+                ...(errorCode === "provider_stream_error" &&
+                (status === "failed" || status === "completed")
+                  ? { error: { code: "server_error", message: "upstream failure" } }
+                  : {}),
+              },
+            },
+          ]),
+          {
+            ...options,
+            operation,
+            fast,
+            ...(operation === "responses" ? { fields: { input: "hi" } } : {}),
+            ...(operation === "gemini" ? { fields: geminiFields } : {}),
+            upstreamConfig: responsesUpstream,
+          },
+        );
+        expect(result.wire, scenario).toContain(text);
+        const frames = jsonFrames(result.wire);
+        const terminal = {
+          chat: `"finish_reason":"${incomplete ? "length" : "stop"}"`,
+          responses: `"type":"${event}"`,
+          messages: '"type":"message_stop"',
+          gemini: `"finishReason":"${incomplete ? "MAX_TOKENS" : "STOP"}"`,
+        }[operation];
+        if (errorCode) {
+          expect(result.wire, scenario).toContain(errorCode);
+          expect(result.wire, scenario).not.toContain(terminal);
+          expect(
+            frames.some(
+              (frame) =>
+                frame.type === "response.completed" || frame.type === "response.incomplete",
+            ),
+            scenario,
+          ).toBe(false);
+          expect(result.wire, scenario).not.toContain("[DONE]");
+          expect(result.finalized, scenario).toEqual(["UNKNOWN"]);
+          expect(result.settledUsages, scenario).toEqual([]);
+        } else {
+          expect(result.wire.match(new RegExp(terminal, "g"))?.length, scenario).toBe(1);
+          expect(result.finalized, scenario).toEqual(["SETTLED"]);
+          expect(result.settledUsages, scenario).toEqual([
+            { input_tokens: "3", output_tokens: "1" },
+          ]);
+        }
+      }
+    }
   },
 );
 

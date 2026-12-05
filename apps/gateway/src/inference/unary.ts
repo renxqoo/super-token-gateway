@@ -19,17 +19,25 @@ import {
   type MatchedProviderError,
 } from "@gateway/plugin-engine";
 import {
+  assertSuccessfulResponse,
   copyExact,
   decodeResponse,
   encodeResponse,
   extractFinalUsage,
   formatProtocolError,
   parseProviderJson,
+  providerUsageTotal,
   stringifyExact,
+  usageTotalConflict,
+  usageTotalConflicts,
   validateUsageObject,
 } from "@gateway/protocol";
 import { fastUuid } from "../proxy-state.ts";
-import { extractResponseText, replaceResponseText } from "../upstream-content.ts";
+import {
+  extractResponseText,
+  hasGeneratedResponseOutput,
+  replaceResponseText,
+} from "../upstream-content.ts";
 import { isReviewedOperation } from "../upstream-stream.ts";
 import {
   channelJsonHeaders,
@@ -323,6 +331,8 @@ export async function handleUnaryResponse(
       }
       if (!wasmResponse && usage_aliases.length > 0) {
         rawUsage = mergeUsageWithAliases(rawUsage, adaptedJson, usage_aliases);
+        if (usageTotalConflicts(rawUsage, providerUsageTotal(adaptedJson, prepared.usageDialect)))
+          throw usageTotalConflict(prepared.usageDialect);
       }
     } catch (err) {
       await accounting.finalizeHold("unknown");
@@ -349,11 +359,29 @@ export async function handleUnaryResponse(
       clientJson = encodeResponse(completion, operation, model.name);
       responseModified = true;
     } else {
+      if (isReviewedOperation(operation)) assertSuccessfulResponse(adaptedJson, operation);
       clientJson = wasmResponse ? copyExact(adaptedJson, { ...adaptedJson }) : adaptedJson;
       if (typeof clientJson.model === "string" && clientJson.model !== model.name) {
         clientJson.model = model.name;
         responseModified = true;
       }
+    }
+
+    if (
+      rawUsage?.output_tokens === "0" &&
+      isReviewedOperation(operation) &&
+      hasGeneratedResponseOutput(
+        adaptedJson,
+        wasmResponse?.body === undefined ? (prepared.upstreamProtocol ?? operation) : operation,
+        prepared.mergedOverrides.chatReasoningPath,
+      )
+    ) {
+      await accounting.finalizeHold("unknown");
+      throw new GatewayError(
+        502,
+        "usage_alias_conflict",
+        "Final zero usage conflicts with response content",
+      );
     }
 
     const speechAudio =

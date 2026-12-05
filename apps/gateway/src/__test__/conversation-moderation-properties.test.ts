@@ -407,58 +407,83 @@ test("symptom: many valid Messages text blocks hit a lower limit only when revie
   ).toEqual(Array.from({ length: 65 }, (_, index) => [index, `part${index}`]));
 });
 
-test("symptom: the moderation suffix sends an oversized approved response", async () => {
-  const blocks = Array.from({ length: 16 }, (_, index) => textBlock(index, "x")).flat();
-  const expanded = "y".repeat(8 * 1024 * 1024);
-  let reviews = 0;
-  const result = await invokeInference(sourceFrames([start, ...blocks, ...messageEnd]), {
-    ...options,
-    ...policy,
-    operation: "messages",
-    transformStreamContent: () => {
-      reviews += 1;
-      return expanded;
-    },
-  });
-  expect(result.wire).toContain("Moderated stream suffix exceeds limit");
-  expect(result.finalized).toEqual(["UNKNOWN"]);
-  expect(result.wire).not.toContain("message_stop");
-  expect(reviews).toBe(1);
-});
+test.each(["y", "界", "\u0001"])(
+  "symptom: moderation emits an oversized approved suffix of %j",
+  async (symbol) => {
+    const blocks = Array.from({ length: 16 }, (_, index) => textBlock(index, "x")).flat();
+    const limit = 8 * 1024 * 1024;
+    for (const [bytes, allowed] of [
+      [64 * 1024, true],
+      [limit, false],
+    ] as const) {
+      const expanded = symbol.repeat(Math.ceil(bytes / Buffer.byteLength(symbol)));
+      let reviews = 0;
+      const result = await invokeInference(sourceFrames([start, ...blocks, ...messageEnd]), {
+        ...options,
+        ...policy,
+        operation: "messages",
+        transformStreamContent: () => {
+          reviews += 1;
+          return expanded;
+        },
+      });
+      const frames = jsonFrames(result.wire, limit);
+      const delivered = frames.flatMap((frame) => frame.delta?.text ?? []).join("");
+      expect(reviews).toBe(1);
+      expect(delivered).toBe(allowed ? expanded : "");
+      expect(frames.filter((frame) => frame.type === "message_stop")).toHaveLength(allowed ? 1 : 0);
+      expect(result.finalized).toEqual([allowed ? "SETTLED" : "UNKNOWN"]);
+      if (!allowed) {
+        expect(result.wire).toContain("Moderated stream suffix exceeds limit");
+        expect(result.settledUsages).toEqual([]);
+      }
+    }
+  },
+);
 
 test.each([false, true])(
   "symptom: fine text chunks after a Chat tool overfill the converted Messages settlement buffer (buffered=%s)",
   async (fast) => {
-    const count = 20_000;
-    const body = sourceFrames(
-      [
-        chat({
-          tool_calls: [
-            {
-              index: 0,
-              id: "call_q",
-              type: "function",
-              function: { name: "lookup", arguments: "{}" },
-            },
-          ],
-        }),
-        ...Array.from({ length: count }, () => chat({ content: "x" })),
-        { ...chat({}, "tool_calls"), usage: { prompt_tokens: 11, completion_tokens: 20_008 } },
-      ],
-      true,
-    );
-    const result = await invokeInference(body, {
-      ...options,
-      operation: "messages",
-      upstreamKind: "openai",
-      fast,
-      heldAtoms: "100000",
-      modelMaxOutputTokens: 30000,
-    });
-    const frames = jsonFrames(result.wire);
-    expect(result.finalized).toEqual(["SETTLED"]);
-    expect(frames.at(-1)?.type).toBe("message_stop");
-    expect(frames.flatMap((frame) => frame.delta?.text ?? []).join("").length).toBe(count);
+    for (const [count, piece] of [
+      [129, "x"],
+      [4097, "界"],
+      [20_000, "x"],
+      [20_000, "📖"],
+    ] as const) {
+      const body = sourceFrames(
+        [
+          chat({
+            tool_calls: [
+              {
+                index: 0,
+                id: "call_q",
+                type: "function",
+                function: { name: "lookup", arguments: "{}" },
+              },
+            ],
+          }),
+          ...Array.from({ length: count }, () => chat({ content: piece })),
+          { ...chat({}, "tool_calls"), usage: { prompt_tokens: 11, completion_tokens: count + 8 } },
+        ],
+        true,
+      );
+      const result = await invokeInference(body, {
+        ...options,
+        operation: "messages",
+        upstreamKind: "openai",
+        fast,
+        heldAtoms: "100000",
+        modelMaxOutputTokens: 30000,
+      });
+      const frames = jsonFrames(result.wire);
+      expect(result.finalized).toEqual(["SETTLED"]);
+      expect(result.settledUsages).toEqual([
+        { input_tokens: "11", output_tokens: String(count + 8) },
+      ]);
+      expect(frames.filter((frame) => frame.type === "message_stop")).toHaveLength(1);
+      expect(frames.at(-1)?.type).toBe("message_stop");
+      expect(frames.flatMap((frame) => frame.delta?.text ?? []).join("")).toBe(piece.repeat(count));
+    }
   },
 );
 

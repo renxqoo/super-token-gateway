@@ -290,9 +290,11 @@ test.each(chatStreamUsageCases)(
   },
 );
 
-test("an explicit zero metered output settles normally", async () => {
+test("an explicit zero metered output settles for an empty single choice", async () => {
   const response = await invokeInference(
-    jsonBody.replace('"completion_tokens":2', '"completion_tokens":0'),
+    jsonBody
+      .replace('"completion_tokens":2', '"completion_tokens":0')
+      .replace('"content":"answer"', '"content":""'),
     {
       fields: { n: 1 },
     },

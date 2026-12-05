@@ -628,7 +628,7 @@ sequenceDiagram
 
 媒体和原样转发 SSE 在收到完成帧、确认用量并提交结算后，才向客户端发送完成帧。`[DONE]`、`done`、`completed` 和各操作的标准完整终态作为成功标记。图片生成使用 `image_generation.completed`，图片编辑使用 `image_edit.completed`，语音合成使用 `speech.audio.done`，转写使用 `transcript.text.done`。缺少完整终态、收到错误或缺少必需用量时，返回 SSE 错误并保留 `UNKNOWN` 预扣。
 
-非标准流可在声明式 `provider_config`、渠道 `adapter_config` 或模型路由 `adapter_overrides` 设置 `media_stream_terminal`。使用 `{"event":"vendor_finished"}` 匹配 SSE 事件名，或用 `{"path":"payload.status","equals":"ready"}` 匹配业务状态。优先级为路由、渠道、Provider，配置的匹配规则替代通用事件名判断。`[DONE]` 仍是协议完成标记。宿主复用缓存的路由计划解析字段路径，并通过 `usage_aliases` 读取非标准计量。
+非标准流可在声明式 `provider_config`、渠道 `adapter_config` 或模型路由 `adapter_overrides` 设置 `media_stream_terminal`。使用 `{"event":"vendor_finished"}` 匹配 SSE 事件名，或用 `{"path":"payload.status","equals":"ready"}` 匹配业务状态。优先级为路由、渠道、Provider，配置的匹配规则替代通用事件名判断。Chat 及通用媒体流支持 `[DONE]`。原样转发的 Messages 以 `message_stop` 完成，Gemini 以候选结束原因或屏蔽提示完成。Gemini 完成后可接用量尾帧和 `[DONE]`。单独的 `[DONE]` 不能确认这两个协议完成。Responses 需要协议的完成事件或明确配置的业务终态，完成后出现数据会使该次调用进入待核账。Responses 终态用量在合并同帧别名后验证合计。宿主复用缓存的路由计划解析字段路径，并通过 `usage_aliases` 读取非标准计量。
 
 标准图片接口按响应中实际交付的图片计量，最高为本次授权的张数。非流式计算 `data` 中有有效 Base64 或 HTTP(S) URL 的成品，流式只计算标准完成帧中的成品。非标准渠道可通过 `usage_aliases` 提供厂商计量。重复成品、成品数超出授权、别名与标准成品数冲突或按张计价缺少证据时，保留 `UNKNOWN` 待核账。
 
@@ -638,7 +638,13 @@ sequenceDiagram
 
 Gateway 把可获得的供应商请求 ID 记到尝试记录，逐尝试保留实际使用的客户价目、折扣和供应商成本版本。历史记录没有客户价目与折扣快照时，Worker 不自动扣客户费用。向客户输出开始后继续遵守既有 SSE 切换限制。
 
-内网 `POST /internal/v1/reconciliation/receipts` 仅由财务角色提交逐条已核验证据。证据含 request、attempt、account、channel、currency、provider request ID、evidence ref 和结论。无已保存供应商 ID 的历史行必须包含有来源的关联说明。金额使用最小原子单位字符串。FINAL 回执中可选的 `customer_usage` 表示财务已确认该笔适用客户计费政策，并提交完整用量。仅有成本的回执自动入供应商账，后续可凭同一证据补充已批准客户用量。无法入账的记录和身份冲突进入 REVIEW，财务可按证据记录 RESUME 或 DISMISS。现有人工决议入口与待处理回执互斥，已驳回回执保留审核历史。
+内网 `POST /internal/v1/reconciliation/receipts` 仅由财务角色提交逐条已核验证据。证据含 request、attempt、account、channel、currency、provider request ID、evidence ref 和结论。无已保存供应商 ID 的历史行必须包含有来源的关联说明。金额使用最小原子单位字符串。FINAL 回执中可选的 `customer_usage` 表示财务已确认该笔适用客户计费政策，并提交完整用量。仅有成本的回执自动入供应商账。回执为 PENDING 或 APPLIED 且客户预扣仍待核账时，可凭同一证据补充已批准客户用量。无法入账的记录和身份冲突进入 REVIEW，财务可按证据记录 RESUME 或 DISMISS。现有人工决议入口与待处理回执互斥。已驳回回执保留审核历史，原样重放返回 DISMISSED，追加用量返回冲突。
+
+请求锁串行化终态结算、人工核账与回执处理。切换前的尝试可以凭独立回执核销供应商成本。Gateway 终态与回执自动扣费绑定到最后一次尝试，重复结算返回该尝试原有账单。人工核账可在后续尝试均确认未执行后处理前一次尝试。已核销供应商费用但尚未扣客户款时，客户结算沿用已经入账的供应商金额和凭证。人工输入的供应商金额必须一致。待处理或争议中的回执继续阻止其他客户结算，处理末次尝试回执的 Worker 可在同一事务内完成授权扣款，较早尝试尚在排队的独立回执可分别入账。
+
+租约期限和续期时间基于 PostgreSQL 时钟。节点传递续期时长，节点时钟偏差不改变接管时间。已过期租约上的有效终态走持久化预扣结算，剩余资金由 Worker 接管归还。同一请求无论先完成租约接管还是先重放结算，账单、分录和结算事件同事务生效。
+
+同一供应商账户内，供应商请求 ID 与证据引用各自只能被一条已接受回执占用。另一条有效尝试提交相同标识时保留为 REVIEW，已占用标识的待处理回执也进入 REVIEW，已应用回执保留原终态。冲突回执的原始标识留在审核记录，财务驳回冲突回执后可凭独立证据人工处理该请求。等待审核期间阻止自动豁免和人工结算。数据库升级保留旧回执的身份占用和状态。
 
 Worker 可启用 `WORKER_RECONCILIATION_CONNECTORS`，其值是按供应商账户、渠道和币种配置的 JSON 数组。连接器只访问已配置的 HTTPS 查询地址，使用独立只读凭证，从返回内容提取明确的逐笔结论。可将厂商字段映射为标准回执，或由可信的供应商账单适配器返回该结构。404、查询超时、金额歧义、账户汇总和不匹配的请求 ID 保留待核账。尚无可信逐笔查询能力的渠道使用财务批量导入。
 

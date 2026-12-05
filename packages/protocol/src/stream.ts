@@ -12,7 +12,11 @@ import {
   type ResponsesToolFrame,
 } from "./stream-responses.ts";
 import { parseProviderJson, stringifyExact } from "./json.ts";
-import { consumeMessagesStreamEvent, encodeSameProtocolEvent } from "./stream-passthrough.ts";
+import {
+  consumeMessagesStreamEvent,
+  createNativeChatUsageTail,
+  encodeSameProtocolEvent,
+} from "./stream-passthrough.ts";
 import type { Protocol, Usage, UsageCachePartition, UsageDialect } from "@gateway/kernel";
 import type { ThinkingDisplay } from "./request.ts";
 import {
@@ -54,11 +58,11 @@ export class StreamTranslator {
   get usage(): Usage | undefined {
     return this.metering.usage;
   }
+  get settlementEvidence() {
+    return this.metering.settlementEvidence;
+  }
   get finalOutputUsage(): boolean {
     return this.metering.outputUsageFinality !== undefined;
-  }
-  get explicitFinalOutputUsage(): boolean {
-    return this.metering.outputUsageFinality === "explicit";
   }
   readonly observedOutput: PlaintextStats = { asciiChars: 0, nonAsciiChars: 0, chunks: 0 };
   terminal = false;
@@ -84,7 +88,8 @@ export class StreamTranslator {
   private lastInputBlock: string | undefined;
   private orderedOutput: OrderedStreamOutput | undefined;
   private responsesToolArguments: ResponsesToolArguments | undefined;
-  private geminiCompleted: Set<number> | undefined;
+  private geminiCompleted = false;
+  private readonly nativeChatUsageTail: ReturnType<typeof createNativeChatUsageTail> | undefined;
   private geminiCalls: Map<string, { args: string; name: string; signature?: string }> | undefined;
   private streamIdentity: Parameters<typeof encodeChatStreamChunk>[0] | undefined;
   private get identity() {
@@ -103,7 +108,6 @@ export class StreamTranslator {
     readonly model: string,
     private readonly options: {
       maxAggregate?: number;
-      expectedCandidates?: number;
       cachePartition?: UsageCachePartition | undefined;
       reasoningPath?: readonly string[] | undefined;
       eagerInputTools?: ReadonlySet<string> | undefined;
@@ -113,6 +117,8 @@ export class StreamTranslator {
   ) {
     this.maxAggregate = options.maxAggregate ?? 1_048_576;
     this.metering = new StreamUsage(source, kind, options);
+    if (source === "chat" && target === source && options.includeChatUsage)
+      this.nativeChatUsageTail = createNativeChatUsageTail(model, kind === "openai");
   }
 
   private failProviderStream(): never {
@@ -126,6 +132,8 @@ export class StreamTranslator {
     parsedBody?: Record<string, unknown>,
     hasExplicitAliasedOutput = false,
     reportChatOutputSample = false,
+    aliasedCacheWrites?: Usage,
+    aliasedUsage?: Usage,
   ): {
     chunks: Uint8Array[];
     terminal: boolean;
@@ -156,6 +164,8 @@ export class StreamTranslator {
         ignoreOutputUsage: false,
         outputChunks: this.observedOutput.chunks,
         reportChatOutputSample,
+        aliasedCacheWrites,
+        aliasedUsage,
       });
       return {
         chunks: this.source === this.target ? [encodeSSE(late)] : [],
@@ -175,7 +185,8 @@ export class StreamTranslator {
       this.metering.finishChat(this.observedOutput.chunks, hasExplicitAliasedOutput);
       this.terminal = true;
       return {
-        chunks: this.source === this.target ? [encodeSSE("[DONE]")] : [],
+        chunks:
+          this.source === this.target && !this.nativeChatUsageTail ? [encodeSSE("[DONE]")] : [],
         terminal: true,
       };
     }
@@ -207,26 +218,26 @@ export class StreamTranslator {
       for (const raw of body.candidates) {
         const candidate = optionalObject(raw);
         const index = Number(candidate.index ?? 0);
-        if (!Number.isSafeInteger(index) || index < 0 || index >= this.metering.expectedCandidates)
+        if (index !== 0)
           throw new GatewayError(
             502,
             "invalid_upstream",
             "Candidate index exceeds requested count",
           );
-        if (candidate.finishReason) (this.geminiCompleted ??= new Set()).add(index);
+        if (candidate.finishReason) this.geminiCompleted = true;
       }
     let terminalNow =
       this.source === "responses"
         ? responsesTerminal
         : this.source === "messages"
           ? rawType === "message_stop"
-          : this.source === "gemini" &&
-            (this.geminiCompleted?.size ?? 0) === this.metering.expectedCandidates;
+          : this.source === "gemini" && this.geminiCompleted;
     if (this.source === "gemini" && blockedPrompt(body)) {
       terminalNow = true;
       this.finish = "content_filter";
     }
     const sameProtocol = this.source === this.target;
+    const chatWasCompleted = this.metering.chatChoiceFinished;
     let hasSourceText = false;
     let hasChatTool = false;
     let addsOutput = false;
@@ -250,7 +261,7 @@ export class StreamTranslator {
       for (const raw of choices) {
         const choice = object(raw);
         const index = Number(choice.index ?? 0);
-        if (!Number.isSafeInteger(index) || index < 0 || index >= this.metering.expectedCandidates)
+        if (index !== 0)
           throw new GatewayError(502, "invalid_upstream", "Choice index exceeds requested count");
         const rawDelta = choice.delta;
         let reasoningDelta: string | undefined;
@@ -300,7 +311,7 @@ export class StreamTranslator {
         if (choice.finish_reason !== undefined && choice.finish_reason !== null) {
           if (typeof choice.finish_reason !== "string" || !choice.finish_reason)
             throw new GatewayError(502, "invalid_upstream", "Invalid choice completion reason");
-          this.metering.markChatCompleted(index);
+          this.metering.markChatCompleted();
           this.observedOutput.capture?.observeChatFinish(index, choice.finish_reason);
         }
         if (!sameProtocol) {
@@ -560,7 +571,7 @@ export class StreamTranslator {
     const ignoreOutputUsage = this.source === "messages" && rawType === "message_start";
     const replaceOutputUsage =
       addsOutput || this.observedOutput.chunks !== previousOutputChunks || responsesTerminal;
-    if (replaceOutputUsage) this.metering.resetOutput(addsThought);
+    if (replaceOutputUsage) this.metering.resetOutput(addsThought, chatWasCompleted);
     const metering = this.metering.consume(body, {
       terminal: terminalNow,
       messageStopUsage:
@@ -568,9 +579,13 @@ export class StreamTranslator {
       ignoreOutputUsage,
       outputChunks: this.observedOutput.chunks,
       reportChatOutputSample,
+      aliasedCacheWrites,
+      aliasedUsage,
     });
     let hasTargetText = false;
     if (sameProtocol) {
+      if (this.nativeChatUsageTail?.observe(event, body, metering?.finalOutputUsageFrame === true))
+        return { chunks, terminal: terminalNow, ...metering };
       const encoded = encodeSameProtocolEvent(
         this.source,
         this.model,
@@ -634,9 +649,14 @@ export class StreamTranslator {
       throw new GatewayError(502, "stream_truncated", "Cannot finalize incomplete stream");
   }
 
+  assertUsageTotal(usage: Usage | undefined): void {
+    this.metering.assertUsageTotal(usage);
+  }
+
   finalize(usage: Usage | undefined = this.usage): Uint8Array[] {
     this.assertComplete();
-    return this.source === this.target ? [] : this.complete(usage);
+    if (this.source !== this.target) return this.complete(usage);
+    return this.nativeChatUsageTail?.complete(usage, this.finalOutputUsage) ?? [];
   }
 
   private event(type: string, body: Record<string, unknown>): Uint8Array {

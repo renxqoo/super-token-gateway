@@ -10,9 +10,15 @@ import {
   buildEstimatedStreamUsage,
   buildUsageForOperation,
   streamUsageForSettlement,
+  withoutOutputUsage,
 } from "./usage.ts";
 
-type StreamBillingEvidence = { usage: Usage | undefined; finalOutputUsage: boolean };
+type StreamBillingEvidence = {
+  usage: Usage | undefined;
+  finalOutputUsage: boolean;
+  outputTokenFloor?: string | undefined;
+  validateUsage?: (usage: Usage | undefined) => void;
+};
 
 function preferFinalOutput(
   usage: Usage | undefined,
@@ -32,20 +38,21 @@ function preferFinalOutput(
       "usage_alias_conflict",
       "Final usage is below observed output usage",
     );
-  const { output_tokens: _priorOutput, ...remaining } = usage;
-  return remaining;
+  return withoutOutputUsage(usage);
 }
 
 export function readStreamBillingEvidence(
   translator: StreamTranslator,
   aliases: StreamAliasedUsage | undefined,
 ): StreamBillingEvidence {
-  const nativeFinal = translator.finalOutputUsage && aliases?.latestFinalOutput?.source !== "alias";
+  const native = translator.settlementEvidence;
+  const nativeFinal =
+    native.finality !== undefined && aliases?.latestFinalOutput?.source !== "alias";
   const aliasesFinal = Boolean(
     (aliases?.finalOutputUsage && aliases.latestFinalOutput?.source !== "native") ||
     (translator.source === "chat" &&
       translator.terminal &&
-      !translator.explicitFinalOutputUsage &&
+      native.finality !== "explicit" &&
       aliases?.inlineChatOutputUsage),
   );
   if (aliasesFinal && aliases?.usage?.output_tokens === "0" && translator.observedOutput.chunks > 0)
@@ -54,26 +61,32 @@ export function readStreamBillingEvidence(
       "usage_alias_conflict",
       "Final zero alias usage conflicts with streamed output",
     );
-  return {
-    usage: mergeUsageSources(
-      preferFinalOutput(
-        translator.usage,
-        nativeFinal,
-        aliasesFinal ? aliases?.usage?.output_tokens : undefined,
-      ),
-      preferFinalOutput(
-        aliases?.usage,
-        aliasesFinal,
-        nativeFinal ? translator.usage?.output_tokens : undefined,
-      ),
+  const usage = mergeUsageSources(
+    preferFinalOutput(
+      native.usage,
+      nativeFinal,
+      aliasesFinal ? aliases?.usage?.output_tokens : undefined,
     ),
-    finalOutputUsage: nativeFinal || aliasesFinal,
-  };
+    preferFinalOutput(
+      aliases?.usage,
+      aliasesFinal,
+      nativeFinal ? native.usage?.output_tokens : undefined,
+    ),
+  );
+  const finalOutputUsage = nativeFinal || aliasesFinal;
+  const validateUsage = (usage: Usage | undefined) => translator.assertUsageTotal(usage);
+  validateUsage(usage && !finalOutputUsage ? withoutOutputUsage(usage) : usage);
+  return { usage, finalOutputUsage, validateUsage, outputTokenFloor: native.outputTokenFloor };
 }
 
 export async function resolveStreamUsage(
   context: AttemptResponse,
-  { usage: observedUsage, finalOutputUsage }: StreamBillingEvidence,
+  {
+    usage: observedUsage,
+    finalOutputUsage,
+    validateUsage,
+    outputTokenFloor,
+  }: StreamBillingEvidence,
   outputStats: PlaintextStats,
   streamCompleted: boolean,
 ): Promise<{ usage: Usage; estimated: boolean; audit?: PluginAuditEntry } | null> {
@@ -90,18 +103,23 @@ export async function resolveStreamUsage(
     : undefined;
   const tokenizer = pendingEstimate ? await pendingEstimate : undefined;
   if (streamCompleted) {
+    const exactObservedUsage =
+      observedUsage && !finalOutputUsage ? withoutOutputUsage(observedUsage) : observedUsage;
     const usage = buildUsageForOperation(
       operation,
       customer.price,
       candidate.costPrice,
-      observedUsage,
+      exactObservedUsage,
       undefined,
       undefined,
       customer.customerSnapshot,
       customer.supplierSnapshot,
       customer.meteredAllowedHostedTools,
     );
-    if (usage) return { usage, estimated: false };
+    if (usage) {
+      validateUsage?.(usage);
+      return { usage, estimated: false };
+    }
     if (deps.config.streamEstimatedSettlement === false) return null;
   }
   const limits = accounting.heldLimits;
@@ -115,6 +133,7 @@ export async function resolveStreamUsage(
     ...(customer.supplierSnapshot ? { supplierSnapshot: customer.supplierSnapshot } : {}),
     authorizedHostedTools: customer.meteredAllowedHostedTools ?? null,
     observedUsage,
+    outputTokenFloor,
     preparedBody: prepared.body,
     inputChars: chars,
     outputStats,
@@ -125,6 +144,7 @@ export async function resolveStreamUsage(
     heldCustomerAtoms: limits.customerAtoms,
     heldSupplierAtoms: limits.supplierAtoms,
   });
+  if (result) validateUsage?.(result.usage);
   return result?.estimated && tokenizer ? { ...result, audit: tokenizer.audit } : result;
 }
 
@@ -137,13 +157,8 @@ export async function settleInterruptedStream(
   if (accounting.isSettled) return true;
   if (pluginSignal.aborted || resources.serverInterrupted(true)) return false;
   try {
-    const { usage: observedUsage, finalOutputUsage } = readEvidence();
-    const result = await resolveStreamUsage(
-      context,
-      { usage: observedUsage, finalOutputUsage },
-      outputStats,
-      false,
-    );
+    const evidence = readEvidence();
+    const result = await resolveStreamUsage(context, evidence, outputStats, false);
     if (!result || resources.serverInterrupted(true)) return false;
     await context.settle({
       usage: result.usage,
@@ -155,7 +170,7 @@ export async function settleInterruptedStream(
       allowAfterClientAbort: true,
     });
     if (result.estimated) telemetry.noteEstimatedUsage();
-    else if (!finalOutputUsage) telemetry.noteObservedPartialUsage();
+    else if (!evidence.finalOutputUsage) telemetry.noteObservedPartialUsage();
     return true;
   } catch {
     return false;

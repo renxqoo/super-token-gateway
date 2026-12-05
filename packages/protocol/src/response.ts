@@ -74,6 +74,69 @@ export function isGeminiThoughtMetadata(part: Record<string, unknown>): boolean 
   );
 }
 
+export function assertSuccessfulResponse(
+  body: Record<string, unknown>,
+  source: Protocol | "completions",
+): unknown[] {
+  if (
+    body.error ||
+    body.type === "error" ||
+    (source === "responses" && (body.status === "failed" || body.status === "cancelled"))
+  )
+    throw new GatewayError(502, "provider_failed", "Provider response failed");
+  if (
+    source === "responses" &&
+    body.status !== undefined &&
+    body.status !== "completed" &&
+    body.status !== "incomplete"
+  )
+    throw new GatewayError(502, "invalid_upstream", "Provider response is not completed");
+
+  if (source === "gemini" && blockedPrompt(body)) return [];
+  const parts =
+    source === "responses"
+      ? body.output
+      : source === "messages"
+        ? body.content
+        : source === "gemini"
+          ? body.candidates
+          : body.choices;
+  if (
+    !Array.isArray(parts) ||
+    ((source === "chat" || source === "completions" || source === "gemini") && !parts.length)
+  )
+    throw new GatewayError(502, "invalid_upstream", `Missing ${source} completion data`);
+  for (const value of parts) {
+    const part = object(value);
+    if (source === "chat") {
+      const message = object(part.message);
+      if (
+        !Object.hasOwn(message, "content") &&
+        !Object.hasOwn(message, "refusal") &&
+        !Object.hasOwn(message, "tool_calls") &&
+        !Object.hasOwn(message, "function_call") &&
+        !Object.hasOwn(message, "audio") &&
+        message.role !== "assistant"
+      )
+        throw new GatewayError(502, "invalid_upstream", "Missing chat message data");
+    }
+    if (source === "completions" && typeof part.text !== "string")
+      throw new GatewayError(502, "invalid_upstream", "Missing completion text");
+    if (
+      source === "gemini" &&
+      !(typeof part.finishReason === "string" && part.finishReason) &&
+      !Array.isArray(optionalObject(part.content).parts)
+    )
+      throw new GatewayError(502, "invalid_upstream", "Missing Gemini candidate content");
+    if (
+      (source === "messages" || source === "responses") &&
+      !(typeof part.type === "string" && part.type)
+    )
+      throw new GatewayError(502, "invalid_upstream", `Missing ${source} output item type`);
+  }
+  return parts;
+}
+
 export function decodeResponse(
   value: unknown,
   source: Protocol,
@@ -83,6 +146,7 @@ export function decodeResponse(
   thinkingDisplay?: ThinkingDisplay,
 ): Completion {
   const body = object(value);
+  const output = assertSuccessfulResponse(body, source);
   const result: Completion = {
     id: text(body.id, `gen_${crypto.randomUUID()}`),
     parts: [],
@@ -114,13 +178,13 @@ export function decodeResponse(
       arguments: typeof args === "string" ? args : stringifyExact(args ?? {}),
     });
   if (source === "chat") {
-    if (!Array.isArray(body.choices) || body.choices.length !== 1)
+    if (output.length !== 1)
       throw new GatewayError(
         502,
         "conversion_loss",
         "Conversion requires exactly one completion choice",
       );
-    const choice = object(body.choices[0]);
+    const choice = object(output[0]);
     const message = object(choice.message);
     for (const key of ["audio", "function_call"])
       if (message[key])
@@ -148,13 +212,7 @@ export function decodeResponse(
       }
     result.finish = finishReason("chat", choice.finish_reason) ?? result.finish;
   } else if (source === "responses") {
-    if (body.status === "failed" || body.status === "cancelled" || body.error)
-      throw new GatewayError(502, "provider_failed", "Provider response failed");
-    if (body.status !== undefined && body.status !== "completed" && body.status !== "incomplete")
-      throw new GatewayError(502, "invalid_upstream", "Provider response is not completed");
-    if (!Array.isArray(body.output))
-      throw new GatewayError(502, "invalid_upstream", "Missing Responses output array");
-    for (const raw of body.output) {
+    for (const raw of output) {
       const item = object(raw);
       if (item.type === "function_call") addCall(item.call_id, item.name, item.arguments);
       else if (item.type === "reasoning") {
@@ -194,9 +252,7 @@ export function decodeResponse(
     }
     if (body.status === "incomplete") result.finish = responsesIncompleteFinish(body, true);
   } else if (source === "messages") {
-    if (!Array.isArray(body.content))
-      throw new GatewayError(502, "invalid_upstream", "Missing message content");
-    for (const raw of body.content) {
+    for (const raw of output) {
       const part = object(raw);
       if (part.type === "text") addText(part.text);
       else if (part.type === "thinking") addReasoning(part.thinking, part.signature);
@@ -210,9 +266,9 @@ export function decodeResponse(
       result.finish = "content_filter";
       return result;
     }
-    if (!Array.isArray(body.candidates) || body.candidates.length !== 1)
+    if (output.length !== 1)
       throw new GatewayError(502, "conversion_loss", "Conversion requires one Gemini candidate");
-    const candidate = object(body.candidates[0]);
+    const candidate = object(output[0]);
     const content = optionalObject(candidate.content);
     if (Array.isArray(content.parts))
       for (const raw of content.parts) {
@@ -252,25 +308,22 @@ export function publicUsage(usage: Usage | undefined, target: Protocol): Record<
       : (JSON as JSON & { rawJSON: (source: string) => unknown }).rawJSON(quantity.toString());
   };
   const input = value("input_tokens"),
-    output = value("output_tokens"),
     cached = value("cached_input_tokens"),
-    write = value("cache_write_tokens"),
     reasoning = value("reasoning_tokens"),
+    output = usage.output_tokens === undefined ? reasoning : value("output_tokens"),
+    write =
+      usage.cache_write_tokens === undefined
+        ? value("cache_write_5m_tokens") + value("cache_write_1h_tokens")
+        : value("cache_write_tokens"),
     totalInput = input + cached + write;
   if (target === "messages") {
     const has5m = usage.cache_write_5m_tokens !== undefined;
     const has1h = usage.cache_write_1h_tokens !== undefined;
-    const displayWrite =
-      usage.cache_write_tokens !== undefined
-        ? write
-        : has5m || has1h
-          ? value("cache_write_5m_tokens") + value("cache_write_1h_tokens")
-          : 0n;
     return {
       input_tokens: number(input),
       output_tokens: number(output),
       cache_read_input_tokens: number(cached),
-      cache_creation_input_tokens: number(displayWrite),
+      cache_creation_input_tokens: number(write),
       ...(has5m || has1h
         ? {
             cache_creation: {
@@ -286,15 +339,12 @@ export function publicUsage(usage: Usage | undefined, target: Protocol): Record<
     };
   }
   if (target === "gemini") {
-    const partialReasoningOnly = usage.output_tokens === undefined && reasoning > 0n;
-    const candidates = partialReasoningOnly ? 0n : output - reasoning;
-    const totalOut = partialReasoningOnly ? reasoning : output;
     return {
       promptTokenCount: number(totalInput),
-      candidatesTokenCount: number(candidates),
+      candidatesTokenCount: number(output - reasoning),
       thoughtsTokenCount: number(reasoning),
       cachedContentTokenCount: number(cached),
-      totalTokenCount: number(totalInput + totalOut),
+      totalTokenCount: number(totalInput + output),
     };
   }
   if (target === "responses")

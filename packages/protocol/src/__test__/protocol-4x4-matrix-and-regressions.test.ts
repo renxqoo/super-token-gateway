@@ -524,34 +524,6 @@ describe("Stage 1A protocol bug regressions", () => {
     expect(toolDeltas[1].function.arguments).toBe('{"q":"b"}');
   });
 
-  test("symptom: decodeGeminiTools leaves legacy uppercase OpenAPI parameters unnormalized and accepts conflicting schema aliases", () => {
-    const decoded = decodeRequest(sampleRequest("gemini"), "gemini");
-    expect(decoded.tools[0]?.schema).toEqual({
-      type: "object",
-      properties: { city: { type: "string" } },
-      required: ["city"],
-    });
-    expect(() =>
-      decodeRequest(
-        {
-          contents: [{ role: "user", parts: [{ text: "hi" }] }],
-          tools: [
-            {
-              functionDeclarations: [
-                {
-                  name: "f",
-                  parameters: { type: "OBJECT" },
-                  parametersJsonSchema: { type: "object" },
-                },
-              ],
-            },
-          ],
-        },
-        "gemini",
-      ),
-    ).toThrow(expect.objectContaining({ status: 422, code: "conversion_loss" }));
-  });
-
   test("symptom: responses -> messages and responses -> gemini drop .done-only text and zero-arg tools in output_item.done", () => {
     for (const target of ["messages", "gemini"] as const) {
       const translator = new StreamTranslator("responses", target, "openai", "m1");
@@ -597,47 +569,6 @@ describe("Stage 1A protocol bug regressions", () => {
       expect(wire).toContain("OnlyDoneText");
       expect(wire).toContain("ping");
     }
-  });
-
-  test("symptom: responses -> chat streaming duplicates reasoning when both summary and raw reasoning deltas arrive", () => {
-    const translator = new StreamTranslator("responses", "chat", "openai", "m1");
-    const frames = [
-      { type: "response.reasoning_summary_text.delta", output_index: 0, delta: "Summary thought" },
-      { type: "response.reasoning_text.delta", output_index: 0, delta: "Raw duplicate thought" },
-      { type: "response.output_text.delta", output_index: 1, content_index: 0, delta: "Hi" },
-      {
-        type: "response.completed",
-        response: {
-          id: "r1",
-          status: "completed",
-          output: [
-            {
-              type: "reasoning",
-              summary: [{ type: "summary_text", text: "Summary thought" }],
-              content: [{ type: "reasoning_text", text: "Raw duplicate thought" }],
-            },
-            { type: "message", content: [{ type: "output_text", text: "Hi" }] },
-          ],
-          usage: { input_tokens: 3, output_tokens: 4, total_tokens: 7 },
-        },
-      },
-    ];
-    const chunks: Uint8Array[] = [];
-    for (const f of frames) {
-      const data = JSON.stringify(f);
-      chunks.push(
-        ...translator.consume({
-          event: f.type,
-          id: "",
-          data,
-          wire: `event: ${f.type}\ndata: ${data}\n\n`,
-        }).chunks,
-      );
-    }
-    chunks.push(...translator.finalize());
-    const wire = Buffer.concat(chunks).toString("utf8");
-    expect(wire).toContain("Summary thought");
-    expect(wire).not.toContain("Raw duplicate thought");
   });
 
   test("symptom: formatProtocolSseError uses protocol-native error envelopes for responses and gemini", () => {

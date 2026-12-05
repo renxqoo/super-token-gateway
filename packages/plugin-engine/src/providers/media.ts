@@ -1,9 +1,24 @@
 import { GatewayError, optionalObject } from "@gateway/contracts";
 import type { Operation, Usage, UsageDialect } from "@gateway/kernel";
-import { extractStreamUsage } from "@gateway/protocol";
+import {
+  createGeminiStreamMeter,
+  extractStreamUsage,
+  hasConversationCompletion,
+  isConversationTrailer,
+  createOpenAIStreamTotals,
+  openAIStreamUsageTotal,
+  retainInputEvidence,
+  usageTotalConflict,
+  usageTotalConflicts,
+} from "@gateway/protocol";
 import type { SSEEvent } from "@gateway/protocol";
-import { getAtPath, matchesMediaStreamTerminal, mergeUsageWithAliases } from "./executor.ts";
-import type { MergedProviderOverrides } from "./request.ts";
+import {
+  getAtPath,
+  matchesMediaStreamTerminal,
+  mergeUsageSources,
+  mergeUsageWithAliases,
+} from "./executor.ts";
+import { isConversationalOperation, type MergedProviderOverrides } from "./request.ts";
 
 const mediaCompletionEvents: Partial<Record<Operation, string>> = {
   images: "image_generation.completed",
@@ -63,22 +78,118 @@ export function createProviderMediaStream(
   const imageStream = operation === "images" || operation === "image_edits";
   let deliveredImages: Set<string> | undefined;
   let usage: Usage | undefined;
+  const conversation = isConversationalOperation(operation) ? operation : undefined;
+  const openAITotals =
+    usageDialect === "openai" && conversation ? createOpenAIStreamTotals() : undefined;
+  const geminiMeter =
+    usageDialect === "gemini" && conversation
+      ? createGeminiStreamMeter(conversation, usage_cache_partition)
+      : undefined;
+  let finishedContent = false;
+  let finalOutput = false;
+  const validateUsage = (observed: Usage | undefined, requireEquality = true) => {
+    if (geminiMeter) return geminiMeter.validateUsage(observed);
+    if (usageTotalConflicts(observed, openAITotals?.total, requireEquality))
+      throw usageTotalConflict(usageDialect);
+  };
   return {
-    observe(event: SSEEvent, body?: Record<string, unknown>) {
+    observe(
+      event: SSEEvent,
+      body: Record<string, unknown> | undefined,
+      output: { chunks: number; addition: "output" | "reasoning" | undefined },
+    ) {
       const imageResult = Boolean(
         body && imageStream && (event.event === imageEvent || body.type === imageEvent),
       );
+      const type = body?.type ?? event.event;
+      const responses = operation === "responses";
+      const responseCompleted =
+        responses && (type === "response.completed" || type === "response.incomplete");
+      const nativeCompletion =
+        (operation === "messages" && type === "message_stop") ||
+        (operation === "gemini" && !!body && hasConversationCompletion("gemini", body));
+      const completed =
+        responseCompleted ||
+        (terminal
+          ? matchesMediaStreamTerminal(terminal, event.event, body)
+          : nativeCompletion ||
+            ((!conversation || conversation === "chat") &&
+              (terminalByType(event.event) || terminalByType(body?.type))));
       if (body) {
         const priorOutput = usage?.output_tokens;
         const messageStart =
           operation === "messages" &&
           (body.type === "message_start" || event.event === "message_start");
-        if (usageDialect !== "custom") {
-          usage =
-            extractStreamUsage(body, operation, usageDialect, usage, usage_cache_partition).usage ??
-            usage;
+        if (conversation) {
+          const typed = typeof body.type === "string" ? body : { ...body, type: event.event };
+          const ended = hasConversationCompletion(conversation, typed);
+          const trailer = isConversationTrailer(conversation, typed, usageDialect);
+          if (finishedContent && !ended && !trailer && !completed)
+            throw new GatewayError(
+              502,
+              "unexpected_trailing_event",
+              "Provider sent data after completed output",
+            );
+          const finalFrame = ended || completed || (finishedContent && trailer);
+          finishedContent ||= ended || completed;
+          const aliases = mergeUsageWithAliases(undefined, body, overrides.usage_aliases);
+          const gemini = geminiMeter?.observe(body, {
+            terminal: finalFrame,
+            previous: usage,
+            aliases,
+            outputChunks: output.chunks,
+            addition: output.addition,
+            messageStart,
+          });
+          const native =
+            (gemini
+              ? gemini.usage
+              : extractStreamUsage(
+                  body,
+                  operation,
+                  usageDialect,
+                  usage,
+                  usage_cache_partition,
+                  false,
+                ).usage) ?? usage;
+          const fresh =
+            finalFrame && (!gemini || aliases)
+              ? extractStreamUsage(body, operation, usageDialect, undefined, usage_cache_partition)
+                  .usage
+              : undefined;
+          const reported =
+            finalFrame && native && aliases ? retainInputEvidence(native, { ...native }) : native;
+          if (finalFrame && reported && aliases) {
+            for (const dim of ["input_tokens", "output_tokens", "cached_input_tokens"] as const) {
+              if (aliases[dim] !== undefined && fresh?.[dim] === undefined) delete reported[dim];
+            }
+          }
+          usage = mergeUsageSources(reported, aliases);
+          if (gemini) {
+            finalOutput =
+              gemini.finalOutput ||
+              (finalFrame && (finalOutput || aliases?.output_tokens !== undefined));
+          } else if (finalFrame) {
+            finalOutput ||= (fresh?.output_tokens ?? aliases?.output_tokens) !== undefined;
+            if (openAITotals) {
+              openAITotals.observe(
+                usage ?? {},
+                openAIStreamUsageTotal(body, operation),
+                finalOutput,
+                conversation === "chat" && ended && !completed,
+                fresh,
+                aliases,
+              );
+            }
+            validateUsage(usage, finalOutput);
+          }
+        } else {
+          if (usageDialect !== "custom")
+            usage =
+              extractStreamUsage(body, operation, usageDialect, usage, usage_cache_partition)
+                .usage ?? usage;
+          usage = mergeUsageWithAliases(usage, body, overrides.usage_aliases);
         }
-        usage = mergeUsageWithAliases(usage, body, overrides.usage_aliases);
         if (messageStart && usage) {
           delete usage.output_tokens;
           delete usage.reasoning_tokens;
@@ -98,13 +209,17 @@ export function createProviderMediaStream(
           recordImageArtifact(deliveredImages, image?.parts ? getAtPath(body, image.parts) : body);
         }
       }
-      const completed = terminal
-        ? matchesMediaStreamTerminal(terminal, event.event, body)
-        : terminalByType(event.event) || terminalByType(body?.type);
       return { completed, imageResult };
     },
     get usage() {
-      return usage;
+      return geminiMeter ? geminiMeter.settlementUsage(usage) : usage;
+    },
+    get outputTokenFloor() {
+      return geminiMeter?.outputTokenFloor;
+    },
+    validateUsage,
+    get finalOutput() {
+      return finalOutput;
     },
     get imageCount() {
       return deliveredImages?.size ?? (imageStream && image ? 0 : undefined);

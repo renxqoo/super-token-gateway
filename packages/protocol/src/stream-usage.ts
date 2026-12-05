@@ -1,17 +1,80 @@
 import { GatewayError, optionalObject } from "@gateway/contracts";
 import type { Protocol, Usage, UsageCachePartition, UsageDialect } from "@gateway/kernel";
 import {
+  clearCacheWriteUsage,
   extractStreamUsage,
   extractUsage,
-  geminiUsageTotalConflict,
-  geminiUsageTotalConflicts,
   hasPositivePromptCache,
+  mergeStreamCacheWrites,
+  openAIStreamUsageTotal,
   readUsageQuantity,
+  retainInputEvidence,
+  usageTotalConflict,
+  usageTotalConflicts,
 } from "./usage.ts";
+
+import { createOpenAIStreamTotals } from "./stream-openai-totals.ts";
 
 const FINAL_USAGE_FRAME = { finalUsageFrame: true } as const;
 const FINAL_OUTPUT_FRAME = { finalUsageFrame: true, finalOutputUsageFrame: true } as const;
 const INLINE_CHAT_USAGE_FRAME = { inlineChatUsageFrame: true } as const;
+
+function promptTokenTotal(usage: Usage | undefined): bigint | undefined {
+  if (usage?.input_tokens === undefined) return undefined;
+  return BigInt(usage.input_tokens) + BigInt(usage.cached_input_tokens ?? "0");
+}
+
+type GeminiTerminalCounts = Partial<
+  Record<"prompt" | "tool" | "cache" | "candidates" | "thoughts", bigint>
+>;
+
+function advanceGeminiTerminalCounts(
+  previous: GeminiTerminalCounts,
+  metadata: Record<string, unknown>,
+  candidates: string | undefined,
+  fixedTotal: boolean,
+  declaredTotal: string | undefined,
+): GeminiTerminalCounts | undefined {
+  const next = { ...previous };
+  const fields = {
+    prompt: readUsageQuantity(metadata, "promptTokenCount", "input_tokens"),
+    tool: readUsageQuantity(metadata, "toolUsePromptTokenCount", "input_tokens"),
+    cache: readUsageQuantity(metadata, "cachedContentTokenCount", "cached_input_tokens"),
+    candidates,
+    thoughts: readUsageQuantity(metadata, "thoughtsTokenCount", "reasoning_tokens"),
+  };
+  for (const key of Object.keys(fields) as (keyof GeminiTerminalCounts)[]) {
+    const raw = fields[key];
+    if (raw === undefined) continue;
+    const value = BigInt(raw);
+    const prior = previous[key];
+    if (prior !== undefined && (fixedTotal ? value !== prior : value < prior)) return;
+    next[key] = value;
+  }
+  if (
+    previous.prompt !== undefined &&
+    previous.cache !== undefined &&
+    next.prompt !== undefined &&
+    next.cache !== undefined &&
+    next.prompt - next.cache < previous.prompt - previous.cache
+  )
+    return;
+  if (declaredTotal !== undefined) {
+    const { prompt, tool, cache, candidates, thoughts } = next;
+    const sum = (prompt ?? cache ?? 0n) + (tool ?? 0n) + (candidates ?? 0n) + (thoughts ?? 0n);
+    const total = BigInt(declaredTotal);
+    if (
+      sum > total ||
+      (prompt !== undefined &&
+        tool !== undefined &&
+        candidates !== undefined &&
+        thoughts !== undefined &&
+        sum !== total)
+    )
+      return;
+  }
+  return next;
+}
 
 export class StreamUsage {
   usage: Usage | undefined;
@@ -20,40 +83,66 @@ export class StreamUsage {
   private inlineChatOutputUsage: string | undefined;
   private geminiThoughtUsagePending = false;
   private pendingFinalCandidates: string | undefined;
+  private geminiTerminalCounts: GeminiTerminalCounts = {};
   private pendingGeminiTotal: string | undefined;
+  private openAITotals: ReturnType<typeof createOpenAIStreamTotals> | undefined;
+  private usesAliasedCacheWrites = false;
   private geminiTotalConflict = false;
-  private chatCompletedMask = 0;
-  private chatCompletedCount = 0;
-  private chatCompleted: Set<number> | undefined;
+  private chatCompleted = false;
   private usageFailed = false;
+
+  get outputTokenFloor(): string | undefined {
+    const count = this.lastReportedOutput;
+    const reasoning = this.kind === "gemini" ? this.usage?.reasoning_tokens : undefined;
+    return count !== undefined && reasoning !== undefined
+      ? (BigInt(count) + BigInt(reasoning)).toString()
+      : count;
+  }
+
+  settlementUsage(usage = this.usage): Usage | undefined {
+    if (!this.geminiThoughtUsagePending || usage?.reasoning_tokens === undefined) return usage;
+    const { reasoning_tokens: _provisional, ...confirmed } = usage;
+    return retainInputEvidence(usage, confirmed);
+  }
+
+  get settlementEvidence() {
+    return {
+      usage: this.settlementUsage(),
+      finality: this.outputUsageFinality,
+      outputTokenFloor: this.outputTokenFloor,
+    };
+  }
 
   get failed(): boolean {
     return this.usageFailed || this.geminiTotalConflict;
   }
 
   assertFinalUsage(): void {
-    if (this.geminiTotalConflict) throw geminiUsageTotalConflict();
+    if (this.geminiTotalConflict) throw usageTotalConflict(this.kind);
   }
 
-  readonly expectedCandidates: number;
+  assertUsageTotal(usage: Usage | undefined): void {
+    const total = this.pendingGeminiTotal ?? this.openAITotals?.total;
+    if (usageTotalConflicts(usage, total)) {
+      this.usageFailed = true;
+      throw usageTotalConflict(this.kind);
+    }
+  }
 
   constructor(
     private readonly source: Protocol,
     private readonly kind: UsageDialect,
     private readonly options: {
-      expectedCandidates?: number;
       cachePartition?: UsageCachePartition | undefined;
     },
-  ) {
-    this.expectedCandidates = options.expectedCandidates ?? 1;
-  }
+  ) {}
 
-  get allChatChoicesFinished(): boolean {
-    return this.source === "chat" && this.chatCompletedCount === this.expectedCandidates;
+  get chatChoiceFinished(): boolean {
+    return this.source === "chat" && this.chatCompleted;
   }
 
   finishChat(chunks: number, hasExplicitAliasedOutput: boolean): void {
-    if (!this.allChatChoicesFinished) {
+    if (!this.chatChoiceFinished) {
       this.usageFailed = true;
       throw new GatewayError(
         502,
@@ -69,11 +158,20 @@ export class StreamUsage {
       this.confirmFinalOutput(this.inlineChatOutputUsage, chunks, "inline");
   }
 
-  resetOutput(addsThought: boolean): void {
+  resetOutput(addsThought: boolean, chatWasCompleted: boolean): void {
+    if (chatWasCompleted && (this.openAITotals?.total || this.outputUsageFinality === "explicit")) {
+      this.usageFailed = true;
+      throw new GatewayError(
+        502,
+        "unexpected_trailing_event",
+        "Provider sent output after the final Chat usage",
+      );
+    }
     this.outputUsageFinality = undefined;
     this.inlineChatOutputUsage = undefined;
     this.pendingFinalCandidates = undefined;
     this.pendingGeminiTotal = undefined;
+    this.openAITotals = undefined;
     this.geminiTotalConflict = false;
     if (this.kind === "gemini" && addsThought) this.geminiThoughtUsagePending = true;
     if (!this.usage) return;
@@ -89,6 +187,8 @@ export class StreamUsage {
       ignoreOutputUsage: boolean;
       outputChunks: number;
       reportChatOutputSample: boolean;
+      aliasedCacheWrites?: Usage | undefined;
+      aliasedUsage?: Usage | undefined;
     },
   ):
     | {
@@ -98,28 +198,102 @@ export class StreamUsage {
         chatOutputSample?: string;
       }
     | undefined {
-    const { payload, usage: reported } = extractStreamUsage(
+    const hasAliasedOutput = event.aliasedUsage?.output_tokens !== undefined;
+    const hasAliasedInput = event.aliasedUsage?.input_tokens !== undefined;
+    const hasAliasedCache = event.aliasedUsage?.cached_input_tokens !== undefined;
+    const usePreviousTokensForTotal =
+      !hasAliasedInput &&
+      !hasAliasedOutput &&
+      !hasAliasedCache &&
+      this.source === "chat" &&
+      this.outputUsageFinality === "explicit";
+    const { payload, usage } = extractStreamUsage(
       body,
       this.source,
       this.kind,
       this.usage,
       this.options.cachePartition,
+      usePreviousTokensForTotal,
     );
+    let reported = usage;
+    this.usesAliasedCacheWrites ||= event.aliasedCacheWrites !== undefined;
+    if (this.usesAliasedCacheWrites) {
+      const cacheWrites = mergeStreamCacheWrites(
+        payload,
+        this.kind,
+        event.aliasedCacheWrites,
+        this.usage,
+      );
+      if (cacheWrites) {
+        reported ??= this.usage ? retainInputEvidence(this.usage, { ...this.usage }) : {};
+        clearCacheWriteUsage(reported);
+        Object.assign(reported, cacheWrites);
+      }
+    }
     if (event.ignoreOutputUsage && reported) {
       delete reported.output_tokens;
       delete reported.reasoning_tokens;
     }
     const choices = Array.isArray(body.choices) ? body.choices : undefined;
-    const inlineChatUsageFrame = this.allChatChoicesFinished && Boolean(choices?.length);
+    const inlineChatUsageFrame = this.chatChoiceFinished && Boolean(choices?.length);
     const finalUsageFrame =
       event.terminal ||
       event.messageStopUsage ||
-      (this.allChatChoicesFinished && choices?.length === 0);
+      (this.chatChoiceFinished && choices?.length === 0);
     const hasFinalUsage = finalUsageFrame || inlineChatUsageFrame;
     const fresh =
       hasFinalUsage || event.reportChatOutputSample
         ? extractUsage(payload, this.kind, undefined, this.options.cachePartition)
         : undefined;
+    if (hasFinalUsage && this.kind === "openai") {
+      const total = openAIStreamUsageTotal(body, this.source);
+      const priorCounts = reported ?? this.usage;
+      const input =
+        fresh?.input_tokens !== undefined
+          ? priorCounts?.input_tokens
+          : (event.aliasedUsage?.input_tokens ?? priorCounts?.input_tokens);
+      const output =
+        fresh?.output_tokens ??
+        event.aliasedUsage?.output_tokens ??
+        (this.outputUsageFinality === "explicit" || this.source !== "chat"
+          ? priorCounts?.output_tokens
+          : undefined);
+      const cached =
+        fresh?.cached_input_tokens ??
+        event.aliasedUsage?.cached_input_tokens ??
+        priorCounts?.cached_input_tokens;
+      const counts: Usage = {
+        ...priorCounts,
+        ...(input === undefined ? {} : { input_tokens: input }),
+        ...(output === undefined ? {} : { output_tokens: output }),
+        ...(cached === undefined ? {} : { cached_input_tokens: cached }),
+      };
+      if (priorCounts) retainInputEvidence(priorCounts, counts);
+      const reasoning = fresh?.reasoning_tokens ?? event.aliasedUsage?.reasoning_tokens;
+      if (reasoning !== undefined) counts.reasoning_tokens = reasoning;
+      this.openAITotals ??= createOpenAIStreamTotals();
+      try {
+        this.openAITotals.observe(
+          counts,
+          total,
+          output !== undefined,
+          inlineChatUsageFrame,
+          fresh,
+          event.aliasedUsage,
+        );
+      } catch (error) {
+        this.usageFailed = true;
+        throw error;
+      }
+      if (
+        hasAliasedInput &&
+        fresh?.input_tokens === undefined &&
+        priorCounts?.input_tokens !== undefined
+      ) {
+        reported ??= { ...priorCounts };
+        delete reported.input_tokens;
+      }
+    }
     const confirmsOutput = this.observeUsage(
       reported,
       payload,
@@ -127,6 +301,7 @@ export class StreamUsage {
       finalUsageFrame,
       event.outputChunks,
       inlineChatUsageFrame,
+      hasAliasedOutput,
     );
     const frame = finalUsageFrame
       ? confirmsOutput
@@ -142,20 +317,8 @@ export class StreamUsage {
     return chatOutputSample === undefined ? frame : { ...frame, chatOutputSample };
   }
 
-  markChatCompleted(index: number): void {
-    if (index < 30) {
-      const bit = 1 << index;
-      if ((this.chatCompletedMask & bit) === 0) {
-        this.chatCompletedMask |= bit;
-        this.chatCompletedCount++;
-      }
-      return;
-    }
-    const set = (this.chatCompleted ??= new Set());
-    if (!set.has(index)) {
-      set.add(index);
-      this.chatCompletedCount++;
-    }
+  markChatCompleted(): void {
+    this.chatCompleted = true;
   }
 
   private observeReportedOutput(output: string | undefined): void {
@@ -198,22 +361,56 @@ export class StreamUsage {
     finalUsageFrame: boolean,
     chunks: number,
     inlineChatFrame: boolean,
+    hasAliasedOutput: boolean,
   ): boolean {
     const gemini = this.kind === "gemini" ? optionalObject(payload.usageMetadata) : undefined;
     const candidateCount = gemini
       ? readUsageQuantity(gemini, "candidatesTokenCount", "output_tokens")
       : undefined;
     if (gemini && finalUsageFrame) {
-      this.pendingGeminiTotal =
-        readUsageQuantity(gemini, "totalTokenCount", "output_tokens") ?? this.pendingGeminiTotal;
+      const total = readUsageQuantity(gemini, "totalTokenCount", "output_tokens");
+      const prior = this.pendingGeminiTotal;
+      const previous = this.usage;
+      const previousInput = promptTokenTotal(previous);
+      const nextInput = promptTokenTotal(reported);
+      const previousVerified =
+        prior !== undefined &&
+        previousInput !== undefined &&
+        previous?.output_tokens !== undefined &&
+        !usageTotalConflicts(previous, prior);
+      const fixedTotal = prior !== undefined && (total === undefined || total === prior);
+      const counts = advanceGeminiTerminalCounts(
+        this.geminiTerminalCounts,
+        gemini,
+        candidateCount,
+        fixedTotal,
+        total ?? prior,
+      );
+      if (!counts || (previousVerified && nextInput !== undefined && nextInput < previousInput)) {
+        this.usageFailed = true;
+        throw usageTotalConflict(this.kind);
+      }
+      this.geminiTerminalCounts = counts;
+      if (total !== undefined) {
+        if (prior !== undefined && prior !== total) {
+          const verifiedAdvance =
+            previousVerified &&
+            nextInput !== undefined &&
+            reported?.output_tokens !== undefined &&
+            BigInt(total) > BigInt(prior) &&
+            !usageTotalConflicts(reported, total);
+          if (!verifiedAdvance) {
+            this.usageFailed = true;
+            throw usageTotalConflict(this.kind);
+          }
+        }
+        this.pendingGeminiTotal = total;
+      }
     }
     if (!reported) return false;
     let hasFreshOutput = fresh?.output_tokens !== undefined;
     if (gemini) {
-      const input =
-        reported.input_tokens === undefined
-          ? undefined
-          : BigInt(reported.input_tokens) + BigInt(reported.cached_input_tokens ?? "0");
+      const input = promptTokenTotal(reported);
       const total = this.pendingGeminiTotal;
       const reasoning = reported.reasoning_tokens ?? "0";
       const inferredZero =
@@ -241,7 +438,9 @@ export class StreamUsage {
           this.pendingFinalCandidates = candidates;
         delete reported.output_tokens;
       }
-      if (finalUsageFrame) this.geminiTotalConflict = geminiUsageTotalConflicts(reported, total);
+      if (finalUsageFrame)
+        this.geminiTotalConflict =
+          (!hasAliasedOutput || candidates !== undefined) && usageTotalConflicts(reported, total);
     } else {
       this.observeReportedOutput(reported.output_tokens);
     }
@@ -259,4 +458,41 @@ export class StreamUsage {
     this.usage = reported;
     return finalUsageFrame && freshOutput !== undefined;
   }
+}
+
+export function createGeminiStreamMeter(source: Protocol, cachePartition?: UsageCachePartition) {
+  const meter = new StreamUsage(source, "gemini", { cachePartition });
+  return {
+    observe(
+      body: Record<string, unknown>,
+      frame: {
+        terminal: boolean;
+        previous: Usage | undefined;
+        addition: "output" | "reasoning" | undefined;
+        messageStart: boolean;
+        aliases: Usage | undefined;
+        outputChunks: number;
+      },
+    ) {
+      meter.usage = frame.previous;
+      if (frame.addition) meter.resetOutput(frame.addition === "reasoning", false);
+      meter.consume(body, {
+        terminal: frame.terminal,
+        messageStopUsage: false,
+        ignoreOutputUsage: frame.messageStart,
+        outputChunks: frame.outputChunks,
+        reportChatOutputSample: false,
+        aliasedUsage: frame.aliases,
+      });
+      return { usage: meter.usage, finalOutput: meter.outputUsageFinality !== undefined };
+    },
+    validateUsage(usage: Usage | undefined) {
+      meter.assertFinalUsage();
+      meter.assertUsageTotal(usage);
+    },
+    settlementUsage: (usage: Usage | undefined) => meter.settlementUsage(usage),
+    get outputTokenFloor() {
+      return meter.outputTokenFloor;
+    },
+  };
 }

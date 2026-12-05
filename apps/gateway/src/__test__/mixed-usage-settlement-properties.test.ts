@@ -3,6 +3,79 @@ import { chat, geminiFields, options, sourceFrames } from "./conversation-modera
 import { invokeInference } from "./proxy-response-harness.ts";
 
 test.each([false, true])(
+  "symptom: mixed cache reports lose zero input or accept contradictory cumulative frames (buffered=%s)",
+  async (fast) => {
+    for (const kind of [
+      "native zero",
+      "alias zero",
+      "cleared cache",
+      "conflict before correction",
+    ] as const) {
+      const opening =
+        kind === "native zero"
+          ? { usage: { input_tokens: 0 }, meter: { total: 7 } }
+          : kind === "alias zero"
+            ? { usage: { cache_creation_input_tokens: 7 }, meter: { input: 0 } }
+            : {
+                usage: {
+                  input_tokens: 8,
+                  cache_creation_input_tokens: 7,
+                  cache_creation: { ephemeral_5m_input_tokens: 3, ephemeral_1h_input_tokens: 4 },
+                },
+                ...(kind === "conflict before correction" ? { meter: { total: 8 } } : {}),
+              };
+      const last =
+        kind === "cleared cache"
+          ? { total: 0 }
+          : kind === "conflict before correction"
+            ? { total: 7 }
+            : {};
+      const result = await invokeInference(
+        sourceFrames(
+          [
+            { ...chat({ content: "answer" }), ...opening },
+            chat({}, "stop"),
+            { choices: [], usage: { output_tokens: 3 }, meter: last },
+          ],
+          true,
+        ),
+        {
+          ...options,
+          fast,
+          upstreamConfig: {
+            base_dialect: "openai_chat",
+            usage_dialect: "anthropic",
+            auth: { scheme: "none" },
+            endpoints: { default: { path: "/v1/chat/completions" } },
+          },
+          overrides: {
+            usage_aliases: [
+              { source_path: "meter.total", target: "cache_write_tokens" },
+              { source_path: "meter.input", target: "input_tokens" },
+            ],
+          },
+        },
+      );
+      const context = `${kind}: ${result.wire}`;
+      if (kind === "conflict before correction") {
+        expect(result.finalized, context).toEqual(["UNKNOWN"]);
+        expect(result.wire).toContain("usage_alias_conflict");
+        expect(result.wire).not.toContain("[DONE]");
+      } else {
+        expect(result.finalized, context).toEqual(["SETTLED"]);
+        expect(result.settledUsages, context).toEqual([
+          {
+            input_tokens: kind === "cleared cache" ? "8" : "0",
+            output_tokens: "3",
+            cache_write_tokens: kind === "cleared cache" ? "0" : "7",
+          },
+        ]);
+      }
+    }
+  },
+);
+
+test.each([false, true])(
   "Responses completion envelopes settle the declared usage dialect (buffered=%s)",
   async (fast) => {
     for (const dialect of ["openai", "anthropic", "gemini"] as const) {

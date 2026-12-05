@@ -296,3 +296,352 @@ test.each([false, true])(
     expect(result.finalized, result.wire).toEqual([explicit ? "SETTLED" : "UNKNOWN"]);
   },
 );
+
+test.each(["chat", "messages", "gemini"] as const)(
+  "symptom: passthrough %s bills provisional output after more content arrives",
+  async (operation) => {
+    const dialect =
+      operation === "messages" ? "anthropic" : operation === "gemini" ? "gemini" : "openai";
+    for (const fast of [false, true]) {
+      for (const estimate of [false, true]) {
+        for (const final of [false, true]) {
+          const count = 7;
+          const finalUsage = final ? { output_tokens: count + 3 } : {};
+          const frames =
+            operation === "chat"
+              ? [
+                  {
+                    ...chat({ content: "one" }),
+                    usage: { prompt_tokens: 11, completion_tokens: count },
+                  },
+                  chat({ content: "two" }),
+                  chat({}, "stop"),
+                  ...(final ? [{ choices: [], usage: { completion_tokens: count + 3 } }] : []),
+                ]
+              : operation === "messages"
+                ? [
+                    start,
+                    { type: "message_delta", delta: {}, usage: { output_tokens: count } },
+                    ...textBlock(0, "two"),
+                    {
+                      type: "message_delta",
+                      delta: { stop_reason: "end_turn" },
+                      usage: finalUsage,
+                    },
+                    { type: "message_stop" },
+                  ]
+                : [
+                    {
+                      candidates: [{ content: { parts: [{ text: "one" }] } }],
+                      usageMetadata: { promptTokenCount: 11, candidatesTokenCount: count },
+                    },
+                    { candidates: [{ content: { parts: [{ text: "two" }] } }] },
+                    {
+                      candidates: [{ finishReason: "STOP" }],
+                      ...(final ? { usageMetadata: { candidatesTokenCount: count + 3 } } : {}),
+                    },
+                    { type: "vendor_finished" },
+                  ];
+          const result = await invokeInference(sourceFrames(frames, operation === "chat"), {
+            operation,
+            fast,
+            stream: true,
+            configOverrides: { streamEstimatedSettlement: estimate },
+            fields:
+              operation === "gemini"
+                ? { contents: [{ role: "user", parts: [{ text: "Hi" }] }] }
+                : {},
+            upstreamConfig: {
+              ...passthrough,
+              usage_dialect: dialect,
+              ...(operation === "messages"
+                ? { media_stream_terminal: { event: "message_stop" } }
+                : operation === "gemini"
+                  ? { media_stream_terminal: { event: "vendor_finished" } }
+                  : {}),
+            },
+          });
+          expect(
+            result.finalized,
+            JSON.stringify({ operation, fast, estimate, final, wire: result.wire }),
+          ).toEqual([final || estimate ? "SETTLED" : "UNKNOWN"]);
+          if (final || estimate) {
+            expect(result.settledUsages).toEqual([
+              { input_tokens: "11", output_tokens: final ? "10" : "7" },
+            ]);
+            expect(result.estimatedStreamSettlements).toBe(final ? 0 : 1);
+          } else {
+            expect(result.wire).toContain("invalid_upstream_usage");
+            expect(result.settledUsages).toEqual([]);
+          }
+        }
+      }
+    }
+  },
+);
+
+test.each(["messages", "gemini"] as const)(
+  "symptom: passthrough %s rejects its own completion but accepts an unrelated Chat sentinel",
+  async (operation) => {
+    for (const fast of [true, false]) {
+      for (const end of [
+        "native",
+        "sentinel",
+        "trailing content",
+        "native with sentinel",
+      ] as const) {
+        const messages = operation === "messages";
+        const settled = end === "native" || (!messages && end === "native with sentinel");
+        const finish = messages
+          ? { type: "message_stop" }
+          : {
+              candidates: [{ finishReason: "STOP" }],
+              usageMetadata: { promptTokenCount: 11, candidatesTokenCount: 8 },
+            };
+        const content = messages
+          ? { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "extra" } }
+          : { candidates: [{ content: { parts: [{ text: "extra" }] }, finishReason: "STOP" }] };
+        const initial = messages
+          ? [start, ...textBlock(0, "ok"), messageEnd[0]!]
+          : [
+              {
+                candidates: [{ content: { parts: [{ text: "ok" }] } }],
+                usageMetadata: { promptTokenCount: 11, candidatesTokenCount: 8 },
+              },
+            ];
+        const result = await invokeInference(
+          sourceFrames(
+            [
+              ...initial,
+              ...(end === "sentinel" ? [] : [finish]),
+              ...(end === "trailing content" ? [content] : []),
+            ],
+            end === "sentinel" || end === "native with sentinel",
+          ),
+          {
+            operation,
+            fast,
+            stream: true,
+            customerBasis: "REQUEST_COMPLETION",
+            supplierBasis: "REQUEST_COMPLETION",
+            fields: messages ? {} : { contents: [{ role: "user", parts: [{ text: "hi" }] }] },
+            upstreamConfig: { ...passthrough, usage_dialect: messages ? "anthropic" : "gemini" },
+          },
+        );
+        expect(result.finalized, JSON.stringify({ operation, end, wire: result.wire })).toEqual([
+          settled ? "SETTLED" : "UNKNOWN",
+        ]);
+        if (settled)
+          expect(result.settledUsages).toEqual([{ input_tokens: "11", output_tokens: "8" }]);
+        else {
+          expect(result.settledUsages).toEqual([]);
+          expect(result.wire).toContain(
+            end === "sentinel" ? "stream_interrupted" : "unexpected_trailing_event",
+          );
+        }
+      }
+    }
+  },
+);
+
+test.each([false, true])(
+  "symptom: raw Gemini billing uses an old thought count after new reasoning output (buffered=%s)",
+  async (fast) => {
+    for (const raw of [false, true]) {
+      for (const thoughts of [2, 5]) {
+        for (const trailer of [false, true]) {
+          const result = await invokeInference(
+            sourceFrames([
+              {
+                usageMetadata: {
+                  promptTokenCount: 11,
+                  candidatesTokenCount: 1,
+                  thoughtsTokenCount: thoughts,
+                },
+              },
+              { candidates: [{ content: { parts: [{ text: "thinking more", thought: true }] } }] },
+              {
+                candidates: [{ finishReason: "STOP" }],
+                usageMetadata: { candidatesTokenCount: 3 },
+              },
+              ...(trailer ? [{ usageMetadata: { thoughtsTokenCount: thoughts + 2 } }] : []),
+            ]),
+            {
+              operation: "gemini",
+              fast,
+              stream: true,
+              configOverrides: { streamEstimatedSettlement: false },
+              fields: { contents: [{ role: "user", parts: [{ text: "hi" }] }] },
+              ...(raw ? { upstreamConfig: { ...passthrough, usage_dialect: "gemini" } } : {}),
+            },
+          );
+          const name = JSON.stringify({ raw, thoughts, trailer, wire: result.wire });
+          expect(result.finalized, name).toEqual([trailer ? "SETTLED" : "UNKNOWN"]);
+          expect(result.settledUsages, name).toEqual(
+            trailer
+              ? [
+                  {
+                    input_tokens: "11",
+                    output_tokens: String(3 + thoughts + 2),
+                    reasoning_tokens: String(thoughts + 2),
+                  },
+                ]
+              : [],
+          );
+        }
+      }
+    }
+  },
+);
+
+test.each([false, true])(
+  "symptom: estimated Gemini settlement falls below an earlier cumulative sample (passthrough=%s)",
+  async (raw) => {
+    for (const floor of [7, 11]) {
+      const result = await invokeInference(
+        sourceFrames([
+          { usageMetadata: { promptTokenCount: 11, candidatesTokenCount: floor } },
+          { candidates: [{ content: { parts: [{ text: "x" }] } }] },
+          { candidates: [{ finishReason: "STOP" }] },
+        ]),
+        {
+          operation: "gemini",
+          stream: true,
+          fields: { contents: [{ role: "user", parts: [{ text: "hi" }] }] },
+          configOverrides: { streamEstimatedSettlement: true },
+          ...(raw ? { upstreamConfig: { ...passthrough, usage_dialect: "gemini" } } : {}),
+        },
+      );
+      expect(result.finalized, result.wire).toEqual(["SETTLED"]);
+      expect(result.estimatedStreamSettlements).toBe(1);
+      expect(result.settledUsages).toEqual([{ input_tokens: "11", output_tokens: String(floor) }]);
+    }
+  },
+);
+
+test.each([false, true])(
+  "symptom: estimated settlement prices unconfirmed Gemini reasoning as a final split (passthrough=%s)",
+  async (raw) => {
+    for (const trailer of [false, true]) {
+      const result = await invokeInference(
+        sourceFrames([
+          {
+            usageMetadata: { promptTokenCount: 11, candidatesTokenCount: 1, thoughtsTokenCount: 2 },
+          },
+          { candidates: [{ content: { parts: [{ thought: true, text: "more" }] } }] },
+          { candidates: [{ finishReason: "STOP" }], usageMetadata: { candidatesTokenCount: 3 } },
+          ...(trailer ? [{ usageMetadata: { thoughtsTokenCount: 4 } }] : []),
+        ]),
+        {
+          operation: "gemini",
+          stream: true,
+          fields: { contents: [{ role: "user", parts: [{ text: "hi" }] }] },
+          configOverrides: { streamEstimatedSettlement: true },
+          customerPricingSpec: { reasoning_rate: { numerator: "2", denominator: "1" } },
+          ...(raw ? { upstreamConfig: { ...passthrough, usage_dialect: "gemini" } } : {}),
+        },
+      );
+      expect(result.finalized, result.wire).toEqual([trailer ? "SETTLED" : "UNKNOWN"]);
+      expect(result.settledUsages).toEqual(
+        trailer ? [{ input_tokens: "11", output_tokens: "7", reasoning_tokens: "4" }] : [],
+      );
+    }
+  },
+);
+
+test.each(["chat", "messages", "responses"] as const)(
+  "symptom: %s passthrough accepts stale reasoning when Gemini meters the stream",
+  async (operation) => {
+    for (const confirmed of [false, true]) {
+      const initial = { promptTokenCount: 11, candidatesTokenCount: 1, thoughtsTokenCount: 2 };
+      const last = { candidatesTokenCount: 3, ...(confirmed ? { thoughtsTokenCount: 5 } : {}) };
+      const frames =
+        operation === "chat"
+          ? [
+              { ...chat({}), usageMetadata: initial },
+              chat({ reasoning_content: "thought" }),
+              { ...chat({}, "stop"), usageMetadata: last },
+            ]
+          : operation === "messages"
+            ? [
+                { type: "message_start", message: { role: "assistant", usageMetadata: initial } },
+                {
+                  type: "content_block_start",
+                  index: 0,
+                  content_block: { type: "thinking", thinking: "" },
+                },
+                {
+                  type: "content_block_delta",
+                  index: 0,
+                  delta: { type: "thinking_delta", thinking: "thought" },
+                },
+                { type: "content_block_stop", index: 0 },
+                { type: "message_delta", delta: { stop_reason: "end_turn" }, usageMetadata: last },
+                { type: "message_stop" },
+              ]
+            : [
+                {
+                  type: "response.in_progress",
+                  response: { status: "in_progress", usageMetadata: initial },
+                },
+                { type: "response.reasoning_summary_text.delta", delta: "thought" },
+                {
+                  type: "response.completed",
+                  response: { status: "completed", output: [], usageMetadata: last },
+                },
+              ];
+      const r = await invokeInference(sourceFrames(frames, operation === "chat"), {
+        operation,
+        fields: operation === "responses" ? { input: "hi" } : {},
+        stream: true,
+        upstreamConfig: {
+          ...passthrough,
+          usage_dialect: "gemini",
+          reasoning_field: "reasoning_content",
+        },
+        configOverrides: { streamEstimatedSettlement: false },
+      });
+      expect(r.finalized, r.wire).toEqual([confirmed ? "SETTLED" : "UNKNOWN"]);
+      expect(r.settledUsages).toEqual(
+        confirmed ? [{ input_tokens: "11", output_tokens: "8", reasoning_tokens: "5" }] : [],
+      );
+    }
+  },
+);
+
+test.each(["openai_chat", "passthrough"] as const)(
+  "symptom: %s replaces a confirmed cache miss count with a smaller terminal partition",
+  async (base_dialect) => {
+    for (const initialHit of [undefined, 3]) {
+      for (const miss of [3, 7, 9]) {
+        const receipt = (usage: Record<string, unknown>) => ({ ...chat({}), choices: [], usage });
+        const source = sourceFrames(
+          [
+            chat({ content: "ok" }),
+            chat({}, "stop"),
+            receipt({ miss: 7, hit: initialHit, completion_tokens: 2 }),
+            receipt({ miss, hit: 4, completion_tokens: 2, total_tokens: miss + 6 }),
+          ],
+          true,
+        );
+        const result = await invokeInference(source, {
+          ...options,
+          upstreamConfig: {
+            ...passthrough,
+            base_dialect,
+            usage_cache_partition: { hit_field: "hit", miss_field: "miss" },
+          },
+        });
+        const scenario = JSON.stringify({ base_dialect, initialHit, miss });
+        expect(result.finalized, scenario).toEqual([miss < 7 ? "UNKNOWN" : "SETTLED"]);
+        if (miss < 7) {
+          expect(result.wire).toContain("usage_alias_conflict");
+          expect(result.settledUsages).toEqual([]);
+        } else
+          expect(result.settledUsages).toEqual([
+            { input_tokens: String(miss), cached_input_tokens: "4", output_tokens: "2" },
+          ]);
+      }
+    }
+  },
+);

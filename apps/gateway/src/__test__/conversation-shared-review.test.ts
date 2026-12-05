@@ -342,27 +342,50 @@ test("symptom: a Chat refusal overtakes earlier text before end review", async (
   ]);
 });
 
-test.each(["chat", "gemini"] as const)(
-  "symptom: approved %s text coalesced with completion escapes a failed settlement",
-  async (operation) => {
-    const text = "coalesced".repeat(40);
-    const terminal =
-      operation === "chat"
-        ? { ...chat({ content: text }, "stop"), usage: chatUsage }
-        : gemini([{ text }], "STOP");
-    const result = await invokeInference(sourceFrames([{ adapter_done: true }]), {
-      ...options,
-      operation,
-      outputPolicy: "on_stream_chunk",
-      streamPolicyWindowBytes: 0,
-      transformStreamContent: (input) => input,
-      ...(operation === "gemini" ? { fields: geminiFields } : {}),
-      wasmStreamEvent: () => ({ chunks: [terminal], done: true, usage }),
-      failSettlement: true,
-    });
-    expect(result.finalized).toEqual(["UNKNOWN"]);
-    expect(result.wire).toContain("ledger_commit_failed");
-    expect(result.wire).not.toContain("coalesced");
+test.each(
+  (["chat", "gemini"] as const).flatMap((operation) =>
+    [false, true].map((fast) => ({ operation, fast })),
+  ),
+)(
+  "symptom: approved $operation text coalesced with completion escapes a failed settlement (fast $fast)",
+  async ({ operation, fast }) => {
+    for (const text of ["x", "coalesced".repeat(40), "🚀".repeat(129)]) {
+      const terminal =
+        operation === "chat"
+          ? { ...chat({ content: text }, "stop"), usage: chatUsage }
+          : gemini([{ text }], "STOP");
+      for (const failSettlement of [false, true]) {
+        const result = await invokeInference(sourceFrames([{ adapter_done: true }]), {
+          ...options,
+          operation,
+          fast,
+          outputPolicy: "on_stream_chunk",
+          streamPolicyWindowBytes: 0,
+          transformStreamContent: (input) => input,
+          ...(operation === "gemini" ? { fields: geminiFields } : {}),
+          wasmStreamEvent: () => ({ chunks: [terminal], done: true, usage }),
+          failSettlement,
+        });
+        const frames = jsonFrames(result.wire);
+        const actual =
+          operation === "chat"
+            ? frames.flatMap((frame) => frame.choices?.[0]?.delta?.content ?? []).join("")
+            : frames
+                .flatMap((frame) => frame.candidates?.[0]?.content?.parts ?? [])
+                .map((part) => part.text ?? "")
+                .join("");
+        expect(actual).toBe(failSettlement ? "" : text);
+        expect(result.finalized).toEqual([failSettlement ? "UNKNOWN" : "SETTLED"]);
+        const successMarker = operation === "chat" ? "data: [DONE]" : '"finishReason":"STOP"';
+        if (failSettlement) {
+          expect(result.wire).toContain("ledger_commit_failed");
+          expect(result.wire).not.toContain(successMarker);
+        } else {
+          expect(result.wire).toContain(successMarker);
+          expect(result.settledUsages).toEqual([usage]);
+        }
+      }
+    }
   },
 );
 

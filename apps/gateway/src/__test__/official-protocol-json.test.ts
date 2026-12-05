@@ -450,59 +450,72 @@ test("symptom: Responses history with text and refusals produces an invalid mixe
   expect(result.finalized).toEqual(["SETTLED"]);
 });
 
-test("symptom: Responses refusal and commentary split a Chat tool call from its result", async () => {
-  const result = await invokeInference(JSON.stringify(chatResponse()), {
-    operation: "responses",
-    upstreamConfig: chatUpstream,
-    requestPolicy: { conversion_mode: "compat" },
-    fields: {
-      input: [
-        responseItem([{ type: "refusal", refusal }]),
-        { type: "function_call", call_id: "call_city", name: "lookup", arguments: "{}" },
-        { ...responseItem([outputText("Checking the city.")]), phase: "commentary" },
-        { type: "function_call_output", call_id: "call_city", output: "Paris" },
-        user,
-      ],
-      store: false,
-    },
-  });
-  expect(result.status, result.wire).toBe(200);
-  expect(JSON.parse(result.dispatchedBodies[0]!).messages).toEqual([
-    {
-      role: "assistant",
-      content: [{ type: "text", text: "Checking the city." }],
-      refusal,
-      tool_calls: [
-        { id: "call_city", type: "function", function: { name: "lookup", arguments: "{}" } },
-      ],
-    },
-    { role: "tool", tool_call_id: "call_city", content: "Paris" },
-    { role: "user", content: [{ type: "text", text: user.content }] },
-  ]);
-  expect(result.finalized).toEqual(["SETTLED"]);
-});
-
-test("symptom: commentary interrupts a batch of Chat tool results", async () => {
-  const result = await invokeInference(JSON.stringify(chatResponse()), {
-    operation: "responses",
-    upstreamConfig: chatUpstream,
-    requestPolicy: { conversion_mode: "compat" },
-    fields: {
-      input: [
-        { type: "function_call", call_id: "call_city", name: "lookup", arguments: "{}" },
-        { type: "function_call", call_id: "call_region", name: "lookup", arguments: "{}" },
-        { type: "function_call_output", call_id: "call_city", output: "Paris" },
-        { ...responseItem([outputText("Checking the region.")]), phase: "commentary" },
-        { type: "function_call_output", call_id: "call_region", output: "Île-de-France" },
-        user,
-      ],
-      store: false,
-    },
-  });
-  expect(result.status, result.wire).toBe(422);
-  expect(result.wire).toContain("conversion_loss");
-  expect(result.dispatchedBodies).toHaveLength(0);
-});
+test.each([1, 2, 5])(
+  "symptom: Responses refusal and commentary split %i Chat tool calls from their results",
+  async (count) => {
+    const calls = Array.from({ length: count }, (_, index) => ({
+      type: "function_call",
+      call_id: `call_${index}`,
+      name: "lookup",
+      arguments: JSON.stringify({ id: index }),
+    }));
+    const commentary = `Checking ${count} locations.`;
+    for (const reverse of [false, true]) {
+      const results = calls.map((call, index) => ({
+        type: "function_call_output",
+        call_id: call.call_id,
+        output: `Result ${index}: 🧪`,
+      }));
+      if (reverse) results.reverse();
+      for (let split = 0; split < count; split++) {
+        const result = await invokeInference(JSON.stringify(chatResponse()), {
+          operation: "responses",
+          upstreamConfig: chatUpstream,
+          requestPolicy: { conversion_mode: "compat" },
+          fields: {
+            input: [
+              ...(split === 0 ? [responseItem([{ type: "refusal", refusal }])] : []),
+              ...calls,
+              ...results.slice(0, split),
+              { ...responseItem([outputText(commentary)]), phase: "commentary" },
+              ...results.slice(split),
+              user,
+            ],
+            store: false,
+          },
+        });
+        if (split > 0) {
+          expect(result.status, result.wire).toBe(422);
+          expect(result.wire).toContain("conversion_loss");
+          expect(result.dispatchedBodies).toHaveLength(0);
+          expect(result.holds).toBe(0);
+        } else {
+          expect(result.status, result.wire).toBe(200);
+          expect(JSON.parse(result.dispatchedBodies[0]!).messages).toEqual([
+            {
+              role: "assistant",
+              content: [{ type: "text", text: commentary }],
+              refusal,
+              tool_calls: calls.map((call) => ({
+                id: call.call_id,
+                type: "function",
+                function: { name: call.name, arguments: call.arguments },
+              })),
+            },
+            ...results.map((item) => ({
+              role: "tool",
+              tool_call_id: item.call_id,
+              content: item.output,
+            })),
+            { role: "user", content: [{ type: "text", text: user.content }] },
+          ]);
+          expect(result.holds).toBe(1);
+          expect(result.finalized).toEqual(["SETTLED"]);
+        }
+      }
+    }
+  },
+);
 
 test.each(["chat", "responses"] as const)(
   "symptom: a replayed %s refusal reaches the upstream without input moderation",
@@ -734,41 +747,43 @@ test("symptom: Chat loses valid body citations when moderation only rewrites rea
   expect(result.finalized).toEqual(["SETTLED"]);
 });
 
-test.each([
-  { operation: "chat", stream: false },
-  { operation: "chat", stream: true },
-  { operation: "responses", stream: false },
-  { operation: "responses", stream: true },
-  { operation: "messages", stream: true },
-  { operation: "gemini", stream: true },
-] as const)(
-  "symptom: a malformed upstream refusal in a converted $operation response silently succeeds (stream=$stream)",
-  async ({ operation, stream }) => {
+test.each(["chat", "responses", "messages", "gemini"] as const)(
+  "symptom: a malformed upstream refusal in a converted %s response silently succeeds",
+  async (operation) => {
     const fromChat = operation === "responses";
-    const malformed = { reason: "not a string" };
-    const output = responsesResponse([responseItem([{ type: "refusal", refusal: malformed }])]);
-    const wire = fromChat
-      ? stream
-        ? sourceFrames(
-            [chat({ refusal: malformed }), { ...chat({}, "stop"), usage: chatUsage }],
-            true,
-          )
-        : JSON.stringify(chatResponse({ content: null, refusal: malformed }))
-      : stream
-        ? sourceFrames([{ type: "response.completed", response: output }])
-        : JSON.stringify(output);
-    const result = await invokeInference(wire, {
-      operation,
-      stream,
-      upstreamConfig: fromChat ? chatUpstream : responsesUpstream,
-      fields: fromChat
-        ? { input: user.content }
-        : operation === "gemini"
-          ? { contents: [{ role: "user", parts: [{ text: user.content }] }] }
-          : { messages: [user] },
-    });
-    if (!stream) expect(result.status).toBe(502);
-    expect(result.wire).toContain("invalid_upstream");
-    expect(result.finalized).toEqual(["UNKNOWN"]);
+    for (const [stream, fast] of [
+      [false, false],
+      [true, false],
+      [true, true],
+    ] as const) {
+      for (const malformed of [{ reason: "not a string" }, ["not a string"], false, 0, 41]) {
+        const output = responsesResponse([responseItem([{ type: "refusal", refusal: malformed }])]);
+        const wire = fromChat
+          ? stream
+            ? sourceFrames(
+                [chat({ refusal: malformed }), { ...chat({}, "stop"), usage: chatUsage }],
+                true,
+              )
+            : JSON.stringify(chatResponse({ content: null, refusal: malformed }))
+          : stream
+            ? sourceFrames([{ type: "response.completed", response: output }])
+            : JSON.stringify(output);
+        const result = await invokeInference(wire, {
+          operation,
+          stream,
+          fast,
+          upstreamConfig: fromChat ? chatUpstream : responsesUpstream,
+          fields: fromChat
+            ? { input: user.content }
+            : operation === "gemini"
+              ? { contents: [{ role: "user", parts: [{ text: user.content }] }] }
+              : { messages: [user] },
+        });
+        if (!stream) expect(result.status).toBe(502);
+        expect(result.wire).toContain("invalid_upstream");
+        expect(result.finalized).toEqual(["UNKNOWN"]);
+        expect(result.settledUsages).toEqual([]);
+      }
+    }
   },
 );

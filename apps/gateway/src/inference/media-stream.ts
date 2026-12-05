@@ -1,4 +1,4 @@
-import { GatewayError, object } from "@gateway/contracts";
+import { GatewayError, object, optionalObject } from "@gateway/contracts";
 import {
   createProviderMediaStream,
   evaluateErrorRules,
@@ -12,6 +12,8 @@ import {
   hasConversationCompletion,
   hasChoiceFinishReason,
   parseProviderJson,
+  responsesStreamError,
+  usageTotalConflict,
 } from "@gateway/protocol";
 import type { PlaintextStats, SSEEvent } from "@gateway/protocol";
 import { createStreamChunkReader, createTerminalBuffer } from "../stream-relay.ts";
@@ -20,6 +22,8 @@ import { isReviewedOperation } from "../upstream-stream.ts";
 import { streamFailureMessage } from "./http.ts";
 import { observeClientChunkPlaintext } from "./provider-stream.ts";
 import { openStreamReview, settleBlockedStream } from "./stream-review.ts";
+import { resolveStreamUsage } from "./interrupted-stream-settlement.ts";
+import { hasGeneratedResponseOutput } from "../upstream-content.ts";
 import { buildUsageForOperation, streamUsageForSettlement } from "./usage.ts";
 import type { StreamResponse } from "./attempt-response.ts";
 
@@ -65,6 +69,7 @@ export async function relayMediaStream(
   const review = isReviewedOperation(operation) ? openStreamReview(stream, operation) : null;
   const outputStats: PlaintextStats = { asciiChars: 0, nonAsciiChars: 0, chunks: 0 };
   let outputChars = 0;
+  let snapshotHasOutput = false;
   let blockedEarly = false;
   const failure: { provider?: MatchedProviderError } = {};
   async function reviewEvent(
@@ -75,13 +80,6 @@ export async function relayMediaStream(
     if (!event.data) return;
     const body =
       event.data === "[DONE]" ? event.data : (parsed ?? object(parseProviderJson(event.data)));
-    if (typeof body !== "string" && isReviewedOperation(operation))
-      observeClientChunkPlaintext(
-        outputStats,
-        operation,
-        body,
-        prepared.mergedOverrides.chatReasoningPath,
-      );
     const name = event.event === "message" ? undefined : event.event;
     const result = await moderation.consume(encodeSSE(body, name), holdingResults);
     outputChars += result.chars;
@@ -90,11 +88,14 @@ export async function relayMediaStream(
   }
   let failureRecorded = false;
   const processEvent = (event: SSEEvent) => {
-    if (sawDone && event.data) {
+    if (
+      event.data &&
+      (sawDone || ((operation === "responses" || operation === "messages") && terminal))
+    ) {
       throw new GatewayError(
         502,
         "unexpected_trailing_event",
-        "Upstream sent media data after [DONE]",
+        "Upstream sent media data after terminal completion",
       );
     }
     const namedFailure = operation === "responses" && event.event === "response.failed";
@@ -110,6 +111,12 @@ export async function relayMediaStream(
     const namedTerminal = matchesMediaStreamTerminal(mediaTerminal, event.event);
     let parsed: Record<string, unknown> | undefined;
     if (event.data === "[DONE]") {
+      if (!terminal && isConversationalOperation(operation) && operation !== "chat")
+        throw new GatewayError(
+          502,
+          "stream_interrupted",
+          "Conversation stream has no protocol completion event",
+        );
       terminal = true;
       sawDone = true;
     } else if (event.data && (!namedTerminal || event.data.trimStart().startsWith("{"))) {
@@ -141,8 +148,39 @@ export async function relayMediaStream(
           providerError?.message ?? "Upstream reported a media stream error",
         );
       }
+      if (operation === "responses") {
+        const type = typeof parsed.type === "string" ? parsed.type : event.event;
+        const responsesTerminal = type === "response.completed" || type === "response.incomplete";
+        const responseError = responsesStreamError(type, parsed, responsesTerminal, false);
+        if (responseError) throw responseError;
+        if (responsesTerminal)
+          snapshotHasOutput = hasGeneratedResponseOutput(
+            optionalObject(parsed.response),
+            "responses",
+          );
+      }
     }
-    const { completed, imageResult } = media.observe(event, parsed);
+    let addition: ReturnType<typeof observeClientChunkPlaintext>;
+    if (parsed && isReviewedOperation(operation)) {
+      addition = observeClientChunkPlaintext(
+        outputStats,
+        operation,
+        operation === "responses" && typeof parsed.type !== "string"
+          ? { ...parsed, type: event.event }
+          : parsed,
+        prepared.mergedOverrides.chatReasoningPath,
+      );
+      if (holdingResults && addition && isConversationalOperation(operation))
+        throw new GatewayError(
+          502,
+          "unexpected_trailing_event",
+          "Provider sent content after the conversation finished",
+        );
+    }
+    const { completed, imageResult } = media.observe(event, parsed, {
+      chunks: outputStats.chunks,
+      addition,
+    });
     terminal ||= completed;
     holdingResults ||=
       terminal ||
@@ -199,7 +237,7 @@ export async function relayMediaStream(
     const decision = await review?.finalize();
     const audit = decision ? [...preRequestAudit, ...decision.audit] : preRequestAudit;
     if (decision?.blocked) {
-      const observed = streamUsageForSettlement(media.usage, terminal);
+      const observed = streamUsageForSettlement(media.usage, media.finalOutput);
       const { output_tokens: _provisional, ...input } = observed ?? {};
       await settleBlockedStream(stream, controller, decision, {
         usage: operation === "messages" && !terminal ? input : observed,
@@ -210,17 +248,41 @@ export async function relayMediaStream(
       return;
     }
     const releasedChunks = review?.prepareTerminal() ?? heldChunks;
-    const usage = buildUsageForOperation(
-      operation,
-      candBilling.price,
-      cand.costPrice,
-      media.usage,
-      media.imageCount,
-      authorizedImages,
-      candBilling.customerSnapshot,
-      candBilling.supplierSnapshot,
-      candBilling.meteredAllowedHostedTools,
-    );
+    const observed = media.usage;
+    if (
+      isConversationalOperation(operation) &&
+      media.finalOutput &&
+      observed?.output_tokens === "0" &&
+      (outputStats.chunks > 0 || snapshotHasOutput)
+    )
+      throw usageTotalConflict(usageDialect);
+    const conversation = isConversationalOperation(operation);
+    const result = conversation
+      ? await resolveStreamUsage(
+          stream.context,
+          {
+            usage: observed,
+            finalOutputUsage: media.finalOutput,
+            outputTokenFloor: media.outputTokenFloor,
+            validateUsage: media.validateUsage,
+          },
+          outputStats,
+          true,
+        )
+      : null;
+    const usage = conversation
+      ? result?.usage
+      : buildUsageForOperation(
+          operation,
+          candBilling.price,
+          cand.costPrice,
+          observed,
+          media.imageCount,
+          authorizedImages,
+          candBilling.customerSnapshot,
+          candBilling.supplierSnapshot,
+          candBilling.meteredAllowedHostedTools,
+        );
     if (!usage) {
       await accounting.finalizeHold("unknown");
       telemetry.recordAttemptFailure("invalid_upstream_usage", "protocol");
@@ -242,10 +304,11 @@ export async function relayMediaStream(
     }
     await settle({
       usage,
-      plugin_audit: audit,
+      plugin_audit: result?.audit ? [...audit, result.audit] : audit,
       charge_policy: "CHARGE_CUSTOMER",
       moderation_blocked: false,
     });
+    if (result?.estimated) telemetry.noteEstimatedUsage();
     markProbeDone();
     observeAttemptSuccess(latencyMs);
     for (const ch of releasedChunks) await controller.enqueue(ch);

@@ -68,3 +68,74 @@ test("structured Gemini results keep their values and declared call IDs in Messa
     }
   }
 });
+
+test("symptom: decodeGeminiTools leaves legacy uppercase OpenAPI parameters unnormalized and accepts conflicting schema aliases", () => {
+  for (const [legacyType, jsonType] of [
+    ["STRING", "string"],
+    ["INTEGER", "integer"],
+    ["BOOLEAN", "boolean"],
+  ] as const) {
+    for (const depth of [1, 2, 4]) {
+      for (const snake of [false, true]) {
+        const properties = ["type", "items", "nullable", "any_of"].slice(0, depth);
+        let legacy: Record<string, unknown> = { type: legacyType, nullable: true };
+        let canonical: Record<string, unknown> = { type: [jsonType, "null"] };
+        for (const [i, key] of properties.entries()) {
+          const alternatives = snake ? "any_of" : "anyOf";
+          const minimum = snake ? "min_items" : "minItems";
+          legacy = {
+            type: "OBJECT",
+            required: [key],
+            properties: {
+              [key]: {
+                type: "ARRAY",
+                [minimum]: String(i),
+                items: { [alternatives]: [legacy, { type: "NUMBER" }] },
+              },
+            },
+          };
+          canonical = {
+            type: "object",
+            required: [key],
+            properties: {
+              [key]: {
+                type: "array",
+                minItems: i,
+                items: { anyOf: [canonical, { type: "number" }] },
+              },
+            },
+          };
+        }
+        const modern = { ...canonical, "x-provider-field": legacyType };
+        const toolSchema = snake ? "parameters_json_schema" : "parametersJsonSchema";
+        const responseSchema = snake ? "response_json_schema" : "responseJsonSchema";
+        const legacyResponse = snake ? "response_schema" : "responseSchema";
+        const decode = (tool: object, generation: object) =>
+          decodeRequest(
+            {
+              contents: [{ role: "user", parts: [{ text: "hi" }] }],
+              tools: [{ functionDeclarations: [{ name: "f", ...tool }] }],
+              generationConfig: { responseMimeType: "application/json", ...generation },
+            },
+            "gemini",
+          );
+        const converted = decode({ parameters: legacy }, { [legacyResponse]: legacy });
+        expect(converted.tools.map((tool) => tool.schema)).toEqual([canonical]);
+        expect(converted.outputFormat).toEqual({ type: "json_schema", schema: canonical });
+        const unchanged = decode({ [toolSchema]: modern }, { [responseSchema]: modern });
+        expect(unchanged.tools.map((tool) => tool.schema)).toEqual([modern]);
+        expect(unchanged.outputFormat).toEqual({ type: "json_schema", schema: modern });
+        const conflict = expect.objectContaining({ status: 422, code: "conversion_loss" });
+        expect(() =>
+          decode({ parameters: legacy, [toolSchema]: canonical }, { [responseSchema]: modern }),
+        ).toThrow(conflict);
+        expect(() =>
+          decode(
+            { [toolSchema]: modern },
+            { [legacyResponse]: legacy, [responseSchema]: canonical },
+          ),
+        ).toThrow(conflict);
+      }
+    }
+  }
+});

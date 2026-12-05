@@ -221,7 +221,6 @@ export async function relayConversationStream(
         wasmLastReportedOutput = validated.output_tokens;
       }
       wasmUsage = validateUsageObject(merged);
-      if (out.done && validated.output_tokens !== undefined) wasmFinalOutputUsage = true;
     }
     for (const chunkObj of out.chunks ?? []) {
       if (
@@ -260,7 +259,10 @@ export async function relayConversationStream(
       telemetry.excludeRoutingProcessing(gatewayStarted);
       if (blockedEarly) break;
     }
-    wasmTerminal ||= out.done === true;
+    if (out.done) {
+      wasmTerminal = true;
+      wasmFinalOutputUsage = wasmUsage?.output_tokens !== undefined;
+    }
   }
 
   function translateEvent(translator: StreamTranslator, ev: SSEEvent) {
@@ -430,22 +432,19 @@ export async function relayConversationStream(
         );
       }
     }
-    const { usage: combinedStreamUsage, finalOutputUsage } = readBillingEvidence();
+    const billingEvidence = readBillingEvidence();
     let pendingUsage: ReturnType<typeof resolveStreamUsage> | undefined;
     const settlementUsage = () =>
       (pendingUsage ??= resolveStreamUsage(
         stream.context,
-        { usage: combinedStreamUsage, finalOutputUsage },
+        billingEvidence,
         translator?.observedOutput ?? wasmObservedOutput,
         true,
       ));
-    const publicUsage = async () =>
-      includeChatUsage && translator?.source !== "chat"
-        ? (await settlementUsage())?.usage
-        : combinedStreamUsage;
+    const terminalUsage = async () => (await settlementUsage())?.usage ?? billingEvidence.usage;
     if (moderation && !holdResponsesTerminal && !blockedEarly && !moderation.isBlocked()) {
       const frames =
-        translator?.finalize(await publicUsage()) ??
+        translator?.finalize(await terminalUsage()) ??
         (clientProtocol === "chat" ? [encodeSSE("[DONE]")] : []);
       for (const frame of frames) {
         await handleStreamChunk(frame, true);
@@ -454,14 +453,14 @@ export async function relayConversationStream(
     }
 
     if (holdResponsesTerminal && translator && !blockedEarly && !moderation?.isBlocked())
-      holdResponsesTerminal(...translator.finalize(combinedStreamUsage));
+      holdResponsesTerminal(...translator.finalize(await terminalUsage()));
 
     if (moderation) {
       const finalMod = await moderation.finalize();
       streamPluginAudit.push(...finalMod.audit);
       if (finalMod.blocked) {
         await settleBlockedStream(stream, controller, finalMod, {
-          usage: combinedStreamUsage,
+          usage: billingEvidence.usage,
           outputChars: observedOutputChars,
           outputStats: translator ? translator.observedOutput : wasmObservedOutput,
           audit: [...preRequestAudit, ...streamPluginAudit],
@@ -472,7 +471,7 @@ export async function relayConversationStream(
 
     if (!moderation) {
       if (translator) {
-        const finalFrames = translator.finalize(await publicUsage());
+        const finalFrames = translator.finalize(await terminalUsage());
         heldTerminalChunks.push(...finalFrames);
       } else if (clientProtocol === "chat") {
         heldTerminalChunks.push(encodeSSE("[DONE]"));

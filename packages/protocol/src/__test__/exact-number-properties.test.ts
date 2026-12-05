@@ -206,6 +206,43 @@ test.each(requestCases)(
   },
 );
 
+test.each(["chat", "responses"] as const)(
+  "symptom: %s history rejects empty arguments or reinterprets non-object arguments as tools",
+  (source) => {
+    const decode = (args: string) =>
+      decodeRequest(
+        source === "chat"
+          ? chatRequest(args)
+          : {
+              input: [
+                { role: "user", content: "run" },
+                { type: "function_call", call_id: "call_1", name: "lookup", arguments: args },
+                { type: "function_call_output", call_id: "call_1", output: "done" },
+              ],
+            },
+        source,
+      );
+    const invalid = [null, false, true, 0, -1.5, "", "{}", [], [{ valid: true }]];
+    for (const target of ["messages", "gemini"] as const) {
+      for (const [wire, expected] of [
+        ["", {}],
+        [" \t\n", {}],
+        ["{}", {}],
+        ['{"fields":[true,0]}', { fields: [true, 0] }],
+      ] as const) {
+        const encoded = encodeRequest(decode(wire), target, "model-1");
+        expect(toolPayload(encoded)).toEqual(expected);
+      }
+      for (const malformed of [...invalid.map((value) => JSON.stringify(value)), "{", "{}[]"]) {
+        expect(
+          () => encodeRequest(decode(malformed), target, "model-1"),
+          `${source}->${target}: ${malformed}`,
+        ).toThrow(expect.objectContaining({ status: 400, code: "invalid_request" }));
+      }
+    }
+  },
+);
+
 test.each(responseCases)(
   "property: %s response tool arguments keep every exact number in each target protocol (seed 20261130)",
   (source, build, dialect, targets) => {

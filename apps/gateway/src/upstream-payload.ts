@@ -1,10 +1,9 @@
 import { hasPositivePromptCache, type ThinkingDisplay } from "@gateway/protocol";
 import type { Operation, Protocol, Usage, UsageDialect } from "@gateway/kernel";
-import type { DeclarativeProviderConfig, UsageAliasRule } from "@gateway/ledger";
+import type { DeclarativeProviderConfig } from "@gateway/ledger";
 import { GatewayError } from "@gateway/contracts";
 import {
   mergeUsageSources,
-  mergeUsageWithAliases,
   isConversationalOperation,
   type MergedProviderOverrides,
   type ProviderStreamFraming,
@@ -53,17 +52,16 @@ export type StreamAliasedUsage = {
 
 export function mergeStreamUsageAliases(
   previous: StreamAliasedUsage | undefined,
-  event: Record<string, unknown>,
-  rules: readonly UsageAliasRule[],
+  reported: Usage | undefined,
   frame: {
     outputUsageBoundary?: "replace" | "ignore";
     finalUsageFrame?: true;
     inlineChatUsageFrame?: true;
   },
   nativeFinalOutput: string | undefined,
+  nativeHasPromptCache: boolean,
   chatSample?: { nativeOutput: string | undefined },
 ): StreamAliasedUsage | undefined {
-  const reported = mergeUsageWithAliases(undefined, event, rules);
   if (
     !reported &&
     !previous &&
@@ -80,6 +78,7 @@ export function mergeStreamUsageAliases(
   const output = boundary === "ignore" ? undefined : reported?.output_tokens;
   if (
     reported?.input_tokens === "0" &&
+    !nativeHasPromptCache &&
     !hasPositivePromptCache({ ...priorUsage, ...reported }) &&
     !frame.finalUsageFrame &&
     !frame.inlineChatUsageFrame
@@ -88,6 +87,7 @@ export function mergeStreamUsageAliases(
   if (
     frame.finalUsageFrame &&
     priorUsage?.input_tokens === "0" &&
+    !nativeHasPromptCache &&
     !hasPositivePromptCache({ ...priorUsage, ...reported }) &&
     !previous?.finalInputUsage &&
     reported?.input_tokens === undefined

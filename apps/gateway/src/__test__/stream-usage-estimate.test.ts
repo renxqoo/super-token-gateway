@@ -37,73 +37,29 @@ test("symptom: buildEstimatedStreamUsage returns null instead of fabricating deb
   const supplierPrice = makePrice("SUPPLIER");
   const body = JSON.stringify({ messages: [{ role: "user", content: "hello" }] });
 
-  expect(
-    buildEstimatedStreamUsage({
-      operation: "messages",
-      customerPrice,
-      supplierPrice,
-      customerPricing: pricingOf(customerPrice),
-      supplierPricing: pricingOf(supplierPrice),
-      observedUsage: { input_tokens: "80" },
-      preparedBody: body,
-      inputChars: undefined,
-      outputStats: { asciiChars: 40, nonAsciiChars: 0, chunks: 1 },
-      streamCompleted: false,
-      heldCustomerAtoms: 50n,
-      heldSupplierAtoms: 500n,
-    }),
-  ).toBeNull();
-
-  expect(
-    buildEstimatedStreamUsage({
-      operation: "messages",
-      customerPrice,
-      supplierPrice,
-      customerPricing: pricingOf(customerPrice),
-      supplierPricing: pricingOf(supplierPrice),
-      observedUsage: { input_tokens: "80" },
-      preparedBody: body,
-      inputChars: undefined,
-      outputStats: { asciiChars: 40, nonAsciiChars: 0, chunks: 1 },
-      streamCompleted: false,
-      heldCustomerAtoms: 500n,
-      heldSupplierAtoms: 50n,
-    }),
-  ).toBeNull();
-
-  expect(
-    buildEstimatedStreamUsage({
-      operation: "chat",
-      customerPrice,
-      supplierPrice,
-      customerPricing: pricingOf(customerPrice),
-      supplierPricing: pricingOf(supplierPrice),
-      observedUsage: undefined,
-      preparedBody: body,
-      inputChars: undefined,
-      outputStats: { asciiChars: 40, nonAsciiChars: 0, chunks: 1 },
-      streamCompleted: false,
-      heldCustomerAtoms: 0n,
-      heldSupplierAtoms: 500n,
-    }),
-  ).toBeNull();
-
-  expect(
-    buildEstimatedStreamUsage({
-      operation: "messages",
-      customerPrice,
-      supplierPrice,
-      customerPricing: pricingOf(customerPrice),
-      supplierPricing: pricingOf(supplierPrice),
-      observedUsage: { input_tokens: "50" },
-      preparedBody: body,
-      inputChars: undefined,
-      outputStats: { asciiChars: 40, nonAsciiChars: 0, chunks: 1 },
-      streamCompleted: false,
-      heldCustomerAtoms: 50n,
-      heldSupplierAtoms: 500n,
-    }),
-  ).toBeNull();
+  for (const [operation, observedUsage, heldCustomerAtoms, heldSupplierAtoms] of [
+    ["messages", { input_tokens: "80" }, 50n, 500n],
+    ["messages", { input_tokens: "80" }, 500n, 50n],
+    ["chat", undefined, 0n, 500n],
+    ["messages", { input_tokens: "50" }, 50n, 500n],
+  ] as const) {
+    expect(
+      buildEstimatedStreamUsage({
+        operation,
+        customerPrice,
+        supplierPrice,
+        customerPricing: pricingOf(customerPrice),
+        supplierPricing: pricingOf(supplierPrice),
+        observedUsage,
+        preparedBody: body,
+        inputChars: undefined,
+        outputStats: { asciiChars: 40, nonAsciiChars: 0, chunks: 1 },
+        streamCompleted: false,
+        heldCustomerAtoms,
+        heldSupplierAtoms,
+      }),
+    ).toBeNull();
+  }
 });
 
 test("symptom: interrupted non-PROVIDER_USAGE streams return null while completed streams settle normally", () => {
@@ -176,6 +132,97 @@ test("symptom: interrupted non-PROVIDER_USAGE streams return null while complete
     estimated: true,
   });
 });
+
+test.each(["chat", "responses", "messages", "gemini"] as const)(
+  "symptom: %s interrupted stream changes observed usage at the exact customer or supplier hold boundary",
+  (operation) => {
+    const customer = makePrice("CUSTOMER", "PROVIDER_USAGE", {
+      input_tokens: { numerator: "1", denominator: "3" },
+      output_tokens: { numerator: "4", denominator: "3" },
+    });
+    const supplier = makePrice("SUPPLIER", "PROVIDER_USAGE", {
+      input_tokens: { numerator: "3", denominator: "2" },
+      output_tokens: { numerator: "1", denominator: "2" },
+    });
+    for (const [input, output] of [
+      [2n, 3n],
+      [11n, 13n],
+      [9007199254740993n, 7n],
+    ] as const) {
+      const customerAtoms = (input + 4n * output + 2n) / 3n;
+      const supplierAtoms = (3n * input + output + 1n) / 2n;
+      const usage = { input_tokens: String(input), output_tokens: String(output) };
+      for (const customerDelta of [-1n, 0n, 1n]) {
+        for (const supplierDelta of [-1n, 0n, 1n]) {
+          const result = buildEstimatedStreamUsage({
+            operation,
+            customerPrice: customer,
+            supplierPrice: supplier,
+            customerPricing: pricingOf(customer),
+            supplierPricing: pricingOf(supplier),
+            observedUsage: usage,
+            preparedBody: "unused when counts are exact",
+            inputChars: undefined,
+            outputStats: { asciiChars: 1, nonAsciiChars: 0, chunks: 1 },
+            streamCompleted: false,
+            finalOutputUsage: true,
+            heldCustomerAtoms: customerAtoms + customerDelta,
+            heldSupplierAtoms: supplierAtoms + supplierDelta,
+          });
+          expect(
+            result,
+            `input=${input} output=${output} adjustment=${customerDelta}/${supplierDelta}`,
+          ).toEqual(customerDelta < 0n || supplierDelta < 0n ? null : { usage, estimated: false });
+        }
+      }
+    }
+  },
+);
+
+test.each(["chat", "responses", "messages", "gemini"] as const)(
+  "property: %s requires completion when either pricing side depends on request completion or input characters",
+  (operation) => {
+    const bases = ["PROVIDER_USAGE", "REQUEST_COMPLETION", "INPUT_CHARACTERS"] as const;
+    function forBasis(side: PriceVersionRecord["side"], basis: (typeof bases)[number]) {
+      const unit = { numerator: "1", denominator: "1" };
+      const rates = {
+        PROVIDER_USAGE: { input_tokens: unit, output_tokens: unit },
+        REQUEST_COMPLETION: { requests: unit },
+        INPUT_CHARACTERS: { characters: unit },
+      };
+      return makePrice(side, basis, rates[basis]);
+    }
+    const usage = { input_tokens: "7", output_tokens: "5" };
+    for (const customerBasis of bases) {
+      for (const supplierBasis of bases) {
+        const customer = forBasis("CUSTOMER", customerBasis);
+        const supplier = forBasis("SUPPLIER", supplierBasis);
+        for (const streamCompleted of [false, true]) {
+          const result = buildEstimatedStreamUsage({
+            operation,
+            customerPrice: customer,
+            supplierPrice: supplier,
+            customerPricing: pricingOf(customer),
+            supplierPricing: pricingOf(supplier),
+            observedUsage: usage,
+            preparedBody: "hello",
+            inputChars: 5,
+            outputStats: { asciiChars: 20, nonAsciiChars: 0, chunks: 1 },
+            streamCompleted,
+            finalOutputUsage: true,
+            heldCustomerAtoms: 100n,
+            heldSupplierAtoms: 100n,
+          });
+          const tokenOnly =
+            customerBasis === "PROVIDER_USAGE" && supplierBasis === "PROVIDER_USAGE";
+          expect(result, `${customerBasis}/${supplierBasis}, completed=${streamCompleted}`).toEqual(
+            streamCompleted || tokenOnly ? { usage, estimated: false } : null,
+          );
+        }
+      }
+    }
+  },
+);
 
 test("buildEstimatedStreamUsage validates cache write TTL partitions, supplier clamping, and non-estimated passthrough", () => {
   const splitPrice = makePrice(

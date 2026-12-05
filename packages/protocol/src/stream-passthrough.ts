@@ -1,11 +1,12 @@
 import { GatewayError, optionalObject, providerObject as object, text } from "@gateway/contracts";
-import type { Protocol } from "@gateway/kernel";
+import type { Protocol, Usage } from "@gateway/kernel";
 import { finishReason } from "./finish.ts";
 import { copyExact } from "./json.ts";
 import { observePlaintext, type PlaintextStats } from "./plaintext.ts";
 import { encodeSSE, type SSEEvent } from "./sse.ts";
 import type { StreamDelta } from "./stream-encode.ts";
-import type { Completion } from "./response.ts";
+import { publicUsage, type Completion } from "./response.ts";
+import { readUsageQuantity } from "./usage.ts";
 
 const passthroughEncoder = new TextEncoder();
 
@@ -51,6 +52,82 @@ export function encodeSameProtocolEvent(
     event.wire.indexOf("\n") === event.wire.length - 2
     ? (event.wireBytes ?? passthroughEncoder.encode(event.wire))
     : encodeSSE(body, event.event === "message" ? undefined : event.event);
+}
+
+const chatUsageDetails = [
+  ["prompt_tokens_details", "cached_tokens", "cached_input_tokens"],
+  ["completion_tokens_details", "reasoning_tokens", "reasoning_tokens"],
+] as const;
+
+export function createNativeChatUsageTail(model: string, metersOpenAI: boolean) {
+  const observedDetails = new Set<(typeof chatUsageDetails)[number][2]>();
+  let identity: Record<string, unknown> | undefined;
+  let pending: { body: Record<string, unknown>; event: SSEEvent; complete: boolean } | undefined;
+  return {
+    observe(event: SSEEvent, body: Record<string, unknown>, meteredFinal: boolean): boolean {
+      if (!identity && typeof body.id === "string")
+        identity = { id: body.id, created: body.created };
+      const reported = optionalObject(body.usage);
+      if (metersOpenAI) {
+        for (const [group, key, metric] of chatUsageDetails) {
+          const quantity = optionalObject(reported[group])[key];
+          if (quantity !== undefined && quantity !== null) observedDetails.add(metric);
+        }
+      }
+      if (!Array.isArray(body.choices) || body.choices.length !== 0 || !body.usage) return false;
+      const complete =
+        meteredFinal &&
+        reported.prompt_tokens !== undefined &&
+        reported.prompt_tokens !== null &&
+        reported.completion_tokens !== undefined &&
+        reported.completion_tokens !== null;
+      if (complete || !pending?.complete) pending = { body, event, complete };
+      return true;
+    },
+    complete(usage: Usage | undefined, nativeFinalUsage: boolean): Uint8Array[] {
+      let usageFrame: Uint8Array | undefined;
+      const reported = optionalObject(pending?.body.usage);
+      const missingDetails = chatUsageDetails.some(
+        ([group, key, metric]) =>
+          observedDetails.has(metric) &&
+          readUsageQuantity(optionalObject(reported[group]), key, metric) !== usage?.[metric],
+      );
+      const staleCounts =
+        metersOpenAI &&
+        pending?.complete &&
+        usage?.input_tokens !== undefined &&
+        usage.output_tokens !== undefined &&
+        (readUsageQuantity(reported, "prompt_tokens", "input_tokens") !==
+          (BigInt(usage.input_tokens) + BigInt(usage.cached_input_tokens ?? "0")).toString() ||
+          readUsageQuantity(reported, "completion_tokens", "output_tokens") !==
+            usage.output_tokens);
+      if (
+        usage?.output_tokens !== undefined &&
+        (pending ? !pending.complete || missingDetails || staleCounts : !nativeFinalUsage)
+      ) {
+        const base = pending?.body ?? identity ?? {};
+        const metered = publicUsage(usage, "chat");
+        const merged = copyExact(reported, { ...reported, ...metered });
+        for (const key of ["prompt_tokens_details", "completion_tokens_details"]) {
+          const original = optionalObject(reported[key]);
+          merged[key] = copyExact(original, { ...original, ...optionalObject(metered[key]) });
+        }
+        usageFrame = encodeSSE(
+          copyExact(base, {
+            ...base,
+            model,
+            object: "chat.completion.chunk",
+            choices: [],
+            usage: merged,
+          }),
+        );
+      } else if (pending) {
+        usageFrame = encodeSameProtocolEvent("chat", model, true, pending.event, pending.body);
+      }
+      const done = encodeSSE("[DONE]");
+      return usageFrame ? [usageFrame, done] : [done];
+    },
+  };
 }
 
 export function consumeMessagesStreamEvent(

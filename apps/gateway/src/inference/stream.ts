@@ -143,13 +143,10 @@ async function respondToFastBufferedSse(
       );
     }
     translator.assertComplete();
-    const { usage: combinedStreamUsage, finalOutputUsage } = readStreamBillingEvidence(
-      translator,
-      streamAliasUsage,
-    );
+    const billingEvidence = readStreamBillingEvidence(translator, streamAliasUsage);
     const settledUsage = await resolveStreamUsage(
       context,
-      { usage: combinedStreamUsage, finalOutputUsage },
+      billingEvidence,
       translator.observedOutput,
       true,
     );
@@ -176,7 +173,7 @@ async function respondToFastBufferedSse(
         { status: 200, headers },
       );
     }
-    const finalized = translator.finalize(operation === "chat" ? usage : combinedStreamUsage);
+    const finalized = translator.finalize(usage);
     for (let j = 0; j < finalized.length; j++) {
       const chunk = finalized[j]!;
       terminalChunks.push(chunk);

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { extractUsage } from "../index.ts";
+import { extractFinalUsage, extractUsage } from "../index.ts";
 
 test("symptom: OpenAI usage charges for undeclared foreign cache, reasoning, and server-tool fields", () => {
   const usage = {
@@ -97,5 +97,57 @@ test("foreign cache, reasoning and hosted-tool counters do not change the bill a
         "gemini",
       ),
     ).toEqual({ input_tokens: "7", output_tokens: "3" });
+  }
+});
+
+const partitionFields = {
+  hit_field: "prompt_cache_hit_tokens",
+  miss_field: "prompt_cache_miss_tokens",
+};
+
+test("symptom: a declared cache miss alone can exceed reported prompt or total and cause an incorrect input charge", () => {
+  for (const miss of [0, 4, 13]) {
+    for (const cached of [0, 2, 7]) {
+      const raw = { prompt_cache_miss_tokens: miss, completion_tokens: 3 };
+      expect(
+        extractFinalUsage(
+          { usage: { ...raw, prompt_tokens: miss + cached } },
+          "openai",
+          partitionFields,
+        ),
+      ).toEqual({
+        input_tokens: String(miss),
+        cached_input_tokens: String(cached),
+        output_tokens: "3",
+      });
+      expect(
+        extractFinalUsage(
+          { usage: { ...raw, prompt_cache_hit_tokens: cached, total_tokens: miss + cached + 3 } },
+          "openai",
+          partitionFields,
+        ),
+      ).toEqual({
+        input_tokens: String(miss),
+        cached_input_tokens: String(cached),
+        output_tokens: "3",
+      });
+      expect(() =>
+        extractFinalUsage(
+          { usage: { ...raw, prompt_cache_hit_tokens: cached, total_tokens: miss + cached + 2 } },
+          "openai",
+          partitionFields,
+        ),
+      ).toThrow(expect.objectContaining({ code: "usage_alias_conflict" }));
+    }
+    if (miss > 0) {
+      for (const limit of [{ prompt_tokens: miss - 1 }, { total_tokens: miss + 2 }])
+        expect(() =>
+          extractFinalUsage(
+            { usage: { prompt_cache_miss_tokens: miss, completion_tokens: 3, ...limit } },
+            "openai",
+            partitionFields,
+          ),
+        ).toThrow(expect.objectContaining({ code: "usage_alias_conflict" }));
+    }
   }
 });

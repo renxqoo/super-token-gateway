@@ -33,7 +33,10 @@ function meter(
   );
   for (const body of frames) {
     const data = JSON.stringify(body);
-    stream.observe({ event: "message", id: "", data, wire: `data: ${data}\n\n` }, body);
+    stream.observe({ event: "message", id: "", data, wire: `data: ${data}\n\n` }, body, {
+      chunks: 0,
+      addition: undefined,
+    });
   }
   return stream.usage;
 }
@@ -57,7 +60,7 @@ test("property: Gemini media input is prompt plus tool use however frames split 
   for (let i = 0; i < 500; i++) {
     const prompt = 1 + Math.floor(rng() * 1000);
     const tool = 1 + Math.floor(rng() * 1000);
-    const cached = Math.floor(rng() * (prompt + tool + 1));
+    const cached = Math.floor(rng() * (prompt + 1));
     const output = Math.floor(rng() * 1000);
     const thoughts = Math.floor(rng() * 1000);
     const pages = 1 + Math.floor(rng() * 50);
@@ -71,9 +74,8 @@ test("property: Gemini media input is prompt plus tool use however frames split 
     const promptAt = place("promptTokenCount", prompt);
     const toolAt = place("toolUsePromptTokenCount", tool);
     const inputAt = Math.max(promptAt, toolAt);
-    frames[inputAt + Math.floor(rng() * (frames.length - inputAt))]!.usageMetadata[
-      "cachedContentTokenCount"
-    ] = cached;
+    const cacheFrame = frames[inputAt + Math.floor(rng() * (frames.length - inputAt))]!;
+    cacheFrame.usageMetadata.cachedContentTokenCount = cached;
     place("candidatesTokenCount", output);
     place("thoughtsTokenCount", thoughts);
     const aliasAt = Math.floor(rng() * frames.length);
@@ -87,6 +89,12 @@ test("property: Gemini media input is prompt plus tool use however frames split 
       reasoning_tokens: String(thoughts),
       pages: String(pages),
     });
+    cacheFrame.usageMetadata.cachedContentTokenCount = prompt + 1;
+    expect(() => meter(frames, [pagesAlias])).toThrow(
+      expect.objectContaining({
+        code: "invalid_upstream_usage",
+      }),
+    );
   }
   expect(separated).toBeGreaterThan(50);
 });
@@ -120,8 +128,34 @@ test("symptom: billing images by result entries counts metadata; all eight-slot 
     );
     for (const image of data.toReversed()) {
       const data = JSON.stringify(image);
-      stream.observe({ event: "image_ready", data, id: "", wire: "" }, image);
+      stream.observe({ event: "image_ready", data, id: "", wire: "" }, image, {
+        chunks: 0,
+        addition: undefined,
+      });
     }
     expect(stream.imageCount, "stream delivery mask " + mask).toBe(delivered.length);
+  }
+});
+
+test("symptom: raw Gemini terminal usage drops a previously reported billable alias", () => {
+  for (const pages of [1, 7]) {
+    for (const finalAlias of [false, true]) {
+      const frames = [
+        {
+          usageMetadata: { promptTokenCount: 11, toolUsePromptTokenCount: 2 },
+          ...(finalAlias ? {} : { meter: { pages } }),
+        },
+        {
+          candidates: [{ finishReason: "STOP" }],
+          usageMetadata: { candidatesTokenCount: 3 },
+          ...(finalAlias ? { meter: { pages } } : {}),
+        },
+      ];
+      expect(meter(frames, [pagesAlias], "gemini")).toEqual({
+        input_tokens: "13",
+        output_tokens: "3",
+        pages: String(pages),
+      });
+    }
   }
 });

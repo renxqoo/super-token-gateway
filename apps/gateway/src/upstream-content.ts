@@ -1,6 +1,6 @@
 import { GatewayError, optionalObject } from "@gateway/contracts";
 import type { Operation } from "@gateway/kernel";
-import { copyExact } from "@gateway/protocol";
+import { copyExact, hasChatToolDelta, readChatReasoning } from "@gateway/protocol";
 import { appendNoticeMessage, withoutTokenScores } from "./responses-moderation.ts";
 import { splitApprovedText, withoutGeminiSourceText } from "./upstream-stream.ts";
 import type { ReviewedOperation } from "./upstream-stream.ts";
@@ -453,6 +453,39 @@ export function extractResponseText(
     reasoningPath,
   );
   return texts.join("");
+}
+
+export function hasGeneratedResponseOutput(
+  body: JsonObject,
+  operation: ReviewedOperation,
+  reasoningPath?: readonly string[],
+): boolean {
+  const has = (items: unknown, matches: (item: JsonObject) => boolean) =>
+    Array.isArray(items) && items.some((item) => matches(optionalObject(item)));
+  if (extractResponseText(body, operation, reasoningPath)) return true;
+  if (operation === "chat") {
+    return has(body.choices, (choice) => {
+      const message = optionalObject(choice.message);
+      return hasChatToolDelta(message) || Boolean(readChatReasoning(message, reasoningPath));
+    });
+  }
+  if (operation === "responses")
+    return has(
+      body.output,
+      (item) => item.type === "function_call" || item.type === "custom_tool_call",
+    );
+  if (operation === "messages")
+    return has(
+      body.content,
+      (part) => part.type === "tool_use" || Boolean(part.type === "thinking" && part.thinking),
+    );
+  if (operation === "gemini")
+    return has(body.candidates, (candidate) =>
+      has(optionalObject(candidate.content).parts, (part) =>
+        Boolean(part.functionCall || (part.thought && part.text)),
+      ),
+    );
+  return false;
 }
 
 function appendResponseText(

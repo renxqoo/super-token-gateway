@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import type { Pricing } from "@gateway/kernel";
-import { SSEParser } from "@gateway/protocol";
+import { SSEParser, type SSEEvent } from "@gateway/protocol";
 import cancellations from "../fixtures/provider-billing/cancellations.json";
 import conversations from "../fixtures/provider-billing/conversations.json";
 import { waitFor } from "./adversarial-billing-fixture.ts";
@@ -51,6 +51,7 @@ async function withRecordedProvider(
     publicModel: string;
     requests: { path: string; body: unknown }[];
   }) => Promise<void>,
+  expectedDispatches = 1,
 ) {
   const fixture = conversations[expected.provider];
   const requests: { path: string; body: unknown }[] = [];
@@ -167,12 +168,12 @@ async function withRecordedProvider(
     });
     const { key } = await put("api-keys", { name: profile, billing_account_id: account.id });
     await run({ runtime, key: String(key), publicModel, requests });
-    expect(requests).toEqual([
-      {
+    expect(requests).toEqual(
+      Array.from({ length: expectedDispatches }, () => ({
         path: fixture.path,
         body: { ...fixture.upstream_request, messages: conversations.messages },
-      },
-    ]);
+      })),
+    );
   } finally {
     await upstream.stop(true);
     await runtime.close();
@@ -208,46 +209,189 @@ async function readCapture(provider: BillingCase["provider"], suffix = "") {
   ).bytes();
 }
 
+function expectRecordedFrames(actual: readonly SSEEvent[], expected: readonly SSEEvent[]) {
+  expect(actual).toHaveLength(expected.length);
+  for (const [index, { event, data, id, wire }] of actual.entries()) {
+    expect({ event, data, id, wire }, `Recorded frame ${index}`).toEqual({
+      event: expected[index]!.event,
+      data: expected[index]!.data,
+      id: expected[index]!.id,
+      wire: expected[index]!.wire,
+    });
+  }
+}
+
 for (const expected of cases) {
-  test(`replays the full ${expected.provider} conversation and settles its recorded usage`, async () => {
-    const wire = await readCapture(expected.provider);
+  test(`symptom: fragmented ${expected.provider} recordings change the bill or expose DONE before settlement`, async () => {
+    const wire = Buffer.from(await readCapture(expected.provider));
+    const usageMarker = wire.lastIndexOf('"usage":{');
+    const finishMarker = wire.lastIndexOf('"finish_reason":"stop"');
+    expect(finishMarker).toBeGreaterThan(0);
+    expect(usageMarker).toBeGreaterThan(finishMarker);
+    const terminalFrame = wire.lastIndexOf("data: ", finishMarker);
+    const multibyte = wire.findIndex((byte) => byte >= 0xc2);
+    const doneMarker = wire.lastIndexOf("[DONE]");
+    expect(multibyte).toBeGreaterThan(0);
+    expect(terminalFrame).toBeGreaterThan(multibyte + 1);
+    expect(doneMarker).toBeGreaterThan(usageMarker);
+    const partitions = [
+      [wire.length],
+      [multibyte + 1, terminalFrame, usageMarker + 3, doneMarker + 3, wire.length],
+      [
+        ...new Set([
+          2,
+          terminalFrame,
+          ...Array.from({ length: 20 }, (_, index) => usageMarker + index),
+          doneMarker + 1,
+          wire.length,
+        ]),
+      ],
+    ];
+    const recordedFrames = new SSEParser().feed(wire, true);
+    const prefix = new SSEParser().feed(wire.subarray(0, terminalFrame), true);
+    expect(prefix.length).toBeGreaterThan(0);
+    let cuts: number[] = [];
+    let tail = Promise.withResolvers<void>();
     await withRecordedProvider(
       expected,
       "complete",
-      () => new Response(wire as BodyInit, { headers: { "content-type": "text/event-stream" } }),
-      async ({ runtime, key, publicModel }) => {
-        const res = await runtime.fetchPublic(
-          new Request(
-            "http://gateway.test/v1/chat/completions",
-            requestInit(expected, key, publicModel, crypto.randomUUID()),
-          ),
+      () => {
+        const permitted = tail.promise;
+        const layout = cuts;
+        let cursor = 0;
+        let index = 0;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              if (cursor === terminalFrame) await permitted;
+              const end = layout[index++];
+              if (end === undefined) controller.close();
+              else {
+                controller.enqueue(wire.subarray(cursor, end));
+                cursor = end;
+              }
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
         );
-        const reply = await res.text();
-        expect(res.status, reply.slice(0, 512)).toBe(200);
-        expect(new SSEParser().feed(new TextEncoder().encode(reply), true)).toEqual(
-          new SSEParser().feed(wire, true),
-        );
-        const bill = await runtime.queries.getRequestBilling(res.headers.get("x-request-id")!);
-        expect(bill).toMatchObject({
-          hold: { state: "SETTLED" },
-          charge: {
-            outcome: "SETTLED",
-            currency: expected.customerCurrency,
-            supplierCurrency: "CNY",
-            customerAtoms: expected.customerAtoms,
-            supplierCostAtoms: expected.supplierAtoms,
-          },
-        });
-        expect(bill.charge?.usage).toEqual({
-          input_tokens: expected.uncached,
-          cached_input_tokens: expected.cached,
-          output_tokens: expected.output,
-          reasoning_tokens: expected.reasoning,
-        });
-        const [wallet] = await db`SELECT reserved_atoms::text, spent_atoms::text
-          FROM public.wallets WHERE id = ${bill.hold!.walletId}`;
-        expect(wallet).toEqual({ reserved_atoms: "0", spent_atoms: expected.customerAtoms });
       },
+      async ({ runtime, key, publicModel }) => {
+        const commitTerminal = runtime.ledger.commitTerminal;
+        for (const [index, layout] of partitions.entries()) {
+          cuts = layout;
+          tail = Promise.withResolvers<void>();
+          const gated = cuts.includes(terminalFrame);
+          const commitStarted = Promise.withResolvers<void>();
+          const allowCommit = Promise.withResolvers<void>();
+          if (!gated) tail.resolve();
+          else
+            runtime.ledger.commitTerminal = async (input) => {
+              commitStarted.resolve();
+              await allowCommit.promise;
+              return commitTerminal(input);
+            };
+          let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+          let next: ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]> | undefined;
+          try {
+            const res = await runtime.fetchPublic(
+              new Request(
+                "http://gateway.test/v1/chat/completions",
+                requestInit(
+                  expected,
+                  key,
+                  publicModel,
+                  crypto.randomUUID(),
+                  AbortSignal.timeout(10_000),
+                ),
+              ),
+            );
+            expect(res.status).toBe(200);
+            reader = res.body!.getReader();
+            const requestId = res.headers.get("x-request-id")!;
+            expect(requestId).toBeTruthy();
+            const parser = new SSEParser();
+            const received: typeof recordedFrames = [];
+            const receivedBytes: Uint8Array[] = [];
+            let terminalCount = 0;
+            let prefixChecked = !gated;
+            while (true) {
+              const { done, value } = await (next ?? reader.read());
+              next = undefined;
+              if (done) break;
+              receivedBytes.push(value);
+              const frames = parser.feed(value);
+              received.push(...frames);
+              if (!prefixChecked && received.length >= prefix.length) {
+                expectRecordedFrames(received, prefix);
+                expect(await runtime.queries.getRequestBilling(requestId)).toMatchObject({
+                  hold: { state: "HELD" },
+                  charge: null,
+                });
+                prefixChecked = true;
+                tail.resolve();
+                const waiting = reader.read();
+                next = waiting;
+                await Promise.race([
+                  commitStarted.promise,
+                  waiting.then(() => {
+                    throw new Error("A successful tail advanced before the ledger was called");
+                  }),
+                ]);
+                expect(await runtime.queries.getRequestBilling(requestId)).toMatchObject({
+                  hold: { state: "HELD" },
+                  charge: null,
+                });
+                const pending = Symbol("settlement pending");
+                expect(await Promise.race([waiting, pending])).toBe(pending);
+                allowCommit.resolve();
+              }
+              for (const frame of frames) {
+                if (frame.data !== "[DONE]") continue;
+                terminalCount++;
+                const bill = await runtime.queries.getRequestBilling(requestId);
+                expect(bill).toMatchObject({
+                  hold: { state: "SETTLED" },
+                  charge: {
+                    outcome: "SETTLED",
+                    currency: expected.customerCurrency,
+                    supplierCurrency: "CNY",
+                    customerAtoms: expected.customerAtoms,
+                    supplierCostAtoms: expected.supplierAtoms,
+                  },
+                });
+                expect(bill.charge?.usage).toEqual({
+                  input_tokens: expected.uncached,
+                  cached_input_tokens: expected.cached,
+                  output_tokens: expected.output,
+                  reasoning_tokens: expected.reasoning,
+                });
+                const [wallet] = await db`SELECT reserved_atoms::text, spent_atoms::text
+                  FROM public.wallets WHERE id = ${bill.hold!.walletId}`;
+                expect(wallet).toEqual({
+                  reserved_atoms: "0",
+                  spent_atoms: String(BigInt(expected.customerAtoms) * BigInt(index + 1)),
+                });
+              }
+            }
+            expect(prefixChecked).toBe(true);
+            expect(terminalCount).toBe(1);
+            expectRecordedFrames(received, recordedFrames);
+            expect(
+              Buffer.concat(receivedBytes).equals(wire),
+              `${expected.provider} partition ${index}`,
+            ).toBe(true);
+          } finally {
+            tail.resolve();
+            allowCommit.resolve();
+            runtime.ledger.commitTerminal = commitTerminal;
+            if (reader) {
+              await reader.cancel();
+              reader.releaseLock();
+            }
+          }
+        }
+      },
+      partitions.length,
     );
   });
 

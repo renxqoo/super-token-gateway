@@ -170,19 +170,24 @@ test.each(targets)(
 test.each(targets)(
   "symptom: an empty Responses terminal text snapshot silently erased streamed text in %s",
   (target) => {
-    const translator = new StreamTranslator("responses", target, "openai", "m");
-    consume(translator, {
-      type: "response.output_text.delta",
-      output_index: 0,
-      content_index: 0,
-      delta: "already delivered",
-    });
-    expect(() =>
-      consume(
-        translator,
-        terminal([{ type: "message", content: [{ type: "output_text", text: "" }] }]),
-      ),
-    ).toThrow(expect.objectContaining({ status: 502, code: "conversion_loss" }));
+    for (const chunks of [["already delivered"], ["雪", "🙂"], ["0", "1", "2"]]) {
+      const snapshot = (text: string) =>
+        terminal([{ type: "message", content: [{ type: "output_text", text }] }]);
+      const deltas = chunks.map((delta) => ({
+        type: "response.output_text.delta",
+        output_index: 0,
+        content_index: 0,
+        delta,
+      }));
+      for (const content of [chunks.join(""), ""]) {
+        const translator = new StreamTranslator("responses", target, "openai", "m");
+        for (const frame of deltas) consume(translator, frame);
+        const finish = () => consume(translator, snapshot(content));
+        if (content) expect(finish().terminal).toBe(true);
+        else
+          expect(finish).toThrow(expect.objectContaining({ status: 502, code: "conversion_loss" }));
+      }
+    }
   },
 );
 
@@ -323,3 +328,73 @@ test.each(["messages", "gemini"] as const)(
     }
   },
 );
+
+test("symptom: responses -> chat streaming duplicates reasoning when both summary and raw reasoning deltas arrive", () => {
+  const rawEvent = "response.reasoning_text.delta";
+  const summaryEvent = "response.reasoning_summary_text.delta";
+  for (const count of [1, 2, 5]) {
+    for (const first of [rawEvent, summaryEvent]) {
+      for (const thinkingDisplay of [undefined, "summarized"] as const) {
+        const translator = new StreamTranslator("responses", "chat", "openai", "m1", {
+          thinkingDisplay,
+        });
+        const chunks: Uint8Array[] = [];
+        const send = (type: string, body: Record<string, unknown>) => {
+          const data = JSON.stringify({ type, ...body });
+          chunks.push(
+            ...translator.consume({
+              event: type,
+              id: "",
+              data,
+              wire: `event: ${type}\ndata: ${data}\n\n`,
+            }).chunks,
+          );
+        };
+        const expected: string[] = [];
+        const output = Array.from({ length: count }, (_, index) => {
+          const raw = ` raw-${index}🧪`;
+          const summary = ` summary-${index}界`;
+          const order =
+            index % 2 === 0
+              ? [first, first === rawEvent ? summaryEvent : rawEvent]
+              : [first === rawEvent ? summaryEvent : rawEvent, first];
+          const snapshotOnly = index === count - 1 && count > 1;
+          if (!snapshotOnly) {
+            for (const event of order) {
+              send(event, { output_index: index, delta: event === rawEvent ? raw : summary });
+            }
+          }
+          expected.push(
+            snapshotOnly || thinkingDisplay === "summarized" || order[0] === summaryEvent
+              ? summary
+              : raw,
+          );
+          return {
+            type: "reasoning",
+            summary: [{ type: "summary_text", text: summary }],
+            content: [{ type: "reasoning_text", text: raw }],
+          };
+        });
+        send("response.completed", {
+          response: {
+            id: "r1",
+            status: "completed",
+            output: [
+              ...output,
+              { type: "message", content: [{ type: "output_text", text: "Hi" }] },
+            ],
+            usage: { input_tokens: 3, output_tokens: 4, total_tokens: 7 },
+          },
+        });
+        chunks.push(...translator.finalize());
+        const events = new SSEParser().feed(Buffer.concat(chunks), true);
+        const deltas = events
+          .filter((event) => event.data !== "[DONE]")
+          .map((event) => JSON.parse(event.data).choices?.[0]?.delta);
+        expect(deltas.flatMap((delta) => delta?.reasoning_content ?? [])).toEqual(expected);
+        expect(deltas.flatMap((delta) => delta?.content ?? []).join("")).toBe("Hi");
+        expect(events.filter((event) => event.data === "[DONE]")).toHaveLength(1);
+      }
+    }
+  }
+});

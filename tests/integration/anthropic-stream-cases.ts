@@ -94,6 +94,132 @@ function anthropicStream(finalUsage: Record<string, unknown>, reportCacheWrites 
 }
 
 export function registerAnthropicStreamCases() {
+  test.each(["customer", "supplier", "neither"] as const)(
+    "symptom: a fresh aliased cache aggregate can settle using stale TTL partitions (TTL on %s)",
+    async (ratedSide) => {
+      const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
+      const upstream = fakeUpstream("aliased-cache-snapshot");
+      try {
+        await runtime.start();
+        const fixture = await setup(runtime, [upstream], {
+          prices: {
+            customer: (ratedSide === "customer" ? ttlPrices : aggregatePrices).customer,
+            supplier: (ratedSide === "supplier" ? ttlPrices : aggregatePrices).supplier,
+          },
+          adapterOverrides: {
+            usage_aliases: [
+              { source_path: "meter.total", target: "cache_write_tokens" },
+              { source_path: "meter.short", target: "cache_write_5m_tokens" },
+              { source_path: "meter.long", target: "cache_write_1h_tokens" },
+            ],
+          },
+        });
+        try {
+          for (const [total, short] of [
+            [6, 4],
+            [13, 5],
+          ] as const) {
+            for (const layout of [
+              "unchanged",
+              "aggregate only",
+              "new breakdown",
+              "split new breakdown",
+            ] as const) {
+              const currentTotal = layout === "split new breakdown" ? total + 1 : total;
+              const meter = { total, short, long: total - short };
+              const newer = {
+                total: currentTotal,
+                short: short - 1,
+                long: currentTotal - short + 1,
+              };
+              const frames = [
+                {
+                  id: "aliased-cache",
+                  choices: [{ index: 0, delta: { content: "answer" }, finish_reason: null }],
+                  meter,
+                },
+                { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+                {
+                  choices: [],
+                  usage: {
+                    prompt_tokens: 7,
+                    completion_tokens: 3,
+                    prompt_tokens_details: { cached_tokens: 0 },
+                  },
+                  ...(layout === "aggregate only" || layout === "split new breakdown"
+                    ? { meter: { total: currentTotal } }
+                    : {}),
+                  ...(layout === "new breakdown" ? { meter: newer } : {}),
+                },
+                ...(layout === "split new breakdown"
+                  ? [{ choices: [], meter: { short: newer.short, long: newer.long } }]
+                  : []),
+              ];
+              upstream.set({
+                streamFrames:
+                  frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join("") +
+                  "data: [DONE]\n\n",
+              });
+              const response = await fixture.chat(true);
+              const wire = await response.text();
+              const mode = `${layout}, total=${currentTotal}: ${wire}`;
+              expect(response.status, mode).toBe(200);
+              expect(wire).toContain('"content":"answer"');
+              const billing = await runtime.queries.getRequestBilling(
+                response.headers.get("x-request-id")!,
+              );
+              if (layout === "aggregate only" && ratedSide !== "neither") {
+                expect(billing.hold?.state, mode).toBe("UNKNOWN");
+                expect(billing.charge).toBeNull();
+                expect(wire).toContain("invalid_upstream_usage");
+                expect(wire).not.toContain("[DONE]");
+              } else {
+                const partition = layout === "unchanged" ? meter : newer;
+                const customerCache =
+                  ratedSide === "customer"
+                    ? 4 * partition.short + 5 * partition.long
+                    : 3 * currentTotal;
+                const supplierCache =
+                  ratedSide === "supplier"
+                    ? 2 * partition.short + 3 * partition.long
+                    : 2 * currentTotal;
+                expect(billing.hold?.state, mode).toBe("SETTLED");
+                expect(billing.charge).toMatchObject({
+                  customerAtoms: String(23 + customerCache),
+                  supplierCostAtoms: String(13 + supplierCache),
+                });
+                expect(billing.charge?.usage).toEqual({
+                  input_tokens: "7",
+                  output_tokens: "3",
+                  cached_input_tokens: "0",
+                  cache_write_tokens: String(currentTotal),
+                  ...(layout === "aggregate only"
+                    ? {}
+                    : {
+                        cache_write_5m_tokens: String(partition.short),
+                        cache_write_1h_tokens: String(partition.long),
+                      }),
+                });
+                expect(wire.trimEnd()).toEndWith("data: [DONE]");
+              }
+            }
+          }
+        } finally {
+          await fixture.resolveUnknownHolds();
+        }
+        expect(upstream.calls()).toBe(8);
+        expect(await runtime.ledger.auditConservation()).toMatchObject({
+          ok: true,
+          open_holds: 0,
+          unknown_holds: 0,
+        });
+      } finally {
+        upstream.server.stop(true);
+        await runtime.close();
+      }
+    },
+  );
+
   test.each([
     {
       name: "conflicting split",
@@ -501,48 +627,114 @@ export function registerAnthropicStreamCases() {
     });
   }
 
-  test("symptom: an Anthropic JSON response with missing priced cache TTL usage returns success", async () => {
-    const routingObservationModels = new Set<string>();
-    const upstream = fakeUpstream("anthropic-cache-json", {
-      unaryBody: {
-        id: "msg_cache",
-        type: "message",
-        role: "assistant",
-        model: "m",
-        content: [{ type: "text", text: "anthropic answer" }],
-        stop_reason: "end_turn",
-        usage: { input_tokens: 8, output_tokens: 9, cache_creation_input_tokens: 6 },
-      },
-    });
-    const runtime = createGatewayRuntime({
-      config: makeConfig({ routingObservationModels }),
-      db,
-      wasmExecutor: null,
-    });
-    try {
-      await runtime.start();
-      const fixture = await setup(runtime, [upstream], {
-        providerKind: "anthropic",
-        prices: ttlPrices,
+  test.each(["customer", "supplier", "both"] as const)(
+    "symptom: Anthropic JSON settles despite missing TTL usage under %s pricing",
+    async (ttlSide) => {
+      const routingObservationModels = new Set<string>();
+      const upstream = fakeUpstream("anthropic-cache-json");
+      const runtime = createGatewayRuntime({
+        config: makeConfig({ routingObservationModels }),
+        db,
+        wasmExecutor: null,
       });
-      routingObservationModels.add(fixture.model);
       try {
-        const response = await fixture.chat();
-        expect(response.status).toBe(502);
-        expect(await response.json()).toMatchObject({ error: { code: "invalid_upstream_usage" } });
-        expect(await fixture.charges()).toEqual({ n: 0, u: 0, atoms: "0" });
-        expect(await fixture.holdsByState()).toEqual({ UNKNOWN: 1 });
-        const metrics = await (await runtime.metricsResponse()).text();
-        expect(metrics).toMatch(
-          /^gateway_routing_attempts_total\{[^\n]*dispatch="sent",outcome="failed"\} 1$/m,
-        );
-        expect(metrics).not.toMatch(/^gateway_routing_attempts_total\{[^\n]*outcome="complete"\}/m);
+        await runtime.start();
+        const fixture = await setup(runtime, [upstream], {
+          providerKind: "anthropic",
+          prices: {
+            customer: ttlSide === "supplier" ? aggregatePrices.customer : ttlPrices.customer,
+            supplier: ttlSide === "customer" ? aggregatePrices.supplier : ttlPrices.supplier,
+          },
+        });
+        routingObservationModels.add(fixture.model);
+        try {
+          let complete = 0;
+          let failed = 0;
+          let billed = 0;
+          for (const [short, long] of [
+            [0, 4],
+            [4, 0],
+            [4, 2],
+          ] as const) {
+            for (let reported = 0; reported < 4; reported++) {
+              const total = short + long;
+              upstream.set({
+                unaryBody: {
+                  id: "msg_cache",
+                  type: "message",
+                  role: "assistant",
+                  model: "m",
+                  content: [{ type: "text", text: "anthropic answer" }],
+                  stop_reason: "end_turn",
+                  usage: {
+                    input_tokens: 8,
+                    output_tokens: 9,
+                    cache_creation_input_tokens: total,
+                    ...(reported > 0
+                      ? {
+                          cache_creation: {
+                            ...(reported & 1 ? { ephemeral_5m_input_tokens: short } : {}),
+                            ...(reported & 2 ? { ephemeral_1h_input_tokens: long } : {}),
+                          },
+                        }
+                      : {}),
+                  },
+                },
+              });
+              const response = await fixture.chat();
+              const body = await response.json();
+              if (reported !== 3) {
+                expect(response.status).toBe(502);
+                expect(body).toMatchObject({ error: { code: "invalid_upstream_usage" } });
+                failed++;
+              } else {
+                const customer = 43 + (ttlSide === "supplier" ? 3 * total : 4 * short + 5 * long);
+                const supplier = 26 + (ttlSide === "customer" ? 2 * total : 2 * short + 3 * long);
+                expect(response.status).toBe(200);
+                expect(body).toMatchObject({
+                  choices: [{ message: { content: "anthropic answer" } }],
+                });
+                const requestId = response.headers.get("x-request-id");
+                expect(requestId).not.toBeNull();
+                expect(
+                  await db`
+                SELECT customer_atoms::text, supplier_cost_atoms::text FROM public.billing_charges
+                WHERE request_id = ${requestId}
+              `,
+                ).toEqual([
+                  { customer_atoms: String(customer), supplier_cost_atoms: String(supplier) },
+                ]);
+                complete++;
+                billed += customer;
+              }
+              expect(await fixture.charges()).toEqual({
+                n: complete,
+                u: complete,
+                atoms: String(billed),
+              });
+            }
+          }
+          expect(await fixture.holdsByState()).toEqual({ SETTLED: complete, UNKNOWN: failed });
+          const metrics = await (await runtime.metricsResponse()).text();
+          expect(metrics).toMatch(
+            new RegExp(
+              `^gateway_routing_attempts_total\\{[^\\n]*dispatch="sent",outcome="failed"\\} ${failed}$`,
+              "m",
+            ),
+          );
+          expect(metrics).toMatch(
+            new RegExp(
+              `^gateway_routing_attempts_total\\{[^\\n]*dispatch="sent",outcome="complete"\\} ${complete}$`,
+              "m",
+            ),
+          );
+        } finally {
+          await fixture.resolveUnknownHolds();
+        }
       } finally {
-        await fixture.resolveUnknownHolds();
+        upstream.server.stop(true);
+        await runtime.close();
       }
-    } finally {
-      upstream.server.stop(true);
-      await runtime.close();
-    }
-  });
+    },
+  );
 }
