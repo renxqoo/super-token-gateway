@@ -21,7 +21,6 @@ import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
 import { AMOUNT_DECIMALS } from "@gateway/kernel";
 import {
-  authenticateSession,
   canReadEnterpriseFinance,
   isSafePublicWebhookUrl,
   recordAuditLog,
@@ -32,15 +31,13 @@ import {
   alertRules,
   apiKeyRecords,
   modelCatalog,
-  priceVersionSnapshots,
   usageDailyRollups,
   usageHourlyRollups,
 } from "../db/schema.ts";
 import {
   buildSdkSnippets,
   resolveMarketplacePricing,
-  type MarketplaceOverrideRow,
-  type MarketplacePriceSnapshot,
+  readMarketplaceAccountPricing,
 } from "../marketplace.ts";
 import {
   enrichWalletDecimals,
@@ -104,74 +101,17 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
     })
     .strict();
 
-  async function loadBillingAccountOverridesIfAuthorized(
-    authHeader: string | undefined,
-    rawBillingAccountId: string | undefined,
-  ): Promise<{
-    overrides: MarketplaceOverrideRow[];
-    exactPrices: Map<string, MarketplacePriceSnapshot>;
-  }> {
-    if (!rawBillingAccountId) return { overrides: [], exactPrices: new Map() };
-    const billingAccountId = parseUuid(rawBillingAccountId, "billing_account_id");
-    const user = await authenticateSession(deps.orm, authHeader, "CLIENT");
-    const { billingAccount } = await requireBillingAccountAccess(
-      deps.orm,
-      user.id,
-      billingAccountId,
-    );
-    if (!billingAccount.gatewaySynced) return { overrides: [], exactPrices: new Map() };
-    const { items } = await deps.gateway.listPricingOverrides(
-      billingAccount.gatewayBillingAccountId,
-    );
-    const overrides = items
-      .filter((row) => row.enabled)
-      .map((row) => ({
-        id: row.id,
-        modelName: row.model_name,
-        operation: row.operation,
-        overrideKind: row.override_kind,
-        billingPriceId: row.billing_price_id,
-        multiplierNumerator: row.multiplier_numerator,
-        multiplierDenominator: row.multiplier_denominator,
-        enabled: row.enabled,
-      }));
-    const exactPriceIds = [
-      ...new Set(
-        overrides.flatMap((row) =>
-          row.overrideKind === "EXACT_PRICE" && row.billingPriceId ? [row.billingPriceId] : [],
-        ),
-      ),
-    ];
-    const exactPrices = new Map<string, MarketplacePriceSnapshot>();
-    if (exactPriceIds.length > 0) {
-      const snaps = await deps.orm
-        .select({
-          id: priceVersionSnapshots.id,
-          side: priceVersionSnapshots.side,
-          currency: priceVersionSnapshots.currency,
-          rates: priceVersionSnapshots.rates,
-        })
-        .from(priceVersionSnapshots)
-        .where(inArray(priceVersionSnapshots.id, exactPriceIds));
-      for (const s of snaps) {
-        exactPrices.set(s.id, { side: s.side, currency: s.currency, rates: s.rates });
-      }
-      for (const id of exactPriceIds) {
-        if (!exactPrices.has(id)) exactPrices.set(id, await deps.gateway.getPriceVersion(id));
-      }
-    }
-    return { overrides, exactPrices };
-  }
-
   app.get("/models", async (c) => {
     const category = c.req.query("category")?.trim();
     const operation = c.req.query("operation")?.trim();
     const search = c.req.query("search")?.trim().toLowerCase();
     const billingAccountIdParam = parseBillingAccountFilter(c, "category", "operation", "search");
 
-    const { overrides, exactPrices } = await loadBillingAccountOverridesIfAuthorized(
+    const { overrides, exactPrices, accountCurrency } = await readMarketplaceAccountPricing(
+      deps.orm,
+      deps.gateway,
       c.req.header("authorization"),
-      billingAccountIdParam,
+      billingAccountIdParam ? parseUuid(billingAccountIdParam, "billing_account_id") : undefined,
     );
 
     const rows = await deps.orm
@@ -207,6 +147,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         modelName: m.name,
         operation: primaryOp,
         currency: m.currency,
+        accountCurrency,
         listRates: m.listRates,
         overrides,
         exactPricesById: exactPrices,
@@ -250,9 +191,11 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
       .limit(1);
     if (!m || !m.isPublic) throw new GatewayError(404, "not_found", "Model not found");
 
-    const { overrides, exactPrices } = await loadBillingAccountOverridesIfAuthorized(
+    const { overrides, exactPrices, accountCurrency } = await readMarketplaceAccountPricing(
+      deps.orm,
+      deps.gateway,
       c.req.header("authorization"),
-      billingAccountIdParam,
+      billingAccountIdParam ? parseUuid(billingAccountIdParam, "billing_account_id") : undefined,
     );
     const pricingByOperation: Record<string, ReturnType<typeof resolveMarketplacePricing>> = {};
     for (const op of m.operations) {
@@ -260,6 +203,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         modelName: m.name,
         operation: op,
         currency: m.currency,
+        accountCurrency,
         listRates: m.listRates,
         overrides,
         exactPricesById: exactPrices,

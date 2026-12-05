@@ -1,5 +1,6 @@
 import { GatewayError } from "@gateway/contracts";
-import { DomainError } from "@gateway/kernel";
+import { DomainError, type ReservationMeasurement } from "@gateway/kernel";
+import { DEFAULT_MIN_CLAMPED_OUTPUT_TOKENS } from "../config.ts";
 import { MeteredRequestError, type MeteredValidationOptions } from "../request-metering.ts";
 import { UpstreamPreDispatchError } from "@gateway/runtime";
 import type { EffectiveCustomerPrice } from "../pricing.ts";
@@ -7,6 +8,7 @@ import { fastUuid } from "../proxy-state.ts";
 import type { HydratedCandidate } from "../proxy-state.ts";
 import type { UpstreamRequestPlan } from "../upstream.ts";
 import type { InferenceRequest } from "./types.ts";
+import { createOutputBudgetClamper, routeOutputReservation } from "./output-clamping.ts";
 import { createRouteInput, createRouteOutputAdmission } from "./policy.ts";
 import type { RouteInput } from "./policy.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
@@ -26,7 +28,14 @@ import {
 } from "./failover-policy.ts";
 import { findReplayResponse, replayResponse, type RequestIdentity } from "./request-identity.ts";
 
+const customerBudgetRejections = new Set([
+  "insufficient_balance",
+  "key_spend_limit_exceeded",
+  "member_allocation_insufficient",
+]);
+
 const FALLBACK_RETRYABLE_CODES = new Set([
+  ...customerBudgetRejections,
   "no_route",
   "fx_rate_unavailable",
   "tariff_unavailable",
@@ -72,11 +81,12 @@ export async function routeInference(
 ): Promise<Response | ModelRetry> {
   const { c, deps, operation, firstByteDeadlineMs, routing } = request;
   const { failover } = routing;
+  let pendingPrevious: AttemptSwitch | null = previous;
   let routes: ReturnType<typeof selectInferenceRoutes>;
   try {
     routes = selectInferenceRoutes(request, accounting);
   } catch (error) {
-    if (hasFallback && isFallbackError(error)) return { error, previous };
+    if (hasFallback && isFallbackError(error)) return { error, previous: pendingPrevious };
     throw error;
   }
   telemetry.adaptiveFeedback = routes.adaptive?.feedback;
@@ -94,6 +104,72 @@ export async function routeInference(
   const output = createRouteOutputAdmission(request, resources, telemetry, accounting);
   const { admitOutputPolicy, rejectOutputPolicy } = output;
   const prepareInput = createRouteInput(request, resources, telemetry);
+  const minClampedOutputTokens =
+    deps.config.minClampedOutputTokens ?? DEFAULT_MIN_CLAMPED_OUTPUT_TOKENS;
+  const buildClamper = (
+    cand: HydratedCandidate,
+    body: Record<string, unknown>,
+    customer: EffectiveCustomerPrice,
+    measurement: ReservationMeasurement,
+    output: ReturnType<typeof routeOutputReservation>,
+    supplierBudget: bigint,
+  ) =>
+    minClampedOutputTokens > 0 && output.enforcesBound
+      ? createOutputBudgetClamper({
+          operation,
+          body,
+          requestedOutputBound: output.bound,
+          minClampedOutputTokens,
+          routeMinOutput: output.minimum,
+          originalSupplierAtoms: supplierBudget,
+          quoteForBound: (bound) =>
+            accounting.quote(cand, customer, measurement, bound === 0 ? "zero" : bound),
+        })
+      : undefined;
+  const quoteAttempt = (
+    cand: HydratedCandidate,
+    body: Record<string, unknown>,
+    customer: EffectiveCustomerPrice,
+    measurement: ReservationMeasurement,
+    output: ReturnType<typeof routeOutputReservation>,
+  ) => {
+    const quote = accounting.quote(cand, customer, measurement, output.bound);
+    const currency = customer.supplierSnapshot?.currency ?? cand.costPrice.currency;
+    const limit = failover.supplierReserveLimit;
+    if (!limit) return { quote, bound: output.bound };
+    const budget = BigInt(limit.atoms);
+    if (limit.currency === currency && BigInt(quote.supplierAtoms) > budget) {
+      const lower = buildClamper(
+        cand,
+        body,
+        customer,
+        measurement,
+        output,
+        budget,
+      )?.(BigInt(quote.customerAtoms));
+      if (lower?.clamped)
+        return {
+          quote: {
+            ...quote,
+            customerAtoms: lower.customer_atoms,
+            supplierAtoms: lower.supplier_atoms,
+          },
+          bound: lower.output_bound,
+        };
+    }
+    enforceSupplierReserveLimit(failover, currency, quote.supplierAtoms);
+    return { quote, bound: output.bound };
+  };
+  const toGatewayPrepError = (err: unknown, fallbackMessage: string): GatewayError =>
+    err instanceof GatewayError
+      ? err
+      : err instanceof DomainError
+        ? new GatewayError(422, err.code, err.message)
+        : new GatewayError(
+            422,
+            "billing_ceiling",
+            err instanceof Error ? err.message : fallbackMessage,
+          );
   let activePluginSignal: AbortSignal | undefined;
   const prepareRouteInput = (candidate: HydratedCandidate) => {
     const signal = deps.snapshot.pluginSignal(candidate.route, candidate.channel);
@@ -104,7 +180,7 @@ export async function routeInference(
     const input = prepareRouteInput(selected[0]!.route);
     const firstInput = input instanceof Promise ? await input : input;
     if (firstInput instanceof Response) {
-      if (previous) await accounting.finishFailedRequest();
+      if (pendingPrevious) await accounting.finishFailedRequest();
       return firstInput;
     }
     let firstReservation:
@@ -114,6 +190,8 @@ export async function routeInference(
           input: RouteInput;
           prepared: UpstreamRequestPlan | null;
           customer: EffectiveCustomerPrice;
+          outputBound: number;
+          output: ReturnType<typeof routeOutputReservation>;
         }
       | undefined;
     let lastHoldErr: GatewayError | null = null;
@@ -135,12 +213,12 @@ export async function routeInference(
       }
       const preparedInput = idx === 0 ? firstInput : await prepareRouteInput(cand);
       if (preparedInput instanceof Response) {
-        if (previous) await accounting.finishFailedRequest();
+        if (pendingPrevious) await accounting.finishFailedRequest();
         return preparedInput;
       }
       const unavailablePolicy = admitOutputPolicy(cand);
       if (unavailablePolicy) {
-        if (idempotency && !previous) {
+        if (idempotency && !pendingPrevious) {
           const prior = await findReplayResponse(request, telemetry, idempotency);
           if (prior) return prior;
         }
@@ -148,16 +226,24 @@ export async function routeInference(
       }
       let customer: EffectiveCustomerPrice;
       let prepared: UpstreamRequestPlan | null;
-      let quote: ReturnType<InferenceAccounting["quote"]>;
+      let attemptQuote: ReturnType<typeof quoteAttempt>;
+      let effectiveCustomerPrice: typeof cand.billingPrice;
+      let effectiveSupplierPrice: typeof cand.costPrice;
+      let meteredValidation: MeteredValidationOptions | undefined;
+      let quoteMeasurement: ReservationMeasurement;
+      let routeOutput: ReturnType<typeof routeOutputReservation>;
+      let canClamp: boolean;
       try {
+        routeOutput = routeOutputReservation(request, cand, preparedInput.body);
+        canClamp = minClampedOutputTokens > 0 && routeOutput.enforcesBound;
         customer = accounting.customerPrice(cand, preparedInput.body);
-        const effectiveCustomerPrice = customer.customerSnapshot
+        effectiveCustomerPrice = customer.customerSnapshot
           ? (request.snap.prices.get(customer.customerSnapshot.rate_card_id) ?? customer.price)
           : customer.price;
-        const effectiveSupplierPrice = customer.supplierSnapshot
+        effectiveSupplierPrice = customer.supplierSnapshot
           ? (request.snap.prices.get(customer.supplierSnapshot.rate_card_id) ?? cand.costPrice)
           : cand.costPrice;
-        const meteredValidation: MeteredValidationOptions | undefined =
+        meteredValidation =
           customer.meteredAllowedServiceTier || customer.meteredAllowedHostedTools
             ? {
                 ...(customer.meteredAllowedServiceTier
@@ -173,17 +259,20 @@ export async function routeInference(
           preparedInput.body,
           effectiveCustomerPrice,
           effectiveSupplierPrice,
-          selected.length === 1 && !hasFallback && !request.isMultipartOp,
+          selected.length === 1 && !hasFallback && !request.isMultipartOp && !canClamp,
           meteredValidation,
+          routeOutput.bound,
         );
-        quote = accounting.quote(cand, customer, {
+        quoteMeasurement = {
           ...preparedInput.measurement,
           estimatedInputTokens: prepared?.estimatedInputTokens,
-        });
-        enforceSupplierReserveLimit(
-          failover,
-          customer.supplierSnapshot?.currency ?? cand.costPrice.currency,
-          quote.supplierAtoms,
+        };
+        attemptQuote = quoteAttempt(
+          cand,
+          preparedInput.body,
+          customer,
+          quoteMeasurement,
+          routeOutput,
         );
       } catch (err) {
         lastHoldErr =
@@ -204,7 +293,7 @@ export async function routeInference(
         throw resources.admissionError(resources.quotaLost());
       }
       try {
-        if (!idempotency || previous) {
+        if (!idempotency || pendingPrevious) {
           const pending = reserveDispatch(cand, prepared, preparedInput.pluginSignal);
           if (pending) await pending;
         }
@@ -225,16 +314,57 @@ export async function routeInference(
         throw resources.admissionError(resources.quotaLost());
       }
       const attemptId = fastUuid();
-      const holdRes = previous
-        ? await accounting.switchSupplier(previous, attemptId, quote)
-        : await accounting.acquire(attemptId, quote, idempotency);
+      const { quote, bound } = attemptQuote;
+      const clampToBudget = canClamp
+        ? buildClamper(
+            cand,
+            preparedInput.body,
+            customer,
+            quoteMeasurement,
+            { ...routeOutput, bound },
+            BigInt(quote.supplierAtoms),
+          )
+        : undefined;
+      const holdRes = pendingPrevious
+        ? await accounting.switchSupplier(pendingPrevious, attemptId, quote, clampToBudget)
+        : await accounting.acquire(attemptId, quote, idempotency, clampToBudget);
       if (holdRes.ok) {
         if ("replayed" in holdRes && holdRes.replayed) {
           releaseUnusedProbes(idx);
           return replayResponse(request, telemetry, holdRes.request_id, holdRes.existing_state);
         }
-        firstReservation = { index: idx, attemptId, input: preparedInput, prepared, customer };
-        if (previous) telemetry.failover();
+        const resolvedOutputBound = Math.min(bound, holdRes.effective_output_bound ?? bound);
+        if (resolvedOutputBound < routeOutput.bound) {
+          try {
+            prepared = prepareForReservation(
+              cand,
+              preparedInput.body,
+              effectiveCustomerPrice,
+              effectiveSupplierPrice,
+              false,
+              meteredValidation,
+              resolvedOutputBound,
+              true,
+            );
+          } catch (err) {
+            releaseDispatch();
+            releaseProbeFor(cand.channel.id);
+            lastHoldErr = toGatewayPrepError(err, "Clamped request preparation failed");
+            pendingPrevious = { attemptId, outcome: "FAILED" };
+            continue;
+          }
+          deps.metrics.reservationOutputClampsTotal++;
+        }
+        firstReservation = {
+          index: idx,
+          attemptId,
+          input: preparedInput,
+          prepared,
+          customer,
+          outputBound: resolvedOutputBound,
+          output: routeOutput,
+        };
+        if (pendingPrevious) telemetry.failover();
         break;
       }
       const lackedSupplierFunding =
@@ -249,26 +379,31 @@ export async function routeInference(
         );
       releaseDispatch();
       releaseProbeFor(cand.channel.id);
-      if (lackedSupplierFunding) {
-        lastHoldErr = mapHoldError(holdRes.code, holdRes.message);
+      const rejection = mapHoldError(holdRes.code, holdRes.message);
+      if (
+        lackedSupplierFunding ||
+        (!singleProviderAttempt && customerBudgetRejections.has(holdRes.code))
+      ) {
+        lastHoldErr = rejection;
         continue;
       }
       releaseUnusedProbes(idx + 1);
-      throw mapHoldError(holdRes.code, holdRes.message);
+      throw rejection;
     }
 
     if (!firstReservation) {
-      if (idempotency && !previous) {
+      if (idempotency && !pendingPrevious) {
         const prior = await findReplayResponse(request, telemetry, idempotency);
         if (prior) return prior;
       }
       const error = lastHoldErr ?? new GatewayError(503, "no_route", "No funded route available");
-      if (hasFallback && isFallbackError(error)) return { error, previous };
+      if (hasFallback && isFallbackError(error)) return { error, previous: pendingPrevious };
       throw error;
     }
 
     const activeIndex = firstReservation.index;
     let activeAttemptId = firstReservation.attemptId;
+    let activeOutputBound = firstReservation.outputBound;
     const maxAttempts = singleProviderAttempt
       ? 1
       : attemptLimit(
@@ -329,18 +464,27 @@ export async function routeInference(
       }
       const { body: attemptBody, measurement: inputMeasurement, pluginSignal } = attemptInput;
       pluginSignal.throwIfAborted();
+      let routeOutput: ReturnType<typeof routeOutputReservation>;
+      let attemptOutputBound: number;
       let candBilling: EffectiveCustomerPrice;
       let preparedAttempt: UpstreamRequestPlan | null;
+      let effectiveCustomerPrice: typeof cand.billingPrice;
+      let effectiveSupplierPrice: typeof cand.costPrice;
+      let meteredValidation: MeteredValidationOptions | undefined;
       try {
+        routeOutput =
+          firstAttempt?.output ??
+          routeOutputReservation(request, cand, attemptBody, activeOutputBound);
+        attemptOutputBound = firstAttempt?.outputBound ?? routeOutput.bound;
         candBilling = firstAttempt?.customer ?? accounting.customerPrice(cand, attemptBody);
-        const effectiveCustomerPrice = candBilling.customerSnapshot
+        effectiveCustomerPrice = candBilling.customerSnapshot
           ? (request.snap.prices.get(candBilling.customerSnapshot.rate_card_id) ??
             candBilling.price)
           : candBilling.price;
-        const effectiveSupplierPrice = candBilling.supplierSnapshot
+        effectiveSupplierPrice = candBilling.supplierSnapshot
           ? (request.snap.prices.get(candBilling.supplierSnapshot.rate_card_id) ?? cand.costPrice)
           : cand.costPrice;
-        const meteredValidation: MeteredValidationOptions | undefined =
+        meteredValidation =
           candBilling.meteredAllowedServiceTier || candBilling.meteredAllowedHostedTools
             ? {
                 ...(candBilling.meteredAllowedServiceTier
@@ -360,6 +504,7 @@ export async function routeInference(
               effectiveSupplierPrice,
               false,
               meteredValidation,
+              attemptOutputBound,
             );
       } catch (error) {
         if (error instanceof MeteredRequestError) {
@@ -368,16 +513,7 @@ export async function routeInference(
           continue;
         }
         if (!firstAttempt) {
-          lastError =
-            error instanceof GatewayError
-              ? error
-              : error instanceof DomainError
-                ? new GatewayError(422, error.code, error.message)
-                : new GatewayError(
-                    422,
-                    "billing_ceiling",
-                    error instanceof Error ? error.message : "Fallback pricing error",
-                  );
+          lastError = toGatewayPrepError(error, "Fallback pricing error");
           releaseProbeFor(cand.channel.id);
           continue;
         }
@@ -385,29 +521,22 @@ export async function routeInference(
       }
 
       if (pendingSwitchFrom) {
-        let quote: ReturnType<InferenceAccounting["quote"]>;
+        let attemptQuote: ReturnType<typeof quoteAttempt>;
+        const switchMeasurement: ReservationMeasurement = {
+          ...inputMeasurement,
+          estimatedInputTokens: preparedAttempt?.estimatedInputTokens,
+        };
         try {
-          quote = accounting.quote(cand, candBilling, {
-            ...inputMeasurement,
-            estimatedInputTokens: preparedAttempt?.estimatedInputTokens,
-          });
-          enforceSupplierReserveLimit(
-            failover,
-            candBilling.supplierSnapshot?.currency ?? cand.costPrice.currency,
-            quote.supplierAtoms,
+          attemptQuote = quoteAttempt(
+            cand,
+            attemptBody,
+            candBilling,
+            switchMeasurement,
+            routeOutput,
           );
         } catch (err) {
           releaseProbeFor(cand.channel.id);
-          lastError =
-            err instanceof GatewayError
-              ? err
-              : err instanceof DomainError
-                ? new GatewayError(422, err.code, err.message)
-                : new GatewayError(
-                    422,
-                    "billing_ceiling",
-                    err instanceof Error ? err.message : "Fallback quote error",
-                  );
+          lastError = toGatewayPrepError(err, "Fallback quote error");
           continue;
         }
         try {
@@ -428,7 +557,21 @@ export async function routeInference(
         }
 
         const nextAttemptId = fastUuid();
-        const sw = await accounting.switchSupplier(pendingSwitchFrom, nextAttemptId, quote);
+        const { quote, bound } = attemptQuote;
+        const switchClamp = buildClamper(
+          cand,
+          attemptBody,
+          candBilling,
+          switchMeasurement,
+          { ...routeOutput, bound },
+          BigInt(quote.supplierAtoms),
+        );
+        const sw = await accounting.switchSupplier(
+          pendingSwitchFrom,
+          nextAttemptId,
+          quote,
+          switchClamp,
+        );
         if (!sw.ok) {
           releaseProbeFor(cand.channel.id);
           if (sw.code === "supplier_unavailable" || sw.code === "supplier_insufficient_balance") {
@@ -441,10 +584,39 @@ export async function routeInference(
             );
             continue;
           }
+          const rejection = mapHoldError(sw.code, sw.message);
+          if (!singleProviderAttempt && customerBudgetRejections.has(sw.code)) {
+            lastError = rejection;
+            continue;
+          }
           releaseUnusedProbes(cursor + 1);
           await accounting.finishFailedRequest();
-          throw mapHoldError(sw.code, sw.message);
+          throw rejection;
         }
+        const nextOutputBound = Math.min(bound, sw.effective_output_bound ?? bound);
+        if (nextOutputBound < attemptOutputBound) {
+          try {
+            preparedAttempt = prepareForReservation(
+              cand,
+              attemptBody,
+              effectiveCustomerPrice,
+              effectiveSupplierPrice,
+              false,
+              meteredValidation,
+              nextOutputBound,
+              true,
+            );
+          } catch (err) {
+            releaseDispatch();
+            releaseProbeFor(cand.channel.id);
+            activeAttemptId = nextAttemptId;
+            pendingSwitchFrom = { attemptId: nextAttemptId, outcome: "FAILED" };
+            lastError = toGatewayPrepError(err, "Clamped fallback preparation failed");
+            continue;
+          }
+          deps.metrics.reservationOutputClampsTotal++;
+        }
+        activeOutputBound = nextOutputBound;
         activeAttemptId = nextAttemptId;
         pendingSwitchFrom = null;
         telemetry.failover();
@@ -556,9 +728,21 @@ export async function routeInference(
           preparedAttempt,
           attemptInput,
           candBilling,
+          outputBound: activeOutputBound,
         },
       );
-      if (result instanceof Response) return result;
+      if (result instanceof Response) {
+        if (routeOutput.nominal !== undefined && activeOutputBound < routeOutput.nominal) {
+          const headers = new Headers(result.headers);
+          headers.set("x-gateway-clamped-max-tokens", String(activeOutputBound));
+          return new Response(result.body, {
+            status: result.status,
+            statusText: result.statusText,
+            headers,
+          });
+        }
+        return result;
+      }
       if (c.req.raw.signal.aborted) {
         permitsModelRetry = false;
         lastError = new GatewayError(499, "client_aborted", "Client disconnected");

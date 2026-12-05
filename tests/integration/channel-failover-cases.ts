@@ -590,76 +590,100 @@ export function registerFailoverCases() {
     }
   });
 
-  test("symptom: unary failover from short-timeout primary to long-timeout backup extends hold expires_at", async () => {
-    let observedExpiryMs = 0;
-    const A = fakeUpstream("short-primary", { status: 503 });
-    const B = fakeUpstream("long-backup", {
-      async respond() {
+  test.each([
+    [1_500, 180_000],
+    [25_000, 160_000],
+    [2_500, 2_500],
+    [120_000, 1_500],
+  ] as const)(
+    "symptom: unary failover from %i ms to %i ms does not keep funds reserved through the active attempt",
+    async (primaryTimeout, backupTimeout) => {
+      let model = "";
+      const expiries: { until: number; observed: number }[] = [];
+      const observe = async () => {
+        const observed = Date.now();
         const rows = await db<{ exp_ms: string }[]>`
           SELECT (extract(epoch FROM expires_at) * 1000)::bigint::text AS exp_ms
           FROM public.billing_holds
-          WHERE state = 'HELD'
-          ORDER BY created_at DESC
-          LIMIT 1
+          WHERE state = 'HELD' AND model = ${model}
         `;
-        observedExpiryMs = Number(rows[0]?.exp_ms ?? "0");
-        return Response.json({
-          id: "backup-ok",
-          model: "m",
-          choices: [
-            { index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" },
-          ],
-          usage: { prompt_tokens: 5, completion_tokens: 3 },
+        expect(rows).toHaveLength(1);
+        expiries.push({ until: Number(rows[0]!.exp_ms), observed });
+      };
+      const A = fakeUpstream("timeout-primary", {
+        async respond() {
+          await observe();
+          return new Response(null, { status: 503 });
+        },
+      });
+      const B = fakeUpstream("timeout-backup", {
+        async respond() {
+          await observe();
+          return Response.json({
+            id: "backup-ok",
+            model: "m",
+            choices: [
+              { index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" },
+            ],
+            usage: { prompt_tokens: 5, completion_tokens: 3 },
+          });
+        },
+      });
+      const runtime = createGatewayRuntime({
+        config: makeConfig({
+          holdTtlMs: 20_000,
+          attemptTimeoutMs: 1_500,
+          unaryClientAbortGraceMs: 60_000,
+        }),
+        db,
+      });
+      try {
+        await runtime.start();
+        const ctx = await setup(runtime, [A, B], { priority: [10, 0], maxAttempts: 2 });
+        model = ctx.model;
+        await internalCall(runtime.internalApp, "PUT", "/internal/v1/routes", {
+          id: ctx.routes[0]!.id,
+          model_name: ctx.model,
+          channel_id: ctx.channels[0]!.id,
+          upstream_model: "timeout-primary",
+          operations: ["chat"],
+          billing_price_id: ctx.customer.id,
+          cost_version_id: ctx.supplierPrices[0]!.id,
+          priority: 10,
+          retry_policy: { max_attempts: 2, attempt_timeout_ms: primaryTimeout },
         });
-      },
-    });
-    const runtime = createGatewayRuntime({
-      config: makeConfig({
-        holdTtlMs: 20_000,
-        attemptTimeoutMs: 1_500,
-        unaryClientAbortGraceMs: 60_000,
-      }),
-      db,
-    });
-    try {
-      await runtime.start();
-      const ctx = await setup(runtime, [A, B], { priority: [10, 0], maxAttempts: 2 });
-      await internalCall(runtime.internalApp, "PUT", "/internal/v1/routes", {
-        id: ctx.routes[0]!.id,
-        model_name: ctx.model,
-        channel_id: ctx.channels[0]!.id,
-        upstream_model: "short-primary",
-        operations: ["chat"],
-        billing_price_id: ctx.customer.id,
-        cost_version_id: ctx.supplierPrices[0]!.id,
-        priority: 10,
-        retry_policy: { max_attempts: 2, attempt_timeout_ms: 1_500 },
-      });
-      await internalCall(runtime.internalApp, "PUT", "/internal/v1/routes", {
-        id: ctx.routes[1]!.id,
-        model_name: ctx.model,
-        channel_id: ctx.channels[1]!.id,
-        upstream_model: "long-backup",
-        operations: ["chat"],
-        billing_price_id: ctx.customer.id,
-        cost_version_id: ctx.supplierPrices[0]!.id,
-        priority: 0,
-        retry_policy: { max_attempts: 2, attempt_timeout_ms: 180_000 },
-      });
-      const startedMs = Date.now();
-      const res = await ctx.chat();
-      expect(res.status).toBe(200);
-      await res.json();
-      expect(A.calls()).toBe(1);
-      expect(B.calls()).toBe(1);
-      expect(observedExpiryMs - startedMs).toBeGreaterThanOrEqual(200_000);
-      expect((await ctx.audit()).ok).toBe(true);
-    } finally {
-      await runtime.close();
-      A.server.stop(true);
-      B.server.stop(true);
-    }
-  });
+        await internalCall(runtime.internalApp, "PUT", "/internal/v1/routes", {
+          id: ctx.routes[1]!.id,
+          model_name: ctx.model,
+          channel_id: ctx.channels[1]!.id,
+          upstream_model: "timeout-backup",
+          operations: ["chat"],
+          billing_price_id: ctx.customer.id,
+          cost_version_id: ctx.supplierPrices[0]!.id,
+          priority: 0,
+          retry_policy: { max_attempts: 2, attempt_timeout_ms: backupTimeout },
+        });
+        const res = await ctx.chat();
+        expect(res.status).toBe(200);
+        await res.json();
+        expect(A.calls()).toBe(1);
+        expect(B.calls()).toBe(1);
+        expect(expiries).toHaveLength(2);
+        const [primary, backup] = expiries as [
+          (typeof expiries)[number],
+          (typeof expiries)[number],
+        ];
+        expect(primary.until - primary.observed).toBeGreaterThanOrEqual(primaryTimeout);
+        expect(backup.until - backup.observed).toBeGreaterThanOrEqual(backupTimeout);
+        expect(backup.until).toBeGreaterThanOrEqual(primary.until);
+        expect((await ctx.audit()).ok).toBe(true);
+      } finally {
+        await runtime.close();
+        A.server.stop(true);
+        B.server.stop(true);
+      }
+    },
+  );
 
   test("cross-protocol and failover routes quote tightened per-candidate input reservations", async () => {
     const primary = fakeUpstream("quote-primary", { status: 503 });

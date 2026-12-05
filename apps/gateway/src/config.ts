@@ -5,6 +5,8 @@ import { loadInternalCredentials, type InternalCredentials } from "./internal-au
 import type { TraceExportConfig } from "./trace-queue.ts";
 
 export const DEFAULT_INFERENCE_TIMEOUT_MS = 30 * 60 * 1_000;
+export const DEFAULT_OMITTED_MAX_OUTPUT_TOKENS = 16_384;
+export const DEFAULT_MIN_CLAMPED_OUTPUT_TOKENS = 512;
 
 export type GatewayConfig = {
   mode: "all-in-one" | "gateway";
@@ -60,6 +62,8 @@ export type GatewayConfig = {
   bodyReadTimeoutMs?: number;
   reusePort?: boolean;
   holdTtlMs: number;
+  defaultOmittedMaxOutputTokens?: number;
+  minClampedOutputTokens?: number;
   attemptTimeoutMs: number;
   firstByteTimeoutMs?: number;
   unaryClientAbortGraceMs?: number;
@@ -380,6 +384,18 @@ export function loadConfigFromEnv(
       : {}),
     ...(env.GATEWAY_REUSE_PORT === "true" ? { reusePort: true } : {}),
     holdTtlMs: intFromEnv(env, "HOLD_TTL_MS", 60_000),
+    defaultOmittedMaxOutputTokens: intFromEnv(
+      env,
+      "DEFAULT_OMITTED_MAX_OUTPUT_TOKENS",
+      DEFAULT_OMITTED_MAX_OUTPUT_TOKENS,
+      0,
+    ),
+    minClampedOutputTokens: intFromEnv(
+      env,
+      "MIN_CLAMPED_OUTPUT_TOKENS",
+      DEFAULT_MIN_CLAMPED_OUTPUT_TOKENS,
+      0,
+    ),
     attemptTimeoutMs,
     firstByteTimeoutMs: intFromEnv(env, "FIRST_BYTE_TIMEOUT_MS", DEFAULT_INFERENCE_TIMEOUT_MS),
     unaryClientAbortGraceMs: intFromEnv(env, "UNARY_CLIENT_ABORT_GRACE_MS", 600_000, 0),

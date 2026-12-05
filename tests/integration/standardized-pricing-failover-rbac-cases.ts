@@ -450,7 +450,7 @@ export function registerStandardizedPricingFailoverRbacCases() {
           object: "chat.completion",
           model: "gpt-excl",
           choices: [
-            { index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" },
+            { index: 0, message: { role: "assistant", content: "" }, finish_reason: "stop" },
           ],
           usage: { prompt_tokens: 100, completion_tokens: 0 },
         });

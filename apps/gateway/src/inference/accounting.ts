@@ -1,6 +1,6 @@
 import { normalizeRoutePricingInput } from "../upstream.ts";
 import { GatewayError } from "@gateway/contracts";
-import type { CommitTerminalInput } from "@gateway/ledger";
+import type { AcquireHoldInput, CommitTerminalInput } from "@gateway/ledger";
 import {
   AMOUNT_DECIMALS,
   DomainError,
@@ -8,6 +8,7 @@ import {
   type Dimension,
   type Rational,
   type ReservationMeasurement,
+  type ReservationOutputBound,
 } from "@gateway/kernel";
 import { resolveAttemptPricing, type EffectiveCustomerPrice } from "../pricing.ts";
 import { inspectMeteredRequestSignals, measureReservationInput } from "../request-metering.ts";
@@ -208,8 +209,9 @@ export class InferenceAccounting {
   private quoteCustomerAtoms(
     customer: EffectiveCustomerPrice,
     measurement: ReservationMeasurement,
+    outputBound: ReservationOutputBound = this.request.outputBound,
   ) {
-    const { state, snap, outputBound } = this.request;
+    const { state, snap } = this.request;
     return customer.customerSnapshot
       ? quoteSnapshotReservation(customer.customerSnapshot, measurement, outputBound).amount_atoms
       : state.quoteForPrice(
@@ -225,12 +227,13 @@ export class InferenceAccounting {
     candidate: HydratedCandidate,
     customer: EffectiveCustomerPrice,
     measurement: ReservationMeasurement,
+    outputBound: ReservationOutputBound = this.request.outputBound,
   ): AttemptQuote {
-    const { state, snap, outputBound } = this.request;
+    const { state, snap } = this.request;
     return {
       candidate,
       customer,
-      customerAtoms: this.quoteCustomerAtoms(customer, measurement),
+      customerAtoms: this.quoteCustomerAtoms(customer, measurement, outputBound),
       supplierAtoms: customer.supplierSnapshot
         ? quoteSnapshotReservation(customer.supplierSnapshot, measurement, outputBound).amount_atoms
         : state.quoteForPrice(snap.epoch, candidate.costPrice, measurement, outputBound),
@@ -249,9 +252,22 @@ export class InferenceAccounting {
     );
   }
 
-  async acquire(attemptId: string, quote: AttemptQuote, idempotency: RequestIdentity | null) {
+  async acquire(
+    attemptId: string,
+    quote: AttemptQuote,
+    idempotency: RequestIdentity | null,
+    clampToBudget?: AcquireHoldInput["clamp_to_budget"],
+  ) {
     const { deps, requestId, operation, billingAccount, key, model } = this.request;
     const { candidate, customer, customerAtoms, supplierAtoms } = quote;
+    let clampedSupplierAtoms: string | undefined;
+    const trackedClamp: AcquireHoldInput["clamp_to_budget"] = clampToBudget
+      ? (maxCustomerAtoms) => {
+          const res = clampToBudget(maxCustomerAtoms);
+          if (res?.clamped) clampedSupplierAtoms = res.supplier_atoms;
+          return res;
+        }
+      : undefined;
     const result = await deps.ledger.acquireHold({
       request_id: requestId,
       attempt_id: attemptId,
@@ -279,13 +295,18 @@ export class InferenceAccounting {
       supplier_currency: customer.supplierSnapshot?.currency ?? candidate.costPrice.currency,
       supplier_atoms: supplierAtoms,
       expires_at: this.holdExpiresAt(candidate),
+      ...(trackedClamp ? { clamp_to_budget: trackedClamp } : {}),
     });
     if (result.ok && !result.replayed) {
       this.acquired = true;
       this.hold = "held";
       this.heldModel = model.name;
       this.heldCustomerAtoms = BigInt(result.held_atoms);
-      this.heldSupplierAtoms = BigInt(supplierAtoms);
+      this.heldSupplierAtoms = BigInt(
+        result.effective_output_bound !== undefined && clampedSupplierAtoms
+          ? clampedSupplierAtoms
+          : supplierAtoms,
+      );
     }
     return result;
   }
@@ -309,11 +330,20 @@ export class InferenceAccounting {
     previous: { attemptId: string; outcome: AttemptOutcome },
     nextAttemptId: string,
     quote: AttemptQuote,
+    clampToBudget?: AcquireHoldInput["clamp_to_budget"],
   ) {
     const { deps, requestId, model } = this.request;
     const { candidate, customer, customerAtoms, supplierAtoms } = quote;
     const switchingModel = this.heldModel !== model.name;
     const providerRequestId = this.providerRequestIds?.get(previous.attemptId);
+    let clampedSupplierAtoms: string | undefined;
+    const trackedClamp: AcquireHoldInput["clamp_to_budget"] = clampToBudget
+      ? (maxCustomerAtoms) => {
+          const res = clampToBudget(maxCustomerAtoms);
+          if (res?.clamped) clampedSupplierAtoms = res.supplier_atoms;
+          return res;
+        }
+      : undefined;
     const result = await deps.ledger.switchSupplierAttempt({
       request_id: requestId,
       failed_attempt_id: previous.attemptId,
@@ -343,11 +373,16 @@ export class InferenceAccounting {
       ...(switchingModel || BigInt(customerAtoms) > this.heldCustomerAtoms
         ? { required_customer_atoms: customerAtoms }
         : {}),
+      ...(trackedClamp ? { clamp_to_budget: trackedClamp } : {}),
     });
     if (result.ok) {
       this.heldModel = model.name;
       this.heldCustomerAtoms = BigInt(result.held_atoms);
-      this.heldSupplierAtoms = BigInt(supplierAtoms);
+      this.heldSupplierAtoms = BigInt(
+        result.effective_output_bound !== undefined && clampedSupplierAtoms
+          ? clampedSupplierAtoms
+          : supplierAtoms,
+      );
     }
     return result;
   }

@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import type { DeclarativeProviderConfig } from "@gateway/ledger";
 import { getBuiltinProvider } from "@gateway/plugin-engine";
+import { numberLiteral, parseClientJson, stringifyExact } from "@gateway/protocol";
+import { parseGeminiActionPath } from "../inference/http.ts";
+import { bodyForModel } from "../inference/routing-extensions.ts";
 import { declarativeProviderConfigSchema } from "../internal-provider-schemas.ts";
 import { sourceFrames } from "./conversation-moderation-fixture.ts";
 import { invokeInference } from "./proxy-response-harness.ts";
@@ -156,3 +159,303 @@ test.each([false, true])(
     expect(res.settledUsages[0]).toMatchObject({ output_tokens: "8", reasoning_tokens: "3" });
   },
 );
+
+test("symptom: :thinking model suffix is ignored for responses, messages, and gemini requests", () => {
+  expect(parseGeminiActionPath("MiniMax-M4:thinking:streamGenerateContent")).toEqual({
+    model: "MiniMax-M4:thinking",
+    stream: true,
+  });
+
+  const parsed = { modelName: "MiniMax-M4", enableThinking: true };
+
+  expect(
+    bodyForModel({ model: "MiniMax-M4:thinking", messages: [] }, "chat", parsed),
+  ).toMatchObject({
+    model: "MiniMax-M4",
+    reasoning_effort: "medium",
+  });
+  expect(
+    bodyForModel(
+      { model: "MiniMax-M4:thinking", messages: [], reasoning_effort: "high" },
+      "chat",
+      parsed,
+    ),
+  ).toMatchObject({
+    model: "MiniMax-M4",
+    reasoning_effort: "high",
+  });
+
+  expect(bodyForModel({ model: "MiniMax-M4:thinking", input: "Hi" }, "responses", parsed)).toEqual({
+    model: "MiniMax-M4",
+    input: "Hi",
+    reasoning: { effort: "medium" },
+  });
+  expect(
+    bodyForModel(
+      { model: "MiniMax-M4:thinking", input: "Hi", reasoning: { summary: "auto" } },
+      "responses",
+      parsed,
+    ),
+  ).toEqual({
+    model: "MiniMax-M4",
+    input: "Hi",
+    reasoning: { summary: "auto", effort: "medium" },
+  });
+  expect(
+    bodyForModel(
+      { model: "MiniMax-M4:thinking", input: "Hi", reasoning: { effort: "low" } },
+      "responses",
+      parsed,
+    ),
+  ).toEqual({
+    model: "MiniMax-M4",
+    input: "Hi",
+    reasoning: { effort: "low" },
+  });
+
+  expect(bodyForModel({ model: "MiniMax-M4:thinking", messages: [] }, "messages", parsed)).toEqual({
+    model: "MiniMax-M4",
+    messages: [],
+    output_config: { effort: "medium" },
+  });
+  expect(
+    bodyForModel(
+      {
+        model: "MiniMax-M4:thinking",
+        messages: [],
+        output_config: { format: { type: "json_schema" } },
+      },
+      "messages",
+      parsed,
+    ),
+  ).toEqual({
+    model: "MiniMax-M4",
+    messages: [],
+    output_config: { format: { type: "json_schema" }, effort: "medium" },
+  });
+  expect(
+    bodyForModel(
+      { model: "MiniMax-M4:thinking", messages: [], thinking: { type: "disabled" } },
+      "messages",
+      parsed,
+    ),
+  ).toEqual({
+    model: "MiniMax-M4",
+    messages: [],
+    thinking: { type: "disabled" },
+  });
+
+  expect(bodyForModel({ model: "MiniMax-M4:thinking", contents: [] }, "gemini", parsed)).toEqual({
+    model: "MiniMax-M4",
+    contents: [],
+    generationConfig: { thinkingConfig: { thinkingLevel: "MEDIUM" } },
+  });
+  const parsedGemini = parseClientJson(
+    '{"model":"MiniMax-M4:thinking","contents":[],"generationConfig":{"maxOutputTokens":9007199254740993}}',
+  ) as Record<string, unknown>;
+  const enrichedGemini = bodyForModel(parsedGemini, "gemini", parsed);
+  expect(
+    numberLiteral(enrichedGemini.generationConfig as Record<string, unknown>, "maxOutputTokens"),
+  ).toBe("9007199254740993");
+  expect(stringifyExact(enrichedGemini)).toContain('"maxOutputTokens":9007199254740993');
+  expect((enrichedGemini.generationConfig as Record<string, unknown>).thinkingConfig).toEqual({
+    thinkingLevel: "MEDIUM",
+  });
+
+  const parsedSnake = parseClientJson(
+    '{"model":"MiniMax-M4:thinking","contents":[],"generation_config":{"max_output_tokens":9007199254740993}}',
+  ) as Record<string, unknown>;
+  const enrichedSnake = bodyForModel(parsedSnake, "gemini", parsed);
+  expect(
+    numberLiteral(enrichedSnake.generation_config as Record<string, unknown>, "max_output_tokens"),
+  ).toBe("9007199254740993");
+  expect(stringifyExact(enrichedSnake)).toContain('"max_output_tokens":9007199254740993');
+  expect((enrichedSnake.generation_config as Record<string, unknown>).thinking_config).toEqual({
+    thinking_level: "MEDIUM",
+  });
+
+  expect(
+    bodyForModel(
+      {
+        model: "MiniMax-M4:thinking",
+        contents: [],
+        generationConfig: { thinkingConfig: { thinkingBudget: 0 } },
+      },
+      "gemini",
+      parsed,
+    ),
+  ).toEqual({
+    model: "MiniMax-M4",
+    contents: [],
+    generationConfig: { thinkingConfig: { thinkingBudget: 0 } },
+  });
+  expect(
+    bodyForModel(
+      {
+        model: "MiniMax-M4:thinking",
+        contents: [],
+        generationConfig: { maxOutputTokens: 128 },
+        generation_config: { max_output_tokens: 128 },
+      },
+      "gemini",
+      parsed,
+    ),
+  ).toEqual({
+    model: "MiniMax-M4",
+    contents: [],
+    generationConfig: { maxOutputTokens: 128 },
+    generation_config: { max_output_tokens: 128 },
+  });
+
+  expect(bodyForModel({ model: "MiniMax-M4:thinking", input: "Hi" }, "embeddings", parsed)).toEqual(
+    {
+      model: "MiniMax-M4",
+      input: "Hi",
+    },
+  );
+});
+
+test.each([false, true])(
+  "symptom: Gemini :thinking request dispatches without thinking parameters to an Anthropic adaptive upstream (stream=%s)",
+  async (stream) => {
+    const thought = "Plan three concise points.";
+    const answer = "1. Unified API.";
+    const upstream = stream
+      ? sourceFrames([
+          {
+            type: "message_start",
+            message: {
+              id: "msg_1",
+              type: "message",
+              role: "assistant",
+              model: "vendor-adaptive",
+              content: [],
+              usage: { input_tokens: 5, output_tokens: 0 },
+            },
+          },
+          {
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "thinking", thinking: "" },
+          },
+          {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "thinking_delta", thinking: thought },
+          },
+          { type: "content_block_stop", index: 0 },
+          {
+            type: "content_block_start",
+            index: 1,
+            content_block: { type: "text", text: "" },
+          },
+          {
+            type: "content_block_delta",
+            index: 1,
+            delta: { type: "text_delta", text: answer },
+          },
+          { type: "content_block_stop", index: 1 },
+          {
+            type: "message_delta",
+            delta: { stop_reason: "end_turn" },
+            usage: { output_tokens: 8 },
+          },
+          { type: "message_stop" },
+        ])
+      : JSON.stringify({
+          id: "msg_1",
+          type: "message",
+          role: "assistant",
+          model: "vendor-adaptive",
+          content: [
+            { type: "thinking", thinking: thought },
+            { type: "text", text: answer },
+          ],
+          stop_reason: "end_turn",
+          usage: { input_tokens: 5, output_tokens: 8 },
+        });
+    const res = await invokeInference(upstream, {
+      operation: "gemini",
+      upstreamKind: "anthropic",
+      upstreamModel: "vendor-adaptive",
+      upstreamConfig: declarativeProviderConfigSchema.parse({
+        base_dialect: "anthropic_messages",
+        usage_dialect: "anthropic",
+        stream_framing: "sse",
+        auth: { scheme: "none" },
+        endpoints: { gemini: { path: "/v1/messages" } },
+        model_profiles: {
+          "vendor-adaptive": {
+            reasoning: {
+              kind: "effort",
+              adaptive: true,
+              can_disable: false,
+              values: ["low", "medium", "high"],
+            },
+          },
+        },
+      }) as DeclarativeProviderConfig,
+      fields: {
+        model: "test-chat:thinking",
+        contents: [{ role: "user", parts: [{ text: "Hi" }] }],
+      },
+      stream,
+    });
+
+    expect(res.status, res.wire).toBe(200);
+    expect(res.dispatchedBodies).toHaveLength(1);
+    expect(JSON.parse(res.dispatchedBodies[0]!)).toMatchObject({
+      model: "vendor-adaptive",
+      output_config: { effort: "medium" },
+      thinking: { type: "adaptive" },
+    });
+    expect(res.wire).toContain(thought);
+    expect(res.wire).toContain(answer);
+    expect(res.finalized).toEqual(["SETTLED"]);
+  },
+);
+
+test("symptom: Responses :thinking request dispatches without reasoning parameters", async () => {
+  const responsesUpstream = JSON.stringify({
+    status: "completed",
+    output: [{ type: "message", content: [{ type: "output_text", text: "answer" }] }],
+    usage: { input_tokens: 5, output_tokens: 8 },
+  });
+  const passthrough = await invokeInference(responsesUpstream, {
+    operation: "responses",
+    upstreamKind: "openai",
+    fields: { model: "test-chat:thinking", input: "Hi" },
+  });
+  expect(passthrough.status, passthrough.wire).toBe(200);
+  expect(JSON.parse(passthrough.dispatchedBodies[0]!).reasoning).toEqual({ effort: "medium" });
+  expect(passthrough.finalized).toEqual(["SETTLED"]);
+
+  const chatUpstream = JSON.stringify({
+    choices: [{ message: { role: "assistant", content: "answer" }, finish_reason: "stop" }],
+    usage: { prompt_tokens: 5, completion_tokens: 8 },
+  });
+  const converted = await invokeInference(chatUpstream, {
+    operation: "responses",
+    upstreamKind: "openai",
+    overrides: { path_override: "/v1/chat/completions", upstream_protocol: "chat" },
+    fields: { model: "test-chat:thinking", input: "Hi" },
+  });
+  expect(converted.status, converted.wire).toBe(200);
+  expect(JSON.parse(converted.dispatchedBodies[0]!).reasoning_effort).toBe("medium");
+  expect(converted.finalized).toEqual(["SETTLED"]);
+});
+
+test("symptom: Messages :thinking request drops reasoning when routing to a Chat upstream", async () => {
+  const chatUpstream = JSON.stringify({
+    choices: [{ message: { role: "assistant", content: "answer" }, finish_reason: "stop" }],
+    usage: { prompt_tokens: 5, completion_tokens: 8 },
+  });
+  const res = await invokeInference(chatUpstream, {
+    operation: "messages",
+    upstreamKind: "openai",
+    fields: { model: "test-chat:thinking" },
+  });
+  expect(res.status, res.wire).toBe(200);
+  expect(JSON.parse(res.dispatchedBodies[0]!).reasoning_effort).toBe("medium");
+  expect(res.finalized).toEqual(["SETTLED"]);
+});

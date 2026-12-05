@@ -148,6 +148,7 @@ type StreamPhaseCache = {
 export class GatewayMetrics {
   requestsTotal = 0;
   failoversTotal = 0;
+  reservationOutputClampsTotal = 0;
   ambiguousRetriesCappedTotal = 0;
   moderationBlocksTotal = 0;
   estimatedStreamSettlements = 0;
@@ -540,6 +541,8 @@ export class GatewayMetrics {
       `gateway_requests_total ${this.requestsTotal}`,
       "# TYPE gateway_failovers_total counter",
       `gateway_failovers_total ${this.failoversTotal}`,
+      "# TYPE gateway_reservation_output_clamps_total counter",
+      `gateway_reservation_output_clamps_total ${this.reservationOutputClampsTotal}`,
       "# TYPE gateway_ambiguous_retries_capped_total counter",
       `gateway_ambiguous_retries_capped_total ${this.ambiguousRetriesCappedTotal}`,
       "# TYPE gateway_moderation_blocks_total counter",

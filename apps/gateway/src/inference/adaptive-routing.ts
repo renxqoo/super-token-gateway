@@ -1,6 +1,7 @@
 import {
   calculateCompiledCostAtoms,
   compilePricing,
+  matchesPricingRoute,
   type Operation,
   type CompiledPricing,
 } from "@gateway/kernel";
@@ -136,13 +137,13 @@ export function adaptiveOrdering(
       ({ enabled, match }) =>
         enabled &&
         (match.channel_id !== undefined || match.upstream_account_id !== undefined) &&
-        (!match.model || match.model === "*" || match.model === model.name) &&
-        (!match.operation || match.operation === "*" || match.operation === operation) &&
-        (!match.execution_mode || match.execution_mode === "SYNC") &&
-        group.some(
-          ({ channel, account }) =>
-            (match.channel_id === undefined || match.channel_id === channel.id) &&
-            (match.upstream_account_id === undefined || match.upstream_account_id === account.id),
+        group.some(({ channel, account }) =>
+          matchesPricingRoute(match, {
+            model: model.name,
+            operation,
+            channel_id: channel.id,
+            upstream_account_id: account.id,
+          }),
         ),
     );
   }

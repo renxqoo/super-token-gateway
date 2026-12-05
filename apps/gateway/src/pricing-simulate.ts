@@ -2,6 +2,7 @@ import {
   DomainError,
   evaluateMargin,
   evaluateSnapshotBreakdown,
+  findActiveFx,
   parseIsoTimestampMs,
   quoteSnapshotReservation,
   resolvePricingSnapshotForCard,
@@ -20,7 +21,6 @@ import {
 import { rateCardFromPriceVersion, type RouteRecord, type ConfigSnapshot } from "@gateway/ledger";
 import {
   resolveCustomerPricingSnapshot,
-  canRouteMatchCurrency,
   getCompiledRatingPlan,
   resolveEffectiveCustomerPrice,
 } from "./pricing.ts";
@@ -57,39 +57,6 @@ function serializeMargin(m: MarginEvaluation) {
   };
 }
 
-function findActiveFxRational(
-  snap: ConfigSnapshot,
-  baseCurrency: string,
-  quoteCurrency: string,
-  ratedAtIso: string,
-): { numerator: string; denominator: string } | undefined {
-  if (baseCurrency === quoteCurrency) return undefined;
-  const ratedAtMs = parseIsoTimestampMs(ratedAtIso);
-  let bestFrom = -Infinity;
-  let best: { numerator: string; denominator: string } | undefined;
-  let tie = false;
-  for (const fx of snap.fxRateVersions ?? []) {
-    if (fx.base_currency !== baseCurrency || fx.quote_currency !== quoteCurrency) continue;
-    const fromMs = parseIsoTimestampMs(fx.effective_from);
-    const toMs = fx.effective_to !== null ? parseIsoTimestampMs(fx.effective_to) : null;
-    if (ratedAtMs < fromMs || (toMs !== null && ratedAtMs >= toMs)) continue;
-    if (fromMs > bestFrom) {
-      bestFrom = fromMs;
-      best = { numerator: fx.rate_numerator, denominator: fx.rate_denominator };
-      tie = false;
-    } else if (fromMs === bestFrom) {
-      tie = true;
-    }
-  }
-  if (tie) {
-    throw new DomainError(
-      "ambiguous_pricing",
-      `Multiple active FX rates match ${baseCurrency}->${quoteCurrency}`,
-    );
-  }
-  return best;
-}
-
 export function simulatePricing(
   snap: ConfigSnapshot,
   input: {
@@ -121,98 +88,97 @@ export function simulatePricing(
   },
   draftRoutes?: readonly RouteRecord[],
 ) {
-  const modelRoutes = (draftRoutes ?? snap.routesByModel.get(input.model) ?? []).filter(
-    (r) =>
-      r.enabled &&
-      r.operations.includes(input.operation) &&
-      (!input.channel_id || r.channel_id === input.channel_id),
-  );
-  const route = input.route_id
-    ? modelRoutes.find((r) => r.id === input.route_id)
-    : (modelRoutes.find((r) => snap.prices.get(r.billing_price_id)?.currency === input.currency) ??
-      modelRoutes.find((r) => {
-        const bp = snap.prices.get(r.billing_price_id);
-        return (
-          bp !== undefined &&
-          canRouteMatchCurrency(snap, bp.currency, input.currency, input.model, input.operation)
-        );
-      }));
-  if (!route) {
-    throw new DomainError(
-      "tariff_unavailable",
-      `No enabled route found for ${input.model}/${input.operation} in ${input.currency}`,
-    );
-  }
-  const baseCustomerPrice = snap.prices.get(route.billing_price_id);
-  const baseSupplierPrice = snap.prices.get(route.cost_version_id);
-  if (!baseCustomerPrice || !baseSupplierPrice) {
-    throw new DomainError("tariff_unavailable", "Route price versions are missing from snapshot");
-  }
-  const channel = snap.channels.get(route.channel_id);
-  const billingAccount = input.billing_account_id
-    ? snap.billingAccounts.get(input.billing_account_id)
-    : undefined;
-  const customerGroupId = input.customer_group_id ?? billingAccount?.customer_group_id ?? undefined;
+  const billingAccountId = input.billing_account_id?.toLowerCase();
+  const routeId = input.route_id?.toLowerCase();
+  const channelId = input.channel_id?.toLowerCase();
+  const billingAccount = billingAccountId ? snap.billingAccounts.get(billingAccountId) : undefined;
+  const customerGroupId = input.customer_group_id ?? billingAccount?.customer_group_id;
   const ratedAt = input.rated_at ?? new Date().toISOString();
   const plan = getCompiledRatingPlan(snap);
-
-  const accountPrice = input.billing_account_id
-    ? resolveEffectiveCustomerPrice(
-        snap,
-        input.billing_account_id,
-        input.model,
-        input.operation,
-        baseCustomerPrice,
-        input.currency,
-      )
-    : undefined;
-
-  const customerContext: PricingContext = {
-    side: "CUSTOMER",
+  const context = {
     model: input.model,
     operation: input.operation,
-    currency: input.currency,
     rated_at: ratedAt,
     execution_mode: input.execution_mode ?? "SYNC",
-    channel_id: input.channel_id ?? route.channel_id,
-    ...((input.upstream_account_id ?? channel?.account_id)
-      ? { upstream_account_id: input.upstream_account_id ?? channel!.account_id }
-      : {}),
-    ...(input.billing_account_id ? { billing_account_id: input.billing_account_id } : {}),
+    ...(billingAccountId ? { billing_account_id: billingAccountId } : {}),
     ...(customerGroupId ? { customer_group_id: customerGroupId } : {}),
     ...(input.service_tier ? { service_tier: input.service_tier } : {}),
     ...(input.region ? { region: input.region } : {}),
     ...(input.attrs ? { attrs: input.attrs } : {}),
+  } satisfies Omit<PricingContext, "side" | "currency">;
+
+  const rateRoute = (route: RouteRecord) => {
+    const baseCustomerPrice = snap.prices.get(route.billing_price_id);
+    const baseSupplierPrice = snap.prices.get(route.cost_version_id);
+    if (!baseCustomerPrice || !baseSupplierPrice) {
+      throw new DomainError("tariff_unavailable", "Route price versions are missing from snapshot");
+    }
+    const upstreamAccountId =
+      input.upstream_account_id?.toLowerCase() ?? snap.channels.get(route.channel_id)?.account_id;
+    const routeContext = {
+      ...context,
+      channel_id: route.channel_id,
+      ...(upstreamAccountId ? { upstream_account_id: upstreamAccountId } : {}),
+    };
+    const accountPrice = billingAccountId
+      ? resolveEffectiveCustomerPrice(
+          snap,
+          billingAccountId,
+          input.model,
+          input.operation,
+          baseCustomerPrice,
+          input.currency,
+        )
+      : undefined;
+    const { snapshot: customerSnapshot } = resolveCustomerPricingSnapshot(
+      plan,
+      baseCustomerPrice,
+      {
+        ...routeContext,
+        side: "CUSTOMER",
+        currency: input.currency,
+      },
+      accountPrice,
+    );
+    const supplierSnapshot = resolvePricingSnapshotForCard(
+      plan,
+      rateCardFromPriceVersion(baseSupplierPrice),
+      { ...routeContext, side: "SUPPLIER", currency: baseSupplierPrice.currency },
+    );
+    return { route, customerSnapshot, supplierSnapshot };
   };
 
-  const { snapshot: customerSnapshot } = resolveCustomerPricingSnapshot(
-    plan,
-    baseCustomerPrice,
-    customerContext,
-    accountPrice,
+  const routes = (draftRoutes ?? snap.routesByModel.get(input.model) ?? []).filter(
+    (route) =>
+      route.enabled &&
+      route.operations.includes(input.operation) &&
+      (!channelId || route.channel_id === channelId) &&
+      (!routeId || route.id === routeId),
   );
-
-  const supplierContext: PricingContext = {
-    side: "SUPPLIER",
-    model: input.model,
-    operation: input.operation,
-    currency: baseSupplierPrice.currency,
-    rated_at: ratedAt,
-    execution_mode: input.execution_mode ?? "SYNC",
-    channel_id: input.channel_id ?? route.channel_id,
-    ...((input.upstream_account_id ?? channel?.account_id)
-      ? { upstream_account_id: input.upstream_account_id ?? channel!.account_id }
-      : {}),
-    ...(input.billing_account_id ? { billing_account_id: input.billing_account_id } : {}),
-    ...(input.service_tier ? { service_tier: input.service_tier } : {}),
-    ...(input.region ? { region: input.region } : {}),
-    ...(input.attrs ? { attrs: input.attrs } : {}),
-  };
-  const supplierSnapshot = resolvePricingSnapshotForCard(
-    plan,
-    rateCardFromPriceVersion(baseSupplierPrice),
-    supplierContext,
-  );
+  const inTargetCurrency = (route: RouteRecord) =>
+    snap.prices.get(route.billing_price_id)?.currency === input.currency;
+  routes.sort((a, b) => Number(inTargetCurrency(b)) - Number(inTargetCurrency(a)));
+  let ratedRoute: ReturnType<typeof rateRoute> | undefined;
+  let firstUnavailable: DomainError | undefined;
+  for (const route of routes) {
+    try {
+      ratedRoute = rateRoute(route);
+      break;
+    } catch (error) {
+      if (!(error instanceof DomainError) || error.code !== "tariff_unavailable") throw error;
+      firstUnavailable ??= error;
+    }
+  }
+  if (!ratedRoute) {
+    throw (
+      firstUnavailable ??
+      new DomainError(
+        "tariff_unavailable",
+        `No enabled route found for ${input.model}/${input.operation} in ${input.currency}`,
+      )
+    );
+  }
+  const { route, customerSnapshot, supplierSnapshot } = ratedRoute;
 
   const hasProviderUsage = Object.keys(input.usage).length > 0;
   const hasCharacterUsage =
@@ -261,12 +227,12 @@ export function simulatePricing(
             : {}),
         }
       : undefined;
-    const fxToCustomer = findActiveFxRational(
-      snap,
+    const fxToCustomer = findActiveFx(
+      plan,
       supplierBreakdown.currency,
       customerBreakdown.currency,
-      ratedAt,
-    );
+      parseIsoTimestampMs(ratedAt),
+    )?.raw.rate;
     margin = serializeMargin(
       evaluateMargin({
         customerAtoms: customerBreakdown.total_atoms,

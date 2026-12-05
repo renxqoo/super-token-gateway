@@ -47,96 +47,54 @@ export function resolveAccountPricingOverride(input: {
   listRates: Pricing["rates"];
   overrides: readonly AccountPricingOverrideCandidate[];
   exactPricesById: ReadonlyMap<string, OverridePriceLookup>;
-  invalidPolicy?: "STOP" | "SKIP";
+  fallbackCurrency?: string;
 }): ResolvedAccountOverride {
-  const invalidPolicy = input.invalidPolicy ?? "STOP";
-  if (invalidPolicy === "STOP") {
-    let bestPrio = 99;
-    let bestOverride: AccountPricingOverrideCandidate | null = null;
-    for (let i = 0; i < input.overrides.length; i++) {
-      const o = input.overrides[i]!;
-      const prio = overrideSpecificity(o, input.modelName, input.operation);
-      if (prio < bestPrio) {
-        bestPrio = prio;
-        bestOverride = o;
-      }
-    }
-    if (!bestOverride) return { kind: "NONE" };
-    if (bestOverride.override_kind === "EXACT_PRICE" && bestOverride.billing_price_id) {
-      const snap = input.exactPricesById.get(bestOverride.billing_price_id);
-      if (snap && snap.side === "CUSTOMER" && snap.currency === input.currency) {
-        return {
-          kind: "EXACT_PRICE",
-          override_id: bestOverride.id,
-          billing_price_id: bestOverride.billing_price_id,
-          rates: snap.rates,
-        };
-      }
-      return { kind: "NONE" };
-    }
-    if (
-      bestOverride.override_kind === "MULTIPLIER" &&
-      bestOverride.multiplier_numerator &&
-      bestOverride.multiplier_denominator
-    ) {
-      const num = BigInt(bestOverride.multiplier_numerator);
-      const den = BigInt(bestOverride.multiplier_denominator);
-      if (num > 0n && den > 0n) {
-        const scaled = scaleRatesExact(input.listRates, num, den);
-        if (scaled) {
-          return {
-            kind: "MULTIPLIER",
-            override_id: bestOverride.id,
-            multiplier_numerator: bestOverride.multiplier_numerator,
-            multiplier_denominator: bestOverride.multiplier_denominator,
-            rates: scaled,
-          };
-        }
-      }
-    }
-    return { kind: "NONE" };
-  }
-
   let bestPrio = 99;
-  let result: ResolvedAccountOverride = { kind: "NONE" };
-
+  let bestOverride: AccountPricingOverrideCandidate | null = null;
   for (let i = 0; i < input.overrides.length; i++) {
     const o = input.overrides[i]!;
     const prio = overrideSpecificity(o, input.modelName, input.operation);
-    if (prio >= bestPrio) continue;
-    if (o.override_kind === "EXACT_PRICE" && o.billing_price_id) {
-      const snap = input.exactPricesById.get(o.billing_price_id);
-      if (snap && snap.side === "CUSTOMER" && snap.currency === input.currency) {
-        bestPrio = prio;
-        result = {
-          kind: "EXACT_PRICE",
-          override_id: o.id,
-          billing_price_id: o.billing_price_id,
-          rates: snap.rates,
-        };
-      }
-    } else if (
-      o.override_kind === "MULTIPLIER" &&
-      o.multiplier_numerator &&
-      o.multiplier_denominator
+    if (prio < bestPrio) {
+      bestPrio = prio;
+      bestOverride = o;
+    }
+  }
+  if (!bestOverride) return { kind: "NONE" };
+  if (bestOverride.override_kind === "EXACT_PRICE" && bestOverride.billing_price_id) {
+    const snap = input.exactPricesById.get(bestOverride.billing_price_id);
+    if (
+      snap &&
+      snap.side === "CUSTOMER" &&
+      (snap.currency === input.currency || snap.currency === input.fallbackCurrency)
     ) {
-      const num = BigInt(o.multiplier_numerator);
-      const den = BigInt(o.multiplier_denominator);
-      if (num > 0n && den > 0n) {
-        const scaled = scaleRatesExact(input.listRates, num, den);
-        if (scaled) {
-          bestPrio = prio;
-          result = {
-            kind: "MULTIPLIER",
-            override_id: o.id,
-            multiplier_numerator: o.multiplier_numerator,
-            multiplier_denominator: o.multiplier_denominator,
-            rates: scaled,
-          };
-        }
+      return {
+        kind: "EXACT_PRICE",
+        override_id: bestOverride.id,
+        billing_price_id: bestOverride.billing_price_id,
+        rates: snap.rates,
+      };
+    }
+    return { kind: "NONE" };
+  }
+  if (
+    bestOverride.override_kind === "MULTIPLIER" &&
+    bestOverride.multiplier_numerator &&
+    bestOverride.multiplier_denominator
+  ) {
+    const num = BigInt(bestOverride.multiplier_numerator);
+    const den = BigInt(bestOverride.multiplier_denominator);
+    if (num > 0n && den > 0n) {
+      const scaled = scaleRatesExact(input.listRates, num, den);
+      if (scaled) {
+        return {
+          kind: "MULTIPLIER",
+          override_id: bestOverride.id,
+          multiplier_numerator: bestOverride.multiplier_numerator,
+          multiplier_denominator: bestOverride.multiplier_denominator,
+          rates: scaled,
+        };
       }
     }
   }
-
-  return result;
+  return { kind: "NONE" };
 }

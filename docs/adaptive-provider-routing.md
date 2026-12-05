@@ -27,7 +27,7 @@ flowchart TB
 ```
 
 - **Gateway** 在一个 Bun 进程内装配 `SnapshotManager`、`SmartRouter`、传输、插件及 `Ledger`。推理直接调用账本库。数据、快照和内网管理有独立连接池或连接角色的配置。生产配置要求独立 Gateway 和 Redis，开发可内置 Worker。 [进程装配](../apps/gateway/src/app.ts#L79) · [路由与账本装配](../apps/gateway/src/app.ts#L175) · [部署配置](../apps/gateway/src/config.ts#L251)
-- **Console API** 在自己的库维护模型和路由的期望版本，通过 Gateway 内网接口同步目录。执行节点从 Gateway 库读取目录快照，Redis 通知加速更新，定时轮询补齐漏通知。热路径以本地快照执行，快照过期或谱系分叉沿用已有拒绝逻辑。 [模型与路由同步](../apps/console-api/src/sync-catalog.ts#L377) · [配置发布](../apps/gateway/src/internal-api.ts#L142) · [快照轮询](../apps/gateway/src/snapshot.ts#L323)
+- **Console API** 在自己的库维护模型和路由的期望版本，通过 Gateway 内网接口同步目录。执行节点从 Gateway 库读取目录快照，Redis 通知加速更新，定时轮询补齐漏通知。热路径以本地快照执行，快照过期或谱系分叉沿用已有拒绝逻辑。 [模型与路由同步](../apps/console-api/src/sync-catalog.ts#L198) · [配置发布](../apps/gateway/src/internal-api.ts#L142) · [快照轮询](../apps/gateway/src/snapshot.ts#L323)
 - **PostgreSQL 与 Worker** 持有预留、收费和账务终态。Worker 选主后清扫预留和租约、处理供应商回执及免责证据、投递 Outbox。Console 按 `event_id` 去重后生成用量投影和告警。Console 的结算事件适合运营报表，渠道故障和供应商补记成本需要从对应运行观测及 Gateway 账本取数。 [Worker 对账](../apps/worker/src/runner.ts#L85) · [Outbox 投递](../apps/worker/src/runner.ts#L193) · [Console 用量投影](../apps/console-api/src/outbox-consumer.ts#L185) · [供应商补记分录](../packages/ledger/src/reconciliation.ts#L105)
 
 ## 2. 当前推理请求如何走完
@@ -130,11 +130,11 @@ flowchart LR
 }
 ```
 
-`mode: active` 才会应用自适应权重。显式策略须包含 `execution_policy`。`route` 继承路由尝试次数、执行证据和歧义重试规则。`protected` 应用更严格的切换保护。旧显式配置由两库迁移补齐为 `protected`。启用路由级执行时，尝试数、超时、歧义重试和对账证据要求在竞争组内一致，组才参与比较。各执行策略都执行明确配置的 `supplier_reserve_limit`，首次授权和切换共用该规则。原模型若已启用主动自适应，切到 `observe` 会将实际排序切回基础权重。回退时恢复试点前存下的完整 `adaptive_routing` 值。若备份的显式对象来自升级前且缺少 `execution_policy`，填写 `protected` 后再提交。备份值为 `false` 或 `null` 时原样提交。升级管理与推理节点后再写入新字段。
+`mode: active` 才会应用自适应权重。显式策略须包含 `execution_policy`。`route` 继承路由尝试次数、执行证据和歧义重试规则。`protected` 应用更严格的切换保护。旧显式配置由两库迁移补齐为 `protected`。启用路由级执行时，尝试数、超时、歧义重试和对账证据要求在竞争组内一致，组才参与比较。各执行策略都执行明确配置的 `supplier_reserve_limit`，首次授权和切换共用该规则。配置币种一致且路由可强制封顶时，允许在最小有效输出以上压低输出，以使实际供应商预扣满足限额。原模型若已启用主动自适应，切到 `observe` 会将实际排序切回基础权重。回退时恢复试点前存下的完整 `adaptive_routing` 值。若备份的显式对象来自升级前且缺少 `execution_policy`，填写 `protected` 后再提交。备份值为 `false` 或 `null` 时原样提交。升级管理与推理节点后再写入新字段。
 
 ### 费用上限和切换边界
 
-- **客户报价。** 观察和主动模式使用同一套组内检查。参与实际竞争的候选需共享 `billing_price_id`，并通过协议、用量解析、关键请求配置和内容策略的兼容性检查。匹配到范围内渠道或账户的定价修饰器会暂停对应比较。监控规则 `STGAdaptiveRoutingIncompatible` 按集群、模型和模式报告持续出现的不兼容决策。同一客户的折扣或指定价格继续由现有规则计算。有幂等键的请求先按当前版本指纹检查重放，再判断当次候选和上限。 [客户有效价格](../apps/gateway/src/pricing.ts#L73) · [幂等入口](../apps/gateway/src/inference/route-attempts.ts) · [告警规则](../infra/monitoring/alerts.yml)
+- **客户报价。** 观察和主动模式使用同一套组内检查。参与实际竞争的候选需共享 `billing_price_id`，并通过协议、用量解析、关键请求配置和内容策略的兼容性检查。渠道与供应商账户 UUID 的大小写沿用定价核心的匹配规则。匹配到范围内渠道或账户的定价修饰器会暂停对应比较。监控规则 `STGAdaptiveRoutingIncompatible` 按集群、模型和模式报告持续出现的不兼容决策。同一客户的折扣或指定价格继续由现有规则计算。有幂等键的请求先按当前版本指纹检查重放，再判断当次候选和上限。 [客户有效价格](../apps/gateway/src/pricing.ts#L73) · [幂等入口](../apps/gateway/src/inference/route-attempts.ts) · [告警规则](../infra/monitoring/alerts.yml)
 - **每次供应商预留。** 带金额门槛的灰度，在现有 `quote` 后、`acquireHold` 或 `switchSupplierAttempt` 前对试点同币种精确金额做门槛检查。超限候选按候选不可用处理。这个门槛限制可授权预留金额。真实上游发生超预留费用时，账本仍记录实际证据，超额按现有账户隔离及对账规则处理。高价兜底先用现有独立供应商账户的资金及信用上限、渠道 RPM 和并发控制量级。共享同一账户的渠道不能据此声称拥有独立支出上限。 [报价入口](../apps/gateway/src/inference/accounting.ts#L125) · [供应商超额处理](../packages/ledger/src/reconciliation.ts#L120)
 - **试点切换。** `protected` 限制最多两次出站编排，原路由可配置更低上限。只在传输确认未发送，或既有可切换响应明确匹配 `NOT_EXECUTED` 时，才释放旧尝试并切换。HTTP 错误按实际状态和适配器规则最多读取 8 KiB 的 JSON 证据，超时、缺失或无法证明的结果进入 `UNKNOWN`。SSE 交付开始后由现有流终态收口。配置证据前先核对供应商实际执行语义。 [HTTP 证据与切换](../apps/gateway/src/inference/dispatch.ts) · [账本失败收口](../apps/gateway/src/inference/accounting.ts)
 - **故障窗口硬预算。** 把它留到运营需要按模型、操作或时间段精确封顶时实施。归属 Ledger，在现有预留事务里同时分配窗口额度和尝试金额，按 `(预算范围, 供应商币种, 窗口)` 计数、用 `attempt_id` 做幂等。终态实际消耗、明确未执行释放、`UNKNOWN` 继续占用原窗口。届时同时覆盖租约和直接资金路径，先验证高并发预留、跨窗长 SSE、重复回执与数据库锁竞争。现有账户资金上限主要约束账户的可用资金，窗口告警只能观察趋势。

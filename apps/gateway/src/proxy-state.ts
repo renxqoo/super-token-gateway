@@ -8,7 +8,12 @@ import {
   type RouteRecord,
   type UpstreamAccountRecord,
 } from "@gateway/ledger";
-import { quoteReservation, type ReservationMeasurement, type Usage } from "@gateway/kernel";
+import {
+  quoteReservation,
+  type ReservationMeasurement,
+  type ReservationOutputBound,
+  type Usage,
+} from "@gateway/kernel";
 import { verifier } from "@gateway/runtime";
 import { AdaptiveRoutingStats } from "./adaptive-routing-stats.ts";
 
@@ -204,7 +209,7 @@ export class ProxyRuntimeState {
     snapEpoch: number,
     price: PriceVersionRecord,
     measurement: ReservationMeasurement,
-    outputBound: number,
+    outputBound: ReservationOutputBound,
     cacheKey?: string,
   ): string {
     if (this.quoteCacheEpoch !== snapEpoch) {
@@ -260,7 +265,6 @@ export class ProxyRuntimeState {
     snap: ConfigSnapshot,
     modelName: string,
     operation: Operation,
-    currency: string,
     isStream: boolean,
     build: () => HydratedCandidate[],
   ): HydratedCandidate[] {
@@ -269,7 +273,7 @@ export class ProxyRuntimeState {
       byKey = new Map();
       this.hydratedBySnapshot.set(snap, byKey);
     }
-    const key = `${modelName}\0${operation}\0${currency}\0${isStream ? 1 : 0}`;
+    const key = `${modelName}\0${operation}\0${isStream ? 1 : 0}`;
     let list = byKey.get(key);
     if (!list) {
       list = build();

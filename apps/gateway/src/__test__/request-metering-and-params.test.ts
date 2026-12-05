@@ -244,16 +244,30 @@ test("symptom: chat stream_options injection wipes sibling options like include_
 });
 
 test("symptom: cross-protocol chat to messages clamps omitted max_tokens to hardcoded 32768 instead of model max_output_tokens", async () => {
-  const res = await invokeInference(messagesOkBody, {
+  const uncapped = await invokeInference(messagesOkBody, {
+    operation: "chat",
+    upstreamKind: "anthropic",
+    modelMaxOutputTokens: 65536,
+    configOverrides: { defaultOmittedMaxOutputTokens: 0 },
+    heldAtoms: "100000",
+  });
+  expect(uncapped.status).toBe(200);
+  expect(uncapped.finalized).toEqual(["SETTLED"]);
+  expect((JSON.parse(uncapped.dispatchedBodies[0]!) as Record<string, unknown>).max_tokens).toBe(
+    65536,
+  );
+
+  const defaulted = await invokeInference(messagesOkBody, {
     operation: "chat",
     upstreamKind: "anthropic",
     modelMaxOutputTokens: 65536,
     heldAtoms: "100000",
   });
-  expect(res.status).toBe(200);
-  expect(res.finalized).toEqual(["SETTLED"]);
-  const sent = JSON.parse(res.dispatchedBodies[0]!) as Record<string, unknown>;
-  expect(sent.max_tokens).toBe(65536);
+  expect(defaulted.status).toBe(200);
+  expect(defaulted.finalized).toEqual(["SETTLED"]);
+  expect((JSON.parse(defaulted.dispatchedBodies[0]!) as Record<string, unknown>).max_tokens).toBe(
+    16384,
+  );
 });
 
 test("symptom: images and multipart image_edits accept invalid or duplicate n values instead of returning 400", async () => {

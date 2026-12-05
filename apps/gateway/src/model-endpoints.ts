@@ -1,5 +1,6 @@
 import type {
   ApiKeyRecord,
+  BillingAccountRecord,
   ChannelRecord,
   ConfigSnapshot,
   ModelRecord,
@@ -13,7 +14,10 @@ export function routableModelEndpoints(
   snap: ConfigSnapshot,
   snapshot: Pick<SnapshotManager, "pluginSignal">,
   model: ModelRecord,
-  scope?: { key: Pick<ApiKeyRecord, "models" | "operations">; currency: string },
+  scope?: {
+    key: Pick<ApiKeyRecord, "models" | "operations">;
+    billingAccount: Pick<BillingAccountRecord, "id" | "currency" | "customer_group_id">;
+  },
 ) {
   if (!model.enabled) return [];
   if (scope?.key.models.length && !scope.key.models.includes(model.name)) return [];
@@ -36,10 +40,11 @@ export function routableModelEndpoints(
           ((!scope.key.operations.length || scope.key.operations.includes(operation)) &&
             canRouteMatchCurrency(
               snap,
-              billingPrice.currency,
-              scope.currency,
+              billingPrice,
+              scope.billingAccount,
               model.name,
               operation,
+              channel,
             ))),
     );
     if (available) endpoints.push({ route, channel, billingPrice });

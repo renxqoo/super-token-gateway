@@ -1,6 +1,7 @@
 import {
   compileRatingPlan,
   formatRational,
+  matchesPricingRouteScope,
   multiplyRational,
   parseDerivedPositiveRational,
   parseRational,
@@ -78,27 +79,15 @@ export function resolveEffectiveCustomerPrice(
   const cached = snapCache.get(lookupKey);
   if (cached) return cached;
 
-  let matched = resolveAccountPricingOverride({
+  const matched = resolveAccountPricingOverride({
     modelName,
     operation,
     currency: currencyKey,
     listRates: basePrice.rates,
     overrides,
     exactPricesById: snap.prices,
-    invalidPolicy: "STOP",
+    fallbackCurrency: basePrice.currency,
   });
-  if (matched.kind === "NONE" && currencyKey !== basePrice.currency) {
-    matched = resolveAccountPricingOverride({
-      modelName,
-      operation,
-      currency: basePrice.currency,
-      listRates: basePrice.rates,
-      overrides,
-      exactPricesById: snap.prices,
-      invalidPolicy: "STOP",
-    });
-  }
-
   let resolved: EffectiveCustomerPrice = {
     price: basePrice,
     overrideId: null,
@@ -348,11 +337,24 @@ function hasAnyFxPair(snap: ConfigSnapshot, baseCurrency: string, quoteCurrency:
 
 export function canRouteMatchCurrency(
   snap: ConfigSnapshot,
-  billingPriceCurrency: string,
-  targetCurrency: string,
-  modelName?: string,
-  operation?: Operation,
+  billingPrice: PriceVersionRecord,
+  billingAccount: Pick<BillingAccountRecord, "id" | "currency" | "customer_group_id">,
+  modelName: string,
+  operation: Operation,
+  route: Pick<ChannelRecord, "id" | "account_id">,
 ): boolean {
+  const { id: billingAccountId, currency: targetCurrency } = billingAccount;
+  if (billingPrice.currency === targetCurrency) return true;
+  const billingPriceCurrency = snap.pricingOverridesByBillingAccount.has(billingAccountId)
+    ? resolveEffectiveCustomerPrice(
+        snap,
+        billingAccountId,
+        modelName,
+        operation,
+        billingPrice,
+        targetCurrency,
+      ).price.currency
+    : billingPrice.currency;
   if (billingPriceCurrency === targetCurrency) return true;
   if (hasAnyFxPair(snap, billingPriceCurrency, targetCurrency)) return true;
   if (
@@ -360,19 +362,18 @@ export function canRouteMatchCurrency(
       if (
         !m.enabled ||
         m.kind !== "EXACT_RATE_CARD" ||
-        m.match.side === "SUPPLIER" ||
-        !m.rate_card_price_version_id
-      ) {
-        return false;
-      }
-      if (modelName && m.match.model && m.match.model !== "*" && m.match.model !== modelName) {
-        return false;
-      }
-      if (
-        operation &&
-        m.match.operation &&
-        m.match.operation !== "*" &&
-        m.match.operation !== operation
+        !m.rate_card_price_version_id ||
+        !matchesPricingRouteScope(m.match, {
+          side: "CUSTOMER",
+          model: modelName,
+          operation,
+          billing_account_id: billingAccountId,
+          ...(billingAccount.customer_group_id
+            ? { customer_group_id: billingAccount.customer_group_id }
+            : {}),
+          channel_id: route.id,
+          upstream_account_id: route.account_id,
+        })
       ) {
         return false;
       }
@@ -567,28 +568,25 @@ export function resolveAttemptPricing(input: {
   let effectiveDiscNum = base.discountNumerator;
   let effectiveDiscDen = base.discountDenominator;
 
+  const context = {
+    model: modelName,
+    operation,
+    rated_at: ratedAt,
+    execution_mode: "SYNC" as const,
+    billing_account_id: billingAccount.id,
+    channel_id: candidate.channel.id,
+    upstream_account_id: candidate.account.id,
+    ...(billingAccount.customer_group_id
+      ? { customer_group_id: billingAccount.customer_group_id }
+      : {}),
+    ...(signals.serviceTier ? { service_tier: signals.serviceTier } : {}),
+    ...(signals.attrs ? { attrs: signals.attrs } : {}),
+  };
   if (evaluateCustomerSnapshot) {
-    const customerContext: PricingContext = {
-      side: "CUSTOMER",
-      model: modelName,
-      operation,
-      currency: billingAccount.currency,
-      rated_at: ratedAt,
-      execution_mode: "SYNC",
-      billing_account_id: billingAccount.id,
-      channel_id: candidate.channel.id,
-      upstream_account_id: candidate.account.id,
-      ...(billingAccount.customer_group_id
-        ? { customer_group_id: billingAccount.customer_group_id }
-        : {}),
-      ...(signals.serviceTier ? { service_tier: signals.serviceTier } : {}),
-      ...(signals.attrs ? { attrs: signals.attrs } : {}),
-    };
-
     const resolved = resolveCustomerPricingSnapshot(
       plan,
       candidate.billingPrice,
-      customerContext,
+      { ...context, side: "CUSTOMER", currency: billingAccount.currency },
       base,
     );
     customerSnapshot = resolved.snapshot;
@@ -600,23 +598,10 @@ export function resolveAttemptPricing(input: {
   }
 
   if (evaluateSupplierSnapshot) {
-    const supplierContext: PricingContext = {
-      side: "SUPPLIER",
-      model: modelName,
-      operation,
-      currency: candidate.costPrice.currency,
-      rated_at: ratedAt,
-      execution_mode: "SYNC",
-      billing_account_id: billingAccount.id,
-      channel_id: candidate.channel.id,
-      upstream_account_id: candidate.account.id,
-      ...(signals.serviceTier ? { service_tier: signals.serviceTier } : {}),
-      ...(signals.attrs ? { attrs: signals.attrs } : {}),
-    };
     supplierSnapshot = resolvePricingSnapshotForCard(
       plan,
       rateCardFromPriceVersion(candidate.costPrice),
-      supplierContext,
+      { ...context, side: "SUPPLIER", currency: candidate.costPrice.currency },
     );
   }
 

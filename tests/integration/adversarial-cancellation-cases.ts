@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
+import { SSEParser } from "@gateway/protocol";
 import { createMockApp } from "../../apps/mock-providers/src/app.ts";
 import {
   makeConfig,
@@ -28,7 +29,6 @@ export function registerCancellationCases() {
         },
       );
       expect(billingAccount.status).toBe(200);
-      const now = Date.now();
       const issue = (expiresAt: string) =>
         internalCall(runtime.internalApp, "PUT", "/internal/v1/api-keys", {
           billing_account_id: billingAccount.data.id,
@@ -41,20 +41,27 @@ export function registerCancellationCases() {
           }),
         );
 
-      const currentExpiry = new Date(now + 15 * 60_000).toISOString();
-      const current = await issue(currentExpiry);
-      expect(current.status).toBe(200);
-      expect((await listModels(current.data.key)).status).toBe(200);
-      expect(current.data.expires_at).toBe(currentExpiry);
-
-      process.env.TZ = "America/Los_Angeles";
-      const pastExpiry = new Date(now - 15 * 60_000).toISOString();
-      const expired = await issue(pastExpiry);
-      expect(expired.status).toBe(200);
-      expect(expired.data.expires_at).toBe(pastExpiry);
-      const rejected = await listModels(expired.data.key);
-      expect(rejected.status).toBe(401);
-      expect(await rejected.json()).toMatchObject({ error: { code: "key_expired" } });
+      const now = Date.now();
+      for (const timezone of [
+        "UTC",
+        "Asia/Singapore",
+        "Asia/Kathmandu",
+        "America/St_Johns",
+        "America/Los_Angeles",
+        "Pacific/Kiritimati",
+      ]) {
+        process.env.TZ = timezone;
+        for (const minutes of [-15, 15]) {
+          const instant = new Date(now + minutes * 60_000).toISOString();
+          const key = await issue(instant);
+          expect(key.status, timezone).toBe(200);
+          expect(key.data.expires_at, timezone).toBe(instant);
+          const response = await listModels(key.data.key);
+          expect(response.status, timezone).toBe(minutes < 0 ? 401 : 200);
+          const body = await response.json();
+          if (minutes < 0) expect(body).toMatchObject({ error: { code: "key_expired" } });
+        }
+      }
     } finally {
       if (originalTimeZone === undefined) delete process.env.TZ;
       else process.env.TZ = originalTimeZone;
@@ -114,20 +121,31 @@ export function registerCancellationCases() {
             messages: [{ role: "user", content }],
           }),
         );
-      const short = await request(budget.key, "Hello");
-      const output = await short.json();
-      expect(short.status, JSON.stringify(output)).toBe(200);
-      const shortId = short.headers.get("x-request-id")!;
-      const [charge] = await db`
-      SELECT h.held_atoms::text, c.customer_atoms::text
-      FROM public.billing_holds h JOIN public.billing_charges c USING (request_id)
-      WHERE h.request_id = ${shortId}
-    `;
-      expect(charge?.customer_atoms).toBe("9");
-      expect(BigInt(charge?.held_atoms)).toBeLessThan(1000n);
+      for (const [index, content] of ["Hello", "é e\u0301", "界🧪".repeat(8)].entries()) {
+        const short = await request(budget.key, content);
+        expect(short.status, JSON.stringify(await short.json())).toBe(200);
+        const [charge] = await db`
+          SELECT h.held_atoms::text, c.customer_atoms::text
+          FROM public.billing_holds h JOIN public.billing_charges c USING (request_id)
+          WHERE h.request_id = ${short.headers.get("x-request-id")}
+        `;
+        expect(charge?.customer_atoms).toBe("9");
+        const reserved = BigInt(charge?.held_atoms);
+        expect(reserved).toBeGreaterThanOrEqual(9n);
+        expect(reserved).toBeLessThan(1000n);
+        for (const offset of [-1n, 0n]) {
+          const key = await createKey(`adv-bound-${index}-${offset}`, String(reserved + offset));
+          const response = await request(key.key, content);
+          const body = await response.json();
+          expect(response.status, JSON.stringify(body)).toBe(offset === 0n ? 200 : 402);
+          if (offset < 0n)
+            expect(body).toMatchObject({ error: { code: "key_spend_limit_exceeded" } });
+        }
+      }
 
       for (const [key, content] of [
         [budget.key, "a".repeat(2000)],
+        [budget.key, "界".repeat(400)],
         [tinyBudget.key, "Hello"],
         [budget.key, [{ type: "image_url", image_url: { url: "https://example.invalid/image" } }]],
       ]) {
@@ -292,7 +310,7 @@ export function registerCancellationCases() {
           reason: "double-resolve-attempt",
         },
       );
-      expect(replay.data).toMatchObject({ replayed: true, state: "SETTLE" });
+      expect(replay.data).toMatchObject({ replayed: true, state: "UNKNOWN_RESOLVED" });
       const after = await wallet(runtime, billingAccountId);
       expect(BigInt(after.spent_atoms) - BigInt(before.spent_atoms)).toBe(10n);
       expect(BigInt(after.reserved_atoms)).toBe(BigInt(before.reserved_atoms));
@@ -369,7 +387,7 @@ export function registerCancellationCases() {
           reason: "double-resolve-attack",
         },
       );
-      expect(again.data).toMatchObject({ replayed: true, state: "RELEASE" });
+      expect(again.data).toMatchObject({ replayed: true, state: "RELEASED" });
       const after2 = await wallet(runtime, billingAccountId);
       expect(after2).toEqual(before);
     } finally {
@@ -382,6 +400,7 @@ export function registerCancellationCases() {
     const mock = createMockApp("adv-ctrl");
     const mockServer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: mock.app.fetch });
     const runtime = createGatewayRuntime({ config: makeConfig({ maxInFlight: 2000 }), db });
+    const publicServer = realServer(runtime);
     try {
       await runtime.start();
       const { billingAccountId, key, channel, customer, supplier, call } = await seed(
@@ -404,11 +423,11 @@ export function registerCancellationCases() {
       });
       mock.scenarios.set("adv-storm", { streamDurationMs: 6000, repeat: 30 });
       const before = await wallet(runtime, billingAccountId);
-      const publicServer = realServer(runtime);
       const N = 100;
       const results = await Promise.all(
-        Array.from({ length: N }, async () => {
+        Array.from({ length: N }, async (_, index) => {
           const ac = new AbortController();
+          const cancelAfter = 1 + (index % 3);
           const res = await fetch(`http://127.0.0.1:${publicServer.port}/v1/chat/completions`, {
             method: "POST",
             headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
@@ -421,18 +440,30 @@ export function registerCancellationCases() {
             signal: ac.signal,
           }).catch(() => null);
           if (!res || res.status !== 200)
-            return { status: res?.status ?? 0, id: null as string | null, firstChunkBytes: 0 };
+            return { status: res?.status ?? 0, id: null as string | null, visible: 0, cancelAfter };
           const id = res.headers.get("x-request-id");
           const reader = res.body!.getReader();
-          const first = await reader.read();
-          await Bun.sleep(5 + Math.random() * 30);
-          ac.abort();
-          await reader.cancel().catch(() => undefined);
-          return { status: 200, id, firstChunkBytes: first.value?.byteLength ?? 0 };
+          const parser = new SSEParser();
+          let visible = 0;
+          try {
+            while (visible < cancelAfter) {
+              const chunk = await reader.read();
+              if (chunk.done) break;
+              for (const event of parser.feed(chunk.value)) {
+                if (!event.data || event.data === "[DONE]") continue;
+                if (JSON.parse(event.data).choices?.[0]?.delta?.content) visible++;
+              }
+            }
+            return { status: 200, id, visible, cancelAfter };
+          } finally {
+            ac.abort();
+            await reader.cancel().catch(() => undefined);
+          }
         }),
       );
-      publicServer.stop(true);
-      expect(results.every((r) => r.status === 200 && r.firstChunkBytes > 0)).toBe(true);
+      expect(results.filter((r) => r.status !== 200 || !r.id || r.visible < r.cancelAfter)).toEqual(
+        [],
+      );
       await waitFor(async () => mock.stats.active === 0);
       expect(mock.stats.cancellations).toBe(N);
       const ids = results.map((r) => r.id!);
@@ -444,15 +475,37 @@ export function registerCancellationCases() {
       );
       expect(runtime.lifecycle.size).toBe(0);
       const holds = await db<
-        { state: string; h: string }[]
-      >`SELECT state, held_atoms::text AS h FROM public.billing_holds WHERE request_id = ANY(${ids})`;
-      const totalHeld = holds.reduce((acc: bigint, h) => acc + BigInt(h.h), 0n);
+        {
+          request_id: string;
+          state: string;
+          held: string;
+          customer: string | null;
+          supplier: string | null;
+          input: string | null;
+          debt: string | null;
+          events: number;
+        }[]
+      >`
+        SELECT h.request_id, h.state, h.held_atoms::text AS held, c.customer_atoms::text AS customer,
+          c.supplier_cost_atoms::text AS supplier, c.usage->>'input_tokens' AS input, c.debt_atoms::text AS debt,
+          (SELECT count(*)::int FROM public.outbox_events e WHERE e.request_id=h.request_id AND e.kind='billing.settled') AS events
+        FROM public.billing_holds h LEFT JOIN public.billing_charges c USING (request_id)
+        WHERE h.request_id = ANY(${ids}::uuid[])`;
       await waitFor(async () => {
         const w = await wallet(runtime, billingAccountId);
         return BigInt(w.reserved_atoms) === BigInt(before.reserved_atoms);
       }, 8000);
       expect(holds.length).toBe(N);
-      expect(holds.every((h) => h.state === "SETTLED")).toBe(true);
+      expect(new Set(holds.map(({ request_id }) => request_id))).toEqual(new Set(ids));
+      let totalCharged = 0n;
+      for (const hold of holds) {
+        expect(hold).toMatchObject({ state: "SETTLED", events: 1, debt: "0" });
+        const charge = BigInt(hold.customer ?? "0");
+        expect(charge > 0n && charge <= BigInt(hold.held), hold.request_id).toBe(true);
+        expect(hold.customer).toBe(hold.input);
+        expect(hold.supplier).toBe(hold.input);
+        totalCharged += charge;
+      }
       const routeHealth = await internalCall(
         runtime.internalApp,
         "GET",
@@ -471,7 +524,7 @@ export function registerCancellationCases() {
       const during = await wallet(runtime, billingAccountId);
       const spentDelta = BigInt(during.spent_atoms) - BigInt(before.spent_atoms);
       expect(BigInt(during.reserved_atoms)).toBe(BigInt(before.reserved_atoms));
-      expect(spentDelta > 0n && spentDelta <= totalHeld).toBe(true);
+      expect(spentDelta).toBe(totalCharged);
       expect(BigInt(during.available_atoms)).toBe(BigInt(before.available_atoms) - spentDelta);
       expect(BigInt(during.available_atoms) >= 0n).toBe(true);
       const audit = await internalCall(
@@ -483,6 +536,7 @@ export function registerCancellationCases() {
       expect(audit.data.unknown_holds).toBe(0);
       expect(audit.data.open_holds).toBe(0);
     } finally {
+      await publicServer.stop(true);
       await runtime.close();
       await mockServer.stop(true);
     }

@@ -63,11 +63,13 @@ function quoteTextInput(
   usage[maxMetric] = String(estimatedInputTokens);
 }
 
+export type ReservationOutputBound = number | "zero";
+
 export function quoteReservation(
   rows: ReservationPrice[],
   currency: string,
   measurement: ReservationMeasurement,
-  outputBound: number,
+  outputBound: ReservationOutputBound,
 ): BillingQuote {
   if (!rows.length)
     throw new DomainError(
@@ -91,9 +93,10 @@ export function quoteReservation(
         );
       usage.requests = "1";
     }
-    if (row.rates.output_tokens && outputBound > 0) {
-      if (BigInt(outputBound) > BigInt(usage.output_tokens ?? "0")) continue;
-      usage.output_tokens = String(outputBound);
+    if (row.rates.output_tokens && (outputBound === "zero" || outputBound > 0)) {
+      const tokens = outputBound === "zero" ? 0 : outputBound;
+      if (BigInt(tokens) > BigInt(usage.output_tokens ?? "0")) continue;
+      usage.output_tokens = String(tokens);
     }
     if (row.basis === "INPUT_CHARACTERS" && row.rates.characters) {
       if (

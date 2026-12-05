@@ -1,3 +1,4 @@
+import type { ReservationOutputBound } from "../reservation.ts";
 import { DomainError } from "../errors.ts";
 import type { Dimension, Usage } from "../values.ts";
 import {
@@ -53,9 +54,9 @@ function tightenIntDim(usage: Usage, dim: Dimension, value: unknown, allowZero =
 function buildBaseUpperUsage(
   compiled: CompiledSnapshot,
   measurement: SnapshotReservationMeasurement,
-  outputBound: number,
+  outputBound: ReservationOutputBound,
 ): Usage {
-  if (!Number.isSafeInteger(outputBound) || outputBound < 0) {
+  if (outputBound !== "zero" && (!Number.isSafeInteger(outputBound) || outputBound < 0)) {
     throw new DomainError("billing_ceiling", "outputBound must be a nonnegative safe integer");
   }
   const { snapshot, card } = compiled;
@@ -119,8 +120,13 @@ function buildBaseUpperUsage(
     }
     usage.requests = "1";
   }
-  if (card.activeDimensions.includes("output_tokens") && outputBound > 0) {
-    if (usage.output_tokens === undefined || BigInt(outputBound) > BigInt(usage.output_tokens)) {
+  const pricesOutput = card.activeDimensions.includes("output_tokens");
+  const usesOutput = pricesOutput || card.cliff?.driver.includes("output_tokens");
+  if (outputBound === "zero") {
+    if (usesOutput) usage.output_tokens = "0";
+  } else if (usesOutput && outputBound > 0) {
+    const ceiling = usage.output_tokens;
+    if (ceiling === undefined ? pricesOutput : BigInt(outputBound) > BigInt(ceiling)) {
       throw new DomainError("billing_ceiling", "Output bound exceeds reservation ceiling");
     }
     usage.output_tokens = String(outputBound);
@@ -222,7 +228,7 @@ function canTightenTextInput(
 export function quoteCompiledSnapshotReservation(
   compiled: CompiledSnapshot,
   measurement: SnapshotReservationMeasurement,
-  outputBound: number,
+  outputBound: ReservationOutputBound,
 ): SnapshotReservationQuote {
   const baseUsage = buildBaseUpperUsage(compiled, measurement, outputBound);
   const { card } = compiled;
@@ -381,7 +387,7 @@ export function quoteCompiledSnapshotReservation(
 export function quoteSnapshotReservation(
   snapshot: PricingSnapshot,
   measurement: SnapshotReservationMeasurement,
-  outputBound: number,
+  outputBound: ReservationOutputBound,
 ): SnapshotReservationQuote {
   return quoteCompiledSnapshotReservation(compileSnapshot(snapshot), measurement, outputBound);
 }

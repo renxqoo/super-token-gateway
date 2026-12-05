@@ -35,7 +35,7 @@ import { joinBase } from "./upstream-payload.ts";
 import { assertProviderDestination } from "./upstream.ts";
 import {
   inspectMeteredRequestSignals,
-  resolveOutputBound,
+  resolveOutputReservationBounds,
   validateMeteredRequest,
 } from "./request-metering.ts";
 
@@ -158,7 +158,11 @@ export async function previewProviderRequest(options: {
     allowPricedServiceTier: true,
     allowPricedHostedTools: true,
   });
-  const bound = resolveOutputBound(clientBody, operation, options.outputBound ?? Infinity);
+  const { outputBound: bound } = resolveOutputReservationBounds(
+    clientBody,
+    operation,
+    options.outputBound ?? Infinity,
+  );
   const outputBound = options.outputBound === undefined ? undefined : bound;
   if (options.requestPolicy) validateRequestPolicy(clientBody, options.requestPolicy);
 

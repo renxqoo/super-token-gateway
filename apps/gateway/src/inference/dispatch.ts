@@ -62,6 +62,7 @@ export async function dispatchInferenceAttempt(
     preparedAttempt: UpstreamRequestPlan | null;
     attemptInput: RouteInput;
     candBilling: EffectiveCustomerPrice;
+    outputBound?: number;
   },
 ): Promise<Response | RetryAttempt> {
   const { c, deps, operation, requestId, trace, isStream, isMultipartOp, routing } = request;
@@ -154,8 +155,14 @@ export async function dispatchInferenceAttempt(
                 : {}),
             }
           : undefined;
-      const options = upstreamOptions(cand, attemptBody, canMutateClientBody, meteredValidation);
-      prepared = await prepareUpstreamRequest({ ...options, signal: attempt.signal() });
+      const upstreamOpts = upstreamOptions(
+        cand,
+        attemptBody,
+        canMutateClientBody,
+        meteredValidation,
+        options.outputBound,
+      );
+      prepared = await prepareUpstreamRequest({ ...upstreamOpts, signal: attempt.signal() });
     }
     const admission = deps.checkConsoleAdmission(request.billingAccount, request.key);
     if (admission) await admission;

@@ -610,30 +610,43 @@ test("symptom: client disconnect at upstream step.done boundary settles observed
 test.each([true, false])(
   "symptom: normalizing an Anthropic model mutates the source of a metering alias (fast=%s)",
   async (fast) => {
-    const frames = [
-      { type: "message_start", message: { id: "fixture", model: "7", content: [] } },
-      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
-      { type: "content_block_stop", index: 0 },
-      {
-        type: "message_delta",
-        delta: { stop_reason: "end_turn" },
-        usage: { output_tokens: 2 },
-      },
-      { type: "message_stop" },
-    ];
-    const result = await invokeInference(
-      frames.map((frame) => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`).join(""),
-      {
-        operation: "messages",
-        stream: true,
-        fast,
-        overrides: { usage_aliases: [{ source_path: "message.model", target: "input_tokens" }] },
-        configOverrides: { streamEstimatedSettlement: false },
-      },
-    );
-    expect(result.finalized).toEqual(["SETTLED"]);
-    expect(result.settledUsages).toEqual([{ input_tokens: "7", output_tokens: "2" }]);
+    for (const sourceInput of ["0", "1", "7", "31"]) {
+      const output = (Number(sourceInput) % 3) + 1;
+      const frames = [
+        { type: "message_start", message: { id: "fixture", model: sourceInput, content: [] } },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+        { type: "content_block_stop", index: 0 },
+        {
+          type: "message_delta",
+          delta: { stop_reason: "end_turn" },
+          usage: { output_tokens: output },
+        },
+        { type: "message_stop" },
+      ];
+      const result = await invokeInference(
+        frames.map((frame) => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`).join(""),
+        {
+          operation: "messages",
+          stream: true,
+          fast,
+          overrides: { usage_aliases: [{ source_path: "message.model", target: "input_tokens" }] },
+          configOverrides: { streamEstimatedSettlement: false },
+        },
+      );
+      if (sourceInput === "0") {
+        expect(result.finalized, result.wire).toEqual(["UNKNOWN"]);
+        expect(result.wire).toContain("invalid_upstream_usage");
+        expect(result.settledUsages).toEqual([]);
+      } else {
+        expect(result.finalized, result.wire).toEqual(["SETTLED"]);
+        expect(result.settledUsages).toEqual([
+          { input_tokens: sourceInput, output_tokens: String(output) },
+        ]);
+      }
+      expect(result.wire).toContain('"model":"test-chat"');
+      expect(result.wire).not.toContain(`"model":"${sourceInput}"`);
+    }
   },
 );
 

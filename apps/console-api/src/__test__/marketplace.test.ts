@@ -128,7 +128,7 @@ test("resolveMarketplacePricing follows strict 6-level override priority on iden
   expect(fallback.effective_rates).toEqual(listRates);
 });
 
-test("resolveMarketplacePricing ignores disabled, SUPPLIER-side, currency-mismatched, and 38-digit overflowing overrides", () => {
+test("disabled overrides allow a discount but an active ineligible override shadows it", () => {
   const exactPricesById = new Map<string, MarketplacePriceSnapshot>([
     [
       "p-supplier",
@@ -202,17 +202,33 @@ test("resolveMarketplacePricing ignores disabled, SUPPLIER-side, currency-mismat
     },
   ];
 
-  const res = resolveMarketplacePricing({
-    modelName: "gpt-4o",
-    operation: "chat",
-    currency: "USD",
-    listRates,
-    overrides,
-    exactPricesById,
-  });
-  expect(res.override_applied?.id).toBe("valid-fallback");
-  expect(res.effective_rates.input_tokens).toEqual({ numerator: "75", denominator: "1" });
-  expect(res.effective_rates.output_tokens).toEqual({ numerator: "225", denominator: "1" });
+  const fallback = overrides.at(-1)!;
+  for (const specific of overrides.slice(0, -1)) {
+    for (const rows of [
+      [specific, fallback],
+      [fallback, specific],
+    ]) {
+      const result = resolveMarketplacePricing({
+        modelName: "gpt-4o",
+        operation: "chat",
+        currency: "USD",
+        listRates,
+        overrides: rows,
+        exactPricesById,
+      });
+      if (specific.enabled) {
+        expect(result.override_applied, specific.id).toBeNull();
+        expect(result.effective_rates).toEqual(listRates);
+      } else {
+        expect(result.override_applied?.id).toBe(fallback.id);
+        expect(result.effective_rates.input_tokens).toEqual({ numerator: "75", denominator: "1" });
+        expect(result.effective_rates.output_tokens).toEqual({
+          numerator: "225",
+          denominator: "1",
+        });
+      }
+    }
+  }
 });
 
 test("buildSdkSnippets returns only snippets matching requested model operations", () => {

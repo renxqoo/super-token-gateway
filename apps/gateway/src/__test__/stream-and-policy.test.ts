@@ -135,6 +135,7 @@ test("createRouteInput skips resources.link and transformRequestTexts synchronou
     isStream: false,
     includeChatUsage: false,
     outputBound: 100,
+    maxOutputBound: 100,
     initialChars: 11,
     routing: resolveInferenceRoutingPolicy({ routing_strategy: "WEIGHTED" }, "chat"),
     firstByteDeadlineMs: null,

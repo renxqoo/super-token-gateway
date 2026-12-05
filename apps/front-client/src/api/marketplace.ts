@@ -12,6 +12,7 @@ export type MarketplaceOverrideApplied = {
 export type MarketplacePricing = {
   currency: string
   list_rates: Rates
+  list_currency?: string
   effective_rates: Rates
   override_applied: MarketplaceOverrideApplied | null
 }

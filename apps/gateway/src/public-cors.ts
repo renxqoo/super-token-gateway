@@ -1,5 +1,5 @@
 const exposed =
-  "x-request-id, x-trace-id, traceparent, x-gateway-channel, x-gateway-routed-model, x-gateway-dropped-fields, x-gateway-cost-decimal, x-gateway-cost-currency, retry-after";
+  "x-request-id, x-trace-id, traceparent, x-gateway-channel, x-gateway-routed-model, x-gateway-dropped-fields, x-gateway-clamped-max-tokens, x-gateway-cost-decimal, x-gateway-cost-currency, retry-after";
 
 export function createPublicCors(origins: readonly string[] | undefined) {
   if (!origins?.length) return;

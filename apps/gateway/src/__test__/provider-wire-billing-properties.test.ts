@@ -43,18 +43,32 @@ test("unary JSON encoding preserves interior Unicode and removes an optional lea
 });
 
 test("omitted token limit uses the selected model through the historical clamp boundary", async () => {
-  for (const cap of [1, 31, 32767, 32768, 32769, 65536]) {
-    const result = await invokeInference(messagesOkBody, {
+  for (const cap of [1, 31, 16384, 32767, 32768, 32769, 65536]) {
+    const uncapped = await invokeInference(messagesOkBody, {
+      operation: "chat",
+      upstreamKind: "anthropic",
+      modelMaxOutputTokens: cap,
+      configOverrides: { defaultOmittedMaxOutputTokens: 0 },
+      heldAtoms: "100000",
+      customerRates: { output_tokens: { numerator: "1", denominator: "1" } },
+    });
+    expect(uncapped.status, uncapped.wire).toBe(200);
+    expect(uncapped.finalized).toEqual(["SETTLED"]);
+    expect(Number(uncapped.requestedCustomerAtoms)).toBe(cap);
+    expect(JSON.parse(uncapped.dispatchedBodies[0]!).max_tokens).toBe(cap);
+
+    const defaulted = await invokeInference(messagesOkBody, {
       operation: "chat",
       upstreamKind: "anthropic",
       modelMaxOutputTokens: cap,
       heldAtoms: "100000",
       customerRates: { output_tokens: { numerator: "1", denominator: "1" } },
     });
-    expect(result.status, result.wire).toBe(200);
-    expect(result.finalized).toEqual(["SETTLED"]);
-    expect(Number(result.requestedCustomerAtoms)).toBe(cap);
-    expect(JSON.parse(result.dispatchedBodies[0]!).max_tokens).toBe(cap);
+    const expectedDefault = Math.min(16384, cap);
+    expect(defaulted.status, defaulted.wire).toBe(200);
+    expect(defaulted.finalized).toEqual(["SETTLED"]);
+    expect(Number(defaulted.requestedCustomerAtoms)).toBe(expectedDefault);
+    expect(JSON.parse(defaulted.dispatchedBodies[0]!).max_tokens).toBe(expectedDefault);
   }
 });
 

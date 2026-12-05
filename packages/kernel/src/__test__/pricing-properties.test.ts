@@ -24,6 +24,179 @@ function randInt(rng: () => number, min: number, max: number): number {
   return min + Math.floor(rng() * (max - min + 1));
 }
 
+test("symptom: stacked individually valid modifiers fail or round twice when the derived rate exceeds 38 digits", () => {
+  const card: RateCard = {
+    id: "exact-stacking",
+    side: "CUSTOMER",
+    currency: "USD",
+    basis: "PROVIDER_USAGE",
+    rates: { input_tokens: { numerator: "100", denominator: "1" } },
+    ceilings: { input_tokens: "1000" },
+  };
+  const factors = [
+    [68n, 42n],
+    [71n, 46n],
+    [80n, 52n],
+    [89n, 54n],
+    [97n, 61n],
+  ] as const;
+  for (const count of [1, 2, 3, 5]) {
+    const applied = factors.slice(0, count);
+    const numerator = 2n ** applied.reduce((sum, [n]) => sum + n, 0n);
+    const denominator = 3n ** applied.reduce((sum, [, d]) => sum + d, 0n);
+    const modifiers = applied.map(([n, d], index): PriceModifier => ({
+      id: `multiplier-${index}`,
+      kind: "MULTIPLIER",
+      layer: "PRODUCT",
+      stacking: "MULTIPLY",
+      priority: index,
+      enabled: true,
+      match: { side: "CUSTOMER" },
+      multiplier: { numerator: String(2n ** n), denominator: String(3n ** d) },
+    }));
+    for (const order of [modifiers, modifiers.toReversed()]) {
+      const snapshot = resolvePricingSnapshot(
+        compileRatingPlan({ rateCards: [card], modifiers: order }),
+        {
+          side: "CUSTOMER",
+          model: "deep",
+          operation: "chat",
+          currency: "USD",
+          rated_at: "2026-06-15T12:00:00Z",
+        },
+      );
+      expect(snapshot.combined_multiplier).toEqual({
+        numerator: String(numerator),
+        denominator: String(denominator),
+      });
+      for (const input of [0n, 1n, 71n, 1000n]) {
+        const actual = evaluateSnapshotAtoms(snapshot, { input_tokens: String(input) });
+        const scaledExact = 100n * input * numerator;
+        expect((actual - 1n) * denominator).toBeLessThan(scaledExact);
+        expect(actual * denominator).toBeGreaterThanOrEqual(scaledExact);
+      }
+    }
+  }
+});
+
+test("symptom: a price matrix matches inherited attributes as if they belonged to the request", () => {
+  const card: RateCard = {
+    id: "matching",
+    side: "CUSTOMER",
+    currency: "USD",
+    basis: "PROVIDER_USAGE",
+    rates: { images: { numerator: "10", denominator: "1" } },
+    ceilings: { images: "4" },
+    matrix: [
+      {
+        match: { quality: "high", mode: "edit" },
+        rates: { images: { numerator: "99", denominator: "1" } },
+      },
+    ],
+  };
+  const plan = compileRatingPlan({ rateCards: [card] });
+  const options = ["absent", "inherited", "own", "override"] as const;
+  for (const quality of options) {
+    for (const mode of options) {
+      const parent: Record<string, string> = {};
+      const attrs = Object.create(parent) as Record<string, string>;
+      for (const [key, value, state] of [
+        ["quality", "high", quality],
+        ["mode", "edit", mode],
+      ] as const) {
+        if (state === "inherited" || state === "override") parent[key] = value;
+        if (state === "own" || state === "override") attrs[key] = state === "own" ? value : "other";
+      }
+      const snapshot = resolvePricingSnapshot(plan, {
+        side: "CUSTOMER",
+        model: "image",
+        operation: "images",
+        currency: "USD",
+        rated_at: "2026-06-15T12:00:00Z",
+        attrs,
+      });
+      const rate = quality === "own" && mode === "own" ? 99n : 10n;
+      for (const images of [1n, 4n]) {
+        expect(evaluateSnapshotAtoms(snapshot, { images: String(images) })).toBe(rate * images);
+      }
+    }
+  }
+});
+
+test("property: a matched rate matrix replaces the progressive duration curve across fractional quantities, modifiers and FX", () => {
+  for (const side of ["CUSTOMER", "SUPPLIER"] as const) {
+    for (const threshold of [1n, 3n, 5n]) {
+      const plan = compileRatingPlan({
+        rateCards: [
+          {
+            id: "duration-curve",
+            side,
+            currency: "USD",
+            basis: "PROVIDER_USAGE",
+            rates: {},
+            ceilings: { video_seconds: "6" },
+            progressive: {
+              video_seconds: [
+                { up_to: String(threshold), rate: { numerator: "2", denominator: "1" } },
+                { up_to: null, rate: { numerator: "7", denominator: "1" } },
+              ],
+            },
+            matrix: [
+              {
+                match: { resolution: "4k" },
+                rates: { video_seconds: { numerator: "11", denominator: "1" } },
+              },
+            ],
+          },
+        ],
+        modifiers: [
+          {
+            id: "duration-multiplier",
+            layer: "PRODUCT",
+            kind: "MULTIPLIER",
+            stacking: "MULTIPLY",
+            priority: 1,
+            enabled: true,
+            match: { side },
+            multiplier: { numerator: "5", denominator: "3" },
+          },
+        ],
+        fxRates: [
+          {
+            id: "conversion",
+            base_currency: "USD",
+            quote_currency: "CNY",
+            rate: { numerator: "3", denominator: "2" },
+          },
+        ],
+        requireCeilings: true,
+      });
+      for (const resolution of ["4k", "1080p"]) {
+        const snapshot = resolvePricingSnapshot(plan, {
+          side,
+          model: "duration-model",
+          operation: "videos",
+          currency: "CNY",
+          rated_at: "2026-06-15T12:00:00Z",
+          attrs: { resolution },
+        });
+        for (let quarters = 0n; quarters <= 24n; quarters++) {
+          const seconds = (Number(quarters) / 4).toString();
+          const firstBand = quarters < 4n * threshold ? quarters : 4n * threshold;
+          const beforeConversion =
+            resolution === "4k" ? 11n * quarters : 2n * firstBand + 7n * (quarters - firstBand);
+          const expected = (5n * beforeConversion + 7n) / 8n;
+          expect(evaluateSnapshotAtoms(snapshot, { video_seconds: seconds })).toBe(expected);
+          expect(
+            quoteSnapshotReservation(snapshot, { durationSeconds: { video_seconds: seconds } }, 0)
+              .amount_atoms,
+          ).toBe(String(expected));
+        }
+      }
+    }
+  }
+});
+
 function randRate(rng: () => number) {
   const denChoices = ["1", "2", "3", "4", "6", "10", "100", "1000", "1000000"];
   const den = denChoices[randInt(rng, 0, denChoices.length - 1)]!;
@@ -503,3 +676,69 @@ test.each([10, 13])(
     }
   },
 );
+
+test.each([8, 17, 33])(
+  "symptom: free output driving a price cliff is reserved at an unreachable tariff (threshold %i)",
+  (threshold) => {
+    const price: RateCard = {
+      id: "output-driver",
+      side: "CUSTOMER",
+      currency: "USD",
+      basis: "PROVIDER_USAGE",
+      rates: { input_tokens: { numerator: "1", denominator: "1" } },
+      ceilings: { input_tokens: "10", output_tokens: "100" },
+      cliff: {
+        driver: ["output_tokens"],
+        tiers: [
+          { min_driver: "0", rates: {} },
+          {
+            min_driver: String(threshold),
+            rates: { input_tokens: { numerator: "10", denominator: "1" } },
+          },
+        ],
+      },
+    };
+    const snapshot = resolvePricingSnapshot(
+      compileRatingPlan({ requireCeilings: true, rateCards: [price] }),
+      {
+        side: "CUSTOMER",
+        currency: "USD",
+        model: "test",
+        operation: "chat",
+        rated_at: "2026-01-01T00:00:00Z",
+      },
+    );
+    for (const bound of ["zero", threshold - 1, threshold, threshold + 1] as const) {
+      const output = bound === "zero" ? 0 : bound;
+      const quote = quoteSnapshotReservation(snapshot, {}, bound);
+      const worst = output < threshold ? "10" : "100";
+      expect(quote.amount_atoms).toBe(worst);
+      expect(
+        evaluateSnapshotAtoms(snapshot, { input_tokens: "10", output_tokens: String(output) }),
+      ).toBe(BigInt(worst));
+    }
+  },
+);
+
+test("a positive quote cannot replace a missing ceiling on priced output", () => {
+  const card: RateCard = {
+    id: "no-output-ceiling",
+    side: "CUSTOMER",
+    currency: "USD",
+    basis: "PROVIDER_USAGE",
+    rates: { output_tokens: { numerator: "1", denominator: "1" } },
+    ceilings: {},
+  };
+  const snapshot = resolvePricingSnapshot(compileRatingPlan({ rateCards: [card] }), {
+    side: "CUSTOMER",
+    currency: "USD",
+    model: "test",
+    operation: "chat",
+    rated_at: "2026-01-01T00:00:00Z",
+  });
+  for (const bound of [1, 512, 16384]) {
+    expect(() => quoteSnapshotReservation(snapshot, {}, bound)).toThrow(
+      expect.objectContaining({ code: "billing_ceiling" }),
+    );
+  }
+});

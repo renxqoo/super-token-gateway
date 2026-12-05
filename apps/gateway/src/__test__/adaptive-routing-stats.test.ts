@@ -4,15 +4,20 @@ import { adaptiveOrdering } from "../inference/adaptive-routing.ts";
 import type { HydratedCandidate } from "../proxy-state.ts";
 import { makeSnapshot } from "./proxy-fixture.ts";
 
-test.each([
+const protocolPairs = [
   ["/v1/chat/completions", "/v1/responses"],
   ["/v1/responses", "/v1/chat/completions"],
   ["/v1/chat/completions", "/v1/chat/completions"],
   ["/v1/responses", "/v1/responses"],
-])("adaptive ranking checks the actual streaming protocols (%s and %s)", (first, second) => {
+] as const;
+
+function adaptiveFixture(first: string, second: string) {
   const snapshot = makeSnapshot(1, [], []);
   const candidates = [first, second].map((stream_path, i) => {
-    const id = `candidate-${i}`;
+    const id =
+      i === 0 ? "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" : "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+    const accountId =
+      i === 0 ? "dddddddd-eeee-4aaa-8bbb-cccccccccccc" : "eeeeeeee-ffff-4aaa-8bbb-cccccccccccc";
     snapshot.plugins.set(id, {
       id,
       name: "fixture",
@@ -39,11 +44,13 @@ test.each([
       channel_enabled: true,
       account_active: true,
       operations: ["chat"],
+      account: { id: accountId },
       channel: {
+        id,
         kind: "fixture",
         provider_plugin_id: id,
         base_url: "https://example.invalid",
-        account_id: id,
+        account_id: accountId,
         adapter_config: {},
       },
       route: {
@@ -90,16 +97,64 @@ test.each([
       stats.close();
     }
   };
-  expect(rank(false)).toEqual({
-    factors: new Map(candidates.map((c) => [c.id, 1])),
-    observations: ["applied"],
-  });
-  expect(rank(true)).toEqual(
-    first === second
-      ? { factors: new Map(candidates.map((c) => [c.id, 1])), observations: ["applied"] }
-      : { factors: undefined, observations: ["incompatible"] },
-  );
-});
+  return { snapshot, candidates, rank };
+}
+
+test.each(protocolPairs)(
+  "adaptive ranking checks the actual streaming protocols (%s and %s)",
+  (first, second) => {
+    const { candidates, rank } = adaptiveFixture(first, second);
+    expect(rank(false)).toEqual({
+      factors: new Map(candidates.map((c) => [c.id, 1])),
+      observations: ["applied"],
+    });
+    expect(rank(true)).toEqual(
+      first === second
+        ? { factors: new Map(candidates.map((c) => [c.id, 1])), observations: ["applied"] }
+        : { factors: undefined, observations: ["incompatible"] },
+    );
+  },
+);
+
+test.each(["channel_id", "upstream_account_id"] as const)(
+  "symptom: changing UUID case in a %s price modifier enables incompatible cost ranking",
+  (scope) => {
+    const { snapshot, candidates, rank } = adaptiveFixture(
+      "/v1/chat/completions",
+      "/v1/chat/completions",
+    );
+    const { channel, account } = candidates[0]!;
+    const id = scope === "channel_id" ? channel.id : account.id;
+    for (const value of [
+      id,
+      id.toUpperCase(),
+      id.replace(/[bd]/g, (letter) => letter.toUpperCase()),
+      scope === "channel_id" ? account.id : channel.id,
+    ]) {
+      snapshot.pricingModifiers = [
+        {
+          id: "modifier",
+          layer: "COMMERCIAL",
+          kind: "MULTIPLIER",
+          stacking: "MULTIPLY",
+          priority: 0,
+          enabled: true,
+          effective_from: null,
+          effective_to: null,
+          time_windows: null,
+          match: { side: "CUSTOMER", model: "fixture", operation: "chat", [scope]: value },
+          multiplier_numerator: "2",
+          multiplier_denominator: "1",
+          rate_card_price_version_id: null,
+        },
+      ];
+      const result = rank(false);
+      if (value.toLowerCase() === id) {
+        expect(result).toEqual({ factors: undefined, observations: ["incompatible"] });
+      } else expect(result.observations).toEqual(["applied"]);
+    }
+  },
+);
 
 test("local waits that can overlap arrival do not manufacture a fast or slow latency sample", () => {
   expect(routingLatencySample(108, 100, 5, 50)).toBeUndefined();

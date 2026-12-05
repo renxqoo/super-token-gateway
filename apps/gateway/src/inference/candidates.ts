@@ -17,7 +17,6 @@ export function selectInferenceRoutes(
     snap,
     model.name,
     operation,
-    billingAccount.currency,
     request.isStream,
     () => {
       const rawRoutes = snap.routesByModel.get(model.name) ?? [];
@@ -30,16 +29,6 @@ export function selectInferenceRoutes(
         const billingPrice = snap.prices.get(r.billing_price_id);
         const costPrice = snap.prices.get(r.cost_version_id);
         if (!billingPrice || !costPrice) continue;
-        if (
-          !canRouteMatchCurrency(
-            snap,
-            billingPrice.currency,
-            billingAccount.currency,
-            model.name,
-            operation,
-          )
-        )
-          continue;
         const candidateUpstreamProto = resolveRouteUpstreamProtocol(
           snap,
           channel,
@@ -68,21 +57,34 @@ export function selectInferenceRoutes(
       return list;
     },
   );
-  let hydrated: readonly HydratedCandidate[] = baseHydrated;
+  const hydrated: HydratedCandidate[] = [];
   let revokedRoute: AbortSignal | undefined;
-  if (snap.revokedPlugins.size > 0) {
-    const filtered: HydratedCandidate[] = [];
-    for (const item of baseHydrated) {
-      if (item.enabled && item.channel_enabled && item.operations.includes(operation)) {
-        const signal = deps.snapshot.pluginSignal(item.route, item.channel);
-        if (signal.aborted) {
-          revokedRoute = signal;
-          continue;
-        }
-      }
-      filtered.push(item);
+  let hasMissingFx = false;
+  let hasCurrencyMatch = false;
+  for (const item of baseHydrated) {
+    const enabled = item.enabled && item.channel_enabled && item.operations.includes(operation);
+    if (
+      !canRouteMatchCurrency(
+        snap,
+        item.billingPrice,
+        billingAccount,
+        model.name,
+        operation,
+        item.channel,
+      )
+    ) {
+      hasMissingFx ||= enabled && item.account_active;
+      continue;
     }
-    hydrated = filtered;
+    hasCurrencyMatch = true;
+    if (snap.revokedPlugins.size > 0 && enabled) {
+      const signal = deps.snapshot.pluginSignal(item.route, item.channel);
+      if (signal.aborted) {
+        revokedRoute = signal;
+        continue;
+      }
+    }
+    hydrated.push(item);
   }
 
   const stickyChannelId = request.stickyKey ? state.getStickyChannel(request.stickyKey) : undefined;
@@ -143,30 +145,12 @@ export function selectInferenceRoutes(
   }
   if (selected.length === 0) {
     revokedRoute?.throwIfAborted();
-    if (baseHydrated.length === 0) {
-      const rawRoutes = snap.routesByModel.get(model.name) ?? [];
-      const hasMissingFx = rawRoutes.some((r) => {
-        if (!r.enabled || !r.operations.includes(operation)) return false;
-        const ch = snap.channels.get(r.channel_id);
-        const acct = ch ? snap.accounts.get(ch.account_id) : undefined;
-        const bp = snap.prices.get(r.billing_price_id);
-        const cp = snap.prices.get(r.cost_version_id);
-        return Boolean(
-          ch?.enabled &&
-          acct?.state === "ACTIVE" &&
-          bp &&
-          cp &&
-          bp.currency !== billingAccount.currency &&
-          !canRouteMatchCurrency(snap, bp.currency, billingAccount.currency, model.name, operation),
-        );
-      });
-      if (hasMissingFx) {
-        throw new GatewayError(
-          503,
-          "fx_rate_unavailable",
-          `No active FX rate available to convert model pricing to ${billingAccount.currency}`,
-        );
-      }
+    if (hasMissingFx && !hasCurrencyMatch) {
+      throw new GatewayError(
+        503,
+        "fx_rate_unavailable",
+        `No active FX rate available to convert model pricing to ${billingAccount.currency}`,
+      );
     }
     throw new GatewayError(503, "no_route", "No healthy channel available for this model");
   }

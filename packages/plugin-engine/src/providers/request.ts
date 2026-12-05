@@ -450,6 +450,31 @@ function validateWireEffort(
   }
 }
 
+function chatOutputField(body: Record<string, unknown>) {
+  return "max_tokens" in body && !("max_completion_tokens" in body)
+    ? "max_tokens"
+    : "max_completion_tokens";
+}
+
+function geminiOutputField(body: Record<string, unknown>) {
+  const config = readGeminiGenerationConfig(body, rejectGeminiField);
+  const usesSnake = config === body.generation_config;
+  const configKey = usesSnake ? "generation_config" : "generationConfig";
+  const fieldKey =
+    usesSnake || ("max_output_tokens" in config && !("maxOutputTokens" in config))
+      ? "max_output_tokens"
+      : "maxOutputTokens";
+  return { config, usesSnake, configKey, fieldKey };
+}
+
+export function knownOutputLimitPath(body: Record<string, unknown>, protocol: Protocol): string {
+  if (protocol === "chat") return chatOutputField(body);
+  if (protocol === "responses") return "max_output_tokens";
+  if (protocol === "messages") return "max_tokens";
+  const { configKey, fieldKey } = geminiOutputField(body);
+  return configKey + "." + fieldKey;
+}
+
 export function capKnownOutput(
   body: Record<string, unknown>,
   protocol: Protocol,
@@ -460,10 +485,7 @@ export function capKnownOutput(
       ? Math.min(value, bound)
       : bound;
   if (protocol === "chat") {
-    const name =
-      "max_tokens" in body && !("max_completion_tokens" in body)
-        ? "max_tokens"
-        : "max_completion_tokens";
+    const name = chatOutputField(body);
     body[name] = cap(body[name]);
     clearExactProperty(body, name);
     if (name === "max_completion_tokens") delete body.max_tokens;
@@ -474,13 +496,7 @@ export function capKnownOutput(
     body.max_tokens = cap(body.max_tokens);
     clearExactProperty(body, "max_tokens");
   } else {
-    const config = readGeminiGenerationConfig(body, rejectGeminiField);
-    const usesSnake = config === body.generation_config;
-    const configKey = usesSnake ? "generation_config" : "generationConfig";
-    const fieldKey =
-      usesSnake || ("max_output_tokens" in config && !("maxOutputTokens" in config))
-        ? "max_output_tokens"
-        : "maxOutputTokens";
+    const { config, usesSnake, configKey, fieldKey } = geminiOutputField(body);
     const otherFieldKey =
       fieldKey === "max_output_tokens" ? "maxOutputTokens" : "max_output_tokens";
     const nextConfig: Record<string, unknown> = {

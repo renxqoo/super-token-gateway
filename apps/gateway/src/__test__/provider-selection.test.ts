@@ -27,14 +27,7 @@ function withSelection(candidates: HydratedCandidate[], run: (request: Inference
   } as const satisfies InferenceRequest["model"];
   const deps = makeFakeDeps(snap, makeConfig());
   const { state } = deps;
-  state.getHydratedCandidates(
-    snap,
-    model.name,
-    "chat",
-    billingAccount.currency,
-    false,
-    () => candidates,
-  );
+  state.getHydratedCandidates(snap, model.name, "chat", false, () => candidates);
   try {
     run({
       c: {
@@ -51,6 +44,7 @@ function withSelection(candidates: HydratedCandidate[], run: (request: Inference
       isStream: false,
       includeChatUsage: false,
       outputBound: 100,
+      maxOutputBound: 100,
       initialChars: 0,
       firstByteDeadlineMs: null,
       maxStreamDurationMs: 1000,

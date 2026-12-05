@@ -6,6 +6,7 @@ import type {
   AppliedModifier,
   ExactRational,
   MatrixEntry,
+  ModifierMatch,
   PricingContext,
   PricingSnapshot,
   RateCard,
@@ -24,7 +25,7 @@ function cardSpecificity(card: RateCard, model: string, operation: string): numb
   return 4;
 }
 
-function findActiveFx(
+export function findActiveFx(
   plan: CompiledRatingPlan,
   baseCurrency: string,
   quoteCurrency: string,
@@ -217,6 +218,50 @@ function applyMatrix(
   return { card: merged, matchedIndex: bestIndex };
 }
 
+export function matchesPricingRoute(
+  match: ModifierMatch,
+  context: Pick<
+    PricingContext,
+    "model" | "operation" | "execution_mode" | "channel_id" | "upstream_account_id"
+  >,
+): boolean {
+  return (
+    (match.model === undefined || match.model === "*" || match.model === context.model) &&
+    (match.operation === undefined ||
+      match.operation === "*" ||
+      match.operation === context.operation) &&
+    (match.execution_mode === undefined ||
+      match.execution_mode === (context.execution_mode ?? "SYNC")) &&
+    (match.channel_id === undefined ||
+      match.channel_id.toLowerCase() === context.channel_id?.toLowerCase()) &&
+    (match.upstream_account_id === undefined ||
+      match.upstream_account_id.toLowerCase() === context.upstream_account_id?.toLowerCase())
+  );
+}
+
+export function matchesPricingRouteScope(
+  match: ModifierMatch,
+  context: Pick<
+    PricingContext,
+    | "side"
+    | "model"
+    | "operation"
+    | "execution_mode"
+    | "billing_account_id"
+    | "customer_group_id"
+    | "channel_id"
+    | "upstream_account_id"
+  >,
+): boolean {
+  return (
+    (match.side === undefined || match.side === context.side) &&
+    matchesPricingRoute(match, context) &&
+    (match.billing_account_id === undefined ||
+      match.billing_account_id.toLowerCase() === context.billing_account_id?.toLowerCase()) &&
+    (match.customer_group_id === undefined || match.customer_group_id === context.customer_group_id)
+  );
+}
+
 function modifierMatches(
   mod: CompiledModifier,
   context: PricingContext,
@@ -234,29 +279,11 @@ function modifierMatches(
     if (!inWindow) return false;
   }
   const m = mod.raw.match;
-  if (m.operation !== undefined && m.operation !== "*" && m.operation !== context.operation) {
-    return false;
-  }
-  if (m.execution_mode !== undefined && m.execution_mode !== (context.execution_mode ?? "SYNC")) {
-    return false;
-  }
+  if (!matchesPricingRouteScope(m, context)) return false;
   if (m.service_tier !== undefined && m.service_tier !== (context.service_tier ?? "standard")) {
     return false;
   }
   if (m.region !== undefined && m.region !== context.region) return false;
-  if (m.billing_account_id !== undefined && m.billing_account_id !== context.billing_account_id) {
-    return false;
-  }
-  if (m.customer_group_id !== undefined && m.customer_group_id !== context.customer_group_id) {
-    return false;
-  }
-  if (m.channel_id !== undefined && m.channel_id !== context.channel_id) return false;
-  if (
-    m.upstream_account_id !== undefined &&
-    m.upstream_account_id !== context.upstream_account_id
-  ) {
-    return false;
-  }
   if (mod.attrEntries.length > 0) {
     const attrs = context.attrs;
     if (!attrs) return false;

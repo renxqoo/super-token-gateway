@@ -69,11 +69,51 @@ function validatePositiveOutputBound(
   return raw;
 }
 
-export function resolveOutputBound(
+export function explicitThinkingMinOutputTokens(
+  operation: Operation,
+  body: Record<string, unknown>,
+): number {
+  if (operation === "messages") {
+    const thinking = optionalObject(body.thinking);
+    if (
+      thinking.type === "enabled" &&
+      typeof thinking.budget_tokens === "number" &&
+      Number.isSafeInteger(thinking.budget_tokens) &&
+      thinking.budget_tokens > 0 &&
+      thinking.budget_tokens < Number.MAX_SAFE_INTEGER &&
+      numberLiteral(thinking, "budget_tokens") === undefined
+    ) {
+      return thinking.budget_tokens + 1;
+    }
+    return 0;
+  }
+  if (operation === "gemini") {
+    if (hasValue(body.generationConfig) && hasValue(body.generation_config)) return 0;
+    const gen = optionalObject(body.generationConfig ?? body.generation_config);
+    if (hasValue(gen.thinkingConfig) && hasValue(gen.thinking_config)) return 0;
+    const tc = optionalObject(gen.thinkingConfig ?? gen.thinking_config);
+    if (hasValue(tc.thinkingBudget) && hasValue(tc.thinking_budget)) return 0;
+    const key = hasValue(tc.thinkingBudget) ? "thinkingBudget" : "thinking_budget";
+    const budget = tc[key];
+    if (
+      typeof budget === "number" &&
+      Number.isSafeInteger(budget) &&
+      budget > 0 &&
+      budget < Number.MAX_SAFE_INTEGER &&
+      numberLiteral(tc, key) === undefined
+    ) {
+      return budget + 1;
+    }
+  }
+  return 0;
+}
+
+export function resolveOutputReservationBounds(
   body: Record<string, unknown>,
   operation: Operation,
   modelOutputLimit: number,
-): number {
+  defaultOmittedMaxOutputTokens = 0,
+): { outputBound: number; maxOutputBound: number } {
   if (
     operation !== "chat" &&
     operation !== "completions" &&
@@ -81,7 +121,7 @@ export function resolveOutputBound(
     operation !== "messages" &&
     operation !== "gemini"
   ) {
-    return modelOutputLimit;
+    return { outputBound: modelOutputLimit, maxOutputBound: modelOutputLimit };
   }
 
   if (
@@ -129,12 +169,20 @@ export function resolveOutputBound(
   }
   if (selected) {
     const [field, key, container] = selected;
-    return Math.min(
+    const outputBound = Math.min(
       validatePositiveOutputBound(containers[container]!, key, field),
       modelOutputLimit,
     );
+    return { outputBound, maxOutputBound: outputBound };
   }
-  return modelOutputLimit;
+  if (defaultOmittedMaxOutputTokens > 0) {
+    const floor = Math.max(
+      defaultOmittedMaxOutputTokens,
+      explicitThinkingMinOutputTokens(operation, body),
+    );
+    return { outputBound: Math.min(floor, modelOutputLimit), maxOutputBound: modelOutputLimit };
+  }
+  return { outputBound: modelOutputLimit, maxOutputBound: modelOutputLimit };
 }
 
 function classifyHostedTool(

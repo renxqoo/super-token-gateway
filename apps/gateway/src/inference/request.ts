@@ -1,13 +1,13 @@
 import { GatewayError, object, optionalObject } from "@gateway/contracts";
 import type { Operation } from "@gateway/kernel";
 import { copyExact, numberLiteral, parseClientJson, requestCharacters } from "@gateway/protocol";
-import { DEFAULT_INFERENCE_TIMEOUT_MS } from "../config.ts";
+import { DEFAULT_INFERENCE_TIMEOUT_MS, DEFAULT_OMITTED_MAX_OUTPUT_TOKENS } from "../config.ts";
 import { declaredRequestSize } from "../public-ingress.ts";
 import { ProxyRuntimeState } from "../proxy-state.ts";
 import type { TraceContext } from "../observability.ts";
 import {
   inspectMeteredRequestSignals,
-  resolveOutputBound,
+  resolveOutputReservationBounds,
   validateMeteredRequest,
 } from "../request-metering.ts";
 import { snapshotSupportsHostedTools, snapshotSupportsServiceTier } from "../pricing.ts";
@@ -109,7 +109,12 @@ function* fallbackRequests(request: InferenceRequest): Iterable<InferenceRequest
       ...request,
       model,
       clientBody,
-      outputBound: resolveOutputBound(clientBody, operation, model.max_output_tokens),
+      ...resolveOutputReservationBounds(
+        clientBody,
+        operation,
+        model.max_output_tokens,
+        request.deps.config.defaultOmittedMaxOutputTokens ?? DEFAULT_OMITTED_MAX_OUTPUT_TOKENS,
+      ),
       routing: resolveInferenceRoutingPolicy(model, operation),
       providerPrefs: mergeAccountRoutingPreferences(
         preferencesForModel(explicitProviderPrefs, parsed, request.identityBody ?? baseBody),
@@ -375,7 +380,12 @@ export async function admitInferenceRequest(
     }
     const routing = resolveInferenceRoutingPolicy(model, operation);
     telemetry.beginResponseTracking(isStream, routing.ordering?.first_content_target_ms);
-    const outputBound = resolveOutputBound(clientBody, operation, model.max_output_tokens);
+    const output = resolveOutputReservationBounds(
+      clientBody,
+      operation,
+      model.max_output_tokens,
+      deps.config.defaultOmittedMaxOutputTokens ?? DEFAULT_OMITTED_MAX_OUTPUT_TOKENS,
+    );
 
     const initialChars = isMultipartOp ? undefined : requestCharacters(operation, clientBody);
     const maxStreamDurationMs = deps.config.streamMaxDurationMs ?? DEFAULT_INFERENCE_TIMEOUT_MS;
@@ -401,7 +411,7 @@ export async function admitInferenceRequest(
       isStream,
       includeChatUsage:
         operation === "chat" && optionalObject(clientBody.stream_options).include_usage === true,
-      outputBound,
+      ...output,
       initialChars,
       routing,
       maxStreamDurationMs,
@@ -431,7 +441,7 @@ export async function admitInferenceRequest(
               ? [outputBound]
               : [],
           );
-    const maxOutputBound = routedBounds.length ? Math.max(...routedBounds) : outputBound;
+    const maxOutputBound = routedBounds.length ? Math.max(...routedBounds) : output.outputBound;
     const estimatedTokens = Math.max(
       1,
       Math.ceil((initialChars ?? 200) / 4) + Math.min(maxOutputBound, 4096),

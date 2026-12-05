@@ -87,6 +87,7 @@ export type InferenceRequest = {
   isStream: boolean;
   includeChatUsage: boolean;
   outputBound: number;
+  maxOutputBound: number;
   initialChars: number | undefined;
   routing: InferenceRoutingPolicy;
   firstByteDeadlineMs: number | null;

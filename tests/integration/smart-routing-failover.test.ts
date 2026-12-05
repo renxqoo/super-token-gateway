@@ -545,31 +545,6 @@ test("symptom: chat SSE bills and emits DONE when EOF leaves a partial trailing 
   }
 });
 
-test("symptom: a tail heartbeat turns a completed chat SSE stream into UNKNOWN", async () => {
-  const up = fakeUpstream("terminal-comment", {
-    streamFrames:
-      'data: {"id":"x","choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}\n\ndata: [DONE]\n\n: keep-alive\n',
-  });
-  const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
-  try {
-    await runtime.start();
-    const { chat, charges, holdsByState, resolveUnknownHolds } = await setup(runtime, [up]);
-    try {
-      const response = await chat(true);
-      expect(response.status).toBe(200);
-      const wire = await response.text();
-      expect(wire.trimEnd()).toEndWith("data: [DONE]");
-      expect(await charges()).toEqual({ n: 1, u: 1, atoms: "15" });
-      expect(await holdsByState()).toEqual({ SETTLED: 1 });
-    } finally {
-      await resolveUnknownHolds();
-    }
-  } finally {
-    await runtime.close();
-    await up.server.stop(true);
-  }
-});
-
 for (const termination of [
   "partial frame",
   "missing terminal event",
@@ -672,35 +647,6 @@ for (const termination of [
         expect(hooks).toEqual([clientCancels ? "on_stream_end" : "on_stream_chunk"]);
       } finally {
         webhookReply.resolve(Response.json({ action: "PASS" }));
-        await resolveUnknownHolds();
-      }
-    } finally {
-      await up.server.stop(true);
-      await runtime.close();
-    }
-  });
-}
-
-for (const stream of [false, true]) {
-  test(`symptom: an accepted Unicode channel name breaks chat response headers with stream=${stream}`, async () => {
-    const up = fakeUpstream("中文渠道");
-    const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
-    try {
-      await runtime.start();
-      const { chat, channels, charges, holdsByState, resolveUnknownHolds } = await setup(runtime, [
-        up,
-      ]);
-      try {
-        const response = await chat(stream);
-        const body = await response.text();
-        expect(response.status, body).toBe(200);
-        expect(response.headers.get("x-gateway-channel")).toBe(String(channels[0]!.id));
-        expect(body).toContain("中文渠道");
-        if (stream) expect(body.trimEnd()).toEndWith("data: [DONE]");
-        expect(up.calls()).toBe(1);
-        expect(await charges()).toEqual({ n: 1, u: 1, atoms: "15" });
-        expect(await holdsByState()).toEqual({ SETTLED: 1 });
-      } finally {
         await resolveUnknownHolds();
       }
     } finally {

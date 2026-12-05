@@ -6,6 +6,11 @@ import type { AttemptResponse } from "../inference/attempt-response.ts";
 import { settleInterruptedStream } from "../inference/interrupted-stream-settlement.ts";
 import { buildEstimatedStreamUsage, buildModerationUsageFallback } from "../inference/usage.ts";
 
+import { invokeInference } from "./proxy-response-harness.ts";
+import { chat, sourceFrames } from "./conversation-moderation-fixture.ts";
+
+const usdRate = (atoms: number) => ({ numerator: String(atoms), denominator: "1" });
+
 const rates: Pricing["rates"] = {
   input_tokens: { numerator: "1", denominator: "1" },
   output_tokens: { numerator: "1", denominator: "1" },
@@ -28,7 +33,6 @@ function cliffSnapshot(
   driver: "output_tokens" | "cache_write_5m_tokens",
   threshold: number,
 ): PricingSnapshot {
-  const usdRate = (atoms: number) => ({ numerator: String(atoms), denominator: "1" });
   return {
     version: 1,
     rated_at: "2026-06-15T12:00:00Z",
@@ -198,81 +202,131 @@ test("symptom: estimated prompt total counted the observed cache partition twice
   }
 });
 
-test("symptom: a shared permit revoked during tokenization still allows interrupted settlement", async () => {
-  const wasInvoked = Promise.withResolvers<void>();
-  const finishTokenizer = Promise.withResolvers<Uint8Array>();
-  const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
-  const plugin = {
-    id: "tokenizer",
-    capability: "TOKENIZER",
-    kind: "WASM",
-    enabled: true,
-    digest: new Bun.CryptoHasher("sha256").update(bytes).digest("hex"),
-    wasm_bytes: bytes,
-    manifest: { tokenizer: { provider: "fixture", upstream_model: "example", protocol: "chat" } },
-    version: "1",
-  };
-  const signal = new AbortController().signal;
-  const stats = {
-    asciiChars: 0,
-    nonAsciiChars: 0,
-    chunks: 0,
-    capture: new TokenizerOutputCapture(),
-  };
-  observePlaintext(stats, "visible output");
-  let permitRevoked = false;
-  let charged = 0;
-  const context = {
-    resources: { serverInterrupted: () => permitRevoked },
-    accounting: { isSettled: false, heldLimits: { customerAtoms: 1000n, supplierAtoms: 1000n } },
-    telemetry: { noteTokenizer() {}, noteEstimatedUsage() {} },
-    pluginSignal: signal,
-    preRequestAudit: [],
-    customer: { price: customerPrice },
-    prepared: {
-      resolvedProvider: { name: "fixture" },
-      upstreamProtocol: "chat",
-      body: "{}",
-    },
-    candidate: {
-      route: {
-        upstream_model: "example",
-        adapter_overrides: { tokenizer: { plugin_id: plugin.id, mode: "billing" } },
+test.each(["before", "during", "after"] as const)(
+  "symptom: a shared permit revoked %s tokenization applies the wrong interrupted settlement",
+  async (when) => {
+    const wasInvoked = Promise.withResolvers<void>();
+    const finishTokenizer = Promise.withResolvers<Uint8Array>();
+    const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+    const plugin = {
+      id: "tokenizer",
+      capability: "TOKENIZER",
+      kind: "WASM",
+      enabled: true,
+      digest: new Bun.CryptoHasher("sha256").update(bytes).digest("hex"),
+      wasm_bytes: bytes,
+      manifest: { tokenizer: { provider: "fixture", upstream_model: "example", protocol: "chat" } },
+      version: "1",
+    };
+    const signal = new AbortController().signal;
+    const stats = {
+      asciiChars: 0,
+      nonAsciiChars: 0,
+      chunks: 0,
+      capture: new TokenizerOutputCapture(),
+    };
+    observePlaintext(stats, "visible output");
+    let permitRevoked = when === "before";
+    let invocations = 0;
+    let charged = 0;
+    const context = {
+      resources: { serverInterrupted: () => permitRevoked },
+      accounting: { isSettled: false, heldLimits: { customerAtoms: 1000n, supplierAtoms: 1000n } },
+      telemetry: { noteTokenizer() {}, noteEstimatedUsage() {} },
+      pluginSignal: signal,
+      preRequestAudit: [],
+      customer: { price: customerPrice },
+      prepared: {
+        resolvedProvider: { name: "fixture" },
+        upstreamProtocol: "chat",
+        body: "{}",
       },
-      costPrice: supplierPrice,
-    },
-    request: {
-      operation: "chat",
-      state: { pricingOf: () => customerPricing },
-      snap: { plugins: new Map([[plugin.id, plugin]]), revokedPlugins: new Set() },
-      billingAccount: { id: "tenant" },
-      deps: {
-        config: { streamEstimatedSettlement: true },
-        snapshot: { pluginRevisionSignal: () => signal },
-        getTokenizerExecutor: () => ({
-          compile() {},
-          invoke() {
-            wasInvoked.resolve();
-            return finishTokenizer.promise;
-          },
+      candidate: {
+        route: {
+          upstream_model: "example",
+          adapter_overrides: { tokenizer: { plugin_id: plugin.id, mode: "billing" } },
+        },
+        costPrice: supplierPrice,
+      },
+      request: {
+        operation: "chat",
+        state: { pricingOf: () => customerPricing },
+        snap: { plugins: new Map([[plugin.id, plugin]]), revokedPlugins: new Set() },
+        billingAccount: { id: "tenant" },
+        deps: {
+          config: { streamEstimatedSettlement: true },
+          snapshot: { pluginRevisionSignal: () => signal },
+          getTokenizerExecutor: () => ({
+            compile() {},
+            invoke() {
+              invocations++;
+              wasInvoked.resolve();
+              return finishTokenizer.promise;
+            },
+          }),
+        },
+      },
+      async settle() {
+        charged++;
+        if (when === "after") permitRevoked = true;
+      },
+    } as unknown as AttemptResponse;
+    const settling = settleInterruptedStream(
+      context,
+      () => ({
+        usage: { input_tokens: "7" },
+        finalOutputUsage: false,
+      }),
+      stats,
+    );
+    if (when !== "before") {
+      await Promise.race([
+        wasInvoked.promise,
+        settling.then(() => {
+          throw new Error("Tokenizer did not start");
         }),
-      },
-    },
-    async settle() {
-      charged++;
-    },
-  } as unknown as AttemptResponse;
-  const settling = settleInterruptedStream(
-    context,
-    () => ({
-      usage: { input_tokens: "7" },
-      finalOutputUsage: false,
-    }),
-    stats,
-  );
-  await wasInvoked.promise;
-  permitRevoked = true;
-  finishTokenizer.resolve(new TextEncoder().encode('{"output_tokens":4}'));
-  expect(await settling).toBe(false);
-  expect(charged).toBe(0);
-});
+      ]);
+      permitRevoked = when === "during";
+      finishTokenizer.resolve(new TextEncoder().encode('{"output_tokens":4}'));
+    }
+    expect(await settling).toBe(when === "after");
+    expect(invocations).toBe(when === "before" ? 0 : 1);
+    expect(charged).toBe(when === "after" ? 1 : 0);
+  },
+);
+
+test.each([false, true])(
+  "symptom: an inactive output tariff prevents charging for verified input (stream=%s)",
+  async (stream) => {
+    for (const threshold of [3, 9]) {
+      for (const input of [threshold - 1, threshold, threshold + 1]) {
+        const usage = { prompt_tokens: input };
+        const body = stream
+          ? sourceFrames([chat({ content: "ok" }), chat({}, "stop"), { choices: [], usage }], true)
+          : JSON.stringify({
+              choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+              usage,
+            });
+        const result = await invokeInference(body, {
+          stream,
+          configOverrides: { streamEstimatedSettlement: false },
+          supplierBasis: "REQUEST_COMPLETION",
+          customerRates: { input_tokens: usdRate(2), output_tokens: usdRate(0) },
+          customerPricingSpec: {
+            cliff: {
+              driver: ["input_tokens"],
+              tiers: [
+                { min_driver: "0", rates: {} },
+                { min_driver: String(threshold), rates: { output_tokens: usdRate(3) } },
+              ],
+            },
+          },
+        });
+        expect(result.finalized, result.wire).toEqual([input < threshold ? "SETTLED" : "UNKNOWN"]);
+        expect(result.settledUsages).toEqual(
+          input < threshold ? [{ input_tokens: String(input) }] : [],
+        );
+      }
+    }
+  },
+);

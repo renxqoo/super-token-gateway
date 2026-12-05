@@ -233,7 +233,7 @@ export function registerPublicMetadataRoutes(publicApp: Hono, deps: PublicMetada
       for (const model of snap.models.values()) {
         const routes = routableModelEndpoints(snap, proxyDeps.snapshot, model, {
           key,
-          currency: billingAccount.currency,
+          billingAccount,
         });
         if (routes.length === 0) continue;
         data.push(buildPublicModelObject(model, routes[0]!.billingPrice));
@@ -261,7 +261,7 @@ export function registerPublicMetadataRoutes(publicApp: Hono, deps: PublicMetada
       }
       const routes = routableModelEndpoints(snap, proxyDeps.snapshot, model, {
         key,
-        currency: billingAccount.currency,
+        billingAccount,
       });
       if (routes.length === 0) {
         throw new GatewayError(404, "model_not_found", "Model not available for this API key");

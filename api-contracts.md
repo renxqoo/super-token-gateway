@@ -10,11 +10,11 @@ Gateway 路由的完整规范由 `bun run openapi` 生成，见 [OpenAPI](docs/o
 
 400 输入无效；401 未认证；402 合资格资金或授信不足、钱包冻结（insufficient_funds）；403 操作/模型越权；404 自有资源不存在；409 意图/配置冲突；413 字节超限；422 能力不可表达；429 准入超限；502 上游或转换失败；503 依赖、容量或提交不可用；504 超时。
 
-非流式会话推理收到上游 SSE 时返回 HTTP 502 和 `invalid_upstream`，并关闭上游响应体。网关读取缓冲的上游推理 JSON 时，非法 UTF-8 与畸形 JSON 均返回 HTTP 502 和 `invalid_upstream_json`。两种情况都保留已派发请求的 `UNKNOWN` 预扣待核账，停止自动切换并且不产生客户扣费。
+非流式会话推理收到上游 SSE 时返回 HTTP 502 和 `invalid_upstream`，并关闭上游响应体。供应商以 HTTP 200 返回协议错误对象，或 Responses 返回失败、取消、处理中状态时，网关保留待核账预扣并返回 HTTP 502。Responses 的 `incomplete` 是协议终态，携带足够证据时可以结算。网关读取缓冲的上游推理 JSON 时，非法 UTF-8 与畸形 JSON 均返回 HTTP 502 和 `invalid_upstream_json`。两种情况都保留已派发请求的 `UNKNOWN` 预扣待核账，停止自动切换并且不产生客户扣费。
 
 跨协议转换支持将 Responses 返回的 `output_text` 作为下一轮 `input` 中的历史消息回传。`annotations: []` 与省略该字段等价。包含注释内容或使用无效的注释字段格式时返回 HTTP 422 和 `conversion_loss`。
 
-输出上界只接受入口协议的原生字段（Chat `max_completion_tokens`/`max_tokens` 二选一，Responses `max_output_tokens`，Messages/Completions `max_tokens`，Gemini `generationConfig.maxOutputTokens`），显式 `null` 视为未提供；多个或非本协议的上界字段返回 400/invalid_request。没有计量维度的服务端托管工具（如 web search、code interpreter、file search、Gemini Google Search/URL Context/Code Execution）在准入前返回 422/unmetered_tool；按白名单放行函数工具及只按 token 计费的客户端执行工具（列表见 ADR 0006），`tools: null` 视为未提供，未列入白名单的新工具类型默认拒绝。见 [ADR 0006](docs/decisions/0006-review-remediation.md)。
+输出上界只接受入口协议的原生字段（Chat `max_completion_tokens`/`max_tokens` 二选一，Responses `max_output_tokens`，Messages/Completions `max_tokens`，Gemini `generationConfig.maxOutputTokens`），显式 `null` 视为未提供；多个或非本协议的上界字段返回 400/invalid_request。目标渠道可强制输出上界时，未提供输出上界默认按 `min(max(DEFAULT_OMITTED_MAX_OUTPUT_TOKENS, 显式思考预算+1), model.max_output_tokens)` 计算预扣与出站上界（`DEFAULT_OMITTED_MAX_OUTPUT_TOKENS` 默认 `16384`，设为 `0` 时回退到模型上限）。省略上限时可在模型上限内满足目标渠道的最低有效输出。无法强制封顶的渠道以模型上限预扣。允许换路时，每条渠道按自己的价格和输出要求重新报价。当可用余额、授信余量、API Key 限额或企业分配余额不足以覆盖完整输出上界，但仍满足最小有效输出下限（`MIN_CLAMPED_OUTPUT_TOKENS`，默认 `512`，设为 `0` 时禁用）且目标路由强制执行出站输出上界时，网关会在账本事务内按可用预算原子收缩输出上界与预扣金额，向下游响应返回 `x-gateway-clamped-max-tokens` 响应头；不足最小输出下限时返回 402；错误消息根据零输出报价区分请求基础费用不足和可负担的最大输出 token 数。没有计量维度的服务端托管工具（如 web search、code interpreter、file search、Gemini Google Search/URL Context/Code Execution）在准入前返回 422/unmetered_tool；按白名单放行函数工具及只按 token 计费的客户端执行工具（列表见 ADR 0006），`tools: null` 视为未提供，未列入白名单的新工具类型默认拒绝。见 [ADR 0006](docs/decisions/0006-review-remediation.md)。
 
 ## 管理面
 

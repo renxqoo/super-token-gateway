@@ -50,6 +50,8 @@ export function createUpstreamPreparation(request: InferenceRequest) {
     body: Record<string, unknown>,
     canMutateClientBody = false,
     meteredValidation?: MeteredValidationOptions,
+    outputBoundOverride = outputBound,
+    suppressMetricCallbacks = false,
   ): Omit<PrepareUpstreamOptions, "signal"> {
     const opts: Omit<PrepareUpstreamOptions, "signal"> = {
       channel: cand.channel,
@@ -58,7 +60,7 @@ export function createUpstreamPreparation(request: InferenceRequest) {
       secret: deps.snapshot.decryptChannelSecret(cand.channel),
       operation,
       clientBody: body,
-      outputBound,
+      outputBound: outputBoundOverride,
       isStream,
       canMutateClientBody,
       alreadyValidated: true,
@@ -66,8 +68,7 @@ export function createUpstreamPreparation(request: InferenceRequest) {
       vertexTokens: deps.vertexTokens,
       wasmExecutor: deps.wasmExecutor,
       tenantId: billingAccount.id,
-      onFieldDropped,
-      onFieldRejected,
+      ...(suppressMetricCallbacks ? {} : { onFieldDropped, onFieldRejected }),
       traceparent: trace.traceparent,
     };
     if (multipartEntries) opts.multipartEntries = multipartEntries;
@@ -84,9 +85,18 @@ export function createUpstreamPreparation(request: InferenceRequest) {
     supplierPrice: PriceVersionRecord = cand.costPrice,
     canMutateClientBody = false,
     meteredValidation?: MeteredValidationOptions,
+    outputBoundOverride = outputBound,
+    suppressMetricCallbacks = false,
   ): UpstreamRequestPlan | null {
     try {
-      const opts = upstreamOptions(cand, body, canMutateClientBody, meteredValidation);
+      const opts = upstreamOptions(
+        cand,
+        body,
+        canMutateClientBody,
+        meteredValidation,
+        outputBoundOverride,
+        suppressMetricCallbacks,
+      );
       opts.estimateInputTokens =
         (operation === "chat" ||
           operation === "responses" ||
