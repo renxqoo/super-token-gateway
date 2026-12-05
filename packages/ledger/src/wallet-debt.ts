@@ -15,6 +15,45 @@ import {
   lotExpired,
 } from "./funds.ts";
 
+function collectableCash(sql: SQL) {
+  return sql`cash.kind = 'CASH' AND cash.available_atoms > 0
+    AND cash.enterprise_allocation_id IS NULL
+    AND (cash.expires_at IS NULL OR cash.expires_at > statement_timestamp())`;
+}
+
+function matchesCharge(sql: SQL) {
+  return sql`(cardinality(cash.models) = 0 OR charge.model = ANY(cash.models))
+    AND (cardinality(cash.operations) = 0 OR charge.operation = ANY(cash.operations))`;
+}
+
+export async function findWalletsWithCollectableDebt(db: SQL, limit: number) {
+  return db<{ id: string }[]>`
+    SELECT wallet.id FROM public.wallets wallet
+    WHERE wallet.debt_atoms > 0 AND wallet.available_atoms > 0 AND (
+      EXISTS (
+        SELECT 1 FROM public.wallet_lots lot
+        WHERE lot.wallet_id = wallet.id AND lot.available_atoms > 0
+          AND lot.enterprise_allocation_id IS NULL AND lot.expires_at <= statement_timestamp()
+      )
+      OR EXISTS (
+        SELECT 1 FROM public.wallet_lots cash
+        WHERE cash.wallet_id = wallet.id AND ${collectableCash(db)} AND (
+          EXISTS (
+            SELECT 1 FROM public.billing_charges charge
+            WHERE charge.wallet_id = wallet.id AND charge.debt_atoms > 0 AND ${matchesCharge(db)}
+          )
+          OR (cardinality(cash.models) = 0 AND cardinality(cash.operations) = 0
+            AND wallet.debt_atoms > (
+              SELECT coalesce(sum(debt_atoms), 0) FROM public.billing_charges
+              WHERE wallet_id = wallet.id AND debt_atoms > 0
+            ))
+        )
+      )
+    )
+    ORDER BY wallet.id LIMIT ${limit}
+  `;
+}
+
 export async function collectDebtInTx(tx: SQL, walletId: string): Promise<number> {
   const wRows = await tx`
       SELECT ${walletColumns(tx)}
@@ -26,8 +65,11 @@ export async function collectDebtInTx(tx: SQL, walletId: string): Promise<number
 
   const chargeRows = await tx`
       SELECT id, request_id, model, operation, debt_atoms::text, funded_atoms::text, lot_allocations
-      FROM public.billing_charges
-      WHERE wallet_id = ${walletId} AND debt_atoms > 0
+      FROM public.billing_charges charge
+      WHERE wallet_id = ${walletId} AND debt_atoms > 0 AND EXISTS (
+        SELECT 1 FROM public.wallet_lots cash
+        WHERE cash.wallet_id = charge.wallet_id AND ${collectableCash(tx)} AND ${matchesCharge(tx)}
+      )
       ORDER BY created_at, id
       LIMIT 32
       FOR UPDATE
@@ -54,7 +96,8 @@ export async function collectDebtInTx(tx: SQL, walletId: string): Promise<number
     const lines: { account: string; atoms: bigint }[] = [];
     for (const lot of lots) {
       if (debt === 0n) break;
-      if (!lotEligible(lot, String(ch.model), String(ch.operation))) continue;
+      if (lot.kind !== "CASH" || !lotEligible(lot, String(ch.model), String(ch.operation)))
+        continue;
       const take = debt < lot.available_atoms ? debt : lot.available_atoms;
       debt -= take;
       paid += take;
@@ -121,7 +164,7 @@ export async function collectDebtInTx(tx: SQL, walletId: string): Promise<number
       const lines: { account: string; atoms: bigint }[] = [];
       for (const lot of lots) {
         if (accountDebt === 0n) break;
-        if (lot.available_atoms <= 0n) continue;
+        if (lot.kind !== "CASH" || lot.available_atoms <= 0n) continue;
         if (lotExpired(lot)) continue;
         if (lot.models.length > 0 || lot.operations.length > 0) continue;
         const take = accountDebt < lot.available_atoms ? accountDebt : lot.available_atoms;

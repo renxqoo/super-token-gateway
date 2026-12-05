@@ -257,6 +257,8 @@ export function createInternalApi(deps: InternalApiDeps) {
         "credit_policy_version_conflict",
         "supplier_insufficient_balance",
         "adjustment_conflict",
+        "refund_external_ref_conflict",
+        "credit_external_ref_conflict",
         "active_wallet_leases",
         "allocation_insufficient_funds",
         "enterprise_charge_limit",

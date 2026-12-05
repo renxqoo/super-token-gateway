@@ -72,6 +72,7 @@ export async function applyDirectSettlements(
   const {
     holdsByReq,
     selectedAttempts,
+    reconciliationConflicts,
     existingCharges,
     keySpendsById,
     walletsById,
@@ -134,9 +135,21 @@ export async function applyDirectSettlements(
   }[] = [];
 
   for (const entry of directEntries) {
-    const { index: i, item, previouslySettledSupplierJournal } = entry;
+    const { index: i, item } = entry;
     const existing = existingCharges.get(item.request_id);
     if (existing) {
+      if (
+        existing.selected_attempt_id !== item.selected_attempt_id ||
+        existing.channel_id !== item.channel_id ||
+        existing.supplier_currency !== item.supplier_currency
+      ) {
+        results[i] = {
+          ok: false,
+          code: "invalid_state",
+          message: "Selected supplier attempt does not match the existing charge",
+        };
+        continue;
+      }
       const [task] = item.async_task
         ? await tx<{ id: string }[]>`SELECT id FROM public.async_tasks
             WHERE request_id = ${item.request_id} AND charge_id = ${existing.id}`
@@ -175,15 +188,18 @@ export async function applyDirectSettlements(
       results[i] = { ok: false, code: "invalid_state", message: "Hold is not for a video task" };
       continue;
     }
-    const selectedAttempt = selectedAttempts.get(entry);
-    if (!selectedAttempt) {
+    const selection = selectedAttempts.get(entry);
+    if (!selection) {
       results[i] = {
         ok: false,
         code: "invalid_state",
-        message: "Selected supplier attempt does not match a settleable hold",
+        message: reconciliationConflicts.has(entry)
+          ? "Request already has a reconciliation receipt"
+          : "Selected supplier attempt does not match a settleable hold",
       };
       continue;
     }
+    const { attempt: selectedAttempt, settled } = selection;
     const wallet = walletsById.get(hold.wallet_id)!;
     if (
       item.billing_pricing.currency !== wallet.currency ||
@@ -201,8 +217,9 @@ export async function applyDirectSettlements(
     let computedCustomerAtoms: bigint;
     let supplierCostAtoms: bigint;
     try {
-      ({ customerAtoms: computedCustomerAtoms, supplierAtoms: supplierCostAtoms } =
-        priceSettlement(item));
+      ({ customerAtoms: computedCustomerAtoms, supplierAtoms: supplierCostAtoms } = priceSettlement(
+        settled ? { ...item, supplier_cost_atoms_override: settled.atoms } : item,
+      ));
     } catch (err) {
       results[i] = {
         ok: false,
@@ -362,7 +379,7 @@ export async function applyDirectSettlements(
       );
     }
 
-    let supplierJournalId = previouslySettledSupplierJournal ?? null;
+    let supplierJournalId = settled?.journalId ?? null;
     const updatedSupplierHolds: SupplierHoldEntry[] = [];
     for (const sh of hold.supplier_holds) {
       if (sh === selectedAttempt && sh.state !== "SETTLED") {
@@ -558,6 +575,9 @@ export async function applyDirectSettlements(
 
     existingCharges.set(item.request_id, {
       id: chargeId,
+      selected_attempt_id: item.selected_attempt_id,
+      channel_id: item.channel_id,
+      supplier_currency: item.supplier_currency,
       outcome,
       customer_atoms: billableCustomerAtoms.toString(),
       funded_atoms: funded.toString(),

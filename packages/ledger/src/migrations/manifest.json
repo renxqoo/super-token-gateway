@@ -242,6 +242,42 @@
           "checksum": "1f4f3e30e9f9a9c64b4a456186b212399653b38011f64c2942073e9aa1920135"
         }
       ]
+    },
+    {
+      "version": 2026120401,
+      "files": [
+        {
+          "path": "./migrations/0027_enterprise_grant_allocations.sql",
+          "checksum": "a4a1ee5d93003c364ac93f5952d36f8e05cc8c46ebb5713099ed97e3c4b91a11"
+        }
+      ]
+    },
+    {
+      "version": 2026120501,
+      "files": [
+        {
+          "path": "./migrations/0028_reconciliation_identity_disputes.sql",
+          "checksum": "e403ece3233b9e94fea0bcfdd27d81c73d847e3753dd4d5083744a7889bcb7b0"
+        }
+      ]
+    },
+    {
+      "version": 2026120502,
+      "files": [
+        {
+          "path": "./migrations/0029_leased_settlement_expiry_fence.sql",
+          "checksum": "a2c2cbcbb63f630323796ef82291756bee4f4e5e5f06a5c3ef90ecada0814f78"
+        }
+      ]
+    },
+    {
+      "version": 2026120503,
+      "files": [
+        {
+          "path": "./migrations/0030_signed_charge_adjustments.sql",
+          "checksum": "94171734eb424d3671925668c91cb53b96ddb0fcf6d5bac1fe1cee9064cece03"
+        }
+      ]
     }
   ]
 }

@@ -17,6 +17,14 @@ const adjustmentPrefix = "supplier-overrun:";
 const adjustmentRefPattern =
   /^([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}):([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})(?::[1-9][0-9]*)?$/;
 
+export function findSupplierAttempt(
+  attempts: readonly SupplierHoldEntry[] | undefined,
+  id: string,
+) {
+  const canonicalId = id.toLowerCase();
+  return attempts?.find((attempt) => attempt.attempt_id.toLowerCase() === canonicalId);
+}
+
 function supplierOverrunReference(requestId: string, attemptId: string) {
   return `${adjustmentPrefix}${requestId.toLowerCase()}:${attemptId.toLowerCase()}`;
 }
@@ -39,11 +47,11 @@ export async function lockSupplierOverrunAdjustment(tx: SQL, input: AdjustSuppli
     );
   }
   const attempts = await lockSupplierHolds(tx, reference[1]!);
-  const attempt = attempts?.find((entry) => entry.attempt_id === reference[2]);
+  const attempt = findSupplierAttempt(attempts, reference[2]!);
   if (
     !attempt?.overrun ||
     attempt.state !== "SETTLED" ||
-    attempt.account_id !== input.account_id.toLowerCase() ||
+    attempt.account_id.toLowerCase() !== input.account_id.toLowerCase() ||
     attempt.currency !== input.currency
   ) {
     throw new DomainError(
@@ -86,6 +94,19 @@ type SupplierOverrunReviewRecord = {
   actor: string;
 };
 
+export function reviewedSupplierCost(
+  tx: SQL,
+  holds: SQL.Query<unknown>,
+  attemptId: SQL.Query<unknown>,
+) {
+  return tx`(
+    SELECT (attempt->'overrun'->>'confirmed_cost_atoms')::numeric
+    FROM jsonb_array_elements(${holds}) attempt
+    WHERE attempt->'overrun'->>'state' = 'REVIEWED'
+      AND lower(attempt->>'attempt_id') = lower(${attemptId})
+  )`;
+}
+
 export function settleSupplierAttempt(attempt: SupplierHoldEntry, cost: bigint): SupplierHoldEntry {
   const excess = cost - BigInt(attempt.held_atoms);
   return {
@@ -110,7 +131,7 @@ export async function confirmSupplierOverrun(
   const cost = parseAtoms(input.supplier_cost_atoms);
   if (cost === null) return { ok: false, code: "invalid_supplier_cost" };
   const attempts = await lockSupplierHolds(tx, input.request_id);
-  const attempt = attempts?.find((entry) => entry.attempt_id === input.attempt_id.toLowerCase());
+  const attempt = findSupplierAttempt(attempts, input.attempt_id);
   if (!attempt) return { ok: false, code: "supplier_attempt_not_found" };
   const overrun = attempt.overrun;
   if (!overrun || attempt.state !== "SETTLED")

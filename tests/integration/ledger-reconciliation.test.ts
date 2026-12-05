@@ -240,6 +240,16 @@ test("symptom: unknown holds stay pending without evidence and duplicate receipt
   await withLedgerDb(async (db) => {
     const f = await seedFixture(db);
     const from = new Date();
+    await f.catalog.createFxRateVersion({
+      base_currency: "USD",
+      quote_currency: "PTS",
+      rate_numerator: "2",
+      rate_denominator: "1",
+      effective_from: new Date(from.getTime() - 60_000).toISOString(),
+    });
+    const financeSummary = () =>
+      createLedgerQueries(db).getFinanceSummary({ billing_account_id: f.billingAccount.id });
+
     const routingCost = () =>
       createLedgerQueries(db).getRoutingCostReport({
         model: "gpt-4o",
@@ -385,6 +395,9 @@ test("symptom: unknown holds stay pending without evidence and duplicate receipt
     expect((await routingCost()).currencies).toMatchObject([
       { currency: "USD", supplier_cost_atoms: "38" },
     ]);
+    expect((await financeSummary()).by_currency).toMatchObject([
+      { currency: "PTS", charge_count: 1, supplier_cost_atoms: "76" },
+    ]);
     expect(
       (
         await f.ledger.submitReconciliationReceipt({
@@ -398,6 +411,9 @@ test("symptom: unknown holds stay pending without evidence and duplicate receipt
     expect((await f.ledger.getWallet(f.billingAccount.id, "PTS"))?.spent_atoms).toBe("26");
     expect((await routingCost()).currencies).toMatchObject([
       { currency: "USD", supplier_cost_atoms: "38" },
+    ]);
+    expect((await financeSummary()).by_currency).toMatchObject([
+      { currency: "PTS", charge_count: 2, supplier_cost_atoms: "76" },
     ]);
     const [linked] = await db`SELECT c.supplier_journal_id IS NOT NULL AS linked,
       EXISTS (SELECT 1 FROM public.ledger_entries e WHERE e.journal_id=c.supplier_journal_id) AS present

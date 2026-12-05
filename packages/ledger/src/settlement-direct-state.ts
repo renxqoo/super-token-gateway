@@ -13,13 +13,14 @@ import {
   walletColumns,
   lockLots,
   timestampMs,
+  parseAtoms,
 } from "./funds.ts";
 import type { SQL } from "bun";
 
 export type DirectSettlementEntry = {
   index: number;
   item: CommitTerminalInput;
-  previouslySettledSupplierJournal?: string | null;
+  source?: "manual" | "receipt";
 };
 export type DetachedHold = {
   requestId: string;
@@ -28,6 +29,52 @@ export type DetachedHold = {
   slId: string | null;
   supAtoms: bigint;
 };
+
+export async function hasBlockingReconciliationReceipt(
+  tx: SQL,
+  requestId: string,
+  attempts: readonly SupplierHoldEntry[],
+  action: "SETTLE" | "RELEASE",
+  applyingAuthorizedReceipt = false,
+) {
+  const closedWithoutExecution = attempts
+    .filter((attempt) => attempt.state === "RELEASED")
+    .map((attempt) => attempt.attempt_id);
+  const [blocked] = await tx`SELECT 1 FROM public.billing_reconciliation_receipts
+    WHERE request_id=${requestId} AND state<>'DISMISSED'
+      AND NOT (state='PENDING' AND ${applyingAuthorizedReceipt})
+      AND NOT (state='APPLIED' AND verdict='NOT_EXECUTED'
+        AND attempt_id=ANY(${closedWithoutExecution}::uuid[]))
+      AND NOT (${action}='SETTLE' AND state='APPLIED' AND verdict='FINAL'
+        AND result IS NOT DISTINCT FROM 'supplier_settled')
+    LIMIT 1`;
+  return blocked !== undefined;
+}
+
+async function recoverSupplierSettlement(
+  tx: SQL,
+  item: CommitTerminalInput,
+  attempt: SupplierHoldEntry,
+): Promise<{ atoms: string; journalId: string | null } | undefined> {
+  if (attempt.resolution?.action !== "SETTLE") return;
+  const atoms = attempt.resolution.supplier_cost_atoms;
+  const cost = parseAtoms(atoms);
+  if (
+    cost === null ||
+    (item.supplier_cost_atoms_override !== undefined &&
+      parseAtoms(item.supplier_cost_atoms_override) !== cost)
+  )
+    return;
+  if (cost === 0n) return { atoms, journalId: null };
+  const [entry] = await tx<{ journal_id: string }[]>`
+    SELECT journal_id FROM public.ledger_entries
+    WHERE request_id=${item.request_id} AND side='SUPPLIER' AND ordinal=0
+      AND entity_id=${attempt.account_id} AND currency=${attempt.currency}
+      AND reference=${"supplier_attempt_resolution:" + attempt.attempt_id}
+      AND atoms=${(-cost).toString()}::numeric
+  `;
+  if (entry) return { atoms, journalId: entry.journal_id };
+}
 
 export async function loadDirectSettlementState({
   tx,
@@ -99,28 +146,53 @@ export async function loadDirectSettlementState({
     });
   }
 
-  const selectedAttempts = new Map<DirectSettlementEntry, SupplierHoldEntry>();
+  const selectedAttempts = new Map<
+    DirectSettlementEntry,
+    { attempt: SupplierHoldEntry; settled?: Awaited<ReturnType<typeof recoverSupplierSettlement>> }
+  >();
+  const reconciliationConflicts = new Set<DirectSettlementEntry>();
   const approvedRequests = new Set<string>();
   for (const entry of entries) {
-    const { item, previouslySettledSupplierJournal } = entry;
+    const { item, source } = entry;
     const hold = holdsByReq.get(item.request_id);
     if (hold?.state !== "HELD" && hold?.state !== "UNKNOWN") continue;
-    const attempt = hold.supplier_holds.find(
-      (supplier) =>
-        supplier.attempt_id === item.selected_attempt_id &&
-        supplier.channel_id === item.channel_id &&
-        supplier.currency === item.supplier_currency,
-    );
-    if (!attempt) continue;
-    const settleable =
-      attempt.state === "HELD" ||
-      (hold.state === "UNKNOWN" &&
-        (attempt.state === "UNKNOWN" ||
-          (attempt.state === "SETTLED" && previouslySettledSupplierJournal !== undefined)));
-    if (settleable) {
-      selectedAttempts.set(entry, attempt);
-      approvedRequests.add(item.request_id);
+    const attempt =
+      source === "manual"
+        ? hold.supplier_holds.findLast((supplier) => supplier.state !== "RELEASED")
+        : hold.supplier_holds.at(-1);
+    if (
+      !attempt ||
+      attempt.attempt_id !== item.selected_attempt_id ||
+      attempt.channel_id !== item.channel_id ||
+      attempt.currency !== item.supplier_currency ||
+      attempt.state === "RELEASED"
+    )
+      continue;
+    if (hold.state === "UNKNOWN") {
+      if (
+        await hasBlockingReconciliationReceipt(
+          tx,
+          hold.request_id,
+          hold.supplier_holds,
+          "SETTLE",
+          source === "receipt",
+        )
+      ) {
+        reconciliationConflicts.add(entry);
+        continue;
+      }
+      if (attempt.state === "SETTLED") {
+        const settled = await recoverSupplierSettlement(tx, item, attempt);
+        if (!settled) continue;
+        selectedAttempts.set(entry, { attempt, settled });
+      } else {
+        selectedAttempts.set(entry, { attempt });
+      }
+    } else {
+      if (attempt.state !== "HELD") continue;
+      selectedAttempts.set(entry, { attempt });
     }
+    approvedRequests.add(item.request_id);
   }
 
   const approvedHolds = [...holdsByReq.values()].filter((h) => approvedRequests.has(h.request_id));
@@ -167,7 +239,7 @@ export async function loadDirectSettlementState({
     holdsByReq.size < requestIds.length || [...holdsByReq.values()].some((h) => h.state !== "HELD");
   const existingChargesRaw = mayHaveExistingCharge
     ? await tx`
-        SELECT id, request_id, outcome, customer_atoms::text, funded_atoms::text, debt_atoms::text, supplier_cost_atoms::text
+        SELECT id, request_id, selected_attempt_id, channel_id, supplier_currency, outcome, customer_atoms::text, funded_atoms::text, debt_atoms::text, supplier_cost_atoms::text
         FROM public.billing_charges
         WHERE request_id = ANY(${requestIds}::uuid[])
       `
@@ -176,6 +248,9 @@ export async function loadDirectSettlementState({
     string,
     {
       id: string;
+      selected_attempt_id: string;
+      channel_id: string;
+      supplier_currency: string;
       outcome: "SETTLED" | "RELEASED" | "DEBT" | "MODERATION_BLOCKED" | "UNKNOWN_RESOLVED";
       customer_atoms: string;
       funded_atoms: string;
@@ -186,6 +261,9 @@ export async function loadDirectSettlementState({
   for (const r of existingChargesRaw) {
     existingCharges.set(String(r.request_id), {
       id: String(r.id),
+      selected_attempt_id: String(r.selected_attempt_id),
+      channel_id: String(r.channel_id),
+      supplier_currency: String(r.supplier_currency),
       outcome: r.outcome as
         "SETTLED" | "RELEASED" | "DEBT" | "MODERATION_BLOCKED" | "UNKNOWN_RESOLVED",
       customer_atoms: String(r.customer_atoms),
@@ -305,6 +383,7 @@ export async function loadDirectSettlementState({
   return {
     holdsByReq,
     selectedAttempts,
+    reconciliationConflicts,
     existingCharges,
     keySpendsById,
     walletsById,

@@ -10,7 +10,6 @@ import type {
 import type { LeaseManager } from "./lease-manager.ts";
 import { flushDirtyKeySpends } from "./key-spend.ts";
 import {
-  MAX_ATOMS,
   CELL_COUNT,
   SETTLEMENT_LANES,
   SUPPLIER_CELLS_PER_LANE,
@@ -18,8 +17,6 @@ import {
   parseAtoms,
   walletAdmissionError,
   loadDeferredWalletLeaseSpend,
-  canReserveWalletCredit,
-  lotEligible,
   preferredCell,
   walletKey,
   supplierKey,
@@ -31,7 +28,6 @@ import {
   expireLotsInMemory,
   fundStateUpdates,
   type WalletRow,
-  type LotRow,
   type SupplierCellRow,
   type JournalLine,
   lotExpired,
@@ -39,6 +35,7 @@ import {
 
 import { lockTransactionalHoldState } from "./transactional-hold-state.ts";
 import { readEnterpriseFunding } from "./enterprise-allocations.ts";
+import { allocateOrClampCustomerHold } from "./hold-clamping.ts";
 
 const DEMAND_WINDOW_MS = 2000;
 const LEASE_MIN_MULTIPLIER = 64n;
@@ -187,11 +184,17 @@ export function createTransactionalHoldBatch(
       >();
 
       for (let i = 0; i < parsed.length; i++) {
-        const { item, customerAtoms, supplierAtoms } = parsed[i]!;
-        if (customerAtoms === null || supplierAtoms === null) {
+        const {
+          item,
+          customerAtoms: parsedCustomerAtoms,
+          supplierAtoms: parsedSupplierAtoms,
+        } = parsed[i]!;
+        if (parsedCustomerAtoms === null || parsedSupplierAtoms === null) {
           results[i] = { ok: false, code: "invalid_amount", message: "Invalid reservation atoms" };
           continue;
         }
+        let customerAtoms = parsedCustomerAtoms;
+        let supplierAtoms = parsedSupplierAtoms;
         if (item.idempotency_key !== null) {
           const ik = `${item.billing_account_id}:${item.operation}:${item.idempotency_key}`;
           const prev = existingIdem.get(ik);
@@ -262,6 +265,26 @@ export function createTransactionalHoldBatch(
           continue;
         }
 
+        const walletLots = fundingLots(lotsByWallet.get(wallet.id) ?? [], memberId);
+        const allocated = allocateOrClampCustomerHold({
+          wallet,
+          lots: walletLots,
+          model: item.model,
+          operation: item.operation,
+          enterprise,
+          keySpendRow: keySpendRow ?? null,
+          customerAtoms,
+          supplierAtoms,
+          clamp: item.clamp_to_budget,
+        });
+        if (!allocated.ok) {
+          results[i] = allocated;
+          continue;
+        }
+        const { plan, creditPart, fundedPart, effectiveOutputBound } = allocated;
+        customerAtoms = allocated.customerAtoms;
+        supplierAtoms = allocated.supplierAtoms;
+
         const acctCurKey = supplierKey(item.supplier_account_id, item.supplier_currency);
         const lane = walletLane(item.billing_account_id);
         const firstCell = lane * SUPPLIER_CELLS_PER_LANE;
@@ -310,63 +333,6 @@ export function createTransactionalHoldBatch(
             ok: false,
             code: "supplier_insufficient_balance",
             message: "Supplier funding cells lack sufficient balance",
-          };
-          continue;
-        }
-
-        const walletLots = fundingLots(lotsByWallet.get(wallet.id) ?? [], memberId);
-        let remaining = customerAtoms;
-        const plan: { lot: LotRow; take: bigint }[] = [];
-        for (const lot of walletLots) {
-          if (remaining === 0n) break;
-          if (!lotEligible(lot, item.model, item.operation)) continue;
-          const take = remaining < lot.available_atoms ? remaining : lot.available_atoms;
-          remaining -= take;
-          plan.push({ lot, take });
-        }
-        const creditPart = remaining;
-        const fundedPart = customerAtoms - creditPart;
-        if (
-          enterprise &&
-          (creditPart > 0n || !walletLots.some((lot) => lot.available_atoms > 0n))
-        ) {
-          results[i] = {
-            ok: false,
-            code: "member_allocation_insufficient",
-            message: "Insufficient allocated enterprise balance",
-          };
-          continue;
-        }
-        if (!canReserveWalletCredit(wallet, creditPart)) {
-          results[i] = {
-            ok: false,
-            code: "insufficient_balance",
-            message: "Insufficient wallet balance and credit limit",
-          };
-          continue;
-        }
-        if (
-          wallet.reserved_atoms + fundedPart > MAX_ATOMS ||
-          wallet.credit_reserved_atoms + creditPart > MAX_ATOMS
-        ) {
-          results[i] = {
-            ok: false,
-            code: "invalid_amount",
-            message: "Wallet reservation exceeds NUMERIC(38,0)",
-          };
-          continue;
-        }
-
-        if (
-          keySpendRow &&
-          keySpendRow.spend_limit_atoms !== null &&
-          keySpendRow.current.spent_atoms + keySpendRow.reserved_atoms + customerAtoms >
-            keySpendRow.spend_limit_atoms
-        ) {
-          results[i] = {
-            ok: false,
-            code: "key_spend_limit_exceeded",
-            message: "API key spend limit exceeded",
           };
           continue;
         }
@@ -510,6 +476,9 @@ export function createTransactionalHoldBatch(
           held_atoms: customerAtoms.toString(),
           credit_atoms: creditPart.toString(),
           supplier_cell: chosenCell.cell,
+          ...(effectiveOutputBound !== undefined
+            ? { effective_output_bound: effectiveOutputBound }
+            : {}),
         };
       }
 

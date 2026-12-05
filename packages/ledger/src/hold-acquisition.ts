@@ -26,12 +26,6 @@ function serializeSupplierHold(item: FastHoldRequest): string {
   if (inp.customer_price_version_id) {
     sh += `,"customer_price_version_id":"${inp.customer_price_version_id}","customer_price_adjustment":{"override_id":${overrideId},"discount_numerator":${discNum},"discount_denominator":${discDen}}`;
   }
-  if (inp.customer_pricing_snapshot) {
-    sh += `,"customer_pricing_snapshot":${JSON.stringify(inp.customer_pricing_snapshot)}`;
-  }
-  if (inp.supplier_pricing_snapshot) {
-    sh += `,"supplier_pricing_snapshot":${JSON.stringify(inp.supplier_pricing_snapshot)}`;
-  }
   return `${sh},"account_id":"${inp.supplier_account_id}","channel_id":"${inp.supplier_channel_id}","currency":${jsonQuote(inp.supplier_currency)},"cell":${item.supplierLease.cell},"held_atoms":"${supAtoms}","state":"HELD"}]`;
 }
 
@@ -194,13 +188,13 @@ export function createHoldAcquirer(
       if (!admitted.has(x.input.request_id)) {
         if (requiresTransactional.has(x.input.request_id)) {
           restorePendingReservation(x);
-          out[i] = acquireQueues[walletLane(x.input.billing_account_id)]!.enqueue(x.input);
+          out[i] = enqueueTransactional(x.input);
         } else if (!checkDebtGrants) {
           rejectedIndices.push(i);
           rejectedItems.push(x);
         } else {
           retireLeases(x);
-          out[i] = acquireQueues[walletLane(x.input.billing_account_id)]!.enqueue(x.input);
+          out[i] = enqueueTransactional(x.input);
         }
         continue;
       }
@@ -281,6 +275,66 @@ export function createHoldAcquirer(
       ),
   );
 
+  const pendingReclaims = new Set<Promise<unknown>>();
+
+  function trackPending<T>(promise: Promise<T>): Promise<T> {
+    pendingReclaims.add(promise);
+    const cleanup = () => {
+      pendingReclaims.delete(promise);
+    };
+    void promise.then(cleanup, cleanup);
+    return promise;
+  }
+
+  function isBudgetShortfall(result: AcquireHoldResult): boolean {
+    return (
+      !result.ok &&
+      (result.code === "insufficient_balance" ||
+        result.code === "key_spend_limit_exceeded" ||
+        result.code === "member_allocation_insufficient")
+    );
+  }
+
+  function enqueueTransactional(input: AcquireHoldInput): Promise<AcquireHoldResult> {
+    const lane = walletLane(input.billing_account_id);
+    const closingReclaim = leases.reclaimIdleWalletLease(
+      input.billing_account_id,
+      input.currency,
+      false,
+    );
+    const hasIdleActive = leases.hasIdleActiveWalletLease(input.billing_account_id, input.currency);
+    if (!closingReclaim && !hasIdleActive) {
+      return acquireQueues[lane]!.enqueue(input);
+    }
+    return trackPending(
+      (async () => {
+        if (closingReclaim) await closingReclaim;
+        if (!leases.hasIdleActiveWalletLease(input.billing_account_id, input.currency)) {
+          return acquireQueues[lane]!.enqueue(input);
+        }
+        const strippedClamp = input.clamp_to_budget !== undefined;
+        const firstInput: AcquireHoldInput = strippedClamp
+          ? (() => {
+              const { clamp_to_budget: _, ...rest } = input;
+              return rest;
+            })()
+          : input;
+        const first = await acquireQueues[lane]!.enqueue(firstInput);
+        if (!isBudgetShortfall(first)) return first;
+        const reclaimed = leases.reclaimIdleWalletLease(
+          input.billing_account_id,
+          input.currency,
+          true,
+        );
+        if (reclaimed) await reclaimed;
+        if (reclaimed || strippedClamp) {
+          return acquireQueues[lane]!.enqueue(input);
+        }
+        return first;
+      })(),
+    );
+  }
+
   return {
     async findIdempotentHold(
       billingAccountId: string,
@@ -316,13 +370,20 @@ export function createHoldAcquirer(
             return fastHoldQueues[walletLane(input.billing_account_id)]!.enqueue(reserved);
         }
       }
-      return acquireQueues[walletLane(input.billing_account_id)]!.enqueue(input);
+      return enqueueTransactional(input);
     },
     async drain(): Promise<void> {
-      await Promise.all(fastHoldQueues.map((queue) => queue.drain()));
-      await contendedFastQueue.drain();
-      await Promise.all(acquireQueues.map((queue) => queue.drain()));
-      await contendedQueue.drain();
+      for (;;) {
+        await Promise.all(fastHoldQueues.map((queue) => queue.drain()));
+        await contendedFastQueue.drain();
+        if (pendingReclaims.size > 0) {
+          await Promise.allSettled(pendingReclaims);
+          continue;
+        }
+        await Promise.all(acquireQueues.map((queue) => queue.drain()));
+        await contendedQueue.drain();
+        if (pendingReclaims.size === 0) break;
+      }
     },
   };
 }

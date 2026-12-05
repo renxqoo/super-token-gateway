@@ -1,12 +1,17 @@
 import { expect, test } from "bun:test";
 import type { SQL } from "bun";
-import { createDatabase, createLedgerEngine, type CommitTerminalInput } from "@gateway/ledger";
+import {
+  createDatabase,
+  createLedgerQueries,
+  createLedgerEngine,
+  type CommitTerminalInput,
+} from "@gateway/ledger";
 import { seedFixture, withLedgerDb } from "./ledger-fixture.ts";
 
 type Fixture = Awaited<ReturnType<typeof seedFixture>>;
 type Hold = { requestId: string; attemptId: string };
 
-async function seedHold(f: Fixture): Promise<Hold> {
+async function seedHold(f: Fixture, requestId: string = crypto.randomUUID()): Promise<Hold> {
   await f.ledger.creditWallet({
     billing_account_id: f.billingAccount.id,
     currency: "PTS",
@@ -14,7 +19,7 @@ async function seedHold(f: Fixture): Promise<Hold> {
     amount_atoms: "1000",
     kind: "CASH",
   });
-  const hold = { requestId: crypto.randomUUID(), attemptId: crypto.randomUUID() };
+  const hold = { requestId, attemptId: crypto.randomUUID() };
   expect(
     await f.ledger.acquireHold({
       request_id: hold.requestId,
@@ -82,58 +87,131 @@ async function blockIsolation(db: SQL) {
   return () => db.unsafe(`DROP TRIGGER test_block_isolation ON public.upstream_accounts`);
 }
 
-test("symptom: a failed isolation write leaves an overrun account active after the settlement is retried", () =>
-  withLedgerDb(async (db) => {
-    const f = await seedFixture(db);
-    const hold = await seedHold(f);
-    await leaveSupplierFunds(f, 10);
-    const unblock = await blockIsolation(db);
-    await f.ledger.commitTerminal(settlement(f, hold, "80")).catch(() => undefined);
-    expect(await readState(db, f)).toMatchObject({ state: "ACTIVE", charges: 0, spent: "0" });
-
-    await unblock();
-    expect(await f.ledger.commitTerminal(settlement(f, hold, "80"))).toMatchObject({
-      ok: true,
-      supplier_cost_atoms: "40",
-    });
-    expect(await readState(db, f)).toMatchObject({
-      state: "RECONCILE_REQUIRED",
-      charges: 1,
-      spent: "40",
-    });
-    expect(await f.ledger.auditConservation()).toMatchObject({ ok: true });
-  }));
-
-test("symptom: a manual settlement commits funds when isolating the overrun account fails", () =>
-  withLedgerDb(async (db) => {
-    const f = await seedFixture(db);
-    const hold = await seedHold(f);
-    expect(await f.ledger.markUnknown(hold.requestId)).toBe(true);
-    const resolve = () =>
-      f.ledger.resolveRequest({
-        request_id: hold.requestId,
-        action: "SETTLE",
-        billing_price_id: f.flatBillingPrice.id,
-        supplier_cost_version_id: f.costPrice.id,
-        usage: { input_tokens: "80", output_tokens: "0" },
-        supplier_cost_atoms: "40",
-        reason: "verified",
-        actor: "test",
+test.each([9, 10, 11, 40])(
+  "symptom: a failed isolation write leaves an overrun account active after retry (available 10, cost %i)",
+  (cost) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      const hold = await seedHold(f);
+      await leaveSupplierFunds(f, 10);
+      const commit = () => f.ledger.commitTerminal(settlement(f, hold, String(cost * 2)));
+      const wallet = () => f.ledger.getWallet(f.billingAccount.id, "PTS");
+      const supplier = () => f.ledger.getSupplierBalance(f.accountA.id, "USD");
+      const events = () => db`SELECT state,
+      (SELECT count(*)::int FROM public.outbox_events WHERE request_id=${hold.requestId} AND kind='billing.settled') AS settled
+      FROM public.billing_holds WHERE request_id=${hold.requestId}`;
+      const before = await Promise.all([readState(db, f), wallet(), supplier(), events()]);
+      const unblock = await blockIsolation(db);
+      try {
+        if (cost > 10) {
+          await expect(commit()).rejects.toMatchObject({
+            errno: "P0001",
+            message: "isolation blocked by test",
+          });
+          expect(await Promise.all([readState(db, f), wallet(), supplier(), events()])).toEqual(
+            before,
+          );
+        } else {
+          expect(await commit()).toMatchObject({
+            ok: true,
+            replayed: false,
+            supplier_cost_atoms: String(cost),
+          });
+        }
+      } finally {
+        await unblock();
+      }
+      expect(await commit()).toMatchObject({
+        ok: true,
+        replayed: cost <= 10,
+        supplier_cost_atoms: String(cost),
       });
-    await leaveSupplierFunds(f, 10);
-    const unblock = await blockIsolation(db);
-    await resolve().catch(() => undefined);
-    expect(await readState(db, f)).toMatchObject({ state: "ACTIVE", charges: 0, spent: "0" });
+      expect(await commit()).toMatchObject({
+        ok: true,
+        replayed: true,
+        supplier_cost_atoms: String(cost),
+      });
+      expect(await readState(db, f)).toMatchObject({
+        state: cost > 10 ? "RECONCILE_REQUIRED" : "ACTIVE",
+        charges: 1,
+        spent: String(cost),
+      });
+      expect(await events()).toEqual([{ state: "SETTLED", settled: 1 }]);
+      expect(await wallet()).toMatchObject({ reserved_atoms: "0", spent_atoms: String(cost * 2) });
+      expect(await f.ledger.auditConservation()).toMatchObject({ ok: true });
+    }),
+);
 
-    await unblock();
-    await resolve();
-    expect(await readState(db, f)).toMatchObject({
-      state: "RECONCILE_REQUIRED",
-      charges: 1,
-      spent: "40",
-    });
-    expect(await f.ledger.auditConservation()).toMatchObject({ ok: true });
-  }));
+test.each([
+  { supplierFunds: 10, cost: 11, input: 20, output: 9 },
+  { supplierFunds: 10, cost: 40, input: 71, output: 9 },
+  { supplierFunds: 21, cost: 22, input: 30, output: 12 },
+])(
+  "symptom: a manual settlement costing $cost with $supplierFunds funded commits when writing supplier isolation fails",
+  ({ supplierFunds, cost, input, output }) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      const hold = await seedHold(f);
+      expect(await f.ledger.markUnknown(hold.requestId)).toBe(true);
+      const resolve = () =>
+        f.ledger.resolveRequest({
+          request_id: hold.requestId,
+          action: "SETTLE",
+          billing_price_id: f.flatBillingPrice.id,
+          supplier_cost_version_id: f.costPrice.id,
+          usage: { input_tokens: String(input), output_tokens: String(output) },
+          supplier_cost_atoms: String(cost),
+          reason: "verified",
+          actor: "test",
+        });
+      const wallet = () => f.ledger.getWallet(f.billingAccount.id, "PTS");
+      const supplier = () => f.ledger.getSupplierBalance(f.accountA.id, "USD");
+      const audit = async () => {
+        const [row] = await db`SELECT state,
+        (SELECT count(*)::int FROM public.billing_resolutions WHERE request_id=${hold.requestId}) AS resolutions,
+        (SELECT count(*)::int FROM public.outbox_events WHERE request_id=${hold.requestId} AND kind='billing.settled') AS events
+        FROM public.billing_holds WHERE request_id=${hold.requestId}`;
+        return row;
+      };
+      await leaveSupplierFunds(f, supplierFunds);
+      const before = await readState(db, f);
+      const walletBefore = await wallet();
+      const supplierBefore = await supplier();
+      const unblock = await blockIsolation(db);
+      try {
+        await expect(resolve()).rejects.toMatchObject({
+          errno: "P0001",
+          message: "isolation blocked by test",
+        });
+        expect(await readState(db, f)).toEqual(before);
+        expect(await wallet()).toEqual(walletBefore);
+        expect(await supplier()).toEqual(supplierBefore);
+        expect(await audit()).toEqual({ state: "UNKNOWN", resolutions: 0, events: 0 });
+      } finally {
+        await unblock();
+      }
+      const decisions = await Promise.all([resolve(), resolve(), resolve()]);
+      expect(decisions.map(({ replayed }) => replayed).sort()).toEqual([false, true, true]);
+      expect(decisions.map(({ state }) => state)).toEqual(Array(3).fill("UNKNOWN_RESOLVED"));
+      expect(await readState(db, f)).toEqual({
+        epoch: String(BigInt(before.epoch) + 1n),
+        state: "RECONCILE_REQUIRED",
+        charges: 1,
+        spent: String(cost),
+      });
+      expect(await wallet()).toMatchObject({
+        reserved_atoms: "0",
+        spent_atoms: String(input + output),
+      });
+      expect(await supplier()).toMatchObject({ reserved_atoms: "0", spent_atoms: String(cost) });
+      expect(await audit()).toEqual({ state: "SETTLED", resolutions: 1, events: 1 });
+      expect(await f.ledger.auditConservation()).toMatchObject({
+        ok: true,
+        open_holds: 0,
+        unknown_holds: 0,
+      });
+    }),
+);
 
 test("symptom: a funded supplier account rejects a different channel after one attempt exceeds its hold", () =>
   withLedgerDb(async (db) => {
@@ -436,3 +514,177 @@ test("property: isolating an overrun account never holds a supplier cell while w
       await Promise.allSettled([admission, settled]);
     }
   }));
+
+test.each([
+  { selected: 35, separate: 43 },
+  { selected: 49, separate: 0 },
+])(
+  "symptom: financial reports ignore reviewed costs of $selected and $separate for retries on the same channel",
+  ({ selected, separate }) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      const q = createLedgerQueries(db);
+      const from = new Date(Date.now() - 1000);
+      const hold = await seedHold(f, Bun.randomUUIDv7());
+      const next = { ...hold, attemptId: crypto.randomUUID() };
+      await f.catalog.createFxRateVersion({
+        base_currency: "USD",
+        quote_currency: "PTS",
+        effective_from: from.toISOString(),
+        rate_numerator: "3",
+        rate_denominator: "2",
+      });
+      expect(
+        await f.ledger.switchSupplierAttempt({
+          request_id: hold.requestId,
+          failed_attempt_id: hold.attemptId,
+          failed_outcome: "UNKNOWN",
+          next_attempt_id: next.attemptId,
+          next_account_id: f.accountA.id,
+          next_channel_id: f.channelA.id,
+          next_currency: "USD",
+          next_supplier_atoms: "10",
+          next_supplier_cost_version_id: f.costPrice.id,
+        }),
+      ).toMatchObject({ ok: true });
+      expect(await f.ledger.commitTerminal(settlement(f, next, "80"))).toMatchObject({
+        ok: true,
+        supplier_cost_atoms: "40",
+      });
+      const resolve = {
+        request_id: hold.requestId,
+        attempt_id: hold.attemptId,
+        action: "SETTLE" as const,
+        supplier_cost_atoms: "30",
+        evidence_ref: "statement",
+        actor: "finance",
+        reason: "Vendor charge",
+      };
+      expect(await f.ledger.resolveSupplierAttempt(resolve)).toMatchObject({ ok: true });
+      async function checkCosts(a: number, b: number) {
+        const report = await q.getFinanceSummary({ billing_account_id: f.billingAccount.id });
+        const converted = Math.ceil((3 * a) / 2) + Math.ceil((3 * b) / 2);
+        for (const rows of [
+          report.by_currency,
+          report.by_model,
+          report.by_channel,
+          report.by_billing_account,
+        ])
+          expect(rows).toMatchObject([
+            {
+              charge_count: 1,
+              supplier_cost_atoms: String(converted),
+              gross_margin_atoms: String(80 - converted),
+            },
+          ]);
+        const routing = await q.getRoutingCostReport({
+          model: "gpt-4o",
+          from,
+          to: new Date(Date.now() + 1000),
+        });
+        expect(routing.currencies).toMatchObject([
+          { currency: "USD", supplier_cost_atoms: String(a + b) },
+        ]);
+      }
+      for (const [attemptId, original, confirmed] of [
+        [next.attemptId, 40, selected],
+        [hold.attemptId, 30, separate],
+      ] as const) {
+        await f.ledger.adjustSupplierBalance({
+          account_id: f.accountA.id,
+          currency: "USD",
+          delta_atoms: String(original - confirmed),
+          external_ref: `supplier-overrun:${hold.requestId}:${attemptId}`,
+          reason: "Statement correction",
+        });
+      }
+      await checkCosts(40, 30);
+      const confirm = (attemptId: string, cost: number) =>
+        f.ledger.resolveSupplierAttempt({
+          ...resolve,
+          attempt_id: attemptId,
+          action: "CONFIRM_OVERRUN",
+          supplier_cost_atoms: String(cost),
+        });
+      expect(await confirm(next.attemptId, selected)).toMatchObject({ ok: true, replayed: false });
+      await checkCosts(selected, 30);
+      expect(await confirm(hold.attemptId, separate)).toMatchObject({ ok: true, replayed: false });
+      expect(await confirm(hold.attemptId, separate)).toMatchObject({ ok: true, replayed: true });
+      await checkCosts(selected, separate);
+      expect((await q.getRequestBilling(hold.requestId)).charge).toMatchObject({
+        supplierCostAtoms: "40",
+      });
+    }),
+);
+
+test.each(["RELEASE", "SETTLE"] as const)(
+  "symptom: %s cannot find a supplier attempt supplied as an uppercase UUID",
+  (action) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      const { requestId, attemptId } = await seedHold(f);
+      expect(await f.ledger.markUnknown(requestId)).toBe(true);
+      const input = {
+        request_id: requestId,
+        attempt_id: attemptId.toUpperCase(),
+        action,
+        supplier_cost_atoms: "2",
+        evidence_ref: "case",
+        actor: "finance",
+        reason: "Vendor statement",
+      };
+      expect(await f.ledger.resolveSupplierAttempt(input)).toMatchObject({
+        ok: true,
+        replayed: false,
+      });
+      expect(
+        await f.ledger.resolveSupplierAttempt({ ...input, attempt_id: attemptId }),
+      ).toMatchObject({ ok: true, replayed: true });
+    }),
+);
+
+test.each(["request_id", "attempt_id", "account_id", "channel_id"] as const)(
+  "symptom: changing UUID case for %s rejects a matching supplier statement or moves it to review",
+  (field) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      const { requestId, attemptId } = await seedHold(f);
+      const provider = "Invoice-Ref-X";
+      expect(await f.ledger.markUnknown(requestId, new Map([[attemptId, provider]]))).toBe(true);
+      const receipt = {
+        request_id: requestId,
+        attempt_id: attemptId,
+        account_id: f.accountA.id,
+        channel_id: f.channelA.id,
+        currency: "USD",
+        provider_request_id: provider,
+        evidence_ref: "Invoice-Evidence",
+        verdict: "FINAL" as const,
+        supplier_cost_atoms: "12",
+        actor: "finance",
+      };
+      expect(
+        await f.ledger.submitReconciliationReceipt({
+          ...receipt,
+          provider_request_id: provider.toLowerCase(),
+        }),
+      ).toMatchObject({ status: "identity_conflict" });
+      expect(await f.ledger.submitReconciliationReceipt(receipt)).toMatchObject({
+        status: "accepted",
+      });
+      const retry = { ...receipt, [field]: receipt[field].toUpperCase() };
+      expect(await f.ledger.submitReconciliationReceipt(retry)).toEqual({
+        status: "replayed",
+        state: "PENDING",
+      });
+      expect(await f.ledger.processReconciliation(10)).toMatchObject({ receipts: 1 });
+      expect(await f.ledger.submitReconciliationReceipt(retry)).toEqual({
+        status: "replayed",
+        state: "APPLIED",
+      });
+      expect(await f.ledger.getSupplierBalance(f.accountA.id, "USD")).toMatchObject({
+        spent_atoms: "12",
+        reserved_atoms: "0",
+      });
+    }),
+);

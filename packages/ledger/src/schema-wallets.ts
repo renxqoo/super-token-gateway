@@ -133,7 +133,6 @@ export const walletLots = pgTable(
       "wallet_lots_enterprise_scope_check",
       sql`
       (${t.enterpriseAllocationId} IS NULL) = (${t.enterpriseSourceLotId} IS NULL)
-      AND (${t.enterpriseAllocationId} IS NULL OR (${t.kind} = 'CASH' AND ${t.expiresAt} IS NULL))
     `,
     ),
   ],

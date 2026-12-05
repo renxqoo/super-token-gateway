@@ -49,17 +49,18 @@ export function createWalletAdministration({
       if (delta === null || delta === 0n) {
         throw new DomainError("validation_error", "Wallet adjustment delta_atoms must be non-zero");
       }
-      const lotKind = input.lot_kind ?? "CASH";
+      const lotKind = delta > 0n ? (input.lot_kind ?? "CASH") : (input.lot_kind ?? null);
       const forceDebt = Boolean(input.force_debt);
       invalidateWallet(input.billing_account_id, input.currency);
-      const fingerprint = sha256Hex({
+      const intent = {
         billing_account_id: input.billing_account_id,
         currency: input.currency,
         delta_atoms: input.delta_atoms,
         lot_kind: lotKind,
         force_debt: forceDebt,
         reason: input.reason,
-      });
+      };
+      const fingerprint = sha256Hex(intent);
 
       return db.begin(async (tx) => {
         await tx`
@@ -88,12 +89,18 @@ export function createWalletAdministration({
         const wallet = toWalletRow(wRows[0]!);
 
         const existingOp = await tx`
-          SELECT id, fingerprint, receipt FROM public.funding_operations
+          SELECT id, fingerprint, receipt, payload ? 'lot_kind_enforced' AS scoped_lots
+          FROM public.funding_operations
           WHERE side = 'CUSTOMER' AND entity_id = ${wallet.id}::uuid
             AND kind = 'ADJUST' AND external_ref = ${input.external_ref}
         `;
         if (existingOp.length > 0) {
-          if (String(existingOp[0]!.fingerprint) !== fingerprint) {
+          const saved = String(existingOp[0]!.fingerprint);
+          const legacyUnspecified =
+            !existingOp[0]!.scoped_lots &&
+            lotKind === null &&
+            saved === sha256Hex({ ...intent, lot_kind: "CASH" });
+          if (saved !== fingerprint && !legacyUnspecified) {
             throw new DomainError("adjustment_conflict", "Wallet adjustment external_ref conflict");
           }
           const rec = existingOp[0]!.receipt as {
@@ -129,6 +136,7 @@ export function createWalletAdministration({
             actor: input.actor ?? null,
             billing_account_id: input.billing_account_id,
             lot_kind: lotKind,
+            lot_kind_enforced: delta < 0,
             force_debt: delta < 0n && forceDebt,
           };
           await tx`
@@ -240,7 +248,7 @@ export function createWalletAdministration({
         const lines: { account: string; atoms: bigint }[] = [];
         for (const lot of lots) {
           if (rem === 0n) break;
-          if (lot.available_atoms <= 0n) continue;
+          if (lot.available_atoms <= 0n || (lotKind !== null && lot.kind !== lotKind)) continue;
           if (lotExpired(lot)) continue;
           const take = rem < lot.available_atoms ? rem : lot.available_atoms;
           rem -= take;
@@ -253,10 +261,12 @@ export function createWalletAdministration({
 
         const shortfall = rem;
         if (shortfall > 0n) {
-          if (enterprise) {
+          if (enterprise || lotKind === "GRANT") {
             throw new DomainError(
               "insufficient_balance",
-              "Insufficient unallocated enterprise funds",
+              enterprise
+                ? "Insufficient unallocated enterprise funds"
+                : "Insufficient grant balance",
             );
           }
           if (!forceDebt) {

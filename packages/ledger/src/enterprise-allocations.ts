@@ -85,16 +85,16 @@ export async function readEnterpriseFunding(tx: SQL, candidates: readonly LotRow
     ...new Set(candidates.flatMap((lot) => lot.enterprise_allocation_id ?? [])),
   ];
   const rows = allocationIds.length
-    ? await tx<{ id: string; member_id: string }[]>`
-        SELECT a.id, a.member_id
+    ? await tx<{ id: string; member_id: string; expires_at: Date | null }[]>`
+        SELECT a.id, a.member_id, a.expires_at
         FROM public.enterprise_allocations a JOIN public.enterprise_members m ON m.id = a.member_id
         WHERE a.id = ANY(${allocationIds}::uuid[])
           AND a.revoked_at IS NULL AND m.revoked_at IS NULL AND NOT m.suspended
           AND (a.expires_at IS NULL OR a.expires_at > statement_timestamp())
-        ORDER BY a.expires_at NULLS LAST, a.issued_order
+        ORDER BY a.issued_order
       `
     : [];
-  const allocations = new Map(rows.map((row, rank) => [row.id, { memberId: row.member_id, rank }]));
+  const allocations = new Map(rows.map((row, rank) => [row.id, { ...row, rank }]));
   return (lots: readonly LotRow[], memberId: string | null) => {
     if (!memberId) return lots.filter((lot) => lot.enterprise_allocation_id === null);
     return lots
@@ -102,9 +102,14 @@ export async function readEnterpriseFunding(tx: SQL, candidates: readonly LotRow
         const allocation = lot.enterprise_allocation_id
           ? allocations.get(lot.enterprise_allocation_id)
           : undefined;
-        return allocation?.memberId === memberId ? [{ lot, rank: allocation.rank }] : [];
+        if (allocation?.member_id !== memberId) return [];
+        const expiry = Math.min(
+          allocation.expires_at?.getTime() ?? Number.MAX_SAFE_INTEGER,
+          lot.expires_at_ms ?? Number.MAX_SAFE_INTEGER,
+        );
+        return [{ lot, expiry, rank: allocation.rank }];
       })
-      .sort((a, b) => a.rank - b.rank)
+      .sort((a, b) => a.expiry - b.expiry || a.rank - b.rank || a.lot.priority - b.lot.priority)
       .map(({ lot }) => lot);
   };
 }
@@ -131,6 +136,7 @@ export async function returnClosedEnterpriseAllocations(
     JOIN public.wallet_lots l ON l.enterprise_allocation_id = a.id AND l.wallet_id = a.wallet_id
     JOIN public.wallets w ON w.id = l.wallet_id
     WHERE a.wallet_id = ANY(${walletIds}::uuid[]) AND l.available_atoms > 0
+      AND (l.expires_at IS NULL OR l.expires_at > statement_timestamp())
       AND (a.revoked_at IS NOT NULL OR m.revoked_at IS NOT NULL OR a.expires_at <= statement_timestamp())
     ORDER BY l.id FOR NO KEY UPDATE OF l
   `;
@@ -284,8 +290,8 @@ export function createEnterpriseAllocationOperations(db: SQL) {
         await returnClosedEnterpriseAllocations(tx, [wallet.id]);
         const sources = await tx<{ id: string; available_atoms: string }[]>`
           SELECT id, available_atoms::text FROM public.wallet_lots
-          WHERE wallet_id = ${wallet.id} AND kind = 'CASH' AND expires_at IS NULL
-            AND cardinality(models) = 0 AND cardinality(operations) = 0
+          WHERE wallet_id = ${wallet.id}
+            AND (expires_at IS NULL OR expires_at > statement_timestamp())
             AND enterprise_allocation_id IS NULL AND available_atoms > 0
           ORDER BY created_at, id FOR NO KEY UPDATE
         `;
@@ -299,7 +305,7 @@ export function createEnterpriseAllocationOperations(db: SQL) {
           remaining -= atoms;
         }
         if (remaining > 0n) {
-          throw new DomainError("allocation_insufficient_funds", "Insufficient assignable cash");
+          throw new DomainError("allocation_insufficient_funds", "Insufficient assignable funds");
         }
         const [allocation] = await tx<Allocation[]>`
           INSERT INTO public.enterprise_allocations (
@@ -320,12 +326,13 @@ export function createEnterpriseAllocationOperations(db: SQL) {
           `;
           await tx`
             INSERT INTO public.wallet_lots (
-              id, wallet_id, external_ref, kind, issued_atoms, available_atoms,
-              enterprise_allocation_id, enterprise_source_lot_id
-            ) VALUES (
-              ${segment.id}, ${wallet.id}, ${`enterprise-allocation:${segment.id}`}, 'CASH',
-              ${atoms}::numeric, ${atoms}::numeric, ${input.operation_id}, ${segment.source}
+              id, wallet_id, external_ref, kind, priority, models, operations, expires_at,
+              issued_atoms, available_atoms, enterprise_allocation_id, enterprise_source_lot_id
             )
+            SELECT ${segment.id}, wallet_id, ${`enterprise-allocation:${segment.id}`},
+              kind, priority, models, operations, expires_at,
+              ${atoms}::numeric, ${atoms}::numeric, ${input.operation_id}, id
+            FROM public.wallet_lots WHERE id = ${segment.source}
           `;
           journals.push(
             ...lotTransferJournal(
@@ -398,14 +405,14 @@ export function createEnterpriseAllocationOperations(db: SQL) {
       const [row] = await db`
         SELECT w.currency,
           coalesce(sum(l.available_atoms) FILTER (
-            WHERE l.kind = 'CASH' AND l.expires_at IS NULL
-              AND cardinality(l.models) = 0 AND cardinality(l.operations) = 0
+            WHERE (l.expires_at IS NULL OR l.expires_at > statement_timestamp())
               AND (a.id IS NULL OR a.revoked_at IS NOT NULL OR m.revoked_at IS NOT NULL
                 OR a.expires_at <= statement_timestamp())
           ), 0)::text AS assignable_atoms,
           coalesce(sum(l.available_atoms) FILTER (
             WHERE a.id IS NOT NULL AND a.revoked_at IS NULL AND m.revoked_at IS NULL
               AND (a.expires_at IS NULL OR a.expires_at > statement_timestamp())
+              AND (l.expires_at IS NULL OR l.expires_at > statement_timestamp())
               AND (${memberId ?? null}::uuid IS NULL OR a.member_id = ${memberId ?? null})
           ), 0)::text AS member_available_atoms,
           coalesce(sum(l.reserved_atoms) FILTER (
@@ -439,6 +446,7 @@ export function createEnterpriseAllocationOperations(db: SQL) {
           coalesce(sum(l.available_atoms) FILTER (
             WHERE a.revoked_at IS NULL AND m.revoked_at IS NULL
               AND (a.expires_at IS NULL OR a.expires_at > statement_timestamp())
+              AND (l.expires_at IS NULL OR l.expires_at > statement_timestamp())
           ), 0)::text AS available_atoms
         FROM public.enterprise_allocations a
         JOIN public.enterprise_members m ON m.id = a.member_id
@@ -475,13 +483,17 @@ export function createEnterpriseAllocationOperations(db: SQL) {
       offset: number;
     }) {
       const now = db`statement_timestamp()`;
+      const effectiveExpiry = db`least(a.expires_at,
+        CASE WHEN count(*) FILTER (WHERE l.expires_at IS NULL) = 0 THEN max(l.expires_at) END
+      )`;
       const items = await db`
-        SELECT a.id, a.member_id, a.amount_atoms::text, a.expires_at, a.created_at, a.reason,
+        SELECT a.id, a.member_id, a.amount_atoms::text, ${effectiveExpiry} AS expires_at, a.created_at, a.reason,
           CASE WHEN a.revoked_at IS NOT NULL OR m.revoked_at IS NOT NULL THEN 'REVOKED'
-            WHEN a.expires_at <= ${now} THEN 'EXPIRED' ELSE 'ACTIVE' END AS status,
+            WHEN ${effectiveExpiry} <= ${now} THEN 'EXPIRED' ELSE 'ACTIVE' END AS status,
           coalesce(sum(l.available_atoms) FILTER (
             WHERE a.revoked_at IS NULL AND m.revoked_at IS NULL
               AND (a.expires_at IS NULL OR a.expires_at > ${now})
+              AND (l.expires_at IS NULL OR l.expires_at > ${now})
           ), 0)::text AS available_atoms,
           coalesce(sum(l.reserved_atoms), 0)::text AS reserved_atoms,
           coalesce(sum(l.spent_atoms), 0)::text AS spent_atoms
@@ -502,7 +514,8 @@ export function createEnterpriseAllocationOperations(db: SQL) {
         FROM public.enterprise_allocations a
         JOIN public.enterprise_members m ON m.id = a.member_id
         JOIN public.wallet_lots l ON l.enterprise_allocation_id = a.id AND l.available_atoms > 0
-        WHERE a.revoked_at IS NOT NULL OR m.revoked_at IS NOT NULL OR a.expires_at <= clock_timestamp()
+        WHERE (l.expires_at IS NULL OR l.expires_at > statement_timestamp())
+          AND (a.revoked_at IS NOT NULL OR m.revoked_at IS NOT NULL OR a.expires_at <= statement_timestamp())
         ORDER BY a.wallet_id LIMIT ${limit}
       `;
       if (!candidates.length) return 0;

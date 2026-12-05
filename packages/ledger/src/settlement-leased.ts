@@ -36,11 +36,11 @@ export async function commitLeasedBatch(
   if (candidates.length === 0) return fallback;
 
   const nowMs = Date.now();
-  const nextExpMs = nowMs + leases.ttlMs;
-  const renewThresholdMs = nowMs + Math.floor(leases.ttlMs / 2);
+  const leaseTtlMs = leases.ttlMs;
+  const renewalWindowMs = Math.floor(leaseTtlMs / 2);
   const nowIso = new Date(nowMs).toISOString();
-  const nextExpIso = new Date(nextExpMs).toISOString();
-  const renewThresholdIso = new Date(renewThresholdMs).toISOString();
+  const nextExpIso = new Date(nowMs + leaseTtlMs).toISOString();
+  const renewThresholdIso = new Date(nowMs + renewalWindowMs).toISOString();
 
   const pChargeIds: string[] = [];
   const pEventIds: string[] = [];
@@ -220,7 +220,7 @@ export async function commitLeasedBatch(
     }
 
     const wlRows = await tx`
-        SELECT id, wallet_id, currency, lot_allocations, remaining_atoms::text, earliest_lot_expires_at, state
+        SELECT id, wallet_id, currency, lot_allocations, remaining_atoms::text, earliest_lot_expires_at, expires_at, state
         FROM public.wallet_leases
         WHERE id = ANY(${wLeaseIds}::uuid[])
         ORDER BY id
@@ -235,6 +235,7 @@ export async function commitLeasedBatch(
         lots: LeaseLotAllocation[];
         remaining: bigint;
         earliestMs: number | null;
+        expiresMs: number;
         state: string;
         dirty: boolean;
       }
@@ -247,13 +248,14 @@ export async function commitLeasedBatch(
         lots: (r.lot_allocations ?? []) as LeaseLotAllocation[],
         remaining: BigInt(String(r.remaining_atoms)),
         earliestMs: r.earliest_lot_expires_at ? timestampMs(r.earliest_lot_expires_at) : null,
+        expiresMs: timestampMs(r.expires_at),
         state: String(r.state),
         dirty: false,
       });
     }
 
     const slRows = await tx`
-        SELECT id, account_id, currency, cell, remaining_atoms::text, state
+        SELECT id, account_id, currency, cell, remaining_atoms::text, expires_at, state
         FROM public.supplier_leases
         WHERE id = ANY(${sLeaseIds}::uuid[])
         ORDER BY id
@@ -267,6 +269,7 @@ export async function commitLeasedBatch(
         currency: string;
         cell: number;
         remaining: bigint;
+        expiresMs: number;
         state: string;
         dirty: boolean;
       }
@@ -278,6 +281,7 @@ export async function commitLeasedBatch(
         currency: String(r.currency),
         cell: Number(r.cell),
         remaining: BigInt(String(r.remaining_atoms)),
+        expiresMs: timestampMs(r.expires_at),
         state: String(r.state),
         dirty: false,
       });
@@ -371,6 +375,9 @@ export async function commitLeasedBatch(
       }
     >();
 
+    const [clock] = await tx<{ now: Date }[]>`SELECT clock_timestamp() AS now`;
+    const databaseNow = clock!.now.getTime();
+
     for (const data of slowSerialized) {
       const { cand } = data;
       const h = holdByReq.get(cand.item.request_id);
@@ -391,10 +398,12 @@ export async function commitLeasedBatch(
         h.supplier_lease_id !== cand.meta.supplierLeaseId ||
         !wl ||
         wl.state !== "ACTIVE" ||
+        wl.expiresMs <= databaseNow ||
         wl.remaining < cand.customerAtoms ||
-        (wl.earliestMs !== null && wl.earliestMs <= nowMs) ||
+        (wl.earliestMs !== null && wl.earliestMs <= databaseNow) ||
         !sl ||
         sl.state !== "ACTIVE" ||
+        sl.expiresMs <= databaseNow ||
         sl.remaining < cand.supplierAtoms
       ) {
         fallback.push({ index: cand.index, item: cand.item });
@@ -575,7 +584,9 @@ export async function commitLeasedBatch(
               remaining_atoms = u.remaining_atoms,
               earliest_lot_expires_at = u.earliest_lot_expires_at,
               expires_at = CASE
-                WHEN l.expires_at < ${renewThresholdIso}::timestamptz THEN GREATEST(l.expires_at, ${nextExpIso}::timestamptz)
+                WHEN l.expires_at > clock_timestamp()
+                  AND l.expires_at < clock_timestamp() + ${renewalWindowMs} * interval '1 millisecond'
+                THEN GREATEST(l.expires_at, clock_timestamp() + ${leaseTtlMs} * interval '1 millisecond')
                 ELSE l.expires_at
               END,
               updated_at = now()
@@ -594,7 +605,9 @@ export async function commitLeasedBatch(
             UPDATE public.supplier_leases AS l SET
               remaining_atoms = u.remaining_atoms,
               expires_at = CASE
-                WHEN l.expires_at < ${renewThresholdIso}::timestamptz THEN GREATEST(l.expires_at, ${nextExpIso}::timestamptz)
+                WHEN l.expires_at > clock_timestamp()
+                  AND l.expires_at < clock_timestamp() + ${renewalWindowMs} * interval '1 millisecond'
+                THEN GREATEST(l.expires_at, clock_timestamp() + ${leaseTtlMs} * interval '1 millisecond')
                 ELSE l.expires_at
               END,
               updated_at = now()

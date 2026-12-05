@@ -1,4 +1,5 @@
 import type { SupplierAttemptAction, SupplierOverrun } from "./supplier-overrun.ts";
+import type { BudgetClampResult } from "./hold-clamping.ts";
 import type {
   AdaptiveRoutingSetting,
   ModifierKind,
@@ -421,6 +422,7 @@ export type AcquireHoldInput = {
   supplier_currency: string;
   supplier_atoms: string;
   expires_at: string;
+  clamp_to_budget?: (maxCustomerAtoms: bigint) => BudgetClampResult | null;
 };
 
 export type AcquireHoldResult =
@@ -432,6 +434,7 @@ export type AcquireHoldResult =
       held_atoms: string;
       credit_atoms: string;
       supplier_cell: number;
+      effective_output_bound?: number;
       existing_state?: string;
     }
   | {
@@ -469,6 +472,7 @@ export type SwitchSupplierInput = {
   failed_provider_request_id?: string;
   required_customer_atoms?: string;
   expires_at?: string;
+  clamp_to_budget?: (maxCustomerAtoms: bigint) => BudgetClampResult | null;
 };
 
 export type SwitchSupplierResult =
@@ -476,6 +480,7 @@ export type SwitchSupplierResult =
       ok: true;
       next_cell: number;
       held_atoms: string;
+      effective_output_bound?: number;
     }
   | {
       ok: false;
@@ -737,8 +742,9 @@ export type FinanceSummaryCurrencyRow = {
   customer_debt_atoms: string;
   customer_refunded_atoms: string;
   net_customer_revenue_atoms: string;
-  supplier_cost_atoms: string;
-  gross_margin_atoms: string;
+  supplier_cost_atoms: string | null;
+  gross_margin_atoms: string | null;
+  unconverted_supplier_currencies: string[];
   cash_topup_atoms: string;
   grant_issued_atoms: string;
   customer_adjustment_net_atoms: string;
@@ -753,8 +759,9 @@ export type FinanceSummaryDimensionRow = {
   customer_billed_atoms: string;
   customer_refunded_atoms: string;
   net_customer_revenue_atoms: string;
-  supplier_cost_atoms: string;
-  gross_margin_atoms: string;
+  supplier_cost_atoms: string | null;
+  gross_margin_atoms: string | null;
+  unconverted_supplier_currencies: string[];
 };
 
 export type FinanceSummaryReport = {

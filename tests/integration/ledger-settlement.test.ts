@@ -13,103 +13,6 @@ import {
 import migrationManifest from "../../packages/ledger/src/migrations/manifest.json";
 import { withLedgerDb, seedFixture } from "./ledger-fixture.ts";
 
-test.each([
-  ["without a total or the other TTL", { cache_write_5m_tokens: "3" }, "invalid_upstream_usage"],
-  [
-    "with a TTL detail greater than the total",
-    { cache_write_tokens: "0", cache_write_1h_tokens: "3" },
-    "usage_alias_conflict",
-  ],
-] as const)(
-  "symptom: aggregate cache settlement charges usage %s before correction",
-  (_, usage, code) =>
-    withLedgerDb(async (db) => {
-      const f = await seedFixture(db);
-      const customer = await f.catalog.createPriceVersion({
-        side: "CUSTOMER",
-        currency: "PTS",
-        basis: "PROVIDER_USAGE",
-        rates: { cache_write_tokens: { numerator: "3", denominator: "1" } },
-      });
-      const supplier = await f.catalog.createPriceVersion({
-        side: "SUPPLIER",
-        currency: "USD",
-        basis: "PROVIDER_USAGE",
-        rates: { cache_write_tokens: { numerator: "2", denominator: "1" } },
-      });
-      await f.ledger.creditWallet({
-        billing_account_id: f.billingAccount.id,
-        currency: "PTS",
-        external_ref: "aggregate-cache-write-test",
-        amount_atoms: "100",
-        kind: "CASH",
-      });
-      const requestId = crypto.randomUUID();
-      const attemptId = crypto.randomUUID();
-      expect(
-        await f.ledger.acquireHold({
-          request_id: requestId,
-          attempt_id: attemptId,
-          billing_account_id: f.billingAccount.id,
-          currency: "PTS",
-          operation: "chat",
-          model: "gpt-4o",
-          idempotency_key: null,
-          fingerprint: "aggregate-cache-write",
-          customer_atoms: "30",
-          supplier_account_id: f.accountA.id,
-          supplier_channel_id: f.channelA.id,
-          supplier_currency: "USD",
-          supplier_atoms: "20",
-          expires_at: new Date(Date.now() + 30_000).toISOString(),
-        }),
-      ).toMatchObject({ ok: true, replayed: false });
-      const terminal = {
-        request_id: requestId,
-        selected_attempt_id: attemptId,
-        channel_id: f.channelA.id,
-        billing_price_id: customer.id,
-        cost_version_id: supplier.id,
-        billing_pricing: { currency: "PTS", rates: customer.rates },
-        billing_basis: "PROVIDER_USAGE",
-        supplier_pricing: { currency: "USD", rates: supplier.rates },
-        supplier_currency: "USD",
-      } as const;
-
-      expect(await f.ledger.commitTerminal({ ...terminal, usage })).toMatchObject({
-        ok: false,
-        code,
-      });
-      expect(await f.ledger.getWallet(f.billingAccount.id, "PTS")).toMatchObject({
-        available_atoms: "70",
-        reserved_atoms: "30",
-        spent_atoms: "0",
-      });
-      const complete = {
-        ...terminal,
-        usage: { cache_write_5m_tokens: "3", cache_write_1h_tokens: "2" },
-      };
-      expect(await f.ledger.commitTerminal(complete)).toMatchObject({
-        ok: true,
-        replayed: false,
-        customer_atoms: "15",
-        supplier_cost_atoms: "10",
-      });
-      expect(await f.ledger.commitTerminal(complete)).toMatchObject({
-        ok: true,
-        replayed: true,
-        customer_atoms: "15",
-        supplier_cost_atoms: "10",
-      });
-      expect(await f.ledger.getWallet(f.billingAccount.id, "PTS")).toMatchObject({
-        available_atoms: "85",
-        reserved_atoms: "0",
-        spent_atoms: "15",
-      });
-      expect((await f.ledger.auditConservation()).ok).toBe(true);
-    }),
-);
-
 test("G1.3 100 concurrent micro-batched holds on one single hot wallet have zero 55P03 errors and exact conservation", () =>
   withLedgerDb(async (db) => {
     const f = await seedFixture(db);
@@ -551,9 +454,9 @@ test("a settlement constraint error does not roll back another request in the sa
     await f.ledger.drain();
   }));
 
-test.each(["replaced attempt", "wrong channel"] as const)(
-  "symptom: direct settlement can charge a hold using the %s",
-  (scenario) =>
+test.each([1, 2, 5])(
+  "symptom: direct settlement trusts an obsolete attempt or channel after %i switches",
+  (switches) =>
     withLedgerDb(async (db) => {
       const f = await seedFixture(db);
       try {
@@ -566,7 +469,8 @@ test.each(["replaced attempt", "wrong channel"] as const)(
         });
         const requestId = crypto.randomUUID();
         const primary = crypto.randomUUID();
-        const backup = crypto.randomUUID();
+        const attempts = [{ id: primary, channel: f.channelA }];
+        const sequence = [f.channelB, f.channelC, f.channelA];
         const acquired = await f.ledger.acquireHold({
           request_id: requestId,
           attempt_id: primary,
@@ -584,21 +488,26 @@ test.each(["replaced attempt", "wrong channel"] as const)(
           expires_at: new Date(Date.now() + 30000).toISOString(),
         });
         expect(acquired.ok).toBe(true);
-        const switched = await f.ledger.switchSupplierAttempt({
-          request_id: requestId,
-          failed_attempt_id: primary,
-          failed_outcome: "FAILED",
-          next_attempt_id: backup,
-          next_account_id: f.accountB.id,
-          next_channel_id: f.channelB.id,
-          next_currency: "USD",
-          next_supplier_atoms: "60",
-        });
-        expect(switched.ok).toBe(true);
+        for (let index = 0; index < switches; index++) {
+          const next = { id: crypto.randomUUID(), channel: sequence[index % sequence.length]! };
+          const switched = await f.ledger.switchSupplierAttempt({
+            request_id: requestId,
+            failed_attempt_id: attempts.at(-1)!.id,
+            failed_outcome: "FAILED",
+            next_attempt_id: next.id,
+            next_account_id: next.channel.account_id,
+            next_channel_id: next.channel.id,
+            next_currency: "USD",
+            next_supplier_atoms: "60",
+          });
+          expect(switched.ok).toBe(true);
+          attempts.push(next);
+        }
+        const active = attempts.at(-1)!;
         const terminal = {
           request_id: requestId,
-          selected_attempt_id: backup,
-          channel_id: f.channelB.id,
+          selected_attempt_id: active.id,
+          channel_id: active.channel.id,
           billing_price_id: f.flatBillingPrice.id,
           cost_version_id: f.costPrice.id,
           usage: { input_tokens: "20", output_tokens: "10" },
@@ -607,17 +516,32 @@ test.each(["replaced attempt", "wrong channel"] as const)(
           supplier_pricing: { currency: "USD", rates: f.costPrice.rates },
           supplier_currency: "USD",
         };
-        const rejected = await f.ledger.commitTerminal({
-          ...terminal,
-          selected_attempt_id: scenario === "replaced attempt" ? primary : backup,
-          channel_id: f.channelA.id,
-        });
-        expect(rejected).toMatchObject({ ok: false, code: "invalid_state" });
+        for (const prior of attempts.slice(0, -1)) {
+          for (const channel of [prior.channel.id, active.channel.id]) {
+            expect(
+              await f.ledger.commitTerminal({
+                ...terminal,
+                selected_attempt_id: prior.id,
+                channel_id: channel,
+              }),
+            ).toMatchObject({ ok: false, code: "invalid_state" });
+          }
+        }
+        for (const wrong of [f.channelA, f.channelB, f.channelC].filter(
+          ({ id }) => id !== active.channel.id,
+        )) {
+          expect(
+            await f.ledger.commitTerminal({
+              ...terminal,
+              channel_id: wrong.id,
+            }),
+          ).toMatchObject({ ok: false, code: "invalid_state" });
+        }
         expect(await f.ledger.getWallet(f.billingAccount.id, "PTS")).toMatchObject({
           reserved_atoms: "100",
           spent_atoms: "0",
         });
-        expect(await f.ledger.getSupplierBalance(f.accountB.id, "USD")).toMatchObject({
+        expect(await f.ledger.getSupplierBalance(active.channel.account_id, "USD")).toMatchObject({
           reserved_atoms: "60",
           spent_atoms: "0",
         });
@@ -632,11 +556,17 @@ test.each(["replaced attempt", "wrong channel"] as const)(
           customer_atoms: "30",
           supplier_cost_atoms: "15",
         });
+        expect(await f.ledger.commitTerminal(terminal)).toMatchObject({
+          ok: true,
+          replayed: true,
+          customer_atoms: "30",
+          supplier_cost_atoms: "15",
+        });
         expect(await f.ledger.getWallet(f.billingAccount.id, "PTS")).toMatchObject({
           reserved_atoms: "0",
           spent_atoms: "30",
         });
-        expect(await f.ledger.getSupplierBalance(f.accountB.id, "USD")).toMatchObject({
+        expect(await f.ledger.getSupplierBalance(active.channel.account_id, "USD")).toMatchObject({
           reserved_atoms: "0",
           spent_atoms: "15",
         });

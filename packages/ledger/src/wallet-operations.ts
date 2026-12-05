@@ -38,7 +38,7 @@ import {
   type KeySpendRow,
 } from "./key-spend.ts";
 import { createWalletAdministration } from "./wallet-administration.ts";
-import { collectDebtInTx } from "./wallet-debt.ts";
+import { collectDebtInTx, findWalletsWithCollectableDebt } from "./wallet-debt.ts";
 import {
   flushActiveWalletLeaseSpendTx,
   lockActiveWalletLeaseSpendTx,
@@ -98,6 +98,7 @@ type RefundChargeResult = {
 export async function refundChargeInTransaction(
   tx: SQL,
   input: Omit<RefundChargeInput, "amount_atoms"> & { amount_atoms?: string },
+  chargeAdjustment = false,
 ): Promise<RefundChargeResult | null> {
   const requestedAtoms = input.amount_atoms === undefined ? null : parseAtoms(input.amount_atoms);
   if (input.amount_atoms !== undefined && (requestedAtoms === null || requestedAtoms <= 0n)) {
@@ -120,16 +121,27 @@ export async function refundChargeInTransaction(
   const remaining = customerAtoms - alreadyRefunded;
   if (requestedAtoms === null && remaining <= 0n) return null;
 
+  const kind = chargeAdjustment ? "ADJUST" : "REFUND";
+  const requestedFingerprint =
+    input.amount_atoms === undefined ? null : fingerprint(input.amount_atoms);
   const existingOp = await tx`
-      SELECT id, fingerprint, receipt FROM public.funding_operations
-      WHERE side = 'CUSTOMER' AND entity_id = ${ch.id} AND kind = 'REFUND' AND external_ref = ${input.external_ref}
+      SELECT id, amount_atoms > 0 AND kind = 'ADJUST' AS positive_adjustment, fingerprint, receipt
+      FROM public.funding_operations
+      WHERE side = 'CUSTOMER' AND entity_id = ${ch.id} AND external_ref = ${input.external_ref}
+        AND (kind = ${kind} OR (${chargeAdjustment} AND kind = 'REFUND'
+          AND payload @> '{"unclassified_refund":true}'::jsonb))
+      ORDER BY (fingerprint = ${requestedFingerprint}) DESC NULLS LAST, (kind = ${kind}) DESC LIMIT 1
     `;
   if (existingOp.length > 0) {
     if (
-      input.amount_atoms === undefined ||
-      String(existingOp[0]!.fingerprint) !== fingerprint(input.amount_atoms)
+      existingOp[0]!.positive_adjustment ||
+      requestedFingerprint === null ||
+      String(existingOp[0]!.fingerprint) !== requestedFingerprint
     ) {
-      throw new DomainError("refund_external_ref_conflict", "Refund external_ref conflict");
+      throw new DomainError(
+        chargeAdjustment ? "adjustment_conflict" : "refund_external_ref_conflict",
+        "Charge external_ref conflict",
+      );
     }
     const rec = existingOp[0]!.receipt as {
       refunded_atoms: string;
@@ -232,6 +244,8 @@ export async function refundChargeInTransaction(
   await tx`
       UPDATE public.billing_charges
       SET debt_atoms = ${(chargeDebt - waivedDebt).toString()}::numeric,
+          outcome = CASE WHEN outcome = 'DEBT' AND debt_atoms = ${waivedDebt.toString()}::numeric
+            THEN 'SETTLED' ELSE outcome END,
           debt_refunded_atoms = ${(BigInt(String(ch.debt_refunded_atoms)) + waivedDebt).toString()}::numeric,
           refunded_atoms = ${(alreadyRefunded + atoms).toString()}::numeric,
           lot_allocations = ${allocs}::jsonb
@@ -243,8 +257,8 @@ export async function refundChargeInTransaction(
     expired_atoms: expBack.toString(),
   };
   await tx`
-      INSERT INTO public.funding_operations (id, side, entity_id, kind, external_ref, fingerprint, amount_atoms, currency, reason, receipt)
-      VALUES (${opId}, 'CUSTOMER', ${ch.id}, 'REFUND', ${input.external_ref}, ${fingerprint(input.amount_atoms ?? atoms.toString())}, ${atoms.toString()}::numeric, ${wallet.currency}, ${input.reason}, ${receipt}::jsonb)
+      INSERT INTO public.funding_operations (id, side, entity_id, kind, external_ref, fingerprint, amount_atoms, currency, reason, payload, receipt)
+      VALUES (${opId}, 'CUSTOMER', ${ch.id}, ${kind}, ${input.external_ref}, ${fingerprint(input.amount_atoms ?? atoms.toString())}, ${(chargeAdjustment ? -atoms : atoms).toString()}::numeric, ${wallet.currency}, ${input.reason}, '{}'::jsonb, ${chargeAdjustment ? { ...receipt, delta_atoms: (-atoms).toString() } : receipt}::jsonb)
     `;
   const outboxPayload = {
     operation_id: opId,
@@ -324,20 +338,30 @@ export function createWalletOperations(
         `;
         const wallet = toWalletRow(wRows[0]!);
         const existingOp = await tx`
-          SELECT fingerprint, receipt FROM public.funding_operations
+          SELECT fingerprint, reason, receipt FROM public.funding_operations
           WHERE side = 'CUSTOMER' AND entity_id = ${wallet.id} AND kind = 'CREDIT' AND external_ref = ${input.external_ref}
         `;
         if (existingOp.length > 0) {
-          if (String(existingOp[0]!.fingerprint) !== fingerprint) {
-            throw new Error("Credit external_ref conflict with different payload");
+          if (
+            String(existingOp[0]!.fingerprint) !== fingerprint ||
+            existingOp[0]!.reason !== (input.reason ?? "")
+          ) {
+            throw new DomainError(
+              "credit_external_ref_conflict",
+              "Credit external_ref conflict with different payload",
+            );
           }
-          const rec = existingOp[0]!.receipt as { lot_id: string };
+          const rec = existingOp[0]!.receipt as {
+            lot_id: string;
+            available_atoms?: string;
+            debt_collected_charges?: number;
+          };
           return {
             lot_id: rec.lot_id,
             wallet_id: wallet.id,
             replayed: true,
-            available_atoms: wallet.available_atoms.toString(),
-            debt_collected_charges: 0,
+            available_atoms: rec.available_atoms ?? wallet.available_atoms.toString(),
+            debt_collected_charges: rec.debt_collected_charges ?? 0,
           };
         }
 
@@ -391,6 +415,8 @@ export function createWalletOperations(
           lot_id: lotId,
           wallet_id: wallet.id,
           amount_atoms: atoms.toString(),
+          available_atoms: String(refreshed[0]!.available_atoms),
+          debt_collected_charges: collected,
           kind: input.kind,
         };
         const payload = {
@@ -407,8 +433,8 @@ export function createWalletOperations(
           lot_id: lotId,
           wallet_id: wallet.id,
           replayed: false,
-          available_atoms: String(refreshed[0]!.available_atoms),
-          debt_collected_charges: collected,
+          available_atoms: receipt.available_atoms,
+          debt_collected_charges: receipt.debt_collected_charges,
         };
       });
     },
@@ -421,12 +447,10 @@ export function createWalletOperations(
       const delta = parseSignedAtoms(input.delta_atoms);
       if (delta === null || delta === 0n) throw new Error("Adjustment delta must be non-zero");
       if (delta < 0n) {
-        const res = await refundCharge({
-          charge_id: input.charge_id,
-          external_ref: input.external_ref,
-          amount_atoms: (-delta).toString(),
-          reason: input.reason,
-        });
+        const res = await db.begin((tx) =>
+          refundChargeInTransaction(tx, { ...input, amount_atoms: (-delta).toString() }, true),
+        );
+        if (!res) throw new Error("Adjustment refund did not apply");
         return {
           operation_id: res.operation_id,
           replayed: res.replayed,
@@ -461,12 +485,17 @@ export function createWalletOperations(
           );
         }
         const existingOp = await tx`
-          SELECT id, fingerprint FROM public.funding_operations
-          WHERE side = 'CUSTOMER' AND entity_id = ${ch.id} AND kind = 'ADJUST' AND external_ref = ${input.external_ref}
+          SELECT id, kind, fingerprint FROM public.funding_operations
+          WHERE side = 'CUSTOMER' AND entity_id = ${ch.id} AND external_ref = ${input.external_ref}
+            AND (kind = 'ADJUST' OR (kind = 'REFUND' AND payload @> '{"unclassified_refund":true}'::jsonb))
+          ORDER BY (kind = 'ADJUST') DESC LIMIT 1
         `;
         if (existingOp.length > 0) {
-          if (String(existingOp[0]!.fingerprint) !== fingerprint) {
-            throw new Error("Adjustment external_ref conflict");
+          if (
+            existingOp[0]!.kind !== "ADJUST" ||
+            String(existingOp[0]!.fingerprint) !== fingerprint
+          ) {
+            throw new DomainError("adjustment_conflict", "Charge external_ref conflict");
           }
           return {
             operation_id: String(existingOp[0]!.id),
@@ -616,11 +645,7 @@ export function createWalletOperations(
     },
 
     async collectAllDebts(limit = 50): Promise<number> {
-      const rows = await db`
-        SELECT id FROM public.wallets
-        WHERE debt_atoms > 0 AND available_atoms > 0
-        ORDER BY id LIMIT ${limit}
-      `;
+      const rows = await findWalletsWithCollectableDebt(db, limit);
       let total = 0;
       for (const r of rows) {
         total += await db.begin((tx) => collectDebtInTx(tx, String(r.id)));

@@ -13,12 +13,9 @@ import {
   type SQL as DrizzleSQL,
 } from "drizzle-orm";
 import { billingCharges, billingHolds, createDrizzle, ledgerEntries } from "./schema.ts";
-import type {
-  FinanceSummaryCurrencyRow,
-  FinanceSummaryDimensionRow,
-  FinanceSummaryReport,
-  FundingOperationRecord,
-} from "./types.ts";
+import { reviewedSupplierCost } from "./supplier-overrun.ts";
+import { getFinanceSummary, type FinanceSummaryFilter } from "./finance-summary.ts";
+import type { FundingOperationRecord } from "./types.ts";
 
 function requestIdBoundary(time: Date): string {
   const timestamp = time.getTime();
@@ -44,15 +41,6 @@ function nextLedgerCursor(
   if (!tail?.cursor_created_at) throw new Error("Ledger cursor timestamp is missing");
   return { before_created_at: tail.cursor_created_at, before_id: tail.id };
 }
-
-type DimensionRow = {
-  key: string;
-  currency: string;
-  charge_count: number;
-  customer_billed_atoms: string;
-  customer_refunded_atoms: string;
-  supplier_cost_atoms: string;
-};
 
 export function createLedgerQueries(db: SQL) {
   const orm = createDrizzle(db);
@@ -91,14 +79,16 @@ export function createLedgerQueries(db: SQL) {
               AND request_id >= ${startId}::uuid AND request_id < ${endId}::uuid
               AND substring(request_id::text, 15, 1) = '7'
           ), charges AS MATERIALIZED (
-            SELECT charge.request_id, charge.supplier_currency, charge.supplier_cost_atoms,
+            SELECT charge.request_id, charge.supplier_currency,
+                   coalesce(${reviewedSupplierCost(tx, tx`cohort.supplier_holds`, tx`charge.selected_attempt_id::text`)},
+                     charge.supplier_cost_atoms) AS supplier_cost_atoms,
                    charge.supplier_journal_id
             FROM cohort JOIN public.billing_charges charge USING (request_id)
           ), expenses AS (
             SELECT supplier_currency AS currency, supplier_cost_atoms AS atoms
             FROM charges WHERE supplier_currency IS NOT NULL OR supplier_cost_atoms <> 0
             UNION ALL
-            SELECT entry.currency, entry.atoms
+            SELECT entry.currency, coalesce(${reviewedSupplierCost(tx, tx`cohort.supplier_holds`, tx`split_part(entry.reference, ':', 2)`)}, entry.atoms)
             FROM cohort JOIN public.ledger_entries entry USING (request_id)
             WHERE entry.side = 'SUPPLIER' AND entry.kind = 'SUPPLIER_COST'
               AND entry.account = 'upstream:expense'
@@ -306,225 +296,8 @@ export function createLedgerQueries(db: SQL) {
         : { items, total: Number(countRows[0]?.total ?? 0), limit, offset };
     },
 
-    async getFinanceSummary(input: {
-      from?: string;
-      to?: string;
-      billing_account_id?: string;
-      currency?: string;
-    }): Promise<FinanceSummaryReport> {
-      const from = input.from ?? null;
-      const to = input.to ?? null;
-      const billingAccountId = input.billing_account_id ?? null;
-      const currency = input.currency ?? null;
-
-      const supplierCost = db`
-        coalesce(sum(CASE
-          WHEN supplier_currency IS NULL OR supplier_currency = currency THEN supplier_cost_atoms
-          WHEN pricing_snapshot->'customer'->>'base_currency' = supplier_currency
-            AND (pricing_snapshot->'customer'->'fx_rate'->>'numerator') ~ '^[1-9][0-9]*$'
-            AND (pricing_snapshot->'customer'->'fx_rate'->>'denominator') ~ '^[1-9][0-9]*$'
-          THEN div(
-            supplier_cost_atoms * (pricing_snapshot->'customer'->'fx_rate'->>'numerator')::numeric
-              + (pricing_snapshot->'customer'->'fx_rate'->>'denominator')::numeric - 1,
-            (pricing_snapshot->'customer'->'fx_rate'->>'denominator')::numeric
-          )
-          WHEN supplier_fx.rate_numerator IS NOT NULL THEN div(
-            supplier_cost_atoms * supplier_fx.rate_numerator + supplier_fx.rate_denominator - 1,
-            supplier_fx.rate_denominator
-          )
-          ELSE 0
-        END), 0)
-      `;
-      const charges = db`
-        FROM public.billing_charges
-        LEFT JOIN LATERAL (
-          SELECT fx.rate_numerator, fx.rate_denominator
-          FROM (
-            SELECT coalesce(
-              (billing_charges.pricing_snapshot->'supplier'->>'rated_at')::timestamptz,
-              (billing_charges.pricing_snapshot->'customer'->>'rated_at')::timestamptz,
-              billing_charges.created_at
-            ) AS at
-          ) rated
-          JOIN public.fx_rate_versions fx
-            ON fx.base_currency = billing_charges.supplier_currency
-            AND fx.quote_currency = billing_charges.currency
-            AND fx.effective_from <= rated.at
-            AND (fx.effective_to IS NULL OR rated.at < fx.effective_to)
-          WHERE billing_charges.supplier_currency <> billing_charges.currency
-          ORDER BY fx.effective_from DESC
-          LIMIT 1
-        ) supplier_fx ON true
-        WHERE (${billingAccountId}::uuid IS NULL OR billing_account_id = ${billingAccountId}::uuid)
-          AND (${currency}::text IS NULL OR currency = ${currency}::text)
-          AND (${from}::timestamptz IS NULL OR created_at >= ${from}::timestamptz)
-          AND (${to}::timestamptz IS NULL OR created_at < ${to}::timestamptz)
-      `;
-      const dimension = (
-        key: SQL.Query<unknown>,
-        group: SQL.Query<unknown>,
-        order: SQL.Query<unknown>,
-      ) =>
-        db<DimensionRow[]>`
-          SELECT
-            ${key} AS key,
-            currency,
-            count(*)::int AS charge_count,
-            coalesce(sum(customer_atoms), 0)::text AS customer_billed_atoms,
-            coalesce(sum(refunded_atoms), 0)::text AS customer_refunded_atoms,
-            ${supplierCost}::text AS supplier_cost_atoms
-          ${charges}
-          GROUP BY ${group}, currency
-          ORDER BY ${order}
-          LIMIT 50
-        `;
-
-      const [chargeByCurr, fundingByCurr, modelRows, billingAccountRows, channelRows] =
-        await Promise.all([
-          db<
-            {
-              currency: string;
-              charge_count: number;
-              moderation_absorbed_count: number;
-              customer_billed_atoms: string;
-              customer_funded_atoms: string;
-              customer_debt_atoms: string;
-              customer_refunded_atoms: string;
-              supplier_cost_atoms: string;
-            }[]
-          >`
-            SELECT
-              currency,
-              count(*)::int AS charge_count,
-              count(*) FILTER (WHERE outcome = 'MODERATION_BLOCKED' AND customer_atoms = 0)::int AS moderation_absorbed_count,
-              coalesce(sum(customer_atoms), 0)::text AS customer_billed_atoms,
-              coalesce(sum(funded_atoms), 0)::text AS customer_funded_atoms,
-              coalesce(sum(debt_atoms), 0)::text AS customer_debt_atoms,
-              coalesce(sum(refunded_atoms), 0)::text AS customer_refunded_atoms,
-              ${supplierCost}::text AS supplier_cost_atoms
-            ${charges}
-            GROUP BY currency
-            ORDER BY currency ASC
-          `,
-          db<
-            {
-              currency: string;
-              cash_topup_atoms: string;
-              grant_issued_atoms: string;
-              customer_adjustment_net_atoms: string;
-              supplier_recharge_atoms: string;
-              supplier_adjustment_net_atoms: string;
-            }[]
-          >`
-          SELECT
-            f.currency,
-            coalesce(sum(f.amount_atoms) FILTER (
-              WHERE f.side = 'CUSTOMER' AND f.kind = 'CREDIT'
-                AND coalesce(f.payload->>'kind', f.receipt->>'kind', wl.kind, 'CASH') = 'CASH'
-            ), 0)::text AS cash_topup_atoms,
-            coalesce(sum(f.amount_atoms) FILTER (
-              WHERE f.side = 'CUSTOMER' AND f.kind = 'CREDIT'
-                AND coalesce(f.payload->>'kind', f.receipt->>'kind', wl.kind, 'CASH') = 'GRANT'
-            ), 0)::text AS grant_issued_atoms,
-            coalesce(sum(f.amount_atoms) FILTER (
-              WHERE f.side = 'CUSTOMER' AND f.kind = 'ADJUST'
-            ), 0)::text AS customer_adjustment_net_atoms,
-            coalesce(sum(f.amount_atoms) FILTER (
-              WHERE f.side = 'SUPPLIER' AND f.kind = 'SUPPLIER_RECHARGE'
-            ), 0)::text AS supplier_recharge_atoms,
-            coalesce(sum(f.amount_atoms) FILTER (
-              WHERE f.side = 'SUPPLIER' AND f.kind = 'SUPPLIER_ADJUST'
-            ), 0)::text AS supplier_adjustment_net_atoms
-          FROM public.funding_operations f
-          LEFT JOIN public.wallets w ON f.side = 'CUSTOMER' AND w.id = f.entity_id
-          LEFT JOIN public.billing_charges bc ON f.side = 'CUSTOMER' AND bc.id = f.entity_id
-          LEFT JOIN public.wallet_lots wl
-            ON f.side = 'CUSTOMER' AND f.kind = 'CREDIT'
-            AND wl.id = CASE
-              WHEN (f.receipt->>'lot_id') ~ '^[0-9a-fA-F-]{36}$'
-              THEN (f.receipt->>'lot_id')::uuid
-              ELSE NULL
-            END
-          WHERE (${billingAccountId}::uuid IS NULL OR (f.side = 'CUSTOMER' AND coalesce(w.billing_account_id, bc.billing_account_id) = ${billingAccountId}::uuid))
-            AND (${currency}::text IS NULL OR f.currency = ${currency}::text)
-            AND (${from}::timestamptz IS NULL OR f.created_at >= ${from}::timestamptz)
-            AND (${to}::timestamptz IS NULL OR f.created_at < ${to}::timestamptz)
-          GROUP BY f.currency
-          ORDER BY f.currency ASC
-        `,
-          dimension(db`model`, db`model`, db`sum(customer_atoms) DESC, model ASC`),
-          dimension(
-            db`billing_account_id::text`,
-            db`billing_account_id`,
-            db`sum(customer_atoms) DESC, billing_account_id ASC`,
-          ),
-          dimension(
-            db`coalesce(channel_id::text, 'unknown')`,
-            db`channel_id`,
-            db`${supplierCost} DESC, key ASC`,
-          ),
-        ]);
-
-      const currencies = new Set<string>([
-        ...chargeByCurr.map((r) => r.currency),
-        ...fundingByCurr.map((r) => r.currency),
-      ]);
-      const chargeMap = new Map(chargeByCurr.map((r) => [r.currency, r]));
-      const fundingMap = new Map(fundingByCurr.map((r) => [r.currency, r]));
-
-      const by_currency: FinanceSummaryCurrencyRow[] = [...currencies].sort().map((curr) => {
-        const ch = chargeMap.get(curr);
-        const fn = fundingMap.get(curr);
-        const billed = BigInt(ch?.customer_billed_atoms ?? "0");
-        const refunded = BigInt(ch?.customer_refunded_atoms ?? "0");
-        const supCost = BigInt(ch?.supplier_cost_atoms ?? "0");
-        const netRev = billed - refunded;
-        return {
-          currency: curr,
-          charge_count: Number(ch?.charge_count ?? 0),
-          moderation_absorbed_count: Number(ch?.moderation_absorbed_count ?? 0),
-          customer_billed_atoms: billed.toString(),
-          customer_funded_atoms: ch?.customer_funded_atoms ?? "0",
-          customer_debt_atoms: ch?.customer_debt_atoms ?? "0",
-          customer_refunded_atoms: refunded.toString(),
-          net_customer_revenue_atoms: netRev.toString(),
-          supplier_cost_atoms: supCost.toString(),
-          gross_margin_atoms: (netRev - supCost).toString(),
-          cash_topup_atoms: fn?.cash_topup_atoms ?? "0",
-          grant_issued_atoms: fn?.grant_issued_atoms ?? "0",
-          customer_adjustment_net_atoms: fn?.customer_adjustment_net_atoms ?? "0",
-          supplier_recharge_atoms: fn?.supplier_recharge_atoms ?? "0",
-          supplier_adjustment_net_atoms: fn?.supplier_adjustment_net_atoms ?? "0",
-        };
-      });
-
-      const toDimRow = (r: DimensionRow): FinanceSummaryDimensionRow => {
-        const billed = BigInt(r.customer_billed_atoms);
-        const refunded = BigInt(r.customer_refunded_atoms);
-        const sup = BigInt(r.supplier_cost_atoms);
-        const netRev = billed - refunded;
-        return {
-          key: r.key,
-          currency: r.currency,
-          charge_count: Number(r.charge_count),
-          customer_billed_atoms: billed.toString(),
-          customer_refunded_atoms: refunded.toString(),
-          net_customer_revenue_atoms: netRev.toString(),
-          supplier_cost_atoms: sup.toString(),
-          gross_margin_atoms: (netRev - sup).toString(),
-        };
-      };
-
-      return {
-        from,
-        to,
-        billing_account_id: billingAccountId,
-        currency,
-        by_currency,
-        by_model: modelRows.map(toDimRow),
-        by_billing_account: billingAccountRows.map(toDimRow),
-        by_channel: channelRows.map(toDimRow),
-      };
+    getFinanceSummary(input: FinanceSummaryFilter) {
+      return getFinanceSummary(db, input);
     },
 
     async listLedgerEntries(input: {

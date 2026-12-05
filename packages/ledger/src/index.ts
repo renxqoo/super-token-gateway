@@ -1,4 +1,5 @@
 export * from "./types.ts";
+export type { BudgetClampResult } from "./hold-clamping.ts";
 export { supportsProviderTaskQuery } from "./provider-types.ts";
 export * from "./schema.ts";
 export * from "./database.ts";

@@ -169,8 +169,12 @@ export function createSettlementQueue(
   );
   return {
     commitTerminal(input: CommitTerminalInput): Promise<CommitTerminalResult> {
-      const hold = leases.holdById(input.request_id);
-      if (hold) return queues[walletLane(hold.billingAccountId)]!.enqueue(input);
+      const accountId = leases.holdAccountById(input.request_id);
+      if (accountId) {
+        return leases.trackHoldDetachment(input.request_id, () =>
+          queues[walletLane(accountId)]!.enqueue(input),
+        );
+      }
       if (input.billing_account_id)
         return directQueues[walletLane(input.billing_account_id)]!.enqueue(input);
       return directFallback.enqueue(input);

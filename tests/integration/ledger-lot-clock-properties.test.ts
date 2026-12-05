@@ -83,10 +83,22 @@ async function settle(f: Fixture, ledger: Ledger, hold: Hold, inputTokens: strin
 
 type Scenario = {
   name: string;
+  lotKind?: "CASH" | "GRANT";
   valid: Lot;
   expired: Lot;
   prepare?: (f: Fixture, ledger: Ledger, account: Account) => Promise<Hold>;
   act: (f: Fixture, ledger: Ledger, account: Account, hold: Hold | undefined) => Promise<unknown>;
+};
+
+const debtCollection: Pick<Scenario, "prepare" | "act"> = {
+  prepare: async (f, ledger, account) => {
+    const charged = await reserve(f, ledger, account, "40");
+    const released = await reserve(f, ledger, account, "60");
+    await settle(f, ledger, charged, "70");
+    expect(await ledger.releaseHold(released.requestId)).toBe(true);
+    return charged;
+  },
+  act: (_f, ledger) => ledger.collectAllDebts(),
 };
 
 const scenarios: Scenario[] = [
@@ -144,17 +156,17 @@ const scenarios: Scenario[] = [
       }),
   },
   {
-    name: "debt collection",
+    name: "cash debt collection",
+    lotKind: "CASH",
     valid: { available: "30", spent: "70", expired: "0" },
     expired: { available: "0", spent: "40", expired: "60" },
-    prepare: async (f, ledger, account) => {
-      const charged = await reserve(f, ledger, account, "40");
-      const released = await reserve(f, ledger, account, "60");
-      await settle(f, ledger, charged, "70");
-      expect(await ledger.releaseHold(released.requestId)).toBe(true);
-      return charged;
-    },
-    act: (_f, ledger) => ledger.collectAllDebts(),
+    ...debtCollection,
+  },
+  {
+    name: "grant expiry without debt collection",
+    valid: { available: "60", spent: "40", expired: "0" },
+    expired: { available: "0", spent: "40", expired: "60" },
+    ...debtCollection,
   },
   {
     name: "expiry sweep",
@@ -181,7 +193,12 @@ async function placeExpiry(db: SQL, ref: string, state: "valid" | "expired") {
   `;
 }
 
-async function seedLot(f: Fixture, ref: string, atoms = "100"): Promise<Account> {
+async function seedLot(
+  f: Fixture,
+  ref: string,
+  atoms = "100",
+  kind: "CASH" | "GRANT" = "GRANT",
+): Promise<Account> {
   const account = await f.catalog.upsertBillingAccount({
     name: ref,
     currency: "PTS",
@@ -194,7 +211,7 @@ async function seedLot(f: Fixture, ref: string, atoms = "100"): Promise<Account>
     currency: "PTS",
     external_ref: ref,
     amount_atoms: atoms,
-    kind: "GRANT",
+    kind,
     expires_at: null,
   });
   return account;
@@ -210,7 +227,7 @@ test.each(scenarios)(
       for (const state of ["valid", "expired"] as const) {
         for (const skewMs of [-HOUR, 0, HOUR]) {
           const ref = `${state}-${skewMs}`;
-          const account = await seedLot(f, ref);
+          const account = await seedLot(f, ref, "100", scenario.lotKind);
           const hold = await scenario.prepare?.(f, f.ledger, account);
           await placeExpiry(db, ref, state);
           await withNodeClock(skewMs, () => scenario.act(f, f.ledger, account, hold));

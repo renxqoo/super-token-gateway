@@ -69,8 +69,10 @@ test(
         const holds: Hold[] = [];
         const charges: Charge[] = [];
         const trace: string[] = [];
-        const spent = () =>
-          charges.filter((c) => c.counted && c.heldAt >= start).reduce((sum, c) => sum + c.net, 0);
+        const spent = (countedOnly = true) =>
+          charges
+            .filter((c) => (!countedOnly || c.counted) && c.heldAt >= start)
+            .reduce((sum, c) => sum + c.net, 0);
         const reserved = () => holds.reduce((sum, hold) => sum + hold.key, 0);
         const roll = () => {
           if (opened[window] > Math.max(start, changedAt)) start = opened[window];
@@ -298,7 +300,7 @@ test(
           }
 
           const actual = await getApiKeySpend(db, key.id);
-          const expectedSpent = spent();
+          const expectedSpent = spent(limit !== null);
           if (
             actual?.spent_atoms !== String(expectedSpent) ||
             actual?.reserved_atoms !== String(reserved())

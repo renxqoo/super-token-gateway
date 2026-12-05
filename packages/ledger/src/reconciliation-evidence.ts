@@ -10,6 +10,7 @@ import type {
 } from "./types.ts";
 import { notifyHoldRelease, releaseHoldInTx } from "./hold-transitions.ts";
 import { applyDirectSettlements } from "./settlement-direct.ts";
+import { findSupplierAttempt } from "./supplier-overrun.ts";
 import { priceSettlement } from "./settlement-pricing.ts";
 import { resolveSupplierAttemptInTx, scalePricingRates } from "./reconciliation.ts";
 import type { LeaseManager } from "./lease-manager.ts";
@@ -24,6 +25,7 @@ type ReceiptRow = {
   provider_request_id: string;
   evidence_ref: string;
   actor: string;
+  identity_conflict: boolean;
   verdict: ReconciliationReceipt["verdict"];
   supplier_cost_atoms: string | null;
   customer_usage: Usage | null;
@@ -45,8 +47,8 @@ function identifiesAttempt(
   receipt: ReconciliationReceipt | ReceiptRow,
 ) {
   return (
-    attempt?.account_id === receipt.account_id &&
-    attempt.channel_id === receipt.channel_id &&
+    attempt?.account_id.toLowerCase() === receipt.account_id &&
+    attempt.channel_id.toLowerCase() === receipt.channel_id &&
     attempt.currency === receipt.currency &&
     (!attempt.provider_request_id || attempt.provider_request_id === receipt.provider_request_id)
   );
@@ -69,25 +71,14 @@ async function settleAuthorizedCustomer(
   ) {
     return "customer_authorization_unavailable";
   }
-  let previouslySettledSupplierJournal: string | null | undefined;
-  if (attempt.state === "SETTLED") {
-    if (
-      attempt.resolution?.action !== "SETTLE" ||
+  if (
+    attempt.state === "SETTLED" &&
+    (attempt.resolution?.action !== "SETTLE" ||
       attempt.resolution.evidence_ref !== evidence.evidence_ref ||
-      attempt.resolution.supplier_cost_atoms !== evidence.supplier_cost_atoms
-    )
-      return "supplier_settlement_mismatch";
-    previouslySettledSupplierJournal = null;
-    if (BigInt(evidence.supplier_cost_atoms!) > 0n) {
-      const [entry] =
-        await tx`SELECT journal_id FROM public.ledger_entries WHERE request_id=${hold.request_id}
-        AND side='SUPPLIER' AND ordinal=0 AND reference=${"supplier_attempt_resolution:" + attempt.attempt_id}`;
-      if (!entry) return "supplier_journal_unavailable";
-      previouslySettledSupplierJournal = String(entry.journal_id);
-    }
-  } else if (attempt.state !== "HELD" && attempt.state !== "UNKNOWN") {
-    return "customer_authorization_unavailable";
-  }
+      attempt.resolution.supplier_cost_atoms !== evidence.supplier_cost_atoms)
+  )
+    return "supplier_settlement_mismatch";
+  if (attempt.state === "RELEASED") return "customer_authorization_unavailable";
   const prices = await tx<
     { id: string; side: string; currency: string; basis: PriceBasis; rates: Pricing["rates"] }[]
   >`
@@ -152,36 +143,21 @@ async function settleAuthorizedCustomer(
   } catch {
     return "invalid_customer_usage";
   }
-  if (
-    hold.supplier_holds.some(
-      (entry) => entry.attempt_id !== attempt.attempt_id && entry.state === "HELD",
-    )
-  ) {
-    return "ambiguous_held_sibling";
-  }
   const results: CommitTerminalResult[] = [];
-  await applyDirectSettlements(
-    tx,
-    [
-      {
-        index: 0,
-        item,
-        ...(previouslySettledSupplierJournal === undefined
-          ? {}
-          : { previouslySettledSupplierJournal }),
-      },
-    ],
-    results,
-    true,
-  );
+  await applyDirectSettlements(tx, [{ index: 0, item, source: "receipt" }], results, true);
   if (!results[0]?.ok) return "settlement_rejected";
   return "settled";
 }
 
 async function applyReceipt(tx: SQL, hold: UnknownHold, evidence: ReceiptRow): Promise<string> {
-  const attempt = hold.supplier_holds.find((entry) => entry.attempt_id === evidence.attempt_id);
+  const attempt = findSupplierAttempt(hold.supplier_holds, evidence.attempt_id);
   if (!attempt || !identifiesAttempt(attempt, evidence)) return "identity_conflict";
-  if (evidence.verdict === "FINAL" && evidence.customer_usage && hold.state === "UNKNOWN") {
+  if (
+    evidence.verdict === "FINAL" &&
+    evidence.customer_usage &&
+    hold.state === "UNKNOWN" &&
+    hold.supplier_holds.at(-1) === attempt
+  ) {
     return settleAuthorizedCustomer(tx, hold, attempt, evidence);
   }
   const common = {
@@ -196,7 +172,6 @@ async function applyReceipt(tx: SQL, hold: UnknownHold, evidence: ReceiptRow): P
     evidence.verdict === "FINAL"
       ? { ...common, action: "SETTLE", supplier_cost_atoms: evidence.supplier_cost_atoms! }
       : { ...common, action: "RELEASE" },
-    true,
   );
   if (!outcome.ok) return outcome.code;
   if (
@@ -225,6 +200,20 @@ function sameSupplierReceipt(row: ReceiptRow, input: ReconciliationReceipt) {
     row.verdict === input.verdict &&
     row.supplier_cost_atoms === (input.verdict === "FINAL" ? input.supplier_cost_atoms : null)
   );
+}
+
+async function insertReceipt(tx: SQL, input: ReconciliationReceipt, identityConflict: boolean) {
+  const customerUsage = input.verdict === "FINAL" ? input.customer_usage : undefined;
+  const [created] = await tx`INSERT INTO public.billing_reconciliation_receipts
+    (attempt_id, request_id, account_id, channel_id, currency, provider_request_id, evidence_ref, match_reason,
+      actor, verdict, supplier_cost_atoms, customer_usage, customer_actor, identity_conflict, state, result)
+    VALUES (${input.attempt_id}, ${input.request_id}, ${input.account_id}, ${input.channel_id}, ${input.currency},
+      ${input.provider_request_id}, ${input.evidence_ref}, ${input.match_reason ?? null}, ${input.actor}, ${input.verdict},
+      ${input.verdict === "FINAL" ? input.supplier_cost_atoms : null}::numeric, ${customerUsage ?? null}::jsonb,
+      ${customerUsage === undefined ? null : input.actor}, ${identityConflict},
+      ${identityConflict ? "REVIEW" : "PENDING"}, ${identityConflict ? "conflicting_receipt_identity" : null})
+    ON CONFLICT DO NOTHING RETURNING attempt_id`;
+  return created !== undefined;
 }
 
 export function createEvidenceReconciliation(
@@ -375,53 +364,55 @@ export function createEvidenceReconciliation(
       });
     },
 
-    async submitReconciliationReceipt(input: ReconciliationReceipt) {
-      return db.begin(async (tx) => {
-        const [hold] = await tx`SELECT supplier_holds, state FROM public.billing_holds
+    async submitReconciliationReceipt(receipt: ReconciliationReceipt) {
+      const input = {
+        ...receipt,
+        request_id: receipt.request_id.toLowerCase(),
+        attempt_id: receipt.attempt_id.toLowerCase(),
+        account_id: receipt.account_id.toLowerCase(),
+        channel_id: receipt.channel_id.toLowerCase(),
+      };
+      return withPgConcurrencyRetry(() =>
+        db.begin(async (tx) => {
+          const [hold] = await tx`SELECT supplier_holds, state FROM public.billing_holds
           WHERE request_id=${input.request_id} FOR NO KEY UPDATE`;
-        const attempt = (hold?.supplier_holds as SupplierHoldEntry[] | undefined)?.find(
-          (entry) => entry.attempt_id === input.attempt_id,
-        );
-        if (!attempt || !identifiesAttempt(attempt, input))
-          return { status: "identity_conflict" as const };
-        if (!attempt.provider_request_id && !input.match_reason)
-          return { status: "match_evidence_required" as const };
-        const [created] = await tx`INSERT INTO public.billing_reconciliation_receipts
-          (attempt_id, request_id, account_id, channel_id, currency, provider_request_id, evidence_ref, match_reason,
-            actor, verdict, supplier_cost_atoms, customer_usage, customer_actor)
-          VALUES (${input.attempt_id}, ${input.request_id}, ${input.account_id}, ${input.channel_id}, ${input.currency},
-            ${input.provider_request_id}, ${input.evidence_ref}, ${input.match_reason ?? null}, ${input.actor}, ${input.verdict},
-            ${input.verdict === "FINAL" ? input.supplier_cost_atoms : null}::numeric,
-            ${input.verdict === "FINAL" ? (input.customer_usage ?? null) : null}::jsonb,
-            ${input.verdict === "FINAL" && input.customer_usage !== undefined ? input.actor : null})
-          ON CONFLICT DO NOTHING RETURNING attempt_id`;
-        if (created) return { status: "accepted" as const };
-        const existing = await tx<
-          ReceiptRow[]
-        >`SELECT *, supplier_cost_atoms::text FROM public.billing_reconciliation_receipts
-          WHERE attempt_id=${input.attempt_id} OR (account_id=${input.account_id}
+          const attempt = findSupplierAttempt(hold?.supplier_holds, input.attempt_id);
+          if (!attempt || !identifiesAttempt(attempt, input))
+            return { status: "identity_conflict" as const };
+          if (!attempt.provider_request_id && !input.match_reason)
+            return { status: "match_evidence_required" as const };
+          if (await insertReceipt(tx, input, false)) return { status: "accepted" as const };
+          const existing = await tx<
+            ReceiptRow[]
+          >`SELECT *, supplier_cost_atoms::text FROM public.billing_reconciliation_receipts
+          WHERE attempt_id=${input.attempt_id} OR (NOT identity_conflict AND account_id=${input.account_id}
             AND (provider_request_id=${input.provider_request_id} OR evidence_ref=${input.evidence_ref}))`;
-        if (existing.length === 1 && sameSupplierReceipt(existing[0]!, input)) {
-          const original = existing[0]!;
-          const usage = input.verdict === "FINAL" ? input.customer_usage : undefined;
-          if (usage === undefined || canonical(original.customer_usage) === canonical(usage))
-            return { status: "replayed" as const, state: original.state };
-          if (
-            original.customer_usage === null &&
-            original.state !== "REVIEW" &&
-            hold?.state === "UNKNOWN"
-          ) {
-            await tx`UPDATE public.billing_reconciliation_receipts SET customer_usage=${usage}::jsonb,
+          if (existing.some((row) => row.identity_conflict))
+            return { status: "receipt_conflict" as const };
+          if (existing.length === 1 && sameSupplierReceipt(existing[0]!, input)) {
+            const original = existing[0]!;
+            const usage = input.verdict === "FINAL" ? input.customer_usage : undefined;
+            if (usage === undefined || canonical(original.customer_usage) === canonical(usage))
+              return { status: "replayed" as const, state: original.state };
+            if (
+              original.customer_usage === null &&
+              (original.state === "PENDING" || original.state === "APPLIED") &&
+              hold?.state === "UNKNOWN"
+            ) {
+              await tx`UPDATE public.billing_reconciliation_receipts SET customer_usage=${usage}::jsonb,
               customer_actor=${input.actor}, state='PENDING', result=NULL, reviewed_at=NULL WHERE attempt_id=${input.attempt_id}`;
-            return { status: "accepted" as const };
+              return { status: "accepted" as const };
+            }
           }
-        }
-        if (existing.length)
-          await tx`UPDATE public.billing_reconciliation_receipts SET state='REVIEW',
+          if (existing.length)
+            await tx`UPDATE public.billing_reconciliation_receipts SET state='REVIEW',
           result='conflicting_receipt', reviewed_at=now()
           WHERE attempt_id=ANY(${existing.map((row) => row.attempt_id)}::uuid[]) AND state='PENDING'`;
-        return { status: "receipt_conflict" as const };
-      });
+          if (!existing.some((row) => row.attempt_id === input.attempt_id))
+            await insertReceipt(tx, input, true);
+          return { status: "receipt_conflict" as const };
+        }),
+      );
     },
 
     async processReconciliation(limit: number) {
@@ -456,6 +447,7 @@ export function createEvidenceReconciliation(
             customer_actor=CASE WHEN ${input.customer_usage === null} THEN NULL WHEN ${input.customer_usage !== undefined} THEN ${input.actor} ELSE customer_actor END,
             reviewed_at=now(), result=NULL
           WHERE attempt_id=${input.attempt_id} AND state='REVIEW'
+            AND (NOT identity_conflict OR ${input.action}='DISMISS')
             AND (${input.customer_usage === undefined || input.customer_usage === null} OR verdict='FINAL')
           RETURNING attempt_id, state`;
         return result ?? null;

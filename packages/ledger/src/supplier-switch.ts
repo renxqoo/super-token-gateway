@@ -20,9 +20,6 @@ import {
   expireLotsInMemory,
   walletAdmissionError,
   loadDeferredWalletLeaseSpend,
-  type LotRow,
-  lotEligible,
-  canReserveWalletCredit,
   flushDirtyLots,
   flushDirtyWallets,
   insertJournalLines,
@@ -38,6 +35,7 @@ import {
 } from "./funds.ts";
 import type { SQL } from "bun";
 import { readEnterpriseFunding } from "./enterprise-allocations.ts";
+import { allocateOrClampSwitchCustomerHold } from "./hold-clamping.ts";
 
 export function activeSupplierAttemptIndex(
   holds: readonly SupplierHoldEntry[],
@@ -101,6 +99,15 @@ class RetryWithAllCells extends Error {
   }
 }
 
+class ReclaimWalletLease extends Error {
+  constructor(
+    readonly walletId: string,
+    readonly attachedLeaseId: string | null,
+  ) {
+    super("reclaim_wallet_lease");
+  }
+}
+
 export function createSupplierSwitch({
   db,
   leases,
@@ -113,7 +120,10 @@ export function createSupplierSwitch({
     nextSup: bigint,
     reqCust: bigint | null,
   ): Promise<SwitchSupplierResult> => {
-    const executeSwitch = async (lockAllNextCells: boolean): Promise<SwitchSupplierResult> => {
+    const executeSwitch = async (
+      lockAllNextCells: boolean,
+      reclaimedWalletLease: boolean,
+    ): Promise<SwitchSupplierResult> => {
       let reboundAttempt = false;
       let detached: {
         wlId: string | null;
@@ -149,6 +159,8 @@ export function createSupplierSwitch({
           const topUpAtoms = reqCust !== null && reqCust > heldAtoms ? reqCust - heldAtoms : 0n;
           const nextHeldAtoms = switchingModel ? (reqCust ?? heldAtoms) : heldAtoms + topUpAtoms;
           const reallocateCustomer = switchingModel || topUpAtoms > 0n;
+          let effectiveSup = nextSup;
+          let effectiveOutputBound: number | undefined;
           if (
             switchingModel &&
             (input.failed_outcome === "UNKNOWN" ||
@@ -244,23 +256,6 @@ export function createSupplierSwitch({
             const journals: JournalLine[] = [];
 
             const operation = String(hold.operation);
-            const keyReservationDelta = switchingModel
-              ? nextHeldAtoms - keyReservedAtoms
-              : topUpAtoms;
-            if (
-              lockedKeySpend &&
-              lockedKeySpend.spend_limit_atoms !== null &&
-              lockedKeySpend.current.spent_atoms +
-                lockedKeySpend.reserved_atoms +
-                keyReservationDelta >
-                lockedKeySpend.spend_limit_atoms
-            ) {
-              throw new SupplierSwitchRejected({
-                ok: false,
-                code: "key_spend_limit_exceeded",
-                message: "API key spend limit exceeded on fallback route top-up",
-              });
-            }
             const memberId = hold.enterprise_member_id ? String(hold.enterprise_member_id) : null;
             const allLots = await lockLots(
               tx,
@@ -285,7 +280,6 @@ export function createSupplierSwitch({
               lotAllocs = [];
               creditAtoms = 0n;
             }
-            const delta = switchingModel ? nextHeldAtoms : topUpAtoms;
             const fundingLots = await readEnterpriseFunding(tx, allLots);
             const scopedLots = fundingLots(allLots, memberId);
             const lots = memberId ? scopedLots : sortLots(scopedLots, wallet.policy);
@@ -296,32 +290,34 @@ export function createSupplierSwitch({
                 : 0n;
             const admissionError = walletAdmissionError(wallet, deferredSpend);
             if (admissionError) throw new SupplierSwitchRejected({ ok: false, ...admissionError });
-            let rem = delta;
-            const addPlan: { lot: LotRow; take: bigint }[] = [];
-            for (const lot of lots) {
-              if (rem === 0n) break;
-              if (!lotEligible(lot, model, operation)) continue;
-              const take = rem < lot.available_atoms ? rem : lot.available_atoms;
-              rem -= take;
-              addPlan.push({ lot, take });
+            const attachedLeaseId = hold.wallet_lease_id ? String(hold.wallet_lease_id) : null;
+            const canReclaimLocalLease =
+              !reclaimedWalletLease &&
+              leases.hasIdleWalletLeaseByWalletId(wallet.id, attachedLeaseId);
+            const switched = allocateOrClampSwitchCustomerHold({
+              wallet,
+              lots,
+              model,
+              operation,
+              enterprise: Boolean(memberId),
+              keySpendRow: lockedKeySpend,
+              switchingModel,
+              heldAtoms,
+              creditAtoms,
+              keyReservedAtoms,
+              nextHeldAtoms,
+              nextSupplierAtoms: nextSup,
+              clamp: canReclaimLocalLease ? undefined : input.clamp_to_budget,
+            });
+            if (!switched.ok) {
+              if (canReclaimLocalLease) {
+                throw new ReclaimWalletLease(wallet.id, attachedLeaseId);
+              }
+              throw new SupplierSwitchRejected(switched);
             }
-            const addCredit = rem;
-            const addFunded = delta - addCredit;
-            if (memberId && addCredit > 0n) {
-              throw new SupplierSwitchRejected({
-                ok: false,
-                code: "member_allocation_insufficient",
-                message: "Insufficient allocation for fallback route top-up",
-              });
-            }
-            if (!canReserveWalletCredit(wallet, addCredit, creditAtoms)) {
-              throw new SupplierSwitchRejected({
-                ok: false,
-                code: "insufficient_balance",
-                message: "Insufficient balance for fallback route top-up",
-              });
-            }
-            for (const step of addPlan) {
+            effectiveSup = switched.nextSupplierAtoms;
+            effectiveOutputBound = switched.effectiveOutputBound;
+            for (const step of switched.addPlan) {
               step.lot.available_atoms -= step.take;
               step.lot.reserved_atoms += step.take;
               step.lot.dirty = true;
@@ -332,19 +328,20 @@ export function createSupplierSwitch({
                 lotAllocs.push({ lot_id: step.lot.id, amount_atoms: step.take.toString() });
               }
             }
-            wallet.available_atoms -= addFunded;
-            wallet.reserved_atoms += addFunded;
-            wallet.credit_reserved_atoms += addCredit;
+            wallet.available_atoms -= switched.addFunded;
+            wallet.reserved_atoms += switched.addFunded;
+            wallet.credit_reserved_atoms += switched.addCredit;
             wallet.dirty = true;
-            heldAtoms = nextHeldAtoms;
-            creditAtoms += addCredit;
+            heldAtoms = switched.nextHeldAtoms;
+            creditAtoms += switched.addCredit;
             if (
               lockedKeySpend &&
-              (lockedKeySpend.spend_limit_atoms !== null || keyReservedAtoms > 0n)
+              (lockedKeySpend.spend_limit_atoms !== null || keyReservedAtoms > 0n) &&
+              switched.keyReservationDelta !== 0n
             ) {
-              lockedKeySpend.reserved_atoms += keyReservationDelta;
+              lockedKeySpend.reserved_atoms += switched.keyReservationDelta;
               lockedKeySpend.dirty = true;
-              keyReservedAtoms += keyReservationDelta;
+              keyReservedAtoms += switched.keyReservationDelta;
               await flushDirtyKeySpends(tx, [lockedKeySpend]);
             }
             await flushDirtyLots(tx, switchingModel ? allLots : lots);
@@ -421,7 +418,7 @@ export function createSupplierSwitch({
             const start = preferredCell(input.next_attempt_id);
             for (let offset = 0; offset < nextAcctCells.length; offset++) {
               const c = nextAcctCells[(start + offset) % nextAcctCells.length]!;
-              if (c.balance_atoms - c.reserved_atoms >= nextSup) return c;
+              if (c.balance_atoms - c.reserved_atoms >= effectiveSup) return c;
             }
             return undefined;
           };
@@ -462,11 +459,11 @@ export function createSupplierSwitch({
               message: "Fallback supplier account lacks balance",
             });
           }
-          chosen.reserved_atoms += nextSup;
+          chosen.reserved_atoms += effectiveSup;
           chosen.revision += 1n;
           chosen.dirty = true;
 
-          supplierHolds.push(nextSupplierHold(input, nextSup, chosen.cell));
+          supplierHolds.push(nextSupplierHold(input, effectiveSup, chosen.cell));
 
           await flushDirtyCells(tx, cells);
           const modelUpdate = switchingModel ? tx`model = ${model},` : tx``;
@@ -485,7 +482,14 @@ export function createSupplierSwitch({
               WHERE request_id = ${input.request_id}
             `;
 
-          return { ok: true, next_cell: chosen.cell, held_atoms: heldAtoms.toString() };
+          return {
+            ok: true,
+            next_cell: chosen.cell,
+            held_atoms: heldAtoms.toString(),
+            ...(effectiveOutputBound !== undefined
+              ? { effective_output_bound: effectiveOutputBound }
+              : {}),
+          };
         })
         .catch((error: unknown) => {
           if (error instanceof SupplierSwitchRejected) return error.result;
@@ -514,14 +518,30 @@ export function createSupplierSwitch({
       return result;
     };
 
-    return withPgConcurrencyRetry(
-      () =>
-        executeSwitch(false).catch((error: unknown) => {
-          if (error instanceof RetryWithAllCells) return executeSwitch(true);
+    let reclaimedWalletLease = false;
+    return withPgConcurrencyRetry(async () => {
+      for (;;) {
+        try {
+          return await executeSwitch(false, reclaimedWalletLease).catch((error: unknown) => {
+            if (error instanceof RetryWithAllCells)
+              return executeSwitch(true, reclaimedWalletLease);
+            throw error;
+          });
+        } catch (error) {
+          if (error instanceof ReclaimWalletLease && !reclaimedWalletLease) {
+            reclaimedWalletLease = true;
+            const pending = leases.reclaimIdleWalletLeaseByWalletId(
+              error.walletId,
+              true,
+              error.attachedLeaseId,
+            );
+            if (pending) await pending;
+            continue;
+          }
           throw error;
-        }),
-      2,
-    );
+        }
+      }
+    }, 2);
   };
 
   return { executeSingleSwitch };

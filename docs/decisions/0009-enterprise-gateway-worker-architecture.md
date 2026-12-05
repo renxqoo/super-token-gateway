@@ -148,7 +148,7 @@ Redis 连接组件负责主节点发现、连接切换及健康探测。配额�
 5. **双式平衡与不可变铁律**：`ledger_entries` 禁止 `UPDATE` 与 `DELETE`；同一 `journal_id` 至少 2 条分录且 `SUM(atoms) = 0`。
 6. **唯一计费幂等铁律**：`billing_charges.request_id` 全局唯一；充值/退款/调账按 `(scope, external_ref)` 唯一且校验载荷 SHA-256 指纹冲突（`409`）。
 7. **隐私红线**：任何表、日志、Outbox 事件均不存储 LLM 输入/输出正文或工具参数。
-8. **Key 支出窗口**：窗口按 PostgreSQL 时间滚动。Key 有限额时，创建预扣和切换供应商补足的金额都会占用限额，并记入 `billing_holds.key_reserved_atoms`。该值大于零的预扣，费用全额计入已用金额；即使之后取消限额，费用仍照常计入，继续补足的金额也照常占用。该值为零的预扣，费用不计入。费用按预扣创建时间归入窗口，精确到毫秒。退款和调账只修改计入过原费用的窗口，没有限额期间也照常修改。取消限额后重新设置时保留已用金额，不补计未占用过限额的费用。
+8. **Key 支出窗口**：窗口按 PostgreSQL 时间滚动。Key 有限额时，创建预扣和切换供应商补足的金额都会占用限额，并记入 `billing_holds.key_reserved_atoms`。该值大于零的预扣，费用全额计入已用金额；即使之后取消限额，费用仍照常计入，继续补足的金额也照常占用。该值为零的预扣，费用不计入授权预算。不限额 Key 的消费查询按当前窗口内的账单净额显示实际支出。费用按预扣创建时间归入窗口，精确到毫秒。退款和调账只修改计入过原费用的窗口，没有限额期间也照常修改。取消限额后重新设置时保留已用金额，不补计未占用过限额的费用。
 9. **Key 窗口切换**：切换窗口类型不减少已用金额，只有显式重置和周期滚动会归零。
    - **三个计数**：`api_keys` 的 `spend_window_start`、`spent_atoms` 记录当前生效的窗口，`monthly_*` 记录本月，`lifetime_*` 记录上次显式重置（没有重置过则为 Key 创建）以来的累计。三者按第 8 条的同一规则各自计入费用、退款和调账。显式重置同时清零三者。
    - **切换**：先按原类型滚动，再比较起点。`MONTHLY`、`LIFETIME` 的对应计数起点早于当前窗口时，改用该计数。否则保留当前起点和已用金额，到新类型的下一个周期才归零，期间已用金额可能高于新限额。`spend_window_changed_at` 在锁定 Key 行后取数据库时间，早于或等于它的周期边界不触发滚动。
@@ -193,6 +193,7 @@ Redis 连接组件负责主节点发现、连接切换及健康探测。配额�
    - `supplier_leases (id PK, node_id, account_id FK, currency, cell SMALLINT, remaining_atoms NUMERIC(38,0), spent_atoms NUMERIC(38,0), state CHECK('ACTIVE','CLOSED'), expires_at, created_at, updated_at)`
    - 自适应激活与延迟结转：同批次达到热度阈值（`count >= 4` 或热度窗口内 `>= 16` 命中；客户钱包热度窗口随空闲退租窗口自适应收口至 `min(2000 ms, floor(WALLET_LEASE_IDLE_RELEASE_MS * 0.9))` 且正值不低于 `250 ms`，避免退租与晋升振荡）且钱包无冻结/欠款/受限 lot 时，按需从 `wallets`/`wallet_lots` 与 `supplier_cells` 预留 `<= 50%` 可用余量作为 PG 持久化租约。在 `wallets.debt_atoms = 0` 快路径上，`commit_leased_batch` 将消费额延迟累计至 `wallet_leases`（`spent_atoms`、`spent_lot_id`）与 `supplier_leases`（`spent_atoms`），实时查询与守恒校验聚合活跃租约已花额度，并在租约关闭、闲置批量归还、过期清扫、退款及产生欠款的调账时原子刷写至 `wallets`/`wallet_lots`/`supplier_cells`；若钱包存在欠款（`debt_atoms > 0`），快路径自动回落至同步更新 `wallets.reserved_atoms` 的慢路径。Gateway 客户钱包空闲租约按 `WALLET_LEASE_IDLE_RELEASE_MS` 自动归还，默认 `2500 ms`，供应商空闲租约默认 `2500 ms`。提高钱包退租窗口会延长另一节点请求的可用余额可能不足的时间。租约到期、资金批次临近到期或优雅 `drain()` 时仍按原时间边界回收。节点被 `SIGKILL` 后由 Worker `sweepExpiredLeases` 原子分离未闭 `billing_holds`，刷写延迟消费并将剩余资金退回 `available_atoms`，已过期 lot 严格计入 `expired_atoms`。续约以 PG 返回的有效期为准。回收持有排他租约锁后重新核验到期和开放预扣，遇到已被结算事务锁定的预扣则留到下一轮。
    - 同一 Gateway 批量归还本节点多个钱包的闲置单笔永久资金批次（含 `remaining_atoms = 0` 且 `spent_atoms > 0` 的耗尽租约）。先锁租约，再确认没有开放预扣，按钱包和 lot 顺序取锁，校验并一次提交延迟消费结转、余额归还及退租。单个竞争钱包、到期资金批次和开放预扣沿用原逐笔事务。
+   - 同节点以请求 ID 协调在途结算和租约分离的提交回执。并发重放、人工核账等缺少租约 ID 的通知先等待相关操作返回。若本地收到带租约 ID 的分离回执，应用其真实增减。否则仅在现有操作结束后执行一次保守同步。空闲维护以节点记录的最后活动时间为准，在无在途预扣且达到保留期时归还租约。
    - 快速预扣获得租约及钱包锁后，用已锁定的租约主键逐项读取，再核对冻结、到期和可用资金。查询在复用 PostgreSQL 通用计划时按批内主键访问租约。
 6. **`billing_charges`** + **`ledger_entries`**（按月分区不可变终态凭证与统一双式分录）：
    - `billing_charges (id PK, request_id UNIQUE, project_id, wallet_id, selected_attempt_id, channel_id, model, operation, currency, billing_price_id, cost_version_id, usage jsonb, usage_digest, customer_atoms, funded_atoms, debt_atoms, refunded_atoms, supplier_cost_atoms, supplier_currency, lot_allocations jsonb, plugin_audit jsonb, charge_policy, outcome, customer_journal_id uuid, supplier_journal_id uuid, created_at)`
@@ -375,6 +376,8 @@ Redis 连接组件负责主节点发现、连接切换及健康探测。配额�
 已结算的超预扣尝试在同一个对账列表中展示，保留原费用和分录。财务凭供应商账单确认结算金额并关闭复核。如账单有差额，先登记对应的供应商调账，外部参考号使用 `supplier-overrun:<request_id>:<attempt_id>`，随后提交确认。复核前可追加冲正，参考号附加不同的正整数序号。调账与确认按同一请求串行，确认核验币种、账户和净调整差额。确认后只接受相同操作重放。充值、正向调账和分片重平衡优先恢复资金覆盖。历史隔离状态由财务确认后恢复，恢复时校验账户各币种的资金覆盖。网关数据角色通过受限的数据库函数隔离确有覆盖缺口的账户并推进配置版本。
 
 客户人工结算要求明确的供应商金额。新预扣记录该次尝试的供应商价目版本。历史预扣缺少该字段时，操作员提供 `supplier_cost_version_id`，并按实际账单确认价格。Worker 将未取得证据的超时请求置为 `UNKNOWN`。资金清扫和业务 Webhook 使用独立的执行队列，任务运行或排队时合并重复定时触发。逻辑恢复中以已有证据进行人工处置，供应商外部账单接入由各供应商契约决定。
+
+同一请求有多次供应商尝试时，已应用的未执行回执只关闭对应尝试，其他待核账尝试仍可人工结算。待处理、待复核或已确认执行的回执继续优先于请求级人工结算。
 
 ### 跨节点准入与流式排空
 

@@ -504,99 +504,137 @@ test("worker periodic sweep drains a large expired-hold backlog in one tick inst
     await f.ledger.drain();
   }));
 
-test("symptom: a stale lease owner settles a supplier attempt replaced by another ledger engine", () =>
-  withLedgerDb(async (db) => {
-    const f = await seedFixture(db);
-    const switchingLedger = createLedgerEngine(db, { batchWindowMs: 2, maxBatchSize: 64 });
-    try {
-      await f.ledger.creditWallet({
-        billing_account_id: f.billingAccount.id,
-        currency: "PTS",
-        external_ref: "stale-lease-attempt-funding",
-        amount_atoms: "100000",
-        kind: "CASH",
-      });
-      const expiresAt = new Date(Date.now() + 60_000).toISOString();
-      function acquire(requestId: string, attemptId: string) {
-        return f.ledger.acquireHold({
-          request_id: requestId,
-          attempt_id: attemptId,
+test.each([1, 3, 6])(
+  "symptom: a stale lease owner settles a supplier attempt replaced %i times by another ledger engine",
+  (switches) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      const switchingLedger = createLedgerEngine(db, { batchWindowMs: 2, maxBatchSize: 64 });
+      const replayLedger = createLedgerEngine(db, { batchWindowMs: 2, maxBatchSize: 64 });
+      try {
+        await f.ledger.creditWallet({
           billing_account_id: f.billingAccount.id,
           currency: "PTS",
-          operation: "chat",
-          model: "gpt-4o",
-          idempotency_key: null,
-          fingerprint: "",
-          customer_atoms: "100",
-          supplier_account_id: f.accountA.id,
-          supplier_channel_id: f.channelA.id,
-          supplier_currency: "USD",
-          supplier_atoms: "50",
-          expires_at: expiresAt,
+          external_ref: "stale-lease-attempt-funding",
+          amount_atoms: "100000",
+          kind: "CASH",
         });
-      }
-      const warmup = Array.from({ length: 16 }, () => crypto.randomUUID());
-      const warmed = await Promise.all(warmup.map((id) => acquire(id, crypto.randomUUID())));
-      expect(warmed.every((h) => h.ok)).toBe(true);
-      await Promise.all(warmup.map((id) => f.ledger.releaseHold(id)));
+        const expiresAt = new Date(Date.now() + 60_000).toISOString();
+        function acquire(requestId: string, attemptId: string) {
+          return f.ledger.acquireHold({
+            request_id: requestId,
+            attempt_id: attemptId,
+            billing_account_id: f.billingAccount.id,
+            currency: "PTS",
+            operation: "chat",
+            model: "gpt-4o",
+            idempotency_key: null,
+            fingerprint: "",
+            customer_atoms: "100",
+            supplier_account_id: f.accountA.id,
+            supplier_channel_id: f.channelA.id,
+            supplier_currency: "USD",
+            supplier_atoms: "50",
+            expires_at: expiresAt,
+          });
+        }
+        const warmup = Array.from({ length: 16 }, () => crypto.randomUUID());
+        const warmed = await Promise.all(warmup.map((id) => acquire(id, crypto.randomUUID())));
+        expect(warmed.every((h) => h.ok)).toBe(true);
+        await Promise.all(warmup.map((id) => f.ledger.releaseHold(id)));
 
-      const requestId = crypto.randomUUID();
-      const original = crypto.randomUUID();
-      const replacement = crypto.randomUUID();
-      expect(await acquire(requestId, original)).toMatchObject({ ok: true });
-      const leaseIds = () => db`
+        const requestId = crypto.randomUUID();
+        const original = crypto.randomUUID();
+        expect(await acquire(requestId, original)).toMatchObject({ ok: true });
+        const leaseIds = () => db`
       SELECT wallet_lease_id, supplier_lease_id FROM public.billing_holds WHERE request_id = ${requestId}::uuid
     `;
-      const [before] = await leaseIds();
-      expect(typeof before?.wallet_lease_id).toBe("string");
-      expect(typeof before?.supplier_lease_id).toBe("string");
-      expect(
-        await switchingLedger.switchSupplierAttempt({
+        const [before] = await leaseIds();
+        expect(typeof before?.wallet_lease_id).toBe("string");
+        expect(typeof before?.supplier_lease_id).toBe("string");
+        const attempts = [original];
+        for (let step = 0; step < switches; step++) {
+          const next = crypto.randomUUID();
+          expect(
+            await switchingLedger.switchSupplierAttempt({
+              request_id: requestId,
+              failed_attempt_id: attempts.at(-1)!,
+              failed_outcome: "FAILED",
+              next_attempt_id: next,
+              next_account_id: f.accountA.id,
+              next_channel_id: f.channelA.id,
+              next_currency: "USD",
+              next_supplier_atoms: "50",
+            }),
+          ).toMatchObject({ ok: true });
+          attempts.push(next);
+          expect(await leaseIds()).toEqual([before]);
+        }
+        await switchingLedger.drain();
+
+        const terminal = {
           request_id: requestId,
-          failed_attempt_id: original,
-          failed_outcome: "FAILED",
-          next_attempt_id: replacement,
-          next_account_id: f.accountA.id,
-          next_channel_id: f.channelA.id,
-          next_currency: "USD",
-          next_supplier_atoms: "50",
-        }),
-      ).toMatchObject({ ok: true });
-      expect(await leaseIds()).toEqual([before]);
+          selected_attempt_id: original,
+          channel_id: f.channelA.id,
+          billing_price_id: f.flatBillingPrice.id,
+          cost_version_id: f.costPrice.id,
+          usage: { input_tokens: String(10 + switches), output_tokens: "10" },
+          billing_pricing: { currency: "PTS", rates: f.flatBillingPrice.rates },
+          billing_basis: "PROVIDER_USAGE" as const,
+          supplier_pricing: { currency: "USD", rates: f.costPrice.rates },
+          supplier_currency: "USD",
+        };
+        const rejected = await Promise.all(
+          attempts.slice(0, -1).map((id, index) =>
+            (index % 2 === 0 ? f.ledger : replayLedger).commitTerminal({
+              ...terminal,
+              selected_attempt_id: id,
+            }),
+          ),
+        );
+        for (const result of rejected)
+          expect(result).toMatchObject({ ok: false, code: "invalid_state" });
+        expect(await leaseIds()).toEqual([before]);
+        expect((await f.ledger.getWallet(f.billingAccount.id, "PTS"))?.spent_atoms).toBe("0");
+        expect((await f.ledger.getSupplierBalance(f.accountA.id, "USD")).spent_atoms).toBe("0");
 
-      const terminal = {
-        request_id: requestId,
-        selected_attempt_id: original,
-        channel_id: f.channelA.id,
-        billing_price_id: f.flatBillingPrice.id,
-        cost_version_id: f.costPrice.id,
-        usage: { input_tokens: "10", output_tokens: "10" },
-        billing_pricing: { currency: "PTS", rates: f.flatBillingPrice.rates },
-        billing_basis: "PROVIDER_USAGE" as const,
-        supplier_pricing: { currency: "USD", rates: f.costPrice.rates },
-        supplier_currency: "USD",
-      };
-      expect(await f.ledger.commitTerminal(terminal)).toMatchObject({
-        ok: false,
-        code: "invalid_state",
-      });
-      expect(await leaseIds()).toEqual([before]);
-      expect((await f.ledger.getWallet(f.billingAccount.id, "PTS"))?.spent_atoms).toBe("0");
-      expect((await f.ledger.getSupplierBalance(f.accountA.id, "USD")).spent_atoms).toBe("0");
-
-      expect(
-        await f.ledger.commitTerminal({ ...terminal, selected_attempt_id: replacement }),
-      ).toMatchObject({
-        ok: true,
-        replayed: false,
-        customer_atoms: "20",
-        supplier_cost_atoms: "10",
-      });
-      expect(await f.ledger.auditConservation()).toMatchObject({ ok: true, open_holds: 0 });
-    } finally {
-      await Promise.all([f.ledger.drain(), switchingLedger.drain()]);
-    }
-  }));
+        const replacement = attempts.at(-1)!;
+        const current = { ...terminal, selected_attempt_id: replacement };
+        const settled = await Promise.all([
+          f.ledger.commitTerminal(current),
+          replayLedger.commitTerminal(current),
+          replayLedger.commitTerminal(current),
+        ]);
+        const successful = settled.map((result) => {
+          if (!result.ok) throw new Error(`Valid attempt settlement failed: ${result.code}`);
+          return result;
+        });
+        expect(successful.map(({ replayed }) => replayed).sort()).toEqual([false, true, true]);
+        for (const result of successful)
+          expect(result).toMatchObject({
+            ok: true,
+            charge_id: successful[0]!.charge_id,
+            customer_atoms: String(20 + switches),
+            supplier_cost_atoms: String(Math.ceil((20 + switches) / 2)),
+          });
+        const billing = await createLedgerQueries(db).getRequestBilling(requestId);
+        expect(
+          billing.hold?.supplierHolds.map(({ attempt_id, state }) => [attempt_id, state]),
+        ).toEqual(attempts.map((id) => [id, id === replacement ? "SETTLED" : "RELEASED"]));
+        expect(billing.charge).toMatchObject({
+          selectedAttemptId: replacement,
+          usage: terminal.usage,
+        });
+        const [persisted] = await db`SELECT
+        (SELECT count(*)::int FROM public.billing_charges WHERE request_id=${requestId}) AS charges,
+        (SELECT count(*)::int FROM public.outbox_events WHERE request_id=${requestId} AND kind='billing.settled') AS events`;
+        expect(persisted).toEqual({ charges: 1, events: 1 });
+        expect(await f.ledger.auditConservation()).toMatchObject({ ok: true, open_holds: 0 });
+      } finally {
+        await Promise.all([f.ledger.drain(), switchingLedger.drain(), replayLedger.drain()]);
+      }
+    }),
+);
 
 test.each(["release", "sweep"] as const)(
   "the timeout sweep and manual release return expired funds once with %s first",

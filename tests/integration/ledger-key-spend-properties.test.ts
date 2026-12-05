@@ -326,20 +326,45 @@ test("symptom: a charge held without a Key cap uses the budget of a cap set befo
     expect(await spend()).toMatchObject({ spent_atoms: "70", remaining_atoms: "30" });
   }));
 
-test("symptom: a charge held without a Key cap uses the budget when it settles with a counted charge", () =>
-  withLedgerDb(async (db) => {
-    const { hold, settle, setCap, spend } = await seedCappedKey(db);
-    const uncounted = await hold("40");
-    await setCap("100");
-    const counted = await hold("30");
-    await Promise.all([settle(uncounted, "40"), settle(counted, "30")]);
+test.each([0, 1, 2, 3])(
+  "symptom: an uncapped charge uses Key budget in the same SQL settlement batch at rotation %i",
+  (rotation) =>
+    withLedgerDb(async (db) => {
+      const { f, hold, settle, setCap, spend } = await seedCappedKey(db);
+      const uncounted = [await hold("40"), await hold("22")];
+      await setCap("100");
+      const counted = [await hold("30"), await hold("13")];
+      const charges = [
+        { held: uncounted[0]!, amount: "39" },
+        { held: counted[0]!, amount: "30" },
+        { held: uncounted[1]!, amount: "21" },
+        { held: counted[1]!, amount: "11" },
+      ];
+      const order = [...charges.slice(rotation), ...charges.slice(0, rotation)];
+      const ids = await Promise.all(order.map(({ held, amount }) => settle(held, amount)));
+      expect(new Set(ids).size).toBe(4);
+      const statements = await db`SELECT count(*)::int AS charges FROM public.billing_charges
+      WHERE id=ANY(${ids}::uuid[]) GROUP BY xmin::text, cmin::text`;
+      expect([...statements]).toEqual([{ charges: 4 }]);
+      expect(await Promise.all(order.map(({ held, amount }) => settle(held, amount)))).toEqual(ids);
 
-    expect(await spend()).toMatchObject({
-      spent_atoms: "30",
-      reserved_atoms: "0",
-      remaining_atoms: "70",
-    });
-  }));
+      expect(await spend()).toMatchObject({
+        spent_atoms: "41",
+        reserved_atoms: "0",
+        remaining_atoms: "59",
+      });
+      expect(await f.ledger.getWallet(f.billingAccount.id, "PTS")).toMatchObject({
+        available_atoms: "899",
+        spent_atoms: "101",
+        reserved_atoms: "0",
+      });
+      expect(await f.ledger.auditConservation()).toMatchObject({
+        ok: true,
+        open_holds: 0,
+        unknown_holds: 0,
+      });
+    }),
+);
 
 test("symptom: a top-up made while a Key cap is removed lets later requests exceed the restored cap", () =>
   withLedgerDb(async (db) => {
@@ -531,4 +556,23 @@ test("property: a Key window change that waits for the Key row is dated after th
     `;
     expect(changed!.spend_limit_window).toBe("DAILY");
     expect(Number(changed!.ms)).toBeGreaterThanOrEqual(releasedAt);
+  }));
+
+test("symptom: an unlimited Key reports zero after charges and refunds have reached the ledger", () =>
+  withLedgerDb(async (db) => {
+    const { charge, refund, reset, setCap, spend } = await seedCappedKey(db);
+    const chargeId = await charge("70");
+    expect(await spend()).toMatchObject({
+      spent_atoms: "70",
+      reserved_atoms: "0",
+      remaining_atoms: null,
+    });
+    await refund(chargeId);
+    expect(await spend()).toMatchObject({ spent_atoms: "40", remaining_atoms: null });
+    await reset();
+    expect(await spend()).toMatchObject({ spent_atoms: "0", remaining_atoms: null });
+    await charge("20");
+    expect(await spend()).toMatchObject({ spent_atoms: "20", remaining_atoms: null });
+    await setCap("100");
+    expect(await spend()).toMatchObject({ spent_atoms: "0", remaining_atoms: "100" });
   }));

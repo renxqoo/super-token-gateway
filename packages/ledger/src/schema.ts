@@ -608,6 +608,7 @@ export const billingReconciliationReceipts = pgTable(
     supplierCostAtoms: numeric("supplier_cost_atoms", { precision: 38, scale: 0 }),
     customerUsage: pgJsonb<Usage>("customer_usage"),
     customerActor: text("customer_actor"),
+    identityConflict: boolean("identity_conflict").notNull().default(false),
     state: text("state")
       .$type<"PENDING" | "APPLIED" | "REVIEW" | "DISMISSED">()
       .notNull()
@@ -620,8 +621,16 @@ export const billingReconciliationReceipts = pgTable(
     reviewedAt: timestamp("reviewed_at", { withTimezone: true, mode: "date" }),
   },
   (t) => [
-    unique().on(t.accountId, t.providerRequestId),
-    unique().on(t.accountId, t.evidenceRef),
+    check(
+      "billing_reconciliation_receipts_conflict_state_check",
+      sql`NOT ${t.identityConflict} OR ${t.state} IN ('REVIEW', 'DISMISSED')`,
+    ),
+    uniqueIndex("billing_reconciliation_receipts_provider_claim_idx")
+      .on(t.accountId, t.providerRequestId)
+      .where(sql`NOT ${t.identityConflict}`),
+    uniqueIndex("billing_reconciliation_receipts_evidence_claim_idx")
+      .on(t.accountId, t.evidenceRef)
+      .where(sql`NOT ${t.identityConflict}`),
     index("billing_reconciliation_receipts_due_idx")
       .on(t.createdAt, t.attemptId)
       .where(sql`${t.state} = 'PENDING'`),

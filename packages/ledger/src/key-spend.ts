@@ -193,9 +193,25 @@ function keySpendSnapshot(row: KeySpendRow): ApiKeySpendSnapshot {
 
 export async function getApiKeySpend(db: SQL, keyId: string): Promise<ApiKeySpendSnapshot | null> {
   const rows = await db`
-    SELECT ${keySpendColumns(db)} FROM public.api_keys WHERE id = ${keyId}
+    SELECT ${keySpendColumns(db)}, spend_window_start::text AS stored_window_start
+    FROM public.api_keys WHERE id = ${keyId}
   `;
-  return rows.length ? keySpendSnapshot(toKeySpendRow(rows[0]!)) : null;
+  if (!rows.length) return null;
+  const row = toKeySpendRow(rows[0]!);
+  if (row.spend_limit_atoms === null) {
+    const [usage] = await db<{ spent_atoms: string }[]>`
+      SELECT coalesce(sum(c.customer_atoms - c.refunded_atoms), 0)::text AS spent_atoms
+      FROM public.billing_charges c
+      JOIN public.billing_holds h ON h.request_id = c.request_id
+      WHERE c.api_key_id = ${keyId} AND h.key_reserved_atoms = 0
+        AND h.created_at >= greatest(
+          ${new Date(row.current.start_ms).toISOString()}::timestamptz,
+          ${String(rows[0]!.stored_window_start)}::timestamptz
+        )
+    `;
+    row.current.spent_atoms += BigInt(usage!.spent_atoms);
+  }
+  return keySpendSnapshot(row);
 }
 
 export async function resetApiKeySpend(

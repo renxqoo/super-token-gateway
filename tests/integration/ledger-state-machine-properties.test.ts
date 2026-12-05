@@ -289,6 +289,12 @@ test.each([
           if (hold.resolution) {
             must(!(outcome instanceof Error) && outcome.replayed, "resolution was not replayed");
             count("resolve-replay");
+          } else if (hold.state === "HELD") {
+            must(
+              outcome instanceof Error && outcome.message.includes("Active billing hold"),
+              `resolving an active hold returned ${String(outcome)}`,
+            );
+            count("resolve-active");
           } else if (!isOpen(hold)) {
             must(
               outcome instanceof Error && outcome.message.includes("already finalized"),
@@ -430,9 +436,12 @@ test.each([
           else if (roll < 0.36) await credit(0n, rng.pick(credits));
           else if (roll < 0.52) await settle(target && rng.next() < 0.7 ? target : hold, tokens);
           else if (roll < 0.62) await release(target && rng.next() < 0.6 ? target : hold);
-          else if (roll < 0.7) await markUnknown(hold);
+          else if (roll < 0.7) await markUnknown(target ?? hold);
           else if (roll < 0.78) {
-            await resolve(hold, rng.pick(["SETTLE", "RELEASE"] as const), tokens);
+            const candidate = open.find((item) => item.state === "UNKNOWN") ?? hold;
+            const action = rng.pick(["SETTLE", "RELEASE"] as const);
+            await resolve(candidate, action, tokens);
+            if (candidate.resolution) await resolve(candidate, action, tokens);
           } else if (target && roll < 0.82) {
             const wrong = await engine.commitTerminal(
               commitInput(target, tokens, crypto.randomUUID()),
@@ -502,6 +511,7 @@ test.each([
         "resolve-SETTLE",
         "resolve-RELEASE",
         "resolve-replay",
+        "resolve-active",
         "resolve-finalized",
         "wrong-attempt",
         "wallet_frozen",
@@ -521,78 +531,82 @@ test.each([
     }),
 );
 
-test.each(["hold", "failover"] as const)(
-  "symptom: supplier %s rejects a valid revision above the bigint limit",
-  (action) =>
-    withLedgerDb(async (db) => {
-      const f = await seedFixture(db);
-      await f.ledger.creditWallet({
+test.each(
+  (["hold", "failover"] as const).flatMap((action) =>
+    [2n ** 63n - 1n, 2n ** 63n + 1n, 10n ** 38n - 3n].map(
+      (initialRevision) => [action, initialRevision.toString()] as const,
+    ),
+  ),
+)("symptom: supplier %s rejects a valid revision advancing from %s", (action, initialRevision) =>
+  withLedgerDb(async (db) => {
+    const f = await seedFixture(db);
+    await f.ledger.creditWallet({
+      billing_account_id: f.billingAccount.id,
+      currency: "PTS",
+      external_ref: "large-cell-revision",
+      amount_atoms: "500",
+      kind: "CASH",
+    });
+    const targetAccount = action === "hold" ? f.accountA.id : f.accountB.id;
+    await db`UPDATE public.supplier_cells SET revision = ${initialRevision}::numeric WHERE account_id = ${targetAccount}::uuid`;
+
+    const requestId = crypto.randomUUID();
+    const attemptId = crypto.randomUUID();
+    expect(
+      await f.ledger.acquireHold({
+        request_id: requestId,
+        attempt_id: attemptId,
         billing_account_id: f.billingAccount.id,
         currency: "PTS",
-        external_ref: "large-cell-revision",
-        amount_atoms: "500",
-        kind: "CASH",
-      });
-      const targetAccount = action === "hold" ? f.accountA.id : f.accountB.id;
-      await db`UPDATE public.supplier_cells SET revision = 9223372036854775807 WHERE account_id = ${targetAccount}::uuid`;
-
-      const requestId = crypto.randomUUID();
-      const attemptId = crypto.randomUUID();
+        operation: "chat",
+        model: "gpt-4o",
+        idempotency_key: null,
+        fingerprint: "large-cell-revision",
+        customer_atoms: "100",
+        supplier_account_id: f.accountA.id,
+        supplier_channel_id: f.channelA.id,
+        supplier_currency: "USD",
+        supplier_atoms: "50",
+        expires_at: new Date(Date.now() + 30_000).toISOString(),
+      }),
+    ).toMatchObject({ ok: true });
+    const lastAttempt = action === "hold" ? attemptId : crypto.randomUUID();
+    const lastChannel = action === "hold" ? f.channelA.id : f.channelB.id;
+    if (action === "failover") {
       expect(
-        await f.ledger.acquireHold({
+        await f.ledger.switchSupplierAttempt({
           request_id: requestId,
-          attempt_id: attemptId,
-          billing_account_id: f.billingAccount.id,
-          currency: "PTS",
-          operation: "chat",
-          model: "gpt-4o",
-          idempotency_key: null,
-          fingerprint: "large-cell-revision",
-          customer_atoms: "100",
-          supplier_account_id: f.accountA.id,
-          supplier_channel_id: f.channelA.id,
-          supplier_currency: "USD",
-          supplier_atoms: "50",
-          expires_at: new Date(Date.now() + 30_000).toISOString(),
+          failed_attempt_id: attemptId,
+          failed_outcome: "UNKNOWN",
+          next_attempt_id: lastAttempt,
+          next_account_id: targetAccount,
+          next_channel_id: lastChannel,
+          next_currency: "USD",
+          next_supplier_atoms: "50",
         }),
       ).toMatchObject({ ok: true });
-      const lastAttempt = action === "hold" ? attemptId : crypto.randomUUID();
-      const lastChannel = action === "hold" ? f.channelA.id : f.channelB.id;
-      if (action === "failover") {
-        expect(
-          await f.ledger.switchSupplierAttempt({
-            request_id: requestId,
-            failed_attempt_id: attemptId,
-            failed_outcome: "UNKNOWN",
-            next_attempt_id: lastAttempt,
-            next_account_id: targetAccount,
-            next_channel_id: lastChannel,
-            next_currency: "USD",
-            next_supplier_atoms: "50",
-          }),
-        ).toMatchObject({ ok: true });
-      }
-      expect(await f.ledger.getSupplierBalance(targetAccount, "USD")).toMatchObject({
-        reserved_atoms: "50",
-      });
-      expect(
-        await f.ledger.commitTerminal({
-          request_id: requestId,
-          selected_attempt_id: lastAttempt,
-          channel_id: lastChannel,
-          billing_price_id: f.flatBillingPrice.id,
-          cost_version_id: f.costPrice.id,
-          usage: { input_tokens: "40", output_tokens: "30" },
-          billing_pricing: { currency: "PTS", rates: f.flatBillingPrice.rates },
-          billing_basis: "PROVIDER_USAGE",
-          supplier_pricing: { currency: "USD", rates: f.costPrice.rates },
-          supplier_currency: "USD",
-        }),
-      ).toMatchObject({ ok: true, customer_atoms: "70", supplier_cost_atoms: "35" });
-      const [cell] = await db<{ revision: string }[]>`
+    }
+    expect(await f.ledger.getSupplierBalance(targetAccount, "USD")).toMatchObject({
+      reserved_atoms: "50",
+    });
+    expect(
+      await f.ledger.commitTerminal({
+        request_id: requestId,
+        selected_attempt_id: lastAttempt,
+        channel_id: lastChannel,
+        billing_price_id: f.flatBillingPrice.id,
+        cost_version_id: f.costPrice.id,
+        usage: { input_tokens: "40", output_tokens: "30" },
+        billing_pricing: { currency: "PTS", rates: f.flatBillingPrice.rates },
+        billing_basis: "PROVIDER_USAGE",
+        supplier_pricing: { currency: "USD", rates: f.costPrice.rates },
+        supplier_currency: "USD",
+      }),
+    ).toMatchObject({ ok: true, customer_atoms: "70", supplier_cost_atoms: "35" });
+    const [cell] = await db<{ revision: string }[]>`
         SELECT max(revision)::text AS revision FROM public.supplier_cells WHERE account_id = ${targetAccount}::uuid
       `;
-      expect(cell?.revision).toBe("9223372036854775809");
-      expect((await f.ledger.auditConservation()).ok).toBe(true);
-    }),
+    expect(cell?.revision).toBe((BigInt(initialRevision) + 2n).toString());
+    expect((await f.ledger.auditConservation()).ok).toBe(true);
+  }),
 );

@@ -1,7 +1,17 @@
 import { lockSupplierFunding, restoreSupplierCoverage } from "./supplier-coverage.ts";
-import { confirmSupplierOverrun, settleSupplierAttempt } from "./supplier-overrun.ts";
+import {
+  confirmSupplierOverrun,
+  findSupplierAttempt,
+  settleSupplierAttempt,
+} from "./supplier-overrun.ts";
 import type { SQL } from "bun";
-import { formatRational, parseRational, type Pricing, type PricingSpec } from "@gateway/kernel";
+import {
+  DomainError,
+  formatRational,
+  parseRational,
+  type Pricing,
+  type PricingSpec,
+} from "@gateway/kernel";
 import type {
   CommitTerminalInput,
   CommitTerminalResult,
@@ -19,6 +29,7 @@ import {
   isolateSupplierAccounts,
 } from "./funds.ts";
 import { notifyHoldRelease, releaseHoldInTx } from "./hold-transitions.ts";
+import { hasBlockingReconciliationReceipt } from "./settlement-direct-state.ts";
 import { applyDirectSettlements } from "./settlement-direct.ts";
 import type { LeaseManager } from "./lease-manager.ts";
 
@@ -66,7 +77,6 @@ async function recordResolution(tx: SQL, input: ResolveRequestInput): Promise<vo
 export async function resolveSupplierAttemptInTx(
   tx: SQL,
   input: Exclude<ResolveSupplierAttemptInput, { action: "CONFIRM_OVERRUN" }>,
-  allowHistoricalHeld = false,
 ): Promise<ResolveSupplierAttemptResult> {
   const cost = input.action === "SETTLE" ? parseAtoms(input.supplier_cost_atoms) : 0n;
   if (cost === null) return { ok: false, code: "invalid_supplier_cost" };
@@ -76,7 +86,7 @@ export async function resolveSupplierAttemptInTx(
       WHERE request_id = ${input.request_id} FOR NO KEY UPDATE
     `;
   const attempts = (hold?.supplier_holds ?? []) as SupplierHoldEntry[];
-  const attempt = attempts.find((entry) => entry.attempt_id === input.attempt_id);
+  const attempt = findSupplierAttempt(attempts, input.attempt_id);
   if (!attempt) return { ok: false, code: "supplier_attempt_not_found" };
   if (attempt.resolution) {
     if (
@@ -88,8 +98,7 @@ export async function resolveSupplierAttemptInTx(
     return { ok: false, code: "supplier_attempt_conflict" };
   }
   if (
-    (attempt.state !== "UNKNOWN" &&
-      !(allowHistoricalHeld && hold!.state === "UNKNOWN" && attempt.state === "HELD")) ||
+    (attempt.state !== "UNKNOWN" && !(hold!.state === "UNKNOWN" && attempt.state === "HELD")) ||
     hold!.state === "HELD" ||
     hold!.supplier_lease_id
   ) {
@@ -119,7 +128,7 @@ export async function resolveSupplierAttemptInTx(
       side: "SUPPLIER",
       entity_id: attempt.account_id,
       request_id: input.request_id,
-      reference: `supplier_attempt_resolution:${input.attempt_id}`,
+      reference: `supplier_attempt_resolution:${attempt.attempt_id}`,
       kind: "SUPPLIER_COST",
       currency: attempt.currency,
     } as const;
@@ -178,14 +187,23 @@ export function createReconciliation(
           SELECT action FROM public.billing_resolutions WHERE request_id = ${input.request_id}
         `;
         if (existing) {
-          return { kind: "replay" as const, state: String(existing.action) };
+          return {
+            kind: "replay" as const,
+            state: existing.action === "RELEASE" ? "RELEASED" : "UNKNOWN_RESOLVED",
+          };
         }
-        if (hold.state !== "HELD" && hold.state !== "UNKNOWN") {
+        if (hold.state === "HELD") {
+          throw new DomainError(
+            "reconcile_required_conflict",
+            "Active billing hold cannot be resolved manually",
+          );
+        }
+        if (hold.state !== "UNKNOWN") {
           throw new Error(`Hold already finalized in state ${hold.state}`);
         }
-        const [queued] = await tx`SELECT 1 FROM public.billing_reconciliation_receipts
-          WHERE request_id=${input.request_id} AND state<>'DISMISSED' LIMIT 1`;
-        if (queued) throw new Error("Request already has a reconciliation receipt");
+        const attempts = (hold.supplier_holds ?? []) as SupplierHoldEntry[];
+        if (await hasBlockingReconciliationReceipt(tx, input.request_id, attempts, input.action))
+          throw new Error("Request already has a reconciliation receipt");
 
         if (input.action === "RELEASE") {
           const release = await releaseHoldInTx(tx, input.request_id);
@@ -202,15 +220,17 @@ export function createReconciliation(
         WHERE id = ${input.billing_price_id} AND side = 'CUSTOMER'
       `;
         if (!pr) throw new Error("Customer price version not found");
-        const allSup = (hold.supplier_holds ?? []) as SupplierHoldEntry[];
-        const sh = [...allSup].reverse().find((s) => s.state === "HELD" || s.state === "UNKNOWN");
+        const sh = attempts.findLast((attempt) => attempt.state !== "RELEASED");
         if (!sh) throw new Error("No unresolved supplier attempt");
         if (
-          sh.customer_pricing_snapshot &&
-          String(pr.id) !== sh.customer_pricing_snapshot.rate_card_id &&
-          sh.customer_price_version_id !== String(pr.id)
+          (sh.customer_price_version_id || sh.customer_pricing_snapshot) &&
+          sh.customer_price_version_id !== String(pr.id) &&
+          sh.customer_pricing_snapshot?.rate_card_id !== String(pr.id)
         ) {
-          throw new Error("Customer price version conflicts with the recorded attempt snapshot");
+          throw new DomainError(
+            "reconcile_required_conflict",
+            "Customer price version conflicts with the recorded attempt",
+          );
         }
         const effectiveBasis = sh.customer_pricing_snapshot
           ? sh.customer_pricing_snapshot.basis
@@ -343,7 +363,12 @@ export function createReconciliation(
           ...(supplierSnapshot ? { supplier_pricing_snapshot: supplierSnapshot } : {}),
         };
         const results: CommitTerminalResult[] = [];
-        const detached = await applyDirectSettlements(tx, [{ index: 0, item }], results, true);
+        const detached = await applyDirectSettlements(
+          tx,
+          [{ index: 0, item, source: "manual" }],
+          results,
+          true,
+        );
         const commit = results[0]!;
         if (!commit.ok) throw new Error(commit.message);
         await recordResolution(tx, input);

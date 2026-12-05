@@ -202,12 +202,16 @@ export function notifyHoldRelease(
 
 export type HoldTransitionLeaseHooks = Pick<
   LeaseManager,
-  "notifyDetachedLocal" | "notifySupplierDetachedLocal" | "rebindHoldAttempt"
+  | "notifyDetachedLocal"
+  | "notifySupplierDetachedLocal"
+  | "rebindHoldAttempt"
+  | "hasIdleWalletLeaseByWalletId"
+  | "reclaimIdleWalletLeaseByWalletId"
 >;
 
 export function createHoldTransitions(
   db: SQL,
-  leases: HoldTransitionLeaseHooks,
+  leases: HoldTransitionLeaseHooks & Pick<LeaseManager, "trackHoldDetachment">,
   batchWindowMs = 2,
   maxBatchSize = 256,
 ) {
@@ -220,6 +224,22 @@ export function createHoldTransitions(
     maxBatchSize,
     batchWindowMs,
   });
+  function runHoldTransition<
+    T extends { detachment?: HoldRelease["detachment"]; resync?: boolean },
+  >(requestId: string, run: () => Promise<T>): Promise<T> {
+    return leases.trackHoldDetachment(requestId, async () => {
+      const result = await run();
+      if (result.detachment) {
+        const { wlId, heldCust, slId, supAtoms } = result.detachment;
+        leases.notifyDetachedLocal(requestId, wlId, heldCust, slId, supAtoms);
+      } else if (result.resync !== false) {
+        leases.notifyDetachedLocal(requestId, null, 0n, null, 0n);
+      }
+      return result;
+    });
+  }
+
+  const pendingSwitches = new Set<Promise<unknown>>();
 
   return {
     switchSupplierAttempt(input: SwitchSupplierInput): Promise<SwitchSupplierResult> {
@@ -235,20 +255,26 @@ export function createHoldTransitions(
         input.required_customer_atoms !== undefined
           ? parseAtoms(input.required_customer_atoms)
           : null;
-      if (reqCust === null && input.next_model === undefined && input.failed_outcome === "FAILED") {
-        return fastSwitchQueue.enqueue({ input, nextSup });
-      }
-      if (
-        reqCust === null &&
-        input.next_model === undefined &&
-        input.failed_outcome === "UNKNOWN"
-      ) {
-        return unknownSwitchQueue.enqueue({ input, nextSup });
-      }
-      return executeSingleSwitch(input, nextSup, reqCust);
+      const run = leases.trackHoldDetachment(input.request_id, () => {
+        if (reqCust === null && input.next_model === undefined) {
+          const queue = input.failed_outcome === "FAILED" ? fastSwitchQueue : unknownSwitchQueue;
+          return queue.enqueue({ input, nextSup });
+        }
+        return executeSingleSwitch(input, nextSup, reqCust);
+      });
+      pendingSwitches.add(run);
+      const cleanup = () => {
+        pendingSwitches.delete(run);
+      };
+      void run.then(cleanup, cleanup);
+      return run;
     },
     async drain(): Promise<void> {
-      await Promise.all([fastSwitchQueue.drain(), unknownSwitchQueue.drain()]);
+      await Promise.all([
+        fastSwitchQueue.drain(),
+        unknownSwitchQueue.drain(),
+        Promise.allSettled(pendingSwitches),
+      ]);
     },
 
     async releaseHold(
@@ -256,14 +282,11 @@ export function createHoldTransitions(
       scope: "ALL" | "CUSTOMER" = "ALL",
       providerRequestIds?: ReadonlyMap<string, string>,
     ): Promise<boolean> {
-      const result = await withPgConcurrencyRetry(() =>
-        db.begin((tx) => releaseHoldInTx(tx, requestId, scope, providerRequestIds)),
+      const result = await runHoldTransition(requestId, () =>
+        withPgConcurrencyRetry(() =>
+          db.begin((tx) => releaseHoldInTx(tx, requestId, scope, providerRequestIds)),
+        ),
       );
-      if (result.released) {
-        notifyHoldRelease(leases.notifyDetachedLocal, requestId, result);
-      } else {
-        leases.notifyDetachedLocal(requestId, null, 0n, null, 0n);
-      }
       return result.released;
     },
 
@@ -286,75 +309,60 @@ export function createHoldTransitions(
       requestId: string,
       providerRequestIds?: ReadonlyMap<string, string>,
     ): Promise<boolean> {
-      let detached: {
-        wlId: string | null;
-        heldCust: bigint;
-        slId: string | null;
-        supAtoms: bigint;
-      } | null = null;
-      const marked = await withPgConcurrencyRetry(() =>
-        db.begin(async (tx) => {
-          detached = null;
-          const rows = await tx`
+      const result = await runHoldTransition(requestId, () =>
+        withPgConcurrencyRetry(() =>
+          db.begin(async (tx) => {
+            let detachment: HoldRelease["detachment"];
+            const rows = await tx`
             SELECT request_id, held_atoms::text, lot_allocations, supplier_holds, wallet_lease_id, supplier_lease_id, state
             FROM public.billing_holds WHERE request_id = ${requestId} FOR NO KEY UPDATE
           `;
-          if (
-            !rows.length ||
-            (rows[0]!.state !== "HELD" &&
-              (rows[0]!.state !== "UNKNOWN" || !providerRequestIds?.size))
-          )
-            return false;
-          const h = rows[0]!;
-          const heldAtoms = BigInt(String(h.held_atoms));
-          const supHolds = (h.supplier_holds ?? []) as SupplierHoldEntry[];
-          if (h.wallet_lease_id || h.supplier_lease_id) {
-            const det = await detachHoldFromLeaseTx(tx, {
-              request_id: String(h.request_id),
-              held_atoms: heldAtoms,
-              wallet_lease_id: h.wallet_lease_id ? String(h.wallet_lease_id) : null,
-              supplier_lease_id: h.supplier_lease_id ? String(h.supplier_lease_id) : null,
-              lot_allocations: (h.lot_allocations ?? []) as HoldLotAllocation[],
-              supplier_holds: supHolds,
+            if (
+              !rows.length ||
+              (rows[0]!.state !== "HELD" &&
+                (rows[0]!.state !== "UNKNOWN" || !providerRequestIds?.size))
+            )
+              return { marked: false };
+            const h = rows[0]!;
+            const heldAtoms = BigInt(String(h.held_atoms));
+            const supHolds = (h.supplier_holds ?? []) as SupplierHoldEntry[];
+            if (h.wallet_lease_id || h.supplier_lease_id) {
+              const det = await detachHoldFromLeaseTx(tx, {
+                request_id: String(h.request_id),
+                held_atoms: heldAtoms,
+                wallet_lease_id: h.wallet_lease_id ? String(h.wallet_lease_id) : null,
+                supplier_lease_id: h.supplier_lease_id ? String(h.supplier_lease_id) : null,
+                lot_allocations: (h.lot_allocations ?? []) as HoldLotAllocation[],
+                supplier_holds: supHolds,
+              });
+              detachment = {
+                wlId: det.detachedWalletLeaseId,
+                heldCust: heldAtoms,
+                slId: det.detachedSupplierLeaseId,
+                supAtoms: det.detachedSupplierAtoms,
+              };
+            }
+            const unknown = supHolds.map((attempt) => {
+              if (attempt.state !== "HELD" && attempt.state !== "UNKNOWN") return attempt;
+              const providerRequestId = providerRequestIds?.get(attempt.attempt_id);
+              return {
+                ...attempt,
+                ...(providerRequestId && !attempt.provider_request_id
+                  ? { provider_request_id: providerRequestId }
+                  : {}),
+                state: "UNKNOWN",
+              };
             });
-            detached = {
-              wlId: det.detachedWalletLeaseId,
-              heldCust: heldAtoms,
-              slId: det.detachedSupplierLeaseId,
-              supAtoms: det.detachedSupplierAtoms,
-            };
-          }
-          const unknown = supHolds.map((attempt) => {
-            if (attempt.state !== "HELD" && attempt.state !== "UNKNOWN") return attempt;
-            const providerRequestId = providerRequestIds?.get(attempt.attempt_id);
-            return {
-              ...attempt,
-              ...(providerRequestId && !attempt.provider_request_id
-                ? { provider_request_id: providerRequestId }
-                : {}),
-              state: "UNKNOWN",
-            };
-          });
-          await tx`
+            await tx`
             UPDATE public.billing_holds SET state = 'UNKNOWN', supplier_holds = ${unknown}::jsonb,
               reconciliation_started_at = COALESCE(reconciliation_started_at, now())
             WHERE request_id = ${requestId} AND state IN ('HELD','UNKNOWN')
           `;
-          return true;
-        }),
+            return { marked: true, detachment };
+          }),
+        ),
       );
-      if (detached) {
-        const d = detached as {
-          wlId: string | null;
-          heldCust: bigint;
-          slId: string | null;
-          supAtoms: bigint;
-        };
-        leases.notifyDetachedLocal(requestId, d.wlId, d.heldCust, d.slId, d.supAtoms);
-      } else {
-        leases.notifyDetachedLocal(requestId, null, 0n, null, 0n);
-      }
-      return marked;
+      return result.marked;
     },
 
     async sweepTimedOutHolds(limit = 100): Promise<number> {
@@ -415,15 +423,11 @@ export function createHoldTransitions(
           cursorReqId = String(row.request_id);
           if (swept >= limit || performance.now() >= deadline) break;
           const requestId = cursorReqId;
-          let detached: {
-            wlId: string | null;
-            heldCust: bigint;
-            slId: string | null;
-            supAtoms: bigint;
-          } | null = null;
-          const marked = await db
-            .begin(async (tx) => {
-              const rows = await tx`
+          const result = await runHoldTransition(requestId, () =>
+            db
+              .begin(async (tx) => {
+                let detachment: HoldRelease["detachment"];
+                const rows = await tx`
                 SELECT request_id, held_atoms::text, lot_allocations, supplier_holds,
                   wallet_lease_id, supplier_lease_id, state
                 FROM public.billing_holds
@@ -432,55 +436,43 @@ export function createHoldTransitions(
                   AND expires_at <= now()
                 FOR NO KEY UPDATE SKIP LOCKED
               `;
-              if (!rows.length) return false;
-              const h = rows[0]!;
-              const heldAtoms = BigInt(String(h.held_atoms));
-              const supHolds = (h.supplier_holds ?? []) as SupplierHoldEntry[];
-              if (h.wallet_lease_id || h.supplier_lease_id) {
-                const det = await detachHoldFromLeaseTx(
-                  tx,
-                  {
-                    request_id: String(h.request_id),
-                    held_atoms: heldAtoms,
-                    wallet_lease_id: h.wallet_lease_id ? String(h.wallet_lease_id) : null,
-                    supplier_lease_id: h.supplier_lease_id ? String(h.supplier_lease_id) : null,
-                    lot_allocations: (h.lot_allocations ?? []) as HoldLotAllocation[],
-                    supplier_holds: supHolds,
-                  },
-                  { nowait: true },
-                );
-                detached = {
-                  wlId: det.detachedWalletLeaseId,
-                  heldCust: heldAtoms,
-                  slId: det.detachedSupplierLeaseId,
-                  supAtoms: det.detachedSupplierAtoms,
-                };
-              }
-              await tx`
+                if (!rows.length) return { marked: false, resync: false };
+                const h = rows[0]!;
+                const heldAtoms = BigInt(String(h.held_atoms));
+                const supHolds = (h.supplier_holds ?? []) as SupplierHoldEntry[];
+                if (h.wallet_lease_id || h.supplier_lease_id) {
+                  const det = await detachHoldFromLeaseTx(
+                    tx,
+                    {
+                      request_id: String(h.request_id),
+                      held_atoms: heldAtoms,
+                      wallet_lease_id: h.wallet_lease_id ? String(h.wallet_lease_id) : null,
+                      supplier_lease_id: h.supplier_lease_id ? String(h.supplier_lease_id) : null,
+                      lot_allocations: (h.lot_allocations ?? []) as HoldLotAllocation[],
+                      supplier_holds: supHolds,
+                    },
+                    { nowait: true },
+                  );
+                  detachment = {
+                    wlId: det.detachedWalletLeaseId,
+                    heldCust: heldAtoms,
+                    slId: det.detachedSupplierLeaseId,
+                    supAtoms: det.detachedSupplierAtoms,
+                  };
+                }
+                await tx`
                 UPDATE public.billing_holds
                 SET state = 'UNKNOWN', reconciliation_started_at = now()
                 WHERE request_id = ${requestId} AND state = 'HELD'
               `;
-              return true;
-            })
-            .catch((error: unknown) => {
-              if (isTransientPgConcurrencyError(error)) return false;
-              throw error;
-            });
-          if (marked) {
-            swept++;
-            if (detached) {
-              const d = detached as {
-                wlId: string | null;
-                heldCust: bigint;
-                slId: string | null;
-                supAtoms: bigint;
-              };
-              leases.notifyDetachedLocal(requestId, d.wlId, d.heldCust, d.slId, d.supAtoms);
-            } else {
-              leases.notifyDetachedLocal(requestId, null, 0n, null, 0n);
-            }
-          }
+                return { marked: true, detachment };
+              })
+              .catch((error: unknown) => {
+                if (isTransientPgConcurrencyError(error)) return { marked: false, resync: false };
+                throw error;
+              }),
+          );
+          if (result.marked) swept++;
         }
         if (page.length < pageSize) break;
       }
