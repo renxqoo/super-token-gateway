@@ -4,6 +4,12 @@ import { type OffsetPage, type PageQuery } from './pagination'
 import { segment, type JsonObject, type SyncedRow } from './shared'
 
 export type WalletPolicy = 'GIFT_FIRST' | 'CASH_FIRST' | 'EARLIEST_EXPIRY'
+export type WalletPolicyMode = 'INHERIT' | 'CUSTOM'
+export type CreditDefaultDebtPolicy =
+  'APPLY_AND_FREEZE' | 'PIN_INDEBTED_AS_CUSTOM'
+export type CreditSyncStatus = 'SYNCED' | 'PENDING' | 'CONFLICT' | 'FAILED'
+export type CreditReconcileResolution =
+  'ADOPT_GATEWAY_AS_CUSTOM' | 'FORCE_INHERIT_DEFAULT'
 
 export type BillingAccount = SyncedRow & {
   id: string
@@ -65,6 +71,14 @@ export type Wallet = {
   debt_atoms: string
   credit_limit_atoms: string
   credit_reserved_atoms: string
+  enterprise_managed?: boolean
+  credit_limit_mode?: WalletPolicyMode
+  wallet_policy_mode?: WalletPolicyMode
+  platform_default_credit_limit_atoms?: string
+  platform_default_credit_limit_decimal?: string
+  platform_default_wallet_policy?: WalletPolicy
+  credit_sync_status?: CreditSyncStatus
+  credit_sync_error?: string | null
   lots?: WalletLot[]
 }
 
@@ -87,21 +101,97 @@ type DeltaInput = {
   reason: string
 }
 
-type DefaultCreditPolicy = {
+export type PlatformCreditDefault = {
+  currency: string
   default_credit_limit_atoms: string
   default_credit_limit_decimal: string
   default_wallet_policy: WalletPolicy
+  debt_policy: CreditDefaultDebtPolicy
+  revision: number
+  inherit_account_count: number
+  custom_account_count: number
+  enterprise_account_count: number
+  pending_sync_count: number
+  conflict_count: number
   updated_by: string | null
   updated_at: string | null
 }
 
+export type PlatformCreditDefaultsResponse = {
+  scale: number
+  items: PlatformCreditDefault[]
+}
+
+export type DefaultCreditPolicyUpdateInput = {
+  default_credit_limit_decimal?: string
+  default_wallet_policy?: WalletPolicy
+  expected_revision?: number
+  dry_run: boolean
+  debt_policy?: CreditDefaultDebtPolicy
+  pin_billing_account_ids?: string[]
+  reason?: string
+}
+
+export type DefaultCreditPolicyPreviewItem = {
+  billing_account_id: string
+  org_id: string
+  name: string
+  currency: string
+  credit_limit_mode?: WalletPolicyMode
+  wallet_policy_mode?: WalletPolicyMode
+  current_credit_limit_atoms?: string
+  next_credit_limit_atoms?: string
+  credit_limit_atoms?: string
+  current_debt_atoms?: string
+  debt_atoms?: string
+  current_policy?: WalletPolicy
+  next_policy?: WalletPolicy
+  will_freeze?: boolean
+  pinned_credit_limit_atoms?: string
+  pin_eligible?: boolean
+  will_freeze_if_pinned?: boolean
+  freeze_reason?: string | null
+  ok?: boolean
+  action: string
+  error?: string
+}
+
+export type DefaultCreditPolicyResult = {
+  is_lowering?: boolean
+  dry_run: boolean
+  currency: string
+  default_credit_limit_atoms: string
+  default_credit_limit_decimal: string
+  default_wallet_policy: WalletPolicy
+  debt_policy: CreditDefaultDebtPolicy
+  revision: number
+  matched_inherit_count?: number
+  skipped_custom_count?: number
+  skipped_enterprise_count?: number
+  will_adopt_custom_count?: number
+  pin_eligible_count?: number
+  will_freeze_count?: number
+  synced_count?: number
+  updated_count?: number
+  adopted_custom_count?: number
+  pinned_custom_count?: number
+  conflict_count: number
+  failed_count: number
+  pending_count?: number
+  truncated?: boolean
+  items: DefaultCreditPolicyPreviewItem[]
+}
+
 export type CreditBatchInput = {
   scope: 'ALL_BILLING_ACCOUNTS' | 'ORGANIZATION' | 'USER' | 'BILLING_ACCOUNTS'
+  mode?: WalletPolicyMode
+  currency?: string
+  only_inherited?: boolean
   org_id?: string
   user_id?: string
   billing_account_ids?: string[]
   only_default_billing_account?: boolean
-  credit_limit_decimal: string
+  credit_limit_decimal?: string
   policy?: WalletPolicy
   dry_run: boolean
   reason: string
@@ -113,13 +203,17 @@ export type CreditBatchItem = {
   name: string
   currency: string
   ok?: boolean
+  skipped?: boolean
+  skipped_reason?: string
+  credit_limit_mode?: WalletPolicyMode
+  wallet_policy_mode?: WalletPolicyMode
   error?: string
   current_credit_limit_atoms?: string
   next_credit_limit_atoms?: string
   current_debt_atoms?: string
   current_policy?: WalletPolicy
   next_policy?: WalletPolicy
-  will_freeze_due_to_debt?: boolean
+  will_freeze?: boolean
   credit_limit_atoms?: string
   debt_atoms?: string
   freeze_reason?: string | null
@@ -128,8 +222,10 @@ export type CreditBatchItem = {
 export type CreditBatchResult = {
   dry_run: boolean
   scope: CreditBatchInput['scope']
+  mode?: WalletPolicyMode
   matched_count: number
   updated_count: number
+  skipped_count?: number
   failed_count: number
   items: CreditBatchItem[]
 }
@@ -392,16 +488,29 @@ export const financeApi = {
     id: string,
     body: {
       expected_version: string
-      credit_limit_decimal: string
-      policy: WalletPolicy
+      credit_limit_mode?: WalletPolicyMode
+      credit_limit_decimal?: string
+      wallet_policy_mode?: WalletPolicyMode
+      policy?: WalletPolicy
     }
-  ) => http.post<JsonObject>(`${accountPath(id)}/credit-policy`, body),
-  getDefaultCreditPolicy: () =>
-    http.get<DefaultCreditPolicy>('/finance/credit-policy/default'),
-  saveDefaultCreditPolicy: (body: {
-    default_credit_limit_decimal: string
-    default_wallet_policy: WalletPolicy
-  }) => http.put<DefaultCreditPolicy>('/finance/credit-policy/default', body),
+  ) => http.post<Wallet>(`${accountPath(id)}/credit-policy`, body),
+  reconcileCreditPolicy: (
+    id: string,
+    body: {
+      resolution: CreditReconcileResolution
+      reason?: string
+    }
+  ) => http.post<Wallet>(`${accountPath(id)}/credit-policy/reconcile`, body),
+  getDefaultCreditPolicies: () =>
+    http.get<PlatformCreditDefaultsResponse>('/finance/credit-policy/defaults'),
+  saveDefaultCreditPolicy: (
+    currency: string,
+    body: DefaultCreditPolicyUpdateInput
+  ) =>
+    http.put<DefaultCreditPolicyResult>(
+      `/finance/credit-policy/defaults/${segment(currency)}`,
+      body
+    ),
   batchCreditPolicy: (body: CreditBatchInput) =>
     http.post<CreditBatchResult>('/finance/credit-policy/batch', body),
   refundCharge: (

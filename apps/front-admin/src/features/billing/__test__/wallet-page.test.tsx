@@ -1,6 +1,7 @@
 import { adminServer, testSession } from '@/test-utils/admin-server'
 import { renderApp } from '@/test-utils/render-app'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
 import { useAuthStore } from '@/stores/auth-store'
 
 vi.mock('@/api/client', async () => {
@@ -74,5 +75,57 @@ describe('restricted wallets', () => {
     await expect
       .element(screen.getByRole('alert'))
       .toHaveTextContent(new RegExp(`^钱包使用受限\\s*${explanation}$`))
+  })
+})
+
+describe('credit policy mode and conflict reconciliation', () => {
+  beforeEach(() => {
+    adminServer.reset()
+    useAuthStore.getState().setSession(testSession)
+  })
+
+  it('shows independent mode badges and submits manual conflict reconciliation', async () => {
+    let reconcileBody: unknown = null
+    adminServer.on(`GET /finance/billing-accounts/${accountId}/wallet`, () => ({
+      body: {
+        ...wallet,
+        credit_limit_atoms: '5000000000000000000',
+        credit_limit_mode: 'CUSTOM',
+        wallet_policy_mode: 'INHERIT',
+        platform_default_credit_limit_atoms: '1000000000000000000',
+        platform_default_wallet_policy: 'GIFT_FIRST',
+        credit_sync_status: 'CONFLICT',
+        credit_sync_error: 'Gateway wallet credit_policy_version diverged',
+      },
+    }))
+    adminServer.on(
+      `POST /finance/billing-accounts/${accountId}/credit-policy/reconcile`,
+      ({ body }) => {
+        reconcileBody = body
+        return {
+          body: {
+            ...wallet,
+            credit_limit_atoms: '5000000000000000000',
+            credit_limit_mode: 'CUSTOM',
+            wallet_policy_mode: 'CUSTOM',
+            credit_sync_status: 'SYNCED',
+            credit_sync_error: null,
+          },
+        }
+      }
+    )
+
+    const { screen } = await renderApp(`/billing-accounts/${accountId}`)
+    await expect.element(screen.getByText('个人单独配置')).toBeVisible()
+    await expect.element(screen.getByText('跟随平台默认')).toBeVisible()
+    await expect.element(screen.getByText('信用策略存在同步冲突')).toBeVisible()
+
+    await userEvent.click(screen.getByRole('button', { name: '立即对账处理' }))
+    await expect.element(screen.getByText('处理信用策略同步冲突')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '确认处理' }))
+
+    await expect
+      .poll(() => reconcileBody)
+      .toEqual({ resolution: 'ADOPT_GATEWAY_AS_CUSTOM' })
   })
 })

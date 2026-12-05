@@ -29,7 +29,6 @@ import {
   type ConsoleEnv,
 } from "./shared.ts";
 import { registerAdminCreditPolicyRoutes } from "./admin-credit-policy.ts";
-import { creditPolicySchema } from "./admin-wallet-policy-schemas.ts";
 
 const topupSchema = z
   .object({
@@ -170,42 +169,58 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
 
   app.get("/finance/billing-accounts/:billingAccountId/wallet", async (c) => {
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-    const [billingAccount] = await deps.orm
-      .select()
-      .from(billingAccounts)
-      .where(eq(billingAccounts.id, billingAccountId))
-      .limit(1);
-    if (!billingAccount) throw new GatewayError(404, "not_found", "Billing account not found");
     const includeLots = c.req.query("include_lots") !== "false";
-    if (!billingAccount.gatewaySynced) {
+    const { billingAccount, wallet, meta } = await deps.sync.creditPolicy.inspectAccountWallet(
+      billingAccountId,
+      includeLots,
+    );
+    if (!wallet) {
       return c.json(
         enrichWalletDecimals({
           billing_account_id: billingAccount.id,
           currency: billingAccount.currency,
           synced: false,
-          policy: "GIFT_FIRST",
+          policy: meta.effective.walletPolicy,
           available_atoms: "0",
           reserved_atoms: "0",
           spent_atoms: "0",
           expired_atoms: "0",
           debt_atoms: "0",
-          credit_limit_atoms: "0",
+          credit_limit_atoms: meta.effective.creditLimitAtoms,
           credit_reserved_atoms: "0",
           credit_policy_version: "0",
           manual_frozen: false,
           evidence_disputed: false,
           freeze_reason: null,
+          enterprise_managed: billingAccount.enterpriseManaged,
+          credit_limit_mode: meta.creditLimitMode,
+          wallet_policy_mode: meta.walletPolicyMode,
+          platform_default_credit_limit_atoms: meta.effective.platformDefaultCreditLimitAtoms,
+          platform_default_credit_limit_decimal: safeFormatAtoms(
+            meta.effective.platformDefaultCreditLimitAtoms,
+          ),
+          platform_default_wallet_policy: meta.effective.platformDefaultWalletPolicy,
+          credit_sync_status: meta.creditSyncStatus,
+          credit_sync_error: meta.creditSyncError,
           ...(includeLots ? { lots: [] } : {}),
         }),
       );
     }
-    const wallet = await deps.gateway.getWallet(
-      billingAccount.gatewayBillingAccountId,
-      billingAccount.currency,
-      includeLots,
-    );
     return c.json(
-      enrichWalletDecimals({ ...toBillingAccountScope(wallet, billingAccountId), synced: true }),
+      enrichWalletDecimals({
+        ...toBillingAccountScope(wallet, billingAccountId),
+        synced: billingAccount.gatewaySynced,
+        enterprise_managed: billingAccount.enterpriseManaged,
+        credit_limit_mode: meta.creditLimitMode,
+        wallet_policy_mode: meta.walletPolicyMode,
+        platform_default_credit_limit_atoms: meta.effective.platformDefaultCreditLimitAtoms,
+        platform_default_credit_limit_decimal: safeFormatAtoms(
+          meta.effective.platformDefaultCreditLimitAtoms,
+        ),
+        platform_default_wallet_policy: meta.effective.platformDefaultWalletPolicy,
+        credit_sync_status: meta.creditSyncStatus,
+        credit_sync_error: meta.creditSyncError,
+      }),
     );
   });
 
@@ -343,47 +358,6 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
       targetType: "billing_account",
       targetId: billingAccountId,
       metadata: { currency, frozen: body.frozen, reason: body.reason },
-    });
-    return c.json(enrichWalletDecimals(toBillingAccountScope(res, billingAccountId)));
-  });
-
-  app.post("/finance/billing-accounts/:billingAccountId/credit-policy", async (c) => {
-    const actor = c.get("user");
-    const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-    const body = await parseJsonBody(c, creditPolicySchema);
-    const creditLimitAtoms = resolveAtomsAmount(
-      body.credit_limit_atoms,
-      body.credit_limit_decimal,
-      {
-        field: "credit_limit",
-        allowNegative: false,
-        allowZero: true,
-      },
-    );
-    const { account: billingAccount, initializedCreditVersion } =
-      await deps.sync.admission.syncBillingAccount(billingAccountId);
-    const currency = resolveBillingAccountCurrency(body.currency, billingAccount.currency);
-    const expectedVersion =
-      body.expected_version === "0" && currency === billingAccount.currency
-        ? (initializedCreditVersion ?? "0")
-        : body.expected_version;
-    const res = await deps.gateway.configureCreditPolicy(billingAccount.gatewayBillingAccountId, {
-      currency,
-      expected_version: expectedVersion,
-      credit_limit_atoms: creditLimitAtoms,
-      ...(body.policy ? { policy: body.policy } : {}),
-    });
-    await recordAuditLog(deps.orm, {
-      actor,
-      orgId: billingAccount.orgId,
-      action: "admin.finance.credit_policy",
-      targetType: "billing_account",
-      targetId: billingAccountId,
-      metadata: {
-        currency,
-        credit_limit_atoms: creditLimitAtoms,
-        ...(body.policy ? { policy: body.policy } : {}),
-      },
     });
     return c.json(enrichWalletDecimals(toBillingAccountScope(res, billingAccountId)));
   });

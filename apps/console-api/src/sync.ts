@@ -5,6 +5,7 @@ import type { GatewayClient } from "./gateway-client.ts";
 import { createConsoleCatalogSync } from "./sync-catalog.ts";
 import { createConsoleAdmissionSync } from "./sync-admission.ts";
 import { createConsoleReconciler } from "./sync-reconciler.ts";
+import { createCreditPolicySync } from "./sync-credit-policy.ts";
 import { createConsoleRouteReleases } from "./route-releases.ts";
 import { createEntityLocker } from "./sync-state.ts";
 
@@ -16,6 +17,11 @@ export function createConsoleSync(
 ) {
   const withEntityLock = createEntityLocker(db);
   const admission = createConsoleAdmissionSync(orm, gateway, withEntityLock, securityToken);
+  const creditPolicy = createCreditPolicySync(
+    gateway,
+    withEntityLock,
+    admission.syncBillingAccountLocked,
+  );
   const catalog = createConsoleCatalogSync(
     orm,
     gateway,
@@ -25,11 +31,12 @@ export function createConsoleSync(
   const routeReleases = createConsoleRouteReleases(orm, gateway);
   return {
     admission,
+    creditPolicy,
     routeReleases,
     catalog,
     refreshChannelBindings: (bindings: unknown) =>
       applyChannelBindings(db, readChannelBindings(bindings)),
-    reconcilePending: createConsoleReconciler(db, orm, admission, catalog),
+    reconcilePending: createConsoleReconciler(db, orm, admission, catalog, creditPolicy),
   };
 }
 

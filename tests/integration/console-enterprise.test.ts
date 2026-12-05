@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { waitFor } from "./adversarial-billing-fixture.ts";
 import { adminAccess, h } from "./console-finance-fixture.ts";
 import {
   accept,
@@ -429,11 +430,15 @@ test("new-email代开 waits for activation, invalidates a resent link and create
     invitation_token: newToken,
   });
   expect(replay.status).toBe(403);
-  const opened = await h.adminApi<Account>(
-    "GET",
-    `/admin/v1/enterprise-openings/${id}`,
-    adminAccess,
-  );
+  const readOpening = () =>
+    h.adminApi<Account>("GET", `/admin/v1/enterprise-openings/${id}`, adminAccess);
+  await waitFor(async () => {
+    const response = await readOpening();
+    expect(response.status).toBe(200);
+    expect(["OPENING", "OPEN"]).toContain(response.data.status);
+    return response.data.status === "OPEN";
+  });
+  const opened = await readOpening();
   expect(opened).toMatchObject({ status: 200, data: { status: "OPEN" } });
   const me = await h.clientApi<{ organizations: { org_id: string; kind: string; role: string }[] }>(
     "GET",

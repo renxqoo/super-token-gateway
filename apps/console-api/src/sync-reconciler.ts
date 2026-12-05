@@ -13,6 +13,8 @@ import {
 } from "./db/schema.ts";
 import type { ConsoleCatalogSync } from "./sync-catalog.ts";
 import type { ConsoleAdmissionSync } from "./sync-admission.ts";
+import { findStaleCreditPolicyAccountIds } from "./credit-policy.ts";
+import type { CreditPolicySync } from "./sync-credit-policy.ts";
 import type { SQL } from "bun";
 import { staleRouteTemplatePrice } from "./sync-pricing-template.ts";
 
@@ -34,6 +36,7 @@ export function createConsoleReconciler(
     | "syncRoute"
     | "syncPricingOverride"
   >,
+  creditPolicy: Pick<CreditPolicySync, "syncAccountCreditPolicy">,
 ) {
   async function reconcilePending(
     signal?: AbortSignal,
@@ -199,6 +202,20 @@ export function createConsoleReconciler(
         try {
           await admission.ensureBillingAccountSynced(p.id);
           synced++;
+        } catch {
+          failed++;
+        }
+      }
+
+      const staleCreditAccounts = await findStaleCreditPolicyAccountIds(orm, {
+        limit: batchLimit,
+      });
+      for (const id of staleCreditAccounts) {
+        if (signal?.aborted) return { synced, failed };
+        try {
+          const res = await creditPolicy.syncAccountCreditPolicy(id);
+          if (res.ok) synced++;
+          else failed++;
         } catch {
           failed++;
         }

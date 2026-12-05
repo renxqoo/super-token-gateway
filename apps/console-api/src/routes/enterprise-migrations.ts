@@ -3,6 +3,7 @@ import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
 import { recordAuditLog } from "../auth.ts";
 import { createConsoleDrizzle } from "../db/schema.ts";
+import { LOCK_NS } from "../sync-state.ts";
 import { syncEnterpriseMember } from "../enterprise-members.ts";
 import {
   parseJsonBody,
@@ -23,6 +24,7 @@ type Migration = {
   actor_id: string;
   reason: string;
   created_at: Date;
+  pending_credit: boolean;
   pending_members: number;
   pending_keys: number;
 };
@@ -34,7 +36,7 @@ export function createEnterpriseMigrationRoutes(deps: ConsoleDeps) {
 
   async function state(orgId: string) {
     const [migration] = await deps.db<Migration[]>`
-      SELECT m.*,
+      SELECT m.*, EXISTS (SELECT 1 FROM public.billing_account_credit_policies c WHERE c.billing_account_id=m.billing_account_id AND c.enterprise_reset_pending) AS pending_credit,
         (SELECT count(*)::int FROM public.org_members u WHERE u.org_id = m.org_id AND NOT u.enterprise_synced) AS pending_members,
         (SELECT count(*)::int FROM public.api_key_records k WHERE k.billing_account_id = m.billing_account_id
           AND k.enterprise_member_id IS NULL AND (k.enabled OR k.synced_revision < k.desired_revision)) AS pending_keys
@@ -43,7 +45,10 @@ export function createEnterpriseMigrationRoutes(deps: ConsoleDeps) {
     if (!migration) throw new GatewayError(404, "not_found", "Enterprise migration not found");
     return {
       ...migration,
-      status: migration.pending_members || migration.pending_keys ? "SYNCING" : "READY",
+      status:
+        migration.pending_credit || migration.pending_members || migration.pending_keys
+          ? "SYNCING"
+          : "READY",
     };
   }
   app.get(path, admin, async (c) => c.json(await state(parseUuid(c.req.param("orgId"), "orgId"))));
@@ -84,7 +89,7 @@ export function createEnterpriseMigrationRoutes(deps: ConsoleDeps) {
           "Suspend enterprise and confirm Gateway state first",
         );
       const accounts = await tx<{ id: string; enterprise_managed: boolean }[]>`
-        SELECT id, enterprise_managed FROM public.billing_accounts WHERE org_id = ${orgId} FOR UPDATE
+        SELECT id, enterprise_managed FROM public.billing_accounts WHERE org_id = ${orgId}
       `;
       if (accounts.length !== 1 || accounts[0]!.enterprise_managed) {
         throw new GatewayError(
@@ -94,10 +99,16 @@ export function createEnterpriseMigrationRoutes(deps: ConsoleDeps) {
         );
       }
       const id = accounts[0]!.id;
+      await tx`SELECT pg_advisory_xact_lock(${LOCK_NS.billingAccount},hashtext(${id}))`;
       await tx`
         INSERT INTO public.enterprise_legacy_migrations (org_id, operation_id, billing_account_id, actor_id, reason)
         VALUES (${orgId}, ${operationId}, ${id}, ${actor.id}, ${body.reason})
       `;
+      await tx`INSERT INTO public.billing_account_credit_policies (billing_account_id,enterprise_reset_pending)
+        VALUES (${id},true) ON CONFLICT (billing_account_id) DO UPDATE SET
+        credit_limit_mode='INHERIT',custom_credit_limit_atoms=NULL,enterprise_reset_pending=true,
+        gateway_write=NULL,desired_revision=billing_account_credit_policies.desired_revision+1,
+        sync_status='PENDING',last_sync_error=NULL,updated_at=now()`;
       await tx`UPDATE public.billing_accounts SET enterprise_managed = true WHERE id = ${id}`;
       await tx`
         UPDATE public.api_key_records SET enabled = false, revoked_at = clock_timestamp(),
@@ -114,6 +125,14 @@ export function createEnterpriseMigrationRoutes(deps: ConsoleDeps) {
       });
       return id;
     });
+    if ((await state(orgId)).pending_credit) {
+      try {
+        await deps.sync.admission.ensureBillingAccountSynced(accountId);
+        await deps.sync.creditPolicy.syncAccountCreditPolicy(accountId);
+      } catch (err) {
+        if (!(await state(orgId)).pending_credit) throw err;
+      }
+    }
     const [members, keys] = await Promise.all([
       deps.db<{ scope_id: string }[]>`
         SELECT scope_id FROM public.org_members WHERE org_id = ${orgId} AND NOT enterprise_synced

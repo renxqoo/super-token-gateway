@@ -505,15 +505,7 @@ export function createClientAuthRoutes(deps: ConsoleDeps) {
         await completePendingEnterpriseOpenings(deps, invitation.id).catch(() => undefined);
 
       await recordAuditLog(deps.orm, {
-        actor: {
-          id: userId,
-          email,
-          displayName: body.display_name,
-          isPlatformAdmin: false,
-          status: "ACTIVE",
-          sessionId: session.session_id,
-          sessionScope: "CLIENT",
-        },
+        actor: { id: userId, email },
         orgId,
         action: "auth.register",
         targetType: "user",
@@ -684,15 +676,7 @@ export function createAdminAuthRoutes(deps: ConsoleDeps) {
     });
 
     await recordAuditLog(deps.orm, {
-      actor: {
-        id: userId,
-        email,
-        displayName: body.display_name,
-        isPlatformAdmin: true,
-        status: "ACTIVE",
-        sessionId: session.session_id,
-        sessionScope: "ADMIN",
-      },
+      actor: { id: userId, email },
       action: "admin.auth.bootstrap",
       targetType: "user",
       targetId: userId,

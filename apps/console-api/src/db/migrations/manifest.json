@@ -84,6 +84,16 @@
       "version": 2026120502,
       "path": "./migrations/0016_exact_usage_counts.sql",
       "checksum": "79bdc8e5813b422186386d300e5878988967ec4acee391004e572119e4d9c22c"
+    },
+    {
+      "version": 2026120503,
+      "path": "./migrations/0017_credit_policy_defaults_and_overrides.sql",
+      "checksum": "eae7a3dbed7abba6f1e8ea558bae996337b4683b971c74c6adb5e6b106538404"
+    },
+    {
+      "version": 2026120504,
+      "path": "./migrations/0018_credit_policy_write_receipts.sql",
+      "checksum": "54450ea7ee88517e13e06d19f012eb1f92a64327d8f7fb05e59d12dfbb9313eb"
     }
   ]
 }

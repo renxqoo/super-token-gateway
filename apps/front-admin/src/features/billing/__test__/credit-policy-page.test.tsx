@@ -1,0 +1,255 @@
+import { adminServer, testSession } from '@/test-utils/admin-server'
+import { renderApp } from '@/test-utils/render-app'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
+import { useAuthStore } from '@/stores/auth-store'
+
+vi.mock('@/api/client', async () => {
+  const { http } = await import('@/test-utils/admin-server')
+  return { http }
+})
+
+const indebtedAccountId = '50000000-0000-4000-8000-000000000010'
+
+describe('credit policy page per-currency defaults', () => {
+  beforeEach(() => {
+    adminServer.reset()
+    useAuthStore.getState().setSession(testSession)
+  })
+
+  it('previews per-currency lowering and applies PIN_INDEBTED_AS_CUSTOM with pin_billing_account_ids', async () => {
+    const requests: Record<string, unknown>[] = []
+    adminServer.on('GET /finance/credit-policy/defaults', () => ({
+      body: {
+        scale: 18,
+        items: [
+          {
+            currency: 'USD',
+            default_credit_limit_atoms: '5000000000000000000',
+            default_credit_limit_decimal: '5.000000000000000000',
+            default_wallet_policy: 'GIFT_FIRST',
+            debt_policy: 'APPLY_AND_FREEZE',
+            revision: 3,
+            inherit_account_count: 2,
+            custom_account_count: 1,
+            enterprise_account_count: 0,
+            pending_sync_count: 0,
+            conflict_count: 0,
+            updated_by: null,
+            updated_at: '2026-12-05T00:00:00.000Z',
+          },
+          {
+            currency: 'CNY',
+            default_credit_limit_atoms: '0',
+            default_credit_limit_decimal: '0.000000000000000000',
+            default_wallet_policy: 'GIFT_FIRST',
+            debt_policy: 'APPLY_AND_FREEZE',
+            revision: 1,
+            inherit_account_count: 1,
+            custom_account_count: 0,
+            enterprise_account_count: 1,
+            pending_sync_count: 0,
+            conflict_count: 0,
+            updated_by: null,
+            updated_at: '2026-12-05T00:00:00.000Z',
+          },
+        ],
+      },
+    }))
+    adminServer.on('PUT /finance/credit-policy/defaults/USD', ({ body }) => {
+      const payload = body as Record<string, unknown>
+      requests.push(payload)
+      if (payload.dry_run) {
+        return {
+          body: {
+            dry_run: true,
+            currency: 'USD',
+            default_credit_limit_atoms: '1000000000000000000',
+            default_credit_limit_decimal: '1.000000000000000000',
+            default_wallet_policy: 'GIFT_FIRST',
+            debt_policy: payload.debt_policy ?? 'APPLY_AND_FREEZE',
+            revision: 3,
+            matched_inherit_count: 2,
+            skipped_custom_count: 1,
+            skipped_enterprise_count: 0,
+            will_adopt_custom_count: 0,
+            will_freeze_count: 1,
+            is_lowering: true,
+            pin_eligible_count: 1,
+            conflict_count: 0,
+            failed_count: 0,
+            items: [
+              {
+                billing_account_id: indebtedAccountId,
+                org_id: '50000000-0000-4000-8000-000000000099',
+                name: 'Indebted Account',
+                currency: 'USD',
+                current_credit_limit_atoms: '5000000000000000000',
+                next_credit_limit_atoms: '1000000000000000000',
+                current_debt_atoms: '3000000000000000000',
+                current_policy: 'GIFT_FIRST',
+                next_policy: 'GIFT_FIRST',
+                will_freeze: true,
+                pinned_credit_limit_atoms: '5000000000000000000',
+                pin_eligible: true,
+                will_freeze_if_pinned: false,
+                action: 'UPDATE',
+              },
+            ],
+          },
+        }
+      }
+      return {
+        body: {
+          dry_run: false,
+          currency: 'USD',
+          default_credit_limit_atoms: '1000000000000000000',
+          default_credit_limit_decimal: '1.000000000000000000',
+          default_wallet_policy: 'GIFT_FIRST',
+          debt_policy: payload.debt_policy,
+          revision: 4,
+          synced_count: 1,
+          updated_count: 1,
+          pinned_custom_count: 1,
+          conflict_count: 0,
+          failed_count: 0,
+          pending_count: 0,
+          items: [],
+        },
+      }
+    })
+
+    const { screen } = await renderApp('/credit-policy')
+    await expect.element(screen.getByText('跟随默认 2')).toBeVisible()
+    await expect.element(screen.getByText('个人配置 1')).toBeVisible()
+    await expect.element(screen.getByText('企业 1')).toBeVisible()
+
+    const limitInput = screen.getByLabelText('默认信用额度')
+    await userEvent.clear(limitInput)
+    await userEvent.fill(limitInput, '1')
+    await userEvent.fill(
+      screen.getByLabelText('变更原因（下调必填）'),
+      'Tighten default'
+    )
+    await userEvent.click(screen.getByRole('button', { name: '预览影响范围' }))
+
+    await expect
+      .element(screen.getByText('存在 1 个欠款超过新默认额度的跟随账户'))
+      .toBeVisible()
+    await expect
+      .element(screen.getByText('欠款超过生效额度，将冻结'))
+      .toBeVisible()
+    await userEvent.click(
+      screen.getByRole('button', {
+        name: '仅将当前欠款超额账户转为个人固定额度，其余跟随新默认值',
+      })
+    )
+    await expect
+      .element(screen.getByText('欠款超额，锁定为个人额度'))
+      .toBeVisible()
+    await userEvent.click(
+      screen.getByRole('button', { name: '确认并应用平台默认策略' })
+    )
+    await userEvent.click(screen.getByRole('button', { name: '确认应用' }))
+
+    await expect.poll(() => requests.length).toBe(2)
+    expect(requests[0]).toMatchObject({
+      dry_run: true,
+      default_credit_limit_decimal: '1',
+      expected_revision: 3,
+      reason: 'Tighten default',
+    })
+    expect(requests[1]).toMatchObject({
+      dry_run: false,
+      default_credit_limit_decimal: '1',
+      expected_revision: 3,
+      debt_policy: 'PIN_INDEBTED_AS_CUSTOM',
+      pin_billing_account_ids: [indebtedAccountId],
+      reason: 'Tighten default',
+    })
+  })
+  it.each(['APPLY_AND_FREEZE', 'PIN_INDEBTED_AS_CUSTOM'] as const)(
+    'uses the server debt rule %s when the limit does not decrease',
+    async (rule) => {
+      const config = {
+        currency: 'USD',
+        default_credit_limit_atoms: '5000000000000000000',
+        default_credit_limit_decimal: '5.000000000000000000',
+        default_wallet_policy: 'GIFT_FIRST',
+        debt_policy: 'PIN_INDEBTED_AS_CUSTOM',
+        revision: 3,
+      }
+      const requests: Record<string, unknown>[] = []
+      adminServer.on('GET /finance/credit-policy/defaults', () => ({
+        body: {
+          items: [
+            {
+              ...config,
+              inherit_account_count: 1,
+              custom_account_count: 0,
+              enterprise_account_count: 0,
+              pending_sync_count: 0,
+              conflict_count: 0,
+            },
+          ],
+        },
+      }))
+      adminServer.on('PUT /finance/credit-policy/defaults/USD', ({ body }) => {
+        const payload = body as Record<string, unknown>
+        requests.push(payload)
+        return {
+          body: {
+            ...config,
+            debt_policy: rule,
+            dry_run: payload.dry_run,
+            is_lowering: false,
+            pin_eligible_count: 1,
+            conflict_count: 0,
+            failed_count: 0,
+            items: [
+              {
+                billing_account_id: indebtedAccountId,
+                org_id: '50000000-0000-4000-8000-000000000099',
+                name: 'Indebted account',
+                currency: 'USD',
+                current_credit_limit_atoms: '8000000000000000000',
+                next_credit_limit_atoms: config.default_credit_limit_atoms,
+                pinned_credit_limit_atoms: '8000000000000000000',
+                current_debt_atoms: '6000000000000000000',
+                pin_eligible: true,
+                will_freeze_if_pinned: false,
+                will_freeze: rule === 'APPLY_AND_FREEZE',
+                action: rule === 'APPLY_AND_FREEZE' ? 'UPDATE' : 'PIN_CUSTOM',
+              },
+            ],
+          },
+        }
+      })
+      const { screen } = await renderApp('/credit-policy')
+      await userEvent.click(
+        screen.getByRole('button', { name: '预览影响范围' })
+      )
+      await expect
+        .element(
+          screen.getByText(
+            rule === 'APPLY_AND_FREEZE'
+              ? '欠款超过生效额度，将冻结'
+              : '欠款超额，锁定为个人额度'
+          )
+        )
+        .toBeVisible()
+      await expect
+        .element(
+          screen.getByRole('button', {
+            name: '仅将当前欠款超额账户转为个人固定额度，其余跟随新默认值',
+          })
+        )
+        .not.toBeInTheDocument()
+      await userEvent.click(
+        screen.getByRole('button', { name: '确认并应用平台默认策略' })
+      )
+      await userEvent.click(screen.getByRole('button', { name: '确认应用' }))
+      await expect.poll(() => requests[1]?.debt_policy).toBe(rule)
+    }
+  )
+})

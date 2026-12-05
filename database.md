@@ -33,6 +33,10 @@ Gateway 在成功 JSON 或 SSE 成功终态前等待结算提交。常规租约�
 
 `bun run db:migrate` 与构建产物 `bun dist/tools/migrate.js` 都从 `DATABASE_URL` 取得明确库名。工具在 PostgreSQL advisory lock 内校验清单，接受空库初始化或从已知版本顺序应用后续迁移。启动时运行进程核对完整已应用清单与校验和。部署不同版本前先检查目标迁移和兼容窗口。历史 v2 迁移资料见 [旧版本执行记录](docs/migrations/enterprise-v2.md)。
 
+Gateway 迁移 `2026120503` 将有来源凭证的负向账单调账归入有符号调账，Console 迁移 `2026120502` 从保留的事件重建用量精度。按跨 schema 停写流程发布，各自暂停旧版本写入、运行对应数据库的迁移并启动匹配的新版本。Console 迁移会改写用量表并按小时和日汇总历史事件，现网窗口需按保留量评估。 [账本迁移](packages/ledger/src/migrations/0030_signed_charge_adjustments.sql) · [Console 迁移](apps/console-api/src/db/migrations/0016_exact_usage_counts.sql)
+
+Console 迁移 `2026120504` 为账户授信保存待确认的 Gateway 写入，并将已迁移的旧企业加入授信清零队列。同步器以账户锁串行确认写入和最新同币种默认配置。 [Console 授信迁移](apps/console-api/src/db/migrations/0018_credit_policy_write_receipts.sql)
+
 生产由迁移身份持有应用对象。在相应数据库应用 [账本角色脚本](infra/postgres/roles.sql)，再将 `stg_data`、`stg_control`、`stg_worker`、`stg_audit` 分别授予对应服务登录。Gateway 分开配置数据与管理登录，Worker 使用独立登录，归档使用审计登录。Console 单独执行 `bun run console:migrate`，应用其 [角色脚本](infra/postgres/console-roles.sql)。
 
 ## 分区、归档与留存

@@ -11,6 +11,7 @@ import {
 } from "./console-finance-fixture.ts";
 import { registerFinanceFixture } from "./console-finance-fixture.ts";
 import { registerFinanceAuditCases } from "./console-finance-audit-cases.ts";
+import { registerCreditPolicyCases } from "./console-finance-credit-policy-cases.ts";
 
 registerFinanceFixture();
 
@@ -235,9 +236,10 @@ test("platform default credit policy and batch unified credit updates work with 
   const setDef = await h.adminApi<{
     default_credit_limit_decimal: string;
     default_wallet_policy: string;
-  }>("PUT", "/admin/v1/finance/credit-policy/default", adminAccess, {
+  }>("PUT", "/admin/v1/finance/credit-policy/defaults/USD", adminAccess, {
     default_credit_limit_decimal: "2",
     default_wallet_policy: "CASH_FIRST",
+    dry_run: false,
   });
   expect(setDef.status).toBe(200);
   expect(setDef.data.default_credit_limit_decimal).toBe("2.000000000000000000");
@@ -254,9 +256,11 @@ test("platform default credit policy and batch unified credit updates work with 
   expect(inheritedWallet.data.credit_limit_decimal).toBe("2.000000000000000000");
   expect(inheritedWallet.data.policy).toBe("CASH_FIRST");
 
-  await h.adminApi("PUT", "/admin/v1/finance/credit-policy/default", adminAccess, {
+  await h.adminApi("PUT", "/admin/v1/finance/credit-policy/defaults/USD", adminAccess, {
     default_credit_limit_decimal: "0",
     default_wallet_policy: "GIFT_FIRST",
+    dry_run: false,
+    reason: "Reset USD default credit policy",
   });
 
   const dryBatch = await h.adminApi<{
@@ -307,11 +311,12 @@ test.each(["before", "after"] as const)(
   async (stage) => {
     const defaults = await h.adminApi(
       "PUT",
-      "/admin/v1/finance/credit-policy/default",
+      "/admin/v1/finance/credit-policy/defaults/USD",
       adminAccess,
       {
         default_credit_limit_decimal: "3",
         default_wallet_policy: "CASH_FIRST",
+        dry_run: false,
       },
     );
     expect(defaults.status).toBe(200);
@@ -356,9 +361,11 @@ test.each(["before", "after"] as const)(
       credit_policy_version: "1",
       policy: "CASH_FIRST",
     });
-    await h.adminApi("PUT", "/admin/v1/finance/credit-policy/default", adminAccess, {
+    await h.adminApi("PUT", "/admin/v1/finance/credit-policy/defaults/USD", adminAccess, {
       default_credit_limit_decimal: "0",
       default_wallet_policy: "GIFT_FIRST",
+      dry_run: false,
+      reason: "Reset USD default credit policy after retry property test",
     });
   },
 );
@@ -500,12 +507,13 @@ test("property: an unsynced account's expected version cannot overwrite a prior 
 });
 
 test("credit policy initialization uses only the version it created for this operation", async () => {
-  const defaultsPath = "/admin/v1/finance/credit-policy/default";
+  const defaultsPath = "/admin/v1/finance/credit-policy/defaults/USD";
   expect(
     (
       await h.adminApi("PUT", defaultsPath, adminAccess, {
         default_credit_limit_decimal: "1",
         default_wallet_policy: "CASH_FIRST",
+        dry_run: false,
       })
     ).status,
   ).toBe(200);
@@ -533,8 +541,26 @@ test("credit policy initialization uses only the version it created for this ope
     await h.adminApi("PUT", defaultsPath, adminAccess, {
       default_credit_limit_decimal: "0",
       default_wallet_policy: "GIFT_FIRST",
+      dry_run: false,
+      reason: "Reset USD default credit policy",
     });
   }
 });
 
 registerFinanceAuditCases();
+registerCreditPolicyCases();
+
+test.each(["amount_atoms", "reason"] as const)(
+  "symptom: changing credit %s reuses the receipt or returns a generic 400",
+  async (field) => {
+    const path = `/admin/v1/finance/billing-accounts/${extraBillingAccountId}/topups`;
+    const input = { external_ref: "contract-" + field, reason: "Bank receipt", amount_atoms: "21" };
+    expect(await h.adminApi("POST", path, adminAccess, input)).toMatchObject({ status: 200 });
+    expect(
+      await h.adminApi("POST", path, adminAccess, {
+        ...input,
+        [field]: field === "amount_atoms" ? "22" : "Other transfer",
+      }),
+    ).toMatchObject({ status: 409 });
+  },
+);

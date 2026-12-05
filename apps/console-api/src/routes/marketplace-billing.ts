@@ -40,6 +40,11 @@ import {
   readMarketplaceAccountPricing,
 } from "../marketplace.ts";
 import {
+  readAccountCreditPolicy,
+  readPlatformDefaultCreditPolicy,
+  resolveEffectiveAccountCreditPolicy,
+} from "../credit-policy.ts";
+import {
   enrichWalletDecimals,
   nonNegativeAtomsSchema,
   parseIsoDateParam,
@@ -258,18 +263,27 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
       });
     }
     if (!billingAccount.gatewaySynced) {
+      const [accountPolicy, platformDefault] = await Promise.all([
+        readAccountCreditPolicy(deps.orm, billingAccount.id),
+        readPlatformDefaultCreditPolicy(deps.orm, billingAccount.currency),
+      ]);
+      const effective = resolveEffectiveAccountCreditPolicy({
+        enterpriseManaged: billingAccount.enterpriseManaged,
+        accountPolicy,
+        platformDefault,
+      });
       return c.json(
         enrichWalletDecimals({
           billing_account_id: billingAccount.id,
           currency: billingAccount.currency,
           synced: false,
-          policy: "GIFT_FIRST",
+          policy: effective.walletPolicy,
           available_atoms: "0",
           reserved_atoms: "0",
           spent_atoms: "0",
           expired_atoms: "0",
           debt_atoms: "0",
-          credit_limit_atoms: "0",
+          credit_limit_atoms: effective.creditLimitAtoms,
           credit_reserved_atoms: "0",
           manual_frozen: false,
           freeze_reason: null,

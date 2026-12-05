@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { financeApi } from '@/api'
 import { type Wallet } from '@/api/finance'
-import { atomsToDecimal } from '@/lib/money'
+import { atomsToDecimal, formatAtoms, isValidAmount } from '@/lib/money'
 import {
   amount,
   integer,
@@ -24,6 +24,7 @@ import { useModels } from '@/features/shared/entity-options'
 import { createReference } from '@/features/shared/external-reference'
 import {
   operationOptions,
+  optionLabel,
   walletPolicyOptions,
 } from '@/features/shared/options'
 
@@ -56,10 +57,53 @@ const adjustmentSchema = z.object({
   reason: reasonSchema,
 })
 
-const creditSchema = z.object({
-  credit_limit_decimal: amount('信用额度', { allowZero: true }),
-  policy: z.enum(['GIFT_FIRST', 'CASH_FIRST', 'EARLIEST_EXPIRY']),
+const creditSchema = z
+  .object({
+    credit_limit_mode: z.enum(['INHERIT', 'CUSTOM']),
+    credit_limit_decimal: z.string().trim(),
+    wallet_policy_mode: z.enum(['INHERIT', 'CUSTOM']),
+    policy: z.enum(['GIFT_FIRST', 'CASH_FIRST', 'EARLIEST_EXPIRY']),
+  })
+  .superRefine((value, ctx) => {
+    if (value.credit_limit_mode === 'CUSTOM') {
+      if (!value.credit_limit_decimal) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['credit_limit_decimal'],
+          message: '请填写信用额度',
+        })
+      } else if (
+        !isValidAmount(value.credit_limit_decimal, { allowZero: true })
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['credit_limit_decimal'],
+          message: '信用额度格式不正确：最多 18 位小数，不能为负数',
+        })
+      }
+    }
+  })
+
+const reconcileCreditSchema = z.object({
+  resolution: z.enum(['ADOPT_GATEWAY_AS_CUSTOM', 'FORCE_INHERIT_DEFAULT']),
+  reason: optionalText('备注', 500),
 })
+
+const modeSelectOptions = [
+  { value: 'INHERIT', label: '跟随平台默认' },
+  { value: 'CUSTOM', label: '个人单独配置' },
+]
+
+const reconcileOptions = [
+  {
+    value: 'ADOPT_GATEWAY_AS_CUSTOM',
+    label: '采纳网关当前值为个人配置（不改变当前额度与扣款顺序）',
+  },
+  {
+    value: 'FORCE_INHERIT_DEFAULT',
+    label: '强制恢复跟随平台默认（以当前币种平台默认覆盖网关值）',
+  },
+]
 
 const lotKindOptions = [
   { value: 'AUTO', label: '不指定' },
@@ -288,39 +332,147 @@ export function CreditDialog({
   wallet,
   onClose,
 }: WalletDialogProps) {
+  const isEnterprise = Boolean(wallet.enterprise_managed)
+  const defaultLimitLabel = `${formatAtoms(wallet.platform_default_credit_limit_atoms ?? '0')} ${wallet.currency}`
+  const defaultPolicyLabel = optionLabel(
+    walletPolicyOptions,
+    wallet.platform_default_wallet_policy ?? 'GIFT_FIRST'
+  )
+
   return (
     <FormDialog
       title='信用额度与扣款顺序'
-      description='如果信用策略已被其他人修改，提交会失败，请刷新后重试。'
+      description='信用额度与扣款顺序可分别选择“跟随平台默认”或“个人单独配置”。个人配置不受平台默认调整影响；如果策略已被其他人修改，请刷新后重试。'
       schema={creditSchema}
       defaultValues={{
+        credit_limit_mode: isEnterprise
+          ? 'INHERIT'
+          : (wallet.credit_limit_mode ?? 'INHERIT'),
         credit_limit_decimal: atomsToDecimal(wallet.credit_limit_atoms),
+        wallet_policy_mode: wallet.wallet_policy_mode ?? 'INHERIT',
         policy: wallet.policy,
       }}
       successText='信用策略已更新'
-      refresh={walletRefresh}
-      onSubmit={(values) =>
-        financeApi.setCreditPolicy(accountId, {
-          ...values,
+      refresh={[...walletRefresh, 'credit-defaults']}
+      onSubmit={(values) => {
+        const limitMode = isEnterprise ? 'INHERIT' : values.credit_limit_mode
+        return financeApi.setCreditPolicy(accountId, {
           expected_version: wallet.credit_policy_version,
+          credit_limit_mode: limitMode,
+          ...(limitMode === 'CUSTOM'
+            ? { credit_limit_decimal: values.credit_limit_decimal }
+            : {}),
+          wallet_policy_mode: values.wallet_policy_mode,
+          ...(values.wallet_policy_mode === 'CUSTOM'
+            ? { policy: values.policy }
+            : {}),
+        })
+      }}
+      onClose={onClose}
+    >
+      {({ control, watch }) => {
+        const limitMode = watch('credit_limit_mode')
+        const policyMode = watch('wallet_policy_mode')
+        return (
+          <>
+            <SelectField
+              control={control}
+              name='credit_limit_mode'
+              label='信用额度来源'
+              options={modeSelectOptions}
+              disabled={isEnterprise}
+              description={
+                isEnterprise
+                  ? '企业账户不支持平台默认授信或个人授信额度，固定为 0。'
+                  : `当前 ${wallet.currency} 平台默认额度：${defaultLimitLabel}`
+              }
+            />
+            {!isEnterprise && limitMode === 'CUSTOM' && (
+              <TextField
+                control={control}
+                name='credit_limit_decimal'
+                label='个人信用额度'
+                suffix={wallet.currency}
+                description='可填写 0 表示显式禁用该账户授信，即使平台调高默认额度也不会覆盖。'
+              />
+            )}
+            <SelectField
+              control={control}
+              name='wallet_policy_mode'
+              label='扣款顺序来源'
+              options={modeSelectOptions}
+              description={`当前 ${wallet.currency} 平台默认顺序：${defaultPolicyLabel}`}
+            />
+            {policyMode === 'CUSTOM' && (
+              <SelectField
+                control={control}
+                name='policy'
+                label='个人扣款顺序'
+                options={walletPolicyOptions}
+              />
+            )}
+          </>
+        )
+      }}
+    </FormDialog>
+  )
+}
+
+export function ReconcileCreditDialog({
+  accountId,
+  wallet,
+  onClose,
+}: WalletDialogProps) {
+  const enterpriseNonZero =
+    Boolean(wallet.enterprise_managed) &&
+    BigInt(wallet.credit_limit_atoms || '0') > 0n
+  const options = enterpriseNonZero
+    ? reconcileOptions.filter((opt) => opt.value === 'FORCE_INHERIT_DEFAULT')
+    : reconcileOptions
+
+  return (
+    <FormDialog
+      title='处理信用策略同步冲突'
+      description={
+        enterpriseNonZero
+          ? '企业账户在网关存在非零授信额度，不能采纳为个人配置，请强制恢复平台默认（信用额度归零）。'
+          : `网关当前值可能已被外部直接修改（状态：${wallet.credit_sync_status ?? 'CONFLICT'}）。请选择处理方案以恢复同步。`
+      }
+      schema={reconcileCreditSchema}
+      defaultValues={{
+        resolution: enterpriseNonZero
+          ? 'FORCE_INHERIT_DEFAULT'
+          : 'ADOPT_GATEWAY_AS_CUSTOM',
+        reason: '',
+      }}
+      submitText='确认处理'
+      successText='信用策略冲突已处理'
+      refresh={[...walletRefresh, 'credit-defaults']}
+      onSubmit={(values) =>
+        financeApi.reconcileCreditPolicy(accountId, {
+          resolution: values.resolution,
+          ...(values.reason ? { reason: values.reason } : {}),
         })
       }
       onClose={onClose}
     >
       {({ control }) => (
         <>
-          <TextField
-            control={control}
-            name='credit_limit_decimal'
-            label='信用额度'
-            suffix={wallet.currency}
-          />
-          <SelectField
-            control={control}
-            name='policy'
-            label='扣款顺序'
-            options={walletPolicyOptions}
-          />
+          <div className='full'>
+            <SelectField
+              control={control}
+              name='resolution'
+              label='处理方案'
+              options={options}
+            />
+          </div>
+          <div className='full'>
+            <TextareaField
+              control={control}
+              name='reason'
+              label='原因（选填）'
+            />
+          </div>
         </>
       )}
     </FormDialog>

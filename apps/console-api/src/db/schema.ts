@@ -12,7 +12,6 @@ import {
   numeric,
   pgTable,
   primaryKey,
-  smallint,
   text,
   timestamp,
   unique,
@@ -502,8 +501,13 @@ export const consoleAuditLogs = pgTable("console_audit_logs", {
   createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
 });
 
-export const platformCreditDefaults = pgTable("platform_credit_defaults", {
-  id: smallint("id").primaryKey(),
+export type WalletPolicyMode = "INHERIT" | "CUSTOM";
+export type WalletPolicyValue = "GIFT_FIRST" | "CASH_FIRST" | "EARLIEST_EXPIRY";
+export type CreditDefaultDebtPolicy = "APPLY_AND_FREEZE" | "PIN_INDEBTED_AS_CUSTOM";
+export type CreditPolicySyncStatus = "PENDING" | "SYNCED" | "FAILED" | "CONFLICT";
+
+export const platformCreditDefaultPolicies = pgTable("platform_credit_default_policies", {
+  currency: text("currency").primaryKey(),
   defaultCreditLimitAtoms: numeric("default_credit_limit_atoms", {
     precision: 38,
     scale: 0,
@@ -511,9 +515,58 @@ export const platformCreditDefaults = pgTable("platform_credit_defaults", {
     .notNull()
     .default("0"),
   defaultWalletPolicy: text("default_wallet_policy")
-    .$type<"GIFT_FIRST" | "CASH_FIRST" | "EARLIEST_EXPIRY">()
+    .$type<WalletPolicyValue>()
     .notNull()
     .default("GIFT_FIRST"),
+  debtPolicy: text("debt_policy")
+    .$type<CreditDefaultDebtPolicy>()
+    .notNull()
+    .default("APPLY_AND_FREEZE"),
+  revision: integer("revision").notNull().default(1),
+  updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+});
+
+export type CreditPolicyWrite = {
+  expectedVersion: string;
+  creditLimitAtoms: string;
+  policy: WalletPolicyValue;
+  defaultRevision: number;
+  initial: boolean;
+  confirmed: boolean;
+  requestKey?: string;
+  audit?: {
+    actor: { id: string; email: string } | null;
+    action: string;
+    metadata: Record<string, unknown>;
+  };
+};
+
+export const billingAccountCreditPolicies = pgTable("billing_account_credit_policies", {
+  billingAccountId: uuid("billing_account_id")
+    .primaryKey()
+    .references(() => billingAccounts.id, { onDelete: "cascade" }),
+  creditLimitMode: text("credit_limit_mode").$type<WalletPolicyMode>().notNull().default("INHERIT"),
+  customCreditLimitAtoms: numeric("custom_credit_limit_atoms", {
+    precision: 38,
+    scale: 0,
+  }),
+  walletPolicyMode: text("wallet_policy_mode")
+    .$type<WalletPolicyMode>()
+    .notNull()
+    .default("INHERIT"),
+  customWalletPolicy: text("custom_wallet_policy").$type<WalletPolicyValue>(),
+  desiredRevision: integer("desired_revision").notNull().default(1),
+  syncedRevision: integer("synced_revision").notNull().default(0),
+  appliedDefaultRevision: integer("applied_default_revision").notNull().default(0),
+  gatewayWrite: jsonb("gateway_write").$type<CreditPolicyWrite>(),
+  enterpriseResetPending: boolean("enterprise_reset_pending").notNull().default(false),
+  lastSyncedGatewayVersion: numeric("last_synced_gateway_version", {
+    precision: 38,
+    scale: 0,
+  }),
+  syncStatus: text("sync_status").$type<CreditPolicySyncStatus>().notNull().default("PENDING"),
+  lastSyncError: text("last_sync_error"),
   updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
   updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
 });
@@ -575,7 +628,8 @@ export const consoleSchema = {
   alertEvalQueue,
   alertDeliveries,
   consoleAuditLogs,
-  platformCreditDefaults,
+  platformCreditDefaultPolicies,
+  billingAccountCreditPolicies,
 };
 
 export function createConsoleDrizzle(db: SQL) {

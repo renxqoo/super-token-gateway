@@ -59,7 +59,7 @@ Outbox 至少一次投递。`POST /internal/v1/events/claim` 按已授权的消�
 
 `available_atoms` 和 `reserved_atoms` 只统计真实现金/赠额，最低为0；`credit_reserved_atoms` 是独立的信用承诺。`billing_holds.held_atoms` 仍为总预扣，其中 `credit_atoms` 是信用部分；资金来源分配合计为两者之差。正常准入在钱包锁内保证欠费加在途信用加新信用不超过授信，不用赠额偿还旧债。信用不产生资金批次或充值流水。
 
-私网 `POST /internal/v1/wallets/:billingAccountId/credit-policy` 接受 `currency`、`expected_version`、`credit_limit_atoms` 和可选的 `policy`。版本和额度均为非负整数字符串，额度以原子为单位。新钱包的额度和版本均为 0。更新要求版本匹配，成功后版本加一，旧版本重试返回 HTTP 400。降低额度后，重新计算钱包冻结状态并保留已有欠费和在途信用。人工冻结使用 `POST /internal/v1/wallets/:billingAccountId/freeze`。信用不足返回 HTTP 402 和 `insufficient_funds`。
+私网 `POST /internal/v1/wallets/:billingAccountId/credit-policy` 接受 `currency`、`expected_version`、`credit_limit_atoms` 和可选的 `policy`。版本和额度均为非负整数字符串，额度以原子为单位。新钱包的额度和版本均为 0。更新要求版本匹配，成功后版本加一，旧版本重试返回 HTTP 409。Console 保存预期版本、额度和扣款顺序，按该目标重试或确认相符的下一版本。降低额度后，重新计算钱包冻结状态并保留已有欠费和在途信用。人工冻结使用 `POST /internal/v1/wallets/:billingAccountId/freeze`。信用不足返回 HTTP 402 和 `insufficient_funds`。
 
 UNKNOWN保留信用承诺；人工请求决议只处理 UNKNOWN，并按尝试持久化的客户价卡结算。提交后重试返回已记录的终态。主动终止由持有请求生命周期的 Gateway 或到期恢复流程处理。明确释放或终态结算恰好释放一次，未被真实资金覆盖的实际费用记债务。授信约束正常承诺，异常实际应收可能突破额度，完整记录并冻结，不提供客户费用硬封顶或额外结算宽限。退款、收债、调账、人工对账和冻结统一复核债务加信用承诺；现金清偿或信用释放后重新计算可用额度。
 

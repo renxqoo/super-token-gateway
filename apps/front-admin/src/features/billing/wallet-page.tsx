@@ -6,6 +6,7 @@ import { financeApi } from '@/api'
 import { type Wallet, type WalletLot } from '@/api/finance'
 import { formatDateTime } from '@/lib/datetime'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
@@ -23,6 +24,7 @@ import {
   CreditDialog,
   FreezeDialog,
   GrantDialog,
+  ReconcileCreditDialog,
   TopUpDialog,
   WalletAdjustDialog,
 } from './wallet-dialogs'
@@ -35,6 +37,7 @@ const dialogs = {
   adjust: WalletAdjustDialog,
   freeze: FreezeDialog,
   credit: CreditDialog,
+  reconcile: ReconcileCreditDialog,
 }
 
 type DialogName = keyof typeof dialogs
@@ -121,6 +124,17 @@ function WalletActions({ onOpen }: { onOpen: (name: DialogName) => void }) {
   )
 }
 
+function modeBadge(
+  mode: Wallet['credit_limit_mode'],
+  enterpriseManaged?: boolean
+) {
+  if (enterpriseManaged)
+    return <Badge variant='outline'>企业账户（无授信）</Badge>
+  if (mode === 'CUSTOM') return <Badge variant='secondary'>个人单独配置</Badge>
+  if (mode === 'INHERIT') return <Badge variant='outline'>跟随平台默认</Badge>
+  return null
+}
+
 function WalletContent({
   accountId,
   wallet,
@@ -132,6 +146,9 @@ function WalletContent({
   const ActiveDialog = active && dialogs[active]
   const restrictions = walletRestrictions(wallet)
   const { currency } = wallet
+  const hasSyncProblem =
+    wallet.credit_sync_status === 'CONFLICT' ||
+    wallet.credit_sync_status === 'FAILED'
 
   return (
     <>
@@ -141,6 +158,28 @@ function WalletContent({
           <AlertTitle>该账户尚未同步到网关</AlertTitle>
           <AlertDescription>
             当前显示的是默认值，不代表实际余额。
+          </AlertDescription>
+        </Alert>
+      )}
+      {hasSyncProblem && (
+        <Alert variant='destructive'>
+          <AlertTitle>
+            {wallet.credit_sync_status === 'CONFLICT'
+              ? '信用策略存在同步冲突'
+              : '信用策略同步失败'}
+          </AlertTitle>
+          <AlertDescription className='flex flex-wrap items-center justify-between gap-2'>
+            <span>
+              {wallet.credit_sync_error ??
+                '网关中的信用策略与控制台记录不一致，请手工对账处理。'}
+            </span>
+            <Button
+              size='sm'
+              variant='outline'
+              onClick={() => setActive('reconcile')}
+            >
+              立即对账处理
+            </Button>
           </AlertDescription>
         </Alert>
       )}
@@ -166,7 +205,10 @@ function WalletContent({
         <StatCard
           label='信用额度'
           value={
-            <Amount atoms={wallet.credit_limit_atoms} currency={currency} />
+            <span className='inline-flex flex-wrap items-center gap-2'>
+              <Amount atoms={wallet.credit_limit_atoms} currency={currency} />
+              {modeBadge(wallet.credit_limit_mode, wallet.enterprise_managed)}
+            </span>
           }
         />
       </div>
@@ -176,8 +218,26 @@ function WalletContent({
             { label: '账户 ID', value: <CopyableText value={accountId} /> },
             {
               label: '扣款顺序',
-              value: optionLabel(walletPolicyOptions, wallet.policy),
+              value: (
+                <span className='inline-flex flex-wrap items-center gap-2'>
+                  {optionLabel(walletPolicyOptions, wallet.policy)}
+                  {modeBadge(wallet.wallet_policy_mode)}
+                </span>
+              ),
             },
+            ...(wallet.platform_default_credit_limit_atoms !== undefined
+              ? [
+                  {
+                    label: `${currency} 平台默认额度`,
+                    value: (
+                      <Amount
+                        atoms={wallet.platform_default_credit_limit_atoms}
+                        currency={currency}
+                      />
+                    ),
+                  },
+                ]
+              : []),
             {
               label: '累计已用',
               value: <Amount atoms={wallet.spent_atoms} currency={currency} />,

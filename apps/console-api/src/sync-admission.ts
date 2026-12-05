@@ -6,10 +6,10 @@ import {
   apiKeyRecords,
   billingAccountPreferences,
   organizations,
-  platformCreditDefaults,
   billingAccounts,
   type ConsoleDrizzle,
 } from "./db/schema.ts";
+import { syncBillingAccountCreditPolicyLocked } from "./sync-credit-policy.ts";
 import type { GatewayClient } from "./gateway-client.ts";
 import { errMsg, isStaleRevisionError, LOCK_NS, type EntityLocker } from "./sync-state.ts";
 
@@ -19,117 +19,109 @@ export function createConsoleAdmissionSync(
   withEntityLock: EntityLocker,
   securityToken: string | undefined,
 ) {
-  async function syncBillingAccount(billingAccountId: string) {
-    return withEntityLock(LOCK_NS.billingAccount, billingAccountId, async (orm) => {
-      const [billingAccount] = await orm
+  async function syncBillingAccountLocked(
+    orm: ConsoleDrizzle,
+    billingAccountId: string,
+    resolvingCreditConflict = false,
+  ) {
+    const [billingAccount] = await orm
+      .select()
+      .from(billingAccounts)
+      .where(eq(billingAccounts.id, billingAccountId))
+      .limit(1);
+    if (!billingAccount) throw new GatewayError(404, "not_found", "Billing account not found");
+    if (
+      billingAccount.gatewaySynced &&
+      billingAccount.syncStatus === "SYNCED" &&
+      billingAccount.syncedRevision >= billingAccount.desiredRevision
+    ) {
+      return { account: billingAccount, initializedCreditVersion: undefined };
+    }
+    const targetRev = billingAccount.desiredRevision;
+    let initializedCreditVersion: string | undefined;
+    try {
+      const [prefs] = await orm
         .select()
-        .from(billingAccounts)
-        .where(eq(billingAccounts.id, billingAccountId))
+        .from(billingAccountPreferences)
+        .where(eq(billingAccountPreferences.billingAccountId, billingAccount.id))
         .limit(1);
-      if (!billingAccount) throw new GatewayError(404, "not_found", "Billing account not found");
-      if (
-        billingAccount.gatewaySynced &&
-        billingAccount.syncStatus === "SYNCED" &&
-        billingAccount.syncedRevision >= billingAccount.desiredRevision
-      ) {
-        return { account: billingAccount, initializedCreditVersion: undefined };
-      }
-      const targetRev = billingAccount.desiredRevision;
-      let initializedCreditVersion: string | undefined;
-      try {
-        const [prefs] = await orm
-          .select()
-          .from(billingAccountPreferences)
-          .where(eq(billingAccountPreferences.billingAccountId, billingAccount.id))
-          .limit(1);
-        const routingPreferences = prefs
-          ? {
-              default_provider_sort: prefs.defaultProviderSort,
-              allowed_providers: prefs.allowedProviders,
-              ignored_providers: prefs.ignoredProviders,
-              fallback_models: prefs.fallbackModels,
-              zdr_only: prefs.zdrOnly,
-            }
-          : undefined;
-        const res = await gateway.upsertBillingAccount({
-          id: billingAccount.gatewayBillingAccountId,
-          external_ref: `console:org:${billingAccount.orgId}:billing-account:${billingAccount.id}`,
-          ...(routingPreferences ? { routing_preferences: routingPreferences } : {}),
-          name: billingAccount.name,
-          currency: billingAccount.currency,
-          rpm: billingAccount.rpm,
-          tpm: billingAccount.tpm,
-          concurrency: billingAccount.concurrency,
-          enabled: billingAccount.enabled,
-          source_revision: targetRev,
-        });
-        await gateway.ext.setBillingAccountCustomerGroup(
-          billingAccount.gatewayBillingAccountId,
-          billingAccount.customerGroupId,
-          targetRev,
-        );
-        if (!billingAccount.gatewaySynced) {
-          const [defaults] = await orm
-            .select()
-            .from(platformCreditDefaults)
-            .where(eq(platformCreditDefaults.id, 1))
-            .limit(1);
-          if (
-            defaults &&
-            (defaults.defaultCreditLimitAtoms !== "0" ||
-              defaults.defaultWalletPolicy !== "GIFT_FIRST")
-          ) {
-            const wallet = await gateway.getWallet(
-              billingAccount.gatewayBillingAccountId,
-              billingAccount.currency,
-            );
-            if (wallet.credit_policy_version === "0") {
-              const initialized = await gateway.configureCreditPolicy(
-                billingAccount.gatewayBillingAccountId,
-                {
-                  currency: billingAccount.currency,
-                  expected_version: "0",
-                  credit_limit_atoms: defaults.defaultCreditLimitAtoms,
-                  policy: defaults.defaultWalletPolicy,
-                },
-              );
-              initializedCreditVersion = initialized.credit_policy_version;
-            }
+      const routingPreferences = prefs
+        ? {
+            default_provider_sort: prefs.defaultProviderSort,
+            allowed_providers: prefs.allowedProviders,
+            ignored_providers: prefs.ignoredProviders,
+            fallback_models: prefs.fallbackModels,
+            zdr_only: prefs.zdrOnly,
           }
-        }
-        const acceptedRev = Math.max(targetRev, res.source_revision ?? targetRev);
-        const [updated] = await orm
-          .update(billingAccounts)
-          .set({
-            gatewaySynced: true,
-            syncedRevision: sql`GREATEST(${billingAccounts.syncedRevision}, ${acceptedRev})`,
-            syncStatus: sql`CASE WHEN ${billingAccounts.desiredRevision} <= ${acceptedRev} THEN 'SYNCED' ELSE 'PENDING' END`,
-            lastSyncError: sql`CASE WHEN ${billingAccounts.desiredRevision} <= ${acceptedRev} THEN NULL ELSE ${billingAccounts.lastSyncError} END`,
-            updatedAt: sql`now()`,
-          })
-          .where(eq(billingAccounts.id, billingAccount.id))
-          .returning();
-        return { account: updated ?? billingAccount, initializedCreditVersion };
-      } catch (err) {
-        if (isStaleRevisionError(err)) {
-          const [latest] = await orm
-            .select()
-            .from(billingAccounts)
-            .where(eq(billingAccounts.id, billingAccount.id))
-            .limit(1);
-          return { account: latest ?? billingAccount, initializedCreditVersion };
-        }
-        await orm
-          .update(billingAccounts)
-          .set({
-            syncStatus: sql`CASE WHEN ${billingAccounts.desiredRevision} <= ${targetRev} THEN 'FAILED' ELSE 'PENDING' END`,
-            lastSyncError: errMsg(err),
-            updatedAt: sql`now()`,
-          })
-          .where(eq(billingAccounts.id, billingAccount.id));
-        throw err;
+        : undefined;
+      const res = await gateway.upsertBillingAccount({
+        id: billingAccount.gatewayBillingAccountId,
+        external_ref: `console:org:${billingAccount.orgId}:billing-account:${billingAccount.id}`,
+        ...(routingPreferences ? { routing_preferences: routingPreferences } : {}),
+        name: billingAccount.name,
+        currency: billingAccount.currency,
+        rpm: billingAccount.rpm,
+        tpm: billingAccount.tpm,
+        concurrency: billingAccount.concurrency,
+        enabled: billingAccount.enabled,
+        source_revision: targetRev,
+      });
+      await gateway.ext.setBillingAccountCustomerGroup(
+        billingAccount.gatewayBillingAccountId,
+        billingAccount.customerGroupId,
+        targetRev,
+      );
+      if (!billingAccount.gatewaySynced) {
+        const creditRes = await syncBillingAccountCreditPolicyLocked(orm, gateway, billingAccount, {
+          isInitialSync: true,
+          throwOnTransientError: true,
+        });
+        initializedCreditVersion = creditRes.initializedCreditVersion;
       }
-    });
+      const acceptedRev = Math.max(targetRev, res.source_revision ?? targetRev);
+      const [updated] = await orm
+        .update(billingAccounts)
+        .set({
+          gatewaySynced: true,
+          syncedRevision: sql`GREATEST(${billingAccounts.syncedRevision}, ${acceptedRev})`,
+          syncStatus: sql`CASE WHEN ${billingAccounts.desiredRevision} <= ${acceptedRev} THEN 'SYNCED' ELSE 'PENDING' END`,
+          lastSyncError: sql`CASE WHEN ${billingAccounts.desiredRevision} <= ${acceptedRev} THEN NULL ELSE ${billingAccounts.lastSyncError} END`,
+          updatedAt: sql`now()`,
+        })
+        .where(eq(billingAccounts.id, billingAccount.id))
+        .returning();
+      return { account: updated ?? billingAccount, initializedCreditVersion };
+    } catch (err) {
+      if (
+        resolvingCreditConflict &&
+        err instanceof GatewayError &&
+        err.code === "credit_policy_version_conflict"
+      )
+        return { account: billingAccount, initializedCreditVersion: undefined };
+      if (isStaleRevisionError(err)) {
+        const [latest] = await orm
+          .select()
+          .from(billingAccounts)
+          .where(eq(billingAccounts.id, billingAccount.id))
+          .limit(1);
+        return { account: latest ?? billingAccount, initializedCreditVersion };
+      }
+      await orm
+        .update(billingAccounts)
+        .set({
+          syncStatus: sql`CASE WHEN ${billingAccounts.desiredRevision} <= ${targetRev} THEN 'FAILED' ELSE 'PENDING' END`,
+          lastSyncError: errMsg(err),
+          updatedAt: sql`now()`,
+        })
+        .where(eq(billingAccounts.id, billingAccount.id));
+      throw err;
+    }
+  }
+
+  async function syncBillingAccount(billingAccountId: string) {
+    return withEntityLock(LOCK_NS.billingAccount, billingAccountId, (lockedOrm) =>
+      syncBillingAccountLocked(lockedOrm, billingAccountId),
+    );
   }
 
   async function ensureBillingAccountSynced(billingAccountId: string) {
@@ -143,7 +135,7 @@ export function createConsoleAdmissionSync(
         if (status === "ACTIVE") {
           const [pendingMigration] = await tx.execute(sql`
             SELECT 1 FROM public.enterprise_legacy_migrations p WHERE org_id = ${organizationId}
-              AND (EXISTS (SELECT 1 FROM public.org_members WHERE org_id = p.org_id AND NOT enterprise_synced)
+              AND (EXISTS (SELECT 1 FROM public.billing_account_credit_policies c WHERE c.billing_account_id=p.billing_account_id AND c.enterprise_reset_pending) OR EXISTS (SELECT 1 FROM public.org_members WHERE org_id = p.org_id AND NOT enterprise_synced)
                 OR EXISTS (SELECT 1 FROM public.api_key_records k WHERE k.billing_account_id = p.billing_account_id
                   AND k.enterprise_member_id IS NULL AND (k.enabled OR k.synced_revision < k.desired_revision)))
           `);
@@ -324,6 +316,7 @@ export function createConsoleAdmissionSync(
   return {
     ensureBillingAccountSynced,
     syncBillingAccount,
+    syncBillingAccountLocked,
     changeOrganizationStatus,
     syncApiKey,
     syncOrganizationAdmission,

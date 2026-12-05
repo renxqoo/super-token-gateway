@@ -115,46 +115,53 @@ export function registerAdmissionCases() {
     expect(await modelsStatus(created.data.key)).toBe(401);
   });
 
-  test("symptom: uppercase UUID spelling rejects valid Key updates and allows self-rotation", async () => {
-    const accountId = "abcedf00-0000-4000-8000-000000000001";
-    const rootId = "abcedf00-0000-4000-8000-000000000002";
-    const keyId = "abcedf00-0000-4000-8000-000000000003";
-    const account = await h.gatewayInternalApi("PUT", "/internal/v1/billing-accounts", {
-      id: accountId,
-      name: "Key scope normalization",
-    });
-    expect(account.status).toBe(200);
-    const create = await h.gatewayInternalApi("PUT", "/internal/v1/api-keys", {
-      id: rootId,
-      billing_account_id: accountId,
-    });
-    expect(create.status).toBe(200);
-    const update = await h.gatewayInternalApi("PUT", "/internal/v1/api-keys", {
-      id: rootId.toUpperCase(),
-      billing_account_id: accountId.toUpperCase(),
-      name: "Updated Key",
-    });
-    const selfRotation = await h.gatewayInternalApi("PUT", "/internal/v1/api-keys", {
-      id: rootId.toUpperCase(),
-      billing_account_id: accountId.toUpperCase(),
-      rotated_from_key_id: rootId,
-    });
-    expect([update, selfRotation]).toMatchObject([
-      { status: 200, data: { id: rootId, billing_account_id: accountId, name: "Updated Key" } },
-      { status: 409 },
-    ]);
-    const rotation = await h.gatewayInternalApi("PUT", "/internal/v1/api-keys", {
-      id: keyId.toUpperCase(),
-      billing_account_id: accountId.toUpperCase(),
-      rotated_from_key_id: rootId.toUpperCase(),
-    });
-    expect(rotation).toMatchObject({ status: 200, data: { id: keyId } });
-    const [stored] = await h.gwDb.unsafe(
-      "SELECT resource_scope_id FROM public.api_keys WHERE id = $1",
-      [keyId],
-    );
-    expect(stored?.resource_scope_id).toBe(rootId);
-  });
+  test.each([1, 10, 21, 31])(
+    "symptom: UUID spelling mask %i rejects valid Key updates or allows self-rotation",
+    async (mask) => {
+      const accountId = `abcedf00-0000-4000-8000-0000000001${mask.toString().padStart(2, "0")}`;
+      const rootId = `abcedf00-0000-4000-8000-0000000002${mask.toString().padStart(2, "0")}`;
+      const keyId = `abcedf00-0000-4000-8000-0000000003${mask.toString().padStart(2, "0")}`;
+      const spell = (id: string, uppercase: number) =>
+        Array.from(id, (char, index) =>
+          uppercase & (1 << (index % 5)) ? char.toUpperCase() : char,
+        ).join("");
+      const account = await h.gatewayInternalApi("PUT", "/internal/v1/billing-accounts", {
+        id: accountId,
+        name: "Key scope normalization",
+      });
+      expect(account.status).toBe(200);
+      const create = await h.gatewayInternalApi("PUT", "/internal/v1/api-keys", {
+        id: rootId,
+        billing_account_id: accountId,
+      });
+      expect(create.status).toBe(200);
+      const update = await h.gatewayInternalApi("PUT", "/internal/v1/api-keys", {
+        id: spell(rootId, mask),
+        billing_account_id: spell(accountId, mask ^ 0b10101),
+        name: "Updated Key",
+      });
+      const selfRotation = await h.gatewayInternalApi("PUT", "/internal/v1/api-keys", {
+        id: spell(rootId, mask),
+        billing_account_id: spell(accountId, mask),
+        rotated_from_key_id: rootId,
+      });
+      expect([update, selfRotation]).toMatchObject([
+        { status: 200, data: { id: rootId, billing_account_id: accountId, name: "Updated Key" } },
+        { status: 409 },
+      ]);
+      const rotation = await h.gatewayInternalApi("PUT", "/internal/v1/api-keys", {
+        id: spell(keyId, mask),
+        billing_account_id: spell(accountId, mask),
+        rotated_from_key_id: spell(rootId, mask),
+      });
+      expect(rotation).toMatchObject({ status: 200, data: { id: keyId } });
+      const [stored] = await h.gwDb.unsafe(
+        "SELECT resource_scope_id FROM public.api_keys WHERE id = $1",
+        [keyId],
+      );
+      expect(stored?.resource_scope_id).toBe(rootId);
+    },
+  );
 
   test("organization admission retries an unavailable Gateway and applies to a replica with a stale snapshot", async () => {
     const user = await h.registerUser("admission-retry@example.com");
