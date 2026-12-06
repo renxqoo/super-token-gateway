@@ -3,6 +3,7 @@ import {
   until,
   consoleRequest,
   bootstrapConsoleEnrollment,
+  verifyRestrictedInferenceDiagnostics,
 } from "./verify-production-checks.ts";
 import { generateKeyPairSync } from "node:crypto";
 import { createServer, connect, type Socket } from "node:net";
@@ -588,10 +589,10 @@ synchronous_commit = on
         max_tokens: 8,
       }),
     });
-  const inference = await infer();
-  verify(
-    inference.status === 200,
-    `Data-role inference failed: ${inference.status} ${await inference.text()}`,
+  await verifyRestrictedInferenceDiagnostics(database(pgUrl(writer.port)), infer, (id) =>
+    gw.publicApp.request(`/v1/generation?id=${id}`, {
+      headers: { authorization: `Bearer ${key.key}` },
+    }),
   );
   const [write] =
     await auditDb`SELECT customer_atoms::text AS atoms FROM public.billing_charges WHERE outcome = 'SETTLED'`;

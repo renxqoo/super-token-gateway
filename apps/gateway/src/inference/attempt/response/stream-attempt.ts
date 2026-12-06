@@ -1,12 +1,18 @@
 import { ModelError, type Protocol, type Usage } from "@gateway/ai/values";
 import type { PluginAuditEntry } from "@gateway/ledger";
-import { formatProtocolSseError, UpstreamStreamError } from "@gateway/ai";
+import {
+  formatProtocolSseError,
+  UpstreamStreamError,
+  withoutOutputUsage,
+  type StreamBillingEvidence,
+} from "@gateway/ai";
 import { channelFailureKind, type ProviderErrorDetail } from "../observation.ts";
 import { canEstimateStreamSettlementError } from "../usage.ts";
 import type { createStreamChunkReader, StreamWriter } from "../stream-relay.ts";
 import type { AttemptContext, AttemptSettle, ChannelVerdictKind } from "../host.ts";
 import { localFaultError } from "../outcome.ts";
 import { streamFailureMessage } from "./http.ts";
+import { logGatewayErrorMessage } from "../../../inference-request-log.ts";
 
 type ChunkReader = ReturnType<typeof createStreamChunkReader>;
 
@@ -22,9 +28,10 @@ export type StreamAttempt = {
   succeed(): void;
   settle: AttemptSettle;
   complete(usage: Usage, audit: PluginAuditEntry[], estimated: boolean | undefined): Promise<void>;
-  failMissingUsage(writer: StreamWriter): Promise<void>;
+  failMissingUsage(writer: StreamWriter, evidence?: StreamBillingEvidence): Promise<void>;
   concludeCancelled(estimate?: () => Promise<boolean> | boolean): Promise<void>;
-  stopFrame(): Uint8Array;
+  stopFrame(canEnqueue: boolean): Uint8Array;
+  emitTerminal(status: number, code: string): void;
   fail(err: unknown, writer: StreamWriter, evidence: StreamFailureEvidence): Promise<boolean>;
   end(): void;
 };
@@ -38,7 +45,7 @@ export type RelayedStreamAttempt = StreamAttempt & {
     blocked: () => boolean,
   ): Promise<Awaited<ReturnType<ChunkReader["read"]>> | null>;
   cancel(): void;
-  abortedFrame(): Uint8Array | undefined;
+  abortedFrame(canEnqueue: boolean): Uint8Array | undefined;
 };
 
 type StreamControl = {
@@ -65,7 +72,11 @@ function closeQuietly(writer: StreamWriter): void {
   }
 }
 
-function streamLifecycle(context: AttemptContext, control: StreamControl): StreamAttempt {
+function streamLifecycle(
+  context: AttemptContext,
+  control: StreamControl,
+  relayed = false,
+): StreamAttempt {
   const {
     request: { deps, operation, requestId },
     resources,
@@ -94,8 +105,13 @@ function streamLifecycle(context: AttemptContext, control: StreamControl): Strea
   };
   const errorFrame = (status: number, code: string, message: string) =>
     formatProtocolSseError(operation, status, code, message, requestId);
+  const emitTerminal = (status: number, code: string) => {
+    if (control.clientCancelled()) telemetry.emitAccessLog(499, "client_aborted");
+    else if (!relayed || !control.stopped()) telemetry.emitAccessLog(status, code);
+  };
   return {
     context,
+    emitTerminal,
     clientCancelled: control.clientCancelled,
     confirmProbe() {
       if (channel.probing && !channel.resolved) succeed();
@@ -104,6 +120,9 @@ function streamLifecycle(context: AttemptContext, control: StreamControl): Strea
     settle,
     async complete(usage, audit, estimated) {
       telemetry.noteRoutingOutcome("complete");
+      telemetry.observeAttempt({
+        billing_usage: { status: "complete", source: estimated ? "estimated" : "observed" },
+      });
       await settle({
         usage,
         plugin_audit: audit,
@@ -116,28 +135,49 @@ function streamLifecycle(context: AttemptContext, control: StreamControl): Strea
       if (estimated) telemetry.noteEstimatedUsage();
       succeed();
     },
-    async failMissingUsage(writer) {
+    async failMissingUsage(writer, evidence) {
       usageMissing = true;
+      const usage =
+        evidence?.usage &&
+        (evidence.finalOutputUsage ? evidence.usage : withoutOutputUsage(evidence.usage));
+      telemetry.observeAttempt({
+        billing_usage: {
+          status: usage && Object.keys(usage).length ? "incomplete" : "missing",
+          ...(usage && { missing_dimensions: context.pricing.missingUsageDimensions(usage) }),
+        },
+      });
+      telemetry.observeGatewayError(
+        "invalid_upstream_usage",
+        "Stream finished without usable billing metadata",
+        "usage",
+      );
       deps.metrics.recordUpstreamError(candidate.channel.name, "missing_usage");
       failChannel("retryable", undefined);
       await accounting.finalizeHold("unknown");
-      telemetry.emitAccessLog(502, "invalid_upstream_usage");
-      await writer.enqueue(
-        errorFrame(502, "invalid_upstream_usage", "Stream finished without usage metadata"),
-      );
-      writer.close();
+      try {
+        await writer.enqueue(
+          errorFrame(502, "invalid_upstream_usage", "Stream finished without usage metadata"),
+        );
+        telemetry.noteClientTerminalError("invalid_upstream_usage");
+        writer.close();
+      } finally {
+        emitTerminal(502, "invalid_upstream_usage");
+      }
     },
     async concludeCancelled(estimate) {
+      telemetry.observeGatewayError("client_aborted", "Client disconnected");
       if ((await estimate?.()) !== true) await accounting.finalizeHold("unknown");
       telemetry.emitAccessLog(499, "client_aborted");
     },
-    stopFrame() {
+    stopFrame(canEnqueue) {
       if (pluginSignal.aborted) {
+        if (canEnqueue) telemetry.noteClientTerminalError("plugin_revoked");
         telemetry.emitAccessLog(503, "plugin_revoked");
         return errorFrame(503, "plugin_revoked", pluginSignal.reason.message);
       }
       const quotaLost = resources.quotaLost(true);
       const code = quotaLost ? "rate_limit_unavailable" : "stream_interrupted";
+      if (canEnqueue) telemetry.noteClientTerminalError(code);
       telemetry.emitAccessLog(503, code);
       return errorFrame(
         503,
@@ -152,15 +192,22 @@ function streamLifecycle(context: AttemptContext, control: StreamControl): Strea
           err.provider.retry_kind,
           evidence.describe?.(),
         );
-      const clientAborted = control.clientCancelled();
       const { status, code, localFault } = classifyStreamError(err);
+      telemetry.ensureGatewayError(
+        code,
+        logGatewayErrorMessage(streamFailureMessage(err)) ?? undefined,
+      );
+      if (code === "invalid_upstream_usage" || code === "usage_alias_conflict")
+        telemetry.observeAttempt({
+          billing_usage: { status: code === "usage_alias_conflict" ? "conflict" : "invalid" },
+        });
       if (accounting.isSettled || usageMissing) {
-        if (clientAborted) {
+        if (control.clientCancelled()) {
           telemetry.emitAccessLog(499, "client_aborted");
           return true;
         }
-        telemetry.emitAccessLog(status, code);
         closeQuietly(writer);
+        emitTerminal(status, code);
         return false;
       }
       const estimated =
@@ -171,7 +218,7 @@ function streamLifecycle(context: AttemptContext, control: StreamControl): Strea
       const provider = err instanceof UpstreamStreamError ? err.provider : undefined;
       const kind = provider?.retry_kind ?? "retryable";
       if (
-        !clientAborted &&
+        !control.clientCancelled() &&
         !control.stopped() &&
         !localFault &&
         code !== "ledger_commit_failed" &&
@@ -185,17 +232,19 @@ function streamLifecycle(context: AttemptContext, control: StreamControl): Strea
         deps.metrics.recordUpstreamError(candidate.channel.name, "stream_interrupted");
         failChannel(kind, provider?.retry_after_ms);
       }
-      if (clientAborted) {
+      if (control.clientCancelled()) {
         telemetry.emitAccessLog(499, "client_aborted");
         return true;
       }
       if (localFault && !control.stopped()) telemetry.recordAttemptFailure(code);
-      telemetry.emitAccessLog(status, code);
       try {
         await writer.enqueue(errorFrame(status, code, streamFailureMessage(err)));
+        telemetry.noteClientTerminalError(code);
         writer.close();
       } catch {
         void 0;
+      } finally {
+        emitTerminal(status, code);
       }
       return false;
     },
@@ -269,7 +318,7 @@ export function openRelayedStreamAttempt(
   context.attempt.cancelTimeout();
   const control = openStreamControl(context);
   const { signal, clientCancelled } = control;
-  const lifecycle = streamLifecycle(context, control);
+  const lifecycle = streamLifecycle(context, control, true);
   return {
     ...lifecycle,
     tracedUpstreamProtocol,
@@ -297,6 +346,7 @@ export function openRelayedStreamAttempt(
       }
     },
     cancel: control.cancel,
-    abortedFrame: () => (c.req.raw.signal.aborted ? undefined : lifecycle.stopFrame()),
+    abortedFrame: (canEnqueue) =>
+      c.req.raw.signal.aborted ? undefined : lifecycle.stopFrame(canEnqueue),
   };
 }

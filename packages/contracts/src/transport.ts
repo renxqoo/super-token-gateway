@@ -49,6 +49,7 @@ export async function readBounded(
   maxBytes: number,
   signal?: AbortSignal,
   onBytes?: (bytes: number) => void,
+  onLimit?: (observedBytes: number) => void,
 ): Promise<Uint8Array> {
   if (!body) return new Uint8Array();
   const reader = body.getReader();
@@ -64,8 +65,10 @@ export async function readBounded(
       const result = await reader.read();
       if (result.done) break;
       size += result.value.byteLength;
-      if (size > maxBytes)
+      if (size > maxBytes) {
+        onLimit?.(size);
         throw new GatewayError(413, "body_too_large", "Payload exceeds the configured size limit");
+      }
       onBytes?.(result.value.byteLength);
       chunks.push(result.value);
     }

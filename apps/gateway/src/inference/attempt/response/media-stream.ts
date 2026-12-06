@@ -31,6 +31,7 @@ export async function relayMediaStream(
       authorizedImages,
       preRequestAudit,
       describeFailure,
+      observeResponse,
     },
     tracedUpstreamProtocol,
   } = stream;
@@ -40,6 +41,7 @@ export async function relayMediaStream(
     prepared.usageDialect,
     prepared.mergedOverrides,
     upstreamStatus,
+    observeResponse,
   );
   const { media, outputStats } = relay;
   const heldChunks = createTerminalBuffer(deps.config.maxBodyBytes);
@@ -97,7 +99,10 @@ export async function relayMediaStream(
       return;
     }
     if (!blockedEarly) await processEvents(new Uint8Array(), true);
-    if (!blockedEarly && !review?.isBlocked()) relay.assertComplete(decoder.incomplete);
+    if (!blockedEarly && !review?.isBlocked()) {
+      relay.assertComplete(decoder.incomplete);
+      telemetry.confirmUpstreamTerminal("protocol_complete");
+    }
     const decision = await review?.finalize();
     const audit = decision ? [...preRequestAudit, ...decision.audit] : preRequestAudit;
     if (decision?.blocked) {
@@ -112,7 +117,7 @@ export async function relayMediaStream(
     const releasedChunks = review?.prepareTerminal() ?? heldChunks;
     const usage = pricing.usageForOperation(media.usage, media.imageCount, authorizedImages);
     if (!usage) {
-      await stream.failMissingUsage(controller);
+      await stream.failMissingUsage(controller, { usage: media.usage, finalOutputUsage: true });
       return;
     }
     await stream.complete(usage, audit, false);

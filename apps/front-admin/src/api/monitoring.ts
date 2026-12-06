@@ -1,4 +1,5 @@
 import { http } from './client'
+import { type RequestDiagnosticSummary } from './finance'
 import { type OffsetPage, type PageQuery } from './pagination'
 import { segment, type JsonObject } from './shared'
 
@@ -46,6 +47,7 @@ export type RequestLogAttempt = {
 export type RequestLog = {
   request_id: string
   billing_request_id: string | null
+  billing_link_id?: string | null
   billing_account_id: string | null
   api_key_id: string | null
   api_key_name: string | null
@@ -64,6 +66,7 @@ export type RequestLog = {
   error_code: string | null
   error_message: string | null
   attempts: RequestLogAttempt[]
+  diagnostics?: RequestDiagnosticSummary | null
 }
 
 export type RequestLogCursor = {

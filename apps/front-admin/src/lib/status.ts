@@ -63,7 +63,7 @@ const statuses = {
     HELD: { label: '预扣中', tone: 'info' },
     SETTLED: { label: '已结算', tone: 'success' },
     RELEASED: { label: '已释放', tone: 'neutral' },
-    UNKNOWN: { label: '结果未知', tone: 'danger' },
+    UNKNOWN: { label: '待对账', tone: 'danger' },
     CONFLICT: { label: '冲突', tone: 'danger' },
   },
   task: {

@@ -64,7 +64,7 @@ test("symptom: a rounded JSON error number could falsely confirm that a paid req
     evaluateErrorRules(503, parseProviderJson(`{"error":{"code":${code}}}`), [
       { ...rule, when_http_status: [503] },
     ]);
-  expect(match("1")).toEqual({ retry_kind: "retryable", execution: "NOT_EXECUTED" });
+  expect(match("1")).toEqual({ code: 1, retry_kind: "retryable", execution: "NOT_EXECUTED" });
   expect(match("1.00000000000000001")).toEqual({ retry_kind: "retryable" });
 });
 
@@ -213,7 +213,7 @@ test("Declarative transforms, endpoint rendering, error rules, usage aliases, an
     { base_resp: { status_code: 1002, status_msg: "rate limit reached" } },
     minimax.provider_config.error_rules ?? [],
   );
-  expect(mmErr).toEqual({ retry_kind: "rate_limit", message: "rate limit reached" });
+  expect(mmErr).toEqual({ code: 1002, retry_kind: "rate_limit", message: "rate limit reached" });
 
   const catchAllRules = [
     ...(minimax.provider_config.error_rules ?? []),
@@ -240,6 +240,7 @@ test("Declarative transforms, endpoint rendering, error rules, usage aliases, an
       catchAllRules,
     ),
   ).toEqual({
+    code: 2049,
     retry_kind: "client_error",
     http_status: 400,
     message: "invalid api key",
@@ -251,7 +252,11 @@ test("Declarative transforms, endpoint rendering, error rules, usage aliases, an
     { error: { code: "1302", message: "concurrency exceeded" } },
     zhipu.provider_config.error_rules ?? [],
   );
-  expect(zpErr).toEqual({ retry_kind: "rate_limit", message: "concurrency exceeded" });
+  expect(zpErr).toEqual({
+    code: "1302",
+    retry_kind: "rate_limit",
+    message: "concurrency exceeded",
+  });
 
   const aliases = extractUsageAliases(
     { usage: { prompt_cache_hit_tokens: 42 }, custom: { out: 9 } },

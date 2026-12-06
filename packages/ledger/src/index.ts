@@ -18,4 +18,10 @@ export {
   createInferenceRequestLogWriter,
   type InferenceRequestAttempt,
   type InferenceRequestLog,
+  type InferenceRequestDiagnostic,
 } from "./inference-request-logs.ts";
+export type {
+  InferenceAttemptDiagnostic,
+  InferenceAttemptWrite,
+  ReconciliationReason,
+} from "./inference-attempt-diagnostics.ts";

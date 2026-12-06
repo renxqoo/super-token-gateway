@@ -10,11 +10,17 @@ import type {
   CommitTerminalInput,
   CommitTerminalResult,
   ConfigSnapshot,
+  InferenceAttemptDiagnostic,
   PluginAuditEntry,
   RouteRecord,
 } from "@gateway/ledger";
 import type { PluginPipelineEngine, WasmRuntimeExecutor } from "@gateway/plugin-engine";
-import type { PlaintextStats, SSEEvent, PreparedUpstreamRequest } from "@gateway/ai";
+import type {
+  MatchedProviderError,
+  PlaintextStats,
+  SSEEvent,
+  PreparedUpstreamRequest,
+} from "@gateway/ai";
 import type {
   ChannelFailureKind,
   ChannelFailureStage,
@@ -121,6 +127,7 @@ export type AttemptAccounting = {
   finalizeHold(mode: HoldDisposition): Promise<boolean>;
   finishFailedRequest(): Promise<boolean>;
   noteUnknownAttempt(): void;
+  noteRejectedAttempt(): void;
   setDispatched(value: boolean): void;
 };
 
@@ -134,6 +141,12 @@ export type AttemptTrace = {
 };
 
 export type AttemptTelemetry = {
+  confirmUpstreamTerminal(event: string): void;
+  observeAttempt(observation: Partial<InferenceAttemptDiagnostic>): void;
+  observeGatewayError(code: string, message?: string, stage?: string): void;
+  ensureGatewayError(code: string, message?: string): void;
+  noteClientSse(kind: "buffered" | "relayed"): void;
+  noteClientTerminalError(code: string): void;
   readonly requestTrace: AttemptTrace | undefined;
   readonly trackFirstText: boolean;
   readonly waitingForRoutingContent: boolean;
@@ -182,6 +195,7 @@ export type ModerationUsageEvidence = {
 };
 
 export type AttemptPricing = {
+  missingUsageDimensions(usage: Usage): string[];
   usageForOperation(
     rawUsage: Usage | undefined,
     deliveredImages: number | undefined,
@@ -236,6 +250,12 @@ export type AttemptRouting = {
 export type AttemptDiagnostics = {
   describeFailure: ((body?: unknown) => ProviderErrorDetail | undefined) | undefined;
   describeEventFailure: ((data: string) => ProviderErrorDetail | undefined) | undefined;
+  observeResponse(
+    body: Record<string, unknown> | undefined,
+    event?: string,
+    error?: MatchedProviderError,
+    adapted?: Protocol,
+  ): void;
 };
 
 export type AttemptContext = AttemptRouting &

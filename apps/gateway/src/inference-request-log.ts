@@ -1,7 +1,10 @@
 import type { Operation } from "@gateway/ai/values";
-import type { InferenceRequestLog } from "@gateway/ledger";
+import type { InferenceAttemptWrite, InferenceRequestLog } from "@gateway/ledger";
 
-export type RecordInferenceRequest = (record: InferenceRequestLog) => void;
+export type RecordInferenceRequest = (
+  record: InferenceRequestLog,
+  attempts?: readonly InferenceAttemptWrite[],
+) => void;
 
 export function logErrorCode(code: string | null): string | null {
   return code && !/^[a-z0-9_.:-]{1,80}$/i.test(code) ? "request_failed" : code;
@@ -54,6 +57,12 @@ export function recordIngressRejection(
     error_code: error.code,
     error_message: error.message,
     attempts: [],
+    diagnostics: {
+      outcome: "failed",
+      client_http_status: response.status,
+      client_transport: "http",
+      terminal_error_code: error.code,
+    },
   });
   return response;
 }

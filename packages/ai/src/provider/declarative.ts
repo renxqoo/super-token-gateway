@@ -392,6 +392,7 @@ export function renderEndpointUrl(options: {
 
 export type MatchedProviderError = {
   retry_kind: ProviderRetryKind;
+  code?: string | number;
   execution?: "NOT_EXECUTED";
   http_status?: number;
   message?: string;
@@ -493,8 +494,15 @@ export function evaluateErrorRules(
         typeof evidenceParent === "object" &&
         evidenceParent !== null &&
         numberLiteral(evidenceParent, path.at(-1)!) === undefined);
+    const configuredCode =
+      val === rule.equals ||
+      rule.in?.includes(val as string | number) ||
+      (rule.path === "base_resp.status_code" && typeof val === "number");
     return {
       retry_kind: rule.retry_kind,
+      ...(configuredCode &&
+        exactEvidence &&
+        (typeof val === "string" || typeof val === "number") && { code: val }),
       ...(rule.execution === "NOT_EXECUTED" &&
       exactEvidence &&
       rule.regex === undefined &&

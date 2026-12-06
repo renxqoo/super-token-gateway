@@ -40,6 +40,11 @@ import {
   type StoredSupplierHoldEntry,
 } from "./supplier-reservations.ts";
 import { returnClosedEnterpriseAllocations } from "./enterprise-allocations.ts";
+import {
+  writeInferenceAttempts,
+  type InferenceAttemptWrite,
+  type ReconciliationReason,
+} from "./inference-attempt-diagnostics.ts";
 
 type HoldRelease = {
   released: boolean;
@@ -422,10 +427,15 @@ export function createHoldTransitions(
       requestId: string,
       scope: "ALL" | "CUSTOMER" = "ALL",
       providerRequestIds?: ReadonlyMap<string, string>,
+      diagnostics?: InferenceAttemptWrite,
     ): Promise<boolean> {
       const result = await runHoldTransition(requestId, () =>
         withPgConcurrencyRetry(() =>
-          db.begin((tx) => releaseHoldInTx(tx, requestId, scope, providerRequestIds)),
+          db.begin(async (tx) => {
+            const result = await releaseHoldInTx(tx, requestId, scope, providerRequestIds);
+            if (diagnostics) await writeInferenceAttempts(tx, [diagnostics]);
+            return result;
+          }),
         ),
       );
       return result.released;
@@ -449,6 +459,9 @@ export function createHoldTransitions(
     async markUnknown(
       requestId: string,
       providerRequestIds?: ReadonlyMap<string, string>,
+      reason?: ReconciliationReason,
+      diagnostics?: InferenceAttemptWrite,
+      rejectedAttemptId?: string,
     ): Promise<boolean> {
       const result = await runHoldTransition(requestId, () =>
         withPgConcurrencyRetry(() =>
@@ -460,7 +473,8 @@ export function createHoldTransitions(
             if (
               !rows.length ||
               (rows[0]!.state !== "HELD" &&
-                (rows[0]!.state !== "UNKNOWN" || !providerRequestIds?.size))
+                (rows[0]!.state !== "UNKNOWN" ||
+                  !(providerRequestIds?.size || reason || diagnostics)))
             )
               return { marked: false };
             const h = rows[0]!;
@@ -468,6 +482,29 @@ export function createHoldTransitions(
             const creditAtoms = BigInt(String(h.credit_atoms));
             const supHolds = decodeSupplierHolds(h.supplier_holds);
             const { detachment } = await detachHoldRow(tx, h, heldAtoms, creditAtoms, supHolds);
+            const rejected =
+              rejectedAttemptId &&
+              supHolds.find(
+                (attempt) => attempt.attempt_id === rejectedAttemptId && attempt.state === "HELD",
+              );
+            if (rejected) {
+              const funding = readSupplierAttemptFunding(rejected);
+              if (!funding || !allSupplierAttemptsKnown(supHolds))
+                throw new LeaseFundingMismatch(`Supplier funding does not cover hold ${requestId}`);
+              const cells = await lockExactCells(tx, [funding]);
+              const backed = backedSupplierCells(cells, await readSupplierReserves(tx, [funding]));
+              const byKey = new Map(
+                cells.map((cell) => [cellKey(cell.account_id, cell.currency, cell.cell), cell]),
+              );
+              const debit = readSupplierDebits([rejected], byKey, backed)?.get(rejected);
+              if (!debit)
+                throw new LeaseFundingMismatch(`Supplier funding does not cover hold ${requestId}`);
+              debit.cell.reserved_atoms -= debit.atoms;
+              debit.cell.revision += 1n;
+              debit.cell.dirty = true;
+              await flushDirtyCells(tx, cells);
+              rejected.state = "RELEASED";
+            }
             const unknown = supHolds.map((attempt) => {
               if (!attempt || (attempt.state !== "HELD" && attempt.state !== "UNKNOWN"))
                 return attempt;
@@ -480,11 +517,16 @@ export function createHoldTransitions(
                 state: "UNKNOWN",
               };
             });
+            const reasonUpdate = reason
+              ? tx`reconciliation_reason = COALESCE(reconciliation_reason, ${reason}),`
+              : tx``;
             await tx`
             UPDATE public.billing_holds SET state = 'UNKNOWN', supplier_holds = ${unknown}::jsonb,
+              ${reasonUpdate}
               reconciliation_started_at = COALESCE(reconciliation_started_at, now())
             WHERE request_id = ${requestId} AND state IN ('HELD','UNKNOWN')
           `;
+            if (diagnostics) await writeInferenceAttempts(tx, [diagnostics]);
             return { marked: true, detachment };
           }),
         ),
@@ -506,7 +548,7 @@ export function createHoldTransitions(
           FOR NO KEY UPDATE SKIP LOCKED
         )
         UPDATE public.billing_holds AS h
-        SET state = 'UNKNOWN', reconciliation_started_at = now()
+        SET state = 'UNKNOWN', reconciliation_started_at = now(), reconciliation_reason = 'hold_expired'
         FROM expired
         WHERE h.request_id = expired.request_id AND h.state = 'HELD'
         RETURNING h.request_id
@@ -570,7 +612,7 @@ export function createHoldTransitions(
                 );
                 await tx`
                 UPDATE public.billing_holds
-                SET state = 'UNKNOWN', reconciliation_started_at = now()
+                SET state = 'UNKNOWN', reconciliation_started_at = now(), reconciliation_reason = 'hold_expired'
                 WHERE request_id = ${requestId} AND state = 'HELD'
               `;
                 return { marked: true, detachment };

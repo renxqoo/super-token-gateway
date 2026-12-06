@@ -35,6 +35,7 @@ type HarnessOptions = {
 const diagnostics: ResponseDiagnostics = {
   describeFailure: undefined,
   describeEventFailure: undefined,
+  observeResponse() {},
   bodyLimit: 0,
   codePathDiagnostics: false,
   logDiagnostics: false,
@@ -81,6 +82,7 @@ function harness(options: HarnessOptions = {}): Harness {
     },
     telemetry: {
       transportObserver: undefined,
+      observeAttempt() {},
       setStage: (stage: string) => events.push(`stage:${stage}`),
       noteRoutingDispatch: (dispatch: string) => events.push(`dispatch:${dispatch}`),
       recordAttemptFailure: (code: string, kind?: string, _detail?: unknown, stage?: string) =>
@@ -89,6 +91,7 @@ function harness(options: HarnessOptions = {}): Harness {
       emitAccessLog: (status: number, code: string | null) => events.push(`log:${status}:${code}`),
     },
     accounting: {
+      noteRejectedAttempt() {},
       get unknownAttempt() {
         return state.unknownAttempt;
       },

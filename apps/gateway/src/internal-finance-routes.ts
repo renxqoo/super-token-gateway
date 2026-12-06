@@ -38,6 +38,7 @@ import {
   supplierBalanceAccountIdsSchema,
 } from "@gateway/contracts";
 import type { InternalApiDeps, InternalJsonRoute, InternalRoute } from "./internal-route-types.ts";
+import { createInferenceRequestLogReader } from "@gateway/ledger";
 
 export function registerInternalFinanceRoutes({
   jsonRoute,
@@ -598,7 +599,10 @@ export function registerInternalFinanceRoutes({
     if (!res.hold && !res.charge) {
       return c.json({ error: { code: "not_found", message: "Request billing not found" } }, 404);
     }
-    return c.json(res);
+    return c.json({
+      ...res,
+      diagnostics: await createInferenceRequestLogReader(deps.db).diagnostics(requestId),
+    });
   });
 
   jsonRoute("POST", "/internal/v1/events/claim", "events", claimEventsSchema, async (c, body) => {

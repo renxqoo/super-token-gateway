@@ -1,5 +1,6 @@
 import type { Operation } from "@gateway/ai/values";
 import type { ChannelRecord } from "@gateway/ledger";
+import { missingSnapshotUsageDimensions } from "@gateway/kernel";
 import {
   type AuthSchemeConfig,
   type HeaderAuthScheme,
@@ -7,6 +8,8 @@ import {
   type RequestSigner,
   type StaticAuthHeader,
   describeProviderError,
+  observeProviderResponse,
+  safeProviderIdentifier,
 } from "@gateway/ai";
 import { describeKnownInferenceError, getHeaderValue } from "./attempt/response/http.ts";
 import type { AttemptPricing } from "./attempt/host.ts";
@@ -19,6 +22,7 @@ import {
   type VertexTokens,
 } from "@gateway/runtime";
 import type { EffectiveCustomerPrice } from "../pricing.ts";
+import { cardPricesDimension } from "../pricing.ts";
 import type { HydratedCandidate, ProxyRuntimeState } from "../proxy-state.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { ProxyDependencies } from "./types.ts";
@@ -117,6 +121,33 @@ export function createAttemptPricing(
     authorizedHostedTools: customer.meteredAllowedHostedTools ?? null,
   });
   return {
+    missingUsageDimensions: (usage) => {
+      const missing = new Set<string>();
+      for (const [price, snapshot] of [
+        [customer.price, customer.customerSnapshot],
+        [candidate.costPrice, customer.supplierSnapshot],
+      ] as const) {
+        if ((snapshot?.basis ?? price.basis) !== "PROVIDER_USAGE") continue;
+        const tokens = snapshot
+          ? missingSnapshotUsageDimensions(snapshot, usage)
+          : (["input_tokens", "output_tokens"] as const).filter(
+              (dimension) =>
+                usage[dimension] === undefined &&
+                price.rates[dimension] &&
+                price.rates[dimension].numerator !== "0",
+            );
+        for (const dimension of tokens) missing.add(dimension);
+        if (
+          (operation === "images" || operation === "image_edits") &&
+          usage.images === undefined &&
+          (snapshot
+            ? cardPricesDimension(snapshot.effective_card, "images")
+            : Boolean(price.rates.images))
+        )
+          missing.add("images");
+      }
+      return [...missing];
+    },
     usageForOperation: (rawUsage, deliveredImages, authorizedImages) =>
       buildUsageForOperation(
         operation,
@@ -149,6 +180,7 @@ export function createResponseDiagnostics(
   status: number,
   headers: Headers | Record<string, string>,
   providerIdHeader: string | undefined,
+  operation: Operation,
 ): ResponseDiagnostics {
   const logDiagnostics = deps.recordInferenceRequest !== undefined;
   const diagnostics =
@@ -191,18 +223,68 @@ export function createResponseDiagnostics(
         }
       : undefined;
   telemetry.requestTrace?.observeHeaders(status);
+  telemetry.observeAttempt({ upstream_status: status });
   const diagnosticIdHeader = diagnostics?.request_id_header ?? providerIdHeader;
+  const observedId = safeProviderIdentifier(
+    (diagnosticIdHeader && getHeaderValue(headers, diagnosticIdHeader.toLowerCase())) ||
+      getHeaderValue(headers, "x-request-id") ||
+      getHeaderValue(headers, "request-id"),
+  );
+  if (observedId) telemetry.observeAttempt({ upstream_request_id: observedId });
+  const headerCode = diagnostics?.code_header
+    ? safeProviderIdentifier(getHeaderValue(headers, diagnostics.code_header.toLowerCase()))
+    : undefined;
+  if (headerCode)
+    telemetry.observeAttempt({
+      upstream_business_code: headerCode,
+      ...(status >= 400 && { provider_error: { code: headerCode, source: "header" } }),
+    });
   if (diagnosticIdHeader && (deps.traceQueue || logDiagnostics)) {
-    const providerId = getHeaderValue(headers, diagnosticIdHeader.toLowerCase());
-    if (
-      providerId &&
-      /^[A-Za-z0-9._:-]{1,128}$/.test(providerId) &&
-      !/^(?:sk[_-]|eyJ)/.test(providerId)
-    ) {
-      telemetry.requestTrace?.bindProviderRequestId(providerId);
-    }
+    const providerId = safeProviderIdentifier(
+      getHeaderValue(headers, diagnosticIdHeader.toLowerCase()),
+    );
+    if (providerId) telemetry.requestTrace?.bindProviderRequestId(providerId);
   }
   return {
+    observeResponse(body, event, error, adapted) {
+      if (!logDiagnostics) return;
+      try {
+        const observation = observeProviderResponse(
+          adapted ?? prepared.upstreamProtocol ?? operation,
+          body,
+          event,
+          adapted ? undefined : diagnostics?.code_path,
+          error,
+          status >= 400,
+        );
+        if (adapted) {
+          const { upstream_response_id, upstream_response_status, terminal_event, finish_reasons } =
+            observation;
+          telemetry.observeAttempt({
+            ...(upstream_response_id && { adapted_response_id: upstream_response_id }),
+            ...(upstream_response_status && { adapted_response_status: upstream_response_status }),
+            ...(terminal_event && { adapted_terminal_event: terminal_event }),
+            ...(finish_reasons && { adapted_finish_reasons: finish_reasons }),
+          });
+          return;
+        }
+        if (observation.provider_error) {
+          if (!observation.provider_error.code && headerCode) {
+            observation.provider_error.code = headerCode;
+            observation.provider_error.source = "header";
+          }
+          const detail = describeFailure?.(body);
+          if (
+            detail?.summary &&
+            (!observation.provider_error.code || detail.code === observation.provider_error.code)
+          )
+            observation.provider_error.summary = detail.summary;
+        }
+        if (Object.keys(observation).length) telemetry.observeAttempt(observation);
+      } catch {
+        deps.metrics.traceCaptureFailures++;
+      }
+    },
     describeFailure,
     describeEventFailure,
     bodyLimit,

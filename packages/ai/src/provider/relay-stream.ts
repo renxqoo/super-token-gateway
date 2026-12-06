@@ -7,6 +7,7 @@ import type { SSEEvent } from "../protocol/sse.ts";
 import {
   evaluateErrorRules,
   matchesMediaStreamTerminal,
+  type MatchedProviderError,
   UpstreamStreamError,
 } from "./declarative.ts";
 import { createProviderMediaStream } from "./media.ts";
@@ -21,6 +22,11 @@ export function createProviderRelayStream(
   usageDialect: UsageDialect,
   overrides: MergedProviderOverrides,
   upstreamStatus: number,
+  observeResponse?: (
+    body: Record<string, unknown> | undefined,
+    event: string,
+    error?: MatchedProviderError,
+  ) => void,
 ) {
   const media = createProviderMediaStream(operation, usageDialect, overrides);
   const { error_rules: errorRules, media_stream_terminal: mediaTerminal } = overrides;
@@ -33,6 +39,7 @@ export function createProviderRelayStream(
   function parseFrame(event: SSEEvent): Record<string, unknown> {
     const parsed = object(parseProviderJson(event.data));
     const providerError = evaluateErrorRules(upstreamStatus, parsed, errorRules);
+    observeResponse?.(parsed, event.event, providerError ?? undefined);
     if (providerError || event.event === "error" || parsed.type === "error" || parsed.error) {
       failedFrame = parsed;
       if (providerError)
@@ -60,6 +67,7 @@ export function createProviderRelayStream(
         );
       }
       if (event.event === "error" && !event.data.trimStart().startsWith("{")) {
+        observeResponse?.(undefined, event.event);
         throw new ModelError(
           502,
           "upstream_stream_error",
@@ -69,6 +77,7 @@ export function createProviderRelayStream(
       const namedTerminal = matchesMediaStreamTerminal(mediaTerminal, event.event);
       let parsed: Record<string, unknown> | undefined;
       if (event.data === "[DONE]") {
+        observeResponse?.(undefined, "[DONE]");
         terminal = true;
         sawDone = true;
       } else if (event.data && (!namedTerminal || event.data.trimStart().startsWith("{"))) {

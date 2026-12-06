@@ -1,0 +1,410 @@
+import {
+  type Hold,
+  type RequestAttemptDiagnostic,
+  type RequestDiagnostics,
+} from '@/api/finance'
+import { CopyableText } from '@/components/display/copyable-text'
+import { DetailList } from '@/components/display/detail-list'
+import { StatusBadge } from '@/components/display/status-badge'
+import { SectionCard } from '@/components/page/section-card'
+
+const outcomes = {
+  succeeded: '成功',
+  truncated: '截断完成',
+  failed: '失败',
+  cancelled: '客户端取消',
+}
+
+const reconciliationReasons: Record<string, string> = {
+  usage_missing: '缺少上游用量',
+  usage_incomplete: '上游用量不完整',
+  usage_invalid: '上游用量无效',
+  usage_conflict: '上游用量存在冲突',
+  response_body_limit: '上游响应超过网关字节上限',
+  upstream_outcome_unobserved: '未确认上游终态',
+  upstream_fee_unconfirmed: '未确认上游费用',
+  ledger_commit_unconfirmed: '未确认账务提交结果',
+  hold_expired: '预扣超期，缺少结算记录',
+}
+
+const usageStates: Record<string, string> = {
+  complete: '已取得可用计费证据',
+  missing: '缺少用量',
+  incomplete: '用量不完整',
+  invalid: '用量无效',
+  conflict: '用量冲突',
+}
+
+const limitSources: Record<string, string> = {
+  request: '客户端请求',
+  gateway: '网关上限',
+  request_or_gateway: '与客户端请求和网关上限一致',
+  provider_adapter: '适配后参数',
+}
+
+function reconciliationReason(reason: string | null | undefined) {
+  return reason ? (reconciliationReasons[reason] ?? reason) : '未留存'
+}
+
+function AttemptDetails({
+  attempt,
+  hold,
+}: {
+  attempt: RequestAttemptDiagnostic
+  hold: Hold | null
+}) {
+  const supplier = hold?.supplierHolds?.find(
+    (entry) => entry.attempt_id === attempt.attempt_id
+  )
+  const codes = attempt.provider_error
+  const gateway = attempt.gateway_error
+  const usage = attempt.billing_usage
+  const limit = attempt.response_body_limit
+  const finish = attempt.finish_reasons
+    ?.map(
+      ({ index, reason, category }) =>
+        `${index === undefined ? '' : `候选 ${index} · `}${category === 'length' ? '长度限制 · ' : ''}${reason}`
+    )
+    .join('、')
+  return (
+    <details
+      className='rounded-md border p-3'
+      open={Boolean(
+        gateway ||
+        attempt.legacy_error ||
+        supplier?.state === 'UNKNOWN' ||
+        (attempt.upstream_status ?? 0) >= 400
+      )}
+    >
+      <summary className='cursor-pointer text-sm font-medium'>
+        {attempt.channel}
+        {attempt.upstream_status === undefined
+          ? ''
+          : ` · HTTP ${attempt.upstream_status}`}
+      </summary>
+      <DetailList
+        className='mt-3'
+        items={[
+          {
+            label: '调用 ID',
+            value: <CopyableText value={attempt.attempt_id} />,
+          },
+          {
+            label: '上游 HTTP 状态',
+            value:
+              attempt.upstream_status ??
+              (attempt.dispatch === 'not_sent' ? '未派发' : '未记录'),
+          },
+          ...(attempt.dispatch
+            ? [
+                {
+                  label: '派发证据',
+                  value: {
+                    not_sent: '未派发',
+                    uncertain: '未确认发送',
+                    sent: '已发送',
+                  }[attempt.dispatch],
+                },
+              ]
+            : []),
+          {
+            label: '上游请求 ID',
+            value: (
+              <CopyableText
+                value={
+                  attempt.upstream_request_id ?? supplier?.provider_request_id
+                }
+              />
+            ),
+          },
+          {
+            label: '上游响应 ID',
+            value: <CopyableText value={attempt.upstream_response_id} />,
+          },
+          {
+            label: '上游终态',
+            value:
+              [attempt.upstream_response_status, attempt.terminal_event]
+                .filter(Boolean)
+                .join(' · ') || '未记录',
+          },
+          ...(attempt.response_body_complete ||
+          attempt.upstream_protocol_complete
+            ? [
+                {
+                  label: '上游响应读取',
+                  value: attempt.upstream_protocol_complete
+                    ? '已验证协议结束'
+                    : '已读取完整响应体',
+                },
+              ]
+            : []),
+          { label: '停止原因', value: finish || '未记录' },
+          ...(attempt.adapted_response_id
+            ? [
+                {
+                  label: '适配后响应 ID',
+                  value: <CopyableText value={attempt.adapted_response_id} />,
+                },
+              ]
+            : []),
+          ...(attempt.adapted_response_status || attempt.adapted_terminal_event
+            ? [
+                {
+                  label: '适配后终态',
+                  value: [
+                    attempt.adapted_response_status,
+                    attempt.adapted_terminal_event,
+                  ]
+                    .filter(Boolean)
+                    .join(' · '),
+                },
+              ]
+            : []),
+          ...(attempt.adapted_finish_reasons?.length
+            ? [
+                {
+                  label: '适配后停止原因',
+                  value: attempt.adapted_finish_reasons
+                    .map(({ reason }) => reason)
+                    .join('、'),
+                },
+              ]
+            : []),
+          ...(codes
+            ? [
+                { label: '上游业务错误码', value: codes.code ?? '未提供' },
+                {
+                  label: '上游错误类型与来源',
+                  value: [
+                    codes.type,
+                    { header: '响应头', body: '响应体', event: '流式事件' }[
+                      codes.source
+                    ],
+                  ]
+                    .filter(Boolean)
+                    .join(' · '),
+                },
+                ...(codes.summary
+                  ? [{ label: '上游错误说明', value: codes.summary }]
+                  : []),
+              ]
+            : []),
+          ...(attempt.upstream_business_code &&
+          attempt.upstream_business_code !== codes?.code
+            ? [
+                {
+                  label: '上游业务状态码',
+                  value: attempt.upstream_business_code,
+                },
+              ]
+            : []),
+          ...(gateway
+            ? [
+                { label: '网关错误码', value: gateway.code },
+                {
+                  label: '网关错误阶段',
+                  value:
+                    gateway.stage === 'unrecorded' ? '未留存' : gateway.stage,
+                },
+                ...(gateway.message
+                  ? [{ label: '网关错误说明', value: gateway.message }]
+                  : []),
+              ]
+            : []),
+          ...(attempt.legacy_error
+            ? [
+                { label: '历史错误码', value: attempt.legacy_error.code },
+                ...(attempt.legacy_error.message
+                  ? [
+                      {
+                        label: '历史错误说明',
+                        value: attempt.legacy_error.message,
+                      },
+                    ]
+                  : []),
+              ]
+            : []),
+          ...(usage
+            ? [
+                {
+                  label: '计费证据',
+                  value: usageStates[usage.status] ?? usage.status,
+                },
+                ...(usage.source
+                  ? [
+                      {
+                        label: '计费证据来源',
+                        value:
+                          {
+                            observed: '上游或协议计量',
+                            estimated: '估算',
+                            observed_partial: '已观察部分用量',
+                          }[usage.source] ?? usage.source,
+                      },
+                    ]
+                  : []),
+                ...(usage.missing_dimensions?.length
+                  ? [
+                      {
+                        label: '缺少的计费维度',
+                        value: usage.missing_dimensions.join('、'),
+                      },
+                    ]
+                  : []),
+              ]
+            : []),
+          ...(attempt.requested_output_tokens
+            ? [
+                {
+                  label: '客户端请求的输出上限',
+                  value: `${attempt.requested_output_tokens} Token`,
+                },
+              ]
+            : []),
+          ...(attempt.sent_output_tokens
+            ? [
+                {
+                  label: '发给上游的输出上限',
+                  value: `${attempt.sent_output_tokens} Token${attempt.output_limit_source ? ` · ${limitSources[attempt.output_limit_source] ?? attempt.output_limit_source}` : ''}`,
+                },
+              ]
+            : []),
+          ...(attempt.reserved_output_tokens !== undefined
+            ? [
+                {
+                  label: '预扣计算的输出上限',
+                  value: `${attempt.reserved_output_tokens} Token`,
+                },
+              ]
+            : []),
+          ...(limit
+            ? [
+                {
+                  label: '网关响应体字节上限',
+                  value: `${limit.limit_bytes} 字节${limit.observed_bytes_at_least ? ` · 已读取至少 ${limit.observed_bytes_at_least} 字节` : limit.declared_bytes ? ` · 上游声明 ${limit.declared_bytes} 字节` : ''}`,
+                },
+              ]
+            : []),
+          ...(supplier
+            ? [
+                {
+                  label: '供应商账务状态',
+                  value: <StatusBadge domain='hold' value={supplier.state} />,
+                },
+              ]
+            : []),
+          ...(supplier?.state === 'UNKNOWN' ||
+          (supplier?.state === 'HELD' && hold?.state === 'UNKNOWN')
+            ? [
+                {
+                  label: '供应商对账原因',
+                  value: reconciliationReason(
+                    attempt.reconciliation_reason ??
+                      (hold?.reconciliationReason === 'hold_expired'
+                        ? 'hold_expired'
+                        : null)
+                  ),
+                },
+              ]
+            : []),
+          ...(attempt.upstream_model
+            ? [{ label: '上游模型', value: attempt.upstream_model }]
+            : []),
+          ...(attempt.provider_name || attempt.provider_version
+            ? [
+                {
+                  label: 'Provider 版本',
+                  value: [attempt.provider_name, attempt.provider_version]
+                    .filter(Boolean)
+                    .join(' · '),
+                },
+              ]
+            : []),
+          ...(attempt.provider_plugin_id
+            ? [
+                {
+                  label: 'Provider 插件 ID',
+                  value: <CopyableText value={attempt.provider_plugin_id} />,
+                },
+              ]
+            : []),
+          ...(attempt.route_id
+            ? [
+                {
+                  label: '路由 ID',
+                  value: <CopyableText value={attempt.route_id} />,
+                },
+              ]
+            : []),
+        ]}
+      />
+    </details>
+  )
+}
+
+export function RequestDiagnosticsSection({
+  diagnostics,
+  hold,
+}: {
+  diagnostics: RequestDiagnostics | null | undefined
+  hold: Hold | null
+}) {
+  const request = diagnostics?.request
+  return (
+    <SectionCard title='请求结果'>
+      <DetailList
+        items={[
+          {
+            label: '请求交付',
+            value: request?.outcome
+              ? outcomes[request.outcome]
+              : request?.error_code
+                ? '失败'
+                : '未留存',
+          },
+          {
+            label: '客户端 HTTP 状态',
+            value: request?.client_http_status ?? '未留存',
+          },
+          ...(request?.status !== undefined &&
+          request.client_http_status !== request.status
+            ? [{ label: '网关终止状态', value: request.status }]
+            : []),
+          ...(request?.client_transport === 'sse' && request.terminal_error_code
+            ? [{ label: 'SSE 终止错误', value: request.terminal_error_code }]
+            : []),
+          ...(request?.error_code
+            ? [{ label: '请求错误码', value: request.error_code }]
+            : []),
+          ...(request?.error_message
+            ? [{ label: '请求错误说明', value: request.error_message }]
+            : []),
+          ...(hold
+            ? [
+                {
+                  label: '客户账务状态',
+                  value: <StatusBadge domain='hold' value={hold.state} />,
+                },
+              ]
+            : []),
+          ...(hold?.state === 'UNKNOWN'
+            ? [
+                {
+                  label: '客户对账原因',
+                  value: reconciliationReason(hold.reconciliationReason),
+                },
+              ]
+            : []),
+        ]}
+      />
+      {diagnostics?.attempts.map((attempt) => (
+        <AttemptDetails
+          key={attempt.attempt_id}
+          attempt={attempt}
+          hold={hold}
+        />
+      ))}
+    </SectionCard>
+  )
+}

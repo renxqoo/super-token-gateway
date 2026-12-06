@@ -155,4 +155,9 @@ GRANT INSERT (event_id, kind, request_id, billing_account_id, payload) ON public
 GRANT USAGE ON SEQUENCE public.outbox_events_seq_seq TO stg_worker;
 GRANT INSERT ON public.inference_request_logs TO stg_data;
 GRANT SELECT ON public.inference_request_logs TO stg_control;
+GRANT INSERT ON public.inference_attempt_diagnostics TO stg_data;
+GRANT SELECT (attempt_id, request_id, write_version, details), UPDATE (write_version, details)
+  ON public.inference_attempt_diagnostics TO stg_data;
+GRANT SELECT ON public.inference_attempt_diagnostics TO stg_control;
+GRANT UPDATE (reconciliation_reason) ON public.billing_holds TO stg_data, stg_worker;
 COMMIT;

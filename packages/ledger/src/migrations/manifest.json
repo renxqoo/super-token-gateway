@@ -359,6 +359,15 @@
           "checksum": "a99dadec2acf5eee1cfba68de1d953b1d1e5e2a9f1666e2f16bcdd64b03d1e59"
         }
       ]
+    },
+    {
+      "version": 2026120701,
+      "files": [
+        {
+          "path": "./migrations/0040_inference_diagnostics.sql",
+          "checksum": "8aaa0bf0445676a096d46fe7d341fb76a9415ee1209a00a7a9181de3cd5f2819"
+        }
+      ]
     }
   ]
 }

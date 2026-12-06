@@ -1,6 +1,10 @@
 import { ModelError, isConversationalOperation } from "@gateway/ai/values";
 import { GatewayError } from "@gateway/contracts";
-import { prepareUpstreamRequest, type UpstreamRequestPlan } from "@gateway/ai";
+import {
+  prepareUpstreamRequest,
+  providerReconciliationId,
+  type UpstreamRequestPlan,
+} from "@gateway/ai";
 import { executeAttempt } from "./attempt/execute.ts";
 import { getHeaderValue } from "./attempt/response/http.ts";
 import type { RetryAttempt } from "./attempt/host.ts";
@@ -83,6 +87,7 @@ export async function dispatchInferenceAttempt(
     startedAt,
     reservation.timing,
   );
+  telemetry.observeAttempt({ upstream_model: cand.route.upstream_model });
   const { providerIdHeader, requiresEvidence } = supplierReconciliation(cand);
   const rejectedOutcome = (notExecuted = false) => {
     const outcome = rejectedAttemptOutcome(
@@ -90,6 +95,7 @@ export async function dispatchInferenceAttempt(
       requireExecutionEvidence || requiresEvidence || resources.videoAdmissionRetained,
     );
     if (outcome === "UNKNOWN") accounting.noteUnknownAttempt();
+    else accounting.noteRejectedAttempt();
     return outcome;
   };
   const { channel, holdChannel, recordDialFailure } = openChannelOutcome(
@@ -163,6 +169,14 @@ export async function dispatchInferenceAttempt(
     await accounting.finishFailedRequest();
     throw err;
   }
+
+  telemetry.observePreparedOutput(prepared.outputLimit, options.outputBound);
+  const provider = prepared.resolvedProvider;
+  telemetry.observeAttempt({
+    provider_name: provider.name,
+    provider_version: provider.version,
+    ...(provider.plugin_id && { provider_plugin_id: provider.plugin_id }),
+  });
 
   return executeAttempt({
     request,
@@ -242,11 +256,12 @@ export async function dispatchInferenceAttempt(
         status,
         headers,
         providerIdHeader,
+        operation,
       );
       const providerId = providerIdHeader
-        ? getHeaderValue(headers, providerIdHeader.toLowerCase())
+        ? providerReconciliationId(getHeaderValue(headers, providerIdHeader.toLowerCase()))
         : undefined;
-      if (!providerId || !/^[A-Za-z0-9._:/-]{1,256}$/.test(providerId)) return diagnostics;
+      if (!providerId) return diagnostics;
       const persistenceStarted = telemetry.routingProcessingStart;
       return accounting.rememberProviderRequestId(activeAttemptId, providerId).then(() => {
         telemetry.excludeRoutingProcessing(persistenceStarted);

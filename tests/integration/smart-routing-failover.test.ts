@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { WebhookPluginExecutor } from "@gateway/plugin-engine";
-import { fakeUpstream, makeConfig, db, setup } from "./smart-routing-fixture.ts";
+import { fakeUpstream, makeConfig, db, setup, internalCall } from "./smart-routing-fixture.ts";
 import { registerRoutingFixture } from "./smart-routing-fixture.ts";
 import { registerDiagnosticsCases } from "./stream-diagnostics-cases.ts";
 import { registerFailoverCases } from "./channel-failover-cases.ts";
@@ -9,6 +9,51 @@ import { registerAnthropicStreamCases } from "./anthropic-stream-cases.ts";
 
 registerRoutingFixture();
 registerAnthropicStreamCases();
+
+test("symptom: a definite fallback rejection retains supplier funding after an earlier ambiguous attempt", async () => {
+  const primary = fakeUpstream("ambiguous-primary", { streamFrames: ": heartbeat\n\n" });
+  const backup = fakeUpstream("definite-rejection", { status: 400 });
+  const runtime = createGatewayRuntime({ config: makeConfig(), db });
+  let resolveUnknownHolds: (() => Promise<void>) | undefined;
+  try {
+    await runtime.start();
+    const ctx = await setup(runtime, [primary, backup], {
+      priority: [10, 0],
+      maxAttempts: 2,
+      retryOnAmbiguous: true,
+    });
+    resolveUnknownHolds = ctx.resolveUnknownHolds;
+    const response = await ctx.chat(true);
+    expect(response.status).toBe(400);
+    expect(primary.calls()).toBe(1);
+    expect(backup.calls()).toBe(1);
+    const requestId = response.headers.get("x-request-id");
+    const result = await internalCall(
+      runtime.internalApp,
+      "GET",
+      `/internal/v1/requests/${requestId}`,
+    );
+    expect(result.data).toMatchObject({
+      charge: null,
+      hold: { state: "UNKNOWN", supplierHolds: [{ state: "UNKNOWN" }, { state: "RELEASED" }] },
+      diagnostics: {
+        attempts: [
+          { upstream_status: 200, reconciliation_reason: "upstream_outcome_unobserved" },
+          { upstream_status: 400 },
+        ],
+      },
+    });
+    expect((await ctx.audit()).ok).toBe(true);
+  } finally {
+    try {
+      await resolveUnknownHolds?.();
+    } finally {
+      await runtime.close();
+      primary.server.stop(true);
+      backup.server.stop(true);
+    }
+  }
+});
 
 test.each([1, 2, 4])(
   "a failed SSE releases its billing account slot while other slots remain occupied (capacity %i)",

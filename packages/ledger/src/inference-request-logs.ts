@@ -1,6 +1,11 @@
 import type { SQL } from "bun";
 import { isTransientPgConcurrencyError, postgresState } from "./funds.ts";
 import { MicroBatchQueue } from "./micro-batch.ts";
+import {
+  writeInferenceAttempts,
+  type InferenceAttemptDiagnostic,
+  type InferenceAttemptWrite,
+} from "./inference-attempt-diagnostics.ts";
 
 export type InferenceRequestAttempt = {
   id: string;
@@ -29,12 +34,21 @@ export type InferenceRequestLog = {
   app_referer?: string | null;
   app_title?: string | null;
   tags?: string[];
+  diagnostics?: InferenceRequestDiagnostic | null;
+};
+
+export type InferenceRequestDiagnostic = {
+  outcome: "succeeded" | "truncated" | "failed" | "cancelled";
+  client_http_status: number | null;
+  client_transport: "http" | "sse";
+  terminal_error_code?: string;
 };
 
 type InferenceRequestLogRow = Omit<InferenceRequestLog, "started_at"> & {
   started_at: Date;
   api_key_name: string | null;
   request_user_id: string | null;
+  billing_link_id: string | null;
 };
 
 export type InferenceRequestLogQuery = {
@@ -56,9 +70,11 @@ export function createInferenceRequestLogWriter(db: SQL) {
   let retried = 0;
   let drainDeadline = Infinity;
 
-  async function insert(records: InferenceRequestLog[]) {
+  type PendingLog = { row: InferenceRequestLog; attempts: readonly InferenceAttemptWrite[] };
+
+  async function insert(records: PendingLog[]) {
     if (performance.now() >= drainDeadline) throw new Error("Request log drain deadline reached");
-    const normalized = records.map((r) => ({
+    const normalized = records.map(({ row: r }) => ({
       ...r,
       response_id: r.response_id ?? null,
       app_referer: r.app_referer ?? null,
@@ -70,10 +86,14 @@ export function createInferenceRequestLogWriter(db: SQL) {
       await tx`INSERT INTO public.inference_request_logs
         SELECT * FROM jsonb_populate_recordset(NULL::public.inference_request_logs, ${JSON.stringify(normalized)}::text::jsonb)
         ON CONFLICT DO NOTHING`;
+      await writeInferenceAttempts(
+        tx,
+        records.flatMap(({ attempts }) => attempts),
+      );
     });
   }
 
-  const queue = new MicroBatchQueue<InferenceRequestLog, void>(
+  const queue = new MicroBatchQueue<PendingLog, void>(
     async (records) => {
       try {
         await insert(records);
@@ -93,7 +113,7 @@ export function createInferenceRequestLogWriter(db: SQL) {
   );
 
   return {
-    record(row: InferenceRequestLog): void {
+    record(row: InferenceRequestLog, attempts: readonly InferenceAttemptWrite[] = []): void {
       const reportFailure = (reason: string) => {
         failed++;
         console.error(
@@ -111,7 +131,7 @@ export function createInferenceRequestLogWriter(db: SQL) {
       }
       pending++;
       void queue
-        .enqueue(row)
+        .enqueue({ row, attempts })
         .catch((error: unknown) => reportFailure(postgresState(error) ?? "write_failed"))
         .finally(() => pending--);
     },
@@ -131,6 +151,54 @@ export function createInferenceRequestLogWriter(db: SQL) {
 
 export function createInferenceRequestLogReader(db: SQL) {
   return {
+    async diagnostics(requestId: string) {
+      const [[log], attempts] = await Promise.all([
+        db<
+          Pick<
+            InferenceRequestLog,
+            "request_id" | "status" | "error_code" | "error_message" | "attempts" | "diagnostics"
+          >[]
+        >`
+          SELECT request_id, status, error_code, error_message, attempts, diagnostics
+          FROM public.inference_request_logs WHERE request_id = ${requestId}::uuid`,
+        db<{ attempt_id: string; details: InferenceAttemptDiagnostic }[]>`
+          SELECT attempt_id, details FROM public.inference_attempt_diagnostics WHERE request_id = ${requestId}::uuid`,
+      ]);
+      const detailed = new Map(
+        attempts.map(({ attempt_id, details }) => [attempt_id, { attempt_id, ...details }]),
+      );
+      for (const [index, attempt] of (log?.attempts ?? []).entries()) {
+        if (detailed.has(attempt.id)) continue;
+        detailed.set(attempt.id, {
+          attempt_id: attempt.id,
+          order: index + 1,
+          channel: attempt.channel,
+          ...(attempt.status !== null && { upstream_status: attempt.status }),
+          ...(attempt.error_code && {
+            legacy_error: {
+              code: attempt.error_code,
+              ...(attempt.error_message && { message: attempt.error_message }),
+            },
+          }),
+        });
+      }
+      const request = log
+        ? {
+            request_id: log.request_id,
+            status: log.status,
+            error_code: log.error_code,
+            error_message: log.error_message,
+            ...log.diagnostics,
+          }
+        : null;
+      return request || detailed.size
+        ? {
+            request,
+            attempts: [...detailed.values()].sort((left, right) => left.order - right.order),
+          }
+        : null;
+    },
+
     async list(query: InferenceRequestLogQuery) {
       const {
         limit,
@@ -172,13 +240,15 @@ export function createInferenceRequestLogReader(db: SQL) {
                COALESCE(log.enterprise_member_id, hold.enterprise_member_id) AS enterprise_member_id,
                log.started_at, log.duration_ms, log.operation, log.model, log.channel,
                log.status, log.error_code, log.error_message, log.attempts,
+               log.diagnostics, COALESCE(log.billing_request_id, hold.request_id, charge.request_id) AS billing_link_id,
                log.response_id, log.app_referer, log.app_title, log.tags,
                COALESCE(log.api_key_id, hold.api_key_id, charge.api_key_id) AS api_key_id,
                key.name AS api_key_name, member.user_id AS request_user_id
         FROM page log
-        LEFT JOIN public.billing_holds hold ON (log.api_key_id IS NULL OR log.enterprise_member_id IS NULL)
-          AND hold.request_id = COALESCE(log.billing_request_id, log.request_id) AND hold.billing_account_id = log.billing_account_id
-        LEFT JOIN public.billing_charges charge ON log.api_key_id IS NULL AND hold.api_key_id IS NULL
+        LEFT JOIN public.billing_holds hold ON
+          hold.request_id = COALESCE(log.billing_request_id, log.request_id) AND hold.billing_account_id = log.billing_account_id
+        LEFT JOIN public.billing_charges charge ON
+          (hold.request_id IS NULL OR (log.api_key_id IS NULL AND hold.api_key_id IS NULL))
           AND charge.request_id = COALESCE(log.billing_request_id, log.request_id) AND charge.billing_account_id = log.billing_account_id
         LEFT JOIN public.api_keys key ON key.billing_account_id = log.billing_account_id
           AND key.id = COALESCE(log.api_key_id, hold.api_key_id, charge.api_key_id)

@@ -154,6 +154,7 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
     attempt.finishExchange();
     if (isPreDispatch) {
       accounting.setDispatched(false);
+      accounting.noteRejectedAttempt();
       telemetry.noteRoutingDispatch("not_sent");
     }
     if (pluginSignal.aborted) throw pluginSignal.reason;
@@ -285,6 +286,7 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
     holdChannel: routing.holdChannel,
     describeFailure: diagnostics.describeFailure,
     describeEventFailure: diagnostics.describeEventFailure,
+    observeResponse: diagnostics.observeResponse,
   };
   if (operation === "videos" || (!isStream && !isUpstreamSse) || isFakeJsonOnStream) {
     return handleUnaryResponse(context);
@@ -371,7 +373,7 @@ async function rejectUpstreamStatus(
     describeFailure &&
     diagnosticBodyLimit > 0 &&
     (diagnostics.codePathDiagnostics || (logDiagnostics && upstreamStatus >= 400));
-  if (jsonError && (needsEvidence || needsDiagnostic)) {
+  if (jsonError && (needsEvidence || needsDiagnostic || logDiagnostics)) {
     const evidenceLimit = Math.min(deps.config.maxBodyBytes, 8192);
     const bodyLimit = needsEvidence ? evidenceLimit : diagnosticBodyLimit;
     try {
@@ -388,14 +390,20 @@ async function rejectUpstreamStatus(
             : undefined));
       signal.throwIfAborted();
       if (bytes?.byteLength && bytes.byteLength <= bodyLimit) {
+        telemetry.observeAttempt({ response_body_complete: true });
         const body = parseProviderJson(utf8FatalDecoder.decode(bytes));
-        if (needsEvidence)
-          confirmedNotExecuted =
-            evaluateErrorRules(upstreamStatus, body, rules)?.execution === "NOT_EXECUTED";
+        const matched = evaluateErrorRules(upstreamStatus, body, rules);
+        if (needsEvidence) confirmedNotExecuted = matched?.execution === "NOT_EXECUTED";
+        if (body && typeof body === "object" && !Array.isArray(body))
+          diagnostics.observeResponse(
+            body as Record<string, unknown>,
+            undefined,
+            matched ?? undefined,
+          );
         if (bytes.byteLength <= diagnosticBodyLimit) detail ??= describeFailure?.(body);
       }
     } catch {
-      confirmedNotExecuted = false;
+      void 0;
     }
   }
   if (response.videoMayHaveStarted && confirmedNotExecuted) {

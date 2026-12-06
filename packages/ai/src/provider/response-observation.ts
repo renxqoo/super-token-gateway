@@ -1,0 +1,185 @@
+import { optionalObject } from "../values/errors.ts";
+import type { Operation, Protocol } from "../values/vocabulary.ts";
+import {
+  finishReason,
+  isNamedStreamFailure,
+  isResponsesTerminalEvent,
+} from "../protocol/finish.ts";
+import { getAtPath, type MatchedProviderError } from "./declarative.ts";
+import { assertSafeFieldPath } from "./guards.ts";
+
+export type ProviderFinishObservation = {
+  index?: number;
+  reason: string;
+  category?: "stop" | "length" | "tool_calls" | "content_filter";
+};
+
+export type ProviderResponseObservation = {
+  upstream_response_id?: string;
+  upstream_response_status?: string;
+  upstream_business_code?: string;
+  terminal_event?: string;
+  finish_reasons?: ProviderFinishObservation[];
+  provider_error?: {
+    code?: string;
+    type?: string;
+    summary?: string;
+    source: "header" | "body" | "event";
+  };
+};
+
+function hasCredentialShape(value: string): boolean {
+  return /^(?:sk(?:_[A-Za-z0-9_-]{43}|-[A-Za-z0-9_-]{20,})$|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]+$|sess[_-][A-Za-z0-9_-]{20,}$|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.|Bearer[:_-]|gh[pousr]_|github_pat_|xox[baprs]-|(?:AKIA|ASIA)[A-Z0-9]{16}$|AIza[A-Za-z0-9_-]{35}$)/i.test(
+    value,
+  );
+}
+
+export function providerReconciliationId(value: string | null): string | undefined {
+  return value && /^[A-Za-z0-9_.:/-]{1,256}$/.test(value) && !hasCredentialShape(value)
+    ? value
+    : undefined;
+}
+
+export function safeProviderIdentifier(value: unknown, maxLength = 128): string | undefined {
+  if (typeof value === "number" && Number.isSafeInteger(value)) return String(value);
+  return typeof value === "string" &&
+    value.length <= maxLength &&
+    /^[A-Za-z0-9_.:/-]+$/.test(value) &&
+    !value.includes("://") &&
+    !hasCredentialShape(value)
+    ? value
+    : undefined;
+}
+
+function observedFinish(
+  protocol: Protocol,
+  value: unknown,
+  index?: number,
+): ProviderFinishObservation | undefined {
+  const reason = safeProviderIdentifier(value);
+  if (!reason) return undefined;
+  let category: ProviderFinishObservation["category"];
+  try {
+    category = finishReason(protocol, reason);
+  } catch {
+    return undefined;
+  }
+  return { reason, ...(index !== undefined && { index }), ...(category && { category }) };
+}
+
+function finishObservations(
+  protocol: Operation,
+  body: Record<string, unknown>,
+  response: Record<string, unknown>,
+): ProviderFinishObservation[] {
+  if (protocol === "responses" || protocol === "messages") {
+    const value =
+      protocol === "responses"
+        ? optionalObject(response.incomplete_details).reason
+        : (body.stop_reason ?? optionalObject(body.delta).stop_reason);
+    const finish = observedFinish(protocol, value);
+    return finish ? [finish] : [];
+  }
+  if (protocol !== "chat" && protocol !== "completions" && protocol !== "gemini") return [];
+  const entries = protocol === "gemini" ? body.candidates : body.choices;
+  const finishes: ProviderFinishObservation[] = [];
+  if (Array.isArray(entries)) {
+    for (let i = 0; i < Math.min(entries.length, 32); i++) {
+      const entry = optionalObject(entries[i]);
+      const index =
+        typeof entry.index === "number" && Number.isSafeInteger(entry.index) && entry.index >= 0
+          ? entry.index
+          : i;
+      const finish =
+        protocol === "gemini"
+          ? observedFinish("gemini", entry.finishReason, index)
+          : observedFinish("chat", entry.finish_reason, index);
+      if (finish) finishes.push(finish);
+    }
+  }
+  if (protocol === "gemini") {
+    const blocked = observedFinish("gemini", optionalObject(body.promptFeedback).blockReason);
+    if (blocked) finishes.push(blocked);
+  }
+  return finishes;
+}
+
+export function observeProviderResponse(
+  protocol: Operation,
+  body: Record<string, unknown> | undefined,
+  event: string | undefined,
+  codePath?: string,
+  matchedError?: MatchedProviderError,
+  httpRejected = false,
+): ProviderResponseObservation {
+  const fields = body ?? {};
+  const response = protocol === "responses" ? optionalObject(fields.response ?? fields) : fields;
+  const error = optionalObject(response.error ?? fields.error);
+  const eventType = safeProviderIdentifier(fields.type ?? event);
+  const failureEvent = isNamedStreamFailure(eventType) || isNamedStreamFailure(event);
+  const minimaxStatus = optionalObject(fields.base_resp).status_code;
+  const configuredCode = codePath
+    ? safeProviderIdentifier(getAtPath(fields, assertSafeFieldPath(codePath)))
+    : undefined;
+  const businessCode = configuredCode ?? safeProviderIdentifier(minimaxStatus);
+  const minimaxError = minimaxStatus !== undefined && minimaxStatus !== 0 && minimaxStatus !== "0";
+  const errorContext = Boolean(
+    matchedError ||
+    failureEvent ||
+    httpRejected ||
+    response.error ||
+    fields.error ||
+    minimaxError ||
+    statusIsFailure(response.status),
+  );
+  const providerCode =
+    safeProviderIdentifier(matchedError?.code) ??
+    safeProviderIdentifier(
+      error.code ?? error.status ?? (failureEvent || httpRejected ? fields.code : undefined),
+    ) ??
+    (errorContext ? businessCode : undefined);
+  const errorType = safeProviderIdentifier(error.type);
+  const finish = finishObservations(protocol, fields, response);
+  const id = safeProviderIdentifier(
+    response.id ?? fields.responseId ?? optionalObject(fields.message).id,
+  );
+  const status =
+    typeof response.status === "string" &&
+    ["queued", "in_progress", "completed", "incomplete", "cancelled", "failed", "error"].includes(
+      response.status,
+    )
+      ? response.status
+      : undefined;
+  const terminal =
+    event === undefined
+      ? "response_body"
+      : event === "[DONE]" ||
+          eventType === "message_stop" ||
+          failureEvent ||
+          isResponsesTerminalEvent(eventType)
+        ? failureEvent
+          ? eventType && isNamedStreamFailure(eventType)
+            ? eventType
+            : "error"
+          : (eventType ?? "[DONE]")
+        : undefined;
+  const observedError = Boolean(providerCode || errorType || errorContext);
+  return {
+    ...(id && { upstream_response_id: id }),
+    ...(status && { upstream_response_status: status }),
+    ...(businessCode && { upstream_business_code: businessCode }),
+    ...((terminal || observedError) && { terminal_event: terminal ?? "provider_error" }),
+    ...(finish.length && { finish_reasons: finish }),
+    ...(observedError && {
+      provider_error: {
+        ...(providerCode && { code: providerCode }),
+        ...(errorType && { type: errorType }),
+        source: event === undefined ? "body" : "event",
+      },
+    }),
+  };
+}
+
+function statusIsFailure(status: unknown): boolean {
+  return status === "failed" || status === "error";
+}

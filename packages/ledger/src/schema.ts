@@ -22,6 +22,11 @@ import { sql } from "drizzle-orm";
 import type { Usage } from "@gateway/ai/values";
 import type { InferenceRequestAttempt } from "./inference-request-logs.ts";
 import type {
+  InferenceAttemptDiagnostic,
+  ReconciliationReason,
+} from "./inference-attempt-diagnostics.ts";
+import type { InferenceRequestDiagnostic } from "./inference-request-logs.ts";
+import type {
   ChargeLotAllocation,
   ChargePolicy,
   ChargePricingSnapshot,
@@ -217,6 +222,7 @@ export const billingHolds = pgTable(
       withTimezone: true,
       mode: "date",
     }),
+    reconciliationReason: text("reconciliation_reason").$type<ReconciliationReason>(),
   },
   (t) => [
     uniqueIndex("billing_holds_idempotency_idx")
@@ -317,6 +323,7 @@ export const inferenceRequestLogs = pgTable(
       .notNull()
       .default(sql`'{}'::text[]`),
     attempts: pgJsonb<InferenceRequestAttempt[]>("attempts").notNull(),
+    diagnostics: pgJsonb<InferenceRequestDiagnostic>("diagnostics"),
   },
   (t) => [
     check("inference_request_logs_duration_ms_check", sql`${t.durationMs} >= 0`),
@@ -326,6 +333,24 @@ export const inferenceRequestLogs = pgTable(
     index("inference_request_logs_billing_request_idx")
       .on(t.billingRequestId)
       .where(sql`${t.billingRequestId} IS NOT NULL`),
+  ],
+);
+
+export const inferenceAttemptDiagnostics = pgTable(
+  "inference_attempt_diagnostics",
+  {
+    attemptId: uuid("attempt_id").primaryKey(),
+    requestId: uuid("request_id").notNull(),
+    writeVersion: integer("write_version").notNull(),
+    details: pgJsonb<InferenceAttemptDiagnostic>("details").notNull(),
+  },
+  (t) => [
+    index("inference_attempt_diagnostics_request_idx").on(t.requestId),
+    check("inference_attempt_diagnostics_write_version_check", sql`${t.writeVersion} > 0`),
+    check(
+      "inference_attempt_diagnostics_details_check",
+      sql`jsonb_typeof(${t.details}) = 'object'`,
+    ),
   ],
 );
 
@@ -740,6 +765,7 @@ export const ledgerSchema = {
   billingHolds,
   billingCharges,
   inferenceRequestLogs,
+  inferenceAttemptDiagnostics,
   ledgerEntries,
   fundingOperations,
   billingResolutions,

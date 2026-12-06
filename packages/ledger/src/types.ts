@@ -1,5 +1,6 @@
 import type { SupplierAttemptAction, SupplierOverrun } from "./supplier-overrun.ts";
 import type { BudgetClampResult } from "./hold-clamping.ts";
+import type { InferenceAttemptWrite } from "./inference-attempt-diagnostics.ts";
 import type {
   AdaptiveRoutingSetting,
   ModifierKind,
@@ -19,7 +20,6 @@ import type {
 } from "./provider-types.ts";
 import type { ProviderPluginConfig } from "@gateway/ai";
 export type * from "./provider-types.ts";
-
 export type RoutingStrategy = "WEIGHTED" | "ROUND_ROBIN" | "LEAST_LATENCY";
 
 export type WalletPolicy = "GIFT_FIRST" | "CASH_FIRST" | "EARLIEST_EXPIRY";
@@ -454,6 +454,7 @@ export type AcquireHoldResult =
     };
 
 export type SwitchSupplierInput = {
+  failed_diagnostics?: InferenceAttemptWrite;
   request_id: string;
   failed_attempt_id: string;
   failed_outcome: "FAILED" | "UNKNOWN";
@@ -496,6 +497,7 @@ export type SwitchSupplierResult =
     };
 
 export type CommitTerminalInput = {
+  diagnostics?: InferenceAttemptWrite;
   request_id: string;
   billing_account_id?: string;
   selected_attempt_id: string;

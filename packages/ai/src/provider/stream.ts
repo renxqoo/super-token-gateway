@@ -1,8 +1,9 @@
-import { ModelError, providerObject } from "../values/errors.ts";
+import { ModelError, object, providerObject } from "../values/errors.ts";
 import type { Protocol, Usage, UsageDialect } from "../values/vocabulary.ts";
 import { copyExact, parseProviderJson, stringifyExact } from "../protocol/json.ts";
 import type { ThinkingDisplay } from "../protocol/request.ts";
 import type { SSEEvent } from "../protocol/sse.ts";
+import { isNamedStreamFailure } from "../protocol/finish.ts";
 import { StreamTranslator } from "../protocol/stream.ts";
 import type { StreamNonTextOutput } from "../protocol/stream-decode.ts";
 import { clearStreamMediaUsage } from "../protocol/stream-usage.ts";
@@ -18,6 +19,7 @@ import {
   evaluateErrorRules,
   mergeUsageSources,
   mergeUsageWithAliases,
+  type MatchedProviderError,
   UpstreamStreamError,
 } from "./declarative.ts";
 import type { MergedProviderOverrides } from "./request.ts";
@@ -43,6 +45,11 @@ export type ProviderStreamOptions = {
   thinkingDisplay?: ThinkingDisplay | undefined;
   includeChatUsage: boolean;
   pluginUsage: boolean;
+  observeResponse?: (
+    body: Record<string, unknown> | undefined,
+    event: string,
+    error?: MatchedProviderError,
+  ) => void;
 };
 
 export type ProviderStream = ReturnType<typeof createProviderStream>;
@@ -380,15 +387,33 @@ export function createProviderStream(options: ProviderStreamOptions) {
     trackSourceContent: boolean,
     parsedBody: Record<string, unknown> | undefined,
   ): ProviderStreamFrame {
-    if ((!errorRules.length && !usageAliases.length) || !event.data || event.data === "[DONE]")
+    const observe = options.observeResponse;
+    const eventName =
+      event.data === "[DONE]" && !isNamedStreamFailure(event.event) ? "[DONE]" : event.event;
+    if (observe && (!event.data || event.data === "[DONE]")) observe(undefined, eventName);
+    if ((!errorRules.length && !usageAliases.length) || !event.data || event.data === "[DONE]") {
+      if (observe && event.data && event.data !== "[DONE]") {
+        if (isNamedStreamFailure(event.event)) {
+          try {
+            parsedBody ??= object(parseProviderJson(event.data));
+          } catch {
+            parsedBody = undefined;
+          }
+        } else if (!translator.terminal || translator.source === "gemini") {
+          parsedBody ??= object(parseProviderJson(event.data));
+        }
+        observe(parsedBody, eventName);
+      }
       return translator.consume(
         event,
         trackSourceContent,
         parsedBody,
         aliases?.finalOutputUsage === true,
       );
+    }
     const providerBody = parsedBody ?? providerObject(parseProviderJson(event.data));
     const error = evaluateErrorRules(upstreamStatus, providerBody, errorRules);
+    observe?.(providerBody, eventName, error ?? undefined);
     if (error) {
       failedFrame = providerBody;
       throw new UpstreamStreamError(error, "Upstream stream error");
@@ -442,6 +467,9 @@ export function createProviderStream(options: ProviderStreamOptions) {
     get terminal(): boolean {
       return translator.terminal;
     },
+    get protocolComplete(): boolean {
+      return translator.protocolComplete && (!plugin || pluginDone);
+    },
     get holdTerminal(): boolean {
       return translator.holdTerminal;
     },
@@ -462,7 +490,7 @@ export function createProviderStream(options: ProviderStreamOptions) {
       plugin?.report(usage, done);
       pluginDone ||= done;
       if (!done || options.target !== "chat" || translator.terminal) return undefined;
-      return translator.consume(doneEvent);
+      return consume(doneEvent, false);
     },
     assertComplete(): void {
       assertPluginComplete();

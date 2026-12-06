@@ -70,6 +70,16 @@ export async function settleInterruptedStream(
     const evidence = readEvidence();
     const result = await resolveStreamUsage(context, evidence, outputStats, false);
     if (!result || resources.serverInterrupted(true)) return false;
+    telemetry.observeAttempt({
+      billing_usage: {
+        status: "complete",
+        source: result.estimated
+          ? "estimated"
+          : evidence.finalOutputUsage
+            ? "observed"
+            : "observed_partial",
+      },
+    });
     await context.settle({
       usage: result.usage,
       plugin_audit: result.audit

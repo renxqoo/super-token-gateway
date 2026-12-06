@@ -25,6 +25,9 @@ export function openProviderStream(
     thinkingDisplay: prepared.thinkingDisplay,
     includeChatUsage,
     pluginUsage,
+    observeResponse: pluginUsage
+      ? (body, event) => context.observeResponse(body, event, undefined, clientProtocol)
+      : context.observeResponse,
   });
   if (candidate.route.adapter_overrides?.tokenizer)
     enableStreamTokenizer(context, stream.observedOutput);

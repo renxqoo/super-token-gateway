@@ -1,3 +1,5 @@
+import type { SQL } from "bun";
+
 export function verify(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
@@ -54,4 +56,44 @@ export async function bootstrapConsoleEnrollment(
     registration_token: string;
   };
   return { adminToken, registrationToken };
+}
+
+export async function verifyRestrictedInferenceDiagnostics(
+  fixtureDb: SQL,
+  infer: () => Promise<Response> | Response,
+  lookup: (requestId: string) => Promise<Response> | Response,
+): Promise<void> {
+  const logLocked = Promise.withResolvers<void>();
+  const unlockLog = Promise.withResolvers<void>();
+  const logBlocker = fixtureDb.begin(async (tx) => {
+    await tx`LOCK TABLE public.inference_request_logs IN ACCESS EXCLUSIVE MODE`;
+    logLocked.resolve();
+    await unlockLog.promise;
+  });
+  let inferenceId: string;
+  try {
+    await Promise.race([logLocked.promise, logBlocker]);
+    const inference = await infer();
+    inferenceId = inference.headers.get("x-request-id") ?? "";
+    verify(
+      inference.status === 200 && inferenceId !== "",
+      `Data-role inference failed: ${inference.status} ${await inference.text()}`,
+    );
+    const [diagnostic] = await fixtureDb`
+      SELECT a.details FROM public.inference_attempt_diagnostics a
+      JOIN public.billing_charges c ON c.selected_attempt_id = a.attempt_id AND c.request_id = a.request_id
+      WHERE c.request_id = ${inferenceId}::uuid
+    `;
+    verify(
+      diagnostic?.details?.upstream_status === 200 &&
+        diagnostic.details.finish_reasons?.[0]?.reason === "stop",
+      "Data-role settlement did not persist the upstream outcome with its charge",
+    );
+  } finally {
+    unlockLog.resolve();
+    await logBlocker;
+  }
+  const generation = await lookup(inferenceId);
+  verify(generation.status === 200, `Data-role generation lookup failed: ${generation.status}`);
+  await generation.body?.cancel();
 }

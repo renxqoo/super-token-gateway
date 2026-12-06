@@ -187,4 +187,4 @@ Gateway 使用独立连接批量写入请求日志，并在退出时排空批次
 
 请求用户依据鉴权通过的 Key 归属展示。企业成员 Key 使用绑定的成员用户，Console 个人账户 Key 使用经 Key 记录核实的个人账户用户。没有可核实用户的 Key 显示 Key 名称与 ID。已有日志从同一请求的预扣或收费记录补查身份，入口拒绝或无法核实身份的记录显示未识别。
 
-部署前执行 Gateway 数据库迁移并应用数据库角色授权。日志从新版 Gateway 开始收录。瞬时数据库写入故障会重试一次。重试失败或写入容量耗尽时 Gateway 输出含请求 ID 的写入失败日志，并通过 `gateway_inference_request_log_write_failures_total` 暴露计数。按部署所需保留期限归档请求日志。
+部署前执行 Gateway 数据库迁移并应用数据库角色授权。日志从新版 Gateway 开始收录。瞬时数据库写入故障会重试一次。重试失败或写入容量耗尽时 Gateway 输出含请求 ID 的写入失败日志，并通过 `gateway_inference_request_log_write_failures_total` 暴露计数。摘要及尝试诊断按同一请求范围归档。关键上游证据随资金转换提交，账务状态与客户端结果分别展示。详见[请求终态、上游诊断与账务对账](./0015-inference-outcomes-and-reconciliation.md)。

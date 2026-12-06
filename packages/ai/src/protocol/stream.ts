@@ -45,6 +45,10 @@ export class StreamTranslator {
   get failed(): boolean {
     return this.streamFailed || this.metering.failed;
   }
+
+  get protocolComplete(): boolean {
+    return this.terminal && !this.streamFailed;
+  }
   holdTerminal = false;
   private readonly nativeChatUsageTail: ReturnType<typeof createNativeChatUsageTail> | undefined;
   constructor(

@@ -95,6 +95,7 @@ export async function invokeInference(
     outputCapacity = true,
     failSettlement = false,
     beforeSettlementAck,
+    beforeUnknownAck,
     recordRequest,
     repeatBody,
     repeatHeaders,
@@ -168,6 +169,7 @@ export async function invokeInference(
     outputCapacity?: boolean;
     failSettlement?: boolean;
     beforeSettlementAck?: (abortClient: () => void) => Promise<void>;
+    beforeUnknownAck?: (abortClient: () => void) => Promise<void>;
     recordRequest?: ProxyDependencies["recordInferenceRequest"];
     repeatBody?: string;
     repeatHeaders?: Record<string, string>;
@@ -502,6 +504,9 @@ export async function invokeInference(
     },
     async markUnknown() {
       finalized.push("UNKNOWN");
+      await beforeUnknownAck?.(() =>
+        controller.abort(new Error("Client disconnected during reconciliation")),
+      );
     },
     async releaseHold(_requestId: string, scope: string) {
       finalized.push(scope === "CUSTOMER" ? "CUSTOMER_RELEASED" : "RELEASED");

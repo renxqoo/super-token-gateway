@@ -2,7 +2,7 @@ import { adminServer, testSession } from '@/test-utils/admin-server'
 import { renderApp } from '@/test-utils/render-app'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import { type SupplierHold } from '@/api/finance'
+import { type RequestDiagnostics, type SupplierHold } from '@/api/finance'
 import { useAuthStore } from '@/stores/auth-store'
 
 vi.mock('@/api/client', async () => {
@@ -17,7 +17,8 @@ function serveRequest(
   holdState: string,
   attemptState: string,
   supplierLeaseId: string | null = null,
-  overrun?: SupplierHold['overrun']
+  overrun?: SupplierHold['overrun'],
+  diagnostics?: RequestDiagnostics
 ) {
   adminServer.on(`GET /finance/requests/${requestId}`, () => ({
     body: {
@@ -45,9 +46,11 @@ function serveRequest(
         createdAt: '2026-05-06T07:08:09.000Z',
         closedAt: null,
         reconciliationStartedAt: null,
+        reconciliationReason: diagnostics ? 'usage_missing' : null,
       },
       charge: null,
       entries: [],
+      diagnostics,
     },
   }))
 }
@@ -61,6 +64,43 @@ describe('resolving an upstream attempt', () => {
   beforeEach(() => {
     adminServer.reset()
     useAuthStore.getState().setSession(testSession)
+  })
+
+  it('shows a confirmed upstream stop and client SSE failure alongside the accounting hold', async () => {
+    serveRequest('UNKNOWN', 'UNKNOWN', null, undefined, {
+      request: {
+        outcome: 'failed',
+        status: 502,
+        client_http_status: 200,
+        client_transport: 'sse',
+        terminal_error_code: 'invalid_upstream_usage',
+      },
+      attempts: [
+        {
+          attempt_id: attemptId,
+          order: 1,
+          channel: 'minimax-openai',
+          upstream_status: 200,
+          terminal_event: '[DONE]',
+          finish_reasons: [{ index: 0, category: 'length', reason: 'length' }],
+          billing_usage: { status: 'missing' },
+          reconciliation_reason: 'usage_missing',
+        },
+      ],
+    })
+    const { screen } = await renderApp(`/requests/${requestId}`)
+    await expect
+      .element(screen.getByText('候选 0 · 长度限制 · length'))
+      .toBeVisible()
+    await expect
+      .element(screen.getByText('invalid_upstream_usage', { exact: true }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByText('客户对账原因', { exact: true }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByText('缺少上游用量', { exact: true }).first())
+      .toBeVisible()
   })
 
   it.each([

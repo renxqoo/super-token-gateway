@@ -53,6 +53,7 @@ export async function inspectStreamPrelude(
     upstreamStatus,
     describeFailure,
     describeEventFailure,
+    observeResponse,
     releaseBackups,
     channel,
     rejectedOutcome,
@@ -124,6 +125,15 @@ export async function inspectStreamPrelude(
         logicalError = wasmProviderError(result);
         if (logicalError) {
           providerError = describeEventFailure?.(first.data) ?? describeFailure?.();
+          try {
+            observeResponse(
+              parseProviderJson(first.data) as Record<string, unknown>,
+              first.event,
+              logicalError,
+            );
+          } catch {
+            observeResponse(undefined, first.event, logicalError);
+          }
         }
       } else if (
         checksProviderError &&
@@ -136,7 +146,10 @@ export async function inspectStreamPrelude(
       ) {
         const data = parseProviderJson(first.data);
         logicalError = evaluateErrorRules(upstreamStatus, data, errorRules);
-        if (logicalError) providerError = describeFailure?.(data);
+        if (logicalError) {
+          providerError = describeFailure?.(data);
+          observeResponse(data as Record<string, unknown>, first.event, logicalError);
+        }
       }
     } catch (err) {
       attempt.dispose();

@@ -15,6 +15,7 @@ export {
 } from "./input-estimate.ts";
 export {
   explicitThinkingMinOutputTokens,
+  observedOutputLimit,
   inspectMeteredRequestSignals,
   measureReservationInput,
   MeteredRequestError,
@@ -74,6 +75,12 @@ export {
   createProviderUnaryBody,
   inspectProviderUnaryResponse,
 } from "./provider/unary-response.ts";
+export {
+  observeProviderResponse,
+  providerReconciliationId,
+  safeProviderIdentifier,
+  type ProviderResponseObservation,
+} from "./provider/response-observation.ts";
 export {
   capKnownOutput,
   knownOutputLimitPath,

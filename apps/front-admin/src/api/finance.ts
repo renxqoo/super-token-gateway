@@ -322,12 +322,79 @@ export type Hold = {
   createdAt: string
   closedAt: string | null
   reconciliationStartedAt: string | null
+  reconciliationReason?: string | null
+}
+
+type FinishReason = { index?: number; reason: string; category?: string }
+
+export type RequestDiagnosticSummary = {
+  status?: number
+  outcome?: 'succeeded' | 'truncated' | 'failed' | 'cancelled'
+  client_http_status?: number | null
+  client_transport?: 'http' | 'sse'
+  terminal_error_code?: string
+  error_code?: string | null
+  error_message?: string | null
+}
+
+export type RequestAttemptDiagnostic = {
+  attempt_id: string
+  order: number
+  channel: string
+  route_id?: string
+  upstream_model?: string
+  provider_name?: string
+  provider_version?: string
+  provider_plugin_id?: string
+  upstream_status?: number
+  dispatch?: 'not_sent' | 'uncertain' | 'sent'
+  upstream_request_id?: string
+  upstream_response_id?: string
+  adapted_response_id?: string
+  adapted_response_status?: string
+  adapted_terminal_event?: string
+  upstream_response_status?: string
+  upstream_business_code?: string
+  terminal_event?: string
+  upstream_protocol_complete?: boolean
+  response_body_complete?: boolean
+  finish_reasons?: FinishReason[]
+  adapted_finish_reasons?: FinishReason[]
+  provider_error?: {
+    code?: string
+    type?: string
+    summary?: string
+    source: string
+  }
+  gateway_error?: { code: string; stage: string; message?: string }
+  legacy_error?: { code: string; message?: string }
+  billing_usage?: {
+    status: string
+    source?: string
+    missing_dimensions?: string[]
+  }
+  requested_output_tokens?: string
+  sent_output_tokens?: string
+  reserved_output_tokens?: number
+  output_limit_source?: string
+  response_body_limit?: {
+    limit_bytes: number
+    observed_bytes_at_least?: number
+    declared_bytes?: number
+  }
+  reconciliation_reason?: string
+}
+
+export type RequestDiagnostics = {
+  request: RequestDiagnosticSummary | null
+  attempts: RequestAttemptDiagnostic[]
 }
 
 type RequestBilling = {
   hold: Hold | null
   charge: Charge | null
   entries: LedgerEntry[]
+  diagnostics?: RequestDiagnostics | null
 }
 
 type ResolveRequestInput =

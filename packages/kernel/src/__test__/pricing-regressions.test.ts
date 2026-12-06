@@ -6,6 +6,7 @@ import {
   evaluateSnapshotAtoms,
   evaluateSnapshotBreakdown,
   hasCompleteSnapshotUsage,
+  missingSnapshotUsageDimensions,
   quoteSnapshotReservation,
   resolvePricingSnapshot,
   validatePriceModifier,
@@ -46,6 +47,9 @@ test.each(["input_tokens", "web_search_calls"] as const)(
       for (const output of [0, 1, 10]) {
         for (const evidence of combined ? [{ images: "0" }, { [driver]: "100" }] : [{}]) {
           const partial = { output_tokens: String(output), ...evidence };
+          expect(missingSnapshotUsageDimensions(snapshot, partial)).toEqual([
+            Object.hasOwn(evidence, driver) ? "images" : driver,
+          ]);
           for (const evaluate of [evaluateSnapshotAtoms, evaluateSnapshotBreakdown])
             expect(() => evaluate(snapshot, partial)).toThrow(
               expect.objectContaining({ code: "invalid_upstream_usage" }),
@@ -59,6 +63,7 @@ test.each(["input_tokens", "web_search_calls"] as const)(
               ...(combined ? { images: String(images) } : {}),
             };
             const tier = first + images >= 100 ? 1 : 0;
+            expect(missingSnapshotUsageDimensions(snapshot, usage)).toEqual([]);
             const expected = BigInt(output) * (tier === 1 ? 10n : 1n);
             expect(evaluateSnapshotAtoms(snapshot, usage)).toBe(expected);
             expect(evaluateSnapshotBreakdown(snapshot, usage)).toMatchObject({
