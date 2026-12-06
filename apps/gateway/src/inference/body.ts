@@ -1,5 +1,5 @@
+import { ModelError } from "@gateway/ai/values";
 import { GatewayError } from "@gateway/contracts";
-import { readBounded } from "@gateway/runtime";
 import { declaredRequestSize } from "../public-ingress.ts";
 import type { DeadlineWheel } from "../proxy-state.ts";
 
@@ -97,7 +97,7 @@ export async function readRequestBytesBounded(
   } catch (err) {
     await reader.cancel().catch(() => undefined);
     if (abortError !== null) throw abortError;
-    if (err instanceof GatewayError) throw err;
+    if (err instanceof ModelError) throw err;
     if (req.signal.aborted) throw new GatewayError(499, "client_aborted", "Client disconnected");
     if (isDraining()) throw new GatewayError(503, "overloaded", "Gateway is draining");
     throw err;
@@ -114,35 +114,4 @@ export async function readRequestBytesBounded(
     setAbortNotify(null);
     reader.releaseLock();
   }
-}
-
-export async function readResponseBytesFast(
-  resp: Response,
-  maxBytes: number,
-  signal: AbortSignal,
-  bufferedBody?: Uint8Array,
-): Promise<Uint8Array> {
-  if (bufferedBody !== undefined) {
-    signal.throwIfAborted();
-    if (bufferedBody.byteLength > maxBytes) {
-      throw new GatewayError(413, "body_too_large", "Payload exceeds the configured size limit");
-    }
-    return bufferedBody;
-  }
-  const clHeader = resp.headers.get("content-length");
-  if (clHeader !== null && /^\d+$/.test(clHeader)) {
-    const cl = Number(clHeader);
-    if (cl > maxBytes) {
-      void resp.body?.cancel().catch(() => undefined);
-      throw new GatewayError(413, "body_too_large", "Payload exceeds the configured size limit");
-    }
-    if (!signal.aborted && !resp.headers.has("content-encoding") && cl <= 262_144) {
-      const bytes = await resp.bytes();
-      if (bytes.byteLength > maxBytes) {
-        throw new GatewayError(413, "body_too_large", "Payload exceeds the configured size limit");
-      }
-      return bytes;
-    }
-  }
-  return readBounded(resp.body, maxBytes, signal);
 }

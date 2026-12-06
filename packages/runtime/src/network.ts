@@ -1,20 +1,17 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { inCidrs, isPublicAddress } from "./ip.ts";
-import { GatewayError } from "@gateway/contracts";
-import { DEFAULT_DIAL_QUEUE_WAIT_MS, type DialLimits } from "./dial-scheduler.ts";
-import { markUpstream } from "./transport-timing.ts";
 import {
-  isValidHttpHeaderName,
-  isValidHttpHeaderValue,
+  UpstreamPreDispatchError,
   type CancelRegistrar,
   type FastUpstreamResult,
-} from "./bun-http1-codec.ts";
+} from "@gateway/contracts";
+import { DEFAULT_DIAL_QUEUE_WAIT_MS, type DialLimits } from "./dial-scheduler.ts";
+import { markUpstream } from "./transport-timing.ts";
+import { isValidHttpHeaderName, isValidHttpHeaderValue } from "./bun-http1-codec.ts";
 import { createHttpPool, type PinnedRequestInit } from "./http-pool.ts";
-import { UpstreamPreDispatchError } from "./upstream-dispatch-error.ts";
 
-export { UpstreamPreDispatchError, isValidHttpHeaderName, isValidHttpHeaderValue };
-export type { CancelRegistrar, FastUpstreamResult };
+export { isValidHttpHeaderName, isValidHttpHeaderValue };
 
 type DnsAddress = { address: string; family: number };
 type DnsLookupFn = (hostname: string) => Promise<DnsAddress[]>;
@@ -723,50 +720,4 @@ export async function safeFetch(
   const origin = await resolveUpstreamOrigin(url, init, allowPrivate, privateCidrs, resolveDns);
   const first = pinAddress(origin, origin.addresses[0]!);
   return send(first, pinnedRequest(origin, init));
-}
-
-export async function readBounded(
-  body: ReadableStream<Uint8Array> | null,
-  maxBytes: number,
-  signal?: AbortSignal,
-  onBytes?: (bytes: number) => void,
-): Promise<Uint8Array> {
-  if (!body) return new Uint8Array();
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  const abort = () => {
-    void reader.cancel().catch(() => undefined);
-  };
-  signal?.addEventListener("abort", abort, { once: true });
-  try {
-    while (true) {
-      signal?.throwIfAborted();
-      const result = await reader.read();
-      if (result.done) break;
-      size += result.value.byteLength;
-      if (size > maxBytes)
-        throw new GatewayError(413, "body_too_large", "Payload exceeds the configured size limit");
-      onBytes?.(result.value.byteLength);
-      chunks.push(result.value);
-    }
-    signal?.throwIfAborted();
-    if (chunks.length === 1) return chunks[0]!;
-    onBytes?.(size);
-    const output = new Uint8Array(size);
-    let offset = 0;
-    for (const chunk of chunks) {
-      output.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    chunks.length = 0;
-    onBytes?.(-size);
-    return output;
-  } catch (error) {
-    await reader.cancel().catch(() => undefined);
-    throw error;
-  } finally {
-    signal?.removeEventListener("abort", abort);
-    reader.releaseLock();
-  }
 }

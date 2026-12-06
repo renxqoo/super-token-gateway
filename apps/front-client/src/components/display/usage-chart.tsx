@@ -1,5 +1,6 @@
 import { useId, useMemo, useState } from 'react'
 import {
+  dailyUsageBuckets,
   hourlyUsageBuckets,
   usageBucketLayout,
   sumUsageTokenCounts,
@@ -161,50 +162,17 @@ function buildContinuousSeries(
   items: UsageTimeseriesPoint[],
   granularity: 'day' | 'hour'
 ): { points: UsageTimeseriesPoint[]; singleLocalDay: boolean } {
-  if (items.length === 0) return { points: [], singleLocalDay: false }
-
-  if (granularity === 'hour') {
-    const { buckets, singleLocalDay } = hourlyUsageBuckets(items)
-    if (buckets.length === 0) return { points: items, singleLocalDay }
-    const points = buckets.map(({ bucket, entries }) => {
-      const first = entries[0]
-      if (!first) return emptyPoint(bucket)
-      return entries.slice(1).reduce(combineUsage, { ...first, bucket })
-    })
-    return { points, singleLocalDay }
-  }
-
-  const byDay = new Map<string, UsageTimeseriesPoint>()
-  let minDayMs = Infinity
-  let maxDayMs = -Infinity
-  for (const item of items) {
-    const dayStr = item.bucket.slice(0, 10)
-    const dt = new Date(`${dayStr}T00:00:00Z`)
-    if (Number.isNaN(dt.getTime())) continue
-    const ms = dt.getTime()
-    if (ms < minDayMs) minDayMs = ms
-    if (ms > maxDayMs) maxDayMs = ms
-    const prev = byDay.get(dayStr)
-    if (!prev) {
-      byDay.set(dayStr, { ...item, bucket: dayStr })
-    } else {
-      byDay.set(dayStr, combineUsage(prev, item))
-    }
-  }
-  if (!Number.isFinite(minDayMs))
-    return { points: items, singleLocalDay: false }
-  const minWindowStart = maxDayMs - 6 * 86_400_000
-  const startMs = Math.min(minDayMs, minWindowStart)
-  const totalDays = Math.min(90, Math.round((maxDayMs - startMs) / 86_400_000))
-  const clampedStartMs = maxDayMs - totalDays * 86_400_000
-  const points: UsageTimeseriesPoint[] = []
-  for (let i = 0; i <= totalDays; i++) {
-    const key = new Date(clampedStartMs + i * 86_400_000)
-      .toISOString()
-      .slice(0, 10)
-    points.push(byDay.get(key) ?? emptyPoint(key))
-  }
-  return { points, singleLocalDay: false }
+  const { buckets, singleLocalDay } =
+    granularity === 'hour'
+      ? hourlyUsageBuckets(items)
+      : { buckets: dailyUsageBuckets(items), singleLocalDay: false }
+  if (buckets.length === 0) return { points: items, singleLocalDay }
+  const points = buckets.map(({ bucket, entries }) => {
+    const first = entries[0]
+    if (!first) return emptyPoint(bucket)
+    return entries.slice(1).reduce(combineUsage, { ...first, bucket })
+  })
+  return { points, singleLocalDay }
 }
 
 function shortLabel(

@@ -5,7 +5,7 @@ import { expect, spyOn, test } from "bun:test";
 import type { ConfigSnapshot, PluginRecord } from "@gateway/ledger";
 import { loadConfigFromEnv } from "../config.ts";
 import { SnapshotManager } from "../snapshot.ts";
-import { transformRequestTexts } from "../upstream-content.ts";
+import { transformRequestTexts } from "@gateway/ai";
 
 function emptySnapshot(
   epoch: number,

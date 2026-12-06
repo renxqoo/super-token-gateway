@@ -1,29 +1,25 @@
-import { ADMIN_PLAYGROUND_SCOPE, GatewayError, PLAYGROUND_PROXY_HEADER } from "@gateway/contracts";
+import {
+  ADMIN_PLAYGROUND_SCOPE,
+  GatewayError,
+  PLAYGROUND_PROXY_HEADER,
+  publicApiKeyHeaders,
+  publicInferencePath,
+} from "@gateway/contracts";
+import {
+  isConversationalOperation,
+  playgroundOperations,
+  type PlaygroundOperation,
+} from "@gateway/ai/values";
 import { z } from "zod";
-
-export const PLAYGROUND_PROTOCOLS = [
-  "chat",
-  "responses",
-  "messages",
-  "gemini",
-  "images",
-  "videos",
-  "speech",
-  "music",
-  "embeddings",
-  "rerank",
-] as const;
 
 export const playgroundKeySchema = z.string().trim().min(1).max(256);
 
 export const playgroundInputSchema = z.strictObject({
-  protocol: z.enum(PLAYGROUND_PROTOCOLS).default("chat"),
+  protocol: z.enum(playgroundOperations).default("chat"),
   model: z.string().trim().min(1).max(150),
   stream: z.boolean().optional(),
   body: z.record(z.string(), z.unknown()),
 });
-
-export type PlaygroundProtocol = (typeof PLAYGROUND_PROTOCOLS)[number];
 
 const PLAYGROUND_GATEWAY_HEADERS = [
   "x-request-id",
@@ -40,61 +36,24 @@ export const PLAYGROUND_RESPONSE_HEADERS = [
 
 export function resolvePlaygroundTarget(
   gatewayBaseUrl: string,
-  protocol: PlaygroundProtocol,
+  protocol: PlaygroundOperation,
   model: string,
   stream: boolean,
 ): { url: string; headers: (apiKey: string) => Record<string, string>; injectModel: boolean } {
-  const base = gatewayBaseUrl.replace(/\/+$/, "");
-  const bearerHeaders = (apiKey: string) => ({
-    authorization: `Bearer ${apiKey}`,
-    "content-type": "application/json",
-  });
-  switch (protocol) {
-    case "responses":
-      return { url: `${base}/v1/responses`, headers: bearerHeaders, injectModel: true };
-    case "messages":
-      return {
-        url: `${base}/v1/messages`,
-        headers: (apiKey) => ({
-          "x-api-key": apiKey,
-          "anthropic-version": "2023-06-01",
-          "content-type": "application/json",
-        }),
-        injectModel: true,
-      };
-    case "gemini": {
-      const action = stream ? "streamGenerateContent" : "generateContent";
-      const qs = stream ? "?alt=sse" : "";
-      const encodedModel = encodeURIComponent(model);
-      return {
-        url: `${base}/v1beta/models/${encodedModel}:${action}${qs}`,
-        headers: (apiKey) => ({
-          "x-goog-api-key": apiKey,
-          "content-type": "application/json",
-        }),
-        injectModel: false,
-      };
-    }
-    case "images":
-      return { url: `${base}/v1/images/generations`, headers: bearerHeaders, injectModel: true };
-    case "videos":
-      return { url: `${base}/v1/videos`, headers: bearerHeaders, injectModel: true };
-    case "speech":
-      return { url: `${base}/v1/audio/speech`, headers: bearerHeaders, injectModel: true };
-    case "music":
-      return { url: `${base}/v1/music/generations`, headers: bearerHeaders, injectModel: true };
-    case "embeddings":
-      return { url: `${base}/v1/embeddings`, headers: bearerHeaders, injectModel: true };
-    case "rerank":
-      return { url: `${base}/v1/rerank`, headers: bearerHeaders, injectModel: true };
-    default:
-      return { url: `${base}/v1/chat/completions`, headers: bearerHeaders, injectModel: true };
-  }
+  return {
+    url: gatewayBaseUrl.replace(/\/+$/, "") + publicInferencePath(protocol, model, stream),
+    headers: (apiKey) => ({
+      ...publicApiKeyHeaders(protocol, apiKey),
+      ...(protocol === "messages" ? { "anthropic-version": "2023-06-01" } : {}),
+      "content-type": "application/json",
+    }),
+    injectModel: protocol !== "gemini",
+  };
 }
 
 export async function forwardPlaygroundRequest(input: {
   gatewayPublicUrl: string;
-  protocol: PlaygroundProtocol;
+  protocol: PlaygroundOperation;
   model: string;
   apiKey: string;
   billingAccount?: { id: string; revision: number };
@@ -114,10 +73,7 @@ export async function forwardPlaygroundRequest(input: {
   const payload = target.injectModel
     ? {
         ...input.body,
-        ...((input.protocol === "chat" ||
-          input.protocol === "responses" ||
-          input.protocol === "messages") &&
-        input.stream !== undefined
+        ...(isConversationalOperation(input.protocol) && input.stream !== undefined
           ? { stream }
           : {}),
         model: input.model,

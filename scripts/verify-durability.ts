@@ -1,10 +1,10 @@
 import { writeLocalInternalAuth } from "./local-internal-auth.ts";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { cp, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { createDatabase, createLedgerEngine } from "@gateway/ledger";
 import { verifyCommittedReplay } from "./durability-idempotency.ts";
 
@@ -14,6 +14,24 @@ if (!baseDbUrl) throw new Error("DATABASE_URL is required");
 const pgToolsDir =
   process.env.PG_TOOLS_DIRECTORY ??
   new URL("../.local/toolchain/pg17/bin", import.meta.url).pathname;
+
+const interruption = new AbortController();
+const stop = (exitCode: number) => {
+  if (interruption.signal.aborted) return;
+  process.exitCode = exitCode;
+  interruption.abort(new Error("Durability verification interrupted"));
+};
+const interrupt = () => stop(130);
+const terminate = () => stop(143);
+process.on("SIGINT", interrupt);
+process.on("SIGTERM", terminate);
+
+function drillFetch(url: string, init?: RequestInit) {
+  const signal = init?.signal
+    ? AbortSignal.any([interruption.signal, init.signal])
+    : interruption.signal;
+  return fetch(url, { ...init, signal });
+}
 
 async function findFreePort(): Promise<number> {
   return new Promise((resolvePort, rejectPort) => {
@@ -30,8 +48,9 @@ async function findFreePort(): Promise<number> {
 async function waitForJson(url: string): Promise<Record<string, unknown>> {
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
+    interruption.signal.throwIfAborted();
     try {
-      const res = await fetch(url);
+      const res = await drillFetch(url);
       if (res.ok) return (await res.json()) as Record<string, unknown>;
     } catch {
       void 0;
@@ -41,14 +60,33 @@ async function waitForJson(url: string): Promise<Record<string, unknown>> {
   throw new Error(`Timed out waiting for ${url}`);
 }
 
-function runSync(cwd: string, args: string[], env: Record<string, string>): Promise<void> {
-  return new Promise((done, fail) => {
-    const proc = spawn(process.execPath, args, { cwd, env, stdio: "inherit" });
-    proc.on("exit", (code) => {
-      if (code === 0) done();
-      else fail(new Error(`Exited ${code}: ${args.join(" ")}`));
-    });
+async function runCommand(
+  command: string,
+  args: string[],
+  options?: { cwd: string; env: Record<string, string> },
+): Promise<void> {
+  interruption.signal.throwIfAborted();
+  const proc = Bun.spawn([command, ...args], {
+    ...options,
+    stdout: "inherit",
+    stderr: "inherit",
+    signal: interruption.signal,
   });
+  const code = await proc.exited;
+  interruption.signal.throwIfAborted();
+  if (code !== 0) throw new Error(`${basename(command)} exited with code ${code}`);
+}
+
+async function stopChild(child: ReturnType<typeof spawn>) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = once(child, "exit");
+  const force = setTimeout(() => child.kill("SIGKILL"), 2000);
+  try {
+    child.kill("SIGTERM");
+    await exited;
+  } finally {
+    clearTimeout(force);
+  }
 }
 
 const tempDir = await mkdtemp(join(tmpdir(), "stg-durability-"));
@@ -66,7 +104,9 @@ const procs: ReturnType<typeof spawn>[] = [];
 
 try {
   await cp(resolve("dist"), join(tempDir, "dist"), { recursive: true });
+  interruption.signal.throwIfAborted();
   await adminDb.unsafe(`CREATE DATABASE ${dbName}`);
+  interruption.signal.throwIfAborted();
   await adminDb.unsafe(`CREATE DATABASE ${restoredDbName}`);
 
   const [mockPort, gwPort, internalPort, workerPort] = await Promise.all([
@@ -102,7 +142,7 @@ try {
     WORKER_HEALTH_PORT: String(workerPort),
   };
 
-  await runSync(tempDir, ["dist/tools/migrate.js"], env);
+  await runCommand(process.execPath, ["dist/tools/migrate.js"], { cwd: tempDir, env });
 
   const mockProc = spawn(process.execPath, ["dist/mock-providers/main.js"], {
     cwd: tempDir,
@@ -115,6 +155,7 @@ try {
     stdio: "ignore",
   });
   const startGateway = () => {
+    interruption.signal.throwIfAborted();
     const processHandle = spawn(process.execPath, ["dist/gateway/main.js", "--mode=gateway"], {
       cwd: tempDir,
       env,
@@ -137,7 +178,7 @@ try {
     "content-type": "application/json",
   };
   const callInternal = async (method: string, path: string, body?: unknown) => {
-    const res = await fetch(`http://127.0.0.1:${internalPort}${path}`, {
+    const res = await drillFetch(`http://127.0.0.1:${internalPort}${path}`, {
       method,
       headers: adminHeaders,
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
@@ -207,7 +248,7 @@ try {
     cost_version_id: supPrice.id,
   });
 
-  await fetch(`http://127.0.0.1:${mockPort}/__control/scenarios`, {
+  await drillFetch(`http://127.0.0.1:${mockPort}/__control/scenarios`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${env.MOCK_CONTROL_TOKEN}`,
@@ -218,7 +259,7 @@ try {
 
   const IN_FLIGHT = 16;
   const inflightPromises = Array.from({ length: IN_FLIGHT }, () =>
-    fetch(`http://127.0.0.1:${gwPort}/v1/chat/completions`, {
+    drillFetch(`http://127.0.0.1:${gwPort}/v1/chat/completions`, {
       method: "POST",
       headers: { authorization: `Bearer ${key.key}`, "content-type": "application/json" },
       body: JSON.stringify({
@@ -233,6 +274,7 @@ try {
   try {
     const deadline = Date.now() + 5000;
     while (Date.now() < deadline) {
+      interruption.signal.throwIfAborted();
       const rows =
         await checkDb`SELECT count(*)::int AS n FROM public.billing_holds WHERE state = 'HELD'`;
       if (Number(rows[0]!.n) === IN_FLIGHT) break;
@@ -251,6 +293,7 @@ try {
 
     const sweepDeadline = Date.now() + 45_000;
     while (Date.now() < sweepDeadline) {
+      interruption.signal.throwIfAborted();
       const [hRows, lRows] = await Promise.all([
         checkDb`SELECT count(*)::int AS n FROM public.billing_holds WHERE state = 'UNKNOWN'`,
         checkDb`
@@ -349,7 +392,7 @@ try {
         await waitForJson(`http://127.0.0.1:${gwPort}/readyz`);
       },
       async upstreamAttempts() {
-        const response = await fetch(`http://127.0.0.1:${mockPort}/__control/stats`, {
+        const response = await drillFetch(`http://127.0.0.1:${mockPort}/__control/stats`, {
           headers: { authorization: `Bearer ${env.MOCK_CONTROL_TOKEN}` },
           signal: AbortSignal.timeout(5000),
         });
@@ -382,23 +425,23 @@ try {
     }
 
     const dumpFile = join(tempDir, "backup.sql");
-    const dumpRes = spawnSync(
-      join(pgToolsDir, "pg_dump"),
-      ["--dbname", targetUrl.toString(), "--file", dumpFile, "--no-owner", "--no-privileges"],
-      { encoding: "utf8" },
-    );
-    if (dumpRes.status !== 0) {
-      throw new Error(`pg_dump failed: ${dumpRes.stderr}`);
-    }
-
-    const restoreRes = spawnSync(
-      join(pgToolsDir, "psql"),
-      ["--dbname", restoredUrl.toString(), "--set", "ON_ERROR_STOP=1", "--file", dumpFile],
-      { encoding: "utf8" },
-    );
-    if (restoreRes.status !== 0) {
-      throw new Error(`psql restore failed: ${restoreRes.stderr}`);
-    }
+    await runCommand(join(pgToolsDir, "pg_dump"), [
+      "--dbname",
+      targetUrl.toString(),
+      "--file",
+      dumpFile,
+      "--no-owner",
+      "--no-privileges",
+    ]);
+    await runCommand(join(pgToolsDir, "psql"), [
+      "--quiet",
+      "--dbname",
+      restoredUrl.toString(),
+      "--set",
+      "ON_ERROR_STOP=1",
+      "--file",
+      dumpFile,
+    ]);
 
     const restoredDb = createDatabase(restoredUrl.toString(), 4);
     try {
@@ -436,20 +479,17 @@ try {
   } finally {
     await checkDb.close();
   }
+} catch (error) {
+  if (error !== interruption.signal.reason) throw error;
 } finally {
-  for (const p of procs) {
-    try {
-      p.kill("SIGTERM");
-    } catch {
-      void 0;
-    }
+  try {
+    await Promise.all(procs.map(stopChild));
+    await adminDb.unsafe(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await adminDb.unsafe(`DROP DATABASE IF EXISTS ${restoredDbName} WITH (FORCE)`);
+  } finally {
+    await adminDb.close();
+    await rm(tempDir, { recursive: true, force: true });
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", terminate);
   }
-  await Bun.sleep(300);
-  await adminDb.unsafe(
-    `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN ('${dbName}', '${restoredDbName}') AND pid <> pg_backend_pid()`,
-  );
-  await adminDb.unsafe(`DROP DATABASE IF EXISTS ${dbName}`);
-  await adminDb.unsafe(`DROP DATABASE IF EXISTS ${restoredDbName}`);
-  await adminDb.close();
-  await rm(tempDir, { recursive: true, force: true });
 }

@@ -1,4 +1,4 @@
-import type { Operation } from "@gateway/kernel";
+import type { Operation } from "@gateway/ai/values";
 import type { InferenceRequestLog } from "@gateway/ledger";
 
 export type RecordInferenceRequest = (record: InferenceRequestLog) => void;
@@ -29,32 +29,6 @@ const publicGatewayMessages = new Set([
 
 export function logGatewayErrorMessage(message: string): string | null {
   return publicGatewayMessages.has(message) ? message : null;
-}
-
-function adaptiveThinkingMessage(model: string): string | undefined {
-  if (!/^[a-z0-9-]{1,80}$/.test(model)) return;
-  return `${model} requires adaptive thinking; omit thinking or use thinking.type=adaptive and output_config.effort`;
-}
-
-export function publicAdaptiveThinkingMessage(
-  detail: { code: string; summary?: string } | undefined,
-  model: string,
-): string | undefined {
-  if (detail?.code !== "adaptive_thinking_required") return;
-  const message = adaptiveThinkingMessage(model);
-  if (message && detail.summary === message)
-    return "This model requires adaptive thinking. Omit thinking or use thinking.type=adaptive and output_config.effort.";
-}
-
-export function describeKnownInferenceError(body: unknown, model: string) {
-  if (!body || typeof body !== "object" || !("error" in body)) return;
-  const error = body.error;
-  if (!error || typeof error !== "object" || !("message" in error)) return;
-  if (error.message === "Internal error, please try again later") {
-    return { code: "upstream_internal_error", summary: error.message };
-  }
-  const summary = adaptiveThinkingMessage(model);
-  if (summary && error.message === summary) return { code: "adaptive_thinking_required", summary };
 }
 
 export function recordIngressRejection(

@@ -4,12 +4,36 @@ import { createLedgerQueries, fastUuid } from "@gateway/ledger";
 import {
   db,
   fakeUpstream,
+  internalCall,
   makeConfig,
   registerRoutingFixture,
   setup,
 } from "./smart-routing-fixture.ts";
 
 registerRoutingFixture();
+
+async function releasePassthroughChatProvider(runtime: ReturnType<typeof createGatewayRuntime>) {
+  const plugin = await internalCall(runtime.internalApp, "PUT", "/internal/v1/plugins", {
+    name: "passthrough-chat-" + crypto.randomUUID(),
+    version: "1",
+    capability: "PROVIDER",
+    kind: "DECLARATIVE",
+    provider_config: {
+      base_dialect: "passthrough",
+      usage_dialect: "openai",
+      auth: { scheme: "bearer" },
+      endpoints: { chat: { path: "/v1/chat/completions" } },
+    },
+  });
+  expect(plugin.status, JSON.stringify(plugin.data)).toBe(200);
+  const release = await internalCall(runtime.internalApp, "POST", "/internal/v1/plugin-releases", {
+    id: crypto.randomUUID(),
+    expected_epoch: runtime.snapshot.get().epoch,
+    targets: [{ plugin_id: plugin.data.id }],
+  });
+  expect(release.status, JSON.stringify(release.data)).toBe(200);
+  return String(plugin.data.id);
+}
 
 test("routing observation records first tool output and counts a 200 SSE interruption as failed delivery", async () => {
   const models = new Set<string>();
@@ -300,5 +324,82 @@ test("same-priority weighted routes both receive first attempts and a 429 is cou
   } finally {
     await runtime.close();
     await Promise.all(upstreams.map((upstream) => upstream.server.stop(true)));
+  }
+});
+
+test("symptom: a chat stream relayed by a passthrough provider fed neither first content nor completion to routing", async () => {
+  const models = new Set<string>();
+  const upstream = fakeUpstream("passthrough-first-content");
+  const runtime = createGatewayRuntime({
+    config: makeConfig({ routingObservationModels: models }),
+    db,
+    wasmExecutor: null,
+  });
+  try {
+    await runtime.start();
+    const { model, chat, resolveUnknownHolds } = await setup(runtime, [upstream], {
+      providerPluginId: await releasePassthroughChatProvider(runtime),
+    });
+    models.add(model);
+    const response = await chat(true);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('"content":"passthrough-first-content"');
+    const metrics = await (await runtime.metricsResponse()).text();
+    expect(metrics).toMatch(/^gateway_routing_upstream_first_content_seconds_count\{[^\n]+\} 1$/m);
+    expect(metrics).toMatch(
+      /^gateway_routing_attempts_total\{[^\n]*dispatch="sent",outcome="complete"\} 1$/m,
+    );
+    await resolveUnknownHolds();
+  } finally {
+    await runtime.close();
+    await upstream.server.stop(true);
+  }
+});
+
+test("symptom: a passthrough chat stream that outlived its deadline was not counted as a failed routing attempt", async () => {
+  const models = new Set<string>();
+  const encoder = new TextEncoder();
+  let keepAlive: ReturnType<typeof setInterval> | undefined;
+  const upstream = fakeUpstream("passthrough-stream-deadline", {
+    streamFrames: new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode('data: {"choices":[{"index":0,"delta":{"content":"partial text"}}]}\n\n'),
+        );
+        keepAlive = setInterval(() => controller.enqueue(encoder.encode(": heartbeat\n\n")), 20);
+      },
+      cancel() {
+        clearInterval(keepAlive);
+      },
+    }),
+  });
+  const runtime = createGatewayRuntime({
+    config: makeConfig({
+      routingObservationModels: models,
+      streamMaxDurationMs: 120,
+      streamIdleTimeoutMs: 1000,
+    }),
+    db,
+    wasmExecutor: null,
+  });
+  try {
+    await runtime.start();
+    const { model, chat, resolveUnknownHolds } = await setup(runtime, [upstream], {
+      providerPluginId: await releasePassthroughChatProvider(runtime),
+    });
+    models.add(model);
+    const response = await chat(true);
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain("partial text");
+    expect(body).not.toContain("[DONE]");
+    expect(await (await runtime.metricsResponse()).text()).toMatch(
+      /^gateway_routing_attempts_total\{[^\n]*mode="stream",dispatch="sent",outcome="failed"\} 1$/m,
+    );
+    await resolveUnknownHolds();
+  } finally {
+    clearInterval(keepAlive);
+    await runtime.close();
+    await upstream.server.stop(true);
   }
 });

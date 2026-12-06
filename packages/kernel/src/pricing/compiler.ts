@@ -1,4 +1,4 @@
-import { dimensions, type Dimension } from "../values.ts";
+import { dimensions, type Dimension } from "@gateway/ai/values";
 import { parseDecimalToRational, parseRational } from "./rational.ts";
 import { compileTimeWindow, parseIsoTimestampMs, type CompiledTimeWindow } from "./time.ts";
 import { validateFxRateVersion, validatePriceModifier, validateRateCard } from "./validate.ts";

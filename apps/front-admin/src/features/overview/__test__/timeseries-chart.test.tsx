@@ -83,31 +83,108 @@ it('symptom: total Token usage adds reasoning already included in output', async
     .toBeVisible()
 })
 
-it.each([
-  [3, 8],
-  [12, 5],
-])(
-  'symptom: repeated local hour doubles the request total for counts %i and %i',
-  async (first, second) => {
+it.each([89, 90, 91, 366, 730])(
+  'property: day chart retains both ends of a %i-day usage history',
+  async (span) => {
+    const first = '2024-01-01'
+    const last = new Date(Date.UTC(2024, 0, 1 + span))
+      .toISOString()
+      .slice(0, 10)
     adminServer.on('GET /analytics/timeseries', () => ({
       body: {
-        granularity: 'hour',
-        items: [first, second].map((request_count, index) => ({
-          bucket: index === 0 ? '2026-11-01T05:00:00Z' : '2026-11-01T06:00:00Z',
-          request_count,
+        items: [
+          { ...usage, bucket: last, request_count: 23 },
+          { ...usage, bucket: first, request_count: 11 },
+        ].map((point) => ({
+          ...point,
           currency: 'USD',
           customer_atoms: '0',
           customer_decimal: '0',
-          input_tokens: 0,
-          output_tokens: 0,
-          cached_input_tokens: 0,
-          reasoning_tokens: 0,
         })),
       },
     }))
     const screen = await renderChart()
+    await userEvent.click(screen.getByRole('button', { name: '按天' }))
+    const chart = screen.getByRole('img', { name: /请求数趋势图/ })
     await expect
       .element(screen.getByText(/区间合计/))
-      .toHaveTextContent(new RegExp(`^区间合计（请求数）：${first + second}$`))
+      .toHaveTextContent(/^区间合计（请求数）：34$/)
+    const buckets = [...chart.element().querySelectorAll('rect')]
+    await userEvent.hover(buckets[0]!)
+    await expect.element(screen.getByText(first, { exact: true })).toBeVisible()
+    await expect.element(screen.getByText(/请求 11 · 输入/)).toBeVisible()
+    await userEvent.hover(buckets.at(-1)!)
+    await expect.element(screen.getByText(last, { exact: true })).toBeVisible()
+    await expect.element(screen.getByText(/请求 23 · 输入/)).toBeVisible()
+  }
+)
+
+it.each([
+  {
+    day: '2026-03-08',
+    hours: 23,
+    midnight: '00:00:00 -05:00',
+    offsets: ['06:00:00Z', '07:00:00Z'],
+    labels: ['01:00:00 -05:00', '03:00:00 -04:00'],
+  },
+  {
+    day: '2026-11-01',
+    hours: 25,
+    midnight: '00:00:00 -04:00',
+    offsets: ['05:00:00Z', '06:00:00Z'],
+    labels: ['01:00:00 -04:00', '01:00:00 -05:00'],
+  },
+  {
+    day: '2026-11-02',
+    hours: 24,
+    midnight: '00:00:00 -05:00',
+    offsets: ['06:00:00Z', '07:00:00Z'],
+    labels: ['01:00:00 -05:00', '02:00:00 -05:00'],
+  },
+])(
+  'property: every physical hour has one plotted bucket on a $hours-hour local day',
+  async ({ day, hours, midnight, offsets, labels }) => {
+    const counts = [3, 8]
+    const items = offsets
+      .map((offset, index) => ({
+        bucket: day + 'T' + offset,
+        request_count: counts[index]!,
+        customer_atoms: '0',
+        customer_decimal: '0',
+        input_tokens: 0,
+        output_tokens: 0,
+        cached_input_tokens: 0,
+        reasoning_tokens: 0,
+        currency: 'USD',
+      }))
+      .reverse()
+    adminServer.on('GET /analytics/timeseries', () => ({
+      body: { granularity: 'hour', items },
+    }))
+    const screen = await renderChart()
+    const chart = screen.getByRole('img', { name: '请求数趋势图' })
+    await expect
+      .element(screen.getByText(/区间合计/))
+      .toHaveTextContent(/^区间合计（请求数）：11$/)
+    const buckets = [...chart.element().querySelectorAll('rect')]
+    expect(buckets).toHaveLength(hours)
+    await userEvent.hover(buckets[0]!)
+    await expect
+      .element(screen.getByText(day + ' ' + midnight, { exact: true }))
+      .toBeVisible()
+    await expect.element(screen.getByText(/请求 0 · 输入/)).toBeVisible()
+    for (const [index, label] of labels.entries()) {
+      await userEvent.hover(buckets[index + 1]!)
+      await expect
+        .element(screen.getByText(day + ' ' + label, { exact: true }))
+        .toBeVisible()
+      await expect
+        .element(
+          screen.getByText('请求 ' + counts[index] + ' · 输入', {
+            exact: false,
+          })
+        )
+        .toBeVisible()
+    }
   }
 )

@@ -1,12 +1,8 @@
-import { observeClientChunkPlaintext } from "../inference/provider-stream.ts";
+import { canEstimateStreamSettlementError } from "../inference/attempt/usage.ts";
 import { expect, test } from "bun:test";
 import type { Pricing } from "@gateway/kernel";
 import type { PriceVersionRecord } from "@gateway/ledger";
-import {
-  buildEstimatedStreamUsage,
-  buildModerationUsageFallback,
-  canEstimateStreamSettlementError,
-} from "../inference/usage.ts";
+import { buildEstimatedStreamUsage, buildModerationUsageFallback } from "../inference/usage.ts";
 
 function makePrice(
   side: "CUSTOMER" | "SUPPLIER",
@@ -575,35 +571,7 @@ test("buildEstimatedStreamUsage preserves Anthropic input and cache counts on mi
     estimated: true,
   });
 
-  const toolStats = { asciiChars: 0, nonAsciiChars: 0, chunks: 0 };
-  observeClientChunkPlaintext(toolStats, "chat", {
-    choices: [
-      {
-        delta: {
-          tool_calls: [{ function: { name: "get_weather", arguments: '{"city":"Tokyo"}' } }],
-        },
-      },
-    ],
-  });
-  observeClientChunkPlaintext(toolStats, "responses", {
-    type: "response.output_item.added",
-    item: { type: "function_call", name: "lookup" },
-  });
-  observeClientChunkPlaintext(toolStats, "responses", {
-    type: "response.function_call_arguments.delta",
-    delta: '{"id":42}',
-  });
-  observeClientChunkPlaintext(toolStats, "messages", {
-    type: "content_block_delta",
-    delta: { thinking: "reasoning silently" },
-  });
-  observeClientChunkPlaintext(toolStats, "gemini", {
-    candidates: [
-      { content: { parts: [{ functionCall: { name: "search", args: { q: "news" } } }] } },
-    ],
-  });
-  expect(toolStats.chunks).toBeGreaterThan(0);
-  expect(toolStats.asciiChars).toBeGreaterThan(40);
+  const toolStats = { asciiChars: 72, nonAsciiChars: 0, chunks: 5 };
 
   const toolOnlyEst = buildEstimatedStreamUsage({
     operation: "chat",

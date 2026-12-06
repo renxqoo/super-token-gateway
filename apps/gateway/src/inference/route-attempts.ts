@@ -1,20 +1,21 @@
-import { GatewayError } from "@gateway/contracts";
+import { ModelError } from "@gateway/ai/values";
+import { GatewayError, UpstreamPreDispatchError } from "@gateway/contracts";
 import { DomainError, type ReservationMeasurement } from "@gateway/kernel";
 import { DEFAULT_MIN_CLAMPED_OUTPUT_TOKENS } from "../config.ts";
-import { MeteredRequestError, type MeteredValidationOptions } from "../request-metering.ts";
-import { UpstreamPreDispatchError } from "@gateway/runtime";
+import {
+  MeteredRequestError,
+  type MeteredValidationOptions,
+  type UpstreamRequestPlan,
+} from "@gateway/ai";
+import type { AttemptOutcome } from "./attempt/host.ts";
 import type { EffectiveCustomerPrice } from "../pricing.ts";
-import { fastUuid } from "../proxy-state.ts";
-import type { HydratedCandidate } from "../proxy-state.ts";
-import type { UpstreamRequestPlan } from "../upstream.ts";
+import { fastUuid, type HydratedCandidate } from "../proxy-state.ts";
 import type { InferenceRequest } from "./types.ts";
 import { createOutputBudgetClamper, routeOutputReservation } from "./output-clamping.ts";
-import { createRouteInput, createRouteOutputAdmission } from "./policy.ts";
-import type { RouteInput } from "./policy.ts";
+import { createRouteInput, createRouteOutputAdmission, type RouteInput } from "./policy.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { InferenceResources } from "./resources.ts";
-import { mapHoldError } from "./accounting.ts";
-import type { InferenceAccounting } from "./accounting.ts";
+import { mapHoldError, type InferenceAccounting } from "./accounting.ts";
 import { selectInferenceRoutes } from "./candidates.ts";
 import { createUpstreamPreparation, createDispatchReservation } from "./upstream-attempt.ts";
 import { dispatchInferenceAttempt } from "./dispatch.ts";
@@ -24,7 +25,6 @@ import {
   attemptTimeoutWithinBudget,
   enforceSupplierReserveLimit,
   routeAttemptTimeoutMs,
-  type AttemptOutcome,
 } from "./failover-policy.ts";
 import { findReplayResponse, replayResponse, type RequestIdentity } from "./request-identity.ts";
 
@@ -61,7 +61,7 @@ type AttemptSwitch = { attemptId: string; outcome: AttemptOutcome };
 export type ModelRetry = { error: GatewayError; previous: AttemptSwitch | null };
 
 function isFallbackError(error: unknown): error is GatewayError {
-  return error instanceof GatewayError && FALLBACK_RETRYABLE_CODES.has(error.code);
+  return error instanceof ModelError && FALLBACK_RETRYABLE_CODES.has(error.code);
 }
 
 export async function routeInference(
@@ -161,7 +161,7 @@ export async function routeInference(
     return { quote, bound: output.bound };
   };
   const toGatewayPrepError = (err: unknown, fallbackMessage: string): GatewayError =>
-    err instanceof GatewayError
+    err instanceof ModelError
       ? err
       : err instanceof DomainError
         ? new GatewayError(422, err.code, err.message)
@@ -276,7 +276,7 @@ export async function routeInference(
         );
       } catch (err) {
         lastHoldErr =
-          err instanceof GatewayError
+          err instanceof ModelError
             ? err
             : err instanceof DomainError
               ? new GatewayError(422, err.code, err.message)
@@ -726,6 +726,7 @@ export async function routeInference(
           attemptId: activeAttemptId,
           attemptNumber: telemetry.nextAttemptNumber(),
           hasModelFallback: hasFallback,
+          hasNextAttempt: attemptsMade < maxAttempts && cursor + 1 < selected.length,
           attemptTimeoutMs,
           baseAttemptTimeoutMs,
           preparedAttempt,

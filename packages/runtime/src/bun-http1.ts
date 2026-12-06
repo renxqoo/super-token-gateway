@@ -1,8 +1,13 @@
 import { checkServerIdentity } from "node:tls";
-import { GatewayError } from "@gateway/contracts";
-import { UpstreamPreDispatchError } from "./upstream-dispatch-error.ts";
+import {
+  GatewayError,
+  UpstreamPreDispatchError,
+  type CancelRegistrar,
+  type FastUpstreamResult,
+  type UpstreamTimingObserver,
+} from "@gateway/contracts";
 import { dialTargetKey, type DialPermit, type createDialScheduler } from "./dial-scheduler.ts";
-import { markUpstream, type UpstreamTimingObserver } from "./transport-timing.ts";
+import { markUpstream } from "./transport-timing.ts";
 import { createHttp1ResponseHandler } from "./bun-http1-response.ts";
 import { createHttp1ExchangeHandlers } from "./bun-http1-exchange.ts";
 import {
@@ -12,11 +17,9 @@ import {
   poolOrigin,
   HEADER_END,
   MAX_HEADER_BYTES,
-  type CancelRegistrar,
   buildRequestBuffer,
   type ActiveExchange,
   EMPTY_BUF,
-  type FastUpstreamResult,
 } from "./bun-http1-codec.ts";
 
 const IDLE_TTL_MS = 20_000;

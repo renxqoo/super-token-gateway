@@ -144,40 +144,82 @@ test("Console initializes an empty database and rejects an incompatible target",
   }
 });
 
-test("symptom: an existing Playground lease migration blocks the merged Console schema upgrade", async () => {
-  const migrations = new URL("../../apps/console-api/src/db/migrate.ts", import.meta.url);
-  const leaseVersion = 2026120402;
-  const oldLeaseVersion = 2026120303;
-  const appliedAt = new Date("2026-12-03T02:53:00Z");
-  await withLedgerDb(
-    async (db) => {
-      await db.begin(async (tx) => {
-        await tx`CREATE TABLE public.console_schema_migrations (
-          version integer PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()
-        )`;
-        for (const migration of consoleManifest.migrations) {
-          if (migration.version >= oldLeaseVersion && migration.version !== leaseVersion) continue;
-          await tx.unsafe(await Bun.file(new URL(migration.path, migrations)).text());
-          const version = migration.version === leaseVersion ? oldLeaseVersion : migration.version;
-          await tx`INSERT INTO public.console_schema_migrations (version, checksum, applied_at)
-            VALUES (${version}, ${migration.checksum}, ${appliedAt})`;
-        }
-      });
+test.each([
+  { scenario: "one migrator with an exact legacy fingerprint", parallel: 1, defect: null },
+  { scenario: "four migrators with an exact legacy fingerprint", parallel: 4, defect: null },
+  { scenario: "legacy version with an unknown fingerprint", parallel: 2, defect: "checksum" },
+  { scenario: "matching fingerprint after an incomplete prefix", parallel: 2, defect: "prefix" },
+])(
+  "property: Console migrates Playground lease history with $scenario",
+  async ({ parallel, defect }) => {
+    const migrations = new URL("../../apps/console-api/src/db/migrate.ts", import.meta.url);
+    const leaseVersion = 2026120402;
+    const oldLeaseVersion = 2026120303;
+    const appliedAt = new Date("2026-12-03T02:53:00Z");
+    await withLedgerDb(
+      async (db) => {
+        await db.begin(async (tx) => {
+          await tx`CREATE TABLE public.console_schema_migrations (
+            version integer PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()
+          )`;
+          for (const [index, migration] of consoleManifest.migrations.entries()) {
+            if (migration.version >= oldLeaseVersion && migration.version !== leaseVersion)
+              continue;
+            await tx.unsafe(await Bun.file(new URL(migration.path, migrations)).text());
+            if (defect === "prefix" && index === 1) continue;
+            const legacy = migration.version === leaseVersion;
+            const version = legacy ? oldLeaseVersion : migration.version;
+            const checksum =
+              legacy && defect === "checksum" ? "other-artifact" : migration.checksum;
+            await tx`INSERT INTO public.console_schema_migrations (version, checksum, applied_at)
+              VALUES (${version}, ${checksum}, ${appliedAt})`;
+          }
+        });
 
-      expect(await migrateConsoleDb(db)).toBe(CONSOLE_SCHEMA_VERSION);
-      expect(await migrateConsoleDb(db)).toBe(CONSOLE_SCHEMA_VERSION);
-      expect(await assertConsoleSchemaVersion(db)).toBe(CONSOLE_SCHEMA_VERSION);
-      const [lease] = await db`SELECT applied_at FROM public.console_schema_migrations
-        WHERE version = ${leaseVersion}`;
-      expect(lease?.applied_at).toEqual(appliedAt);
-      const columns = await db`SELECT column_name FROM information_schema.columns
-        WHERE table_schema = 'public' AND table_name = 'api_key_records'
-          AND column_name IN ('playground_key_digest', 'tags') ORDER BY column_name`;
-      expect(columns).toEqual([{ column_name: "playground_key_digest" }, { column_name: "tags" }]);
-    },
-    async () => {},
-  );
-});
+        const history = () =>
+          db<{ version: number; checksum: string; applied_at: Date }[]>`
+            SELECT version, checksum, applied_at FROM public.console_schema_migrations ORDER BY version`;
+        const prior = await history();
+        const runs = Array.from({ length: parallel }, () => migrateConsoleDb(db));
+        if (defect) {
+          const failures = await Promise.allSettled(runs);
+          for (const failure of failures) {
+            expect(failure).toMatchObject({
+              status: "rejected",
+              reason: expect.objectContaining({
+                message: expect.stringContaining("checksum mismatch"),
+              }),
+            });
+          }
+          expect(await history()).toEqual(prior);
+          return;
+        }
+
+        expect(await Promise.all(runs)).toEqual(Array(parallel).fill(CONSOLE_SCHEMA_VERSION));
+        expect(await assertConsoleSchemaVersion(db)).toBe(CONSOLE_SCHEMA_VERSION);
+        const migrated = await history();
+        expect(
+          migrated.some(
+            (row) => row.version === oldLeaseVersion && row.checksum === prior.at(-1)?.checksum,
+          ),
+        ).toBe(false);
+        expect(migrated.find((row) => row.version === leaseVersion)).toMatchObject({
+          applied_at: appliedAt,
+        });
+        expect(await migrateConsoleDb(db)).toBe(CONSOLE_SCHEMA_VERSION);
+        expect(await history()).toEqual(migrated);
+        const columns = await db`SELECT column_name FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'api_key_records'
+            AND column_name IN ('playground_key_digest', 'tags') ORDER BY column_name`;
+        expect(columns).toEqual([
+          { column_name: "playground_key_digest" },
+          { column_name: "tags" },
+        ]);
+      },
+      async () => {},
+    );
+  },
+);
 
 test("Console SIGTERM finishes even while a slow Gateway request is in flight", async () => {
   const started = Promise.withResolvers<void>();

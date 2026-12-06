@@ -15,9 +15,9 @@ import type { FirstTextTraceRecord } from "./first-text-trace.ts";
 import type {
   ChannelFailureKind,
   ChannelFailureStage,
-  TraceAttempt,
-  TransportTiming,
-} from "./trace-types.ts";
+  TokenizerObservation,
+} from "./inference/attempt/observation.ts";
+import type { TraceAttempt, TransportTiming } from "./trace-types.ts";
 
 export type TraceContext = {
   traceId: string;
@@ -95,22 +95,7 @@ export type AccessLogRecord = {
   ttft_ms: number | null;
   first_text_trace?: FirstTextTraceRecord;
   usage_source?: "provider" | "estimated" | "observed_partial";
-  tokenizer?: {
-    plugin_id: string;
-    mode: "shadow" | "billing";
-    input_tokens?: number;
-    output_tokens?: number;
-    provider_total_input_tokens?: string;
-    scope?: "completed" | "interrupted";
-    provider_output_tokens?: string;
-    fallback?:
-      | "interrupted"
-      | "deadline"
-      | "capacity"
-      | "plugin_fault"
-      | "profile_mismatch"
-      | "revision_unavailable";
-  };
+  tokenizer?: TokenizerObservation;
   error_code: string | null;
 };
 

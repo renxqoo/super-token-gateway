@@ -360,16 +360,6 @@ describe('front-client portal flows', () => {
         },
       })
     )
-    clientServer.on(
-      `POST /billing-accounts/${acctId}/playground/invoke`,
-      () => ({
-        body: {
-          choices: [
-            { message: { role: 'assistant', content: 'Gateway works!' } },
-          ],
-        },
-      })
-    )
     const { screen } = await renderApp('/playground')
     await userEvent.click(screen.getByLabelText('流式输出（SSE）'))
     await userEvent.clear(screen.getByLabelText('Temperature'))
@@ -387,25 +377,43 @@ describe('front-client portal flows', () => {
     ).playground_presets
     expect(savedPresets[0]?.temperature).toBe(0)
 
-    await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
-    await expect
-      .element(screen.getByText('Gateway works!', { exact: true }))
-      .toBeVisible()
-    expect(
-      clientServer.requestsTo(
-        `POST /billing-accounts/${acctId}/playground/invoke`
-      )
-    ).toEqual([
-      expect.objectContaining({
-        authorization: `Bearer ${testSession.accessToken}`,
-        body: {
-          protocol: 'chat',
-          model: 'gpt-4o',
-          stream: false,
-          body: expect.objectContaining({ stream: false }),
+    const calls: { body: unknown; authorization: string | null }[] = []
+    const invokePath = `/api/v1/billing-accounts/${acctId}/playground/invoke`
+    const nativeFetch = globalThis.fetch
+    const stub = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input, init) => {
+        if (input !== invokePath) return nativeFetch(input, init)
+        const request = new Request(new URL(invokePath, location.origin), init)
+        calls.push({
+          authorization: request.headers.get('authorization'),
+          body: await request.json(),
+        })
+        return Response.json({
+          choices: [
+            { message: { role: 'assistant', content: 'Gateway works!' } },
+          ],
+        })
+      })
+    try {
+      await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
+      await expect
+        .element(screen.getByText('Gateway works!', { exact: true }))
+        .toBeVisible()
+      expect(calls).toEqual([
+        {
+          authorization: `Bearer ${testSession.accessToken}`,
+          body: {
+            protocol: 'chat',
+            model: 'gpt-4o',
+            stream: false,
+            body: expect.objectContaining({ stream: false, temperature: 0 }),
+          },
         },
-      }),
-    ])
+      ])
+    } finally {
+      stub.mockRestore()
+    }
   })
 
   it.each([
@@ -687,31 +695,37 @@ describe('front-client portal flows', () => {
 
   it('symptom: stopping an in-flight JSON inference leaves it running', async () => {
     seedPlayground()
-    const endpoint = `POST /billing-accounts/${acctId}/playground/invoke`
+    const path = `/api/v1/billing-accounts/${acctId}/playground/invoke`
+    const nativeFetch = globalThis.fetch
+    const requests: AbortSignal[] = []
     let release!: () => void
-    const waiting = new Promise<{ body: unknown }>((resolve) => {
-      release = () => resolve({ body: {} })
+    const waiting = new Promise<Response>((resolve) => {
+      release = () => resolve(Response.json({}))
     })
-    clientServer.on(endpoint, ({ signal }) => {
-      signal?.addEventListener?.('abort', release)
-      return waiting
-    })
+    const stub = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation((input, init) => {
+        if (input !== path) return nativeFetch(input, init)
+        if (!init?.signal)
+          throw new Error('Playground must forward the stop signal')
+        requests.push(init.signal)
+        init.signal.addEventListener('abort', release, { once: true })
+        return waiting
+      })
     try {
       const { screen } = await renderApp('/playground')
       await userEvent.click(screen.getByLabelText('流式输出（SSE）'))
       await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
-      await vi.waitFor(() =>
-        expect(clientServer.requestsTo(endpoint)).toHaveLength(1)
-      )
-      const signal = clientServer.requestsTo(endpoint)[0]?.signal
+      await vi.waitFor(() => expect(requests).toHaveLength(1))
       await userEvent.click(screen.getByRole('button', { name: '停止' }))
-      expect(signal?.aborted).toBe(true)
+      expect(requests[0]?.aborted).toBe(true)
       await expect
         .element(screen.getByRole('button', { name: '发送请求' }))
         .toBeEnabled()
       await expect.element(screen.getByRole('alert')).not.toBeInTheDocument()
     } finally {
       release()
+      stub.mockRestore()
     }
   })
 

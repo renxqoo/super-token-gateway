@@ -31,11 +31,11 @@
 | 临时零值、互相矛盾的最终用量、上游错误或媒体流中断 | 不能把临时零值视作免费完成。对话流按证据和错误分类，媒体流有独立处理路径，客户端取消且未结算时可直接转 UNKNOWN。                                                                          |
 | 终态已提交，客户端在最后一帧前断开                 | 保留已提交账单。重复终态到达时，Ledger 检查原账单与选中尝试、渠道、币种；匹配则返回原账单。客户端是否成功读到最后一帧，与数据库是否提交分别判断。                                         |
 
-因此，客户端的 499、截断响应或超时本身都不足以决定退款。调查时应查看原请求 HOLD、账单、所选尝试与对账凭证。中断估算路径会记录遥测，使用 tokenizer 时还可附插件审计。普通估算在该路径没有通用的逐账单估算标志，仅凭账单上的 token 数无法总是分辨数据来源。[中断结算](../../apps/gateway/src/inference/interrupted-stream-settlement.ts#L151) · [估算边界](../../apps/gateway/src/inference/usage.ts#L537) · [媒体流](../../apps/gateway/src/inference/media-stream.ts#L224) · [终态重放](../../packages/ledger/src/settlement-direct.ts#L139)
+因此，客户端的 499、截断响应或超时本身都不足以决定退款。调查时应查看原请求 HOLD、账单、所选尝试与对账凭证。中断估算路径会记录遥测，使用 tokenizer 时还可附插件审计。普通估算在该路径没有通用的逐账单估算标志，仅凭账单上的 token 数无法总是分辨数据来源。[中断结算](../../apps/gateway/src/inference/attempt/response/stream-settlement.ts#L131) · [估算边界](../../apps/gateway/src/inference/usage.ts#L537) · [媒体流](../../apps/gateway/src/inference/attempt/response/media-stream.ts) · [终态重放](../../packages/ledger/src/settlement-direct.ts#L139)
 
 ## 异步视频任务
 
-任务槽位、客户账单和任务执行状态是三个独立事实。Gateway 在提交前占账户的任务槽位，也按推理主链预占资金。上游返回有效任务 ID 并满足计费要求后，创建响应走结算，任务、客户账单及结算事件在同一事务提交，并消费槽位。一项写入失败时整笔回滚。任务表按请求 ID 唯一，终态重放可取回原任务 ID。创建结果不明时可能同时留有待对账的资金占用和有期限的任务槽位。[创建响应](../../apps/gateway/src/inference/unary.ts#L519) · [原子登记](../../packages/ledger/src/settlement-direct.ts#L717) · [任务槽位](../../packages/ledger/src/async-tasks.ts#L176)
+任务槽位、客户账单和任务执行状态是三个独立事实。Gateway 在提交前占账户的任务槽位，也按推理主链预占资金。上游返回有效任务 ID 并满足计费要求后，创建响应走结算，任务、客户账单及结算事件在同一事务提交，并消费槽位。一项写入失败时整笔回滚。任务表按请求 ID 唯一，终态重放可取回原任务 ID。创建结果不明时可能同时留有待对账的资金占用和有期限的任务槽位。[创建响应](../../apps/gateway/src/inference/attempt/response/unary.ts#L493) · [原子登记](../../packages/ledger/src/settlement-direct.ts#L717) · [任务槽位](../../packages/ledger/src/async-tasks.ts#L176)
 
 查询成功只更新任务状态。确认上游系统失败、关联账单且满足自动退款条件时，系统锁任务行，复核状态和退款资格，以账户锁串行检查 24 小时次数上限，并以任务 ID 派生固定退款引用。原账单剩余可退款额、退款回执和任务退款结果在同一事务落地。取消和退款并发时，以取得锁后可见的状态决定结果。用户取消、上游已计费、策略或客户原因各有拒绝自动退款的结果；证据不明或任务陈旧可进入人工审核。一次轮询网络错误保留后续查询机会。Worker 的陈旧任务清扫本身不会证明供应商未计费。[轮询分类](../../apps/gateway/src/async-tasks.ts#L274) · [自动退款](../../packages/ledger/src/async-tasks.ts#L407) · [过期处理](../../packages/ledger/src/async-tasks.ts#L474)
 

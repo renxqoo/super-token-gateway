@@ -184,10 +184,9 @@ export async function closeWalletLease(
         `;
       const candidateIds = candidateHoldRows.map((r) => r.request_id);
       const openHolds = candidateIds.length
-        ? await tx<
-            { request_id: string; wallet_id: string; held_atoms: string; credit_atoms: string }[]
-          >`
-            SELECT request_id, wallet_id, held_atoms::text, credit_atoms::text
+        ? await tx<{ request_id: string; held_atoms: string; exclusive: boolean }[]>`
+            SELECT request_id, held_atoms::text, public.wallet_lease_hold_is_exclusive(
+              wallet_id, ${wl.wallet_id}::uuid, credit_atoms, lot_allocations) AS exclusive
             FROM public.billing_holds
             WHERE request_id = ANY(${candidateIds}::uuid[])
               AND wallet_lease_id = ${leaseId}::uuid
@@ -210,9 +209,7 @@ export async function closeWalletLease(
       if (
         openReserved > remainingAtoms ||
         !reservedByLot ||
-        openHolds.some(
-          (hold) => hold.wallet_id !== wl.wallet_id || BigInt(hold.credit_atoms) !== 0n,
-        )
+        openHolds.some((hold) => !hold.exclusive)
       ) {
         return null;
       }
@@ -222,7 +219,7 @@ export async function closeWalletLease(
         reserved: remainingAtoms + spentAtoms,
         reservedByLot,
       });
-      if (!funding) return null;
+      if (!funding || funding.wallet.currency !== wl.currency) return null;
       const { wallet, lotsById } = funding;
 
       for (const oh of openHolds) {

@@ -1,4 +1,4 @@
-import { encodeSSE } from "@gateway/protocol";
+import { encodeSSE } from "@gateway/ai";
 
 export type ReplayProtocol = "responses" | "messages" | "gemini";
 

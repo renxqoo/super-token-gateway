@@ -1,7 +1,8 @@
 import type { Hono, Context } from "hono";
 import type { SQL } from "bun";
-import { GatewayError, object } from "@gateway/contracts";
-import { formatAtomsToDecimal, type Operation } from "@gateway/kernel";
+import { GatewayError } from "@gateway/contracts";
+import { object, type Operation, ModelError } from "@gateway/ai/values";
+import { formatAtomsToDecimal } from "@gateway/kernel";
 import {
   createInferenceRequestLogReader,
   getApiKeySpend,
@@ -9,7 +10,12 @@ import {
   type PriceVersionRecord,
   type createLedgerQueries,
 } from "@gateway/ledger";
-import { estimateRequestTokens, formatProtocolError, parseClientJson } from "@gateway/protocol";
+import {
+  encodeTokenCount,
+  estimateRequestTokens,
+  formatProtocolError,
+  parseClientJson,
+} from "@gateway/ai";
 import { routableModelEndpoints } from "./model-endpoints.ts";
 import { authenticateRequest, currentSnapshot, peerOf } from "./inference/auth.ts";
 import { readRequestBytesBounded, utf8FatalDecoder } from "./inference/body.ts";
@@ -158,9 +164,9 @@ async function authenticatePublicMetadata(
 
 function metadataErrorResponse(c: Context, operation: Operation, err: unknown) {
   const requestId = crypto.randomUUID();
-  const status = err instanceof GatewayError ? err.status : 500;
-  const code = err instanceof GatewayError ? err.code : "internal_error";
-  const message = err instanceof GatewayError ? err.message : "Internal gateway error";
+  const status = err instanceof ModelError ? err.status : 500;
+  const code = err instanceof ModelError ? err.code : "internal_error";
+  const message = err instanceof ModelError ? err.message : "Internal gateway error";
   return c.json(formatProtocolError(operation, status, code, message, requestId), status as 400, {
     "x-request-id": requestId,
   });
@@ -201,14 +207,7 @@ async function countRequestTokens(
     if (!model || !model.enabled || !model.operations.includes(operation)) {
       throw new GatewayError(404, "model_not_found", "Model or operation is unavailable");
     }
-    const tokens = estimateRequestTokens(operation, parsed);
-    if (operation === "gemini") {
-      return c.json({ totalTokens: tokens });
-    }
-    if (operation === "responses") {
-      return c.json({ object: "response.input_tokens", input_tokens: tokens });
-    }
-    return c.json({ input_tokens: tokens });
+    return c.json(encodeTokenCount(operation, estimateRequestTokens(operation, parsed)));
   } catch (err) {
     return metadataErrorResponse(c, operation, err);
   }

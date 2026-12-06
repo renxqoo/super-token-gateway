@@ -1,6 +1,6 @@
+import { ModelError, type Operation } from "@gateway/ai/values";
 import { GatewayError } from "@gateway/contracts";
-import type { Operation } from "@gateway/kernel";
-import { formatProtocolError } from "@gateway/protocol";
+import { formatProtocolError } from "@gateway/ai";
 import { clientAddress, type ClusterCoordinator, type IngressIpCheck } from "@gateway/runtime";
 import type { GatewayConfig } from "./config.ts";
 import type { createPressureMonitor } from "./resource-pressure.ts";
@@ -219,7 +219,7 @@ export function createPublicIngress(
       }
       ip = canonicalIp(address);
     } catch (error) {
-      return error instanceof GatewayError
+      return error instanceof ModelError
         ? { status: error.status, code: error.code, message: error.message }
         : { status: 400, code: "invalid_client_ip", message: "Client address is invalid" };
     }
@@ -323,7 +323,7 @@ export function createPublicIngress(
       try {
         return { declaredSize: declaredRequestSize(req, config.maxBodyBytes) };
       } catch (error) {
-        if (!(error instanceof GatewayError)) throw error;
+        if (!(error instanceof ModelError)) throw error;
         count(error.code, "enforce");
         return {
           response: reject(operation, {
@@ -431,7 +431,7 @@ export function createPublicIngress(
         ip = canonicalIp(address);
       } catch (error) {
         const denial =
-          error instanceof GatewayError
+          error instanceof ModelError
             ? { status: error.status, code: error.code, message: error.message }
             : { status: 400, code: "invalid_client_ip", message: "Client address is invalid" };
         count(denial.code, "enforce");

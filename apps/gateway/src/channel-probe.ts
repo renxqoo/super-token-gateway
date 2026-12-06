@@ -1,17 +1,8 @@
-import type { Operation } from "@gateway/kernel";
-import type { ChannelRecord } from "@gateway/ledger";
-import {
-  isConversationalOperation,
-  mergeOverridesForResolved,
-  prepareProviderPayload,
-  providerProbeSample,
-  renderEndpointUrl,
-  resolveProviderPlugin,
-  sanitizeProviderHeaders,
-  upstreamProtocolFor,
-  type ResolvedProvider,
-} from "@gateway/plugin-engine";
-import { applyAuthToRequest, VertexTokens } from "@gateway/runtime";
+import type { Operation } from "@gateway/ai/values";
+import { planChannelProbe, type PreparedProbe } from "@gateway/ai";
+import { resolveProviderPlugin } from "@gateway/plugin-engine";
+import { VertexTokens } from "@gateway/runtime";
+import { createChannelSigner } from "./inference/ai.ts";
 import type { InternalApiDeps } from "./internal-route-types.ts";
 
 const probeExcerptLength = 500;
@@ -24,85 +15,19 @@ type ChannelProbeDeps = {
   vertexTokens?: InternalApiDeps["vertexTokens"];
 };
 
-type PreparedProbe = {
-  method: "GET" | "POST";
-  url: URL;
-  headers: Headers;
-  auth: ResolvedProvider["config"]["auth"];
-  payload?: string;
-};
-
-function prepareProbe(
-  channel: ChannelRecord,
-  resolved: ResolvedProvider,
-  upstreamModel: string | undefined,
-  requestedOperation: Operation | undefined,
-): PreparedProbe {
-  const merged = mergeOverridesForResolved(resolved, upstreamModel ?? "", channel.adapter_config);
-  const headers = new Headers(sanitizeProviderHeaders(merged.extra_headers));
-  const auth = resolved.config.auth;
-  if (upstreamModel && resolved.kind === "DECLARATIVE") {
-    const operation =
-      requestedOperation ?? upstreamProtocolFor(resolved, "chat", upstreamModel) ?? "chat";
-    if (
-      isConversationalOperation(operation) &&
-      (resolved.config.endpoints[operation] ||
-        resolved.config.endpoints.default ||
-        merged.path_override)
-    ) {
-      const upstreamProtocol = upstreamProtocolFor(
-        resolved,
-        operation,
-        upstreamModel,
-        false,
-        merged.path_override,
-        merged.query_params,
-        merged.upstream_protocol,
-      );
-      if (upstreamProtocol) {
-        const { payload } = prepareProviderPayload({
-          resolved,
-          merged,
-          operation,
-          upstreamProtocol,
-          upstreamModel,
-          isStream: false,
-          ...providerProbeSample(operation, upstreamModel),
-        });
-        const url = renderEndpointUrl({
-          baseUrl: channel.base_url,
-          config: resolved.config,
-          operation,
-          upstreamModel,
-          isStream: false,
-          ...(merged.path_override ? { pathOverride: merged.path_override } : {}),
-          extraQuery: merged.query_params,
-        });
-        headers.set("content-type", "application/json");
-        return { method: "POST", url, headers, auth, payload: JSON.stringify(payload) };
-      }
-    }
-  }
-  const baseUrl = new URL(channel.base_url);
+function modelListOverride(baseUrl: string, auth: PreparedProbe["auth"]) {
+  const base = new URL(baseUrl);
   if (
-    baseUrl.origin === "https://api.deepseek.com" &&
-    baseUrl.pathname.replace(/\/+$/, "") === "/anthropic"
-  ) {
-    return {
-      method: "GET",
-      url: new URL("/models", baseUrl),
-      headers,
-      auth:
-        auth.scheme === "header" && auth.header_name.toLowerCase() === "x-api-key"
-          ? { scheme: "bearer" }
-          : auth,
-    };
-  }
+    base.origin !== "https://api.deepseek.com" ||
+    base.pathname.replace(/\/+$/, "") !== "/anthropic"
+  )
+    return undefined;
   return {
-    method: "GET",
-    url: new URL(`${channel.base_url.replace(/\/+$/, "")}/v1/models`),
-    headers,
-    auth,
+    url: new URL("/models", base),
+    auth:
+      auth.scheme === "header" && auth.header_name.toLowerCase() === "x-api-key"
+        ? { scheme: "bearer" as const }
+        : auth,
   };
 }
 
@@ -170,19 +95,21 @@ export async function probeChannelConnectivity(
   const started = performance.now();
   let probe: PreparedProbe | undefined;
   try {
-    probe = prepareProbe(channel, resolved, body.upstream_model, body.operation);
+    probe = await planChannelProbe(
+      channel,
+      resolved,
+      body.upstream_model,
+      body.operation,
+      modelListOverride(channel.base_url, resolved.config.auth),
+      ac.signal,
+    );
     const { method, url, headers, auth, payload } = probe;
     const bodyBytes = payload ? new TextEncoder().encode(payload) : new Uint8Array();
-    await applyAuthToRequest({
+    await createChannelSigner(secret, vertexTokens).sign(
       auth,
-      secret,
-      url,
-      headers,
-      method,
-      body: bodyBytes,
-      vertexTokens,
-      signal: ac.signal,
-    });
+      { method, url, headers, body: bodyBytes },
+      ac.signal,
+    );
     const resp = deps.transport
       ? await deps.transport.fetch(
           url,

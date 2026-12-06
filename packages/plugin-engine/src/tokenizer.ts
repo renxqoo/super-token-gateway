@@ -1,5 +1,5 @@
 import type { PluginRecord, WasmPluginManifest } from "@gateway/ledger";
-import type { ChatFinishEvidence, TokenizerSequence } from "@gateway/protocol";
+import type { ChatFinishEvidence, TokenizerSequence } from "@gateway/ai";
 import { WasmCapacityError, WasmPluginFaultError } from "./wasm-host.ts";
 import type { WasmRuntimeExecutor } from "./types.ts";
 import { verifyCachedPluginIntegrity } from "./wasm-integrity.ts";

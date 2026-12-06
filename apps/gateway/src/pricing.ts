@@ -8,15 +8,13 @@ import {
   resolveAccountPricingOverride,
   resolvePricingSnapshotForCard,
   type CompiledRatingPlan,
-  type Dimension,
   type FxRateVersion,
-  type HostedToolDimension,
-  type Operation,
   type PriceModifier,
   type PricingContext,
   type PricingSnapshot,
   type RateCard,
 } from "@gateway/kernel";
+import type { Dimension, HostedToolDimension, Operation } from "@gateway/ai/values";
 import {
   hasPricingSpec,
   rateCardFromPriceVersion,
@@ -27,10 +25,9 @@ import {
   type PricingModifierRecord,
   type RouteRecord,
 } from "@gateway/ledger";
-import { resolvePinnedProviderPlugin } from "@gateway/plugin-engine";
+import { plannedProtocol, MeteredRequestError, type MeteredRequestSignals } from "@gateway/ai";
+import { routeBinding } from "./inference/provider-binding.ts";
 import { LruMap, type HydratedCandidate } from "./proxy-state.ts";
-import { MeteredRequestError, type MeteredRequestSignals } from "./request-metering.ts";
-import { mergeOverridesForResolved, upstreamProtocolFor } from "@gateway/plugin-engine";
 
 export type EffectiveCustomerPrice = {
   price: PriceVersionRecord;
@@ -230,9 +227,9 @@ function routeExtractsHostedTool(
   toolDim: HostedToolDimension,
   isStream?: boolean,
 ): boolean {
-  if (!channel || !channel.provider_plugin_id) return false;
-  const resolved = resolvePinnedProviderPlugin(channel.provider_plugin_id, snap);
-  if (!resolved) return false;
+  const binding = channel ? routeBinding(snap, channel, route) : undefined;
+  if (!binding) return false;
+  const { resolved, overrides } = binding;
   if (resolved.kind === "WASM") {
     if (!resolved.config.grants?.includes("extract_usage")) return false;
     if (isStream === true) return resolved.config.hooks.includes("adapt_stream_event");
@@ -242,22 +239,8 @@ function routeExtractsHostedTool(
       resolved.config.hooks.includes("adapt_stream_event")
     );
   }
-  const overrides = mergeOverridesForResolved(
-    resolved,
-    route.upstream_model,
-    channel.adapter_config,
-    route.adapter_overrides,
-  );
   if (overrides.usage_aliases.some((alias) => alias.target === toolDim)) return true;
-  const upstreamProto = upstreamProtocolFor(
-    resolved,
-    operation,
-    route.upstream_model,
-    isStream,
-    overrides.path_override,
-    overrides.query_params,
-    overrides.upstream_protocol,
-  );
+  const upstreamProto = plannedProtocol(binding, operation, isStream ?? false);
   const usageDialect = resolved.config.usage_dialect;
   if (upstreamProto === "responses" && usageDialect === "openai") return true;
   if (

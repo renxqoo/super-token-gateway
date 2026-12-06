@@ -1,3 +1,4 @@
+import { sanitizeHttpErrorStatus } from "@gateway/ai/values";
 import { GatewayError } from "@gateway/contracts";
 import type {
   PluginAuditEntry,
@@ -30,12 +31,6 @@ const MAX_DYNAMIC_FUEL_BUDGET = 50_000_000;
 const RESULT_CACHE_LIMIT = 4096;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-
-function sanitizeBlockStatus(value: unknown, fallback = 400): number {
-  return typeof value === "number" && Number.isInteger(value) && value >= 400 && value <= 599
-    ? value
-    : fallback;
-}
 
 export type PluginObservation = {
   plugin_id: string;
@@ -157,7 +152,7 @@ export class PluginPipelineEngine {
       return {
         action: "BLOCK",
         rule_code: typeof parsed.rule_code === "string" ? parsed.rule_code : "wasm_blocked",
-        http_status: sanitizeBlockStatus(parsed.http_status, 400),
+        http_status: sanitizeHttpErrorStatus(parsed.http_status, 400),
         safe_message:
           typeof parsed.safe_message === "string"
             ? parsed.safe_message

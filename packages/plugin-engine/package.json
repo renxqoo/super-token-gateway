@@ -10,6 +10,6 @@
     "@gateway/contracts": "workspace:*",
     "@gateway/kernel": "workspace:*",
     "@gateway/ledger": "workspace:*",
-    "@gateway/protocol": "workspace:*"
+    "@gateway/ai": "workspace:*"
   }
 }

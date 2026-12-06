@@ -1,6 +1,6 @@
 import type { ReservationOutputBound } from "../reservation.ts";
 import { DomainError } from "../errors.ts";
-import type { Dimension, Usage } from "../values.ts";
+import type { Dimension, Usage, HostedToolDimension } from "@gateway/ai/values";
 import {
   compileSnapshot,
   computeCliffDriverSum,
@@ -15,7 +15,6 @@ import {
   quantizeQuantity,
 } from "./rational.ts";
 import type {
-  HostedToolDimension,
   PricingSnapshot,
   SnapshotReservationMeasurement,
   SnapshotReservationQuote,

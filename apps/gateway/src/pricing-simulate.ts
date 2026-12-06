@@ -6,18 +6,16 @@ import {
   parseIsoTimestampMs,
   quoteSnapshotReservation,
   resolvePricingSnapshotForCard,
-  type AttrValue,
   type CostBreakdown,
   type ExecutionMode,
   type MarginEvaluation,
   type MarginPolicy,
-  type Operation,
   type PricingContext,
   type PricingSnapshot,
   type SnapshotReservationMeasurement,
   type SnapshotReservationQuote,
-  type Usage,
 } from "@gateway/kernel";
+import type { AttrValue, Operation, Usage } from "@gateway/ai/values";
 import { rateCardFromPriceVersion, type RouteRecord, type ConfigSnapshot } from "@gateway/ledger";
 import {
   resolveCustomerPricingSnapshot,

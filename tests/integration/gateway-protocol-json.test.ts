@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { SSEParser } from "@gateway/protocol";
+import { SSEParser } from "@gateway/ai";
 import official from "../fixtures/protocol-json.json";
 import { withBuiltinProviderFixture } from "./gateway-builtin-provider-fixture.ts";
 import { registerGatewayFixture } from "./gateway-fixture.ts";

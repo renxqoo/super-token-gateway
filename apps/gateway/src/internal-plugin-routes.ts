@@ -14,32 +14,43 @@ import {
 } from "./internal-provider-schemas.ts";
 import {
   type PluginCapability,
-  type ProviderPluginConfig,
-  type DeclarativeProviderConfig,
-  type WasmProviderConfig,
   type PluginKind,
   type WebhookPluginConfig,
   type PluginReleaseTarget,
   type AdapterOverrides,
   createPluginReleaseRepository,
 } from "@gateway/ledger";
-import { GatewayError, optionalObject } from "@gateway/contracts";
-import { copyExact, numberLiteral, stringifyExact } from "@gateway/protocol";
+import {
+  type ProviderPluginConfig,
+  type DeclarativeProviderConfig,
+  type WasmProviderConfig,
+  copyExact,
+  numberLiteral,
+  stringifyExact,
+  previewProviderRequest,
+  providerProbeSample,
+} from "@gateway/ai";
+import { GatewayError } from "@gateway/contracts";
+import {
+  optionalObject,
+  type Operation,
+  ModelError,
+  isConversationalOperation,
+} from "@gateway/ai/values";
 import { validateBaseUrl } from "@gateway/runtime";
 import { z } from "zod";
-import { canonical, type Operation } from "@gateway/kernel";
+import { canonical } from "@gateway/kernel";
 import {
   type WasmRuntimeExecutor,
   resolveWasmtimeLibraryPath,
   createWasmtimeExecutor,
   listBuiltinPlugins,
   getBuiltinPlugin,
-  isConversationalOperation,
-  providerProbeSample,
+  resolveProviderPlugin,
   type PluginHook,
 } from "@gateway/plugin-engine";
 import { validatePluginRelease } from "./plugin-release-validation.ts";
-import { previewProviderRequest } from "./provider-request-preview.ts";
+import { providerHooks } from "./inference/provider-binding.ts";
 import { Hono, type MiddlewareHandler } from "hono";
 import type {
   InternalApiDeps,
@@ -343,7 +354,7 @@ export function registerInternalPluginRoutes({
         samples,
       });
     } catch (error) {
-      if (error instanceof GatewayError) throw error;
+      if (error instanceof ModelError) throw error;
       throw new GatewayError(422, "plugin_preflight_failed", "Plugin execution preflight failed");
     } finally {
       executor?.close();
@@ -519,15 +530,26 @@ export function registerInternalPluginRoutes({
           ? providerProbeSample(operation, body.upstream_model)
           : undefined;
       const outputBound = body.output_bound ?? sample?.outputBound;
+      const resolved = resolveProviderPlugin(body.provider, body.provider_plugin_id, snap);
+      if (!resolved) {
+        throw new ModelError(
+          404,
+          "unknown_provider",
+          `Provider plugin not found: ${body.provider}`,
+        );
+      }
+      const wasmHooks = providerHooks(resolved, {
+        executor: deps.wasmExecutor,
+        signingPublicKeyPem: deps.config.pluginSigningPublicKeyPem,
+      });
       const preview = await previewProviderRequest({
-        provider: body.provider,
-        ...(body.provider_plugin_id !== undefined
-          ? { providerPluginId: body.provider_plugin_id }
-          : {}),
+        resolved,
+        ...(wasmHooks ? { wasmHooks } : {}),
         baseUrl: body.base_url,
         operation,
         upstreamModel: body.upstream_model,
         stream: body.stream,
+        signal: c.req.raw.signal,
         clientBody: body.client_body ?? sample?.clientBody ?? { model: body.upstream_model },
         ...(body.channel_adapter_config
           ? { channelAdapterConfig: body.channel_adapter_config as AdapterOverrides }
@@ -539,11 +561,6 @@ export function registerInternalPluginRoutes({
         ...(body.request_policy ? { requestPolicy: body.request_policy } : {}),
         ...(body.mock_upstream_response
           ? { mockUpstreamResponse: body.mock_upstream_response }
-          : {}),
-        snapshot: snap,
-        wasmExecutor: deps.wasmExecutor,
-        ...(deps.config.pluginSigningPublicKeyPem
-          ? { signingPublicKeyPem: deps.config.pluginSigningPublicKeyPem }
           : {}),
       });
       c.header("content-type", "application/json");

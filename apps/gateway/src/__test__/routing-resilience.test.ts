@@ -2,10 +2,10 @@ import { expect, test } from "bun:test";
 import type { ChannelRecord } from "@gateway/ledger";
 import { createKey, SmartRouter } from "@gateway/runtime";
 import { getBuiltinProvider } from "@gateway/plugin-engine";
-import { formatProtocolError } from "@gateway/protocol";
+import { formatProtocolError } from "@gateway/ai";
 import type { ProxyDependencies } from "../inference/types.ts";
 import { handleInferenceRequest } from "../proxy.ts";
-import { parseRetryAfterMs } from "../upstream.ts";
+import { parseRetryAfterMs } from "../inference/attempt/response/http.ts";
 import {
   makeApiKey,
   makeBillingAccount,

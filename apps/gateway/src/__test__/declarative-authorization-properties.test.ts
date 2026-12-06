@@ -1,4 +1,4 @@
-import type { AuthSchemeConfig } from "@gateway/ledger";
+import type { AuthSchemeConfig } from "@gateway/ai";
 import { expect, test } from "bun:test";
 import { createHmac, createHash } from "node:crypto";
 import { invokeInference, jsonBody, messagesOkBody } from "./proxy-response-harness.ts";

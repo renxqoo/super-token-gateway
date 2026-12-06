@@ -1,4 +1,4 @@
-import type { ProviderModelProfile } from "@gateway/kernel";
+import type { ProviderModelProfile } from "@gateway/ai";
 import { OPENAI_STANDARD_ENDPOINTS } from "./openai-endpoints.ts";
 import type { BuiltinProviderDefinition } from "./types.ts";
 

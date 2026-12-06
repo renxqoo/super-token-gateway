@@ -1,19 +1,46 @@
-import { parseProviderJson, stringifyExact, trackExactChild } from "@gateway/protocol";
-import type { PluginRecord, WasmProviderConfig } from "@gateway/ledger";
-import type {
-  ProviderHook,
-  ProviderRetryKind,
-  WasmProviderRequestInput,
-  WasmProviderRequestOutput,
-  WasmProviderResponseInput,
-  WasmProviderResponseOutput,
-  WasmProviderStreamInput,
-  WasmProviderStreamOutput,
-  WasmRuntimeExecutor,
-} from "../types.ts";
+import {
+  assertSafeRelativePath,
+  parseProviderJson,
+  sanitizeProviderHeaders,
+  stringifyExact,
+  trackExactChild,
+  type ProviderRetryKind,
+  type WasmProviderConfig,
+  type WasmProviderHooks,
+  type WasmProviderRequestInput,
+  type WasmProviderRequestOutput,
+  type WasmProviderResponseInput,
+  type WasmProviderResponseOutput,
+  type WasmProviderStreamInput,
+  type WasmProviderStreamOutput,
+} from "@gateway/ai";
+import type { PluginRecord } from "@gateway/ledger";
+import type { ProviderHook, WasmRuntimeExecutor } from "../types.ts";
 import { verifyCachedPluginIntegrity } from "../wasm-integrity.ts";
 import { WasmCapacityError, WasmPluginFaultError } from "../wasm-host.ts";
-import { assertSafeRelativePath, sanitizeProviderHeaders } from "./guards.ts";
+
+export type WasmProviderRuntime = {
+  executor: WasmRuntimeExecutor | null;
+  signingPublicKeyPem?: string | undefined;
+};
+
+export function createWasmProviderHooks(
+  provider: { plugin: PluginRecord; config: WasmProviderConfig },
+  runtime: WasmProviderRuntime,
+): WasmProviderHooks {
+  const base = {
+    executor: runtime.executor,
+    plugin: provider.plugin,
+    config: provider.config,
+    ...(runtime.signingPublicKeyPem ? { signingPublicKeyPem: runtime.signingPublicKeyPem } : {}),
+  };
+  return {
+    adaptRequest: (input, context) => invokeWasmProviderRequest({ ...base, ...context, input }),
+    adaptResponse: (input, context) => invokeWasmProviderResponse({ ...base, ...context, input }),
+    adaptStreamEvent: (input, context) =>
+      invokeWasmProviderStreamEvent({ ...base, ...context, input }),
+  };
+}
 
 const MAX_WASM_STREAM_STATE_BYTES = 4096;
 
@@ -21,7 +48,7 @@ const encoder = new TextEncoder();
 
 const decoder = new TextDecoder();
 
-export async function invokeWasmProviderRequest(options: {
+async function invokeWasmProviderRequest(options: {
   executor: WasmRuntimeExecutor | null;
   plugin: PluginRecord;
   config: WasmProviderConfig;
@@ -72,7 +99,7 @@ export async function invokeWasmProviderRequest(options: {
   };
 }
 
-export async function invokeWasmProviderResponse(options: {
+async function invokeWasmProviderResponse(options: {
   executor: WasmRuntimeExecutor | null;
   plugin: PluginRecord;
   config: WasmProviderConfig;
@@ -108,7 +135,7 @@ export async function invokeWasmProviderResponse(options: {
   };
 }
 
-export async function invokeWasmProviderStreamEvent(options: {
+async function invokeWasmProviderStreamEvent(options: {
   executor: WasmRuntimeExecutor | null;
   plugin: PluginRecord;
   config: WasmProviderConfig;

@@ -1,3 +1,4 @@
+import { type PlaygroundRequest } from '@gateway/ai/playground'
 import { http } from './client'
 import { type OffsetPage, type PageQuery } from './pagination'
 import { segment, type JsonObject } from './shared'
@@ -109,18 +110,6 @@ export type AdminChannelTestResult = {
   preview: JsonObject
 }
 
-export type AdminPlaygroundProtocol =
-  | 'chat'
-  | 'responses'
-  | 'messages'
-  | 'gemini'
-  | 'images'
-  | 'videos'
-  | 'speech'
-  | 'music'
-  | 'embeddings'
-  | 'rerank'
-
 export const parityApi = {
   getGatewayHealth: () => http.get<AdminGatewayHealth>('/gateway/health'),
   listPricingModifiers: (query?: { layer?: string; enabled?: string }) =>
@@ -206,16 +195,6 @@ export const parityApi = {
       `/channels/${segment(channelId)}/circuit/reset`,
       body ?? {}
     ),
-  runPlayground: (
-    body: {
-      protocol: AdminPlaygroundProtocol
-      model: string
-      api_key: string
-      stream?: boolean
-      body: JsonObject
-    },
-    signal?: AbortSignal
-  ) => http.post<JsonObject>('/playground/completions', body, { signal }),
-  runPlaygroundStream: (body: JsonObject, signal: AbortSignal) =>
-    http.postStream('/playground/completions', body, signal),
+  runPlayground: (body: PlaygroundRequest, signal: AbortSignal) =>
+    http.postPlayground('/playground/completions', body, signal),
 }

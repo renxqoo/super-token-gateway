@@ -1,4 +1,4 @@
-import { operations } from '@gateway/kernel'
+import { operations } from '@gateway/ai/values'
 
 export const operationOptions = operations.map((value) => ({
   value,

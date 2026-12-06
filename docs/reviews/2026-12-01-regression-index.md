@@ -29,7 +29,7 @@
 ## `apps/gateway/src/__test__/conversation-first-text.test.ts`
 
 - [the first-text trace is assigned to a converted batch containing only tool frames](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/conversation-first-text.test.ts#L8) · `7f2c17b`
-  有限枚举：1、2、5 个工具分别与首段文本合帧或拆帧，通过客户端实际 text_delta 标记独立核对 Gemini 转 Messages 首文本计时。 [现行见证](../../apps/gateway/src/__test__/conversation-first-text.test.ts)
+  有限枚举：1、2、5 个工具分别与首段文本合帧或拆帧，通过客户端实际 text_delta 标记独立核对 Gemini 转 Messages 首文本计时。 [现行见证](../../apps/gateway/src/__test__/conversation-stream.test.ts)
 
 ## `apps/gateway/src/__test__/conversation-moderation-properties.test.ts`
 
@@ -100,7 +100,7 @@
 - [estimated prompt total counted the observed cache partition twice](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/estimated-stream-cliff-pricing.test.ts#L128) · `97f7ace`
   有限枚举：4 个 cacheRead × 3 个 cacheWrite × 3 种总数/TTL 表示，已知总输入减缓存后必须有 27 个未缓存 token。 [现行见证](../../apps/gateway/src/__test__/estimated-stream-cliff-pricing.test.ts)
 - [a shared permit revoked during tokenization still allows interrupted settlement](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/apps/gateway/src/__test__/estimated-stream-cliff-pricing.test.ts#L171) · `97f7ace`
-  受控顺序覆盖 tokenizer 前撤销、tokenizer 等待中撤销与真实结算后撤销。前两者不落账，结算后只保留已承诺的一次写入。 [现行见证](../../apps/gateway/src/__test__/estimated-stream-cliff-pricing.test.ts)
+  受控顺序覆盖 tokenizer 前撤销、tokenizer 等待中撤销与真实结算后撤销。前两者不落账，结算后只保留已承诺的一次写入。 [现行见证](../../apps/gateway/src/__test__/stream-settlement.test.ts)
 
 ## `apps/gateway/src/__test__/input-reservation.test.ts`
 
@@ -518,94 +518,94 @@
 ## `packages/protocol/src/__test__/conversion.test.ts`
 
 - [modifying a completed stream's bytes corrupts subsequent DONE frames](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/conversion.test.ts#L17) · `077fdd0`
-  逐位置改变一个实际 DONE 返回字节，重新编码下一帧时每个字节仍与协议常量相等，并恢复该位置。 仅验证标准 DONE 固定帧的单字节修改。 [现行见证](../../packages/protocol/src/__test__/stream-evidence-families.test.ts)
+  逐位置改变一个实际 DONE 返回字节，重新编码下一帧时每个字节仍与协议常量相等，并恢复该位置。 仅验证标准 DONE 固定帧的单字节修改。 [现行见证](../../packages/ai/src/protocol/__test__/stream-evidence-families.test.ts)
 - [SSEParser strips mid-stream U+FEFF at chunk boundaries while preserving stream-start BOM stripping](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/conversion.test.ts#L627) · `077fdd0`
-  有效 SSE 流切换传输分块不改变语义，只去除流开头的 BOM，正文中的 U+FEFF 必须保留。 3000 个随机流有/无开头 BOM，正文字符集含 U+FEFF；参考结果从生成时的完整逻辑行计算，并同解析后的字段比较。 [现行见证](../../packages/protocol/src/__test__/sse-partition-properties.test.ts)
+  有效 SSE 流切换传输分块不改变语义，只去除流开头的 BOM，正文中的 U+FEFF 必须保留。 3000 个随机流有/无开头 BOM，正文字符集含 U+FEFF；参考结果从生成时的完整逻辑行计算，并同解析后的字段比较。 [现行见证](../../packages/ai/src/protocol/__test__/sse-partition-properties.test.ts)
 
 ## `packages/protocol/src/__test__/kernel.test.ts`
 
 - [CRLF separators are undercounted against the SSE event byte limit](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/kernel.test.ts#L143) · `8acc06a`
-  SSE 单事件限制按实际 UTF-8 字节含分隔符计数，CRLF 占两字节，恰好限额可通过。 不同分块、Unicode、三类换行与接近最大事件字节数的限额，以独立编码完整原始事件的大小为准，3000 个生成流。 [现行见证](../../packages/protocol/src/__test__/sse-partition-properties.test.ts)
+  SSE 单事件限制按实际 UTF-8 字节含分隔符计数，CRLF 占两字节，恰好限额可通过。 不同分块、Unicode、三类换行与接近最大事件字节数的限额，以独立编码完整原始事件的大小为准，3000 个生成流。 [现行见证](../../packages/ai/src/protocol/__test__/sse-partition-properties.test.ts)
 
 ## `packages/protocol/src/__test__/metering.test.ts`
 
 - [Gemini loses previously metered thoughts when the final text frame omits them](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/metering.test.ts#L338) · `6cc94be`
-  Gemini 的最终输出＝最后有效候选计数＋最后有效思考计数；思考缺省沿用，显式零替换。 Gemini 的 3000 组随机快照以生成时的分量总计核对，基线与相邻用例另外给出缺省和显式零的固定对照。 [现行见证](../../packages/protocol/src/__test__/usage-snapshot-properties.test.ts)
+  Gemini 的最终输出＝最后有效候选计数＋最后有效思考计数；思考缺省沿用，显式零替换。 Gemini 的 3000 组随机快照以生成时的分量总计核对，基线与相邻用例另外给出缺省和显式零的固定对照。 [现行见证](../../packages/ai/src/protocol/__test__/usage-snapshot-properties.test.ts)
 - [hosted tool counts are extracted from OpenAI Responses output\[\] and Anthropic server_tool_use with alias conflict checks](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/metering.test.ts#L609) · `0ae96be`
-  OpenAI 工具输出项按类别计次，与正文项或次序无关；Anthropic 读取 server_tool_use；已报别名冲突必须报错。 1/2/5 次搜索交叉三种排列，有无冲突对照；同文件具名回归另外验证 Anthropic、代码执行和 Responses 终帧。 [现行见证](../../packages/protocol/src/__test__/metering.test.ts)
+  OpenAI 工具输出项按类别计次，与正文项或次序无关；Anthropic 读取 server_tool_use；已报别名冲突必须报错。 1/2/5 次搜索交叉三种排列，有无冲突对照；同文件具名回归另外验证 Anthropic、代码执行和 Responses 终帧。 [现行见证](../../packages/ai/src/protocol/__test__/metering.test.ts)
 - [an OpenAI-compatible response applies undeclared DeepSeek cache fields](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/metering.test.ts#L713) · `d232e84`
-  以总量相符、相邻冲突和全命中为对照。默认 OpenAI 保留输入输出并忽略外来拆分，显式配置后合法拆分精确入账，矛盾拆分拒绝；另测分帧输入的六种顺序。 [现行见证](../../packages/protocol/src/__test__/metering.test.ts)
+  以总量相符、相邻冲突和全命中为对照。默认 OpenAI 保留输入输出并忽略外来拆分，显式配置后合法拆分精确入账，矛盾拆分拒绝；另测分帧输入的六种顺序。 [现行见证](../../packages/ai/src/protocol/__test__/metering.test.ts)
 
 ## `packages/protocol/src/__test__/request-compat.test.ts`
 
 - [Responses echoed input items with id/status and text-array function_call_output fail conversion](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-compat.test.ts#L4) · `0ae96be`
-  独立选择 item id/status 有无和多段文本形态，以实际 Chat 结果的 call_id 与文本顺序判定。 不是所有历史 Response item 的类型。 [现行见证](../../packages/protocol/src/__test__/request-compatibility-families.test.ts)
+  独立选择 item id/status 有无和多段文本形态，以实际 Chat 结果的 call_id 与文本顺序判定。 不是所有历史 Response item 的类型。 [现行见证](../../packages/ai/src/protocol/__test__/request-compatibility-families.test.ts)
 - [Responses rejects its previous output text with empty annotations in %s mode](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-compat.test.ts#L72) · `30ec897`
-  Chat 历史回放在两种转换模式、ASCII/Unicode/换行/空白的四种正文都保留原文。 只覆盖空 annotations。 [现行见证](../../packages/protocol/src/__test__/request-compatibility-families.test.ts)
+  Chat 历史回放在两种转换模式、ASCII/Unicode/换行/空白的四种正文都保留原文。 只覆盖空 annotations。 [现行见证](../../packages/ai/src/protocol/__test__/request-compatibility-families.test.ts)
 - [Responses reasoning.summary fails in compat mode while remaining rejected in strict mode](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-compat.test.ts#L124) · `0ae96be`
-  三个 effort × 三种有效 summary，各检查 compat 丢弃记录/保留 effort 及 strict 拒绝。 未知 summary 类型仍由基线测试。 [现行见证](../../packages/protocol/src/__test__/request-compatibility-families.test.ts)
+  三个 effort × 三种有效 summary，各检查 compat 丢弃记录/保留 effort 及 strict 拒绝。 未知 summary 类型仍由基线测试。 [现行见证](../../packages/ai/src/protocol/__test__/request-compatibility-families.test.ts)
 - [Anthropic tool_result text-block arrays and compat is_error fail conversion](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-compat.test.ts#L147) · `0ae96be`
-  两种转换模式、is_error 缺省/false/true 和两种文本数组，核对工具消息与唯一丢弃记录。 结构化错误值在基线固定例。 [现行见证](../../packages/protocol/src/__test__/request-compatibility-families.test.ts)
+  两种转换模式、is_error 缺省/false/true 和两种文本数组，核对工具消息与唯一丢弃记录。 结构化错误值在基线固定例。 [现行见证](../../packages/ai/src/protocol/__test__/request-compatibility-families.test.ts)
 - [Anthropic thinking parameter fails cross-protocol conversion](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-compat.test.ts#L224) · `0ae96be`
-  Messages disabled、adaptive、enabled 预算分别按其可表达语义归一化；严格模式拒绝预算信息损失，兼容模式记录损失，冲突不得掩盖。 同一测试列出关闭、自适应、预算阈值、显式 effort、相互矛盾和非法类型，对各分支检查结果；预算只测代表点。 [现行见证](../../packages/protocol/src/__test__/request-compat.test.ts)
+  Messages disabled、adaptive、enabled 预算分别按其可表达语义归一化；严格模式拒绝预算信息损失，兼容模式记录损失，冲突不得掩盖。 同一测试列出关闭、自适应、预算阈值、显式 effort、相互矛盾和非法类型，对各分支检查结果；预算只测代表点。 [现行见证](../../packages/ai/src/protocol/__test__/request-compat.test.ts)
 - [compat conversion silently drops the MiniMax reasoning extension](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-compat.test.ts#L365) · `d232e84`
-  通用 Chat 请求中私有 reasoning_split 在 strict 与 compat 均显式拒绝。 同一输入穷举两个模式；字段白名单与兼容可丢弃名单共同限制该行为。 [现行见证](../../packages/protocol/src/__test__/request-compat.test.ts)
+  通用 Chat 请求中私有 reasoning_split 在 strict 与 compat 均显式拒绝。 同一输入穷举两个模式；字段白名单与兼容可丢弃名单共同限制该行为。 [现行见证](../../packages/ai/src/protocol/__test__/request-compat.test.ts)
 - [Gemini snake_case request fields fail decoding and duplicate camel/snake aliases silently collide](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-compat.test.ts#L415) · `0ae96be`
-  两种顶级拼写 × 四个生成选项的全部 16 种混合拼写，并逐字段制造合法值相同的重复声明验证拒绝。 未覆盖 Gemini 所有别名字段。 [现行见证](../../packages/protocol/src/__test__/gemini-request-families.test.ts)
+  两种顶级拼写 × 四个生成选项的全部 16 种混合拼写，并逐字段制造合法值相同的重复声明验证拒绝。 未覆盖 Gemini 所有别名字段。 [现行见证](../../packages/ai/src/protocol/__test__/gemini-request-families.test.ts)
 - [reasoning-only items interrupt parallel Chat tool results when images are attached](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-compat.test.ts#L552) · `30ec897`
-  两至四个倒序图像工具结果，穷举在每个中间位置插入推理项的掩码，检查角色、ID、URL。 未枚举任意长历史或工具结果混入多种媒体。 [现行见证](../../packages/protocol/src/__test__/request-compatibility-families.test.ts)
+  两至四个倒序图像工具结果，穷举在每个中间位置插入推理项的掩码，检查角色、ID、URL。 未枚举任意长历史或工具结果混入多种媒体。 [现行见证](../../packages/ai/src/protocol/__test__/request-compatibility-families.test.ts)
 - [Responses tool image detail is rejected before choosing a protocol](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-compat.test.ts#L589) · `30ec897`
-  low/high × 1/3 张图，单独比较实际 Chat 图像细节、Messages 严格拒绝或仅一次丢弃；丢失/空/空格 ID 均拒绝。 数据 URI 由已有独立固定测试。 [现行见证](../../packages/protocol/src/__test__/request-compatibility-families.test.ts)
+  low/high × 1/3 张图，单独比较实际 Chat 图像细节、Messages 严格拒绝或仅一次丢弃；丢失/空/空格 ID 均拒绝。 数据 URI 由已有独立固定测试。 [现行见证](../../packages/ai/src/protocol/__test__/request-compatibility-families.test.ts)
 - [image tool result without a call ID would emit an empty Messages tool_use_id](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-compat.test.ts#L634) · `30ec897`
-  low/high × 1/3 张图，单独比较实际 Chat 图像细节、Messages 严格拒绝或仅一次丢弃；丢失/空/空格 ID 均拒绝。 数据 URI 由已有独立固定测试。 [现行见证](../../packages/protocol/src/__test__/request-compatibility-families.test.ts)
+  low/high × 1/3 张图，单独比较实际 Chat 图像细节、Messages 严格拒绝或仅一次丢弃；丢失/空/空格 ID 均拒绝。 数据 URI 由已有独立固定测试。 [现行见证](../../packages/ai/src/protocol/__test__/request-compatibility-families.test.ts)
 - [generic Chat conversion treats a vendor reasoning alias as a public request field](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-compat.test.ts#L676) · `d232e84`
-  先确认 1、3、6 轮普通 Chat 历史可解码，再逐位置向每一条助手消息加入供应商私有 reasoning 字段，各自返回字段级拒绝。 [现行见证](../../packages/protocol/src/__test__/request-compat.test.ts)
+  先确认 1、3、6 轮普通 Chat 历史可解码，再逐位置向每一条助手消息加入供应商私有 reasoning 字段，各自返回字段级拒绝。 [现行见证](../../packages/ai/src/protocol/__test__/request-compat.test.ts)
 
 ## `packages/protocol/src/__test__/request-conversion.test.ts`
 
 - [cross-protocol chat conversion rejects store: false instead of preserving stateless execution](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-conversion.test.ts#L4) · `12c32a8`
-  Chat 的 store=false/null 跨格式保持无状态；Chat/Responses 的 store=true 不受 strict/compat 的选择影响而被拒绝。 穷举两种 mode 与两个来源的 true，另核对 false/null 的 Responses store 和流标记与 Messages 正文；字符串 false 是类型对照。 [现行见证](../../packages/protocol/src/__test__/request-conversion.test.ts)
+  Chat 的 store=false/null 跨格式保持无状态；Chat/Responses 的 store=true 不受 strict/compat 的选择影响而被拒绝。 穷举两种 mode 与两个来源的 true，另核对 false/null 的 Responses store 和流标记与 Messages 正文；字符串 false 是类型对照。 [现行见证](../../packages/ai/src/protocol/__test__/request-conversion.test.ts)
 - [cross-protocol chat conversion rejects reasoning_effort instead of mapping to responses and messages effort](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-conversion.test.ts#L43) · `12c32a8`
-  合法 reasoning effort 在可表达的 Chat、Responses、Messages 目标保留；null 为缺省，不支持的目标配置或坏类型显式拒绝。 来自三种协议的有限 effort 和目标矩阵，核对实际字段或精确报错；不代表任意模型能力组合。 [现行见证](../../packages/protocol/src/__test__/request-conversion.test.ts)
+  合法 reasoning effort 在可表达的 Chat、Responses、Messages 目标保留；null 为缺省，不支持的目标配置或坏类型显式拒绝。 来自三种协议的有限 effort 和目标矩阵，核对实际字段或精确报错；不代表任意模型能力组合。 [现行见证](../../packages/ai/src/protocol/__test__/request-conversion.test.ts)
 - [%s writes none into Messages effort instead of disabling thinking](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-conversion.test.ts#L178) · `30ec897`
-  Chat 或 Responses 指定 none 再转 Messages 时得到 disabled thinking，且不生成 output_config.effort=none。 两个来源穷举，同一目的编码有专门的 none 分支，只在非预算路径写 disabled。 [现行见证](../../packages/protocol/src/__test__/request-conversion.test.ts)
+  Chat 或 Responses 指定 none 再转 Messages 时得到 disabled thinking，且不生成 output_config.effort=none。 两个来源穷举，同一目的编码有专门的 none 分支，只在非预算路径写 disabled。 [现行见证](../../packages/ai/src/protocol/__test__/request-conversion.test.ts)
 - [encodeRequest fails on empty tool arguments, accepts non-object tool args, and rounds large integers in tool history](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-conversion.test.ts#L256) · `0ae96be`
-  请求工具参数要求对象，空参数串表示空对象，非对象拒绝，对象中的精确数不能改变。 生成嵌套精确数字对象，对四种源和各目标核对数值；空串与非对象由本行固定对照覆盖。 [现行见证](../../packages/protocol/src/__test__/exact-number-properties.test.ts)
+  请求工具参数要求对象，空参数串表示空对象，非对象拒绝，对象中的精确数不能改变。 生成嵌套精确数字对象，对四种源和各目标核对数值；空串与非对象由本行固定对照覆盖。 [现行见证](../../packages/ai/src/protocol/__test__/exact-number-properties.test.ts)
 
 ## `packages/protocol/src/__test__/request-params-and-tools.test.ts`
 
 - [encodeRequest emits unsupported stop field for responses target instead of rejecting in strict mode and dropping in compat mode](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-params-and-tools.test.ts#L73) · `0ae96be`
-  空、单项及含换行/Unicode 的多项 stop 在四种目标/模式检查实际回写或记录。 有限 stop 内容和长度。 [现行见证](../../packages/protocol/src/__test__/request-compatibility-families.test.ts)
+  空、单项及含换行/Unicode 的多项 stop 在四种目标/模式检查实际回写或记录。 有限 stop 内容和长度。 [现行见证](../../packages/ai/src/protocol/__test__/request-compatibility-families.test.ts)
 - [cross-protocol tool turns split parallel function calls and tool outputs into consecutive same-role messages](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-params-and-tools.test.ts#L112) · `0ae96be`
-  并行调用和结果在跨协议后保持关联与顺序，要求角色交替的目标对相邻同角色合并。 生成多轮、多调用与结果重排，以独立事件序列检查各协议对、ID 配对和角色交替；固定回归另拒绝孤立结果。 [现行见证](../../packages/protocol/src/__test__/request-tool-turn-properties.test.ts)
+  并行调用和结果在跨协议后保持关联与顺序，要求角色交替的目标对相邻同角色合并。 生成多轮、多调用与结果重排，以独立事件序列检查各协议对、ID 配对和角色交替；固定回归另拒绝孤立结果。 [现行见证](../../packages/ai/src/protocol/__test__/request-tool-turn-properties.test.ts)
 - [tool_choice accepts contradictory type/name combinations while valid parallel_tool_calls and Gemini allowedFunctionNames map strictly](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-params-and-tools.test.ts#L299) · `0ae96be`
-  四个已声明工具的全部非空子集，正反两序与加入未知值对照，检查唯一选定/必选与保留下来的工具集合。 其他 tool_choice 语法仍用有效/非法固定例。 [现行见证](../../packages/protocol/src/__test__/request-compatibility-families.test.ts)
+  四个已声明工具的全部非空子集，正反两序与加入未知值对照，检查唯一选定/必选与保留下来的工具集合。 其他 tool_choice 语法仍用有效/非法固定例。 [现行见证](../../packages/ai/src/protocol/__test__/request-compatibility-families.test.ts)
 - [response_format and Gemini responseMimeType silently accept invalid or schema-less formats](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-params-and-tools.test.ts#L393) · `0ae96be`
-  输出格式或 MIME 必须有可表达且有效的声明；合法 JSON 对象/普通正文按其语义保留，非法或缺必需 schema 时拒绝。 四类协议的有效和无效格式表逐项校验；未生成 JSON Schema 语法空间。 [现行见证](../../packages/protocol/src/__test__/request-params-and-tools.test.ts)
+  输出格式或 MIME 必须有可表达且有效的声明；合法 JSON 对象/普通正文按其语义保留，非法或缺必需 schema 时拒绝。 四类协议的有效和无效格式表逐项校验；未生成 JSON Schema 语法空间。 [现行见证](../../packages/ai/src/protocol/__test__/request-params-and-tools.test.ts)
 - [decodeRequest rejects JSON null optional parameters and silently masks conflicting max_tokens and max_completion_tokens](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-params-and-tools.test.ts#L457) · `0ae96be`
-  各协议所支持的可选采样、工具或输出参数为 null 时按缺省处理。Chat 两个非空输出上限同时出现时必须拒绝。 四个来源分别检查代表 null 字段，检查冲突输出上限返回 422；实现先排除 null，再检查两字段共存。 [现行见证](../../packages/protocol/src/__test__/request-params-and-tools.test.ts)
+  各协议所支持的可选采样、工具或输出参数为 null 时按缺省处理。Chat 两个非空输出上限同时出现时必须拒绝。 四个来源分别检查代表 null 字段，检查冲突输出上限返回 422；实现先排除 null，再检查两字段共存。 [现行见证](../../packages/ai/src/protocol/__test__/request-params-and-tools.test.ts)
 
 ## `packages/protocol/src/__test__/request-reasoning-and-strict-tools.test.ts`
 
 - [converted %s output schema rounds exact numerical constraints](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-reasoning-and-strict-tools.test.ts#L136) · `30ec897`
-  三个目标各用 minimum、maximum、multipleOf 与三个超出二进制双精度精确整数范围的正整数交叉验证，约束位于 schema.properties.n。其他约束深度不在这个矩阵中。 [现行见证](../../packages/protocol/src/__test__/request-reasoning-and-strict-tools.test.ts)
+  三个目标各用 minimum、maximum、multipleOf 与三个超出二进制双精度精确整数范围的正整数交叉验证，约束位于 schema.properties.n。其他约束深度不在这个矩阵中。 [现行见证](../../packages/ai/src/protocol/__test__/request-reasoning-and-strict-tools.test.ts)
 - [Gemini minimal reasoning is rejected before a custom Messages budget can map it](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-reasoning-and-strict-tools.test.ts#L147) · `30ec897`
-  Gemini MINIMAL 可延迟到目标 Messages 预算策略解释；声明最小值时按该值生成，缺配置拒绝。 只差 target profile 的成功/拒绝对照；encodeThinkingBudget 对无显式映射的 minimal 取 minimum，仍受输出上限约束。 三个不同的定制下限都须映射为对应预算；无该映射时拒绝。 [现行见证](../../packages/protocol/src/__test__/request-reasoning-and-strict-tools.test.ts)
+  Gemini MINIMAL 可延迟到目标 Messages 预算策略解释；声明最小值时按该值生成，缺配置拒绝。 只差 target profile 的成功/拒绝对照；encodeThinkingBudget 对无显式映射的 minimal 取 minimum，仍受输出上限约束。 三个不同的定制下限都须映射为对应预算；无该映射时拒绝。 [现行见证](../../packages/ai/src/protocol/__test__/request-reasoning-and-strict-tools.test.ts)
 - [an undeclared high effort gets assigned a fixed reasoning budget on %s](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/request-reasoning-and-strict-tools.test.ts#L164) · `d232e84`
-  两个预算型目标分别枚举 low、medium、high、xhigh 映射的全部 16 个子集。已声明等级按其独有预算编码，逐项缺省时以 422 conversion_loss 拒绝同一个请求。 [现行见证](../../packages/protocol/src/__test__/request-reasoning-and-strict-tools.test.ts)
+  两个预算型目标分别枚举 low、medium、high、xhigh 映射的全部 16 个子集。已声明等级按其独有预算编码，逐项缺省时以 422 conversion_loss 拒绝同一个请求。 [现行见证](../../packages/ai/src/protocol/__test__/request-reasoning-and-strict-tools.test.ts)
 
 ## `packages/protocol/src/__test__/response-conversion.test.ts`
 
 - [Responses incomplete with content_filter reason is misclassified as length in response and stream decoding](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/response-conversion.test.ts#L15) · `0ae96be`
-  Responses incomplete 若原因为 content_filter，目标保留对应的过滤终止原因，不能归为长度截止。 四种协议之间生成含三类 finish 的非流回复，以目标字典独立判定；本行另验证流式 Chat/Messages 及 max_output_tokens、原因缺失和未知原因。 [现行见证](../../packages/protocol/src/__test__/response-content-properties.test.ts)
+  Responses incomplete 若原因为 content_filter，目标保留对应的过滤终止原因，不能归为长度截止。 四种协议之间生成含三类 finish 的非流回复，以目标字典独立判定；本行另验证流式 Chat/Messages 及 max_output_tokens、原因缺失和未知原因。 [现行见证](../../packages/ai/src/protocol/__test__/response-content-properties.test.ts)
 - [non-streaming encodeResponse fails on empty tool arguments, accepts non-object tool args, and rounds exact large integers](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/response-conversion.test.ts#L121) · `0ae96be`
-  单次响应工具参数的空串成为空对象，非对象拒绝；有效对象中所有被支持的精确数值跨目标不变。 对四种响应源及目标以生成的数字对象交叉检查，基线含空/非法对象对照。 [现行见证](../../packages/protocol/src/__test__/exact-number-properties.test.ts)
+  单次响应工具参数的空串成为空对象，非对象拒绝；有效对象中所有被支持的精确数值跨目标不变。 对四种响应源及目标以生成的数字对象交叉检查，基线含空/非法对象对照。 [现行见证](../../packages/ai/src/protocol/__test__/exact-number-properties.test.ts)
 - [a configured upstream reasoning path is ignored during conversion](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/response-conversion.test.ts#L311) · `d232e84`
-  深度 1、2、4 的声明路径，与同一响应中的替代私有文本相区分；转换后恰好得到期待的思考与正文，保持顺序。 [现行见证](../../packages/protocol/src/__test__/response-conversion.test.ts)
+  深度 1、2、4 的声明路径，与同一响应中的替代私有文本相区分；转换后恰好得到期待的思考与正文，保持顺序。 [现行见证](../../packages/ai/src/protocol/__test__/response-conversion.test.ts)
 - [a converted stream silently drops a malformed configured reasoning field](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/response-conversion.test.ts#L329) · `d232e84`
-  三种合法路径深度各用数字、布尔、数组、对象作为非字符串值，在转为 Messages 时应给出 502 conversion_loss。 [现行见证](../../packages/protocol/src/__test__/response-conversion.test.ts)
+  三种合法路径深度各用数字、布尔、数组、对象作为非字符串值，在转为 Messages 时应给出 502 conversion_loss。 [现行见证](../../packages/ai/src/protocol/__test__/response-conversion.test.ts)
 - [a private Chat reasoning field is decoded without the configured field](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/response-conversion.test.ts#L341) · `d232e84`
-  对深度 1、2、4 的正常响应分别省略配置或指向缺失的子路径时，结果精确等于一条普通文本，私有字段内容没有被采纳。 [现行见证](../../packages/protocol/src/__test__/response-conversion.test.ts)
+  对深度 1、2、4 的正常响应分别省略配置或指向缺失的子路径时，结果精确等于一条普通文本，私有字段内容没有被采纳。 [现行见证](../../packages/ai/src/protocol/__test__/response-conversion.test.ts)
 - [Gemini frames discard final output reported in the configured OpenAI usage dialect](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/response-conversion.test.ts#L352) · `d232e84`
   Gemini 帧的线协议和 OpenAI 用量方言相互独立，最终实报的输出量能成为结算依据。 Gateway 用 buffered 双值和 STOP 内或尾帧两种位置核对实际结算；单测另核对译码器数量与 finalOutputUsage。 [现行见证](../../apps/gateway/src/__test__/mixed-usage-settlement-properties.test.ts)
 - [combining the Chat wire with Gemini metering waits for a nonexistent thought count](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/response-conversion.test.ts#L377) · `d232e84`
@@ -614,77 +614,77 @@
 ## `packages/protocol/src/__test__/stream-chat-content.test.ts`
 
 - [Chat text parts disappear when a stream is converted to %s](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/stream-chat-content.test.ts#L30) · `31ba9a4`
-  同一段包含重复文本、Unicode 和换行的内容经过全部八种分帧，交替使用文本部件数组和字符串。读取 Messages、Gemini、Responses 目标协议的可见正文事件，连接结果须逐字等于原文。 [现行见证](../../packages/protocol/src/__test__/stream-chat-content.test.ts)
+  同一段包含重复文本、Unicode 和换行的内容经过全部八种分帧，交替使用文本部件数组和字符串。读取 Messages、Gemini、Responses 目标协议的可见正文事件，连接结果须逐字等于原文。 [现行见证](../../packages/ai/src/protocol/__test__/stream-chat-content.test.ts)
 - [a Chat content part that cannot be expressed in %s is dropped from a stream](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/stream-chat-content.test.ts#L44) · `31ba9a4`
-  Chat 内容数组有不可表达的部件时，转到 Messages/Gemini/Responses 均以 502 conversion_loss 拒绝。 相同 thinking 形状穷举三个目标，正常文本在相邻测试成功。其他非法形状未穷举。 [现行见证](../../packages/protocol/src/__test__/stream-chat-content.test.ts)
+  Chat 内容数组有不可表达的部件时，转到 Messages/Gemini/Responses 均以 502 conversion_loss 拒绝。 相同 thinking 形状穷举三个目标，正常文本在相邻测试成功。其他非法形状未穷举。 [现行见证](../../packages/ai/src/protocol/__test__/stream-chat-content.test.ts)
 - [Chat text parts are missing from the observed stream output](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/stream-chat-content.test.ts#L52) · `31ba9a4`
-  四个 ASCII、汉字、组合音标和补充平面字符样本沿每个码点边界切分，分别用字符串序列和文本部件数组传递。ASCII 数及分片数用独立计算核对，非 ASCII 数与未切分时比较；固定例另对纯 ASCII 数量精确断言。 [现行见证](../../packages/protocol/src/__test__/stream-chat-content.test.ts)
+  四个 ASCII、汉字、组合音标和补充平面字符样本沿每个码点边界切分，分别用字符串序列和文本部件数组传递。ASCII 数及分片数用独立计算核对，非 ASCII 数与未切分时比较；固定例另对纯 ASCII 数量精确断言。 [现行见证](../../packages/ai/src/protocol/__test__/stream-chat-content.test.ts)
 - [first text timing ignores Chat content sent as $name](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/stream-chat-content.test.ts#L67) · `31ba9a4`
-  对三个候选穷举可见正文出现于哪些位置。空部件和推理元数据不触发首字；任一候选出现空格、汉字或表情文本都触发。原来的纯 thinking 部件等三种固定例仍保留。 [现行见证](../../packages/protocol/src/__test__/stream-chat-content.test.ts)
+  对三个候选穷举可见正文出现于哪些位置。空部件和推理元数据不触发首字；任一候选出现空格、汉字或表情文本都触发。原来的纯 thinking 部件等三种固定例仍保留。 [现行见证](../../packages/ai/src/protocol/__test__/stream-chat-content.test.ts)
 
 ## `packages/protocol/src/__test__/stream-conversion-order.test.ts`
 
 - [Gemini to Chat assigns the tool index after text or loses tool_calls on a separate finish frame (coalesced=%s)](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/stream-conversion-order.test.ts#L37) · `7f2c17b`
-  Gemini 工具映射到 Chat 后按工具出现顺序编号，含调用的响应以 tool_calls 结束，与文本和完成帧分组无关。 生成 text/tool 混排与碎片，读取目标工具索引和最终原因；原回归穷举完成帧与正文合并/拆开。 [现行见证](../../packages/protocol/src/__test__/stream-order-properties.test.ts)
+  Gemini 工具映射到 Chat 后按工具出现顺序编号，含调用的响应以 tool_calls 结束，与文本和完成帧分组无关。 生成 text/tool 混排与碎片，读取目标工具索引和最终原因；原回归穷举完成帧与正文合并/拆开。 [现行见证](../../packages/ai/src/protocol/__test__/stream-order-properties.test.ts)
 - [a Gemini tool followed by text fails to convert to ordered Messages blocks](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/stream-conversion-order.test.ts#L66) · `7f2c17b`
-  Gemini 工具之后的文本转 Messages 时，工具块在前，正文块在后。 各源/目标组合 200 组生成序列，独立重建目标有序段并检查 Messages stop_reason。 [现行见证](../../packages/protocol/src/__test__/stream-order-properties.test.ts)
+  Gemini 工具之后的文本转 Messages 时，工具块在前，正文块在后。 各源/目标组合 200 组生成序列，独立重建目标有序段并检查 Messages stop_reason。 [现行见证](../../packages/ai/src/protocol/__test__/stream-order-properties.test.ts)
 - [Messages text, tool and following text lose their positions in %s](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/stream-conversion-order.test.ts#L103) · `7f2c17b`
-  Messages 的文本、工具、后续文本进入 Chat/Gemini 后，工具索引与文本序列符合目标格式。 Gemini 输出段逐一比对，Chat 的结构化预言机另验文本拼接、工具列表与索引；原用例额外核对实际线序。 [现行见证](../../packages/protocol/src/__test__/stream-order-properties.test.ts)
+  Messages 的文本、工具、后续文本进入 Chat/Gemini 后，工具索引与文本序列符合目标格式。 Gemini 输出段逐一比对，Chat 的结构化预言机另验文本拼接、工具列表与索引；原用例额外核对实际线序。 [现行见证](../../packages/ai/src/protocol/__test__/stream-order-properties.test.ts)
 - [Gemini text after a tool is merged into an earlier Responses message item](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/stream-conversion-order.test.ts#L147) · `f7d6170`
-  Gemini 的工具分隔两个文本段时，Responses 目标要为后一个文本分配新消息项。 读回所生成的 Responses 事件，映射输出项得到段序列并与源比较；原回归另固定校验响应项位置。 [现行见证](../../packages/protocol/src/__test__/stream-order-properties.test.ts)
+  Gemini 的工具分隔两个文本段时，Responses 目标要为后一个文本分配新消息项。 读回所生成的 Responses 事件，映射输出项得到段序列并与源比较；原回归另固定校验响应项位置。 [现行见证](../../packages/ai/src/protocol/__test__/stream-order-properties.test.ts)
 - [fragmented Chat reasoning and content exhaust Responses item indexes (content=%j)](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/stream-conversion-order.test.ts#L187) · `f7d6170`
-  Chat 多次交错发推理与正文片段，不应随片数不断新建 Responses 输出项。 分别用空正文或每帧 x 重复 70 次，核对最终一个推理项及一个消息项的完整拼接；未测任意片数。 三个完成/回收时点互换后，等待者只收到已经连续就绪的前缀。 [现行见证](../../packages/protocol/src/__test__/stream-conversion-order.test.ts)
+  Chat 多次交错发推理与正文片段，不应随片数不断新建 Responses 输出项。 分别用空正文或每帧 x 重复 70 次，核对最终一个推理项及一个消息项的完整拼接；未测任意片数。 三个完成/回收时点互换后，等待者只收到已经连续就绪的前缀。 [现行见证](../../packages/ai/src/protocol/__test__/stream-conversion-order.test.ts)
 - [a complete Gemini tool defers unrelated following text until settlement](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/stream-conversion-order.test.ts#L212) · `7f2c17b`
-  已完整的 Gemini 工具及其后无依赖的文本，到相应源帧即可在 Responses 观察。 逐帧比较接收源前缀与目标输出，200 个生成序列/路线，未等待 finalize 才比较。 [现行见证](../../packages/protocol/src/__test__/stream-order-properties.test.ts)
+  已完整的 Gemini 工具及其后无依赖的文本，到相应源帧即可在 Responses 观察。 逐帧比较接收源前缀与目标输出，200 个生成序列/路线，未等待 finalize 才比较。 [现行见证](../../packages/ai/src/protocol/__test__/stream-order-properties.test.ts)
 - [Anthropic tool stop does not release a complete tool to Gemini](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/stream-conversion-order.test.ts#L233) · `7f2c17b`
-  Messages 工具被 block_stop 封闭后，在同一输入帧即可向 Gemini 交付完整调用；封闭前不得伪造完整结果。 生成前缀测试验证完成时可见；原正反对照明确检查 stop 前为空、stop 后恰有完整调用。 [现行见证](../../packages/protocol/src/__test__/stream-order-properties.test.ts)
+  Messages 工具被 block_stop 封闭后，在同一输入帧即可向 Gemini 交付完整调用；封闭前不得伪造完整结果。 生成前缀测试验证完成时可见；原正反对照明确检查 stop 前为空、stop 后恰有完整调用。 [现行见证](../../packages/ai/src/protocol/__test__/stream-order-properties.test.ts)
 - [continued Chat tool arguments allocate artificial text block indexes in Messages](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/stream-conversion-order.test.ts#L251) · `7f2c17b`
-  Chat 同一工具的续传参数不能生成虚假的 Messages 文本块；真实后续正文仍完整。 重复续传与正文片段后核对块类型/索引、128 个 x；实现只把工具的首个 delta 放入有序输出结构。 三种工具完成顺序还验证容量随已交付内容回收。 [现行见证](../../packages/protocol/src/__test__/stream-conversion-order.test.ts)
+  Chat 同一工具的续传参数不能生成虚假的 Messages 文本块；真实后续正文仍完整。 重复续传与正文片段后核对块类型/索引、128 个 x；实现只把工具的首个 delta 放入有序输出结构。 三种工具完成顺序还验证容量随已交付内容回收。 [现行见证](../../packages/ai/src/protocol/__test__/stream-conversion-order.test.ts)
 - [a pending later tool holds a complete earlier tool and its text](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/stream-conversion-order.test.ts#L301) · `7f2c17b`
-  同时挂起三项 Responses 调用及三个后续文本，六种完成排列逐步核对 Gemini 可发送的最长已完成前缀。 目标限 Gemini，有限三个调用。 [现行见证](../../packages/protocol/src/__test__/stream-evidence-families.test.ts)
+  同时挂起三项 Responses 调用及三个后续文本，六种完成排列逐步核对 Gemini 可发送的最长已完成前缀。 目标限 Gemini，有限三个调用。 [现行见证](../../packages/ai/src/protocol/__test__/stream-evidence-families.test.ts)
 - [sent tool suffixes keep charging bytes against the next conversion buffer](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/stream-conversion-order.test.ts#L330) · `7f2c17b`
-  已释放的排队文本和工具条目不再占据后续转换的缓存额度。 150 字节预算内重复三轮，累计超过额度、各轮未超；flush 对每个已发送条目扣除入队时登记的 bytes。 比较下一工具启动前后及后项先完成三种合法顺序的交付与容量回收。 [现行见证](../../packages/protocol/src/__test__/stream-conversion-order.test.ts)
+  已释放的排队文本和工具条目不再占据后续转换的缓存额度。 150 字节预算内重复三轮，累计超过额度、各轮未超；flush 对每个已发送条目扣除入队时登记的 bytes。 比较下一工具启动前后及后项先完成三种合法顺序的交付与容量回收。 [现行见证](../../packages/ai/src/protocol/__test__/stream-conversion-order.test.ts)
 
 ## `packages/protocol/src/__test__/stream-conversion.test.ts`
 
 - [fragmented streamed tool function names overwrite earlier fragments across protocols](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/stream-conversion.test.ts#L427) · `0ae96be`
-  交错发送的 Chat 工具函数名和参数碎片必须按各工具索引分别拼接并保留。 两个函数名与两组参数，第二帧反向发索引，用完整名称/参数检查多个目标；未对任意分割位置生成用例。 [现行见证](../../packages/protocol/src/__test__/stream-conversion.test.ts)
+  交错发送的 Chat 工具函数名和参数碎片必须按各工具索引分别拼接并保留。 两个函数名与两组参数，第二帧反向发索引，用完整名称/参数检查多个目标；未对任意分割位置生成用例。 [现行见证](../../packages/ai/src/protocol/__test__/stream-conversion.test.ts)
 - [fragmented tool names can exceed the response conversion byte budget](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/stream-conversion.test.ts#L596) · `0ae96be`
-  枚举 4 个 ASCII、汉字和混合 UTF-8 名字的所有字符分割。预算等于或多出 1 字节时输出完整工具名，少 1 字节时在接受超限分片前返回转换限制。 [现行见证](../../packages/protocol/src/__test__/stream-evidence-families.test.ts)
+  枚举 4 个 ASCII、汉字和混合 UTF-8 名字的所有字符分割。预算等于或多出 1 字节时输出完整工具名，少 1 字节时在接受超限分片前返回转换限制。 [现行见证](../../packages/ai/src/protocol/__test__/stream-evidence-families.test.ts)
 - [text after a deferred function call announces a later Responses item first](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/stream-conversion.test.ts#L611) · `0ae96be`
-  Chat 的未定型工具转 Responses 时，正文可先于该工具公布；输出项索引按公布次序，文本事件引用实际消息 ID。 生成性质以先正文后工具的规范序列为预期；基线另核对 output_index/item_id 以及在名称后缀补齐后公布工具。 [现行见证](../../packages/protocol/src/__test__/stream-order-properties.test.ts)
+  Chat 的未定型工具转 Responses 时，正文可先于该工具公布；输出项索引按公布次序，文本事件引用实际消息 ID。 生成性质以先正文后工具的规范序列为预期；基线另核对 output_index/item_id 以及在名称后缀补齐后公布工具。 [现行见证](../../packages/ai/src/protocol/__test__/stream-order-properties.test.ts)
 
 ## `packages/protocol/src/__test__/stream-plaintext.test.ts`
 
 - [Chat content after stop leaves stale finish evidence for token counting](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/stream-plaintext.test.ts#L186) · `97f7ace`
-  stop/length × 单段及 Unicode 多段前缀，先验证结束证据确已存在，再验证迟到正文后两项证据失效。 其他不透明或已经丢弃的正文不在本性质。 [现行见证](../../packages/protocol/src/__test__/stream-evidence-families.test.ts)
+  stop/length × 单段及 Unicode 多段前缀，先验证结束证据确已存在，再验证迟到正文后两项证据失效。 其他不透明或已经丢弃的正文不在本性质。 [现行见证](../../packages/ai/src/protocol/__test__/stream-evidence-families.test.ts)
 
 ## `packages/protocol/src/__test__/tool-call-id-properties.test.ts`
 
 - [calls that $source sends without IDs repeat their IDs across $mode $target responses](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/tool-call-id-properties.test.ts#L108) · `31ba9a4`
-  Chat/Gemini 不带调用 ID 时，各次生成的 ID 满足目标语法，同一次多调用不同；两次响应的生成集合应分离。 穷举两种源、其余三种目标、流和单次，用两个批次检查基数与不相交。实现依赖 randomUUID，有限样本和随机 UUID 都不能证明全球绝对无碰撞。 [现行见证](../../packages/protocol/src/__test__/tool-call-id-properties.test.ts)
+  Chat/Gemini 不带调用 ID 时，各次生成的 ID 满足目标语法，同一次多调用不同；两次响应的生成集合应分离。 穷举两种源、其余三种目标、流和单次，用两个批次检查基数与不相交。实现依赖 randomUUID，有限样本和随机 UUID 都不能证明全球绝对无碰撞。 [现行见证](../../packages/ai/src/protocol/__test__/tool-call-id-properties.test.ts)
 
 ## `packages/protocol/src/__test__/tool-result-conversion.test.ts`
 
 - [parallel Gemini calls without IDs share one tool call ID in Chat](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/tool-result-conversion.test.ts#L57) · `31ba9a4`
-  同名、无 ID 的并行 Gemini 调用转 Chat 后分配区分开的 ID，结果各自回答预期调用。 生成多轮次、多个工具及结果重排；另有显式/生成标识碰撞的有限次序矩阵。基线直接比较同名调用的两个结果。 [现行见证](../../packages/protocol/src/__test__/request-tool-turn-properties.test.ts)
+  同名、无 ID 的并行 Gemini 调用转 Chat 后分配区分开的 ID，结果各自回答预期调用。 生成多轮次、多个工具及结果重排；另有显式/生成标识碰撞的有限次序矩阵。基线直接比较同名调用的两个结果。 [现行见证](../../packages/ai/src/protocol/__test__/request-tool-turn-properties.test.ts)
 - [a Gemini object result becomes invalid Messages tool content](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/tool-result-conversion.test.ts#L73) · `31ba9a4`
-  1/2/4 个同名调用、正反结果顺序、浅层与嵌套结构，用实际 JSON 文本读回验证 ID 和值。 不含需要独立精确保真的超大数词法。 [现行见证](../../packages/protocol/src/__test__/gemini-request-families.test.ts)
+  1/2/4 个同名调用、正反结果顺序、浅层与嵌套结构，用实际 JSON 文本读回验证 ID 和值。 不含需要独立精确保真的超大数词法。 [现行见证](../../packages/ai/src/protocol/__test__/gemini-request-families.test.ts)
 - [a Gemini result without a matching call reaches %s without a call ID](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/tool-result-conversion.test.ts#L87) · `31ba9a4`
-  没有可匹配调用的 Gemini 工具结果，编码到要求调用 ID 的 Chat/Messages/Responses 时须返回 422 conversion_loss。 穷举三个目标，同文件含匹配时能成功编码的对照。 [现行见证](../../packages/protocol/src/__test__/tool-result-conversion.test.ts)
+  没有可匹配调用的 Gemini 工具结果，编码到要求调用 ID 的 Chat/Messages/Responses 时须返回 422 conversion_loss。 穷举三个目标，同文件含匹配时能成功编码的对照。 [现行见证](../../packages/ai/src/protocol/__test__/tool-result-conversion.test.ts)
 - [Chat text parts in a tool result reach Responses as serialized JSON](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/tool-result-conversion.test.ts#L96) · `31ba9a4`
-  Chat 工具结果的文本部件数组转 Responses 时产生用换行连接的正文。 生成的 split 轮次跨目标比较内容与配对，期望基于生成时文本；原回归用 first/second 明确检验分隔符。 [现行见证](../../packages/protocol/src/__test__/request-tool-turn-properties.test.ts)
+  Chat 工具结果的文本部件数组转 Responses 时产生用换行连接的正文。 生成的 split 轮次跨目标比较内容与配对，期望基于生成时文本；原回归用 first/second 明确检验分隔符。 [现行见证](../../packages/ai/src/protocol/__test__/request-tool-turn-properties.test.ts)
 
 ## `packages/protocol/src/__test__/usage-dialects.test.ts`
 
 - [OpenAI usage charges for undeclared foreign cache, reasoning, and server-tool fields](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/usage-dialects.test.ts#L4) · `d232e84`
-  OpenAI 计量不使用未配置的其他方言缓存、思考或托管工具字段，原有输入和输出不变。 文件中有固定混杂例，并跨三方言挑选四种外来值（零、正数、大整数文本、无效文本）与明确的账目期望比较。 [现行见证](../../packages/protocol/src/__test__/usage-dialects.test.ts)
+  OpenAI 计量不使用未配置的其他方言缓存、思考或托管工具字段，原有输入和输出不变。 文件中有固定混杂例，并跨三方言挑选四种外来值（零、正数、大整数文本、无效文本）与明确的账目期望比较。 [现行见证](../../packages/ai/src/protocol/__test__/usage-dialects.test.ts)
 - [Gemini adds a foreign reasoning count to billed output](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/usage-dialects.test.ts#L17) · `d232e84`
-  Gemini 只把本方言的 thoughtsTokenCount 加到候选输出；外来的 reasoning_tokens 不改变账目。 原例同时设置本地/外来计数且数值不同；另验证在只有外来字段时，四种可区分值均不变更结果。 [现行见证](../../packages/protocol/src/__test__/usage-dialects.test.ts)
+  Gemini 只把本方言的 thoughtsTokenCount 加到候选输出；外来的 reasoning_tokens 不改变账目。 原例同时设置本地/外来计数且数值不同；另验证在只有外来字段时，四种可区分值均不变更结果。 [现行见证](../../packages/ai/src/protocol/__test__/usage-dialects.test.ts)
 - [an earlier OpenAI usage-details object conceals contradictory cache evidence](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/usage-dialects.test.ts#L33) · `d232e84`
-  同一 OpenAI 计量桶的两个已声明别名必须精确相等，否则 502 usage_alias_conflict。 枚举键的有序对，选 1、2⁵³ 与 10³⁰，在相等和相差一的情况下检查接受/拒绝。 [现行见证](../../packages/protocol/src/__test__/usage-snapshot-properties.test.ts)
+  同一 OpenAI 计量桶的两个已声明别名必须精确相等，否则 502 usage_alias_conflict。 枚举键的有序对，选 1、2⁵³ 与 10³⁰，在相等和相差一的情况下检查接受/拒绝。 [现行见证](../../packages/ai/src/protocol/__test__/usage-snapshot-properties.test.ts)
 - [a declared nested cache-hit counter leaves all prompt tokens in the uncached bucket](https://github.com/renxqoo/super-token-gateway/blob/9ece12dc40daea4bcb1986631f848f6d8996614b/packages/protocol/src/__test__/usage-dialects.test.ts#L44) · `d232e84`
-  深度 1/2/4，命中量零/全/部分/大整数，与错误声明路径对照，按独立 BigInt 相减核对账。 生成路径是普通对象自身字段。 [现行见证](../../packages/protocol/src/__test__/stream-evidence-families.test.ts)
+  深度 1/2/4，命中量零/全/部分/大整数，与错误声明路径对照，按独立 BigInt 相减核对账。 生成路径是普通对象自身字段。 [现行见证](../../packages/ai/src/protocol/__test__/stream-evidence-families.test.ts)
 
 ## `packages/runtime/src/__test__/circuit-event-properties.test.ts`
 

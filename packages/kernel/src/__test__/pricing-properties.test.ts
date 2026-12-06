@@ -9,8 +9,8 @@ import {
   type FxRateVersion,
   type PriceModifier,
   type RateCard,
-  type Usage,
 } from "../index.ts";
+import type { Usage } from "@gateway/ai/values";
 
 function makeRng(seed: number) {
   let state = seed >>> 0;

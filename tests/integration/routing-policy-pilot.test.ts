@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { createLedgerQueries } from "@gateway/ledger";
 import type { AdaptiveRoutingPolicy } from "@gateway/kernel";
-import { SSEParser } from "@gateway/protocol";
+import { SSEParser } from "@gateway/ai";
 import {
   db,
   fakeUpstream,

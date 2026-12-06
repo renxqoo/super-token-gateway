@@ -5,7 +5,7 @@ import {
   estimateTextInputForProtocol,
   estimateTextMessagesInput,
   estimateTextResponsesInput,
-} from "../upstream-input-estimate.ts";
+} from "@gateway/ai";
 
 test("estimateTextChatInput bounds ASCII and UTF-8 bytes, honors pre-serialized body, and rejects unsupported fields", () => {
   const cjkPayload = {

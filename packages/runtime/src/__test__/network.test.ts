@@ -252,7 +252,7 @@ test("transport keeps redirects manual and validates addresses before connecting
 
 test("compressed upstream bodies are decoded before enforcing the response byte limit", async () => {
   const { gzipSync, brotliCompressSync, zstdCompressSync } = await import("node:zlib");
-  const { readBounded } = await import("../network.ts");
+  const { readBounded } = await import("@gateway/contracts");
   const text = "a".repeat(8192);
   const encoders = { gzip: gzipSync, br: brotliCompressSync, zstd: zstdCompressSync };
   const server = Bun.serve({

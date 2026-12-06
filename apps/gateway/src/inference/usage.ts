@@ -1,6 +1,5 @@
 import { GatewayError } from "@gateway/contracts";
 import {
-  cacheWritePartitionMatches,
   calculateCompiledCostAtoms,
   getCompiledPricing,
   prepareFlatProviderUsage,
@@ -9,19 +8,25 @@ import {
   hasCompleteSnapshotUsage,
   hasPricedTokenUsage,
   hasRequiredSnapshotTokenUsage,
-  type HostedToolDimension,
-  type Operation,
   type Pricing,
   type PricingSnapshot,
-  type Usage,
 } from "@gateway/kernel";
+import {
+  cacheWritePartitionMatches,
+  type HostedToolDimension,
+  type Operation,
+  type Usage,
+} from "@gateway/ai/values";
 import { rateCardFromPriceVersion, type PriceVersionRecord } from "@gateway/ledger";
 import {
   estimateTokensFromPlaintext,
   estimateUncachedInput,
   retainInputEvidence,
+  streamUsageForSettlement,
+  withoutOutputUsage,
   type PlaintextStats,
-} from "@gateway/protocol";
+} from "@gateway/ai";
+import { observedPromptCacheTokens } from "./attempt/usage.ts";
 import { cardPricesDimension } from "../pricing.ts";
 
 function effectivePricesImages(price: PriceVersionRecord, snapshot?: PricingSnapshot): boolean {
@@ -369,16 +374,6 @@ export function buildModerationUsageFallback(
   );
 }
 
-export function canEstimateStreamSettlementError(code: string): boolean {
-  return (
-    code === "stream_interrupted" ||
-    code === "stream_truncated" ||
-    code === "client_aborted" ||
-    code === "upstream_timeout" ||
-    code === "upstream_stream_idle_timeout"
-  );
-}
-
 function estimateInputTokensFromBody(
   body: string | Uint8Array,
   fallbackChars: number | undefined,
@@ -444,40 +439,12 @@ function minPositiveCeiling(
   return limit;
 }
 
-export function observedPromptCacheTokens(usage: Usage | undefined): bigint | undefined {
-  const { cached_input_tokens, cache_write_tokens, cache_write_5m_tokens, cache_write_1h_tokens } =
-    usage ?? {};
-  if (!cacheWritePartitionMatches(cache_write_tokens, cache_write_5m_tokens, cache_write_1h_tokens))
-    return;
-  if (cache_write_tokens !== undefined)
-    return BigInt(cached_input_tokens ?? "0") + BigInt(cache_write_tokens);
-  if ((cache_write_5m_tokens === undefined) !== (cache_write_1h_tokens === undefined)) return;
-  return (
-    BigInt(cached_input_tokens ?? "0") +
-    BigInt(cache_write_5m_tokens ?? "0") +
-    BigInt(cache_write_1h_tokens ?? "0")
-  );
-}
-
 function estimatedUncachedInput(total: number, observed: Usage | undefined): number | undefined {
   if (!Number.isSafeInteger(total) || total < 0) return;
   const cache = observedPromptCacheTokens(observed);
   if (cache === undefined || cache > BigInt(total)) return;
   const uncached = estimateUncachedInput(observed, BigInt(total) - cache);
   return uncached <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(uncached) : undefined;
-}
-
-export function streamUsageForSettlement(
-  usage: Usage | undefined,
-  finalOutputUsage: boolean,
-): Usage | undefined {
-  if (!usage || finalOutputUsage || usage.output_tokens !== "0") return usage;
-  return withoutOutputUsage(usage);
-}
-
-export function withoutOutputUsage(usage: Usage): Usage {
-  const { output_tokens: _output, ...observed } = usage;
-  return retainInputEvidence(usage, observed);
 }
 
 export function buildEstimatedStreamUsage(input: {

@@ -1,4 +1,4 @@
-import type { ProviderModelProfile } from "@gateway/kernel";
+import type { ProviderModelProfile } from "@gateway/ai";
 import type { BuiltinProviderDefinition } from "./types.ts";
 
 const claude46: ProviderModelProfile = {

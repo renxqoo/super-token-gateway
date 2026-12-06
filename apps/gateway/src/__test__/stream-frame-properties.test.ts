@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { SSEParser } from "@gateway/protocol";
+import { SSEParser } from "@gateway/ai";
 import { invokeInference } from "./proxy-response-harness.ts";
 
 const encoder = new TextEncoder();

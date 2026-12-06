@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
-import { SSEParser } from "@gateway/protocol";
+import { SSEParser } from "@gateway/ai";
 import { createMockApp } from "../../apps/mock-providers/src/app.ts";
 import {
   makeConfig,

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Operation } from "@gateway/kernel";
+import type { Operation } from "@gateway/ai/values";
 import { invokeInference } from "./proxy-response-harness.ts";
 import { chatUsage, geminiFields, geminiUsage, usage } from "./conversation-moderation-fixture.ts";
 

@@ -70,7 +70,11 @@ test.each([
     frames: [middle(base), final("completed")],
     error: "invalid_upstream_usage",
   },
-  { name: "bare sentinel", frames: [middle(base), "[DONE]"], error: "stream_interrupted" },
+  {
+    name: "bare sentinel",
+    frames: [middle(base), "[DONE]"],
+    error: '"code":"invalid_upstream","message":"Unexpected terminal sentinel"',
+  },
   {
     name: "zero final output after visible text",
     frames: [final("completed", { input_tokens: 10, output_tokens: 0, total_tokens: 10 }, 10)],

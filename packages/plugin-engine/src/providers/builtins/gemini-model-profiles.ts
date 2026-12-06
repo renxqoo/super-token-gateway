@@ -1,4 +1,4 @@
-import type { ProviderModelProfile, ReasoningProfile } from "@gateway/kernel";
+import type { ProviderModelProfile, ReasoningProfile } from "@gateway/ai";
 
 const level = (values: string[]): ReasoningProfile => ({ kind: "level", values });
 const standardLevels = level(["low", "medium", "high"]);

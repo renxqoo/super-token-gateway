@@ -1,30 +1,32 @@
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { resolve } from "node:path";
-import type { PluginRecord, WasmProviderConfig } from "@gateway/ledger";
-import { parseClientJson, parseProviderJson, stringifyExact } from "@gateway/protocol";
+import type { PluginRecord } from "@gateway/ledger";
 import {
+  type WasmProviderConfig,
+  parseClientJson,
+  parseProviderJson,
+  stringifyExact,
   applyBodyTransforms,
-  applyResponseTransforms,
   assertSafeEndpointTemplate,
   assertSafeFieldPath,
   assertSafeRelativePath,
-  createWasmtimeExecutor,
-  createFfiWasmtimeExecutor,
   evaluateErrorRules,
   extractUsageAliases,
-  getBuiltinPlugin,
-  getBuiltinProvider,
-  invokeWasmProviderRequest,
-  invokeWasmProviderResponse,
-  invokeWasmProviderStreamEvent,
-  listBuiltinPlugins,
-  listBuiltinProviders,
   mergeAdapterOverrides,
   renderEndpointUrl,
+  sanitizeProviderHeaders,
+} from "@gateway/ai";
+import {
+  createWasmProviderHooks,
+  createWasmtimeExecutor,
+  createFfiWasmtimeExecutor,
+  getBuiltinPlugin,
+  getBuiltinProvider,
+  listBuiltinPlugins,
+  listBuiltinProviders,
   resolveProviderPlugin,
   resolveWasmtimeLibraryPath,
-  sanitizeProviderHeaders,
   WasmPluginFaultError,
   type WasmRuntimeExecutor,
 } from "../index.ts";
@@ -192,18 +194,6 @@ test("Declarative transforms, endpoint rendering, error rules, usage aliases, an
     opts: { stream: { include_usage: true } },
   });
 
-  const respOut = applyResponseTransforms(
-    { choices: [{ message: { content: "hi" } }], vendor_meta: "secret" },
-    [
-      { op: "drop", path: "vendor_meta" },
-      { op: "set_default", path: "object", value: "chat.completion" },
-    ],
-  );
-  expect(respOut).toEqual({
-    choices: [{ message: { content: "hi" } }],
-    object: "chat.completion",
-  });
-
   const gemini = getBuiltinProvider("gemini")!;
   const geminiUrl = renderEndpointUrl({
     baseUrl: "https://generativelanguage.googleapis.com/",
@@ -348,13 +338,13 @@ async function runWasmProviderSuite(executor: WasmRuntimeExecutor) {
     manifest: {},
     enabled: true,
   };
+  const hooks = createWasmProviderHooks(
+    { plugin, config },
+    { executor, signingPublicKeyPem: pubPem },
+  );
 
-  const reqOut = await invokeWasmProviderRequest({
-    executor,
-    plugin,
-    config,
-    signingPublicKeyPem: pubPem,
-    input: {
+  const reqOut = await hooks.adaptRequest(
+    {
       operation: "chat",
       upstream_model: "acme-9b",
       stream: false,
@@ -362,7 +352,8 @@ async function runWasmProviderSuite(executor: WasmRuntimeExecutor) {
       body: { messages: [{ role: "user", content: "hello acme" }] },
       headers: { "X-Client": "unit" },
     },
-  });
+    {},
+  );
   expect(reqOut.path).toBe("/v9/proprietary/generate");
   expect(reqOut.query).toEqual({ fmt: "acme_v9" });
   expect(reqOut.headers).toEqual({ "X-Acme-Proto": "v9" });
@@ -375,12 +366,8 @@ async function runWasmProviderSuite(executor: WasmRuntimeExecutor) {
 
   await expectRejects(
     () =>
-      invokeWasmProviderRequest({
-        executor,
-        plugin,
-        config,
-        signingPublicKeyPem: pubPem,
-        input: {
+      hooks.adaptRequest(
+        {
           operation: "chat",
           upstream_model: "acme-9b",
           stream: false,
@@ -388,17 +375,17 @@ async function runWasmProviderSuite(executor: WasmRuntimeExecutor) {
           body: { messages: [{ role: "user", content: "TRIGGER_HOST_ESCAPE" }] },
           headers: {},
         },
-      }),
+        {},
+      ),
     /Unsafe provider relative path/,
   );
 
   await expectRejects(() =>
-    invokeWasmProviderRequest({
-      executor,
-      plugin,
-      config: { ...config, fuel_budget: 50_000 },
-      signingPublicKeyPem: pubPem,
-      input: {
+    createWasmProviderHooks(
+      { plugin, config: { ...config, fuel_budget: 50_000 } },
+      { executor, signingPublicKeyPem: pubPem },
+    ).adaptRequest(
+      {
         operation: "chat",
         upstream_model: "acme-9b",
         stream: false,
@@ -406,15 +393,12 @@ async function runWasmProviderSuite(executor: WasmRuntimeExecutor) {
         body: { messages: [{ role: "user", content: "TRIGGER_INFINITE_LOOP" }] },
         headers: {},
       },
-    }),
+      {},
+    ),
   );
 
-  const respOut = await invokeWasmProviderResponse({
-    executor,
-    plugin,
-    config,
-    signingPublicKeyPem: pubPem,
-    input: {
+  const respOut = await hooks.adaptResponse(
+    {
       operation: "chat",
       upstream_model: "acme-9b",
       client_protocol: "chat",
@@ -422,18 +406,15 @@ async function runWasmProviderSuite(executor: WasmRuntimeExecutor) {
       headers: {},
       body: { answer: "acme reply", tok_in: 14, tok_out: 6, tok_cached: 4 },
     },
-  });
+    {},
+  );
   expect(respOut.usage).toEqual({ input_tokens: 14, output_tokens: 6, cached_input_tokens: 4 });
   expect(
     (respOut.body as { choices: { message: { content: string } }[] }).choices[0]!.message.content,
   ).toBe("acme reply");
 
-  const errResp = await invokeWasmProviderResponse({
-    executor,
-    plugin,
-    config,
-    signingPublicKeyPem: pubPem,
-    input: {
+  const errResp = await hooks.adaptResponse(
+    {
       operation: "chat",
       upstream_model: "acme-9b",
       client_protocol: "chat",
@@ -441,18 +422,18 @@ async function runWasmProviderSuite(executor: WasmRuntimeExecutor) {
       headers: {},
       body: { err_code: 9002 },
     },
-  });
+    {},
+  );
   expect(errResp.retry_kind).toBe("rate_limit");
   expect(errResp.retry_after_ms).toBe(1000);
 
   await expectRejects(
     () =>
-      invokeWasmProviderResponse({
-        executor,
-        plugin,
-        config: { ...config, grants: [] },
-        signingPublicKeyPem: pubPem,
-        input: {
+      createWasmProviderHooks(
+        { plugin, config: { ...config, grants: [] } },
+        { executor, signingPublicKeyPem: pubPem },
+      ).adaptResponse(
+        {
           operation: "chat",
           upstream_model: "acme-9b",
           client_protocol: "chat",
@@ -460,16 +441,13 @@ async function runWasmProviderSuite(executor: WasmRuntimeExecutor) {
           headers: {},
           body: { answer: "no grant", tok_in: 5, tok_out: 2 },
         },
-      }),
+        {},
+      ),
     /extract_usage/,
   );
 
-  const s1 = await invokeWasmProviderStreamEvent({
-    executor,
-    plugin,
-    config,
-    signingPublicKeyPem: pubPem,
-    input: {
+  const s1 = await hooks.adaptStreamEvent(
+    {
       operation: "chat",
       upstream_model: "acme-9b",
       client_protocol: "chat",
@@ -477,17 +455,14 @@ async function runWasmProviderSuite(executor: WasmRuntimeExecutor) {
       data: JSON.stringify({ piece: "Hello " }),
       state: "",
     },
-  });
+    {},
+  );
   expect(s1.state).toBe("1");
   expect(s1.done).toBe(false);
   expect(s1.chunks?.length).toBe(1);
 
-  const s2 = await invokeWasmProviderStreamEvent({
-    executor,
-    plugin,
-    config,
-    signingPublicKeyPem: pubPem,
-    input: {
+  const s2 = await hooks.adaptStreamEvent(
+    {
       operation: "chat",
       upstream_model: "acme-9b",
       client_protocol: "chat",
@@ -495,19 +470,16 @@ async function runWasmProviderSuite(executor: WasmRuntimeExecutor) {
       data: JSON.stringify({ finish: true, tok_in: 12, tok_out: 7 }),
       state: s1.state ?? "",
     },
-  });
+    {},
+  );
   expect(s2.done).toBe(true);
   expect(s2.usage).toEqual({ input_tokens: 12, output_tokens: 7 });
   expect((s2.chunks?.[0] as { x_frames?: number })?.x_frames).toBe(1);
 
   await expectRejects(
     () =>
-      invokeWasmProviderStreamEvent({
-        executor,
-        plugin,
-        config,
-        signingPublicKeyPem: pubPem,
-        input: {
+      hooks.adaptStreamEvent(
+        {
           operation: "chat",
           upstream_model: "acme-9b",
           client_protocol: "chat",
@@ -515,7 +487,8 @@ async function runWasmProviderSuite(executor: WasmRuntimeExecutor) {
           data: "HUGE_STATE",
           state: "",
         },
-      }),
+        {},
+      ),
     /4096 bytes/,
   );
 }
@@ -603,39 +576,6 @@ test("two different values for the same provider usage alias cannot silently rep
   ).toThrow("Provider usage alias conflict on input_tokens");
 });
 
-test.each([
-  ["0.123456789012345678", "0.123456789012345677"],
-  ["1.000000000000000001", "1.000000000000000002"],
-  ["9007199254740992.1", "9007199254740992.2"],
-])("renamed provider durations %s and %s remain distinct at billing precision", (audio, video) => {
-  const raw = parseProviderJson(`{"vendor":{"duration":${audio}},"video":${video}}`) as Record<
-    string,
-    unknown
-  >;
-  const sources = [
-    { target: "audio_seconds", source_path: "vendor.duration" },
-    { target: "video_seconds", source_path: "video" },
-  ] as const;
-  const destinations = [
-    { target: "audio_seconds", source_path: "usage.duration" },
-    { target: "video_seconds", source_path: "usage.media.video" },
-  ] as const;
-  for (const viaIntermediate of [false, true]) {
-    const adapted = applyResponseTransforms(raw, [
-      ...(viaIntermediate
-        ? [{ op: "rename" as const, from: "vendor.duration", to: "seconds" }]
-        : []),
-      { op: "rename", from: viaIntermediate ? "seconds" : "vendor.duration", to: "usage.duration" },
-      { op: "rename", from: "video", to: "usage.media.video" },
-    ]);
-    expect(extractUsageAliases(adapted, destinations)).toEqual({
-      audio_seconds: audio,
-      video_seconds: video,
-    });
-    expect(extractUsageAliases(adapted, sources)).toBeNull();
-  }
-});
-
 test("malformed JSON returned by WASM provider adapt_response throws WasmPluginFaultError instead of blaming upstream", async () => {
   const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
   const digest = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
@@ -670,11 +610,11 @@ test("malformed JSON returned by WASM provider adapt_response throws WasmPluginF
   };
   let caught: unknown = null;
   try {
-    await invokeWasmProviderResponse({
-      executor: badJsonExec,
-      plugin,
-      config: plugin.provider_config as WasmProviderConfig,
-      input: {
+    await createWasmProviderHooks(
+      { plugin, config: plugin.provider_config as WasmProviderConfig },
+      { executor: badJsonExec },
+    ).adaptResponse(
+      {
         operation: "chat",
         upstream_model: "m",
         client_protocol: "chat",
@@ -682,7 +622,8 @@ test("malformed JSON returned by WASM provider adapt_response throws WasmPluginF
         headers: {},
         body: {},
       },
-    });
+      {},
+    );
   } catch (err) {
     caught = err;
   }

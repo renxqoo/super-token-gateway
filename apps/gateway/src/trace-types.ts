@@ -1,3 +1,5 @@
+import type { ChannelFailureKind, ChannelFailureStage } from "./inference/attempt/observation.ts";
+
 export type TransportTiming = {
   dns_start?: number;
   dns_end?: number;
@@ -29,30 +31,6 @@ export type TraceAttempt = {
   firstText?: number;
   transport: TransportTiming;
 };
-
-export type ChannelFailureStage =
-  | "pre_dispatch"
-  | "request_prepare"
-  | "transport"
-  | "http_response"
-  | "response_body"
-  | "stream_prelude"
-  | "stream";
-
-export type ChannelFailureKind =
-  | "dns"
-  | "tls"
-  | "connect"
-  | "interrupted"
-  | "timeout"
-  | "capacity"
-  | "supplier_funding"
-  | "rate_limit"
-  | "auth_error"
-  | "client_error"
-  | "retryable"
-  | "protocol"
-  | "other";
 
 export type TraceRecord = {
   traceId: string;

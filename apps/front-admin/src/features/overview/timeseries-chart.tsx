@@ -2,6 +2,7 @@ import { useId, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { parityApi } from '@/api'
 import {
+  dailyUsageBuckets,
   hourlyUsageBuckets,
   usageBucketLayout,
   sumUsageTokenCounts,
@@ -150,67 +151,28 @@ function buildContinuousAdminSeries(
   granularity: 'day' | 'hour',
   fallbackCurrency: string
 ): { points: AdminTimeseriesPoint[]; singleLocalDay: boolean } {
-  if (items.length === 0) return { points: [], singleLocalDay: false }
-
-  if (granularity === 'hour') {
-    const { buckets, singleLocalDay } = hourlyUsageBuckets(items)
-    if (buckets.length === 0) return { points: items, singleLocalDay }
-    const points = buckets.map(({ bucket, entries }) => {
-      const first = entries[0]
-      if (!first) return emptyAdminPoint(bucket, fallbackCurrency)
-      const point = { ...first, bucket }
-      for (const item of entries.slice(1)) {
-        point.request_count += item.request_count
-        Object.assign(point, sumUsageTokenCounts(point, item))
-        if (point.currency === item.currency) {
-          point.customer_atoms = (
-            BigInt(point.customer_atoms) + BigInt(item.customer_atoms)
-          ).toString()
-          point.customer_decimal = atomsToDecimal(point.customer_atoms)
-        }
-      }
-      return point
-    })
-    return { points, singleLocalDay }
-  }
-
-  const byDay = new Map<string, AdminTimeseriesPoint>()
-  let minDayMs = Infinity
-  let maxDayMs = -Infinity
-  for (const item of items) {
-    const dayStr = item.bucket.slice(0, 10)
-    const dt = new Date(`${dayStr}T00:00:00Z`)
-    if (Number.isNaN(dt.getTime())) continue
-    const ms = dt.getTime()
-    if (ms < minDayMs) minDayMs = ms
-    if (ms > maxDayMs) maxDayMs = ms
-    const existing = byDay.get(dayStr)
-    if (!existing) {
-      byDay.set(dayStr, { ...item, bucket: dayStr })
-    } else {
-      existing.request_count += item.request_count
-      Object.assign(existing, sumUsageTokenCounts(existing, item))
-      if (existing.currency === item.currency) {
-        existing.customer_atoms = (
-          BigInt(existing.customer_atoms) + BigInt(item.customer_atoms)
+  const { buckets, singleLocalDay } =
+    granularity === 'hour'
+      ? hourlyUsageBuckets(items)
+      : { buckets: dailyUsageBuckets(items), singleLocalDay: false }
+  if (buckets.length === 0) return { points: items, singleLocalDay }
+  const points = buckets.map(({ bucket, entries }) => {
+    const first = entries[0]
+    if (!first) return emptyAdminPoint(bucket, fallbackCurrency)
+    const point = { ...first, bucket }
+    for (const item of entries.slice(1)) {
+      point.request_count += item.request_count
+      Object.assign(point, sumUsageTokenCounts(point, item))
+      if (point.currency === item.currency) {
+        point.customer_atoms = (
+          BigInt(point.customer_atoms) + BigInt(item.customer_atoms)
         ).toString()
-        existing.customer_decimal = atomsToDecimal(existing.customer_atoms)
+        point.customer_decimal = atomsToDecimal(point.customer_atoms)
       }
     }
-  }
-  if (!Number.isFinite(minDayMs))
-    return { points: items, singleLocalDay: false }
-  const startMs = Math.min(minDayMs, maxDayMs - 6 * 86_400_000)
-  const totalDays = Math.min(90, Math.round((maxDayMs - startMs) / 86_400_000))
-  const clampedStartMs = maxDayMs - totalDays * 86_400_000
-  const points: AdminTimeseriesPoint[] = []
-  for (let i = 0; i <= totalDays; i++) {
-    const key = new Date(clampedStartMs + i * 86_400_000)
-      .toISOString()
-      .slice(0, 10)
-    points.push(byDay.get(key) ?? emptyAdminPoint(key, fallbackCurrency))
-  }
-  return { points, singleLocalDay: false }
+    return point
+  })
+  return { points, singleLocalDay }
 }
 
 function shortBucket(

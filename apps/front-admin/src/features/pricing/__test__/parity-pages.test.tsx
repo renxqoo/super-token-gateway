@@ -231,28 +231,56 @@ describe('front-admin parity pages', () => {
     adminServer.on('GET /models', () => ({
       body: { items: [{ name: 'gpt-4o', displayName: 'GPT-4o' }] },
     }))
-    adminServer.on('POST /playground/completions', () => ({
-      body: {
-        id: 'chatcmpl_1',
-        choices: [
-          { message: { role: 'assistant', content: 'Hello from gateway!' } },
-        ],
-      },
-    }))
-    const { screen } = await renderApp('/playground')
-    await userEvent.fill(
-      screen.getByLabelText('模型名称（支持 :floor / :nitro / :thinking）'),
-      'gpt-4o'
-    )
-    await userEvent.fill(screen.getByLabelText('推理 API Key'), 'sk_test_123')
-    await userEvent.click(screen.getByLabelText('启用流式输出（SSE）'))
-    await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
-    await expect
-      .element(screen.getByText('Hello from gateway!', { exact: true }))
-      .toBeVisible()
-    expect(
-      adminServer.requestsTo('POST /playground/completions')[0]?.body
-    ).toMatchObject({ protocol: 'chat', model: 'gpt-4o', stream: false })
+    const calls: { body: unknown; authorization: string | null }[] = []
+    const invokePath = '/admin/v1/playground/completions'
+    const nativeFetch = globalThis.fetch
+    const stub = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input, init) => {
+        if (input !== invokePath) return nativeFetch(input, init)
+        const request = new Request(new URL(invokePath, location.origin), init)
+        calls.push({
+          body: await request.json(),
+          authorization: request.headers.get('authorization'),
+        })
+        return Response.json(
+          {
+            id: 'chatcmpl_1',
+            choices: [
+              {
+                message: { role: 'assistant', content: 'Hello from gateway!' },
+              },
+            ],
+          },
+          { headers: { 'x-request-id': 'fixture-request' } }
+        )
+      })
+    try {
+      const { screen } = await renderApp('/playground')
+      await userEvent.fill(
+        screen.getByLabelText('模型名称（支持 :floor / :nitro / :thinking）'),
+        'gpt-4o'
+      )
+      await userEvent.fill(screen.getByLabelText('推理 API Key'), 'sk_test_123')
+      await userEvent.click(screen.getByLabelText('启用流式输出（SSE）'))
+      await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
+      await expect
+        .element(screen.getByText('Hello from gateway!', { exact: true }))
+        .toBeVisible()
+      expect(calls).toEqual([
+        {
+          authorization: `Bearer ${testSession.accessToken}`,
+          body: expect.objectContaining({
+            protocol: 'chat',
+            model: 'gpt-4o',
+            api_key: 'sk_test_123',
+            stream: false,
+          }),
+        },
+      ])
+    } finally {
+      stub.mockRestore()
+    }
   })
 
   it('symptom: ModifierDialog wiped effective_from, effective_to, and time_windows on edit', async () => {

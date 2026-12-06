@@ -1,7 +1,8 @@
 import { createHmac, createPrivateKey, sign } from "node:crypto";
-import { GatewayError, providerObject, text } from "@gateway/contracts";
+import { GatewayError, readBounded } from "@gateway/contracts";
+import { providerObject, text } from "@gateway/ai/values";
 import { sha256 } from "./crypto.ts";
-import { isValidHttpHeaderValue, readBounded, safeFetch } from "./network.ts";
+import { isValidHttpHeaderValue, safeFetch } from "./network.ts";
 
 interface AwsCredentials {
   accessKeyId: string;

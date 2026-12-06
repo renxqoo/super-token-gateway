@@ -1,5 +1,34 @@
 const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
 const MAX_DENSE_HOURS = 168;
+const MAX_EMPTY_DAYS = 90;
+
+export function dailyUsageBuckets<T extends { bucket: string }>(items: readonly T[]) {
+  const grouped = new Map<number, T[]>();
+  let earliest = Infinity;
+  let latest = -Infinity;
+  for (const item of items) {
+    const timestamp = Date.parse(`${item.bucket.slice(0, 10)}T00:00:00Z`);
+    if (!Number.isFinite(timestamp)) continue;
+    earliest = Math.min(earliest, timestamp);
+    latest = Math.max(latest, timestamp);
+    const entries = grouped.get(timestamp);
+    if (entries) entries.push(item);
+    else grouped.set(timestamp, [item]);
+  }
+  if (grouped.size === 0) return [];
+
+  const start = Math.min(earliest, latest - 6 * DAY_MS);
+  const days = (latest - start) / DAY_MS;
+  const steps = Math.min(days, MAX_EMPTY_DAYS);
+  for (let index = 0; index < steps; index++) {
+    const day = start + Math.floor((index * days) / steps) * DAY_MS;
+    if (!grouped.has(day)) grouped.set(day, []);
+  }
+  return [...grouped]
+    .sort(([left], [right]) => left - right)
+    .map(([day, entries]) => ({ bucket: new Date(day).toISOString().slice(0, 10), entries }));
+}
 
 export function hourlyUsageBuckets<T extends { bucket: string }>(items: readonly T[]) {
   const grouped = new Map<number, T[]>();

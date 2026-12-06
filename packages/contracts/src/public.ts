@@ -1,5 +1,7 @@
 import { z } from "zod";
-import { dimensions, validateUsage, type AdaptiveRoutingSetting } from "@gateway/kernel";
+import { validateUsage, type AdaptiveRoutingSetting } from "@gateway/kernel";
+import type { RequestPolicy } from "@gateway/ai";
+import { dimensions } from "@gateway/ai/values";
 import { atomsSchema, currencySchema, quantityStringSchema } from "./billing.ts";
 
 export const PLAYGROUND_PROXY_HEADER = "x-gateway-playground-proxy";
@@ -88,8 +90,7 @@ export const requestPolicySchema = parameterPolicySchema.extend({
       upstreamParameterPolicySchema,
     )
     .optional(),
-});
-export type RequestPolicy = z.infer<typeof requestPolicySchema>;
+}) satisfies z.ZodType<RequestPolicy>;
 export const usageSchema = z
   .partialRecord(z.enum([...dimensions, "reasoning_tokens"]), quantityStringSchema)
   .superRefine((usage, context) => {

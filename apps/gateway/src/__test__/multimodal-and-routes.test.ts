@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Operation } from "@gateway/kernel";
+import type { Operation } from "@gateway/ai/values";
 import { getBuiltinProvider } from "@gateway/plugin-engine";
 import { createKey } from "@gateway/runtime";
 import { handleInferenceRequest } from "../proxy.ts";

@@ -69,7 +69,11 @@ async function frontendEndpoints() {
       for (const [name, call] of Object.entries(api)) {
         const args =
           name === "invokePlayground"
-            ? [placeholder, { protocol: "chat", model: "fixture", body: { stream: false } }]
+            ? [
+                placeholder,
+                { protocol: "chat", model: "fixture", stream: false, body: {} },
+                new AbortController().signal,
+              ]
             : [placeholder, placeholder, placeholder];
         await call(...args).catch(() => undefined);
       }

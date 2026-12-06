@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { dimensions } from '@gateway/kernel'
+import { dimensions } from '@gateway/ai/values'
 import { atomsToDecimal, decimalToAtoms, isValidAmount } from './money'
 
 export type RateRow = { dimension: string; price: string; per: string }

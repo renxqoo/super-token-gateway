@@ -1,11 +1,11 @@
 import { z } from "zod";
 import { upstreamParameterPolicySchema } from "@gateway/contracts";
-import { operations, protocols } from "@gateway/kernel";
+import { operations, protocols } from "@gateway/ai/values";
 import {
   assertSafeEndpointTemplate,
   assertSafeFieldPath,
   validRequestParameterAlias,
-} from "@gateway/plugin-engine";
+} from "@gateway/ai";
 
 export const providerNameSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{1,63}$/);
 

@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
-import { parseClientJson, parseProviderJson, stringifyExact } from "@gateway/protocol";
 import {
+  parseClientJson,
+  parseProviderJson,
+  stringifyExact,
   applyBodyTransforms,
   evaluateErrorRules,
   extractUpstreamTaskId,
   interpretAsyncTaskPoll,
-} from "../index.ts";
+} from "@gateway/ai";
 
 type Exact = { negative: boolean; coefficient: bigint; exponent: number };
 

@@ -1,12 +1,8 @@
-import type { Protocol } from "@gateway/kernel";
-import { hasSseText, SSEParser, type SSEEvent } from "@gateway/protocol";
-import type { UpstreamTimingObserver } from "@gateway/runtime";
-import type {
-  ChannelFailureKind,
-  ChannelFailureStage,
-  TraceAttempt,
-  TransportTiming,
-} from "./trace-types.ts";
+import type { Protocol } from "@gateway/ai/values";
+import { hasSseText, SSEParser, type SSEEvent } from "@gateway/ai";
+import type { UpstreamTimingObserver } from "@gateway/contracts";
+import type { ChannelFailureKind, ChannelFailureStage } from "./inference/attempt/observation.ts";
+import type { TraceAttempt, TransportTiming } from "./trace-types.ts";
 
 type TracedAttempt = { id: string; number: number; channel: string };
 

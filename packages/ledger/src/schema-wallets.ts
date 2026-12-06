@@ -27,8 +27,8 @@ export const wallets = pgTable(
     policy: text("policy").$type<WalletPolicy>().notNull().default("GIFT_FIRST"),
     availableAtoms: numeric("available_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
     reservedAtoms: numeric("reserved_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
-    spentAtoms: numeric("spent_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
-    expiredAtoms: numeric("expired_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
+    spentAtoms: numeric("spent_atoms").notNull().default("0"),
+    expiredAtoms: numeric("expired_atoms").notNull().default("0"),
     debtAtoms: numeric("debt_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
     creditLimitAtoms: numeric("credit_limit_atoms", { precision: 38, scale: 0 })
       .notNull()
@@ -46,7 +46,14 @@ export const wallets = pgTable(
       .notNull()
       .defaultNow(),
   },
-  (t) => [unique("wallets_billing_account_id_currency_key").on(t.billingAccountId, t.currency)],
+  (t) => [
+    unique("wallets_billing_account_id_currency_key").on(t.billingAccountId, t.currency),
+    check(
+      "wallets_lifetime_atoms_integer_check",
+      sql`${t.spentAtoms} < 'Infinity'::numeric AND ${t.expiredAtoms} < 'Infinity'::numeric
+          AND scale(${t.spentAtoms}) = 0 AND scale(${t.expiredAtoms}) = 0`,
+    ),
+  ],
 );
 
 export const enterpriseAllocations = pgTable(

@@ -61,6 +61,19 @@ export async function lockTransactionalHoldState({
   parsed: { item: AcquireHoldInput; customerAtoms: bigint | null; supplierAtoms: bigint | null }[];
   idempotencyKeys: string[];
 }) {
+  if (idempotencyKeys.length > 0) {
+    const intentScopes = items.flatMap(({ billing_account_id, operation, idempotency_key }) =>
+      idempotency_key === null ? [] : [`${billing_account_id}:${operation}:${idempotency_key}`],
+    );
+    await tx`
+      SELECT pg_advisory_xact_lock(lock_id)
+      FROM (
+        SELECT DISTINCT hashtextextended(scope, 88421017) AS lock_id
+        FROM unnest(${intentScopes}::text[]) AS intents(scope)
+        ORDER BY lock_id
+      ) ordered_intents
+    `;
+  }
   const keySpendsById = new Map<string, KeySpendRow>();
   const enterpriseKeys = new Map<string, string>();
   if (keyIds.length > 0) {
@@ -83,10 +96,17 @@ export async function lockTransactionalHoldState({
 
   const lockedWallets = await tx`
         SELECT ${walletColumns(tx)}
-        FROM public.wallets
-        WHERE billing_account_id = ANY(${billingAccountIds}::uuid[])
-        ORDER BY id
-        FOR NO KEY UPDATE
+        FROM public.wallets w
+        WHERE EXISTS (
+          SELECT 1
+          FROM unnest(
+            ${items.map((item) => item.billing_account_id)}::uuid[],
+            ${items.map((item) => item.currency)}::text[]
+          ) AS requested(account_id, currency)
+          WHERE w.billing_account_id = requested.account_id AND w.currency = requested.currency
+        )
+        ORDER BY w.id
+        FOR NO KEY UPDATE OF w
       `;
   const walletsByKey = new Map<string, WalletRow>();
   const walletsById = new Map<string, WalletRow>();

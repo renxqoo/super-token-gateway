@@ -6,6 +6,10 @@ import axios, {
   type AxiosResponse,
   type InternalAxiosRequestConfig,
 } from 'axios'
+import {
+  isRejectedConsoleSession,
+  postPlaygroundRequest,
+} from '@gateway/contracts/public-inference'
 import { type AdminSession } from '@/stores/auth-store'
 
 export type SessionResponse = {
@@ -46,11 +50,6 @@ export function toSession(response: SessionResponse): AdminSession {
     refreshToken: response.refresh_token,
     user: response.user,
   }
-}
-
-function isRejectedSession(status: number | undefined, body: unknown) {
-  const data = body as { error?: { code?: string } } | undefined
-  return status === 401 && data?.error?.code === 'unauthorized'
 }
 
 const loginOf = (session: AdminSession | null) =>
@@ -126,8 +125,11 @@ export function createHttp({ baseURL, session, adapter }: HttpOptions) {
     async (error: unknown) => {
       if (
         !(error instanceof AxiosError) ||
-        error.response?.headers['x-playground-latency-ms'] !== undefined ||
-        !isRejectedSession(error.response?.status, error.response?.data)
+        !isRejectedConsoleSession(
+          error.response?.status,
+          error.response?.data,
+          error.response?.headers['x-playground-latency-ms'] !== undefined
+        )
       )
         throw error
       const config = error.config as RetriableConfig | undefined
@@ -148,49 +150,24 @@ export function createHttp({ baseURL, session, adapter }: HttpOptions) {
   }
 
   return {
-    async postStream(url: string, body: unknown, signal: AbortSignal) {
+    postPlayground(url: string, body: unknown, signal: AbortSignal) {
       const current = session.get()
       const loginId = loginOf(current)
-      const send = async (token?: string) => {
-        assertCurrentLogin(loginId)
-        const response = await fetch(`${baseURL}${url}`, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            ...(token ? { authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify(body),
-          signal,
-        })
-        if (loginId && loginOf(session.get()) !== loginId) {
-          void response.body?.cancel().catch(() => undefined)
-          assertCurrentLogin(loginId)
-        }
-        return response
-      }
-      const response = await send(current?.accessToken)
-      if (
-        !loginId ||
-        !current ||
-        response.status !== 401 ||
-        response.headers.has('x-playground-latency-ms') ||
-        !isRejectedSession(
-          response.status,
-          await response
-            .clone()
-            .json()
-            .catch(() => undefined)
-        )
+      return postPlaygroundRequest(
+        `${baseURL}${url}`,
+        body,
+        signal,
+        current && loginId
+          ? {
+              accessToken: current.accessToken,
+              assertActive: () => assertCurrentLogin(loginId),
+              refresh: (token) => renewToken(loginId, token),
+              reject: (token) => {
+                if (session.get()?.accessToken === token) session.clear()
+              },
+            }
+          : undefined
       )
-        return response
-      const token = await renewToken(loginId, current.accessToken)
-      if (loginOf(session.get()) !== loginId) {
-        void response.body?.cancel().catch(() => undefined)
-        assertCurrentLogin(loginId)
-      }
-      if (!token) return response
-      void response.body?.cancel().catch(() => undefined)
-      return send(token)
     },
     async get<T>(
       url: string,

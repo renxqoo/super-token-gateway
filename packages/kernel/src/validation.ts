@@ -1,26 +1,17 @@
 import { DomainError } from "./errors.ts";
-import { dimensions } from "./values.ts";
-import type { Pricing, Usage } from "./values.ts";
+import { cacheWritePartitionMatches, count, dimensions, type Usage } from "@gateway/ai/values";
+import type { Pricing } from "./values.ts";
 
 const pricedDimensions = new Set<string>(dimensions);
 
-function isNonNegativeIntString(value: string): boolean {
-  const len = value.length;
-  if (len === 0 || len > 38) return false;
-  const c0 = value.charCodeAt(0);
-  if (c0 === 48) return len === 1;
-  if (c0 < 49 || c0 > 57) return false;
-  for (let i = 1; i < len; i++) {
-    const c = value.charCodeAt(i);
-    if (c < 48 || c > 57) return false;
-  }
-  return true;
+function isExactCount(value: string): boolean {
+  return count(value) !== undefined;
 }
 
 function isDecimalDurationString(value: string): boolean {
   const dot = value.indexOf(".");
-  if (dot < 0) return isNonNegativeIntString(value);
-  if (!isNonNegativeIntString(value.slice(0, dot))) return false;
+  if (dot < 0) return isExactCount(value);
+  if (!isExactCount(value.slice(0, dot))) return false;
   const fLen = value.length - dot - 1;
   if (fLen === 0 || fLen > 18) return false;
   for (let i = dot + 1; i < value.length; i++) {
@@ -28,23 +19,6 @@ function isDecimalDurationString(value: string): boolean {
     if (c < 48 || c > 57) return false;
   }
   return true;
-}
-
-export function count(value: unknown): string | undefined {
-  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return String(value);
-  if (typeof value === "string" && isNonNegativeIntString(value)) return value;
-  return undefined;
-}
-
-export function cacheWritePartitionMatches(
-  total: string | undefined,
-  write5m: string | undefined,
-  write1h: string | undefined,
-): boolean {
-  if (total === undefined) return true;
-  if (write5m === undefined) return write1h === undefined || BigInt(write1h) <= BigInt(total);
-  if (write1h === undefined) return BigInt(write5m) <= BigInt(total);
-  return BigInt(write5m) + BigInt(write1h) === BigInt(total);
 }
 
 export function completeCacheWriteUsage(
@@ -89,7 +63,7 @@ export function validateUsage(usage: Usage): void {
     const decimal = key === "audio_seconds" || key === "video_seconds";
     if (
       typeof value !== "string" ||
-      !(decimal ? isDecimalDurationString(value) : isNonNegativeIntString(value))
+      !(decimal ? isDecimalDurationString(value) : isExactCount(value))
     )
       throw new TypeError("Usage counters must be exact nonnegative integers or decimal durations");
   }
@@ -116,9 +90,9 @@ export function validatePricing(pricing: Pricing): void {
       !rate ||
       typeof rate.numerator !== "string" ||
       typeof rate.denominator !== "string" ||
-      !isNonNegativeIntString(rate.numerator) ||
+      !isExactCount(rate.numerator) ||
       rate.denominator === "0" ||
-      !isNonNegativeIntString(rate.denominator)
+      !isExactCount(rate.denominator)
     )
       throw new TypeError("Invalid exact rational rate");
   }

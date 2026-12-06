@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { extractUsage, parseProviderJson } from "@gateway/protocol";
+import { extractUsage, parseProviderJson } from "@gateway/ai";
 import {
   adminAccess,
   createTeamBillingAccount,

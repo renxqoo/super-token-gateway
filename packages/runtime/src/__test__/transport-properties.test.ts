@@ -1,4 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
+import { once } from "node:events";
+import { createServer, type Socket } from "node:net";
 import { createDialScheduler } from "../dial-scheduler.ts";
 import { createTransport } from "../network.ts";
 
@@ -112,6 +114,77 @@ for (const { configured, capacity } of caps) {
     }
   });
 }
+
+test.each([17, 20])(
+  "property: default dial slots isolate two physical targets with %i concurrent TLS handshakes",
+  async (requests) => {
+    const saturated = new Set<Socket>();
+    const independent = new Set<Socket>();
+    const reachedLimit = Promise.withResolvers<void>();
+    const reachedReplacement = Promise.withResolvers<void>();
+    const reachedIndependent = Promise.withResolvers<void>();
+    let arrivals = 0;
+    const primary = createServer((socket) => {
+      saturated.add(socket);
+      if (++arrivals === 16) reachedLimit.resolve();
+      if (arrivals === 17) reachedReplacement.resolve();
+    });
+    const secondary = createServer((socket) => {
+      independent.add(socket);
+      reachedIndependent.resolve();
+    });
+    const transport = createTransport();
+    const aborters = Array.from({ length: requests }, () => new AbortController());
+    const otherAborter = new AbortController();
+    const attempts: Promise<unknown>[] = [];
+    const deadline = AbortSignal.timeout(2000);
+    try {
+      await Promise.all([
+        once(primary.listen(0, "127.0.0.1"), "listening"),
+        once(secondary.listen(0, "127.0.0.1"), "listening"),
+      ]);
+      function fetchThrough(server: typeof primary, aborter: AbortController) {
+        const address = server.address();
+        if (!address || typeof address === "string") throw new Error("TLS fixture did not bind");
+        return transport
+          .fetchFast(
+            new URL(`https://127.0.0.1:${address.port}/`),
+            { signal: aborter.signal },
+            true,
+          )
+          .catch((error: unknown) => error);
+      }
+      async function observe(event: Promise<void>, phase: string) {
+        await Promise.race([
+          event,
+          once(deadline, "abort").then(() => {
+            throw new Error(`Timed out at ${phase}; accepted ${arrivals} primary connections`);
+          }),
+        ]);
+      }
+      attempts.push(...aborters.map((aborter) => fetchThrough(primary, aborter)));
+      await observe(reachedLimit.promise, "initial saturation");
+      attempts.push(fetchThrough(secondary, otherAborter));
+      await observe(reachedIndependent.promise, "independent target");
+      expect(saturated.size).toBe(16);
+      expect(independent.size).toBe(1);
+      aborters[0]!.abort();
+      expect(await attempts[0]).toMatchObject({ code: "upstream_not_dispatched" });
+      await observe(reachedReplacement.promise, "replacement connection");
+      expect(arrivals).toBe(17);
+    } finally {
+      for (const aborter of [...aborters, otherAborter]) aborter.abort();
+      await Promise.all(attempts);
+      transport.close();
+      for (const socket of [...saturated, ...independent]) socket.destroy();
+      await Promise.all(
+        [primary, secondary].map(
+          (server) => new Promise<void>((done) => server.close(() => done())),
+        ),
+      );
+    }
+  },
+);
 
 test.each([19_999, 20_000, 20_001, 29_999])(
   "property: an idle HTTP/1 socket is reusable exactly below the 20-second horizon (%i ms)",

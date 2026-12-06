@@ -1,8 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
-import { optionalObject } from "@gateway/contracts";
-import type { Protocol } from "@gateway/kernel";
-import { hasSseText, SSEParser, type SSEEvent } from "@gateway/protocol";
+import { optionalObject, type Protocol } from "@gateway/ai/values";
+import { hasSseText, SSEParser, type SSEEvent } from "@gateway/ai";
 import { createTraceStore, unixNano } from "../apps/gateway/src/trace-storage.ts";
 
 const { values } = parseArgs({

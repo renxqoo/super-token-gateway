@@ -8,8 +8,8 @@ import {
   parseDecimalToAtoms,
   quoteReservation,
   type Pricing,
-  type Usage,
 } from "../index.ts";
+import type { Usage } from "@gateway/ai/values";
 
 function cost(usage: Usage, pricing: Pricing): string {
   return calculateCompiledCostAtoms(usage, compilePricing(pricing)).toString();

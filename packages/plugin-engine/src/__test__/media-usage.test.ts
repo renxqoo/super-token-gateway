@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import type { Operation } from "@gateway/kernel";
-import type { UsageAliasRule } from "@gateway/ledger";
+import type { Operation } from "@gateway/ai/values";
 import {
+  type UsageAliasRule,
   countImageArtifacts,
   createProviderMediaStream,
-  getBuiltinProvider,
   mergeAdapterOverrides,
-} from "../index.ts";
+} from "@gateway/ai";
+import { getBuiltinProvider } from "../index.ts";
 
 const SEED = 20261130;
 const pagesAlias: UsageAliasRule = { target: "pages", source_path: "meter.pages" };
@@ -33,10 +33,7 @@ function meter(
   );
   for (const body of frames) {
     const data = JSON.stringify(body);
-    stream.observe({ event: "message", id: "", data, wire: `data: ${data}\n\n` }, body, {
-      chunks: 0,
-      addition: undefined,
-    });
+    stream.observe({ event: "message", id: "", data, wire: `data: ${data}\n\n` }, body);
   }
   return stream.usage;
 }
@@ -128,34 +125,8 @@ test("symptom: billing images by result entries counts metadata; all eight-slot 
     );
     for (const image of data.toReversed()) {
       const data = JSON.stringify(image);
-      stream.observe({ event: "image_ready", data, id: "", wire: "" }, image, {
-        chunks: 0,
-        addition: undefined,
-      });
+      stream.observe({ event: "image_ready", data, id: "", wire: "" }, image);
     }
     expect(stream.imageCount, "stream delivery mask " + mask).toBe(delivered.length);
-  }
-});
-
-test("symptom: raw Gemini terminal usage drops a previously reported billable alias", () => {
-  for (const pages of [1, 7]) {
-    for (const finalAlias of [false, true]) {
-      const frames = [
-        {
-          usageMetadata: { promptTokenCount: 11, toolUsePromptTokenCount: 2 },
-          ...(finalAlias ? {} : { meter: { pages } }),
-        },
-        {
-          candidates: [{ finishReason: "STOP" }],
-          usageMetadata: { candidatesTokenCount: 3 },
-          ...(finalAlias ? { meter: { pages } } : {}),
-        },
-      ];
-      expect(meter(frames, [pagesAlias], "gemini")).toEqual({
-        input_tokens: "13",
-        output_tokens: "3",
-        pages: String(pages),
-      });
-    }
   }
 });

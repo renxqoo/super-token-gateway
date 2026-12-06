@@ -1,0 +1,299 @@
+import { ModelError, providerObject as object, text } from "../values/errors.ts";
+import type { Protocol, Usage, UsageCachePartition, UsageDialect } from "../values/vocabulary.ts";
+import { encodeSSE, type SSEEvent } from "./sse.ts";
+import { StreamUsage } from "./stream-usage.ts";
+import { parseProviderJson } from "./json.ts";
+import { createNativeChatUsageTail, encodeSameProtocolEvent } from "./stream-passthrough.ts";
+import type { ThinkingDisplay } from "./request.ts";
+import { isConversationTrailer, isNamedStreamFailure, streamFinishMarker } from "./finish.ts";
+import type { StreamDelta } from "./stream-encode.ts";
+import type { PlaintextStats } from "./plaintext.ts";
+import { StreamConverter } from "./stream-convert.ts";
+import type { StreamDecoder, StreamDecoderContext, StreamNonTextOutput } from "./stream-decode.ts";
+import { createChatStreamDecoder } from "./stream-decode-chat.ts";
+import { createResponsesStreamDecoder } from "./stream-decode-responses.ts";
+import { createMessagesStreamDecoder } from "./stream-decode-messages.ts";
+import { createGeminiStreamDecoder } from "./stream-decode-gemini.ts";
+
+const streamDecoders: Record<Protocol, (context: StreamDecoderContext) => StreamDecoder> = {
+  chat: createChatStreamDecoder,
+  responses: createResponsesStreamDecoder,
+  messages: createMessagesStreamDecoder,
+  gemini: createGeminiStreamDecoder,
+};
+
+export type { StreamDelta } from "./stream-encode.ts";
+
+export class StreamTranslator {
+  private readonly metering: StreamUsage;
+  private readonly decoder: StreamDecoder;
+  private readonly converter: StreamConverter | undefined;
+  get usage(): Usage | undefined {
+    return this.metering.usage;
+  }
+  get settlementEvidence() {
+    return this.metering.settlementEvidence;
+  }
+  get finalOutputUsage(): boolean {
+    return this.metering.outputUsageFinality !== undefined;
+  }
+  readonly observedOutput: PlaintextStats = { asciiChars: 0, nonAsciiChars: 0, chunks: 0 };
+  private readonly nonTextOutput: StreamNonTextOutput = {};
+  private finishMarker: string | undefined;
+  terminal = false;
+  private streamFailed = false;
+  get failed(): boolean {
+    return this.streamFailed || this.metering.failed;
+  }
+  holdTerminal = false;
+  private readonly nativeChatUsageTail: ReturnType<typeof createNativeChatUsageTail> | undefined;
+  constructor(
+    readonly source: Protocol,
+    readonly target: Protocol,
+    private readonly kind: UsageDialect,
+    readonly model: string,
+    private readonly options: {
+      maxAggregate?: number;
+      cachePartition?: UsageCachePartition | undefined;
+      reasoningPath?: readonly string[] | undefined;
+      eagerInputTools?: ReadonlySet<string> | undefined;
+      thinkingDisplay?: ThinkingDisplay | undefined;
+      includeChatUsage?: boolean;
+      meterFrames?: boolean;
+      strictTrailers?: boolean;
+    } = {},
+  ) {
+    const maxAggregate = options.maxAggregate ?? 1_048_576;
+    const convert = source !== target;
+    this.metering = new StreamUsage(source, kind, options);
+    this.converter = convert
+      ? new StreamConverter(
+          source,
+          target,
+          model,
+          this.metering,
+          maxAggregate,
+          options.eagerInputTools,
+          options.includeChatUsage === true,
+        )
+      : undefined;
+    this.decoder = streamDecoders[source]({
+      target,
+      convert,
+      observed: this.observedOutput,
+      metering: this.metering,
+      converter: this.converter,
+      maxAggregate,
+      reasoningPath: options.reasoningPath,
+      thinkingDisplay: options.thinkingDisplay,
+    });
+    if (source === "chat" && !convert && options.includeChatUsage)
+      this.nativeChatUsageTail = createNativeChatUsageTail(model, kind === "openai");
+  }
+
+  private get metersFrames(): boolean {
+    return this.options.meterFrames !== false;
+  }
+
+  private meter(...args: Parameters<StreamUsage["consume"]>) {
+    return this.metersFrames ? this.metering.consume(...args) : undefined;
+  }
+
+  private failProviderStream(): never {
+    this.streamFailed = true;
+    throw new ModelError(502, "provider_stream_error", "Provider reported a stream error");
+  }
+
+  private failTrailingFrame(): never {
+    this.streamFailed = true;
+    throw new ModelError(
+      502,
+      "unexpected_trailing_event",
+      "Provider sent data after completed output",
+    );
+  }
+
+  hasUnmeteredNonTextOutput(usage: Usage | undefined): boolean {
+    return Boolean(
+      this.nonTextOutput.other ||
+      (this.nonTextOutput.image &&
+        ![usage?.image_output_tokens, usage?.images].some((n) => Number(n) > 0)) ||
+      (this.nonTextOutput.audio &&
+        ![usage?.audio_output_tokens, usage?.audio_ms, usage?.audio_seconds].some(
+          (n) => Number(n) > 0,
+        )),
+    );
+  }
+
+  consume(
+    event: SSEEvent,
+    trackSourceContent = false,
+    parsedBody?: Record<string, unknown>,
+    hasExplicitAliasedOutput = false,
+    reportChatOutputSample = false,
+    aliasedCacheWrites?: Usage,
+    aliasedUsage?: Usage,
+  ): {
+    chunks: Uint8Array[];
+    terminal: boolean;
+    hasSourceText?: boolean;
+    hasSourceContent?: boolean;
+    hasTargetText?: boolean;
+    hasNewOutput?: true;
+    nonTextOutput?: StreamNonTextOutput;
+    outputUsageBoundary?: "replace" | "ignore";
+    finalUsageFrame?: true;
+    finalOutputUsageFrame?: true;
+    inlineChatUsageFrame?: true;
+    chatOutputSample?: string;
+  } {
+    if (isNamedStreamFailure(event.event)) this.failProviderStream();
+    if (!event.data) return { chunks: [], terminal: this.terminal };
+    if (event.data === "[DONE]") {
+      if (this.source !== "chat")
+        throw new ModelError(502, "invalid_upstream", "Unexpected terminal sentinel");
+      if (this.terminal) this.failTrailingFrame();
+      this.metering.finishChat(this.observedOutput.chunks, hasExplicitAliasedOutput);
+      this.terminal = true;
+      return {
+        chunks: this.converter || this.nativeChatUsageTail ? [] : [encodeSSE("[DONE]")],
+        terminal: true,
+      };
+    }
+    if (this.terminal && this.source !== "gemini") this.failTrailingFrame();
+    const body = parsedBody ?? object(parseProviderJson(event.data));
+    const rawType = text(body.type, event.event);
+    const finishMarker = streamFinishMarker(this.source, body, rawType);
+    if (this.terminal) {
+      if (
+        isNamedStreamFailure(rawType) ||
+        !isConversationTrailer(this.source, body, this.kind) ||
+        (finishMarker !== undefined &&
+          (this.options.strictTrailers || finishMarker !== this.finishMarker))
+      )
+        this.failTrailingFrame();
+      const metering = this.meter(body, {
+        terminal: true,
+        messageStopUsage: false,
+        ignoreOutputUsage: false,
+        outputChunks: this.observedOutput.chunks,
+        reportChatOutputSample,
+        aliasedCacheWrites,
+        aliasedUsage,
+      });
+      return {
+        chunks: this.converter ? [] : [encodeSSE(body)],
+        terminal: true,
+        ...metering,
+      };
+    }
+    if (body.error || isNamedStreamFailure(rawType)) this.failProviderStream();
+    if (finishMarker !== undefined) {
+      if (this.finishMarker !== undefined && this.finishMarker !== finishMarker) {
+        this.observedOutput.capture?.invalidate();
+        this.failTrailingFrame();
+      }
+      this.finishMarker = finishMarker;
+    }
+    const chunks: Uint8Array[] = [];
+    const completedBefore = this.holdTerminal;
+    const finishes =
+      (this.source === "chat" && finishMarker !== undefined) ||
+      (this.source === "messages" && (finishMarker !== undefined || rawType === "message_stop"));
+    this.holdTerminal ||= finishes;
+    const providerError = this.decoder.providerError(rawType, body);
+    if (providerError) {
+      this.streamFailed = true;
+      throw providerError;
+    }
+    if (
+      completedBefore &&
+      (!finishes || this.options.strictTrailers) &&
+      !isConversationTrailer(this.source, body, this.kind, rawType, !this.options.strictTrailers)
+    )
+      this.failTrailingFrame();
+    const chatWasCompleted = this.metering.chatChoiceFinished;
+    const previousOutputChunks = this.observedOutput.chunks;
+    const omitReasoning = this.options.thinkingDisplay === "omitted";
+    let deltas: StreamDelta[] | undefined;
+    const decoded = this.decoder.decode(event, body, rawType, trackSourceContent, (delta) => {
+      if (delta.type === "reasoning" && omitReasoning) return;
+      if (delta.type !== "tool" && delta.text.length === 0) return;
+      (deltas ??= []).push(delta);
+    });
+    const nonTextOutput = decoded.nonTextOutput;
+    const hasNewOutput =
+      nonTextOutput !== undefined || this.observedOutput.chunks !== previousOutputChunks;
+    if (completedBefore && hasNewOutput) this.failTrailingFrame();
+    if (nonTextOutput) Object.assign(this.nonTextOutput, nonTextOutput);
+    if (this.converter && decoded.finish !== undefined) this.converter.finish = decoded.finish;
+    const replaceOutputUsage = hasNewOutput || (this.source === "responses" && decoded.terminal);
+    if (replaceOutputUsage)
+      this.metering.resetOutput(decoded.addsThought, chatWasCompleted, nonTextOutput);
+    const metering = this.meter(body, {
+      terminal: decoded.terminal,
+      messageStopUsage: decoded.usageDelta === true && this.holdTerminal,
+      ignoreOutputUsage: decoded.ignoreOutputUsage === true,
+      outputChunks: this.observedOutput.chunks,
+      reportChatOutputSample,
+      aliasedCacheWrites,
+      aliasedUsage,
+    });
+    let hasTargetText = decoded.hasSourceText;
+    if (this.converter) {
+      hasTargetText = this.converter.render(
+        chunks,
+        deltas,
+        decoded.truncatedTools,
+        decoded.closedBlock,
+      );
+    } else {
+      if (this.nativeChatUsageTail?.observe(event, body, metering?.finalOutputUsageFrame === true))
+        return { chunks, terminal: decoded.terminal, ...metering };
+      const encoded = encodeSameProtocolEvent(
+        this.source,
+        this.model,
+        this.options.includeChatUsage === true,
+        event,
+        body,
+      );
+      if (encoded) chunks.push(encoded);
+    }
+    this.terminal = decoded.terminal;
+    return {
+      chunks,
+      terminal: decoded.terminal,
+      hasSourceText: decoded.hasSourceText,
+      hasTargetText,
+      ...(hasNewOutput ? { hasNewOutput: true } : {}),
+      ...(nonTextOutput && { nonTextOutput }),
+      ...(trackSourceContent &&
+      (decoded.hasSourceText ||
+        decoded.hasChatTool ||
+        deltas?.some(
+          (delta) => delta.type === "tool" && Boolean(delta.text || delta.id || delta.name),
+        ))
+        ? { hasSourceContent: true }
+        : {}),
+      ...(replaceOutputUsage ? { outputUsageBoundary: "replace" } : {}),
+      ...(decoded.ignoreOutputUsage ? { outputUsageBoundary: "ignore" } : {}),
+      ...metering,
+    };
+  }
+
+  assertComplete(): void {
+    if (this.metersFrames) this.metering.assertFinalUsage();
+    if (!this.terminal || this.failed)
+      throw new ModelError(502, "stream_truncated", "Cannot finalize incomplete stream");
+  }
+
+  assertUsageTotal(usage: Usage | undefined): void {
+    this.metering.assertUsageTotal(usage);
+  }
+
+  finalize(usage: Usage | undefined = this.usage): Uint8Array[] {
+    this.assertComplete();
+    if (this.converter) return this.converter.complete(usage, () => this.decoder.chatCitations());
+    return this.nativeChatUsageTail?.complete(usage, this.finalOutputUsage) ?? [];
+  }
+}

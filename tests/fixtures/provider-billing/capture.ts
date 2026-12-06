@@ -1,5 +1,10 @@
-import { mergeOverridesForResolved, resolveProviderPlugin } from "@gateway/plugin-engine";
-import { SSEParser, StreamTranslator, TokenizerOutputCapture } from "@gateway/protocol";
+import { resolveProviderPlugin } from "@gateway/plugin-engine";
+import {
+  mergeOverridesForResolved,
+  SSEParser,
+  StreamTranslator,
+  TokenizerOutputCapture,
+} from "@gateway/ai";
 import conversations from "./conversations.json";
 
 export function captureProviderChat(provider: "deepseek" | "minimax", bytes: Uint8Array) {

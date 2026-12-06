@@ -2,12 +2,8 @@ import type { SQL } from "bun";
 import type { Context, MiddlewareHandler } from "hono";
 import { z } from "zod";
 import { assertKnownQueryParameters, GatewayError } from "@gateway/contracts";
-import {
-  AMOUNT_DECIMALS,
-  formatAtomsToDecimal,
-  operations,
-  parseDecimalToAtoms,
-} from "@gateway/kernel";
+import { AMOUNT_DECIMALS, formatAtomsToDecimal, parseDecimalToAtoms } from "@gateway/kernel";
+import { operations } from "@gateway/ai/values";
 import {
   authenticateSession,
   normalizeAndValidateCidr,

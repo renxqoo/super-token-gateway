@@ -282,7 +282,10 @@ test.each([false, true])(
   "property: revoking the only cache evidence requires a fresh zero input for WASM (explicit=%s)",
   async (explicit) => {
     const body = sourceFrames([
-      { chunks: [chat({ content: "text" })], usage: { input_tokens: 0, cache_write_tokens: 6 } },
+      {
+        chunks: [chat({ content: "text" }), chat({}, "stop")],
+        usage: { input_tokens: 0, cache_write_tokens: 6 },
+      },
       {
         done: true,
         usage: {
@@ -340,7 +343,6 @@ test.each(["chat", "messages", "gemini"] as const)(
                       candidates: [{ finishReason: "STOP" }],
                       ...(final ? { usageMetadata: { candidatesTokenCount: count + 3 } } : {}),
                     },
-                    { type: "vendor_finished" },
                   ];
           const result = await invokeInference(sourceFrames(frames, operation === "chat"), {
             operation,
@@ -351,15 +353,7 @@ test.each(["chat", "messages", "gemini"] as const)(
               operation === "gemini"
                 ? { contents: [{ role: "user", parts: [{ text: "Hi" }] }] }
                 : {},
-            upstreamConfig: {
-              ...passthrough,
-              usage_dialect: dialect,
-              ...(operation === "messages"
-                ? { media_stream_terminal: { event: "message_stop" } }
-                : operation === "gemini"
-                  ? { media_stream_terminal: { event: "vendor_finished" } }
-                  : {}),
-            },
+            upstreamConfig: { ...passthrough, usage_dialect: dialect },
           });
           expect(
             result.finalized,
@@ -391,7 +385,7 @@ test.each(["messages", "gemini"] as const)(
         "native with sentinel",
       ] as const) {
         const messages = operation === "messages";
-        const settled = end === "native" || (!messages && end === "native with sentinel");
+        const settled = end === "native";
         const finish = messages
           ? { type: "message_stop" }
           : {
@@ -436,7 +430,9 @@ test.each(["messages", "gemini"] as const)(
         else {
           expect(result.settledUsages).toEqual([]);
           expect(result.wire).toContain(
-            end === "sentinel" ? "stream_interrupted" : "unexpected_trailing_event",
+            end === "trailing content"
+              ? "unexpected_trailing_event"
+              : "Unexpected terminal sentinel",
           );
         }
       }
@@ -584,10 +580,25 @@ test.each(["chat", "messages", "responses"] as const)(
                   type: "response.in_progress",
                   response: { status: "in_progress", usageMetadata: initial },
                 },
-                { type: "response.reasoning_summary_text.delta", delta: "thought" },
+                {
+                  type: "response.reasoning_summary_text.delta",
+                  output_index: 0,
+                  summary_index: 0,
+                  delta: "thought",
+                },
                 {
                   type: "response.completed",
-                  response: { status: "completed", output: [], usageMetadata: last },
+                  response: {
+                    status: "completed",
+                    output: [
+                      {
+                        type: "reasoning",
+                        id: "rs_0",
+                        summary: [{ type: "summary_text", text: "thought" }],
+                      },
+                    ],
+                    usageMetadata: last,
+                  },
                 },
               ];
       const r = await invokeInference(sourceFrames(frames, operation === "chat"), {
@@ -641,6 +652,36 @@ test.each(["openai_chat", "passthrough"] as const)(
           expect(result.settledUsages).toEqual([
             { input_tokens: String(miss), cached_input_tokens: "4", output_tokens: "2" },
           ]);
+      }
+    }
+  },
+);
+
+test.each([false, true])(
+  "symptom: a passthrough Chat stream relayed an unrequested choice index unchecked (fast=%s)",
+  async (fast) => {
+    for (const index of [0, 1]) {
+      const result = await invokeInference(
+        sourceFrames(
+          [
+            { ...chat({ content: "ok" }), model: "vendor-internal" },
+            { ...chat({}, "stop"), choices: [{ index, delta: {}, finish_reason: "stop" }] },
+            { ...chat({}), choices: [], usage: { prompt_tokens: 11, completion_tokens: 8 } },
+          ],
+          true,
+        ),
+        { ...options, operation: "chat", fast, upstreamConfig: passthrough },
+      );
+      if (index === 0) {
+        expect(result.finalized, result.wire).toEqual(["SETTLED"]);
+        expect(result.settledUsages).toEqual([{ input_tokens: "11", output_tokens: "8" }]);
+        expect(result.wire).toContain('"model":"test-chat"');
+        expect(result.wire).not.toContain("vendor-internal");
+      } else {
+        expect(result.finalized, result.wire).toEqual(["UNKNOWN"]);
+        expect(result.settledUsages).toEqual([]);
+        expect(result.wire).toContain('"code":"invalid_upstream"');
+        expect(result.wire).not.toContain('"finish_reason":"stop"');
       }
     }
   },

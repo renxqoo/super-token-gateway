@@ -1,8 +1,5 @@
-import type {
-  DeclarativeProviderConfig,
-  PluginCapability,
-  WasmPluginManifest,
-} from "@gateway/ledger";
+import type { PluginCapability, WasmPluginManifest } from "@gateway/ledger";
+import type { DeclarativeProviderConfig } from "@gateway/ai";
 import { getBuiltinProvider, listBuiltinProviders } from "../providers/builtins.ts";
 import {
   PII_GUARD_WASM_BASE64,

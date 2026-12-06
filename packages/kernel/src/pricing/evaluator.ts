@@ -1,6 +1,6 @@
 import { DomainError } from "../errors.ts";
 import { completeCacheWriteUsage, validateUsage } from "../validation.ts";
-import { dimensions, type Dimension, type Usage } from "../values.ts";
+import { dimensions, type Dimension, type Usage } from "@gateway/ai/values";
 import {
   compileRateCard,
   type CompiledCliffTier,

@@ -1,4 +1,4 @@
-import type { DeclarativeProviderConfig } from "@gateway/ledger";
+import type { DeclarativeProviderConfig } from "@gateway/ai";
 
 export const OPENAI_CHAT_ENDPOINTS: DeclarativeProviderConfig["endpoints"] = {
   chat: { path: "/v1/chat/completions" },

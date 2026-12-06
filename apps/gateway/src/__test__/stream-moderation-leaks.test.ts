@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { DeclarativeProviderConfig } from "@gateway/ledger";
+import type { DeclarativeProviderConfig } from "@gateway/ai";
 import {
   chatStream,
   chatUsage,
@@ -151,7 +151,7 @@ const cases: {
     name: "a passthrough Gemini stream",
     operation: "gemini",
     fields: geminiFields,
-    body: sourceFrames([scoredText], true),
+    body: sourceFrames([scoredText]),
     upstreamConfig: { ...passthrough, usage_dialect: "gemini" },
   },
   {

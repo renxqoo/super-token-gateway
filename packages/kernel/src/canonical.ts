@@ -1,5 +1,5 @@
 import { DomainError } from "./errors.ts";
-import { normalizedNumber } from "./numbers.ts";
+import { normalizedNumber } from "@gateway/ai/values";
 export function canonical(
   value: unknown,
   numberLiteral: (parent: object, key: string) => string | undefined = () => undefined,

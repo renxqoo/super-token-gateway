@@ -3,7 +3,8 @@ import {
   GatewayError,
   simulatePricingSchema,
 } from "@gateway/contracts";
-import type { ModifierLayer, ModifierMatch, Operation, TimeWindow, Usage } from "@gateway/kernel";
+import type { ModifierLayer, ModifierMatch, TimeWindow } from "@gateway/kernel";
+import type { Operation, Usage } from "@gateway/ai/values";
 import { simulatePricing } from "./pricing-simulate.ts";
 import {
   createFxRateSchema,

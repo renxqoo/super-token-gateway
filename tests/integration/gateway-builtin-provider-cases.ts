@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
-import type { DeclarativeProviderConfig } from "@gateway/ledger";
+import type { DeclarativeProviderConfig } from "@gateway/ai";
 import { getBuiltinProvider, listBuiltinProviders } from "@gateway/plugin-engine";
 import { makeConfig, db, internalCall } from "./gateway-fixture.ts";
 import { withBuiltinProviderFixture } from "./gateway-builtin-provider-fixture.ts";

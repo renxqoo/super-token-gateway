@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { getBuiltinProvider, getProviderStreamFraming } from "@gateway/plugin-engine";
-import { SSEParser } from "@gateway/protocol";
+import { getBuiltinProvider } from "@gateway/plugin-engine";
+import { getProviderStreamFraming, SSEParser, prepareUpstreamRequest } from "@gateway/ai";
 import { createKey, VertexTokens } from "@gateway/runtime";
 import type { ProxyDependencies } from "../inference/types.ts";
+import { createChannelSigner } from "../inference/ai.ts";
 import { handleInferenceRequest } from "../proxy.ts";
-import { prepareUpstreamRequest } from "../upstream.ts";
 import {
   makeApiKey,
   makeBillingAccount,
@@ -12,6 +12,7 @@ import {
   makeFakeDeps,
   makeSnapshot,
 } from "./proxy-fixture.ts";
+import { bindProvider } from "../inference/provider-binding.ts";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -175,9 +176,9 @@ test.each([false, true])(
         },
       },
     });
-    const prepared = await prepareUpstreamRequest({
+    const binding = bindProvider(
       snapshot,
-      channel: {
+      {
         id: "multipart-channel",
         name: "multipart-channel",
         kind: "custom-provider",
@@ -192,7 +193,7 @@ test.each([false, true])(
         routing_policy: {},
         config_revision: 1,
       },
-      route: {
+      {
         id: "multipart-route",
         model_name: "image-edit",
         channel_id: "multipart-channel",
@@ -208,13 +209,14 @@ test.each([false, true])(
         plugin_pipeline: [],
         adapter_overrides: {},
       },
+    );
+    const prepared = await prepareUpstreamRequest({
+      binding,
       operation: "image_edits",
       clientBody: {},
       multipartEntries: [["image", new File(["image"], "source.png")]],
       isStream,
-      secret: "",
-      vertexTokens: new VertexTokens(),
-      wasmExecutor: null,
+      signer: createChannelSigner("", new VertexTokens()),
       signal: new AbortController().signal,
     });
     expect(prepared.url.toString()).toBe(

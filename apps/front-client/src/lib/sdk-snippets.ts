@@ -1,3 +1,5 @@
+import { publicInferencePaths } from '@gateway/contracts/public-inference'
+
 export type SdkTab = {
   id: string
   label: string
@@ -125,7 +127,7 @@ console.log(res.text);`,
       id: 'curl',
       operation: 'chat',
       label: 'cURL (Routing)',
-      code: `curl ${base}/v1/chat/completions \\
+      code: `curl ${base}${publicInferencePaths.chat} \\
   -H "Authorization: Bearer $STG_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{
@@ -143,7 +145,7 @@ console.log(res.text);`,
       id: 'images',
       operation: 'images',
       label: 'Images',
-      code: `curl ${base}/v1/images/generations \\
+      code: `curl ${base}${publicInferencePaths.images} \\
   -H "Authorization: Bearer $STG_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"model": "${model}", "prompt": "A serene sunrise over alpine mountains"}'`,
@@ -154,7 +156,7 @@ console.log(res.text);`,
       id: 'videos',
       operation: 'videos',
       label: 'Videos',
-      code: `curl ${base}/v1/videos \\
+      code: `curl ${base}${publicInferencePaths.videos} \\
   -H "Authorization: Bearer $STG_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"model": "${model}", "prompt": "Calm waves at golden hour", "ratio": "16:9"}'`,
@@ -165,7 +167,7 @@ console.log(res.text);`,
       id: 'speech',
       operation: 'speech',
       label: 'Speech TTS',
-      code: `curl ${base}/v1/audio/speech \\
+      code: `curl ${base}${publicInferencePaths.speech} \\
   -H "Authorization: Bearer $STG_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"model": "${model}", "input": "Hello from Super Token Gateway"}' --output speech.mp3`,
@@ -176,7 +178,7 @@ console.log(res.text);`,
       id: 'music',
       operation: 'music',
       label: 'Music',
-      code: `curl ${base}/v1/music/generations \\
+      code: `curl ${base}${publicInferencePaths.music} \\
   -H "Authorization: Bearer $STG_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"model": "${model}", "prompt": "Upbeat ambient synthwave"}'`,
@@ -187,7 +189,7 @@ console.log(res.text);`,
       id: 'embeddings',
       operation: 'embeddings',
       label: 'Embeddings',
-      code: `curl ${base}/v1/embeddings \\
+      code: `curl ${base}${publicInferencePaths.embeddings} \\
   -H "Authorization: Bearer $STG_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"model": "${model}", "input": "Super Token Gateway"}'`,
@@ -198,7 +200,7 @@ console.log(res.text);`,
       id: 'rerank',
       operation: 'rerank',
       label: 'Rerank',
-      code: `curl ${base}/v1/rerank \\
+      code: `curl ${base}${publicInferencePaths.rerank} \\
   -H "Authorization: Bearer $STG_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"model": "${model}", "query": "gateway routing", "documents": ["Multi-provider routing", "Static files"]}'`,

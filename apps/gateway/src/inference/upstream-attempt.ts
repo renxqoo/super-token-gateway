@@ -1,19 +1,25 @@
-import { GatewayError } from "@gateway/contracts";
+import { ModelError } from "@gateway/ai/values";
+import { GatewayError, UpstreamPreDispatchError } from "@gateway/contracts";
 import type { PriceVersionRecord } from "@gateway/ledger";
-import { UpstreamPreDispatchError } from "@gateway/runtime";
 import type { PreparedDispatch } from "@gateway/runtime";
 import {
   hasNonZeroCacheWriteInPriceVersion,
   hasPricedDimensionInPriceVersion,
 } from "../pricing.ts";
 import type { HydratedCandidate } from "../proxy-state.ts";
-import { MeteredRequestError, type MeteredValidationOptions } from "../request-metering.ts";
+import {
+  MeteredRequestError,
+  type MeteredValidationOptions,
+  planDeclarativeRequest,
+  type PreparedUpstreamRequest,
+  type PrepareUpstreamOptions,
+  type UpstreamRequestPlan,
+} from "@gateway/ai";
+import { channelFailureKind } from "./attempt/observation.ts";
 import { createTransportTiming } from "../first-text-trace.ts";
-import { planDeclarativeRequest, type UpstreamRequestPlan } from "../upstream.ts";
-import type { PreparedUpstreamRequest } from "../upstream-payload.ts";
-import type { PrepareUpstreamOptions } from "../upstream.ts";
+import { channelSigner } from "./ai.ts";
+import { bindProvider, providerHooks } from "./provider-binding.ts";
 import type { InferenceRequest } from "./types.ts";
-import { channelFailureKind } from "./telemetry.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { InferenceResources } from "./resources.ts";
 import { routeAttemptTimeoutMs } from "./failover-policy.ts";
@@ -21,7 +27,7 @@ import { routeAttemptTimeoutMs } from "./failover-policy.ts";
 export function isRouteCompatibilityError(error: unknown): error is GatewayError {
   return (
     error instanceof MeteredRequestError ||
-    (error instanceof GatewayError &&
+    (error instanceof ModelError &&
       (error.code === "conversion_loss" ||
         error.code === "unsupported_capability" ||
         (error.status === 400 && error.code === "invalid_request")))
@@ -53,11 +59,18 @@ export function createUpstreamPreparation(request: InferenceRequest) {
     outputBoundOverride = outputBound,
     suppressMetricCallbacks = false,
   ): Omit<PrepareUpstreamOptions, "signal"> {
+    const binding = bindProvider(snap, cand.channel, cand.route);
+    const wasmHooks = providerHooks(binding.resolved, {
+      executor: deps.wasmExecutor,
+      signingPublicKeyPem: deps.config.pluginSigningPublicKeyPem,
+    });
     const opts: Omit<PrepareUpstreamOptions, "signal"> = {
-      channel: cand.channel,
-      route: cand.route,
-      snapshot: snap,
-      secret: deps.snapshot.decryptChannelSecret(cand.channel),
+      binding,
+      signer: channelSigner(
+        cand.channel,
+        deps.snapshot.decryptChannelSecret(cand.channel),
+        deps.vertexTokens,
+      ),
       operation,
       clientBody: body,
       outputBound: outputBoundOverride,
@@ -65,16 +78,12 @@ export function createUpstreamPreparation(request: InferenceRequest) {
       canMutateClientBody,
       alreadyValidated: true,
       ...(meteredValidation ? { meteredValidation } : {}),
-      vertexTokens: deps.vertexTokens,
-      wasmExecutor: deps.wasmExecutor,
+      ...(wasmHooks ? { wasmHooks } : {}),
       tenantId: billingAccount.id,
       ...(suppressMetricCallbacks ? {} : { onFieldDropped, onFieldRejected }),
       traceparent: trace.traceparent,
     };
     if (multipartEntries) opts.multipartEntries = multipartEntries;
-    if (deps.config.pluginSigningPublicKeyPem) {
-      opts.signingPublicKeyPem = deps.config.pluginSigningPublicKeyPem;
-    }
     return opts;
   }
 

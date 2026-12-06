@@ -1,4 +1,3 @@
-import { UpstreamPreDispatchError } from "./upstream-dispatch-error.ts";
 import { Agent, request as httpRequest } from "node:http";
 import type { ClientRequest } from "node:http";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
@@ -11,14 +10,15 @@ import {
   createBrotliDecompress,
   createZstdDecompress,
 } from "node:zlib";
-import { GatewayError } from "@gateway/contracts";
-import { connectionFailure, createBunHttp1Pool } from "./bun-http1.ts";
 import {
-  readUrlParts,
+  GatewayError,
+  UpstreamPreDispatchError,
   type CancelRegistrar,
   type FastUpstreamResult,
-  type OutboundReservation,
-} from "./bun-http1-codec.ts";
+  type UpstreamTimingObserver,
+} from "@gateway/contracts";
+import { connectionFailure, createBunHttp1Pool } from "./bun-http1.ts";
+import { readUrlParts, type OutboundReservation } from "./bun-http1-codec.ts";
 import {
   createDialScheduler,
   DEFAULT_DIAL_QUEUE_WAIT_MS,
@@ -26,7 +26,7 @@ import {
   type DialLimits,
   type DialPermit,
 } from "./dial-scheduler.ts";
-import { markUpstream, type UpstreamTimingObserver } from "./transport-timing.ts";
+import { markUpstream } from "./transport-timing.ts";
 
 export interface PinnedRequestInit extends RequestInit {
   tls?: { serverName?: string; rejectUnauthorized: true };

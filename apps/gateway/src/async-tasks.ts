@@ -1,5 +1,3 @@
-import { supportsProviderTaskQuery } from "@gateway/ledger";
-import { GatewayError, object } from "@gateway/contracts";
 import type {
   ApiKeyRecord,
   AsyncTaskFailureCategory,
@@ -10,19 +8,20 @@ import type {
   createAsyncTasksRepository,
 } from "@gateway/ledger";
 import {
-  canRenderProviderTaskId,
+  supportsProviderTaskQuery,
+  planTaskQuery,
+  formatProtocolError,
+  parseProviderJson,
   interpretAsyncTaskPoll,
-  resolvePinnedProviderPlugin,
-  sanitizeProviderHeaders,
-} from "@gateway/plugin-engine";
-import { formatProtocolError, parseProviderJson } from "@gateway/protocol";
-import {
-  applyAuthToRequest,
-  readBounded,
-  type ClusterCoordinator,
-  type createTransport,
-  type Lifecycle,
-  type VertexTokens,
+} from "@gateway/ai";
+import { GatewayError, readBounded } from "@gateway/contracts";
+import { object, ModelError } from "@gateway/ai/values";
+import { resolvePinnedProviderPlugin } from "@gateway/plugin-engine";
+import type {
+  ClusterCoordinator,
+  createTransport,
+  Lifecycle,
+  VertexTokens,
 } from "@gateway/runtime";
 import type { GatewayConfig } from "./config.ts";
 import type { ConsoleAdmissionCheck } from "./console-admission.ts";
@@ -32,6 +31,8 @@ import {
   currentSnapshot,
   billingAccountQuotaScope,
 } from "./inference/auth.ts";
+import { createChannelSigner } from "./inference/ai.ts";
+import { utf8FatalDecoder } from "./inference/body.ts";
 import type { InferenceContext } from "./inference/types.ts";
 import type { ProxyRuntimeState } from "./proxy-state.ts";
 import { suspendPublicRequestIdleTimeout } from "./public-request-socket.ts";
@@ -52,7 +53,6 @@ export type AsyncTaskHandlerDeps = {
   state?: ProxyRuntimeState;
 };
 
-const utf8FatalDecoder = new TextDecoder("utf-8", { fatal: true });
 type TaskPollResult = { task: AsyncTaskRecord } | { error: unknown };
 type TaskPollListener = (result: TaskPollResult) => void;
 const inFlightPollsByRepo = new WeakMap<object, Map<string, Set<TaskPollListener>>>();
@@ -106,26 +106,6 @@ function waitForTaskPoll(
   });
 }
 
-function buildAsyncQueryUrl(
-  baseUrl: string,
-  queryPath: string,
-  upstreamTaskId: string,
-  queryParam?: string,
-): URL {
-  const base = new URL(baseUrl);
-  const normalizedBase = baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl;
-  const interpolated = queryPath.replaceAll("${task_id}", encodeURIComponent(upstreamTaskId));
-  const suffix = interpolated.startsWith("/") ? interpolated : `/${interpolated}`;
-  const url = new URL(`${normalizedBase}${suffix}`);
-  if (url.origin !== base.origin) {
-    throw new GatewayError(502, "invalid_provider_config", "Async query URL escaped base origin");
-  }
-  if (queryParam) {
-    url.searchParams.set(queryParam, upstreamTaskId);
-  }
-  return url;
-}
-
 function formatTaskPayload(task: AsyncTaskRecord) {
   return {
     id: task.id,
@@ -150,7 +130,7 @@ function formatTaskPayload(task: AsyncTaskRecord) {
 
 function taskErrorResponse(c: InferenceContext, err: unknown, requestId: string): Response {
   const gw =
-    err instanceof GatewayError
+    err instanceof ModelError
       ? err
       : new GatewayError(500, "internal_error", "Internal gateway error");
   return c.json(
@@ -183,7 +163,7 @@ async function readTaskStatus(
     }
     return await readBounded(resp.body, deps.config.maxBodyBytes, signal);
   } catch (error) {
-    if (error instanceof GatewayError && error.code !== "body_too_large") throw error;
+    if (error instanceof ModelError && error.code !== "body_too_large") throw error;
     throw new GatewayError(
       502,
       "upstream_poll_failed",
@@ -208,46 +188,26 @@ async function pollUpstreamTaskOnce(
   if (!config?.async_task_config || !supportsProviderTaskQuery(config)) return task;
 
   const asyncCfg = config.async_task_config;
-  if (!canRenderProviderTaskId(task.upstream_task_id, asyncCfg.query_path)) {
-    throw new GatewayError(
-      502,
-      "invalid_upstream_task",
-      "Provider task ID cannot be used in query",
-    );
-  }
-  const url = buildAsyncQueryUrl(
-    channel.base_url,
-    asyncCfg.query_path,
-    task.upstream_task_id,
-    asyncCfg.query_param,
-  );
-  const headers = new Headers({ accept: "application/json" });
-  const extraHeaders = sanitizeProviderHeaders({
-    ...config.extra_headers,
-    ...channel.adapter_config.extra_headers,
+  const { method, url, headers } = planTaskQuery({
+    baseUrl: channel.base_url,
+    query: asyncCfg,
+    providerHeaders: config.extra_headers,
+    channelHeaders: channel.adapter_config.extra_headers,
+    upstreamTaskId: task.upstream_task_id,
   });
-  for (const [k, v] of Object.entries(extraHeaders)) {
-    headers.set(k, v);
-  }
   const secret = deps.snapshot.decryptChannelSecret(channel);
   const dispatchDeadline = performance.now() + deps.config.attemptTimeoutMs;
   const signal = AbortSignal.any([
     revisionSignal,
     AbortSignal.timeout(deps.config.attemptTimeoutMs),
   ]);
-  const method = "GET";
   try {
     signal.throwIfAborted();
-    await applyAuthToRequest({
-      auth: config.auth,
-      secret,
-      method,
-      url,
-      headers,
-      body: new Uint8Array(0),
-      vertexTokens: deps.vertexTokens,
+    await createChannelSigner(secret, deps.vertexTokens).sign(
+      config.auth,
+      { method, url, headers, body: new Uint8Array(0) },
       signal,
-    });
+    );
 
     const rawBytes = await readTaskStatus(
       deps,

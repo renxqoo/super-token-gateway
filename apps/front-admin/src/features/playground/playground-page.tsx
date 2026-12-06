@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { parityApi } from '@/api'
-import { readPlaygroundStream } from '@gateway/protocol/playground-stream'
+import { playgroundLabels, runPlayground } from '@gateway/ai/playground'
+import {
+  isConversationalOperation,
+  playgroundOperations,
+  type PlaygroundOperation,
+} from '@gateway/ai/values'
+import { publicInferenceDisplayPath } from '@gateway/contracts/public-inference'
 import { Play, Square } from 'lucide-react'
-import { type AdminPlaygroundProtocol } from '@/api/parity'
-import { type JsonObject } from '@/api/shared'
 import { describeError } from '@/lib/api-error'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -24,262 +28,9 @@ import { PageLayout } from '@/components/page/page-layout'
 import { SectionCard } from '@/components/page/section-card'
 import { useModels } from '@/features/shared/entity-options'
 
-const protocolOptions: { value: AdminPlaygroundProtocol; label: string }[] = [
-  { value: 'chat', label: 'OpenAI Chat Completions (/v1/chat/completions)' },
-  { value: 'responses', label: 'OpenAI Responses (/v1/responses)' },
-  { value: 'messages', label: 'Anthropic Messages (/v1/messages)' },
-  { value: 'gemini', label: 'Google Gemini (/v1beta/models/:model)' },
-  { value: 'images', label: '图像生成 (/v1/images/generations)' },
-  { value: 'videos', label: '视频生成 (/v1/videos)' },
-  { value: 'speech', label: '语音合成 TTS (/v1/audio/speech)' },
-  { value: 'music', label: '音乐生成 (/v1/music/generations)' },
-  { value: 'embeddings', label: '向量嵌入 (/v1/embeddings)' },
-  { value: 'rerank', label: '重排 (/v1/rerank)' },
-]
-
-function isChatProtocol(protocol: AdminPlaygroundProtocol) {
-  return (
-    protocol === 'chat' ||
-    protocol === 'responses' ||
-    protocol === 'messages' ||
-    protocol === 'gemini'
-  )
-}
-
-function buildRequestBody(params: {
-  protocol: AdminPlaygroundProtocol
-  model: string
-  systemPrompt: string
-  userPrompt: string
-  maxTokens: number
-  temperature: number
-  stream: boolean
-}): JsonObject {
-  const {
-    protocol,
-    model,
-    systemPrompt,
-    userPrompt,
-    maxTokens,
-    temperature,
-    stream,
-  } = params
-  if (protocol === 'images') {
-    return { model, prompt: userPrompt, n: 1 }
-  }
-  if (protocol === 'videos') {
-    return { model, prompt: userPrompt, ratio: '16:9' }
-  }
-  if (protocol === 'speech') {
-    return { model, input: userPrompt, response_format: 'mp3' }
-  }
-  if (protocol === 'music') {
-    return { model, prompt: userPrompt }
-  }
-  if (protocol === 'embeddings') {
-    return { model, input: userPrompt }
-  }
-  if (protocol === 'rerank') {
-    return {
-      model,
-      query: userPrompt,
-      documents: systemPrompt
-        .split('\n')
-        .map((line) => line.trim())
-        .filter(Boolean),
-    }
-  }
-  if (protocol === 'responses') {
-    return {
-      model,
-      ...(systemPrompt ? { instructions: systemPrompt } : {}),
-      input: userPrompt,
-      max_output_tokens: maxTokens,
-      temperature,
-      stream,
-    }
-  }
-  if (protocol === 'messages') {
-    return {
-      model,
-      ...(systemPrompt ? { system: systemPrompt } : {}),
-      messages: [{ role: 'user', content: userPrompt }],
-      max_tokens: maxTokens,
-      temperature,
-      stream,
-    }
-  }
-  if (protocol === 'gemini') {
-    return {
-      ...(systemPrompt
-        ? { systemInstruction: { parts: [{ text: systemPrompt }] } }
-        : {}),
-      contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-      generationConfig: {
-        maxOutputTokens: maxTokens,
-        temperature,
-      },
-    }
-  }
-  return {
-    model,
-    messages: [
-      ...(systemPrompt ? [{ role: 'system', content: systemPrompt }] : []),
-      { role: 'user', content: userPrompt },
-    ],
-    max_tokens: maxTokens,
-    temperature,
-    stream,
-    usage: { include: true },
-    ...(stream ? { stream_options: { include_usage: true } } : {}),
-  }
-}
-
-function extractImageUrls(data: JsonObject): string[] {
-  const urls: string[] = []
-  const items = Array.isArray(data.data) ? data.data : []
-  for (const item of items) {
-    if (typeof item === 'string') {
-      urls.push(item)
-    } else if (item && typeof item === 'object') {
-      const obj = item as Record<string, unknown>
-      if (typeof obj.url === 'string') urls.push(obj.url)
-      else if (typeof obj.b64_json === 'string')
-        urls.push(`data:image/png;base64,${obj.b64_json}`)
-    }
-  }
-  const nested = data.data as Record<string, unknown> | undefined
-  if (nested && Array.isArray(nested.image_urls)) {
-    for (const u of nested.image_urls) {
-      if (typeof u === 'string') urls.push(u)
-    }
-  }
-  return urls
-}
-
-function extractTextFromJson(
-  protocol: AdminPlaygroundProtocol,
-  data: JsonObject
-): {
-  text: string
-  reasoning: string
-} {
-  if (!isChatProtocol(protocol)) {
-    return { text: JSON.stringify(data, null, 2), reasoning: '' }
-  }
-  if (protocol === 'chat') {
-    const choices = Array.isArray(data.choices) ? data.choices : []
-    const first = choices[0] as Record<string, unknown> | undefined
-    const msg = first?.message as Record<string, unknown> | undefined
-    return {
-      text: typeof msg?.content === 'string' ? msg.content : '',
-      reasoning:
-        typeof msg?.reasoning_content === 'string' ? msg.reasoning_content : '',
-    }
-  }
-  if (protocol === 'responses') {
-    const output = Array.isArray(data.output) ? data.output : []
-    const texts: string[] = []
-    const thoughts: string[] = []
-    for (const item of output) {
-      const obj = item as Record<string, unknown>
-      if (obj.type === 'reasoning' && Array.isArray(obj.summary)) {
-        for (const s of obj.summary) {
-          const t = (s as Record<string, unknown>).text
-          if (typeof t === 'string') thoughts.push(t)
-        }
-      }
-      if (obj.type === 'message' && Array.isArray(obj.content)) {
-        for (const part of obj.content) {
-          const p = part as Record<string, unknown>
-          if (typeof p.text === 'string') texts.push(p.text)
-        }
-      }
-    }
-    return { text: texts.join(''), reasoning: thoughts.join('\n') }
-  }
-  if (protocol === 'messages') {
-    const content = Array.isArray(data.content) ? data.content : []
-    const texts: string[] = []
-    const thoughts: string[] = []
-    for (const block of content) {
-      const b = block as Record<string, unknown>
-      if (b.type === 'text' && typeof b.text === 'string') texts.push(b.text)
-      if (b.type === 'thinking' && typeof b.thinking === 'string') {
-        thoughts.push(b.thinking)
-      }
-    }
-    return { text: texts.join(''), reasoning: thoughts.join('\n') }
-  }
-  const candidates = Array.isArray(data.candidates) ? data.candidates : []
-  const first = candidates[0] as Record<string, unknown> | undefined
-  const content = first?.content as Record<string, unknown> | undefined
-  const parts = Array.isArray(content?.parts) ? content.parts : []
-  const texts: string[] = []
-  const thoughts: string[] = []
-  for (const part of parts) {
-    const p = part as Record<string, unknown>
-    if (typeof p.text === 'string') {
-      if (p.thought === true) thoughts.push(p.text)
-      else texts.push(p.text)
-    }
-  }
-  return { text: texts.join(''), reasoning: thoughts.join('\n') }
-}
-
-function extractStreamDelta(
-  protocol: AdminPlaygroundProtocol,
-  payload: Record<string, unknown>
-): { text: string; reasoning: string } {
-  if (protocol === 'chat') {
-    const choices = Array.isArray(payload.choices) ? payload.choices : []
-    const delta = (choices[0] as Record<string, unknown> | undefined)?.delta as
-      Record<string, unknown> | undefined
-    return {
-      text: typeof delta?.content === 'string' ? delta.content : '',
-      reasoning:
-        typeof delta?.reasoning_content === 'string'
-          ? delta.reasoning_content
-          : '',
-    }
-  }
-  if (protocol === 'responses') {
-    if (
-      payload.type === 'response.output_text.delta' &&
-      typeof payload.delta === 'string'
-    ) {
-      return { text: payload.delta, reasoning: '' }
-    }
-    if (
-      (payload.type === 'response.reasoning_summary_text.delta' ||
-        payload.type === 'response.reasoning_text.delta') &&
-      typeof payload.delta === 'string'
-    ) {
-      return { text: '', reasoning: payload.delta }
-    }
-    return { text: '', reasoning: '' }
-  }
-  if (protocol === 'messages') {
-    if (payload.type === 'content_block_delta') {
-      const delta = payload.delta as Record<string, unknown> | undefined
-      if (delta?.type === 'text_delta' && typeof delta.text === 'string') {
-        return { text: delta.text, reasoning: '' }
-      }
-      if (
-        delta?.type === 'thinking_delta' &&
-        typeof delta.thinking === 'string'
-      ) {
-        return { text: '', reasoning: delta.thinking }
-      }
-    }
-    return { text: '', reasoning: '' }
-  }
-  return extractTextFromJson('gemini', payload)
-}
-
 export function AdminPlaygroundPage() {
   const models = useModels()
-  const [protocol, setProtocol] = useState<AdminPlaygroundProtocol>('chat')
+  const [protocol, setProtocol] = useState<PlaygroundOperation>('chat')
   const [model, setModel] = useState('')
   const [apiKey, setApiKey] = useState('')
   const [systemPrompt, setSystemPrompt] = useState(
@@ -311,7 +62,7 @@ export function AdminPlaygroundPage() {
     if (audioUrl) return () => URL.revokeObjectURL(audioUrl)
   }, [audioUrl])
 
-  const canStream = isChatProtocol(protocol)
+  const canStream = isConversationalOperation(protocol)
 
   async function run() {
     if (abortRef.current) return
@@ -333,97 +84,36 @@ export function AdminPlaygroundPage() {
     setRawResponse(null)
     setMeta({})
 
-    const effectiveStream = canStream && stream
-    const parsedTemp = Number(temperature)
-    const body = buildRequestBody({
-      protocol,
-      model: chosenModel,
-      systemPrompt: systemPrompt.trim(),
-      userPrompt,
-      maxTokens: Math.max(1, Number(maxTokens) || 512),
-      temperature: Number.isFinite(parsedTemp) ? parsedTemp : 0.7,
-      stream: effectiveStream,
-    })
-
     const controller = new AbortController()
     abortRef.current = controller
     const { signal } = controller
-    const started = performance.now()
     try {
-      const input = {
-        protocol,
+      const result = await runPlayground({
+        operation: protocol,
         model: chosenModel,
-        api_key: apiKey.trim(),
-        stream: effectiveStream,
-        body,
-      }
-      if (!effectiveStream && protocol !== 'speech') {
-        const { data } = await parityApi.runPlayground(input, signal)
-        signal.throwIfAborted()
-        const extracted = extractTextFromJson(protocol, data)
-        setOutput(extracted.text)
-        setReasoning(extracted.reasoning)
-        if (protocol === 'images') {
-          setImageUrls(extractImageUrls(data))
-        }
-        setRawResponse(data)
-        setMeta({
-          status: 200,
-          latencyMs: `${Math.round(performance.now() - started)} ms`,
-        })
-        return
-      }
-
-      const response = await parityApi.runPlaygroundStream(input, signal)
-      const costDec = response.headers.get('x-gateway-cost-decimal')
-      const costCur = response.headers.get('x-gateway-cost-currency')
-      setMeta({
-        status: response.status,
-        latencyMs: response.headers.get('x-playground-latency-ms')
-          ? `${response.headers.get('x-playground-latency-ms')} ms`
-          : `${Math.round(performance.now() - started)} ms`,
-        requestId: response.headers.get('x-request-id') ?? undefined,
-        routedModel:
-          response.headers.get('x-gateway-routed-model') ?? undefined,
-        cost: costDec ? `${costDec} ${costCur ?? ''}`.trim() : undefined,
+        apiKey,
+        systemPrompt,
+        userPrompt,
+        maxTokens,
+        temperature,
+        stream,
+        signal,
+        send: parityApi.runPlayground,
+        captureFrames: true,
+        onResponse: (received) =>
+          setMeta({ ...received, latencyMs: `${received.latencyMs} ms` }),
+        onProgress(progress) {
+          setOutput(progress.text)
+          setReasoning(progress.reasoning)
+        },
       })
-      if (!response.ok) {
-        const text = await response.text()
-        setError(`HTTP ${response.status}: ${text.slice(0, 400)}`)
-        return
-      }
-      if (protocol === 'speech') {
-        const blob = await response.blob()
-        signal.throwIfAborted()
-        setAudioUrl(URL.createObjectURL(blob))
-        setOutput(
-          `已生成音频（${blob.size} bytes，${blob.type || 'audio/mpeg'}）`
-        )
-        return
-      }
-      if (!response.body) {
-        setError('响应流为空')
-        return
-      }
-      if (
-        !response.headers.get('content-type')?.startsWith('text/event-stream')
-      ) {
-        await response.body.cancel()
-        setError('网关未返回 SSE 响应')
-        return
-      }
-      const events: unknown[] = []
-      await readPlaygroundStream(response.body, protocol, (parsed) => {
-        events.push(parsed)
-        const delta = extractStreamDelta(protocol, parsed)
-        if (delta.text) setOutput((prev) => prev + delta.text)
-        if (delta.reasoning) setReasoning((prev) => prev + delta.reasoning)
-      })
-      setRawResponse(events)
-      setMeta((prev) => ({
-        ...prev,
-        latencyMs: `${Math.round(performance.now() - started)} ms`,
-      }))
+      signal.throwIfAborted()
+      setOutput(result.text)
+      setReasoning(result.reasoning)
+      setImageUrls(result.imageUrls ?? [])
+      if (result.audio) setAudioUrl(URL.createObjectURL(result.audio))
+      setRawResponse(result.raw ?? null)
+      setMeta({ ...result.meta, latencyMs: `${result.meta.latencyMs} ms` })
     } catch (err) {
       if (!signal.aborted) {
         setError(describeError(err).message)
@@ -447,16 +137,16 @@ export function AdminPlaygroundPage() {
               <Select
                 value={protocol}
                 onValueChange={(value) =>
-                  setProtocol(value as AdminPlaygroundProtocol)
+                  setProtocol(value as PlaygroundOperation)
                 }
               >
                 <SelectTrigger id='pg-protocol'>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {protocolOptions.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
+                  {playgroundOperations.map((operation) => (
+                    <SelectItem key={operation} value={operation}>
+                      {`${playgroundLabels[operation]} (${publicInferenceDisplayPath(operation)})`}
                     </SelectItem>
                   ))}
                 </SelectContent>

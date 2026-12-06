@@ -1,0 +1,85 @@
+export type ChannelFailureStage =
+  | "pre_dispatch"
+  | "request_prepare"
+  | "transport"
+  | "http_response"
+  | "response_body"
+  | "stream_prelude"
+  | "stream";
+
+export type ChannelFailureKind =
+  | "dns"
+  | "tls"
+  | "connect"
+  | "interrupted"
+  | "timeout"
+  | "capacity"
+  | "supplier_funding"
+  | "rate_limit"
+  | "auth_error"
+  | "client_error"
+  | "retryable"
+  | "protocol"
+  | "other";
+
+export type RoutingDispatch = "not_sent" | "possible" | "sent";
+export type RoutingOutcome =
+  "complete" | "failed" | "rate_limited" | "rejected" | "cancelled" | "local";
+
+export type ProviderErrorDetail = { code: string; summary: string };
+
+export function channelFailureKind(code: string): ChannelFailureKind {
+  switch (code) {
+    case "upstream_dns":
+      return "dns";
+    case "upstream_tls":
+      return "tls";
+    case "upstream_connect":
+    case "upstream_unreachable":
+      return "connect";
+    case "transport_interrupted":
+    case "stream_interrupted":
+      return "interrupted";
+    case "upstream_not_dispatched":
+    case "upstream_timeout":
+      return "timeout";
+    case "upstream_capacity":
+    case "channel_saturated":
+    case "provider_capacity_unavailable":
+      return "capacity";
+    case "upstream_rate_limited":
+      return "rate_limit";
+    case "upstream_auth_error":
+      return "auth_error";
+    case "upstream_client_error":
+      return "client_error";
+    case "invalid_upstream":
+    case "invalid_upstream_usage":
+    case "unexpected_trailing_event":
+    case "stream_truncated":
+    case "empty_stream":
+    case "usage_alias_conflict":
+    case "conversion_loss":
+    case "provider_stream_error":
+      return "protocol";
+    default:
+      return "other";
+  }
+}
+
+export type TokenizerObservation = {
+  plugin_id: string;
+  mode: "shadow" | "billing";
+  input_tokens?: number;
+  output_tokens?: number;
+  provider_total_input_tokens?: string;
+  scope?: "completed" | "interrupted";
+  provider_output_tokens?: string;
+  fallback?:
+    | "interrupted"
+    | "deadline"
+    | "capacity"
+    | "plugin_fault"
+    | "profile_mismatch"
+    | "revision_unavailable";
+};

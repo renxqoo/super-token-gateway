@@ -19,7 +19,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
-import type { Usage } from "@gateway/kernel";
+import type { Usage } from "@gateway/ai/values";
 import type { InferenceRequestAttempt } from "./inference-request-logs.ts";
 import type {
   ChargeLotAllocation,

@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@gateway/contracts": "workspace:*",
-    "@gateway/kernel": "workspace:*"
+    "@gateway/kernel": "workspace:*",
+    "@gateway/ai": "workspace:*"
   }
 }

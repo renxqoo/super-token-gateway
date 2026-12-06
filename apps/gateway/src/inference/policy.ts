@@ -1,54 +1,18 @@
 import type { PluginAuditEntry, RouteRecord } from "@gateway/ledger";
 import type { PluginOutcomeKind } from "@gateway/plugin-engine";
-import { formatProtocolError, requestCharacters } from "@gateway/protocol";
+import {
+  formatProtocolError,
+  requestCharacters,
+  measureReservationInput,
+  isReviewedOperation,
+  transformRequestTexts,
+} from "@gateway/ai";
 import type { HydratedCandidate } from "../proxy-state.ts";
-import { transformRequestTexts } from "../upstream-content.ts";
-import { isReviewedOperation } from "../upstream-stream.ts";
+import { classifyPluginBlock, responseHeaders } from "./attempt/response/http.ts";
 import type { InferenceRequest } from "./types.ts";
-import { responseHeaders, sanitizeHttpErrorStatus } from "./http.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { InferenceResources } from "./resources.ts";
 import type { InferenceAccounting } from "./accounting.ts";
-import { measureReservationInput } from "../request-metering.ts";
-
-export function classifyPluginBlock(
-  outcomeKind: PluginOutcomeKind | undefined,
-  httpStatus: number | undefined,
-  safeMessage: string | undefined,
-): {
-  isContentDecision: boolean;
-  status: number;
-  code: string;
-  message: string;
-  extraHeaders: Record<string, string>;
-} {
-  const kind = outcomeKind ?? "content_decision";
-  if (kind === "host_capacity") {
-    return {
-      isContentDecision: false,
-      status: 503,
-      code: "plugin_capacity_unavailable",
-      message: safeMessage ?? "Plugin runtime capacity unavailable",
-      extraHeaders: { "retry-after": "1" },
-    };
-  }
-  if (kind === "plugin_fault") {
-    return {
-      isContentDecision: false,
-      status: 500,
-      code: "plugin_execution_failed",
-      message: safeMessage ?? "Plugin execution failed",
-      extraHeaders: {},
-    };
-  }
-  return {
-    isContentDecision: true,
-    status: sanitizeHttpErrorStatus(httpStatus, 400),
-    code: "content_blocked",
-    message: safeMessage ?? "Content blocked by moderation policy",
-    extraHeaders: {},
-  };
-}
 
 export function createRouteInput(
   request: InferenceRequest,

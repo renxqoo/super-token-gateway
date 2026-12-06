@@ -1,4 +1,11 @@
-import type { Dimension, Operation, Pricing, Usage } from "../values.ts";
+import type { Pricing } from "../values.ts";
+import type {
+  AttrValue,
+  Dimension,
+  HostedToolDimension,
+  Operation,
+  Usage,
+} from "@gateway/ai/values";
 
 export type Rational = {
   numerator: string;
@@ -13,7 +20,6 @@ export type ExactRational = {
 export type PricingSide = "CUSTOMER" | "SUPPLIER";
 type PricingBasis = "PROVIDER_USAGE" | "INPUT_CHARACTERS" | "REQUEST_COMPLETION";
 export type ExecutionMode = "SYNC" | "BATCH";
-export type AttrValue = string | number | boolean;
 
 export type Quantizer = {
   min_units?: string;
@@ -184,9 +190,6 @@ export type CostBreakdown = {
   clamped_by: "MIN_CHARGE" | "MAX_CHARGE" | null;
   total_atoms: bigint;
 };
-
-export type HostedToolDimension =
-  "web_search_calls" | "code_interpreter_sessions" | "file_search_calls";
 
 export type SnapshotReservationMeasurement = {
   inputCharacters?: string | undefined;

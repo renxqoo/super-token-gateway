@@ -277,7 +277,13 @@ test.each(rawStreams.flatMap((item) => hooks.map((hook) => ({ ...item, hook })))
   "symptom: SSE comments and events without data pass a reviewed $name stream ($hook)",
   async ({ request, body, hook }) => {
     const noise = ": secret\n\nevent: secret\nid: secret\n\n";
-    const result = await review(noise + `: secret\n${body}`, { ...request, outputPolicy: hook });
+    const result = await review(noise + `: secret\n${body}`, {
+      ...request,
+      ...(request.operation === "chat"
+        ? { fields: { stream_options: { include_usage: true } } }
+        : {}),
+      outputPolicy: hook,
+    });
     expect(result.finalized, result.wire).toEqual(["SETTLED"]);
     expect(result.wire).not.toContain("secret");
     expect(result.wire).toContain("fine");
@@ -285,6 +291,20 @@ test.each(rawStreams.flatMap((item) => hooks.map((hook) => ({ ...item, hook })))
     const finish = jsonFrames(result.wire).at(-1);
     expect(finish.choices[0].finish_reason).toBe("stop");
     expect(finish.usage).toEqual(chatUsage);
+  },
+);
+
+test.each(hooks)(
+  "symptom: SSE comments and events without data pass a reviewed declarative Chat stream (%s)",
+  async (hook) => {
+    const noise = ": secret\n\nevent: secret\nid: secret\n\n";
+    const result = await review(noise + `: secret\n${chatStream({ content: "fine" })}`, {
+      operation: "chat",
+      outputPolicy: hook,
+    });
+    expect(result.finalized, result.wire).toEqual(["SETTLED"]);
+    expect(result.wire).not.toContain("secret");
+    expect(result.wire).toContain("fine");
   },
 );
 

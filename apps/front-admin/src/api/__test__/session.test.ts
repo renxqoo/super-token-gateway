@@ -136,6 +136,55 @@ describe('admin session', () => {
     }
   )
 
+  it.each([
+    { source: 'Console', latency: null, tokens: null },
+    { source: 'Gateway', latency: '0', tokens: ['access-2', 'refresh-2'] },
+  ])(
+    'symptom: retries retain the wrong session after a $source 401',
+    async ({ latency, tokens }) => {
+      const unauthorized = { error: { code: 'unauthorized' } }
+      const fetchStub = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(Response.json(unauthorized, { status: 401 }))
+        .mockResolvedValueOnce(
+          Response.json(unauthorized, {
+            status: 401,
+            headers:
+              latency === null ? {} : { 'x-playground-latency-ms': latency },
+          })
+        )
+      try {
+        adminServer.on('POST /auth/refresh', () => ({ body: rotated }))
+        const body = { protocol: 'chat', body: { messages: [] } }
+        const response = await http.postPlayground(
+          '/playground/completions',
+          body,
+          new AbortController().signal
+        )
+        expect(response.status).toBe(401)
+        expect(await response.json()).toEqual(unauthorized)
+        expect(fetchStub.mock.calls.map(([, init]) => init?.headers)).toEqual([
+          {
+            'content-type': 'application/json',
+            authorization: 'Bearer access-1',
+          },
+          {
+            'content-type': 'application/json',
+            authorization: 'Bearer access-2',
+          },
+        ])
+        expect(fetchStub.mock.calls.map(([, init]) => init?.body)).toEqual([
+          JSON.stringify(body),
+          JSON.stringify(body),
+        ])
+        expect(adminServer.requestsTo('POST /auth/refresh')).toHaveLength(1)
+        expect(currentTokens()).toEqual(tokens)
+      } finally {
+        fetchStub.mockRestore()
+      }
+    }
+  )
+
   it.each(['same user', 'different user'])(
     'symptom: a late operator 401 retries a write under a replacement login for the %s',
     async (who) => {
@@ -182,7 +231,7 @@ describe('admin session', () => {
       const fetchStub = vi.spyOn(globalThis, 'fetch').mockReturnValue(withheld)
       try {
         const abort = new AbortController()
-        const pending = http.postStream(
+        const pending = http.postPlayground(
           '/playground/completions',
           {},
           abort.signal

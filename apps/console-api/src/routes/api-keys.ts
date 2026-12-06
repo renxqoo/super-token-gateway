@@ -7,7 +7,7 @@ import {
   requireDeveloperKeyCapacity,
   requireDeveloperKeyRole,
 } from "./api-key-capacity.ts";
-import { PLAYGROUND_PROTOCOLS } from "../playground-proxy.ts";
+import { playgroundOperations } from "@gateway/ai/values";
 import { derivePlaygroundKey, requireUsablePlaygroundKey } from "../playground-key.ts";
 import { recordAuditLog, requireBillingAccountAccess, sha256Hex, type AuthUser } from "../auth.ts";
 import {
@@ -124,7 +124,7 @@ export async function issuePlaygroundKey(
       role: "INVOKER",
       allowed_cidrs: [],
       models: [],
-      operations: [...PLAYGROUND_PROTOCOLS],
+      operations: [...playgroundOperations],
       tags: ["playground"],
       expires_at: new Date(Date.now() + playgroundKeyDurationMs).toISOString(),
       spend_limit_window: "LIFETIME",

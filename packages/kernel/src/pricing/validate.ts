@@ -1,4 +1,4 @@
-import { dimensions, operations, type Dimension } from "../values.ts";
+import { dimensions, operations, type Dimension } from "@gateway/ai/values";
 import {
   isDecimalString,
   isNonNegIntString,

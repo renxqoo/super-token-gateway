@@ -11,6 +11,77 @@ import {
 
 registerRoutingFixture();
 
+const cloudCredentialCases = [
+  {
+    kind: "azure",
+    valid: { apiKey: "fixture-key", apiVersion: "2024-10-21" },
+    invalid: { apiKey: "fixture-key", apiVersion: "2024-10" },
+    replacement: { apiKey: "replacement-key", apiVersion: "2024-10-21" },
+  },
+  {
+    kind: "bedrock",
+    valid: { accessKeyId: "Fixture123", secretAccessKey: "FixtureSecret456", region: "us-east-1" },
+    invalid: { accessKeyId: "Fixture123", secretAccessKey: "FixtureSecret456", region: "us-east" },
+    replacement: { accessKeyId: "Fixture789", secretAccessKey: "OtherSecret", region: "us-west-2" },
+  },
+  {
+    kind: "vertex",
+    valid: { access_token: "fixture-token", expires_at: "2099-01-01T00:00:00Z" },
+    invalid: { access_token: "fixture-token", expires_at: "2000-01-01T00:00:00Z" },
+    replacement: { access_token: "replacement-token", expires_at: "2099-01-01T00:00:00Z" },
+  },
+] as const;
+
+for (const { kind, valid, invalid, replacement } of cloudCredentialCases) {
+  test(`property: ${kind} rejects invalid credentials without changing the channel catalog`, async () => {
+    const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
+    try {
+      await runtime.start();
+      const supplier = await internalCall(
+        runtime.internalApp,
+        "PUT",
+        "/internal/v1/upstream-accounts",
+        {
+          name: `credential-fixture-${kind}`,
+        },
+      );
+      expect(supplier.status).toBe(200);
+      const name = `credential-channel-${kind}`;
+      const save = (credentials: unknown, changes?: { id: unknown; enabled: boolean }) =>
+        internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
+          account_id: supplier.data.id,
+          name,
+          kind,
+          base_url: "https://cloud.invalid",
+          api_key: JSON.stringify(credentials),
+          ...changes,
+        });
+      const channel = async () => {
+        const result = await internalCall(runtime.internalApp, "GET", "/internal/v1/channels");
+        expect(result.status).toBe(200);
+        return (result.data.items as Record<string, unknown>[]).find((item) => item.name === name);
+      };
+      const rejection = { status: 422, data: { error: { code: "invalid_cloud_credentials" } } };
+      expect(await save(invalid)).toMatchObject(rejection);
+      expect(await channel()).toBeUndefined();
+      const created = await save(valid);
+      expect(created.status).toBe(200);
+      const before = await channel();
+      expect(before).toMatchObject({ id: created.data.id, enabled: true });
+      const change = { id: created.data.id, enabled: false };
+      expect(await save(invalid, change)).toMatchObject(rejection);
+      expect(await channel()).toEqual(before);
+      expect(await save(replacement, change)).toMatchObject({
+        status: 200,
+        data: { id: created.data.id, enabled: false },
+      });
+      expect(await channel()).toMatchObject({ id: created.data.id, enabled: false });
+    } finally {
+      await runtime.close();
+    }
+  });
+}
+
 test("symptom: changing a channel label validates new credentials against the wrong Provider", async () => {
   const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
   try {

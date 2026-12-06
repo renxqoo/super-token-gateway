@@ -311,51 +311,69 @@ test("HTTP request size and the node body budget are enforced for JSON, multipar
   }
 });
 
-test("symptom: bursts of readiness and metrics checks each open a PostgreSQL probe", async () => {
-  const config = makeConfig({ redisNamespace: `stg_readiness_${crypto.randomUUID()}` });
-  let observe = false;
-  let probes = 0;
-  let databaseUnavailable = false;
-  const observedDatabase = new Proxy(db, {
-    apply(target, receiver, args) {
-      if (observe) {
-        probes++;
-        if (databaseUnavailable) return Promise.reject(new Error("Database unavailable"));
-      }
-      return Reflect.apply(target, receiver, args);
-    },
-  });
-  const runtime = createGatewayRuntime({ config, db: observedDatabase, wasmExecutor: null });
-  try {
-    await runtime.start();
-    await waitForRedisState(true, runtime.cluster);
-    observe = true;
-    const [metrics, ...responses] = await Promise.all([
-      runtime.metricsResponse(),
-      ...Array.from({ length: 12 }, () => runtime.publicApp.request("/readyz")),
-    ]);
-    expect(responses.every((response) => response.status === 200)).toBe(true);
-    expect(await metrics.text()).toContain("gateway_ready 1");
-    expect(probes).toBe(1);
-    expect((await runtime.publicApp.request("/readyz")).status).toBe(200);
-    expect(probes).toBe(1);
+test.each([
+  [1, 4, false],
+  [12, 1, true],
+  [16, 16, false],
+] as const)(
+  "property: a %i readiness / %i metrics burst shares each database probe (metrics first=%s)",
+  async (readinessCount, metricsCount, metricsFirst) => {
+    const config = makeConfig({ redisNamespace: `stg_readiness_${crypto.randomUUID()}` });
+    let observe = false;
+    let probes = 0;
+    let databaseUnavailable = false;
+    const observedDatabase = new Proxy(db, {
+      apply(target, receiver, args) {
+        if (observe) {
+          probes++;
+          if (databaseUnavailable) return Promise.reject(new Error("Database unavailable"));
+        }
+        return Reflect.apply(target, receiver, args);
+      },
+    });
+    const runtime = createGatewayRuntime({ config, db: observedDatabase, wasmExecutor: null });
+    try {
+      await runtime.start();
+      await waitForRedisState(true, runtime.cluster);
+      observe = true;
+      const burst = async (expectedStatus: number, expectedReadiness: number) => {
+        const readiness = () =>
+          Array.from({ length: readinessCount }, () => runtime.publicApp.request("/readyz"));
+        const metrics = () => Array.from({ length: metricsCount }, () => runtime.metricsResponse());
+        const [first, second] = metricsFirst ? [metrics(), readiness()] : [readiness(), metrics()];
+        const [readyResponses, metricResponses] = await Promise.all([
+          Promise.all(metricsFirst ? second : first),
+          Promise.all(metricsFirst ? first : second),
+        ]);
+        expect(readyResponses.map((response) => response.status)).toEqual(
+          Array(readinessCount).fill(expectedStatus),
+        );
+        for (const response of metricResponses)
+          expect(await response.text()).toContain(`gateway_ready ${expectedReadiness}`);
+      };
+      await burst(200, 1);
+      expect(probes).toBe(1);
+      expect((await runtime.publicApp.request("/readyz")).status).toBe(200);
+      expect(probes).toBe(1);
 
-    databaseUnavailable = true;
-    await Bun.sleep(300);
-    const unavailable = await runtime.publicApp.request("/readyz");
-    expect(unavailable.status).toBe(503);
-    expect(await unavailable.json()).toEqual({ status: "db_unavailable" });
-    expect((await runtime.publicApp.request("/readyz")).status).toBe(503);
-    expect(probes).toBe(2);
-    runtime.lifecycle.accepting = false;
-    const draining = await runtime.publicApp.request("/readyz");
-    expect(await draining.json()).toEqual({ status: "not_ready" });
-    expect(probes).toBe(2);
-  } finally {
-    observe = false;
-    await runtime.close();
-  }
-});
+      databaseUnavailable = true;
+      await Bun.sleep(300);
+      await burst(503, 0);
+      const unavailable = await runtime.publicApp.request("/readyz");
+      expect(unavailable.status).toBe(503);
+      expect(await unavailable.json()).toEqual({ status: "db_unavailable" });
+      expect((await runtime.publicApp.request("/readyz")).status).toBe(503);
+      expect(probes).toBe(2);
+      runtime.lifecycle.accepting = false;
+      const draining = await runtime.publicApp.request("/readyz");
+      expect(await draining.json()).toEqual({ status: "not_ready" });
+      expect(probes).toBe(2);
+    } finally {
+      observe = false;
+      await runtime.close();
+    }
+  },
+);
 
 test("symptom: missing and completed video queries and cancellations bypass the shared billingAccount rate limit", async () => {
   const config = makeConfig({ redisNamespace: `stg_video_quota_${crypto.randomUUID()}` });

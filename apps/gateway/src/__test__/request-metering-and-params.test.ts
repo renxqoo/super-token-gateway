@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
+import { getBuiltinProvider } from "@gateway/plugin-engine";
 import {
-  getBuiltinProvider,
   prepareProviderPayload,
   capKnownOutput,
   mergeOverridesForResolved,
-} from "@gateway/plugin-engine";
-import { parseClientJson, stringifyExact } from "@gateway/protocol";
+  parseClientJson,
+  stringifyExact,
+} from "@gateway/ai";
 import {
   geminiOkBody,
   invokeInference,
@@ -498,6 +499,7 @@ test("prepareProviderPayload re-caps output tokens raised by request_transforms,
     plugin_id: null,
     kind: "DECLARATIVE" as const,
     config: openaiPreset.provider_config,
+    deepSeekMessages: false,
     preset: openaiPreset,
   };
   const chatTransform = mergeOverridesForResolved(openaiResolved, "m", undefined, {
@@ -536,6 +538,7 @@ test("prepareProviderPayload re-caps output tokens raised by request_transforms,
     plugin_id: null,
     kind: "DECLARATIVE" as const,
     config: geminiPreset.provider_config,
+    deepSeekMessages: false,
     preset: geminiPreset,
   };
   const rawGemini = parseClientJson(

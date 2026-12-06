@@ -29,7 +29,7 @@ import type {
   AsyncTaskStatus,
   AsyncTaskRefundEligibility,
 } from "@gateway/ledger";
-import type { Usage } from "@gateway/kernel";
+import type { Usage } from "@gateway/ai/values";
 import { z } from "zod";
 import {
   usageSchema,

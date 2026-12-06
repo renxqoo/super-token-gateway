@@ -1,4 +1,4 @@
-import type { DeclarativeProviderConfig } from "@gateway/ledger";
+import type { DeclarativeProviderConfig } from "@gateway/ai";
 
 export type BuiltinProviderDefinition = {
   name: string;

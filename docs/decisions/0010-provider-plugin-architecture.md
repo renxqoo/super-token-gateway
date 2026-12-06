@@ -3,7 +3,7 @@
 - **状态**：已实施并验收通过（全部 G7.1–G7.8 门禁与单机 13,205 RPS 回归通过）
 - **日期**：2026-11-21
 - **前置决定**：承接 [ADR 0009](0009-enterprise-gateway-worker-architecture.md)（Bun 1.4.4 单栈、精简微批 PG 核心账本与自适应分片租约、SmartRouter、Rust `wasmtime` FFI / Bun Worker WASM 沙箱）
-- **适用范围**：`packages/ledger`、`packages/protocol`、`packages/runtime`、`packages/plugin-engine`、`apps/gateway`、`native/example-provider-wasm`（示例/测试用私有协议 WASM 渠道插件）
+- **适用范围**：`packages/ledger`、`packages/protocol`（2026-12-06 起并入 `packages/ai`，见 [`@gateway/ai` 重构设计](../migrations/ai.md)）、`packages/runtime`、`packages/plugin-engine`、`apps/gateway`、`native/example-provider-wasm`（示例/测试用私有协议 WASM 渠道插件）
 
 ---
 
@@ -14,9 +14,9 @@
 1. **厂商名硬编码于全栈 4 层**：
    - 数据库基线 [0000_v4_baseline.sql](../../packages/ledger/src/migrations/0000_v4_baseline.sql#L59) 将 `public.channels.kind` 写死为 9 个厂商枚举 `CHECK`。
    - 领域类型 [packages/ledger/src/types.ts](../../packages/ledger/src/types.ts#L8-L17) 与 [apps/gateway/src/internal-api.ts](../../apps/gateway/src/internal-api.ts#L44-L55) 写死同一枚举。
-   - 请求组装层 [apps/gateway/src/upstream.ts](../../apps/gateway/src/upstream.ts#L147-L280) 通过 `switch (channel.kind)` 硬编码路径拼接、鉴权头、请求体字段及 `deepseek`/`ollama` 的 `max_completion_tokens → max_tokens` 特判。
+   - 请求组装层 `apps/gateway/src/upstream.ts` 通过 `switch (channel.kind)` 硬编码路径拼接、鉴权头、请求体字段及 `deepseek`/`ollama` 的 `max_completion_tokens → max_tokens` 特判。
    - 凭证校验层 [packages/runtime/src/cloud-auth.ts](../../packages/runtime/src/cloud-auth.ts#L46-L69) 按厂商名 `azure`/`bedrock`/`vertex` 硬编码分支，而非按鉴权机制解耦。
-2. **`request_policy` 只能拒绝不能转换**：[packages/protocol/src/policy.ts](../../packages/protocol/src/policy.ts) 仅提供参数白名单/黑名单/范围校验（不合法直接 `422`），无法执行重命名、裁剪、注入默认值、数值钳位、Header 注入或伪 200 错误识别。
+2. **`request_policy` 只能拒绝不能转换**：[packages/ai/src/protocol/policy.ts](../../packages/ai/src/protocol/policy.ts)（原 `packages/protocol/src/policy.ts`） 仅提供参数白名单/黑名单/范围校验（不合法直接 `422`），无法执行重命名、裁剪、注入默认值、数值钳位、Header 注入或伪 200 错误识别。
 3. **现有插件引擎仅面向纯文本内容**：[packages/plugin-engine/src/pipeline.ts](../../packages/plugin-engine/src/pipeline.ts) 的 4 个 Hook 仅接收/返回纯文本字符串，不参与上游协议适配。
 
 **直接后果**：无法预知未来要接入多少厂商与多少模型的特殊参数（如 OpenAI `o3` 禁传 `temperature`、Qwen `enable_thinking`、豆包 `thinking`、国产厂商伪 HTTP 200 限流错误体、非标 `usage` 字段、自研私有协议），每次新增厂商或适配新模型都需要改核心代码并重新发版。
@@ -404,13 +404,13 @@ sequenceDiagram
 
 ### 6.3 关键失败窗口与一致性保证
 
-| 失败窗口                                                                                | 行为与恢复机制                                                                                                                                                                                                                                                                               |
-| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **节点 A 在线热更新 `PROVIDER` 插件后，节点 B 尚未收到 Redis Pub/Sub（或 Redis 断开）** | 写入 PG 事务内原子递增 `config_epoch`；节点 A 立即重载并广播；节点 B 在 Redis 断连时通过现有 `snapshotPollMs` 周期轮询 PG 追平；每次请求全程绑定同一次 `snap = snapshot.get()` 快照，目录表与 epoch 在同一只读可重复读事务中加载，刷新失败保留上一致快照并重试，超过新鲜度阈值时实例退出就绪 |
-| **`WASM` 渠道插件执行超时（死循环）、超内存或返回非法 JSON**                            | `adapt_request` 阶段失败（尚未发包）：标记当前 Attempt 失败、释放供应商预扣、交 `SmartRouter` 切下一渠道或返回 `502 provider_adapter_failed`；`adapt_response`/`adapt_stream_event` 阶段失败（上游已执行）：标 `UNKNOWN` 交 Worker 对账，不静默释放预扣                                      |
-| **运营误删/禁用某渠道正在引用的 `provider_plugin_id`**                                  | 禁用操作允许生效（用于紧急止血），下次请求该渠道解析失败返回 `503 provider_plugin_unavailable` 并由 `SmartRouter` 自动切走至健康备渠道；若无备渠道，预扣原子释放（0 扣费）                                                                                                                   |
-| **HTTP 200 伪错误发生在流式 SSE 首帧 vs 吐字中段**                                      | **首字节送出给客户端前**命中 `error_rules` / `retry_kind`：允许 `SmartRouter` 无感切换备渠道；**已向客户端输出首字节后**命中错误：严禁切换拼接另一模型，按既有流式错误契约发送 `event: error`（不发 `[DONE]`）并正确落账或挂 `UNKNOWN`                                                       |
-| **`usage_aliases` 映射出非整数/负数/冲突值**                                            | 宿主 `packages/protocol` 立即抛出 `502 invalid_upstream_usage` / `usage_alias_conflict`，预扣挂 `UNKNOWN` 待人工/Worker 核账，绝不静默跳过扣费                                                                                                                                               |
+| 失败窗口                                                                                | 行为与恢复机制                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **节点 A 在线热更新 `PROVIDER` 插件后，节点 B 尚未收到 Redis Pub/Sub（或 Redis 断开）** | 写入 PG 事务内原子递增 `config_epoch`；节点 A 立即重载并广播；节点 B 在 Redis 断连时通过现有 `snapshotPollMs` 周期轮询 PG 追平；每次请求全程绑定同一次 `snap = snapshot.get()` 快照，目录表与 epoch 在同一只读可重复读事务中加载，刷新失败保留上一致快照并重试，超过新鲜度阈值时实例退出就绪                                                                                                                                                                   |
+| **`WASM` 渠道插件执行超时（死循环）、超内存或返回非法 JSON**                            | `adapt_request` 阶段失败（尚未发包）：标记当前 Attempt 失败、释放供应商预扣、交 `SmartRouter` 切下一渠道或返回 `502 provider_adapter_failed`；`adapt_response`/`adapt_stream_event` 阶段失败（上游已执行）：标 `UNKNOWN` 交 Worker 对账，不静默释放预扣                                                                                                                                                                                                        |
+| **运营误删/禁用某渠道正在引用的 `provider_plugin_id`**                                  | 禁用操作允许生效（用于紧急止血），下次请求该渠道解析失败返回 `503 provider_plugin_unavailable` 并由 `SmartRouter` 自动切走至健康备渠道；若无备渠道，预扣原子释放（0 扣费）                                                                                                                                                                                                                                                                                     |
+| **HTTP 200 伪错误发生在流式 SSE 首帧 vs 吐字中段**                                      | **首字节送出给客户端前**命中 `error_rules` / `retry_kind`：允许 `SmartRouter` 无感切换备渠道；**已向客户端输出首字节后**命中错误：严禁切换拼接另一模型，按既有流式错误契约发送 `event: error`（不发 `[DONE]`）并正确落账或挂 `UNKNOWN`。两个窗口的客户端状态都由 `providerErrorStatus` 按 `retry_kind` 决定（规则 `http_status` 优先，否则 `client_error` 400、`rate_limit` 429、其余 502）；`client_error` 不计入线路健康，`rate_limit` 按 `retry_after` 冷却 |
+| **`usage_aliases` 映射出非整数/负数/冲突值**                                            | 宿主 `packages/protocol` 立即抛出 `502 invalid_upstream_usage` / `usage_alias_conflict`，预扣挂 `UNKNOWN` 待人工/Worker 核账，绝不静默跳过扣费                                                                                                                                                                                                                                                                                                                 |
 
 ---
 

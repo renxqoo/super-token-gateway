@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@gateway/kernel": "workspace:*",
+    "@gateway/ai": "workspace:*",
     "drizzle-orm": "0.45.4"
   }
 }

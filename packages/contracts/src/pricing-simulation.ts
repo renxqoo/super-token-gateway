@@ -1,4 +1,4 @@
-import { operations } from "@gateway/kernel";
+import { operations } from "@gateway/ai/values";
 import { z } from "zod";
 import { atomsSchema, currencySchema } from "./billing.ts";
 

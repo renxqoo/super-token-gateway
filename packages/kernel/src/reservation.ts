@@ -1,7 +1,7 @@
 import { DomainError } from "./errors.ts";
 import { calculateCompiledCostAtoms, compilePricing } from "./cost.ts";
-import type { BillingQuote } from "./values.ts";
-import type { Pricing, Usage } from "./values.ts";
+import type { BillingQuote, Pricing } from "./values.ts";
+import type { Usage } from "@gateway/ai/values";
 export interface ReservationPrice {
   provider_id: string;
   id: string;

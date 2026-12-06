@@ -1,3 +1,5 @@
+import { type PlaygroundRequest } from '@gateway/ai/playground'
+import { type PlaygroundOperation } from '@gateway/ai/values'
 import { http } from './client'
 import { segment, type JsonObject, type Rates } from './shared'
 
@@ -67,35 +69,15 @@ export type ModelEndpointsResponse = {
 
 export type ProviderSort = 'default' | 'price' | 'latency' | 'throughput'
 
-export type PlaygroundProtocol =
-  | 'chat'
-  | 'responses'
-  | 'messages'
-  | 'gemini'
-  | 'images'
-  | 'videos'
-  | 'speech'
-  | 'music'
-  | 'embeddings'
-  | 'rerank'
-
 export type PlaygroundPreset = {
   id: string
   name: string
-  protocol: PlaygroundProtocol
+  protocol: PlaygroundOperation
   model: string
   system_prompt: string
   temperature: number
   max_tokens: number
 } & JsonObject
-
-type PlaygroundRequest = {
-  protocol: PlaygroundProtocol
-  model: string
-  api_key?: string
-  stream?: boolean
-  body: JsonObject
-}
 
 export type RoutingPreferences = {
   billing_account_id: string
@@ -124,19 +106,9 @@ export const marketplaceApi = {
   invokePlayground: (
     billingAccountId: string,
     body: PlaygroundRequest,
-    signal?: AbortSignal
-  ) =>
-    http.post<JsonObject>(
-      `/billing-accounts/${segment(billingAccountId)}/playground/invoke`,
-      body,
-      { signal }
-    ),
-  streamPlayground: (
-    billingAccountId: string,
-    body: PlaygroundRequest,
     signal: AbortSignal
   ) =>
-    http.postStream(
+    http.postPlayground(
       `/billing-accounts/${segment(billingAccountId)}/playground/invoke`,
       body,
       signal

@@ -1,4 +1,4 @@
-import type { DeclarativeProviderConfig } from "@gateway/ledger";
+import type { DeclarativeProviderConfig } from "@gateway/ai";
 import { openai } from "./builtins/openai.ts";
 import { openaiCompatible } from "./builtins/openai-compatible.ts";
 import { anthropic } from "./builtins/anthropic.ts";

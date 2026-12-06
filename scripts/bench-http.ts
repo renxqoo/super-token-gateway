@@ -4,7 +4,7 @@ import { get as httpGet, request as httpRequest, type Agent } from "node:http";
 import { arch, cpus, platform, release, totalmem } from "node:os";
 import { join } from "node:path";
 import type { SQL } from "bun";
-import { SSEParser } from "@gateway/protocol";
+import { SSEParser } from "@gateway/ai";
 
 export type BenchTarget = { host: string; port: number };
 

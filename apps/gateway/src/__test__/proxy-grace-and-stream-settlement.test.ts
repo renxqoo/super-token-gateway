@@ -11,6 +11,7 @@ import {
   makeSnapshot,
 } from "./proxy-fixture.ts";
 import { invokeInference, jsonBody } from "./proxy-response-harness.ts";
+import { chatStream, passthrough, sourceFrames } from "./conversation-moderation-fixture.ts";
 
 test("symptom: Idempotency-Key unary abort cancels pre-dispatch before connection_ready and enters grace after connection_ready", async () => {
   const preDispatch = await invokeInference(jsonBody, {
@@ -666,5 +667,75 @@ test.each([true, false])(
     );
     expect(response.wire).toContain("upstream_stream_error");
     expect(response.settledUsages).toEqual([]);
+  },
+);
+
+test.each([false, true])(
+  "property: a passthrough stream sends a success terminal after its deadline during settlement (buffered=%s)",
+  async (fast) => {
+    const records: Parameters<NonNullable<ProxyDependencies["recordInferenceRequest"]>>[0][] = [];
+    const streamMaxDurationMs = 100;
+    const result = await invokeInference(
+      sourceFrames([
+        { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "ok" },
+        {
+          type: "response.completed",
+          response: {
+            status: "completed",
+            output: [
+              {
+                type: "message",
+                role: "assistant",
+                content: [{ type: "output_text", text: "ok" }],
+              },
+            ],
+            usage: { input_tokens: 10, output_tokens: 5 },
+          },
+        },
+      ]),
+      {
+        operation: "responses",
+        stream: true,
+        fast,
+        upstreamConfig: {
+          base_dialect: "passthrough",
+          usage_dialect: "openai",
+          auth: { scheme: "none" },
+          endpoints: { default: { path: "/v1/responses" } },
+          media_stream_terminal: { event: "response.completed" },
+        },
+        configOverrides: { streamMaxDurationMs },
+        beforeSettlementAck: () => Bun.sleep(streamMaxDurationMs * 3),
+        recordRequest: (record) => records.push(record),
+      },
+    );
+    expect(result.settledUsages).toEqual([{ input_tokens: "10", output_tokens: "5" }]);
+    expect(result.wire).toContain('"delta":"ok"');
+    expect(result.wire).not.toContain("response.completed");
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ error_code: "stream_interrupted" });
+  },
+);
+
+test.each([false, true])(
+  "property: a passthrough stream sends a success terminal after the client disconnects during settlement (buffered=%s)",
+  async (fast) => {
+    for (const disconnect of [false, true]) {
+      const records: Parameters<NonNullable<ProxyDependencies["recordInferenceRequest"]>>[0][] = [];
+      const result = await invokeInference(chatStream({ content: "answer" }), {
+        stream: true,
+        fast,
+        upstreamConfig: passthrough,
+        async beforeSettlementAck(abortClient) {
+          if (disconnect) abortClient();
+        },
+        recordRequest: (record) => records.push(record),
+      });
+      expect(result.finalized).toEqual(["SETTLED"]);
+      expect(result.settledUsages).toEqual([{ input_tokens: "11", output_tokens: "8" }]);
+      expect(result.wire.includes("data: [DONE]")).toBe(!disconnect);
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({ error_code: disconnect ? "client_aborted" : null });
+    }
   },
 );

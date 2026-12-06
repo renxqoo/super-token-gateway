@@ -1,5 +1,4 @@
-import { supportsProviderTaskQuery } from "@gateway/ledger";
-import { GatewayError } from "@gateway/contracts";
+import { isConversationalOperation } from "@gateway/ai/values";
 import type {
   ChannelRecord,
   ConfigSnapshot,
@@ -10,19 +9,23 @@ import type {
   WasmPluginManifest,
 } from "@gateway/ledger";
 import {
+  supportsProviderTaskQuery,
+  validateUsageObject,
+  declaresProviderOperation,
+  previewProviderRequest,
   extractUpstreamTaskId,
-  invokeWasmProviderStreamEvent,
+  requireWasmHooks,
+} from "@gateway/ai";
+import { GatewayError } from "@gateway/contracts";
+import {
   invokeTokenizer,
-  isConversationalOperation,
   resolvePinnedProviderPlugin,
   verifyPluginIntegrity,
   type WasmRuntimeExecutor,
 } from "@gateway/plugin-engine";
-import { validateUsageObject } from "@gateway/protocol";
+import { providerHooks } from "./inference/provider-binding.ts";
 import { validateAuthCredentials } from "@gateway/runtime";
-import type { Operation } from "@gateway/kernel";
-import { declaresProviderOperation } from "./upstream-payload.ts";
-import { previewProviderRequest } from "./provider-request-preview.ts";
+import type { Operation } from "@gateway/ai/values";
 
 import type { z } from "zod";
 import type { pluginReleaseSchema } from "./internal-plugin-schemas.ts";
@@ -95,9 +98,10 @@ export async function validatePluginRelease(options: {
     channel: ChannelRecord | null,
     revisionId: string,
   ): Promise<void> {
-    const plugin = await getRevision(revisionId, "PROVIDER");
+    await getRevision(revisionId, "PROVIDER");
     const resolved = resolvePinnedProviderPlugin(revisionId, { plugins: revisions });
     if (!resolved) throw invalid("Provider configuration is unavailable");
+    const wasmHooks = providerHooks(resolved, { executor, signingPublicKeyPem });
     if (channel) validateAuthCredentials(resolved.config.auth, options.decrypt(channel));
     const consumers = channel ? routes.filter((route) => route.channel_id === channel.id) : [];
     const sample = options.samples[revisionId];
@@ -172,20 +176,18 @@ export async function validatePluginRelease(options: {
               upstream: route?.request_policy.upstream,
             };
         const previewOptions: Parameters<typeof previewProviderRequest>[0] = {
-          provider: channel?.kind ?? plugin.name,
-          providerPluginId: revisionId,
+          resolved,
+          ...(wasmHooks ? { wasmHooks } : {}),
           baseUrl: channel?.base_url ?? "https://example.invalid",
           operation,
           upstreamModel: route?.upstream_model ?? "fixture",
           stream: false,
           clientBody,
+          ...(!route && { unboundProviderRelease: true }),
           channelAdapterConfig: channel?.adapter_config ?? {},
           ...(route ? { routeAdapterOverrides: route.adapter_overrides } : {}),
           ...(outputBound !== undefined ? { outputBound } : {}),
           ...(requestPolicy ? { requestPolicy } : {}),
-          snapshot: { ...snapshot, plugins: revisions },
-          wasmExecutor: executor,
-          ...(signingPublicKeyPem ? { signingPublicKeyPem } : {}),
         };
         const preview = await previewProviderRequest({
           ...previewOptions,
@@ -256,12 +258,8 @@ export async function validatePluginRelease(options: {
         if (resolved.kind === "WASM" && resolved.config.hooks.includes("adapt_stream_event")) {
           if (!sample?.event)
             throw invalid("A WASM provider release requires a terminal stream event sample");
-          const result = await invokeWasmProviderStreamEvent({
-            executor,
-            plugin,
-            config: resolved.config,
-            ...(signingPublicKeyPem ? { signingPublicKeyPem } : {}),
-            input: {
+          const result = await requireWasmHooks(wasmHooks).adaptStreamEvent(
+            {
               operation,
               upstream_model: route?.upstream_model ?? "fixture",
               client_protocol: isConversationalOperation(operation) ? operation : null,
@@ -269,7 +267,8 @@ export async function validatePluginRelease(options: {
               data: sample.event.data,
               state: "",
             },
-          });
+            {},
+          );
           if (result.done !== true || (usageRequired && !result.usage)) {
             throw invalid("The stream sample must produce a terminal event and required usage");
           }

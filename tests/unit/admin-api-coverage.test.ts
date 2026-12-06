@@ -63,7 +63,16 @@ async function frontendEndpoints() {
       for (const [name, call] of Object.entries(api)) {
         const args =
           name === "runPlayground"
-            ? [{ protocol: "chat", model: "fixture", api_key: "sk_local", body: { stream: false } }]
+            ? [
+                {
+                  protocol: "chat",
+                  model: "fixture",
+                  api_key: "sk_local",
+                  stream: false,
+                  body: {},
+                },
+                new AbortController().signal,
+              ]
             : [placeholder, placeholder, placeholder];
         await call(...args).catch(() => undefined);
       }

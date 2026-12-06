@@ -13,110 +13,123 @@ import {
 import migrationManifest from "../../packages/ledger/src/migrations/manifest.json";
 import { withLedgerDb, seedFixture } from "./ledger-fixture.ts";
 
-test("G1.3 100 concurrent micro-batched holds on one single hot wallet have zero 55P03 errors and exact conservation", () =>
-  withLedgerDb(async (db) => {
-    const f = await seedFixture(db);
-    await f.ledger.creditWallet({
-      billing_account_id: f.billingAccount.id,
-      currency: "PTS",
-      external_ref: "hot-wallet-fund",
-      amount_atoms: "5000",
-      kind: "CASH",
-    });
+test.each([
+  [100, 50, 100, 0],
+  [8, 3, 71, 7],
+  [19, 19, 90, 0],
+  [5, 1, 120, 119],
+])(
+  "G1.3 property: %i concurrent holds admit %i without lock errors at %i atoms and %i remainder",
+  (count, admitted, reserve, remainder) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      const funding = admitted * reserve + remainder;
+      await f.ledger.creditWallet({
+        billing_account_id: f.billingAccount.id,
+        currency: "PTS",
+        external_ref: "hot-wallet-fund",
+        amount_atoms: String(funding),
+        kind: "CASH",
+      });
 
-    const requests = Array.from({ length: 100 }, (_, i) => ({
-      reqId: crypto.randomUUID(),
-      attId: crypto.randomUUID(),
-      fp: `hot-${i}`,
-    }));
+      const requests = Array.from({ length: count }, (_, i) => ({
+        reqId: crypto.randomUUID(),
+        attId: crypto.randomUUID(),
+        fp: `hot-${i}`,
+      }));
 
-    const holds = await Promise.all(
-      requests.map((r) =>
-        f.ledger.acquireHold({
-          request_id: r.reqId,
-          attempt_id: r.attId,
-          billing_account_id: f.billingAccount.id,
-          currency: "PTS",
-          operation: "chat",
-          model: "gpt-4o",
-          idempotency_key: null,
-          fingerprint: r.fp,
-          customer_atoms: "100",
-          supplier_account_id: f.accountA.id,
-          supplier_channel_id: f.channelA.id,
-          supplier_currency: "USD",
-          supplier_atoms: "50",
-          expires_at: new Date(Date.now() + 30000).toISOString(),
-        }),
-      ),
-    );
+      const holds = await Promise.all(
+        requests.map((r) =>
+          f.ledger.acquireHold({
+            request_id: r.reqId,
+            attempt_id: r.attId,
+            billing_account_id: f.billingAccount.id,
+            currency: "PTS",
+            operation: "chat",
+            model: "gpt-4o",
+            idempotency_key: null,
+            fingerprint: r.fp,
+            customer_atoms: String(reserve),
+            supplier_account_id: f.accountA.id,
+            supplier_channel_id: f.channelA.id,
+            supplier_currency: "USD",
+            supplier_atoms: "50",
+            expires_at: new Date(Date.now() + 30000).toISOString(),
+          }),
+        ),
+      );
 
-    const succeeded = holds
-      .map((res, idx) => ({ res, req: requests[idx]! }))
-      .filter((x) => x.res.ok);
-    const rejected = holds.filter((res) => !res.ok);
-    expect(succeeded).toHaveLength(50);
-    expect(rejected).toHaveLength(50);
-    for (const r of rejected) expect(r).toMatchObject({ ok: false, code: "insufficient_balance" });
+      const succeeded = holds
+        .map((res, idx) => ({ res, req: requests[idx]! }))
+        .filter((x) => x.res.ok);
+      const rejected = holds.filter((res) => !res.ok);
+      expect(succeeded).toHaveLength(admitted);
+      expect(rejected).toHaveLength(count - admitted);
+      for (const r of rejected)
+        expect(r).toMatchObject({ ok: false, code: "insufficient_balance" });
 
-    const midWallet = await f.ledger.getWallet(f.billingAccount.id, "PTS");
-    expect(midWallet).toMatchObject({ available_atoms: "0", reserved_atoms: "5000" });
+      const midWallet = await f.ledger.getWallet(f.billingAccount.id, "PTS");
+      expect(midWallet).toMatchObject({
+        available_atoms: String(remainder),
+        reserved_atoms: String(admitted * reserve),
+      });
 
-    const commits = await Promise.all(
-      succeeded.map(({ req }) =>
-        f.ledger.commitTerminal({
-          request_id: req.reqId,
-          selected_attempt_id: req.attId,
-          channel_id: f.channelA.id,
-          billing_price_id: f.flatBillingPrice.id,
-          cost_version_id: f.costPrice.id,
-          usage: { input_tokens: "40", output_tokens: "30" },
-          billing_pricing: { currency: "PTS", rates: f.flatBillingPrice.rates },
-          billing_basis: "PROVIDER_USAGE",
-          supplier_pricing: { currency: "USD", rates: f.costPrice.rates },
-          supplier_currency: "USD",
-        }),
-      ),
-    );
-    expect(commits.every((c) => c.ok && !c.replayed && c.customer_atoms === "70")).toBe(true);
+      const commits = await Promise.all(
+        succeeded.map(({ req }) =>
+          f.ledger.commitTerminal({
+            request_id: req.reqId,
+            selected_attempt_id: req.attId,
+            channel_id: f.channelA.id,
+            billing_price_id: f.flatBillingPrice.id,
+            cost_version_id: f.costPrice.id,
+            usage: { input_tokens: "40", output_tokens: "30" },
+            billing_pricing: { currency: "PTS", rates: f.flatBillingPrice.rates },
+            billing_basis: "PROVIDER_USAGE",
+            supplier_pricing: { currency: "USD", rates: f.costPrice.rates },
+            supplier_currency: "USD",
+          }),
+        ),
+      );
+      expect(commits.every((c) => c.ok && !c.replayed && c.customer_atoms === "70")).toBe(true);
 
-    const endWallet = await f.ledger.getWallet(f.billingAccount.id, "PTS");
-    expect(endWallet).toMatchObject({
-      available_atoms: "1500",
-      reserved_atoms: "0",
-      spent_atoms: "3500",
-      debt_atoms: "0",
-    });
-    const sup = await f.ledger.getSupplierBalance(f.accountA.id, "USD");
-    expect(sup).toEqual({
-      balance_atoms: "998250",
-      reserved_atoms: "0",
-      spent_atoms: "1750",
-    });
+      const endWallet = await f.ledger.getWallet(f.billingAccount.id, "PTS");
+      expect(endWallet).toMatchObject({
+        available_atoms: String(funding - admitted * 70),
+        reserved_atoms: "0",
+        spent_atoms: String(admitted * 70),
+        debt_atoms: "0",
+      });
+      const sup = await f.ledger.getSupplierBalance(f.accountA.id, "USD");
+      expect(sup).toEqual({
+        balance_atoms: String(1_000_000 - admitted * 35),
+        reserved_atoms: "0",
+        spent_atoms: String(admitted * 35),
+      });
 
-    const claimed = await f.ledger.claimOutboxEvents("business-consumer", 100);
-    expect(claimed.events).toHaveLength(50);
-    expect(
-      await f.ledger.ackOutboxEvents(
-        "business-consumer",
-        claimed.lease_token,
-        claimed.events.at(-1)!.seq,
-      ),
-    ).toBe(true);
-    expect((await f.ledger.claimOutboxEvents("business-consumer", 100)).events).toHaveLength(0);
+      const claimed = await f.ledger.claimOutboxEvents("business-consumer", 100);
+      expect(claimed.events).toHaveLength(admitted);
+      expect(
+        await f.ledger.ackOutboxEvents(
+          "business-consumer",
+          claimed.lease_token,
+          claimed.events.at(-1)!.seq,
+        ),
+      ).toBe(true);
+      expect((await f.ledger.claimOutboxEvents("business-consumer", 100)).events).toHaveLength(0);
 
-    expect(await f.ledger.auditConservation()).toEqual({
-      ok: true,
-      unbalanced_journals: 0,
-      broken_lots: 0,
-      wallet_mismatches: 0,
-      reservation_mismatches: 0,
-      customer_ledger_mismatches: 0,
-      supplier_ledger_mismatches: 0,
-      open_holds: 0,
-      unknown_holds: 0,
-    });
-  }));
+      expect(await f.ledger.auditConservation()).toEqual({
+        ok: true,
+        unbalanced_journals: 0,
+        broken_lots: 0,
+        wallet_mismatches: 0,
+        reservation_mismatches: 0,
+        customer_ledger_mismatches: 0,
+        supplier_ledger_mismatches: 0,
+        open_holds: 0,
+        unknown_holds: 0,
+      });
+    }),
+);
 
 test("G1.4 failed fallback cannot strand a customer top-up, and successful failover preserves UNKNOWN supplier funds", () =>
   withLedgerDb(async (db) => {

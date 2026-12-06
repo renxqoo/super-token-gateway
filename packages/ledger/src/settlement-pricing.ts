@@ -1,13 +1,12 @@
 import {
-  cacheWritePartitionMatches,
   calculateCompiledCostAtoms,
   DomainError,
   evaluateSnapshotAtoms,
   getCompiledPricing,
   prepareFlatProviderUsage,
   type Pricing,
-  type Usage,
 } from "@gateway/kernel";
+import { cacheWritePartitionMatches, type Usage } from "@gateway/ai/values";
 import { parseAtoms } from "./funds.ts";
 import type { CommitTerminalInput } from "./types.ts";
 

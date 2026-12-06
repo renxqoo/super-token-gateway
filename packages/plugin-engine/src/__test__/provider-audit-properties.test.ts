@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test";
-import type { PluginRecord, WasmProviderConfig } from "@gateway/ledger";
+import type { PluginRecord } from "@gateway/ledger";
 import {
+  type WasmProviderConfig,
   evaluateErrorRules,
   getProviderStreamFraming,
-  listBuiltinProviders,
   mergeOverridesForResolved,
   prepareProviderPayload,
-  resolveProviderPlugin,
   validateProviderPayload,
-} from "../index.ts";
+} from "@gateway/ai";
+import { listBuiltinProviders, resolveProviderPlugin } from "../index.ts";
 
 const enc = new TextEncoder();
 

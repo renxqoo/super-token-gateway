@@ -1,8 +1,7 @@
-import { GatewayError } from "@gateway/contracts";
-import type { Operation } from "@gateway/kernel";
+import { ModelError, type Operation } from "@gateway/ai/values";
 import { fastUuid } from "./proxy-state.ts";
 import { logGatewayErrorMessage } from "./inference-request-log.ts";
-import { ProviderParameterError } from "./provider-parameter-diagnostics.ts";
+import { ProviderParameterError } from "@gateway/ai";
 import { parseOrCreateTrace } from "./observability.ts";
 import { suspendPublicRequestIdleTimeout } from "./public-request-socket.ts";
 import type {
@@ -102,14 +101,14 @@ export async function handleInferenceRequest(
       throw error;
     }
   } catch (error) {
-    const status = error instanceof GatewayError ? error.status : 500;
-    const code = error instanceof GatewayError ? error.code : "internal_error";
+    const status = error instanceof ModelError ? error.status : 500;
+    const code = error instanceof ModelError ? error.code : "internal_error";
     telemetry.emitAccessLog(
       status,
       code,
       error instanceof ProviderParameterError
         ? error.diagnostic
-        : error instanceof GatewayError
+        : error instanceof ModelError
           ? logGatewayErrorMessage(error.message)
           : "Internal gateway error",
     );

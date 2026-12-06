@@ -1,7 +1,6 @@
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import {
   canonical,
-  dimensions,
   DomainError,
   validateFxRateVersion,
   validatePriceModifier,
@@ -17,6 +16,7 @@ import {
   type StackingPolicy,
   type TimeWindow,
 } from "@gateway/kernel";
+import { dimensions } from "@gateway/ai/values";
 import {
   configEpoch,
   fxRateVersions,

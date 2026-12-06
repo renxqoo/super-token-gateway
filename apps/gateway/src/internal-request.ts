@@ -1,7 +1,7 @@
 import type { Context } from "hono";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
-import { operations } from "@gateway/kernel";
+import { operations } from "@gateway/ai/values";
 import type { InternalPrincipal } from "./internal-auth.ts";
 
 export const currencySchema = z.string().regex(/^[A-Z]{3,8}$/);

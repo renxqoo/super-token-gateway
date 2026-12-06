@@ -164,6 +164,7 @@ test.each(["chat", "messages", "gemini"] as const)(
       ...policy,
       operation,
       ...(operation === "gemini" ? { fields: geminiFields } : {}),
+      ...(operation === "chat" ? { fields: { stream_options: { include_usage: true } } } : {}),
       wasmStreamEvent: () => ({ done: true, usage, chunks: providerFrames }),
     };
     const body = sourceFrames([{ provider_complete: true }]);

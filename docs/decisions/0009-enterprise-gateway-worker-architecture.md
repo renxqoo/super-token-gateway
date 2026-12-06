@@ -4,7 +4,7 @@
 
 - **状态**：已实施并验收通过（单机实测 12,930 RPS / 0 错误 / 全量守恒；唯一 WASM 运行时为原生 Rust `wasmtime` FFI 池化沙箱）
 - **日期**：2026-11-21
-- **适用范围**：`apps/gateway`、`apps/worker`、`native/plugin-wasmtime`、`packages/{kernel,contracts,protocol,plugin-engine,ledger,runtime}`（后续同仓扩展 `apps/business` 业务系统）
+- **适用范围**：`apps/gateway`、`apps/worker`、`native/plugin-wasmtime`、`packages/{kernel,contracts,ai,plugin-engine,ledger,runtime}`（后续同仓扩展 `apps/business` 业务系统）
 
 ---
 
@@ -50,18 +50,18 @@ flowchart LR
 
 ### 2.1 目标目录边界（单栈唯一实现）
 
-| 路径                     | 职责                                                                                                                                         | 权威状态归属                                                  |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `apps/gateway`           | 公网推理网关（`/v1/*`）+ 独立端口内网管理/资金 API（`/internal/*`），支持 `--mode=all-in-one\|gateway`                                       | 无持久化权威状态；内存持有配置快照、路由健康/熔断态与微批队列 |
-| `apps/worker`            | 后台高可用守护（PG Advisory Lease 选主）：`UNKNOWN` 恢复、欠款自动补扣、过期 lot 清算、供应商 Cell 重平衡、Outbox 事件投递、月度分区与冷归档 | 后台任务租约与投递游标                                        |
-| `apps/mock-providers`    | 独立 Hono 测试上游替身（零内部依赖）                                                                                                         | 仅测试态                                                      |
-| `native/plugin-wasmtime` | 极薄 Rust `wasmtime` 沙箱共享库（~600 行）：AOT 池化、内存硬上限、Fuel 抢占、实例内存页清零、同步/异步双通道 `bun:ffi` ABI                   | 编译后模块缓存与实例池                                        |
-| `packages/kernel`        | 零外部依赖纯函数：`BigInt` 有理数精确计费（`NUMERIC(38,0)`）、规范 JSON、维度与错误契约                                                      | 无状态                                                        |
-| `packages/contracts`     | 公开推理、内网配置/资金同步、插件 Manifest/Hook、Outbox 事件的 Zod Schema 与类型契约                                                         | 无状态                                                        |
-| `packages/protocol`      | 原生多协议转换（OpenAI / Anthropic / Gemini / Azure / Bedrock / Vertex / Embeddings / Audio / Images / Files / Batch）与零缓冲流式 SSE 解析  | 无状态                                                        |
-| `packages/plugin-engine` | 统一插件管道编排（Rust `wasmtime` FFI 绑定 + 外部 HTTP Webhook 执行器 + 有界滑窗缓冲 + Ed25519 包验签）                                      | 插件实例与熔断态                                              |
-| `packages/ledger`        | 精简 PG 核心账本 Schema、单一基线迁移、`BigInt` 领域状态机、2–5 ms 同钱包微批提交器、账务守恒校验与归档工具                                  | **PG 核心财务表唯一写入层**                                   |
-| `packages/runtime`       | SSRF/DNS Pinning 传输层、加密/签名（AES-GCM/HMAC/Ed25519/SigV4）、本地+Redis 批量限流、智能路由健康与熔断器                                  | 本地/Redis 限流与健康态                                       |
+| 路径                     | 职责                                                                                                                                                                                                                    | 权威状态归属                                                  |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `apps/gateway`           | 公网推理网关（`/v1/*`）+ 独立端口内网管理/资金 API（`/internal/*`），支持 `--mode=all-in-one\|gateway`                                                                                                                  | 无持久化权威状态；内存持有配置快照、路由健康/熔断态与微批队列 |
+| `apps/worker`            | 后台高可用守护（PG Advisory Lease 选主）：`UNKNOWN` 恢复、欠款自动补扣、过期 lot 清算、供应商 Cell 重平衡、Outbox 事件投递、月度分区与冷归档                                                                            | 后台任务租约与投递游标                                        |
+| `apps/mock-providers`    | 独立 Hono 测试上游替身（零内部依赖）                                                                                                                                                                                    | 仅测试态                                                      |
+| `native/plugin-wasmtime` | 极薄 Rust `wasmtime` 沙箱共享库（~600 行）：AOT 池化、内存硬上限、Fuel 抢占、实例内存页清零、同步/异步双通道 `bun:ffi` ABI                                                                                              | 编译后模块缓存与实例池                                        |
+| `packages/kernel`        | 零外部依赖纯函数：`BigInt` 有理数精确计费（`NUMERIC(38,0)`）、规范 JSON、维度与错误契约                                                                                                                                 | 无状态                                                        |
+| `packages/contracts`     | 公开推理、内网配置/资金同步、插件 Manifest/Hook、Outbox 事件的 Zod Schema 与类型契约                                                                                                                                    | 无状态                                                        |
+| `packages/ai`            | 最底层模型能力库，不依赖其他 `@gateway/*` 包：模型词汇、四协议转换与零缓冲流式 SSE 解析、Provider 声明式适配、出站请求计划（2026-12-06 起合并原 `packages/protocol`，见 [`@gateway/ai` 重构设计](../migrations/ai.md)） | 无状态                                                        |
+| `packages/plugin-engine` | 统一插件管道编排（Rust `wasmtime` FFI 绑定 + 外部 HTTP Webhook 执行器 + 有界滑窗缓冲 + Ed25519 包验签）                                                                                                                 | 插件实例与熔断态                                              |
+| `packages/ledger`        | 精简 PG 核心账本 Schema、单一基线迁移、`BigInt` 领域状态机、2–5 ms 同钱包微批提交器、账务守恒校验与归档工具                                                                                                             | **PG 核心财务表唯一写入层**                                   |
+| `packages/runtime`       | SSRF/DNS Pinning 传输层、加密/签名（AES-GCM/HMAC/Ed25519/SigV4）、本地+Redis 批量限流、智能路由健康与熔断器                                                                                                             | 本地/Redis 限流与健康态                                       |
 
 ### 2.2 彻底清理的旧双轨代码（实施完毕后零残留）
 
@@ -97,6 +97,8 @@ flowchart LR
 | **Pre-First-Byte 结果未明**：请求已发出后遭遇断连或读头超时                                                               | **按路由策略可选**（仅幂等请求或路由允许 `retry_on_ambiguous`） | 标记 `UNKNOWN`，**保留旧 attempt 供应商风险预扣**交 Worker 对账，不静默释放 | 客户侧始终只按最终成功的唯一 `selected_attempt` 结算一次；若全部尝试均未明则保留客户 `UNKNOWN` 占位                |
 | **不可重试客户端错误**：`400`、`404`、`413`、`422`、上游内容政策拒绝                                                      | **禁止切换**，直接返回                                          | 标记 `FAILED`，原子释放供应商预扣                                           | 原子释放客户 `billing_hold`（0 扣费）                                                                              |
 | **Post-First-Byte（已向客户端输出首字节 SSE）**                                                                           | **禁止切换**（防止半截拼接另一模型正文）                        | 按已观测 usage 结算或保留 `UNKNOWN` 风险，同时触发故障渠道降权/熔断         | 按已确认证据结算或挂 `UNKNOWN` 待对账，明确返回错误终止帧                                                          |
+
+当前候选有同模型备路、尝试预算充足且路由开启歧义重试时，Gateway 在交付 SSE 响应前等待第一条可处理的帧。上游在空流或仅发心跳后结束，按结果不明的尝试处理，继续由现有切换策略和歧义预算决定是否换路。主路供应商预扣保留对账，客户只结算最终成功的尝试。
 
 ### 3.4 网关推理请求的数据流
 
@@ -141,7 +143,7 @@ Redis 连接组件负责主节点发现、连接切换及健康探测。配额�
 
 ### 4.1 财务不变量底线（数据库硬约束 + 领域层双重守卫）
 
-1. **金额类型**：全部金额为整数原子单位 `NUMERIC(38,0)`（TS 侧 `BigInt`），支持任意 3–8 位币种/积分代码（如 `USD`、`CNY`、`PTS`）。
+1. **金额类型**：单笔金额与当前资金头寸使用整数原子单位 `NUMERIC(38,0)`，钱包的累计消费和过期额使用非负有限整数 `NUMERIC`。TS 侧用 `BigInt`，支持 3–8 位币种或积分代码（如 `USD`、`CNY`、`PTS`）。
 2. **精确计费**：所有计量维度按有理数 `numerator / denominator` 通分求和后**单次向上取整**，无任何浮点运算。
 3. **Lot 守恒铁律**：`wallet_lots` 每行强制数据库约束 `issued_atoms = available_atoms + reserved_atoms + spent_atoms + expired_atoms`，且各项 `>= 0`。
 4. **过期不可复活铁律**：结算返还多余预扣或退款回流时，若原 lot 已过期（`expires_at <= now()`），必须转入 `expired_atoms`，严禁重新变为 `available_atoms`。到期以 PostgreSQL 时钟为准：锁定批次的查询取得全部行锁后读取一次数据库时间，再换算成进程单调时钟上的截止时间。节点系统时钟的偏差和等锁时间不影响判断，查询结果的返回延迟仍会计入。
@@ -171,11 +173,11 @@ Redis 连接组件负责主节点发现、连接切换及健康探测。配额�
 
 #### B. 核心资金账本表（热路径 5 表）
 
-1. **`wallets`**（客户钱包主状态，每 `(project_id, currency)` 一行）：
-   - `id PK`, `project_id FK`, `currency`, `policy CHECK('GIFT_FIRST','CASH_FIRST','EARLIEST_EXPIRY')`
-   - `available_atoms`, `reserved_atoms`, `spent_atoms`, `expired_atoms`, `debt_atoms`, `credit_limit_atoms`, `credit_reserved_atoms`（均 `NUMERIC(38,0) CHECK >= 0`）
+1. **`wallets`**（客户钱包主状态，每 `(billing_account_id, currency)` 一行）：
+   - `id PK`, `billing_account_id FK`, `currency`, `policy CHECK('GIFT_FIRST','CASH_FIRST','EARLIEST_EXPIRY')`
+   - `available_atoms`, `reserved_atoms`, `debt_atoms`, `credit_limit_atoms`, `credit_reserved_atoms` 使用 `NUMERIC(38,0) CHECK >= 0`。累计的 `spent_atoms` 与 `expired_atoms` 可超过单笔金额上限。
    - `credit_policy_version NUMERIC(38,0)`, `manual_frozen bool`, `evidence_disputed bool`, `freeze_reason text`
-   - 唯一索引：`UNIQUE(project_id, currency)`
+   - 唯一索引：`UNIQUE(billing_account_id, currency)`。事务预扣只按钱包 ID 顺序加锁本批实际请求的币种钱包。幂等预扣先按稳定顺序持有 `(billing_account_id, operation, idempotency_key)` 的事务锁，同一意图在不同币种仍只保留一笔预扣。
 2. **`wallet_lots`**（客户批次资金源）：
    - `id PK`, `wallet_id FK`, `kind CHECK('CASH','GRANT')`, `priority int`, `models text[]`, `operations text[]`, `expires_at timestamptz`
    - `issued_atoms`, `available_atoms`, `reserved_atoms`, `spent_atoms`, `expired_atoms`（强制行级守恒 `CHECK`）

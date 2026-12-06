@@ -2,7 +2,6 @@ import type {
   PluginCapability,
   PluginKind,
   WebhookPluginConfig,
-  ProviderPluginConfig,
   WasmPluginManifest,
   PluginRecord,
   ConfigSnapshot,
@@ -17,6 +16,7 @@ import type {
   RouteRecord,
   BillingAccountPricingOverrideRecord,
 } from "./types.ts";
+import type { ProviderPluginConfig } from "@gateway/ai";
 import { catalogDigest, bumpEpoch, pluginRegistrationDigest } from "./catalog-epoch.ts";
 import { canonical, DomainError } from "@gateway/kernel";
 import {

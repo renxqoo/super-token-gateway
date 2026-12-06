@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createDatabase } from "@gateway/ledger";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { WasmCapacityError } from "@gateway/plugin-engine";
-import { encodeSSE } from "@gateway/protocol";
+import { encodeSSE } from "@gateway/ai";
 import { createMockApp } from "../../apps/mock-providers/src/app.ts";
 import { createTraceStore } from "../../apps/gateway/src/trace-storage.ts";
 import {
@@ -20,8 +20,8 @@ import {
   adminDb,
   realServer,
   waitFor,
+  registerBillingFixture,
 } from "./adversarial-billing-fixture.ts";
-import { registerBillingFixture } from "./adversarial-billing-fixture.ts";
 import { registerCancellationCases } from "./adversarial-cancellation-cases.ts";
 import { registerRecoveryCases } from "./adversarial-recovery-cases.ts";
 

@@ -5,6 +5,7 @@ import { createKey } from "@gateway/runtime";
 import { parseMultipartFormData } from "../inference/multipart.ts";
 import type { ProxyDependencies } from "../inference/types.ts";
 import { handleInferenceRequest } from "../proxy.ts";
+import { invokeInference } from "./proxy-response-harness.ts";
 import {
   makeApiKey,
   makeBillingAccount,
@@ -12,6 +13,46 @@ import {
   makeFakeDeps,
   makeSnapshot,
 } from "./proxy-fixture.ts";
+
+test.each(["transcription", "translation"] as const)(
+  "property: duplicate %s multipart scalar fields are rejected before billing and dispatch",
+  async (operation) => {
+    const run = (field: "prompt" | "input" | "stream", values: readonly string[]) => {
+      const form = new FormData();
+      form.set("model", "test-chat");
+      form.set("file", new File(["fixture audio"], "sample.wav", { type: "audio/wav" }));
+      for (const value of values) form.append(field, value);
+      return invokeInference(JSON.stringify({ text: "transcribed" }), {
+        operation,
+        multipartBody: form,
+        customerBasis: "INPUT_CHARACTERS",
+        supplierBasis: "REQUEST_COMPLETION",
+      });
+    };
+    for (const [field, first, second] of [
+      ["prompt", "会议摘要", "备注"],
+      ["input", "会议摘要", "备注"],
+      ["stream", "false", "true"],
+    ] as const) {
+      const single = await run(field, [first]);
+      expect(single.status, single.wire).toBe(200);
+      expect(single.dispatches).toBe(1);
+      expect(single.finalized).toEqual(["SETTLED"]);
+      if (field === "prompt") expect(single.requestedCustomerAtoms).toBe("4");
+      for (const values of [
+        [first, second],
+        [second, first],
+        [first, first],
+      ]) {
+        const duplicate = await run(field, values);
+        expect(duplicate.status, `${field} ${values.join(" / ")}`).toBe(400);
+        expect(JSON.parse(duplicate.wire)).toMatchObject({ error: { code: "invalid_request" } });
+        expect(duplicate.holds).toBe(0);
+        expect(duplicate.dispatches).toBe(0);
+      }
+    }
+  },
+);
 
 test("parseMultipartFormData preserves exact MIME, quoted boundary, UTF-8 filename*, binary bytes, and rejects malformed payloads", async () => {
   const binary = new Uint8Array([0x00, 0x0d, 0x0a, 0xff, 0x80, 0x2d, 0x2d]);

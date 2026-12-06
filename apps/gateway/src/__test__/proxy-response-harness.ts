@@ -1,17 +1,18 @@
-import { createKey, SmartRouter, UpstreamPreDispatchError } from "@gateway/runtime";
+import { UpstreamPreDispatchError } from "@gateway/contracts";
+import { createKey, SmartRouter } from "@gateway/runtime";
 import type {
   AdapterOverrides,
   CommitTerminalInput,
-  DeclarativeProviderConfig,
   FxRateVersionRecord,
   PriceVersionRecord,
   PricingModifierRecord,
   RouteRecord,
-  WasmProviderConfig,
 } from "@gateway/ledger";
+import type { DeclarativeProviderConfig, WasmProviderConfig } from "@gateway/ai";
 import { getBuiltinProvider, PluginPipelineEngine } from "@gateway/plugin-engine";
 import type { GatewayConfig } from "../config.ts";
-import type { PricingSpec, Usage } from "@gateway/kernel";
+import type { PricingSpec } from "@gateway/kernel";
+import type { Usage } from "@gateway/ai/values";
 import { handleInferenceRequest } from "../proxy.ts";
 import type { ProxyDependencies } from "../inference/types.ts";
 import {
@@ -93,6 +94,7 @@ export async function invokeInference(
     transformStreamContent,
     outputCapacity = true,
     failSettlement = false,
+    beforeSettlementAck,
     recordRequest,
     repeatBody,
     repeatHeaders,
@@ -118,6 +120,8 @@ export async function invokeInference(
       | "images"
       | "image_edits"
       | "speech"
+      | "transcription"
+      | "translation"
       | "batches";
     fields?: Record<string, unknown>;
     requestPolicy?: Record<string, unknown>;
@@ -163,6 +167,7 @@ export async function invokeInference(
     transformStreamContent?: (text: string) => string | null;
     outputCapacity?: boolean;
     failSettlement?: boolean;
+    beforeSettlementAck?: (abortClient: () => void) => Promise<void>;
     recordRequest?: ProxyDependencies["recordInferenceRequest"];
     repeatBody?: string;
     repeatHeaders?: Record<string, string>;
@@ -490,6 +495,9 @@ export async function invokeInference(
       finalized.push("SETTLED");
       settledUsages.push(input.usage);
       settledInputs.push(input);
+      await beforeSettlementAck?.(() =>
+        controller.abort(new Error("Client disconnected during settlement")),
+      );
       return { ok: true, charge_id: "charge", supplier_cost_atoms: "5" };
     },
     async markUnknown() {
@@ -621,6 +629,8 @@ export async function invokeInference(
     images: "/v1/images/generations",
     image_edits: "/v1/images/edits",
     speech: "/v1/audio/speech",
+    transcription: "/v1/audio/transcriptions",
+    translation: "/v1/audio/translations",
     batches: "/v1/batches",
   }[operation];
   const raw = multipartBody

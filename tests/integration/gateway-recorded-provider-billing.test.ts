@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import type { Pricing } from "@gateway/kernel";
-import { SSEParser, type SSEEvent } from "@gateway/protocol";
+import { SSEParser, type SSEEvent } from "@gateway/ai";
 import cancellations from "../fixtures/provider-billing/cancellations.json";
 import conversations from "../fixtures/provider-billing/conversations.json";
 import { waitFor } from "./adversarial-billing-fixture.ts";

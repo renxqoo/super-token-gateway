@@ -1,6 +1,8 @@
+import { isPlainObject } from "@gateway/ai/values";
 import { createReconciliationReceiptAdapter } from "@gateway/plugin-engine/operations";
 import type { createLedgerEngine } from "@gateway/ledger";
-import { createTransport, readBounded, validateBaseUrl } from "@gateway/runtime";
+import { readBounded } from "@gateway/contracts";
+import { createTransport, validateBaseUrl } from "@gateway/runtime";
 
 type Ledger = ReturnType<typeof createLedgerEngine>;
 type Scope = { account_id: string; channel_id: string; currency: string };
@@ -16,10 +18,6 @@ type Connector = Scope & {
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function config(raw: string | undefined, env: Record<string, string | undefined>): Connector[] {
   if (!raw) return [];
   const items: unknown = JSON.parse(raw);
@@ -27,7 +25,7 @@ function config(raw: string | undefined, env: Record<string, string | undefined>
   const seen = new Set<string>();
   return items.map((item: unknown) => {
     if (
-      !isRecord(item) ||
+      !isPlainObject(item) ||
       typeof item.account_id !== "string" ||
       !uuid.test(item.account_id) ||
       typeof item.channel_id !== "string" ||

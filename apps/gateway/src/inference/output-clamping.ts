@@ -1,57 +1,28 @@
-import { GatewayError, optionalObject, type RequestPolicy } from "@gateway/contracts";
-import { DomainError, type Operation, type ParameterPolicy, type Protocol } from "@gateway/kernel";
+import {
+  type RequestPolicy,
+  type ParameterPolicy,
+  explicitThinkingMinOutputTokens,
+  applyBodyTransforms,
+  capKnownOutput,
+  knownOutputLimitPath,
+  normalizeProviderRequestParameters,
+  requestsExplicitReasoning,
+} from "@gateway/ai";
+import { resolveRouteUpstreamProtocol, routeBinding } from "./provider-binding.ts";
+import { type Operation, ModelError, isConversationalOperation } from "@gateway/ai/values";
+import { DomainError } from "@gateway/kernel";
 import type {
   BudgetClampResult,
   ChannelRecord,
   ConfigSnapshot,
   RouteRecord,
 } from "@gateway/ledger";
-import {
-  applyBodyTransforms,
-  capKnownOutput,
-  isConversationalOperation,
-  knownOutputLimitPath,
-  mergeOverridesForResolved,
-  normalizeProviderRequestParameters,
-  resolvePinnedProviderPlugin,
-} from "@gateway/plugin-engine";
-import { explicitThinkingMinOutputTokens } from "../request-metering.ts";
-import { resolveRouteUpstreamProtocol } from "../upstream.ts";
 import type { InferenceRequest } from "./types.ts";
 import type { HydratedCandidate } from "../proxy-state.ts";
 
 function outputRangeMinimum(policy: ParameterPolicy | undefined, path: string): number {
   const bound = policy?.parameter_ranges?.[path]?.minimum;
   return typeof bound === "number" && Number.isFinite(bound) && bound > 0 ? Math.ceil(bound) : 0;
-}
-
-function hasActiveReasoningEffort(operation: Protocol, body: Record<string, unknown>): boolean {
-  if (operation === "chat") {
-    return (
-      typeof body.reasoning_effort === "string" &&
-      body.reasoning_effort.length > 0 &&
-      body.reasoning_effort !== "none"
-    );
-  }
-  if (operation === "responses") {
-    const effort = optionalObject(body.reasoning).effort;
-    return typeof effort === "string" && effort.length > 0 && effort !== "none";
-  }
-  if (operation === "messages") {
-    const effort = optionalObject(body.output_config).effort;
-    return (
-      (typeof effort === "string" && effort.length > 0 && effort !== "none") ||
-      optionalObject(body.thinking).type === "enabled"
-    );
-  }
-  const gen = optionalObject(body.generationConfig ?? body.generation_config);
-  const tc = optionalObject(gen.thinkingConfig ?? gen.thinking_config);
-  const level = tc.thinkingLevel ?? tc.thinking_level;
-  const budget = tc.thinkingBudget ?? tc.thinking_budget;
-  return (
-    (typeof level === "string" && level.length > 0) ||
-    (typeof budget === "number" && Number.isSafeInteger(budget) && budget > 0)
-  );
 }
 
 export function routeEnforcesOutputBound(
@@ -62,10 +33,8 @@ export function routeEnforcesOutputBound(
   isStream: boolean,
 ): boolean {
   if (operation === "completions") {
-    const resolved = channel.provider_plugin_id
-      ? resolvePinnedProviderPlugin(channel.provider_plugin_id, snapshot)
-      : null;
-    return resolved !== null && resolved.config.base_dialect !== "passthrough";
+    const binding = routeBinding(snapshot, channel, route);
+    return binding !== undefined && binding.resolved.config.base_dialect !== "passthrough";
   }
   if (!isConversationalOperation(operation)) return false;
   return resolveRouteUpstreamProtocol(snapshot, channel, route, operation, isStream) !== null;
@@ -89,16 +58,9 @@ export function routeMinOutputTokens(
   );
   if (!upstreamProtocol) return 0;
   const requestPolicy = route.request_policy as RequestPolicy | undefined;
-  const resolved = channel.provider_plugin_id
-    ? resolvePinnedProviderPlugin(channel.provider_plugin_id, snapshot)
-    : null;
-  if (!resolved) return 0;
-  const merged = mergeOverridesForResolved(
-    resolved,
-    route.upstream_model,
-    channel.adapter_config,
-    route.adapter_overrides,
-  );
+  const binding = routeBinding(snapshot, channel, route);
+  if (!binding) return 0;
+  const { resolved, overrides: merged } = binding;
   const { modelProfile } = merged;
   const routePolicy = requestPolicy?.upstream?.[upstreamProtocol];
   const providerPolicy = modelProfile?.parameters?.[upstreamProtocol];
@@ -140,7 +102,7 @@ export function routeMinOutputTokens(
       outputRangeMinimum(providerPolicy, outputPath),
     );
   }
-  if (needsReasoning && hasActiveReasoningEffort(operation, effectiveBody)) {
+  if (needsReasoning && requestsExplicitReasoning(operation, effectiveBody)) {
     min = Math.max(min, reasoningProfile.minimum + 1);
   }
   return min;
@@ -217,7 +179,7 @@ export function createOutputBudgetClamper(options: {
         raw,
       };
     } catch (error) {
-      if (error instanceof GatewayError || error instanceof DomainError) return null;
+      if (error instanceof ModelError || error instanceof DomainError) return null;
       throw error;
     }
   };

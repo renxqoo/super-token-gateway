@@ -1,0 +1,10 @@
+{
+  "name": "@gateway/ai",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./playground": "./src/protocol/playground.ts",
+    "./values": "./src/values/index.ts"
+  }
+}

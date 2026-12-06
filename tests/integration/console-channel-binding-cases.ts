@@ -172,8 +172,20 @@ export function registerChannelBindingCases() {
     }
   });
 
-  test.each(["missing_revision", "null", "empty"] as const)(
-    "symptom: malformed Gateway channel write (%s) does not return a controlled sync error",
+  test.each([
+    "missing_revision",
+    "null",
+    "empty",
+    "missing_provider",
+    "invalid_provider",
+    "wrong_channel",
+    "stale_source",
+    "zero_revision",
+    "negative_revision",
+    "fractional_revision",
+    "unsafe_revision",
+  ] as const)(
+    "property: a Gateway channel acknowledgment with %s must leave the sync unconfirmed",
     async (variant) => {
       const name = `channel-without-accepted-binding-${variant}`;
       h.setGatewayInterceptor(async (url, init, forward) => {
@@ -184,12 +196,23 @@ export function registerChannelBindingCases() {
           !response.ok
         )
           return response;
-        if (variant !== "missing_revision") {
+        if (variant === "empty" || variant === "null") {
           await response.body?.cancel();
           return variant === "null" ? Response.json(null) : new Response("");
         }
-        const { config_revision: _missing, ...rest } = await response.json();
-        return Response.json(rest);
+        const binding = await response.json();
+        const invalidBinding = {
+          missing_revision: { config_revision: undefined },
+          missing_provider: { provider_plugin_id: undefined },
+          invalid_provider: { provider_plugin_id: 42 },
+          wrong_channel: { id: crypto.randomUUID() },
+          stale_source: { source_revision: 0 },
+          zero_revision: { config_revision: 0 },
+          negative_revision: { config_revision: -1 },
+          fractional_revision: { config_revision: 1.5 },
+          unsafe_revision: { config_revision: Number.MAX_SAFE_INTEGER + 1 },
+        }[variant];
+        return Response.json({ ...binding, ...invalidBinding });
       });
       try {
         const created = await h.adminApi("POST", "/admin/v1/channels", adminAccess, {

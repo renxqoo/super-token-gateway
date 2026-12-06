@@ -5,13 +5,13 @@
     "": {
       "name": "super-token-gateway",
       "devDependencies": {
+        "@gateway/ai": "workspace:*",
         "@gateway/console-api": "workspace:*",
         "@gateway/contracts": "workspace:*",
         "@gateway/gateway": "workspace:*",
         "@gateway/kernel": "workspace:*",
         "@gateway/ledger": "workspace:*",
         "@gateway/plugin-engine": "workspace:*",
-        "@gateway/protocol": "workspace:*",
         "@gateway/runtime": "workspace:*",
         "@gateway/worker": "workspace:*",
         "@types/bun": "1.4.4",
@@ -24,6 +24,7 @@
     "apps/console-api": {
       "name": "@gateway/console-api",
       "dependencies": {
+        "@gateway/ai": "workspace:*",
         "@gateway/contracts": "workspace:*",
         "@gateway/kernel": "workspace:*",
         "@gateway/plugin-engine": "workspace:*",
@@ -36,8 +37,9 @@
       "name": "@gateway/front-admin",
       "version": "0.1.0",
       "dependencies": {
+        "@gateway/ai": "workspace:*",
+        "@gateway/contracts": "workspace:*",
         "@gateway/kernel": "workspace:*",
-        "@gateway/protocol": "workspace:*",
         "@hookform/resolvers": "^5.2.2",
         "@radix-ui/react-alert-dialog": "^1.1.15",
         "@radix-ui/react-avatar": "^1.1.11",
@@ -111,8 +113,9 @@
       "name": "@gateway/front-client",
       "version": "0.1.0",
       "dependencies": {
+        "@gateway/ai": "workspace:*",
+        "@gateway/contracts": "workspace:*",
         "@gateway/kernel": "workspace:*",
-        "@gateway/protocol": "workspace:*",
         "@hookform/resolvers": "^5.2.2",
         "@radix-ui/react-alert-dialog": "^1.1.15",
         "@radix-ui/react-avatar": "^1.1.11",
@@ -183,11 +186,11 @@
     "apps/gateway": {
       "name": "@gateway/gateway",
       "dependencies": {
+        "@gateway/ai": "workspace:*",
         "@gateway/contracts": "workspace:*",
         "@gateway/kernel": "workspace:*",
         "@gateway/ledger": "workspace:*",
         "@gateway/plugin-engine": "workspace:*",
-        "@gateway/protocol": "workspace:*",
         "@gateway/runtime": "workspace:*",
         "@gateway/worker": "workspace:*",
         "hono": "4.13.17",
@@ -203,24 +206,34 @@
     "apps/worker": {
       "name": "@gateway/worker",
       "dependencies": {
+        "@gateway/ai": "workspace:*",
+        "@gateway/contracts": "workspace:*",
         "@gateway/ledger": "workspace:*",
         "@gateway/plugin-engine": "workspace:*",
         "@gateway/runtime": "workspace:*",
       },
     },
+    "packages/ai": {
+      "name": "@gateway/ai",
+    },
     "packages/contracts": {
       "name": "@gateway/contracts",
       "dependencies": {
+        "@gateway/ai": "workspace:*",
         "@gateway/kernel": "workspace:*",
         "zod": "4.6.7",
       },
     },
     "packages/kernel": {
       "name": "@gateway/kernel",
+      "dependencies": {
+        "@gateway/ai": "workspace:*",
+      },
     },
     "packages/ledger": {
       "name": "@gateway/ledger",
       "dependencies": {
+        "@gateway/ai": "workspace:*",
         "@gateway/kernel": "workspace:*",
         "drizzle-orm": "0.45.4",
       },
@@ -228,22 +241,16 @@
     "packages/plugin-engine": {
       "name": "@gateway/plugin-engine",
       "dependencies": {
+        "@gateway/ai": "workspace:*",
         "@gateway/contracts": "workspace:*",
         "@gateway/kernel": "workspace:*",
         "@gateway/ledger": "workspace:*",
-        "@gateway/protocol": "workspace:*",
-      },
-    },
-    "packages/protocol": {
-      "name": "@gateway/protocol",
-      "dependencies": {
-        "@gateway/contracts": "workspace:*",
-        "@gateway/kernel": "workspace:*",
       },
     },
     "packages/runtime": {
       "name": "@gateway/runtime",
       "dependencies": {
+        "@gateway/ai": "workspace:*",
         "@gateway/contracts": "workspace:*",
         "@gateway/kernel": "workspace:*",
       },
@@ -380,6 +387,8 @@
 
     "@floating-ui/utils": ["@floating-ui/utils@0.2.12", "", {}, "sha512-HpCo8tmWzLVad5s2d19EhAz5zqrrQ6s69qd6moPMQvkOuSwDT1YgRfWSVuc4ennqrgv3OHppiOGMQ7oC13yIww=="],
 
+    "@gateway/ai": ["@gateway/ai@workspace:packages/ai"],
+
     "@gateway/console-api": ["@gateway/console-api@workspace:apps/console-api"],
 
     "@gateway/contracts": ["@gateway/contracts@workspace:packages/contracts"],
@@ -395,8 +404,6 @@
     "@gateway/ledger": ["@gateway/ledger@workspace:packages/ledger"],
 
     "@gateway/plugin-engine": ["@gateway/plugin-engine@workspace:packages/plugin-engine"],
-
-    "@gateway/protocol": ["@gateway/protocol@workspace:packages/protocol"],
 
     "@gateway/runtime": ["@gateway/runtime@workspace:packages/runtime"],
 

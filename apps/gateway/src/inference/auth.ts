@@ -1,5 +1,10 @@
-import { ADMIN_PLAYGROUND_SCOPE, GatewayError, PLAYGROUND_PROXY_HEADER } from "@gateway/contracts";
-import type { Operation } from "@gateway/kernel";
+import {
+  ADMIN_PLAYGROUND_SCOPE,
+  GatewayError,
+  nativeApiKeyHeaders,
+  PLAYGROUND_PROXY_HEADER,
+} from "@gateway/contracts";
+import type { Operation } from "@gateway/ai/values";
 import type { ApiKeyRecord, ConfigSnapshot, BillingAccountRecord } from "@gateway/ledger";
 import {
   clientAddress,
@@ -20,11 +25,11 @@ function extractApiKey(c: InferenceContext, operation?: Operation): string | nul
     if (token) return token;
   }
   if (operation === "messages" || operation === undefined) {
-    const xKey = headers.get("x-api-key")?.trim();
+    const xKey = headers.get(nativeApiKeyHeaders.messages)?.trim();
     if (xKey) return xKey;
   }
   if (operation === "gemini" || operation === undefined) {
-    const gKey = headers.get("x-goog-api-key")?.trim() || c.req.query("key")?.trim();
+    const gKey = headers.get(nativeApiKeyHeaders.gemini)?.trim() || c.req.query("key")?.trim();
     if (gKey) return gKey;
   }
   return null;

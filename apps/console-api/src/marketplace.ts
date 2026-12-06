@@ -7,6 +7,7 @@ import {
   type AccountPricingOverrideCandidate,
   type Pricing,
 } from "@gateway/kernel";
+import { nativeApiKeyHeaders, publicInferencePaths } from "@gateway/contracts";
 
 export type MarketplaceOverrideRow = {
   id: string;
@@ -170,7 +171,7 @@ export function buildSdkSnippets(
   const base = gatewayPublicUrl.replace(/\/+$/, "");
   const snippets: Record<string, string> = {};
   if (operations.includes("chat")) {
-    snippets.curl = `curl ${base}/v1/chat/completions -H "Authorization: Bearer $GATEWAY_API_KEY" -H "Content-Type: application/json" -d '${JSON.stringify({ model: modelName, messages: [{ role: "user", content: "Hello" }] })}'`;
+    snippets.curl = `curl ${base}${publicInferencePaths.chat} -H "Authorization: Bearer $GATEWAY_API_KEY" -H "Content-Type: application/json" -d '${JSON.stringify({ model: modelName, messages: [{ role: "user", content: "Hello" }] })}'`;
     snippets.openai_ts = `import OpenAI from "openai";\nconst client = new OpenAI({ baseURL: "${base}/v1", apiKey: process.env.GATEWAY_API_KEY });\nconst res = await client.chat.completions.create({ model: "${modelName}", messages: [{ role: "user", content: "Hello" }] });`;
     snippets.pi_agent = JSON.stringify(
       {
@@ -191,23 +192,23 @@ export function buildSdkSnippets(
     snippets.openai_responses_ts = `import OpenAI from "openai";\nconst client = new OpenAI({ baseURL: "${base}/v1", apiKey: process.env.GATEWAY_API_KEY });\nconst res = await client.responses.create({ model: "${modelName}", input: "Hello" });`;
   }
   if (operations.includes("messages")) {
-    snippets.anthropic_curl = `curl ${base}/v1/messages -H "x-api-key: $GATEWAY_API_KEY" -H "anthropic-version: 2023-06-01" -H "Content-Type: application/json" -d '${JSON.stringify({ model: modelName, max_tokens: 256, messages: [{ role: "user", content: "Hello" }] })}'`;
+    snippets.anthropic_curl = `curl ${base}${publicInferencePaths.messages} -H "${nativeApiKeyHeaders.messages}: $GATEWAY_API_KEY" -H "anthropic-version: 2023-06-01" -H "Content-Type: application/json" -d '${JSON.stringify({ model: modelName, max_tokens: 256, messages: [{ role: "user", content: "Hello" }] })}'`;
     snippets.anthropic_ts = `import Anthropic from "@anthropic-ai/sdk";\nconst client = new Anthropic({ baseURL: "${base}", apiKey: process.env.GATEWAY_API_KEY });\nconst res = await client.messages.create({ model: "${modelName}", max_tokens: 256, messages: [{ role: "user", content: "Hello" }] });`;
   }
   if (operations.includes("gemini")) {
     snippets.gemini_ts = `import { GoogleGenAI } from "@google/genai";\nconst ai = new GoogleGenAI({ apiKey: process.env.GATEWAY_API_KEY, httpOptions: { baseUrl: "${base}" } });\nconst res = await ai.models.generateContent({ model: "${modelName}", contents: "Hello" });`;
   }
   if (operations.includes("images")) {
-    snippets.image_curl = `curl ${base}/v1/images/generations -H "Authorization: Bearer $GATEWAY_API_KEY" -H "Content-Type: application/json" -d '${JSON.stringify({ model: modelName, prompt: "A serene mountain landscape at sunrise" })}'`;
+    snippets.image_curl = `curl ${base}${publicInferencePaths.images} -H "Authorization: Bearer $GATEWAY_API_KEY" -H "Content-Type: application/json" -d '${JSON.stringify({ model: modelName, prompt: "A serene mountain landscape at sunrise" })}'`;
   }
   if (operations.includes("videos")) {
-    snippets.video_curl = `curl ${base}/v1/videos -H "Authorization: Bearer $GATEWAY_API_KEY" -H "Content-Type: application/json" -d '${JSON.stringify({ model: modelName, prompt: "A serene lake at sunrise", ratio: "16:9" })}'`;
+    snippets.video_curl = `curl ${base}${publicInferencePaths.videos} -H "Authorization: Bearer $GATEWAY_API_KEY" -H "Content-Type: application/json" -d '${JSON.stringify({ model: modelName, prompt: "A serene lake at sunrise", ratio: "16:9" })}'`;
   }
   if (operations.includes("speech")) {
-    snippets.speech_curl = `curl ${base}/v1/audio/speech -H "Authorization: Bearer $GATEWAY_API_KEY" -H "Content-Type: application/json" -d '${JSON.stringify({ model: modelName, input: "Hello from Super Token Gateway" })}' --output speech.mp3`;
+    snippets.speech_curl = `curl ${base}${publicInferencePaths.speech} -H "Authorization: Bearer $GATEWAY_API_KEY" -H "Content-Type: application/json" -d '${JSON.stringify({ model: modelName, input: "Hello from Super Token Gateway" })}' --output speech.mp3`;
   }
   if (operations.includes("music")) {
-    snippets.music_curl = `curl ${base}/v1/music/generations -H "Authorization: Bearer $GATEWAY_API_KEY" -H "Content-Type: application/json" -d '${JSON.stringify({ model: modelName, prompt: "Upbeat lo-fi synthwave instrumental" })}'`;
+    snippets.music_curl = `curl ${base}${publicInferencePaths.music} -H "Authorization: Bearer $GATEWAY_API_KEY" -H "Content-Type: application/json" -d '${JSON.stringify({ model: modelName, prompt: "Upbeat lo-fi synthwave instrumental" })}'`;
   }
   return snippets;
 }

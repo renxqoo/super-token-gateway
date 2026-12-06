@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { encodeSSE } from "@gateway/protocol";
+import { encodeSSE } from "@gateway/ai";
 import { waitFor } from "./adversarial-billing-fixture.ts";
 import { withBuiltinProviderFixture } from "./gateway-builtin-provider-fixture.ts";
 import { db, registerGatewayFixture } from "./gateway-fixture.ts";

@@ -1,22 +1,23 @@
-import { normalizeRoutePricingInput } from "../upstream.ts";
+import { inspectMeteredRequestSignals, measureReservationInput } from "@gateway/ai";
+import { normalizeRoutePricingInput } from "./provider-binding.ts";
+import type { AttemptOutcome, SettlementDetails, SettlementReceipt } from "./attempt/host.ts";
 import { GatewayError } from "@gateway/contracts";
 import type { AcquireHoldInput, CommitTerminalInput } from "@gateway/ledger";
 import {
   AMOUNT_DECIMALS,
   DomainError,
   quoteSnapshotReservation,
-  type Dimension,
   type Rational,
   type ReservationMeasurement,
   type ReservationOutputBound,
 } from "@gateway/kernel";
+import { type Dimension, ModelError } from "@gateway/ai/values";
 import { resolveAttemptPricing, type EffectiveCustomerPrice } from "../pricing.ts";
-import { inspectMeteredRequestSignals, measureReservationInput } from "../request-metering.ts";
-import type { HydratedCandidate } from "../proxy-state.ts";
+import { fastUuid, type HydratedCandidate } from "../proxy-state.ts";
 import type { InferenceRequest } from "./types.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { RequestIdentity } from "./request-identity.ts";
-import { routeAttemptTimeoutMs, type AttemptOutcome } from "./failover-policy.ts";
+import { routeAttemptTimeoutMs } from "./failover-policy.ts";
 import type { ProviderRoutingPreferences } from "./routing-extensions.ts";
 
 export function mapHoldError(code: string, message: string): GatewayError {
@@ -84,13 +85,6 @@ function validateProviderPrice(
     }
   }
 }
-
-type ChargeDetails = Pick<
-  CommitTerminalInput,
-  "usage" | "plugin_audit" | "charge_policy" | "moderation_blocked" | "async_task"
-> & {
-  allowAfterClientAbort?: boolean;
-};
 
 type AttemptQuote = {
   candidate: HydratedCandidate;
@@ -197,7 +191,7 @@ export class InferenceAccounting {
       );
     } catch (error) {
       if (
-        error instanceof GatewayError ||
+        error instanceof ModelError ||
         error instanceof DomainError ||
         error instanceof RangeError
       )
@@ -424,7 +418,7 @@ export class InferenceAccounting {
     pluginSignal: AbortSignal,
     conversationalStartedAt?: number,
   ) {
-    return async (details: ChargeDetails) => {
+    return async (details: SettlementDetails): Promise<SettlementReceipt> => {
       const { c, deps, state, requestId, billingAccount, key } = this.request;
       pluginSignal.throwIfAborted();
       if (!details.allowAfterClientAbort && c.req.raw.signal.aborted) {
@@ -469,7 +463,9 @@ export class InferenceAccounting {
       if (details.charge_policy !== undefined) input.charge_policy = details.charge_policy;
       if (details.moderation_blocked !== undefined)
         input.moderation_blocked = details.moderation_blocked;
-      if (details.async_task !== undefined) input.async_task = details.async_task;
+      if (details.async_task !== undefined) {
+        input.async_task = { id: `vid_${fastUuid().replaceAll("-", "")}`, ...details.async_task };
+      }
       const observedAt = conversationalStartedAt === undefined ? undefined : performance.now();
       const result = await deps.ledger.commitTerminal(input).catch(() => null);
       if (
@@ -508,5 +504,3 @@ export function createInferenceAccounting(
 ): InferenceAccounting {
   return new InferenceAccounting(request, telemetry);
 }
-
-export type AttemptSettlement = ReturnType<InferenceAccounting["bindSettlement"]>;

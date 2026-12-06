@@ -1,8 +1,5 @@
+import { isPlainObject } from "@gateway/ai/values";
 const forbiddenPathParts = new Set(["__proto__", "prototype", "constructor"]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function fieldPath(value: unknown, fallback: string): string[] {
   const field = value ?? fallback;
@@ -20,7 +17,7 @@ function fieldPath(value: unknown, fallback: string): string[] {
 
 function getField(value: unknown, path: string[]): unknown {
   for (const part of path) {
-    if (!isRecord(value) || !Object.hasOwn(value, part)) return;
+    if (!isPlainObject(value) || !Object.hasOwn(value, part)) return;
     value = value[part];
   }
   return value;

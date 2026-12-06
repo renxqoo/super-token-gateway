@@ -1,6 +1,6 @@
 import type { SQL } from "bun";
 import { request, type Agent } from "node:http";
-import { SSEParser } from "@gateway/protocol";
+import { SSEParser } from "@gateway/ai";
 
 const contentFrames = 40;
 const stages = [

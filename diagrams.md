@@ -381,7 +381,7 @@ flowchart TB
     ContentWebhook -->|受控出站| Service
 ```
 
-渠道固定 Provider 修订，路由固定有序的 Content 修订。宿主保管供应商秘密，并校验插件产出的用量。回程内容处理影响输出与计费处置。 [供应商插件执行器](packages/plugin-engine/src/providers/executor.ts) · [内容流水线](packages/plugin-engine/src/pipeline.ts) · [原生沙箱](native/plugin-wasmtime/src/lib.rs) · [插件架构决策](docs/decisions/0010-provider-plugin-architecture.md)
+渠道固定 Provider 修订，路由固定有序的 Content 修订。宿主保管供应商秘密，并校验插件产出的用量。回程内容处理影响输出与计费处置。 [供应商插件执行器](packages/ai/src/provider/declarative.ts) · [内容流水线](packages/plugin-engine/src/pipeline.ts) · [原生沙箱](native/plugin-wasmtime/src/lib.rs) · [插件架构决策](docs/decisions/0010-provider-plugin-architecture.md)
 
 ## 插件发布和配置传播
 

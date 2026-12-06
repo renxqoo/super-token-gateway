@@ -1,8 +1,9 @@
 import { GatewayError } from "@gateway/contracts";
-import { canonical, normalizedNumber } from "@gateway/kernel";
-import { formatProtocolError, numberLiteral } from "@gateway/protocol";
+import { responseHeaders } from "./attempt/response/http.ts";
+import { canonical } from "@gateway/kernel";
+import { normalizedNumber } from "@gateway/ai/values";
+import { formatProtocolError, numberLiteral } from "@gateway/ai";
 import { sha256 } from "@gateway/runtime";
-import { responseHeaders } from "./http.ts";
 import type { InferenceRequest } from "./types.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 

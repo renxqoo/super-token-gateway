@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { parseProviderJson } from "@gateway/protocol";
-import { interpretAsyncTaskPoll, resolveProviderPlugin, upstreamProtocolFor } from "../index.ts";
+import { parseProviderJson, interpretAsyncTaskPoll, upstreamProtocolFor } from "@gateway/ai";
+import { resolveProviderPlugin } from "../index.ts";
 
 test("only the exact expanded or normally rendered exponent error code selects a numeric task rule", () => {
   for (const exp of [21, 24, 30, 35]) {

@@ -1,4 +1,4 @@
-import { UpstreamPreDispatchError } from "./upstream-dispatch-error.ts";
+import { UpstreamPreDispatchError } from "@gateway/contracts";
 
 export type DialLimits = {
   concurrency?: number;

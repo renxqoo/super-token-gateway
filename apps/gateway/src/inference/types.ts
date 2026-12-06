@@ -1,5 +1,5 @@
 import type { RecordInferenceRequest } from "../inference-request-log.ts";
-import type { Operation } from "@gateway/kernel";
+import type { Operation } from "@gateway/ai/values";
 import type {
   ApiKeyRecord,
   ConfigSnapshot,

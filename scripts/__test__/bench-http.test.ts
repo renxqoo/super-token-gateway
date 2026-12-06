@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { Agent } from "node:http";
-import { encodeSSE } from "@gateway/protocol";
+import { encodeSSE } from "@gateway/ai";
 import { stageBenchmarkDistribution, postJsonKeepAlive } from "../bench-http.ts";
 
 test.each([

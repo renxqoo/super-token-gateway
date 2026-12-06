@@ -4,16 +4,18 @@ import {
   modelOnboardingSchema,
   type ModelOnboardingInput,
 } from "@gateway/contracts";
-import { canonical, type Usage } from "@gateway/kernel";
+import { canonical } from "@gateway/kernel";
+import type { Usage } from "@gateway/ai/values";
 import {
   createModelOnboardingRepository,
   type ConfigSnapshot,
   type RouteRecord,
 } from "@gateway/ledger";
+import { credentialValidator } from "./inference/ai.ts";
 import { parseUuid } from "./internal-request.ts";
 import type { InternalApiDeps, InternalJsonRoute, InternalRoute } from "./internal-route-types.ts";
 import { simulatePricing } from "./pricing-simulate.ts";
-import { validateRouteAdapter } from "./upstream.ts";
+import { validateRouteBinding } from "./inference/provider-binding.ts";
 
 function draftRoutes(input: ModelOnboardingInput): RouteRecord[] {
   return input.deployments.map((deployment) => ({
@@ -84,8 +86,8 @@ export function registerInternalModelOnboarding(
     if (!channel?.enabled || snapshot.accounts.get(channel.account_id)?.state !== "ACTIVE")
       return false;
     try {
-      validateRouteAdapter(snapshot, channel, item, {
-        secret: deps.snapshot.decryptChannelSecret(channel),
+      validateRouteBinding(snapshot, channel, item, {
+        validateCredentials: credentialValidator(deps.snapshot.decryptChannelSecret(channel)),
         wasmExecutor: deps.wasmExecutor,
         signingPublicKeyPem: deps.config.pluginSigningPublicKeyPem,
       });

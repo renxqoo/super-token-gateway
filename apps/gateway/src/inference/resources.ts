@@ -1,5 +1,4 @@
-import { GatewayError } from "@gateway/contracts";
-import type { CancelRegistrar } from "@gateway/runtime";
+import { GatewayError, type CancelRegistrar } from "@gateway/contracts";
 import { ProxyRuntimeState } from "../proxy-state.ts";
 import type { ProxyDependencies } from "./types.ts";
 
@@ -31,7 +30,7 @@ function subscribeSharedAbort(signal: AbortSignal, fn: (reason: unknown) => void
   };
 }
 
-export class AttemptLifetime {
+class AttemptLifetime {
   private attemptAborted = false;
   private attemptAbortReason: unknown;
   private attemptCancelCb: ((reason: unknown) => void) | null = null;

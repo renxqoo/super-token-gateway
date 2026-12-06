@@ -1,15 +1,24 @@
 import { expect, test } from "bun:test";
 import { Hono } from "hono";
 import { prepareFlatProviderUsage } from "@gateway/kernel";
-import type { DeclarativeProviderConfig, PluginRecord, WasmProviderConfig } from "@gateway/ledger";
-import { getBuiltinProvider, type WasmRuntimeExecutor } from "@gateway/plugin-engine";
-import { parseClientJson, stringifyExact } from "@gateway/protocol";
+import type { PluginRecord } from "@gateway/ledger";
+import {
+  type DeclarativeProviderConfig,
+  type WasmProviderConfig,
+  parseClientJson,
+  stringifyExact,
+  previewProviderRequest,
+  transformRequestTexts,
+} from "@gateway/ai";
+import {
+  getBuiltinProvider,
+  type WasmRuntimeExecutor,
+  resolvePinnedProviderPlugin,
+} from "@gateway/plugin-engine";
 import { createKey } from "@gateway/runtime";
 import { createGatewayRuntime } from "../app.ts";
 import { createInternalApi } from "../internal-api.ts";
-import { previewProviderRequest } from "../provider-request-preview.ts";
 import { handleInferenceRequest } from "../proxy.ts";
-import { transformRequestTexts } from "../upstream-content.ts";
 import { chatStream, sourceFrames } from "./conversation-moderation-fixture.ts";
 import {
   makeApiKey,
@@ -19,6 +28,7 @@ import {
   makeSnapshot,
 } from "./proxy-fixture.ts";
 import { invokeInference } from "./proxy-response-harness.ts";
+import { providerHooks } from "../inference/provider-binding.ts";
 
 const enc = new TextEncoder();
 const wasmStub = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
@@ -643,7 +653,7 @@ test("symptom: previewProviderRequest diverges from live runtime on origin escap
     enabled: true,
     builtin: false,
   };
-  const snapshot = { plugins: new Map([[wasmId, plugin]]) };
+  const resolved = resolvePinnedProviderPlugin(wasmId, { plugins: new Map([[wasmId, plugin]]) })!;
 
   const originEscapeExecutor = {
     compile: async () => undefined,
@@ -658,15 +668,13 @@ test("symptom: previewProviderRequest diverges from live runtime on origin escap
   } as unknown as WasmRuntimeExecutor;
   await expect(
     previewProviderRequest({
-      provider: "wasm-preview",
-      providerPluginId: wasmId,
+      resolved,
+      wasmHooks: providerHooks(resolved, { executor: originEscapeExecutor })!,
       baseUrl: "https://api.example.com",
       operation: "chat",
       upstreamModel: "m",
       stream: false,
       clientBody: { model: "m", messages: [{ role: "user", content: "hi" }] },
-      snapshot,
-      wasmExecutor: originEscapeExecutor,
     }),
   ).resolves.toBeDefined();
 
@@ -688,15 +696,13 @@ test("symptom: previewProviderRequest diverges from live runtime on origin escap
     },
   } as unknown as WasmRuntimeExecutor;
   const previewed = await previewProviderRequest({
-    provider: "wasm-preview",
-    providerPluginId: wasmId,
+    resolved,
+    wasmHooks: providerHooks(resolved, { executor: errorWithBadUsageExecutor })!,
     baseUrl: "https://api.example.com",
     operation: "chat",
     upstreamModel: "m",
     stream: false,
     clientBody: { model: "m", messages: [{ role: "user", content: "hi" }] },
-    snapshot,
-    wasmExecutor: errorWithBadUsageExecutor,
     mockUpstreamResponse: {
       status: 200,
       body: { error: { code: "rate_limit" }, usage: { prompt_tokens: "not-a-number" } },

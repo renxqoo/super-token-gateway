@@ -1,4 +1,4 @@
-import { hasSseText, SSEParser } from "@gateway/protocol";
+import { hasSseText, SSEParser } from "@gateway/ai";
 import { until, verify } from "./verify-production-checks.ts";
 
 function origin(value: string | undefined, variable: string): URL {

@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { isRetryableStatus } from "../inference/attempt/response/http.ts";
 import type { ConfigSnapshot } from "@gateway/ledger";
 import { SmartRouter } from "@gateway/runtime";
 import { makeCandidate, makeConfig } from "./proxy-fixture.ts";
 import { createGatewayRuntime } from "../app.ts";
-import { isRetryableStatus, parseGeminiCountTokensModel } from "../inference/http.ts";
+import { parseGeminiCountTokensModel } from "../inference/http.ts";
 import {
   applyMiddleOutTransform,
   applyRoutingExtensions,

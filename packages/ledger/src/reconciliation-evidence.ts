@@ -1,5 +1,6 @@
 import type { SQL } from "bun";
-import { canonical, hasCompleteSnapshotUsage, type Pricing, type Usage } from "@gateway/kernel";
+import { canonical, hasCompleteSnapshotUsage, type Pricing } from "@gateway/kernel";
+import type { Usage } from "@gateway/ai/values";
 import type {
   CommitTerminalInput,
   CommitTerminalResult,

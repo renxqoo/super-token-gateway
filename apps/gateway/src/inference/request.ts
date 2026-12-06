@@ -1,17 +1,20 @@
-import { GatewayError, object, optionalObject } from "@gateway/contracts";
-import type { Operation } from "@gateway/kernel";
-import { copyExact, numberLiteral, parseClientJson, requestCharacters } from "@gateway/protocol";
+import { GatewayError } from "@gateway/contracts";
+import { object, optionalObject, type Operation } from "@gateway/ai/values";
+import {
+  copyExact,
+  numberLiteral,
+  parseClientJson,
+  requestCharacters,
+  inspectMeteredRequestSignals,
+  isMultipartOperation,
+  resolveOutputReservationBounds,
+  validateMeteredRequest,
+} from "@gateway/ai";
 import { DEFAULT_INFERENCE_TIMEOUT_MS, DEFAULT_OMITTED_MAX_OUTPUT_TOKENS } from "../config.ts";
 import { declaredRequestSize } from "../public-ingress.ts";
 import { ProxyRuntimeState } from "../proxy-state.ts";
 import type { TraceContext } from "../observability.ts";
-import {
-  inspectMeteredRequestSignals,
-  resolveOutputReservationBounds,
-  validateMeteredRequest,
-} from "../request-metering.ts";
 import { snapshotSupportsHostedTools, snapshotSupportsServiceTier } from "../pricing.ts";
-import { isMultipartOperation } from "../upstream-payload.ts";
 import type {
   InferenceContext,
   InferenceFastHandoff,
@@ -210,6 +213,9 @@ export async function admitInferenceRequest(
       const entries = parseMultipartFormData(received, contentType);
       const meta: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
       for (const [key, value] of entries) {
+        if ((key === "prompt" || key === "input" || key === "stream") && Object.hasOwn(meta, key)) {
+          throw new GatewayError(400, "invalid_request", `Multipart ${key} must appear once`);
+        }
         meta[key] =
           typeof value === "string"
             ? value

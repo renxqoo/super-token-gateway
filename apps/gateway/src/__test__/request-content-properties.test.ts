@@ -1,8 +1,6 @@
 import { expect, test } from "bun:test";
-import { optionalObject } from "@gateway/contracts";
-import type { Operation } from "@gateway/kernel";
-import { parseClientJson, stringifyExact } from "@gateway/protocol";
-import { transformRequestTexts } from "../upstream-content.ts";
+import { optionalObject, type Operation } from "@gateway/ai/values";
+import { parseClientJson, stringifyExact, transformRequestTexts } from "@gateway/ai";
 import { invokeInference } from "./proxy-response-harness.ts";
 
 const requestCases = [

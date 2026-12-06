@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { requestCharacters } from "@gateway/protocol";
+import { requestCharacters } from "@gateway/ai";
 import official from "../../../../tests/fixtures/protocol-json.json";
 import { chat, gemini, jsonFrames, sourceFrames } from "./conversation-moderation-fixture.ts";
 import { invokeInference } from "./proxy-response-harness.ts";

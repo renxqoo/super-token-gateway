@@ -1,0 +1,265 @@
+import type {
+  CancelRegistrar,
+  FastUpstreamResult,
+  GatewayError,
+  UpstreamTimingObserver,
+} from "@gateway/contracts";
+import type { Operation, Protocol, Usage } from "@gateway/ai/values";
+import type {
+  ChannelRecord,
+  CommitTerminalInput,
+  CommitTerminalResult,
+  ConfigSnapshot,
+  PluginAuditEntry,
+  RouteRecord,
+} from "@gateway/ledger";
+import type { PluginPipelineEngine, WasmRuntimeExecutor } from "@gateway/plugin-engine";
+import type { PlaintextStats, SSEEvent, PreparedUpstreamRequest } from "@gateway/ai";
+import type {
+  ChannelFailureKind,
+  ChannelFailureStage,
+  ProviderErrorDetail,
+  RoutingDispatch,
+  RoutingOutcome,
+  TokenizerObservation,
+} from "./observation.ts";
+import type { TraceHeaders } from "./response/http.ts";
+
+export type AttemptOutcome = "FAILED" | "UNKNOWN";
+export type RetryAttempt = { outcome: AttemptOutcome; error: GatewayError };
+export type HoldDisposition = "release" | "release_customer" | "unknown";
+
+export type DeadlineScheduler = {
+  schedule(timeoutMs: number, onExpire: () => void): () => void;
+  scheduleCoarse(timeoutMs: number, onExpire: () => void): () => void;
+};
+
+export type AttemptServices = {
+  readonly config: {
+    readonly maxBodyBytes: number;
+    readonly pluginSigningPublicKeyPem?: string | undefined;
+    readonly streamIdleTimeoutMs?: number | undefined;
+    readonly streamEstimatedSettlement?: boolean | undefined;
+  };
+  readonly metrics: {
+    activeStreams: number;
+    readonly isAccessLogEnabled: boolean;
+    recordUpstreamError(channel: string, kind: string): void;
+    recordPlatformAbsorb(billingAccountId: string, supplierAtoms: string): void;
+  };
+  readonly router: {
+    recordThroughput(channelId: string, outputTokens: number, durationMs: number): void;
+  };
+  readonly snapshot: { pluginRevisionSignal(id: string): AbortSignal };
+  readonly transport: { bufferedBody(response: Response): Uint8Array | undefined };
+  readonly pluginEngine: Pick<
+    PluginPipelineEngine,
+    "hasActiveHook" | "runUnary" | "createStreamSession"
+  >;
+  readonly wasmExecutor: WasmRuntimeExecutor | null;
+  readonly getTokenizerExecutor?: (() => WasmRuntimeExecutor | null) | undefined;
+  readonly asyncTasks?: object | undefined;
+};
+
+export type AttemptRequest = {
+  readonly c: {
+    readonly req: { readonly raw: Request };
+    json(data: unknown, status?: number, headers?: Record<string, string>): Response;
+  };
+  readonly deps: AttemptServices;
+  readonly snap: Pick<ConfigSnapshot, "plugins" | "revokedPlugins">;
+  readonly state: { readonly deadlines: DeadlineScheduler };
+  readonly requestId: string;
+  readonly operation: Operation;
+  readonly trace: TraceHeaders;
+  readonly billingAccount: { readonly id: string; readonly currency: string };
+  readonly model: { readonly name: string };
+  readonly clientBody: Record<string, unknown>;
+  readonly isMultipartOp: boolean;
+  readonly isStream: boolean;
+  readonly includeChatUsage: boolean;
+  readonly includeUsageCost?: boolean | undefined;
+  readonly maxStreamDurationMs: number;
+};
+
+export type AttemptAdmission = {
+  readonly videoAdmissionRetained: boolean;
+  quotaLost(includeChannel?: boolean): boolean;
+  interrupted(includeChannel?: boolean): boolean;
+  serverInterrupted(includeChannel?: boolean): boolean;
+  admissionError(quotaLost: boolean): GatewayError;
+  serverAdmissionError(quotaLost: boolean): GatewayError;
+  setVideoAdmissionRetained(retain: boolean): void;
+  clearChannelLimit(): void;
+  setAbortNotify(fn: ((reason: unknown) => void) | null): void;
+  clearAbortNotifyIf(fn: (reason: unknown) => void): void;
+  handToStream(): () => void;
+  link(
+    sources: readonly (AbortSignal | undefined)[],
+    includeChannelPermit?: boolean,
+    attachToRequest?: boolean,
+  ): { signal: AbortSignal; trigger: (reason: unknown) => void; dispose: () => void };
+};
+
+export type AttemptSignals = {
+  readonly aborted: boolean;
+  readonly reason: unknown;
+  readonly hasPostDispatchGrace: boolean;
+  readonly abort: (reason: unknown) => void;
+  readonly onCancelRegister: CancelRegistrar;
+  readonly dispose: () => void;
+  signal(): AbortSignal;
+  enablePostDispatchClientAbortGrace(graceMs: number): void;
+  cancelTimeout(): void;
+  finishExchange(): void;
+};
+
+export type AttemptAccounting = {
+  readonly isSettled: boolean;
+  readonly unknownAttempt: boolean;
+  readonly heldLimits: { customerAtoms: bigint; supplierAtoms: bigint };
+  finalizeHold(mode: HoldDisposition): Promise<boolean>;
+  finishFailedRequest(): Promise<boolean>;
+  noteUnknownAttempt(): void;
+  setDispatched(value: boolean): void;
+};
+
+export type AttemptTrace = {
+  observeHeaders(status: number): void;
+  bindProviderRequestId(id: string): void;
+  markUpstreamFirstText(): void;
+  markFirstTextEnqueued(): void;
+  observeEnqueued(chunk: Uint8Array): boolean;
+  observeUpstream(events: readonly SSEEvent[], source: Protocol | null): void;
+};
+
+export type AttemptTelemetry = {
+  readonly requestTrace: AttemptTrace | undefined;
+  readonly trackFirstText: boolean;
+  readonly waitingForRoutingContent: boolean;
+  readonly routingProcessingStart: number | undefined;
+  readonly transportObserver: UpstreamTimingObserver | undefined;
+  emitAccessLog(status: number, errorCode: string | null, errorMessage?: string | null): void;
+  recordAttemptFailure(
+    code: string,
+    kind?: ChannelFailureKind,
+    details?: ProviderErrorDetail,
+    stage?: ChannelFailureStage,
+  ): void;
+  setStage(stage: ChannelFailureStage): void;
+  setLatency(latency: number): void;
+  setResponseId(id: string | null): void;
+  excludeRoutingProcessing(startedAt: number | undefined): void;
+  noteRoutingOutcome(outcome: RoutingOutcome): void;
+  noteRoutingDispatch(dispatch: RoutingDispatch): void;
+  observeRoutingContent(): void;
+  observeRoutingUnaryBody(): void;
+  noteEstimatedUsage(): void;
+  noteObservedPartialUsage(): void;
+  noteTokenizer(result: TokenizerObservation): void;
+  moderationBlocked(): void;
+};
+
+export type StreamUsageEvidence = {
+  observedUsage: Usage | undefined;
+  preparedBody: string | Uint8Array;
+  inputChars: number | undefined;
+  outputStats: PlaintextStats;
+  tokenizerEstimate?: { input_tokens?: number; output_tokens?: number };
+  streamCompleted: boolean;
+  finalOutputUsage?: boolean;
+  outputTokenFloor?: string | undefined;
+  allowEstimation?: boolean;
+  heldCustomerAtoms: bigint;
+  heldSupplierAtoms: bigint;
+};
+
+export type ModerationUsageEvidence = {
+  preparedBody: string | Uint8Array;
+  outputStats: PlaintextStats;
+  heldCustomerAtoms: bigint;
+  heldSupplierAtoms: bigint;
+};
+
+export type AttemptPricing = {
+  usageForOperation(
+    rawUsage: Usage | undefined,
+    deliveredImages: number | undefined,
+    authorizedImages: number | undefined,
+  ): Usage | null;
+  estimatedStreamUsage(evidence: StreamUsageEvidence): { usage: Usage; estimated: boolean } | null;
+  moderationFallback(
+    observed: Usage | undefined,
+    inputChars: number,
+    outputChars: number,
+    evidence: ModerationUsageEvidence,
+  ): Usage | null;
+};
+
+export type AttemptCandidate = {
+  readonly channel: Pick<ChannelRecord, "id" | "name">;
+  readonly route: Pick<RouteRecord, "upstream_model" | "adapter_overrides" | "plugin_pipeline">;
+};
+
+export type SettlementDetails = Pick<
+  CommitTerminalInput,
+  "usage" | "plugin_audit" | "charge_policy" | "moderation_blocked"
+> & {
+  async_task?: Omit<NonNullable<CommitTerminalInput["async_task"]>, "id">;
+  allowAfterClientAbort?: boolean;
+};
+
+export type SettlementReceipt = Extract<CommitTerminalResult, { ok: true }>;
+
+export type AttemptSettle = (details: SettlementDetails) => Promise<SettlementReceipt>;
+
+export type ChannelVerdictKind = "retryable" | "rate_limit" | "auth_error";
+
+export type ChannelOutcome = {
+  succeed(latencyMs: number): void;
+  fail(kind: ChannelVerdictKind, retryAfterMs: number | undefined, latencyMs: number): void;
+  release(): void;
+};
+
+export type HeldChannelOutcome = ChannelOutcome & {
+  readonly probing: boolean;
+  readonly resolved: boolean;
+};
+
+export type AttemptRouting = {
+  rejectedOutcome(notExecuted?: boolean): AttemptOutcome;
+  releaseBackups(): void;
+  readonly channel: ChannelOutcome;
+  holdChannel(): HeldChannelOutcome;
+};
+
+export type AttemptDiagnostics = {
+  describeFailure: ((body?: unknown) => ProviderErrorDetail | undefined) | undefined;
+  describeEventFailure: ((data: string) => ProviderErrorDetail | undefined) | undefined;
+};
+
+export type AttemptContext = AttemptRouting &
+  AttemptDiagnostics & {
+    request: AttemptRequest;
+    resources: AttemptAdmission;
+    telemetry: AttemptTelemetry;
+    accounting: AttemptAccounting;
+    attempt: AttemptSignals;
+    candidate: AttemptCandidate;
+    pricing: AttemptPricing;
+    prepared: PreparedUpstreamRequest;
+    pluginSignal: AbortSignal;
+    upstreamResp: Response | null;
+    fastResult: FastUpstreamResult;
+    upstreamStatus: number;
+    upstreamContentType: string;
+    isUpstreamSse: boolean;
+    isUpstreamJson: boolean;
+    isFakeJsonOnStream: boolean;
+    latencyMs: number;
+    startedAt: number;
+    chars: number | undefined;
+    authorizedImages: number | undefined;
+    preRequestAudit: PluginAuditEntry[];
+    settle: AttemptSettle;
+  };

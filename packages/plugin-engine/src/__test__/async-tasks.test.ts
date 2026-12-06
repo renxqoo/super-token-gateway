@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
-import { parseProviderJson } from "@gateway/protocol";
-import { extractUpstreamTaskId, interpretAsyncTaskPoll } from "../index.ts";
+import { parseProviderJson, extractUpstreamTaskId, interpretAsyncTaskPoll } from "@gateway/ai";
 
 test("video task ID extraction accepts configured nested fields and rejects prototype paths", () => {
   expect(

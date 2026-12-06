@@ -1,3 +1,4 @@
+import type { RoutingDispatch, RoutingOutcome } from "./inference/attempt/observation.ts";
 import {
   bumpLabeled,
   escapeLabel,
@@ -6,9 +7,6 @@ import {
   type LabeledCounter,
 } from "./prometheus.ts";
 
-export type RoutingDispatch = "not_sent" | "possible" | "sent";
-export type RoutingOutcome =
-  "complete" | "failed" | "rate_limited" | "rejected" | "cancelled" | "local";
 type Mode = "unary" | "stream";
 type Timing = { labels: string; histogram: Histogram };
 type AdaptiveMode = "observe" | "active";

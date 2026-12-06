@@ -9,6 +9,110 @@ import {
 } from "./ledger-fixture.ts";
 
 test.each(
+  (["duplicate allocation", "different currency"] as const).flatMap((defect) =>
+    (["leased settlement", "direct settlement", "mark unknown", "close expired"] as const).map(
+      (action) => [defect, action] as const,
+    ),
+  ),
+)("property: %s in a wallet lease claim is ignored by %s", (defect, action) =>
+  withLedgerDb(async (db) => {
+    const fixture = await seedFixture(db);
+    const accountId = fixture.billingAccount.id;
+    const nodeId = crypto.randomUUID();
+    const leased = createLedgerEngine(db, {
+      nodeId,
+      leaseTtlMs: 60_000,
+      leaseIdleReleaseMs: 60_000,
+    });
+    const worker = createLedgerEngine(db, { enableLeases: false });
+    try {
+      await leased.creditWallet({
+        billing_account_id: accountId,
+        currency: "PTS",
+        external_ref: "wallet-claim-metadata-test",
+        amount_atoms: "100000",
+        kind: "CASH",
+      });
+      const expires = new Date(Date.now() + 60_000).toISOString();
+      await warmChatLeases(leased, fixture, accountId, expires);
+      const { res, requestId, attemptId } = await acquireChatHold(
+        leased,
+        fixture,
+        accountId,
+        expires,
+        {
+          customer_atoms: "200",
+          supplier_atoms: "100",
+        },
+      );
+      expect(res.ok).toBe(true);
+      const [lease] = await db<{ id: string; wallet_id: string }[]>`
+        SELECT id::text, wallet_id::text FROM public.wallet_leases
+        WHERE node_id = ${nodeId} AND state = 'ACTIVE'`;
+      if (!lease) throw new Error("Expected an active wallet lease");
+      expect(await worker.auditConservation()).toMatchObject({ ok: true });
+
+      if (defect === "duplicate allocation") {
+        await db`UPDATE public.billing_holds SET lot_allocations = (
+          SELECT jsonb_build_array(lot_allocations->0) FROM public.wallet_leases WHERE id = ${lease.id}::uuid
+        ) WHERE request_id = ${requestId}::uuid`;
+      } else {
+        await db`UPDATE public.wallet_leases SET currency = 'USD' WHERE id = ${lease.id}::uuid`;
+      }
+      if (action === "close expired") {
+        await db`UPDATE public.wallet_leases SET expires_at = now() - interval '1 second' WHERE id = ${lease.id}::uuid`;
+      }
+      expect(await worker.auditConservation()).toMatchObject({
+        ok: false,
+        reservation_mismatches: 1,
+      });
+      const walletBalance = () => db`
+        SELECT available_atoms::text, reserved_atoms::text, spent_atoms::text
+        FROM public.wallets WHERE id = ${lease.wallet_id}::uuid`;
+      const before = await walletBalance();
+      const commit = makeChatCommit(fixture, requestId, attemptId, accountId, "11", "9");
+      const engine = action === "direct settlement" ? worker : leased;
+      if (action === "close expired") {
+        expect(await worker.sweepExpiredLeases()).toBe(0);
+      } else if (action === "mark unknown") {
+        await expect(leased.markUnknown(requestId)).rejects.toThrow("Wallet lease");
+      } else {
+        expect(await engine.commitTerminal(commit)).toMatchObject({
+          ok: false,
+          code: "invalid_state",
+        });
+      }
+      expect(await walletBalance()).toEqual(before);
+      expect(
+        await db`
+        SELECT h.state, h.wallet_lease_id::text, l.state AS lease_state
+        FROM public.billing_holds h JOIN public.wallet_leases l ON l.id = h.wallet_lease_id
+        WHERE h.request_id = ${requestId}::uuid
+      `,
+      ).toEqual([{ state: "HELD", wallet_lease_id: lease.id, lease_state: "ACTIVE" }]);
+
+      if (defect === "duplicate allocation") {
+        await db`UPDATE public.billing_holds SET lot_allocations = '[]'::jsonb WHERE request_id = ${requestId}::uuid`;
+      } else {
+        await db`UPDATE public.wallet_leases SET currency = 'PTS' WHERE id = ${lease.id}::uuid`;
+      }
+      if (action === "close expired") {
+        expect(await worker.sweepExpiredLeases()).toBe(1);
+        expect(await worker.releaseHold(requestId)).toBe(true);
+      } else if (action === "mark unknown") {
+        expect(await leased.markUnknown(requestId)).toBe(true);
+        expect(await worker.releaseHold(requestId)).toBe(true);
+      } else {
+        expect(await engine.commitTerminal(commit)).toMatchObject({ ok: true });
+      }
+      expect(await worker.auditConservation()).toMatchObject({ ok: true });
+    } finally {
+      await Promise.all([leased.drain(), worker.drain()]);
+    }
+  }),
+);
+
+test.each(
   (["second-lease", "direct-hold"] as const).flatMap((peerKind) =>
     (
       [

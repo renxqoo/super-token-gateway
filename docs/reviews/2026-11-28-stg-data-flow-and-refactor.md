@@ -112,7 +112,7 @@ sequenceDiagram
 
 3. **失败切换。** 上游异常按发送与执行证据、允许的错误类型、是否已交付内容、时限和尝试预算判断。备选重新执行本路线的约束和报价，账本在原 `request_id` 下登记新尝试，并可补客户预扣。旧供应商尝试已证实未执行时释放，结果未明时按策略留存核账。当前兼容路径允许备选携带不同的客户价格和快照。显式自适应配置的严格切换分支与继承默认配置的分支行为有差异。 [派发证据](../../apps/gateway/src/inference/dispatch.ts) · [尝试切换](../../apps/gateway/src/inference/accounting.ts#L250) · [账本切换事务](../../packages/ledger/src/supplier-switch.ts)
 
-4. **响应与计量。** JSON、二进制、对话 SSE 和媒体 SSE 使用各自的解码、终态和用量处理。辅助维度按其证据来源判断，例如图片数量、输入字符、缓存维度和工具调用。内容插件有入口、出口以及流阶段的处理，异常后的收费策略随内容裁决、插件故障或容量原因决定。最终选中尝试的报价和可信用量支撑结算，部分对话流可按配置使用有界估算。仅在 PostgreSQL 确认后返回成功 JSON 或流成功终态。 [非流式](../../apps/gateway/src/inference/unary.ts) · [对话 SSE](../../apps/gateway/src/inference/conversation-stream.ts) · [媒体 SSE](../../apps/gateway/src/inference/media-stream.ts) · [定价和证据](../../funds-and-billing.md)
+4. **响应与计量。** JSON、二进制、对话 SSE 和媒体 SSE 使用各自的解码、终态和用量处理。辅助维度按其证据来源判断，例如图片数量、输入字符、缓存维度和工具调用。内容插件有入口、出口以及流阶段的处理，异常后的收费策略随内容裁决、插件故障或容量原因决定。最终选中尝试的报价和可信用量支撑结算，部分对话流可按配置使用有界估算。仅在 PostgreSQL 确认后返回成功 JSON 或流成功终态。 [非流式](../../apps/gateway/src/inference/attempt/response/unary.ts) · [对话 SSE](../../apps/gateway/src/inference/attempt/response/conversation-stream.ts) · [媒体 SSE](../../apps/gateway/src/inference/attempt/response/media-stream.ts) · [定价和证据](../../funds-and-billing.md)
 
 5. **视频和查询。** 视频创建另有持久名额，注册任务、转换名额和初始结算进入同一直接事务。查询以固定渠道和任务身份去上游读取，使用同节点在途查询合并。取消在写状态前复核当前权限。符合配置的系统故障可以幂等退款，陈旧任务与过期名额由 Worker 清理。模型列表是权限与可见性查询，从其结果还需要进一步确认当前路由可派发。 [视频处理](../../apps/gateway/src/async-tasks.ts#L413) · [任务仓储](../../packages/ledger/src/async-tasks.ts) · [模型接口](../../apps/gateway/src/app.ts#L455)
 

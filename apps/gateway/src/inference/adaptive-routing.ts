@@ -2,9 +2,9 @@ import {
   calculateCompiledCostAtoms,
   compilePricing,
   matchesPricingRoute,
-  type Operation,
   type CompiledPricing,
 } from "@gateway/kernel";
+import type { Operation } from "@gateway/ai/values";
 import {
   hasPricingSpec,
   type ConfigSnapshot,
@@ -14,8 +14,8 @@ import {
 import type { AdaptiveRoutingStats } from "../adaptive-routing-stats.ts";
 import type { HydratedCandidate } from "../proxy-state.ts";
 import type { AdaptiveDecision } from "../routing-metrics.ts";
-import { estimateTextChatInput } from "../upstream-input-estimate.ts";
-import { adaptiveRouteProfile } from "../upstream.ts";
+import { estimateTextChatInput } from "@gateway/ai";
+import { adaptiveRouteProfile } from "./provider-binding.ts";
 import {
   defaultRouteAttempts,
   routeAttemptTimeoutMs,

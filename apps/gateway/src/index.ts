@@ -10,4 +10,3 @@ export {
   billingAccountQuotaScope,
 } from "./inference/auth.ts";
 export type { InferenceContext, ProxyDependencies } from "./inference/types.ts";
-export * from "./upstream.ts";

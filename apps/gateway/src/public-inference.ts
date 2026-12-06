@@ -1,8 +1,9 @@
 import type { PublicCors } from "./public-cors.ts";
 import type { Context, Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
-import type { Operation } from "@gateway/kernel";
-import { formatProtocolError } from "@gateway/protocol";
+import type { Operation } from "@gateway/ai/values";
+import { formatProtocolError } from "@gateway/ai";
+import { geminiModelRoutePrefixes, publicInferencePaths } from "@gateway/contracts";
 import {
   handleCancelAsyncTask,
   handleGetAsyncTask,
@@ -36,24 +37,16 @@ class FastInferenceContext implements InferenceContext {
   }
 }
 
-const staticInferenceRoutes = new Map<string, Operation>([
-  ["/v1/chat/completions", "chat"],
-  ["/v1/responses", "responses"],
-  ["/v1/messages", "messages"],
-  ["/v1/embeddings", "embeddings"],
-  ["/v1/moderations", "moderations"],
-  ["/v1/completions", "completions"],
-  ["/v1/images/generations", "images"],
-  ["/v1/images/edits", "image_edits"],
-  ["/v1/audio/speech", "speech"],
-  ["/v1/audio/transcriptions", "transcription"],
-  ["/v1/audio/translations", "translation"],
-  ["/v1/music/generations", "music"],
-  ["/v1/rerank", "rerank"],
-  ["/v1/videos", "videos"],
-  ["/v1/files", "files"],
-  ["/v1/batches", "batches"],
-]);
+const staticInferenceRoutes = new Map(
+  (Object.entries(publicInferencePaths) as [Exclude<Operation, "gemini">, string][]).map(
+    ([operation, path]) => [path, operation],
+  ),
+);
+function isGeminiModelRoute(pathname: string): boolean {
+  return geminiModelRoutePrefixes.some(
+    (prefix) => pathname.length > prefix.length && pathname.startsWith(prefix),
+  );
+}
 
 export function registerPublicInferenceRoutes(
   publicApp: Hono,
@@ -69,11 +62,12 @@ export function registerPublicInferenceRoutes(
       handleInferenceRequest(c, proxyDeps, operation, undefined, peerOf(c)),
     );
   }
-  publicApp.get("/v1/videos", (c) => handleListAsyncTasks(c, asyncTaskDeps, peerOf(c)));
-  publicApp.get("/v1/videos/:taskId", (c) =>
+  const videos = publicInferencePaths.videos;
+  publicApp.get(videos, (c) => handleListAsyncTasks(c, asyncTaskDeps, peerOf(c)));
+  publicApp.get(`${videos}/:taskId`, (c) =>
     handleGetAsyncTask(c, asyncTaskDeps, c.req.param("taskId"), peerOf(c)),
   );
-  publicApp.post("/v1/videos/:taskId/cancel", (c) =>
+  publicApp.post(`${videos}/:taskId/cancel`, (c) =>
     handleCancelAsyncTask(c, asyncTaskDeps, c.req.param("taskId"), peerOf(c)),
   );
   const geminiIngressStarts = new WeakMap<Request, number>();
@@ -101,8 +95,8 @@ export function registerPublicInferenceRoutes(
     }
     return handleInferenceRequest(c, proxyDeps, "gemini", parsed, peerOf(c), undefined, started);
   };
-  publicApp.post("/v1beta/models/*", (c) => handleGeminiRoute(c, "/v1beta/models/"));
-  publicApp.post("/v1/models/*", (c) => handleGeminiRoute(c, "/v1/models/"));
+  for (const prefix of geminiModelRoutePrefixes)
+    publicApp.post(`${prefix}*`, (c) => handleGeminiRoute(c, prefix));
 
   return function fetchPublic(
     req: Request,
@@ -121,7 +115,7 @@ export function registerPublicInferenceRoutes(
     }
     if (socket) registerPublicRequestSocket(req, socket);
     const operation = req.method === "POST" ? staticInferenceRoutes.get(pathname) : undefined;
-    const gemini = req.method === "POST" && /^\/v1(?:beta)?\/models\/.+$/.test(pathname);
+    const gemini = req.method === "POST" && isGeminiModelRoute(pathname);
     const logOperation = operation ?? (gemini ? "gemini" : undefined);
     const started = logOperation ? performance.now() : undefined;
     if (gemini && started !== undefined) geminiIngressStarts.set(req, started);

@@ -1,5 +1,4 @@
-import type { DeclarativeProviderConfig } from "@gateway/ledger";
-import { SSEParser } from "@gateway/protocol";
+import { type DeclarativeProviderConfig, SSEParser } from "@gateway/ai";
 
 const encoder = new TextEncoder();
 export const usage = { input_tokens: "11", output_tokens: "8" };

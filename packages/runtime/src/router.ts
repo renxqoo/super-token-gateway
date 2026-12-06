@@ -1,4 +1,4 @@
-import type { Operation } from "@gateway/kernel";
+import type { Operation } from "@gateway/ai/values";
 
 type CircuitState = "CLOSED" | "OPEN" | "HALF_OPEN";
 

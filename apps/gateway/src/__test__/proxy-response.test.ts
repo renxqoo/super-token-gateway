@@ -59,6 +59,33 @@ test("symptom: a charged JSON response passes an upstream BOM to strict clients"
   });
 });
 
+test.each(["one chunk", "split before first frame ends", "split after first frame", "buffered"])(
+  "property: an early valid SSE frame survives a larger transport read (%s)",
+  async (partition) => {
+    const head = Buffer.from(sourceFrames([chat({ content: "kept" })]));
+    const tail = Buffer.from(
+      (": " + "x".repeat(384 * 1024) + "\n\n").repeat(3) +
+        sourceFrames([{ ...chat({}, "stop"), usage: chatUsage }], true),
+    );
+    const bytes = Buffer.concat([head, tail]);
+    const split = partition === "split before first frame ends" ? head.length - 1 : head.length;
+    const streamChunks =
+      partition === "one chunk" ? [bytes] : [bytes.subarray(0, split), bytes.subarray(split)];
+    const response = await invokeInference(bytes.toString(), {
+      stream: true,
+      fast: partition === "buffered",
+      streamChunks,
+      overrides: {
+        error_rules: [{ path: "error.code", equals: "quota", retry_kind: "rate_limit" }],
+      },
+    });
+    expect(response.status).toBe(200);
+    expect(response.wire).toContain('"content":"kept"');
+    expect(response.wire.trimEnd().endsWith("data: [DONE]")).toBe(true);
+    expect(response.finalized).toEqual(["SETTLED"]);
+  },
+);
+
 test.each(["buffered", "single-read", "event-boundaries", "split-utf8"])(
   "Chat preserves every complete text delta before the provider error across %s framing",
   async (framing) => {
@@ -424,6 +451,64 @@ test("Responses accepts an explicitly local shell", async () => {
   expect(response.status, response.wire).toBe(200);
   expect(response.finalized).toEqual(["SETTLED"]);
 });
+
+test.each([false, true])(
+  "property: Responses rejects background work before reservation or dispatch (stream=%s)",
+  async (stream) => {
+    const completed = {
+      id: "resp_complete",
+      object: "response",
+      model: "test-chat",
+      status: "completed",
+      output: [
+        { type: "message", role: "assistant", content: [{ type: "output_text", text: "answer" }] },
+      ],
+      usage: { input_tokens: 3, output_tokens: 2 },
+    };
+    const queued = {
+      id: "resp_pending",
+      object: "response",
+      model: "test-chat",
+      status: "queued",
+      output: [],
+      usage: null,
+    };
+    const run = (background: boolean | string | undefined) => {
+      const output = background === undefined || background === false ? completed : queued;
+      return invokeInference(
+        stream
+          ? sourceFrames([
+              {
+                type: output === completed ? "response.completed" : "response.queued",
+                response: output,
+              },
+            ])
+          : JSON.stringify(output),
+        {
+          operation: "responses",
+          stream,
+          fields: { input: "Summarize this", background },
+        },
+      );
+    };
+    for (const background of [undefined, false]) {
+      const result = await run(background);
+      expect(result.status, result.wire).toBe(200);
+      expect(result.dispatches).toBe(1);
+      expect(result.settledUsages).toEqual([{ input_tokens: "3", output_tokens: "2" }]);
+    }
+    for (const [background, status, code] of [
+      [true, 422, "unsupported_capability"],
+      ["true", 400, "invalid_request"],
+    ] as const) {
+      const result = await run(background);
+      expect(result.status, result.wire).toBe(status);
+      expect(JSON.parse(result.wire)).toMatchObject({ error: { code } });
+      expect(result.holds).toBe(0);
+      expect(result.dispatches).toBe(0);
+    }
+  },
+);
 
 test.each([
   {

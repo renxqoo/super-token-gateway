@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { SSEParser } from "@gateway/protocol";
+import { SSEParser } from "@gateway/ai";
 import { invokeInference } from "./proxy-response-harness.ts";
 
 const encoder = new TextEncoder();
@@ -224,18 +224,19 @@ test.each([
     if (evidence === "event after terminal") {
       chunks.push({ ...ended, type: "response.output_item.added" });
     }
+    const toolUsage = { input_tokens: "11", output_tokens: "5" };
     const result = await invokeInference(wire, {
       ...request,
       failSettlement: evidence === "settlement failure",
       wasmStreamEvent: () => ({
         done: true,
-        ...(evidence === "missing usage" ? {} : { usage: settledUsage }),
+        ...(evidence === "missing usage" ? {} : { usage: toolUsage }),
         chunks,
       }),
     });
     if (evidence === "valid") {
       expect(result.finalized).toEqual(["SETTLED"]);
-      expect(result.settledUsages).toEqual([settledUsage]);
+      expect(result.settledUsages).toEqual([toolUsage]);
       const { events, terminal } = expectNotice(result.wire, "completed", 1);
       expect(terminal.response?.output[0]).toEqual(call);
       expect(terminal.response?.output_text).toBe(notice);
@@ -245,13 +246,16 @@ test.each([
       expect(result.settledUsages).toEqual([]);
       expect(result.wire).not.toContain(notice);
       expect(result.wire).not.toContain("response.completed");
-      expect(result.wire).toContain(
-        evidence === "missing usage"
-          ? "invalid_upstream_usage"
-          : evidence === "settlement failure"
-            ? "ledger_commit_failed"
-            : "invalid_upstream",
-      );
+      const code = {
+        "missing usage": "invalid_upstream_usage",
+        "missing terminal": "stream_truncated",
+        "duplicate terminal": "unexpected_trailing_event",
+        "malformed output": "invalid_upstream",
+        "exhausted sequence": "invalid_upstream",
+        "event after terminal": "unexpected_trailing_event",
+        "settlement failure": "ledger_commit_failed",
+      }[evidence];
+      expect(result.wire).toContain(`"code":"${code}"`);
     }
   },
 );

@@ -1,7 +1,7 @@
-import { dimensions } from "./values.ts";
+import { dimensions, type Dimension, type Usage } from "@gateway/ai/values";
 import { DomainError } from "./errors.ts";
 import { completeCacheWriteUsage, validatePricing, validateUsage } from "./validation.ts";
-import type { Dimension, Pricing, Usage } from "./values.ts";
+import type { Pricing } from "./values.ts";
 
 const maxAtoms = 10n ** 38n - 1n;
 const maxSafeRate = 500_000_000n;

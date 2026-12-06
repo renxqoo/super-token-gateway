@@ -1,9 +1,9 @@
 import { GatewayError } from "@gateway/contracts";
-import type { AdaptiveRoutingPolicy, Operation } from "@gateway/kernel";
+import type { AdaptiveRoutingPolicy } from "@gateway/kernel";
+import type { Operation } from "@gateway/ai/values";
 import type { RouteRetryPolicy } from "@gateway/ledger";
+import type { AttemptOutcome } from "./attempt/host.ts";
 import type { HydratedCandidate } from "../proxy-state.ts";
-
-export type AttemptOutcome = "FAILED" | "UNKNOWN";
 
 export type FailoverPolicy = {
   requireExecutionEvidence: boolean;

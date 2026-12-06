@@ -1,6 +1,359 @@
-import { chat, options, sourceFrames } from "./conversation-moderation-fixture.ts";
+import {
+  chat,
+  chatUsage,
+  gemini,
+  geminiFields,
+  geminiUsage,
+  jsonFrames,
+  messageEnd,
+  options,
+  passthrough,
+  sourceFrames,
+  start,
+  textBlock,
+  usage,
+} from "./conversation-moderation-fixture.ts";
 import { expect, test } from "bun:test";
 import { invokeInference, jsonBody } from "./proxy-response-harness.ts";
+
+test.each([false, true])(
+  "property: a named upstream error cannot act as a terminal marker or usage trailer (buffered=%s)",
+  async (fast) => {
+    const chatPrefix = sourceFrames([
+      chat({ content: "answer" }),
+      chat({}, "stop"),
+      { choices: [], usage: chatUsage },
+    ]);
+    const geminiPrefix = sourceFrames([gemini([{ text: "answer" }], "STOP")]);
+    const geminiTail = JSON.stringify({
+      usageMetadata: { ...geminiUsage, candidatesTokenCount: 9, totalTokenCount: 20 },
+    });
+    for (const [scenario, prefix, data, target, terminal, expectedUsage] of [
+      [
+        "Chat passthrough",
+        chatPrefix,
+        "[DONE]",
+        { upstreamConfig: passthrough },
+        "data: [DONE]",
+        usage,
+      ],
+      [
+        "Chat conversion",
+        chatPrefix,
+        "[DONE]",
+        {
+          operation: "responses",
+          fields: { input: "hello" },
+          upstreamConfig: { ...passthrough, base_dialect: "openai_chat" },
+        },
+        '"type":"response.completed"',
+        usage,
+      ],
+      [
+        "Gemini trailer",
+        geminiPrefix,
+        geminiTail,
+        { operation: "gemini" },
+        '"finishReason":"STOP"',
+        { input_tokens: "11", output_tokens: "9" },
+      ],
+    ] as const) {
+      for (const name of ["message", "error"]) {
+        const witness = `${scenario}, event=${name}`;
+        const result = await invokeInference(`${prefix}event: ${name}\ndata: ${data}\n\n`, {
+          ...options,
+          ...target,
+          fast,
+        });
+        const succeeds = name === "message";
+        expect(result.wire.includes(terminal), witness).toBe(succeeds);
+        expect(result.wire.includes("provider_stream_error"), witness).toBe(!succeeds);
+        expect(result.finalized, witness).toEqual([succeeds ? "SETTLED" : "UNKNOWN"]);
+        expect(result.settledUsages, witness).toEqual(succeeds ? [expectedUsage] : []);
+      }
+    }
+  },
+);
+
+test.each([false, true])(
+  "property: WASM ignores an empty upstream error as a heartbeat (after completion=%s)",
+  async (atTail) => {
+    const finished = sourceFrames([
+      { chunks: [chat({ content: "answer" }), chat({}, "stop")], usage, done: true },
+    ]);
+    for (const name of ["ping", "error"]) {
+      const empty = `event: ${name}\ndata:\n\n`;
+      const result = await invokeInference(atTail ? finished + empty : empty + finished, {
+        ...options,
+        wasmStreamEvent: JSON.parse,
+      });
+      const succeeds = name === "ping";
+      expect(result.wire.includes("data: [DONE]"), name).toBe(succeeds);
+      expect(result.wire.includes("provider_stream_error"), name).toBe(!succeeds);
+      expect(result.finalized, name).toEqual([succeeds ? "SETTLED" : "UNKNOWN"]);
+      expect(result.settledUsages, name).toEqual(succeeds ? [usage] : []);
+    }
+  },
+);
+
+test.each(["native", "alias", "wasm"] as const)(
+  "symptom: %s stream settlement falls below observed cumulative output after more text arrives",
+  async (source) => {
+    const input = { input_tokens: "11" };
+    for (const count of [12, 40]) {
+      for (const complete of [false, true]) {
+        const prefix = chat({ content: "x" });
+        const extra = chat({ content: "y" }, "stop");
+        const wire =
+          source === "wasm"
+            ? sourceFrames([
+                { chunks: [prefix], usage: { ...input, output_tokens: String(count) } },
+                { chunks: [extra], done: complete },
+              ])
+            : sourceFrames(
+                [
+                  {
+                    ...prefix,
+                    usage: {
+                      prompt_tokens: 11,
+                      ...(source === "native" && { completion_tokens: count }),
+                    },
+                    ...(source === "alias" && { billing: { output: count } }),
+                  },
+                  extra,
+                ],
+                complete,
+              );
+        const result = await invokeInference(wire, {
+          stream: true,
+          ...(source === "wasm" && { wasmStreamEvent: JSON.parse }),
+          ...(source === "alias" && {
+            overrides: {
+              usage_aliases: [{ source_path: "billing.output", target: "output_tokens" }],
+            },
+          }),
+          configOverrides: { streamEstimatedSettlement: true },
+        });
+        const witness = `${source}, ${count} observed, completed=${complete}`;
+        expect(result.finalized, witness).toEqual(["SETTLED"]);
+        expect(result.estimatedStreamSettlements, witness).toBe(1);
+        expect(result.settledUsages, witness).toEqual([{ ...input, output_tokens: String(count) }]);
+        expect(result.wire.includes("data: [DONE]"), witness).toBe(complete);
+      }
+    }
+  },
+);
+
+test.each([false, true])(
+  "property: Gemini cumulative output cannot regress when the provider switches between native usage and an alias (buffered=%s)",
+  async (fast) => {
+    for (const initialAlias of [false, true]) {
+      for (const finalAlias of [false, true]) {
+        for (const last of [2, 40, 41]) {
+          function sample(alias: boolean, count: number, terminal: boolean) {
+            const frame = gemini([{ text: terminal ? "y" : "x" }], terminal ? "STOP" : undefined);
+            return {
+              ...frame,
+              usageMetadata: {
+                promptTokenCount: 11,
+                ...(!alias && { candidatesTokenCount: count }),
+              },
+              ...(alias && { billing: { output: count } }),
+            };
+          }
+          const result = await invokeInference(
+            sourceFrames([sample(initialAlias, 40, false), sample(finalAlias, last, true)]),
+            {
+              ...options,
+              operation: "gemini",
+              fast,
+              overrides: {
+                usage_aliases: [{ source_path: "billing.output", target: "output_tokens" }],
+              },
+            },
+          );
+          const witness = `initial alias=${initialAlias}, final alias=${finalAlias}, final=${last}`;
+          const succeeds = last >= 40;
+          expect(result.wire.includes('"finishReason":"STOP"'), witness).toBe(succeeds);
+          expect(result.wire.includes("usage_alias_conflict"), witness).toBe(!succeeds);
+          expect(result.finalized, witness).toEqual([succeeds ? "SETTLED" : "UNKNOWN"]);
+          expect(result.settledUsages, witness).toEqual(
+            succeeds ? [{ input_tokens: "11", output_tokens: String(last) }] : [],
+          );
+        }
+      }
+    }
+  },
+);
+
+test.each(["missing", "zero", "current"] as const)(
+  "symptom: WASM Gemini releases media in the terminal frame with %s output usage",
+  async (reported) => {
+    const media = { inlineData: { mimeType: "image/png", data: "aQ==" } };
+    for (const [split, streamEstimatedSettlement] of [
+      [false, false],
+      [true, false],
+      [false, true],
+      [true, true],
+    ] as const) {
+      const end = {
+        chunks: split ? [gemini([], "STOP")] : [gemini([media], "STOP")],
+        done: true,
+        ...(reported !== "missing" && {
+          usage: { output_tokens: reported === "zero" ? "0" : "5" },
+        }),
+      };
+      const wire = sourceFrames([
+        { chunks: [gemini([{ text: "x" }])], usage: { input_tokens: "11", output_tokens: "2" } },
+        ...(split ? [{ chunks: [gemini([media])] }] : []),
+        end,
+      ]);
+      const result = await invokeInference(wire, {
+        ...options,
+        configOverrides: { streamEstimatedSettlement },
+        operation: "gemini",
+        fields: geminiFields,
+        wasmStreamEvent: JSON.parse,
+      });
+      const succeeds = reported === "current";
+      const witness = `${reported}, separate final frame=${split}, estimate=${streamEstimatedSettlement}`;
+      expect(result.wire.includes('"finishReason":"STOP"'), witness).toBe(succeeds);
+      expect(result.finalized, witness).toEqual([succeeds ? "SETTLED" : "UNKNOWN"]);
+      expect(result.settledUsages, witness).toEqual(
+        succeeds ? [{ input_tokens: "11", output_tokens: "5" }] : [],
+      );
+    }
+  },
+);
+
+test.each(["native", "alias", "wasm"] as const)(
+  "symptom: a Gemini %s usage report bills generated media as zero output",
+  async (source) => {
+    for (const [output, imageTokens, succeeds] of [
+      [0, undefined, false],
+      [5, undefined, true],
+      [0, 5, true],
+    ] as const) {
+      const media = { inlineData: { mimeType: "image/png", data: "aQ==" } };
+      const frame = {
+        ...gemini([media], "STOP"),
+        usageMetadata: {
+          promptTokenCount: 11,
+          ...(source === "native" && {
+            candidatesTokenCount: output,
+            totalTokenCount: 11 + output,
+          }),
+          ...(imageTokens !== undefined && { image_output_tokens: imageTokens }),
+        },
+        ...(source === "alias" && { billing: { output } }),
+      };
+      const result = await invokeInference(
+        sourceFrames(
+          source === "wasm"
+            ? [
+                {
+                  chunks: [frame],
+                  usage: {
+                    input_tokens: "11",
+                    output_tokens: String(output),
+                    ...(imageTokens !== undefined && { image_output_tokens: String(imageTokens) }),
+                  },
+                  done: true,
+                },
+              ]
+            : [frame],
+        ),
+        {
+          ...options,
+          operation: "gemini",
+          fields: geminiFields,
+          ...(source === "wasm" && { wasmStreamEvent: JSON.parse }),
+          ...(source === "alias" && {
+            overrides: {
+              usage_aliases: [{ source_path: "billing.output", target: "output_tokens" }],
+            },
+          }),
+        },
+      );
+      const witness = `${source}, general output=${output}, image output=${imageTokens}`;
+      expect(result.finalized, witness).toEqual([succeeds ? "SETTLED" : "UNKNOWN"]);
+      expect(result.wire.includes('"finishReason":"STOP"'), witness).toBe(succeeds);
+      expect(result.wire.includes("usage_alias_conflict"), witness).toBe(!succeeds);
+      expect(result.settledUsages, witness).toEqual(
+        succeeds
+          ? [
+              {
+                input_tokens: "11",
+                output_tokens: String(output),
+                ...(imageTokens !== undefined && { image_output_tokens: String(imageTokens) }),
+              },
+            ]
+          : [],
+      );
+    }
+  },
+);
+
+test.each([
+  [undefined, true],
+  [false, true],
+  [true, true],
+  [false, false],
+  [true, false],
+] as const)(
+  "property: WASM Messages released a success terminal without hook completion (done=%s, estimates=%s)",
+  async (done, streamEstimatedSettlement) => {
+    const result = await invokeInference(sourceFrames([{ message: "upstream frame" }]), {
+      ...options,
+      operation: "messages",
+      fields: { max_tokens: 32 },
+      configOverrides: { streamEstimatedSettlement },
+      wasmStreamEvent: () => ({
+        chunks: [start, ...textBlock(0, "ordinary output"), ...messageEnd],
+        usage,
+        done,
+      }),
+    });
+
+    const events = jsonFrames(result.wire).map((frame) => frame.type);
+    expect(events).toContain("content_block_delta");
+    expect(events.includes("message_stop")).toBe(done === true);
+    expect(events.includes("error")).toBe(done !== true);
+    if (done === true) {
+      expect(result.finalized).toEqual(["SETTLED"]);
+      expect(result.settledUsages).toEqual([usage]);
+    } else if (!streamEstimatedSettlement) {
+      expect(result.finalized).toEqual(["UNKNOWN"]);
+      expect(result.settledUsages).toEqual([]);
+    }
+  },
+);
+
+test.each([false, true])(
+  "property: trailing Chat choice metadata or duplicate DONE was accepted or misclassified (fast=%s)",
+  async (fast) => {
+    const prefix = sourceFrames([
+      chat({ content: "answer" }),
+      chat({}, "stop"),
+      { choices: [], usage: chatUsage },
+    ]);
+    const done = "data: [DONE]\n\n";
+    for (const [scenario, tail, complete] of [
+      ["one sentinel", done, true],
+      ["new role", sourceFrames([chat({ role: "assistant" })]) + done, false],
+      ["duplicate sentinel", done + done, false],
+    ] as const) {
+      const result = await invokeInference(prefix + tail, {
+        ...options,
+        fast,
+        upstreamConfig: passthrough,
+      });
+      expect(result.wire.includes(done), scenario).toBe(complete);
+      expect(result.wire.includes('"code":"unexpected_trailing_event"'), scenario).toBe(!complete);
+      expect(result.finalized, scenario).toEqual([complete ? "SETTLED" : "UNKNOWN"]);
+    }
+  },
+);
 
 test.each([false, true])(
   "property: a final Chat usage frame supersedes a lower inline count across native and alias representations (buffered=%s)",
@@ -113,6 +466,7 @@ test.each([
                 ],
               }
             : chunk(" longer answer"),
+          { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
         ],
         ...(source === "refreshed_with_text" ? { usage: { output_tokens: "6" } } : {}),
       },

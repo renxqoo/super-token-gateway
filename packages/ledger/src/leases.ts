@@ -172,8 +172,9 @@ async function isWalletLeaseBacked(
   walletId: string,
   remaining: bigint,
 ): Promise<boolean> {
-  const holds = await tx<{ wallet_id: string; held_atoms: string; credit_atoms: string }[]>`
-    SELECT wallet_id, held_atoms::text, credit_atoms::text
+  const holds = await tx<{ held_atoms: string; exclusive: boolean }[]>`
+    SELECT held_atoms::text, public.wallet_lease_hold_is_exclusive(
+      wallet_id, ${walletId}::uuid, credit_atoms, lot_allocations) AS exclusive
     FROM public.billing_holds
     WHERE wallet_lease_id = ${leaseId}::uuid
       AND state IN ('HELD', 'UNKNOWN')
@@ -181,7 +182,7 @@ async function isWalletLeaseBacked(
   let available = remaining;
   for (const hold of holds) {
     const claimed = BigInt(hold.held_atoms);
-    if (hold.wallet_id !== walletId || BigInt(hold.credit_atoms) !== 0n || claimed > available) {
+    if (!hold.exclusive || claimed > available) {
       return false;
     }
     available -= claimed;
@@ -465,6 +466,7 @@ export async function detachHoldFromLeaseTx(
     | {
         id: string;
         walletId: string;
+        currency: string;
         lots: LeaseLotAllocation[];
         remaining: bigint;
         reserved: bigint;
@@ -481,7 +483,7 @@ export async function detachHoldFromLeaseTx(
 
   if (detachWallet && hold.wallet_lease_id) {
     const [wl] = await tx`
-      SELECT id, wallet_id, lot_allocations, remaining_atoms::text, spent_atoms::text, spent_lot_id, state
+      SELECT id, wallet_id, currency, lot_allocations, remaining_atoms::text, spent_atoms::text, spent_lot_id, state
       FROM public.wallet_leases WHERE id = ${hold.wallet_lease_id}
       FOR UPDATE ${nowait ? tx`NOWAIT` : tx``}
     `;
@@ -503,6 +505,7 @@ export async function detachHoldFromLeaseTx(
     lockedWalletLease = {
       id: hold.wallet_lease_id,
       walletId: String(wl.wallet_id),
+      currency: String(wl.currency),
       lots: leaseLots,
       remaining: leaseRem,
       reserved: leaseRem + spent,
@@ -561,7 +564,7 @@ export async function detachHoldFromLeaseTx(
         },
         nowait,
       ));
-    if (!funding) {
+    if (!funding || funding.wallet.currency !== lockedWalletLease.currency) {
       throw new LeaseFundingMismatch(`Wallet lease ${lockedWalletLease.id} has unbacked lots`);
     }
     if (options.walletFunding) {

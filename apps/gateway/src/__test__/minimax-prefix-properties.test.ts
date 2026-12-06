@@ -1,6 +1,6 @@
 import { sourceFrames, start, textBlock, jsonFrames } from "./conversation-moderation-fixture.ts";
 import { expect, test } from "bun:test";
-import type { DeclarativeProviderConfig } from "@gateway/ledger";
+import type { DeclarativeProviderConfig } from "@gateway/ai";
 import anthropic from "../../../../plugins/minimax/minimax-anthropic.plugin.json";
 import openai from "../../../../plugins/minimax/minimax-openai.plugin.json";
 import { declarativeProviderConfigSchema } from "../internal-provider-schemas.ts";

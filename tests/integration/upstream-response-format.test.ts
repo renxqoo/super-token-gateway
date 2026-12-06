@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { createGatewayRuntime } from "@gateway/gateway";
 import {
   chatRequest,
@@ -10,6 +12,107 @@ import {
 } from "./adversarial-billing-fixture.ts";
 
 registerBillingFixture();
+
+test.each(["content-length", "chunked"] as const)(
+  "property: a %s speech transfer must be complete before a request-based charge",
+  async (framing) => {
+    const audio = Uint8Array.from([0x49, 0x44, 0x33, 0x00, 0xff, 0x80, 0x01, 0x7f]);
+    let delivered = audio.length;
+    const received: string[] = [];
+    const upstream = createServer(async (request) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const { input } = JSON.parse(Buffer.concat(chunks).toString());
+      received.push(input);
+      const head = "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nConnection: close\r\n";
+      const partial = audio.subarray(0, delivered);
+      const chunksOnWire =
+        delivered > 0
+          ? [Buffer.from(`${delivered.toString(16)}\r\n`), partial, Buffer.from("\r\n")]
+          : [];
+      if (delivered === audio.length) chunksOnWire.push(Buffer.from("0\r\n\r\n"));
+      request.socket.end(
+        Buffer.concat(
+          framing === "content-length"
+            ? [Buffer.from(`${head}Content-Length: ${audio.length}\r\n\r\n`), partial]
+            : [Buffer.from(`${head}Transfer-Encoding: chunked\r\n\r\n`), ...chunksOnWire],
+        ),
+      );
+    });
+    upstream.listen(0, "127.0.0.1");
+    const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
+    try {
+      await once(upstream, "listening");
+      const address = upstream.address();
+      if (!address || typeof address === "string")
+        throw new Error("Expected TCP upstream listener");
+      await runtime.start();
+      const fixture = await seed(runtime, `http://127.0.0.1:${address.port}`);
+      const model = `speech-wire-${crypto.randomUUID().slice(0, 8)}`;
+      await fixture.call("PUT", "/internal/v1/models", {
+        name: model,
+        operations: ["speech"],
+        max_output_tokens: 50,
+      });
+      const price = (side: string, atoms: string) =>
+        fixture.call("POST", "/internal/v1/prices", {
+          side,
+          currency: "USD",
+          basis: "REQUEST_COMPLETION",
+          rates: { requests: { numerator: atoms, denominator: "1" } },
+          ceilings: { requests: "1" },
+        });
+      const [customer, supplier] = await Promise.all([
+        price("CUSTOMER", "11"),
+        price("SUPPLIER", "7"),
+      ]);
+      await fixture.call("PUT", "/internal/v1/routes", {
+        model_name: model,
+        channel_id: fixture.channel.id,
+        upstream_model: "voice-fixture",
+        operations: ["speech"],
+        billing_price_id: customer.id,
+        cost_version_id: supplier.id,
+      });
+      const inputs: string[] = [];
+      for (const size of [audio.length, 0, 3, audio.length - 1]) {
+        delivered = size;
+        const input = `Sentence for transfer length ${size}`;
+        inputs.push(input);
+        const response = await runtime.fetchPublic(
+          new Request("http://gateway.local/v1/audio/speech", {
+            method: "POST",
+            headers: { authorization: `Bearer ${fixture.key}`, "content-type": "application/json" },
+            body: JSON.stringify({ model, input, voice: "alloy" }),
+          }),
+        );
+        const billing = await fixture.call(
+          "GET",
+          `/internal/v1/requests/${response.headers.get("x-request-id")}`,
+        );
+        if (size === audio.length) {
+          expect(response.status).toBe(200);
+          expect(response.headers.get("content-type")).toBe("audio/mpeg");
+          expect(new Uint8Array(await response.arrayBuffer())).toEqual(audio);
+          expect(billing).toMatchObject({
+            hold: { state: "SETTLED" },
+            charge: { customerAtoms: "11" },
+          });
+        } else {
+          expect(response.status, `delivered ${size} of ${audio.length}`).toBe(502);
+          expect(response.headers.get("content-type")).toStartWith("application/json");
+          await response.text();
+          expect(billing).toMatchObject({ hold: { state: "UNKNOWN" }, charge: null });
+        }
+      }
+      expect(received).toEqual(inputs);
+    } finally {
+      await runtime.close();
+      upstream.closeAllConnections();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  },
+);
 
 const sse =
   [

@@ -21,7 +21,7 @@ Console 的业务事件用于运营投影。渠道故障及迟到的供应商成
 | 传输失败按当前分支区分已知未发和结果不明。HTTP 可重试错误在部分配置下直接归为 `FAILED`，普通响应和 SSE 前导逻辑错误可携带既有 `NOT_EXECUTED` 规则证据。 | 先确认试点供应商的可切换错误和实际收费语义。仅关闭 `retry_on_ambiguous` 无法覆盖 HTTP 错误的归类分支。           |
 | 供应商账户余额、渠道运行配额和结算用量有不同来源。一个客户请求已结束后仍可能有待结算供应商尝试。                                                        | 进货成本与风险从 Gateway 账本按供应商币种核对。Console 成功账单、HTTP 状态和尝试数各自保留对应口径。             |
 
-[熔断状态与半开](../packages/runtime/src/router.ts#L143) · [Redis 事件](../packages/runtime/src/cluster-connection.ts#L590) · [延迟写入](../apps/gateway/src/inference/dispatch.ts#L294) · [首文本追踪](../apps/gateway/src/first-text-trace.ts#L164) · [HTTP 错误归类](../apps/gateway/src/inference/dispatch.ts#L88) · [连接器证据判定](../packages/plugin-engine/src/providers/executor.ts#L450)
+[熔断状态与半开](../packages/runtime/src/router.ts#L143) · [Redis 事件](../packages/runtime/src/cluster-connection.ts#L590) · [延迟写入](../apps/gateway/src/inference/dispatch.ts#L294) · [首文本追踪](../apps/gateway/src/first-text-trace.ts#L164) · [HTTP 错误归类](../apps/gateway/src/inference/dispatch.ts#L88) · [连接器证据判定](../packages/ai/src/provider/declarative.ts)
 
 ## 3. 选路策略与配置
 

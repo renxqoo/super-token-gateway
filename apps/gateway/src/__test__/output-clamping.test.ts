@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { quoteReservation, type ReservationPrice } from "@gateway/kernel";
 import type { AcquireHoldInput } from "@gateway/ledger";
-import { parseClientJson } from "@gateway/protocol";
+import { parseClientJson, explicitThinkingMinOutputTokens } from "@gateway/ai";
 import {
   DEFAULT_MIN_CLAMPED_OUTPUT_TOKENS,
   DEFAULT_OMITTED_MAX_OUTPUT_TOKENS,
@@ -13,7 +13,6 @@ import {
   routeEnforcesOutputBound,
   routeMinOutputTokens,
 } from "../inference/output-clamping.ts";
-import { explicitThinkingMinOutputTokens } from "../request-metering.ts";
 import { sourceFrames } from "./conversation-moderation-fixture.ts";
 import { makeConfig, makeFakeDeps } from "./proxy-fixture.ts";
 

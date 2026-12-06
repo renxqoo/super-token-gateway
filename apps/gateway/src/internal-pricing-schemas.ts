@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { pricingAttributesSchema, pricingSchema, quantityStringSchema } from "@gateway/contracts";
-import { dimensions } from "@gateway/kernel";
+import { dimensions } from "@gateway/ai/values";
 import {
   currencySchema,
   nonNegativeAtomsSchema,

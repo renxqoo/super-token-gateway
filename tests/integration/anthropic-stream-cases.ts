@@ -256,6 +256,7 @@ export function registerAnthropicStreamCases() {
           body: input,
           chunks: [
             { id: "wasm-cache", choices: [{ index: 0, delta: { content: "wasm answer" } }] },
+            { id: "wasm-cache", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
           ],
           usage: { input_tokens: 3, ...initial },
         },

@@ -3,7 +3,7 @@ import { readSupplierDebits, type StoredSupplierHoldEntry } from "./supplier-res
 import { settleSupplierAttempt } from "./supplier-overrun.ts";
 import type { SQL } from "bun";
 import { returnClosedEnterpriseAllocations } from "./enterprise-allocations.ts";
-import { DomainError, type Usage } from "@gateway/kernel";
+import { DomainError } from "@gateway/kernel";
 import type { ChargeLotAllocation, ChargePricingSnapshot, CommitTerminalResult } from "./types.ts";
 import type { LeaseManager } from "./lease-manager.ts";
 import {
@@ -115,7 +115,7 @@ export async function applyDirectSettlements(
     discount_numerator: string | null;
     discount_denominator: string | null;
     pricing_snapshot: ChargePricingSnapshot | null;
-    usage: Usage;
+    usage: DirectSettlementEntry["item"]["usage"];
     usage_digest: string;
     customer_atoms: string;
     funded_atoms: string;

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { requestPolicySchema } from "@gateway/contracts";
-import { protocols } from "@gateway/kernel";
+import { protocols } from "@gateway/ai/values";
 import { DEFAULT_WEBHOOK_BUFFER_BYTES } from "@gateway/plugin-engine";
 import {
   headerNameSchema,

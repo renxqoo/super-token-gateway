@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test";
-import type { Protocol } from "@gateway/kernel";
+import type { Protocol } from "@gateway/ai/values";
 import type { AdapterOverrides } from "@gateway/ledger";
+import { resolveProviderPlugin } from "../index.ts";
 import {
   assertSafeEndpointTemplate,
   mergeOverridesForResolved,
   prepareProviderPayload,
-  resolveProviderPlugin,
   renderEndpointUrl,
   upstreamProtocolFor,
-} from "../index.ts";
+} from "@gateway/ai";
 
 const conversation = { messages: [{ role: "user", content: "Solve it" }] };
 const loss = expect.objectContaining({ status: 422, code: "conversion_loss" });

@@ -11,9 +11,9 @@ import { resolveInferenceRoutingPolicy } from "../inference/routing-policy.ts";
 import { createRouteInput } from "../inference/policy.ts";
 import { createInferenceResources } from "../inference/resources.ts";
 import { createInferenceTelemetry } from "../inference/telemetry.ts";
+import { createChannelSigner } from "../inference/ai.ts";
 import type { InferenceRequest, ProxyDependencies } from "../inference/types.ts";
-import { MeteredRequestError } from "../request-metering.ts";
-import { planDeclarativeRequest } from "../upstream.ts";
+import { MeteredRequestError, planDeclarativeRequest } from "@gateway/ai";
 import {
   makeApiKey,
   makeBillingAccount,
@@ -21,6 +21,7 @@ import {
   makeFakeDeps,
   makeSnapshot,
 } from "./proxy-fixture.ts";
+import { bindProvider } from "../inference/provider-binding.ts";
 
 const enc = new TextEncoder();
 
@@ -506,34 +507,26 @@ test("planDeclarativeRequest validates direct callers and re-validates after req
       request_transforms: [{ op: "force_set", path: "web_search_options", value: {} }],
     },
   };
-  const vertexTokens = new VertexTokens(async () => new Response("{}"));
+  const signer = createChannelSigner("sk-test", new VertexTokens(async () => new Response("{}")));
 
   expect(() =>
     planDeclarativeRequest({
-      channel,
-      route: plainRoute,
-      snapshot: snap,
-      secret: "sk-test",
+      binding: bindProvider(snap, channel, plainRoute),
+      signer,
       operation: "chat",
       clientBody: { model: "gpt-4o", messages: [{ role: "user", content: "hi" }], n: 2 },
       isStream: false,
-      vertexTokens,
-      wasmExecutor: null,
     }),
   ).toThrow(MeteredRequestError);
 
   expect(() =>
     planDeclarativeRequest({
-      channel,
-      route: transformRoute,
-      snapshot: snap,
-      secret: "sk-test",
+      binding: bindProvider(snap, channel, transformRoute),
+      signer,
       operation: "chat",
       clientBody: { model: "gpt-4o", messages: [{ role: "user", content: "hi" }] },
       isStream: false,
       alreadyValidated: true,
-      vertexTokens,
-      wasmExecutor: null,
     }),
   ).toThrow(MeteredRequestError);
 
@@ -542,18 +535,14 @@ test("planDeclarativeRequest validates direct callers and re-validates after req
     messages: [{ role: "user", content: "hi" }],
   };
   const prepared = planDeclarativeRequest({
-    channel,
-    route: plainRoute,
-    snapshot: snap,
-    secret: "sk-test",
+    binding: bindProvider(snap, channel, plainRoute),
+    signer,
     operation: "chat",
     clientBody,
     outputBound: 50,
     isStream: false,
     canMutateClientBody: true,
     alreadyValidated: true,
-    vertexTokens,
-    wasmExecutor: null,
   });
   if (!prepared || "authorize" in prepared)
     throw new Error("Expected immediately available headers");

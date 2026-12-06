@@ -1,11 +1,7 @@
 import type { SQL } from "bun";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
-import {
-  canonical,
-  DomainError,
-  type AdaptiveRoutingSetting,
-  type Operation,
-} from "@gateway/kernel";
+import { canonical, DomainError, type AdaptiveRoutingSetting } from "@gateway/kernel";
+import type { Operation } from "@gateway/ai/values";
 import {
   channels,
   configEpoch,
@@ -45,7 +41,7 @@ import {
   routeRecord,
   upstreamAccountRecord,
 } from "./catalog-records.ts";
-import { supportsProviderTaskQuery } from "./provider-types.ts";
+import { supportsProviderTaskQuery } from "@gateway/ai";
 
 function routeResult(
   r: typeof routes.$inferSelect,

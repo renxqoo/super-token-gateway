@@ -4,8 +4,8 @@ import {
   canonical,
   compilePricing,
   type Pricing,
-  type Usage,
 } from "@gateway/kernel";
+import type { Usage } from "@gateway/ai/values";
 import { MicroBatchQueue } from "../micro-batch.ts";
 import {
   CELL_COUNT,

@@ -1,4 +1,10 @@
-import type { Operation, Pricing } from "@gateway/kernel";
+import {
+  type Pricing,
+  quoteReservation,
+  type ReservationMeasurement,
+  type ReservationOutputBound,
+} from "@gateway/kernel";
+import type { Operation, Usage } from "@gateway/ai/values";
 import {
   fastUuid,
   type ApiKeyRecord,
@@ -8,12 +14,6 @@ import {
   type RouteRecord,
   type UpstreamAccountRecord,
 } from "@gateway/ledger";
-import {
-  quoteReservation,
-  type ReservationMeasurement,
-  type ReservationOutputBound,
-  type Usage,
-} from "@gateway/kernel";
 import { verifier } from "@gateway/runtime";
 import { AdaptiveRoutingStats } from "./adaptive-routing-stats.ts";
 

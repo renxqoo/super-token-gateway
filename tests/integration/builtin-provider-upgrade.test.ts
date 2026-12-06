@@ -16,11 +16,9 @@ import {
 import {
   builtinProviderRevisionId,
   getBuiltinProvider,
-  mergeOverridesForResolved,
-  renderEndpointUrl,
   resolvePinnedProviderPlugin,
-  upstreamProtocolFor,
 } from "@gateway/plugin-engine";
+import { compileProviderBinding, plannedProtocol, renderEndpointUrl } from "@gateway/ai";
 import consoleManifest from "../../apps/console-api/src/db/migrations/manifest.json";
 import { migrateGatewayThrough, withLedgerDb } from "./ledger-fixture.ts";
 
@@ -276,18 +274,14 @@ test("upgrading pinned providers preserves explicit model and cache behavior in 
       ] as const) {
         const channel = bindings[index]!;
         const provider = resolvePinnedProviderPlugin(channel.provider_plugin_id!, after)!;
-        const overrides = mergeOverridesForResolved(provider, "fixture", channel.adapter_config);
-        expect(
-          upstreamProtocolFor(
-            provider,
-            "responses",
-            "fixture",
-            false,
-            overrides.path_override,
-            overrides.query_params,
-            overrides.upstream_protocol,
-          ),
-        ).toBe(expected);
+        const binding = compileProviderBinding(provider, {
+          baseUrl: channel.base_url,
+          upstreamModel: "fixture",
+          channelAdapterConfig: channel.adapter_config,
+          routeAdapterOverrides: undefined,
+          requestPolicy: undefined,
+        });
+        expect(plannedProtocol(binding, "responses", false)).toBe(expected);
       }
       for (const [index, prefix] of [
         [0, "/gateway"],

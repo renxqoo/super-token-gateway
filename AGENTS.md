@@ -10,10 +10,10 @@
   - `apps/front-client` 提供开发者门户前端，通过 `/api/v1` 调用 Console 客户 API，覆盖模型市场、多协议 Playground、API Key、用量、账单与组织管理，使用独立的 Vite、Vitest、ESLint 和 Prettier 配置。
   - `apps/mock-providers` 提供本地开发和测试用的上游替身。
 - `packages/` 存放共享库。
+  - `packages/ai` 是最底层的模型能力库，负责模型词汇、协议转换与流解析、Provider 声明式适配和出站请求计划，不依赖其他 `@gateway/*` 包。
   - `packages/kernel` 负责精确计量与金额计算。
   - `packages/contracts` 定义输入校验和 HTTP 契约。
-  - `packages/protocol` 负责协议转换与流解析。
-  - `packages/plugin-engine` 负责内容策略和渠道适配。
+  - `packages/plugin-engine` 负责插件运行时（WASM 沙箱与 Webhook）、内容策略管线、Tokenizer、内置 Provider 预设，以及把插件记录解析为 Provider 并实现 WASM Provider 钩子。
   - `packages/runtime` 负责网络、路由、限流与生命周期管理。
   - `packages/ledger` 负责 PostgreSQL 迁移、业务目录、账本和事件存储。
 - `native/` 存放 Rust 沙箱与 WASM 插件。

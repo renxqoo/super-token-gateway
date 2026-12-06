@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Protocol } from "@gateway/kernel";
+import type { Protocol } from "@gateway/ai/values";
 import type { createGatewayRuntime } from "../../src/index.ts";
 import { registerGatewayFixture } from "../../../../tests/integration/gateway-fixture.ts";
 import { withBuiltinProviderFixture } from "../../../../tests/integration/gateway-builtin-provider-fixture.ts";

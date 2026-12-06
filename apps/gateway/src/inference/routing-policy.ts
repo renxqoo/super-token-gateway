@@ -1,4 +1,5 @@
-import type { AdaptiveRoutingPolicy, Operation } from "@gateway/kernel";
+import type { AdaptiveRoutingPolicy } from "@gateway/kernel";
+import type { Operation } from "@gateway/ai/values";
 import type { ModelRecord } from "@gateway/ledger";
 import type { FailoverPolicy } from "./failover-policy.ts";
 

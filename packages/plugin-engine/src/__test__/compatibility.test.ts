@@ -1,16 +1,15 @@
 import { expect, test } from "bun:test";
+import { getBuiltinProvider, resolveProviderPlugin } from "../index.ts";
 import {
   adaptMinimaxMediaRequest,
   adaptMinimaxSpeechResponse,
   backfillMissingReasoningOnToolTurns,
   countImageArtifacts,
-  getBuiltinProvider,
   interpretAsyncTaskPoll,
   mergeAdapterOverrides,
   prepareProviderPayload,
-  resolveProviderPlugin,
   stripCustomToolType,
-} from "../index.ts";
+} from "@gateway/ai";
 
 test("symptom: mid-session switch from MiniMax to DeepSeek fails with 400 when assistant tool turn omits reasoning_content", () => {
   const deepseek = resolveProviderPlugin("deepseek", null, null)!;

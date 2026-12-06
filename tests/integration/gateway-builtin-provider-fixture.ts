@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
-import type { RequestPolicy } from "@gateway/contracts";
-import type { Protocol } from "@gateway/kernel";
+import type { RequestPolicy } from "@gateway/ai";
+import type { Protocol } from "@gateway/ai/values";
 import type { AdapterOverrides } from "@gateway/ledger";
 import { createGatewayRuntime, type GatewayConfig } from "@gateway/gateway";
 import { createMockApp, type Scenario } from "../../apps/mock-providers/src/app.ts";

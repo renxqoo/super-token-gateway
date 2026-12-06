@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
-import { SSEParser, type SSEEvent } from "@gateway/protocol";
-import type { Operation, Usage } from "@gateway/kernel";
+import { SSEParser, type SSEEvent } from "@gateway/ai";
+import type { Operation, Usage } from "@gateway/ai/values";
 import trajectories from "../fixtures/agent-replay/conversations.json";
 import recovery from "../fixtures/agent-replay/recovery.json";
 import {

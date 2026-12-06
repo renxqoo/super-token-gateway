@@ -1,0 +1,519 @@
+import {
+  adaptMinimaxSpeechResponse,
+  createProviderUnaryBody,
+  inspectProviderUnaryResponse,
+  countImageArtifacts,
+  extractUpstreamTaskId,
+  type MatchedProviderError,
+  copyExact,
+  formatProtocolError,
+  parseProviderJson,
+  stringifyExact,
+  createCitationTitleRewrites,
+  extractResponseText,
+  isReviewedOperation,
+  mapChatResponseCitationTitles,
+  mapResponsesCitationTitles,
+  replaceResponseText,
+} from "@gateway/ai";
+import { GatewayError } from "@gateway/contracts";
+import { object, optionalObject, type Usage, ModelError } from "@gateway/ai/values";
+import { formatAtomsToDecimal } from "@gateway/kernel";
+import {
+  channelJsonHeaders,
+  channelResponseHeaders,
+  classifyPluginBlock,
+  responseHeaders,
+  upstreamFailure,
+  upstreamRejection,
+} from "./http.ts";
+import { readResponseBytesFast } from "./body.ts";
+import { utf8FatalDecoder } from "../../body.ts";
+import type { AttemptAdmission, AttemptContext, RetryAttempt } from "../host.ts";
+import { localFaultError, respondClientAborted } from "../outcome.ts";
+
+function invalidVideoTask(): GatewayError {
+  return new GatewayError(502, "invalid_upstream_task", "Provider omitted a valid video task ID");
+}
+
+export async function handleUnaryResponse(
+  context: AttemptContext,
+): Promise<Response | RetryAttempt> {
+  const {
+    request: {
+      c,
+      deps,
+      snap,
+      operation,
+      requestId,
+      trace,
+      billingAccount,
+      model,
+      clientBody,
+      includeUsageCost,
+    },
+    resources,
+    telemetry,
+    accounting,
+    attempt,
+    candidate: cand,
+    pricing,
+    prepared,
+    pluginSignal,
+    upstreamResp,
+    fastResult,
+    upstreamStatus,
+    upstreamContentType,
+    isUpstreamJson,
+    isFakeJsonOnStream,
+    latencyMs,
+    authorizedImages,
+    preRequestAudit,
+    settle,
+    rejectedOutcome,
+    releaseBackups,
+    channel,
+    describeFailure,
+  } = context;
+  const provider = prepared.resolvedProvider;
+  const asyncTaskConfig =
+    operation === "videos" && deps.asyncTasks ? provider.config.async_task_config : undefined;
+  telemetry.setStage("response_body");
+  const allowClientAbortGrace = attempt.hasPostDispatchGrace;
+  let postResponse: ReturnType<AttemptAdmission["link"]> | undefined;
+  const getPostResponseSignal = () => {
+    postResponse ??= resources.link(
+      allowClientAbortGrace ? [pluginSignal] : [c.req.raw.signal, pluginSignal],
+    );
+    return postResponse.signal;
+  };
+  try {
+    if (allowClientAbortGrace ? resources.serverInterrupted() : resources.interrupted()) {
+      throw allowClientAbortGrace
+        ? resources.serverAdmissionError(resources.quotaLost())
+        : resources.admissionError(resources.quotaLost());
+    }
+    let respBytes: Uint8Array;
+    try {
+      if (fastResult.fast) {
+        if (attempt.aborted) throw attempt.reason ?? new Error("Upstream request aborted");
+        if (fastResult.body.byteLength > deps.config.maxBodyBytes) {
+          throw new GatewayError(
+            413,
+            "body_too_large",
+            "Payload exceeds the configured size limit",
+          );
+        }
+        respBytes = fastResult.body;
+      } else {
+        respBytes = await readResponseBytesFast(
+          upstreamResp!,
+          deps.config.maxBodyBytes,
+          attempt.signal(),
+          deps.transport.bufferedBody(upstreamResp!),
+        );
+      }
+    } catch (error) {
+      if (c.req.raw.signal.aborted && attempt.aborted && !(error instanceof ModelError)) {
+        throw new GatewayError(499, "client_aborted", "Client disconnected");
+      }
+      if (c.req.raw.signal.aborted || pluginSignal.aborted || resources.interrupted(true)) {
+        throw error;
+      }
+      if (error instanceof ModelError && error.code === "body_too_large") {
+        telemetry.noteRoutingOutcome("rejected");
+        throw new GatewayError(
+          502,
+          "invalid_upstream",
+          "Upstream response exceeds the configured size limit",
+        );
+      }
+      const failure = upstreamFailure(error, attempt.aborted);
+      telemetry.recordAttemptFailure(failure.diagnosticCode);
+      deps.metrics.recordUpstreamError(cand.channel.name, failure.metricKind);
+      channel.fail("retryable", undefined, latencyMs);
+      throw failure.error;
+    }
+    telemetry.observeRoutingUnaryBody();
+    attempt.finishExchange();
+    pluginSignal.throwIfAborted();
+
+    if (!isUpstreamJson) {
+      releaseBackups();
+      if (asyncTaskConfig) {
+        throw invalidVideoTask();
+      }
+      const usage = pricing.usageForOperation(undefined, undefined, undefined);
+      if (!usage) {
+        await accounting.finalizeHold("unknown");
+        throw new GatewayError(
+          502,
+          "invalid_upstream_usage",
+          "Non-JSON response requires character or request pricing basis",
+        );
+      }
+      const headers = channelResponseHeaders(requestId, trace, cand.channel, {
+        "content-type": upstreamContentType,
+      });
+      telemetry.noteRoutingOutcome("complete");
+      await settle({
+        usage,
+        plugin_audit: preRequestAudit,
+        charge_policy: "CHARGE_CUSTOMER",
+        moderation_blocked: false,
+        allowAfterClientAbort: allowClientAbortGrace,
+      });
+      pluginSignal.throwIfAborted();
+      channel.succeed(latencyMs);
+      if (c.req.raw.signal.aborted) return respondClientAborted(telemetry);
+      telemetry.emitAccessLog(200, null);
+      return new Response(respBytes as BodyInit, {
+        status: 200,
+        headers,
+      });
+    }
+
+    let rawJson: Record<string, unknown>;
+    try {
+      rawJson = object(parseProviderJson(utf8FatalDecoder.decode(respBytes)));
+    } catch (error) {
+      telemetry.recordAttemptFailure("invalid_upstream");
+      if (error instanceof TypeError) {
+        throw new GatewayError(502, "invalid_upstream_json", "Provider returned invalid UTF-8");
+      }
+      throw error;
+    }
+    const inspected = inspectProviderUnaryResponse(
+      prepared,
+      operation,
+      cand.route.upstream_model,
+      {
+        status: upstreamStatus,
+        headers: fastResult.fast ? fastResult.headers : fastResult.response.headers,
+        body: rawJson,
+      },
+      () => ({ tenantId: billingAccount.id, signal: getPostResponseSignal() }),
+    );
+    const outcome =
+      "then" in inspected
+        ? await inspected.catch(async (err: unknown) => {
+            pluginSignal.throwIfAborted();
+            releaseBackups();
+            await accounting.finalizeHold("unknown");
+            if (allowClientAbortGrace ? resources.serverInterrupted() : resources.interrupted()) {
+              channel.release();
+              throw allowClientAbortGrace
+                ? resources.serverAdmissionError(resources.quotaLost())
+                : resources.admissionError(resources.quotaLost());
+            }
+            const localFault = localFaultError(err);
+            if (localFault) {
+              channel.release();
+              throw localFault;
+            }
+            channel.fail("retryable", undefined, latencyMs);
+            throw new GatewayError(
+              502,
+              "provider_adapter_failed",
+              err instanceof Error ? err.message : "WASM provider adapt_response failed",
+            );
+          })
+        : inspected;
+    if (outcome.error) return await handleLogicalError(outcome.error, rawJson);
+
+    releaseBackups();
+    if (isFakeJsonOnStream) {
+      await accounting.finalizeHold("unknown");
+      throw new GatewayError(
+        502,
+        "invalid_upstream",
+        "Upstream returned JSON body instead of event stream",
+      );
+    }
+    const unary = createProviderUnaryBody(prepared, rawJson, outcome.wasm);
+    const upstreamTaskId =
+      operation === "videos" && deps.asyncTasks
+        ? extractUpstreamTaskId(unary.adaptedBody, asyncTaskConfig ?? null)
+        : null;
+    if (asyncTaskConfig && !upstreamTaskId) throw invalidVideoTask();
+
+    let rawUsage: Usage | undefined;
+    try {
+      rawUsage = unary.readUsage();
+    } catch (err) {
+      await accounting.finalizeHold("unknown");
+      channel.fail("retryable", undefined, latencyMs);
+      throw err;
+    }
+
+    let clientJson: Record<string, unknown>;
+    let responseModified: boolean;
+    try {
+      const rendered = unary.render(operation, model.name, rawUsage);
+      clientJson = rendered.body;
+      responseModified = rendered.modified;
+    } catch (err) {
+      if (err instanceof ModelError && err.code === "usage_alias_conflict") {
+        await accounting.finalizeHold("unknown");
+      }
+      throw err;
+    }
+
+    const speechAudio =
+      operation === "speech" && prepared.mergedOverrides.media_dialect === "minimax"
+        ? adaptMinimaxSpeechResponse(clientBody, clientJson)
+        : null;
+    const imageEntries =
+      operation === "images" || operation === "image_edits"
+        ? Array.isArray(clientJson.data)
+          ? clientJson.data
+          : Array.isArray(optionalObject(clientJson.data).image_urls)
+            ? (optionalObject(clientJson.data).image_urls as unknown[])
+            : undefined
+        : undefined;
+    const usage = pricing.usageForOperation(
+      rawUsage,
+      imageEntries ? countImageArtifacts(imageEntries) : undefined,
+      authorizedImages,
+    );
+    if (!usage) {
+      await accounting.finalizeHold("unknown");
+      channel.fail("retryable", undefined, latencyMs);
+      throw new GatewayError(502, "invalid_upstream_usage", "Upstream omitted usage metadata");
+    }
+    telemetry.noteRoutingOutcome("complete");
+
+    let block:
+      | (ReturnType<typeof classifyPluginBlock> & {
+          rule: string;
+          chargePolicy: "CHARGE_CUSTOMER" | "PLATFORM_ABSORB";
+        })
+      | undefined;
+    let allAudit = preRequestAudit;
+
+    if (
+      cand.route.plugin_pipeline.length > 0 &&
+      isReviewedOperation(operation) &&
+      deps.pluginEngine.hasActiveHook("on_response", cand.route.plugin_pipeline, snap.plugins)
+    ) {
+      const respText = extractResponseText(
+        clientJson,
+        operation,
+        prepared.mergedOverrides.chatReasoningPath,
+      );
+      const review = (text: string) =>
+        deps.pluginEngine.runUnary(
+          "on_response",
+          cand.route.plugin_pipeline,
+          snap.plugins,
+          {
+            request_id: requestId,
+            billing_account_id: billingAccount.id,
+            model: model.name,
+            operation,
+          },
+          text,
+          getPostResponseSignal(),
+        );
+      let postRes = await review(respText);
+      const audit = [...preRequestAudit, ...postRes.audit];
+      const mapTitles =
+        operation === "chat"
+          ? mapChatResponseCitationTitles
+          : operation === "responses"
+            ? mapResponsesCitationTitles
+            : undefined;
+      const titleRewrites = createCitationTitleRewrites();
+      const titles = new Set<string>();
+      if (!postRes.blocked) mapTitles?.(clientJson, (title) => (titles.add(title), title));
+      if (!postRes.blocked && postRes.text !== respText) {
+        clientJson = replaceResponseText(
+          clientJson,
+          operation,
+          respText,
+          postRes.text,
+          requestId,
+          prepared.mergedOverrides.chatReasoningPath,
+        );
+        responseModified = true;
+      }
+      let titleGrowthLimit: number | undefined;
+      for (const title of titles) {
+        const reviewed = await review(title);
+        audit.push(...reviewed.audit);
+        if (reviewed.blocked) {
+          postRes = reviewed;
+          break;
+        }
+        if (reviewed.text !== title) {
+          if (titleGrowthLimit === undefined) {
+            mapTitles?.(clientJson, titleRewrites.collect);
+            titleGrowthLimit = Math.max(
+              0,
+              deps.config.maxBodyBytes - Buffer.byteLength(stringifyExact(clientJson)),
+            );
+          }
+          titleRewrites.approve(title, reviewed.text, titleGrowthLimit);
+        }
+      }
+      allAudit = audit;
+      if (postRes.blocked) {
+        const decision = classifyPluginBlock(
+          postRes.outcome_kind,
+          postRes.http_status,
+          postRes.safe_message,
+        );
+        block = {
+          ...decision,
+          rule: postRes.rule_code ?? decision.code,
+          chargePolicy: decision.isContentDecision ? postRes.charge_policy : "PLATFORM_ABSORB",
+        };
+        if (decision.isContentDecision) telemetry.moderationBlocked();
+      }
+      if (!postRes.blocked && titleRewrites.changed && mapTitles) {
+        clientJson = mapTitles(clientJson, titleRewrites.replace);
+        responseModified = true;
+      }
+    }
+
+    const headers = block
+      ? channelResponseHeaders(requestId, trace, cand.channel, {
+          ...block.extraHeaders,
+          ...(prepared.droppedFields.length > 0
+            ? { "x-gateway-dropped-fields": prepared.droppedFields.join(",") }
+            : {}),
+        })
+      : channelJsonHeaders(requestId, trace, cand.channel, prepared.droppedFields);
+    const commitRes = await settle({
+      usage,
+      plugin_audit: allAudit,
+      charge_policy: block?.chargePolicy ?? "CHARGE_CUSTOMER",
+      moderation_blocked: block !== undefined,
+      allowAfterClientAbort: allowClientAbortGrace,
+      ...(upstreamTaskId
+        ? {
+            async_task: {
+              upstream_task_id: upstreamTaskId,
+              provider_plugin_id: provider.plugin_id,
+              result_json: clientJson,
+            },
+          }
+        : {}),
+    });
+    if (block && !block.isContentDecision) {
+      deps.metrics.recordPlatformAbsorb(billingAccount.id, commitRes.supplier_cost_atoms);
+    }
+
+    if (upstreamTaskId) {
+      const taskId = commitRes.async_task_id;
+      if (!taskId) {
+        throw new GatewayError(503, "ledger_commit_failed", "Ledger could not confirm video task");
+      }
+      clientJson = copyExact(clientJson, {
+        ...clientJson,
+        gateway_task_id: taskId,
+        ...(typeof clientJson.id !== "string" ? { id: taskId } : {}),
+      });
+      responseModified = true;
+    }
+
+    const costDecimal =
+      typeof commitRes?.customer_atoms === "string"
+        ? formatAtomsToDecimal(commitRes.customer_atoms)
+        : undefined;
+    if (costDecimal !== undefined) {
+      headers["x-gateway-cost-decimal"] = costDecimal;
+      headers["x-gateway-cost-currency"] = billingAccount.currency;
+    }
+    if (includeUsageCost && !block && costDecimal !== undefined) {
+      const existingUsage = optionalObject(clientJson.usage);
+      clientJson = copyExact(clientJson, {
+        ...clientJson,
+        usage: {
+          ...existingUsage,
+          cost: Number(costDecimal),
+          cost_decimal: costDecimal,
+          currency: billingAccount.currency,
+        },
+      });
+      responseModified = true;
+    }
+
+    const responseId = typeof clientJson.id === "string" && clientJson.id ? clientJson.id : null;
+    telemetry.setResponseId(responseId);
+    const outTokens = Number(usage.output_tokens ?? 0);
+    if (outTokens > 0 && latencyMs > 0) {
+      deps.router.recordThroughput(cand.channel.id, outTokens, latencyMs);
+    }
+
+    pluginSignal.throwIfAborted();
+    channel.succeed(latencyMs);
+    if (c.req.raw.signal.aborted) return respondClientAborted(telemetry);
+    if (block) {
+      telemetry.emitAccessLog(block.status, block.rule);
+      return c.json(
+        formatProtocolError(
+          operation,
+          block.status,
+          block.code,
+          block.message,
+          requestId,
+          block.rule ? { rule_code: block.rule } : undefined,
+        ),
+        block.status as 400,
+        headers,
+      );
+    }
+    telemetry.emitAccessLog(200, null);
+    if (speechAudio) {
+      headers["content-type"] = speechAudio.contentType;
+      return new Response(speechAudio.bytes as BodyInit, { status: 200, headers });
+    }
+    if (respBytes[0] === 0xef && respBytes[1] === 0xbb && respBytes[2] === 0xbf) {
+      respBytes = respBytes.subarray(3);
+    }
+    return new Response(responseModified ? stringifyExact(clientJson) : (respBytes as BodyInit), {
+      status: 200,
+      headers,
+    });
+  } finally {
+    attempt.dispose();
+    postResponse?.dispose();
+  }
+
+  async function handleLogicalError(
+    logical: MatchedProviderError,
+    body: Record<string, unknown>,
+  ): Promise<Response | RetryAttempt> {
+    const { retry_kind, retry_after_ms, execution } = logical;
+    if (operation === "videos" && execution === "NOT_EXECUTED") {
+      resources.setVideoAdmissionRetained(false);
+    }
+    const failure = `logical_${retry_kind}`;
+    telemetry.recordAttemptFailure(failure, retry_kind, describeFailure?.(body));
+    const outcome = rejectedOutcome(execution === "NOT_EXECUTED");
+    if (retry_kind === "client_error") {
+      channel.release();
+      releaseBackups();
+      await accounting.finishFailedRequest();
+      if (c.req.raw.signal.aborted) return respondClientAborted(telemetry);
+      const rejection = upstreamRejection(logical, "Upstream rejected request");
+      telemetry.emitAccessLog(rejection.status, rejection.code);
+      return c.json(
+        formatProtocolError(
+          operation,
+          rejection.status,
+          rejection.code,
+          rejection.message,
+          requestId,
+        ),
+        rejection.status as 400,
+        responseHeaders(requestId, trace),
+      );
+    }
+
+    deps.metrics.recordUpstreamError(cand.channel.name, failure);
+    channel.fail(retry_kind, retry_after_ms, latencyMs);
+    return { outcome, error: upstreamRejection(logical, "Upstream logical error") };
+  }
+}

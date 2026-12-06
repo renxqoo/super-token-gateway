@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { BodyTransformRule } from "@gateway/ledger";
+import type { BodyTransformRule } from "@gateway/ai";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { fakeUpstream, makeConfig, db, setup, internalCall } from "./smart-routing-fixture.ts";
 

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { dimensions } from "@gateway/kernel";
+import { dimensions } from "@gateway/ai/values";
 import { createGatewayRuntime } from "@gateway/gateway";
 import {
   db,

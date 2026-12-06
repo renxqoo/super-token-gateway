@@ -2,31 +2,24 @@ import { Hono, type Handler, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
-import { DomainError, type Operation, type Pricing, type PricingSpec } from "@gateway/kernel";
+import { DomainError, type Pricing, type PricingSpec } from "@gateway/kernel";
+import { type Operation, ModelError } from "@gateway/ai/values";
 import {
   createInferenceRequestLogReader,
   createPluginReleaseRepository,
   getApiKeySpend,
   resetApiKeySpend,
+  type AdapterOverrides,
+  type ChannelKind,
+  type PluginPipelineStep,
+  type PriceBasis,
+  type PriceSide,
+  type RouteRetryPolicy,
+  type RoutingStrategy,
+  type SpendLimitWindow,
 } from "@gateway/ledger";
-import type {
-  AdapterOverrides,
-  ChannelKind,
-  PluginPipelineStep,
-  PriceBasis,
-  PriceSide,
-  RouteRetryPolicy,
-  RoutingStrategy,
-  SpendLimitWindow,
-} from "@gateway/ledger";
-import {
-  builtinProviderRevisionId,
-  mergeOverridesForResolved,
-  resolvePinnedProviderPlugin,
-  resolveProviderPlugin,
-  upstreamProtocolFor,
-} from "@gateway/plugin-engine";
-import { parseClientJson } from "@gateway/protocol";
+import { builtinProviderRevisionId, resolveProviderPlugin } from "@gateway/plugin-engine";
+import { parseClientJson, plannedProtocol } from "@gateway/ai";
 import {
   createKey,
   encrypt,
@@ -37,6 +30,7 @@ import {
 } from "@gateway/runtime";
 import { probeChannelConnectivity } from "./channel-probe.ts";
 import { currentSnapshot } from "./inference/auth.ts";
+import { compileRouteBinding } from "./inference/provider-binding.ts";
 import { routableModelEndpoints } from "./model-endpoints.ts";
 import { authenticateInternal, type InternalRole } from "./internal-auth.ts";
 import { registerInternalFinanceRoutes } from "./internal-finance-routes.ts";
@@ -277,9 +271,9 @@ export function createInternalApi(deps: InternalApiDeps) {
     ) {
       return c.json({ error: { code: err.code, message: err.message } }, 422);
     }
-    const status = err instanceof GatewayError ? err.status : 400;
+    const status = err instanceof ModelError ? err.status : 400;
     const code =
-      err instanceof GatewayError ||
+      err instanceof ModelError ||
       (err instanceof DomainError &&
         [
           "invalid_plugin_binding",
@@ -652,32 +646,20 @@ export function createInternalApi(deps: InternalApiDeps) {
       const snap = deps.snapshot.get();
       const plugin = snap.plugins.get(binding.plugin_id);
       const channel = snap.channels.get(body.channel_id);
-      const provider = channel?.provider_plugin_id
-        ? resolvePinnedProviderPlugin(channel.provider_plugin_id, snap)
-        : null;
+      const provider =
+        channel &&
+        compileRouteBinding(snap, channel, {
+          upstream_model: body.upstream_model,
+          adapter_overrides: body.adapter_overrides as AdapterOverrides,
+          request_policy: body.request_policy,
+        });
       const profile = plugin?.manifest.tokenizer as { protocol?: unknown } | undefined;
-      const overrides =
-        provider &&
-        mergeOverridesForResolved(
-          provider,
-          body.upstream_model,
-          channel?.adapter_config,
-          body.adapter_overrides as AdapterOverrides,
-        );
       if (
         !provider ||
         !profile ||
         !body.operations.some(
           (operation) =>
-            upstreamProtocolFor(
-              provider,
-              operation as Operation,
-              body.upstream_model,
-              true,
-              overrides?.path_override,
-              overrides?.query_params,
-              overrides?.upstream_protocol,
-            ) === profile.protocol,
+            plannedProtocol(provider, operation as Operation, true) === profile.protocol,
         )
       ) {
         throw new DomainError(

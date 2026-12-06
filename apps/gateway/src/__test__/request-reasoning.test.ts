@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
-import type { DeclarativeProviderConfig } from "@gateway/ledger";
+import {
+  type DeclarativeProviderConfig,
+  numberLiteral,
+  parseClientJson,
+  stringifyExact,
+} from "@gateway/ai";
 import { getBuiltinProvider } from "@gateway/plugin-engine";
-import { numberLiteral, parseClientJson, stringifyExact } from "@gateway/protocol";
 import { parseGeminiActionPath } from "../inference/http.ts";
 import { bodyForModel } from "../inference/routing-extensions.ts";
 import { declarativeProviderConfigSchema } from "../internal-provider-schemas.ts";

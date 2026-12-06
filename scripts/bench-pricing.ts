@@ -11,8 +11,8 @@ import {
   type PriceModifier,
   type PricingContext,
   type RateCard,
-  type Usage,
 } from "@gateway/kernel";
+import type { Usage } from "@gateway/ai/values";
 
 type BenchSummary = {
   suite: string;

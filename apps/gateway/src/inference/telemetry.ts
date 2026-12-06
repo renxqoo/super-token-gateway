@@ -1,56 +1,23 @@
+import { isConversationalOperation } from "@gateway/ai/values";
 import type { ApiKeyRecord } from "@gateway/ledger";
-import { isConversationalOperation } from "@gateway/plugin-engine";
-import type { Operation, Protocol } from "@gateway/kernel";
+import type { Operation, Protocol } from "@gateway/ai/values";
 import { fastUuid } from "../proxy-state.ts";
 import type { AccessLogRecord, TraceContext } from "../observability.ts";
-import type { RoutingDispatch, RoutingOutcome } from "../routing-metrics.ts";
-import type { UpstreamTimingObserver } from "@gateway/runtime";
+import type { UpstreamTimingObserver } from "@gateway/contracts";
 import { routingLatencySample } from "../adaptive-routing-stats.ts";
 import type { adaptiveOrdering } from "./adaptive-routing.ts";
 import { createRequestTrace, createTransportTiming } from "../first-text-trace.ts";
-import type { ChannelFailureKind, ChannelFailureStage, TraceAttempt } from "../trace-types.ts";
+import {
+  channelFailureKind,
+  type ChannelFailureKind,
+  type ChannelFailureStage,
+  type RoutingDispatch,
+  type RoutingOutcome,
+} from "./attempt/observation.ts";
+import type { TraceAttempt } from "../trace-types.ts";
 
 import { logErrorCode } from "../inference-request-log.ts";
 import type { ProxyDependencies } from "./types.ts";
-
-export function channelFailureKind(code: string): ChannelFailureKind {
-  switch (code) {
-    case "upstream_dns":
-      return "dns";
-    case "upstream_tls":
-      return "tls";
-    case "upstream_connect":
-    case "upstream_unreachable":
-      return "connect";
-    case "transport_interrupted":
-    case "stream_interrupted":
-      return "interrupted";
-    case "upstream_not_dispatched":
-    case "upstream_timeout":
-      return "timeout";
-    case "upstream_capacity":
-    case "channel_saturated":
-    case "provider_capacity_unavailable":
-      return "capacity";
-    case "upstream_rate_limited":
-      return "rate_limit";
-    case "upstream_auth_error":
-      return "auth_error";
-    case "upstream_client_error":
-      return "client_error";
-    case "invalid_upstream":
-    case "invalid_upstream_usage":
-    case "unexpected_trailing_event":
-    case "stream_truncated":
-    case "empty_stream":
-    case "usage_alias_conflict":
-    case "conversion_loss":
-    case "provider_stream_error":
-      return "protocol";
-    default:
-      return "other";
-  }
-}
 
 export class InferenceTelemetry {
   private logBillingRequestId: string | null = null;

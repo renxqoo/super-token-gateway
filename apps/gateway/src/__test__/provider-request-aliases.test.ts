@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { type DeclarativeProviderConfig, type InferenceRequestLog } from "@gateway/ledger";
+import type { InferenceRequestLog } from "@gateway/ledger";
+import { type DeclarativeProviderConfig, previewProviderRequest } from "@gateway/ai";
 import {
   adapterOverridesSchema,
   declarativeProviderConfigSchema,
   wasmProviderConfigSchema,
 } from "../internal-provider-schemas.ts";
 import { pluginReleaseSchema, upsertPluginSchema } from "../internal-plugin-schemas.ts";
-import { previewProviderRequest } from "../provider-request-preview.ts";
 import { validatePluginRelease } from "../plugin-release-validation.ts";
 import { makeSnapshot } from "./proxy-fixture.ts";
 import {
@@ -16,6 +16,7 @@ import {
   jsonBody,
   messagesOkBody,
 } from "./proxy-response-harness.ts";
+import { resolvePinnedProviderPlugin } from "@gateway/plugin-engine";
 
 const thinkingAliases = [
   {
@@ -260,16 +261,13 @@ test("a registered Provider profile exposes the same parameter decisions in prev
     manifest: {},
   });
   const preview = await previewProviderRequest({
-    provider: plugin.name,
-    providerPluginId: id,
+    resolved: resolvePinnedProviderPlugin(id, snapshot)!,
     baseUrl: "https://upstream.example.test",
     operation: "chat",
     upstreamModel,
     stream: false,
     clientBody: { ...fields, messages: [{ role: "user", content: "Hi" }] },
     requestPolicy: { conversion_mode: "compat" },
-    snapshot,
-    wasmExecutor: null,
   });
   expect(preview.parameter_compatibility).toEqual({
     client_protocol: "chat",

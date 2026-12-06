@@ -1,7 +1,7 @@
 import { captureProviderChat } from "../fixtures/provider-billing/capture.ts";
 import { expect, test } from "bun:test";
 import { resolveWasmtimeLibraryPath } from "@gateway/plugin-engine";
-import { encodeSSE } from "@gateway/protocol";
+import { encodeSSE } from "@gateway/ai";
 import { waitFor } from "./adversarial-billing-fixture.ts";
 import { withBuiltinProviderFixture } from "./gateway-builtin-provider-fixture.ts";
 import { db, internalCall, publishPlugins, registerGatewayFixture } from "./gateway-fixture.ts";

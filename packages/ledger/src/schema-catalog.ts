@@ -24,12 +24,12 @@ import type {
   ModifierKind,
   ModifierLayer,
   ModifierMatch,
-  Operation,
   Pricing,
   PricingSpec,
   StackingPolicy,
   TimeWindow,
 } from "@gateway/kernel";
+import type { Operation } from "@gateway/ai/values";
 import type {
   AdapterOverrides,
   BillingAccountRoutingPreferences,
@@ -39,11 +39,11 @@ import type {
   PluginPipelineStep,
   PriceBasis,
   PriceSide,
-  ProviderPluginConfig,
   RouteRetryPolicy,
   RoutingStrategy,
   WebhookPluginConfig,
 } from "./types.ts";
+import type { ProviderPluginConfig } from "@gateway/ai";
 
 export function pgJsonb<T>(name: string) {
   return customType<{ data: T; driverData: T }>({

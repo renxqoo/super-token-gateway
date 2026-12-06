@@ -21,14 +21,14 @@
 
 ## 反例、证明和回归入口
 
-| 原行为或反例                                                                  | 约束与验证                                                                                                                                                                                                                                                                                         |
-| ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Gemini 自动生成的 ID 与用户显式提供的 ID 相同，结果可能错配                   | 按源 ID 匹配显式回复。用独立的出站 ID 集判重，增长历史时保留已有前缀。覆盖同名调用、两种结果顺序、重复回复与四协议工具历史。[请求性质](../../packages/protocol/src/__test__/request-tool-turn-properties.test.ts)                                                                                  |
-| 工具之后的文字转成 Chat 时移到工具之前；跨 Chat 与 Responses 时丢失缓存键     | 无法表达的顺序在严格模式拒绝，在兼容模式记录。对可表达的输入，检查出站消息、工具、结果、schema 键顺序以及原生 Messages 缓存断点。[出站测试](../../apps/gateway/src/__test__/minimax-prefix-properties.test.ts)                                                                                     |
-| DeepSeek 的总数、命中、未命中分帧时可以漏报冲突                               | 三个字段均有证据时要求 `hit + miss = total`。枚举三个字段的全部六种排列，使用相容样本和总数相差 10 的反例。[用量测试](../../packages/protocol/src/__test__/metering.test.ts)                                                                                                                       |
-| 缓存写入为正时误删普通输入零值；WASM 终帧重报合计时沿用旧 TTL 分桶            | 总量和 TTL 明细来自同一快照。缺失所需证据时实际数据库保留 UNKNOWN；新明细完整时按当前分桶收费。[网关性质](../../apps/gateway/src/__test__/stream-cache-settlement-properties.test.ts) · [PostgreSQL 回归](../../tests/integration/anthropic-stream-cases.ts)                                       |
-| 透传 Chat 提前发送成功帧，累计输出可从 8 降至 2；Responses 失败后仍可上报成功 | 用提交失败、下降与上升计数、具名与 JSON 失败事件验证。Messages 首帧保留事件顶层或消息内的输入用量，临时输出不能完成精确结算。配置的客户错误继续按客户错误分类。[流结算性质](../../apps/gateway/src/__test__/stream-cache-settlement-properties.test.ts)                                            |
-| 跨协议流吞掉拒绝正文；MiniMax 思考计量与客户端显示不一致                      | 无法编码的拒绝触发转换错误。供客户端使用的完成态用量使用经供应商别名核对的证据，思考量属于总输出。覆盖普通、流式与已缓冲响应。[转换错误](../../packages/protocol/src/__test__/stream-errors-and-model.test.ts) · [MiniMax 回归](../../apps/gateway/src/__test__/minimax-prefix-properties.test.ts) |
+| 原行为或反例                                                                  | 约束与验证                                                                                                                                                                                                                                                                                            |
+| ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Gemini 自动生成的 ID 与用户显式提供的 ID 相同，结果可能错配                   | 按源 ID 匹配显式回复。用独立的出站 ID 集判重，增长历史时保留已有前缀。覆盖同名调用、两种结果顺序、重复回复与四协议工具历史。[请求性质](../../packages/ai/src/protocol/__test__/request-tool-turn-properties.test.ts)                                                                                  |
+| 工具之后的文字转成 Chat 时移到工具之前；跨 Chat 与 Responses 时丢失缓存键     | 无法表达的顺序在严格模式拒绝，在兼容模式记录。对可表达的输入，检查出站消息、工具、结果、schema 键顺序以及原生 Messages 缓存断点。[出站测试](../../apps/gateway/src/__test__/minimax-prefix-properties.test.ts)                                                                                        |
+| DeepSeek 的总数、命中、未命中分帧时可以漏报冲突                               | 三个字段均有证据时要求 `hit + miss = total`。枚举三个字段的全部六种排列，使用相容样本和总数相差 10 的反例。[用量测试](../../packages/ai/src/protocol/__test__/metering.test.ts)                                                                                                                       |
+| 缓存写入为正时误删普通输入零值；WASM 终帧重报合计时沿用旧 TTL 分桶            | 总量和 TTL 明细来自同一快照。缺失所需证据时实际数据库保留 UNKNOWN；新明细完整时按当前分桶收费。[网关性质](../../apps/gateway/src/__test__/stream-cache-settlement-properties.test.ts) · [PostgreSQL 回归](../../tests/integration/anthropic-stream-cases.ts)                                          |
+| 透传 Chat 提前发送成功帧，累计输出可从 8 降至 2；Responses 失败后仍可上报成功 | 用提交失败、下降与上升计数、具名与 JSON 失败事件验证。Messages 首帧保留事件顶层或消息内的输入用量，临时输出不能完成精确结算。配置的客户错误继续按客户错误分类。[流结算性质](../../apps/gateway/src/__test__/stream-cache-settlement-properties.test.ts)                                               |
+| 跨协议流吞掉拒绝正文；MiniMax 思考计量与客户端显示不一致                      | 无法编码的拒绝触发转换错误。供客户端使用的完成态用量使用经供应商别名核对的证据，思考量属于总输出。覆盖普通、流式与已缓冲响应。[转换错误](../../packages/ai/src/protocol/__test__/stream-errors-and-model.test.ts) · [MiniMax 回归](../../apps/gateway/src/__test__/minimax-prefix-properties.test.ts) |
 
 一次全量集成运行中，预期 8 次的路由观察只记录了 3 次。用可控时钟在 10 秒桶边界前后拆分 12 个成功样本，稳定复现路由质量仍缺失。冷启动现按有效窗口汇总，已有评分的定时刷新路径保持不变。[路由样本性质](../../apps/gateway/src/__test__/adaptive-routing-stats.test.ts)
 
@@ -48,6 +48,6 @@ GitHub runner 的 checkout 路径下，PostgreSQL Unix socket 的完整文件名
 
 历史证据从 [Gateway 不变量与历史缺陷](2026-11-29-gateway-invariants.md)、[32 项修复及变异检查](2026-11-30-gateway-core-review.md)、[流式顺序属性](2026-11-30-conversation-stream-order.md) 延续。审查发现，已有工具请求生成器整轮统一选择是否提供 ID，这给混合 ID 留下了反例。已有缓存测试能发现同帧矛盾，无法发现此次三字段分帧的反例。
 
-另外对旧缺陷补充两组性质。Gemini Pro 的上限跨过最低思考预算时，要么在预扣前拒绝，要么保留至少一个回答 token。托管工具的计量对插入普通消息和工具重排保持不变，与显式计数冲突时必须拒绝。[思考预算](../../apps/gateway/src/__test__/request-compatibility.test.ts) · [托管工具用量](../../packages/protocol/src/__test__/metering.test.ts)
+另外对旧缺陷补充两组性质。Gemini Pro 的上限跨过最低思考预算时，要么在预扣前拒绝，要么保留至少一个回答 token。托管工具的计量对插入普通消息和工具重排保持不变，与显式计数冲突时必须拒绝。[思考预算](../../apps/gateway/src/__test__/request-compatibility.test.ts) · [托管工具用量](../../packages/ai/src/protocol/__test__/metering.test.ts)
 
 本次对上述性质给出约束、反例或局部证明。仓库没有从所有历史缺陷到现行入口和性质用例的一一清单。通用请求图、节点故障时序和供应商缓存调度仍超出这组证明的范围。

@@ -1,6 +1,6 @@
 import type { SQL } from "bun";
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { count } from "@gateway/kernel";
+import { count } from "@gateway/ai/values";
 import { webhookAlertAdapter } from "@gateway/plugin-engine/operations";
 import { fetchPublicWebhook } from "./auth.ts";
 import { applyChannelBindings, readChannelBindings } from "./channel-bindings.ts";

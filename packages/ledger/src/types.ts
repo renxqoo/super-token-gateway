@@ -5,20 +5,19 @@ import type {
   ModifierKind,
   ModifierLayer,
   ModifierMatch,
-  Operation,
   Pricing,
   PricingSnapshot,
   PricingSpec,
   StackingPolicy,
   TimeWindow,
-  Usage,
 } from "@gateway/kernel";
+import type { Operation, Usage } from "@gateway/ai/values";
 import type {
   AdapterOverrides,
   BillingAccountRoutingPreferences,
-  ProviderPluginConfig,
   SpendLimitWindow,
 } from "./provider-types.ts";
+import type { ProviderPluginConfig } from "@gateway/ai";
 export type * from "./provider-types.ts";
 
 export type RoutingStrategy = "WEIGHTED" | "ROUND_ROBIN" | "LEAST_LATENCY";

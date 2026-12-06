@@ -5,7 +5,7 @@ import {
   registerPublicRequestSocket,
   suspendPublicRequestIdleTimeout,
 } from "../public-request-socket.ts";
-import { createStreamRelay } from "../stream-relay.ts";
+import { createStreamRelay } from "../inference/attempt/stream-relay.ts";
 
 test("symptom: a completed inference stream leaves its HTTP keep-alive socket open past the idle limit", async () => {
   const idleTimeoutSeconds = 1;

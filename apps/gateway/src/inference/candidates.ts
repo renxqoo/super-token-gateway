@@ -1,7 +1,7 @@
 import { GatewayError } from "@gateway/contracts";
 import { canRouteMatchCurrency } from "../pricing.ts";
 import type { HydratedCandidate } from "../proxy-state.ts";
-import { resolveRouteUpstreamProtocol } from "../upstream.ts";
+import { resolveRouteUpstreamProtocol } from "./provider-binding.ts";
 import type { InferenceRequest } from "./types.ts";
 import { adaptiveOrdering } from "./adaptive-routing.ts";
 import { applyRoutingExtensions } from "./routing-extensions.ts";

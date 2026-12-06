@@ -1,8 +1,11 @@
 import { PassThrough } from "node:stream";
-import { GatewayError } from "@gateway/contracts";
-import { UpstreamPreDispatchError } from "./upstream-dispatch-error.ts";
+import {
+  GatewayError,
+  UpstreamPreDispatchError,
+  type FastUpstreamResult,
+  type UpstreamTimingObserver,
+} from "@gateway/contracts";
 import type { DialPermit } from "./dial-scheduler.ts";
-import type { UpstreamTimingObserver } from "./transport-timing.ts";
 
 export const HEADER_END = Buffer.from("\r\n\r\n");
 
@@ -21,18 +24,6 @@ const TCHAR_TABLE = new Uint8Array(128);
 for (const ch of "!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") {
   TCHAR_TABLE[ch.charCodeAt(0)] = 1;
 }
-
-export type FastUpstreamResult =
-  | {
-      fast: true;
-      status: number;
-      contentType: string;
-      headers: Headers | Record<string, string>;
-      body: Uint8Array;
-    }
-  | { fast: false; response: Response };
-
-export type CancelRegistrar = (onCancel: (reason: unknown) => void) => () => void;
 
 export function isValidHttpHeaderName(name: string): boolean {
   const len = name.length;

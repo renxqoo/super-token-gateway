@@ -3,8 +3,9 @@ import type { ChannelRecord, PluginRecord, RouteRecord } from "@gateway/ledger";
 import { createKey, SmartRouter, VertexTokens } from "@gateway/runtime";
 import { getBuiltinProvider } from "@gateway/plugin-engine";
 import type { ProxyDependencies } from "../inference/types.ts";
+import { createChannelSigner } from "../inference/ai.ts";
 import { handleInferenceRequest } from "../proxy.ts";
-import { planDeclarativeRequest } from "../upstream.ts";
+import { planDeclarativeRequest } from "@gateway/ai";
 import {
   makeBillingAccount,
   makeSnapshot,
@@ -12,6 +13,7 @@ import {
   makeConfig,
   makeFakeDeps,
 } from "./proxy-fixture.ts";
+import { bindProvider } from "../inference/provider-binding.ts";
 
 test("symptom: planDeclarativeRequest never marks unsafe bearer secrets headersValidated and preserves content-type", () => {
   const proj = makeBillingAccount("11111111-1111-4111-8111-111111111111", 10);
@@ -70,15 +72,11 @@ test("symptom: planDeclarativeRequest never marks unsafe bearer secrets headersV
   const vertexTokens = new VertexTokens();
 
   const withExtra = planDeclarativeRequest({
-    snapshot: snap,
-    channel,
-    route,
+    binding: bindProvider(snap, channel, route),
     operation: "chat",
     clientBody: baseBody,
     isStream: false,
-    secret: "sk-valid-key",
-    vertexTokens,
-    wasmExecutor: null,
+    signer: createChannelSigner("sk-valid-key", vertexTokens),
   });
   if (!withExtra || "authorize" in withExtra)
     throw new Error("Expected immediately available headers");
@@ -88,45 +86,33 @@ test("symptom: planDeclarativeRequest never marks unsafe bearer secrets headersV
 
   const cleanChannel: ChannelRecord = { ...channel, adapter_config: {} };
   const crlfSecret = planDeclarativeRequest({
-    snapshot: snap,
-    channel: cleanChannel,
-    route,
+    binding: bindProvider(snap, cleanChannel, route),
     operation: "chat",
     clientBody: baseBody,
     isStream: false,
-    secret: "sk-bad\r\nX-Injected: 1",
-    vertexTokens,
-    wasmExecutor: null,
+    signer: createChannelSigner("sk-bad\r\nX-Injected: 1", vertexTokens),
   });
   if (!crlfSecret || "authorize" in crlfSecret)
     throw new Error("Expected immediately available headers");
   expect(crlfSecret.headersValidated).toBe(false);
 
   const unicodeSecret = planDeclarativeRequest({
-    snapshot: snap,
-    channel: cleanChannel,
-    route,
+    binding: bindProvider(snap, cleanChannel, route),
     operation: "chat",
     clientBody: baseBody,
     isStream: false,
-    secret: "sk-bad\u010d\u010aX-Injected: 1",
-    vertexTokens,
-    wasmExecutor: null,
+    signer: createChannelSigner("sk-bad\u010d\u010aX-Injected: 1", vertexTokens),
   });
   if (!unicodeSecret || "authorize" in unicodeSecret)
     throw new Error("Expected immediately available headers");
   expect(unicodeSecret.headersValidated).toBe(false);
 
   const cleanSecret = planDeclarativeRequest({
-    snapshot: snap,
-    channel: cleanChannel,
-    route,
+    binding: bindProvider(snap, cleanChannel, route),
     operation: "chat",
     clientBody: baseBody,
     isStream: false,
-    secret: "sk-clean-123",
-    vertexTokens,
-    wasmExecutor: null,
+    signer: createChannelSigner("sk-clean-123", vertexTokens),
   });
   if (!cleanSecret || "authorize" in cleanSecret)
     throw new Error("Expected immediately available headers");
