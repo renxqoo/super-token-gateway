@@ -37,6 +37,19 @@ const executionPolicies = [
   { value: 'protected', label: '严格切换保护（protected）' },
 ]
 
+const routingProfiles = [
+  { value: 'balanced', label: '均衡模式（balanced）' },
+  { value: 'cost_first', label: '成本优先（cost_first）' },
+  { value: 'experience_first', label: '体验优先（experience_first）' },
+  { value: 'availability_first', label: '高可用优先（availability_first）' },
+]
+
+const fallbackMarginModes = [
+  { value: 'no_loss', label: '不亏损底线（no_loss，默认）' },
+  { value: 'budgeted_subsidy', label: '有界补贴（budgeted_subsidy）' },
+  { value: 'availability_first', label: '保活兜底（availability_first）' },
+]
+
 type ModelDialogProps = { model?: CatalogModel; onClose: () => void }
 
 function SavedMarketPrice({
@@ -108,6 +121,41 @@ function SavedAdaptiveRouting({ model }: { model: CatalogModel }) {
                   : '严格切换保护（protected）',
             },
             {
+              label: '路由目标',
+              value:
+                routingProfiles.find((p) => p.value === adaptive.profile)
+                  ?.label ?? '均衡模式（balanced）',
+            },
+            {
+              label: '切流毛利保护',
+              value:
+                fallbackMarginModes.find(
+                  (m) =>
+                    m.value ===
+                    (adaptive.fallback_margin_policy?.default_mode ?? 'no_loss')
+                )?.label ?? '不亏损底线（no_loss，默认）',
+            },
+            ...(adaptive.fallback_margin_policy?.max_loss_per_request_atoms
+              ? [
+                  {
+                    label: '单次补贴上限',
+                    value: atomsToDecimal(
+                      adaptive.fallback_margin_policy.max_loss_per_request_atoms
+                    ),
+                  },
+                ]
+              : []),
+            ...(adaptive.fallback_margin_policy?.max_loss_per_hour_atoms
+              ? [
+                  {
+                    label: '每小时补贴上限',
+                    value: atomsToDecimal(
+                      adaptive.fallback_margin_policy.max_loss_per_hour_atoms
+                    ),
+                  },
+                ]
+              : []),
+            {
               label: '首字延迟目标',
               value: `${adaptive.first_content_target_ms} ms`,
             },
@@ -147,12 +195,13 @@ export function ModelDialog({ model, onClose }: ModelDialogProps) {
       defaultValues={modelFormDefaults(model)}
       successText='模型已保存'
       refresh={['models']}
-      onSubmit={(values) => catalogApi.saveModel(toModelInput(values))}
+      onSubmit={(values) => catalogApi.saveModel(toModelInput(values, model))}
       onClose={onClose}
     >
       {({ control, watch }) => {
         const priceMode = watch('price_mode')
         const adaptiveMode = watch('adaptive_mode')
+        const fallbackMarginMode = watch('fallback_margin_mode')
         return (
           <>
             <ModelFields control={control} nameDisabled={!!model} />
@@ -200,7 +249,7 @@ export function ModelDialog({ model, onClose }: ModelDialogProps) {
               control={control}
               name='adaptive_mode'
               label='自适应路由'
-              description='仅对 chat 操作生效。'
+              description='支持 chat、responses、messages、gemini 多协议自适应与智能切流。'
               options={adaptiveModes}
             />
             {model && adaptiveMode === 'KEEP' && (
@@ -214,6 +263,32 @@ export function ModelDialog({ model, onClose }: ModelDialogProps) {
                   label='执行策略'
                   options={executionPolicies}
                 />
+                <SelectField
+                  control={control}
+                  name='routing_profile'
+                  label='智能路由目标'
+                  options={routingProfiles}
+                />
+                <SelectField
+                  control={control}
+                  name='fallback_margin_mode'
+                  label='切流毛利保护'
+                  options={fallbackMarginModes}
+                />
+                {fallbackMarginMode === 'budgeted_subsidy' && (
+                  <>
+                    <TextField
+                      control={control}
+                      name='max_loss_per_request'
+                      label='单次补贴上限（可选，与小时上限至少填一项）'
+                    />
+                    <TextField
+                      control={control}
+                      name='max_loss_per_hour'
+                      label='每小时补贴上限（可选，与单次上限至少填一项）'
+                    />
+                  </>
+                )}
                 <NumberField
                   control={control}
                   name='first_content_target_ms'

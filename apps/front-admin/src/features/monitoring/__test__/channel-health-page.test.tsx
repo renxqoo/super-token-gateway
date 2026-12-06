@@ -1,0 +1,309 @@
+import { adminServer, testSession } from '@/test-utils/admin-server'
+import { renderApp } from '@/test-utils/render-app'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
+import { useAuthStore } from '@/stores/auth-store'
+
+vi.mock('@/api/client', async () => {
+  const { http } = await import('@/test-utils/admin-server')
+  return { http }
+})
+
+const healthyChannelId = '11111111-1111-4111-8111-111111111111'
+const openChannelId = '22222222-2222-4222-8222-222222222222'
+
+const emptyFailures = {
+  connect_error: 0,
+  supplier_funding_failed: 0,
+  upstream_quota_depleted: 0,
+  auth_error: 0,
+  rate_limited_429: 0,
+  channel_saturated: 0,
+  upstream_5xx: 0,
+  logical_stream_error: 0,
+  first_content_timeout: 0,
+  stream_interrupted: 0,
+  client_error: 0,
+  client_aborted: 0,
+}
+
+const summaryPayload = {
+  window: '1h',
+  since: '2026-12-07T00:00:00.000Z',
+  total_channels: 2,
+  overall: {
+    attempts_total: 120,
+    success_total: 108,
+    complete_deliveries: 105,
+    channel_failures_total: 12,
+    complete_rate: 0.875,
+    success_rate: 0.9,
+    error_rate: 0.1,
+    rate_limit_rate: 0.05,
+    p50_ttft_ms: 420,
+    p95_ttft_ms: 1450,
+    avg_ttft_ms: 510,
+    avg_tps: 68.4,
+    cache_hit_rate: 0.62,
+    failures: { ...emptyFailures, rate_limited_429: 6, upstream_5xx: 6 },
+    failover_out_total: 9,
+    failover_in_success_total: 8,
+    in_place_cache_retries: 2,
+    ambiguous_retry_blocked: 1,
+    margin_guard_blocked: 3,
+    subsidy_loss_atoms: '0',
+    input_tokens_total: 80_000,
+    cached_input_tokens_total: 50_000,
+    cache_write_tokens_total: 4_000,
+    output_tokens_total: 12_000,
+  },
+  summary_counts: {
+    healthy: 1,
+    degraded: 0,
+    open: 1,
+    cooldown: 0,
+    slow_start: 0,
+    drained: 0,
+    deweighted: 0,
+    disabled: 0,
+  },
+  channels: [
+    {
+      channel_id: healthyChannelId,
+      channel_name: 'Primary OpenAI',
+      account_id: '33333333-3333-4333-8333-333333333333',
+      kind: 'openai',
+      enabled: true,
+      effective_status: 'HEALTHY',
+      state: 'CLOSED',
+      consecutive_failures: 0,
+      ewma_latency_ms: 380,
+      ewma_tokens_per_sec: 72.5,
+      open_remaining_ms: 0,
+      cooldown_remaining_ms: 0,
+      cooldown_reason: null,
+      active_tracks: [],
+      window_success_rate: 0.99,
+      window_samples: 100,
+      complete_rate_60s: 0.99,
+      slow_start_ratio: 1,
+      slow_start_remaining_ms: 0,
+      probe_in_flight: false,
+      backoff_level: 0,
+      runtime_override: null,
+      attempts_total: 100,
+      success_total: 99,
+      complete_deliveries: 99,
+      channel_failures_total: 1,
+      complete_rate: 0.99,
+      success_rate: 0.99,
+      error_rate: 0.01,
+      rate_limit_rate: 0,
+      p50_ttft_ms: 350,
+      p95_ttft_ms: 920,
+      avg_ttft_ms: 410,
+      avg_tps: 72.5,
+      cache_hit_rate: 0.75,
+      failures: { ...emptyFailures, upstream_5xx: 1 },
+      failover_out_total: 1,
+      failover_in_success_total: 8,
+      in_place_cache_retries: 2,
+      ambiguous_retry_blocked: 0,
+      margin_guard_blocked: 0,
+      subsidy_loss_atoms: '0',
+      input_tokens_total: 60_000,
+      cached_input_tokens_total: 45_000,
+      cache_write_tokens_total: 3_000,
+      output_tokens_total: 10_000,
+    },
+    {
+      channel_id: openChannelId,
+      channel_name: 'Backup Anthropic',
+      account_id: '44444444-4444-4444-8444-444444444444',
+      kind: 'anthropic',
+      enabled: true,
+      effective_status: 'OPEN',
+      state: 'OPEN',
+      consecutive_failures: 5,
+      ewma_latency_ms: 2100,
+      ewma_tokens_per_sec: 28.0,
+      open_remaining_ms: 42_000,
+      cooldown_remaining_ms: 0,
+      cooldown_reason: null,
+      active_tracks: [],
+      window_success_rate: 0.45,
+      window_samples: 20,
+      complete_rate_60s: 0.3,
+      slow_start_ratio: 1,
+      slow_start_remaining_ms: 0,
+      probe_in_flight: false,
+      backoff_level: 2,
+      runtime_override: null,
+      attempts_total: 20,
+      success_total: 9,
+      complete_deliveries: 6,
+      channel_failures_total: 11,
+      complete_rate: 0.3,
+      success_rate: 0.45,
+      error_rate: 0.55,
+      rate_limit_rate: 0.3,
+      p50_ttft_ms: 1100,
+      p95_ttft_ms: 4200,
+      avg_ttft_ms: 1400,
+      avg_tps: 28.0,
+      cache_hit_rate: 0.2,
+      failures: { ...emptyFailures, rate_limited_429: 6, upstream_5xx: 5 },
+      failover_out_total: 8,
+      failover_in_success_total: 0,
+      in_place_cache_retries: 0,
+      ambiguous_retry_blocked: 1,
+      margin_guard_blocked: 3,
+      subsidy_loss_atoms: '0',
+      input_tokens_total: 20_000,
+      cached_input_tokens_total: 5_000,
+      cache_write_tokens_total: 1_000,
+      output_tokens_total: 2_000,
+    },
+  ],
+  nodes: [
+    {
+      node_id: 'gw-node-a',
+      updated_at_ms: Date.parse('2026-12-07T01:00:00.000Z'),
+      channels: [
+        {
+          channel_id: openChannelId,
+          state: 'OPEN',
+          consecutive_failures: 5,
+          ewma_latency_ms: 2100,
+          ewma_tokens_per_sec: 28,
+          open_remaining_ms: 42_000,
+          cooldown_remaining_ms: 0,
+          probe_in_flight: false,
+          backoff_level: 2,
+        },
+      ],
+    },
+  ],
+}
+
+beforeEach(() => {
+  adminServer.reset()
+  useAuthStore.getState().setSession(testSession)
+  adminServer.on('GET /channels/health/summary', () => ({
+    body: summaryPayload,
+  }))
+  adminServer.on('GET /channels/health/timeseries', () => ({
+    body: {
+      from: '2026-12-07T00:00:00.000Z',
+      to: '2026-12-07T01:00:00.000Z',
+      granularity: 'minute',
+      items: [
+        {
+          ...summaryPayload.channels[1],
+          bucket: '2026-12-07T00:55:00.000Z',
+        },
+      ],
+    },
+  }))
+  adminServer.on('GET /channels/health/events', () => ({
+    body: {
+      items: [
+        {
+          id: '55555555-5555-4555-8555-555555555555',
+          occurred_at: '2026-12-07T00:58:00.000Z',
+          node_id: 'gw-node-a',
+          channel_id: openChannelId,
+          account_id: null,
+          model: 'claude-3-7-sonnet',
+          event_type: 'CIRCUIT_OPEN',
+          severity: 'critical',
+          reason: 'upstream_5xx burst',
+          detail: { failures: 5 },
+        },
+      ],
+      next_cursor: null,
+    },
+  }))
+  adminServer.on(`POST /channels/${openChannelId}/test`, () => ({
+    body: {
+      channel_id: openChannelId,
+      channel_name: 'Backup Anthropic',
+      enabled: true,
+      sync_status: 'SYNCED',
+      mode: 'live',
+      ok: true,
+      health: null,
+      probe: { ok: true, reachable: true, http_status: 200, recovered: true },
+      preview: {},
+    },
+  }))
+  adminServer.on(`PUT /channels/${openChannelId}/runtime-override`, () => ({
+    body: {
+      override: {
+        channel_id: openChannelId,
+        mode: 'DRAINED',
+        weight_factor: 1,
+        reason: '维护排空',
+        expires_at: null,
+        updated_by: 'admin',
+        updated_at: '2026-12-07T01:00:00.000Z',
+      },
+      config_epoch: 12,
+    },
+  }))
+})
+
+it('renders channel health matrix, opens trend/events/node drawer, and submits probe + runtime override', async () => {
+  const { screen } = await renderApp('/channel-health')
+
+  await expect
+    .element(screen.getByRole('button', { name: 'Primary OpenAI' }))
+    .toBeVisible()
+  await expect.element(screen.getByText('熔断剩余 42s')).toBeVisible()
+  await expect.element(screen.getByText('触发熔断')).toBeVisible()
+
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Backup Anthropic' }).first()
+  )
+  const drawer = screen.getByRole('dialog', {
+    name: '渠道健康详情：Backup Anthropic',
+  })
+  await expect.element(drawer.getByText('窗口内异常分类明细')).toBeVisible()
+
+  await userEvent.click(drawer.getByRole('tab', { name: '状态与探测事件' }))
+  await expect.element(drawer.getByText(/upstream_5xx burst/)).toBeVisible()
+
+  await userEvent.click(drawer.getByRole('tab', { name: '多节点实时视图' }))
+  await expect.element(drawer.getByText('gw-node-a')).toBeVisible()
+
+  await userEvent.click(
+    drawer.getByRole('button', { name: '立即探测并尝试恢复' })
+  )
+  await vi.waitFor(() =>
+    expect(
+      adminServer.requestsTo(`POST /channels/${openChannelId}/test`)
+    ).toHaveLength(1)
+  )
+  expect(
+    adminServer.requestsTo(`POST /channels/${openChannelId}/test`)[0]?.body
+  ).toMatchObject({ mode: 'live', recover_on_success: true })
+
+  await userEvent.click(drawer.getByRole('button', { name: '人工排空 / 降权' }))
+  const overrideDialog = screen.getByRole('dialog', {
+    name: '人工排空 / 降权：Backup Anthropic',
+  })
+  await userEvent.fill(
+    overrideDialog.getByLabelText('操作原因（选填）'),
+    '维护排空'
+  )
+  await userEvent.click(overrideDialog.getByRole('button', { name: '保存' }))
+  await vi.waitFor(() =>
+    expect(
+      adminServer.requestsTo(`PUT /channels/${openChannelId}/runtime-override`)
+    ).toHaveLength(1)
+  )
+  expect(
+    adminServer.requestsTo(`PUT /channels/${openChannelId}/runtime-override`)[0]
+      ?.body
+  ).toMatchObject({ mode: 'DRAINED', reason: '维护排空' })
+})

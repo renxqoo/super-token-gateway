@@ -19,3 +19,12 @@ export {
   type InferenceRequestAttempt,
   type InferenceRequestLog,
 } from "./inference-request-logs.ts";
+export {
+  createChannelHealthStore,
+  createChannelRuntimeOverrideRepository,
+  type ChannelHealthStore,
+  type ChannelHealthEventInput,
+  type ChannelHealthEventRecord,
+  type ChannelHealthMinuteRollupDelta,
+  type ChannelHealthWindow,
+} from "./channel-health.ts";

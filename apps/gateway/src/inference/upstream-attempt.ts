@@ -22,7 +22,7 @@ import { bindProvider, providerHooks } from "./provider-binding.ts";
 import type { InferenceRequest } from "./types.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { InferenceResources } from "./resources.ts";
-import { routeAttemptTimeoutMs } from "./failover-policy.ts";
+import { resolveChannelTimeouts } from "./failover-policy.ts";
 
 export function isRouteCompatibilityError(error: unknown): error is GatewayError {
   return (
@@ -196,7 +196,11 @@ export function createDispatchReservation(
           dispatchDeadline: Math.min(
             firstByteDeadlineMs ?? Infinity,
             performance.now() +
-              routeAttemptTimeoutMs(candidate.route.retry_policy, deps.config.attemptTimeoutMs),
+              resolveChannelTimeouts(
+                candidate.route.retry_policy,
+                candidate.channel.routing_policy,
+                deps.config,
+              ).connectTimeoutMs,
           ),
         },
         deps.config.allowPrivateUpstreams,

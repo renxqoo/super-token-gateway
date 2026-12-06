@@ -21,6 +21,8 @@ export type InferenceRequestLog = {
   operation: string;
   model: string | null;
   channel: string | null;
+  channel_id?: string | null;
+  failure_kind?: string | null;
   status: number;
   error_code: string | null;
   error_message: string | null;
@@ -44,6 +46,8 @@ export type InferenceRequestLogQuery = {
   enterprise_member_id?: string | undefined;
   model?: string | undefined;
   channel?: string | undefined;
+  channel_id?: string | undefined;
+  failure_kind?: string | undefined;
   tag?: string | undefined;
   outcome?: "success" | "failed" | undefined;
   before_started_at?: string | undefined;
@@ -60,6 +64,8 @@ export function createInferenceRequestLogWriter(db: SQL) {
     if (performance.now() >= drainDeadline) throw new Error("Request log drain deadline reached");
     const normalized = records.map((r) => ({
       ...r,
+      channel_id: r.channel_id ?? null,
+      failure_kind: r.failure_kind ?? null,
       response_id: r.response_id ?? null,
       app_referer: r.app_referer ?? null,
       app_title: r.app_title ?? null,
@@ -139,6 +145,8 @@ export function createInferenceRequestLogReader(db: SQL) {
         enterprise_member_id,
         model,
         channel,
+        channel_id,
+        failure_kind,
         tag,
         outcome,
         before_started_at,
@@ -160,6 +168,8 @@ export function createInferenceRequestLogReader(db: SQL) {
               )))
             AND (${model ?? null}::text IS NULL OR model = ${model ?? null})
             AND (${channel ?? null}::text IS NULL OR channel = ${channel ?? null})
+            AND (${channel_id ?? null}::uuid IS NULL OR channel_id = ${channel_id ?? null}::uuid)
+            AND (${failure_kind ?? null}::text IS NULL OR failure_kind = ${failure_kind ?? null})
             AND (${tag ?? null}::text IS NULL OR ${tag ?? null} = ANY(tags))
             AND (${outcome ?? null}::text IS NULL
               OR (${outcome ?? null} = 'success') = (status BETWEEN 200 AND 299 AND error_code IS NULL))
@@ -171,6 +181,7 @@ export function createInferenceRequestLogReader(db: SQL) {
         SELECT log.request_id, log.billing_request_id, log.billing_account_id,
                COALESCE(log.enterprise_member_id, hold.enterprise_member_id) AS enterprise_member_id,
                log.started_at, log.duration_ms, log.operation, log.model, log.channel,
+               log.channel_id, log.failure_kind,
                log.status, log.error_code, log.error_message, log.attempts,
                log.response_id, log.app_referer, log.app_title, log.tags,
                COALESCE(log.api_key_id, hold.api_key_id, charge.api_key_id) AS api_key_id,

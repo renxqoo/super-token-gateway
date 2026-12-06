@@ -5,6 +5,7 @@ import {
   CircleDollarSign,
   CreditCard,
   FileClock,
+  HeartPulse,
   KeyRound,
   Landmark,
   LayoutDashboard,
@@ -116,6 +117,7 @@ export const navGroups: NavGroup[] = [
   {
     title: '运维',
     items: [
+      { title: '渠道健康', url: '/channel-health', icon: HeartPulse },
       { title: '协议调试台', url: '/playground', icon: Terminal },
       { title: '用量监控', url: '/usage-monitor', icon: Activity },
       { title: '配置同步', url: '/sync', icon: RefreshCw },

@@ -34,6 +34,7 @@ import type {
   AdapterOverrides,
   BillingAccountRoutingPreferences,
   ChannelKind,
+  ChannelRuntimeOverrideMode,
   PluginCapability,
   PluginKind,
   PluginPipelineStep,
@@ -491,3 +492,15 @@ export const routes = pgTable(
       .where(sql`${t.enabled}`),
   ],
 );
+
+export const channelRuntimeOverrides = pgTable("channel_runtime_overrides", {
+  channelId: uuid("channel_id")
+    .primaryKey()
+    .references(() => channels.id, { onDelete: "cascade" }),
+  mode: text("mode").$type<ChannelRuntimeOverrideMode>().notNull().default("NORMAL"),
+  weightFactor: numeric("weight_factor", { precision: 5, scale: 4 }).notNull().default("1.0000"),
+  reason: text("reason"),
+  expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }),
+  updatedBy: text("updated_by"),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+});

@@ -155,4 +155,12 @@ GRANT INSERT (event_id, kind, request_id, billing_account_id, payload) ON public
 GRANT USAGE ON SEQUENCE public.outbox_events_seq_seq TO stg_worker;
 GRANT INSERT ON public.inference_request_logs TO stg_data;
 GRANT SELECT ON public.inference_request_logs TO stg_control;
+GRANT SELECT, INSERT, UPDATE ON public.channel_health_minute_rollups TO stg_data;
+GRANT SELECT ON public.channel_health_minute_rollups TO stg_control, stg_audit;
+GRANT SELECT, DELETE ON public.channel_health_minute_rollups TO stg_worker;
+GRANT SELECT, INSERT ON public.channel_health_events TO stg_data, stg_control, stg_worker;
+GRANT DELETE ON public.channel_health_events TO stg_worker;
+GRANT SELECT ON public.channel_health_events TO stg_audit;
+GRANT SELECT ON public.channel_runtime_overrides TO stg_data, stg_control, stg_worker, stg_audit;
+GRANT INSERT, UPDATE, DELETE ON public.channel_runtime_overrides TO stg_control;
 COMMIT;

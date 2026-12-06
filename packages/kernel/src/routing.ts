@@ -1,0 +1,264 @@
+import type { AdaptiveRoutingProfile, FallbackMarginMode, FallbackMarginPolicy } from "./values.ts";
+
+export const CHANNEL_FAILURE_KINDS = [
+  "connect_error",
+  "supplier_funding_failed",
+  "upstream_quota_depleted",
+  "auth_error",
+  "rate_limited_429",
+  "channel_saturated",
+  "upstream_5xx",
+  "logical_stream_error",
+  "first_content_timeout",
+  "stream_interrupted",
+] as const;
+
+export const NON_CHANNEL_FAILURE_KINDS = [
+  "client_error",
+  "client_aborted",
+  "customer_budget_rejected",
+  "moderation_blocked",
+] as const;
+
+export type ChannelHealthFailureKind = (typeof CHANNEL_FAILURE_KINDS)[number];
+export type NonChannelFailureKind = (typeof NON_CHANNEL_FAILURE_KINDS)[number];
+export type RequestFailureKind = ChannelHealthFailureKind | NonChannelFailureKind;
+
+export const TTFT_BUCKET_BOUNDS_MS = [
+  200, 500, 1000, 2000, 3000, 5000, 10000, 20000, 30000, 45000, 60000, 90000, 120000,
+] as const;
+
+export const TTFT_BUCKET_COUNT = TTFT_BUCKET_BOUNDS_MS.length + 1;
+
+export function emptyTtftBuckets(): number[] {
+  return Array.from({ length: TTFT_BUCKET_COUNT }, () => 0);
+}
+
+export function ttftBucketIndex(ms: number): number {
+  if (!Number.isFinite(ms) || ms <= 0) return 0;
+  for (let i = 0; i < TTFT_BUCKET_BOUNDS_MS.length; i++) {
+    if (ms <= TTFT_BUCKET_BOUNDS_MS[i]!) return i;
+  }
+  return TTFT_BUCKET_BOUNDS_MS.length;
+}
+
+export function mergeTtftBuckets(target: number[], source: readonly number[]): number[] {
+  const out = target.length === TTFT_BUCKET_COUNT ? target : emptyTtftBuckets();
+  for (let i = 0; i < TTFT_BUCKET_COUNT; i++) {
+    out[i] = (out[i] ?? 0) + (source[i] ?? 0);
+  }
+  return out;
+}
+
+export function estimateTtftQuantileMs(counts: readonly number[], quantile: number): number | null {
+  let total = 0;
+  for (let i = 0; i < TTFT_BUCKET_COUNT; i++) {
+    total += counts[i] ?? 0;
+  }
+  if (total <= 0) return null;
+  const clamped = Math.min(1, Math.max(0, quantile));
+  const rank = clamped * total;
+  let cumulative = 0;
+  for (let i = 0; i < TTFT_BUCKET_COUNT; i++) {
+    const bucketCount = counts[i] ?? 0;
+    const prev = cumulative;
+    cumulative += bucketCount;
+    if (cumulative >= rank && bucketCount > 0) {
+      const lower = i === 0 ? 0 : TTFT_BUCKET_BOUNDS_MS[i - 1]!;
+      const upper =
+        i < TTFT_BUCKET_BOUNDS_MS.length
+          ? TTFT_BUCKET_BOUNDS_MS[i]!
+          : TTFT_BUCKET_BOUNDS_MS[TTFT_BUCKET_BOUNDS_MS.length - 1]! * 1.5;
+      const fraction = Math.min(1, Math.max(0, (rank - prev) / bucketCount));
+      return Math.round(lower + (upper - lower) * fraction);
+    }
+  }
+  return TTFT_BUCKET_BOUNDS_MS[TTFT_BUCKET_BOUNDS_MS.length - 1]!;
+}
+
+const FNV_OFFSET = 0xcbf29ce484222325n;
+const FNV_PRIME = 0x100000001b3n;
+const MASK_64 = 0xffffffffffffffffn;
+const MASK_53 = (1n << 53n) - 1n;
+const INV_2_53 = 1 / 9007199254740992;
+
+export function hashString64(input: string): bigint {
+  let h = FNV_OFFSET;
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    h ^= BigInt(code & 0xff);
+    h = (h * FNV_PRIME) & MASK_64;
+    if (code > 0xff) {
+      h ^= BigInt((code >>> 8) & 0xff);
+      h = (h * FNV_PRIME) & MASK_64;
+    }
+  }
+  h ^= h >> 30n;
+  h = (h * 0xbf58476d1ce4e5b9n) & MASK_64;
+  h ^= h >> 27n;
+  h = (h * 0x94d049bb133111ebn) & MASK_64;
+  h ^= h >> 31n;
+  return h;
+}
+
+export function hashStringHex16(input: string): string {
+  return hashString64(input).toString(16).padStart(16, "0");
+}
+
+export function weightedHrwRank<T extends { id: string; weight: number }>(
+  affinityKey: string,
+  candidates: readonly T[],
+): T[] {
+  if (candidates.length <= 1) return [...candidates];
+  const scored = candidates.map((candidate) => {
+    const h = hashString64(`${affinityKey}\0${candidate.id}`);
+    const uniform = (Number(h & MASK_53) + 1) * INV_2_53;
+    const w = candidate.weight > 0 ? candidate.weight : 0.0001;
+    const score = -Math.log(uniform) / w;
+    return { candidate, score };
+  });
+  scored.sort((a, b) => a.score - b.score || (a.candidate.id < b.candidate.id ? -1 : 1));
+  return scored.map((entry) => entry.candidate);
+}
+
+export function routingProfileExponents(profile: AdaptiveRoutingProfile = "balanced"): {
+  cost: number;
+  experience: number;
+  health: number;
+} {
+  switch (profile) {
+    case "cost_first":
+      return { cost: 2.0, experience: 0.6, health: 1.2 };
+    case "experience_first":
+      return { cost: 0.5, experience: 2.0, health: 1.5 };
+    case "availability_first":
+      return { cost: 0.4, experience: 0.8, health: 2.5 };
+    case "balanced":
+      return { cost: 1.0, experience: 1.0, health: 1.0 };
+  }
+}
+
+export function slowStartWeightFactor(
+  elapsedMs: number,
+  windowMs: number,
+  minWeight = 0.1,
+  aggression = 1.0,
+): number {
+  if (windowMs <= 0 || elapsedMs >= windowMs) return 1;
+  const clampedElapsed = Math.max(0, elapsedMs);
+  const ratio = clampedElapsed / windowMs;
+  const power = aggression > 0 ? 1 / aggression : 1;
+  return Math.min(1, Math.max(minWeight, ratio ** power));
+}
+
+export function adaptiveHeaderGraceMs(
+  p90TtftMs: number | null | undefined,
+  firstContentTimeoutMs: number,
+): number {
+  const base =
+    p90TtftMs !== null && p90TtftMs !== undefined && Number.isFinite(p90TtftMs) && p90TtftMs > 0
+      ? Math.round(p90TtftMs * 1.5)
+      : 10_000;
+  const bounded = Math.min(15_000, Math.max(5_000, base));
+  return Math.max(100, Math.min(bounded, Math.floor(firstContentTimeoutMs * 0.8)));
+}
+
+export type ResolvedFallbackMarginRule = {
+  mode: FallbackMarginMode;
+  maxLossBps: number;
+  maxLossPerRequestAtoms: bigint | null;
+  maxLossPerHourAtoms: bigint | null;
+  currency: string | null;
+};
+
+export function resolveFallbackMarginRule(
+  policy: FallbackMarginPolicy | undefined,
+  customerGroupId: string | null | undefined,
+): ResolvedFallbackMarginRule {
+  if (!policy) {
+    return {
+      mode: "no_loss",
+      maxLossBps: 0,
+      maxLossPerRequestAtoms: null,
+      maxLossPerHourAtoms: null,
+      currency: null,
+    };
+  }
+  const override =
+    customerGroupId && policy.customer_group_overrides
+      ? policy.customer_group_overrides[customerGroupId]
+      : undefined;
+  const mode = override?.mode ?? policy.default_mode;
+  const maxLossBps = override?.max_loss_bps ?? policy.max_loss_bps ?? 0;
+  const rawPerReq = override?.max_loss_per_request_atoms ?? policy.max_loss_per_request_atoms;
+  const rawPerHour = override?.max_loss_per_hour_atoms ?? policy.max_loss_per_hour_atoms;
+  return {
+    mode,
+    maxLossBps,
+    maxLossPerRequestAtoms: rawPerReq !== undefined ? BigInt(rawPerReq) : null,
+    maxLossPerHourAtoms: rawPerHour !== undefined ? BigInt(rawPerHour) : null,
+    currency: policy.currency ?? null,
+  };
+}
+
+export function computeFallbackExpectedLoss(
+  estimatedCustomerAtoms: bigint,
+  estimatedSupplierAtoms: bigint,
+): bigint {
+  return estimatedSupplierAtoms > estimatedCustomerAtoms
+    ? estimatedSupplierAtoms - estimatedCustomerAtoms
+    : 0n;
+}
+
+export type FallbackMarginDecision =
+  | { allowed: true; expectedLossAtoms: bigint; consumesSubsidy: boolean }
+  | {
+      allowed: false;
+      expectedLossAtoms: bigint;
+      reason: "no_loss_exceeded" | "per_request_subsidy_exceeded" | "hourly_subsidy_exceeded";
+    };
+
+export function evaluateFallbackMargin(input: {
+  rule: ResolvedFallbackMarginRule;
+  estimatedCustomerAtoms: bigint;
+  estimatedSupplierAtoms: bigint;
+  currentHourLossAtoms?: bigint;
+}): FallbackMarginDecision {
+  const expectedLoss = computeFallbackExpectedLoss(
+    input.estimatedCustomerAtoms,
+    input.estimatedSupplierAtoms,
+  );
+  if (expectedLoss === 0n) {
+    return { allowed: true, expectedLossAtoms: 0n, consumesSubsidy: false };
+  }
+  const { rule } = input;
+  if (rule.mode === "availability_first") {
+    return { allowed: true, expectedLossAtoms: expectedLoss, consumesSubsidy: false };
+  }
+  if (rule.mode === "no_loss") {
+    const allowedBpsLoss =
+      rule.maxLossBps > 0 ? (input.estimatedCustomerAtoms * BigInt(rule.maxLossBps)) / 10_000n : 0n;
+    if (expectedLoss <= allowedBpsLoss) {
+      return { allowed: true, expectedLossAtoms: expectedLoss, consumesSubsidy: false };
+    }
+    return { allowed: false, expectedLossAtoms: expectedLoss, reason: "no_loss_exceeded" };
+  }
+  if (rule.maxLossPerRequestAtoms !== null && expectedLoss > rule.maxLossPerRequestAtoms) {
+    return {
+      allowed: false,
+      expectedLossAtoms: expectedLoss,
+      reason: "per_request_subsidy_exceeded",
+    };
+  }
+  if (rule.maxLossPerHourAtoms !== null) {
+    const used = input.currentHourLossAtoms ?? 0n;
+    if (used + expectedLoss > rule.maxLossPerHourAtoms) {
+      return {
+        allowed: false,
+        expectedLossAtoms: expectedLoss,
+        reason: "hourly_subsidy_exceeded",
+      };
+    }
+  }
+  return { allowed: true, expectedLossAtoms: expectedLoss, consumesSubsidy: true };
+}

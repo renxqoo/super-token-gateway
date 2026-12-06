@@ -359,6 +359,15 @@
           "checksum": "a99dadec2acf5eee1cfba68de1d953b1d1e5e2a9f1666e2f16bcdd64b03d1e59"
         }
       ]
+    },
+    {
+      "version": 2026120701,
+      "files": [
+        {
+          "path": "./migrations/0040_intelligent_routing_channel_health.sql",
+          "checksum": "1e8020f30ea79b570ca918c987399fb1186d792e081ce9a0943c16cd604a9f49"
+        }
+      ]
     }
   ]
 }

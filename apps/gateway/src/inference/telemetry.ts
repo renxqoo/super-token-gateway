@@ -1,4 +1,5 @@
 import { isConversationalOperation } from "@gateway/ai/values";
+import type { RequestFailureKind } from "@gateway/kernel";
 import type { ApiKeyRecord } from "@gateway/ledger";
 import type { Operation, Protocol } from "@gateway/ai/values";
 import { fastUuid } from "../proxy-state.ts";
@@ -17,6 +18,7 @@ import {
 import type { TraceAttempt } from "../trace-types.ts";
 
 import { logErrorCode } from "../inference-request-log.ts";
+import { classifyRequestFailureKind } from "./attempt/response/http.ts";
 import type { ProxyDependencies } from "./types.ts";
 
 export class InferenceTelemetry {
@@ -27,6 +29,8 @@ export class InferenceTelemetry {
   private logModel: string | null = null;
   private logStream = false;
   private logChannel: string | null = null;
+  private logChannelId: string | null = null;
+  private logFailureKind: RequestFailureKind | null = null;
   private logAttempts = 0;
   private logFailover = false;
   private logModBlocked = false;
@@ -103,8 +107,13 @@ export class InferenceTelemetry {
     if (meta.tags !== undefined) this.logTags = [...meta.tags];
   }
 
-  setChannel(channel: string): void {
+  setChannel(channel: string, channelId?: string | null): void {
     this.logChannel = channel;
+    if (channelId !== undefined) this.logChannelId = channelId;
+  }
+
+  setFailureKind(kind: RequestFailureKind | null): void {
+    this.logFailureKind = kind;
   }
 
   setStage(stage: ChannelFailureStage): void {
@@ -151,7 +160,7 @@ export class InferenceTelemetry {
   private setRoutingTarget(routingTargetMs?: number): void {
     this.routingTargetMs = routingTargetMs;
     this.routingModel =
-      this.operation === "chat" &&
+      isConversationalOperation(this.operation) &&
       this.logModel &&
       (routingTargetMs !== undefined ||
         this.deps.config.routingObservationModels?.has(this.logModel))
@@ -468,6 +477,8 @@ export class InferenceTelemetry {
         operation: this.operation,
         model: this.logModel,
         channel,
+        channel_id: this.logChannelId,
+        failure_kind: this.logFailureKind ?? classifyRequestFailureKind(errorCode, status),
         status,
         error_code: logErrorCode(errorCode),
         error_message:

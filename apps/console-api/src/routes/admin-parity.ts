@@ -13,7 +13,7 @@ import {
   type SQL as DrizzleSQL,
 } from "drizzle-orm";
 import { z } from "zod";
-import { GatewayError } from "@gateway/contracts";
+import { channelRuntimeOverrideInputSchema, GatewayError } from "@gateway/contracts";
 import { recordAuditLog } from "../auth.ts";
 import {
   apiKeyRecords,
@@ -63,9 +63,11 @@ const adminUpdateApiKeySchema = z
 const channelTestSchema = z
   .object({
     mode: z.enum(["live", "dry_run"]).default("live"),
+    probe_mode: z.enum(["models", "chat_minimal"]).optional(),
     upstream_model: z.string().trim().min(1).max(200).optional(),
     operation: operationEnum.optional(),
     timeout_ms: z.number().int().min(500).max(20_000).optional(),
+    recover_on_success: z.boolean().optional(),
   })
   .strict();
 
@@ -557,9 +559,13 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
         ? Promise.resolve(null)
         : deps.gateway.ext
             .probeChannel(ch.id, {
+              ...(opts.probe_mode ? { mode: opts.probe_mode } : {}),
               ...(opts.upstream_model ? { upstream_model: opts.upstream_model } : {}),
               ...(opts.operation ? { operation: opts.operation } : {}),
               ...(opts.timeout_ms ? { timeout_ms: opts.timeout_ms } : {}),
+              ...(opts.recover_on_success !== undefined
+                ? { recover_on_success: opts.recover_on_success }
+                : {}),
             })
             .catch((err) => ({
               ok: false,
@@ -584,6 +590,65 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
       probe,
       preview,
     });
+  });
+
+  app.get("/channels/health/summary", async (c) => {
+    return c.json(
+      await deps.gateway.ext.getChannelHealthSummary({
+        window: c.req.query("window"),
+        channel_id: c.req.query("channel_id"),
+        model: c.req.query("model"),
+        node_id: c.req.query("node_id"),
+      }),
+    );
+  });
+
+  app.get("/channels/health/timeseries", async (c) => {
+    return c.json(
+      await deps.gateway.ext.getChannelHealthTimeseries({
+        from: c.req.query("from"),
+        to: c.req.query("to"),
+        window: c.req.query("window"),
+        granularity: c.req.query("granularity"),
+        channel_id: c.req.query("channel_id"),
+        model: c.req.query("model"),
+        node_id: c.req.query("node_id"),
+      }),
+    );
+  });
+
+  app.get("/channels/health/events", async (c) => {
+    return c.json(
+      await deps.gateway.ext.getChannelHealthEvents({
+        channel_id: c.req.query("channel_id"),
+        event_type: c.req.query("event_type"),
+        severity: c.req.query("severity"),
+        limit: c.req.query("limit"),
+        before_occurred_at: c.req.query("before_occurred_at"),
+        before_id: c.req.query("before_id"),
+      }),
+    );
+  });
+
+  app.put("/channels/:id/runtime-override", async (c) => {
+    const actor = c.get("user");
+    const channelId = parseUuid(c.req.param("id"), "id");
+    const body = await parseJsonBody(c, channelRuntimeOverrideInputSchema);
+    const [ch] = await deps.orm
+      .select({ id: channels.id })
+      .from(channels)
+      .where(eq(channels.id, channelId))
+      .limit(1);
+    if (!ch) throw new GatewayError(404, "not_found", "Channel not found");
+    const res = await deps.gateway.ext.setChannelRuntimeOverride(channelId, body);
+    await recordAuditLog(deps.orm, {
+      actor,
+      action: "admin.channel.runtime_override",
+      targetType: "channel",
+      targetId: channelId,
+      metadata: body,
+    });
+    return c.json(res);
   });
 
   app.post("/channels/:id/circuit/reset", async (c) => {

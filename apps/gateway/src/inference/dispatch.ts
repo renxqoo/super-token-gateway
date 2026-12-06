@@ -39,8 +39,13 @@ export async function dispatchInferenceAttempt(
     attemptNumber: number;
     hasModelFallback: boolean;
     hasNextAttempt: boolean;
+    connectTimeoutMs?: number | undefined;
     attemptTimeoutMs: number;
     baseAttemptTimeoutMs: number;
+    streamIdleTimeoutMs?: number | undefined;
+    deferRateLimitCooldown?: boolean | undefined;
+    previousFailedChannelId?: string | undefined;
+    isSubsidizedFallback?: boolean | undefined;
     preparedAttempt: UpstreamRequestPlan | null;
     attemptInput: RouteInput;
     candBilling: EffectiveCustomerPrice;
@@ -164,7 +169,7 @@ export async function dispatchInferenceAttempt(
     throw err;
   }
 
-  return executeAttempt({
+  const execResult = await executeAttempt({
     request,
     resources,
     telemetry,
@@ -194,8 +199,11 @@ export async function dispatchInferenceAttempt(
       isConversationalOperation(operation) ? startedAt : undefined,
     ),
     startedAt,
+    connectTimeoutMs: options.connectTimeoutMs,
     attemptTimeoutMs,
     baseAttemptTimeoutMs,
+    streamIdleTimeoutMs: options.streamIdleTimeoutMs,
+    deferRateLimitCooldown: options.deferRateLimitCooldown,
     unaryClientAbortGraceMs: deps.config.unaryClientAbortGraceMs ?? 600_000,
     requireExecutionEvidence,
     supplierRequiresEvidence: requiresEvidence,
@@ -208,6 +216,10 @@ export async function dispatchInferenceAttempt(
           outcome: "UNKNOWN",
           videoAdmissionRetained: resources.videoAdmissionRetained,
           retryOnAmbiguous: cand.route.retry_policy.retry_on_ambiguous,
+          estimatedInputTokens:
+            request.stickyAffinity?.estimatedInputTokens ??
+            (request.initialChars !== undefined ? Math.ceil(request.initialChars / 4) : undefined),
+          ambiguousRetryMaxInputTokens: cand.route.retry_policy.ambiguous_retry_max_input_tokens,
         },
         () => true,
       ),
@@ -231,8 +243,36 @@ export async function dispatchInferenceAttempt(
       });
     },
     afterHeaders(status, headers) {
-      if (status < 400 && request.stickyKey) {
-        request.state.setStickyChannel(request.stickyKey, cand.channel.id);
+      const stickyKey = request.stickyAffinity?.key ?? request.stickyKey;
+      if (status < 400 && stickyKey) {
+        const cacheAffinity =
+          cand.channel.routing_policy?.cache_affinity &&
+          typeof cand.channel.routing_policy.cache_affinity === "object"
+            ? (cand.channel.routing_policy.cache_affinity as Record<string, unknown>)
+            : undefined;
+        const stickyTtlMs = request.stickyAffinity?.extendedCacheTtl
+          ? typeof cacheAffinity?.extended_cache_ttl_ms === "number" &&
+            cacheAffinity.extended_cache_ttl_ms > 0
+            ? cacheAffinity.extended_cache_ttl_ms
+            : 59 * 60_000 + 45_000
+          : typeof cacheAffinity?.cache_ttl_ms === "number" && cacheAffinity.cache_ttl_ms > 0
+            ? cacheAffinity.cache_ttl_ms
+            : 15 * 60_000;
+        const failedPrimary = options.previousFailedChannelId;
+        const skipStickyPin =
+          options.isSubsidizedFallback === true ||
+          (failedPrimary !== undefined &&
+            failedPrimary !== cand.channel.id &&
+            deps.router.peekAvailable(failedPrimary));
+        if (!skipStickyPin) {
+          request.state.setStickyChannel(
+            stickyKey,
+            cand.channel.id,
+            stickyTtlMs,
+            Date.now(),
+            failedPrimary !== undefined && failedPrimary !== cand.channel.id,
+          );
+        }
       }
       const diagnostics = createResponseDiagnostics(
         deps,
@@ -254,4 +294,11 @@ export async function dispatchInferenceAttempt(
       });
     },
   });
+  if (!(execResult instanceof Response)) {
+    deps.router.checkPeerRelativeBreaker(
+      cand.channel.id,
+      routes.selected.map((item) => item.route.channel_id),
+    );
+  }
+  return execResult;
 }

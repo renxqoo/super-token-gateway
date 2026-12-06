@@ -32,7 +32,7 @@ import {
   bodyForModel,
   extractFallbackModels,
   extractRequestTags,
-  extractStickyAffinityKey,
+  extractStickyAffinityContext,
   mergeAccountRoutingPreferences,
   parseOpenRouterModelSuffix,
   parseProviderPreferences,
@@ -123,12 +123,17 @@ function* fallbackRequests(request: InferenceRequest): Iterable<InferenceRequest
         preferencesForModel(explicitProviderPrefs, parsed, request.identityBody ?? baseBody),
         billingAccount.routing_preferences,
       ),
-      stickyKey: extractStickyAffinityKey(
-        billingAccount.id,
-        model.name,
-        baseBody,
-        request.c.req.raw.headers,
-      ),
+      ...(() => {
+        const stickyAffinity = extractStickyAffinityContext(
+          billingAccount.id,
+          model.name,
+          operation,
+          baseBody,
+          request.c.req.raw.headers,
+          request.initialChars,
+        );
+        return stickyAffinity ? { stickyKey: stickyAffinity.key, stickyAffinity } : {};
+      })(),
       routedFromFallback: true,
     };
   }
@@ -355,12 +360,7 @@ export async function admitInferenceRequest(
     const appTitle = reqHeaders.get("x-title")?.trim() || undefined;
     const requestTags = extractRequestTags(clientBody, reqHeaders, key.tags);
     telemetry.setAttribution({ appReferer, appTitle, tags: requestTags });
-    const stickyKey = extractStickyAffinityKey(
-      billingAccount.id,
-      model.name,
-      clientBody,
-      c.req.raw.headers,
-    );
+    const rawStickyBody = clientBody;
     let identityBody: Record<string, unknown> | undefined;
     if (!isMultipartOp) {
       const transformed = applyMiddleOutTransform(operation, clientBody);
@@ -394,6 +394,15 @@ export async function admitInferenceRequest(
     );
 
     const initialChars = isMultipartOp ? undefined : requestCharacters(operation, clientBody);
+    const stickyAffinity = extractStickyAffinityContext(
+      billingAccount.id,
+      model.name,
+      operation,
+      rawStickyBody,
+      c.req.raw.headers,
+      initialChars,
+    );
+    const stickyKey = stickyAffinity?.key;
     const maxStreamDurationMs = deps.config.streamMaxDurationMs ?? DEFAULT_INFERENCE_TIMEOUT_MS;
     const firstByteDeadlineMs =
       deps.config.firstByteTimeoutMs !== undefined
@@ -425,6 +434,7 @@ export async function admitInferenceRequest(
       ...(providerPrefs ? { providerPrefs } : {}),
       ...(explicitProviderPrefs ? { explicitProviderPrefs } : {}),
       ...(stickyKey ? { stickyKey } : {}),
+      ...(stickyAffinity ? { stickyAffinity } : {}),
       ...(fallbackModels.length > 0 ? { fallbackModels } : {}),
       ...(routedFromFallback ? { routedFromFallback: true } : {}),
       ...(includeUsageCost ? { includeUsageCost: true } : {}),

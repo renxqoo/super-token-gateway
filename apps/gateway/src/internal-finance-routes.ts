@@ -189,6 +189,15 @@ export function registerInternalFinanceRoutes({
         amount_atoms: body.amount_atoms,
         ...(body.reason ? { reason: body.reason } : {}),
       });
+      if (deps.snapshot.isLoaded()) {
+        const affectedChannels: string[] = [];
+        for (const ch of deps.snapshot.get().channels.values()) {
+          if (ch.account_id === accountId) affectedChannels.push(ch.id);
+        }
+        if (affectedChannels.length > 0) {
+          deps.router.clearFundingCooldownForChannels(affectedChannels);
+        }
+      }
       return c.json(res);
     },
   );

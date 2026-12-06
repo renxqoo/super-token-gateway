@@ -24,12 +24,62 @@ const db = createDatabase(databaseUrl, dbPoolSize);
 const currentVersion = await assertSchemaVersion(db);
 if (production) await assertServiceRole(db, "stg_worker");
 
+const gatewayInternalUrl = process.env.GATEWAY_INTERNAL_URL?.replace(/\/+$/, "");
+const gatewayOpsToken = process.env.GATEWAY_OPS_TOKEN;
+const remoteProbeLastAt = new Map<string, number>();
+
+const remoteProbeChannels =
+  gatewayInternalUrl && gatewayOpsToken
+    ? async (signal: AbortSignal): Promise<number> => {
+        const headers = {
+          authorization: `Bearer ${gatewayOpsToken}`,
+          "content-type": "application/json",
+        };
+        const healthRes = await fetch(`${gatewayInternalUrl}/internal/v1/health/channels`, {
+          headers,
+          signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+        });
+        if (!healthRes.ok) {
+          void healthRes.body?.cancel().catch(() => undefined);
+          return 0;
+        }
+        const payload = (await healthRes.json()) as {
+          channels?: { channel_id: string; state: string; cooldown_reason?: string | null }[];
+        };
+        const now = Date.now();
+        let count = 0;
+        for (const ch of payload.channels ?? []) {
+          if (signal.aborted) break;
+          const needsProbe =
+            ch.state === "OPEN" ||
+            ch.cooldown_reason === "auth_quarantine" ||
+            ch.cooldown_reason === "quota_quarantine";
+          if (!needsProbe) continue;
+          const lastAt = remoteProbeLastAt.get(ch.channel_id) ?? 0;
+          if (now - lastAt < 30_000) continue;
+          remoteProbeLastAt.set(ch.channel_id, now);
+          await fetch(`${gatewayInternalUrl}/internal/v1/channels/${ch.channel_id}/probe`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ recover_on_success: true, timeout_ms: 5_000 }),
+            signal: AbortSignal.any([signal, AbortSignal.timeout(7_000)]),
+          })
+            .then((r) => r.body?.cancel().catch(() => undefined))
+            .catch(() => undefined);
+          count++;
+        }
+        return count;
+      }
+    : undefined;
+
 const worker = createWorkerRunner({
   db,
   sweepIntervalMs: Number(process.env.WORKER_SWEEP_MS ?? 2000),
   maintenanceIntervalMs: Number(process.env.WORKER_MAINTENANCE_MS ?? 15_000),
   outboxIntervalMs: Number(process.env.WORKER_OUTBOX_MS ?? 1000),
   monitorIntervalMs: Number(process.env.WORKER_MONITOR_MS ?? 15_000),
+  channelHealthRetentionDays: Number(process.env.CHANNEL_HEALTH_RETENTION_DAYS ?? 30),
+  ...(remoteProbeChannels ? { probeChannels: remoteProbeChannels } : {}),
   ...(process.env.BUSINESS_WEBHOOK_URL
     ? { businessWebhookUrl: process.env.BUSINESS_WEBHOOK_URL }
     : {}),

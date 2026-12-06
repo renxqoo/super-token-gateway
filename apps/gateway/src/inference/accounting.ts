@@ -239,6 +239,7 @@ export class InferenceAccounting {
     const effectiveAttemptMs = routeAttemptTimeoutMs(
       candidate.route.retry_policy,
       deps.config.attemptTimeoutMs,
+      candidate.channel.routing_policy,
     );
     return state.cachedExpiresAt(
       Math.max(deps.config.holdTtlMs, effectiveAttemptMs + 30_000) +

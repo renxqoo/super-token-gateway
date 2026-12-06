@@ -1,4 +1,11 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import {
+  buildSimulatedDialectUsage,
+  computeSimulatedKvUsage,
+  createPingOnlyStallResponse,
+  resolveAgentWorkflowStep,
+  type FailSequenceStep,
+} from "./agent-failover.ts";
 import type { CompatibleVariant } from "./compatible.ts";
 import { obj, sse } from "./http.ts";
 import { weatherCall, weatherTurn } from "./agent-turn.ts";
@@ -9,6 +16,17 @@ const weatherArgumentDeltas = ['{"city":', `${JSON.stringify(weatherCall.city)}}
 
 export interface Scenario {
   status?: number;
+  errorCode?: string;
+  errorMessage?: string;
+  retryAfterSeconds?: number;
+  pingOnlyStallMs?: number;
+  failSequence?: FailSequenceStep[];
+  simulateKvCache?: boolean;
+  promptTokensOverride?: number;
+  outputTokens?: number;
+  agentWorkflow?: boolean;
+  agentMaxSteps?: number;
+  providerTag?: string;
   errorUsage?: boolean;
   errorBodyBytes?: number;
   failFirst?: number;
@@ -62,6 +80,7 @@ export function createConversationFixture(
   attempts: Map<string, number>,
   resources: Map<string, FixtureResource>,
   stats: MockStats,
+  kvCache: Map<string, number> = new Map(),
 ) {
   return async (
     request: Request,
@@ -76,13 +95,44 @@ export function createConversationFixture(
     attempts.set(model, attempt);
     stats.requests++;
     if (scenario.headerDelayMs) await Bun.sleep(scenario.headerDelayMs);
-    if (scenario.status && (!scenario.failFirst || attempt <= scenario.failFirst))
+    const seqStep =
+      scenario.failSequence && scenario.failSequence.length > 0
+        ? scenario.failSequence[Math.min(attempt - 1, scenario.failSequence.length - 1)]
+        : undefined;
+    const activeFault: Exclude<FailSequenceStep, "ok"> | undefined =
+      seqStep === "ok"
+        ? undefined
+        : seqStep !== undefined
+          ? seqStep
+          : scenario.pingOnlyStallMs && (!scenario.failFirst || attempt <= scenario.failFirst)
+            ? { pingOnlyStallMs: scenario.pingOnlyStallMs }
+            : scenario.status && (!scenario.failFirst || attempt <= scenario.failFirst)
+              ? {
+                  status: scenario.status,
+                  retryAfterSeconds: scenario.retryAfterSeconds,
+                  errorCode: scenario.errorCode,
+                  errorMessage: scenario.errorMessage,
+                }
+              : undefined;
+    if (activeFault?.pingOnlyStallMs) {
+      const stallId = `${dialect}_${crypto.randomUUID().replaceAll("-", "")}`;
+      return createPingOnlyStallResponse(
+        request,
+        activeFault.pingOnlyStallMs,
+        stallId,
+        scenario.providerTag,
+      );
+    }
+    if (activeFault?.status) {
+      const retryAfter = String(activeFault.retryAfterSeconds ?? 1);
       return Response.json(
         {
           error: {
+            ...(activeFault.errorCode ? { code: activeFault.errorCode } : {}),
             message:
+              activeFault.errorMessage ??
               "mock-secret-error-must-not-persist" + "x".repeat(scenario.errorBodyBytes ?? 0),
-            type: "mock_failure",
+            type: activeFault.errorCode ?? "mock_failure",
           },
           ...(scenario.errorUsage
             ? {
@@ -94,15 +144,36 @@ export function createConversationFixture(
               }
             : {}),
         },
-        { status: scenario.status, headers: { "retry-after": "1" } },
+        {
+          status: activeFault.status,
+          headers: {
+            "retry-after": retryAfter,
+            ...(scenario.providerTag ? { "x-mock-provider": scenario.providerTag } : {}),
+          },
+        },
       );
+    }
     if (scenario.malformed)
       return new Response("{ malformed mock payload", {
         headers: { "content-type": "application/json" },
       });
-    const toolCallId = scenario.weatherAgent
-      ? `call_${Bun.hash(model).toString(36)}`
-      : weatherCall.id;
+    const agentDecision = scenario.agentWorkflow
+      ? resolveAgentWorkflowStep(dialect, body, scenario.providerTag, scenario.agentMaxSteps)
+      : undefined;
+    const toolCallId =
+      agentDecision?.kind === "tool_call"
+        ? agentDecision.callId
+        : scenario.weatherAgent
+          ? `call_${Bun.hash(model).toString(36)}`
+          : weatherCall.id;
+    const activeToolInput =
+      agentDecision?.kind === "tool_call" ? agentDecision.inputObj : weatherInput;
+    const activeToolFunction =
+      agentDecision?.kind === "tool_call"
+        ? { name: agentDecision.name, arguments: agentDecision.argumentsJson }
+        : weatherFunction;
+    const activeToolDeltas =
+      agentDecision?.kind === "tool_call" ? agentDecision.argumentDeltas : weatherArgumentDeltas;
     const turn = scenario.weatherAgent
       ? weatherTurn(dialect, body, toolCallId, scenario.weatherImageUrl)
       : undefined;
@@ -112,11 +183,29 @@ export function createConversationFixture(
         { status: 400 },
       );
     const output =
-      turn === "tool_error" ? "Weather unavailable in 北京" : (scenario.output ?? "Hello, 世界 🌍");
+      agentDecision?.kind === "final"
+        ? agentDecision.text
+        : turn === "tool_error"
+          ? "Weather unavailable in 北京"
+          : (scenario.output ?? "Hello, 世界 🌍");
     const id = `${dialect}_${crypto.randomUUID().replaceAll("-", "")}`;
-    const tool = turn === "call" || scenario.tools === true;
-    const usage =
-      dialect === "anthropic"
+    const tool = agentDecision?.kind === "tool_call" || turn === "call" || scenario.tools === true;
+    const simulatedKv =
+      scenario.simulateKvCache ||
+      scenario.promptTokensOverride !== undefined ||
+      scenario.outputTokens !== undefined
+        ? computeSimulatedKvUsage({
+            model,
+            dialect,
+            body,
+            kvCache,
+            promptTokensOverride: scenario.promptTokensOverride,
+            outputTokens: scenario.outputTokens,
+          })
+        : undefined;
+    const usage = simulatedKv
+      ? buildSimulatedDialectUsage(dialect, variant, simulatedKv)
+      : dialect === "anthropic"
         ? {
             input_tokens: 7,
             output_tokens: 5,
@@ -163,8 +252,8 @@ export function createConversationFixture(
               {
                 type: "tool_use",
                 id: toolCallId,
-                name: weatherFunction.name,
-                input: weatherInput,
+                name: activeToolFunction.name,
+                input: activeToolInput,
               },
             ]
           : [{ type: "text", text: output }],
@@ -183,8 +272,8 @@ export function createConversationFixture(
                     {
                       functionCall: {
                         id: toolCallId,
-                        name: weatherFunction.name,
-                        args: weatherInput,
+                        name: activeToolFunction.name,
+                        args: activeToolInput,
                       },
                     },
                   ]
@@ -209,8 +298,8 @@ export function createConversationFixture(
                 type: "function_call",
                 status: "completed",
                 call_id: toolCallId,
-                name: weatherFunction.name,
-                arguments: weatherFunction.arguments,
+                name: activeToolFunction.name,
+                arguments: activeToolFunction.arguments,
               },
             ]
           : [
@@ -225,13 +314,15 @@ export function createConversationFixture(
         ...(scenario.omitUsage
           ? {}
           : {
-              usage: {
-                input_tokens: 10,
-                output_tokens: 5,
-                total_tokens: 15,
-                input_tokens_details: { cached_tokens: 3 },
-                output_tokens_details: { reasoning_tokens: 2 },
-              },
+              usage: simulatedKv
+                ? buildSimulatedDialectUsage("responses", undefined, simulatedKv)
+                : {
+                    input_tokens: 10,
+                    output_tokens: 5,
+                    total_tokens: 15,
+                    input_tokens_details: { cached_tokens: 3 },
+                    output_tokens_details: { reasoning_tokens: 2 },
+                  },
             }),
       };
     else
@@ -247,7 +338,9 @@ export function createConversationFixture(
               content: tool ? null : output,
               ...(tool
                 ? {
-                    tool_calls: [{ id: toolCallId, type: "function", function: weatherFunction }],
+                    tool_calls: [
+                      { id: toolCallId, type: "function", function: activeToolFunction },
+                    ],
                   }
                 : {}),
             },
@@ -337,7 +430,13 @@ export function createConversationFixture(
           { headers: { "content-type": "application/json", "x-request-id": id } },
         );
       }
-      return Response.json(json, { headers: { "x-request-id": id } });
+      return Response.json(json, {
+        headers: {
+          "x-request-id": id,
+          ...(scenario.providerTag ? { "x-mock-provider": scenario.providerTag } : {}),
+          ...(simulatedKv ? { "x-mock-cache-hit": simulatedKv.cacheHit ? "1" : "0" } : {}),
+        },
+      });
     }
     const events: string[] = [];
     if (dialect === "anthropic") {
@@ -351,12 +450,19 @@ export function createConversationFixture(
               model,
               role: "assistant",
               content: [],
-              usage: {
-                input_tokens: 7,
-                output_tokens: 0,
-                cache_read_input_tokens: 3,
-                cache_creation_input_tokens: 2,
-              },
+              usage: simulatedKv
+                ? {
+                    input_tokens: simulatedKv.uncachedInputTokens,
+                    output_tokens: 0,
+                    cache_read_input_tokens: simulatedKv.cachedInputTokens,
+                    cache_creation_input_tokens: simulatedKv.cacheWriteTokens,
+                  }
+                : {
+                    input_tokens: 7,
+                    output_tokens: 0,
+                    cache_read_input_tokens: 3,
+                    cache_creation_input_tokens: 2,
+                  },
             },
           },
           "message_start",
@@ -368,13 +474,13 @@ export function createConversationFixture(
             type: "content_block_start",
             index: 0,
             content_block: tool
-              ? { type: "tool_use", id: toolCallId, name: weatherFunction.name, input: {} }
+              ? { type: "tool_use", id: toolCallId, name: activeToolFunction.name, input: {} }
               : { type: "text", text: "" },
           },
           "content_block_start",
         ),
       );
-      const pieces = tool ? weatherArgumentDeltas : Array(scenario.repeat ?? 1).fill(output);
+      const pieces = tool ? activeToolDeltas : Array(scenario.repeat ?? 1).fill(output);
       for (const piece of pieces)
         events.push(
           sse(
@@ -395,7 +501,9 @@ export function createConversationFixture(
             {
               type: "message_delta",
               delta: { stop_reason: tool ? "tool_use" : "end_turn" },
-              ...(scenario.omitUsage ? {} : { usage: { output_tokens: 5 } }),
+              ...(scenario.omitUsage
+                ? {}
+                : { usage: { output_tokens: simulatedKv?.outputTokens ?? 5 } }),
             },
             "message_delta",
           ),
@@ -422,7 +530,7 @@ export function createConversationFixture(
                   type: "function_call",
                   id: "fc_1",
                   call_id: toolCallId,
-                  name: weatherFunction.name,
+                  name: activeToolFunction.name,
                   arguments: "",
                 }
               : { type: "message", id: "msg_1", role: "assistant", content: [] },
@@ -430,7 +538,7 @@ export function createConversationFixture(
           "response.output_item.added",
         ),
       );
-      for (const delta of tool ? weatherArgumentDeltas : Array(scenario.repeat ?? 1).fill(output))
+      for (const delta of tool ? activeToolDeltas : Array(scenario.repeat ?? 1).fill(output))
         events.push(
           sse(
             {
@@ -457,8 +565,8 @@ export function createConversationFixture(
                         {
                           functionCall: {
                             id: toolCallId,
-                            name: weatherFunction.name,
-                            args: weatherInput,
+                            name: activeToolFunction.name,
+                            args: activeToolInput,
                           },
                         },
                       ]
@@ -506,11 +614,11 @@ export function createConversationFixture(
                   index: 0,
                   id: toolCallId,
                   type: "function",
-                  function: { name: weatherFunction.name, arguments: weatherArgumentDeltas[0] },
+                  function: { name: activeToolFunction.name, arguments: activeToolDeltas[0] },
                 },
               ],
             },
-            { tool_calls: [{ index: 0, function: { arguments: weatherArgumentDeltas[1] } }] },
+            { tool_calls: [{ index: 0, function: { arguments: activeToolDeltas[1] } }] },
           ]
         : textDeltas)
         events.push(
@@ -626,7 +734,14 @@ export function createConversationFixture(
         },
         { highWaterMark: 16384, size: (chunk) => chunk?.byteLength ?? 0 },
       ),
-      { headers: { "content-type": "text/event-stream", "x-request-id": id } },
+      {
+        headers: {
+          "content-type": "text/event-stream",
+          "x-request-id": id,
+          ...(scenario.providerTag ? { "x-mock-provider": scenario.providerTag } : {}),
+          ...(simulatedKv ? { "x-mock-cache-hit": simulatedKv.cacheHit ? "1" : "0" } : {}),
+        },
+      },
     );
   };
 }

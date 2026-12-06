@@ -1,0 +1,120 @@
+import { describe, expect, test } from "bun:test";
+import {
+  adaptiveRoutingSchema,
+  channelRoutingPolicySchema,
+  channelRuntimeOverrideInputSchema,
+  routeRetryPolicySchema,
+} from "../index.ts";
+
+describe("routing health contracts", () => {
+  test("adaptiveRoutingSchema preserves legacy chat config and accepts extended multi-protocol margin policy", () => {
+    expect(
+      adaptiveRoutingSchema.parse({
+        operations: ["chat"],
+        mode: "active",
+        execution_policy: "route",
+        first_content_target_ms: 1500,
+      }),
+    ).toBeDefined();
+
+    const extended = adaptiveRoutingSchema.parse({
+      operations: ["chat", "responses", "messages", "gemini"],
+      mode: "active",
+      execution_policy: "route",
+      profile: "cost_first",
+      first_content_target_ms: 2000,
+      exploration_rate: 0.02,
+      slow_start_window_ms: 60_000,
+      cache_affinity_min_tokens: 4096,
+      fallback_margin_policy: {
+        default_mode: "budgeted_subsidy",
+        currency: "USD",
+        max_loss_per_request_atoms: "50000000",
+        max_loss_per_hour_atoms: "20000000000",
+        customer_group_overrides: {
+          enterprise_vip: { mode: "availability_first" },
+          free_tier: { mode: "no_loss" },
+        },
+      },
+    });
+    expect(extended && typeof extended === "object" ? extended.operations.length : 0).toBe(4);
+    expect(
+      adaptiveRoutingSchema.safeParse({
+        operations: ["chat"],
+        mode: "active",
+        execution_policy: "route",
+        first_content_target_ms: 1500,
+        fallback_margin_policy: {
+          default_mode: "budgeted_subsidy",
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      adaptiveRoutingSchema.safeParse({
+        operations: ["chat"],
+        mode: "active",
+        execution_policy: "route",
+        first_content_target_ms: 1500,
+        fallback_margin_policy: {
+          default_mode: "no_loss",
+          customer_group_overrides: {
+            vip: { mode: "budgeted_subsidy" },
+          },
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      adaptiveRoutingSchema.safeParse({
+        operations: ["chat"],
+        mode: "active",
+        execution_policy: "route",
+        first_content_target_ms: 1500,
+        fallback_margin_policy: {
+          default_mode: "no_loss",
+          max_loss_per_hour_atoms: "1000",
+          customer_group_overrides: {
+            vip: { mode: "budgeted_subsidy" },
+          },
+        },
+      }).success,
+    ).toBe(true);
+  });
+
+  test("channelRoutingPolicySchema validates timeouts, probe, quarantine and preserves custom keys", () => {
+    const parsed = channelRoutingPolicySchema.parse({
+      zdr: true,
+      tags: ["us-east"],
+      timeouts: {
+        connect_timeout_ms: 4000,
+        first_content_timeout_ms: 60000,
+        stream_idle_timeout_ms: 45000,
+      },
+      health_probe: {
+        enabled: true,
+        interval_ms: 30000,
+        mode: "models",
+      },
+      custom_flag: "kept",
+    });
+    expect(parsed.timeouts?.first_content_timeout_ms).toBe(60000);
+    expect(parsed.custom_flag).toBe("kept");
+  });
+
+  test("routeRetryPolicySchema and runtime override validate required bounds", () => {
+    const retry = routeRetryPolicySchema.parse({
+      max_attempts: 3,
+      first_content_timeout_ms: 90000,
+      allow_final_attempt_no_abort: true,
+      retry_on_ambiguous: true,
+      ambiguous_retry_max_input_tokens: 32000,
+      ambiguous_retry_max_cost_atoms: "50000000",
+      cache_429_in_place_retry: { enabled: true, min_input_tokens: 16000, max_wait_ms: 2000 },
+    });
+    expect(retry.ambiguous_retry_max_input_tokens).toBe(32000);
+    expect(channelRuntimeOverrideInputSchema.safeParse({ mode: "DEWEIGHTED" }).success).toBe(false);
+    expect(
+      channelRuntimeOverrideInputSchema.safeParse({ mode: "DEWEIGHTED", weight_factor: 0.1 })
+        .success,
+    ).toBe(true);
+  });
+});

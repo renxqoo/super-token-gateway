@@ -1,0 +1,335 @@
+import {
+  channelHealthEventsQuerySchema,
+  channelHealthSummaryQuerySchema,
+  channelHealthTimeseriesQuerySchema,
+} from "@gateway/contracts";
+import {
+  createChannelHealthStore,
+  createChannelRuntimeOverrideRepository,
+  type ChannelRuntimeOverrideRecord,
+} from "@gateway/ledger";
+import { probeChannelConnectivity } from "./channel-probe.ts";
+import {
+  channelRuntimeOverrideInputSchema,
+  probeChannelSchema,
+  resetApiKeySpendSchema,
+} from "./internal-catalog-schemas.ts";
+import { parseBody, parseUuid } from "./internal-request.ts";
+import type { InternalApiDeps, InternalJsonRoute, InternalRoute } from "./internal-route-types.ts";
+
+function activeOverrideFor(
+  override: ChannelRuntimeOverrideRecord | undefined,
+  nowMs: number,
+): ChannelRuntimeOverrideRecord | null {
+  if (!override || override.mode === "NORMAL") return null;
+  if (!override.expires_at) return override;
+  const exp = Date.parse(override.expires_at);
+  return Number.isFinite(exp) && exp > nowMs ? override : null;
+}
+
+function defaultHealthState(channelId: string) {
+  return {
+    channel_id: channelId,
+    state: "CLOSED" as const,
+    consecutive_failures: 0,
+    ewma_latency_ms: 100,
+    ewma_tokens_per_sec: 0,
+    open_until_ms: 0,
+    cooldown_until_ms: 0,
+    open_remaining_ms: 0,
+    cooldown_remaining_ms: 0,
+    cooldown_reason: null,
+    active_tracks: [],
+    window_success_rate: null,
+    window_samples: 0,
+    slow_start_ratio: 1,
+    slow_start_remaining_ms: 0,
+    probe_in_flight: false,
+    backoff_level: 0,
+  };
+}
+
+export function registerInternalHealthRoutes({
+  deps,
+  route,
+  jsonRoute,
+  onConfigUpdated,
+}: {
+  deps: InternalApiDeps;
+  route: InternalRoute;
+  jsonRoute: InternalJsonRoute;
+  onConfigUpdated: (epoch: number) => Promise<void>;
+}) {
+  const healthStore = deps.healthStore ?? createChannelHealthStore(deps.db);
+  const runtimeOverrides = createChannelRuntimeOverrideRepository(deps.db);
+
+  route("GET", "/internal/v1/health", "ops", (c) =>
+    c.json({
+      ok: true,
+      epoch: deps.snapshot.isLoaded() ? deps.snapshot.get().epoch : 0,
+      redis_connected: deps.cluster.isRedisConnected(),
+      channels: deps.router.snapshot(),
+    }),
+  );
+
+  route("GET", "/internal/v1/health/channels", "ops", async (c) => {
+    const snap = deps.snapshot.get();
+    const nowMs = Date.now();
+    const includeAll = c.req.query("include_all") === "true";
+    const observed = deps.router.snapshot();
+    const observedById = new Map(observed.map((item) => [item.channel_id, item]));
+    const ids = new Set<string>(observedById.keys());
+    if (snap.channelRuntimeOverrides) {
+      for (const [id, ov] of snap.channelRuntimeOverrides) {
+        if (activeOverrideFor(ov, nowMs)) ids.add(id);
+      }
+    }
+    if (includeAll) {
+      for (const id of snap.channels.keys()) ids.add(id);
+    }
+    const channels = [...ids].map((id) => {
+      const base = observedById.get(id) ?? defaultHealthState(id);
+      const rate60s = deps.state?.adaptiveRouting.channelCompleteRate60s(id);
+      const override = activeOverrideFor(snap.channelRuntimeOverrides?.get(id), nowMs);
+      return {
+        ...base,
+        complete_rate_60s: rate60s ? rate60s.rate : null,
+        runtime_override: override,
+      };
+    });
+    const nodes = deps.cluster.isRedisConnected()
+      ? await deps.cluster.readClusterChannelHealth()
+      : undefined;
+    return c.json({
+      channels,
+      total_channels: snap.channels.size,
+      ...(nodes ? { nodes } : {}),
+    });
+  });
+
+  route("GET", "/internal/v1/health/channels/summary", "ops", async (c) => {
+    const query = parseBody(channelHealthSummaryQuerySchema, c.req.query());
+    const snap = deps.snapshot.get();
+    const nowMs = Date.now();
+    const [summaryRes, nodes] = await Promise.all([
+      healthStore.querySummary({
+        window: query.window,
+        channel_id: query.channel_id,
+        model: query.model,
+        node_id: query.node_id,
+      }),
+      deps.cluster.isRedisConnected()
+        ? deps.cluster.readClusterChannelHealth()
+        : Promise.resolve([]),
+    ]);
+    const rollupByChannel = new Map(summaryRes.channels.map((item) => [item.channel_id, item]));
+    const liveByChannel = new Map(deps.router.snapshot().map((item) => [item.channel_id, item]));
+
+    const summaryCounts = {
+      healthy: 0,
+      degraded: 0,
+      open: 0,
+      cooldown: 0,
+      slow_start: 0,
+      drained: 0,
+      deweighted: 0,
+      disabled: 0,
+    };
+    const channelEntries = [...snap.channels.values()].filter(
+      (ch) => !query.channel_id || ch.id === query.channel_id,
+    );
+    const channels = channelEntries.map((ch) => {
+      const live = liveByChannel.get(ch.id) ?? defaultHealthState(ch.id);
+      const override = activeOverrideFor(snap.channelRuntimeOverrides?.get(ch.id), nowMs);
+      const rate60s = deps.state?.adaptiveRouting.channelCompleteRate60s(ch.id);
+      const rollup = rollupByChannel.get(ch.id);
+      let effectiveStatus:
+        | "DISABLED"
+        | "DRAINED"
+        | "OPEN"
+        | "COOLDOWN"
+        | "SLOW_START"
+        | "DEWEIGHTED"
+        | "DEGRADED"
+        | "HEALTHY";
+      if (!ch.enabled) {
+        effectiveStatus = "DISABLED";
+        summaryCounts.disabled++;
+      } else if (override?.mode === "DRAINED") {
+        effectiveStatus = "DRAINED";
+        summaryCounts.drained++;
+      } else if (live.state === "OPEN" || live.state === "HALF_OPEN") {
+        effectiveStatus = "OPEN";
+        summaryCounts.open++;
+      } else if (live.cooldown_remaining_ms > 0) {
+        effectiveStatus = "COOLDOWN";
+        summaryCounts.cooldown++;
+      } else if (live.state === "SLOW_START") {
+        effectiveStatus = "SLOW_START";
+        summaryCounts.slow_start++;
+      } else if (override?.mode === "DEWEIGHTED") {
+        effectiveStatus = "DEWEIGHTED";
+        summaryCounts.deweighted++;
+      } else if (
+        (rollup &&
+          rollup.attempts_total >= 12 &&
+          rollup.complete_rate !== null &&
+          rollup.complete_rate < 0.9) ||
+        (rate60s && rate60s.attempts >= 12 && rate60s.rate < 0.9)
+      ) {
+        effectiveStatus = "DEGRADED";
+        summaryCounts.degraded++;
+      } else {
+        effectiveStatus = "HEALTHY";
+        summaryCounts.healthy++;
+      }
+      return {
+        ...live,
+        channel_name: ch.name,
+        account_id: ch.account_id,
+        kind: ch.kind,
+        enabled: ch.enabled,
+        effective_status: effectiveStatus,
+        complete_rate_60s: rate60s ? rate60s.rate : null,
+        runtime_override: override,
+        attempts_total: rollup?.attempts_total ?? 0,
+        success_total: rollup?.success_total ?? 0,
+        complete_deliveries: rollup?.complete_deliveries ?? 0,
+        channel_failures_total: rollup?.channel_failures_total ?? 0,
+        complete_rate: rollup?.complete_rate ?? null,
+        success_rate: rollup?.success_rate ?? null,
+        error_rate: rollup?.error_rate ?? null,
+        rate_limit_rate: rollup?.rate_limit_rate ?? null,
+        p50_ttft_ms: rollup?.p50_ttft_ms ?? null,
+        p95_ttft_ms: rollup?.p95_ttft_ms ?? null,
+        avg_ttft_ms: rollup?.avg_ttft_ms ?? null,
+        avg_tps: rollup?.avg_tps ?? null,
+        cache_hit_rate: rollup?.cache_hit_rate ?? null,
+        failover_out_total: rollup?.failover_out_total ?? 0,
+        failover_in_success_total: rollup?.failover_in_success_total ?? 0,
+        in_place_cache_retries: rollup?.in_place_cache_retries ?? 0,
+        ambiguous_retry_blocked: rollup?.ambiguous_retry_blocked ?? 0,
+        margin_guard_blocked: rollup?.margin_guard_blocked ?? 0,
+        subsidy_loss_atoms: rollup?.subsidy_loss_atoms ?? "0",
+        output_tokens_total: rollup?.output_tokens_total ?? 0,
+        input_tokens_total: rollup?.input_tokens_total ?? 0,
+        cached_input_tokens_total: rollup?.cached_input_tokens_total ?? 0,
+        cache_write_tokens_total: rollup?.cache_write_tokens_total ?? 0,
+        failures: rollup?.failures ?? {
+          connect_error: 0,
+          supplier_funding_failed: 0,
+          upstream_quota_depleted: 0,
+          auth_error: 0,
+          rate_limited_429: 0,
+          channel_saturated: 0,
+          upstream_5xx: 0,
+          logical_stream_error: 0,
+          first_content_timeout: 0,
+          stream_interrupted: 0,
+          client_error: 0,
+          client_aborted: 0,
+        },
+      };
+    });
+
+    return c.json({
+      window: query.window,
+      since: summaryRes.since,
+      total_channels: snap.channels.size,
+      overall: summaryRes.overall,
+      summary_counts: summaryCounts,
+      channels,
+      nodes,
+    });
+  });
+
+  route("GET", "/internal/v1/health/channels/timeseries", "ops", async (c) => {
+    const query = parseBody(channelHealthTimeseriesQuerySchema, c.req.query());
+    const result = await healthStore.queryTimeseries({
+      from: query.from,
+      to: query.to,
+      window: query.window,
+      granularity: query.granularity,
+      channel_id: query.channel_id,
+      model: query.model,
+      node_id: query.node_id,
+    });
+    return c.json(result);
+  });
+
+  route("GET", "/internal/v1/health/channels/events", "ops", async (c) => {
+    const query = parseBody(channelHealthEventsQuerySchema, c.req.query());
+    const result = await healthStore.listEvents({
+      channel_id: query.channel_id,
+      event_type: query.event_type,
+      severity: query.severity,
+      limit: query.limit,
+      before_occurred_at: query.before_occurred_at,
+      before_id: query.before_id,
+    });
+    return c.json(result);
+  });
+
+  jsonRoute(
+    "PUT",
+    "/internal/v1/channels/:id/runtime-override",
+    "ops",
+    channelRuntimeOverrideInputSchema,
+    async (c, body) => {
+      const channelId = parseUuid(c.req.param("id"), "id");
+      const actor = c.get("principal").id;
+      const saved = await runtimeOverrides.upsert({
+        channel_id: channelId,
+        mode: body.mode,
+        weight_factor: body.weight_factor,
+        expires_at: body.expires_at ?? null,
+        reason: body.reason ?? null,
+        updated_by: actor,
+      });
+      await onConfigUpdated(saved.config_epoch);
+      const eventInput = {
+        channel_id: channelId,
+        event_type: "MANUAL_OVERRIDE" as const,
+        severity: "info" as const,
+        reason: body.reason ?? `manual_override_${body.mode.toLowerCase()}`,
+        detail: {
+          mode: body.mode,
+          weight_factor: saved.override.weight_factor,
+          expires_at: saved.override.expires_at,
+          actor,
+        },
+      };
+      if (deps.healthCollector) {
+        deps.healthCollector.recordEvent(eventInput);
+      } else {
+        await healthStore
+          .recordEvents([{ ...eventInput, node_id: deps.cluster.nodeId }])
+          .catch(() => undefined);
+      }
+      return c.json({ ok: true, override: saved.override });
+    },
+  );
+
+  jsonRoute(
+    "POST",
+    "/internal/v1/channels/:id/circuit/reset",
+    "ops",
+    resetApiKeySpendSchema,
+    (c) => {
+      const channelId = parseUuid(c.req.param("id"), "id");
+      return c.json({ ok: true, channel: deps.router.resetChannel(channelId) });
+    },
+  );
+
+  jsonRoute(
+    "POST",
+    "/internal/v1/channels/:id/probe",
+    "ops",
+    probeChannelSchema,
+    async (c, body) => {
+      const channelId = parseUuid(c.req.param("id"), "id");
+      const result = await probeChannelConnectivity(deps, channelId, body);
+      return c.json(result.body, result.status);
+    },
+  );
+}

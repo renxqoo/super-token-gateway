@@ -2,6 +2,11 @@ import { type PlaygroundRequest } from '@gateway/ai/playground'
 import { http } from './client'
 import { type OffsetPage, type PageQuery } from './pagination'
 import { segment, type JsonObject } from './shared'
+import {
+  type ChannelHealth,
+  type ChannelRuntimeOverride,
+  type ChannelRuntimeOverrideMode,
+} from './upstream'
 
 export type AdminOrgSummary = {
   id: string
@@ -95,7 +100,127 @@ export type AdminChannelProbeResult = {
   probe_method?: string
   probe_path?: string
   response_excerpt?: string
+  recovered?: boolean
   error?: string
+}
+
+export type ChannelHealthWindow = '15m' | '1h' | '6h' | '24h' | '7d'
+
+type ChannelEffectiveStatus =
+  | 'DISABLED'
+  | 'DRAINED'
+  | 'OPEN'
+  | 'COOLDOWN'
+  | 'SLOW_START'
+  | 'DEWEIGHTED'
+  | 'DEGRADED'
+  | 'HEALTHY'
+
+export type ChannelFailureBreakdown = {
+  connect_error: number
+  supplier_funding_failed: number
+  upstream_quota_depleted: number
+  auth_error: number
+  rate_limited_429: number
+  channel_saturated: number
+  upstream_5xx: number
+  logical_stream_error: number
+  first_content_timeout: number
+  stream_interrupted: number
+  client_error: number
+  client_aborted: number
+}
+
+type ChannelHealthMetrics = {
+  attempts_total: number
+  success_total: number
+  complete_deliveries: number
+  channel_failures_total: number
+  complete_rate: number | null
+  success_rate: number | null
+  error_rate: number | null
+  rate_limit_rate: number | null
+  p50_ttft_ms: number | null
+  p95_ttft_ms: number | null
+  avg_ttft_ms: number | null
+  avg_tps: number | null
+  cache_hit_rate: number | null
+  failures: ChannelFailureBreakdown
+  failover_out_total: number
+  failover_in_success_total: number
+  in_place_cache_retries: number
+  ambiguous_retry_blocked: number
+  margin_guard_blocked: number
+  subsidy_loss_atoms: string
+  input_tokens_total: number
+  cached_input_tokens_total: number
+  cache_write_tokens_total: number
+  output_tokens_total: number
+}
+
+export type ChannelHealthSummaryItem = ChannelHealth &
+  ChannelHealthMetrics & {
+    channel_name: string
+    account_id: string
+    kind: string
+    enabled: boolean
+    effective_status: ChannelEffectiveStatus
+  }
+
+export type NodeChannelHealthReport = {
+  node_id: string
+  updated_at_ms: number
+  channels: ChannelHealth[]
+}
+
+export type ChannelHealthSummaryResponse = {
+  window: ChannelHealthWindow
+  since: string
+  total_channels: number
+  overall: ChannelHealthMetrics
+  summary_counts: {
+    healthy: number
+    degraded: number
+    open: number
+    cooldown: number
+    slow_start: number
+    drained: number
+    deweighted: number
+    disabled: number
+  }
+  channels: ChannelHealthSummaryItem[]
+  nodes: NodeChannelHealthReport[]
+}
+
+export type ChannelHealthTimeseriesPoint = ChannelHealthMetrics & {
+  bucket: string
+}
+
+export type ChannelHealthTimeseriesResponse = {
+  from: string
+  to: string
+  granularity: 'minute' | 'hour'
+  items: ChannelHealthTimeseriesPoint[]
+}
+
+export type ChannelHealthEvent = {
+  id: string
+  occurred_at: string
+  node_id: string
+  channel_id: string | null
+  account_id: string | null
+  model: string | null
+  event_type: string
+  severity: 'info' | 'warn' | 'critical'
+  reason: string | null
+  detail: JsonObject
+}
+
+export type ChannelRuntimeOverrideInput = {
+  mode: ChannelRuntimeOverrideMode
+  weight_factor?: number
+  expires_at?: string | null
+  reason?: string | null
 }
 
 export type AdminChannelTestResult = {
@@ -181,14 +306,56 @@ export const parityApi = {
     channelId: string,
     body?: {
       mode?: 'live' | 'dry_run'
+      probe_mode?: 'models' | 'chat_minimal'
       upstream_model?: string
       operation?: string
       timeout_ms?: number
+      recover_on_success?: boolean
     }
   ) =>
     http.post<AdminChannelTestResult>(
       `/channels/${segment(channelId)}/test`,
       body ?? {}
+    ),
+  getChannelHealthSummary: (query?: {
+    window?: ChannelHealthWindow
+    channel_id?: string
+    model?: string
+    node_id?: string
+  }) =>
+    http.get<ChannelHealthSummaryResponse>('/channels/health/summary', query),
+  getChannelHealthTimeseries: (query?: {
+    from?: string
+    to?: string
+    window?: ChannelHealthWindow
+    granularity?: 'minute' | 'hour'
+    channel_id?: string
+    model?: string
+    node_id?: string
+  }) =>
+    http.get<ChannelHealthTimeseriesResponse>(
+      '/channels/health/timeseries',
+      query
+    ),
+  getChannelHealthEvents: (query?: {
+    channel_id?: string
+    event_type?: string
+    severity?: string
+    limit?: number
+    before_occurred_at?: string
+    before_id?: string
+  }) =>
+    http.get<{
+      items: ChannelHealthEvent[]
+      next_cursor: { before_occurred_at: string; before_id: string } | null
+    }>('/channels/health/events', query),
+  setChannelRuntimeOverride: (
+    channelId: string,
+    body: ChannelRuntimeOverrideInput
+  ) =>
+    http.put<{ override: ChannelRuntimeOverride; config_epoch: number }>(
+      `/channels/${segment(channelId)}/runtime-override`,
+      body
     ),
   resetChannelCircuit: (channelId: string, body?: { reason?: string }) =>
     http.post<{ ok: boolean; channel: JsonObject }>(

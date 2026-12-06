@@ -1,4 +1,6 @@
 import { GatewayError } from "@gateway/contracts";
+import { weightedHrwRank } from "@gateway/kernel";
+import type { ChannelRuntimeOverride } from "@gateway/runtime";
 import { canRouteMatchCurrency } from "../pricing.ts";
 import type { HydratedCandidate } from "../proxy-state.ts";
 import { resolveRouteUpstreamProtocol } from "./provider-binding.ts";
@@ -6,6 +8,102 @@ import type { InferenceRequest } from "./types.ts";
 import { adaptiveOrdering } from "./adaptive-routing.ts";
 import { applyRoutingExtensions } from "./routing-extensions.ts";
 import type { InferenceAccounting } from "./accounting.ts";
+
+function buildRuntimeOverridesMap(
+  snap: InferenceRequest["snap"],
+): ReadonlyMap<string, ChannelRuntimeOverride> | undefined {
+  const raw = snap.channelRuntimeOverrides;
+  if (!raw || raw.size === 0) return undefined;
+  const map = new Map<string, ChannelRuntimeOverride>();
+  for (const [channelId, rec] of raw) {
+    map.set(channelId, {
+      mode: rec.mode,
+      weight_factor: rec.weight_factor,
+      expires_at: rec.expires_at,
+      reason: rec.reason,
+    });
+  }
+  return map;
+}
+
+function isChannelDrained(
+  overrides: ReadonlyMap<string, ChannelRuntimeOverride> | undefined,
+  channelId: string,
+  nowEpochMs: number,
+): boolean {
+  const ov = overrides?.get(channelId);
+  if (!ov || ov.mode !== "DRAINED") return false;
+  if (!ov.expires_at) return true;
+  const exp = Date.parse(ov.expires_at);
+  return Number.isFinite(exp) && exp > nowEpochMs;
+}
+
+function shouldBreakStickyPin(
+  request: InferenceRequest,
+  stickyChannelId: string,
+  hydrated: readonly HydratedCandidate[],
+  overrides: ReadonlyMap<string, ChannelRuntimeOverride> | undefined,
+  nowEpochMs: number,
+): boolean {
+  const { deps, state, stickyAffinity } = request;
+  const stickyCand = hydrated.find((c) => c.channel_id === stickyChannelId);
+  if (
+    !stickyCand ||
+    !stickyCand.enabled ||
+    !stickyCand.channel_enabled ||
+    !stickyCand.account_active
+  )
+    return true;
+  if (isChannelDrained(overrides, stickyChannelId, nowEpochMs)) return true;
+  if (!deps.router.peekAvailable(stickyChannelId)) return true;
+
+  const peers = hydrated.filter(
+    (c) =>
+      c.channel_id !== stickyChannelId &&
+      c.priority >= stickyCand.priority &&
+      c.enabled &&
+      c.channel_enabled &&
+      c.account_active &&
+      !isChannelDrained(overrides, c.channel_id, nowEpochMs) &&
+      deps.router.peekAvailable(c.channel_id),
+  );
+  if (peers.length === 0) return false;
+
+  if (stickyAffinity && !stickyAffinity.explicit && !stickyAffinity.hasExplicitCacheControl) {
+    const util = deps.cluster.getLocalConcurrencyUtilization(
+      `channel:${stickyChannelId}`,
+      stickyCand.channel.concurrency,
+    );
+    if (util > 0.8) return true;
+  }
+
+  const stickyRate = state.adaptiveRouting.channelCompleteRate60s(stickyChannelId);
+  if (stickyRate && stickyRate.attempts >= 12 && stickyRate.rate < 0.85) {
+    for (const peer of peers) {
+      const peerRate = state.adaptiveRouting.channelCompleteRate60s(peer.channel_id);
+      if (peerRate && peerRate.attempts >= 12 && peerRate.rate - stickyRate.rate >= 0.1) {
+        return true;
+      }
+    }
+  }
+
+  const stickyP90 = deps.healthCollector?.getP90TtftMs(stickyChannelId, nowEpochMs);
+  if (stickyP90 !== undefined && stickyP90 > 3_000) {
+    for (const peer of peers) {
+      const peerP90 = deps.healthCollector?.getP90TtftMs(peer.channel_id, nowEpochMs);
+      if (
+        peerP90 !== undefined &&
+        peerP90 > 0 &&
+        stickyP90 - peerP90 > 3_000 &&
+        stickyP90 / peerP90 > 2.5
+      ) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
 
 export function selectInferenceRoutes(
   request: InferenceRequest,
@@ -87,7 +185,69 @@ export function selectInferenceRoutes(
     hydrated.push(item);
   }
 
-  const stickyChannelId = request.stickyKey ? state.getStickyChannel(request.stickyKey) : undefined;
+  const nowEpochMs = Date.now();
+  const runtimeOverrides = buildRuntimeOverridesMap(snap);
+
+  let stickyChannelId: string | undefined;
+  const stickyKey = request.stickyAffinity?.key ?? request.stickyKey;
+  const stickyQualifies =
+    stickyKey !== undefined &&
+    !request.providerPrefs?.order?.length &&
+    !request.providerPrefs?.sort &&
+    (request.stickyAffinity === undefined ||
+      request.stickyAffinity.explicit ||
+      request.stickyAffinity.hasExplicitCacheControl ||
+      request.stickyAffinity.estimatedInputTokens >=
+        (request.routing.ordering?.cacheAffinityMinTokens ?? 1024));
+
+  if (stickyQualifies && stickyKey) {
+    const pinned = state.getStickyChannel(stickyKey, nowEpochMs);
+    if (pinned) {
+      stickyChannelId = pinned;
+    } else if (request.stickyAffinity && model.routing_strategy === "WEIGHTED") {
+      const healthy = hydrated.filter(
+        (c) =>
+          c.enabled &&
+          c.channel_enabled &&
+          c.account_active &&
+          c.operations.includes(operation) &&
+          !isChannelDrained(runtimeOverrides, c.channel_id, nowEpochMs) &&
+          deps.router.peekAvailable(c.channel_id),
+      );
+      if (healthy.length > 1) {
+        const topPriority = Math.max(...healthy.map((c) => c.priority));
+        const topTier = healthy.filter((c) => c.priority === topPriority);
+        const sameProto = topTier.filter((c) => c.same_protocol);
+        const pool = sameProto.length > 0 ? sameProto : topTier;
+        if (pool.length > 1) {
+          const ranked = weightedHrwRank(
+            stickyKey,
+            pool.map((cand) => {
+              const ov = runtimeOverrides?.get(cand.channel_id);
+              const overrideActive =
+                ov !== undefined &&
+                (!ov.expires_at ||
+                  (Number.isFinite(Date.parse(ov.expires_at)) &&
+                    Date.parse(ov.expires_at) > nowEpochMs));
+              const effWeight =
+                overrideActive && ov.mode === "DEWEIGHTED" && ov.weight_factor > 0
+                  ? cand.weight * ov.weight_factor
+                  : cand.weight;
+              return { id: cand.channel_id, weight: effWeight };
+            }),
+          );
+          stickyChannelId = ranked[0]?.id;
+        }
+      }
+    }
+    if (
+      stickyChannelId &&
+      shouldBreakStickyPin(request, stickyChannelId, hydrated, runtimeOverrides, nowEpochMs)
+    ) {
+      stickyChannelId = undefined;
+    }
+  }
+
   const extendedHydrated =
     request.providerPrefs || stickyChannelId
       ? applyRoutingExtensions(hydrated, request.providerPrefs, stickyChannelId, deps.router, {
@@ -120,8 +280,10 @@ export function selectInferenceRoutes(
           isStream: request.isStream,
           outputBound: request.outputBound,
           clientBody: request.clientBody,
+          initialChars: request.initialChars,
           defaultAttemptTimeoutMs: deps.config.attemptTimeoutMs,
           stats: state.adaptiveRouting,
+          healthCollector: deps.healthCollector,
           observe: (decision) =>
             deps.metrics.routing.observeDecision(model.name, ordering.mode, decision),
         },
@@ -134,6 +296,12 @@ export function selectInferenceRoutes(
     model.routing_strategy,
     operation,
     adaptive?.ordering,
+    {
+      runtimeOverrides,
+      explorationRate: ordering?.mode === "active" ? ordering.explorationRate : undefined,
+      allowAllOpenFailOpen: !request.fallbackModels?.length,
+      nowEpochMs,
+    },
   );
   const singleProviderAttempt = request.providerPrefs?.allowFallbacks === false;
   if (singleProviderAttempt && !request.providerPrefs?.maxPrice && selected.length > 1) {
@@ -189,6 +357,7 @@ export function selectInferenceRoutes(
     selected,
     singleProviderAttempt,
     adaptive,
+    stickyPrimaryChannelId: stickyChannelId,
     releaseAllPendingProbes,
     releaseProbeFor,
     markProbeCompleted,

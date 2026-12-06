@@ -6,7 +6,7 @@ import { canEstimateStreamSettlementError } from "../usage.ts";
 import type { createStreamChunkReader, StreamWriter } from "../stream-relay.ts";
 import type { AttemptContext, AttemptSettle, ChannelVerdictKind } from "../host.ts";
 import { localFaultError } from "../outcome.ts";
-import { streamFailureMessage } from "./http.ts";
+import { classifyRequestFailureKind, streamFailureMessage } from "./http.ts";
 
 type ChunkReader = ReturnType<typeof createStreamChunkReader>;
 
@@ -114,11 +114,40 @@ function streamLifecycle(context: AttemptContext, control: StreamControl): Strea
           : {}),
       });
       if (estimated) telemetry.noteEstimatedUsage();
+      const outTokens = Number(usage.output_tokens ?? 0);
+      const totalDurationMs = Math.max(1, performance.now() - context.startedAt);
+      if (outTokens > 0) {
+        deps.router.recordThroughput(candidate.channel.id, outTokens, totalDurationMs);
+      }
+      const cacheWriteTokens =
+        Number(usage.cache_write_tokens ?? 0) +
+        Number(usage.cache_write_5m_tokens ?? 0) +
+        Number(usage.cache_write_1h_tokens ?? 0);
+      deps.healthCollector?.recordAttemptOutcome({
+        channelId: candidate.channel.id,
+        model: context.request.model.name,
+        success: true,
+        ttftMs: context.latencyMs,
+        generationMs: totalDurationMs,
+        outputTokens: outTokens,
+        inputTokens: Number(usage.input_tokens ?? 0),
+        cachedInputTokens: Number(usage.cached_input_tokens ?? 0),
+        cacheWriteTokens,
+      });
+      context.request.state?.adaptiveRouting?.observeChannel(candidate.channel.id, true);
       succeed();
     },
     async failMissingUsage(writer) {
       usageMissing = true;
+      telemetry.setFailureKind?.("logical_stream_error");
       deps.metrics.recordUpstreamError(candidate.channel.name, "missing_usage");
+      deps.healthCollector?.recordAttemptOutcome({
+        channelId: candidate.channel.id,
+        model: context.request.model.name,
+        success: false,
+        failureKind: "logical_stream_error",
+      });
+      context.request.state?.adaptiveRouting?.observeChannel(candidate.channel.id, false);
       failChannel("retryable", undefined);
       await accounting.finalizeHold("unknown");
       telemetry.emitAccessLog(502, "invalid_upstream_usage");
@@ -182,8 +211,22 @@ function streamLifecycle(context: AttemptContext, control: StreamControl): Strea
           channelFailureKind(code),
           code === "provider_stream_error" ? evidence.describe?.() : undefined,
         );
+        const healthFailureKind = classifyRequestFailureKind(code, status) ?? "stream_interrupted";
+        telemetry.setFailureKind?.(healthFailureKind);
         deps.metrics.recordUpstreamError(candidate.channel.name, "stream_interrupted");
-        failChannel(kind, provider?.retry_after_ms);
+        deps.healthCollector?.recordAttemptOutcome({
+          channelId: candidate.channel.id,
+          model: context.request.model.name,
+          success: false,
+          failureKind: healthFailureKind,
+        });
+        context.request.state?.adaptiveRouting?.observeChannel(candidate.channel.id, false);
+        failChannel(
+          kind === "retryable" && healthFailureKind === "stream_interrupted"
+            ? "stream_interrupted"
+            : kind,
+          provider?.retry_after_ms,
+        );
       }
       if (clientAborted) {
         telemetry.emitAccessLog(499, "client_aborted");

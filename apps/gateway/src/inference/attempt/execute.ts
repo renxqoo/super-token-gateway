@@ -1,4 +1,5 @@
 import { ModelError, sanitizeHttpErrorStatus, isConversationalOperation } from "@gateway/ai/values";
+import type { RequestFailureKind } from "@gateway/kernel";
 import {
   GatewayError,
   readBounded,
@@ -7,6 +8,7 @@ import {
   type UpstreamTimingObserver,
 } from "@gateway/contracts";
 import {
+  classifyUpstreamErrorSubcode,
   evaluateErrorRules,
   formatProtocolError,
   isReviewedOperation,
@@ -30,6 +32,7 @@ import type {
 import { channelFailureKind } from "./observation.ts";
 import { utf8FatalDecoder } from "../body.ts";
 import {
+  classifyRequestFailureKind,
   getHeaderValue,
   isRetryableStatus,
   parseRetryAfterMs,
@@ -73,8 +76,11 @@ export type AttemptExecution = {
   authorizedImages: number | undefined;
   settle: AttemptSettle;
   startedAt: number;
+  connectTimeoutMs?: number | undefined;
   attemptTimeoutMs: number;
   baseAttemptTimeoutMs: number;
+  streamIdleTimeoutMs?: number | undefined;
+  deferRateLimitCooldown?: boolean | undefined;
   unaryClientAbortGraceMs: number;
   requireExecutionEvidence: boolean;
   supplierRequiresEvidence: boolean;
@@ -109,6 +115,9 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
   let fastResult: FastUpstreamResult;
   let transportStarted = false;
   let receivedResponseHeaders = false;
+  let connected = false;
+  let connectTimedOut = false;
+  let cancelConnectTimer: (() => void) | undefined;
   try {
     telemetry.setStage("transport");
     pluginSignal.throwIfAborted();
@@ -127,15 +136,45 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
     };
     if (prepared.headersValidated) upstreamRequest.headersValidated = true;
     const timingObserver = telemetry.transportObserver;
-    if (unaryGraceMs > 0 && !input.dispatch) {
-      upstreamRequest.onTiming = graceTimingObserver(attempt, unaryGraceMs, timingObserver);
-    } else if (releaseCustomerBeforeHeaders) {
+    const hasConnectTimer =
+      request.state?.deadlines !== undefined &&
+      input.connectTimeoutMs !== undefined &&
+      input.connectTimeoutMs > 0 &&
+      input.connectTimeoutMs < input.attemptTimeoutMs;
+    const clearConnectTimer = () => {
+      connected = true;
+      cancelConnectTimer?.();
+      cancelConnectTimer = undefined;
+    };
+    if (hasConnectTimer) {
+      cancelConnectTimer = request.state.deadlines.schedule(input.connectTimeoutMs!, () => {
+        if (connected || attempt.aborted) return;
+        connectTimedOut = true;
+        attempt.abort(
+          new UpstreamPreDispatchError("upstream_connect", "Upstream connect timed out"),
+        );
+      });
+    }
+    const baseObserver =
+      unaryGraceMs > 0 && !input.dispatch
+        ? graceTimingObserver(attempt, unaryGraceMs, timingObserver)
+        : releaseCustomerBeforeHeaders
+          ? (phase: Parameters<UpstreamTimingObserver>[0], at: number) => {
+              if (phase === "response_headers") receivedResponseHeaders = true;
+              timingObserver?.(phase, at);
+            }
+          : timingObserver;
+    if (hasConnectTimer || baseObserver) {
       upstreamRequest.onTiming = (phase, at) => {
-        if (phase === "response_headers") receivedResponseHeaders = true;
-        timingObserver?.(phase, at);
+        if (
+          phase === "connection_ready" ||
+          phase === "request_written" ||
+          phase === "response_headers"
+        ) {
+          clearConnectTimer();
+        }
+        baseObserver?.(phase, at);
       };
-    } else if (timingObserver) {
-      upstreamRequest.onTiming = timingObserver;
     }
     transportStarted = true;
     accounting.setDispatched(true);
@@ -143,11 +182,15 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
     fastResult = input.dispatch
       ? await input.dispatch.fetchFast(upstreamRequest)
       : await input.transport.send(prepared.url, upstreamRequest);
+    clearConnectTimer();
     if (unaryGraceMs > 0 && !attempt.hasPostDispatchGrace) {
       attempt.enablePostDispatchClientAbortGrace(unaryGraceMs);
     }
   } catch (err) {
-    const isPreDispatch = err instanceof UpstreamPreDispatchError;
+    cancelConnectTimer?.();
+    cancelConnectTimer = undefined;
+    const isPreDispatch =
+      err instanceof UpstreamPreDispatchError || (connectTimedOut && !connected);
     if (operation === "videos" && transportStarted && !isPreDispatch) {
       resources.setVideoAdmissionRetained(true);
     }
@@ -181,16 +224,34 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
       );
       throw resources.admissionError(quotaLost);
     }
-    const classified = isPreDispatch ? routing.preDispatchError(err) : null;
-    const failure = upstreamFailure(err, attempt.aborted);
+    const preDispatchErr =
+      err instanceof UpstreamPreDispatchError
+        ? err
+        : connectTimedOut
+          ? new UpstreamPreDispatchError("upstream_connect", "Upstream connect timed out")
+          : null;
+    const classified = preDispatchErr ? routing.preDispatchError(preDispatchErr) : null;
+    const failure = upstreamFailure(preDispatchErr ?? err, attempt.aborted);
+    const healthFailureKind: RequestFailureKind = connectTimedOut
+      ? "connect_error"
+      : (classifyRequestFailureKind(failure.diagnosticCode) ??
+        (attempt.aborted ? "first_content_timeout" : "stream_interrupted"));
+    telemetry.setFailureKind?.(healthFailureKind);
     telemetry.recordAttemptFailure(
       failure.diagnosticCode,
       channelFailureKind(failure.diagnosticCode),
       undefined,
       isPreDispatch ? "pre_dispatch" : "transport",
     );
-    if (isPreDispatch) {
-      const kind = err.code;
+    deps.healthCollector?.recordAttemptOutcome({
+      channelId: candidate.channel.id,
+      model: request.model.name,
+      success: false,
+      failureKind: healthFailureKind,
+    });
+    request.state?.adaptiveRouting?.observeChannel(candidate.channel.id, false);
+    if (isPreDispatch && preDispatchErr) {
+      const kind = preDispatchErr.code;
       deps.metrics.recordUpstreamError(candidate.channel.name, kind);
       if (kind === "upstream_connect" || kind === "upstream_tls" || kind === "upstream_dns") {
         routing.recordDialFailure();
@@ -202,7 +263,7 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
     }
     const outcome = isPreDispatch ? "FAILED" : "UNKNOWN";
     if (outcome === "UNKNOWN") accounting.noteUnknownAttempt();
-    return { outcome, error: classified ?? failure.error };
+    return { outcome, error: classified ?? failure.error, failureKind: healthFailureKind };
   }
 
   const upstreamResp = fastResult.fast ? null : fastResult.response;
@@ -312,7 +373,7 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
     tracedUpstreamProtocol,
     prelude.wasmPrelude,
     isWasmStreamProvider,
-    input.baseAttemptTimeoutMs,
+    input.streamIdleTimeoutMs ?? input.baseAttemptTimeoutMs,
     prelude.fastSseBody,
   );
 }
@@ -371,15 +432,24 @@ async function rejectUpstreamStatus(
     describeFailure &&
     diagnosticBodyLimit > 0 &&
     (diagnostics.codePathDiagnostics || (logDiagnostics && upstreamStatus >= 400));
-  if (jsonError && (needsEvidence || needsDiagnostic)) {
+  const needsSubcodeInspection =
+    upstreamStatus === 400 ||
+    upstreamStatus === 401 ||
+    upstreamStatus === 402 ||
+    upstreamStatus === 403 ||
+    upstreamStatus === 429;
+  let parsedErrorBody: unknown;
+  if (jsonError && (needsEvidence || needsDiagnostic || needsSubcodeInspection)) {
     const evidenceLimit = Math.min(deps.config.maxBodyBytes, 8192);
-    const bodyLimit = needsEvidence ? evidenceLimit : diagnosticBodyLimit;
+    const bodyLimit = needsEvidence
+      ? evidenceLimit
+      : Math.max(diagnosticBodyLimit, needsSubcodeInspection ? 4096 : 0);
     try {
       const signal = attempt.signal();
       const bytes = fastResult.fast
         ? fastResult.body
         : (deps.transport.bufferedBody(fastResult.response) ??
-          (needsEvidence || logDiagnostics
+          (needsEvidence || logDiagnostics || needsSubcodeInspection
             ? await readBounded(
                 fastResult.response.body,
                 bodyLimit,
@@ -389,6 +459,7 @@ async function rejectUpstreamStatus(
       signal.throwIfAborted();
       if (bytes?.byteLength && bytes.byteLength <= bodyLimit) {
         const body = parseProviderJson(utf8FatalDecoder.decode(bytes));
+        parsedErrorBody = body;
         if (needsEvidence)
           confirmedNotExecuted =
             evaluateErrorRules(upstreamStatus, body, rules)?.execution === "NOT_EXECUTED";
@@ -414,25 +485,77 @@ async function rejectUpstreamStatus(
     await accounting.finalizeHold("unknown");
     throw resources.admissionError(resources.quotaLost(true));
   }
-  const retryKind = isRetryableStatus(upstreamStatus);
+  const subcode = needsSubcodeInspection
+    ? classifyUpstreamErrorSubcode(upstreamStatus, parsedErrorBody)
+    : null;
+  const baseRetryKind = isRetryableStatus(upstreamStatus);
+  const effectiveRetryKind: "rate_limit" | "auth_error" | "quota_depleted" | "retryable" | null =
+    subcode === "upstream_quota_depleted"
+      ? "quota_depleted"
+      : subcode === "auth_error"
+        ? "auth_error"
+        : baseRetryKind;
+  const healthFailureKind: RequestFailureKind =
+    effectiveRetryKind === "quota_depleted"
+      ? "upstream_quota_depleted"
+      : effectiveRetryKind === "auth_error"
+        ? "auth_error"
+        : effectiveRetryKind === "rate_limit"
+          ? "rate_limited_429"
+          : effectiveRetryKind === "retryable"
+            ? "upstream_5xx"
+            : "client_error";
+  telemetry.setFailureKind?.(healthFailureKind);
   telemetry.recordAttemptFailure(
     "upstream_http_error",
-    retryKind ?? (upstreamStatus >= 400 && upstreamStatus < 500 ? "client_error" : "other"),
+    effectiveRetryKind === "quota_depleted"
+      ? "auth_error"
+      : (effectiveRetryKind ??
+          (upstreamStatus >= 400 && upstreamStatus < 500 ? "client_error" : "other")),
     detail,
   );
   attempt.dispose();
   void upstreamResp?.body?.cancel().catch(() => undefined);
   resources.clearChannelLimit();
   const outcome = routing.rejectedOutcome(confirmedNotExecuted);
-  if (retryKind) {
+  if (effectiveRetryKind) {
+    const quarantine =
+      candidate.channel.routing_policy?.quarantine &&
+      typeof candidate.channel.routing_policy.quarantine === "object"
+        ? (candidate.channel.routing_policy.quarantine as Record<string, unknown>)
+        : undefined;
     const retryAfterMs = parseRetryAfterMs(getHeaderValue(upstreamHeaders, "retry-after"));
     deps.metrics.recordUpstreamError(candidate.channel.name, `http_${upstreamStatus}`);
-    routing.channel.fail(retryKind, retryAfterMs, latencyMs);
+    deps.healthCollector?.recordAttemptOutcome({
+      channelId: candidate.channel.id,
+      model: request.model.name,
+      success: false,
+      failureKind: healthFailureKind,
+    });
+    request.state?.adaptiveRouting?.observeChannel(candidate.channel.id, false);
+    if (effectiveRetryKind === "quota_depleted") {
+      const quotaMs =
+        typeof quarantine?.quota_depleted_ms === "number" ? quarantine.quota_depleted_ms : 300_000;
+      routing.channel.fail("quota_depleted", quotaMs, latencyMs);
+    } else if (effectiveRetryKind === "auth_error") {
+      const authMs =
+        typeof quarantine?.auth_error_ms === "number" ? quarantine.auth_error_ms : undefined;
+      routing.channel.fail("auth_error", authMs, latencyMs);
+    } else if (effectiveRetryKind === "rate_limit") {
+      if (!input.deferRateLimitCooldown) {
+        routing.channel.fail("rate_limit", retryAfterMs, latencyMs);
+      }
+    } else {
+      routing.channel.fail("retryable", retryAfterMs, latencyMs);
+    }
     return {
       outcome,
+      statusCode: upstreamStatus,
+      retryAfterMs,
+      failureKind: healthFailureKind,
       error: new GatewayError(
-        upstreamStatus === 429 ? 429 : 502,
-        upstreamRejectionCode(retryKind),
+        effectiveRetryKind === "rate_limit" ? 429 : 502,
+        upstreamRejectionCode(effectiveRetryKind),
         `Upstream returned HTTP ${upstreamStatus}`,
       ),
     };

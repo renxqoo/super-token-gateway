@@ -19,6 +19,8 @@ import type {
 } from "./provider-types.ts";
 import type { ProviderPluginConfig } from "@gateway/ai";
 export type * from "./provider-types.ts";
+export type * from "./types-health.ts";
+import type { ChannelRuntimeOverrideRecord, RouteRetryPolicy } from "./types-health.ts";
 
 export type RoutingStrategy = "WEIGHTED" | "ROUND_ROBIN" | "LEAST_LATENCY";
 
@@ -223,12 +225,6 @@ export type PluginPipelineStep = {
   charge_policy?: ChargePolicy;
 };
 
-export type RouteRetryPolicy = {
-  max_attempts?: number;
-  retry_on_ambiguous?: boolean;
-  attempt_timeout_ms?: number;
-};
-
 export type RouteRecord = {
   id: string;
   model_name: string;
@@ -315,6 +311,7 @@ export type ConfigSnapshot = {
   keysByVerifier: Map<string, ApiKeyRecord>;
   accounts: Map<string, UpstreamAccountRecord>;
   channels: Map<string, ChannelRecord>;
+  channelRuntimeOverrides?: Map<string, ChannelRuntimeOverrideRecord>;
   models: Map<string, ModelRecord>;
   prices: Map<string, PriceVersionRecord>;
   pricingOverridesByBillingAccount: Map<string, BillingAccountPricingOverrideRecord[]>;

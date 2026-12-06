@@ -9,12 +9,14 @@ import {
   type RequestLogCursor,
 } from '@/api/monitoring'
 import { formatDateTime } from '@/lib/datetime'
+import { statusOptions } from '@/lib/status'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
 import { DetailSheet } from '@/components/display/detail-sheet'
 import { ErrorAlert } from '@/components/display/error-alert'
+import { StatusBadge } from '@/components/display/status-badge'
 import { PageLayout } from '@/components/page/page-layout'
 import {
   DataGrid,
@@ -28,6 +30,12 @@ const filters: FilterField[] = [
   { key: 'request_id', label: '请求 ID' },
   { key: 'model', label: '模型' },
   { key: 'channel', label: '渠道' },
+  { key: 'channel_id', label: '渠道 ID' },
+  {
+    key: 'failure_kind',
+    label: '异常分类',
+    options: statusOptions('failureKind'),
+  },
   {
     key: 'outcome',
     label: '结果',
@@ -133,6 +141,19 @@ function RequestLogDetails({ record }: { record: RequestLog }) {
           { label: '网关状态', value: record.status },
           { label: '耗时', value: `${record.duration_ms} ms` },
           { label: '错误码', value: record.error_code ?? '—' },
+          ...(record.failure_kind
+            ? [
+                {
+                  label: '异常分类',
+                  value: (
+                    <StatusBadge
+                      domain='failureKind'
+                      value={record.failure_kind}
+                    />
+                  ),
+                },
+              ]
+            : []),
           { label: '错误详情', value: record.error_message ?? '—' },
         ]}
       />
@@ -165,9 +186,18 @@ export function RequestLogsPage() {
   const search = route.useSearch()
   const navigate = route.useNavigate()
   const [detail, setDetail] = useState<RequestLog | null>(null)
-  const { request_id, model, channel, outcome } = search
+  const { request_id, model, channel, channel_id, failure_kind, outcome } =
+    search
   const query = useInfiniteQuery({
-    queryKey: ['request-logs', request_id, model, channel, outcome],
+    queryKey: [
+      'request-logs',
+      request_id,
+      model,
+      channel,
+      channel_id,
+      failure_kind,
+      outcome,
+    ],
     queryFn: ({ pageParam }) =>
       monitoringApi.listRequestLogs({
         ...pageParam,
@@ -175,6 +205,8 @@ export function RequestLogsPage() {
         request_id,
         model,
         channel,
+        channel_id,
+        failure_kind,
         outcome,
       }),
     initialPageParam: null as RequestLogCursor | null,

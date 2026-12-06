@@ -38,6 +38,7 @@ import {
   pricingModifiers,
   fxRateVersions,
   channels,
+  channelRuntimeOverrides,
   schemaMigrations,
   configEpoch,
   consoleOrganizationAdmission,
@@ -59,7 +60,9 @@ import {
   walletLots,
   wallets,
 } from "./schema-wallets.ts";
+import { channelHealthEvents, channelHealthMinuteRollups } from "./schema-health.ts";
 export { wallets, walletLots } from "./schema-wallets.ts";
+export { channelHealthEvents, channelHealthMinuteRollups } from "./schema-health.ts";
 export {
   schemaMigrations,
   configEpoch,
@@ -74,6 +77,7 @@ export {
   gatewayConfigNodes,
   configReleaseAcks,
   channels,
+  channelRuntimeOverrides,
   models,
   priceVersions,
   pricingModifiers,
@@ -304,6 +308,8 @@ export const inferenceRequestLogs = pgTable(
     operation: text("operation").notNull(),
     model: text("model"),
     channel: text("channel"),
+    channelId: uuid("channel_id"),
+    failureKind: text("failure_kind"),
     status: smallint("status").notNull(),
     errorCode: text("error_code"),
     errorMessage: text("error_message"),
@@ -715,6 +721,9 @@ export const ledgerSchema = {
   apiKeys,
   upstreamAccounts,
   channels,
+  channelRuntimeOverrides,
+  channelHealthMinuteRollups,
+  channelHealthEvents,
   models,
   priceVersions,
   pricingModifiers,

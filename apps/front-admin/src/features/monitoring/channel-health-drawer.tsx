@@ -1,0 +1,307 @@
+import { useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
+import { parityApi } from '@/api'
+import {
+  type ChannelHealthSummaryItem,
+  type ChannelHealthWindow,
+  type NodeChannelHealthReport,
+} from '@/api/parity'
+import { formatDateTime } from '@/lib/datetime'
+import { Button } from '@/components/ui/button'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { CopyableText } from '@/components/display/copyable-text'
+import { DetailList } from '@/components/display/detail-list'
+import { DetailSheet } from '@/components/display/detail-sheet'
+import { JsonView } from '@/components/display/json-view'
+import { StatusBadge } from '@/components/display/status-badge'
+import { QueryContent } from '@/components/page/query-content'
+import { ChannelHealthTimeseriesCharts } from './channel-health-charts'
+import {
+  cooldownTrackLabel,
+  describeChannelRuntimeState,
+  formatDurationMs,
+  formatLatencyMs,
+  formatPercent,
+  formatTps,
+  healthEventTypeLabel,
+} from './channel-health-format'
+
+type ChannelHealthDrawerProps = {
+  channel: ChannelHealthSummaryItem | null
+  window: ChannelHealthWindow
+  nodes: NodeChannelHealthReport[]
+  probePending: boolean
+  resetPending: boolean
+  onProbe: (channel: ChannelHealthSummaryItem) => void
+  onReset: (channel: ChannelHealthSummaryItem) => void
+  onOpenOverride: (channel: ChannelHealthSummaryItem) => void
+  onClose: () => void
+}
+
+export function ChannelHealthDrawer({
+  channel,
+  window,
+  nodes,
+  probePending,
+  resetPending,
+  onProbe,
+  onReset,
+  onOpenOverride,
+  onClose,
+}: ChannelHealthDrawerProps) {
+  const granularity: 'minute' | 'hour' =
+    window === '7d' || window === '24h' ? 'hour' : 'minute'
+
+  const timeseriesQuery = useQuery({
+    queryKey: [
+      'channel-health-timeseries',
+      channel?.channel_id,
+      window,
+      granularity,
+    ],
+    queryFn: () =>
+      parityApi.getChannelHealthTimeseries({
+        channel_id: channel!.channel_id,
+        window,
+        granularity,
+      }),
+    enabled: channel !== null,
+  })
+
+  const eventsQuery = useQuery({
+    queryKey: ['channel-health-events', channel?.channel_id],
+    queryFn: () =>
+      parityApi.getChannelHealthEvents({
+        channel_id: channel!.channel_id,
+        limit: 50,
+      }),
+    enabled: channel !== null,
+  })
+
+  const nodeRows = channel
+    ? nodes.map((node) => ({
+        node_id: node.node_id,
+        updated_at_ms: node.updated_at_ms,
+        health: node.channels.find(
+          (entry) => entry.channel_id === channel.channel_id
+        ),
+      }))
+    : []
+
+  return (
+    <DetailSheet
+      open={channel !== null}
+      title={channel ? `渠道健康详情：${channel.channel_name}` : '渠道健康详情'}
+      onClose={onClose}
+    >
+      {channel && (
+        <div className='space-y-6'>
+          <div className='flex flex-wrap gap-2'>
+            <Button
+              size='sm'
+              disabled={probePending}
+              onClick={() => onProbe(channel)}
+            >
+              立即探测并尝试恢复
+            </Button>
+            <Button
+              size='sm'
+              variant='outline'
+              onClick={() => onOpenOverride(channel)}
+            >
+              人工排空 / 降权
+            </Button>
+            <Button
+              size='sm'
+              variant='outline'
+              disabled={resetPending}
+              onClick={() => onReset(channel)}
+            >
+              重置熔断与冷却
+            </Button>
+            <Button size='sm' variant='outline' asChild>
+              <Link
+                to='/request-logs'
+                search={{ channel_id: channel.channel_id, outcome: 'failed' }}
+              >
+                查看失败请求日志
+              </Link>
+            </Button>
+          </div>
+
+          <DetailList
+            items={[
+              {
+                label: '渠道 ID',
+                value: <CopyableText value={channel.channel_id} />,
+              },
+              { label: '供应商类型', value: channel.kind },
+              {
+                label: '有效状态',
+                value: (
+                  <StatusBadge
+                    domain='channelHealth'
+                    value={channel.effective_status}
+                  />
+                ),
+              },
+              {
+                label: '实时状态说明',
+                value: describeChannelRuntimeState(channel) || '正常服务中',
+              },
+              {
+                label: '窗口完成率 / 60s',
+                value: `${formatPercent(channel.complete_rate)} / ${formatPercent(channel.complete_rate_60s)}`,
+              },
+              {
+                label: 'P50 / P95 首字',
+                value: `${formatLatencyMs(channel.p50_ttft_ms)} / ${formatLatencyMs(channel.p95_ttft_ms)}`,
+              },
+              {
+                label: '输出速率 / 缓存命中',
+                value: `${formatTps(channel.avg_tps ?? channel.ewma_tokens_per_sec)} / ${formatPercent(channel.cache_hit_rate)}`,
+              },
+              {
+                label: '连续失败 / 退避级别',
+                value: `${channel.consecutive_failures} / L${channel.backoff_level}`,
+              },
+              {
+                label: '切出 / 切入成功',
+                value: `${channel.failover_out_total} / ${channel.failover_in_success_total}`,
+              },
+              {
+                label: '缓存原地重试',
+                value: channel.in_place_cache_retries,
+              },
+              {
+                label: 'UNKNOWN 重试拦截',
+                value: channel.ambiguous_retry_blocked,
+              },
+              {
+                label: '毛利保护拦截',
+                value: channel.margin_guard_blocked,
+              },
+            ]}
+          />
+
+          <Tabs defaultValue='trends'>
+            <TabsList>
+              <TabsTrigger value='trends'>趋势与异常分布</TabsTrigger>
+              <TabsTrigger value='events'>状态与探测事件</TabsTrigger>
+              <TabsTrigger value='nodes'>多节点实时视图</TabsTrigger>
+            </TabsList>
+
+            <TabsContent value='trends' className='pt-4'>
+              <QueryContent query={timeseriesQuery}>
+                {(res) => (
+                  <ChannelHealthTimeseriesCharts
+                    items={res.items}
+                    granularity={res.granularity}
+                    summaryFailures={channel.failures}
+                  />
+                )}
+              </QueryContent>
+            </TabsContent>
+
+            <TabsContent value='events' className='pt-4'>
+              <QueryContent query={eventsQuery}>
+                {({ items }) =>
+                  items.length === 0 ? (
+                    <p className='text-sm text-muted-foreground'>
+                      暂无该渠道的状态变迁或探测事件。
+                    </p>
+                  ) : (
+                    <div className='space-y-3'>
+                      {items.map((ev) => (
+                        <div
+                          key={ev.id}
+                          className='space-y-2 rounded-lg border p-3 text-xs'
+                        >
+                          <div className='flex flex-wrap items-center justify-between gap-2'>
+                            <div className='flex items-center gap-2'>
+                              <StatusBadge
+                                domain='healthEventSeverity'
+                                value={ev.severity}
+                              />
+                              <span className='font-medium text-foreground'>
+                                {healthEventTypeLabel(ev.event_type)}
+                              </span>
+                            </div>
+                            <span className='font-mono text-muted-foreground'>
+                              {formatDateTime(ev.occurred_at, true)}
+                            </span>
+                          </div>
+                          <div className='text-muted-foreground'>
+                            节点：{ev.node_id}
+                            {ev.model ? ` · 模型：${ev.model}` : ''}
+                            {ev.reason ? ` · 原因：${ev.reason}` : ''}
+                          </div>
+                          {Object.keys(ev.detail).length > 0 && (
+                            <JsonView value={ev.detail} />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )
+                }
+              </QueryContent>
+            </TabsContent>
+
+            <TabsContent value='nodes' className='pt-4'>
+              {nodeRows.length === 0 ? (
+                <p className='rounded-md border border-dashed p-4 text-sm text-muted-foreground'>
+                  当前为单机模式或未启用 Redis
+                  集群健康汇总，上方展示的即为本机实时状态。启用多节点 Redis
+                  后，此处将按节点展示各 Gateway 实例的熔断、冷却与 EWMA 状态。
+                </p>
+              ) : (
+                <div className='space-y-2'>
+                  {nodeRows.map(({ node_id, updated_at_ms, health }) => (
+                    <div
+                      key={node_id}
+                      className='flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-xs'
+                    >
+                      <div className='space-y-1'>
+                        <div className='font-mono font-medium text-foreground'>
+                          {node_id}
+                        </div>
+                        <div className='text-muted-foreground'>
+                          上报时间：
+                          {formatDateTime(
+                            new Date(updated_at_ms).toISOString(),
+                            true
+                          )}
+                        </div>
+                      </div>
+                      <div className='flex flex-wrap items-center gap-3'>
+                        <StatusBadge
+                          domain='channelHealth'
+                          value={health?.state ?? 'CLOSED'}
+                        />
+                        {health && (health.open_remaining_ms ?? 0) > 0 && (
+                          <span className='text-destructive'>
+                            熔断 {formatDurationMs(health.open_remaining_ms)}
+                          </span>
+                        )}
+                        {health && (health.cooldown_remaining_ms ?? 0) > 0 && (
+                          <span className='text-amber-700 dark:text-amber-300'>
+                            {cooldownTrackLabel(health.cooldown_reason)}{' '}
+                            {formatDurationMs(health.cooldown_remaining_ms)}
+                          </span>
+                        )}
+                        <span className='font-mono text-muted-foreground'>
+                          EWMA {formatLatencyMs(health?.ewma_latency_ms)} ·{' '}
+                          {formatTps(health?.ewma_tokens_per_sec)}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </TabsContent>
+          </Tabs>
+        </div>
+      )}
+    </DetailSheet>
+  )
+}

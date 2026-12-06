@@ -5,11 +5,23 @@ import {
   BATCH_RENEW_LUA,
   BATCH_INGRESS_WINDOW_LUA,
   BATCH_RELEASE_LUA,
+  SUBSIDY_BUDGET_LUA,
   evalPermitPrepared,
   batchIngressWindowSha,
   withRedisDeadline,
 } from "./cluster-redis.ts";
-import type { CircuitTransition } from "./router.ts";
+import {
+  consumeRedisHourlySubsidyBudget,
+  publishRedisCircuitEvent,
+  readRedisClusterChannelHealth,
+  replayRedisActiveHealth,
+  writeRedisNodeChannelHealth,
+  type ClusterCircuitEvent,
+  type NodeChannelHealthReport,
+} from "./cluster-health-redis.ts";
+import type { ChannelHealthSnapshot } from "./router.ts";
+
+export type { ClusterCircuitEvent, NodeChannelHealthReport };
 
 type PendingIngressCheck = {
   ip: string;
@@ -23,8 +35,6 @@ const INGRESS_BATCH_MAX = 256;
 const MAX_INGRESS_IN_FLIGHT = 8;
 const INGRESS_KEY_CACHE_MAX = 4096;
 
-export type ClusterCircuitEvent = CircuitTransition & { node_id: string };
-
 export type ClusterEpochEvent = {
   node_id: string;
   epoch: number;
@@ -36,6 +46,7 @@ export type ClusterCoordinatorOptions = {
   namespace?: string;
   nodeId?: string;
   onCircuitEvent?: (event: ClusterCircuitEvent) => void;
+  onActiveHealthReplay?: (events: ClusterCircuitEvent[]) => void;
   onConfigEpoch?: (event: ClusterEpochEvent) => void;
 };
 
@@ -53,6 +64,7 @@ export class RedisClusterConnection {
   readonly namespace: string;
   readonly redisUrl: string | undefined;
   private readonly onCircuitEvent: ClusterCoordinatorOptions["onCircuitEvent"];
+  private readonly onActiveHealthReplay: ClusterCoordinatorOptions["onActiveHealthReplay"];
   private readonly onConfigEpoch: ClusterCoordinatorOptions["onConfigEpoch"];
   private client: RedisClient | null = null;
   private maintClient: RedisClient | null = null;
@@ -82,6 +94,7 @@ export class RedisClusterConnection {
     this.namespace = options.namespace ?? "stg";
     this.nodeId = options.nodeId ?? crypto.randomUUID();
     this.onCircuitEvent = options.onCircuitEvent;
+    this.onActiveHealthReplay = options.onActiveHealthReplay;
     this.onConfigEpoch = options.onConfigEpoch;
   }
 
@@ -125,6 +138,18 @@ export class RedisClusterConnection {
 
   private epochTopic(): string {
     return `${this.namespace}:epoch`;
+  }
+
+  private activeHealthKey(): string {
+    return `${this.namespace}:channel_health:active`;
+  }
+
+  private nodeHealthKey(): string {
+    return `${this.namespace}:channel_health:nodes`;
+  }
+
+  private subsidyBudgetKey(scopeKey: string, hourBucket: string): string {
+    return `${this.namespace}:subsidy:${scopeKey}:${hourBucket}`;
   }
 
   async start(): Promise<void> {
@@ -290,6 +315,7 @@ export class RedisClusterConnection {
           connecting.send("SCRIPT", ["LOAD", BATCH_RENEW_LUA]),
           connecting.send("SCRIPT", ["LOAD", BATCH_INGRESS_WINDOW_LUA]),
           connecting.send("SCRIPT", ["LOAD", BATCH_RELEASE_LUA]),
+          connecting.send("SCRIPT", ["LOAD", SUBSIDY_BUDGET_LUA]),
         ]),
         2000,
       );
@@ -328,6 +354,7 @@ export class RedisClusterConnection {
         return;
       }
       await this.lifecycle.beforeReady(maint);
+      await this.replayActiveHealth(maint);
       if (this.closed) {
         sub.close();
         maint.close();
@@ -587,10 +614,45 @@ export class RedisClusterConnection {
     });
   }
 
+  private async replayActiveHealth(redis: RedisClient): Promise<void> {
+    if (!this.onActiveHealthReplay) return;
+    await replayRedisActiveHealth(redis, this.activeHealthKey(), this.onActiveHealthReplay);
+  }
+
   publishCircuitEvent(event: Omit<ClusterCircuitEvent, "node_id">): void {
     if (!this.client || !this.connected) return;
-    const payload: ClusterCircuitEvent = { node_id: this.nodeId, ...event };
-    void this.client.publish(this.circuitTopic(), JSON.stringify(payload)).catch(() => undefined);
+    publishRedisCircuitEvent(
+      this.client,
+      this.circuitTopic(),
+      this.activeHealthKey(),
+      this.nodeId,
+      event,
+    );
+  }
+
+  async reportNodeChannelHealth(channels: ChannelHealthSnapshot[]): Promise<void> {
+    if (!this.client || !this.connected || this.closed) return;
+    await writeRedisNodeChannelHealth(this.client, this.nodeHealthKey(), this.nodeId, channels);
+  }
+
+  async readClusterChannelHealth(staleAfterMs = 30_000): Promise<NodeChannelHealthReport[]> {
+    if (!this.client || !this.connected || this.closed) return [];
+    return readRedisClusterChannelHealth(this.client, this.nodeHealthKey(), staleAfterMs);
+  }
+
+  async consumeRedisSubsidyBudget(
+    scopeKey: string,
+    hourBucket: string,
+    lossAtoms: bigint,
+    limitAtoms: bigint,
+  ): Promise<{ allowed: boolean; used: bigint } | null> {
+    if (!this.client || !this.connected || this.closed) return null;
+    return consumeRedisHourlySubsidyBudget(
+      this.client,
+      this.subsidyBudgetKey(scopeKey, hourBucket),
+      lossAtoms,
+      limitAtoms,
+    );
   }
 
   publishConfigEpoch(epoch: number): void {

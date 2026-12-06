@@ -17,6 +17,7 @@ import { Route as AuthenticatedAccountRouteImport } from './routes/_authenticate
 import { Route as AuthenticatedApiKeysRouteImport } from './routes/_authenticated/api-keys'
 import { Route as AuthenticatedAsyncTasksRouteImport } from './routes/_authenticated/async-tasks'
 import { Route as AuthenticatedAuditLogsRouteImport } from './routes/_authenticated/audit-logs'
+import { Route as AuthenticatedChannelHealthRouteImport } from './routes/_authenticated/channel-health'
 import { Route as AuthenticatedChannelsRouteImport } from './routes/_authenticated/channels'
 import { Route as AuthenticatedChargesRouteImport } from './routes/_authenticated/charges'
 import { Route as AuthenticatedCreditPolicyRouteImport } from './routes/_authenticated/credit-policy'
@@ -90,6 +91,12 @@ const AuthenticatedAuditLogsRoute = AuthenticatedAuditLogsRouteImport.update({
   path: '/audit-logs',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedChannelHealthRoute =
+  AuthenticatedChannelHealthRouteImport.update({
+    id: '/channel-health',
+    path: '/channel-health',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedChannelsRoute = AuthenticatedChannelsRouteImport.update({
   id: '/channels',
   path: '/channels',
@@ -289,6 +296,7 @@ export interface FileRoutesByFullPath {
   '/api-keys': typeof AuthenticatedApiKeysRoute
   '/async-tasks': typeof AuthenticatedAsyncTasksRoute
   '/audit-logs': typeof AuthenticatedAuditLogsRoute
+  '/channel-health': typeof AuthenticatedChannelHealthRoute
   '/channels': typeof AuthenticatedChannelsRoute
   '/charges': typeof AuthenticatedChargesRoute
   '/credit-policy': typeof AuthenticatedCreditPolicyRoute
@@ -330,6 +338,7 @@ export interface FileRoutesByTo {
   '/api-keys': typeof AuthenticatedApiKeysRoute
   '/async-tasks': typeof AuthenticatedAsyncTasksRoute
   '/audit-logs': typeof AuthenticatedAuditLogsRoute
+  '/channel-health': typeof AuthenticatedChannelHealthRoute
   '/channels': typeof AuthenticatedChannelsRoute
   '/charges': typeof AuthenticatedChargesRoute
   '/credit-policy': typeof AuthenticatedCreditPolicyRoute
@@ -374,6 +383,7 @@ export interface FileRoutesById {
   '/_authenticated/api-keys': typeof AuthenticatedApiKeysRoute
   '/_authenticated/async-tasks': typeof AuthenticatedAsyncTasksRoute
   '/_authenticated/audit-logs': typeof AuthenticatedAuditLogsRoute
+  '/_authenticated/channel-health': typeof AuthenticatedChannelHealthRoute
   '/_authenticated/channels': typeof AuthenticatedChannelsRoute
   '/_authenticated/charges': typeof AuthenticatedChargesRoute
   '/_authenticated/credit-policy': typeof AuthenticatedCreditPolicyRoute
@@ -419,6 +429,7 @@ export interface FileRouteTypes {
     | '/api-keys'
     | '/async-tasks'
     | '/audit-logs'
+    | '/channel-health'
     | '/channels'
     | '/charges'
     | '/credit-policy'
@@ -460,6 +471,7 @@ export interface FileRouteTypes {
     | '/api-keys'
     | '/async-tasks'
     | '/audit-logs'
+    | '/channel-health'
     | '/channels'
     | '/charges'
     | '/credit-policy'
@@ -503,6 +515,7 @@ export interface FileRouteTypes {
     | '/_authenticated/api-keys'
     | '/_authenticated/async-tasks'
     | '/_authenticated/audit-logs'
+    | '/_authenticated/channel-health'
     | '/_authenticated/channels'
     | '/_authenticated/charges'
     | '/_authenticated/credit-policy'
@@ -601,6 +614,13 @@ declare module '@tanstack/react-router' {
       path: '/audit-logs'
       fullPath: '/audit-logs'
       preLoaderRoute: typeof AuthenticatedAuditLogsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/channel-health': {
+      id: '/_authenticated/channel-health'
+      path: '/channel-health'
+      fullPath: '/channel-health'
+      preLoaderRoute: typeof AuthenticatedChannelHealthRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/channels': {
@@ -842,6 +862,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedApiKeysRoute: typeof AuthenticatedApiKeysRoute
   AuthenticatedAsyncTasksRoute: typeof AuthenticatedAsyncTasksRoute
   AuthenticatedAuditLogsRoute: typeof AuthenticatedAuditLogsRoute
+  AuthenticatedChannelHealthRoute: typeof AuthenticatedChannelHealthRoute
   AuthenticatedChannelsRoute: typeof AuthenticatedChannelsRoute
   AuthenticatedChargesRoute: typeof AuthenticatedChargesRoute
   AuthenticatedCreditPolicyRoute: typeof AuthenticatedCreditPolicyRoute
@@ -883,6 +904,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedApiKeysRoute: AuthenticatedApiKeysRoute,
   AuthenticatedAsyncTasksRoute: AuthenticatedAsyncTasksRoute,
   AuthenticatedAuditLogsRoute: AuthenticatedAuditLogsRoute,
+  AuthenticatedChannelHealthRoute: AuthenticatedChannelHealthRoute,
   AuthenticatedChannelsRoute: AuthenticatedChannelsRoute,
   AuthenticatedChargesRoute: AuthenticatedChargesRoute,
   AuthenticatedCreditPolicyRoute: AuthenticatedCreditPolicyRoute,

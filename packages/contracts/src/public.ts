@@ -8,17 +8,84 @@ export const PLAYGROUND_PROXY_HEADER = "x-gateway-playground-proxy";
 export const ADMIN_PLAYGROUND_SCOPE = "admin";
 
 const positiveInteger = z.string().regex(/^[1-9][0-9]{0,37}$/);
+const adaptiveRoutingOperationEnum = z.enum(["chat", "responses", "messages", "gemini"]);
+const fallbackMarginModeEnum = z.enum(["no_loss", "budgeted_subsidy", "availability_first"]);
+const fallbackMarginGroupOverrideSchema = z
+  .object({
+    mode: fallbackMarginModeEnum,
+    max_loss_bps: z.number().int().min(0).max(100_000).optional(),
+    max_loss_per_request_atoms: atomsSchema.optional(),
+    max_loss_per_hour_atoms: atomsSchema.optional(),
+  })
+  .strict();
+export const fallbackMarginPolicySchema = z
+  .object({
+    default_mode: fallbackMarginModeEnum,
+    currency: currencySchema.optional(),
+    max_loss_bps: z.number().int().min(0).max(100_000).optional(),
+    max_loss_per_request_atoms: atomsSchema.optional(),
+    max_loss_per_hour_atoms: atomsSchema.optional(),
+    customer_group_overrides: z
+      .record(z.string().min(1).max(120), fallbackMarginGroupOverrideSchema)
+      .refine((v) => Object.keys(v).length <= 64, "Too many customer group overrides")
+      .optional(),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (
+      value.default_mode === "budgeted_subsidy" &&
+      !value.max_loss_per_request_atoms &&
+      !value.max_loss_per_hour_atoms
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["default_mode"],
+        message: "budgeted_subsidy requires max_loss_per_request_atoms or max_loss_per_hour_atoms",
+      });
+    }
+    for (const [group, override] of Object.entries(value.customer_group_overrides ?? {})) {
+      const perReq = override.max_loss_per_request_atoms ?? value.max_loss_per_request_atoms;
+      const perHour = override.max_loss_per_hour_atoms ?? value.max_loss_per_hour_atoms;
+      if (override.mode === "budgeted_subsidy" && !perReq && !perHour) {
+        context.addIssue({
+          code: "custom",
+          path: ["customer_group_overrides", group],
+          message:
+            "budgeted_subsidy override requires max_loss_per_request_atoms or max_loss_per_hour_atoms",
+        });
+      }
+    }
+  });
 export const adaptiveRoutingSchema = z.union([
   z
     .object({
-      operations: z.tuple([z.literal("chat")]),
+      operations: z
+        .array(adaptiveRoutingOperationEnum)
+        .min(1)
+        .max(4)
+        .refine(
+          (ops) => new Set(ops).size === ops.length,
+          "Adaptive routing operations must be unique",
+        ) as unknown as z.ZodType<
+        [
+          z.infer<typeof adaptiveRoutingOperationEnum>,
+          ...z.infer<typeof adaptiveRoutingOperationEnum>[],
+        ]
+      >,
       mode: z.enum(["observe", "active"]),
       execution_policy: z.enum(["route", "protected"]),
       first_content_target_ms: z.number().int().min(1).max(300_000),
+      profile: z
+        .enum(["balanced", "cost_first", "experience_first", "availability_first"])
+        .optional(),
+      exploration_rate: z.number().min(0).max(0.2).optional(),
+      slow_start_window_ms: z.number().int().min(0).max(600_000).optional(),
+      cache_affinity_min_tokens: z.number().int().min(0).max(1_000_000).optional(),
       supplier_reserve_limit: z
         .object({ currency: currencySchema, atoms: atomsSchema })
         .strict()
         .optional(),
+      fallback_margin_policy: fallbackMarginPolicySchema.optional(),
     })
     .strict(),
   z.literal(false),

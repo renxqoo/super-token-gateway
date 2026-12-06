@@ -371,6 +371,57 @@ return 1
 `;
 export const batchReleaseSha = new Bun.CryptoHasher("sha1").update(BATCH_RELEASE_LUA).digest("hex");
 
+export const SUBSIDY_BUDGET_LUA = `
+local function strip(s)
+  local r = s:gsub('^0+', '')
+  return r == '' and '0' or r
+end
+local function cmp(a, b)
+  a = strip(a)
+  b = strip(b)
+  if #a ~= #b then return #a < #b and -1 or 1 end
+  if a == b then return 0 end
+  return a < b and -1 or 1
+end
+local function add(a, b)
+  a = strip(a)
+  b = strip(b)
+  local i, j, carry = #a, #b, 0
+  local out = {}
+  local k = 0
+  while i > 0 or j > 0 or carry > 0 do
+    local da = i > 0 and (string.byte(a, i) - 48) or 0
+    local db = j > 0 and (string.byte(b, j) - 48) or 0
+    local sum = da + db + carry
+    carry = math.floor(sum / 10)
+    k = k + 1
+    out[k] = string.char((sum % 10) + 48)
+    i = i - 1
+    j = j - 1
+  end
+  local rev = {}
+  for m = 1, k do rev[m] = out[k - m + 1] end
+  return strip(table.concat(rev))
+end
+local key = KEYS[1]
+local loss = strip(ARGV[1])
+local limit = strip(ARGV[2])
+local ttlSec = tonumber(ARGV[3])
+local cur = strip(redis.call('GET', key) or '0')
+local nextVal = add(cur, loss)
+if cmp(nextVal, limit) > 0 then
+  return {0, cur}
+end
+redis.call('SET', key, nextVal)
+if cur == '0' then
+  redis.call('EXPIRE', key, ttlSec)
+end
+return {1, nextVal}
+`;
+export const subsidyBudgetSha = new Bun.CryptoHasher("sha1")
+  .update(SUBSIDY_BUDGET_LUA)
+  .digest("hex");
+
 const SMALL_INTS = Array.from({ length: 257 }, (_, i) => String(i));
 
 function smallIntStr(v: number): string {

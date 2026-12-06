@@ -85,7 +85,13 @@ export function createGatewayExtensionsClient(gateway: GatewayClient) {
     },
     probeChannel(
       channelId: string,
-      body: { upstream_model?: string; operation?: string; timeout_ms?: number },
+      body: {
+        mode?: "models" | "chat_minimal" | undefined;
+        upstream_model?: string | undefined;
+        operation?: string | undefined;
+        timeout_ms?: number | undefined;
+        recover_on_success?: boolean | undefined;
+      },
     ) {
       return gateway.request<Record<string, unknown>>(
         "ops",
@@ -101,6 +107,55 @@ export function createGatewayExtensionsClient(gateway: GatewayClient) {
         "ops",
         "POST",
         `/internal/v1/channels/${channelId}/circuit/reset`,
+        body,
+      );
+    },
+    getChannelHealthSummary(query?: {
+      window?: string | undefined;
+      channel_id?: string | undefined;
+      model?: string | undefined;
+      node_id?: string | undefined;
+    }) {
+      return gateway.request<Record<string, unknown>>(
+        "ops",
+        "GET",
+        `/internal/v1/health/channels/summary${buildQuery(query)}`,
+      );
+    },
+    getChannelHealthTimeseries(query?: {
+      from?: string | undefined;
+      to?: string | undefined;
+      window?: string | undefined;
+      granularity?: string | undefined;
+      channel_id?: string | undefined;
+      model?: string | undefined;
+      node_id?: string | undefined;
+    }) {
+      return gateway.request<Record<string, unknown>>(
+        "ops",
+        "GET",
+        `/internal/v1/health/channels/timeseries${buildQuery(query)}`,
+      );
+    },
+    getChannelHealthEvents(query?: {
+      channel_id?: string | undefined;
+      event_type?: string | undefined;
+      severity?: string | undefined;
+      limit?: string | undefined;
+      before_occurred_at?: string | undefined;
+      before_id?: string | undefined;
+    }) {
+      return gateway.request<Record<string, unknown>>(
+        "ops",
+        "GET",
+        `/internal/v1/health/channels/events${buildQuery(query)}`,
+      );
+    },
+    setChannelRuntimeOverride(channelId: string, body: Record<string, unknown>) {
+      return gateway.request<Record<string, unknown>>(
+        "ops",
+        "PUT",
+        `/internal/v1/channels/${channelId}/runtime-override`,
         body,
       );
     },
