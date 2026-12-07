@@ -23,6 +23,8 @@ export type ProviderResponseObservation = {
   provider_error?: {
     code?: string;
     type?: string;
+    retry_kind?: MatchedProviderError["retry_kind"];
+    rule_index?: number;
     summary?: string;
     source: "header" | "body" | "event";
   };
@@ -62,7 +64,7 @@ function observedFinish(
   try {
     category = finishReason(protocol, reason);
   } catch {
-    return undefined;
+    category = undefined;
   }
   return { reason, ...(index !== undefined && { index }), ...(category && { category }) };
 }
@@ -104,6 +106,26 @@ function finishObservations(
   return finishes;
 }
 
+function isProviderBusinessError(statusCode: unknown): boolean {
+  return statusCode !== undefined && statusCode !== 0 && statusCode !== "0";
+}
+
+export function providerTaskQueryError(
+  body: Record<string, unknown>,
+  taskFailurePath: string | undefined,
+): { code?: string } | undefined {
+  if (body.type === "error" || (body.error && !taskFailurePath?.startsWith("error."))) {
+    const code = safeProviderIdentifier(optionalObject(body.error).code);
+    return code ? { code } : {};
+  }
+  const businessCode = optionalObject(body.base_resp).status_code;
+  if (taskFailurePath !== "base_resp.status_code" && isProviderBusinessError(businessCode)) {
+    const code = safeProviderIdentifier(businessCode);
+    return code ? { code } : {};
+  }
+  return undefined;
+}
+
 export function observeProviderResponse(
   protocol: Operation,
   body: Record<string, unknown> | undefined,
@@ -122,7 +144,7 @@ export function observeProviderResponse(
     ? safeProviderIdentifier(getAtPath(fields, assertSafeFieldPath(codePath)))
     : undefined;
   const businessCode = configuredCode ?? safeProviderIdentifier(minimaxStatus);
-  const minimaxError = minimaxStatus !== undefined && minimaxStatus !== 0 && minimaxStatus !== "0";
+  const minimaxError = isProviderBusinessError(minimaxStatus);
   const errorContext = Boolean(
     matchedError ||
     failureEvent ||
@@ -174,6 +196,8 @@ export function observeProviderResponse(
       provider_error: {
         ...(providerCode && { code: providerCode }),
         ...(errorType && { type: errorType }),
+        ...(matchedError && { retry_kind: matchedError.retry_kind }),
+        ...(matchedError?.rule_index !== undefined && { rule_index: matchedError.rule_index }),
         source: event === undefined ? "body" : "event",
       },
     }),

@@ -601,8 +601,8 @@ export function registerRecoveryCases() {
 
         await putRoute(false);
         const unknown = await runtime.publicApp.fetch(chatRequest(key, model, { stream: false }));
-        expect(unknown.status).toBe(429);
-        await unknown.text();
+        expect(unknown.status).toBe(400);
+        expect(await unknown.json()).toMatchObject({ error: { code: "upstream_client_error" } });
         const requestId = unknown.headers.get("x-request-id")!;
         const [hold] =
           await db`SELECT state, supplier_holds FROM public.billing_holds WHERE request_id=${requestId}`;
@@ -636,8 +636,8 @@ export function registerRecoveryCases() {
 
         await putRoute(true);
         const certain = await runtime.publicApp.fetch(chatRequest(key, model, { stream: false }));
-        expect(certain.status).toBe(429);
-        await certain.text();
+        expect(certain.status).toBe(400);
+        expect(await certain.json()).toMatchObject({ error: { code: "upstream_client_error" } });
         const [released] =
           await db`SELECT state FROM public.billing_holds WHERE request_id=${certain.headers.get("x-request-id")}`;
         expect(released.state).toBe("RELEASED");

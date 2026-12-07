@@ -104,7 +104,7 @@ test.each([1, 2, 4])(
           let terminal = "";
           for (let result = await reader.read(); !result.done; result = await reader.read())
             terminal += decoder.decode(result.value, { stream: true });
-          expect(terminal).toContain("provider_stream_error");
+          expect(terminal).toContain("upstream_error");
           expect(terminal).not.toContain("data: [DONE]");
           const remaining = capacity - index - 1;
           const deadline = performance.now() + 2000;
@@ -164,12 +164,12 @@ test.each([
   [
     "with an empty error event before [DONE] fails without charging",
     speechUsage + "event: error\n\n" + speechDone,
-    { error: "upstream_stream_error" },
+    { error: "upstream_error" },
   ],
   [
     "with an error event carrying [DONE] fails without charging",
     speechUsage + "event: error\n" + speechDone,
-    { error: "upstream_stream_error" },
+    { error: "upstream_error" },
   ],
 ] as const)("speech SSE %s", async (_scenario, framesAfterDelta, expected) => {
   const up = fakeUpstream("media-terminal", { streamFrames: speechDelta + framesAfterDelta });
@@ -346,7 +346,7 @@ test("a new media model uses configurable terminal and metering rules without a 
     });
     const rejected = await speech();
     const rejectedWire = await rejected.text();
-    expect(rejectedWire).toContain("upstream_stream_error");
+    expect(rejectedWire).toContain("upstream_client_error");
     expect(rejectedWire).not.toContain(final);
     expect((await health())[String(channels[0]!.id)]!.consecutive_failures).toBe(
       before.consecutive_failures,

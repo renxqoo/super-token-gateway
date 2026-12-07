@@ -89,6 +89,16 @@ export function registerBillingFixture(usageMonitor?: ConsoleConfig["usageMonito
           chat: { path: "/v1/chat/completions" },
           videos: { path: "/v2/video_generation" },
         },
+        error_rules: [
+          {
+            when_http_status: [200, 503],
+            path: "error.code",
+            equals: "vendor_query_quota",
+            retry_kind: "rate_limit",
+          },
+          { path: "error_code", equals: 5001, retry_kind: "retryable" },
+          { path: "query_code", equals: 1002, retry_kind: "rate_limit" },
+        ],
         async_task_config: {
           query_path: "/v2/query/video_generation",
           query_param: "task_id",

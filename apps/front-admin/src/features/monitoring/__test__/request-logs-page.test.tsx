@@ -132,3 +132,48 @@ it('looks up a pasted request ID through the admin endpoint', async () => {
     .element(screen.getByRole('button', { name: failedId, exact: true }))
     .toBeVisible()
 })
+
+it('opens diagnostic details for an ingress rejection without a billing ID', async () => {
+  adminServer.on(endpoint, () => ({
+    body: {
+      items: [{ ...failed, channel: null, status: 413, attempts: [] }],
+      next_cursor: null,
+    },
+  }))
+  const { screen } = await renderApp('/request-logs')
+  await userEvent.click(
+    screen.getByRole('button', { name: failedId, exact: true })
+  )
+  const detail = screen.getByRole('dialog', { name: '请求日志详情' })
+  await expect
+    .element(detail.getByRole('link', { name: '查看请求诊断' }))
+    .toHaveAttribute('href', `/requests/${failedId}`)
+})
+
+it('links a replay to its own diagnostics and to the original billing request', async () => {
+  adminServer.on(endpoint, () => ({
+    body: {
+      items: [
+        {
+          ...failed,
+          billing_request_id: successId,
+          status: 409,
+          error_code: 'idempotency_replayed',
+          attempts: [],
+        },
+      ],
+      next_cursor: null,
+    },
+  }))
+  const { screen } = await renderApp('/request-logs')
+  await userEvent.click(
+    screen.getByRole('button', { name: failedId, exact: true })
+  )
+  const detail = screen.getByRole('dialog', { name: '请求日志详情' })
+  await expect
+    .element(detail.getByRole('link', { name: '查看请求诊断' }))
+    .toHaveAttribute('href', `/requests/${failedId}`)
+  await expect
+    .element(detail.getByRole('link', { name: '查看请求账务' }))
+    .toHaveAttribute('href', `/requests/${successId}`)
+})

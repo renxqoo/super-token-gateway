@@ -316,6 +316,7 @@ export const inferenceRequestLogs = pgTable(
     apiKeyId: uuid("api_key_id"),
     enterpriseMemberId: uuid("enterprise_member_id"),
     responseId: text("response_id"),
+    responseIdDigest: text("response_id_digest"),
     appReferer: text("app_referer"),
     appTitle: text("app_title"),
     tags: text("tags")
@@ -329,6 +330,9 @@ export const inferenceRequestLogs = pgTable(
     check("inference_request_logs_duration_ms_check", sql`${t.durationMs} >= 0`),
     check("inference_request_logs_status_check", sql`${t.status} BETWEEN 100 AND 599`),
     check("inference_request_logs_attempts_check", sql`jsonb_typeof(${t.attempts}) = 'array'`),
+    index("inference_request_logs_response_digest_idx")
+      .on(t.billingAccountId, t.responseIdDigest)
+      .where(sql`${t.responseIdDigest} IS NOT NULL`),
     index("inference_request_logs_started_idx").on(t.startedAt.desc(), t.requestId.desc()),
     index("inference_request_logs_billing_request_idx")
       .on(t.billingRequestId)

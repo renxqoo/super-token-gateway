@@ -1,6 +1,8 @@
+import { Link } from '@tanstack/react-router'
 import {
   type Hold,
   type RequestAttemptDiagnostic,
+  type RequestDiagnosticSummary,
   type RequestDiagnostics,
 } from '@/api/finance'
 import { CopyableText } from '@/components/display/copyable-text'
@@ -171,9 +173,37 @@ function AttemptDetails({
                 },
               ]
             : []),
+          ...(attempt.adapted_provider_error
+            ? [
+                {
+                  label: '适配后错误',
+                  value:
+                    [
+                      attempt.adapted_provider_error.code,
+                      attempt.adapted_provider_error.type,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || '未提供错误码',
+                },
+              ]
+            : []),
           ...(codes
             ? [
                 { label: '上游业务错误码', value: codes.code ?? '未提供' },
+                ...(codes.retry_kind
+                  ? [{ label: 'Provider 错误分类', value: codes.retry_kind }]
+                  : []),
+                ...(codes.rule_index !== undefined
+                  ? [{ label: '命中时的合并规则索引', value: codes.rule_index }]
+                  : []),
+                ...(codes.rule_digest
+                  ? [
+                      {
+                        label: '命中规则 SHA-256',
+                        value: <CopyableText value={codes.rule_digest} />,
+                      },
+                    ]
+                  : []),
                 {
                   label: '上游错误类型与来源',
                   value: [
@@ -262,7 +292,7 @@ function AttemptDetails({
                 },
               ]
             : []),
-          ...(attempt.sent_output_tokens
+          ...(attempt.dispatch === 'sent' && attempt.sent_output_tokens
             ? [
                 {
                   label: '发给上游的输出上限',
@@ -343,6 +373,134 @@ function AttemptDetails({
   )
 }
 
+function VideoTaskDetails({
+  task,
+}: {
+  task: NonNullable<RequestDiagnosticSummary['video_task']>
+}) {
+  const poll = task.poll
+  return (
+    <section className='space-y-2' aria-label='视频任务诊断'>
+      <h3 className='font-medium'>视频任务诊断</h3>
+      <DetailList
+        items={[
+          {
+            label: '任务操作',
+            value: { poll: '轮询', cancel: '取消', list: '查询列表' }[
+              task.action
+            ],
+          },
+          ...(task.task_id
+            ? [
+                {
+                  label: '视频任务 ID',
+                  value: <CopyableText value={task.task_id} />,
+                },
+              ]
+            : []),
+          ...(task.status
+            ? [
+                {
+                  label: '任务状态',
+                  value: <StatusBadge domain='task' value={task.status} />,
+                },
+              ]
+            : []),
+          ...(task.submission_request_id
+            ? [
+                {
+                  label: '提交请求',
+                  value: (
+                    <Link
+                      className='text-primary underline'
+                      to='/requests/$requestId'
+                      params={{ requestId: task.submission_request_id }}
+                    >
+                      原提交请求账务
+                    </Link>
+                  ),
+                },
+              ]
+            : []),
+          ...(poll
+            ? [
+                { label: '轮询 ID', value: <CopyableText value={poll.id} /> },
+                {
+                  label: '派发证据',
+                  value: {
+                    not_sent: '未派发',
+                    uncertain: '未确认发送',
+                    sent: '已发送',
+                  }[poll.dispatch],
+                },
+                {
+                  label: '上游 HTTP 状态',
+                  value:
+                    poll.upstream_status === undefined
+                      ? '未记录'
+                      : `HTTP ${poll.upstream_status}`,
+                },
+                ...(poll.upstream_request_id
+                  ? [
+                      {
+                        label: '上游请求 ID',
+                        value: (
+                          <CopyableText value={poll.upstream_request_id} />
+                        ),
+                      },
+                    ]
+                  : []),
+                ...(poll.provider_name || poll.provider_version
+                  ? [
+                      {
+                        label: 'Provider 版本',
+                        value: [poll.provider_name, poll.provider_version]
+                          .filter(Boolean)
+                          .join(' · '),
+                      },
+                    ]
+                  : []),
+                ...(poll.observed_task_status
+                  ? [
+                      {
+                        label: '上游任务状态',
+                        value: (
+                          <StatusBadge
+                            domain='task'
+                            value={poll.observed_task_status}
+                          />
+                        ),
+                      },
+                    ]
+                  : []),
+                ...(poll.provider_error?.code
+                  ? [
+                      {
+                        label: '上游业务错误码',
+                        value: poll.provider_error.code,
+                      },
+                    ]
+                  : []),
+                ...(poll.provider_error?.rule_digest
+                  ? [
+                      {
+                        label: '命中规则 SHA-256',
+                        value: (
+                          <CopyableText
+                            value={poll.provider_error.rule_digest}
+                          />
+                        ),
+                      },
+                    ]
+                  : []),
+              ]
+            : []),
+        ]}
+      />
+    </section>
+  )
+}
+
 export function RequestDiagnosticsSection({
   diagnostics,
   hold,
@@ -371,11 +529,20 @@ export function RequestDiagnosticsSection({
           request.client_http_status !== request.status
             ? [{ label: '网关终止状态', value: request.status }]
             : []),
-          ...(request?.client_transport === 'sse' && request.terminal_error_code
-            ? [{ label: 'SSE 终止错误', value: request.terminal_error_code }]
+          ...(request?.terminal_error_code
+            ? [
+                {
+                  label:
+                    request.client_transport === 'sse'
+                      ? 'SSE 终止错误'
+                      : '客户端错误码',
+                  value: request.terminal_error_code,
+                },
+              ]
             : []),
-          ...(request?.error_code
-            ? [{ label: '请求错误码', value: request.error_code }]
+          ...(request?.error_code &&
+          request.error_code !== request.terminal_error_code
+            ? [{ label: '请求记录错误码', value: request.error_code }]
             : []),
           ...(request?.error_message
             ? [{ label: '请求错误说明', value: request.error_message }]
@@ -398,6 +565,7 @@ export function RequestDiagnosticsSection({
             : []),
         ]}
       />
+      {request?.video_task && <VideoTaskDetails task={request.video_task} />}
       {diagnostics?.attempts.map((attempt) => (
         <AttemptDetails
           key={attempt.attempt_id}

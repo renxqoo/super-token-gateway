@@ -61,7 +61,7 @@ export async function bootstrapConsoleEnrollment(
 export async function verifyRestrictedInferenceDiagnostics(
   fixtureDb: SQL,
   infer: () => Promise<Response> | Response,
-  lookup: (requestId: string) => Promise<Response> | Response,
+  lookup: (generationId: string) => Promise<Response> | Response,
 ): Promise<void> {
   const logLocked = Promise.withResolvers<void>();
   const unlockLog = Promise.withResolvers<void>();
@@ -71,16 +71,22 @@ export async function verifyRestrictedInferenceDiagnostics(
     await unlockLog.promise;
   });
   let inferenceId: string;
+  let responseId: string;
+  let diagnosticVersion: number;
   try {
     await Promise.race([logLocked.promise, logBlocker]);
     const inference = await infer();
     inferenceId = inference.headers.get("x-request-id") ?? "";
+    if (inference.status !== 200 || !inferenceId)
+      throw new Error(`Data-role inference failed: ${inference.status} ${await inference.text()}`);
+    const body = (await inference.json()) as { id?: string };
     verify(
-      inference.status === 200 && inferenceId !== "",
-      `Data-role inference failed: ${inference.status} ${await inference.text()}`,
+      typeof body.id === "string" && body.id !== inferenceId,
+      "Upstream response ID was missing",
     );
+    responseId = body.id;
     const [diagnostic] = await fixtureDb`
-      SELECT a.details FROM public.inference_attempt_diagnostics a
+      SELECT a.details, a.write_version FROM public.inference_attempt_diagnostics a
       JOIN public.billing_charges c ON c.selected_attempt_id = a.attempt_id AND c.request_id = a.request_id
       WHERE c.request_id = ${inferenceId}::uuid
     `;
@@ -89,11 +95,32 @@ export async function verifyRestrictedInferenceDiagnostics(
         diagnostic.details.finish_reasons?.[0]?.reason === "stop",
       "Data-role settlement did not persist the upstream outcome with its charge",
     );
+    diagnosticVersion = diagnostic.write_version;
   } finally {
     unlockLog.resolve();
     await logBlocker;
   }
-  const generation = await lookup(inferenceId);
-  verify(generation.status === 200, `Data-role generation lookup failed: ${generation.status}`);
-  await generation.body?.cancel();
+  await until(async () => {
+    const generation = await lookup(responseId);
+    if (generation.status === 404) {
+      await generation.body?.cancel();
+      return undefined;
+    }
+    verify(generation.status === 200, `Data-role generation lookup failed: ${generation.status}`);
+    const { data } = (await generation.json()) as { data: { id: string; response_id: string } };
+    verify(
+      data.id === inferenceId && data.response_id === responseId,
+      "Generation identity differs from the delivered response",
+    );
+    return true;
+  }, "Data-role response-ID lookup");
+  const [persisted] = await fixtureDb`
+    SELECT a.write_version FROM public.inference_attempt_diagnostics a
+    JOIN public.billing_charges c ON c.selected_attempt_id = a.attempt_id AND c.request_id = a.request_id
+    WHERE c.request_id = ${inferenceId}::uuid
+  `;
+  verify(
+    persisted?.write_version === diagnosticVersion,
+    "Unchanged attempt diagnostics were rewritten at log flush",
+  );
 }

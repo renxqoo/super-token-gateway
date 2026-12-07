@@ -1,10 +1,6 @@
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
-import {
-  createInferenceRequestLogReader,
-  createInferenceRequestLogWriter,
-  type InferenceRequestLog,
-} from "@gateway/ledger";
+import type { InferenceRequestLog } from "@gateway/ledger";
 import {
   chatRequest,
   db,
@@ -20,65 +16,6 @@ registerBillingFixture();
 
 const upstreamMessage =
   "claude-opus-5-5 requires adaptive thinking; omit thinking or use thinking.type=adaptive and output_config.effort";
-
-test.each([
-  [1, 2, 3],
-  [1, 3, 2],
-  [2, 1, 3],
-  [2, 3, 1],
-  [3, 1, 2],
-  [3, 2, 1],
-])(
-  "property: attempt diagnostics retain the newest version across writes (%i, %i, %i)",
-  async (first, second, third) => {
-    const reader = createInferenceRequestLogReader(db);
-    const requestId = crypto.randomUUID();
-    const attemptId = crypto.randomUUID();
-    const row: InferenceRequestLog = {
-      request_id: requestId,
-      billing_request_id: null,
-      billing_account_id: null,
-      api_key_id: null,
-      enterprise_member_id: null,
-      started_at: new Date().toISOString(),
-      duration_ms: 10,
-      operation: "chat",
-      model: null,
-      channel: null,
-      status: 502,
-      error_code: "invalid_upstream_usage",
-      error_message: null,
-      attempts: [],
-    };
-    const persist = async (record: InferenceRequestLog, batch: number[]) => {
-      const writer = createInferenceRequestLogWriter(db);
-      for (const version of batch) {
-        writer.record(record, [
-          {
-            request_id: record.request_id,
-            attempt_id: attemptId,
-            write_version: version,
-            details: { order: 1, channel: "provider", upstream_request_id: `ticket-${version}` },
-          },
-        ]);
-      }
-      await writer.drain(5000);
-    };
-    const foreignId = crypto.randomUUID();
-    try {
-      await persist(row, [first, second]);
-      await persist(row, [third]);
-      await persist({ ...row, request_id: foreignId }, [4]);
-      expect((await reader.diagnostics(requestId))?.attempts).toMatchObject([
-        { attempt_id: attemptId, upstream_request_id: "ticket-3" },
-      ]);
-      expect((await reader.diagnostics(foreignId))?.attempts).toEqual([]);
-    } finally {
-      await db`DELETE FROM public.inference_attempt_diagnostics WHERE attempt_id = ${attemptId}`;
-      await db`DELETE FROM public.inference_request_logs WHERE request_id IN (${requestId}, ${foreignId})`;
-    }
-  },
-);
 
 test("inference logs paginate newest first and retain diagnostics for a released request and an ingress rejection", async () => {
   const upstream = Bun.serve({
@@ -165,6 +102,28 @@ test("inference logs paginate newest first and retain diagnostics for a released
       const page = await call("GET", "/internal/v1/request-logs");
       return (page.items as unknown[]).length === 3;
     });
+
+    const diagnosticOnly = await internalCall(
+      runtime.internalApp,
+      "GET",
+      `/internal/v1/requests/${rejectedId}`,
+    );
+    expect(diagnosticOnly.status).toBe(200);
+    expect(diagnosticOnly.data).toMatchObject({
+      hold: null,
+      charge: null,
+      entries: [],
+      diagnostics: {
+        request: { request_id: rejectedId, status: 413 },
+        attempts: [],
+      },
+    });
+    const missing = await internalCall(
+      runtime.internalApp,
+      "GET",
+      `/internal/v1/requests/${crypto.randomUUID()}`,
+    );
+    expect(missing.status).toBe(404);
 
     const page = await call("GET", "/internal/v1/request-logs?limit=2");
     const items = page.items as InferenceRequestLog[];
@@ -393,7 +352,14 @@ test("symptom: a length-limited Chat response with missing usage only shows an u
           {
             upstream_status: 200,
             upstream_request_id: "upstream-request-7421",
-            provider_error: { code: "7421", source: "body" },
+            provider_error: {
+              code: "7421",
+              source: "body",
+              retry_kind: "client_error",
+              rule_index: expect.any(Number),
+              rule_digest: "e85e78117414ebd4e8e28bf021d9984d03a35dbde3604c210693aa0012ab05d4",
+            },
+            gateway_error: { code: "upstream_client_error" },
           },
         ],
       },
@@ -408,7 +374,7 @@ test("symptom: a length-limited Chat response with missing usage only shows an u
       }),
     );
     expect(sse.status).toBe(200);
-    expect(await sse.text()).toContain("provider_stream_error");
+    expect(await sse.text()).toContain("upstream_error");
     await waitFor(async () => {
       const detail = await call("GET", `/internal/v1/requests/${sse.headers.get("x-request-id")}`);
       const diagnostics = detail.diagnostics as { request: unknown } | null;
@@ -421,7 +387,7 @@ test("symptom: a length-limited Chat response with missing usage only shows an u
             status: 502,
             client_http_status: 200,
             client_transport: "sse",
-            terminal_error_code: "provider_stream_error",
+            terminal_error_code: "upstream_error",
           },
           attempts: [
             {
@@ -600,8 +566,6 @@ test("Console shows the personal Key owner and the enterprise Key’s bound memb
       });
       expect(response.status).toBe(400);
       const requestId = response.headers.get("x-request-id");
-      const billing = await harness.gatewayInternalApi("GET", `/internal/v1/requests/${requestId}`);
-      expect(billing).toMatchObject({ status: 404, data: { error: { code: "not_found" } } });
       await waitFor(async () => {
         const result = await harness.adminApi<{ items: Record<string, unknown>[] }>(
           "GET",
@@ -614,6 +578,20 @@ test("Console shows the personal Key owner and the enterprise Key’s bound memb
           { request_id: requestId, api_key_id: key.id, request_user: expected },
         ]);
         return true;
+      });
+      const billing = await harness.adminApi(
+        "GET",
+        `/admin/v1/finance/requests/${requestId}`,
+        admin.accessToken,
+      );
+      expect(billing).toMatchObject({
+        status: 200,
+        data: {
+          hold: null,
+          charge: null,
+          entries: [],
+          diagnostics: { request: { request_id: requestId, status: 400 }, attempts: [] },
+        },
       });
     }
   } finally {

@@ -541,6 +541,7 @@ synchronous_commit = on
           { status: 408, headers: { "x-provider-request-id": upstreamReceiptId } },
         );
       return Response.json({
+        id: "drill+generation=opaque",
         choices: [
           { index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" },
         ],
@@ -590,7 +591,7 @@ synchronous_commit = on
       }),
     });
   await verifyRestrictedInferenceDiagnostics(database(pgUrl(writer.port)), infer, (id) =>
-    gw.publicApp.request(`/v1/generation?id=${id}`, {
+    gw.publicApp.request(`/v1/generation?${new URLSearchParams({ id })}`, {
       headers: { authorization: `Bearer ${key.key}` },
     }),
   );

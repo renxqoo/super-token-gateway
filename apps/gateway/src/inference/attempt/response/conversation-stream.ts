@@ -4,6 +4,7 @@ import type { PluginAuditEntry } from "@gateway/ledger";
 import {
   requireWasmHooks,
   createTerminalBuffer,
+  evaluateErrorRules,
   isNamedStreamFailure,
   parseProviderJson,
   type ProviderStreamFrame,
@@ -35,6 +36,7 @@ export async function relayConversationStream(
       candidate: cand,
       prepared,
       preRequestAudit,
+      upstreamStatus,
       describeFailure,
       observeResponse,
     },
@@ -144,6 +146,15 @@ export async function relayConversationStream(
         "unexpected_trailing_event",
         "Provider plugin sent data after terminal completion",
       );
+    const ruleMatch = evaluateErrorRules(
+      upstreamStatus,
+      rawBody,
+      prepared.mergedOverrides.error_rules,
+    );
+    if (ruleMatch) {
+      observeResponse(rawBody, event, ruleMatch);
+      throw new UpstreamStreamError(ruleMatch, "Upstream stream reported error");
+    }
     const cached =
       wasmPrelude?.event === ev.event && wasmPrelude.data === ev.data
         ? wasmPrelude.result

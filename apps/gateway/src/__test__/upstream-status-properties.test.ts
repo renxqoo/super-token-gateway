@@ -15,7 +15,24 @@ test.each([{ stream: false }, { stream: true }])(
         responseContentType: "application/json",
       });
       const label = `upstream ${upstreamStatus} -> ${result.status} ${result.finalized.join(",")}`;
-      expect(result.status >= 400 && result.status < 600, label).toBe(true);
+      const rateLimited = upstreamStatus === 429;
+      const authentication = [401, 402, 403].includes(upstreamStatus);
+      const timedOut = [408, 504].includes(upstreamStatus);
+      const clientRejected = [400, 422].includes(upstreamStatus);
+      expect(result.status, label).toBe(
+        rateLimited ? 429 : timedOut ? 504 : clientRejected ? 400 : 502,
+      );
+      expect(JSON.parse(result.wire).error.code, label).toBe(
+        rateLimited
+          ? "upstream_rate_limited"
+          : authentication
+            ? "upstream_auth_error"
+            : timedOut
+              ? "upstream_timeout"
+              : clientRejected
+                ? "upstream_client_error"
+                : "upstream_error",
+      );
       expect(result.responseHeaders.get("location"), label).toBeNull();
       expect(result.dispatches, label).toBe(1);
       expect(result.finalized.length, label).toBe(1);

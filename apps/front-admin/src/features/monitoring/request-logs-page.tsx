@@ -138,11 +138,13 @@ function RequestLogDetails({ record }: { record: RequestLog }) {
                   label: '客户端 HTTP 状态',
                   value: record.diagnostics.client_http_status ?? '未提交',
                 },
-                ...(record.diagnostics.client_transport === 'sse' &&
-                record.diagnostics.terminal_error_code
+                ...(record.diagnostics.terminal_error_code
                   ? [
                       {
-                        label: 'SSE 终止错误',
+                        label:
+                          record.diagnostics.client_transport === 'sse'
+                            ? 'SSE 终止错误'
+                            : '客户端错误码',
                         value: record.diagnostics.terminal_error_code,
                       },
                     ]
@@ -150,22 +152,32 @@ function RequestLogDetails({ record }: { record: RequestLog }) {
               ]
             : []),
           { label: '耗时', value: `${record.duration_ms} ms` },
-          { label: '错误码', value: record.error_code ?? '—' },
+          ...(record.error_code &&
+          record.error_code !== record.diagnostics?.terminal_error_code
+            ? [{ label: '请求记录错误码', value: record.error_code }]
+            : []),
           { label: '错误详情', value: record.error_message ?? '—' },
         ]}
       />
-      {billingId && (
-        <Button variant='outline' asChild>
-          <Link
-            to='/requests/$requestId'
-            params={{
-              requestId: billingId,
-            }}
-          >
-            查看请求账务
-          </Link>
-        </Button>
-      )}
+      <div className='flex flex-wrap gap-2'>
+        {billingId !== record.request_id && (
+          <Button variant='outline' asChild>
+            <Link
+              to='/requests/$requestId'
+              params={{ requestId: record.request_id }}
+            >
+              查看请求诊断
+            </Link>
+          </Button>
+        )}
+        {billingId && (
+          <Button variant='outline' asChild>
+            <Link to='/requests/$requestId' params={{ requestId: billingId }}>
+              查看请求账务
+            </Link>
+          </Button>
+        )}
+      </div>
       <section className='space-y-2' aria-label='渠道尝试'>
         <h3 className='font-medium'>渠道尝试</h3>
         <DataGrid

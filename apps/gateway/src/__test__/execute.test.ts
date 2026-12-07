@@ -389,7 +389,7 @@ test("a non-retryable provider status is returned to the client in its protocol 
   expect(await response.json()).toMatchObject({
     error: {
       code: "upstream_client_error",
-      message: "Upstream rejected request with HTTP 400",
+      message: "Upstream rejected the request",
       request_id: "req_1",
     },
   });

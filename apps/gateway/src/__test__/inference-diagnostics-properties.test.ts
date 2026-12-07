@@ -1,3 +1,4 @@
+import { UpstreamPreDispatchError } from "@gateway/contracts";
 import { expect, test } from "bun:test";
 import type { InferenceAttemptWrite, InferenceRequestLog } from "@gateway/ledger";
 import {
@@ -94,13 +95,18 @@ test.each([false, true])(
   },
 );
 
-test.each([false, true])(
-  "symptom: the unary log substitutes a policy rule for the client terminal code (fast=%s)",
-  async (fast) => {
+test.each([
+  { fast: false, phase: "on_request" },
+  { fast: true, phase: "on_request" },
+  { fast: false, phase: "on_response" },
+  { fast: true, phase: "on_response" },
+] as const)(
+  "symptom: $phase substitutes the policy rule for the client terminal code (fast=$fast)",
+  async ({ fast, phase }) => {
     const records: InferenceRequestLog[] = [];
     const result = await invokeInference(jsonBody, {
       fast,
-      outputPolicy: "on_response",
+      outputPolicy: phase,
       transformStreamContent: () => null,
       recordRequest: (record) => records.push(record),
     });
@@ -166,6 +172,118 @@ test.each([false, true])(
     }
   },
 );
+
+test.each([false, true])(
+  "symptom: Chat billing and wire errors hide independently observed terminal evidence (buffered=%s)",
+  async (fast) => {
+    const content = chat({ content: "answer" }, "length");
+    const cases = [
+      { frames: [{ ...content, usage: { prompt_tokens: 12, completion_tokens: 3 } }], valid: true },
+      {
+        frames: [{ ...content, usage: { prompt_tokens: 12, completion_tokens: 0 } }],
+        valid: false,
+      },
+      {
+        frames: [
+          { ...content, usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 7 } },
+        ],
+        valid: false,
+      },
+      {
+        frames: [
+          content,
+          { choices: [], usage: { prompt_tokens: 12, completion_tokens: 0, total_tokens: 12 } },
+        ],
+        valid: false,
+      },
+    ];
+    for (const trailing of [false, true]) {
+      for (const { frames, valid } of cases) {
+        const attempts: InferenceAttemptWrite[] = [];
+        const result = await invokeInference(
+          sourceFrames(frames, true) +
+            (trailing ? sourceFrames([chat({ content: "late frame" })]) : ""),
+          {
+            ...options,
+            fast,
+            recordRequest: (_, observed) => attempts.push(...(observed ?? [])),
+          },
+        );
+        expect(result.finalized).toEqual([!trailing && valid ? "SETTLED" : "UNKNOWN"]);
+        expect(attempts).toHaveLength(1);
+        const { details } = attempts[0]!;
+        expect(details.terminal_event, JSON.stringify(frames)).toBe("[DONE]");
+        expect(details.upstream_protocol_complete ?? false).toBe(!trailing);
+        if (!trailing || !valid)
+          expect(details.billing_usage?.status).toBe(valid ? "complete" : "conflict");
+      }
+    }
+  },
+);
+
+test.each([{ fast: false }, { fast: true }])(
+  "symptom: Chat terminal usage aliases hide the confirmed terminal (buffered=$fast)",
+  async ({ fast }) => {
+    for (const providerOutput of [3, 4, "invalid"]) {
+      const attempts: InferenceAttemptWrite[] = [];
+      const result = await invokeInference(
+        sourceFrames(
+          [
+            chat({ content: "answer" }, "length"),
+            {
+              choices: [],
+              usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 },
+              providerOutput,
+            },
+          ],
+          true,
+        ),
+        {
+          ...options,
+          fast,
+          overrides: {
+            usage_aliases: [{ source_path: "providerOutput", target: "output_tokens" }],
+          },
+          recordRequest: (_, observed) => attempts.push(...(observed ?? [])),
+        },
+      );
+      const valid = providerOutput === 3;
+      expect(result.finalized).toEqual([valid ? "SETTLED" : "UNKNOWN"]);
+      expect(attempts.map(({ details }) => details)).toMatchObject([
+        {
+          terminal_event: "[DONE]",
+          upstream_protocol_complete: true,
+          billing_usage: {
+            status: valid
+              ? "complete"
+              : typeof providerOutput === "number"
+                ? "conflict"
+                : "invalid",
+          },
+        },
+      ]);
+    }
+  },
+);
+
+test.each([
+  { reason: "MAX_TOKENS", category: "length" },
+  { reason: "MALFORMED_FUNCTION_CALL" },
+  { reason: "UNEXPECTED_TOOL_CALL" },
+])("symptom: Gemini unary diagnostics discard raw finish reason $reason", async (finish) => {
+  const attempts: InferenceAttemptWrite[] = [];
+  const result = await invokeInference(
+    JSON.stringify({ ...gemini([{ text: "answer" }], finish.reason), usageMetadata: geminiUsage }),
+    {
+      operation: "gemini",
+      recordRequest: (_, observed) => attempts.push(...(observed ?? [])),
+    },
+  );
+  expect(result.status).toBe(200);
+  expect(result.finalized).toEqual(["SETTLED"]);
+  expect(JSON.parse(result.wire).candidates[0].finishReason).toBe(finish.reason);
+  expect(attempts[0]?.details.finish_reasons).toEqual([{ index: 0, ...finish }]);
+});
 
 test.each([1, 2])(
   "symptom: WASM drops the supplier error observation after %i prior frames",
@@ -242,5 +360,73 @@ test.each([false, true])(
       outcome: disconnect ? "cancelled" : "failed",
       client_http_status: 200,
     });
+  },
+);
+
+test.each([
+  { upstreamStatus: 400, status: 400, code: "upstream_client_error" },
+  { upstreamStatus: 499, status: 502, code: "upstream_error" },
+])(
+  "symptom: upstream HTTP $upstreamStatus is misclassified as a disconnected client",
+  async ({ upstreamStatus, status, code }) => {
+    const records: InferenceRequestLog[] = [];
+    const result = await invokeInference(JSON.stringify({ error: { code: "rejected" } }), {
+      upstreamStatus,
+      recordRequest: (record) => records.push(record),
+    });
+    expect(result.status).toBe(status);
+    expect(JSON.parse(result.wire).error.code).toBe(code);
+    expect(records[0]?.attempts[0]?.status).toBe(upstreamStatus);
+    expect(records.map(({ diagnostics }) => diagnostics)).toEqual([
+      {
+        outcome: "failed",
+        client_http_status: status,
+        client_transport: "http",
+        terminal_error_code: code,
+      },
+    ]);
+  },
+);
+
+test.each([7, 17])(
+  "symptom: a request prepared with a %i-token limit reports it as sent after a pre-dispatch failure",
+  async (maxTokens) => {
+    const attempts: InferenceAttemptWrite[] = [];
+    const result = await invokeInference(jsonBody, {
+      fields: { max_tokens: maxTokens },
+      headerFailure: new UpstreamPreDispatchError("upstream_connect", "Connection did not open"),
+      recordRequest: (_, observed) => attempts.push(...(observed ?? [])),
+    });
+    expect(result.status).toBe(503);
+    expect(attempts.map(({ details }) => details)).toMatchObject([
+      { dispatch: "not_sent", requested_output_tokens: String(maxTokens) },
+    ]);
+    expect(attempts[0]?.details.sent_output_tokens).toBeUndefined();
+  },
+);
+
+test.each(["render_finished", "asset_finalized"])(
+  "symptom: media diagnostics lose the configured final event (%s)",
+  async (event) => {
+    const attempts: InferenceAttemptWrite[] = [];
+    const result = await invokeInference(
+      'event: image_ready\ndata: {"b64_json":"QUJD"}\n\n' + "event: " + event + "\ndata: {}\n\n",
+      {
+        stream: true,
+        operation: "images",
+        fields: { prompt: "sample", stream: true, n: 1 },
+        overrides: {
+          media_stream_image: { event: "image_ready" },
+          media_stream_terminal: { event },
+        },
+        recordRequest: (_, observed) => attempts.push(...(observed ?? [])),
+      },
+    );
+    expect(result.status).toBe(200);
+    expect(result.finalized).toEqual(["SETTLED"]);
+    expect(result.wire).toContain("event: " + event);
+    expect(attempts.map(({ details }) => details)).toMatchObject([
+      { terminal_event: event, upstream_protocol_complete: true },
+    ]);
   },
 );

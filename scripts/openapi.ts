@@ -51,6 +51,7 @@ const multipartPaths = new Set([
 ]);
 const queryParameters: Record<string, string[]> = {
   "/v1/generation": ["id"],
+  "/v1/videos": ["status", "limit", "offset"],
   "/internal/v1/request-logs": [
     "limit",
     "request_id",
@@ -126,10 +127,13 @@ try {
     for (const { method, path } of routes) {
       if (method === "ALL" || path.endsWith("*")) continue;
       const internal = listener === "internal";
+      const taskStatusPath = path.startsWith("/v1/videos/:taskId");
+      const videoPoll = taskStatusPath && method === "GET";
+      const videoCancel = taskStatusPath && method === "POST";
       const inference =
         !internal &&
         method === "POST" &&
-        !path.startsWith("/v1/videos/:taskId") &&
+        !taskStatusPath &&
         path !== "/v1/messages/count_tokens" &&
         path !== "/v1/responses/input_tokens";
       const publicMetadataPaths = new Set([
@@ -143,7 +147,10 @@ try {
         "/v1/responses/input_tokens",
       ]);
       const apiKeyRequired =
-        inference || publicMetadataPaths.has(path) || path.startsWith("/v1/videos/:taskId");
+        inference ||
+        publicMetadataPaths.has(path) ||
+        taskStatusPath ||
+        (path === "/v1/videos" && method === "GET");
       const security: Record<string, string[]>[] = [];
       if (internal) security.push({ internalBearer: [] });
       if (apiKeyRequired) security.push({ billingAccountBearer: [] });
@@ -256,7 +263,14 @@ try {
           ? { requestBody: { required: jsonBody?.required ?? true, content: requestContent } }
           : {}),
         responses: {
-          "200": { description: "Successful response", content: responseContent },
+          "200": {
+            description: videoPoll
+              ? "Current task state. A successfully queried task may be failed or cancelled."
+              : videoCancel
+                ? "Task state after local cancellation. A completed task keeps its recorded state."
+                : "Successful response",
+            content: responseContent,
+          },
           ...(internal || apiKeyRequired ? { default: jsonError } : {}),
           ...(!internal && apiKeyRequired
             ? {
@@ -264,6 +278,14 @@ try {
                 "415": { $ref: "#/components/responses/UnsupportedRequestEncoding" },
                 "429": { $ref: "#/components/responses/IngressRateLimited" },
                 "503": { $ref: "#/components/responses/IngressUnavailable" },
+              }
+            : {}),
+          ...(taskStatusPath ? { "404": { ...jsonError, description: "Task not found" } } : {}),
+          ...(videoPoll
+            ? {
+                "400": { ...jsonError, description: "Upstream query input was rejected" },
+                "502": { ...jsonError, description: "Upstream query or response failed" },
+                "504": { ...jsonError, description: "Upstream query timed out" },
               }
             : {}),
           ...(path === "/readyz"

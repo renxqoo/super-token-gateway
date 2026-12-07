@@ -2,6 +2,7 @@ import {
   adaptMinimaxSpeechResponse,
   createProviderUnaryBody,
   inspectProviderUnaryResponse,
+  isProviderFailureResponse,
   countImageArtifacts,
   extractUpstreamTaskId,
   type MatchedProviderError,
@@ -17,13 +18,7 @@ import {
   replaceResponseText,
 } from "@gateway/ai";
 import { GatewayError } from "@gateway/contracts";
-import {
-  isConversationalOperation,
-  object,
-  optionalObject,
-  type Usage,
-  ModelError,
-} from "@gateway/ai/values";
+import { object, optionalObject, type Usage, ModelError } from "@gateway/ai/values";
 import { formatAtomsToDecimal } from "@gateway/kernel";
 import {
   channelJsonHeaders,
@@ -256,6 +251,21 @@ export async function handleUnaryResponse(
     if (outcome.error) return await handleLogicalError(outcome.error, rawJson);
 
     releaseBackups();
+    const source = prepared.upstreamProtocol ?? operation;
+    const wasmBody = outcome.wasm?.body;
+    if (wasmBody && wasmBody !== rawJson)
+      observeResponse(wasmBody, undefined, undefined, operation);
+    if (isProviderFailureResponse(rawJson, source)) {
+      return rejectUnclassifiedProviderFailure(rawJson);
+    }
+    const unary = createProviderUnaryBody(prepared, rawJson, outcome.wasm);
+    if (
+      unary.adaptedBody !== rawJson &&
+      isProviderFailureResponse(unary.adaptedBody, wasmBody === undefined ? source : operation)
+    ) {
+      if (wasmBody === undefined) observeResponse(unary.adaptedBody, undefined, undefined, source);
+      return rejectUnclassifiedProviderFailure(rawJson);
+    }
     if (isFakeJsonOnStream) {
       await accounting.finalizeHold("unknown");
       throw new GatewayError(
@@ -264,9 +274,6 @@ export async function handleUnaryResponse(
         "Upstream returned JSON body instead of event stream",
       );
     }
-    const unary = createProviderUnaryBody(prepared, rawJson, outcome.wasm);
-    if (outcome.wasm?.body && outcome.wasm.body !== rawJson && isConversationalOperation(operation))
-      observeResponse(outcome.wasm.body, undefined, undefined, operation);
     const upstreamTaskId =
       operation === "videos" && deps.asyncTasks
         ? extractUpstreamTaskId(unary.adaptedBody, asyncTaskConfig ?? null)
@@ -554,6 +561,13 @@ export async function handleUnaryResponse(
     postResponse?.dispose();
   }
 
+  async function rejectUnclassifiedProviderFailure(body: Record<string, unknown>): Promise<never> {
+    const error = upstreamRejection("retryable");
+    telemetry.recordAttemptFailure(error.code, "protocol", describeFailure?.(body));
+    await accounting.finalizeHold("unknown");
+    throw error;
+  }
+
   async function handleLogicalError(
     logical: MatchedProviderError,
     body: Record<string, unknown>,
@@ -563,15 +577,14 @@ export async function handleUnaryResponse(
     if (operation === "videos" && execution === "NOT_EXECUTED") {
       resources.setVideoAdmissionRetained(false);
     }
-    const failure = `logical_${retry_kind}`;
-    telemetry.recordAttemptFailure(failure, retry_kind, describeFailure?.(body));
+    const rejection = upstreamRejection(retry_kind);
+    telemetry.recordAttemptFailure(rejection.code, retry_kind, describeFailure?.(body));
     const outcome = rejectedOutcome(execution === "NOT_EXECUTED");
     if (retry_kind === "client_error") {
       channel.release();
       releaseBackups();
       await accounting.finishFailedRequest();
       if (c.req.raw.signal.aborted) return respondClientAborted(telemetry);
-      const rejection = upstreamRejection(logical, "Upstream rejected request");
       telemetry.emitAccessLog(rejection.status, rejection.code);
       return c.json(
         formatProtocolError(
@@ -581,13 +594,13 @@ export async function handleUnaryResponse(
           rejection.message,
           requestId,
         ),
-        rejection.status as 400,
+        rejection.status,
         responseHeaders(requestId, trace),
       );
     }
 
-    deps.metrics.recordUpstreamError(cand.channel.name, failure);
+    deps.metrics.recordUpstreamError(cand.channel.name, `logical_${retry_kind}`);
     channel.fail(retry_kind, retry_after_ms, latencyMs);
-    return { outcome, error: upstreamRejection(logical, "Upstream logical error") };
+    return { outcome, error: rejection };
   }
 }

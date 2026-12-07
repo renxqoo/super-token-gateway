@@ -558,7 +558,7 @@ test("symptom: fast-buffered SSE leaks HTTP 200 terminal response after post-set
   expect(wire).not.toContain("[DONE]");
 });
 
-test("symptom: Bedrock mid-stream exception frame triggers estimated customer settlement instead of provider_stream_error UNKNOWN", async () => {
+test("symptom: Bedrock mid-stream exception frame triggers estimated customer settlement instead of upstream_error UNKNOWN", async () => {
   const startFrame = encodeBedrockChunk(
     enc.encode(
       JSON.stringify({
@@ -602,7 +602,7 @@ test("symptom: Bedrock mid-stream exception frame triggers estimated customer se
   });
   expect(res.finalized).toEqual(["UNKNOWN"]);
   expect(res.settledUsages).toEqual([]);
-  expect(res.wire).toContain("provider_stream_error");
+  expect(res.wire).toContain("upstream_error");
 });
 
 test("symptom: Gemini ingress throws 500 on invalid percent-encoding and misroutes unknown methods as generateContent", async () => {

@@ -64,8 +64,13 @@ test("symptom: a rounded JSON error number could falsely confirm that a paid req
     evaluateErrorRules(503, parseProviderJson(`{"error":{"code":${code}}}`), [
       { ...rule, when_http_status: [503] },
     ]);
-  expect(match("1")).toEqual({ code: 1, retry_kind: "retryable", execution: "NOT_EXECUTED" });
-  expect(match("1.00000000000000001")).toEqual({ retry_kind: "retryable" });
+  expect(match("1")).toEqual({
+    code: 1,
+    retry_kind: "retryable",
+    execution: "NOT_EXECUTED",
+    rule_index: 0,
+  });
+  expect(match("1.00000000000000001")).toEqual({ retry_kind: "retryable", rule_index: 0 });
 });
 
 test("G7.2 all 15 built-in provider presets are exposed cleanly and match protocol/auth contracts", () => {
@@ -213,7 +218,11 @@ test("Declarative transforms, endpoint rendering, error rules, usage aliases, an
     { base_resp: { status_code: 1002, status_msg: "rate limit reached" } },
     minimax.provider_config.error_rules ?? [],
   );
-  expect(mmErr).toEqual({ code: 1002, retry_kind: "rate_limit", message: "rate limit reached" });
+  expect(mmErr).toMatchObject({
+    code: 1002,
+    retry_kind: "rate_limit",
+    message: "rate limit reached",
+  });
 
   const catchAllRules = [
     ...(minimax.provider_config.error_rules ?? []),
@@ -242,7 +251,7 @@ test("Declarative transforms, endpoint rendering, error rules, usage aliases, an
   ).toEqual({
     code: 2049,
     retry_kind: "client_error",
-    http_status: 400,
+    rule_index: catchAllRules.length - 1,
     message: "invalid api key",
   });
 
@@ -252,7 +261,7 @@ test("Declarative transforms, endpoint rendering, error rules, usage aliases, an
     { error: { code: "1302", message: "concurrency exceeded" } },
     zhipu.provider_config.error_rules ?? [],
   );
-  expect(zpErr).toEqual({
+  expect(zpErr).toMatchObject({
     code: "1302",
     retry_kind: "rate_limit",
     message: "concurrency exceeded",

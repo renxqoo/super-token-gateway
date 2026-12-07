@@ -179,7 +179,7 @@ export function registerFailoverCases() {
         expect(primary.calls()).toBe(1);
         expect(backup.calls()).toBe(hasText ? 0 : 1);
         if (hasText) {
-          expect(wire).toMatch(/primary output[\s\S]*upstream_stream_error/);
+          expect(wire).toMatch(/primary output[\s\S]*upstream_error/);
           expect(wire).not.toContain("data: [DONE]");
           expect(await ctx.charges()).toEqual({ n: 0, u: 0, atoms: "0" });
           expect(await ctx.holdsByState()).toEqual({ UNKNOWN: 1 });

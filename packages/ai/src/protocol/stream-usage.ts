@@ -118,7 +118,31 @@ export class StreamUsage {
     return this.usageFailed || this.geminiTotalConflict;
   }
 
+  private chatUsageError: ModelError | undefined;
+
+  get terminalChatUsageError(): ModelError | undefined {
+    return this.chatUsageError;
+  }
+
+  observeTerminalChatUsage<T>(read: () => T): T | undefined {
+    if (this.chatUsageError) return undefined;
+    try {
+      return read();
+    } catch (error) {
+      if (
+        !this.chatChoiceFinished ||
+        !(error instanceof ModelError) ||
+        (error.code !== "usage_alias_conflict" && error.code !== "invalid_upstream_usage")
+      )
+        throw error;
+      this.usageFailed = true;
+      this.chatUsageError = error;
+      return undefined;
+    }
+  }
+
   assertFinalUsage(): void {
+    if (this.chatUsageError) throw this.chatUsageError;
     if (this.geminiTotalConflict) throw usageTotalConflict(this.kind);
   }
 

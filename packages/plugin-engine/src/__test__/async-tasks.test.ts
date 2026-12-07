@@ -196,3 +196,23 @@ test("symptom: an unsafe numeric refund rule automatically refunds a response wi
     }),
   ).toEqual({ status: "FAILED", evidence: "unknown" });
 });
+
+test.each([
+  { indicator: "0.00", evidence: "system_error" },
+  { indicator: "pending", evidence: "unknown" },
+  { indicator: "unknown", evidence: "unknown" },
+  { indicator: "1.25", evidence: "billed" },
+] as const)(
+  "property: a video billing indicator $indicator records $evidence evidence",
+  ({ indicator, evidence }) => {
+    const result = interpretAsyncTaskPoll(
+      { status: "failed", error_code: 5001, charged: indicator },
+      {
+        query_path: "/video/status",
+        billed_indicator_path: "charged",
+        refundable_system_error_codes: [5001],
+      },
+    );
+    expect(result).toMatchObject({ status: "FAILED", evidence });
+  },
+);

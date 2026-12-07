@@ -8,7 +8,6 @@ import {
   parseProviderJson,
   streamUsageForSettlement,
   type SSEEvent,
-  UpstreamStreamError,
 } from "@gateway/ai";
 import { createStreamChunkReader, type StreamWriter } from "../stream-relay.ts";
 import { openStreamReview, settleBlockedStream } from "./stream-review.ts";
@@ -101,7 +100,7 @@ export async function relayMediaStream(
     if (!blockedEarly) await processEvents(new Uint8Array(), true);
     if (!blockedEarly && !review?.isBlocked()) {
       relay.assertComplete(decoder.incomplete);
-      telemetry.confirmUpstreamTerminal("protocol_complete");
+      telemetry.confirmUpstreamTerminal(relay.terminalEvent ?? "protocol_complete");
     }
     const decision = await review?.finalize();
     const audit = decision ? [...preRequestAudit, ...decision.audit] : preRequestAudit;
@@ -125,12 +124,6 @@ export async function relayMediaStream(
     telemetry.emitAccessLog(200, null);
     controller.close();
   } catch (err) {
-    if (relay.failedFrame && !(err instanceof UpstreamStreamError))
-      telemetry.recordAttemptFailure(
-        "upstream_stream_error",
-        "protocol",
-        describeFailure?.(relay.failedFrame),
-      );
     await review?.cancelPending();
     await stream.fail(err, controller, {
       describe: () => relay.failedFrame && describeFailure?.(relay.failedFrame),

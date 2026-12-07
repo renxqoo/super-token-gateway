@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import type { Operation } from "@gateway/ai/values";
 import type { ChannelRecord } from "@gateway/ledger";
 import { missingSnapshotUsageDimensions } from "@gateway/kernel";
 import {
   type AuthSchemeConfig,
+  type ErrorMatchRule,
   type HeaderAuthScheme,
   type PreparedUpstreamRequest,
   type RequestSigner,
@@ -172,6 +174,12 @@ export function createAttemptPricing(
   };
 }
 
+export function providerErrorRuleDigest(rule: ErrorMatchRule): string {
+  return createHash("sha256")
+    .update(JSON.stringify(rule, Object.keys(rule).sort()))
+    .digest("hex");
+}
+
 export function createResponseDiagnostics(
   deps: ProxyDependencies,
   telemetry: InferenceTelemetry,
@@ -258,13 +266,19 @@ export function createResponseDiagnostics(
           status >= 400,
         );
         if (adapted) {
-          const { upstream_response_id, upstream_response_status, terminal_event, finish_reasons } =
-            observation;
+          const {
+            upstream_response_id,
+            upstream_response_status,
+            terminal_event,
+            finish_reasons,
+            provider_error,
+          } = observation;
           telemetry.observeAttempt({
             ...(upstream_response_id && { adapted_response_id: upstream_response_id }),
             ...(upstream_response_status && { adapted_response_status: upstream_response_status }),
             ...(terminal_event && { adapted_terminal_event: terminal_event }),
             ...(finish_reasons && { adapted_finish_reasons: finish_reasons }),
+            ...(provider_error && { adapted_provider_error: provider_error }),
           });
           return;
         }
@@ -280,7 +294,21 @@ export function createResponseDiagnostics(
           )
             observation.provider_error.summary = detail.summary;
         }
-        if (Object.keys(observation).length) telemetry.observeAttempt(observation);
+        const rule =
+          error?.rule_index === undefined
+            ? undefined
+            : prepared.mergedOverrides.error_rules[error.rule_index];
+        if (observation.provider_error && rule) {
+          telemetry.observeAttempt({
+            ...observation,
+            provider_error: {
+              ...observation.provider_error,
+              rule_digest: providerErrorRuleDigest(rule),
+            },
+          });
+        } else if (Object.keys(observation).length) {
+          telemetry.observeAttempt(observation);
+        }
       } catch {
         deps.metrics.traceCaptureFailures++;
       }

@@ -13,7 +13,11 @@ export type ReconciliationReason =
   | "hold_expired";
 
 export type InferenceAttemptDiagnostic = ProviderResponseObservation & {
+  provider_error?: NonNullable<ProviderResponseObservation["provider_error"]> & {
+    rule_digest?: string;
+  };
   adapted_finish_reasons?: ProviderResponseObservation["finish_reasons"];
+  adapted_provider_error?: ProviderResponseObservation["provider_error"];
   adapted_response_id?: string;
   adapted_response_status?: string;
   adapted_terminal_event?: string;
@@ -65,20 +69,21 @@ export function inferenceAttemptInsert(
   rows: readonly InferenceAttemptWrite[],
   condition = tx`TRUE`,
 ) {
-  const newest = new Map<string, InferenceAttemptWrite>();
-  for (const row of rows) {
-    const prior = newest.get(row.attempt_id);
-    if (!prior || (prior.request_id === row.request_id && prior.write_version < row.write_version))
-      newest.set(row.attempt_id, row);
-  }
-  return tx`INSERT INTO public.inference_attempt_diagnostics AS stored
+  const forOwner = tx`FROM incoming
+    WHERE incoming.attempt_id = stored.attempt_id AND incoming.request_id = stored.request_id`;
+  return tx`WITH incoming AS MATERIALIZED (
+      SELECT DISTINCT ON (item.attempt_id, item.request_id) item.*
+      FROM jsonb_to_recordset(${JSON.stringify(rows)}::text::jsonb)
+        AS item(attempt_id uuid, request_id uuid, write_version integer, details jsonb)
+      WHERE ${condition}
+      ORDER BY item.attempt_id, item.request_id, item.write_version DESC
+    )
+    INSERT INTO public.inference_attempt_diagnostics AS stored
       (attempt_id, request_id, write_version, details)
-    SELECT item.attempt_id, item.request_id, item.write_version, item.details
-    FROM jsonb_to_recordset(${JSON.stringify([...newest.values()])}::text::jsonb)
-      AS item(attempt_id uuid, request_id uuid, write_version integer, details jsonb)
-    WHERE ${condition}
-    ORDER BY item.attempt_id
+    SELECT DISTINCT ON (attempt_id) attempt_id, request_id, write_version, details
+    FROM incoming
+    ORDER BY attempt_id, write_version DESC, request_id
     ON CONFLICT (attempt_id) DO UPDATE
-    SET write_version = EXCLUDED.write_version, details = EXCLUDED.details
-    WHERE stored.request_id = EXCLUDED.request_id AND stored.write_version < EXCLUDED.write_version`;
+    SET (write_version, details) = (SELECT write_version, details ${forOwner})
+    WHERE stored.write_version < (SELECT write_version ${forOwner})`;
 }

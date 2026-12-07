@@ -254,7 +254,7 @@ export type AttemptDiagnostics = {
     body: Record<string, unknown> | undefined,
     event?: string,
     error?: MatchedProviderError,
-    adapted?: Protocol,
+    adapted?: Operation,
   ): void;
 };
 

@@ -66,6 +66,53 @@ describe('resolving an upstream attempt', () => {
     useAuthStore.getState().setSession(testSession)
   })
 
+  it('shows the video poll outcome and links the original charge separately', async () => {
+    const originalId = '66666666-6666-4666-8666-666666666666'
+    adminServer.on(`GET /finance/requests/${requestId}`, () => ({
+      body: {
+        hold: null,
+        charge: null,
+        entries: [],
+        diagnostics: {
+          request: {
+            outcome: 'failed',
+            status: 429,
+            client_http_status: 429,
+            terminal_error_code: 'upstream_rate_limited',
+            video_task: {
+              action: 'poll',
+              task_id: 'vid_example',
+              submission_request_id: originalId,
+              status: 'PROCESSING',
+              poll: {
+                id: attemptId,
+                channel_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+                dispatch: 'sent',
+                upstream_status: 503,
+                upstream_request_id: 'vendor-poll-1',
+                provider_error: { code: 'vendor_limit', source: 'body' },
+              },
+            },
+          },
+          attempts: [],
+        },
+      },
+    }))
+    const { screen } = await renderApp(`/requests/${requestId}`)
+    await expect
+      .element(screen.getByText('upstream_rate_limited'))
+      .toBeVisible()
+    await expect
+      .element(screen.getByText('HTTP 503', { exact: true }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByText('vendor_limit', { exact: true }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('link', { name: '原提交请求账务' }))
+      .toHaveAttribute('href', `/requests/${originalId}`)
+  })
+
   it('shows a confirmed upstream stop and client SSE failure alongside the accounting hold', async () => {
     serveRequest('UNKNOWN', 'UNKNOWN', null, undefined, {
       request: {
@@ -105,6 +152,7 @@ describe('resolving an upstream attempt', () => {
 
   it.each([
     ['UNKNOWN', 'UNKNOWN'],
+    ['UNKNOWN', 'HELD'],
     ['SETTLED', 'UNKNOWN'],
   ])(
     'is available for a %s request with an %s attempt',
@@ -118,6 +166,7 @@ describe('resolving an upstream attempt', () => {
   it.each([
     ['UNKNOWN', 'RELEASED'],
     ['SETTLED', 'SETTLED'],
+    ['SETTLED', 'HELD'],
     ['HELD', 'UNKNOWN'],
   ])(
     'is blocked for a %s request with a %s attempt that the backend would reject',
@@ -132,6 +181,45 @@ describe('resolving an upstream attempt', () => {
     serveRequest('UNKNOWN', 'UNKNOWN', 'cccccccc-cccc-4ccc-8ccc-cccccccccccc')
 
     await expect.element(await attemptButton()).toBeDisabled()
+  })
+
+  it.each([
+    ['HELD', false],
+    ['UNKNOWN', true],
+    ['SETTLED', false],
+  ])(
+    'matches customer reconciliation eligibility for a %s hold',
+    async (state, eligible) => {
+      serveRequest(state, 'UNKNOWN')
+      const { screen } = await renderApp(`/requests/${requestId}`)
+      const button = screen.getByRole('button', {
+        name: '处理请求',
+        exact: true,
+      })
+      if (eligible) await expect.element(button).toBeEnabled()
+      else await expect.element(button).toBeDisabled()
+    }
+  )
+
+  it('shows the client error for HTTP moderation and retains the policy rule separately', async () => {
+    serveRequest('RELEASED', 'RELEASED', null, undefined, {
+      request: {
+        outcome: 'failed',
+        status: 400,
+        client_http_status: 400,
+        client_transport: 'http',
+        error_code: 'fixture_block',
+        terminal_error_code: 'content_blocked',
+      },
+      attempts: [],
+    })
+    const { screen } = await renderApp(`/requests/${requestId}`)
+    await expect
+      .element(screen.getByText('content_blocked', { exact: true }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByText('fixture_block', { exact: true }))
+      .toBeVisible()
   })
 
   it('shows and confirms a supplier overrun on an already settled request', async () => {

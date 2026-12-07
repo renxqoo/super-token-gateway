@@ -45,6 +45,7 @@ export type ProviderStreamOptions = {
   thinkingDisplay?: ThinkingDisplay | undefined;
   includeChatUsage: boolean;
   pluginUsage: boolean;
+  observeTerminalUsageError?: (error: ModelError) => void;
   observeResponse?: (
     body: Record<string, unknown> | undefined,
     event: string,
@@ -358,6 +359,14 @@ const clientUsageDialect: Record<Protocol, UsageDialect> = {
 
 const doneEvent: SSEEvent = { event: "message", data: "[DONE]", id: "", wire: "data: [DONE]\n\n" };
 
+export function parseProviderSseObject(event: SSEEvent): Record<string, unknown> | undefined {
+  try {
+    return providerObject(parseProviderJson(event.data));
+  } catch (error) {
+    if (!isNamedStreamFailure(event.event)) throw error;
+  }
+}
+
 export function createProviderStream(options: ProviderStreamOptions) {
   const { overrides, upstreamStatus, pluginUsage } = options;
   const translator = new StreamTranslator(
@@ -394,11 +403,7 @@ export function createProviderStream(options: ProviderStreamOptions) {
     if ((!errorRules.length && !usageAliases.length) || !event.data || event.data === "[DONE]") {
       if (observe && event.data && event.data !== "[DONE]") {
         if (isNamedStreamFailure(event.event)) {
-          try {
-            parsedBody ??= object(parseProviderJson(event.data));
-          } catch {
-            parsedBody = undefined;
-          }
+          parsedBody ??= parseProviderSseObject(event);
         } else if (!translator.terminal || translator.source === "gemini") {
           parsedBody ??= object(parseProviderJson(event.data));
         }
@@ -411,7 +416,11 @@ export function createProviderStream(options: ProviderStreamOptions) {
         aliases?.finalOutputUsage === true,
       );
     }
-    const providerBody = parsedBody ?? providerObject(parseProviderJson(event.data));
+    const providerBody = parsedBody ?? parseProviderSseObject(event);
+    if (!providerBody) {
+      observe?.(undefined, eventName);
+      return translator.consume(event, trackSourceContent);
+    }
     const error = evaluateErrorRules(upstreamStatus, providerBody, errorRules);
     observe?.(providerBody, eventName, error ?? undefined);
     if (error) {
@@ -419,7 +428,16 @@ export function createProviderStream(options: ProviderStreamOptions) {
       throw new UpstreamStreamError(error, "Upstream stream error");
     }
     const reportChatOutputSample = translator.source === "chat" && usageAliases.length > 0;
-    const reported = mergeUsageWithAliases(undefined, providerBody, usageAliases);
+    let reported: Usage | undefined;
+    let aliasFailure: { error: unknown } | undefined;
+    if (!translator.terminalChatUsageError) {
+      try {
+        reported = mergeUsageWithAliases(undefined, providerBody, usageAliases);
+      } catch (error) {
+        if (translator.source !== "chat") throw error;
+        aliasFailure = { error };
+      }
+    }
     const aliasedCacheWrites = cacheWriteUsage(reported);
     if (aliasedCacheWrites && reported) clearCacheWriteUsage(reported);
     const frame = translator.consume(
@@ -431,15 +449,19 @@ export function createProviderStream(options: ProviderStreamOptions) {
       aliasedCacheWrites,
       reported,
     );
-    if (usageAliases.length > 0)
-      aliases = mergeStreamUsageAliases(
-        aliases,
-        reported && Object.keys(reported).length ? reported : undefined,
-        frame,
-        frame.finalOutputUsageFrame ? translator.usage?.output_tokens : undefined,
-        hasPositivePromptCache(translator.usage),
-        reportChatOutputSample ? { nativeOutput: frame.chatOutputSample } : undefined,
-      );
+    const aliasError = aliasFailure;
+    translator.observeTerminalChatUsage(() => {
+      if (aliasError) throw aliasError.error;
+      if (usageAliases.length > 0)
+        aliases = mergeStreamUsageAliases(
+          aliases,
+          reported && Object.keys(reported).length ? reported : undefined,
+          frame,
+          frame.finalOutputUsageFrame ? translator.usage?.output_tokens : undefined,
+          hasPositivePromptCache(translator.usage),
+          reportChatOutputSample ? { nativeOutput: frame.chatOutputSample } : undefined,
+        );
+    });
     return frame;
   }
 
@@ -448,7 +470,13 @@ export function createProviderStream(options: ProviderStreamOptions) {
     trackSourceContent: boolean,
     parsedBody?: Record<string, unknown>,
   ): ProviderStreamFrame {
+    const previousUsageError = translator.terminalChatUsageError;
     const frame = translate(event, trackSourceContent, parsedBody);
+    const usageError = translator.terminalChatUsageError;
+    if (usageError) {
+      if (usageError !== previousUsageError) options.observeTerminalUsageError?.(usageError);
+      return { chunks: [], terminal: frame.terminal };
+    }
     if (frame.hasNewOutput) plugin?.resetOutput(frame.nonTextOutput);
     return frame;
   }

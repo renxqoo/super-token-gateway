@@ -1,5 +1,6 @@
 import { getAsyncTaskFixture, insertAsyncTaskFixture } from "./ledger-fixture.ts";
 import { expect, test } from "bun:test";
+import { waitFor } from "./adversarial-billing-fixture.ts";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { createAsyncTasksRepository } from "@gateway/ledger";
 import {
@@ -11,7 +12,10 @@ import {
   submitFundedVideo,
 } from "./console-billing-fixture.ts";
 
+import { registerVideoTaskStatusCases } from "./video-task-status-cases.ts";
+
 export function registerVideoTaskCases() {
+  registerVideoTaskStatusCases();
   test.each([true, false])(
     "video cancellation and an in-flight refundable poll settle once (cancel first=%s)",
     async (cancelFirst) => {
@@ -57,6 +61,7 @@ export function registerVideoTaskCases() {
         for (let i = 0; i < 2; i++) {
           expect(await (await fetch(url, { headers })).json()).toMatchObject({
             status: cancelFirst ? "CANCELLED" : "FAILED",
+            user_cancelled: cancelFirst,
             refund_eligibility: cancelFirst ? "DENIED_USER_CANCELLED" : "AUTO_REFUNDED",
           });
         }
@@ -459,10 +464,12 @@ export function registerVideoTaskCases() {
     const started = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
     const client = new AbortController();
+    let polls = 0;
     const body = { status: "Success", file_id: "video-after-disconnect" };
     h.videoStates.set(upstreamId, {
       body,
       respond() {
+        polls++;
         const stream = new ReadableStream<Uint8Array>({
           async start(source) {
             started.resolve();
@@ -494,6 +501,25 @@ export function registerVideoTaskCases() {
       const reconnect = status();
       finish.resolve();
       expect(await (await reconnect).json()).toMatchObject({ status: "SUCCEEDED" });
+      expect(polls).toBe(1);
+      const auditId = disconnected?.headers.get("x-request-id");
+      await waitFor(async () => {
+        const detail = await h.gatewayInternalApi("GET", `/internal/v1/requests/${auditId}`);
+        if (detail.status === 404) return false;
+        expect(detail.data).toMatchObject({
+          diagnostics: {
+            request: {
+              outcome: "cancelled",
+              client_http_status: null,
+              video_task: {
+                task_id: taskId,
+                poll: { id: expect.any(String), dispatch: "sent" },
+              },
+            },
+          },
+        });
+        return true;
+      });
     } finally {
       finish.resolve();
       await first;
@@ -540,12 +566,12 @@ export function registerVideoTaskCases() {
     expect((await wallet()).data.available_atoms).toBe("5000");
 
     const poll = () => fetch(`${h.gatewayPublicUrl}/v1/videos/${taskId}`, { headers });
-    const providerBody = { status: "Fail", error_code: 5001 };
+    const providerBody = { status: "Fail", error_code: 5001, detail: "private-provider-detail" };
     h.videoStates.set(upstreamId, { body: providerBody, httpStatus: 503 });
     try {
       const unavailable = await poll();
       expect(unavailable.status).toBe(502);
-      expect(await unavailable.json()).toMatchObject({ error: { code: "upstream_poll_failed" } });
+      expect(await unavailable.json()).toMatchObject({ error: { code: "upstream_error" } });
       expect(await getAsyncTaskFixture(h.gwDb, taskId)).toMatchObject({
         status: original!.status,
         refund_eligibility: "PENDING",
@@ -556,11 +582,19 @@ export function registerVideoTaskCases() {
       h.videoStates.set(upstreamId, { body: providerBody });
       const recovered = await poll();
       expect(recovered.status).toBe(200);
-      expect(await recovered.json()).toMatchObject({
+      const payload = await recovered.json();
+      expect(payload).toMatchObject({
         status: "FAILED",
         failure_category: "UPSTREAM_SYSTEM",
         refund_eligibility: "AUTO_REFUNDED",
       });
+      expect(payload.result).toEqual({});
+      expect(await getAsyncTaskFixture(h.gwDb, taskId)).toMatchObject({
+        result_json: { status: "FAILED", error_code: "5001" },
+      });
+      expect(JSON.stringify(await getAsyncTaskFixture(h.gwDb, taskId))).not.toContain(
+        "private-provider-detail",
+      );
       expect((await wallet()).data.available_atoms).toBe("10000");
     } finally {
       h.videoStates.delete(upstreamId);
@@ -569,11 +603,23 @@ export function registerVideoTaskCases() {
 
   test.each([
     {
+      name: "a missing task status",
+      code: "invalid_upstream",
+      respond: () => Response.json({}),
+    },
+    {
+      name: "invalid JSON",
+      code: "invalid_upstream_json",
+      respond: () => new Response("{"),
+    },
+    {
       name: "an oversized body",
+      code: "invalid_upstream",
       respond: () => new Response(JSON.stringify({ padding: "x".repeat(3 * 1024 * 1024) })),
     },
     {
       name: "a lost connection",
+      code: "upstream_error",
       respond: () => {
         let sent = false;
         return new Response(
@@ -589,7 +635,7 @@ export function registerVideoTaskCases() {
     },
   ])(
     "symptom: a video poll blames the client or the gateway for $name from the provider",
-    async ({ name, respond }) => {
+    async ({ name, code, respond }) => {
       const slug = `video-poll-${name.replaceAll(" ", "-").toLowerCase()}`;
       const { headers, taskId, upstreamId } = await submitFundedVideo(slug, slug);
       const original = await getAsyncTaskFixture(h.gwDb, taskId);
@@ -598,7 +644,7 @@ export function registerVideoTaskCases() {
       h.videoStates.set(upstreamId, { body, respond });
       try {
         const failed = await poll();
-        expect(await failed.json()).toMatchObject({ error: { code: "upstream_poll_failed" } });
+        expect(await failed.json()).toMatchObject({ error: { code } });
         expect(failed.status).toBe(502);
         expect(await getAsyncTaskFixture(h.gwDb, taskId)).toMatchObject({
           status: original!.status,

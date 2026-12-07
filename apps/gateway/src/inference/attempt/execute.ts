@@ -1,4 +1,4 @@
-import { ModelError, sanitizeHttpErrorStatus, isConversationalOperation } from "@gateway/ai/values";
+import { ModelError, isConversationalOperation } from "@gateway/ai/values";
 import {
   GatewayError,
   readBounded,
@@ -7,10 +7,11 @@ import {
   type UpstreamTimingObserver,
 } from "@gateway/contracts";
 import {
-  evaluateErrorRules,
   formatProtocolError,
+  inspectProviderUnaryResponse,
   isReviewedOperation,
   parseProviderJson,
+  type MatchedProviderError,
   type PreparedUpstreamRequest,
 } from "@gateway/ai";
 import type {
@@ -31,12 +32,12 @@ import { channelFailureKind } from "./observation.ts";
 import { utf8FatalDecoder } from "../body.ts";
 import {
   getHeaderValue,
-  isRetryableStatus,
+  classifyUpstreamHttpRejection,
   parseRetryAfterMs,
   publicAdaptiveThinkingMessage,
   responseHeaders,
   upstreamFailure,
-  upstreamRejectionCode,
+  upstreamRejection,
 } from "./response/http.ts";
 import { inspectStreamPrelude } from "./response/stream-prelude.ts";
 import { respondToStream } from "./response/stream.ts";
@@ -350,56 +351,69 @@ async function rejectUpstreamStatus(
 ): Promise<Response | RetryAttempt> {
   const { request, resources, telemetry, accounting, attempt, candidate, routing, prepared } =
     input;
-  const { c, deps, operation, requestId, trace } = request;
+  const { c, billingAccount, deps, operation, requestId, trace } = request;
   const { fastResult, upstreamResp, upstreamStatus, upstreamHeaders, diagnostics, latencyMs } =
     response;
   const { describeFailure, bodyLimit: diagnosticBodyLimit, logDiagnostics } = diagnostics;
   telemetry.setStage("http_response");
   let detail = describeFailure?.();
+  let matched: MatchedProviderError | null = null;
   let confirmedNotExecuted = false;
   const contentType = getHeaderValue(upstreamHeaders, "content-type") ?? "";
   const jsonError = jsonContentType.test(contentType);
   const rules = prepared.mergedOverrides.error_rules;
+  const hasApplicableRules = rules.some((rule) => rule.when_http_status?.includes(upstreamStatus));
+  const hasWasmHook =
+    prepared.resolvedProvider.kind === "WASM" &&
+    prepared.resolvedProvider.config.hooks.includes("adapt_response");
+  const needsClassification = hasApplicableRules || hasWasmHook;
   const needsEvidence =
-    (input.requireExecutionEvidence ||
-      input.supplierRequiresEvidence ||
-      response.videoMayHaveStarted) &&
-    rules.some(
-      (rule) =>
-        rule.execution === "NOT_EXECUTED" && rule.when_http_status?.includes(upstreamStatus),
-    );
+    input.requireExecutionEvidence ||
+    input.supplierRequiresEvidence ||
+    response.videoMayHaveStarted;
   const needsDiagnostic =
     !detail &&
     describeFailure &&
     diagnosticBodyLimit > 0 &&
     (diagnostics.codePathDiagnostics || (logDiagnostics && upstreamStatus >= 400));
-  if (jsonError && (needsEvidence || needsDiagnostic || logDiagnostics)) {
-    const evidenceLimit = Math.min(deps.config.maxBodyBytes, 8192);
-    const bodyLimit = needsEvidence ? evidenceLimit : diagnosticBodyLimit;
+  if (jsonError && (needsClassification || needsDiagnostic || logDiagnostics)) {
+    const bodyLimit = needsClassification
+      ? Math.min(deps.config.maxBodyBytes, 8192)
+      : diagnosticBodyLimit;
     try {
-      const signal = attempt.signal();
+      const attemptSignal = attempt.signal();
+      const signal = needsClassification
+        ? attemptSignal
+        : AbortSignal.any([attemptSignal, AbortSignal.timeout(200)]);
       const bytes = fastResult.fast
         ? fastResult.body
         : (deps.transport.bufferedBody(fastResult.response) ??
-          (needsEvidence || logDiagnostics
-            ? await readBounded(
-                fastResult.response.body,
-                bodyLimit,
-                needsEvidence ? signal : AbortSignal.any([signal, AbortSignal.timeout(200)]),
-              )
+          (needsClassification || logDiagnostics
+            ? await readBounded(fastResult.response.body, bodyLimit, signal)
             : undefined));
       signal.throwIfAborted();
       if (bytes?.byteLength && bytes.byteLength <= bodyLimit) {
         telemetry.observeAttempt({ response_body_complete: true });
         const body = parseProviderJson(utf8FatalDecoder.decode(bytes));
-        const matched = evaluateErrorRules(upstreamStatus, body, rules);
-        if (needsEvidence) confirmedNotExecuted = matched?.execution === "NOT_EXECUTED";
-        if (body && typeof body === "object" && !Array.isArray(body))
-          diagnostics.observeResponse(
-            body as Record<string, unknown>,
-            undefined,
-            matched ?? undefined,
-          );
+        if (body && typeof body === "object" && !Array.isArray(body)) {
+          const fields = body as Record<string, unknown>;
+          try {
+            if (needsClassification) {
+              const inspected = await inspectProviderUnaryResponse(
+                prepared,
+                operation,
+                candidate.route.upstream_model,
+                { status: upstreamStatus, headers: upstreamHeaders, body: fields },
+                () => ({ tenantId: billingAccount.id, signal }),
+              );
+              signal.throwIfAborted();
+              matched = inspected.error;
+              if (needsEvidence) confirmedNotExecuted = matched?.execution === "NOT_EXECUTED";
+            }
+          } finally {
+            diagnostics.observeResponse(fields, undefined, matched ?? undefined);
+          }
+        }
         if (bytes.byteLength <= diagnosticBodyLimit) detail ??= describeFailure?.(body);
       }
     } catch {
@@ -422,52 +436,35 @@ async function rejectUpstreamStatus(
     await accounting.finalizeHold("unknown");
     throw resources.admissionError(resources.quotaLost(true));
   }
-  const retryKind = isRetryableStatus(upstreamStatus);
-  telemetry.recordAttemptFailure(
-    "upstream_http_error",
-    retryKind ?? (upstreamStatus >= 400 && upstreamStatus < 500 ? "client_error" : "other"),
-    detail,
+  const { kind, retryKind, failureKind } = classifyUpstreamHttpRejection(
+    upstreamStatus,
+    matched?.retry_kind,
   );
+  const adaptiveThinkingMessage =
+    kind === "client_error" && operation === "messages" && upstreamStatus === 400
+      ? publicAdaptiveThinkingMessage(detail, candidate.route.upstream_model)
+      : undefined;
+  const rejection = upstreamRejection(kind, adaptiveThinkingMessage);
+  telemetry.recordAttemptFailure(rejection.code, failureKind, detail);
   attempt.dispose();
   void upstreamResp?.body?.cancel().catch(() => undefined);
   resources.clearChannelLimit();
   const outcome = routing.rejectedOutcome(confirmedNotExecuted);
-  if (retryKind) {
-    const retryAfterMs = parseRetryAfterMs(getHeaderValue(upstreamHeaders, "retry-after"));
+  if (retryKind && retryKind !== "client_error") {
+    const retryAfterMs =
+      matched?.retry_after_ms ?? parseRetryAfterMs(getHeaderValue(upstreamHeaders, "retry-after"));
     deps.metrics.recordUpstreamError(candidate.channel.name, `http_${upstreamStatus}`);
     routing.channel.fail(retryKind, retryAfterMs, latencyMs);
-    return {
-      outcome,
-      error: new GatewayError(
-        upstreamStatus === 429 ? 429 : 502,
-        upstreamRejectionCode(retryKind),
-        `Upstream returned HTTP ${upstreamStatus}`,
-      ),
-    };
+    return { outcome, error: rejection };
   }
   routing.channel.release();
   routing.releaseBackups();
   await accounting.finishFailedRequest();
   if (c.req.raw.signal.aborted) return respondClientAborted(telemetry);
-  const clientStatus = sanitizeHttpErrorStatus(upstreamStatus, 502);
-  const rejected = clientStatus === upstreamStatus;
-  const code = rejected ? "upstream_client_error" : "upstream_error";
-  const adaptiveThinkingMessage =
-    operation === "messages" && upstreamStatus === 400
-      ? publicAdaptiveThinkingMessage(detail, candidate.route.upstream_model)
-      : undefined;
-  telemetry.emitAccessLog(clientStatus, code);
+  telemetry.emitAccessLog(rejection.status, rejection.code);
   return c.json(
-    formatProtocolError(
-      operation,
-      clientStatus,
-      code,
-      rejected
-        ? (adaptiveThinkingMessage ?? `Upstream rejected request with HTTP ${upstreamStatus}`)
-        : `Upstream returned HTTP ${upstreamStatus}`,
-      requestId,
-    ),
-    clientStatus,
+    formatProtocolError(operation, rejection.status, rejection.code, rejection.message, requestId),
+    rejection.status,
     responseHeaders(requestId, trace),
   );
 }

@@ -333,6 +333,26 @@ export type RequestDiagnosticSummary = {
   client_http_status?: number | null
   client_transport?: 'http' | 'sse'
   terminal_error_code?: string
+  video_task?: {
+    action: 'poll' | 'cancel' | 'list'
+    task_id?: string
+    submission_request_id?: string
+    status?: string
+    poll?: {
+      id: string
+      channel_id: string
+      provider_plugin_id?: string
+      provider_name?: string
+      provider_version?: string
+      dispatch: 'not_sent' | 'uncertain' | 'sent'
+      upstream_status?: number
+      upstream_request_id?: string
+      observed_task_status?: string
+      response_body_complete?: true
+      upstream_business_code?: string
+      provider_error?: RequestAttemptDiagnostic['provider_error']
+    }
+  }
   error_code?: string | null
   error_message?: string | null
 }
@@ -365,7 +385,11 @@ export type RequestAttemptDiagnostic = {
     type?: string
     summary?: string
     source: string
+    retry_kind?: 'client_error' | 'rate_limit' | 'auth_error' | 'retryable'
+    rule_index?: number
+    rule_digest?: string
   }
+  adapted_provider_error?: { code?: string; type?: string; source: string }
   gateway_error?: { code: string; stage: string; message?: string }
   legacy_error?: { code: string; message?: string }
   billing_usage?: {

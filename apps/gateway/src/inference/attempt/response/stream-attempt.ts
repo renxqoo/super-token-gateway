@@ -11,7 +11,7 @@ import { canEstimateStreamSettlementError } from "../usage.ts";
 import type { createStreamChunkReader, StreamWriter } from "../stream-relay.ts";
 import type { AttemptContext, AttemptSettle, ChannelVerdictKind } from "../host.ts";
 import { localFaultError } from "../outcome.ts";
-import { streamFailureMessage } from "./http.ts";
+import { streamFailureMessage, upstreamRejection } from "./http.ts";
 import { logGatewayErrorMessage } from "../../../inference-request-log.ts";
 
 type ChunkReader = ReturnType<typeof createStreamChunkReader>;
@@ -186,16 +186,23 @@ function streamLifecycle(
       );
     },
     async fail(err, writer, evidence) {
-      if (err instanceof UpstreamStreamError)
+      const provider = err instanceof UpstreamStreamError ? err.provider : undefined;
+      const providerReportedError =
+        err instanceof ModelError &&
+        (err.code === "provider_stream_error" || err.code === "upstream_stream_error");
+      const failure = providerReportedError
+        ? upstreamRejection(provider?.retry_kind ?? "retryable")
+        : err;
+      const { status, code, localFault } = classifyStreamError(failure);
+      if (providerReportedError)
         telemetry.recordAttemptFailure(
-          "upstream_stream_error",
-          err.provider.retry_kind,
+          code,
+          provider?.retry_kind ?? "protocol",
           evidence.describe?.(),
         );
-      const { status, code, localFault } = classifyStreamError(err);
       telemetry.ensureGatewayError(
         code,
-        logGatewayErrorMessage(streamFailureMessage(err)) ?? undefined,
+        logGatewayErrorMessage(streamFailureMessage(failure)) ?? undefined,
       );
       if (code === "invalid_upstream_usage" || code === "usage_alias_conflict")
         telemetry.observeAttempt({
@@ -215,7 +222,6 @@ function streamLifecycle(
         canEstimateStreamSettlementError(code) &&
         (await evidence.estimate?.()) === true;
       if (!estimated) await accounting.finalizeHold("unknown");
-      const provider = err instanceof UpstreamStreamError ? err.provider : undefined;
       const kind = provider?.retry_kind ?? "retryable";
       if (
         !control.clientCancelled() &&
@@ -224,11 +230,7 @@ function streamLifecycle(
         code !== "ledger_commit_failed" &&
         kind !== "client_error"
       ) {
-        telemetry.recordAttemptFailure(
-          code,
-          channelFailureKind(code),
-          code === "provider_stream_error" ? evidence.describe?.() : undefined,
-        );
+        if (!providerReportedError) telemetry.recordAttemptFailure(code, channelFailureKind(code));
         deps.metrics.recordUpstreamError(candidate.channel.name, "stream_interrupted");
         failChannel(kind, provider?.retry_after_ms);
       }
@@ -238,7 +240,7 @@ function streamLifecycle(
       }
       if (localFault && !control.stopped()) telemetry.recordAttemptFailure(code);
       try {
-        await writer.enqueue(errorFrame(status, code, streamFailureMessage(err)));
+        await writer.enqueue(errorFrame(status, code, streamFailureMessage(failure)));
         telemetry.noteClientTerminalError(code);
         writer.close();
       } catch {

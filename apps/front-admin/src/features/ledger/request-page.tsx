@@ -146,7 +146,7 @@ function HoldSection({ hold }: { hold: Hold }) {
   return (
     <SectionCard
       title='资金预扣'
-      description='预扣中或待对账的请求可以整体处理。客户预扣已关闭且不由租约管理时，可以单独处理待对账的上游费用。'
+      description='待对账的请求可以处理客户预扣。客户预扣已进入待对账或终态且供应商租约已释放时，可以处理需要对账的上游费用。'
       actions={
         <Button
           disabled={!canResolveRequest(hold)}

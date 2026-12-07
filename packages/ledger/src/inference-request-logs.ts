@@ -1,4 +1,5 @@
 import type { SQL } from "bun";
+import { createHash } from "node:crypto";
 import { isTransientPgConcurrencyError, postgresState } from "./funds.ts";
 import { MicroBatchQueue } from "./micro-batch.ts";
 import {
@@ -31,6 +32,7 @@ export type InferenceRequestLog = {
   error_message: string | null;
   attempts: InferenceRequestAttempt[];
   response_id?: string | null;
+  response_id_digest?: string;
   app_referer?: string | null;
   app_title?: string | null;
   tags?: string[];
@@ -42,6 +44,26 @@ export type InferenceRequestDiagnostic = {
   client_http_status: number | null;
   client_transport: "http" | "sse";
   terminal_error_code?: string;
+  video_task?: {
+    action: "poll" | "cancel" | "list";
+    task_id?: string;
+    submission_request_id?: string;
+    status?: string;
+    poll?: {
+      id: string;
+      channel_id: string;
+      provider_plugin_id?: string;
+      provider_name?: string;
+      provider_version?: string;
+      dispatch: "not_sent" | "uncertain" | "sent";
+      upstream_status?: number;
+      upstream_request_id?: string;
+      upstream_business_code?: string;
+      observed_task_status?: string;
+      response_body_complete?: true;
+      provider_error?: InferenceAttemptDiagnostic["provider_error"];
+    };
+  };
 };
 
 type InferenceRequestLogRow = Omit<InferenceRequestLog, "started_at"> & {
@@ -147,6 +169,10 @@ export function createInferenceRequestLogWriter(db: SQL) {
       return queue.drain();
     },
   };
+}
+
+export function generationResponseIdDigest(id: string): string {
+  return createHash("sha256").update(id, "utf16le").digest("hex");
 }
 
 export function createInferenceRequestLogReader(db: SQL) {
@@ -272,6 +298,8 @@ export function createInferenceRequestLogReader(db: SQL) {
       const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
         lookupId,
       );
+      const digest = generationResponseIdDigest(lookupId);
+      const literalId = lookupId.includes("\0") ? null : lookupId;
       const rows = await db<
         {
           request_id: string;
@@ -279,6 +307,7 @@ export function createInferenceRequestLogReader(db: SQL) {
           channel: string | null;
           duration_ms: number;
           response_id: string | null;
+          matched_digest: boolean | null;
           app_referer: string | null;
           app_title: string | null;
           tags: string[];
@@ -287,16 +316,21 @@ export function createInferenceRequestLogReader(db: SQL) {
         }[]
       >`
         SELECT request_id, billing_request_id, channel, duration_ms, response_id,
+               response_id_digest = ${digest} AS matched_digest,
                app_referer, app_title, tags, enterprise_member_id, status
         FROM public.inference_request_logs
         WHERE billing_account_id = ${billingAccountId}::uuid
           AND (
-            response_id = ${lookupId}
+            response_id = ${literalId} OR response_id_digest = ${digest}
             OR (${isUuid} AND (request_id = ${isUuid ? lookupId : null}::uuid OR billing_request_id = ${isUuid ? lookupId : null}::uuid))
           )
-        ORDER BY started_at DESC
+        ORDER BY CASE WHEN response_id = ${literalId} OR response_id_digest = ${digest} THEN 0 ELSE 1 END,
+                 started_at DESC
         LIMIT 1`;
-      return rows[0] ?? null;
+      if (!rows[0]) return null;
+      const { matched_digest, ...row } = rows[0];
+      if (matched_digest) row.response_id = lookupId;
+      return row;
     },
   };
 }

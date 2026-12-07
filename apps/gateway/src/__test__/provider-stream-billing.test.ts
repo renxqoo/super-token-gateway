@@ -67,7 +67,7 @@ test.each([false, true])(
         });
         const succeeds = name === "message";
         expect(result.wire.includes(terminal), witness).toBe(succeeds);
-        expect(result.wire.includes("provider_stream_error"), witness).toBe(!succeeds);
+        expect(result.wire.includes("upstream_error"), witness).toBe(!succeeds);
         expect(result.finalized, witness).toEqual([succeeds ? "SETTLED" : "UNKNOWN"]);
         expect(result.settledUsages, witness).toEqual(succeeds ? [expectedUsage] : []);
       }
@@ -89,7 +89,7 @@ test.each([false, true])(
       });
       const succeeds = name === "ping";
       expect(result.wire.includes("data: [DONE]"), name).toBe(succeeds);
-      expect(result.wire.includes("provider_stream_error"), name).toBe(!succeeds);
+      expect(result.wire.includes("upstream_error"), name).toBe(!succeeds);
       expect(result.finalized, name).toEqual([succeeds ? "SETTLED" : "UNKNOWN"]);
       expect(result.settledUsages, name).toEqual(succeeds ? [usage] : []);
     }
