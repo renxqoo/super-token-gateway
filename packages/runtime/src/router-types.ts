@@ -64,6 +64,7 @@ export type SelectCandidatesOptions = {
   explorationRate?: number | undefined;
   allowAllOpenFailOpen?: boolean | undefined;
   nowEpochMs?: number | undefined;
+  firstCandidateOnly?: boolean | undefined;
 };
 
 export type SmartRouterOptions = {
@@ -131,15 +132,6 @@ export type InternalChannelState = {
   probeStartedAtMs: number;
   backoffLevel: number;
 };
-
-export function pickWeighted(weights: readonly number[], total: number, draw: number): number {
-  let pick = draw * total;
-  for (let i = 0; i < weights.length; i++) {
-    pick -= weights[i]!;
-    if (pick <= 0) return i;
-  }
-  return weights.length - 1;
-}
 
 export function isOverrideActive(
   override: ChannelRuntimeOverride | undefined,

@@ -8,7 +8,6 @@ import {
 } from "./router-sync.ts";
 import {
   isOverrideActive,
-  pickWeighted,
   type AdaptiveOrdering,
   type ChannelActiveTrack,
   type ChannelHealthSnapshot,
@@ -23,6 +22,7 @@ import {
   type SelectCandidatesOptions,
   type SmartRouterOptions,
 } from "./router-types.ts";
+import { appendWeightedCandidates, pickWeighted } from "./weighted-candidate-order.ts";
 
 export { LocalRateLimiter } from "./local-rate-limiter.ts";
 export type {
@@ -154,10 +154,12 @@ export class SmartRouter {
     return slowStartWeightFactor(now - st.slowStartStartedAtMs, st.slowStartWindowMs);
   }
 
-  private probeIsCurrent(st: InternalChannelState, probe: symbol | undefined): boolean {
-    return Boolean(
-      probe && st.probe === probe && this.now() - st.probeStartedAtMs < this.probeTimeoutMs,
-    );
+  private probeIsCurrent(
+    st: InternalChannelState,
+    probe: symbol | undefined,
+    now = this.now(),
+  ): boolean {
+    return Boolean(probe && st.probe === probe && now - st.probeStartedAtMs < this.probeTimeoutMs);
   }
 
   private hasHardQuarantine(st: InternalChannelState, now: number): boolean {
@@ -176,24 +178,30 @@ export class SmartRouter {
     );
   }
 
+  private claimProbe(st: InternalChannelState, now: number): symbol {
+    const probe = Symbol();
+    st.state = "HALF_OPEN";
+    st.probe = probe;
+    st.probeStartedAtMs = now;
+    return probe;
+  }
+
   isAvailable(channelId: string): { available: boolean; probe?: symbol } {
     const st = this.channels.get(channelId);
     if (!st) return { available: true };
     const now = this.now();
-    this.normalizeSlowStart(st, now);
-    if (!this.peekAvailable(channelId)) return { available: false };
+    if (!this.isChannelAvailable(st, now)) return { available: false };
     if (st.state === "CLOSED" || st.state === "SLOW_START") return { available: true };
-    st.state = "HALF_OPEN";
-    st.probe = Symbol();
-    st.probeStartedAtMs = now;
-    return { available: true, probe: st.probe };
+    return { available: true, probe: this.claimProbe(st, now) };
   }
 
   peekAvailable(channelId: string, probe?: symbol): boolean {
     const st = this.channels.get(channelId);
-    if (!st) return true;
-    const t = this.now();
-    this.normalizeSlowStart(st, t);
+    return !st || this.isChannelAvailable(st, this.now(), probe);
+  }
+
+  private isChannelAvailable(st: InternalChannelState, now: number, probe?: symbol): boolean {
+    this.normalizeSlowStart(st, now);
     if (
       (st.state === "CLOSED" || st.state === "SLOW_START") &&
       st.cooldownUntilMs === 0 &&
@@ -201,10 +209,12 @@ export class SmartRouter {
     ) {
       return !probe;
     }
-    if (st.cooldownUntilMs > t || st.dialUntilMs > t) return false;
-    if (probe) return st.state === "HALF_OPEN" && this.probeIsCurrent(st, probe);
-    if (st.state === "OPEN") return st.openUntilMs <= t;
-    return st.state === "CLOSED" || st.state === "SLOW_START" || !this.probeIsCurrent(st, st.probe);
+    if (st.cooldownUntilMs > now || st.dialUntilMs > now) return false;
+    if (probe) return st.state === "HALF_OPEN" && this.probeIsCurrent(st, probe, now);
+    if (st.state === "OPEN") return st.openUntilMs <= now;
+    return (
+      st.state === "CLOSED" || st.state === "SLOW_START" || !this.probeIsCurrent(st, st.probe, now)
+    );
   }
 
   releaseProbe(channelId: string, probe: symbol): void {
@@ -563,17 +573,10 @@ export class SmartRouter {
       const activeOverride = isOverrideActive(override, nowEpochMs) ? override : undefined;
       if (activeOverride?.mode === "DRAINED") continue;
 
-      const avail = this.isAvailable(c.channel_id);
-      if (!avail.available) {
-        if (options?.allowAllOpenFailOpen) {
-          const blockedSt = this.channels.get(c.channel_id);
-          if (blockedSt && !this.hasHardQuarantine(blockedSt, now)) {
-            softBlocked.push({
-              route: c,
-              st: blockedSt,
-              unblockAt: this.softUnblockAt(blockedSt),
-            });
-          }
+      const st = this.channels.get(c.channel_id);
+      if (st && !this.isChannelAvailable(st, now)) {
+        if (options?.allowAllOpenFailOpen && !this.hasHardQuarantine(st, now)) {
+          softBlocked.push({ route: c, st, unblockAt: this.softUnblockAt(st) });
         }
         continue;
       }
@@ -581,13 +584,16 @@ export class SmartRouter {
       else if (c.priority !== firstPriority) samePriority = false;
       if (c.same_protocol === true) hasSameProto = true;
       else hasCrossProto = true;
-      const st = this.channels.get(c.channel_id);
       let weightMultiplier = 1;
       if (st) weightMultiplier *= this.slowStartFactor(st, now);
       if (activeOverride?.mode === "DEWEIGHTED" && activeOverride.weight_factor > 0) {
         weightMultiplier *= activeOverride.weight_factor;
       }
-      eligible.push({ route: c, probe: avail.probe, st, weightMultiplier });
+      const probe =
+        st && (st.state === "OPEN" || st.state === "HALF_OPEN")
+          ? this.claimProbe(st, now)
+          : undefined;
+      eligible.push({ route: c, probe, st, weightMultiplier });
     }
     if (eligible.length === 0) {
       if (options?.allowAllOpenFailOpen && softBlocked.length > 0) {
@@ -595,13 +601,7 @@ export class SmartRouter {
           (a, b) => a.unblockAt - b.unblockAt || b.route.priority - a.route.priority,
         );
         const earliest = softBlocked[0]!;
-        let probe: symbol | undefined;
-        if (earliest.st.state === "OPEN") {
-          earliest.st.state = "HALF_OPEN";
-          probe = Symbol();
-          earliest.st.probe = probe;
-          earliest.st.probeStartedAtMs = now;
-        }
+        const probe = earliest.st.state === "OPEN" ? this.claimProbe(earliest.st, now) : undefined;
         return [{ route: earliest.route, probe }];
       }
       return [];
@@ -611,6 +611,19 @@ export class SmartRouter {
     }
 
     const ordered: { route: T; probe?: symbol | undefined }[] = [];
+    const firstOnly = options?.firstCandidateOnly === true;
+    const firstWeightedOnly = firstOnly && strategy === "WEIGHTED";
+    const finishOrdering = () => {
+      if (!firstOnly) return ordered;
+      const first = ordered[0]!;
+      for (const item of eligible) {
+        if (item.probe && item.probe !== first.probe) {
+          this.releaseProbe(item.route.channel_id, item.probe);
+        }
+      }
+      return [first];
+    };
+
     const explorationRate = Math.max(0, Math.min(0.25, options?.explorationRate ?? 0));
 
     const orderSubgroup = (
@@ -623,7 +636,7 @@ export class SmartRouter {
         weightMultiplier: number;
       }[],
     ) => {
-      if (group.length === 0) return;
+      if (group.length === 0 || (firstWeightedOnly && ordered.length > 0)) return;
       if (group.length === 1) {
         ordered.push({ route: group[0]!.route, probe: group[0]!.probe });
         return;
@@ -643,7 +656,6 @@ export class SmartRouter {
           ordered.push({ route: item.route, probe: item.probe });
         }
       } else {
-        const remaining = [...group];
         const factors = adaptive?.factors(group.map((item) => item.route));
         const scoredWeights =
           factors &&
@@ -661,33 +673,27 @@ export class SmartRouter {
           const floor = (total * explorationRate) / activeWeights.length;
           activeWeights = activeWeights.map((weight) => weight * (1 - explorationRate) + floor);
         }
-        while (remaining.length > 0) {
-          let totalWeight = 0;
-          const weights =
-            activeWeights ??
-            remaining.map((item) => {
-              const w =
-                item.route.weight *
-                item.weightMultiplier *
-                (item.st ? this.healthFactor(item.st) : 1);
-              totalWeight += w;
-              return w;
-            });
-          if (activeWeights) totalWeight = activeWeights.reduce((sum, weight) => sum + weight, 0);
-          const draw = this.random();
-          const chosenIdx = pickWeighted(weights, totalWeight, draw);
-          if (
-            adaptive?.mode === "observe" &&
-            adaptiveWeights &&
-            remaining.length === group.length
-          ) {
-            const adaptiveTotal = adaptiveWeights.reduce((sum, weight) => sum + weight, 0);
-            adaptive.compare(chosenIdx !== pickWeighted(adaptiveWeights, adaptiveTotal, draw));
-          }
-          activeWeights?.splice(chosenIdx, 1);
-          const [chosen] = remaining.splice(chosenIdx, 1);
-          ordered.push({ route: chosen!.route, probe: chosen!.probe });
-        }
+        const weights =
+          activeWeights ??
+          group.map(
+            (item) =>
+              item.route.weight *
+              item.weightMultiplier *
+              (item.st ? this.healthFactor(item.st) : 1),
+          );
+        const compareFirst =
+          adaptive?.mode === "observe" && adaptiveWeights
+            ? (index: number, draw: number) =>
+                adaptive.compare(index !== pickWeighted(adaptiveWeights, draw))
+            : undefined;
+        appendWeightedCandidates(
+          group,
+          weights,
+          this.random,
+          ordered,
+          compareFirst,
+          firstWeightedOnly,
+        );
       }
     };
 
@@ -705,7 +711,7 @@ export class SmartRouter {
       } else {
         orderSubgroup(firstPriority!, "", eligible);
       }
-      return ordered;
+      return finishOrdering();
     }
 
     const byPriority = new Map<number, typeof eligible>();
@@ -727,7 +733,7 @@ export class SmartRouter {
         orderSubgroup(p, "", group);
       }
     }
-    return ordered;
+    return finishOrdering();
   }
 
   recordThroughput(channelId: string, outputTokens: number, durationMs: number): void {

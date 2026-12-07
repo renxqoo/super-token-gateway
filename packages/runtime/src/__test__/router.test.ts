@@ -245,6 +245,63 @@ test("shadow first-choice metrics use the live draw instead of an unrelated rand
   }
 });
 
+test("single-candidate selection keeps the chosen half-open probe and releases the unused probes", () => {
+  let clock = 0;
+  let draws = 0;
+  const router = new SmartRouter({
+    failureThreshold: 1,
+    baseOpenMs: 1000,
+    now: () => clock,
+    random: () => {
+      draws++;
+      return 0;
+    },
+  });
+  const candidates = [
+    makeCandidate("lower", "lower", 1, 100),
+    makeCandidate("top-a", "top-a", 2),
+    makeCandidate("top-b", "top-b", 2),
+  ];
+  for (const candidate of candidates) router.recordFailure(candidate.channel_id, "retryable");
+  clock = 1001;
+  const selected = router.selectCandidates("m", candidates, "WEIGHTED", "chat", undefined, {
+    firstCandidateOnly: true,
+  });
+  expect(selected.map(({ route }) => route.id)).toEqual(["top-a"]);
+  expect(draws).toBe(1);
+  expect(router.snapshotChannelById("top-a")?.probe_in_flight).toBe(true);
+  expect(router.peekAvailable("top-a", selected[0]?.probe)).toBe(true);
+  expect(router.peekAvailable("top-b")).toBe(true);
+  expect(router.peekAvailable("lower")).toBe(true);
+});
+
+test("a fractional weight boundary keeps the same first choice in preview and single-candidate selection", () => {
+  const router = new SmartRouter({ random: () => 0.5 });
+  const candidates = [
+    makeCandidate("a", "a", 1, 0.1),
+    makeCandidate("b", "b", 1, 0.2),
+    makeCandidate("c", "c", 1, 0.3),
+  ];
+  const comparisons: boolean[] = [];
+  const adaptive = {
+    mode: "observe" as const,
+    factors: () =>
+      new Map([
+        ["a", 1],
+        ["b", 1],
+        ["c", 1],
+      ]),
+    compare: (changed: boolean) => comparisons.push(changed),
+  };
+  const full = router.selectCandidates("m", candidates, "WEIGHTED", "chat", adaptive);
+  const single = router.selectCandidates("m", candidates, "WEIGHTED", "chat", adaptive, {
+    firstCandidateOnly: true,
+  });
+  expect(full[0]?.route.id).toBe("c");
+  expect(single.map(({ route }) => route.id)).toEqual(["c"]);
+  expect(comparisons).toEqual([false, false]);
+});
+
 test.each([1, 37, 10_000])(
   "late completions cannot release a successor after a %i ms probe lease",
   (probeTimeoutMs) => {

@@ -85,6 +85,7 @@ export type AttemptExecution = {
   requireExecutionEvidence: boolean;
   supplierRequiresEvidence: boolean;
   retryBeforeStreamOutput?: boolean;
+  firstContentDeadlineRequired?: boolean | undefined;
   dispatch: DispatchLease | undefined;
   transport: ModelTransport;
   admitDispatch(): Promise<Response> | undefined;
@@ -363,6 +364,7 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
     isWasmStreamProvider,
     tracedUpstreamProtocol,
     input.retryBeforeStreamOutput,
+    input.firstContentDeadlineRequired,
   );
   if ("outcome" in prelude) return prelude;
 

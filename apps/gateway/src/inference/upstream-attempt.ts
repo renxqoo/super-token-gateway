@@ -146,11 +146,13 @@ export function createDispatchReservation(
     candidate: HydratedCandidate,
     prepared: UpstreamRequestPlan | null,
     pluginSignal: AbortSignal,
+    reservationDeadlineMs?: number,
   ): void | Promise<void> => {
     if (!prepared || "authorize" in prepared) return;
     if (
       !c.req.raw.signal.aborted &&
       !pluginSignal.aborted &&
+      (reservationDeadlineMs === undefined || performance.now() < reservationDeadlineMs) &&
       !resources.interrupted() &&
       deps.snapshot.isFresh() &&
       deps.snapshot.get().epoch === snap.epoch
@@ -173,12 +175,13 @@ export function createDispatchReservation(
         return;
       }
     }
-    return reserveDispatchAsync(candidate, prepared, pluginSignal);
+    return reserveDispatchAsync(candidate, prepared, pluginSignal, reservationDeadlineMs);
   };
   const reserveDispatchAsync = async (
     candidate: HydratedCandidate,
     prepared: PreparedUpstreamRequest,
     pluginSignal: AbortSignal,
+    reservationDeadlineMs: number | undefined,
   ) => {
     const linked = resources.link([c.req.raw.signal, pluginSignal]);
     const timing = telemetry.requestTrace ? createTransportTiming() : undefined;
@@ -194,6 +197,7 @@ export function createDispatchReservation(
           signal: linked.signal,
           ...(timing ? { onTiming: timing.observe } : {}),
           dispatchDeadline: Math.min(
+            reservationDeadlineMs ?? Infinity,
             firstByteDeadlineMs ?? Infinity,
             performance.now() +
               resolveChannelTimeouts(

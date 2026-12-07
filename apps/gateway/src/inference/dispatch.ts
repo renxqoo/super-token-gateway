@@ -44,6 +44,7 @@ export async function dispatchInferenceAttempt(
     baseAttemptTimeoutMs: number;
     streamIdleTimeoutMs?: number | undefined;
     deferRateLimitCooldown?: boolean | undefined;
+    firstContentDeadlineRequired?: boolean | undefined;
     previousFailedChannelId?: string | undefined;
     isSubsidizedFallback?: boolean | undefined;
     preparedAttempt: UpstreamRequestPlan | null;
@@ -204,6 +205,7 @@ export async function dispatchInferenceAttempt(
     baseAttemptTimeoutMs,
     streamIdleTimeoutMs: options.streamIdleTimeoutMs,
     deferRateLimitCooldown: options.deferRateLimitCooldown,
+    firstContentDeadlineRequired: options.firstContentDeadlineRequired,
     unaryClientAbortGraceMs: deps.config.unaryClientAbortGraceMs ?? 600_000,
     requireExecutionEvidence,
     supplierRequiresEvidence: requiresEvidence,

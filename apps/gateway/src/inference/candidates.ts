@@ -290,7 +290,8 @@ export function selectInferenceRoutes(
         extendedHydrated,
       )
     : undefined;
-  let selected = deps.router.selectCandidates(
+  const singleProviderAttempt = request.providerPrefs?.allowFallbacks === false;
+  const selected = deps.router.selectCandidates(
     model.name,
     extendedHydrated,
     model.routing_strategy,
@@ -301,16 +302,9 @@ export function selectInferenceRoutes(
       explorationRate: ordering?.mode === "active" ? ordering.explorationRate : undefined,
       allowAllOpenFailOpen: !request.fallbackModels?.length,
       nowEpochMs,
+      firstCandidateOnly: singleProviderAttempt && !request.providerPrefs?.maxPrice,
     },
   );
-  const singleProviderAttempt = request.providerPrefs?.allowFallbacks === false;
-  if (singleProviderAttempt && !request.providerPrefs?.maxPrice && selected.length > 1) {
-    for (let i = 1; i < selected.length; i++) {
-      const dropped = selected[i]!;
-      if (dropped.probe) deps.router.releaseProbe(dropped.route.channel_id, dropped.probe);
-    }
-    selected = [selected[0]!];
-  }
   if (selected.length === 0) {
     revokedRoute?.throwIfAborted();
     if (hasMissingFx && !hasCurrencyMatch) {

@@ -447,14 +447,8 @@ export function resolveAttemptBudgetTimeout(input: {
   if (remainingTotalMs <= 0) {
     return { exhausted: true, timeouts, effectiveDeadlineMs };
   }
-  let healthyBackupsLeft = 0;
   const maxFutureAttempts = maxAttempts - attemptsMade - 1;
-  for (let j = cursor + 1; j < selected.length && healthyBackupsLeft < maxFutureAttempts; j++) {
-    const nextEntry = selected[j]!;
-    if (deps.router.peekAvailable(nextEntry.route.channel.id, nextEntry.probe)) {
-      healthyBackupsLeft++;
-    }
-  }
+  const healthyBackupsLeft = countReadyBackups(request, routes, cursor, maxFutureAttempts);
   const attemptTimeoutMs =
     healthyBackupsLeft === 0 &&
     !hasFallback &&
@@ -465,6 +459,26 @@ export function resolveAttemptBudgetTimeout(input: {
       ? remainingTotalMs
       : attemptTimeoutWithinBudget(baseAttemptTimeoutMs, remainingTotalMs, healthyBackupsLeft);
   return { exhausted: false, timeouts, effectiveDeadlineMs, attemptTimeoutMs };
+}
+
+function countReadyBackups(
+  request: InferenceRequest,
+  routes: InferenceRoutes,
+  cursor: number,
+  limit: number,
+  excludedChannelId?: string,
+): number {
+  let count = 0;
+  for (let index = cursor + 1; index < routes.selected.length && count < limit; index++) {
+    const entry = routes.selected[index]!;
+    const channelId = entry.route.channel.id;
+    if (
+      channelId !== excludedChannelId &&
+      request.deps.router.peekAvailable(channelId, entry.probe)
+    )
+      count++;
+  }
+  return count;
 }
 
 export async function runInPlaceCacheRetry(input: {
@@ -521,22 +535,32 @@ export async function runInPlaceCacheRetry(input: {
   } = input;
   const { c, deps } = request;
   const retryWaitMs = initialResult.retryAfterMs;
-  const budgetLeft =
-    effectiveDeadlineMs === null
-      ? Number.POSITIVE_INFINITY
-      : effectiveDeadlineMs - performance.now();
+  const now = performance.now();
+  const budgetLeft = (effectiveDeadlineMs ?? Infinity) - now;
+  let retryDeadlineMs = effectiveDeadlineMs ?? Infinity;
+  if (effectiveDeadlineMs !== null && retryWaitMs !== undefined && retryWaitMs <= maxWaitMs) {
+    const backups = countReadyBackups(
+      request,
+      routes,
+      cursor,
+      maxAttempts - attemptsMade,
+      cand.channel.id,
+    );
+    if (backups > 0) retryDeadlineMs = now + Math.floor(budgetLeft / (backups + 1));
+  }
   if (
     retryWaitMs === undefined ||
     retryWaitMs <= 0 ||
     retryWaitMs > maxWaitMs ||
     budgetLeft <= retryWaitMs + 1_000 ||
+    retryDeadlineMs - now <= retryWaitMs ||
     c.req.raw.signal.aborted
   ) {
     settleDeferredRateLimitCooldown(request, routes, cand.channel.id, retryWaitMs);
     return { retried: false, result: initialResult };
   }
   const waited = await sleepAbortable(retryWaitMs, c.req.raw.signal);
-  if (!waited || resources.interrupted()) {
+  if (!waited || resources.interrupted() || performance.now() >= retryDeadlineMs) {
     settleDeferredRateLimitCooldown(request, routes, cand.channel.id, retryWaitMs);
     return { retried: true, result: initialResult };
   }
@@ -574,9 +598,20 @@ export async function runInPlaceCacheRetry(input: {
       cand,
       preparedAttempt,
       attemptInput.pluginSignal,
+      retryDeadlineMs,
     );
     if (retryReserved) await retryReserved;
   } catch {
+    reservation.releaseDispatch();
+    resources.clearChannelLimit();
+    settleDeferredRateLimitCooldown(request, routes, cand.channel.id, retryWaitMs);
+    return { retried: true, result: initialResult };
+  }
+  const retryTimeoutMs = Math.min(
+    attemptTimeoutMs,
+    Math.floor(retryDeadlineMs - performance.now()),
+  );
+  if (retryTimeoutMs <= 0 || resources.interrupted(true)) {
     reservation.releaseDispatch();
     resources.clearChannelLimit();
     settleDeferredRateLimitCooldown(request, routes, cand.channel.id, retryWaitMs);
@@ -598,12 +633,8 @@ export async function runInPlaceCacheRetry(input: {
       hasModelFallback: hasFallback,
       hasNextAttempt: attemptsMade < maxAttempts && cursor + 1 < routes.selected.length,
       connectTimeoutMs: timeouts.connectTimeoutMs,
-      attemptTimeoutMs: Math.max(
-        500,
-        effectiveDeadlineMs === null
-          ? attemptTimeoutMs
-          : Math.min(attemptTimeoutMs, Math.floor(effectiveDeadlineMs - performance.now())),
-      ),
+      attemptTimeoutMs: retryTimeoutMs,
+      firstContentDeadlineRequired: retryDeadlineMs < (effectiveDeadlineMs ?? Infinity),
       baseAttemptTimeoutMs: timeouts.firstContentTimeoutMs,
       streamIdleTimeoutMs: timeouts.streamIdleTimeoutMs,
       deferRateLimitCooldown: false,

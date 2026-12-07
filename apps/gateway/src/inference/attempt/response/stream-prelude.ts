@@ -30,6 +30,7 @@ export async function inspectStreamPrelude(
   isWasmStreamProvider: boolean,
   tracedUpstreamProtocol: Protocol | null,
   retryBeforeStreamOutput = false,
+  firstContentDeadlineRequired = false,
 ): Promise<
   | {
       upstreamBody: ReadableStream<Uint8Array> | null;
@@ -63,8 +64,9 @@ export async function inspectStreamPrelude(
   const checksProviderError = errorRules.some((rule) =>
     (rule.when_http_status ?? [200]).includes(upstreamStatus),
   );
+  const waitForFirstContent = retryBeforeStreamOutput || firstContentDeadlineRequired;
   const needsPrelude =
-    (retryBeforeStreamOutput || isWasmStreamProvider || checksProviderError) &&
+    (waitForFirstContent || isWasmStreamProvider || checksProviderError) &&
     (isUpstreamSse || prepared.streamFraming.binary);
   if (fastResult.fast && isUpstreamSse && !prepared.streamFraming.binary && !needsPrelude) {
     return { upstreamBody: null, fastSseBody: fastResult.body, wasmPrelude: undefined };
@@ -73,7 +75,7 @@ export async function inspectStreamPrelude(
     ? new Response(fastResult.body as BodyInit).body
     : upstreamResp!.body;
   let wasmPrelude: WasmPrelude | undefined;
-  if (needsPrelude && (upstreamBody || retryBeforeStreamOutput)) {
+  if (needsPrelude && (upstreamBody || waitForFirstContent)) {
     telemetry.setStage("stream_prelude");
     const decoder = prepared.streamFraming.createDecoder();
     let logicalError: MatchedProviderError | null = null;
@@ -95,7 +97,7 @@ export async function inspectStreamPrelude(
               }
               if (event.data === "") return false;
               if (event.data === "[DONE]") return true;
-              if (isWasmStreamProvider || !tracedUpstreamProtocol || !retryBeforeStreamOutput) {
+              if (isWasmStreamProvider || !tracedUpstreamProtocol || !waitForFirstContent) {
                 return true;
               }
               if (checksProviderError && event.data.trimStart().startsWith("{")) {
@@ -116,7 +118,7 @@ export async function inspectStreamPrelude(
         upstreamBody = peeked.body;
         first = peeked.found;
       }
-      if (retryBeforeStreamOutput && !first) {
+      if (waitForFirstContent && !first) {
         throw new GatewayError(
           502,
           "stream_truncated",
