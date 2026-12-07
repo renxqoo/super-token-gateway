@@ -20,6 +20,7 @@ import { Route as AuthenticatedAuditLogsRouteImport } from './routes/_authentica
 import { Route as AuthenticatedChannelsRouteImport } from './routes/_authenticated/channels'
 import { Route as AuthenticatedChargesRouteImport } from './routes/_authenticated/charges'
 import { Route as AuthenticatedCreditPolicyRouteImport } from './routes/_authenticated/credit-policy'
+import { Route as AuthenticatedCurrenciesRouteImport } from './routes/_authenticated/currencies'
 import { Route as AuthenticatedEnterpriseApplicationsRouteImport } from './routes/_authenticated/enterprise-applications'
 import { Route as AuthenticatedEnterpriseOpeningsRouteImport } from './routes/_authenticated/enterprise-openings'
 import { Route as AuthenticatedEnterpriseOperationsRouteImport } from './routes/_authenticated/enterprise-operations'
@@ -106,6 +107,11 @@ const AuthenticatedCreditPolicyRoute =
     path: '/credit-policy',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedCurrenciesRoute = AuthenticatedCurrenciesRouteImport.update({
+  id: '/currencies',
+  path: '/currencies',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedEnterpriseApplicationsRoute =
   AuthenticatedEnterpriseApplicationsRouteImport.update({
     id: '/enterprise-applications',
@@ -292,6 +298,7 @@ export interface FileRoutesByFullPath {
   '/channels': typeof AuthenticatedChannelsRoute
   '/charges': typeof AuthenticatedChargesRoute
   '/credit-policy': typeof AuthenticatedCreditPolicyRoute
+  '/currencies': typeof AuthenticatedCurrenciesRoute
   '/enterprise-applications': typeof AuthenticatedEnterpriseApplicationsRoute
   '/enterprise-openings': typeof AuthenticatedEnterpriseOpeningsRoute
   '/enterprise-operations': typeof AuthenticatedEnterpriseOperationsRoute
@@ -333,6 +340,7 @@ export interface FileRoutesByTo {
   '/channels': typeof AuthenticatedChannelsRoute
   '/charges': typeof AuthenticatedChargesRoute
   '/credit-policy': typeof AuthenticatedCreditPolicyRoute
+  '/currencies': typeof AuthenticatedCurrenciesRoute
   '/enterprise-applications': typeof AuthenticatedEnterpriseApplicationsRoute
   '/enterprise-openings': typeof AuthenticatedEnterpriseOpeningsRoute
   '/enterprise-operations': typeof AuthenticatedEnterpriseOperationsRoute
@@ -377,6 +385,7 @@ export interface FileRoutesById {
   '/_authenticated/channels': typeof AuthenticatedChannelsRoute
   '/_authenticated/charges': typeof AuthenticatedChargesRoute
   '/_authenticated/credit-policy': typeof AuthenticatedCreditPolicyRoute
+  '/_authenticated/currencies': typeof AuthenticatedCurrenciesRoute
   '/_authenticated/enterprise-applications': typeof AuthenticatedEnterpriseApplicationsRoute
   '/_authenticated/enterprise-openings': typeof AuthenticatedEnterpriseOpeningsRoute
   '/_authenticated/enterprise-operations': typeof AuthenticatedEnterpriseOperationsRoute
@@ -422,6 +431,7 @@ export interface FileRouteTypes {
     | '/channels'
     | '/charges'
     | '/credit-policy'
+    | '/currencies'
     | '/enterprise-applications'
     | '/enterprise-openings'
     | '/enterprise-operations'
@@ -463,6 +473,7 @@ export interface FileRouteTypes {
     | '/channels'
     | '/charges'
     | '/credit-policy'
+    | '/currencies'
     | '/enterprise-applications'
     | '/enterprise-openings'
     | '/enterprise-operations'
@@ -506,6 +517,7 @@ export interface FileRouteTypes {
     | '/_authenticated/channels'
     | '/_authenticated/charges'
     | '/_authenticated/credit-policy'
+    | '/_authenticated/currencies'
     | '/_authenticated/enterprise-applications'
     | '/_authenticated/enterprise-openings'
     | '/_authenticated/enterprise-operations'
@@ -622,6 +634,13 @@ declare module '@tanstack/react-router' {
       path: '/credit-policy'
       fullPath: '/credit-policy'
       preLoaderRoute: typeof AuthenticatedCreditPolicyRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/currencies': {
+      id: '/_authenticated/currencies'
+      path: '/currencies'
+      fullPath: '/currencies'
+      preLoaderRoute: typeof AuthenticatedCurrenciesRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/enterprise-applications': {
@@ -845,6 +864,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedChannelsRoute: typeof AuthenticatedChannelsRoute
   AuthenticatedChargesRoute: typeof AuthenticatedChargesRoute
   AuthenticatedCreditPolicyRoute: typeof AuthenticatedCreditPolicyRoute
+  AuthenticatedCurrenciesRoute: typeof AuthenticatedCurrenciesRoute
   AuthenticatedEnterpriseApplicationsRoute: typeof AuthenticatedEnterpriseApplicationsRoute
   AuthenticatedEnterpriseOpeningsRoute: typeof AuthenticatedEnterpriseOpeningsRoute
   AuthenticatedEnterpriseOperationsRoute: typeof AuthenticatedEnterpriseOperationsRoute
@@ -886,6 +906,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedChannelsRoute: AuthenticatedChannelsRoute,
   AuthenticatedChargesRoute: AuthenticatedChargesRoute,
   AuthenticatedCreditPolicyRoute: AuthenticatedCreditPolicyRoute,
+  AuthenticatedCurrenciesRoute: AuthenticatedCurrenciesRoute,
   AuthenticatedEnterpriseApplicationsRoute:
     AuthenticatedEnterpriseApplicationsRoute,
   AuthenticatedEnterpriseOpeningsRoute: AuthenticatedEnterpriseOpeningsRoute,

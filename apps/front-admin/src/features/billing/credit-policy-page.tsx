@@ -26,6 +26,7 @@ import {
 import { PageLayout } from '@/components/page/page-layout'
 import { SectionCard } from '@/components/page/section-card'
 import { DataGrid } from '@/components/resource-table'
+import { CurrencyField } from '@/features/shared/currency-select'
 import { useBillingAccounts, useUsers } from '@/features/shared/entity-options'
 import { optionLabel, walletPolicyOptions } from '@/features/shared/options'
 import { DefaultCreditPoliciesCard } from './credit-policy-defaults-card'
@@ -307,11 +308,12 @@ function BatchPolicyCard() {
                 label='适用范围'
                 options={scopeOptions}
               />
-              <TextField
+              <CurrencyField
                 control={control}
                 name='currency'
                 label='按币种筛选（选填）'
-                placeholder='例如 USD，不填则包含全部币种'
+                emptyLabel='全部币种'
+                existingCodes={accounts.rows.map((account) => account.currency)}
               />
               {scope === 'ORGANIZATION' && (
                 <TextField control={control} name='org_id' label='组织 ID' />

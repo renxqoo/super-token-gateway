@@ -17,13 +17,19 @@ beforeEach(() => {
 
 it('does not cover a save button at the bottom of the window with the success notification', async () => {
   await page.viewport(1000, 800)
+  adminServer.on('GET /currencies', () => ({
+    body: { items: [{ code: 'USD', name: '美元', symbol: '$' }] },
+  }))
   adminServer.on('PUT /finance/reconciliation/budgets/USD', () => ({
     body: {},
   }))
   const { screen } = await renderApp('/reconciliation')
   await userEvent.click(screen.getByRole('tab', { name: '预算与策略' }))
+  await userEvent.click(screen.getByLabelText('币种', { exact: true }))
+  await userEvent.click(screen.getByRole('option', { name: 'USD · 美元' }))
   await userEvent.fill(screen.getByLabelText('预算上限'), '1')
   const save = screen.getByRole('button', { name: '保存预算' })
+  await expect.element(save).toBeVisible()
   await page.viewport(
     1000,
     Math.ceil(save.element().getBoundingClientRect().bottom) + 24

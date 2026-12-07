@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { createAdminCatalogRoutes } from "./admin-catalog.ts";
+import { createAdminCurrencyRoutes } from "./admin-currencies.ts";
 import { createAdminFinanceRoutes } from "./admin-finance.ts";
 import { createAdminRouteReleaseRoutes } from "./admin-route-releases.ts";
 import { createAdminOpsRoutes } from "./admin-ops.ts";
@@ -18,6 +19,8 @@ const PROTECTED_PREFIXES = [
   "/pricing-modifiers/*",
   "/fx-rates",
   "/fx-rates/*",
+  "/currencies",
+  "/currencies/*",
   "/pricing/*",
   "/models",
   "/models/*",
@@ -56,6 +59,7 @@ export function createAdminRoutes(deps: ConsoleDeps) {
     app.use(pattern, adminOnly);
   }
   app.route("/", createAdminCatalogRoutes(deps));
+  app.route("/", createAdminCurrencyRoutes(deps));
   app.route("/", createAdminRouteReleaseRoutes(deps));
   app.route("/", createAdminFinanceRoutes(deps));
   app.route("/", createAdminOpsRoutes(deps));

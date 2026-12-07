@@ -17,12 +17,16 @@ import { Pager } from './pager'
 
 type FilterValues = { [key: string]: string | number | undefined }
 
+export type RowFilterField<Row> = FilterField & {
+  knownValuesFromRows?: (rows: Row[]) => readonly string[]
+}
+
 type ResourceTableProps<Row> = {
   resource: string
   fetchPage: (query: PageQuery & FilterValues) => Promise<OffsetPage<Row>>
   columns: ColumnDef<Row>[]
   getRowId: (row: Row) => string
-  filters?: FilterField[]
+  filters?: RowFilterField<Row>[]
   emptyText?: string
 }
 
@@ -77,7 +81,11 @@ export function ResourceTable<Row>({
           <div className='flex flex-wrap items-end gap-3'>
             {filters.length > 0 && (
               <FilterBar
-                fields={filters}
+                fields={filters.map(({ knownValuesFromRows, ...field }) =>
+                  knownValuesFromRows
+                    ? { ...field, knownValues: knownValuesFromRows(view.rows) }
+                    : field
+                )}
                 value={search}
                 onApply={(patch) => updateSearch({ ...patch, page: undefined })}
               />

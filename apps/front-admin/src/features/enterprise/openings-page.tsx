@@ -21,6 +21,7 @@ import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { DataGrid } from '@/components/resource-table'
+import { CurrencyField } from '@/features/shared/currency-select'
 import { useUsers } from '@/features/shared/entity-options'
 import { IdLookup } from '@/features/shared/id-lookup'
 import { useIntentId } from '@/features/shared/use-intent-id'
@@ -81,7 +82,7 @@ function OpeningForm({ onCreated }: { onCreated: (id: string) => void }) {
       schema={schema}
       defaultValues={{
         name: '',
-        billing_currency: 'USD',
+        billing_currency: '',
         purpose: '',
         owner_mode: 'USER',
         owner_user_id: '',
@@ -124,7 +125,7 @@ function OpeningForm({ onCreated }: { onCreated: (id: string) => void }) {
       {({ control, watch }) => (
         <>
           <TextField control={control} name='name' label='企业名称' />
-          <TextField
+          <CurrencyField
             control={control}
             name='billing_currency'
             label='计费币种'

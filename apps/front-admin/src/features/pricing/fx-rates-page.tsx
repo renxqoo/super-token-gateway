@@ -10,6 +10,7 @@ import {
   isoToLocalInput,
   localInputToIso,
 } from '@/lib/datetime'
+import { formatFxRate, fxRateSchema } from '@/lib/ratio'
 import { currencySchema, optionalDateTime } from '@/lib/validation'
 import { Button } from '@/components/ui/button'
 import { CopyableText } from '@/components/display/copyable-text'
@@ -17,6 +18,10 @@ import { FormDialog, TextField } from '@/components/form'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { DataGrid } from '@/components/resource-table'
+import {
+  CurrencyField,
+  CurrencySelect,
+} from '@/features/shared/currency-select'
 
 type FxRateRow = {
   id: string
@@ -29,19 +34,10 @@ type FxRateRow = {
   created_at?: string
 }
 
-const positiveIntPattern = /^[1-9][0-9]{0,37}$/
-
-const fxRateSchema = z.object({
+const fxRateFormSchema = z.object({
   base_currency: currencySchema,
   quote_currency: currencySchema,
-  rate_numerator: z
-    .string()
-    .trim()
-    .regex(positiveIntPattern, '分子必须是正整数'),
-  rate_denominator: z
-    .string()
-    .trim()
-    .regex(positiveIntPattern, '分母必须是正整数'),
+  rate: fxRateSchema,
   effective_from: z.string().transform((value, ctx) => {
     const iso = localInputToIso(value)
     if (iso) return iso
@@ -50,15 +46,6 @@ const fxRateSchema = z.object({
   }),
   effective_to: optionalDateTime,
 })
-
-function formatRatio(numerator: string, denominator: string) {
-  const num = Number(numerator)
-  const den = Number(denominator)
-  if (!Number.isFinite(num) || !Number.isFinite(den) || den === 0) {
-    return `${numerator} / ${denominator}`
-  }
-  return `${(num / den).toFixed(6).replace(/\.?0+$/, '')}（${numerator}/${denominator}）`
-}
 
 function asFxRate(raw: JsonObject): FxRateRow {
   return {
@@ -85,7 +72,7 @@ const columns: ColumnDef<FxRateRow>[] = [
     id: 'rate',
     header: '汇率',
     cell: ({ row }) =>
-      formatRatio(row.original.rate_numerator, row.original.rate_denominator),
+      formatFxRate(row.original.rate_numerator, row.original.rate_denominator),
   },
   {
     accessorKey: 'effective_from',
@@ -108,14 +95,13 @@ function CreateFxRateDialog({ onClose }: { onClose: () => void }) {
   return (
     <FormDialog
       title='新增汇率版本'
-      description='用于多币种成本换算与毛利计算。例如 USD → CNY 为 7.25 时可填写分子 725、分母 100。'
+      description='用于多币种成本换算与毛利计算。'
       wide
-      schema={fxRateSchema}
+      schema={fxRateFormSchema}
       defaultValues={{
-        base_currency: 'USD',
-        quote_currency: 'CNY',
-        rate_numerator: '725',
-        rate_denominator: '100',
+        base_currency: '',
+        quote_currency: '',
+        rate: '',
         effective_from: isoToLocalInput(new Date().toISOString()),
         effective_to: '',
       }}
@@ -126,46 +112,55 @@ function CreateFxRateDialog({ onClose }: { onClose: () => void }) {
         parityApi.upsertFxRate({
           base_currency: values.base_currency,
           quote_currency: values.quote_currency,
-          rate_numerator: values.rate_numerator,
-          rate_denominator: values.rate_denominator,
+          rate_numerator: values.rate.numerator,
+          rate_denominator: values.rate.denominator,
           effective_from: values.effective_from,
           ...(values.effective_to ? { effective_to: values.effective_to } : {}),
         })
       }
       onClose={onClose}
     >
-      {({ control }) => (
-        <>
-          <TextField
-            control={control}
-            name='base_currency'
-            label='基础币种（如 USD）'
-          />
-          <TextField
-            control={control}
-            name='quote_currency'
-            label='目标币种（如 CNY）'
-          />
-          <TextField control={control} name='rate_numerator' label='汇率分子' />
-          <TextField
-            control={control}
-            name='rate_denominator'
-            label='汇率分母'
-          />
-          <TextField
-            control={control}
-            name='effective_from'
-            label='生效时间'
-            type='datetime-local'
-          />
-          <TextField
-            control={control}
-            name='effective_to'
-            label='失效时间（选填）'
-            type='datetime-local'
-          />
-        </>
-      )}
+      {({ control, watch }) => {
+        const [base, quote] = watch(['base_currency', 'quote_currency'])
+        return (
+          <>
+            <CurrencyField
+              control={control}
+              name='base_currency'
+              label='基础币种'
+            />
+            <CurrencyField
+              control={control}
+              name='quote_currency'
+              label='目标币种'
+            />
+            <TextField
+              control={control}
+              name='rate'
+              label='汇率'
+              inputMode='decimal'
+              placeholder='例如 6.67'
+              description={
+                base && quote
+                  ? `填写 1 ${base} 可兑换的 ${quote} 数量。`
+                  : '例如 USD → CNY 填写 6.67，表示 1 USD 可兑换 6.67 CNY。'
+              }
+            />
+            <TextField
+              control={control}
+              name='effective_from'
+              label='生效时间'
+              type='datetime-local'
+            />
+            <TextField
+              control={control}
+              name='effective_to'
+              label='失效时间（选填）'
+              type='datetime-local'
+            />
+          </>
+        )
+      }}
     </FormDialog>
   )
 }
@@ -175,13 +170,17 @@ export function FxRatesPage() {
   const [baseCurrency, setBaseCurrency] = useState('')
   const [quoteCurrency, setQuoteCurrency] = useState('')
   const queryParams = {
-    base_currency: baseCurrency.trim().toUpperCase() || undefined,
-    quote_currency: quoteCurrency.trim().toUpperCase() || undefined,
+    base_currency: baseCurrency || undefined,
+    quote_currency: quoteCurrency || undefined,
   }
   const query = useQuery({
     queryKey: ['fx-rates', queryParams],
     queryFn: () => parityApi.listFxRates(queryParams),
   })
+  const existingCodes = (query.data?.items ?? []).flatMap((item) => [
+    String(item.base_currency ?? ''),
+    String(item.quote_currency ?? ''),
+  ])
 
   return (
     <PageLayout
@@ -194,19 +193,21 @@ export function FxRatesPage() {
       }
     >
       <div className='flex flex-wrap gap-2'>
-        <input
-          className='h-9 w-36 rounded-md border bg-background px-3 text-sm'
-          placeholder='基础币种（如 USD）'
+        <CurrencySelect
+          className='w-48'
           aria-label='筛选基础币种'
+          emptyLabel='全部基础币种'
+          existingCodes={existingCodes}
           value={baseCurrency}
-          onChange={(event) => setBaseCurrency(event.target.value)}
+          onValueChange={setBaseCurrency}
         />
-        <input
-          className='h-9 w-36 rounded-md border bg-background px-3 text-sm'
-          placeholder='目标币种（如 CNY）'
+        <CurrencySelect
+          className='w-48'
           aria-label='筛选目标币种'
+          emptyLabel='全部目标币种'
+          existingCodes={existingCodes}
           value={quoteCurrency}
-          onChange={(event) => setQuoteCurrency(event.target.value)}
+          onValueChange={setQuoteCurrency}
         />
       </div>
       <QueryContent query={query}>

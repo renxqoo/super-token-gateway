@@ -22,7 +22,7 @@ export function defaultUpstreamCurrency(
 ): string {
   if (!balances) return ''
   const [first, second] = sortUpstreamBalances(balances)
-  if (!first) return 'USD'
+  if (!first) return ''
   if (second && activityRank(first) === activityRank(second)) return ''
   return first.currency
 }

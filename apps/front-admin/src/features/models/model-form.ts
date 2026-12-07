@@ -84,7 +84,7 @@ export function modelFormDefaults(model?: CatalogModel): ModelFormValues {
     enabled: model?.enabled ?? true,
     price_mode: 'KEEP',
     list_price_template_id: '',
-    currency: model?.currency ?? 'USD',
+    currency: model?.currency ?? '',
     list_rates: ratesToRows(model?.listRates),
     adaptive_mode: 'KEEP',
     execution_policy: adaptive?.execution_policy ?? 'protected',

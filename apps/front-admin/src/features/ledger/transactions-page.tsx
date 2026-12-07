@@ -14,20 +14,26 @@ import { PageLayout } from '@/components/page/page-layout'
 import {
   ResourceTable,
   RowActions,
-  type FilterField,
+  type RowFilterField,
 } from '@/components/resource-table'
+import { CurrencyFilter } from '@/features/shared/currency-select'
 import {
   BillingAccountName,
   UpstreamAccountName,
 } from '@/features/shared/entity-name'
 
-const filters: FilterField[] = [
+const filters: RowFilterField<Transaction>[] = [
   { key: 'side', label: '账务方', options: statusOptions('side') },
   { key: 'kind', label: '类型', options: statusOptions('transaction') },
   { key: 'billing_account_id', label: '计费账户 ID' },
   { key: 'account_id', label: '上游账户 ID' },
   { key: 'entity_id', label: '业务对象 ID' },
-  { key: 'currency', label: '币种' },
+  {
+    key: 'currency',
+    label: '币种',
+    control: CurrencyFilter,
+    knownValuesFromRows: (rows) => rows.map((row) => row.currency),
+  },
   { key: 'from', label: '开始时间', type: 'datetime' },
   { key: 'to', label: '结束时间', type: 'datetime' },
 ]

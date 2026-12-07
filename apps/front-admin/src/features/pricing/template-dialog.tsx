@@ -21,6 +21,7 @@ import {
   TextField,
   TextareaField,
 } from '@/components/form'
+import { CurrencyField } from '@/features/shared/currency-select'
 import { pricingBasisOptions, pricingSideOptions } from './pricing-options'
 
 const optionalPricingSpec = z.string().transform((raw, ctx) => {
@@ -78,7 +79,7 @@ export function TemplateDialog({ template, onClose }: TemplateDialogProps) {
       defaultValues={{
         name: template?.name ?? '',
         side: template?.side ?? 'CUSTOMER',
-        currency: template?.currency ?? 'USD',
+        currency: template?.currency ?? '',
         basis: template?.basis ?? 'PROVIDER_USAGE',
         rates: ratesToRows(template?.rates),
         ceilings: quantitiesToRows(template?.ceilings),
@@ -123,7 +124,7 @@ export function TemplateDialog({ template, onClose }: TemplateDialogProps) {
             options={pricingSideOptions}
             disabled={!!template}
           />
-          <TextField
+          <CurrencyField
             control={control}
             name='currency'
             label='币种'

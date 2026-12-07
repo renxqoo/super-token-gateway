@@ -28,6 +28,7 @@ import {
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { DataGrid } from '@/components/resource-table'
+import { CurrencyField } from '@/features/shared/currency-select'
 import { optionLabel, walletPolicyOptions } from '@/features/shared/options'
 import { freezeReasonLabel } from './freeze-reason'
 
@@ -290,7 +291,7 @@ export function DefaultCreditPoliciesCard() {
     queryKey: ['credit-defaults'],
     queryFn: financeApi.getDefaultCreditPolicies,
   })
-  const [selectedCurrency, setSelectedCurrency] = useState<string>('USD')
+  const [selectedCurrency, setSelectedCurrency] = useState('USD')
   const [preview, setPreview] = useState<{
     request: DefaultApplyRequest
     result: DefaultCreditPolicyResult
@@ -394,7 +395,7 @@ export function DefaultCreditPoliciesCard() {
           const current =
             data.items.find((item) => item.currency === selectedCurrency) ??
             data.items[0]
-          const currentCurrency = current?.currency ?? selectedCurrency
+          const currentCurrency = current?.currency ?? ''
           const currentLimitAtoms = current?.default_credit_limit_atoms ?? '0'
           const currentRevision = current?.revision ?? 0
 
@@ -492,12 +493,11 @@ export function DefaultCreditPoliciesCard() {
                   }
                   return (
                     <>
-                      <TextField
+                      <CurrencyField
                         control={control}
                         name='currency'
                         label='币种代码'
-                        placeholder='例如 USD 或 CNY'
-                        description='可选择上方已有币种，或输入新币种代码创建配置。'
+                        existingCodes={data.items.map((item) => item.currency)}
                       />
                       <TextField
                         control={control}

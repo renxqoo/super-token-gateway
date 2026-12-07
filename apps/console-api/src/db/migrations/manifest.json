@@ -94,6 +94,11 @@
       "version": 2026120504,
       "path": "./migrations/0018_credit_policy_write_receipts.sql",
       "checksum": "54450ea7ee88517e13e06d19f012eb1f92a64327d8f7fb05e59d12dfbb9313eb"
+    },
+    {
+      "version": 2026120701,
+      "path": "./migrations/0019_currencies.sql",
+      "checksum": "33e17646af09507beb5d2c5f4d88319c84a8a9dd46215f994ca02932e519c2e7"
     }
   ]
 }

@@ -72,7 +72,7 @@ describe('front-admin bug fix regressions', () => {
 })
 
 describe('front-admin parity pages', () => {
-  it('lists and creates FX rates on /fx-rates', async () => {
+  it('creates FX rates with searchable currency options and rejects unlisted search text', async () => {
     const items = [
       {
         id: '11111111-1111-4111-8111-111111111111',
@@ -86,6 +86,14 @@ describe('front-admin parity pages', () => {
     ]
     adminServer.on('GET /fx-rates', () => ({
       body: { items },
+    }))
+    adminServer.on('GET /currencies', () => ({
+      body: {
+        items: [
+          { code: 'EUR', name: '欧元', symbol: '€' },
+          { code: 'USD', name: '美元', symbol: '$' },
+        ],
+      },
     }))
     const submitted = {
       base_currency: 'EUR',
@@ -105,19 +113,45 @@ describe('front-admin parity pages', () => {
     })
     const { screen } = await renderApp('/fx-rates')
     await expect.element(screen.getByText('USD → CNY')).toBeVisible()
-    await expect.element(screen.getByText(/7\.25/)).toBeVisible()
+    await expect
+      .element(screen.getByText('7.25', { exact: true }))
+      .toBeVisible()
 
     await userEvent.click(screen.getByRole('button', { name: '新增汇率' }))
     const dialog = screen.getByRole('dialog', { name: '新增汇率版本' })
-    await userEvent.fill(dialog.getByLabelText(/基础币种/), 'EUR')
-    await userEvent.fill(dialog.getByLabelText(/目标币种/), 'USD')
-    await userEvent.fill(dialog.getByLabelText('汇率分子'), '9')
-    await userEvent.fill(dialog.getByLabelText('汇率分母'), '8')
+    const base = dialog.getByLabelText('基础币种')
+    await userEvent.click(base)
+    const search = screen.getByPlaceholder('搜索', { exact: true })
+    await userEvent.fill(search, 'JPY')
+    await expect.element(screen.getByText('没有匹配项')).toBeVisible()
+    await userEvent.keyboard('{Enter}{Escape}')
+    await expect.element(base).toHaveTextContent('请选择')
+    expect(adminServer.requestsTo('POST /fx-rates')).toHaveLength(0)
+
+    await userEvent.click(base)
+    await userEvent.fill(search, '欧元')
+    await userEvent.click(screen.getByRole('option', { name: 'EUR · 欧元' }))
+    await userEvent.click(dialog.getByLabelText('目标币种'))
+    await userEvent.fill(search, 'usd')
+    await userEvent.click(screen.getByRole('option', { name: 'USD · 美元' }))
     await userEvent.fill(dialog.getByLabelText('生效时间'), '2026-12-03T12:34')
-    await userEvent.click(dialog.getByRole('button', { name: '保存汇率' }))
+    const rate = dialog.getByLabelText('汇率', { exact: true })
+    const save = dialog.getByRole('button', { name: '保存汇率' })
+    await userEvent.fill(rate, '0')
+    await userEvent.click(save)
+    await expect.element(dialog.getByText('请输入大于 0 的汇率')).toBeVisible()
+    expect(adminServer.requestsTo('POST /fx-rates')).toHaveLength(0)
+
+    await userEvent.fill(rate, '1.125')
+    await expect
+      .element(dialog.getByText('填写 1 EUR 可兑换的 USD 数量。'))
+      .toBeVisible()
+    await userEvent.click(save)
 
     await expect.element(screen.getByText('EUR → USD')).toBeVisible()
-    await expect.element(screen.getByText(/1\.125/)).toBeVisible()
+    await expect
+      .element(screen.getByText('1.125', { exact: true }))
+      .toBeVisible()
     expect(adminServer.requestsTo('POST /fx-rates')).toEqual([
       expect.objectContaining({ body: submitted }),
     ])
@@ -308,7 +342,7 @@ describe('front-admin parity pages', () => {
             time_windows: timeWindows,
             match: { side: 'SUPPLIER', model: 'deepseek-flash' },
             multiplier_numerator: '2',
-            multiplier_denominator: '1',
+            multiplier_denominator: '6',
             rate_card_price_version_id: null,
           },
         ],
@@ -320,9 +354,14 @@ describe('front-admin parity pages', () => {
     adminServer.on('PUT /pricing-modifiers', () => ({ body: { id: modId } }))
 
     const { screen } = await renderApp('/pricing-modifiers')
-    await expect.element(screen.getByText('2 / 1')).toBeVisible()
+    await expect
+      .element(screen.getByText('≈33.333333%', { exact: true }))
+      .toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
     await userEvent.click(screen.getByRole('menuitem', { name: '编辑' }))
+    await expect
+      .element(screen.getByLabelText('价格倍率'))
+      .toHaveValue('33.333333')
     await userEvent.click(screen.getByRole('button', { name: '保存规则' }))
     await vi.waitFor(() =>
       expect(adminServer.requestsTo('PUT /pricing-modifiers')).toHaveLength(1)
@@ -333,6 +372,8 @@ describe('front-admin parity pages', () => {
     expect(sent.effective_from).toBe('2026-12-01T00:00:00.000Z')
     expect(sent.effective_to).toBe('2026-12-31T23:59:00.000Z')
     expect(sent.time_windows).toEqual(timeWindows)
+    expect(sent.multiplier_numerator).toBe('2')
+    expect(sent.multiplier_denominator).toBe('6')
   })
 
   it('triggers live channel probe and manual circuit reset on /channels', async () => {
