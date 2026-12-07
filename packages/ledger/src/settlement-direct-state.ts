@@ -55,13 +55,26 @@ export async function hasBlockingReconciliationReceipt(
         UUID_PATTERN.test(attempt.attempt_id),
     )
     .map((attempt) => attempt.attempt_id);
+  const settledForCustomerRelease =
+    action === "RELEASE" &&
+    attempts.every((attempt) => attempt?.state === "SETTLED" || attempt?.state === "RELEASED")
+      ? attempts
+          .filter(
+            (attempt) =>
+              attempt.state === "SETTLED" &&
+              typeof attempt.attempt_id === "string" &&
+              UUID_PATTERN.test(attempt.attempt_id),
+          )
+          .map((attempt) => attempt.attempt_id)
+      : [];
   const [blocked] = await tx`SELECT 1 FROM public.billing_reconciliation_receipts
     WHERE request_id=${requestId} AND state<>'DISMISSED'
       AND NOT (state='PENDING' AND ${applyingAuthorizedReceipt})
       AND NOT (state='APPLIED' AND verdict='NOT_EXECUTED'
         AND attempt_id=ANY(${closedWithoutExecution}::uuid[]))
-      AND NOT (${action}='SETTLE' AND state='APPLIED' AND verdict='FINAL'
-        AND result IS NOT DISTINCT FROM 'supplier_settled')
+      AND NOT (state='APPLIED' AND verdict='FINAL'
+        AND result IS NOT DISTINCT FROM 'supplier_settled'
+        AND (${action}='SETTLE' OR attempt_id=ANY(${settledForCustomerRelease}::uuid[])))
     LIMIT 1`;
   return blocked !== undefined;
 }
