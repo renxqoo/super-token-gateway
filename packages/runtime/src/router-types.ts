@@ -118,11 +118,14 @@ export type InternalChannelState = {
   openUntilMs: number;
   cooldownUntilMs: number;
   tracks: Partial<Record<CooldownTrack, number>>;
+  cooldownUpdatedAt: Partial<Record<CooldownTrack, number>>;
+  cooldownClearedAt: Partial<Record<CooldownTrack, number>>;
   slowStartStartedAtMs: number;
   slowStartUntilMs: number;
   slowStartWindowMs: number;
   probe: symbol | undefined;
   generation: number;
+  probeRevision: number;
   circuitId: string | null;
   circuitAt: number;
   closedCircuits?: Set<string>;

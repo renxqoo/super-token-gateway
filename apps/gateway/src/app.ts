@@ -32,7 +32,7 @@ import {
 } from "@gateway/runtime";
 import { createWorkerRunner } from "@gateway/worker";
 import { createChannelHealthCollector } from "./channel-health-collector.ts";
-import { probeChannelConnectivity } from "./channel-probe.ts";
+import { createBackgroundChannelProbes } from "./background-channel-probes.ts";
 import type { GatewayConfig } from "./config.ts";
 import { createConsoleAdmissionCheck } from "./console-admission.ts";
 import type { AsyncTaskHandlerDeps } from "./async-tasks.ts";
@@ -550,6 +550,14 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     cors,
   );
 
+  const backgroundChannelProbes = createBackgroundChannelProbes({
+    config,
+    snapshot,
+    transport,
+    vertexTokens,
+    router,
+    healthCollector,
+  });
   const {
     app: internalApp,
     requestBodies: internalRequestBodies,
@@ -573,87 +581,11 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     vertexTokens,
     healthStore,
     healthCollector,
+    backgroundChannelProbes,
     state: proxyState,
   });
 
   let nodeHealthTimer: ReturnType<typeof setInterval> | undefined;
-  const probeLastAttemptAt = new Map<string, number>();
-  const probeConsecutiveSuccesses = new Map<string, number>();
-
-  async function runBackgroundChannelProbes(signal: AbortSignal): Promise<number> {
-    if (!snapshot.isLoaded()) return 0;
-    const snap = snapshot.get();
-    const nowMs = Date.now();
-    let probed = 0;
-    for (const live of router.snapshot()) {
-      if (signal.aborted) break;
-      const needsProbe =
-        live.state === "OPEN" ||
-        live.cooldown_reason === "auth_quarantine" ||
-        live.cooldown_reason === "quota_quarantine";
-      if (!needsProbe) {
-        probeConsecutiveSuccesses.delete(live.channel_id);
-        continue;
-      }
-      const ch = snap.channels.get(live.channel_id);
-      if (!ch || !ch.enabled) continue;
-      const probeCfg =
-        ch.routing_policy?.health_probe &&
-        typeof ch.routing_policy.health_probe === "object" &&
-        !Array.isArray(ch.routing_policy.health_probe)
-          ? (ch.routing_policy.health_probe as Record<string, unknown>)
-          : undefined;
-      if (probeCfg?.enabled === false) continue;
-      const intervalMs =
-        typeof probeCfg?.interval_ms === "number" && probeCfg.interval_ms >= 5_000
-          ? probeCfg.interval_ms
-          : 30_000;
-      const lastAt = probeLastAttemptAt.get(ch.id) ?? 0;
-      if (nowMs - lastAt < intervalMs) continue;
-      probeLastAttemptAt.set(ch.id, nowMs);
-
-      const timeoutMs =
-        typeof probeCfg?.timeout_ms === "number" && probeCfg.timeout_ms >= 500
-          ? probeCfg.timeout_ms
-          : 5_000;
-      const successThreshold =
-        typeof probeCfg?.success_threshold === "number" && probeCfg.success_threshold >= 1
-          ? Math.floor(probeCfg.success_threshold)
-          : 1;
-      const mode =
-        probeCfg?.mode === "chat_minimal" || probeCfg?.mode === "models" ? probeCfg.mode : "models";
-      const res = await probeChannelConnectivity(
-        {
-          config,
-          snapshot,
-          transport,
-          vertexTokens,
-          router,
-          healthCollector,
-        },
-        ch.id,
-        {
-          mode,
-          timeout_ms: timeoutMs,
-          recover_on_success: false,
-        },
-      );
-      probed++;
-      if (res.status === 200 && "reachable" in res.body && res.body.reachable) {
-        const nextCount = (probeConsecutiveSuccesses.get(ch.id) ?? 0) + 1;
-        if (nextCount >= successThreshold) {
-          probeConsecutiveSuccesses.delete(ch.id);
-          router.markProbeRecovered(ch.id, 60_000);
-        } else {
-          probeConsecutiveSuccesses.set(ch.id, nextCount);
-        }
-      } else {
-        probeConsecutiveSuccesses.delete(ch.id);
-      }
-    }
-    return probed;
-  }
-
   const worker =
     config.mode === "all-in-one"
       ? createWorkerRunner({
@@ -662,7 +594,8 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
           ...(config.businessWebhookToken
             ? { businessWebhookToken: config.businessWebhookToken }
             : {}),
-          probeChannels: runBackgroundChannelProbes,
+          probeChannels: backgroundChannelProbes.run,
+          channelHealthStore: healthStore,
           channelHealthRetentionDays: config.channelHealthRetentionDays ?? 30,
         })
       : null;
@@ -733,6 +666,8 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
       const draining = lifecycle.drain(drainMs);
       await draining;
       await traceQueue?.close();
+      await backgroundChannelProbes.close();
+      if (worker) await worker.stop();
       await healthCollector.drain(drainMs);
       await requestLogs.drain(drainMs);
       await requestLogDb.close();
@@ -744,7 +679,6 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
         await controlLedger.drain();
         await controlDb.close();
       }
-      if (worker) await worker.stop();
       await cluster.close();
       await transport.close();
       contentWasmExecutor?.close();

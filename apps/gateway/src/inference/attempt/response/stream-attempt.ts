@@ -17,6 +17,8 @@ export type StreamFailureEvidence = {
 
 export type StreamAttempt = {
   readonly context: AttemptContext;
+  readonly waitingForFirstContent: boolean;
+  observeFirstContent(): void;
   clientCancelled(): boolean;
   confirmProbe(): void;
   succeed(): void;
@@ -76,6 +78,7 @@ function streamLifecycle(context: AttemptContext, control: StreamControl): Strea
   } = context;
   const channel = context.holdChannel();
   let usageMissing = false;
+  let firstContentAt: number | undefined;
   const releaseRequest = resources.handToStream();
   deps.metrics.activeStreams++;
   const succeed = () => channel.succeed(context.latencyMs);
@@ -96,6 +99,13 @@ function streamLifecycle(context: AttemptContext, control: StreamControl): Strea
     formatProtocolSseError(operation, status, code, message, requestId);
   return {
     context,
+    get waitingForFirstContent() {
+      return firstContentAt === undefined;
+    },
+    observeFirstContent() {
+      firstContentAt ??= performance.now();
+      telemetry.observeRoutingContent();
+    },
     clientCancelled: control.clientCancelled,
     confirmProbe() {
       if (channel.probing && !channel.resolved) succeed();
@@ -115,9 +125,10 @@ function streamLifecycle(context: AttemptContext, control: StreamControl): Strea
       });
       if (estimated) telemetry.noteEstimatedUsage();
       const outTokens = Number(usage.output_tokens ?? 0);
-      const totalDurationMs = Math.max(1, performance.now() - context.startedAt);
-      if (outTokens > 0) {
-        deps.router.recordThroughput(candidate.channel.id, outTokens, totalDurationMs);
+      const generationMs =
+        firstContentAt === undefined ? undefined : Math.max(1, performance.now() - firstContentAt);
+      if (outTokens > 0 && generationMs !== undefined) {
+        deps.router.recordThroughput(candidate.channel.id, outTokens, generationMs);
       }
       const cacheWriteTokens =
         Number(usage.cache_write_tokens ?? 0) +
@@ -127,8 +138,8 @@ function streamLifecycle(context: AttemptContext, control: StreamControl): Strea
         channelId: candidate.channel.id,
         model: context.request.model.name,
         success: true,
-        ttftMs: context.latencyMs,
-        generationMs: totalDurationMs,
+        ttftMs: firstContentAt === undefined ? undefined : firstContentAt - context.startedAt,
+        generationMs,
         outputTokens: outTokens,
         inputTokens: Number(usage.input_tokens ?? 0),
         cachedInputTokens: Number(usage.cached_input_tokens ?? 0),

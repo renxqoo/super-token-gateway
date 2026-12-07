@@ -47,7 +47,6 @@ export function resolveChannelTimeouts(
     | "connectTimeoutMs"
     | "defaultFirstContentTimeoutMs"
     | "defaultTotalFirstContentBudgetMs"
-    | "firstByteTimeoutMs"
     | "streamIdleTimeoutMs"
   >,
 ): ResolvedChannelTimeouts {
@@ -86,7 +85,6 @@ export function resolveChannelTimeouts(
 
   const totalFirstContentBudgetMs =
     retry.total_first_content_budget_ms ??
-    config.firstByteTimeoutMs ??
     config.defaultTotalFirstContentBudgetMs ??
     DEFAULT_TOTAL_FIRST_CONTENT_BUDGET_MS;
 
@@ -140,6 +138,13 @@ export function attemptTimeoutWithinBudget(
   );
 }
 
+export function ambiguousRetryInputTokens(
+  affinityEstimate: number | undefined,
+  initialChars: number | undefined,
+): number | undefined {
+  return affinityEstimate ?? (initialChars !== undefined ? Math.ceil(initialChars / 4) : undefined);
+}
+
 export function allowsFallback(
   options: {
     requireExecutionEvidence: boolean;
@@ -149,8 +154,6 @@ export function allowsFallback(
     retryOnAmbiguous: boolean | undefined;
     estimatedInputTokens?: number | undefined;
     ambiguousRetryMaxInputTokens?: number | undefined;
-    estimatedBackupSupplierAtoms?: bigint | undefined;
-    ambiguousRetryMaxCostAtoms?: string | undefined;
   },
   consumeAmbiguousRetry: () => boolean,
 ): boolean {
@@ -162,23 +165,13 @@ export function allowsFallback(
     retryOnAmbiguous,
     estimatedInputTokens,
     ambiguousRetryMaxInputTokens,
-    estimatedBackupSupplierAtoms,
-    ambiguousRetryMaxCostAtoms,
   } = options;
   if (videoAdmissionRetained) return false;
   if (outcome === "FAILED") return true;
   if (requireExecutionEvidence || operation === "videos" || !retryOnAmbiguous) return false;
   if (
     ambiguousRetryMaxInputTokens !== undefined &&
-    estimatedInputTokens !== undefined &&
-    estimatedInputTokens > ambiguousRetryMaxInputTokens
-  ) {
-    return false;
-  }
-  if (
-    ambiguousRetryMaxCostAtoms !== undefined &&
-    estimatedBackupSupplierAtoms !== undefined &&
-    estimatedBackupSupplierAtoms > BigInt(ambiguousRetryMaxCostAtoms)
+    (estimatedInputTokens === undefined || estimatedInputTokens > ambiguousRetryMaxInputTokens)
   ) {
     return false;
   }

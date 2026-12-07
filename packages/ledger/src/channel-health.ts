@@ -301,6 +301,70 @@ function finalizeMetrics(acc: AggregateAccumulator) {
 }
 
 export function createChannelHealthStore(db: SQL) {
+  function queryRollups(
+    filters: {
+      channel_id?: string | undefined;
+      model?: string | undefined;
+      node_id?: string | undefined;
+    },
+    from: string,
+    to: string | null,
+    group: "channel" | "minute" | "hour",
+  ) {
+    const channelId = filters.channel_id ?? null;
+    const model = filters.model ?? null;
+    const nodeId = filters.node_id ?? null;
+    return db<RawRollupRow[]>`
+      SELECT
+        CASE WHEN ${group}::text = 'channel' THEN channel_id END AS channel_id,
+        CASE ${group}::text
+          WHEN 'hour' THEN date_trunc('hour', bucket_minute, 'UTC')
+          WHEN 'minute' THEN bucket_minute
+        END AS bucket_minute,
+        SUM(attempts_total) AS attempts_total,
+        SUM(success_total) AS success_total,
+        SUM(complete_deliveries) AS complete_deliveries,
+        SUM(connect_failures) AS connect_failures,
+        SUM(funding_failures) AS funding_failures,
+        SUM(quota_depleted_failures) AS quota_depleted_failures,
+        SUM(auth_failures) AS auth_failures,
+        SUM(rate_limit_failures) AS rate_limit_failures,
+        SUM(saturated_failures) AS saturated_failures,
+        SUM(upstream_5xx_failures) AS upstream_5xx_failures,
+        SUM(logical_stream_failures) AS logical_stream_failures,
+        SUM(first_content_timeouts) AS first_content_timeouts,
+        SUM(stream_interruptions) AS stream_interruptions,
+        SUM(client_errors) AS client_errors,
+        SUM(client_aborts) AS client_aborts,
+        SUM(failover_out_total) AS failover_out_total,
+        SUM(failover_in_success_total) AS failover_in_success_total,
+        SUM(in_place_cache_retries) AS in_place_cache_retries,
+        SUM(ambiguous_retry_blocked) AS ambiguous_retry_blocked,
+        SUM(margin_guard_blocked) AS margin_guard_blocked,
+        SUM(subsidy_loss_atoms)::text AS subsidy_loss_atoms,
+        ARRAY[
+          SUM(ttft_buckets[1]), SUM(ttft_buckets[2]), SUM(ttft_buckets[3]), SUM(ttft_buckets[4]),
+          SUM(ttft_buckets[5]), SUM(ttft_buckets[6]), SUM(ttft_buckets[7]), SUM(ttft_buckets[8]),
+          SUM(ttft_buckets[9]), SUM(ttft_buckets[10]), SUM(ttft_buckets[11]), SUM(ttft_buckets[12]),
+          SUM(ttft_buckets[13]), SUM(ttft_buckets[14])
+        ]::text AS ttft_buckets,
+        SUM(ttft_sum_ms) AS ttft_sum_ms,
+        SUM(ttft_count) AS ttft_count,
+        SUM(output_tokens_total) AS output_tokens_total,
+        SUM(generation_ms_total) AS generation_ms_total,
+        SUM(input_tokens_total) AS input_tokens_total,
+        SUM(cached_input_tokens_total) AS cached_input_tokens_total,
+        SUM(cache_write_tokens_total) AS cache_write_tokens_total
+      FROM public.channel_health_minute_rollups
+      WHERE bucket_minute >= ${from}::timestamptz
+        AND (${to}::timestamptz IS NULL OR bucket_minute <= ${to}::timestamptz)
+        AND (${channelId}::uuid IS NULL OR channel_id = ${channelId}::uuid)
+        AND (${model}::text IS NULL OR model = ${model}::text)
+        AND (${nodeId}::text IS NULL OR node_id = ${nodeId}::text)
+      GROUP BY 1, 2
+      ORDER BY 2, 1
+    `;
+  }
   return {
     async flushMinuteRollups(rows: readonly ChannelHealthMinuteRollupDelta[]): Promise<void> {
       if (rows.length === 0) return;
@@ -458,44 +522,15 @@ export function createChannelHealthStore(db: SQL) {
       node_id?: string | undefined;
     }) {
       const since = new Date(Date.now() - WINDOW_MS[query.window]).toISOString();
-      const rows = await db<RawRollupRow[]>`
-        SELECT bucket_minute, channel_id,
-          attempts_total, success_total, complete_deliveries,
-          connect_failures, funding_failures, quota_depleted_failures, auth_failures,
-          rate_limit_failures, saturated_failures, upstream_5xx_failures,
-          logical_stream_failures, first_content_timeouts, stream_interruptions,
-          client_errors, client_aborts,
-          failover_out_total, failover_in_success_total, in_place_cache_retries,
-          ambiguous_retry_blocked, margin_guard_blocked, subsidy_loss_atoms::text,
-          ttft_buckets, ttft_sum_ms, ttft_count,
-          output_tokens_total, generation_ms_total,
-          input_tokens_total, cached_input_tokens_total, cache_write_tokens_total
-        FROM public.channel_health_minute_rollups
-        WHERE bucket_minute >= ${since}::timestamptz
-          AND (${query.channel_id ?? null}::uuid IS NULL OR channel_id = ${query.channel_id ?? null}::uuid)
-          AND (${query.model ?? null}::text IS NULL OR model = ${query.model ?? null})
-          AND (${query.node_id ?? null}::text IS NULL OR node_id = ${query.node_id ?? null})
-      `;
+      const rows = await queryRollups(query, since, null, "channel");
       const overall = newAccumulator();
-      const byChannel = new Map<string, AggregateAccumulator>();
-      for (const row of rows) {
+      const channels = rows.map((row) => {
         addRowToAccumulator(overall, row);
-        let acc = byChannel.get(row.channel_id);
-        if (!acc) {
-          acc = newAccumulator();
-          byChannel.set(row.channel_id, acc);
-        }
+        const acc = newAccumulator();
         addRowToAccumulator(acc, row);
-      }
-      return {
-        window: query.window,
-        since,
-        overall: finalizeMetrics(overall),
-        channels: [...byChannel.entries()].map(([channel_id, acc]) => ({
-          channel_id,
-          ...finalizeMetrics(acc),
-        })),
-      };
+        return { channel_id: row.channel_id!, ...finalizeMetrics(acc) };
+      });
+      return { window: query.window, since, overall: finalizeMetrics(overall), channels };
     },
 
     async queryTimeseries(query: {
@@ -517,72 +552,16 @@ export function createChannelHealthStore(db: SQL) {
       if (toMs - fromMs > 31 * 86_400_000) {
         throw new DomainError("validation_error", "Timeseries query range must not exceed 31 days");
       }
-      const rows = await db<RawRollupRow[]>`
-        SELECT bucket_minute, channel_id,
-          attempts_total, success_total, complete_deliveries,
-          connect_failures, funding_failures, quota_depleted_failures, auth_failures,
-          rate_limit_failures, saturated_failures, upstream_5xx_failures,
-          logical_stream_failures, first_content_timeouts, stream_interruptions,
-          client_errors, client_aborts,
-          failover_out_total, failover_in_success_total, in_place_cache_retries,
-          ambiguous_retry_blocked, margin_guard_blocked, subsidy_loss_atoms::text,
-          ttft_buckets, ttft_sum_ms, ttft_count,
-          output_tokens_total, generation_ms_total,
-          input_tokens_total, cached_input_tokens_total, cache_write_tokens_total
-        FROM public.channel_health_minute_rollups
-        WHERE bucket_minute >= ${from}::timestamptz
-          AND bucket_minute <= ${to}::timestamptz
-          AND (${query.channel_id ?? null}::uuid IS NULL OR channel_id = ${query.channel_id ?? null}::uuid)
-          AND (${query.model ?? null}::text IS NULL OR model = ${query.model ?? null})
-          AND (${query.node_id ?? null}::text IS NULL OR node_id = ${query.node_id ?? null})
-        ORDER BY bucket_minute ASC
-        LIMIT 50000
-      `;
-      const buckets = new Map<string, AggregateAccumulator>();
-      for (const row of rows) {
-        const dt =
-          row.bucket_minute instanceof Date ? row.bucket_minute : new Date(row.bucket_minute);
-        const key =
-          query.granularity === "hour"
-            ? new Date(
-                Date.UTC(
-                  dt.getUTCFullYear(),
-                  dt.getUTCMonth(),
-                  dt.getUTCDate(),
-                  dt.getUTCHours(),
-                  0,
-                  0,
-                  0,
-                ),
-              ).toISOString()
-            : new Date(
-                Date.UTC(
-                  dt.getUTCFullYear(),
-                  dt.getUTCMonth(),
-                  dt.getUTCDate(),
-                  dt.getUTCHours(),
-                  dt.getUTCMinutes(),
-                  0,
-                  0,
-                ),
-              ).toISOString();
-        let acc = buckets.get(key);
-        if (!acc) {
-          acc = newAccumulator();
-          buckets.set(key, acc);
-        }
-        addRowToAccumulator(acc, row);
-      }
+      const rows = await queryRollups(query, from, to, query.granularity);
       return {
         from,
         to,
         granularity: query.granularity,
-        items: [...buckets.entries()]
-          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-          .map(([bucket, acc]) => ({
-            bucket,
-            ...finalizeMetrics(acc),
-          })),
+        items: rows.map((row) => {
+          const acc = newAccumulator();
+          addRowToAccumulator(acc, row);
+          return { bucket: new Date(row.bucket_minute!).toISOString(), ...finalizeMetrics(acc) };
+        }),
       };
     },
 

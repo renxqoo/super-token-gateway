@@ -7,8 +7,30 @@ import {
   type InternalChannelState,
 } from "./router-types.ts";
 
+export function setCooldownTrack(
+  st: InternalChannelState,
+  track: CooldownTrack,
+  until: number,
+  issuedAt: number,
+): void {
+  if (issuedAt < (st.cooldownClearedAt[track] ?? 0)) return;
+  if (track === "auth_quarantine" || track === "quota_quarantine") st.probeRevision++;
+  st.cooldownUpdatedAt[track] = Math.max(st.cooldownUpdatedAt[track] ?? 0, issuedAt);
+  st.tracks[track] = Math.max(st.tracks[track] ?? 0, until);
+}
+
+export function clearCooldownTrack(
+  st: InternalChannelState,
+  track: CooldownTrack,
+  issuedAt: number,
+): void {
+  st.cooldownClearedAt[track] = Math.max(st.cooldownClearedAt[track] ?? 0, issuedAt);
+  if (issuedAt >= (st.cooldownUpdatedAt[track] ?? 0)) delete st.tracks[track];
+}
+
 export function resetChannelState(
   st: InternalChannelState,
+  issuedAt: number,
   rememberClosed: (st: InternalChannelState, circuitId: string) => void,
 ): string | null {
   const prevCircuitId = st.circuitId;
@@ -17,8 +39,8 @@ export function resetChannelState(
   st.window = [];
   st.windowCursor = 0;
   st.openUntilMs = 0;
-  st.cooldownUntilMs = 0;
-  st.tracks = {};
+  st.circuitAt = issuedAt;
+  for (const track of TRACK_ORDER) clearCooldownTrack(st, track, issuedAt);
   st.slowStartStartedAtMs = 0;
   st.slowStartUntilMs = 0;
   st.slowStartWindowMs = 0;
@@ -46,58 +68,59 @@ export function applyRemoteCircuitEvent(
     closeCircuit: (st: InternalChannelState, slowStartWindowMs: number, now: number) => void;
   },
 ): void {
-  const elapsed = Number.isFinite(event.issued_at_ms)
-    ? Math.max(0, epochNow - event.issued_at_ms)
-    : 0;
+  if (!Number.isFinite(event.issued_at_ms)) return;
+  const issuedAt = event.issued_at_ms;
+  const elapsed = Math.max(0, epochNow - issuedAt);
 
   if (event.track === "manual_reset") {
-    resetChannelState(st, helpers.rememberClosed);
-    if (event.circuit_id) helpers.rememberClosed(st, event.circuit_id);
-    return;
-  }
-
-  if (event.track === "funding_cleared") {
-    delete st.tracks.funding_depleted;
+    if (issuedAt >= st.circuitAt) {
+      resetChannelState(st, issuedAt, helpers.rememberClosed);
+      if (event.circuit_id) helpers.rememberClosed(st, event.circuit_id);
+    } else {
+      for (const track of TRACK_ORDER) clearCooldownTrack(st, track, issuedAt);
+    }
     helpers.recomputeCooldownUntil(st);
     return;
   }
 
-  const remainingCooldown =
-    event.expires_at_epoch_ms !== undefined &&
-    Number.isFinite(event.expires_at_epoch_ms) &&
-    event.cooldown_duration_ms > 0
-      ? event.expires_at_epoch_ms - epochNow
-      : event.cooldown_duration_ms - elapsed;
+  if (event.track === "funding_cleared") {
+    clearCooldownTrack(st, "funding_depleted", issuedAt);
+    helpers.recomputeCooldownUntil(st);
+    return;
+  }
 
+  if (event.track === "probe_recovered") {
+    clearCooldownTrack(st, "auth_quarantine", issuedAt);
+    clearCooldownTrack(st, "quota_quarantine", issuedAt);
+    helpers.recomputeCooldownUntil(st);
+    if (
+      issuedAt >= st.circuitAt &&
+      (st.cooldownUpdatedAt.auth_quarantine ?? 0) <= issuedAt &&
+      (st.cooldownUpdatedAt.quota_quarantine ?? 0) <= issuedAt
+    ) {
+      if (st.circuitId) helpers.rememberClosed(st, st.circuitId);
+      if (event.circuit_id) helpers.rememberClosed(st, event.circuit_id);
+      st.circuitAt = issuedAt;
+      helpers.closeCircuit(st, Math.max(0, (event.slow_start_window_ms ?? 0) - elapsed), now);
+    }
+    return;
+  }
+
+  const duration =
+    event.track === "auth_quarantine"
+      ? Math.max(event.open_duration_ms, event.cooldown_duration_ms)
+      : event.cooldown_duration_ms;
+  const remainingCooldown = duration - elapsed;
   if (remainingCooldown > 0) {
-    const track: CooldownTrack =
+    const track =
       event.track === "funding_depleted" ||
       event.track === "auth_quarantine" ||
       event.track === "quota_quarantine" ||
       event.track === "rate_limit"
         ? event.track
         : "rate_limit";
-    st.tracks[track] = Math.max(st.tracks[track] ?? 0, now + remainingCooldown);
+    setCooldownTrack(st, track, now + remainingCooldown, issuedAt);
     helpers.recomputeCooldownUntil(st);
-  }
-
-  if (event.track === "probe_recovered") {
-    delete st.tracks.auth_quarantine;
-    delete st.tracks.quota_quarantine;
-    helpers.recomputeCooldownUntil(st);
-    if (
-      (st.state === "OPEN" || st.state === "HALF_OPEN") &&
-      (!Number.isFinite(event.issued_at_ms) || event.issued_at_ms >= st.circuitAt)
-    ) {
-      if (st.circuitId) helpers.rememberClosed(st, st.circuitId);
-      if (event.circuit_id) helpers.rememberClosed(st, event.circuit_id);
-      const remainingSlowStart =
-        event.slow_start_window_ms && event.slow_start_window_ms > elapsed
-          ? event.slow_start_window_ms - elapsed
-          : 0;
-      helpers.closeCircuit(st, remainingSlowStart, now);
-    }
-    return;
   }
 
   if (!event.circuit_id || !Number.isFinite(event.issued_at_ms)) return;
@@ -128,13 +151,6 @@ export function applyRemoteCircuitEvent(
       st.slowStartUntilMs = 0;
       st.slowStartWindowMs = 0;
       st.probe = undefined;
-      if (event.track === "auth_quarantine" && event.open_duration_ms > elapsed) {
-        st.tracks.auth_quarantine = Math.max(
-          st.tracks.auth_quarantine ?? 0,
-          now + event.open_duration_ms - elapsed,
-        );
-        helpers.recomputeCooldownUntil(st);
-      }
     }
   }
 }

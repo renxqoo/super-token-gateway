@@ -31,6 +31,11 @@ export class InferenceTelemetry {
   private logChannel: string | null = null;
   private logChannelId: string | null = null;
   private logFailureKind: RequestFailureKind | null = null;
+  private channelDelivery?: {
+    channelId: string;
+    previousChannelId: string | undefined;
+    subsidyLossAtoms: bigint;
+  };
   private logAttempts = 0;
   private logFailover = false;
   private logModBlocked = false;
@@ -186,12 +191,15 @@ export class InferenceTelemetry {
     number: number,
     startedAt: number,
     timing: ReturnType<typeof createTransportTiming> | undefined,
+    delivery: NonNullable<InferenceTelemetry["channelDelivery"]>,
   ): void {
     if (this.routingModel) {
       this.finishRoutingAttempt();
       this.routingAttempt = { routeId, dispatch: "not_sent" };
     }
     this.logAttempts = number;
+    this.channelDelivery = delivery;
+    this.logFailureKind = null;
     this.traceChannel = channel;
     this.failureRecorded = false;
     this.channelStage = "request_prepare";
@@ -376,11 +384,33 @@ export class InferenceTelemetry {
     this.logged = true;
     const ended = performance.now();
     const durationMs = ended - this.requestStart;
+    const successful = status >= 200 && status < 300 && !errorCode;
+    if (successful && this.channelDelivery && this.logModel) {
+      const { channelId, previousChannelId, subsidyLossAtoms } = this.channelDelivery;
+      const failover = previousChannelId !== undefined && previousChannelId !== channelId;
+      if (failover) {
+        this.deps.healthCollector?.recordAttemptOutcome({
+          channelId: previousChannelId,
+          model: this.logModel,
+          success: false,
+          failoverOut: true,
+        });
+      }
+      if (failover || subsidyLossAtoms > 0n) {
+        this.deps.healthCollector?.recordAttemptOutcome({
+          channelId,
+          model: this.logModel,
+          success: false,
+          failoverIn: failover,
+          subsidyLossAtoms,
+        });
+      }
+    }
     if (this.routingModel) {
       const outcome =
         status === 499
           ? "cancelled"
-          : status >= 200 && status < 300 && !errorCode
+          : successful
             ? "complete"
             : status < 500 && status !== 429
               ? "rejected"
@@ -478,7 +508,9 @@ export class InferenceTelemetry {
         model: this.logModel,
         channel,
         channel_id: this.logChannelId,
-        failure_kind: this.logFailureKind ?? classifyRequestFailureKind(errorCode, status),
+        failure_kind: successful
+          ? null
+          : (this.logFailureKind ?? classifyRequestFailureKind(errorCode, status)),
         status,
         error_code: logErrorCode(errorCode),
         error_message:

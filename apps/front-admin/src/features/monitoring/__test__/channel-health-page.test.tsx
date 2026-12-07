@@ -307,3 +307,107 @@ it('renders channel health matrix, opens trend/events/node drawer, and submits p
       ?.body
   ).toMatchObject({ mode: 'DRAINED', reason: '维护排空' })
 })
+
+it.each(['chat-primary', 'chat-secondary'])(
+  'carries the %s model filter from the matrix to the channel trend',
+  async (model) => {
+    const { screen } = await renderApp(`/channel-health?model=${model}`)
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Backup Anthropic' }).first()
+    )
+    await vi.waitFor(() =>
+      expect(
+        adminServer.requestsTo('GET /channels/health/timeseries')[0]?.params
+      ).toMatchObject({ channel_id: openChannelId, model })
+    )
+  }
+)
+
+it('loads older channel events using the returned cursor', async () => {
+  const cursor = {
+    before_occurred_at: '2026-12-07T00:58:00.000Z',
+    before_id: '55555555-5555-4555-8555-555555555555',
+  }
+  adminServer.on('GET /channels/health/events', ({ params }) => ({
+    body: {
+      items: [
+        {
+          id: params.before_id ? 'older' : cursor.before_id,
+          occurred_at: cursor.before_occurred_at,
+          node_id: 'test-node',
+          channel_id: openChannelId,
+          event_type: 'CIRCUIT_OPEN',
+          severity: 'critical',
+          reason: params.before_id ? 'older incident' : 'recent incident',
+          detail: {},
+        },
+      ],
+      next_cursor: params.before_id ? null : cursor,
+    },
+  }))
+  const { screen } = await renderApp('/channel-health')
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Backup Anthropic' }).first()
+  )
+  const drawer = screen.getByRole('dialog', {
+    name: '渠道健康详情：Backup Anthropic',
+  })
+  await userEvent.click(drawer.getByRole('tab', { name: '状态与探测事件' }))
+  await userEvent.click(drawer.getByRole('button', { name: '加载更早的事件' }))
+  await expect.element(drawer.getByText(/older incident/)).toBeVisible()
+  await expect.element(drawer.getByText(/recent incident/)).toBeVisible()
+  expect(
+    adminServer
+      .requestsTo('GET /channels/health/events')
+      .map(({ params }) => params)
+  ).toContainEqual({ channel_id: openChannelId, limit: 50, ...cursor })
+})
+
+it.each([null, '2029-06-07T00:00:00.000Z'])(
+  'preserves a drain expiry of %s when editing only the reason',
+  async (expires_at) => {
+    adminServer.on('GET /channels/health/summary', () => ({
+      body: {
+        ...summaryPayload,
+        channels: [
+          summaryPayload.channels[0],
+          {
+            ...summaryPayload.channels[1],
+            runtime_override: {
+              channel_id: openChannelId,
+              mode: 'DRAINED',
+              weight_factor: 1,
+              expires_at,
+              reason: '原有维护说明',
+            },
+          },
+        ],
+      },
+    }))
+    const { screen } = await renderApp('/channel-health')
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Backup Anthropic' }).first()
+    )
+    const drawer = screen.getByRole('dialog', {
+      name: '渠道健康详情：Backup Anthropic',
+    })
+    await userEvent.click(
+      drawer.getByRole('button', { name: '人工排空 / 降权' })
+    )
+    const editor = screen.getByRole('dialog', {
+      name: '人工排空 / 降权：Backup Anthropic',
+    })
+    await userEvent.fill(
+      editor.getByLabelText('操作原因（选填）'),
+      '新维护说明'
+    )
+    await userEvent.click(editor.getByRole('button', { name: '保存' }))
+    await vi.waitFor(() =>
+      expect(
+        adminServer.requestsTo(
+          `PUT /channels/${openChannelId}/runtime-override`
+        )[0]?.body
+      ).toMatchObject({ mode: 'DRAINED', reason: '新维护说明', expires_at })
+    )
+  }
+)

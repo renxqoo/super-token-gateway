@@ -263,3 +263,58 @@ test("SmartRouter keeps 300s default auth quarantine unclamped and applies remot
   peerB.applyRemoteEvent(recoveredEv!);
   expect(peerB.snapshotChannelById("ch-split")?.state).toBe("SLOW_START");
 });
+
+test.each([250, 1_000, 5_000])(
+  "all-open fallback skips a %i ms rate limit and keeps the early probe exclusive",
+  (cooldownMs) => {
+    const router = new SmartRouter({ now: () => 10_000, failureThreshold: 1, baseOpenMs: 20_000 });
+    const open = makeCandidate("open-route", "open");
+    const limited = makeCandidate("limited-route", "limited");
+    const candidates = [limited, open];
+    const select = () =>
+      router.selectCandidates("m", candidates, "WEIGHTED", "chat", undefined, {
+        allowAllOpenFailOpen: true,
+      });
+    router.recordFailure("open", "retryable");
+    router.recordCooldown("limited", "rate_limit", cooldownMs);
+    const [early] = select();
+    expect(early?.route.id).toBe(open.id);
+    const probe = early!.probe!;
+    expect(router.peekAvailable("open", probe)).toBe(true);
+    expect(select()).toEqual([]);
+    router.releaseProbe("open", probe);
+    expect(router.peekAvailable("open")).toBe(false);
+    expect(select()[0]?.route.id).toBe(open.id);
+    expect(router.peekAvailable("limited")).toBe(false);
+  },
+);
+
+test.each(["auth_quarantine", "quota_quarantine"] as const)(
+  "a delayed recovery cannot erase a newer %s",
+  (track) => {
+    let recovered!: CircuitTransition;
+    let quarantined!: CircuitTransition;
+    const original = new SmartRouter({
+      onStateChange: (event) => {
+        recovered = event;
+      },
+    });
+    const moreRecent = new SmartRouter({
+      onStateChange: (event) => {
+        quarantined = event;
+      },
+    });
+    original.markProbeRecovered("ch");
+    recovered.issued_at_ms -= 1_000;
+    moreRecent.recordCooldown("ch", track, 300_000);
+    for (const events of [
+      [recovered, quarantined],
+      [quarantined, recovered],
+    ]) {
+      const node = new SmartRouter();
+      for (const event of events) node.applyRemoteEvent(event);
+      expect(node.peekAvailable("ch")).toBe(false);
+      expect(node.snapshotChannelById("ch")?.cooldown_reason).toBe(track);
+    }
+  },
+);

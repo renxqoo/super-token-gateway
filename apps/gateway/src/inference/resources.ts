@@ -388,7 +388,8 @@ export class InferenceResources {
     releaseGuard?.();
   };
 
-  retainAsyncOwner(): () => void {
+  handToStream(): () => void {
+    this.handedToStream = true;
     this.asyncOwners++;
     let released = false;
     return () => {
@@ -399,11 +400,6 @@ export class InferenceResources {
         void this.dispose();
       }
     };
-  }
-
-  handToStream(): () => void {
-    this.handedToStream = true;
-    return this.retainAsyncOwner();
   }
 
   finishRequest(): Promise<void> | undefined {

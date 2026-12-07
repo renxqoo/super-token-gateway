@@ -1,5 +1,4 @@
-import { isConversationalOperation, ModelError, type Operation } from "@gateway/ai/values";
-import { adaptiveHeaderGraceMs } from "@gateway/kernel";
+import { ModelError, type Operation } from "@gateway/ai/values";
 import { fastUuid } from "./proxy-state.ts";
 import { logGatewayErrorMessage } from "./inference-request-log.ts";
 import { ProviderParameterError } from "@gateway/ai";
@@ -16,7 +15,6 @@ import { createInferenceResources } from "./inference/resources.ts";
 import { createInferenceAccounting } from "./inference/accounting.ts";
 import { admitInferenceRequest } from "./inference/request.ts";
 import { routeInference, type ModelRetry } from "./inference/route-attempts.ts";
-import { withAdaptiveStreamKeepAlive } from "./inference/adaptive-stream-bridge.ts";
 
 import { findReplayResponse, identifyRequest } from "./inference/request-identity.ts";
 
@@ -104,30 +102,6 @@ export async function handleInferenceRequest(
         throw error;
       }
     };
-    if (request.isStream && isConversationalOperation(operation)) {
-      const modelRoutes = request.snap.routesByModel.get(request.model.name);
-      const primaryChannelId = modelRoutes?.[0]?.channel_id;
-      const p90TtftMs = primaryChannelId
-        ? deps.healthCollector?.getP90TtftMs(primaryChannelId)
-        : undefined;
-      const firstContentBudget = Math.min(
-        deps.config.attemptTimeoutMs,
-        deps.config.defaultFirstContentTimeoutMs ?? 60_000,
-      );
-      const graceMs = adaptiveHeaderGraceMs(p90TtftMs, firstContentBudget);
-      return await withAdaptiveStreamKeepAlive(executeRouteCandidates, {
-        graceMs,
-        requestId,
-        trace,
-        operation,
-        signal: c.req.raw.signal,
-        deadlines: state.deadlines,
-        onBridgeStart: () => resources.retainAsyncOwner(),
-        onBridgeError: (status, code, message) => {
-          telemetry.emitAccessLog(status, code, logGatewayErrorMessage(message));
-        },
-      });
-    }
     return await executeRouteCandidates();
   } catch (error) {
     const status = error instanceof ModelError ? error.status : 500;

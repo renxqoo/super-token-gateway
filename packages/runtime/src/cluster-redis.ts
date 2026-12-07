@@ -412,9 +412,10 @@ local nextVal = add(cur, loss)
 if cmp(nextVal, limit) > 0 then
   return {0, cur}
 end
-redis.call('SET', key, nextVal)
-if cur == '0' then
-  redis.call('EXPIRE', key, ttlSec)
+if redis.call('TTL', key) < 0 then
+  redis.call('SET', key, nextVal, 'EX', ttlSec)
+else
+  redis.call('SET', key, nextVal, 'KEEPTTL')
 end
 return {1, nextVal}
 `;

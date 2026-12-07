@@ -151,18 +151,6 @@ export function slowStartWeightFactor(
   return Math.min(1, Math.max(minWeight, ratio ** power));
 }
 
-export function adaptiveHeaderGraceMs(
-  p90TtftMs: number | null | undefined,
-  firstContentTimeoutMs: number,
-): number {
-  const base =
-    p90TtftMs !== null && p90TtftMs !== undefined && Number.isFinite(p90TtftMs) && p90TtftMs > 0
-      ? Math.round(p90TtftMs * 1.5)
-      : 10_000;
-  const bounded = Math.min(15_000, Math.max(5_000, base));
-  return Math.max(100, Math.min(bounded, Math.floor(firstContentTimeoutMs * 0.8)));
-}
-
 export type ResolvedFallbackMarginRule = {
   mode: FallbackMarginMode;
   maxLossBps: number;

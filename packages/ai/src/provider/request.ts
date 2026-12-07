@@ -43,8 +43,7 @@ type ParameterPreservation = {
   aliases?: ReturnType<typeof captureAliasedParameters>;
 };
 
-export function providerProbeSample(protocol: Protocol, model: string) {
-  const outputBound = 16;
+export function providerProbeSample(protocol: Protocol, model: string, outputBound = 16) {
   const clientBody = encodeRequest(
     {
       messages: [{ role: "user", parts: [{ type: "text", text: "ping" }] }],

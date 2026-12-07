@@ -27,6 +27,7 @@ export async function planChannelProbe(
   requestedOperation: Operation | undefined,
   modelListOverride?: { url: URL; auth: PreparedProbe["auth"] },
   signal = new AbortController().signal,
+  outputBound?: number,
 ): Promise<PreparedProbe> {
   const binding = compileProviderBinding(resolved, {
     baseUrl: channel.base_url,
@@ -51,7 +52,7 @@ export async function planChannelProbe(
         operation,
         isStream: false,
         signal,
-        ...providerProbeSample(operation, upstreamModel),
+        ...providerProbeSample(operation, upstreamModel, outputBound),
       });
       return {
         method: "POST",

@@ -14,6 +14,7 @@ import {
   probeChannelSchema,
   resetApiKeySpendSchema,
 } from "./internal-catalog-schemas.ts";
+import { z } from "zod";
 import { parseBody, parseUuid } from "./internal-request.ts";
 import type { InternalApiDeps, InternalJsonRoute, InternalRoute } from "./internal-route-types.ts";
 
@@ -62,6 +63,13 @@ export function registerInternalHealthRoutes({
 }) {
   const healthStore = deps.healthStore ?? createChannelHealthStore(deps.db);
   const runtimeOverrides = createChannelRuntimeOverrideRepository(deps.db);
+
+  route("GET", "/internal/v1/health/channels/probe", "ops", (c) =>
+    c.json({ due: deps.backgroundChannelProbes?.due() ?? false }),
+  );
+  jsonRoute("POST", "/internal/v1/health/channels/probe", "ops", z.strictObject({}), async (c) =>
+    c.json({ probed: (await deps.backgroundChannelProbes?.run(c.req.raw.signal)) ?? 0 }),
+  );
 
   route("GET", "/internal/v1/health", "ops", (c) =>
     c.json({

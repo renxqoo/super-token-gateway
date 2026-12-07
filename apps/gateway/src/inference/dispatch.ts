@@ -10,6 +10,7 @@ import type { InferenceAccounting } from "./accounting.ts";
 import type { InferenceRoutes } from "./candidates.ts";
 import {
   allowsFallback,
+  ambiguousRetryInputTokens,
   rejectedAttemptOutcome,
   supplierReconciliation,
 } from "./failover-policy.ts";
@@ -45,7 +46,7 @@ export async function dispatchInferenceAttempt(
     streamIdleTimeoutMs?: number | undefined;
     deferRateLimitCooldown?: boolean | undefined;
     previousFailedChannelId?: string | undefined;
-    isSubsidizedFallback?: boolean | undefined;
+    subsidyLossAtoms?: bigint | undefined;
     preparedAttempt: UpstreamRequestPlan | null;
     attemptInput: RouteInput;
     candBilling: EffectiveCustomerPrice;
@@ -87,6 +88,11 @@ export async function dispatchInferenceAttempt(
     attemptNumber,
     startedAt,
     reservation.timing,
+    {
+      channelId: cand.channel.id,
+      previousChannelId: options.previousFailedChannelId,
+      subsidyLossAtoms: options.subsidyLossAtoms ?? 0n,
+    },
   );
   const { providerIdHeader, requiresEvidence } = supplierReconciliation(cand);
   const rejectedOutcome = (notExecuted = false) => {
@@ -216,9 +222,10 @@ export async function dispatchInferenceAttempt(
           outcome: "UNKNOWN",
           videoAdmissionRetained: resources.videoAdmissionRetained,
           retryOnAmbiguous: cand.route.retry_policy.retry_on_ambiguous,
-          estimatedInputTokens:
-            request.stickyAffinity?.estimatedInputTokens ??
-            (request.initialChars !== undefined ? Math.ceil(request.initialChars / 4) : undefined),
+          estimatedInputTokens: ambiguousRetryInputTokens(
+            request.stickyAffinity?.estimatedInputTokens,
+            request.initialChars,
+          ),
           ambiguousRetryMaxInputTokens: cand.route.retry_policy.ambiguous_retry_max_input_tokens,
         },
         () => true,
@@ -260,7 +267,7 @@ export async function dispatchInferenceAttempt(
             : 15 * 60_000;
         const failedPrimary = options.previousFailedChannelId;
         const skipStickyPin =
-          options.isSubsidizedFallback === true ||
+          (options.subsidyLossAtoms ?? 0n) > 0n ||
           (failedPrimary !== undefined &&
             failedPrimary !== cand.channel.id &&
             deps.router.peekAvailable(failedPrimary));

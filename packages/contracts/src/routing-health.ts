@@ -103,7 +103,7 @@ export type ChannelRuntimeOverrideMode = (typeof CHANNEL_RUNTIME_OVERRIDE_MODES)
 export const channelRuntimeOverrideInputSchema = z
   .object({
     mode: z.enum(CHANNEL_RUNTIME_OVERRIDE_MODES),
-    weight_factor: z.number().gt(0).max(1).optional(),
+    weight_factor: z.number().min(0.0001).max(1).optional(),
     reason: z.string().trim().max(500).nullable().optional(),
     expires_at: z.iso.datetime({ offset: true }).nullable().optional(),
   })

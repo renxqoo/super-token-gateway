@@ -15,6 +15,7 @@ import type { InferenceRoutes } from "./candidates.ts";
 import { dispatchInferenceAttempt } from "./dispatch.ts";
 import {
   allowsFallback,
+  ambiguousRetryInputTokens,
   attemptTimeoutWithinBudget,
   resolveChannelTimeouts,
 } from "./failover-policy.ts";
@@ -412,12 +413,12 @@ export function resolveAttemptBudgetTimeout(input: {
   | {
       exhausted: true;
       timeouts: ReturnType<typeof resolveChannelTimeouts>;
-      effectiveDeadlineMs: number | null;
+      effectiveDeadlineMs: number;
     }
   | {
       exhausted: false;
       timeouts: ReturnType<typeof resolveChannelTimeouts>;
-      effectiveDeadlineMs: number | null;
+      effectiveDeadlineMs: number;
       attemptTimeoutMs: number;
     } {
   const { request, routes, cand, cursor, attemptsMade, maxAttempts, hasFallback } = input;
@@ -429,20 +430,10 @@ export function resolveAttemptBudgetTimeout(input: {
     deps.config,
   );
   const baseAttemptTimeoutMs = timeouts.firstContentTimeoutMs;
-  const effectiveDeadlineMs =
-    firstByteDeadlineMs !== null
-      ? Math.min(firstByteDeadlineMs, request.requestStart + timeouts.totalFirstContentBudgetMs)
-      : cand.route.retry_policy.total_first_content_budget_ms !== undefined
-        ? request.requestStart + timeouts.totalFirstContentBudgetMs
-        : null;
-  if (effectiveDeadlineMs === null) {
-    return {
-      exhausted: false,
-      timeouts,
-      effectiveDeadlineMs,
-      attemptTimeoutMs: baseAttemptTimeoutMs,
-    };
-  }
+  const effectiveDeadlineMs = Math.min(
+    firstByteDeadlineMs ?? Infinity,
+    request.requestStart + timeouts.totalFirstContentBudgetMs,
+  );
   const remainingTotalMs = Math.floor(effectiveDeadlineMs - performance.now());
   if (remainingTotalMs <= 0) {
     return { exhausted: true, timeouts, effectiveDeadlineMs };
@@ -484,8 +475,9 @@ export async function runInPlaceCacheRetry(input: {
   hasFallback: boolean;
   timeouts: ReturnType<typeof resolveChannelTimeouts>;
   attemptTimeoutMs: number;
-  effectiveDeadlineMs: number | null;
+  effectiveDeadlineMs: number;
   lastFailedChannelId: string | undefined;
+  subsidyLossAtoms: bigint;
   preparedAttempt: UpstreamRequestPlan | null;
   attemptInput: RouteInput;
   candBilling: EffectiveCustomerPrice;
@@ -512,6 +504,7 @@ export async function runInPlaceCacheRetry(input: {
     attemptTimeoutMs,
     effectiveDeadlineMs,
     lastFailedChannelId,
+    subsidyLossAtoms,
     preparedAttempt,
     attemptInput,
     candBilling,
@@ -521,10 +514,7 @@ export async function runInPlaceCacheRetry(input: {
   } = input;
   const { c, deps } = request;
   const retryWaitMs = initialResult.retryAfterMs;
-  const budgetLeft =
-    effectiveDeadlineMs === null
-      ? Number.POSITIVE_INFINITY
-      : effectiveDeadlineMs - performance.now();
+  const budgetLeft = effectiveDeadlineMs - performance.now();
   if (
     retryWaitMs === undefined ||
     retryWaitMs <= 0 ||
@@ -608,6 +598,7 @@ export async function runInPlaceCacheRetry(input: {
       streamIdleTimeoutMs: timeouts.streamIdleTimeoutMs,
       deferRateLimitCooldown: false,
       previousFailedChannelId: lastFailedChannelId,
+      subsidyLossAtoms,
       preparedAttempt,
       attemptInput,
       candBilling,
@@ -617,46 +608,11 @@ export async function runInPlaceCacheRetry(input: {
   return { retried: true, result: retryResult };
 }
 
-export function finalizeSuccessAttemptResponse(input: {
-  request: InferenceRequest;
-  cand: HydratedCandidate;
-  result: Response;
-  lastFailedChannelId: string | undefined;
-  pendingSubsidyLossAtoms: bigint;
-  nominalOutput: number | undefined;
-  activeOutputBound: number;
-}): Response {
-  const {
-    request,
-    cand,
-    result,
-    lastFailedChannelId,
-    pendingSubsidyLossAtoms,
-    nominalOutput,
-    activeOutputBound,
-  } = input;
-  if (lastFailedChannelId && lastFailedChannelId !== cand.channel.id) {
-    request.deps.healthCollector?.recordAttemptOutcome({
-      channelId: lastFailedChannelId,
-      model: request.model.name,
-      success: false,
-      failoverOut: true,
-    });
-    request.deps.healthCollector?.recordAttemptOutcome({
-      channelId: cand.channel.id,
-      model: request.model.name,
-      success: false,
-      failoverIn: true,
-      subsidyLossAtoms: pendingSubsidyLossAtoms,
-    });
-  } else if (pendingSubsidyLossAtoms > 0n) {
-    request.deps.healthCollector?.recordAttemptOutcome({
-      channelId: cand.channel.id,
-      model: request.model.name,
-      success: false,
-      subsidyLossAtoms: pendingSubsidyLossAtoms,
-    });
-  }
+export function clampedOutputResponse(
+  result: Response,
+  nominalOutput: number | undefined,
+  activeOutputBound: number,
+): Response {
   if (nominalOutput !== undefined && activeOutputBound < nominalOutput) {
     const headers = new Headers(result.headers);
     headers.set("x-gateway-clamped-max-tokens", String(activeOutputBound));
@@ -669,59 +625,23 @@ export function finalizeSuccessAttemptResponse(input: {
   return result;
 }
 
+export function recordAmbiguousRetryBlocked(request: InferenceRequest, channelId: string): void {
+  request.deps.healthCollector?.recordAttemptOutcome({
+    channelId,
+    model: request.model.name,
+    success: false,
+    ambiguousRetryBlocked: true,
+  });
+}
+
 export function canContinueFallbackAfterAttempt(input: {
   request: InferenceRequest;
   resources: InferenceResources;
-  accounting: InferenceAccounting;
-  routes: InferenceRoutes;
   cand: HydratedCandidate;
-  cursor: number;
-  attemptBody: Record<string, unknown>;
-  inputMeasurement: ReservationMeasurement;
-  preparedAttempt: UpstreamRequestPlan | null;
-  activeOutputBound: number;
   result: RetryAttempt;
 }): boolean {
-  const {
-    request,
-    resources,
-    accounting,
-    routes,
-    cand,
-    cursor,
-    attemptBody,
-    inputMeasurement,
-    preparedAttempt,
-    activeOutputBound,
-    result,
-  } = input;
+  const { request, resources, cand, result } = input;
   const { deps, operation, routing } = request;
-  const estimatedInputTokens =
-    request.stickyAffinity?.estimatedInputTokens ??
-    (request.initialChars !== undefined ? Math.ceil(request.initialChars / 4) : undefined);
-  let estimatedNextBackupSupplierAtoms: bigint | undefined;
-  if (
-    result.outcome === "UNKNOWN" &&
-    cand.route.retry_policy.ambiguous_retry_max_cost_atoms !== undefined &&
-    cursor + 1 < routes.selected.length
-  ) {
-    const nextCand = routes.selected[cursor + 1]!.route;
-    try {
-      const nextCustomer = accounting.customerPrice(nextCand, attemptBody);
-      const nextQuote = accounting.quote(
-        nextCand,
-        nextCustomer,
-        {
-          ...inputMeasurement,
-          estimatedInputTokens: preparedAttempt?.estimatedInputTokens ?? estimatedInputTokens,
-        },
-        activeOutputBound,
-      );
-      estimatedNextBackupSupplierAtoms = BigInt(nextQuote.supplierAtoms);
-    } catch {
-      estimatedNextBackupSupplierAtoms = undefined;
-    }
-  }
   const fallbackAllowed = allowsFallback(
     {
       requireExecutionEvidence: routing.failover.requireExecutionEvidence,
@@ -729,10 +649,11 @@ export function canContinueFallbackAfterAttempt(input: {
       outcome: result.outcome,
       videoAdmissionRetained: resources.videoAdmissionRetained,
       retryOnAmbiguous: cand.route.retry_policy.retry_on_ambiguous,
-      estimatedInputTokens,
+      estimatedInputTokens: ambiguousRetryInputTokens(
+        request.stickyAffinity?.estimatedInputTokens,
+        request.initialChars,
+      ),
       ambiguousRetryMaxInputTokens: cand.route.retry_policy.ambiguous_retry_max_input_tokens,
-      estimatedBackupSupplierAtoms: estimatedNextBackupSupplierAtoms,
-      ambiguousRetryMaxCostAtoms: cand.route.retry_policy.ambiguous_retry_max_cost_atoms,
     },
     () => {
       const limit = deps.config.maxAmbiguousRetriesPerMinute;
@@ -740,12 +661,7 @@ export function canContinueFallbackAfterAttempt(input: {
     },
   );
   if (!fallbackAllowed && result.outcome === "UNKNOWN") {
-    deps.healthCollector?.recordAttemptOutcome({
-      channelId: cand.channel.id,
-      model: request.model.name,
-      success: false,
-      ambiguousRetryBlocked: true,
-    });
+    recordAmbiguousRetryBlocked(request, cand.channel.id);
   }
   return fallbackAllowed;
 }

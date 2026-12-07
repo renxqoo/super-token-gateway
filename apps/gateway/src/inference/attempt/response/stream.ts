@@ -83,10 +83,10 @@ async function respondToFastBufferedSse(
     for (let i = 0; i < events.length; i++) {
       const event = events[i]!;
       if (describeFailure) translating = event;
-      const translated = translator.consume(event, telemetry.waitingForRoutingContent);
+      const translated = translator.consume(event, stream.waitingForFirstContent);
       translating = undefined;
       if (translated.hasSourceText) telemetry.requestTrace?.markUpstreamFirstText();
-      if (translated.hasSourceContent) telemetry.observeRoutingContent();
+      if (translated.hasSourceContent) stream.observeFirstContent();
       if (translated.hasTargetText) sawFirstText = true;
       if (translated.chunks.length && event.event !== "error") stream.confirmProbe();
       const isTerminal = translated.terminal || translator.holdTerminal;

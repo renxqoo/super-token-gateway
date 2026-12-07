@@ -479,3 +479,108 @@ export async function fetchChargeRow(db: SQL, requestId: string): Promise<Charge
   expect(rows).toHaveLength(1);
   return rows[0]!;
 }
+
+export async function seedRoutingProperty(
+  runtime: ReturnType<typeof import("@gateway/gateway").createGatewayRuntime>,
+  routes: {
+    upstream: MockUpstream;
+    cost: number;
+    supplierPricing?: ReturnType<typeof tokenPrice>;
+    funded?: boolean;
+    routingPolicy?: Record<string, unknown>;
+    retryPolicy?: Record<string, unknown>;
+  }[],
+) {
+  const tag = crypto.randomUUID().slice(0, 8);
+  const internal = async (method: string, path: string, body: unknown) => {
+    const result = await internalCall(runtime.internalApp, method, path, body);
+    expect(result.status, JSON.stringify(result.data)).toBe(
+      path === "/internal/v1/prices" ? 201 : 200,
+    );
+    return result.data;
+  };
+  const customer = await internal("PUT", "/internal/v1/billing-accounts", {
+    name: `routing-${tag}`,
+    currency: "USD",
+  });
+  await internal("POST", `/internal/v1/wallets/${customer.id}/credits`, {
+    currency: "USD",
+    external_ref: tag,
+    amount_atoms: "1000000000",
+    kind: "CASH",
+  });
+  const key = await internal("PUT", "/internal/v1/api-keys", {
+    billing_account_id: customer.id,
+    name: "key",
+  });
+  const price = await internal("POST", "/internal/v1/prices", {
+    currency: "USD",
+    side: "CUSTOMER",
+    ...flatFee("100"),
+  });
+  const model = `routing-${tag}`;
+  await internal("PUT", "/internal/v1/models", {
+    name: model,
+    operations: ["chat"],
+    max_output_tokens: 16,
+  });
+  const channels: string[] = [];
+  for (const [index, route] of routes.entries()) {
+    const account = await internal("PUT", "/internal/v1/upstream-accounts", {
+      name: `routing-${tag}-${index}`,
+    });
+    if (route.funded !== false) {
+      await internal("POST", `/internal/v1/upstream-accounts/${account.id}/recharges`, {
+        currency: "USD",
+        external_ref: tag,
+        amount_atoms: "1000000000",
+      });
+    }
+    const channel = await internal("PUT", "/internal/v1/channels", {
+      account_id: account.id,
+      kind: "openai",
+      name: `routing-${tag}-${index}`,
+      base_url: `${route.upstream.url}/openai`,
+      api_key: "mock-key",
+      rpm: 100,
+      concurrency: 10,
+      routing_policy: route.routingPolicy,
+    });
+    const cost = await internal("POST", "/internal/v1/prices", {
+      currency: "USD",
+      side: "SUPPLIER",
+      ...(route.supplierPricing ?? flatFee(String(route.cost))),
+    });
+    await internal("PUT", "/internal/v1/routes", {
+      model_name: model,
+      channel_id: channel.id,
+      upstream_model: "m",
+      operations: ["chat"],
+      billing_price_id: price.id,
+      cost_version_id: cost.id,
+      priority: routes.length - index,
+      retry_policy: route.retryPolicy,
+    });
+    channels.push(String(channel.id));
+  }
+  return {
+    model,
+    channels,
+    request: (fields = {}, headers: Record<string, string> = {}) =>
+      runtime.publicApp.fetch(
+        new Request("http://gateway.local/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${key.key}`,
+            "content-type": "application/json",
+            ...headers,
+          },
+          body: JSON.stringify({
+            model,
+            messages: [{ role: "user", content: "hello" }],
+            ...fields,
+          }),
+        }),
+      ),
+  };
+}

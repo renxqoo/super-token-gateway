@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import {
-  adaptiveHeaderGraceMs,
   computeFallbackExpectedLoss,
   emptyTtftBuckets,
   estimateTtftQuantileMs,
@@ -64,14 +63,6 @@ describe("routing kernel math", () => {
     expect(slowStartWeightFactor(30_000, 60_000, 0.1, 1)).toBeCloseTo(0.5, 5);
     expect(slowStartWeightFactor(60_000, 60_000, 0.1, 1)).toBe(1);
     expect(slowStartWeightFactor(90_000, 60_000, 0.1, 1)).toBe(1);
-  });
-
-  test("adaptiveHeaderGraceMs clamps within 5s..15s and stays under firstContentTimeoutMs", () => {
-    expect(adaptiveHeaderGraceMs(null, 60_000)).toBe(10_000);
-    expect(adaptiveHeaderGraceMs(1000, 60_000)).toBe(5_000);
-    expect(adaptiveHeaderGraceMs(8000, 60_000)).toBe(12_000);
-    expect(adaptiveHeaderGraceMs(25_000, 60_000)).toBe(15_000);
-    expect(adaptiveHeaderGraceMs(8000, 4_000)).toBe(3_200);
   });
 
   test("evaluateFallbackMargin enforces no_loss, budgeted_subsidy, availability_first, and group overrides", () => {

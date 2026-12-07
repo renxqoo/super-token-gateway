@@ -531,6 +531,7 @@ export function ChannelHealthPage() {
       <ChannelHealthDrawer
         channel={selectedChannel}
         window={activeWindow}
+        model={search.model}
         nodes={summaryQuery.data?.nodes ?? []}
         probePending={probeMutation.isPending}
         resetPending={resetMutation.isPending}

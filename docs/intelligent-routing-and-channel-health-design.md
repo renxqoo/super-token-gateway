@@ -13,7 +13,7 @@
 
 1. **热路径智能选路与无感切换**：综合权衡价格（含 KV Cache 缓存折扣与毛利底线）、体验（TTFT、流式/非流式吞吐 TPS、完整交付率）与高可用，覆盖全部对话协议（`chat`、`responses`、`messages`、`gemini`）并兼容其他推理操作。
 2. **全量异常捕获与精准分类**：记录并区分建连失败、首字超时、流式异常中断、限流（429）、上游鉴权/欠费、本地供应商余额不足、上游 5xx 与首帧逻辑错误；严格隔离客户端错误，杜绝误伤渠道健康。
-3. **渠道级可配超时（默认 60s）与自适应流式保活**：在不增加正常快请求延迟的前提下，把流式切换边界稳定保持到“首个实质内容帧”之前，同时防止长思考模型触发代理/SDK 断连。
+3. **渠道级可配超时（默认 60s）与流式提交**：允许前置切换的请求以首个实质内容帧为界，HTTP 状态及响应头随选定响应一起交付。
 4. **KV Cache 亲和、前缀指纹与经济护栏**：支持显式会话键 + 多协议自动前缀指纹 + 加权 HRW 一致性哈希；支持高缓存长上下文短 429 原地重试、`UNKNOWN` 超时双阈值门控，以及确定失败切换备渠道时的毛利护栏（零倒挂 / 预算内贴钱兜底 / 可用优先 + 客户分组差异化）。
 5. **双轨恢复与渐进式集群协同**：针对 `OPEN` 熔断渠道启用单主后台轻探活，针对降权未熔断渠道保留 2% 真实探索流量，恢复走慢启动爬坡；单机无 Redis 完整可用，集群加 Redis 平滑升级。
 6. **观测面异步落库与 Admin 渠道健康监控页**：不阻塞热路径、不污染财务 Outbox，提供实时态势、熔断/冷却倒计时、分钟级历史趋势、10 类错误分布、KV Cache 命中率、状态变更事件流及一键探活/隔离/重置/下钻失败日志。
@@ -40,15 +40,15 @@
 
 #### 行业 2026.09–12 实践吸收的 7 条硬纪律
 
-| 来源（2026）                                         | 真实问题 / 共识                                                              | 本方案对应落地设计                                                      |
-| ---------------------------------------------------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| OpenRouter (Oct/Nov 2026)                            | 实际成交有效价 + TTFT/TPS/错误率统一折算；同伴相对熔断 + 探索流量            | 多目标 Routing Cost + 同伴相对异常检测 + 2% 探索流量                    |
-| Vercel (Nov/Dec 2026) & Harvard 61 亿请求 (Oct 2026) | 99% 复用在 15m 内；按供应商 TTL−15s 适配；短请求不 pin；BYOK 警示超时双扣    | 自适应 TTL + `min_cache_tokens` 门槛 + `UNKNOWN` 双阈值门控             |
-| Cloudflare (Nov 2026)                                | 首块超时 + 最后一跳不强杀 + 无复用不乱加缓存写                               | 三段超时 + 最后一跳放宽不强杀 + 不篡改原请求缓存标记                    |
-| SMG v1.15 & Agent Router v1.3 (Nov 2026)             | 429 容量反压与故障熔断严格分离；双阈值滞回破粘性；Envoy 慢启动               | 独立冷却轨 + 双阈值滞回 + 60s Slow-Start 爬坡                           |
-| LiteLLM `#49711` & Anthropic SDK `#2051` (Nov 2026)  | SSE ping 掩盖上游卡死导致客户端永久挂死；200 后错发协议错误帧被 SDK 静默吞掉 | 上游首字计时器忽略 ping；客户端保活受总预算硬封顶；严格发原生协议错误帧 |
-| LiteLLM `#37592` & `#48644` & `#32308`               | 只看状态码漏判 402/400/429 欠费；全熔断黑洞自锁；粘性先于健康排除导致死锁    | 解析错误体子码隔离欠费；All-Open Fail-Open 兜底；硬过滤永远先于粘性     |
-| Datadog (Nov 2026) & New API (2026)                  | 中间件重排 tools 打碎缓存（费用差 6×–37×）；自动熔断覆写人工禁用             | 只读指纹绝不改原包体；人工覆盖独立存表绝不碰 `channels.enabled`         |
+| 来源（2026）                                         | 真实问题 / 共识                                                              | 本方案对应落地设计                                                            |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| OpenRouter (Oct/Nov 2026)                            | 实际成交有效价 + TTFT/TPS/错误率统一折算；同伴相对熔断 + 探索流量            | 多目标 Routing Cost + 同伴相对异常检测 + 2% 探索流量                          |
+| Vercel (Nov/Dec 2026) & Harvard 61 亿请求 (Oct 2026) | 99% 复用在 15m 内；按供应商 TTL−15s 适配；短请求不 pin；BYOK 警示超时双扣    | 自适应 TTL + `min_cache_tokens` 门槛 + `UNKNOWN` 双阈值门控                   |
+| Cloudflare (Nov 2026)                                | 首块超时 + 最后一跳不强杀 + 无复用不乱加缓存写                               | 三段超时 + 最后一跳放宽不强杀 + 不篡改原请求缓存标记                          |
+| SMG v1.15 & Agent Router v1.3 (Nov 2026)             | 429 容量反压与故障熔断严格分离；双阈值滞回破粘性；Envoy 慢启动               | 独立冷却轨 + 双阈值滞回 + 60s Slow-Start 爬坡                                 |
+| LiteLLM `#49711` & Anthropic SDK `#2051` (Nov 2026)  | SSE ping 掩盖上游卡死导致客户端永久挂死；200 后错发协议错误帧被 SDK 静默吞掉 | 上游首字计时器忽略 ping；总首字预算限制等待时间；已提交的流使用原生协议错误帧 |
+| LiteLLM `#37592` & `#48644` & `#32308`               | 只看状态码漏判 402/400/429 欠费；全熔断黑洞自锁；粘性先于健康排除导致死锁    | 解析错误体子码隔离欠费；All-Open Fail-Open 兜底；硬过滤永远先于粘性           |
+| Datadog (Nov 2026) & New API (2026)                  | 中间件重排 tools 打碎缓存（费用差 6×–37×）；自动熔断覆写人工禁用             | 只读指纹绝不改原包体；人工覆盖独立存表绝不碰 `channels.enabled`               |
 
 ---
 
@@ -76,7 +76,7 @@ flowchart LR
 | `packages/contracts` & `packages/kernel`                 | `channel.routing_policy`、`route.retry_policy`、`model.adaptive_routing` 扩展契约；异常分类枚举；毛利/缓存成本纯函数与 HRW 算法 | Zod 校验、精确整数 atoms 运算                                                       | 纯库，无外部 IO                                                          |
 | `packages/runtime` (`SmartRouter`, `ClusterCoordinator`) | 故障熔断、独立冷却轨、慢启动、同伴相对异常检测、All-Open Fail-Open；Redis 事件广播、活跃异常 Hash 与节点心跳快照                | 选路排序、实时快照（含剩余倒计时与滑窗率）、集群状态同步                            | Redis 不可用时健康与亲和 **fail-open 退回本地内存**，不阻塞推理          |
 | `packages/ledger`                                        | 3 张新表迁移与仓储 + `inference_request_logs` 增量列；独立异步批量写入器（`statement_timeout=1s`）                              | 聚合/趋势/事件查询、人工覆盖读写、异步批写                                          | 队列满或 DB 抖动时丢弃观测批次并记告警指标，**绝不阻塞热路径或影响账本** |
-| `apps/gateway`                                           | 4 层选路、多协议前缀指纹、分段超时与自适应首字保活、高缓存 429 原地重试、`UNKNOWN` 双阈值、毛利护栏与补贴预算、错误体子码解析   | 公开推理接口；升级/新增 `/internal/v1/health/channels/*` 与 `runtime-override` 接口 | 读 `SnapshotManager` + 本地/Redis 控制态；0-token/错误终态免收客户费     |
+| `apps/gateway`                                           | 4 层选路、多协议前缀指纹、分段超时与协议流提交、高缓存 429 原地重试、`UNKNOWN` 双阈值、毛利护栏与补贴预算、错误体子码解析       | 公开推理接口；升级/新增 `/internal/v1/health/channels/*` 与 `runtime-override` 接口 | 读 `SnapshotManager` + 本地/Redis 控制态；0-token/错误终态免收客户费     |
 | `apps/worker`                                            | 选主定时探活 `OPEN` 渠道（单机 `all-in-one` 复用同一 runner）+ 过期分钟汇总表清理                                               | 探活广播恢复并写 `channel_health_events`                                            | 严格单主探活，防止多节点 N 倍探活费用                                    |
 | `apps/console-api`                                       | 管理员鉴权、审计日志、透传/组装 Gateway 健康数据与渠道元数据                                                                    | `/admin/v1/channels/health/*`、`/admin/v1/channels/:id/runtime-override`            | 代理 Gateway Internal API，不经 Outbox                                   |
 | `apps/front-admin`                                       | Admin「渠道健康」监控页（态势卡、矩阵表、趋势抽屉、事件流、运维操作）与策略表单                                                 | 实时监控、探活、临时隔离/降权、重置熔断、下钻失败日志                               | 轮询实时态 + 按需拉取趋势与事件                                          |
@@ -235,30 +235,11 @@ $$\text{Score}(r) = W_{\text{op}} \times W_{\text{override}} \times W_{\text{slo
 | `total_first_content_budget_ms` | `120,000 ms`       | 多跳切换累计首字预算        | 防止 3 跳各等 60s 拖成 3 分钟                                                                  |
 | **最后一跳不强杀**              | 默认开启（可关闭） | 切到最后一个可用候选时      | 已无退路时放宽首字超时至路由允许上限（如 300s 或直至客户端断开），避免慢思考请求在最后一跳白死 |
 
-### 5.2 自适应流式首字保活与 Commit Point 时序
+### 5.2 流式 HTTP 响应提交点
 
-```mermaid
-sequenceDiagram
-    participant C as 客户端 / SDK
-    participant G as Gateway
-    participant A as 主渠道 A
-    participant B as 备渠道 B
+Gateway 选定可交付的上游响应后写出 HTTP 状态和响应头，随后沿同一 SSE 转发链交付协议事件。允许在首个业务事件前换路时，Gateway 缓冲并检查上游前置事件，心跳不构成业务事件。收到确定失败或符合重试门控的歧义失败后，Gateway 可切换供应商并保留原尝试的账本证据。
 
-    C->>G: POST /v1/messages (stream=true)
-    Note over G: 自适应头缓冲 grace = clamp(主渠道P90_TTFT*1.5, 5s, 15s)，无样本默认10s
-    G->>A: 发起请求（建连5s / 首字60s）
-    A-->>G: 200ms 返回 HTTP 200 头 + message_start（暂存不下发）
-    Note over G: 正常快请求在 grace 内吐首字 -> 零额外延迟、不发任何 keep-alive
-    Note over G: 经过 grace（如10s）仍无实质内容
-    G-->>C: 写出 HTTP 200 + text/event-stream + ": keep-alive\n\n"（每10s一次，受总预算硬封顶）
-    Note over A,G: 60s 到期，A 仍未吐实质内容（忽略期间 A 的 ping）
-    G->>A: 立即 AbortController 取消上游连接
-    Note over G: UNKNOWN 双阈值通过 -> ledger.switchSupplierAttempt 切 B
-    G->>B: 发起请求（复用同一条客户端 SSE 连接）
-    B-->>G: 返回 HTTP 200 + 首条实质内容帧（Commit Point）
-    G-->>C: 立即下发 B 的完整协议事件流（客户端全程无感）
-    Note over G: 若全部候选失败且已写 200，立即停发保活并发原生协议错误帧（Anthropic event:error / Responses response.failed）
-```
+HTTP 状态、实际渠道、备用模型及输出上限在选路完成时确定。写出响应头后，连接归该次流处理，流中错误以原协议错误帧收口。所有候选均在提交前失败时，返回最终 HTTP 错误。请求整体首字期限及上游空闲超时仍适用。
 
 ### 5.3 高缓存长上下文的 429 短退避原地重试
 
@@ -301,16 +282,16 @@ $$\text{expected\_loss} = \max(0,\ \text{estimated\_supplier\_atoms} - \text{est
 
 1. **轨道 A — `OPEN` / 欠费隔离渠道后台单主定时探活**：
    - 单机在 `--mode=all-in-one` 内置 Worker 执行，集群复用 `apps/worker` Leader Election（[runner.ts](file:///Users/wrr/work/super-token-gateway/apps/worker/src/runner.ts#L270-L295)），全集群只发 1 份探活请求。
-   - 默认每 `30s` 扫一次处于 `OPEN` 的渠道，复用 [channel-probe.ts](file:///Users/wrr/work/super-token-gateway/apps/gateway/src/channel-probe.ts#L142-L234)（支持 `models` 零成本轻探与 `chat_minimal` 1-token 探测）；结果写 `channel_health_events`，达 `success_threshold` 后广播恢复并进入 `HALF_OPEN -> SLOW_START`。
+   - 默认每 `30s` 探测有待恢复的渠道，复用 [channel-probe.ts](file:///Users/wrr/work/super-token-gateway/apps/gateway/src/channel-probe.ts#L142-L234)（支持 `models` 零成本轻探与 `chat_minimal` 1-token 探测）；结果写 `channel_health_events`，收到连续 `success_threshold` 次成功响应后广播恢复并进入 `SLOW_START`。单机与集群均由 Gateway 使用同一目录策略。独立 Worker 使用固定的内网 Gateway 地址检查并触发探测。
 2. **轨道 B — 未熔断降权渠道的 2% 真实探索流量**：
    - 在第 3 层路由评分中保留 `exploration_rate`（默认 `2%`），零额外探活费用自然探测性能恢复。
 
 ### 6.2 Redis 跨节点协同键（无 Redis 时自动降级零报错）
 
 - **Pub/Sub** `{ns}:circuit`：同步 `circuit_open`、`circuit_close`、`rate_limit_cooldown`、`funding_cooldown`、`funding_cleared`（充值瞬间解冻！）、`auth_quarantine`、`quota_quarantine`、`probe_recovered`。
-- **Hash（活跃异常快照）** `{ns}:channel_health:active`：存 `{channel_id}:{track}` 及 `expires_at_epoch_ms`，新节点启动或重连 Redis 时 `HGETALL` 回放，消除冷启动漏熔断。
+- **Hash（活跃异常快照）** `{ns}:channel_health:active`：按 `{channel_id}:{track}` 原子更新，每项独立过期。新节点启动或重连 Redis 时按事件时间回放。使用 Redis 7.4 的 Hash 字段过期。
 - **Hash（节点实时快照）** `{ns}:channel_health:nodes`：各节点每 5s 上报精简快照，供 Admin 聚合展示集群与分节点状态。
-- **String（小时补贴计数）** `{ns}:subsidy:{scope}:{yyyyMMddHH}`：原子 `INCRBY` + 2h TTL。
+- **String（小时补贴计数）** `{ns}:subsidy:{scope}:{yyyyMMddHH}`：原子精确十进制加法，保留首次写入时设置的 2 小时 TTL。
 
 ---
 
@@ -394,7 +375,7 @@ $$\text{expected\_loss} = \max(0,\ \text{estimated\_supplier\_atoms} - \text{est
 }
 ```
 
-### 7.2 Gateway 库持久化表（独立异步连接池，支持可选 `HEALTH_DATABASE_URL` 分库）
+### 7.2 Gateway 库持久化表（独立异步连接池，Gateway 与 Worker 可使用同一独立 `HEALTH_DATABASE_URL`，分别写入和清理健康库）
 
 1. **`public.channel_health_minute_rollups`**（Gateway 内存聚合每 15–30s 批量 `UPSERT`，主键 `(bucket_minute, node_id, channel_id, model)`）：
    - 计数：`attempts_total`, `success_total`, `complete_deliveries`
@@ -466,7 +447,7 @@ flowchart TD
     Hysteresis -- "是" --> Score["3. 多目标 Routing Cost 评分\n有效价 x TTFT/TPS x 完整率 x 慢启动\n(落后健康渠道留 2% 探索流量)"]
     HasPin -- "否" --> Score
     PickProbe --> Exec
-    UseSticky --> Exec["4. 分段超时执行\n建连5s / 首字60s / 自适应grace保活"]
+    UseSticky --> Exec["4. 分段超时执行\n建连5s / 首字60s / 总预算120s"]
     Score --> Exec
 
     Exec --> Result{"执行结果"}
@@ -484,7 +465,7 @@ flowchart TD
     Classify -- "60s首字超时 / 发送后断连" --> AbortOld["立刻 abort 旧连接\n判定 UNKNOWN 双阈值"]
 
     AbortOld --> AmbPass{"输入<=32K 且 敞口<=$0.05\n且 未超每分钟预算?"}
-    AmbPass -- "否" --> StopAmb["停止保活，回原生协议错误帧\n旧尝试挂UNKNOWN异步对账"]
+    AmbPass -- "否" --> StopAmb["返回最终 HTTP 错误\n旧尝试挂UNKNOWN异步对账"]
     AmbPass -- "是" --> MarginGuard
 
     Quarantine --> MarginGuard["5. 切换前毛利护栏\n计算 expected_loss = max(0, 备渠成本 - 客户价)"]
@@ -529,31 +510,10 @@ flowchart TD
 
 ### 9.2 场景 2：深度思考模型上游先回 HTTP 200 但 60s 不吐首字
 
-- `10s` 超过自适应 `grace` 后发 `HTTP 200` + `: keep-alive\n\n` 保活（不发业务 `data:`），且上游 `ping` 绝不重置 60s 计时器；
-- 5K 短请求（\$0.015 < \$0.05）：60s 到期 `abort` A，通过 `UNKNOWN` 双阈值在同一条 SSE 连接无感切去 B；
-- 120K 超长请求（\$0.36 > \$0.05）：60s 到期 `abort` A，双阈值拦截防双扣，停发保活并回原生协议错误帧；
-- 若 B 为最后一跳：放宽超时不强杀，等它思考完交付。
-
-```mermaid
-flowchart TD
-    S2["流式深度思考请求进入\nA首字超时=60s / 自适应grace=10s"] --> SendA["发往主渠道 A"]
-    SendA --> H200["0.2s 收到 A 的 HTTP 200 头 + message_start\n(暂存不下发 data:)"]
-    H200 --> Wait{"等待实质内容帧\n(上游 :ping 不重置计时器)"}
-    Wait -- "< 10s 吐出实质内容" --> FastPath["零额外延迟，直接回 HTTP 200 + 数据流\n(不发任何 keep-alive)"]
-    Wait -- "到达 10s 仍无实质内容" --> KeepAlive["向客户端发 HTTP 200 + 每10s ': keep-alive'\n仍保持未Commit、随时可切状态"]
-    KeepAlive --> Wait60{"60s 内 A 是否吐实质内容?"}
-    Wait60 -- "是" --> CommitA["立即下发 A 的数据流"]
-    Wait60 -- "否（60s 超时）" --> AbortA["立刻 AbortController 掐断 A\n记 A 一次 first_content_timeout"]
-
-    AbortA --> DualGate{"UNKNOWN 双阈值检查\n输入<=32K 且 敞口<=$0.05 且 预算足?"}
-    DualGate -- "否（如120K / $0.36）" --> Block120["防双扣拦截：停发 keep-alive\n回协议原生错误帧 (event:error)\nA挂UNKNOWN异步对账"]
-    DualGate -- "是（如5K / $0.015）" --> SwitchSameSSE["在同一条 SSE 流无感切去备渠道 B"]
-    SwitchSameSSE --> LastHop{"B 是否为最后一跳?"}
-    LastHop -- "是" --> NoAbort["放宽首字超时不强杀\n哪怕思考75s也等B吐字完成交付"]
-    LastHop -- "否" --> NormalB["按剩余总预算等待 B 吐首字并转发"]
-```
-
----
+- 上游仍只发送初始化帧或心跳时，首字计时继续。Gateway 在具备首帧切换条件的路径上检查前置事件。
+- 5K 短请求的实际备路报价在上限内时，60s 到期取消 A 并切向 B。提交给客户端的响应包含 B 的渠道标识。
+- 120K 请求或实际备路报价超出策略上限时，A 的账本尝试保留 `UNKNOWN`，客户端收到未提交 SSE 时的最终 HTTP 错误。
+- 最后一跳可在总首字期限内使用剩余时间。
 
 ### 9.3 场景 3：主力折扣渠道挂掉、仅剩高价应急渠道（毛利护栏三模式）
 
@@ -632,7 +592,7 @@ flowchart LR
 1. **契约与纯计算层**（`packages/contracts`、`packages/kernel`）：扩展 Zod Schema、异常分类枚举、毛利/缓存成本纯函数、前缀指纹归一化与加权 HRW 哈希。
 2. **数据层**（`packages/ledger`）：新增迁移脚本（3 张新表 + `inference_request_logs` 增量列）、异步聚合写入器与聚合/事件/覆盖仓储。
 3. **运行时路由与集群层**（`packages/runtime`）：升级 `SmartRouter`（独立冷却轨 + 慢启动 + 同伴相对异常 + All-Open Fail-Open + 剩余毫秒快照）与 `ClusterCoordinator`（扩展 Pub/Sub + 活跃异常 Hash + 节点心跳快照 + 小时补贴计数 + fail-open 降级）。
-4. **网关推理热路径与内网接口**（`apps/gateway`）：4 层选路、多协议前缀指纹与滞回、分段超时 + 最后一跳不强杀 + 自适应流式首字保活、高缓存 429 原地重试、`UNKNOWN` 双阈值、毛利护栏、错误体子码解析、流式吞吐采集、0-token 保护、异步分钟聚合写入、Internal API 全套接口。
+4. **网关推理热路径与内网接口**（`apps/gateway`）：4 层选路、多协议前缀指纹与滞回、分段超时 + 最后一跳不强杀 + 流式 HTTP 响应提交、高缓存 429 原地重试、`UNKNOWN` 双阈值、毛利护栏、错误体子码解析、流式吞吐采集、0-token 保护、异步分钟聚合写入、Internal API 全套接口。
 5. **后台探活与清理**（`apps/worker`）：Leader 选主定时探活 `OPEN` 渠道 + 过期数据清理。
 6. **Console API 与 Admin 前端**（`apps/console-api`、`apps/front-admin`）：完整 `/admin/v1/channels/health/*` 接口、审计日志、`渠道健康`监控页与策略配置表单。
 
@@ -647,6 +607,6 @@ flowchart LR
 
 - **单机与多节点渐进验证**：无 Redis 单机模式全功能通过；多节点 Redis 模式验证冷启动回放活跃异常、充值秒级清零资金冷却、Redis 断开 fail-open 降级本地内存、Leader 单主探活防重复扣费。
 - **前缀指纹与 KV Cache 亲和**：覆盖 4 种协议（`chat` / `responses` / `messages` / `gemini`）、多模态 Base64 截断、长开场前 3,072 + 后 1,024 打散、工具乱序签名稳定、原 `clientBody` 零篡改、高缓存 429 原地重试 1 次保缓存、热点并发溢出。
-- **超时、流式保活与协议合规**：验证快流零保活零延迟；超过 `grace` 发 `: keep-alive` 保活、上游 ping 不重置 60s 首字计时器、60s 到期无感切备渠道、全失败发协议原生错误帧（Anthropic `event: error` / Responses `response.failed`）、最后一跳不强杀。
+- **超时、流式提交与协议合规**：验证慢流仍返回实际渠道头，心跳不重置首字计时器，允许换路的请求可切换备用渠道，提交前全失败返回真实 HTTP 状态，提交后的流错误按协议收口。
 - **经济护栏与账本守恒**：验证 `UNKNOWN` 双阈值拦截 + 立即 `abort` 上游；`no_loss` / `budgeted_subsidy`（单次 + 小时预算 + 80%/100% 告警）/ `availability_first` 按客户分组生效；0-token 错误终态客户免扣费；现有账本资金守恒属性测试全通过。
 - **异常隔离、观测与前端**：验证欠费子码（402/429/400）长隔离、429 不误触 CB、All-Open Fail-Open、人工 `DRAINED` 不被自动覆盖、观测库故障不影响推理延迟；Admin Vitest 组件测试 + 仓库完整 `bun run verify` 门禁通过。

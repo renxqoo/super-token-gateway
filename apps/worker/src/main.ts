@@ -2,6 +2,7 @@ import {
   assertProductionPostgresTransport,
   assertSchemaVersion,
   assertServiceRole,
+  createChannelHealthStore,
   createDatabase,
 } from "@gateway/ledger";
 import { createWorkerRunner } from "./runner.ts";
@@ -11,9 +12,13 @@ if (!databaseUrl) {
   throw new Error("DATABASE_URL is required");
 }
 
+const healthDatabaseUrl = process.env.HEALTH_DATABASE_URL;
 const production = process.env.NODE_ENV === "production";
 if (production) {
   assertProductionPostgresTransport(databaseUrl, process.env.NODE_TLS_REJECT_UNAUTHORIZED);
+  if (healthDatabaseUrl) {
+    assertProductionPostgresTransport(healthDatabaseUrl, process.env.NODE_TLS_REJECT_UNAUTHORIZED);
+  }
 }
 
 const dbPoolSize = Number(process.env.WORKER_DB_MAX ?? 8);
@@ -23,52 +28,41 @@ if (!Number.isSafeInteger(dbPoolSize) || dbPoolSize < 2) {
 const db = createDatabase(databaseUrl, dbPoolSize);
 const currentVersion = await assertSchemaVersion(db);
 if (production) await assertServiceRole(db, "stg_worker");
+const healthDb =
+  healthDatabaseUrl && healthDatabaseUrl !== databaseUrl
+    ? createDatabase(healthDatabaseUrl, 1)
+    : db;
+if (healthDb !== db) await assertSchemaVersion(healthDb);
 
 const gatewayInternalUrl = process.env.GATEWAY_INTERNAL_URL?.replace(/\/+$/, "");
 const gatewayOpsToken = process.env.GATEWAY_OPS_TOKEN;
-const remoteProbeLastAt = new Map<string, number>();
-
 const remoteProbeChannels =
   gatewayInternalUrl && gatewayOpsToken
     ? async (signal: AbortSignal): Promise<number> => {
-        const headers = {
-          authorization: `Bearer ${gatewayOpsToken}`,
-          "content-type": "application/json",
-        };
-        const healthRes = await fetch(`${gatewayInternalUrl}/internal/v1/health/channels`, {
+        const url = `${gatewayInternalUrl}/internal/v1/health/channels/probe`;
+        const headers = { authorization: `Bearer ${gatewayOpsToken}` };
+        const check = await fetch(url, {
           headers,
           signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
         });
-        if (!healthRes.ok) {
-          void healthRes.body?.cancel().catch(() => undefined);
+        if (!check.ok) {
+          await check.body?.cancel();
           return 0;
         }
-        const payload = (await healthRes.json()) as {
-          channels?: { channel_id: string; state: string; cooldown_reason?: string | null }[];
-        };
-        const now = Date.now();
-        let count = 0;
-        for (const ch of payload.channels ?? []) {
-          if (signal.aborted) break;
-          const needsProbe =
-            ch.state === "OPEN" ||
-            ch.cooldown_reason === "auth_quarantine" ||
-            ch.cooldown_reason === "quota_quarantine";
-          if (!needsProbe) continue;
-          const lastAt = remoteProbeLastAt.get(ch.channel_id) ?? 0;
-          if (now - lastAt < 30_000) continue;
-          remoteProbeLastAt.set(ch.channel_id, now);
-          await fetch(`${gatewayInternalUrl}/internal/v1/channels/${ch.channel_id}/probe`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({ recover_on_success: true, timeout_ms: 5_000 }),
-            signal: AbortSignal.any([signal, AbortSignal.timeout(7_000)]),
-          })
-            .then((r) => r.body?.cancel().catch(() => undefined))
-            .catch(() => undefined);
-          count++;
+        const { due } = (await check.json()) as { due: boolean };
+        if (!due) return 0;
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { ...headers, "content-type": "application/json" },
+          body: "{}",
+          signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
+        });
+        if (!res.ok) {
+          await res.body?.cancel();
+          return 0;
         }
-        return count;
+        const { probed } = (await res.json()) as { probed: number };
+        return probed;
       }
     : undefined;
 
@@ -78,6 +72,7 @@ const worker = createWorkerRunner({
   maintenanceIntervalMs: Number(process.env.WORKER_MAINTENANCE_MS ?? 15_000),
   outboxIntervalMs: Number(process.env.WORKER_OUTBOX_MS ?? 1000),
   monitorIntervalMs: Number(process.env.WORKER_MONITOR_MS ?? 15_000),
+  channelHealthStore: createChannelHealthStore(healthDb),
   channelHealthRetentionDays: Number(process.env.CHANNEL_HEALTH_RETENTION_DAYS ?? 30),
   ...(remoteProbeChannels ? { probeChannels: remoteProbeChannels } : {}),
   ...(process.env.BUSINESS_WEBHOOK_URL
@@ -133,6 +128,7 @@ async function shutdown(): Promise<void> {
   shuttingDown = true;
   await worker.stop();
   if (server) await server.stop();
+  if (healthDb !== db) await healthDb.close();
   await db.close();
   process.exit(0);
 }

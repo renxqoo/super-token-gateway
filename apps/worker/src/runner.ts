@@ -34,6 +34,7 @@ type WorkerRunnerOptions = {
   probeChannels?: (signal: AbortSignal) => Promise<number>;
   probeIntervalMs?: number;
   channelHealthRetentionDays?: number;
+  channelHealthStore?: ReturnType<typeof createChannelHealthStore>;
 };
 
 function currentAndNextMonths(now = new Date()): [string, string] {
@@ -48,7 +49,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
   const ledger = createLedgerEngine(db, { enableLeases: false });
   const asyncTasks = createAsyncTasksRepository(db);
   const configNodes = createGatewayConfigNodeRepository(db);
-  const channelHealth = createChannelHealthStore(db);
+  const channelHealth = options.channelHealthStore ?? createChannelHealthStore(db);
   const healthRetentionDays = options.channelHealthRetentionDays ?? 30;
   const leaseKey = options.leaseKey ?? 81442599;
   const consumerName = options.outboxConsumerName ?? "business_webhook";

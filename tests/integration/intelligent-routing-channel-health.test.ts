@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
+import { RedisClient } from "bun";
 import {
   createIntelligentRoutingFixture,
   flatFee,
@@ -566,6 +567,22 @@ test("multi-node Redis health Pub/Sub, cold-start active anomaly replay, and clu
     expect(resA.status).toBe(200);
 
     await waitUntil(() => nodeB.router.snapshotChannelById(String(chFail.id))?.state === "OPEN");
+
+    const redis = new RedisClient(fx.redisUrl, { autoReconnect: false });
+    try {
+      nodeA.router.recordCooldown(String(chFail.id), "funding_depleted", 20_000);
+      await waitUntil(
+        () =>
+          nodeB.router.snapshotChannelById(String(chFail.id))?.cooldown_reason ===
+          "funding_depleted",
+      );
+      const activeKey = `${ns}:channel_health:active`;
+      const circuit = await redis.send("HGET", [activeKey, `${chFail.id}:circuit`]);
+      expect(JSON.parse(String(circuit)).open_duration_ms).toBe(60_000);
+      expect(await redis.send("HEXISTS", [activeKey, `${chFail.id}:funding_depleted`])).toBe(1);
+    } finally {
+      redis.close();
+    }
 
     nodeC = createGatewayRuntime({
       config: fx.makeConfig({ redisUrl: fx.redisUrl, redisNamespace: ns, nodeHealthReportMs: 100 }),

@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { parityApi } from '@/api'
 import {
@@ -29,6 +29,7 @@ import {
 type ChannelHealthDrawerProps = {
   channel: ChannelHealthSummaryItem | null
   window: ChannelHealthWindow
+  model?: string
   nodes: NodeChannelHealthReport[]
   probePending: boolean
   resetPending: boolean
@@ -41,6 +42,7 @@ type ChannelHealthDrawerProps = {
 export function ChannelHealthDrawer({
   channel,
   window,
+  model,
   nodes,
   probePending,
   resetPending,
@@ -58,23 +60,31 @@ export function ChannelHealthDrawer({
       channel?.channel_id,
       window,
       granularity,
+      model,
     ],
     queryFn: () =>
       parityApi.getChannelHealthTimeseries({
         channel_id: channel!.channel_id,
         window,
         granularity,
+        ...(model ? { model } : {}),
       }),
     enabled: channel !== null,
   })
 
-  const eventsQuery = useQuery({
+  const eventsQuery = useInfiniteQuery({
     queryKey: ['channel-health-events', channel?.channel_id],
-    queryFn: () =>
+    initialPageParam: null as {
+      before_occurred_at: string
+      before_id: string
+    } | null,
+    queryFn: ({ pageParam }) =>
       parityApi.getChannelHealthEvents({
         channel_id: channel!.channel_id,
         limit: 50,
+        ...pageParam,
       }),
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
     enabled: channel !== null,
   })
 
@@ -205,8 +215,9 @@ export function ChannelHealthDrawer({
 
             <TabsContent value='events' className='pt-4'>
               <QueryContent query={eventsQuery}>
-                {({ items }) =>
-                  items.length === 0 ? (
+                {({ pages }) => {
+                  const items = pages.flatMap((page) => page.items)
+                  return items.length === 0 ? (
                     <p className='text-sm text-muted-foreground'>
                       暂无该渠道的状态变迁或探测事件。
                     </p>
@@ -241,9 +252,18 @@ export function ChannelHealthDrawer({
                           )}
                         </div>
                       ))}
+                      {eventsQuery.hasNextPage && (
+                        <Button
+                          variant='outline'
+                          disabled={eventsQuery.isFetchingNextPage}
+                          onClick={() => void eventsQuery.fetchNextPage()}
+                        >
+                          加载更早的事件
+                        </Button>
+                      )}
                     </div>
                   )
-                }
+                }}
               </QueryContent>
             </TabsContent>
 

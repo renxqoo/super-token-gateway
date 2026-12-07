@@ -243,12 +243,6 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
       undefined,
       isPreDispatch ? "pre_dispatch" : "transport",
     );
-    deps.healthCollector?.recordAttemptOutcome({
-      channelId: candidate.channel.id,
-      model: request.model.name,
-      success: false,
-      failureKind: healthFailureKind,
-    });
     request.state?.adaptiveRouting?.observeChannel(candidate.channel.id, false);
     if (isPreDispatch && preDispatchErr) {
       const kind = preDispatchErr.code;
@@ -518,6 +512,12 @@ async function rejectUpstreamStatus(
   void upstreamResp?.body?.cancel().catch(() => undefined);
   resources.clearChannelLimit();
   const outcome = routing.rejectedOutcome(confirmedNotExecuted);
+  deps.healthCollector?.recordAttemptOutcome({
+    channelId: candidate.channel.id,
+    model: request.model.name,
+    success: false,
+    failureKind: healthFailureKind,
+  });
   if (effectiveRetryKind) {
     const quarantine =
       candidate.channel.routing_policy?.quarantine &&
@@ -526,12 +526,6 @@ async function rejectUpstreamStatus(
         : undefined;
     const retryAfterMs = parseRetryAfterMs(getHeaderValue(upstreamHeaders, "retry-after"));
     deps.metrics.recordUpstreamError(candidate.channel.name, `http_${upstreamStatus}`);
-    deps.healthCollector?.recordAttemptOutcome({
-      channelId: candidate.channel.id,
-      model: request.model.name,
-      success: false,
-      failureKind: healthFailureKind,
-    });
     request.state?.adaptiveRouting?.observeChannel(candidate.channel.id, false);
     if (effectiveRetryKind === "quota_depleted") {
       const quotaMs =

@@ -93,7 +93,7 @@ export async function relayConversationStream(
     finalStep: boolean,
   ) {
     if (frame.hasSourceText) telemetry.requestTrace?.markUpstreamFirstText();
-    if (frame.hasSourceContent) telemetry.observeRoutingContent();
+    if (frame.hasSourceContent) stream.observeFirstContent();
     if (!finalStep && frame.chunks.length && event.event !== "error") stream.confirmProbe();
     const isTerminal = finalStep || frame.terminal || held;
     const knownHasText = frame.hasTargetText
@@ -158,7 +158,7 @@ export async function relayConversationStream(
       throw new UpstreamStreamError(providerError, "Upstream stream reported error");
     if (namedError) throw namedError;
     const frames = (out.chunks ?? []).map((chunk) => {
-      const frame = providerStream.consumePluginChunk(chunk, telemetry.waitingForRoutingContent);
+      const frame = providerStream.consumePluginChunk(chunk, stream.waitingForFirstContent);
       return { frame, held: providerStream.holdTerminal };
     });
     const closing = providerStream.reportPluginUsage(out.usage, out.done === true);
@@ -201,7 +201,7 @@ export async function relayConversationStream(
           if (describeFailure) translating = event;
           if (wasmStream) await processWasmEvent(event, step.done);
           else {
-            const frame = providerStream.consume(event, telemetry.waitingForRoutingContent);
+            const frame = providerStream.consume(event, stream.waitingForFirstContent);
             await emit(frame, providerStream.holdTerminal, event, step.done);
           }
           translating = undefined;

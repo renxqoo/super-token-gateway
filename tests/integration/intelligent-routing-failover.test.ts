@@ -4,8 +4,10 @@ import {
   createIntelligentRoutingFixture,
   flatFee,
   internalCall,
+  seedRoutingProperty,
   startMockUpstream,
   tokenPrice,
+  waitUntil,
 } from "./intelligent-routing-fixture.ts";
 
 const fx = createIntelligentRoutingFixture("irfg", false);
@@ -385,5 +387,289 @@ test("streaming ping-only stall failover, UNKNOWN dual-threshold gating, margin 
       expensiveBackupUp.stop(),
       short429Up.stop(),
     ]);
+  }
+});
+
+test.each([19, 20, 21])(
+  "ambiguous retry applies the %i atom ceiling to the funded route it actually dispatches",
+  async (ceiling) => {
+    const primary = startMockUpstream("timeout", async (request) => {
+      await Promise.race([
+        Bun.sleep(500),
+        new Promise<void>((resolve) =>
+          request.signal.addEventListener("abort", () => resolve(), { once: true }),
+        ),
+      ]);
+      return Response.json({});
+    });
+    const unfunded = startMockUpstream("unfunded");
+    const funded = startMockUpstream("funded");
+    const runtime = createGatewayRuntime({
+      config: fx.makeConfig(),
+      db: fx.db,
+      wasmExecutor: null,
+    });
+    try {
+      await runtime.start();
+      const { request } = await seedRoutingProperty(runtime, [
+        {
+          upstream: primary,
+          cost: 2,
+          retryPolicy: {
+            attempt_timeout_ms: 150,
+            retry_on_ambiguous: true,
+            ambiguous_retry_max_cost_atoms: String(ceiling),
+          },
+        },
+        { upstream: unfunded, cost: 5, funded: false },
+        { upstream: funded, cost: 20 },
+      ]);
+      const response = await request();
+      expect(response.status).toBe(ceiling < 20 ? 504 : 200);
+      await response.text();
+      expect(primary.calls()).toBe(1);
+      expect(unfunded.calls()).toBe(0);
+      expect(funded.calls()).toBe(ceiling < 20 ? 0 : 1);
+    } finally {
+      await runtime.close();
+      await Promise.all([primary.stop(), unfunded.stop(), funded.stop()]);
+    }
+  },
+);
+
+test.each([0, 240])(
+  "a %i ms first response still returns the actual stream channel header",
+  async (delay) => {
+    const source = startMockUpstream("slow-header", async () => {
+      if (delay) await Bun.sleep(delay);
+      return new Response(
+        [
+          'data: {"id":"slow","model":"m","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}\n\n',
+          'data: {"id":"slow","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}\n\n',
+          "data: [DONE]\n\n",
+        ].join(""),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    });
+    const runtime = createGatewayRuntime({
+      config: fx.makeConfig({
+        attemptTimeoutMs: 150,
+        defaultFirstContentTimeoutMs: 150,
+      }),
+      db: fx.db,
+      wasmExecutor: null,
+    });
+    try {
+      await runtime.start();
+      const {
+        channels: [channelId],
+        request,
+      } = await seedRoutingProperty(runtime, [
+        { upstream: source, cost: 2, retryPolicy: { first_content_timeout_ms: 1000 } },
+      ]);
+      const channel = runtime.snapshot.get().channels.get(channelId!)!;
+      const result = await request({ stream: true });
+      expect(result.status).toBe(200);
+      expect(await result.text()).toContain("[DONE]");
+      expect(result.headers.get("x-gateway-channel")).toBe(channel.name);
+      expect(source.calls()).toBe(1);
+    } finally {
+      await runtime.close();
+      await source.stop();
+    }
+  },
+);
+
+test.each([200, 400])(
+  "failover health classifies the backup by its final HTTP %i outcome",
+  async (status) => {
+    const primary = startMockUpstream("failed", () =>
+      Response.json({ error: { message: "unavailable" } }, { status: 503 }),
+    );
+    const backup =
+      status === 200
+        ? startMockUpstream("backup")
+        : startMockUpstream("reject", () =>
+            Response.json({ error: { message: "invalid operation" } }, { status: 400 }),
+          );
+    const runtime = createGatewayRuntime({
+      config: fx.makeConfig(),
+      db: fx.db,
+      wasmExecutor: null,
+    });
+    try {
+      await runtime.start();
+      const { channels, request } = await seedRoutingProperty(runtime, [
+        { upstream: primary, cost: 2 },
+        { upstream: backup, cost: 3 },
+      ]);
+      const response = await request();
+      expect(response.status).toBe(status);
+      await response.text();
+      await runtime.healthCollector.flush();
+      const summary = await internalCall(
+        runtime.internalApp,
+        "GET",
+        `/internal/v1/health/channels/summary?channel_id=${channels[1]}`,
+      );
+      expect(summary.status).toBe(200);
+      expect(summary.data.overall).toMatchObject({
+        attempts_total: 1,
+        failover_in_success_total: status === 200 ? 1 : 0,
+      });
+      expect(primary.calls()).toBe(1);
+      expect(backup.calls()).toBe(1);
+      if (status === 200) {
+        const requestId = response.headers.get("x-request-id");
+        const lookup = () =>
+          internalCall(
+            runtime.internalApp,
+            "GET",
+            `/internal/v1/request-logs?request_id=${requestId}`,
+          );
+        await waitUntil(async () => {
+          const records = await lookup();
+          return (
+            Array.isArray(records.data.items) &&
+            records.data.items.some((item) => item.request_id === requestId)
+          );
+        });
+        const records = await lookup();
+        expect(records.data.items).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              request_id: requestId,
+              status: 200,
+              channel_id: channels[1],
+              failure_kind: null,
+              attempts: [
+                expect.objectContaining({ status: 503 }),
+                expect.objectContaining({ status: 200 }),
+              ],
+            }),
+          ]),
+        );
+      }
+    } finally {
+      await runtime.close();
+      await Promise.all([primary.stop(), backup.stop()]);
+    }
+  },
+);
+
+test.each([1000, 1800])(
+  "the configured %i ms total first content budget applies under the legacy outer deadline",
+  async (budget) => {
+    const source = startMockUpstream("slow-response", async () => {
+      await Bun.sleep(1300);
+      return Response.json({
+        id: "slow-completion",
+        model: "m",
+        choices: [
+          { index: 0, message: { role: "assistant", content: "hello" }, finish_reason: "stop" },
+        ],
+      });
+    });
+    const runtime = createGatewayRuntime({
+      config: fx.makeConfig({
+        defaultTotalFirstContentBudgetMs: budget,
+        firstByteTimeoutMs: 1_800_000,
+      }),
+      db: fx.db,
+      wasmExecutor: null,
+    });
+    try {
+      await runtime.start();
+      const { request } = await seedRoutingProperty(runtime, [{ upstream: source, cost: 2 }]);
+      const result = await request();
+      expect(result.status).toBe(budget < 1300 ? 504 : 200);
+      await result.text();
+      expect(source.calls()).toBe(1);
+    } finally {
+      await runtime.close();
+      await source.stop();
+    }
+  },
+);
+
+test("a subsidized backup completing after a short 429 does not become the sticky primary", async () => {
+  const completion = (content: string) =>
+    Response.json({
+      id: content,
+      model: "m",
+      choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 100, completion_tokens: 9, total_tokens: 109 },
+    });
+  const primary = startMockUpstream("primary", (_request, calls) =>
+    calls === 1
+      ? Response.json({ error: { message: "not authorized" } }, { status: 401 })
+      : completion("primary recovered"),
+  );
+  const backup = startMockUpstream("backup", (_request, calls) =>
+    calls === 1
+      ? Response.json(
+          { error: { message: "rate limited" } },
+          {
+            status: 429,
+            headers: { "retry-after": "1" },
+          },
+        )
+      : completion("subsidized backup"),
+  );
+  const runtime = createGatewayRuntime({ config: fx.makeConfig(), db: fx.db, wasmExecutor: null });
+  try {
+    await runtime.start();
+    const { model, channels, request } = await seedRoutingProperty(runtime, [
+      { upstream: primary, cost: 2 },
+      {
+        upstream: backup,
+        cost: 2,
+        supplierPricing: tokenPrice("4", "4", "2"),
+        retryPolicy: { cache_429_in_place_retry: { min_input_tokens: 0 } },
+      },
+    ]);
+    expect(
+      await internalCall(runtime.internalApp, "PUT", "/internal/v1/models", {
+        name: model,
+        operations: ["chat"],
+        max_output_tokens: 16,
+        adaptive_routing: {
+          operations: ["chat"],
+          mode: "active",
+          execution_policy: "route",
+          first_content_target_ms: 2_000,
+          fallback_margin_policy: {
+            default_mode: "budgeted_subsidy",
+            max_loss_per_request_atoms: "1000000",
+            max_loss_per_hour_atoms: "1000000",
+            currency: "USD",
+          },
+        },
+      }),
+    ).toMatchObject({ status: 200 });
+    const headers = { "x-session-id": "billing-cache-affinity" };
+    const first = await request({}, headers);
+    const firstBody = await first.text();
+    expect(first.status, firstBody + ` upstream counts ${primary.calls()}/${backup.calls()}`).toBe(
+      200,
+    );
+    expect(firstBody).toContain("subsidized backup");
+    expect(backup.calls()).toBe(2);
+    expect(
+      await internalCall(
+        runtime.internalApp,
+        "POST",
+        `/internal/v1/channels/${channels[0]}/circuit/reset`,
+        {},
+      ),
+    ).toMatchObject({ status: 200 });
+    const second = await request({}, headers);
+    expect(second.status).toBe(200);
+    expect(await second.text()).toContain("primary recovered");
+    expect(primary.calls()).toBe(2);
+    expect(backup.calls()).toBe(2);
+  } finally {
+    await runtime.close();
+    await Promise.all([primary.stop(), backup.stop()]);
   }
 });

@@ -1,3 +1,5 @@
+import { channelHealthProbeConfigSchema } from "@gateway/contracts";
+import type { ChannelHealthSnapshot } from "@gateway/runtime";
 import type { Operation } from "@gateway/ai/values";
 import {
   classifyUpstreamErrorSubcode,
@@ -13,14 +15,32 @@ import type { InternalApiDeps } from "./internal-route-types.ts";
 const probeExcerptLength = 500;
 const probeExcerptByteLimit = probeExcerptLength * 4 + 3;
 
-type ChannelProbeDeps = {
+export type ChannelProbeDeps = {
   config: Pick<InternalApiDeps["config"], "allowPrivateUpstreams" | "privateUpstreamCidrs">;
   snapshot: Pick<InternalApiDeps["snapshot"], "isLoaded" | "get" | "load" | "decryptChannelSecret">;
   transport?: Pick<NonNullable<InternalApiDeps["transport"]>, "fetch">;
   vertexTokens?: InternalApiDeps["vertexTokens"];
-  router?: Pick<InternalApiDeps["router"], "snapshotChannelById" | "markProbeRecovered">;
+  router?: Pick<
+    InternalApiDeps["router"],
+    "snapshotChannelById" | "markProbeRecovered" | "watchProbeRecovery"
+  >;
   healthCollector?: InternalApiDeps["healthCollector"];
 };
+
+export function channelHealthProbePolicy(routingPolicy: Record<string, unknown> | undefined) {
+  const config = channelHealthProbeConfigSchema.safeParse(routingPolicy?.health_probe);
+  return config.success ? config.data : undefined;
+}
+
+export function needsChannelRecovery(health: ChannelHealthSnapshot): boolean {
+  return (
+    health.state === "OPEN" ||
+    health.state === "HALF_OPEN" ||
+    health.active_tracks.some(
+      ({ track }) => track === "auth_quarantine" || track === "quota_quarantine",
+    )
+  );
+}
 
 function modelListOverride(baseUrl: string, auth: PreparedProbe["auth"]) {
   const base = new URL(baseUrl);
@@ -81,6 +101,7 @@ export async function probeChannelConnectivity(
     timeout_ms: number;
     recover_on_success?: boolean | undefined;
   },
+  options?: { signal: AbortSignal; onRecoverable: () => boolean },
 ) {
   const snap = deps.snapshot.isLoaded() ? deps.snapshot.get() : await deps.snapshot.load();
   const channel = snap.channels.get(channelId);
@@ -97,24 +118,12 @@ export async function probeChannelConnectivity(
       body: { error: { code: "unknown_provider", message: `Unknown provider: ${channel.kind}` } },
     };
   }
-  const policyProbe =
-    channel.routing_policy?.health_probe &&
-    typeof channel.routing_policy.health_probe === "object" &&
-    !Array.isArray(channel.routing_policy.health_probe)
-      ? (channel.routing_policy.health_probe as Record<string, unknown>)
-      : undefined;
-  const effectiveMode =
-    body.mode ??
-    (policyProbe?.mode === "chat_minimal" || policyProbe?.mode === "models"
-      ? policyProbe.mode
-      : undefined);
-  let effectiveUpstreamModel = body.upstream_model;
+  const policyProbe = channelHealthProbePolicy(channel.routing_policy);
+  const effectiveMode = body.mode ?? policyProbe?.mode;
+  let effectiveUpstreamModel = effectiveMode === "models" ? undefined : body.upstream_model;
   let effectiveOperation = body.operation;
   if (effectiveMode === "chat_minimal") {
-    effectiveOperation ??= "chat";
-    if (!effectiveUpstreamModel && typeof policyProbe?.upstream_model === "string") {
-      effectiveUpstreamModel = policyProbe.upstream_model;
-    }
+    effectiveUpstreamModel ??= policyProbe?.upstream_model;
     if (!effectiveUpstreamModel) {
       for (const routeList of snap.routesByModel.values()) {
         const match = routeList.find((r) => r.channel_id === channelId && r.enabled);
@@ -125,27 +134,31 @@ export async function probeChannelConnectivity(
       }
     }
   }
-  const secret = deps.snapshot.decryptChannelSecret(channel);
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), body.timeout_ms);
+  const recoveryIsCurrent =
+    body.recover_on_success || options ? deps.router?.watchProbeRecovery(channelId) : undefined;
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), body.timeout_ms);
+  const signal = options ? AbortSignal.any([timeout.signal, options.signal]) : timeout.signal;
   const vertexTokens = deps.vertexTokens ?? new VertexTokens((url, init) => fetch(url, init));
   const started = performance.now();
   let probe: PreparedProbe | undefined;
   try {
+    const secret = deps.snapshot.decryptChannelSecret(channel);
     probe = await planChannelProbe(
       channel,
       resolved,
       effectiveUpstreamModel,
       effectiveOperation,
       modelListOverride(channel.base_url, resolved.config.auth),
-      ac.signal,
+      signal,
+      effectiveMode === "chat_minimal" ? 1 : undefined,
     );
     const { method, url, headers, auth, payload } = probe;
     const bodyBytes = payload ? new TextEncoder().encode(payload) : new Uint8Array();
     await createChannelSigner(secret, vertexTokens).sign(
       auth,
       { method, url, headers, body: bodyBytes },
-      ac.signal,
+      signal,
     );
     const resp = deps.transport
       ? await deps.transport.fetch(
@@ -154,7 +167,7 @@ export async function probeChannelConnectivity(
             method,
             headers,
             ...(payload ? { body: payload } : {}),
-            signal: ac.signal,
+            signal: signal,
           },
           deps.config.allowPrivateUpstreams,
           deps.config.privateUpstreamCidrs,
@@ -163,10 +176,11 @@ export async function probeChannelConnectivity(
           method,
           headers,
           ...(payload ? { body: payload } : {}),
-          signal: ac.signal,
+          signal: signal,
         });
     const latencyMs = Math.round(performance.now() - started);
-    const text = await readProbeExcerpt(resp.body, ac.signal);
+    const text = await readProbeExcerpt(resp.body, signal);
+    signal.throwIfAborted();
     const reachable = resp.status < 500 && resp.status !== 401 && resp.status !== 403;
     let parsedProbeBody: unknown;
     if (text.trimStart().startsWith("{")) {
@@ -177,19 +191,16 @@ export async function probeChannelConnectivity(
       }
     }
     const probeSubcode = classifyUpstreamErrorSubcode(resp.status, parsedProbeBody);
-    const recoverable =
-      reachable && resp.status !== 402 && resp.status !== 429 && probeSubcode === null;
+    const recoverable = resp.ok && probeSubcode === null;
     let recovered = false;
-    if (body.recover_on_success && recoverable && deps.router) {
+    if (recoverable && deps.router && recoveryIsCurrent?.()) {
       const current = deps.router.snapshotChannelById(channelId);
       if (
         current &&
-        (current.state === "OPEN" ||
-          current.state === "HALF_OPEN" ||
-          current.cooldown_reason === "auth_quarantine" ||
-          current.cooldown_reason === "quota_quarantine")
+        needsChannelRecovery(current) &&
+        (options ? options.onRecoverable() : body.recover_on_success)
       ) {
-        deps.router.markProbeRecovered(channelId, 60_000);
+        deps.router.markProbeRecovered(channelId);
         recovered = true;
       }
     }

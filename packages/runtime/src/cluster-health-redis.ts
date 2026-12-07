@@ -30,6 +30,29 @@ function parseRedisHashEntries(raw: unknown): [string, string][] {
   return [];
 }
 
+const MAX_HEALTH_EVENT_AGE_MS = 86_400_000;
+
+const publishHealthLua = `
+local changes = cjson.decode(ARGV[2])
+local event = cjson.decode(ARGV[1])
+for _, change in ipairs(changes) do
+  local previous = redis.call('HGET', KEYS[1], change.field)
+  local old = previous and cjson.decode(previous) or nil
+  if not old or (old.issued_at_ms <= event.issued_at_ms and
+      (not change.matchCircuit or old.circuit_id == event.circuit_id or old.state ~= 'OPEN')) then
+    redis.call('HSET', KEYS[1], change.field, ARGV[1])
+    redis.call('HPEXPIREAT', KEYS[1], change.expiresAt, 'FIELDS', 1, change.field)
+  end
+end
+redis.call('PUBLISH', ARGV[3], ARGV[1])
+return 1
+`;
+
+const writeNodeHealthLua = `
+redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+return redis.call('HEXPIRE', KEYS[1], 60, 'FIELDS', 1, ARGV[1])
+`;
+
 export async function replayRedisActiveHealth(
   redis: RedisClient,
   activeHealthKey: string,
@@ -37,37 +60,28 @@ export async function replayRedisActiveHealth(
 ): Promise<void> {
   try {
     const raw = await withRedisDeadline(redis.send("HGETALL", [activeHealthKey]), 500);
-    const entries = parseRedisHashEntries(raw);
-    if (entries.length === 0) return;
     const now = Date.now();
     const active: ClusterCircuitEvent[] = [];
-    const expiredFields: string[] = [];
-    for (const [field, value] of entries) {
+    const payloads = new Set(parseRedisHashEntries(raw).map(([, value]) => value));
+    for (const value of payloads) {
       try {
         const event = JSON.parse(value) as ClusterCircuitEvent;
-        if (!event || typeof event.channel_id !== "string") {
-          expiredFields.push(field);
-          continue;
-        }
-        const expiresAt =
+        if (!event || typeof event.channel_id !== "string") continue;
+        const expiry =
           event.expires_at_epoch_ms ??
-          (Number.isFinite(event.issued_at_ms)
-            ? event.issued_at_ms +
-              Math.max(event.open_duration_ms ?? 0, event.cooldown_duration_ms ?? 0)
-            : 0);
-        if (expiresAt > now) {
-          active.push(event);
-        } else {
-          expiredFields.push(field);
-        }
+          event.issued_at_ms + Math.max(event.open_duration_ms, event.cooldown_duration_ms);
+        const isClear =
+          event.track === "manual_reset" ||
+          event.track === "funding_cleared" ||
+          event.track === "probe_recovered" ||
+          event.state === "CLOSED";
+        if (isClear || expiry > now) active.push(event);
       } catch {
-        expiredFields.push(field);
+        continue;
       }
     }
-    if (expiredFields.length > 0) {
-      void redis.send("HDEL", [activeHealthKey, ...expiredFields]).catch(() => undefined);
-    }
     if (active.length > 0) {
+      active.sort((a, b) => a.issued_at_ms - b.issued_at_ms);
       onReplay(active);
     }
   } catch {
@@ -83,50 +97,53 @@ export function publishRedisCircuitEvent(
   event: Omit<ClusterCircuitEvent, "node_id">,
 ): void {
   const payload: ClusterCircuitEvent = { node_id: nodeId, ...event };
-  const serialized = JSON.stringify(payload);
-  void redis.publish(circuitTopic, serialized).catch(() => undefined);
-  const ch = event.channel_id;
+  const changes: { field: string; expiresAt: number; matchCircuit?: true }[] = [];
+  const expiresAt =
+    event.expires_at_epoch_ms ??
+    event.issued_at_ms + Math.max(event.open_duration_ms, event.cooldown_duration_ms);
+  const tombstoneExpiry = event.issued_at_ms + MAX_HEALTH_EVENT_AGE_MS;
+  const field = (track: string) => `${event.channel_id}:${track}`;
   if (event.track === "manual_reset") {
-    void redis
-      .send("HDEL", [
-        activeKey,
-        `${ch}:circuit`,
-        `${ch}:rate_limit`,
-        `${ch}:funding_depleted`,
-        `${ch}:auth_quarantine`,
-        `${ch}:quota_quarantine`,
-      ])
-      .catch(() => undefined);
-    return;
-  }
-  if (event.track === "funding_cleared") {
-    void redis.send("HDEL", [activeKey, `${ch}:funding_depleted`]).catch(() => undefined);
-    return;
-  }
-  if (event.state === "CLOSED" || event.track === "probe_recovered") {
-    void redis
-      .send("HDEL", [activeKey, `${ch}:circuit`, `${ch}:auth_quarantine`, `${ch}:quota_quarantine`])
-      .catch(() => undefined);
-    return;
-  }
-  if (event.state === "OPEN") {
-    const fields = [`${ch}:circuit`, serialized];
-    if (event.track === "auth_quarantine") fields.push(`${ch}:auth_quarantine`, serialized);
-    void redis.send("HSET", [activeKey, ...fields]).catch(() => undefined);
-    void redis.send("EXPIRE", [activeKey, "3600"]).catch(() => undefined);
-    return;
-  }
-  if (event.cooldown_duration_ms > 0) {
-    const track =
+    for (const track of [
+      "circuit",
+      "rate_limit",
+      "funding_depleted",
+      "auth_quarantine",
+      "quota_quarantine",
+    ]) {
+      changes.push({ field: field(track), expiresAt: tombstoneExpiry });
+    }
+  } else if (event.track === "funding_cleared") {
+    changes.push({ field: field("funding_depleted"), expiresAt: tombstoneExpiry });
+  } else if (event.track === "probe_recovered") {
+    for (const track of ["circuit", "auth_quarantine", "quota_quarantine"]) {
+      changes.push({ field: field(track), expiresAt: tombstoneExpiry });
+    }
+  } else {
+    if (
       event.track === "funding_depleted" ||
       event.track === "auth_quarantine" ||
       event.track === "quota_quarantine" ||
       event.track === "rate_limit"
-        ? event.track
-        : "rate_limit";
-    void redis.send("HSET", [activeKey, `${ch}:${track}`, serialized]).catch(() => undefined);
-    void redis.send("EXPIRE", [activeKey, "3600"]).catch(() => undefined);
+    ) {
+      changes.push({ field: field(event.track), expiresAt });
+    }
+    if (event.circuit_id && event.state === "OPEN" && event.open_duration_ms > 0) {
+      changes.push({ field: field("circuit"), expiresAt });
+    } else if (event.circuit_id && event.state === "CLOSED") {
+      changes.push({ field: field("circuit"), expiresAt: tombstoneExpiry, matchCircuit: true });
+    }
   }
+  void redis
+    .send("EVAL", [
+      publishHealthLua,
+      "1",
+      activeKey,
+      JSON.stringify(payload),
+      JSON.stringify(changes),
+      circuitTopic,
+    ])
+    .catch(() => undefined);
 }
 
 export async function writeRedisNodeChannelHealth(
@@ -142,10 +159,9 @@ export async function writeRedisNodeChannelHealth(
   };
   try {
     await withRedisDeadline(
-      redis.send("HSET", [nodeHealthKey, nodeId, JSON.stringify(report)]),
+      redis.send("EVAL", [writeNodeHealthLua, "1", nodeHealthKey, nodeId, JSON.stringify(report)]),
       500,
     );
-    void redis.send("EXPIRE", [nodeHealthKey, "60"]).catch(() => undefined);
   } catch {
     void 0;
   }

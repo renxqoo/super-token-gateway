@@ -47,6 +47,7 @@ export type InternalApiDeps = {
   vertexTokens?: VertexTokens;
   healthStore?: ChannelHealthStore;
   healthCollector?: ChannelHealthCollector;
+  backgroundChannelProbes?: { due: () => boolean; run: (signal: AbortSignal) => Promise<number> };
   state?: ProxyRuntimeState;
 };
 export type InternalAuthorize = (
