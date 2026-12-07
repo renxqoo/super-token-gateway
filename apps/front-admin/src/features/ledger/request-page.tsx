@@ -23,6 +23,7 @@ import {
 import { ChargeAdjustDialog, RefundDialog } from './charge-dialogs'
 import { ChargeDetails } from './charges-page'
 import { ledgerEntryColumns, ledgerEntryId } from './entry-columns'
+import { RequestDiagnosticsSection } from './request-diagnostics'
 import { canResolveAttempt, canResolveRequest } from './resolution'
 import {
   ConfirmSupplierOverrunDialog,
@@ -145,7 +146,7 @@ function HoldSection({ hold }: { hold: Hold }) {
   return (
     <SectionCard
       title='资金预扣'
-      description='仅预扣中或结果未知的请求可以整体处理。结果未知的上游调用可以单独处理，但请求仍在预扣中或由租约管理时除外。'
+      description='待对账的请求可以处理客户预扣。客户预扣已进入待对账或终态且供应商租约已释放时，可以处理需要对账的上游费用。'
       actions={
         <Button
           disabled={!canResolveRequest(hold)}
@@ -229,8 +230,9 @@ export function RequestPage() {
       }
     >
       <QueryContent query={query}>
-        {({ hold, charge, entries }) => (
+        {({ hold, charge, entries, diagnostics }) => (
           <>
+            <RequestDiagnosticsSection diagnostics={diagnostics} hold={hold} />
             {hold ? (
               <HoldSection key={requestId} hold={hold} />
             ) : (

@@ -156,13 +156,13 @@ export function registerDiagnosticsCases() {
           backup.server.stop(true);
         }
       }
-      for (const code of ["provider_stream_error", "stream_truncated"]) {
+      for (const code of ["upstream_error", "stream_truncated"]) {
         const textFrame =
           'data: {"id":"x","choices":[{"index":0,"delta":{"content":"first"}}]}\n\n';
         const errorFrame =
           'event: error\ndata: {"error":{"code":"quota_exhausted","message":"private-provider-content"}}\n\n';
         const upstream = fakeUpstream("broken", {
-          streamFrames: code === "provider_stream_error" ? textFrame + errorFrame : textFrame,
+          streamFrames: code === "upstream_error" ? textFrame + errorFrame : textFrame,
         });
         try {
           const fixture = await setup(runtime, [upstream], {
@@ -182,12 +182,12 @@ export function registerDiagnosticsCases() {
             "gateway.failure.stage": "stream",
             "gateway.failure.kind": "protocol",
             "error.type": code,
-            ...(code === "provider_stream_error"
+            ...(code === "upstream_error"
               ? { "gateway.provider.error_code": "quota_exhausted" }
               : {}),
           });
           expect(JSON.stringify(rows)).not.toContain("private-provider-content");
-          if (code === "provider_stream_error") {
+          if (code === "upstream_error") {
             expect(await fixture.charges()).toMatchObject({ n: 0 });
             expect(await fixture.holdsByState()).toEqual({ UNKNOWN: 1 });
             expect(await fixture.audit()).toMatchObject({

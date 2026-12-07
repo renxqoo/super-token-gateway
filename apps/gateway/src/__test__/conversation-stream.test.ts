@@ -13,6 +13,52 @@ function carriesMessagesText(chunk: Uint8Array): boolean {
     );
 }
 
+test.each([true, false])(
+  "an aborted SSE reports whether its error frame fits (backpressure=%s)",
+  async (backpressure) => {
+    const abort = new AbortController();
+    const enqueued = Promise.withResolvers<void>();
+    const allowFinish = Promise.withResolvers<void>();
+    const finished = Promise.withResolvers<void>();
+    const failure = new Error("upstream timeout");
+    const marker = new Uint8Array([255]);
+    const capacity: boolean[] = [];
+    const body = createStreamRelay(
+      async (writer) => {
+        await writer.enqueue(new Uint8Array(backpressure ? 64 * 1024 : 1));
+        enqueued.resolve();
+        await allowFinish.promise;
+      },
+      {
+        signal: abort.signal,
+        cancel() {},
+        async fail() {},
+        abortedFrame(canEnqueue) {
+          capacity.push(canEnqueue);
+          return marker;
+        },
+        finish: finished.resolve,
+      },
+    );
+    await enqueued.promise;
+    abort.abort(failure);
+    allowFinish.resolve();
+    await finished.promise;
+    const reader = body.getReader();
+    try {
+      expect(capacity).toEqual([!backpressure]);
+      if (backpressure) await expect(reader.read()).rejects.toBe(failure);
+      else {
+        expect((await reader.read()).done).toBe(false);
+        expect(await reader.read()).toEqual({ value: marker, done: false });
+        expect((await reader.read()).done).toBe(true);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  },
+);
+
 for (const coalesced of [false, true]) {
   test.each([1, 2, 5])(
     `property: first-text attribution follows %i tool blocks (coalesced=${coalesced})`,
@@ -77,6 +123,7 @@ for (const coalesced of [false, true]) {
         preRequestAudit: [],
         telemetry: {
           requestTrace: trace,
+          confirmUpstreamTerminal() {},
           excludeRoutingProcessing() {},
           emitAccessLog() {},
         },

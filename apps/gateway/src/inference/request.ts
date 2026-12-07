@@ -7,6 +7,7 @@ import {
   requestCharacters,
   inspectMeteredRequestSignals,
   isMultipartOperation,
+  observedOutputLimit,
   resolveOutputReservationBounds,
   validateMeteredRequest,
 } from "@gateway/ai";
@@ -261,6 +262,7 @@ export async function admitInferenceRequest(
         : parsedRaw;
     }
 
+    telemetry.setRequestedOutputLimit(observedOutputLimit(clientBody, operation));
     let selectedInputModel = typeof clientBody.model === "string" ? clientBody.model.trim() : "";
     let rawModelName = selectedInputModel;
     if (!rawModelName && (operation === "files" || operation === "batches")) {

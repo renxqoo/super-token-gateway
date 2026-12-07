@@ -3,8 +3,11 @@ import type { CommitTerminalInput, CommitTerminalResult } from "./types.ts";
 import type { LeaseManager } from "./lease-manager.ts";
 import { MicroBatchQueue } from "./micro-batch.ts";
 import { commitLeasedBatch, type FastCommitCandidate } from "./settlement-leased.ts";
-import { commitDirectBatch } from "./settlement-direct.ts";
+import { applyDirectSettlements, SupplierAccountLocksRequired } from "./settlement-direct.ts";
+import type { DirectSettlementEntry } from "./settlement-direct-state.ts";
+import { writeInferenceAttempts } from "./inference-attempt-diagnostics.ts";
 import {
+  classifyLedgerStatementCancellation,
   isRetryableLedgerTransactionError,
   isTransientPgConcurrencyError,
   LedgerStatementCancelled,
@@ -14,6 +17,39 @@ import {
   withPgConcurrencyRetry,
 } from "./funds.ts";
 import { priceSettlement } from "./settlement-pricing.ts";
+
+async function commitDirectBatch(
+  db: SQL,
+  notifyDetachedLocal: LeaseManager["notifyDetachedLocal"],
+  entries: DirectSettlementEntry[],
+  results: CommitTerminalResult[],
+): Promise<void> {
+  const staged: CommitTerminalResult[] = [];
+  const settle = (lockAccounts: boolean) =>
+    db.begin(
+      classifyLedgerStatementCancellation(async (tx) => {
+        staged.length = 0;
+        const detached = await applyDirectSettlements(tx, entries, staged, lockAccounts);
+        await writeInferenceAttempts(
+          tx,
+          entries.flatMap(({ index, item }) =>
+            staged[index]?.ok && item.diagnostics ? [item.diagnostics] : [],
+          ),
+        );
+        return detached;
+      }),
+    );
+  const detached = await settle(false).catch((error: unknown) => {
+    if (!(error instanceof SupplierAccountLocksRequired)) throw error;
+    return settle(true);
+  });
+  for (const { index } of entries) {
+    if (staged[index] !== undefined) results[index] = staged[index]!;
+  }
+  for (const d of detached) {
+    notifyDetachedLocal(d.requestId, d.wlId, d.heldCust, d.slId, d.supAtoms);
+  }
+}
 
 export function createSettlementQueue(
   db: SQL,

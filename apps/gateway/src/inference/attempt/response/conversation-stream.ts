@@ -4,7 +4,9 @@ import type { PluginAuditEntry } from "@gateway/ledger";
 import {
   requireWasmHooks,
   createTerminalBuffer,
+  evaluateErrorRules,
   isNamedStreamFailure,
+  parseProviderJson,
   type ProviderStreamFrame,
   type SSEEvent,
   UpstreamStreamError,
@@ -34,7 +36,9 @@ export async function relayConversationStream(
       candidate: cand,
       prepared,
       preRequestAudit,
+      upstreamStatus,
       describeFailure,
+      observeResponse,
     },
     signal: streamSignal,
   } = stream;
@@ -121,6 +125,16 @@ export async function relayConversationStream(
   }
 
   async function processWasmEvent(ev: SSEEvent, finalStep: boolean) {
+    let rawBody: Record<string, unknown> | undefined;
+    if (ev.data.trimStart().startsWith("{")) {
+      try {
+        rawBody = parseProviderJson(ev.data) as Record<string, unknown>;
+      } catch {
+        rawBody = undefined;
+      }
+    }
+    const event = ev.data === "[DONE]" && !isNamedStreamFailure(ev.event) ? "[DONE]" : ev.event;
+    observeResponse(rawBody, event);
     const namedError = isNamedStreamFailure(ev.event)
       ? new GatewayError(502, "provider_stream_error", "Provider reported a stream error")
       : undefined;
@@ -132,6 +146,15 @@ export async function relayConversationStream(
         "unexpected_trailing_event",
         "Provider plugin sent data after terminal completion",
       );
+    const ruleMatch = evaluateErrorRules(
+      upstreamStatus,
+      rawBody,
+      prepared.mergedOverrides.error_rules,
+    );
+    if (ruleMatch) {
+      observeResponse(rawBody, event, ruleMatch);
+      throw new UpstreamStreamError(ruleMatch, "Upstream stream reported error");
+    }
     const cached =
       wasmPrelude?.event === ev.event && wasmPrelude.data === ev.data
         ? wasmPrelude.result
@@ -154,8 +177,10 @@ export async function relayConversationStream(
     telemetry.excludeRoutingProcessing(adaptationStarted);
     if (out.state !== undefined) wasmState = out.state;
     const providerError = wasmProviderError(out);
-    if (providerError)
+    if (providerError) {
+      observeResponse(rawBody, event, providerError);
       throw new UpstreamStreamError(providerError, "Upstream stream reported error");
+    }
     if (namedError) throw namedError;
     const frames = (out.chunks ?? []).map((chunk) => {
       const frame = providerStream.consumePluginChunk(chunk, telemetry.waitingForRoutingContent);
@@ -236,6 +261,8 @@ export async function relayConversationStream(
           "Upstream ended with an incomplete stream frame",
         );
       }
+      if (providerStream.protocolComplete)
+        telemetry.confirmUpstreamTerminal(wasmStream ? "wasm_complete" : "protocol_complete");
       providerStream.assertComplete();
     }
     const billingEvidence = providerStream.billingEvidence();
@@ -278,7 +305,7 @@ export async function relayConversationStream(
 
     const settledUsage = await settlementUsage();
     if (!settledUsage) {
-      await stream.failMissingUsage(controller);
+      await stream.failMissingUsage(controller, billingEvidence);
       return;
     }
     if (settledUsage.audit) streamPluginAudit.push(settledUsage.audit);

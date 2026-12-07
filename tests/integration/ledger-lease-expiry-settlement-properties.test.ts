@@ -78,10 +78,8 @@ function withLeasedSettlement(
         { wallet_lease_id: string; supplier_lease_id: string }[]
       >`SELECT wallet_lease_id, supplier_lease_id
         FROM public.billing_holds WHERE request_id=${request_id}`;
-      expect(leases).toMatchObject({
-        wallet_lease_id: expect.any(String),
-        supplier_lease_id: expect.any(String),
-      });
+      expect(typeof leases?.wallet_lease_id).toBe("string");
+      expect(typeof leases?.supplier_lease_id).toBe("string");
       const terminal: CommitTerminalInput = {
         request_id,
         billing_account_id: f.billingAccount.id,

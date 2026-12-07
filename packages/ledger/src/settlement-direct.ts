@@ -5,7 +5,6 @@ import type { SQL } from "bun";
 import { returnClosedEnterpriseAllocations } from "./enterprise-allocations.ts";
 import { DomainError } from "@gateway/kernel";
 import type { ChargeLotAllocation, ChargePricingSnapshot, CommitTerminalResult } from "./types.ts";
-import type { LeaseManager } from "./lease-manager.ts";
 import {
   consumeSharedWalletReserve,
   detachHoldFromLeaseTx,
@@ -17,7 +16,6 @@ import {
   computeFreezeReason,
   lotEligible,
   expireLotsInMemory,
-  classifyLedgerStatementCancellation,
   fundStateUpdates,
   type JournalLine,
   journalInsert,
@@ -35,33 +33,7 @@ import {
   type DetachedHold,
 } from "./settlement-direct-state.ts";
 
-class SupplierAccountLocksRequired extends Error {}
-
-export async function commitDirectBatch(
-  db: SQL,
-  notifyDetachedLocal: LeaseManager["notifyDetachedLocal"],
-  entries: DirectSettlementEntry[],
-  results: CommitTerminalResult[],
-): Promise<void> {
-  const staged: CommitTerminalResult[] = [];
-  const settle = (lockAccounts: boolean) =>
-    db.begin(
-      classifyLedgerStatementCancellation((tx) => {
-        staged.length = 0;
-        return applyDirectSettlements(tx, entries, staged, lockAccounts);
-      }),
-    );
-  const detached = await settle(false).catch((error: unknown) => {
-    if (!(error instanceof SupplierAccountLocksRequired)) throw error;
-    return settle(true);
-  });
-  for (const { index } of entries) {
-    if (staged[index] !== undefined) results[index] = staged[index]!;
-  }
-  for (const d of detached) {
-    notifyDetachedLocal(d.requestId, d.wlId, d.heldCust, d.slId, d.supAtoms);
-  }
-}
+export class SupplierAccountLocksRequired extends Error {}
 
 export async function applyDirectSettlements(
   tx: SQL,

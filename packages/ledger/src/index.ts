@@ -15,7 +15,14 @@ export * from "./async-tasks.ts";
 export { fastUuid } from "./funds.ts";
 export {
   createInferenceRequestLogReader,
+  generationResponseIdDigest,
   createInferenceRequestLogWriter,
   type InferenceRequestAttempt,
   type InferenceRequestLog,
+  type InferenceRequestDiagnostic,
 } from "./inference-request-logs.ts";
+export type {
+  InferenceAttemptDiagnostic,
+  InferenceAttemptWrite,
+  ReconciliationReason,
+} from "./inference-attempt-diagnostics.ts";

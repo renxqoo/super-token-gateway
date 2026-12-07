@@ -151,6 +151,7 @@ export function createRouteInput(
         if (classified.isContentDecision) {
           telemetry.moderationBlocked();
         }
+        telemetry.noteClientTerminalError(classified.code);
         telemetry.emitAccessLog(classified.status, blk.rule_code ?? classified.code);
         return c.json(
           formatProtocolError(
@@ -217,6 +218,7 @@ export function createRouteOutputAdmission(
     else deps.metrics.webhookAdmissionRejections++;
     await accounting.finishFailedRequest();
     const classified = classifyPluginBlock("host_capacity", undefined, failure.message);
+    telemetry.noteClientTerminalError(classified.code);
     telemetry.emitAccessLog(classified.status, failure.code);
     return c.json(
       formatProtocolError(

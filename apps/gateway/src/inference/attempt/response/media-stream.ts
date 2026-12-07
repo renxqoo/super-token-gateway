@@ -8,7 +8,6 @@ import {
   parseProviderJson,
   streamUsageForSettlement,
   type SSEEvent,
-  UpstreamStreamError,
 } from "@gateway/ai";
 import { createStreamChunkReader, type StreamWriter } from "../stream-relay.ts";
 import { openStreamReview, settleBlockedStream } from "./stream-review.ts";
@@ -31,6 +30,7 @@ export async function relayMediaStream(
       authorizedImages,
       preRequestAudit,
       describeFailure,
+      observeResponse,
     },
     tracedUpstreamProtocol,
   } = stream;
@@ -40,6 +40,7 @@ export async function relayMediaStream(
     prepared.usageDialect,
     prepared.mergedOverrides,
     upstreamStatus,
+    observeResponse,
   );
   const { media, outputStats } = relay;
   const heldChunks = createTerminalBuffer(deps.config.maxBodyBytes);
@@ -97,7 +98,10 @@ export async function relayMediaStream(
       return;
     }
     if (!blockedEarly) await processEvents(new Uint8Array(), true);
-    if (!blockedEarly && !review?.isBlocked()) relay.assertComplete(decoder.incomplete);
+    if (!blockedEarly && !review?.isBlocked()) {
+      relay.assertComplete(decoder.incomplete);
+      telemetry.confirmUpstreamTerminal(relay.terminalEvent ?? "protocol_complete");
+    }
     const decision = await review?.finalize();
     const audit = decision ? [...preRequestAudit, ...decision.audit] : preRequestAudit;
     if (decision?.blocked) {
@@ -112,7 +116,7 @@ export async function relayMediaStream(
     const releasedChunks = review?.prepareTerminal() ?? heldChunks;
     const usage = pricing.usageForOperation(media.usage, media.imageCount, authorizedImages);
     if (!usage) {
-      await stream.failMissingUsage(controller);
+      await stream.failMissingUsage(controller, { usage: media.usage, finalOutputUsage: true });
       return;
     }
     await stream.complete(usage, audit, false);
@@ -120,12 +124,6 @@ export async function relayMediaStream(
     telemetry.emitAccessLog(200, null);
     controller.close();
   } catch (err) {
-    if (relay.failedFrame && !(err instanceof UpstreamStreamError))
-      telemetry.recordAttemptFailure(
-        "upstream_stream_error",
-        "protocol",
-        describeFailure?.(relay.failedFrame),
-      );
     await review?.cancelPending();
     await stream.fail(err, controller, {
       describe: () => relay.failedFrame && describeFailure?.(relay.failedFrame),

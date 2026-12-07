@@ -52,6 +52,28 @@ const outputBoundCandidates = [
   ["generation_config.max_output_tokens", "max_output_tokens", "generation_config"],
 ] as const;
 
+export function observedOutputLimit(
+  body: Record<string, unknown>,
+  operation: Operation,
+): string | undefined {
+  if (
+    operation !== "chat" &&
+    operation !== "completions" &&
+    operation !== "responses" &&
+    operation !== "messages" &&
+    operation !== "gemini"
+  )
+    return undefined;
+  const fields = outputBoundFields[operation];
+  for (const [path, key, source] of outputBoundCandidates) {
+    if (!fields.has(path)) continue;
+    const container = source === "body" ? body : optionalObject(body[source]);
+    const raw = numberLiteral(container, key) ?? container[key];
+    if (typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0) return String(raw);
+    if (typeof raw === "string" && /^[1-9][0-9]{0,19}$/.test(raw)) return raw;
+  }
+}
+
 function validatePositiveOutputBound(
   parent: Record<string, unknown>,
   key: string,

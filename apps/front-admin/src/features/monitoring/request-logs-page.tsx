@@ -81,6 +81,7 @@ function RequestUser({ record }: { record: RequestLog }) {
 }
 
 function RequestLogDetails({ record }: { record: RequestLog }) {
+  const billingId = record.billing_link_id ?? record.billing_request_id
   return (
     <>
       <DetailList
@@ -130,24 +131,53 @@ function RequestLogDetails({ record }: { record: RequestLog }) {
           { label: '模型', value: record.model ?? '—' },
           { label: '操作', value: record.operation },
           { label: '渠道', value: record.channel ?? '—' },
-          { label: '网关状态', value: record.status },
+          { label: '网关终止状态', value: record.status },
+          ...(record.diagnostics
+            ? [
+                {
+                  label: '客户端 HTTP 状态',
+                  value: record.diagnostics.client_http_status ?? '未提交',
+                },
+                ...(record.diagnostics.terminal_error_code
+                  ? [
+                      {
+                        label:
+                          record.diagnostics.client_transport === 'sse'
+                            ? 'SSE 终止错误'
+                            : '客户端错误码',
+                        value: record.diagnostics.terminal_error_code,
+                      },
+                    ]
+                  : []),
+              ]
+            : []),
           { label: '耗时', value: `${record.duration_ms} ms` },
-          { label: '错误码', value: record.error_code ?? '—' },
+          ...(record.error_code &&
+          record.error_code !== record.diagnostics?.terminal_error_code
+            ? [{ label: '请求记录错误码', value: record.error_code }]
+            : []),
           { label: '错误详情', value: record.error_message ?? '—' },
         ]}
       />
-      {record.billing_request_id && (
-        <Button variant='outline' asChild>
-          <Link
-            to='/requests/$requestId'
-            params={{
-              requestId: record.billing_request_id,
-            }}
-          >
-            查看请求账务
-          </Link>
-        </Button>
-      )}
+      <div className='flex flex-wrap gap-2'>
+        {billingId !== record.request_id && (
+          <Button variant='outline' asChild>
+            <Link
+              to='/requests/$requestId'
+              params={{ requestId: record.request_id }}
+            >
+              查看请求诊断
+            </Link>
+          </Button>
+        )}
+        {billingId && (
+          <Button variant='outline' asChild>
+            <Link to='/requests/$requestId' params={{ requestId: billingId }}>
+              查看请求账务
+            </Link>
+          </Button>
+        )}
+      </div>
       <section className='space-y-2' aria-label='渠道尝试'>
         <h3 className='font-medium'>渠道尝试</h3>
         <DataGrid

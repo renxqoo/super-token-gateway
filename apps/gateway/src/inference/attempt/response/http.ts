@@ -1,9 +1,5 @@
 import { ModelError, sanitizeHttpErrorStatus } from "@gateway/ai/values";
-import {
-  type MatchedProviderError,
-  providerErrorStatus,
-  type ProviderRetryKind,
-} from "@gateway/ai";
+import { providerErrorStatus, type ProviderRetryKind } from "@gateway/ai";
 import { GatewayError } from "@gateway/contracts";
 import type { ChannelRecord } from "@gateway/ledger";
 import type { PluginOutcomeKind } from "@gateway/plugin-engine";
@@ -61,6 +57,19 @@ export function isRetryableStatus(
     return "retryable";
   }
   return null;
+}
+
+export function classifyUpstreamHttpRejection(status: number, matched?: ProviderRetryKind) {
+  const retryKind = matched ?? isRetryableStatus(status);
+  const kind =
+    !matched && (status === 408 || status === 504)
+      ? "timeout"
+      : (retryKind ?? (status === 400 || status === 422 ? "client_error" : "retryable"));
+  const failureKind =
+    kind === "timeout"
+      ? "timeout"
+      : (retryKind ?? (status >= 400 && status < 500 ? "client_error" : "other"));
+  return { kind, retryKind, failureKind } as const;
 }
 
 export function responseHeaders(
@@ -127,28 +136,22 @@ export function channelResponseHeaders(
   return out;
 }
 
-export function upstreamRejectionCode(kind: ProviderRetryKind): string {
-  switch (kind) {
-    case "client_error":
-      return "upstream_client_error";
-    case "rate_limit":
-      return "upstream_rate_limited";
-    case "auth_error":
-      return "upstream_auth_error";
-    default:
-      return "upstream_error";
-  }
-}
+const providerRejection = {
+  client_error: ["upstream_client_error", "Upstream rejected the request"],
+  rate_limit: ["upstream_rate_limited", "Upstream rate limit exceeded"],
+  auth_error: ["upstream_auth_error", "Upstream authentication failed"],
+  retryable: ["upstream_error", "Upstream request failed"],
+} as const satisfies Record<ProviderRetryKind, readonly [string, string]>;
 
 export function upstreamRejection(
-  error: MatchedProviderError,
-  fallbackMessage: string,
+  kind: ProviderRetryKind | "timeout",
+  message?: string,
 ): GatewayError {
-  return new GatewayError(
-    providerErrorStatus(error),
-    upstreamRejectionCode(error.retry_kind),
-    error.message ?? fallbackMessage,
-  );
+  if (kind === "timeout") {
+    return new GatewayError(504, "upstream_timeout", message ?? "Upstream request timed out");
+  }
+  const [code, fallback] = providerRejection[kind];
+  return new GatewayError(providerErrorStatus(kind), code, message ?? fallback);
 }
 
 function adaptiveThinkingMessage(model: string): string | undefined {

@@ -45,3 +45,7 @@ export function publicApiKeyHeaders(operation: Operation, apiKey: string): Recor
     ? { [nativeApiKeyHeaders[operation]]: apiKey }
     : { authorization: `Bearer ${apiKey}` };
 }
+
+export function customerAsyncTaskResult(status: unknown, result: unknown): unknown {
+  return status === "FAILED" || status === "CANCELLED" ? {} : (result ?? {});
+}

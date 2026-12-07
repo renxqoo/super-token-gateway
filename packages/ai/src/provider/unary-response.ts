@@ -38,10 +38,9 @@ export function inspectProviderUnaryResponse(
   wasmContext?: () => WasmCallContext,
 ): Inspection | Promise<Inspection> {
   const provider = prepared.resolvedProvider;
-  if (provider.kind !== "WASM" || !provider.config.hooks.includes("adapt_response")) {
-    return {
-      error: evaluateErrorRules(raw.status, raw.body, prepared.mergedOverrides.error_rules),
-    };
+  const error = evaluateErrorRules(raw.status, raw.body, prepared.mergedOverrides.error_rules);
+  if (error || provider.kind !== "WASM" || !provider.config.hooks.includes("adapt_response")) {
+    return { error };
   }
   return (async () => {
     const wasm = await requireWasmHooks(prepared.wasmHooks).adaptResponse(

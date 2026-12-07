@@ -203,10 +203,17 @@ export async function registerAdmittedTask(
 export function createAsyncTasksRepository(db: SQL) {
   const orm = createDrizzle(db);
 
+  async function getTaskById(id: string): Promise<AsyncTaskRecord | null> {
+    const [row] = await orm.select().from(asyncTasks).where(eq(asyncTasks.id, id));
+    return row ? mapTaskRow(row) : null;
+  }
+
   return {
-    async loadProviderConfig(id: string) {
+    getTaskById,
+
+    async loadProviderRevision(id: string) {
       const [row] = await orm
-        .select({ config: plugins.providerConfig })
+        .select({ config: plugins.providerConfig, name: plugins.name, version: plugins.version })
         .from(plugins)
         .leftJoin(pluginRevocations, eq(pluginRevocations.pluginId, plugins.id))
         .where(
@@ -216,7 +223,7 @@ export function createAsyncTasksRepository(db: SQL) {
             isNull(pluginRevocations.pluginId),
           ),
         );
-      return row?.config ?? null;
+      return row?.config ? { ...row, config: row.config } : null;
     },
 
     async reserveTaskSlot(input: {
@@ -343,13 +350,16 @@ export function createAsyncTasksRepository(db: SQL) {
             .from(apiKeys)
             .where(and(eq(apiKeys.id, keyId), eq(apiKeys.billingAccountId, billingAccountId)))
             .for("share");
-          if (!key || !(await findTaskForKey(tx, scope, keyId, checkPolicy))) return null;
+          const current = key && (await findTaskForKey(tx, scope, keyId, checkPolicy));
+          if (!current) return null;
+          if (current.status !== "QUEUED" && current.status !== "PROCESSING")
+            return mapTaskRow(current);
           const [row] = await tx
             .update(asyncTasks)
             .set({
               userCancelled: true,
-              status: sql`CASE WHEN ${asyncTasks.status} IN ('QUEUED', 'PROCESSING') THEN 'CANCELLED' ELSE ${asyncTasks.status} END`,
-              failureCategory: sql`CASE WHEN ${asyncTasks.status} IN ('QUEUED', 'PROCESSING') THEN 'USER_CANCELLED' ELSE ${asyncTasks.failureCategory} END`,
+              status: "CANCELLED",
+              failureCategory: "USER_CANCELLED",
               refundEligibility: sql`CASE WHEN ${asyncTasks.refundEligibility} = 'PENDING' THEN 'DENIED_USER_CANCELLED' ELSE ${asyncTasks.refundEligibility} END`,
               completedAt: sql`COALESCE(${asyncTasks.completedAt}, clock_timestamp())`,
               updatedAt: sql`clock_timestamp()`,
@@ -400,8 +410,7 @@ export function createAsyncTasksRepository(db: SQL) {
         )
         .returning();
       if (row) return mapTaskRow(row);
-      const [existing] = await orm.select().from(asyncTasks).where(eq(asyncTasks.id, input.id));
-      return existing ? mapTaskRow(existing) : null;
+      return getTaskById(input.id);
     },
 
     async resolveRefundableFailure(input: {

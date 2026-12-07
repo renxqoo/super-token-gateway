@@ -5,6 +5,7 @@ import type {
   SupplierHoldEntry,
 } from "./types.ts";
 import { lockExactCells, type CellTarget } from "./supplier-cell-locks.ts";
+import { writeInferenceAttempts } from "./inference-attempt-diagnostics.ts";
 import type { HoldTransitionLeaseHooks } from "./hold-transitions.ts";
 import {
   detachHoldFromLeaseTx,
@@ -319,6 +320,8 @@ export function createSupplierSwitch({
                     )
                 WHERE request_id = ${input.request_id}
               `;
+              if (input.failed_diagnostics)
+                await writeInferenceAttempts(tx, [input.failed_diagnostics]);
               reboundAttempt = true;
               return {
                 ok: true,
@@ -670,6 +673,8 @@ export function createSupplierSwitch({
               WHERE request_id = ${input.request_id}
             `;
 
+          if (input.failed_diagnostics)
+            await writeInferenceAttempts(tx, [input.failed_diagnostics]);
           return {
             ok: true,
             next_cell: chosen.cell,

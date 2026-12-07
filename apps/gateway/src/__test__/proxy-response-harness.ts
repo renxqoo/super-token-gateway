@@ -57,6 +57,7 @@ export async function invokeInference(
     fxRateVersions,
     pricingModifiers,
     wasmRequestTransform,
+    wasmResponse,
     wasmStreamEvent,
     wasmConfig,
     overrides = {},
@@ -95,6 +96,7 @@ export async function invokeInference(
     outputCapacity = true,
     failSettlement = false,
     beforeSettlementAck,
+    beforeUnknownAck,
     recordRequest,
     repeatBody,
     repeatHeaders,
@@ -131,7 +133,8 @@ export async function invokeInference(
     pricingModifiers?: PricingModifierRecord[];
     wasmRequestTransform?: (body: Record<string, unknown>) => Record<string, unknown>;
     wasmConfig?: WasmProviderConfig;
-    wasmStreamEvent?: (data: string) => Record<string, unknown>;
+    wasmResponse?: (status: number, body: Record<string, unknown>) => Record<string, unknown>;
+    wasmStreamEvent?: (data: string) => unknown;
     overrides?: AdapterOverrides;
     configOverrides?: Partial<GatewayConfig>;
     heldAtoms?: string;
@@ -168,6 +171,7 @@ export async function invokeInference(
     outputCapacity?: boolean;
     failSettlement?: boolean;
     beforeSettlementAck?: (abortClient: () => void) => Promise<void>;
+    beforeUnknownAck?: (abortClient: () => void) => Promise<void>;
     recordRequest?: ProxyDependencies["recordInferenceRequest"];
     repeatBody?: string;
     repeatHeaders?: Record<string, string>;
@@ -197,7 +201,9 @@ export async function invokeInference(
     (operation === "gemini" ? "gemini" : operation === "messages" ? "anthropic" : "openai");
   const provider = getBuiltinProvider(kind)!;
   const wasmBytes =
-    wasmRequestTransform || wasmStreamEvent ? new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]) : null;
+    wasmRequestTransform || wasmResponse || wasmStreamEvent
+      ? new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])
+      : null;
   snap.plugins.set(pluginId, {
     id: pluginId,
     name: provider.name,
@@ -214,7 +220,11 @@ export async function invokeInference(
           base_dialect: "openai_chat",
           usage_dialect: "openai",
           auth: { scheme: "none" },
-          hooks: wasmStreamEvent ? ["adapt_request", "adapt_stream_event"] : ["adapt_request"],
+          hooks: [
+            "adapt_request",
+            ...(wasmStreamEvent ? ["adapt_stream_event" as const] : []),
+            ...(wasmResponse ? ["adapt_response" as const] : []),
+          ],
           ...(wasmStreamEvent ? { grants: ["extract_usage"] } : {}),
         })
       : (upstreamConfig ?? provider.provider_config),
@@ -401,10 +411,14 @@ export async function invokeInference(
       runtimeKind: "mock",
       compile() {},
       async invoke(_id, hook, bytes) {
-        const { body, data } = JSON.parse(new TextDecoder().decode(bytes)) as {
+        const { body, data, status } = JSON.parse(new TextDecoder().decode(bytes)) as {
           body: Record<string, unknown>;
           data: string;
+          status: number;
         };
+        if (hook === "adapt_response" && wasmResponse) {
+          return new TextEncoder().encode(JSON.stringify(wasmResponse(status, body)));
+        }
         if (hook === "adapt_stream_event" && wasmStreamEvent) {
           return new TextEncoder().encode(JSON.stringify(wasmStreamEvent(data)));
         }
@@ -502,6 +516,9 @@ export async function invokeInference(
     },
     async markUnknown() {
       finalized.push("UNKNOWN");
+      await beforeUnknownAck?.(() =>
+        controller.abort(new Error("Client disconnected during reconciliation")),
+      );
     },
     async releaseHold(_requestId: string, scope: string) {
       finalized.push(scope === "CUSTOMER" ? "CUSTOMER_RELEASED" : "RELEASED");

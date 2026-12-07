@@ -19,7 +19,7 @@ function findPathField(obj: Record<string, unknown>, path: string) {
   }
   if (cur === null || typeof cur !== "object" || !Object.hasOwn(cur, key)) return undefined;
   const parent = cur as Record<string, unknown>;
-  return { parent, key, value: parent[key] };
+  return { path, parent, key, value: parent[key] };
 }
 
 function extractByDotPath(obj: Record<string, unknown>, path: string): unknown {
@@ -71,14 +71,37 @@ export function extractUpstreamTaskId(
   return null;
 }
 
-function isTruthyBilled(value: unknown): boolean {
-  if (value === true) return true;
-  if (typeof value === "number") return Number.isFinite(value) && value > 0;
-  if (typeof value === "string") {
-    const trimmed = value.trim().toLowerCase();
-    return trimmed !== "" && trimmed !== "0" && trimmed !== "false" && trimmed !== "no";
+function billingEvidence(field: ReturnType<typeof findPathField>) {
+  const value = field?.value;
+  if (!field || value === undefined || value === null) return "not_reported";
+  if (typeof value === "boolean") return value ? "billed" : "unbilled";
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const number = normalizedProviderNumber(
+      numberLiteral(field.parent, field.key) ?? String(value),
+    );
+    if (number.digits === "0") return "unbilled";
+    return number.negative ? "unknown" : "billed";
   }
-  return false;
+  if (typeof value === "string") {
+    const text = value.trim().toLowerCase();
+    if (text === "true" || text === "yes") return "billed";
+    if (text === "false" || text === "no") return "unbilled";
+    if (/^\d+(?:\.\d+)?$/.test(text)) return /[1-9]/.test(text) ? "billed" : "unbilled";
+  }
+  return "unknown";
+}
+
+function taskFailureCodeField(body: Record<string, unknown>, config: AsyncTaskProviderConfig) {
+  return config.error_code_path
+    ? findPathField(body, config.error_code_path)
+    : findPresentField(body, DEFAULT_ERROR_CODE_PATHS);
+}
+
+export function taskFailureCodePath(
+  body: Record<string, unknown>,
+  config: AsyncTaskProviderConfig,
+) {
+  return taskFailureCodeField(body, config)?.path;
 }
 
 function matchesTaskErrorCode(
@@ -96,6 +119,7 @@ function matchesTaskErrorCode(
 }
 
 type AsyncTaskObservation =
+  | { status: "UNOBSERVED" }
   | { status: "PROCESSING" }
   | { status: "SUCCEEDED" }
   | { status: "FAILED"; evidence: "billed" | "policy_or_client_error" | "unknown" }
@@ -107,6 +131,7 @@ export function interpretAsyncTaskPoll(
 ): AsyncTaskObservation {
   const rawStatus = extractByDotPath(body, config.status_path ?? "status");
   const status = typeof rawStatus === "string" ? rawStatus.trim().toLowerCase() : "";
+  if (!status) return { status: "UNOBSERVED" };
   if (
     (config.succeeded_values ?? DEFAULT_SUCCEEDED).some((value) => value.toLowerCase() === status)
   ) {
@@ -115,16 +140,12 @@ export function interpretAsyncTaskPoll(
   if (!(config.failed_values ?? DEFAULT_FAILED).some((value) => value.toLowerCase() === status)) {
     return { status: "PROCESSING" };
   }
-  if (
-    config.billed_indicator_path &&
-    isTruthyBilled(extractByDotPath(body, config.billed_indicator_path))
-  ) {
-    return { status: "FAILED", evidence: "billed" };
+  if (config.billed_indicator_path) {
+    const evidence = billingEvidence(findPathField(body, config.billed_indicator_path));
+    if (evidence === "billed" || evidence === "unknown") return { status: "FAILED", evidence };
   }
 
-  const field = config.error_code_path
-    ? findPathField(body, config.error_code_path)
-    : findPresentField(body, DEFAULT_ERROR_CODE_PATHS);
+  const field = taskFailureCodeField(body, config);
   if (field) {
     const error = field.value;
     let code: string;

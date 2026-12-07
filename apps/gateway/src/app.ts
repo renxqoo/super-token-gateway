@@ -372,6 +372,8 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     snapshot,
     asyncTasks,
     resolveRefundableFailure: controlAsyncTasks.resolveRefundableFailure,
+    metrics,
+    recordInferenceRequest: requestLogs.record,
     cluster,
     transport,
     vertexTokens,

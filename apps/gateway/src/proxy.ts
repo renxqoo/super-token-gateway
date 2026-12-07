@@ -97,6 +97,11 @@ export async function handleInferenceRequest(
       }
       throw retry!.error;
     } catch (error) {
+      if (error instanceof ModelError)
+        telemetry.ensureGatewayError(
+          error.code,
+          logGatewayErrorMessage(error.message) ?? undefined,
+        );
       if (!resources.streamOwnsRequest) await accounting.rejectOutstandingHold();
       throw error;
     }
