@@ -60,9 +60,30 @@ export function ModelsPage() {
       ),
     },
     {
+      accessorKey: 'enabledRouteCount',
+      header: '路由配置',
+      cell: ({ row }) =>
+        !row.original.enabled ? (
+          '模型已停用'
+        ) : row.original.enabledRouteCount === 0 ? (
+          <Link to='/model-routes' className='underline'>
+            待接入 · 配置路由
+          </Link>
+        ) : row.original.enabledRouteCount === undefined ? (
+          '—'
+        ) : (
+          `${row.original.enabledRouteCount} 条启用路由`
+        ),
+    },
+    {
       accessorKey: 'isPublic',
       header: '市场',
-      cell: ({ row }) => (row.original.isPublic ? '公开' : '隐藏'),
+      cell: ({ row }) =>
+        row.original.isPublic
+          ? row.original.enabledRouteCount === 0
+            ? '待路由就绪后公开'
+            : '公开'
+          : '隐藏',
     },
     {
       accessorKey: 'syncStatus',

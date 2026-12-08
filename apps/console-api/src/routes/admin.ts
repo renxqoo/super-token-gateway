@@ -59,6 +59,21 @@ export function createAdminRoutes(deps: ConsoleDeps) {
   for (const pattern of PROTECTED_PREFIXES) {
     app.use(pattern, adminOnly);
   }
+  for (const path of [
+    "/channels/*",
+    "/upstream-accounts",
+    "/models",
+    "/routes",
+    "/sync/reconcile",
+  ]) {
+    app.use(path, async (c, next) => {
+      if (!c.req.path.includes("/channels/health")) {
+        const { stale } = await deps.sync.refreshInventory(c.req.method === "GET");
+        c.set("catalogStale", stale);
+      }
+      return next();
+    });
+  }
   app.route("/", createAdminCatalogRoutes(deps));
   app.route("/", createAdminCurrencyRoutes(deps));
   app.route("/", createAdminRouteReleaseRoutes(deps));

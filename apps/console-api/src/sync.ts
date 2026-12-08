@@ -9,6 +9,8 @@ import { createCreditPolicySync } from "./sync-credit-policy.ts";
 import { createConsoleRouteReleases } from "./route-releases.ts";
 import { createEntityLocker } from "./sync-state.ts";
 
+import { createCatalogProjection } from "./catalog-projection.ts";
+
 export function createConsoleSync(
   db: SQL,
   orm: ConsoleDrizzle,
@@ -30,6 +32,7 @@ export function createConsoleSync(
   );
   const routeReleases = createConsoleRouteReleases(orm, gateway);
   return {
+    refreshInventory: createCatalogProjection(db, gateway),
     admission,
     creditPolicy,
     routeReleases,

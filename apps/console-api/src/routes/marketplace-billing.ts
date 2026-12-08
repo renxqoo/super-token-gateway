@@ -1,3 +1,4 @@
+import { configuredRouteCount } from "../model-availability.ts";
 import {
   sanitizeCustomerCharge,
   sanitizeCustomerTransaction,
@@ -130,6 +131,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
           eq(modelCatalog.enabled, true),
           eq(modelCatalog.isPublic, true),
           gt(modelCatalog.syncedRevision, 0),
+          gt(configuredRouteCount(operation || undefined), 0),
           isNull(modelCatalog.pendingReleaseId),
         ),
       )
@@ -200,6 +202,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
           eq(modelCatalog.name, modelName),
           eq(modelCatalog.enabled, true),
           gt(modelCatalog.syncedRevision, 0),
+          gt(configuredRouteCount(), 0),
           isNull(modelCatalog.pendingReleaseId),
         ),
       )

@@ -88,6 +88,7 @@ export function RouteDialog({ route, onClose }: RouteDialogProps) {
           })
         return catalogApi.updateRoute(route.id, {
           ...values,
+          expected_revision: route.desiredRevision,
           ...(customer_price === route.billingPriceId
             ? {}
             : customerPriceInput(customer_price)),

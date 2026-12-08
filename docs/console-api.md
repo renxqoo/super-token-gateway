@@ -39,6 +39,10 @@ flowchart LR
 
 `PATCH /admin/v1/orgs/:orgId` 持久化组织目标状态及单调递增的版本。Gateway 用组织准入记录控制已有密钥和新计费账户，账户与密钥各自的启用状态继续独立生效。管理接口返回 HTTP 200 时，Gateway 已确认该版本，后续请求使用数据库中的准入状态。已准入的请求沿用正常结算流程。确认尚未收到时返回 HTTP 202，`status` 是 Console 上次确认的状态，`requested_status` 是目标状态，`inference_sync_pending` 为 `true`。响应丢失时 Gateway 可能已经切换。Console 持久化待同步状态，在重试确认前限制该组织的 Console 操作。
 
+平台管理员打开渠道、模型、路由目录或直接操作历史渠道时，Console 通过只读内网接口 `GET /internal/v1/catalog/inventory` 拉取 Gateway 目录。快照同时包含上游账户、渠道、模型和路由，包含停用项，使用数据库谱系和配置版本判断是否更新。Console 按原 ID 在一个事务内更新目录，保留本地待同步编辑和发布草稿。Gateway 独有的模型默认隐藏；同名不同 ID 的上游账户分别保留，导入账户用 ID 后缀区分。网关暂时不可用时，管理列表注明正在显示本地配置。“配置同步”显示最近一次读取的网关渠道数和路由数。
+
+模型市场只展示具有相应已启用路由的公开模型。后台的路由数描述配置状态，实时熔断、降权、排空和探测结果见渠道健康。路由详情的客户价和成本取自该路由绑定的价格版本。调试台提供完整请求 ID，可直接打开同一请求的日志和账务详情。
+
 渠道凭证只随同步请求发送至 Gateway。若渠道返回 `secretSyncPending: true`，管理员可使用同一渠道 ID 再次提交 `api_key`。凭证确认后才更新掩码和同步状态。
 
 个人注册响应包含 `default_billing_account_id`，企业开通响应包含 `billing_account_id`。登录用户通过 `/api/v1/billing-accounts/:billingAccountId/api-keys` 签发或列出凭证，钱包、账单、用量及告警同样遵循该账户路径。成员和邀请继续使用组织路径。个人注册按 `CONSOLE_SELF_SERVICE_BILLING_UNIT` 开户，客户不选择单位。企业申请和开通用 `billing_currency` 选择法币，默认 USD，拒绝 `POINTS`。用户随后可从 `/api/v1/auth/me` 或组织详情找到默认账户。账单、资金操作、财务摘要、任务和报价可按 `billing_account_id` 筛选。分录按 `entity_id` 或 `request_id` 等分录字段查询。未知筛选项返回 HTTP 400。网关遇到账户停用返回 HTTP 403 和 `billing_account_disabled`。账户与部署契约见 [ADR 0013](decisions/0013-personal-and-team-billing-accounts.md)。
@@ -156,6 +160,8 @@ Gateway 私网目录使用 `PUT /internal/v1/billing-accounts`。账单、Outbox
 | `POST /admin/v1/models/:model/route-releases`              | 原子发布两条路由的权重和优先级，同一请求 ID 及同一意图可以重放               |
 | `GET /admin/v1/models/:model/route-releases/:id`           | 查询提交和节点应用，回读后同步可匹配的 Console 路由投影。待提交时返回 202    |
 | `POST /admin/v1/models/:model/route-releases/:id/rollback` | 用新的 ID 和当前 `expected_epoch` 发布原前值。目标版本或绑定已变化时返回 409 |
+
+管理端通过 `GET /admin/v1/sync/catalog` 对照 Gateway 与 Console 的渠道和路由数量，通过 `GET /admin/v1/sync/organizations` 查询待同步组织数。编辑路由时，`PATCH /admin/v1/routes/:id` 可携带列表返回的 `desiredRevision` 作为 `expected_revision`。版本发生变化时返回 HTTP 409，需刷新后重新编辑。通过 Gateway 直接修改历史路由时，省略版本号的配置变更也会推进路由版本。
 
 预检和发布请求包含调用方生成的 UUID `id`、来自模型路由视图的 `expected_epoch`，以及两条 `targets`。目标各包含 `route_id`、`expected_revision`、`priority`、`weight`。路由版本来自视图的 `source_revision`。两条路由须支持相同操作，并与受影响操作的其他启用路由共用客户价卡和相同的启用内容插件配置，包括绑定顺序和优先级。内容插件可以改变按字符计费的输入或拦截后的收费结果。若客户定价依赖所涉及的渠道或上游账户，发布会被拒绝。配置资格检查涵盖启用状态、插件绑定和上游账户，实际请求仍受实时健康、限额和资金检查约束。
 

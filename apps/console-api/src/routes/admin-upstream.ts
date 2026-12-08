@@ -121,7 +121,13 @@ export function registerAdminUpstreamRoutes({
       .limit(limit)
       .offset(offset);
     if (localItems.length === 0) {
-      return c.json({ items: [], limit, offset, gateway_state_available: true });
+      return c.json({
+        items: [],
+        limit,
+        offset,
+        gateway_state_available: true,
+        catalogStale: c.get("catalogStale"),
+      });
     }
     const requestedIds = localItems.map(({ id }) => id);
     const balancePage = await deps.gateway.listSupplierBalances(requestedIds).catch(() => null);
@@ -146,6 +152,7 @@ export function registerAdminUpstreamRoutes({
       items,
       limit,
       offset,
+      catalogStale: c.get("catalogStale"),
       gateway_state_available: balancePage !== null || directory !== null,
     });
   });
@@ -299,13 +306,16 @@ export function registerAdminUpstreamRoutes({
         .then((snapshot) => deps.sync.refreshChannelBindings(snapshot?.items))
         .catch(() => undefined);
     }
-    const items = await deps.orm
-      .select()
-      .from(channels)
-      .orderBy(desc(channels.createdAt))
-      .limit(limit)
-      .offset(offset);
-    return c.json({ items, limit, offset });
+    const [items, total] = await Promise.all([
+      deps.orm
+        .select()
+        .from(channels)
+        .orderBy(desc(channels.createdAt), channels.id)
+        .limit(limit)
+        .offset(offset),
+      deps.orm.$count(channels),
+    ]);
+    return c.json({ items, total, limit, offset, catalogStale: c.get("catalogStale") });
   });
 
   app.get("/channels/health", async (c) => {

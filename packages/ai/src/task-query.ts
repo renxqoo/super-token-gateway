@@ -1,3 +1,4 @@
+import { joinBase } from "./provider/endpoint-url.ts";
 import { ModelError } from "./values/errors.ts";
 import type { AsyncTaskProviderConfig } from "./provider/config.ts";
 import { canRenderProviderTaskId } from "./provider/async-tasks.ts";
@@ -17,13 +18,12 @@ export function planTaskQuery(options: {
     throw new ModelError(502, "invalid_upstream_task", "Provider task ID cannot be used in query");
   }
   const base = new URL(baseUrl);
-  const normalizedBase = baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl;
   const interpolated = query.query_path.replaceAll(
     "${task_id}",
     encodeURIComponent(upstreamTaskId),
   );
   const suffix = interpolated.startsWith("/") ? interpolated : `/${interpolated}`;
-  const url = new URL(`${normalizedBase}${suffix}`);
+  const url = joinBase(baseUrl, suffix);
   if (url.origin !== base.origin) {
     throw new ModelError(502, "invalid_provider_config", "Async query URL escaped base origin");
   }

@@ -83,4 +83,10 @@ export const enterpriseApi = {
   ) => http.patch<JsonObject>(`/orgs/${segment(orgId)}`, body),
   getOrganizationSync: () =>
     http.get<{ pending: number }>('/sync/organizations'),
+  getCatalogSync: () =>
+    http.get<{
+      stale: boolean
+      local: { channels: number; routes: number }
+      counts: { channels: number; routes: number } | null
+    }>('/sync/catalog'),
 }

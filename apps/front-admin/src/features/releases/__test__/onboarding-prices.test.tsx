@@ -47,3 +47,19 @@ it('warns that a price version is outdated when its template has an unsynced upd
     .element(screen.getByRole('option', { name: /已同步价/ }))
     .not.toHaveTextContent('旧价格')
 })
+
+it('explains a missing release without presenting it as pending', async () => {
+  const id = '1edde7b8-6885-4f5a-ad30-99a92fd3f2ef'
+  adminServer.on('GET /models/demo/onboarding/' + id, () => ({
+    status: 404,
+    body: {
+      error: { code: 'not_found', message: 'Model onboarding not found' },
+    },
+  }))
+  const { screen } = await renderApp(
+    '/model-onboarding?model=demo&release=' + id
+  )
+  await expect
+    .element(screen.getByText('未找到该模型的发布记录，请核对模型和发布 ID。'))
+    .toBeVisible()
+})

@@ -22,7 +22,9 @@ export function createUpstreamAccountSync(gateway: GatewayClient, withEntityLock
       const [changed] = await orm
         .update(upstreamAccounts)
         .set({
-          ...(body.name !== undefined ? { name: body.name } : {}),
+          ...(body.name !== undefined && body.name !== existing.name
+            ? { name: body.name, gatewayName: null }
+            : {}),
           ...(body.state !== undefined ? { pendingState: body.state } : {}),
           ...(body.expected_state !== undefined || body.state !== undefined
             ? { expectedState: body.expected_state ?? null }
@@ -41,6 +43,7 @@ export function createUpstreamAccountSync(gateway: GatewayClient, withEntityLock
             .update(upstreamAccounts)
             .set({
               name: existing.name,
+              gatewayName: existing.gatewayName,
               pendingState: existing.pendingState,
               expectedState: existing.expectedState,
               desiredRevision: existing.desiredRevision,
@@ -97,13 +100,14 @@ export function createUpstreamAccountSync(gateway: GatewayClient, withEntityLock
     account: typeof upstreamAccounts.$inferSelect,
   ) {
     const targetRev = account.desiredRevision;
+    const name = account.gatewayName ?? account.name;
     const state =
       account.pendingState ?? (account.syncedRevision === 0 ? account.state : undefined);
     try {
       const res = await gateway
         .upsertUpstreamAccount({
           id: account.id,
-          name: account.name,
+          name,
           ...(state !== undefined ? { state } : {}),
           ...(account.expectedState ? { expected_state: account.expectedState } : {}),
           source_revision: targetRev,
@@ -119,7 +123,7 @@ export function createUpstreamAccountSync(gateway: GatewayClient, withEntityLock
             if (
               applied?.source_revision === targetRev &&
               applied.state === state &&
-              applied.name === account.name
+              applied.name === name
             ) {
               return applied;
             }

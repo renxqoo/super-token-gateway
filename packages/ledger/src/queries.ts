@@ -12,7 +12,7 @@ import {
   sql,
   type SQL as DrizzleSQL,
 } from "drizzle-orm";
-import { billingCharges, billingHolds, createDrizzle, ledgerEntries } from "./schema.ts";
+import { billingCharges, billingHolds, createDrizzle, ledgerEntries, wallets } from "./schema.ts";
 import { reviewedSupplierCost } from "./supplier-overrun.ts";
 import { getFinanceSummary, type FinanceSummaryFilter } from "./finance-summary.ts";
 import type { FundingOperationRecord } from "./types.ts";
@@ -395,7 +395,11 @@ export function createLedgerQueries(db: SQL) {
 
     async getRequestBilling(requestId: string) {
       const [holds, charges] = await Promise.all([
-        orm.select().from(billingHolds).where(eq(billingHolds.requestId, requestId)),
+        orm
+          .select({ ...getTableColumns(billingHolds), currency: wallets.currency })
+          .from(billingHolds)
+          .innerJoin(wallets, eq(wallets.id, billingHolds.walletId))
+          .where(eq(billingHolds.requestId, requestId)),
         orm.select().from(billingCharges).where(eq(billingCharges.requestId, requestId)),
       ]);
       const ch = charges[0] ?? null;

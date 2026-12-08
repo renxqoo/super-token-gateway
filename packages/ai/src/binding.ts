@@ -1,3 +1,4 @@
+import { joinBase } from "./provider/endpoint-url.ts";
 import type {
   DeclarativeProviderConfig,
   ProviderAdapterOverrides,
@@ -14,7 +15,7 @@ import {
 import { renderEndpointUrl, selectEndpointPath } from "./provider/declarative.ts";
 import { sanitizeProviderHeaders } from "./provider/guards.ts";
 import type { ResolvedProvider } from "./provider/resolved.ts";
-import { joinBase, multipartPaths } from "./payload.ts";
+import { multipartPaths } from "./payload.ts";
 
 export type ProviderTarget = {
   readonly baseUrl: string;

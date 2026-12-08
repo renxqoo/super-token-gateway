@@ -104,13 +104,13 @@ export function ChannelHealthPage() {
     onSuccess: ({ data: res }, channel) => {
       if (res.probe?.recovered) {
         toast.success(`${channel.channel_name} 探测成功，已进入慢启动恢复`)
-      } else if (res.ok || res.probe?.reachable) {
+      } else if (res.ok) {
         toast.success(
           `${channel.channel_name} 探测完成（HTTP ${res.probe?.http_status ?? 'OK'}）`
         )
       } else {
         toast.warning(
-          `${channel.channel_name} 探测未通过：${res.probe?.error ?? '上游异常'}`
+          `${channel.channel_name} 探测未通过：${res.probe?.error ?? (res.probe?.http_status ? `HTTP ${res.probe.http_status}` : '上游异常')}`
         )
       }
       invalidateAll()

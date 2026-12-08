@@ -281,6 +281,18 @@ export class GatewayClient {
     throw new GatewayError(502, "gateway_invalid_response", "Invalid supplier balance response");
   }
 
+  readCatalogInventory(knownStamp?: string, stampOnly = false) {
+    const query = stampOnly
+      ? "?stamp_only=true"
+      : knownStamp
+        ? "?known_stamp=" + encodeURIComponent(knownStamp)
+        : "";
+    return this.request<{
+      stamp: string;
+      inventory?: Record<"accounts" | "channels" | "models" | "routes", Record<string, unknown>[]>;
+    }>("auditor", "GET", "/internal/v1/catalog/inventory" + query);
+  }
+
   readChannelBindingSnapshot() {
     return this.request<{ items: unknown }>("auditor", "GET", "/internal/v1/channels");
   }

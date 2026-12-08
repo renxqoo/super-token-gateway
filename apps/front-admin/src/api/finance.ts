@@ -307,6 +307,7 @@ export type SupplierHold = {
 }
 
 export type Hold = {
+  currency: string
   requestId: string
   billing_account_id: string
   walletId: string

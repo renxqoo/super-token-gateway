@@ -26,8 +26,14 @@ export function SyncPage() {
   const [confirming, setConfirming] = useState(false)
   const [result, setResult] = useState<ReconcileResult | null>(null)
   const query = useQuery({
-    queryKey: ['organization-sync'],
-    queryFn: enterpriseApi.getOrganizationSync,
+    queryKey: ['organization-sync', 'catalog'],
+    queryFn: async () => {
+      const [organization, catalog] = await Promise.all([
+        enterpriseApi.getOrganizationSync(),
+        enterpriseApi.getCatalogSync(),
+      ])
+      return { ...organization, catalog }
+    },
     refetchInterval: 15_000,
   })
   return (
@@ -41,8 +47,23 @@ export function SyncPage() {
       }
     >
       <QueryContent query={query}>
-        {({ pending }) => (
-          <div className='max-w-sm'>
+        {({ pending, catalog }) => (
+          <div className='grid gap-3 sm:grid-cols-3'>
+            {catalog?.stale && (
+              <p role='alert' className='sm:col-span-3'>
+                网关目录暂不可用，显示最近同步的数据。
+              </p>
+            )}
+            <StatCard
+              label='网关渠道'
+              value={catalog?.counts?.channels ?? '—'}
+              hint={`Console 管理目录 ${catalog?.local?.channels ?? '—'} 条`}
+            />
+            <StatCard
+              label='网关路由'
+              value={catalog?.counts?.routes ?? '—'}
+              hint={`Console 管理目录 ${catalog?.local?.routes ?? '—'} 条，包含停用路由`}
+            />
             <StatCard
               label='待同步到网关的组织'
               value={pending}

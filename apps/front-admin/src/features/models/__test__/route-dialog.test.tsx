@@ -166,7 +166,7 @@ describe('route prices', () => {
     await save()
 
     const body = await savedBody(`PATCH /routes/${routeId}`)
-    expect(body).toMatchObject({ weight: 3 })
+    expect(body).toMatchObject({ weight: 3, expected_revision: 1 })
     for (const field of [
       'billing_price_id',
       'billing_template_id',

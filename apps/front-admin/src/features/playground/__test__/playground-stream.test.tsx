@@ -86,3 +86,37 @@ it('symptom: admin Playground hides a streamed failure after partial output', as
     useAuthStore.getState().clear()
   }
 })
+
+it('opens logs and billing for the complete inference request ID', async () => {
+  adminServer.reset()
+  useAuthStore.getState().setSession(testSession)
+  const id = '01234567-89ab-7000-8000-0123456789ab'
+  const original = globalThis.fetch
+  const stub = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation((input, init) =>
+      input === '/admin/v1/playground/completions'
+        ? Promise.resolve(
+            Response.json(
+              { choices: [{ message: { content: '完成' } }] },
+              { headers: { 'x-request-id': id } }
+            )
+          )
+        : original(input, init)
+    )
+  try {
+    const { screen } = await renderApp('/playground')
+    await userEvent.fill(screen.getByLabelText(/模型名称/), 'probe')
+    await userEvent.fill(screen.getByLabelText('推理 API Key'), 'sk_local')
+    await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
+    await expect
+      .element(screen.getByRole('link', { name: '本次请求日志' }))
+      .toHaveAttribute('href', '/request-logs?request_id=' + id)
+    await expect
+      .element(screen.getByRole('link', { name: '本次请求账务' }))
+      .toHaveAttribute('href', '/requests/' + id)
+  } finally {
+    stub.mockRestore()
+    useAuthStore.getState().clear()
+  }
+})

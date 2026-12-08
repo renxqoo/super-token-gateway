@@ -168,10 +168,13 @@ function HoldSection({ hold }: { hold: Hold }) {
           },
           { label: '模型', value: hold.model },
           { label: '操作类型', value: hold.operation },
-          { label: '预扣金额', value: <Amount atoms={hold.heldAtoms} /> },
+          {
+            label: '预扣金额',
+            value: <Amount atoms={hold.heldAtoms} currency={hold.currency} />,
+          },
           {
             label: '其中信用额度',
-            value: <Amount atoms={hold.creditAtoms} />,
+            value: <Amount atoms={hold.creditAtoms} currency={hold.currency} />,
           },
           { label: '创建时间', value: formatDateTime(hold.createdAt) },
           { label: '过期时间', value: formatDateTime(hold.expiresAt) },

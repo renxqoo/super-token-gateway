@@ -1,3 +1,4 @@
+import { joinBase } from "./provider/endpoint-url.ts";
 import { isConversationalOperation } from "./values/vocabulary.ts";
 import type { Operation } from "./values/vocabulary.ts";
 import type { ProviderAdapterOverrides } from "./provider/config.ts";
@@ -66,7 +67,7 @@ export async function planChannelProbe(
   if (modelListOverride) return { method: "GET", headers, ...modelListOverride };
   return {
     method: "GET",
-    url: new URL(`${channel.base_url.replace(/\/+$/, "")}/v1/models`),
+    url: joinBase(channel.base_url, "/v1/models"),
     headers,
     auth,
   };

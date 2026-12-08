@@ -189,7 +189,7 @@ export function ChannelsPage() {
     },
     {
       id: 'health',
-      header: '健康状态',
+      header: '熔断与流量状态',
       cell: ({ row }) => {
         const health = healthById.get(row.original.id)
         const overrideMode = health?.runtime_override?.mode
