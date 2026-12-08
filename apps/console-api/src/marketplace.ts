@@ -4,6 +4,7 @@ import { priceVersionSnapshots, type ConsoleDrizzle } from "./db/schema.ts";
 import type { GatewayClient } from "./gateway-client.ts";
 import {
   resolveAccountPricingOverride,
+  SERVICE_POINTS,
   type AccountPricingOverrideCandidate,
   type Pricing,
 } from "@gateway/kernel";
@@ -35,11 +36,24 @@ export async function readMarketplaceAccountPricing(
   overrides: MarketplaceOverrideRow[];
   exactPrices: Map<string, MarketplacePriceSnapshot>;
   accountCurrency?: string;
+  pointsAccountId?: string;
 }> {
   if (!billingAccountId) return { overrides: [], exactPrices: new Map() };
   const user = await authenticateSession(orm, authHeader, "CLIENT");
   const { billingAccount } = await requireBillingAccountAccess(orm, user.id, billingAccountId);
-  if (!billingAccount.gatewaySynced) return { overrides: [], exactPrices: new Map() };
+  if (billingAccount.currency === SERVICE_POINTS) {
+    return {
+      overrides: [],
+      exactPrices: new Map(),
+      accountCurrency: SERVICE_POINTS,
+      ...(billingAccount.gatewaySynced
+        ? { pointsAccountId: billingAccount.gatewayBillingAccountId }
+        : {}),
+    };
+  }
+  if (!billingAccount.gatewaySynced) {
+    return { overrides: [], exactPrices: new Map(), accountCurrency: billingAccount.currency };
+  }
   const { items } = await gateway.listPricingOverrides(billingAccount.gatewayBillingAccountId);
   const overrides = items
     .filter((row) => row.enabled)
@@ -81,6 +95,21 @@ export async function readMarketplaceAccountPricing(
   return { overrides, exactPrices, accountCurrency: billingAccount.currency };
 }
 
+export async function readPointQuotes(
+  gateway: GatewayClient,
+  models: string[],
+  currency: string | undefined,
+  accountId?: string,
+) {
+  const quotes = new Map<string, Pricing["rates"]>();
+  if (currency !== SERVICE_POINTS) return quotes;
+  for (let offset = 0; offset < models.length; offset += 200) {
+    const { items } = await gateway.ext.pointQuotes(models.slice(offset, offset + 200), accountId);
+    for (const item of items) quotes.set(`${item.model}\0${item.operation}`, item.rates);
+  }
+  return quotes;
+}
+
 type EffectiveMarketplacePricing = {
   currency: string;
   list_currency: string;
@@ -103,7 +132,19 @@ export function resolveMarketplacePricing(input: {
   listRates: Pricing["rates"];
   overrides: readonly MarketplaceOverrideRow[];
   exactPricesById: ReadonlyMap<string, MarketplacePriceSnapshot>;
+  pointQuote?: Pricing["rates"] | undefined;
 }): EffectiveMarketplacePricing {
+  if (input.accountCurrency === SERVICE_POINTS) {
+    return {
+      currency: SERVICE_POINTS,
+      list_currency: input.currency,
+      list_rates: input.listRates,
+      effective_rates: input.pointQuote ?? {},
+      override_applied: null,
+    };
+  }
+  const accountCurrency = input.accountCurrency ?? input.currency;
+  const sameUnitType = (accountCurrency === SERVICE_POINTS) === (input.currency === SERVICE_POINTS);
   const candidates: AccountPricingOverrideCandidate[] = input.overrides.map((o) => ({
     id: o.id,
     model_name: o.modelName,
@@ -117,8 +158,8 @@ export function resolveMarketplacePricing(input: {
   const matched = resolveAccountPricingOverride({
     modelName: input.modelName,
     operation: input.operation,
-    currency: input.accountCurrency ?? input.currency,
-    fallbackCurrency: input.currency,
+    currency: accountCurrency,
+    ...(sameUnitType ? { fallbackCurrency: input.currency } : {}),
     listRates: input.listRates,
     overrides: candidates,
     exactPricesById: input.exactPricesById,
@@ -137,6 +178,15 @@ export function resolveMarketplacePricing(input: {
         multiplier_denominator: null,
         billing_price_id: matched.billing_price_id,
       },
+    };
+  }
+  if (!sameUnitType) {
+    return {
+      currency: accountCurrency,
+      list_currency: input.currency,
+      list_rates: input.listRates,
+      effective_rates: {},
+      override_applied: null,
     };
   }
   if (matched.kind === "MULTIPLIER") {

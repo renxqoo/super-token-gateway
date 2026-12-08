@@ -99,6 +99,16 @@
       "version": 2026120701,
       "path": "./migrations/0019_currencies.sql",
       "checksum": "33e17646af09507beb5d2c5f4d88319c84a8a9dd46215f994ca02932e519c2e7"
+    },
+    {
+      "version": 2026120702,
+      "path": "./migrations/0020_reserve_service_points.sql",
+      "checksum": "f30a8178a4d97066fa50120efccce38dae65f437ea729e0d4da45b2717dd4d0e"
+    },
+    {
+      "version": 2026120703,
+      "path": "./migrations/0021_point_purchases.sql",
+      "checksum": "a300ce608ed7d815ca46e6cbba99b430758e36ca1b778e1b88e5e141e544aff0"
     }
   ]
 }

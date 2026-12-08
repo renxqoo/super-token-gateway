@@ -8,6 +8,7 @@ import {
   requestPolicySchema,
 } from "@gateway/contracts";
 import type { Pricing, PricingSpec } from "@gateway/kernel";
+import { SERVICE_POINTS } from "@gateway/kernel";
 import { recordAuditLog } from "../auth.ts";
 import {
   modelCatalog,
@@ -56,6 +57,10 @@ const createPricingTemplateSchema = z
     pricing_spec: z.record(z.string(), z.unknown()).nullable().optional(),
   })
   .strict()
+  .refine((v) => v.side === "CUSTOMER" || v.currency !== SERVICE_POINTS, {
+    path: ["currency"],
+    message: "Supplier prices require a currency",
+  })
   .superRefine((v, ctx) => validatePricingRates(v.currency, v.rates, ctx));
 
 const updatePricingTemplateSchema = z

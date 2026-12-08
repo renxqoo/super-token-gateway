@@ -14,6 +14,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
+import { SERVICE_POINTS } from "@gateway/kernel";
 import { recordAuditLog } from "../auth.ts";
 import {
   apiKeyRecords,
@@ -122,6 +123,13 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
   app.post("/fx-rates", async (c) => {
     const actor = c.get("user");
     const body = await parseJsonBody(c, jsonObjectSchema);
+    if (body.base_currency === SERVICE_POINTS || body.quote_currency === SERVICE_POINTS) {
+      throw new GatewayError(
+        400,
+        "validation_error",
+        "Points anchor rates use the dedicated finance endpoint",
+      );
+    }
     const res = await deps.gateway.ext.upsertFxRate(body);
     await recordAuditLog(deps.orm, {
       actor,

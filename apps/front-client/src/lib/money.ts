@@ -1,4 +1,46 @@
-import { formatAtomsToDecimal, parseDecimalToAtoms } from '@gateway/kernel'
+import {
+  AMOUNT_DECIMALS,
+  formatAtomsToDecimal,
+  parseDecimalToAtoms,
+  SERVICE_POINTS,
+} from '@gateway/kernel'
+
+export function billingUnitLabel(unit: string) {
+  return unit === SERVICE_POINTS ? '积分' : unit
+}
+
+export function formatMinorPrice(
+  minor: string,
+  currency: string,
+  digits: number
+) {
+  const padded = minor.padStart(digits + 1, '0')
+  const decimal = digits
+    ? `${padded.slice(0, -digits)}.${padded.slice(-digits)}`
+    : padded
+  return `${currency} ${groupThousands(decimal)}`
+}
+
+export function parseMinorPrice(value: string, digits: number) {
+  const match = /^(\d{1,13})(?:\.(\d+))?$/.exec(value.trim())
+  if (!match || (match[2] ?? '').length > digits) return null
+  const fraction = (match[2] ?? '').padEnd(digits, '0')
+  const minor =
+    BigInt(match[1]!) * 10n ** BigInt(digits) + BigInt(fraction || '0')
+  return minor > 0n ? minor.toString() : null
+}
+
+export function pointsForMinor(
+  digits: number,
+  minor: string,
+  anchor: { points_numerator: string; points_denominator: string }
+) {
+  const scale = 10n ** BigInt(AMOUNT_DECIMALS - digits)
+  return (
+    (BigInt(minor) * scale * BigInt(anchor.points_numerator)) /
+    BigInt(anchor.points_denominator)
+  ).toString()
+}
 
 type AmountRule = { allowZero?: boolean; allowNegative?: boolean }
 

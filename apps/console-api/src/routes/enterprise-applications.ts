@@ -1,13 +1,12 @@
 import type { SQL } from "bun";
 import { Hono } from "hono";
 import { z } from "zod";
-import { GatewayError } from "@gateway/contracts";
+import { fiatCurrencySchema, GatewayError } from "@gateway/contracts";
 import { recordAuditLog, type AuthUser } from "../auth.ts";
 import { createConsoleDrizzle } from "../db/schema.ts";
 import { syncEnterpriseMember } from "../enterprise-members.ts";
 import { createUserInvitation } from "./user-invitations.ts";
 import {
-  currencySchema,
   parseJsonBody,
   parseLimitOffset,
   parseUuid,
@@ -21,7 +20,7 @@ const reason = z.string().trim().min(1).max(500);
 const fields = {
   id: z.uuid(),
   name: z.string().trim().min(1).max(120),
-  billing_currency: currencySchema.default("USD"),
+  billing_currency: fiatCurrencySchema.default("USD"),
   purpose: reason,
 };
 const applySchema = z.strictObject(fields);

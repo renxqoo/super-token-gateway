@@ -114,6 +114,28 @@ const statuses = {
     ACTIVE: { label: '当前配置', tone: 'success' },
     CHANGED: { label: '之后已变更', tone: 'neutral' },
   },
+  pointOrder: {
+    PENDING: { label: '待支付', tone: 'neutral' },
+    EXPIRED: { label: '已过期', tone: 'neutral' },
+    PAID: { label: '待入账', tone: 'warning' },
+    CREDITED: { label: '已入账', tone: 'success' },
+    PAYMENT_REVIEW: { label: '付款待核对', tone: 'danger' },
+    REFUNDED: { label: '已原路退款', tone: 'info' },
+    ATTENTION: { label: '待处理', tone: 'warning' },
+  },
+  pointRefund: {
+    DEBITING: { label: '正在锁定积分', tone: 'warning' },
+    READY: { label: '等待渠道退款', tone: 'warning' },
+    REFUNDED: { label: '退款已确认', tone: 'success' },
+    RESTORING: { label: '正在恢复积分', tone: 'warning' },
+    CANCELED: { label: '已取消并恢复积分', tone: 'neutral' },
+    REJECTED: { label: '可退积分不足', tone: 'danger' },
+  },
+  pointAnchor: {
+    ACTIVE: { label: '当前生效', tone: 'success' },
+    SCHEDULED: { label: '待生效', tone: 'info' },
+    SUPERSEDED: { label: '已被替换', tone: 'neutral' },
+  },
 } satisfies Record<string, Record<string, StatusMeta>>
 
 export type StatusDomain = keyof typeof statuses

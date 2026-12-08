@@ -318,7 +318,7 @@ function ModifierDialog({
               control={control}
               name='match'
               label='匹配条件（JSON）'
-              description='支持 side、model、operation、execution_mode、service_tier、region、billing_account_id、customer_group_id、channel_id、attrs。'
+              description='支持 side、model、operation、execution_mode、service_tier、region、billing_account_id、customer_group_id、channel_id、currency、attrs。currency 填 CNY、USD 或 POINTS 时只对该计费单位生效。'
               rows={5}
               code
             />

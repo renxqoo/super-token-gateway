@@ -48,9 +48,10 @@ it('opens currency management and creates, edits and confirms deletion of a curr
   await userEvent.click(createDialog.getByRole('button', { name: '保存' }))
   const row = screen.getByRole('row', { name: /EUR/ })
   await expect.element(row.getByText('Euro')).toBeVisible()
+  await expect.element(row.getByText('2 位')).toBeVisible()
   expect(adminServer.requestsTo('POST /currencies')).toEqual([
     expect.objectContaining({
-      body: { code: 'EUR', name: 'Euro', symbol: '€' },
+      body: { code: 'EUR', name: 'Euro', symbol: '€', minor_digits: 2 },
     }),
   ])
 
@@ -63,7 +64,9 @@ it('opens currency management and creates, edits and confirms deletion of a curr
   await userEvent.click(editDialog.getByRole('button', { name: '保存' }))
   await expect.element(row.getByText('欧元')).toBeVisible()
   expect(adminServer.requestsTo('PUT /currencies/EUR')).toEqual([
-    expect.objectContaining({ body: { name: '欧元', symbol: null } }),
+    expect.objectContaining({
+      body: { name: '欧元', symbol: null, minor_digits: 2 },
+    }),
   ])
 
   await userEvent.click(row.getByRole('button', { name: '更多操作' }))
@@ -74,4 +77,27 @@ it('opens currency management and creates, edits and confirms deletion of a curr
   await userEvent.click(confirmDialog.getByRole('button', { name: '删除' }))
   await expect.element(screen.getByText('暂无币种')).toBeVisible()
   expect(adminServer.requestsTo('DELETE /currencies/EUR')).toHaveLength(1)
+})
+
+it('creates a currency without a minor unit when zero decimal places are chosen', async () => {
+  adminServer.on('GET /currencies', () => ({ body: { items: [] } }))
+  adminServer.on('POST /currencies', ({ body }) => ({ status: 201, body }))
+
+  const { screen } = await renderApp('/currencies')
+  await userEvent.click(screen.getByRole('button', { name: '新增币种' }))
+  const dialog = screen.getByRole('dialog', { name: '新增币种' })
+  await userEvent.fill(dialog.getByLabelText('币种代码'), 'JPY')
+  await userEvent.fill(dialog.getByLabelText('币种名称'), '日元')
+  await userEvent.click(
+    dialog.getByRole('combobox', { name: '最小货币单位小数位' })
+  )
+  await userEvent.click(screen.getByRole('option', { name: '0 位（如 JPY）' }))
+  await userEvent.click(dialog.getByRole('button', { name: '保存' }))
+  await expect
+    .poll(() => adminServer.requestsTo('POST /currencies'))
+    .toEqual([
+      expect.objectContaining({
+        body: { code: 'JPY', name: '日元', symbol: null, minor_digits: 0 },
+      }),
+    ])
 })

@@ -23,6 +23,7 @@ const codeMessages: Record<string, string> = {
   channel_secret_pending: '渠道密钥尚未同步，请重新填写 API Key 后提交',
   stale_revision: '数据已被更新，请刷新后重试',
   currency_mismatch: '币种与计费账户不一致',
+  payment_amount_out_of_range: '充值金额超出允许范围，请刷新后重新填写',
 }
 
 function readErrorBody(data: unknown) {

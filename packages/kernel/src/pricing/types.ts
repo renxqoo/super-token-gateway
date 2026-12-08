@@ -92,6 +92,7 @@ export type StackingPolicy = "MULTIPLY" | "BEST_FOR_CUSTOMER" | "EXCLUSIVE";
 
 export type ModifierMatch = {
   side?: PricingSide;
+  currency?: string;
   model?: string;
   operation?: Operation | "*";
   execution_mode?: ExecutionMode;

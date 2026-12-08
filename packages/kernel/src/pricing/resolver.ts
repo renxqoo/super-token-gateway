@@ -1,4 +1,5 @@
 import { DomainError } from "../errors.ts";
+import { SERVICE_POINTS } from "../money.ts";
 import { compareRational, formatRational, multiplyRational, UNIT_RATIONAL } from "./rational.ts";
 import { matchesCompiledTimeWindow, matchesEffectiveRange, parseIsoTimestampMs } from "./time.ts";
 import type { CompiledFxRate, CompiledModifier, CompiledRatingPlan } from "./compiler.ts";
@@ -284,6 +285,7 @@ function modifierMatches(
     return false;
   }
   if (m.region !== undefined && m.region !== context.region) return false;
+  if (m.currency !== undefined && m.currency !== context.currency) return false;
   if (mod.attrEntries.length > 0) {
     const attrs = context.attrs;
     if (!attrs) return false;
@@ -434,6 +436,9 @@ function resolveFromBaseCard(
     for (let i = 0; i < list.length; i++) {
       const mod = list[i]!;
       if (!modifierMatches(mod, context, ratedAtMs)) continue;
+      if (mod.raw.rate_card?.currency === SERVICE_POINTS && context.currency !== SERVICE_POINTS) {
+        continue;
+      }
       if (mod.raw.layer === "PRODUCT") productMods.push(mod);
       else commercialMods.push(mod);
     }

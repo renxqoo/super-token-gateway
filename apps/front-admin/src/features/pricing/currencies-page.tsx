@@ -7,7 +7,12 @@ import { Plus } from 'lucide-react'
 import { type Currency } from '@/api/currencies'
 import { optionalText, requiredText } from '@/lib/validation'
 import { Button } from '@/components/ui/button'
-import { ConfirmAction, FormDialog, TextField } from '@/components/form'
+import {
+  ConfirmAction,
+  FormDialog,
+  SelectField,
+  TextField,
+} from '@/components/form'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { DataGrid, RowActions } from '@/components/resource-table'
@@ -20,7 +25,16 @@ const currencyFormSchema = z.object({
     .toUpperCase(),
   name: requiredText('币种名称', 80),
   symbol: optionalText('显示符号', 16),
+  minor_digits: z.enum(['0', '1', '2', '3', '4']).transform(Number),
 })
+
+const minorDigitOptions = [
+  { value: '0', label: '0 位（如 JPY）' },
+  { value: '1', label: '1 位' },
+  { value: '2', label: '2 位（如 CNY、USD）' },
+  { value: '3', label: '3 位（如 KWD）' },
+  { value: '4', label: '4 位' },
+]
 
 function CurrencyDialog({
   currency,
@@ -34,7 +48,7 @@ function CurrencyDialog({
       title={currency ? '编辑币种' : '新增币种'}
       description={
         currency
-          ? `更新 ${currency.code} 的名称和显示符号。`
+          ? `更新 ${currency.code} 的名称、显示符号和最小货币单位。`
           : '输入 3–8 位英文字母作为代码。保存后代码固定。'
       }
       schema={currencyFormSchema}
@@ -42,11 +56,12 @@ function CurrencyDialog({
         code: currency?.code ?? '',
         name: currency?.name ?? '',
         symbol: currency?.symbol ?? '',
+        minor_digits: String(currency?.minor_digits ?? 2) as '2',
       }}
       successText={currency ? '币种已更新' : '币种已新增'}
       refresh={['currencies']}
-      onSubmit={({ code, name, symbol }) => {
-        const details = { name, symbol: symbol ?? null }
+      onSubmit={({ code, name, symbol, minor_digits }) => {
+        const details = { name, symbol: symbol ?? null, minor_digits }
         return currency
           ? currenciesApi.update(currency.code, details)
           : currenciesApi.create({ code, ...details })
@@ -64,6 +79,13 @@ function CurrencyDialog({
           />
           <TextField control={control} name='name' label='币种名称' />
           <TextField control={control} name='symbol' label='显示符号（选填）' />
+          <SelectField
+            control={control}
+            name='minor_digits'
+            label='最小货币单位小数位'
+            description='积分收款金额按此位数以最小货币单位计。币种被积分商品使用后不能再修改。'
+            options={minorDigitOptions}
+          />
         </>
       )}
     </FormDialog>
@@ -85,6 +107,11 @@ export function CurrenciesPage() {
       accessorKey: 'symbol',
       header: '显示符号',
       cell: ({ row }) => row.original.symbol ?? '—',
+    },
+    {
+      accessorKey: 'minor_digits',
+      header: '小数位',
+      cell: ({ row }) => `${row.original.minor_digits} 位`,
     },
     {
       id: 'actions',
@@ -109,7 +136,7 @@ export function CurrenciesPage() {
   return (
     <PageLayout
       title='币种管理'
-      description='维护后台币种选择器中的代码、名称和符号。'
+      description='维护后台币种选择器中的代码、名称、符号，以及积分收款使用的最小货币单位。'
       actions={
         <Button onClick={() => setDialog({ type: 'create' })}>
           <Plus /> 新增币种

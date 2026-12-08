@@ -4,7 +4,7 @@ import {
   supplierOverrunAdjustmentTotal,
 } from "./supplier-overrun.ts";
 import type { SQL } from "bun";
-import { DomainError } from "@gateway/kernel";
+import { DomainError, SERVICE_POINTS } from "@gateway/kernel";
 import type {
   AdjustSupplierBalanceInput,
   AdjustSupplierBalanceResult,
@@ -127,6 +127,12 @@ function creditFunding(cells: SupplierCellRow[], root: bigint, credit: bigint) {
   return distributeRoot(cells, coverSupplierCells(cells, root + credit).rootBalance);
 }
 
+function requireSupplierCurrency(currency: string) {
+  if (currency === SERVICE_POINTS) {
+    throw new DomainError("invalid_billing_unit", "Supplier funds require a currency");
+  }
+}
+
 export function createSupplierFunds(db: SQL) {
   return {
     async rechargeSupplier(input: RechargeSupplierInput): Promise<{
@@ -134,6 +140,7 @@ export function createSupplierFunds(db: SQL) {
       replayed: boolean;
       total_balance_atoms: string;
     }> {
+      requireSupplierCurrency(input.currency);
       const atoms = parseAtoms(input.amount_atoms);
       if (atoms === null || atoms <= 0n) throw new Error("Recharge amount must be positive");
       const fingerprint = sha256Hex({
@@ -217,6 +224,7 @@ export function createSupplierFunds(db: SQL) {
     async adjustSupplierBalance(
       input: AdjustSupplierBalanceInput,
     ): Promise<AdjustSupplierBalanceResult> {
+      requireSupplierCurrency(input.currency);
       const delta = parseSignedAtoms(input.delta_atoms);
       if (delta === null || delta === 0n) {
         throw new DomainError(

@@ -106,6 +106,10 @@ export function registerInternalFinanceRoutes({
         delta_atoms: body.delta_atoms,
         ...(body.lot_kind ? { lot_kind: body.lot_kind as LotKind } : {}),
         ...(body.force_debt !== undefined ? { force_debt: body.force_debt } : {}),
+        ...(body.target_lot_id ? { target_lot_id: body.target_lot_id } : {}),
+        ...(body.reverse_adjustment_ref
+          ? { reverse_adjustment_ref: body.reverse_adjustment_ref }
+          : {}),
         reason: body.reason,
         actor: c.get("principal").id,
       });
@@ -129,6 +133,14 @@ export function registerInternalFinanceRoutes({
       });
       return c.json(res);
     },
+  );
+
+  jsonRoute(
+    "POST",
+    "/internal/v1/wallet-lots/query",
+    "auditor",
+    z.strictObject({ lot_ids: z.array(z.uuid()).min(1).max(500) }),
+    async (c, body) => c.json({ items: await deps.ledger.getLots(body.lot_ids) }),
   );
 
   route("GET", "/internal/v1/wallets/:billingAccountId", "auditor", async (c) => {

@@ -1,6 +1,6 @@
 import type { SQL } from "bun";
 import { returnClosedEnterpriseAllocations } from "./enterprise-allocations.ts";
-import { DomainError } from "@gateway/kernel";
+import { DomainError, SERVICE_POINTS } from "@gateway/kernel";
 import type { LedgerDrizzle } from "./schema.ts";
 import type {
   AdjustChargeInput,
@@ -38,7 +38,7 @@ import {
   toKeySpendRow,
   type KeySpendRow,
 } from "./key-spend.ts";
-import { createWalletAdministration } from "./wallet-administration.ts";
+import { assertWalletBillingUnit, createWalletAdministration } from "./wallet-administration.ts";
 import { collectDebtInTx, findWalletsWithCollectableDebt } from "./wallet-debt.ts";
 import {
   flushActiveWalletLeaseSpendTx,
@@ -326,6 +326,7 @@ export function createWalletOperations(
         operations: input.operations ?? [],
       });
       return db.begin(async (tx) => {
+        await assertWalletBillingUnit(tx, input.billing_account_id, input.currency);
         await tx`
           INSERT INTO public.wallets (id, billing_account_id, currency)
           VALUES (${crypto.randomUUID()}, ${input.billing_account_id}, ${input.currency})
@@ -582,6 +583,15 @@ export function createWalletOperations(
     }): Promise<WalletSnapshot> {
       const limit = parseAtoms(input.credit_limit_atoms);
       if (limit === null) throw new Error("Invalid credit_limit_atoms");
+      if (
+        input.currency === SERVICE_POINTS &&
+        (limit !== 0n || (input.policy !== undefined && input.policy !== "GIFT_FIRST"))
+      ) {
+        throw new DomainError(
+          "invalid_billing_unit",
+          "Points wallets are prepaid and spend gift points first",
+        );
+      }
       invalidateWallet(input.billing_account_id, input.currency);
       return db.begin(async (tx) => {
         const rows = await tx`

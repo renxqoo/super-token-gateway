@@ -1,4 +1,5 @@
 export const AMOUNT_DECIMALS = 18;
+export const SERVICE_POINTS = "POINTS";
 
 const MAX_ATOMS = 10n ** 38n - 1n;
 

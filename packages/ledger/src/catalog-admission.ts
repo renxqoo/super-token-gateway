@@ -1,4 +1,4 @@
-import { DomainError } from "@gateway/kernel";
+import { DomainError, SERVICE_POINTS } from "@gateway/kernel";
 import type {
   ApiKeyRecord,
   BillingAccountRecord,
@@ -106,6 +106,7 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
         OR ${billingAccounts.externalRef} NOT LIKE 'console:org:%'
         OR ${billingAccounts.externalRef} IS NOT DISTINCT FROM ${externalRef})`;
       const canUpdate = and(
+        sql`(${billingAccounts.currency} = ${SERVICE_POINTS}) = ${currency === SERVICE_POINTS}`,
         sourceRev !== undefined
           ? sql`${billingAccounts.sourceRevision} <= ${sourceRev}`
           : undefined,
@@ -150,7 +151,10 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
           .returning();
         if (!rows[0]) {
           const [existing] = await tx
-            .select({ externalRef: billingAccounts.externalRef })
+            .select({
+              externalRef: billingAccounts.externalRef,
+              currency: billingAccounts.currency,
+            })
             .from(billingAccounts)
             .where(eq(billingAccounts.id, id));
           if (
@@ -161,6 +165,15 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
             throw new DomainError(
               "console_billing_account_binding_conflict",
               "Console billing account organization binding is immutable",
+            );
+          }
+          if (
+            existing &&
+            (existing.currency === SERVICE_POINTS) !== (currency === SERVICE_POINTS)
+          ) {
+            throw new DomainError(
+              "billing_unit_conflict",
+              "Create a separate account to change between currency and points",
             );
           }
           throw new DomainError(

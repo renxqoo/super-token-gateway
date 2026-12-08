@@ -25,6 +25,32 @@ const codeMessages: Record<string, string> = {
   currency_mismatch: '币种与计费账户不一致',
   currency_exists: '币种代码已存在',
   currency_not_found: '币种已删除或不存在',
+  payment_time_in_future: '付款时间晚于当前时间，请核对渠道记录',
+  payment_amount_mismatch:
+    '实付币种或金额与报价不符，已按异常付款保存，请原路退回',
+  payment_outside_quote_window:
+    '付款时间不在报价有效期内，已按异常付款保存，请原路退回',
+  payment_duplicate: '订单已有付款，本笔已按重复付款保存，请原路退回',
+  payment_receipt_conflict: '该交易号已按不同的金额或时间登记过',
+  payment_reference_conflict: '该交易号已用于其他订单或付款记录',
+  points_not_credited: '订单积分尚未入账，不能发起退款',
+  refund_window_closed: '已超过付款后 7 天的退款期限',
+  refund_amount_exceeded: '退款金额超过订单当前可退金额',
+  refund_in_progress: '订单已有处理中的退款',
+  refund_conflict: '退款记录或渠道凭证与已登记的内容冲突',
+  refund_receipt_mismatch: '退款币种或金额与应退金额不符',
+  credit_retry_unavailable:
+    '订单当前没有可重试的入账，请刷新后按订单状态处理；同号发放冲突需人工核对账本',
+  bonus_credit_pending: '赠送积分尚未发放，请先重试发放赠送积分再发起退款',
+  wallet_balance_limit_exceeded: '钱包超出余额上限，请调高上限后重试',
+  uncredited_refund_conflict: '该付款不能登记原路退款或已登记过不同的退款',
+  settlement_conflict: '订单已登记不同的渠道结算，或尚未确认付款',
+  invalid_settlement_time: '渠道结算时间不能早于付款时间或晚于当前时间',
+  fx_rate_version_conflict: '锚定价版本冲突，请刷新后重试',
+  points_anchor_unavailable: '该付款币种尚未配置生效的锚定价',
+  points_credit_unsupported: '积分账户为预付账户，不支持授信',
+  custom_package_conflict:
+    '该付款币种已有开放购买的自定义金额商品，请先停售原商品',
 }
 
 function readErrorBody(data: unknown) {

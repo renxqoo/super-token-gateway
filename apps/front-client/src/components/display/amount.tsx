@@ -1,4 +1,4 @@
-import { formatAtoms, isNegativeAtoms } from '@/lib/money'
+import { billingUnitLabel, formatAtoms, isNegativeAtoms } from '@/lib/money'
 import { cn } from '@/lib/utils'
 
 type AmountProps = {
@@ -18,7 +18,9 @@ export function Amount({ atoms, currency, className }: AmountProps) {
     >
       {formatAtoms(atoms)}
       {atoms && currency && (
-        <span className='ms-1 text-xs text-muted-foreground'>{currency}</span>
+        <span className='ms-1 text-xs text-muted-foreground'>
+          {billingUnitLabel(currency)}
+        </span>
       )}
     </span>
   )

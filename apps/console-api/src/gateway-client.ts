@@ -17,6 +17,20 @@ import type {
   GatewayUpstreamAccountView,
 } from "./gateway-client-types.ts";
 
+export type WalletLotBalance = {
+  id: string;
+  billing_account_id: string;
+  currency: string;
+  kind: "CASH" | "GRANT";
+  issued_atoms: string;
+  available_atoms: string;
+  reserved_atoms: string;
+  spent_atoms: string;
+  expired_atoms: string;
+  expires_at: string | null;
+  expired: boolean;
+};
+
 export class GatewayClient {
   readonly enterprise = createEnterpriseGatewayClient(this);
   readonly ext = createGatewayExtensionsClient(this);
@@ -443,6 +457,8 @@ export class GatewayClient {
       delta_atoms: string;
       lot_kind?: "CASH" | "GRANT";
       force_debt?: boolean;
+      target_lot_id?: string;
+      reverse_adjustment_ref?: string;
       reason: string;
     },
   ) {
@@ -452,6 +468,20 @@ export class GatewayClient {
       `/internal/v1/wallets/${billingAccountId}/adjustments`,
       input,
     );
+  }
+
+  async queryWalletLots(lotIds: readonly string[]) {
+    const items: WalletLotBalance[] = [];
+    for (let offset = 0; offset < lotIds.length; offset += 500) {
+      const page = await this.request<{ items: WalletLotBalance[] }>(
+        "auditor",
+        "POST",
+        "/internal/v1/wallet-lots/query",
+        { lot_ids: lotIds.slice(offset, offset + 500) },
+      );
+      items.push(...page.items);
+    }
+    return new Map(items.map((lot) => [lot.id, lot]));
   }
 
   setWalletFreeze(

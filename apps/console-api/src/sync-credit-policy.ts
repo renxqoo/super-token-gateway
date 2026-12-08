@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import { GatewayError } from "@gateway/contracts";
+import { SERVICE_POINTS } from "@gateway/kernel";
 import { recordAuditLog, type AuthUser } from "./auth.ts";
 import {
   billingAccounts,
@@ -348,6 +349,13 @@ export function createCreditPolicySync(
           input.billingAccountId,
           true,
         );
+        if (account.currency === SERVICE_POINTS) {
+          throw new GatewayError(
+            409,
+            "points_credit_unsupported",
+            "Points accounts are prepaid and spend gift points first",
+          );
+        }
         const targetCurrency = (input.currency ?? account.currency).toUpperCase();
         if (targetCurrency !== account.currency) {
           throw new GatewayError(

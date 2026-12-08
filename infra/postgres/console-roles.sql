@@ -40,4 +40,6 @@ GRANT SELECT, INSERT, UPDATE ON public.usage_monitor_windows,
   public.usage_monitor_window_stats, public.usage_monitor_findings, public.route_release_requests,
   public.enterprise_applications, public.console_user_invitations, public.console_mail_jobs,
   public.pending_enterprise_openings TO stg_console;
+GRANT SELECT, INSERT, UPDATE ON public.point_packages, public.point_orders, public.point_refunds,
+  public.point_payment_exceptions TO stg_console;
 COMMIT;

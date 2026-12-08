@@ -14,6 +14,13 @@ export type GatewayRoleTokens = {
   events?: string;
 };
 
+export const selfServiceBillingUnits = ["USD", "CNY", "POINTS"] as const;
+export type SelfServiceBillingUnit = (typeof selfServiceBillingUnits)[number];
+
+function isSelfServiceBillingUnit(value: string): value is SelfServiceBillingUnit {
+  return (selfServiceBillingUnits as readonly string[]).includes(value);
+}
+
 export type ConsoleConfig = {
   host: string;
   port: number;
@@ -29,6 +36,9 @@ export type ConsoleConfig = {
   bootstrapAdminEmail?: string;
   bootstrapAdminToken?: string;
   registrationSigningSecret?: string;
+  pointsCheckoutUrl?: string;
+  pointsPaymentToken?: string;
+  selfServiceBillingUnit: SelfServiceBillingUnit;
   mail?: {
     url: string;
     token: string;
@@ -190,6 +200,35 @@ export function loadConsoleConfigFromEnv(
 
   const usageMonitor = loadUsageMonitor(env);
   const mail = parseMailConfig(env);
+  const checkoutValue = env.CONSOLE_POINTS_CHECKOUT_URL?.trim();
+  const pointsCheckoutUrl = checkoutValue ? new URL(checkoutValue) : undefined;
+  const pointsPaymentToken = env.CONSOLE_POINTS_PAYMENT_TOKEN;
+  const selfServiceBillingUnit = env.CONSOLE_SELF_SERVICE_BILLING_UNIT ?? "USD";
+  if (!isSelfServiceBillingUnit(selfServiceBillingUnit)) {
+    throw new Error("CONSOLE_SELF_SERVICE_BILLING_UNIT must be USD, CNY or POINTS");
+  }
+  if (
+    pointsCheckoutUrl &&
+    (pointsCheckoutUrl.protocol !== "https:" ||
+      pointsCheckoutUrl.username ||
+      pointsCheckoutUrl.password ||
+      pointsCheckoutUrl.hash)
+  ) {
+    throw new Error(
+      "CONSOLE_POINTS_CHECKOUT_URL must be an HTTPS URL without credentials or a fragment",
+    );
+  }
+  if (pointsPaymentToken !== undefined && pointsPaymentToken.length < 32) {
+    throw new Error("CONSOLE_POINTS_PAYMENT_TOKEN must have at least 32 characters");
+  }
+  if (pointsCheckoutUrl && !pointsPaymentToken) {
+    throw new Error("CONSOLE_POINTS_CHECKOUT_URL requires CONSOLE_POINTS_PAYMENT_TOKEN");
+  }
+  if (selfServiceBillingUnit === "POINTS" && !pointsCheckoutUrl) {
+    throw new Error(
+      "CONSOLE_SELF_SERVICE_BILLING_UNIT=POINTS requires CONSOLE_POINTS_CHECKOUT_URL",
+    );
+  }
   return {
     host: env.CONSOLE_HOST ?? "0.0.0.0",
     port: intEnv(env, "CONSOLE_PORT", 8092, 0),
@@ -205,6 +244,9 @@ export function loadConsoleConfigFromEnv(
     ...(bootstrapAdminEmail ? { bootstrapAdminEmail } : {}),
     ...(bootstrapAdminToken ? { bootstrapAdminToken } : {}),
     ...(registrationSigningSecret ? { registrationSigningSecret } : {}),
+    ...(pointsCheckoutUrl ? { pointsCheckoutUrl: pointsCheckoutUrl.href } : {}),
+    ...(pointsPaymentToken ? { pointsPaymentToken } : {}),
+    selfServiceBillingUnit,
     ...(mail ? { mail } : {}),
     trustedProxyCidrs,
     sessionTtlMs: intEnv(env, "CONSOLE_SESSION_TTL_MS", 24 * 3_600_000, 60_000),

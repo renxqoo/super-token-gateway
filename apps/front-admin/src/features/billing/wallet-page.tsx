@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link, getRouteApi } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { financeApi } from '@/api'
+import { SERVICE_POINTS } from '@gateway/kernel'
 import { type Wallet, type WalletLot } from '@/api/finance'
 import { formatDateTime } from '@/lib/datetime'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -104,7 +105,13 @@ function lotColumns(currency: string): ColumnDef<WalletLot>[] {
   ]
 }
 
-function WalletActions({ onOpen }: { onOpen: (name: DialogName) => void }) {
+function WalletActions({
+  onOpen,
+  prepaid,
+}: {
+  onOpen: (name: DialogName) => void
+  prepaid: boolean
+}) {
   return (
     <div className='flex flex-wrap gap-2'>
       <Button onClick={() => onOpen('topup')}>充值</Button>
@@ -114,9 +121,11 @@ function WalletActions({ onOpen }: { onOpen: (name: DialogName) => void }) {
       <Button variant='outline' onClick={() => onOpen('adjust')}>
         调账
       </Button>
-      <Button variant='outline' onClick={() => onOpen('credit')}>
-        信用策略
-      </Button>
+      {!prepaid && (
+        <Button variant='outline' onClick={() => onOpen('credit')}>
+          信用策略
+        </Button>
+      )}
       <Button variant='outline' onClick={() => onOpen('freeze')}>
         冻结或解冻
       </Button>
@@ -152,7 +161,10 @@ function WalletContent({
 
   return (
     <>
-      <WalletActions onOpen={setActive} />
+      <WalletActions
+        onOpen={setActive}
+        prepaid={wallet.currency === SERVICE_POINTS}
+      />
       {!wallet.synced && (
         <Alert>
           <AlertTitle>该账户尚未同步到网关</AlertTitle>

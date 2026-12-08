@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { enterpriseApi, orgsApi } from '@/api'
+import { SERVICE_POINTS } from '@gateway/kernel'
 import { Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -60,7 +61,10 @@ const inviteSchema = z.object({
 
 const applicationSchema = z.object({
   name: requiredText('企业名称', 120),
-  billing_currency: currencySchema,
+  billing_currency: currencySchema.refine(
+    (code) => code !== SERVICE_POINTS,
+    '企业账户只能使用法币计费'
+  ),
   purpose: requiredText('申请用途', 500),
 })
 

@@ -262,6 +262,7 @@ export async function createConsoleTestHarness(options: ConsoleTestHarnessOption
       allowPrivateAlertWebhooks: false,
       clientCorsOrigins: [],
       adminCorsOrigins: [],
+      selfServiceBillingUnit: "USD",
       ...options.consoleConfigOverrides,
     };
 

@@ -121,6 +121,10 @@ export const orgsApi = {
     http.get<{ items: BillingAccount[] }>(
       `/orgs/${segment(orgId)}/billing-accounts`
     ),
+  openBillingAccount: (orgId: string, currency: string) =>
+    http.post<BillingAccount>(`/orgs/${segment(orgId)}/billing-accounts`, {
+      currency,
+    }),
   getBillingAccount: (billingAccountId: string) =>
     http.get<BillingAccount>(`/billing-accounts/${segment(billingAccountId)}`),
   updateBillingAccount: (

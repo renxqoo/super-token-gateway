@@ -1,4 +1,5 @@
 import type { GatewayClient } from "./gateway-client.ts";
+import type { Pricing } from "@gateway/kernel";
 
 function buildQuery(query?: Record<string, string | undefined>): string {
   if (!query) return "";
@@ -11,6 +12,14 @@ function buildQuery(query?: Record<string, string | undefined>): string {
 
 export function createGatewayExtensionsClient(gateway: GatewayClient) {
   return {
+    pointQuotes(models: string[], billingAccountId?: string) {
+      return gateway.request<{
+        items: { model: string; operation: string; rates: Pricing["rates"] }[];
+      }>("auditor", "POST", "/internal/v1/pricing/point-quotes", {
+        models,
+        ...(billingAccountId ? { billing_account_id: billingAccountId } : {}),
+      });
+    },
     listPricingModifiers(query?: { layer?: string | undefined; enabled?: string | undefined }) {
       return gateway.request<{ items: Record<string, unknown>[] }>(
         "auditor",

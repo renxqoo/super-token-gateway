@@ -41,9 +41,59 @@ flowchart LR
 
 渠道凭证只随同步请求发送至 Gateway。若渠道返回 `secretSyncPending: true`，管理员可使用同一渠道 ID 再次提交 `api_key`。凭证确认后才更新掩码和同步状态。
 
-个人注册响应包含 `default_billing_account_id`，企业开通响应包含 `billing_account_id`。登录用户通过 `/api/v1/billing-accounts/:billingAccountId/api-keys` 签发或列出凭证，钱包、账单、用量及告警同样遵循该账户路径。成员和邀请继续使用组织路径。个人注册和企业申请时可用 `billing_currency` 选择币种，默认 USD。用户随后可从 `/api/v1/auth/me` 或组织详情找到默认账户。账单、资金操作、财务摘要、任务和报价可按 `billing_account_id` 筛选。分录按 `entity_id` 或 `request_id` 等分录字段查询。未知筛选项返回 HTTP 400。网关遇到账户停用返回 HTTP 403 和 `billing_account_disabled`。账户与部署契约见 [ADR 0013](decisions/0013-personal-and-team-billing-accounts.md)。
+个人注册响应包含 `default_billing_account_id`，企业开通响应包含 `billing_account_id`。登录用户通过 `/api/v1/billing-accounts/:billingAccountId/api-keys` 签发或列出凭证，钱包、账单、用量及告警同样遵循该账户路径。成员和邀请继续使用组织路径。个人注册按 `CONSOLE_SELF_SERVICE_BILLING_UNIT` 开户，客户不选择单位。企业申请和开通用 `billing_currency` 选择法币，默认 USD，拒绝 `POINTS`。用户随后可从 `/api/v1/auth/me` 或组织详情找到默认账户。账单、资金操作、财务摘要、任务和报价可按 `billing_account_id` 筛选。分录按 `entity_id` 或 `request_id` 等分录字段查询。未知筛选项返回 HTTP 400。网关遇到账户停用返回 HTTP 403 和 `billing_account_disabled`。账户与部署契约见 [ADR 0013](decisions/0013-personal-and-team-billing-accounts.md)。
 
 Console 创建和轮换计费账户的 API Key 时，Gateway 签发 `sk_` 加 43 位 Base64URL 字符。明文只在签发响应的 `key` 字段返回，后续列表返回 `keyPrefix`。
+
+`GET /api/v1/meta` 的 `self_service_billing_unit` 返回自助开户单位。配置为 `POINTS` 时，个人工作空间的所有者可调用 `POST /api/v1/orgs/:orgId/billing-accounts` 并提交 `{"currency":"POINTS"}` 增开积分账户：首次开通返回 HTTP 201，已有积分账户时返回 HTTP 200 和该账户；未启用积分自助开户返回 HTTP 409 `points_unavailable`。积分账户不接受授信配置，授信接口返回 HTTP 409 `points_credit_unsupported`。Key 固定扣其所属账户。积分账户在模型市场读取按锚定价换算或显式配置的积分参考价。[积分与原币计费](../funds-and-billing.md#积分与原币计费)
+
+### 积分锚定价、商品与订单
+
+管理端「积分运营」页面维护锚定价、商品、订单队列和汇总，接口均位于 `/admin/v1/finance`，需要平台管理员。
+
+| 管理接口                              | 契约                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET/POST /point-anchors`             | 列出或新增锚定价。新增提交 `base_currency`、正整数字符串 `points_numerator`、`points_denominator` 和带时区的 `effective_from`，生效时间不得早于当前时间。`base_currency` 须在币种目录中，否则返回 HTTP 404 `currency_not_found`。最大订单（10¹² 个最小货币单位）折算的积分须小于 10²⁰，两位小数币种即每单位折算的积分小于 10¹⁰。通用 `/fx-rates` 接口拒绝 `POINTS`。                                                                                                                                                                                                                                                             |
+| `GET/PUT /point-packages`             | 维护商品：`payment_currency`、`amount_mode`、`enabled`。付款币种须在币种目录中，否则返回 HTTP 404 `currency_not_found`。固定金额商品（`FIXED`）提交 `payment_minor`、`bonus_points_atoms` 和可空的 `bonus_valid_days`；自定义金额商品（`CUSTOM`）提交单笔 `min_payment_minor` 与 `max_payment_minor`，不含赠送积分。每种付款币种最多一个开放购买的自定义金额商品，否则返回 HTTP 409 `custom_package_conflict`。列表返回币种的最小货币单位位数 `payment_minor_digits` 和当前锚定价 `anchor`，缺少锚定价时为 `null`；固定金额商品另返回换算后的 `points_atoms`。                                                                   |
+| `GET /point-orders`                   | 订单队列，`state` 可选 `PENDING`、`EXPIRED`、`PAID`、`CREDITED`、`PAYMENT_REVIEW`、`REFUNDED` 或 `ATTENTION`，可按 `billing_account_id` 筛选。`ATTENTION` 包含待入账、入账暂停（含需人工核对账本的 `credit_reference_conflict`）、赠送积分发放失败、异常付款待退回和退款处理中的订单；响应的 `attention` 分别给出 `awaiting_credit`、`payment_review`、`bonus_failures`、`payment_exceptions` 和 `refunds_in_progress` 的全平台数量。                                                                                                                                                                                            |
+| `GET /point-orders/:id`               | 订单详情，含付款凭据、异常凭据、退款记录和 `refundable_minor`。付款、结算和退款操作与收款系统接口相同。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `POST /point-orders/:id/credit-retry` | 重试未完成的入账。入账暂停的订单清除暂停原因后重新发放付费与赠送积分：付费积分入账返回 HTTP 200，赠送积分若被拒绝则订单转为待重发赠送积分；Gateway 无响应时返回 HTTP 202 并由对账任务继续；再次被拒绝时返回 HTTP 409 和新的暂停原因，订单回到 `PAYMENT_REVIEW`。已入账但赠送积分被拒绝的订单按原外部编号和有效期重发赠送积分：成功返回 HTTP 200，被拒绝返回 HTTP 409 和新的 `bonus_credit_error`，Gateway 无响应时返回 Gateway 错误，可再次重试。`credit_reference_conflict`（付费或赠送积分的外部编号已被不同内容占用）、已登记原路退回或没有待重试入账的订单返回 HTTP 409 `credit_retry_unavailable`，同号冲突需人工核对账本。 |
+| `GET /points-summary`                 | 按付款币种汇总已入账订单的实付、已退款、退款中、预收负债和已确认收入，每行带 `payment_minor_digits`，以及赠送积分的发放、剩余、过期、收回和已消耗。退款中包含 `DEBITING`、`READY` 和 `RESTORING` 状态的退款；已确认收入为实付减已退款、退款中和预收负债。可用 `from`、`to` 限定付款时间。                                                                                                                                                                                                                                                                                                                                        |
+
+客户通过 `GET /api/v1/point-packages` 查询有锚定价的在售商品，响应包含 `amount_mode`、`payment_minor_digits`、锚定价 `anchor`、赠送积分 `bonus_points_atoms` 和 `bonus_valid_days`，固定金额商品另含付费积分 `points_atoms`，自定义金额商品另含 `min_payment_minor` 与 `max_payment_minor`。订单列举和创建使用 `GET/POST /api/v1/billing-accounts/:id/point-orders`，需要账户 OWNER 或 FINANCE。下单提交新的 UUID `id` 和 `package_id`；自定义金额商品还须提交 `payment_minor`，超出商品区间返回 HTTP 409 `payment_amount_out_of_range`，固定金额商品提交 `payment_minor` 返回 HTTP 400 `validation_error`。重试提交同编号，服务端返回原始报价，商品或金额与原订单不同返回 HTTP 409 `point_order_conflict`；缺少锚定价返回 HTTP 409 `points_anchor_unavailable`。订单返回状态、下单时快照的 `payment_minor_digits`、已退款金额和 `refundable_minor`。所有 `*_minor` 金额均为对应币种最小货币单位的整数字符串。
+
+### 外部收款
+
+收款系统使用管理监听的 `/internal/points-orders/:id` 查询订单，使用独立的 `CONSOLE_POINTS_PAYMENT_TOKEN` 作为 Bearer 凭证。`CONSOLE_POINTS_CHECKOUT_URL` 为客户订单生成含 `order_id` 的支付跳转链接。自助单位为 `POINTS` 时两项都必须配置。平台管理员也可从管理端录入经渠道核实的实付及退款结果。
+
+| 收款系统调用                                        | 契约                                                                                                                                                                                                                                                                                                                  |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /internal/points-orders/:id/payment`          | 提交全局唯一的 `payment_ref`（格式为 `<渠道标识>:<渠道交易号>`）、原报价的 `payment_currency`、`payment_minor` 字符串和带时区的 `paid_at`。付款保存后返回 HTTP 202，已入账返回 HTTP 200。                                                                                                                             |
+| `PUT /internal/points-orders/:id/settlement`        | 提交 `reference`、到账 `currency`、`net_minor`、`fee_minor` 和 `settled_at`。到账币种须在币种目录中，否则返回 HTTP 404 `currency_not_found`；金额以该币种的最小货币单位计，结算记录带登记时的 `minor_digits`。                                                                                                        |
+| `POST /internal/points-orders/:id/refunds`          | 提交退款 UUID `id` 和原币退款金额 `refund_minor`，不得超过 `refundable_minor`，付款超过 7 天返回 `refund_window_closed`，可重试的赠送积分发放成功前返回 `bonus_credit_pending`，退款期限不顺延。见到 `READY` 后按原订单、原支付渠道发起外部退款，渠道退款请求使用退款 UUID 作为幂等键。                               |
+| `PUT /internal/points-orders/:id/refunds/:refundId` | 确认渠道退款时提交 `action: REFUND`、唯一的 `provider_ref`（格式同 `payment_ref`，渠道标识为实际执行退款的一方）、`payment_currency`、`refund_minor` 和 `refunded_at`。渠道确认退款失败时提交 `action: CANCEL` 和 `provider_ref`。渠道结果未知时保留积分锁定。                                                        |
+| `PUT /internal/points-orders/:id/uncredited-refund` | 对已存档的异常收款凭据、或可退款的 `PAYMENT_REVIEW` 付款，核实原路退回后提交 `payment_ref`、`provider_ref`、`payment_currency`、`refund_minor` 和 `refunded_at`。                                                                                                                                                     |
+| `GET /internal/points-refunds/ready`                | 待执行退款队列，只列 `READY` 退款，按申请时间排序，可用 `channel` 按原付款渠道筛选，`limit` 默认 100、最大 500，配合 `offset` 翻页。每项含退款 `id`、`order_id`、原付款 `channel` 与 `payment_ref`、`payment_currency`、`payment_minor_digits`、订单实付 `payment_minor`、`paid_at`、`refund_minor` 和 `created_at`。 |
+| `GET /internal/points-statement`                    | 收付流水，按渠道上报的时间列出 `[from, to)` 内的记录，时间段不超过 31 天，可用 `channel` 筛选，分页同上。每项含 `kind`（`PAYMENT` 或 `REFUND`）、`source`、`channel`、`reference`、`order_id`、`payment_ref`、`currency`、`minor_digits`、`amount_minor` 和 `occurred_at`。                                           |
+
+`payment_ref`、`provider_ref` 的渠道标识以小写字母开头，由小写字母、数字、`_` 和 `-` 组成，最长 32 个字符，冒号后为不含空白的渠道交易号，整体不超过 200 个字符，格式不符返回 HTTP 400 `validation_error`。
+
+收付流水的 `source` 区分四类记录：`ORDER_PAYMENT` 为订单接受的付款，`EXCEPTION_PAYMENT` 为存档的异常收款，`POINTS_REFUND` 为已确认的积分退款，`UNCREDITED_REFUND` 为异常收款或未入账付款的原路退回。付款按 `payment_ref` 的渠道归属，退款按 `provider_ref` 的渠道归属。`minor_digits` 取自订单快照；异常收款或其退回的币种不在币种目录时为 `null`，金额按原最小单位显示。
+
+接入新渠道由收款系统完成：收银页查询订单并按订单金额、位数和 `expires_at` 创建渠道支付；渠道通知后上报付款；轮询待执行退款队列，以退款 UUID 为幂等键原路退款并登记结果；每日用收付流水与渠道账单核对，渠道有而 Console 缺的付款按付款接口补报，Console 没有记录的渠道退款转人工核对，不得再经退款队列执行。
+
+付款上报的 HTTP 409 按错误码处理：
+
+| 错误码                                                                         | 凭据   | 收款系统处理                                                         |
+| ------------------------------------------------------------------------------ | ------ | -------------------------------------------------------------------- |
+| `payment_amount_mismatch`、`payment_outside_quote_window`、`payment_duplicate` | 已保存 | 订单详情的 `payment_exceptions` 列出该交易号，核实后原路退回并登记。 |
+| `payment_receipt_conflict`                                                     | 未保存 | 该交易号已登记为本订单付款，按已登记内容核对，不退款。               |
+| `payment_reference_conflict`                                                   | 未保存 | 交易号属于其他订单或异常凭据，按交易号排查。                         |
+| `payment_time_in_future`                                                       | 未保存 | 付款时间晚于当前时间 5 分钟以上，校准时间后重报。                    |
+
+收款方须在支付渠道限制报价有效期，只上报已捕获的交易。Gateway 明确拒绝发放时订单进入 `PAYMENT_REVIEW` 并暂停自动发放，详情中的 `credit_hold_reason` 为 `credit_reference_conflict` 时 Gateway 已有同号发放记录，不能直接退款。HTTP 202 且状态仍为 `PAID` 时，先查询订单入账状态，避免在响应丢失时重复退款。
+
+上线顺序见 [ADR 0016 发布](decisions/0016-service-points-billing.md#发布)。
 
 客户注册需要绑定邮箱的短期令牌。所有 Console 副本通过 `CONSOLE_REGISTRATION_SIGNING_SECRET` 配置同一个 32 字节十六进制随机密钥。平台管理员核实邮箱归属后，在管理监听调用 `POST /admin/v1/auth/registration-token`，传入 `email`，并通过已核实的渠道交付响应中的 `registration_token`。客户在 `POST /api/v1/auth/register` 中提交该令牌和同一邮箱。令牌有效期为 15 分钟。缺少配置或有效令牌时注册拒绝，已有账号登录和刷新无需注册令牌。
 
@@ -125,14 +175,14 @@ Gateway 在一个事务写入模型、全部部署、发布记录和目录纪元
 
 ## 币种管理
 
-平台管理员可在「供给与模型 → 定价 → 币种管理」维护 Console 的币种目录。每条记录包含唯一且不可编辑的 `code`（3–8 位大写英文字母）、`name`（1–80 字符）和可空的 `symbol`（最多 16 字符）。列表按代码升序排列。迁移预置现有汇率表单默认使用的 `USD` 和 `CNY`。
+平台管理员可在「供给与模型 → 定价 → 币种管理」维护 Console 的币种目录。每条记录包含唯一且不可编辑的 `code`（3–8 位大写英文字母）、`name`（1–80 字符）、可空的 `symbol`（最多 16 字符）和最小货币单位位数 `minor_digits`（0–4，如 CNY 为 2、JPY 为 0）。`minor_digits` 用于积分收款的 `*_minor` 金额。列表按代码升序排列。迁移预置现有汇率表单默认使用的 `USD` 和 `CNY`，两者位数为 2；积分收款迁移把已有目录记录的位数设为 2，其他位数的币种须在被积分商品引用前改正。
 
-| 方法和路径                          | 行为                                                                                                                             |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /admin/v1/currencies`          | 返回 `{ items }`                                                                                                                 |
-| `POST /admin/v1/currencies`         | 提交 `code`、`name` 和可选的 `symbol`，返回 201 和新记录。代码重复时返回 409 `currency_exists`                                   |
-| `PUT /admin/v1/currencies/:code`    | 提交 `name` 和可选的 `symbol`，返回更新后的记录。省略 `symbol` 或传 `null` 时清除符号。代码不存在时返回 404 `currency_not_found` |
-| `DELETE /admin/v1/currencies/:code` | 删除目录记录，返回 204。代码不存在时返回 404 `currency_not_found`                                                                |
+| 方法和路径                          | 行为                                                                                                                                                                                                         |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /admin/v1/currencies`          | 返回 `{ items }`                                                                                                                                                                                             |
+| `POST /admin/v1/currencies`         | 提交 `code`、`name`、`minor_digits` 和可选的 `symbol`，返回 201 和新记录。代码重复时返回 409 `currency_exists`                                                                                               |
+| `PUT /admin/v1/currencies/:code`    | 提交 `name`、`minor_digits` 和可选的 `symbol`，返回更新后的记录。省略 `symbol` 或传 `null` 时清除符号。代码不存在时返回 404 `currency_not_found`；已被积分商品引用的币种修改位数时返回 409 `currency_in_use` |
+| `DELETE /admin/v1/currencies/:code` | 删除目录记录，返回 204。代码不存在时返回 404 `currency_not_found`，已被积分商品引用时返回 409 `currency_in_use`                                                                                              |
 
 每次写入和对应的审计日志在同一个 Console 数据库事务提交。管理后台的币种选择器支持按代码和名称搜索，值由选择列表确定。币种目录提供通用选项，已经关联到当前账户或配置的历史币种可在对应场景继续使用。币种管理页面通过录入新代码扩充目录。钱包、价卡、账单和历史汇率按各自保存的代码读取，账务金额使用 18 位原子精度。
 

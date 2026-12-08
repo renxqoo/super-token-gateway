@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { authApi, marketplaceApi } from '@/api'
 import { Terminal } from 'lucide-react'
-import { atomsToDecimal } from '@/lib/money'
+import { atomsToDecimal, billingUnitLabel } from '@/lib/money'
 import { generateSdkTabs } from '@/lib/sdk-snippets'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Badge } from '@/components/ui/badge'
@@ -83,7 +83,8 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
             videoTab.code = model.sdk_snippets.video_curl
           }
           const effectiveRates = model.pricing?.effective_rates ?? {}
-          const currency = model.pricing?.currency ?? 'USD'
+          const hasPrice = Object.keys(effectiveRates).length > 0
+          const currency = billingUnitLabel(model.pricing?.currency ?? 'USD')
           const inCount = Math.max(0, Number(inputTokens) || 0)
           const outCount = Math.max(0, Number(outputTokens) || 0)
           const cacheCount = Math.max(0, Number(cachedTokens) || 0)
@@ -141,9 +142,11 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
                 <SectionCard
                   title='生效价格矩阵'
                   description={
-                    model.pricing?.override_applied
-                      ? '已应用当前计费账户专属定价。'
-                      : '当前展示平台标准公开价格。'
+                    !hasPrice
+                      ? '当前账户暂无可显示的价格。'
+                      : model.pricing?.override_applied
+                        ? '已应用当前计费账户专属定价。'
+                        : '当前展示平台标准公开价格。'
                   }
                 >
                   <div className='space-y-4'>
@@ -155,7 +158,9 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
                         >
                           <div className='flex items-center justify-between'>
                             <span className='font-medium'>{op}</span>
-                            <Badge variant='outline'>{pricing.currency}</Badge>
+                            <Badge variant='outline'>
+                              {billingUnitLabel(pricing.currency)}
+                            </Badge>
                           </div>
                           <div className='space-y-1 text-xs'>
                             {Object.entries(pricing.effective_rates).map(
@@ -169,7 +174,8 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
                                   </span>
                                   <span>
                                     {atomsToDecimal(rate.numerator)}{' '}
-                                    {pricing.currency} / {rate.denominator}
+                                    {billingUnitLabel(pricing.currency)} /{' '}
+                                    {rate.denominator}
                                   </span>
                                 </div>
                               )
@@ -219,7 +225,9 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
                         预估总费用
                       </div>
                       <div className='mt-1 font-mono text-2xl font-semibold'>
-                        {estimated.toFixed(6).replace(/\.?0+$/, '')} {currency}
+                        {hasPrice
+                          ? `${estimated.toFixed(6).replace(/\.?0+$/, '')} ${currency}`
+                          : '—'}
                       </div>
                     </div>
                   </div>

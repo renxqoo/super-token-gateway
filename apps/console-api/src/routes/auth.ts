@@ -26,7 +26,6 @@ import {
 } from "../db/schema.ts";
 import {
   getClientIp,
-  currencySchema,
   parseJsonBody,
   requireClientAuth,
   requirePlatformAdmin,
@@ -38,7 +37,6 @@ const enrollmentFields = {
   email: z.email().max(200),
   password: z.string().min(8).max(128),
   display_name: z.string().trim().min(1).max(120),
-  billing_currency: currencySchema.default("USD"),
 };
 const registerSchema = z.strictObject({
   ...enrollmentFields,
@@ -486,7 +484,7 @@ export function createClientAuthRoutes(deps: ConsoleDeps) {
           orgId,
           gatewayBillingAccountId: billingAccountId,
           name: body.display_name,
-          currency: body.billing_currency,
+          currency: deps.config.selfServiceBillingUnit,
           gatewaySynced: false,
           syncStatus: "PENDING",
         });

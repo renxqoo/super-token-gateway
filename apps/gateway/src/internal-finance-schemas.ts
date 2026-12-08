@@ -1,6 +1,11 @@
 import type { Context } from "hono";
 import { z } from "zod";
-import { assertKnownQueryParameters, GatewayError, usageSchema } from "@gateway/contracts";
+import {
+  assertKnownQueryParameters,
+  fiatCurrencySchema,
+  GatewayError,
+  usageSchema,
+} from "@gateway/contracts";
 import {
   currencySchema,
   positiveAtomsSchema,
@@ -58,6 +63,8 @@ export const adjustWalletSchema = z
     delta_atoms: signedAtomsSchema,
     lot_kind: z.enum(["CASH", "GRANT"]).optional(),
     force_debt: z.boolean().optional(),
+    target_lot_id: z.uuid().optional(),
+    reverse_adjustment_ref: z.string().min(1).max(190).optional(),
     reason: z.string().min(1).max(500),
   })
   .strict();
@@ -72,7 +79,7 @@ export const setWalletFreezeSchema = z
 
 export const rechargeSupplierSchema = z
   .object({
-    currency: currencySchema.default("USD"),
+    currency: fiatCurrencySchema.default("USD"),
     external_ref: z.string().min(1).max(200),
     amount_atoms: positiveAtomsSchema,
     reason: z.string().max(500).optional(),
@@ -81,7 +88,7 @@ export const rechargeSupplierSchema = z
 
 export const adjustSupplierBalanceSchema = z
   .object({
-    currency: currencySchema.default("USD"),
+    currency: fiatCurrencySchema.default("USD"),
     external_ref: z.string().min(1).max(200),
     delta_atoms: signedAtomsSchema,
     allow_negative: z.boolean().optional(),
@@ -128,7 +135,7 @@ const reconciliationReceiptFields = {
   attempt_id: z.uuid(),
   account_id: z.uuid(),
   channel_id: z.uuid(),
-  currency: currencySchema,
+  currency: fiatCurrencySchema,
   provider_request_id: z.string().regex(/^[A-Za-z0-9._:/-]{1,256}$/),
   evidence_ref: z.string().trim().min(1).max(512),
   match_reason: z.string().trim().min(1).max(500).optional(),
@@ -150,7 +157,7 @@ export const reconciliationPolicySchema = z
   .object({
     billing_account_id: z.uuid().nullable().optional(),
     channel_id: z.uuid(),
-    supplier_currency: currencySchema,
+    supplier_currency: fiatCurrencySchema,
     enabled: z.boolean().default(false),
     include_historical: z.boolean().default(false),
     age_seconds: z.number().int().positive().max(2_147_483_647),

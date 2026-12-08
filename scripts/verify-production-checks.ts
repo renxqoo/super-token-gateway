@@ -33,6 +33,102 @@ export const consoleRequest = (path: string, method: string, body: unknown, toke
     body: JSON.stringify(body),
   });
 
+export async function verifyRestrictedPoints(
+  runtime: {
+    fetchAdmin: (req: Request) => Response | Promise<Response>;
+    fetchClient: (req: Request) => Response | Promise<Response>;
+  },
+  adminToken: string,
+  user: { access_token: string; default_org_id: string },
+  config: { selfServiceBillingUnit: "USD" | "CNY" | "POINTS" },
+) {
+  const admin = async (path: string, method: string, body: unknown, want: number) => {
+    const response = await runtime.fetchAdmin(
+      consoleRequest(`/admin/v1${path}`, method, body, adminToken),
+    );
+    verify(
+      response.status === want,
+      `Restricted points admin ${path} returned ${response.status}: ${await response.text()}`,
+    );
+  };
+  const send = (path: string, method: string, body: unknown) =>
+    runtime.fetchClient(consoleRequest(`/api/v1${path}`, method, body, user.access_token));
+  await admin(
+    "/finance/point-anchors",
+    "POST",
+    {
+      id: crypto.randomUUID(),
+      base_currency: "USD",
+      points_numerator: "720",
+      points_denominator: "1",
+    },
+    201,
+  );
+  const offer = crypto.randomUUID();
+  await admin(
+    "/finance/point-packages",
+    "PUT",
+    {
+      id: offer,
+      name: "Release points",
+      payment_currency: "USD",
+      amount_mode: "FIXED",
+      payment_minor: "100",
+      bonus_points_atoms: "0",
+      bonus_valid_days: null,
+      enabled: true,
+    },
+    200,
+  );
+  const signUpUnit = config.selfServiceBillingUnit;
+  config.selfServiceBillingUnit = "POINTS";
+  let account: Response;
+  try {
+    account = await send(`/orgs/${user.default_org_id}/billing-accounts`, "POST", {
+      currency: "POINTS",
+    });
+  } finally {
+    config.selfServiceBillingUnit = signUpUnit;
+  }
+  verify(account.status === 201, "Restricted points account creation failed");
+  const { id: accountId } = (await account.json()) as { id: string };
+  const id = crypto.randomUUID();
+  const order = await send(`/billing-accounts/${accountId}/point-orders`, "POST", {
+    id,
+    package_id: offer,
+  });
+  verify(order.status === 201, "Restricted points order creation failed");
+  const path = `/finance/point-orders/${id}`;
+  const payment = {
+    payment_ref: "release-points:payment",
+    payment_currency: "USD",
+    payment_minor: "100",
+    paid_at: new Date().toISOString(),
+  };
+  await admin(
+    `${path}/payment`,
+    "POST",
+    { ...payment, payment_ref: "release-points:exception", payment_minor: "101" },
+    409,
+  );
+  await admin(`${path}/payment`, "POST", payment, 200);
+  const refund = crypto.randomUUID();
+  await admin(`${path}/refunds`, "POST", { id: refund, refund_minor: "100" }, 200);
+  await admin(
+    `${path}/refunds/${refund}`,
+    "PUT",
+    {
+      action: "REFUND",
+      provider_ref: "release-points:refund",
+      payment_currency: "USD",
+      refund_minor: "100",
+      refunded_at: new Date().toISOString(),
+    },
+    200,
+  );
+  await admin(path, "GET", undefined, 200);
+}
+
 export async function bootstrapConsoleEnrollment(
   fetchAdmin: (req: Request) => Response | Promise<Response>,
   config: { bootstrapAdminEmail?: string; bootstrapAdminToken?: string },

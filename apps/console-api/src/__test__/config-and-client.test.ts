@@ -243,3 +243,55 @@ test("disabling webhook delivery leaves alert evaluation enabled by default", ()
   expect(config.alertDeliveryIntervalMs).toBe(0);
   expect(config.alertEvaluationIntervalMs).toBeGreaterThan(0);
 });
+
+const pointsEnv = {
+  ...baseEnv,
+  CONSOLE_POINTS_CHECKOUT_URL: "https://checkout.example.test/points",
+  CONSOLE_POINTS_PAYMENT_TOKEN: "points-payment-token-0123456789abcdef",
+};
+
+test("self-service sign-up defaults to USD and accepts POINTS only with a checkout and payment token", () => {
+  expect(loadConsoleConfigFromEnv(baseEnv).selfServiceBillingUnit).toBe("USD");
+  expect(
+    loadConsoleConfigFromEnv({ ...pointsEnv, CONSOLE_SELF_SERVICE_BILLING_UNIT: "POINTS" })
+      .selfServiceBillingUnit,
+  ).toBe("POINTS");
+  expect(() =>
+    loadConsoleConfigFromEnv({ ...baseEnv, CONSOLE_SELF_SERVICE_BILLING_UNIT: "POINTS" }),
+  ).toThrow(/CONSOLE_SELF_SERVICE_BILLING_UNIT=POINTS requires CONSOLE_POINTS_CHECKOUT_URL/);
+  expect(() =>
+    loadConsoleConfigFromEnv({ ...baseEnv, CONSOLE_SELF_SERVICE_BILLING_UNIT: "EUR" }),
+  ).toThrow(/must be USD, CNY or POINTS/);
+});
+
+test.each([
+  [
+    "a plain HTTP checkout",
+    { CONSOLE_POINTS_CHECKOUT_URL: "http://checkout.example.test/points" },
+    /HTTPS URL/,
+  ],
+  [
+    "checkout credentials",
+    { CONSOLE_POINTS_CHECKOUT_URL: "https://user:pass@checkout.example.test/" },
+    /HTTPS URL/,
+  ],
+  [
+    "a checkout fragment",
+    { CONSOLE_POINTS_CHECKOUT_URL: "https://checkout.example.test/#pay" },
+    /HTTPS URL/,
+  ],
+  ["a short payment token", { CONSOLE_POINTS_PAYMENT_TOKEN: "short" }, /at least 32 characters/],
+  [
+    "a checkout without a payment token",
+    { CONSOLE_POINTS_PAYMENT_TOKEN: undefined },
+    /requires CONSOLE_POINTS_PAYMENT_TOKEN/,
+  ],
+])("points checkout configuration rejects %s", (_, overrides, message) => {
+  expect(() =>
+    loadConsoleConfigFromEnv({
+      ...pointsEnv,
+      CONSOLE_SELF_SERVICE_BILLING_UNIT: "POINTS",
+      ...overrides,
+    }),
+  ).toThrow(message);
+});

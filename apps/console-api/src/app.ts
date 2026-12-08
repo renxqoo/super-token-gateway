@@ -37,6 +37,12 @@ import { createClientParityRoutes } from "./routes/client-parity.ts";
 import { createClientPlaygroundRoutes } from "./routes/client-playground.ts";
 import { createOrgAndBillingAccountRoutes } from "./routes/orgs.ts";
 import {
+  createClientPointPurchaseRoutes,
+  createPointPaymentIntegrationRoutes,
+} from "./routes/point-purchases.ts";
+import { reconcilePointOrders } from "./point-purchases.ts";
+import { reconcilePointRefunds } from "./point-refunds.ts";
+import {
   extractPgErrno,
   parseJsonBody,
   type ConsoleDeps,
@@ -195,6 +201,7 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
   clientApp.route("/api/v1/auth", createClientAuthRoutes(deps));
   clientApp.route("/api/v1/enterprise-applications", createEnterpriseApplicationRoutes(deps));
   clientApp.route("/api/v1", createOrgAndBillingAccountRoutes(deps));
+  clientApp.route("/api/v1", createClientPointPurchaseRoutes(deps));
   clientApp.route("/api/v1", createApiKeyRoutes(deps));
   clientApp.route("/api/v1", createEnterpriseAllocationRoutes(deps));
   clientApp.route("/api/v1", createEnterpriseReportingRoutes(deps));
@@ -239,6 +246,7 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
     createAdminAuthRoutes({ ...deps, loginLimiter: new LoginRateLimiter({ maxPasswordWork: 2 }) }),
   );
   adminApp.route("/admin/v1", createAdminRoutes(deps));
+  adminApp.route("/internal", createPointPaymentIntegrationRoutes(deps));
   adminApp.route("/admin/v1", createAdminEnterpriseApplicationRoutes(deps));
   adminApp.route("/admin/v1", createAdminUserInvitationRoutes(deps));
   adminApp.route("/admin/v1", createEnterpriseMigrationRoutes(deps));
@@ -324,6 +332,12 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
         );
       schedule(config.reconcileIntervalMs, "reconcile_failed", () =>
         sync.reconcilePending(stopController.signal),
+      );
+      schedule(config.reconcileIntervalMs, "point_orders_reconcile_failed", () =>
+        reconcilePointOrders(deps, stopController.signal),
+      );
+      schedule(config.reconcileIntervalMs, "point_refunds_reconcile_failed", () =>
+        reconcilePointRefunds(deps, stopController.signal),
       );
       schedule(config.reconcileIntervalMs, "enterprise_members_reconcile_failed", () =>
         reconcileEnterpriseMembers(deps, config.reconcileIntervalMs, stopController.signal),

@@ -8,6 +8,7 @@ export type PortalMeta = {
   protocols: ('chat' | 'responses' | 'messages' | 'gemini')[]
   registration_enabled: boolean
   mail_enabled: boolean
+  self_service_billing_unit: 'USD' | 'CNY' | 'POINTS'
 }
 
 export type ClientSessionRow = {
@@ -39,7 +40,6 @@ export const authApi = {
     email: string
     password: string
     display_name: string
-    billing_currency: string
     registration_token?: string
   }) => http.post<SessionResponse>('/auth/register', body),
   logout: () => http.post<{ ok: boolean }>('/auth/logout'),
@@ -60,7 +60,6 @@ export const authApi = {
     email: string
     password: string
     display_name: string
-    billing_currency: string
     confirm_enterprise_owner?: boolean
   }) => http.post<SessionResponse>('/auth/user-invitations/accept', body),
 }

@@ -1,7 +1,12 @@
 import { z } from 'zod'
 import { financeApi } from '@/api'
 import { type Wallet } from '@/api/finance'
-import { atomsToDecimal, formatAtoms, isValidAmount } from '@/lib/money'
+import {
+  atomsToDecimal,
+  billingUnitLabel,
+  formatAtoms,
+  isValidAmount,
+} from '@/lib/money'
 import {
   amount,
   integer,
@@ -136,7 +141,7 @@ export function TopUpDialog({ accountId, wallet, onClose }: WalletDialogProps) {
             control={control}
             name='amount_decimal'
             label='金额'
-            suffix={wallet.currency}
+            suffix={billingUnitLabel(wallet.currency)}
           />
           <TextField
             control={control}
@@ -192,7 +197,7 @@ export function GrantDialog({ accountId, wallet, onClose }: WalletDialogProps) {
             control={control}
             name='amount_decimal'
             label='金额'
-            suffix={wallet.currency}
+            suffix={billingUnitLabel(wallet.currency)}
           />
           <TextField
             control={control}
@@ -272,7 +277,7 @@ export function WalletAdjustDialog({
             control={control}
             name='delta_decimal'
             label='调整金额'
-            suffix={wallet.currency}
+            suffix={billingUnitLabel(wallet.currency)}
           />
           <TextField
             control={control}
@@ -392,7 +397,7 @@ export function CreditDialog({
                 control={control}
                 name='credit_limit_decimal'
                 label='个人信用额度'
-                suffix={wallet.currency}
+                suffix={billingUnitLabel(wallet.currency)}
                 description='可填写 0 表示显式禁用该账户授信，即使平台调高默认额度也不会覆盖。'
               />
             )}

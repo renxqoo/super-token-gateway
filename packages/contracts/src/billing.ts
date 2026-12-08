@@ -1,5 +1,9 @@
 import { z } from "zod";
+import { SERVICE_POINTS } from "@gateway/kernel";
 export const currencySchema = z.string().regex(/^[A-Z]{3,8}$/);
+export const fiatCurrencySchema = currencySchema.refine((unit) => unit !== SERVICE_POINTS, {
+  message: "A fiat currency is required",
+});
 export const atomsSchema = z.string().regex(/^(0|[1-9][0-9]{0,37})$/);
 export const quantityStringSchema = z.string().regex(/^(0|[1-9][0-9]{0,37})(\.[0-9]{1,18})?$/);
 
@@ -11,7 +15,7 @@ export const supplierBalanceAccountIdsSchema = z
   .max(SUPPLIER_BALANCE_QUERY_LIMIT);
 
 const supplierCurrencyBalanceSchema = z.object({
-  currency: currencySchema,
+  currency: fiatCurrencySchema,
   balance_atoms: z.string().regex(/^-?(0|[1-9][0-9]*)$/),
   reserved_atoms: z.string().regex(/^-?(0|[1-9][0-9]*)$/),
   spent_atoms: z.string().regex(/^-?(0|[1-9][0-9]*)$/),

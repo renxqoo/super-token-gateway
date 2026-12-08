@@ -5,6 +5,7 @@ import type {
   WalletSnapshot,
   WalletWithLotsSnapshot,
   WalletLotSnapshot,
+  WalletLotBalance,
 } from "./types.ts";
 import {
   parseSignedAtoms,
@@ -23,7 +24,7 @@ import {
   lockLots,
   lotExpired,
 } from "./funds.ts";
-import { DomainError } from "@gateway/kernel";
+import { DomainError, SERVICE_POINTS } from "@gateway/kernel";
 import { returnClosedEnterpriseAllocations } from "./enterprise-allocations.ts";
 import { collectDebtInTx } from "./wallet-debt.ts";
 import {
@@ -34,6 +35,19 @@ import {
 import { createDrizzle, wallets, walletLots, type LedgerDrizzle } from "./schema.ts";
 import { and, eq, desc, sql } from "drizzle-orm";
 import type { SQL } from "bun";
+
+export async function assertWalletBillingUnit(tx: SQL, accountId: string, unit: string) {
+  const [account] = await tx<{ currency: string }[]>`
+    SELECT currency FROM public.billing_accounts WHERE id = ${accountId}::uuid
+  `;
+  if (!account) throw new DomainError("not_found", "Billing account not found");
+  if ((account.currency === SERVICE_POINTS) !== (unit === SERVICE_POINTS)) {
+    throw new DomainError(
+      "invalid_billing_unit",
+      "Wallet unit must match the billing account type",
+    );
+  }
+}
 
 export function createWalletAdministration({
   invalidateWallet,
@@ -52,6 +66,18 @@ export function createWalletAdministration({
       }
       const lotKind = delta > 0n ? (input.lot_kind ?? "CASH") : (input.lot_kind ?? null);
       const forceDebt = Boolean(input.force_debt);
+      const { target_lot_id: targetLotId, reverse_adjustment_ref: reverseRef } = input;
+      if (
+        (targetLotId || reverseRef) &&
+        (!targetLotId ||
+          input.currency !== SERVICE_POINTS ||
+          lotKind === null ||
+          forceDebt ||
+          (delta > 0n && (!reverseRef || input.external_ref !== `restore:${reverseRef}`)) ||
+          (delta < 0n && reverseRef))
+      ) {
+        throw new DomainError("invalid_lot_adjustment", "Invalid points lot adjustment");
+      }
       invalidateWallet(input.billing_account_id, input.currency);
       const intent = {
         billing_account_id: input.billing_account_id,
@@ -60,10 +86,13 @@ export function createWalletAdministration({
         lot_kind: lotKind,
         force_debt: forceDebt,
         reason: input.reason,
+        ...(targetLotId ? { target_lot_id: targetLotId } : {}),
+        ...(reverseRef ? { reverse_adjustment_ref: reverseRef } : {}),
       };
       const fingerprint = sha256Hex(intent);
 
       return db.begin(async (tx) => {
+        await assertWalletBillingUnit(tx, input.billing_account_id, input.currency);
         await tx`
           INSERT INTO public.wallets (id, billing_account_id, currency)
           VALUES (${crypto.randomUUID()}, ${input.billing_account_id}::uuid, ${input.currency})
@@ -139,6 +168,8 @@ export function createWalletAdministration({
             lot_kind: lotKind,
             lot_kind_enforced: delta < 0,
             force_debt: delta < 0n && forceDebt,
+            ...(targetLotId ? { target_lot_id: targetLotId } : {}),
+            ...(reverseRef ? { reverse_adjustment_ref: reverseRef } : {}),
           };
           await tx`
             INSERT INTO public.funding_operations (
@@ -159,18 +190,47 @@ export function createWalletAdministration({
           };
         };
         if (delta > 0n) {
+          const lotId = targetLotId ?? crypto.randomUUID();
+          if (reverseRef) {
+            const [debit] = await tx`
+              SELECT 1 FROM public.funding_operations WHERE side = 'CUSTOMER'
+                AND entity_id = ${wallet.id}::uuid AND kind = 'ADJUST' AND external_ref = ${reverseRef}
+                AND amount_atoms = ${(-delta).toString()}::numeric AND payload->>'target_lot_id' = ${lotId}
+            `;
+            const [lot] = await lockLots(
+              tx,
+              tx`wallet_id = ${wallet.id}::uuid AND id = ${lotId}::uuid`,
+            );
+            if (
+              !debit ||
+              !lot ||
+              lot.kind !== lotKind ||
+              lot.spent_atoms < delta ||
+              wallet.spent_atoms < delta
+            ) {
+              throw new DomainError(
+                "adjustment_conflict",
+                "Original points refund debit not found",
+              );
+            }
+            lot.spent_atoms -= delta;
+            lot.available_atoms += delta;
+            lot.dirty = true;
+            wallet.spent_atoms -= delta;
+            await flushDirtyLots(tx, [lot]);
+          } else {
+            await tx`
+              INSERT INTO public.wallet_lots (
+                id, wallet_id, external_ref, kind, priority, models, operations, expires_at, issued_atoms, available_atoms
+              )
+              VALUES (
+                ${lotId}::uuid, ${wallet.id}::uuid, ${`adjust:${input.external_ref}`},
+                ${lotKind}, 100, '{}'::text[], '{}'::text[], NULL,
+                ${delta.toString()}::numeric, ${delta.toString()}::numeric
+              )
+            `;
+          }
           await addAvailableWalletFunds(tx, wallet, delta);
-          const lotId = crypto.randomUUID();
-          await tx`
-            INSERT INTO public.wallet_lots (
-              id, wallet_id, external_ref, kind, priority, models, operations, expires_at, issued_atoms, available_atoms
-            )
-            VALUES (
-              ${lotId}::uuid, ${wallet.id}::uuid, ${`adjust:${input.external_ref}`},
-              ${lotKind}, 100, '{}'::text[], '{}'::text[], NULL,
-              ${delta.toString()}::numeric, ${delta.toString()}::numeric
-            )
-          `;
           wallet.freeze_reason = computeFreezeReason(wallet);
           await flushDirtyWallets(tx, [wallet]);
           await insertJournalLines(tx, [
@@ -236,6 +296,7 @@ export function createWalletAdministration({
           await lockLots(
             tx,
             tx`wallet_id = ${wallet.id}::uuid AND available_atoms > 0 AND enterprise_allocation_id IS NULL
+              ${targetLotId ? tx`AND id = ${targetLotId}::uuid` : tx``}
               ${enterprise ? tx`AND kind = 'CASH' AND expires_at IS NULL AND cardinality(models) = 0 AND cardinality(operations) = 0` : tx``}`,
           ),
           wallet.policy,
@@ -261,12 +322,26 @@ export function createWalletAdministration({
 
         const shortfall = rem;
         if (shortfall > 0n) {
-          if (enterprise || lotKind === "GRANT") {
+          if (targetLotId) {
+            const [target] = await tx<{ reserved: boolean }[]>`
+              SELECT reserved_atoms > 0 AS reserved FROM public.wallet_lots
+              WHERE wallet_id = ${wallet.id}::uuid AND id = ${targetLotId}::uuid
+            `;
+            if (target?.reserved) {
+              throw new DomainError(
+                "active_wallet_leases",
+                "Original purchase points are still reserved",
+              );
+            }
+          }
+          if (enterprise || lotKind === "GRANT" || targetLotId) {
             throw new DomainError(
               "insufficient_balance",
               enterprise
                 ? "Insufficient unallocated enterprise funds"
-                : "Insufficient grant balance",
+                : targetLotId
+                  ? "Insufficient unused points in the original purchase"
+                  : "Insufficient grant balance",
             );
           }
           if (!forceDebt) {
@@ -398,6 +473,26 @@ export function createWalletAdministration({
         evidence_disputed: w.evidenceDisputed,
         freeze_reason: w.freezeReason,
       };
+    },
+
+    async getLots(lotIds: readonly string[]): Promise<WalletLotBalance[]> {
+      if (lotIds.length === 0) return [];
+      return db<WalletLotBalance[]>`
+        SELECT l.id::text, w.billing_account_id::text, w.currency, l.kind,
+          l.issued_atoms::text, l.available_atoms::text,
+          (l.reserved_atoms - coalesce(d.spent, 0))::text AS reserved_atoms,
+          (l.spent_atoms + coalesce(d.spent, 0))::text AS spent_atoms,
+          l.expired_atoms::text, l.expires_at,
+          (l.expires_at IS NOT NULL AND l.expires_at <= clock_timestamp()) AS expired
+        FROM public.wallet_lots l
+        JOIN public.wallets w ON w.id = l.wallet_id
+        LEFT JOIN LATERAL (
+          SELECT sum(spent_atoms) AS spent FROM public.wallet_leases
+          WHERE wallet_id = l.wallet_id AND spent_lot_id = l.id AND state = 'ACTIVE' AND spent_atoms > 0
+        ) d ON true
+        WHERE l.id = ANY(${[...lotIds]}::uuid[])
+        ORDER BY l.id
+      `;
     },
 
     async getWalletWithLots(

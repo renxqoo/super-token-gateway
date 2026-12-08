@@ -3,6 +3,7 @@ import { useNavigate } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { financeApi } from '@/api'
 import { type BillingAccount } from '@/api/finance'
+import { billingUnitLabel } from '@/lib/money'
 import { Button } from '@/components/ui/button'
 import { CopyableText } from '@/components/display/copyable-text'
 import { StatusBadge } from '@/components/display/status-badge'
@@ -34,7 +35,11 @@ export function BillingAccountsPage() {
         </Button>
       ),
     },
-    { accessorKey: 'currency', header: '币种' },
+    {
+      accessorKey: 'currency',
+      header: '扣费单位',
+      cell: ({ row }) => billingUnitLabel(row.original.currency),
+    },
     {
       accessorKey: 'enabled',
       header: '状态',

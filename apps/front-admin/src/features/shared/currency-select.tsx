@@ -2,6 +2,7 @@ import { type ComponentProps } from 'react'
 import { type FieldValues } from 'react-hook-form'
 import { useQuery } from '@tanstack/react-query'
 import { currenciesApi } from '@/api'
+import { SERVICE_POINTS } from '@gateway/kernel'
 import { ComboboxField } from '@/components/form'
 import { type FieldProps } from '@/components/form/fields'
 import { SearchSelect } from '@/components/form/search-select'
@@ -9,9 +10,13 @@ import { SearchSelect } from '@/components/form/search-select'
 type CurrencyOptions = {
   existingCodes?: readonly string[]
   emptyLabel?: string
+  includePoints?: boolean
 }
 
-function useCurrencyOptions(existingCodes: readonly string[] = []) {
+function useCurrencyOptions(
+  existingCodes: readonly string[] = [],
+  includePoints = false
+) {
   const query = useQuery({
     queryKey: ['currencies'],
     queryFn: currenciesApi.list,
@@ -19,6 +24,8 @@ function useCurrencyOptions(existingCodes: readonly string[] = []) {
   const options = new Map<string, string>()
   for (const { code, name } of query.data?.items ?? [])
     options.set(code, `${code} · ${name}`)
+  if (includePoints || existingCodes.includes(SERVICE_POINTS))
+    options.set(SERVICE_POINTS, '积分')
   for (const code of existingCodes)
     if (code && !options.has(code)) options.set(code, code)
   return {
@@ -29,9 +36,10 @@ function useCurrencyOptions(existingCodes: readonly string[] = []) {
 
 export function CurrencyField<In extends FieldValues, Out>({
   existingCodes,
+  includePoints,
   ...props
 }: FieldProps<In, Out> & CurrencyOptions) {
-  const options = useCurrencyOptions(existingCodes)
+  const options = useCurrencyOptions(existingCodes, includePoints)
   return <ComboboxField {...props} {...options} allowCustom={false} />
 }
 
@@ -39,7 +47,7 @@ type CurrencySelectProps = Pick<
   ComponentProps<typeof SearchSelect>,
   'id' | 'aria-label' | 'className' | 'value' | 'onValueChange'
 > &
-  CurrencyOptions
+  Omit<CurrencyOptions, 'includePoints'>
 
 export function CurrencySelect({
   existingCodes,

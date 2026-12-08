@@ -1,6 +1,6 @@
 import { z } from "zod";
+import { fiatCurrencySchema } from "@gateway/contracts";
 import {
-  currencySchema,
   positiveAtomsSchema,
   positiveDecimalSchema,
   signedAtomsSchema,
@@ -41,7 +41,7 @@ const updateUpstreamAccountSchema = z
 
 const rechargeSupplierSchema = z
   .object({
-    currency: currencySchema.default("USD"),
+    currency: fiatCurrencySchema.default("USD"),
     external_ref: z.string().min(1).max(200),
     amount_atoms: positiveAtomsSchema.optional(),
     amount_decimal: positiveDecimalSchema.optional(),
@@ -51,7 +51,7 @@ const rechargeSupplierSchema = z
 
 const adjustSupplierSchema = z
   .object({
-    currency: currencySchema.default("USD"),
+    currency: fiatCurrencySchema.default("USD"),
     external_ref: z.string().min(1).max(200),
     delta_atoms: signedAtomsSchema.optional(),
     delta_decimal: signedDecimalSchema.optional(),
