@@ -574,6 +574,79 @@ function CreditRetryAction({ order }: { order: PointOrderDetails }) {
   )
 }
 
+function nextOrderStep(order: PointOrderDetails) {
+  if (order.payment_exceptions.some((x) => !x.refund_receipt))
+    return '有异常付款待核对，请查看付款记录并处理原路退回。'
+  if (order.refund_in_progress) return '退款处理中，请核对退款记录和渠道回执。'
+  if (order.credit_hold_reason && order.state !== 'REFUNDED')
+    return '付款待核对，请检查渠道回执。'
+  if (order.bonus_credit_error) return '赠送积分发放失败，请核对发放结果。'
+  if (
+    order.state === 'REFUNDED' ||
+    (BigInt(order.refunded_minor) > 0n &&
+      order.refunded_minor === order.payment_minor)
+  )
+    return '已全额退款'
+  if (order.state === 'PENDING') return '等待付款，收到渠道回执后可登记实付。'
+  if (order.state === 'EXPIRED')
+    return '报价已过期，如已实付请核对渠道付款时间。'
+  if (order.state === 'PAID') return '已收款，等待积分入账。'
+  return order.settlement
+    ? '渠道结算已登记'
+    : '已完成积分入账，可核对渠道结算。'
+}
+
+function OrderTimeline({ order }: { order: PointOrderDetails }) {
+  const events = [
+    { at: order.created_at, label: '创建订单' },
+    { at: order.paid_at, label: '登记付款' },
+    { at: order.credited_at, label: '积分入账' },
+    { at: order.settlement?.settled_at, label: '渠道结算' },
+    {
+      at: order.uncredited_refund?.refunded_at,
+      label:
+        '未入账付款已退回 · ' + (order.uncredited_refund?.provider_ref ?? ''),
+    },
+    ...order.refunds.flatMap((r) => [
+      {
+        at: r.created_at,
+        label:
+          '发起退款 · ' +
+          formatMinorPrice(
+            r.refund_minor,
+            order.payment_currency,
+            order.payment_minor_digits
+          ),
+      },
+      { at: r.refunded_at, label: '渠道退款完成 · ' + (r.provider_ref ?? '') },
+    ]),
+    ...order.payment_exceptions.flatMap((e) => [
+      { at: e.created_at, label: '异常付款 · ' + e.payment_ref },
+      {
+        at: e.refund_receipt?.refunded_at,
+        label: '异常付款已退回 · ' + e.payment_ref,
+      },
+    ]),
+  ]
+    .filter((e) => e.at)
+    .sort((a, b) => Date.parse(a.at!) - Date.parse(b.at!))
+  return (
+    <section aria-label='订单时间线'>
+      <h2 className='mb-3 font-semibold'>订单时间线</h2>
+      <ol className='space-y-2 border-l pl-4'>
+        {events.map((e, i) => (
+          <li key={i} className='flex flex-wrap gap-3 text-sm'>
+            <time className='text-muted-foreground'>
+              {formatDateTime(e.at)}
+            </time>
+            {e.label}
+          </li>
+        ))}
+      </ol>
+    </section>
+  )
+}
+
 export function PointOrderDetail({ orderId }: { orderId: string }) {
   const [action, setAction] = useState<'payment' | 'settlement' | null>(null)
   const [review, setReview] = useState<{
@@ -589,6 +662,9 @@ export function PointOrderDetail({ orderId }: { orderId: string }) {
     <QueryContent query={query}>
       {(order) => (
         <>
+          <p className='rounded-md bg-muted p-3 text-sm' role='status'>
+            {nextOrderStep(order)}
+          </p>
           <DetailList
             items={[
               { label: '订单号', value: <CopyableText value={order.id} /> },
@@ -598,7 +674,7 @@ export function PointOrderDetail({ orderId }: { orderId: string }) {
               },
               { label: '商品', value: order.package_name },
               {
-                label: '状态',
+                label: '入账状态',
                 value: <StatusBadge domain='pointOrder' value={order.state} />,
               },
               {
@@ -687,6 +763,7 @@ export function PointOrderDetail({ orderId }: { orderId: string }) {
           </div>
           <PaymentReviewList order={order} onRefund={setReview} />
           {order.state === 'CREDITED' && <RefundsPanel order={order} />}
+          <OrderTimeline order={order} />
           {review && (
             <RefundReceiptDialog
               title='登记未入账的原路退款'

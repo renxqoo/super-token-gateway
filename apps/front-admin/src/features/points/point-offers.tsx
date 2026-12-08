@@ -3,8 +3,8 @@ import { z } from 'zod'
 import { type Control, type UseFormReturn, useWatch } from 'react-hook-form'
 import { useQuery } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
-import { parityApi, pointPurchasesApi } from '@/api'
-import { SERVICE_POINTS } from '@gateway/kernel'
+import { currenciesApi, parityApi, pointPurchasesApi } from '@/api'
+import { AMOUNT_DECIMALS, SERVICE_POINTS } from '@gateway/kernel'
 import { Plus } from 'lucide-react'
 import type {
   PointAnchor,
@@ -355,6 +355,74 @@ function packageInput(
   return { ...fields, id: id(fields) }
 }
 
+function PackageQuote({
+  control,
+}: {
+  control: Control<PackageFormInput, unknown, PackageFormOutput>
+}) {
+  const [currency, mode, fixed, minimum, maximum, bonus] = useWatch({
+    control,
+    name: [
+      'payment_currency',
+      'amount_mode',
+      'payment_minor',
+      'min_payment_minor',
+      'max_payment_minor',
+      'bonus_points',
+    ],
+  })
+  const anchors = useQuery({
+    queryKey: [anchorsKey],
+    queryFn: pointPurchasesApi.anchors,
+  })
+  const currencies = useQuery({
+    queryKey: ['currencies'],
+    queryFn: currenciesApi.list,
+  })
+  const rate = anchors.data?.items.find(
+    (a) => a.base_currency === currency && a.active
+  )
+  const digits = currencies.data?.items.find(
+    (c) => c.code === currency
+  )?.minor_digits
+  const quote = (minor: string) =>
+    rate && digits !== undefined && /^\d{1,13}$/.test(minor)
+      ? atomsToDecimal(
+          (
+            (BigInt(minor) *
+              10n ** BigInt(AMOUNT_DECIMALS - digits) *
+              BigInt(rate.rate_numerator)) /
+            BigInt(rate.rate_denominator)
+          ).toString()
+        )
+      : '—'
+  if (anchors.isError || currencies.isError)
+    return <p role='alert'>暂时无法读取商品报价</p>
+  if (anchors.isPending || currencies.isPending)
+    return <p>正在读取兑换锚定价</p>
+  return (
+    <div className='rounded-md bg-muted p-3 text-sm' aria-live='polite'>
+      {rate ? (
+        <>
+          <p>
+            当前兑换价 · 1 {currency} ={' '}
+            {formatFxRate(rate.rate_numerator, rate.rate_denominator)} 积分
+          </p>
+          <p>
+            付费积分 ·{' '}
+            {mode === 'CUSTOM'
+              ? quote(minimum) + ' – ' + quote(maximum)
+              : quote(fixed)}
+          </p>
+          <p>赠送积分 · {mode === 'CUSTOM' ? '0' : bonus || '0'}</p>
+        </>
+      ) : (
+        <p>该币种尚无生效的兑换锚定价</p>
+      )}
+    </div>
+  )
+}
+
 function PackageFields({
   control,
 }: {
@@ -412,6 +480,7 @@ function PackageFields({
           />
         </>
       )}
+      <PackageQuote control={control} />
       <SwitchField control={control} name='enabled' label='开放购买' />
     </>
   )

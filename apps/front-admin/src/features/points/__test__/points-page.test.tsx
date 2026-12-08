@@ -98,9 +98,12 @@ function serve(order: Record<string, unknown>) {
 
 async function openOrder(order: Record<string, unknown>) {
   serve(order)
-  const { screen } = await renderApp('/points')
-  await userEvent.click(screen.getByRole('button', { name: orderId }))
-  return { screen, sheet: screen.getByRole('dialog', { name: '积分订单' }) }
+  const { screen, router } = await renderApp('/points')
+  await userEvent.click(screen.getByRole('link', { name: orderId }))
+  await expect
+    .element(screen.getByRole('heading', { name: '积分订单详情' }))
+    .toBeVisible()
+  return { screen, router, sheet: screen.getByRole('main') }
 }
 
 describe('points operations', () => {
@@ -109,6 +112,65 @@ describe('points operations', () => {
     useAuthStore.getState().setSession(testSession)
   })
 
+  it('filters from an attention card and returns from a shareable order to the same queue', async () => {
+    serve(creditedOrder)
+    const { screen, router } = await renderApp('/points/orders')
+    await userEvent.click(screen.getByRole('link', { name: /退款处理中/ }))
+    await expect
+      .poll(() =>
+        new URLSearchParams(router.state.location.searchStr).get('state')
+      )
+      .toBe('REFUND_IN_PROGRESS')
+    await userEvent.click(screen.getByRole('link', { name: orderId }))
+    await expect
+      .element(screen.getByRole('heading', { name: '积分订单详情' }))
+      .toBeVisible()
+    expect(router.state.location.pathname).toBe('/points/orders/' + orderId)
+    await userEvent.click(screen.getByRole('link', { name: '返回订单列表' }))
+    await expect
+      .poll(() =>
+        new URLSearchParams(router.state.location.searchStr).get('state')
+      )
+      .toBe('REFUND_IN_PROGRESS')
+    expect(router.state.location.pathname).toBe('/points/orders')
+  })
+  it('includes the original receipt for an uncredited payment returned to the channel in the timeline', async () => {
+    const { screen } = await openOrder({
+      ...pendingOrder,
+      state: 'REFUNDED',
+      uncredited_refund: {
+        refunded_at: '2026-12-08T17:00:00Z',
+        provider_ref: 'channel:uncredited',
+      },
+    })
+    await expect
+      .element(
+        screen
+          .getByRole('region', { name: '订单时间线' })
+          .getByText(/channel:uncredited/)
+      )
+      .toBeVisible()
+  })
+
+  it('returns a shared order detail to its sales metric, payment period and page', async () => {
+    serve(creditedOrder)
+    const { screen, router } = await renderApp(
+      '/points/orders/' +
+        orderId +
+        '?source=sales&metric=refunded_minor&currency=CNY&digits=2&from=2026-12-01T00:00:00Z&page=3'
+    )
+    await userEvent.click(screen.getByRole('link', { name: '返回销售明细' }))
+    await expect
+      .poll(() => router.state.location.pathname)
+      .toBe('/points/sales')
+    expect(router.state.location.search).toMatchObject({
+      metric: 'refunded_minor',
+      currency: 'CNY',
+      digits: '2',
+      from: '2026-12-01T00:00:00Z',
+      page: 3,
+    })
+  })
   it('records a payment only after the channel payment time is entered', async () => {
     const { screen, sheet } = await openOrder(pendingOrder)
     adminServer.on(`POST /finance/point-orders/${orderId}/payment`, () => ({
@@ -210,7 +272,7 @@ describe('points operations', () => {
   )
 
   it('refreshes the sales summary after a payment is recorded', async () => {
-    const { screen, sheet } = await openOrder(pendingOrder)
+    const { screen, sheet, router } = await openOrder(pendingOrder)
     let credited = false
     adminServer.on(`POST /finance/point-orders/${orderId}/payment`, () => {
       credited = true
@@ -245,9 +307,14 @@ describe('points operations', () => {
           : [],
       },
     }))
+    await router.navigate({ to: '/points/sales' })
     await expect
       .element(screen.getByText('所选时间内没有已入账订单'))
       .toBeVisible()
+    await router.navigate({
+      to: '/points/orders/$orderId',
+      params: { orderId },
+    })
     await userEvent.click(sheet.getByRole('button', { name: '登记实付' }))
     const dialog = screen.getByRole('dialog', { name: '登记积分订单实付' })
     await userEvent.fill(dialog.getByLabelText('支付交易号'), 'wechat:pay-9')
@@ -256,6 +323,8 @@ describe('points operations', () => {
       '2026-12-08T09:30'
     )
     await userEvent.click(dialog.getByRole('button', { name: '保存' }))
+    await expect.poll(() => credited).toBe(true)
+    await router.navigate({ to: '/points/sales' })
     await expect
       .element(screen.getByText('CNY · 1 笔已入账订单'))
       .toBeInTheDocument()
@@ -601,7 +670,7 @@ describe('points operations', () => {
         active: true,
       },
     }))
-    const { screen } = await renderApp('/points')
+    const { screen } = await renderApp('/points/products?tab=anchors')
     await userEvent.click(screen.getByRole('button', { name: '新增锚定价' }))
     const dialog = screen.getByRole('dialog', { name: '新增积分锚定价' })
     const rate = dialog.getByLabelText('每单位可兑换积分')
@@ -643,7 +712,7 @@ describe('points operations', () => {
             : [],
       },
     }))
-    const { screen } = await renderApp('/points')
+    const { screen } = await renderApp('/points/products?tab=anchors')
     await userEvent.click(screen.getByRole('button', { name: '新增锚定价' }))
     const dialog = screen.getByRole('dialog', { name: '新增积分锚定价' })
     const rate = dialog.getByLabelText('每单位可兑换积分')
@@ -673,7 +742,7 @@ describe('points operations', () => {
         active: true,
       },
     }))
-    const { screen } = await renderApp('/points')
+    const { screen } = await renderApp('/points/products?tab=anchors')
     await userEvent.click(screen.getByRole('button', { name: '新增锚定价' }))
     const dialog = screen.getByRole('dialog', { name: '新增积分锚定价' })
     await userEvent.click(dialog.getByLabelText('付款币种', { exact: true }))
@@ -699,7 +768,7 @@ describe('points operations', () => {
     adminServer.on('PUT /finance/point-packages', ({ body }) => ({
       body: { ...(body as object), points_atoms: points('10000') },
     }))
-    const { screen } = await renderApp('/points')
+    const { screen } = await renderApp('/points/products')
     await userEvent.click(screen.getByRole('button', { name: '新建积分商品' }))
     const dialog = screen.getByRole('dialog', { name: '新建积分商品' })
     await userEvent.fill(dialog.getByLabelText('商品名称'), '入门包')

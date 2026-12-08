@@ -52,7 +52,7 @@ describe('custom-amount points packages', () => {
     adminServer.on('PUT /finance/point-packages', ({ body }) => ({
       body: body as object,
     }))
-    const { screen } = await renderApp('/points')
+    const { screen } = await renderApp('/points/products')
     await userEvent.click(screen.getByRole('button', { name: '新建积分商品' }))
     const dialog = screen.getByRole('dialog', { name: '新建积分商品' })
     await userEvent.fill(dialog.getByLabelText('商品名称'), '按需充值')
@@ -146,7 +146,7 @@ describe('custom-amount points packages', () => {
         updated_at: '2026-12-08T00:00:00.000Z',
       },
     ])
-    const { screen } = await renderApp('/points')
+    const { screen } = await renderApp('/points/products')
     await expect
       .element(
         screen.getByRole('row', { name: /日元礼包/ }).getByText(/^JPY\s*1,000$/)

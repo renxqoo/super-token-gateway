@@ -31,7 +31,7 @@ import {
 import { listPointPackages, savePointPackage } from "../point-packages.ts";
 import { beginPointRefund, listPointRefunds, resolvePointRefund } from "../point-refunds.ts";
 import { prepareUncreditedRefund, recordUncreditedRefund } from "../point-uncredited-refunds.ts";
-import { listPointOrderQueue, summarizePointSales } from "../point-reports.ts";
+import { listPointOrderQueue, salesMetrics, summarizePointSales } from "../point-reports.ts";
 import {
   nonNegativeAtomsSchema,
   parseJsonBody,
@@ -147,7 +147,19 @@ const settlementSchema = z.strictObject({
 });
 const queueSchema = z.strictObject({
   state: z
-    .enum(["PENDING", "EXPIRED", "PAID", "CREDITED", "PAYMENT_REVIEW", "REFUNDED", "ATTENTION"])
+    .enum([
+      "PENDING",
+      "EXPIRED",
+      "PAID",
+      "CREDITED",
+      "PAYMENT_REVIEW",
+      "REFUNDED",
+      "ATTENTION",
+      "BONUS_FAILURE",
+      "PAYMENT_EXCEPTION",
+      "REFUND_IN_PROGRESS",
+      "HAS_REFUND",
+    ])
     .optional(),
   billing_account_id: z.uuid().optional(),
   limit: z.string().optional(),
@@ -156,6 +168,14 @@ const queueSchema = z.strictObject({
 const summarySchema = z.strictObject({
   from: z.iso.datetime({ offset: true }).optional(),
   to: z.iso.datetime({ offset: true }).optional(),
+});
+
+const salesBreakdownSchema = summarySchema.extend({
+  metric: z.enum(salesMetrics),
+  currency: paymentCurrency,
+  digits: z.coerce.number().int().min(0).max(18),
+  limit: z.string().optional(),
+  offset: z.string().optional(),
 });
 
 function parseQuery<T>(c: Context<ConsoleEnv>, schema: z.ZodType<T>) {
@@ -308,6 +328,12 @@ export function createAdminPointPurchaseRoutes(deps: ConsoleDeps) {
     );
   });
   app.get("/finance/points-summary", async (c) => {
+    if (c.req.query("metric") !== undefined) {
+      const query = parseQuery(c, salesBreakdownSchema);
+      return c.json(
+        await summarizePointSales(deps, query, { ...query, ...parseLimitOffset(c, 20, 200) }),
+      );
+    }
     const query = parseQuery(c, summarySchema);
     return c.json(await summarizePointSales(deps, query));
   });

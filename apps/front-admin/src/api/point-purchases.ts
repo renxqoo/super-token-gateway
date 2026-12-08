@@ -60,6 +60,8 @@ export type PointSettlement = {
 export type RecordedSettlement = PointSettlement & { minor_digits: number }
 
 export type PointRefund = {
+  provider_ref?: string | null
+  refunded_at?: string | null
   id: string
   refund_minor: string
   points_atoms: string
@@ -113,6 +115,7 @@ export type PointOrder = {
 }
 
 export type PointOrderDetails = PointOrder & {
+  uncredited_refund?: RefundReceipt | null
   refunds: PointRefund[]
   payment_exceptions: Array<{
     payment_ref: string
@@ -137,7 +140,22 @@ export type PointOrderQueue = {
   offset: number
 }
 
+export type SalesMetric =
+  | 'paid_minor'
+  | 'refunded_minor'
+  | 'refunding_minor'
+  | 'deferred_minor'
+  | 'recognized_minor'
 export type PointSalesSummary = {
+  breakdown?: {
+    items: {
+      order_id: string
+      package_name: string
+      paid_at: string
+      amount_minor: string
+    }[]
+    total: number
+  }
   from: string | null
   to: string | null
   items: Array<{
@@ -180,8 +198,15 @@ export const pointPurchasesApi = {
     http.put<PointPackage>('/finance/point-packages', body),
   queue: (query: PageQuery & Filters) =>
     http.get<PointOrderQueue>('/finance/point-orders', query),
-  summary: (params: { from?: string; to?: string }) =>
-    http.get<PointSalesSummary>('/finance/points-summary', params),
+  summary: (params: {
+    from?: string
+    to?: string
+    metric?: SalesMetric
+    currency?: string
+    digits?: string
+    limit?: number
+    offset?: number
+  }) => http.get<PointSalesSummary>('/finance/points-summary', params),
   order: (id: string) => http.get<PointOrderDetails>(orderPath(id)),
   confirm: (
     id: string,
