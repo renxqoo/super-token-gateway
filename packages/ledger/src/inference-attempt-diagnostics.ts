@@ -23,6 +23,7 @@ export type InferenceAttemptDiagnostic = ProviderResponseObservation & {
   adapted_terminal_event?: string;
   order: number;
   channel: string;
+  channel_id?: string;
   route_id?: string;
   upstream_model?: string;
   provider_name?: string;

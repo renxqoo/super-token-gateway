@@ -1,90 +1,48 @@
 import type { Operation } from "@gateway/ai/values";
-
-type CircuitState = "CLOSED" | "OPEN" | "HALF_OPEN";
-
-type ChannelHealthSnapshot = {
-  channel_id: string;
-  state: CircuitState;
-  consecutive_failures: number;
-  ewma_latency_ms: number;
-  ewma_tokens_per_sec: number;
-  open_until_ms: number;
-  cooldown_until_ms: number;
-  probe_in_flight: boolean;
-  backoff_level: number;
-};
-
-export type RoutableCandidate = {
-  id: string;
-  channel_id: string;
-  account_id: string;
-  priority: number;
-  weight: number;
-  operations: readonly Operation[];
-  enabled: boolean;
-  channel_enabled: boolean;
-  account_active: boolean;
-  same_protocol?: boolean;
-};
-
-type AdaptiveOrdering<T extends RoutableCandidate> = {
-  mode: "observe" | "active";
-  factors: (group: readonly T[]) => ReadonlyMap<string, number> | undefined;
-  compare: (changed: boolean) => void;
-};
-
-function pickWeighted(weights: readonly number[], total: number, draw: number): number {
-  let pick = draw * total;
-  for (let i = 0; i < weights.length; i++) {
-    pick -= weights[i]!;
-    if (pick <= 0) return i;
-  }
-  return weights.length - 1;
-}
-
-type SmartRouterOptions = {
-  failureThreshold?: number;
-  windowSize?: number;
-  errorRateThreshold?: number;
-  baseOpenMs?: number;
-  maxOpenMs?: number;
-  defaultCooldownMs?: number;
-  maxCooldownMs?: number;
-  probeTimeoutMs?: number;
-  now?: () => number;
-  random?: () => number;
-  onStateChange?: (event: CircuitTransition) => void;
-};
-
-export type CircuitTransition = {
-  channel_id: string;
-  state: CircuitState;
-  circuit_id: string | null;
-  issued_at_ms: number;
-  open_duration_ms: number;
-  cooldown_duration_ms: number;
-};
-
-type RoutingAttempt = { generation: number; probe: symbol | undefined };
-
-type InternalChannelState = {
-  state: CircuitState;
-  consecutiveFailures: number;
-  window: boolean[];
-  windowCursor: number;
-  ewmaLatencyMs: number;
-  ewmaTokensPerSec: number;
-  openUntilMs: number;
-  cooldownUntilMs: number;
-  probe: symbol | undefined;
-  generation: number;
-  circuitId: string | null;
-  circuitAt: number;
-  closedCircuits?: Set<string>;
-  dialFailures: number;
-  dialUntilMs: number;
-  probeStartedAtMs: number;
-  backoffLevel: number;
+import { slowStartWeightFactor } from "@gateway/kernel";
+import {
+  applyRemoteCircuitEvent,
+  clearCooldownObservation,
+  observeCooldown,
+  probeRecoveryVersion,
+  recomputeCooldownUntil,
+  cooldownIssuedAt,
+  lastCooldownObservation,
+  resetIssuedAt,
+  buildChannelHealthSnapshot,
+  isPeerRelativeAnomaly,
+  resetChannelState,
+} from "./router-sync.ts";
+import {
+  isOverrideActive,
+  TRACK_ORDER,
+  type AdaptiveOrdering,
+  type ChannelActiveTrack,
+  type ChannelHealthSnapshot,
+  type ChannelRuntimeOverride,
+  type CircuitEventTrack,
+  type CircuitState,
+  type CircuitTransition,
+  type CooldownTrack,
+  type InternalChannelState,
+  type RoutableCandidate,
+  type RoutingAttempt,
+  type SelectCandidatesOptions,
+  type SmartRouterOptions,
+} from "./router-types.ts";
+import { appendWeightedCandidates, pickWeighted } from "./weighted-candidate-order.ts";
+export { LocalRateLimiter } from "./local-rate-limiter.ts";
+export type {
+  ChannelActiveTrack,
+  ChannelHealthSnapshot,
+  ChannelRuntimeOverride,
+  CircuitEventTrack,
+  CircuitState,
+  CircuitTransition,
+  CooldownTrack,
+  RoutableCandidate,
+  SelectCandidatesOptions,
+  SmartRouterOptions,
 };
 
 export class SmartRouter {
@@ -98,6 +56,11 @@ export class SmartRouter {
   private readonly defaultCooldownMs: number;
   private readonly maxCooldownMs: number;
   private readonly probeTimeoutMs: number;
+  private readonly slowStartWindowMs: number;
+  private readonly authQuarantineMs: number;
+  private readonly quotaQuarantineMs: number;
+  private readonly peerRelativeMinSamples: number;
+  private readonly peerRelativeDelta: number;
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly onStateChange: SmartRouterOptions["onStateChange"];
@@ -111,6 +74,11 @@ export class SmartRouter {
     this.defaultCooldownMs = options.defaultCooldownMs ?? 5_000;
     this.maxCooldownMs = options.maxCooldownMs ?? 60_000;
     this.probeTimeoutMs = options.probeTimeoutMs ?? 30_000;
+    this.slowStartWindowMs = options.slowStartWindowMs ?? 0;
+    this.authQuarantineMs = options.authQuarantineMs ?? 300_000;
+    this.quotaQuarantineMs = options.quotaQuarantineMs ?? 300_000;
+    this.peerRelativeMinSamples = options.peerRelativeMinSamples ?? 12;
+    this.peerRelativeDelta = options.peerRelativeDelta ?? 0.15;
     this.now = options.now ?? (() => performance.now());
     this.random = options.random ?? Math.random;
     this.onStateChange = options.onStateChange;
@@ -128,6 +96,14 @@ export class SmartRouter {
         ewmaTokensPerSec: 0,
         openUntilMs: 0,
         cooldownUntilMs: 0,
+        tracks: {},
+        trackObservations: {},
+        trackClearedAt: {},
+        circuitClearedAt: 0,
+        manualResetAt: 0,
+        slowStartStartedAtMs: 0,
+        slowStartUntilMs: 0,
+        slowStartWindowMs: 0,
         probe: undefined,
         generation: 0,
         circuitId: null,
@@ -135,11 +111,21 @@ export class SmartRouter {
         dialFailures: 0,
         dialUntilMs: 0,
         probeStartedAtMs: 0,
+        probeAllowsSoftCooldown: false,
         backoffLevel: 0,
       };
       this.channels.set(channelId, st);
     }
     return st;
+  }
+
+  private normalizeSlowStart(st: InternalChannelState, now: number): void {
+    if (st.state === "SLOW_START" && now >= st.slowStartUntilMs) {
+      st.state = "CLOSED";
+      st.slowStartStartedAtMs = 0;
+      st.slowStartUntilMs = 0;
+      st.slowStartWindowMs = 0;
+    }
   }
 
   private pushWindow(st: InternalChannelState, success: boolean): void {
@@ -151,41 +137,84 @@ export class SmartRouter {
     }
   }
 
-  private healthFactor(st: InternalChannelState): number {
-    if (st.window.length === 0) return 1;
+  private windowSuccessRate(st: InternalChannelState): number | null {
+    if (st.window.length === 0) return null;
     let ok = 0;
-    for (const v of st.window) if (v) ok++;
-    return Math.max(0.1, ok / st.window.length);
+    for (let i = 0; i < st.window.length; i++) {
+      if (st.window[i]) ok++;
+    }
+    return ok / st.window.length;
   }
 
-  private probeIsCurrent(st: InternalChannelState, probe: symbol | undefined): boolean {
-    return Boolean(
-      probe && st.probe === probe && this.now() - st.probeStartedAtMs < this.probeTimeoutMs,
+  private healthFactor(st: InternalChannelState): number {
+    const rate = this.windowSuccessRate(st);
+    return rate === null ? 1 : Math.max(0.1, rate);
+  }
+
+  private slowStartFactor(st: InternalChannelState, now: number): number {
+    this.normalizeSlowStart(st, now);
+    if (st.state !== "SLOW_START" || st.slowStartWindowMs <= 0) return 1;
+    return slowStartWeightFactor(now - st.slowStartStartedAtMs, st.slowStartWindowMs);
+  }
+
+  private probeIsCurrent(
+    st: InternalChannelState,
+    probe: symbol | undefined,
+    now = this.now(),
+  ): boolean {
+    return Boolean(probe && st.probe === probe && now - st.probeStartedAtMs < this.probeTimeoutMs);
+  }
+
+  private hasHardQuarantine(st: InternalChannelState, now: number): boolean {
+    return (st.tracks.auth_quarantine ?? 0) > now || (st.tracks.quota_quarantine ?? 0) > now;
+  }
+
+  private softUnblockAt(st: InternalChannelState): number {
+    return Math.max(
+      st.state === "OPEN" ? st.openUntilMs : 0,
+      st.tracks.rate_limit ?? 0,
+      st.tracks.dial_backoff ?? 0,
     );
+  }
+
+  private claimProbe(st: InternalChannelState, now: number, allowSoftCooldown = false): symbol {
+    const probe = Symbol();
+    st.state = "HALF_OPEN";
+    st.probe = probe;
+    st.probeStartedAtMs = now;
+    st.probeAllowsSoftCooldown = allowSoftCooldown;
+    return probe;
   }
 
   isAvailable(channelId: string): { available: boolean; probe?: symbol } {
     const st = this.channels.get(channelId);
     if (!st) return { available: true };
-    if (!this.peekAvailable(channelId)) return { available: false };
-    if (st.state === "CLOSED") return { available: true };
-    st.state = "HALF_OPEN";
-    st.probe = Symbol();
-    st.probeStartedAtMs = this.now();
-    return { available: true, probe: st.probe };
+    const now = this.now();
+    if (!this.isChannelAvailable(st, now)) return { available: false };
+    if (st.state === "CLOSED" || st.state === "SLOW_START") return { available: true };
+    return { available: true, probe: this.claimProbe(st, now) };
   }
 
   peekAvailable(channelId: string, probe?: symbol): boolean {
     const st = this.channels.get(channelId);
-    if (!st) return true;
-    if (st.state === "CLOSED" && st.cooldownUntilMs === 0 && st.dialUntilMs === 0) {
-      return !probe;
+    return !st || this.isChannelAvailable(st, this.now(), probe);
+  }
+
+  private isChannelAvailable(st: InternalChannelState, now: number, probe?: symbol): boolean {
+    this.normalizeSlowStart(st, now);
+    if (probe) {
+      return (
+        st.state === "HALF_OPEN" &&
+        this.probeIsCurrent(st, probe, now) &&
+        !this.hasHardQuarantine(st, now) &&
+        (st.probeAllowsSoftCooldown || (st.cooldownUntilMs <= now && st.dialUntilMs <= now))
+      );
     }
-    const t = this.now();
-    if (st.cooldownUntilMs > t || st.dialUntilMs > t) return false;
-    if (probe) return st.state === "HALF_OPEN" && this.probeIsCurrent(st, probe);
-    if (st.state === "OPEN") return st.openUntilMs <= t;
-    return st.state === "CLOSED" || !this.probeIsCurrent(st, st.probe);
+    if (st.cooldownUntilMs > now || st.dialUntilMs > now) return false;
+    if (st.state === "OPEN") return st.openUntilMs <= now;
+    return (
+      st.state === "CLOSED" || st.state === "SLOW_START" || !this.probeIsCurrent(st, st.probe, now)
+    );
   }
 
   releaseProbe(channelId: string, probe: symbol): void {
@@ -198,35 +227,63 @@ export class SmartRouter {
   }
 
   private accepts(st: InternalChannelState, attempt?: RoutingAttempt): boolean {
+    this.normalizeSlowStart(st, this.now());
     if (attempt && attempt.generation !== st.generation) return false;
-    if (st.state === "CLOSED") return !attempt?.probe;
+    if (st.state === "CLOSED" || st.state === "SLOW_START") return !attempt?.probe;
     return st.state === "HALF_OPEN" && this.probeIsCurrent(st, attempt?.probe);
   }
 
-  private closeCircuit(st: InternalChannelState) {
+  private closeCircuit(st: InternalChannelState, slowStartWindowMs = 0, now = this.now()): void {
     st.generation++;
-    st.state = "CLOSED";
     st.openUntilMs = 0;
     st.consecutiveFailures = 0;
     st.backoffLevel = 0;
     st.probe = undefined;
     st.window.length = 0;
     st.windowCursor = 0;
+    if (slowStartWindowMs > 0) {
+      st.state = "SLOW_START";
+      st.slowStartStartedAtMs = now;
+      st.slowStartWindowMs = slowStartWindowMs;
+      st.slowStartUntilMs = now + slowStartWindowMs;
+    } else {
+      st.state = "CLOSED";
+      st.slowStartStartedAtMs = 0;
+      st.slowStartWindowMs = 0;
+      st.slowStartUntilMs = 0;
+    }
   }
 
-  private rememberClosed(st: InternalChannelState, circuitId: string) {
+  private rememberClosed(st: InternalChannelState, circuitId: string): void {
     const closed = (st.closedCircuits ??= new Set());
     closed.add(circuitId);
     if (closed.size > 16) closed.delete(closed.values().next().value!);
   }
 
-  private openCircuit(channelId: string, st: InternalChannelState, duration: number) {
+  private openCircuit(
+    channelId: string,
+    st: InternalChannelState,
+    duration: number,
+    track: CircuitEventTrack = "circuit",
+    reason?: string,
+  ): void {
+    const now = this.now();
+    const epochNow = Math.max(
+      Date.now(),
+      st.circuitClearedAt + 1,
+      (st.trackClearedAt.auth_quarantine ?? 0) + 1,
+    );
     st.generation++;
     st.state = "OPEN";
-    st.openUntilMs = this.now() + duration;
+    st.openUntilMs = now + duration;
+    st.slowStartStartedAtMs = 0;
+    st.slowStartUntilMs = 0;
+    st.slowStartWindowMs = 0;
     st.probe = undefined;
     st.circuitId = crypto.randomUUID();
-    st.circuitAt = Date.now();
+    st.circuitAt = epochNow;
+    if (track === "auth_quarantine") observeCooldown(st, track, epochNow, now + duration, now);
+    recomputeCooldownUntil(st);
     this.onStateChange?.({
       channel_id: channelId,
       state: "OPEN",
@@ -234,22 +291,33 @@ export class SmartRouter {
       issued_at_ms: st.circuitAt,
       open_duration_ms: duration,
       cooldown_duration_ms: 0,
+      track,
+      expires_at_epoch_ms: epochNow + duration,
+      ...(reason ? { reason } : {}),
     });
   }
 
   recordSuccess(channelId: string, latencyMs: number, attempt?: RoutingAttempt): boolean {
     const st = this.getOrCreate(channelId);
     if (!this.accepts(st, attempt)) return false;
+    const now = this.now();
     if (st.state === "HALF_OPEN") {
-      this.closeCircuit(st);
-      if (st.circuitId) this.rememberClosed(st, st.circuitId);
+      const slowStartMs = this.slowStartWindowMs;
+      const closedCircuitId = st.circuitId;
+      this.closeCircuit(st, slowStartMs, now);
+      if (closedCircuitId) this.rememberClosed(st, closedCircuitId);
+      const epochNow = Math.max(Date.now(), st.circuitAt);
       this.onStateChange?.({
         channel_id: channelId,
         state: "CLOSED",
-        circuit_id: st.circuitId,
-        issued_at_ms: Date.now(),
+        circuit_id: closedCircuitId,
+        issued_at_ms: epochNow,
         open_duration_ms: 0,
         cooldown_duration_ms: 0,
+        track: slowStartMs > 0 ? "probe_recovered" : "circuit",
+        ...(slowStartMs > 0
+          ? { slow_start_window_ms: slowStartMs, expires_at_epoch_ms: epochNow + slowStartMs }
+          : {}),
       });
     }
     st.consecutiveFailures = 0;
@@ -267,20 +335,102 @@ export class SmartRouter {
     if (st.dialUntilMs > now) return;
     if (++st.dialFailures >= this.failureThreshold) {
       st.dialFailures = 0;
-      st.dialUntilMs = now + 250;
+      this.recordCooldown(channelId, "dial_backoff", 250);
     }
+  }
+
+  recordCooldown(
+    channelId: string,
+    track: CooldownTrack,
+    durationMs: number,
+    reason?: string,
+  ): void {
+    if (!Number.isFinite(durationMs) || durationMs <= 0) return;
+    const st = this.getOrCreate(channelId);
+    const now = this.now();
+    const clamped =
+      track === "rate_limit"
+        ? Math.min(this.maxCooldownMs, Math.max(1_000, durationMs))
+        : Math.max(250, durationMs);
+    const epochNow = cooldownIssuedAt(st, track, Date.now());
+    observeCooldown(st, track, epochNow, now + clamped, now);
+    recomputeCooldownUntil(st);
+    if (track === "dial_backoff") return;
+    this.onStateChange?.({
+      channel_id: channelId,
+      state: st.state === "OPEN" ? "OPEN" : "HALF_OPEN",
+      circuit_id: null,
+      issued_at_ms: epochNow,
+      open_duration_ms: 0,
+      cooldown_duration_ms: clamped,
+      track,
+      expires_at_epoch_ms: epochNow + clamped,
+      ...(reason ? { reason } : {}),
+    });
+  }
+
+  clearCooldown(channelId: string, track: CooldownTrack): boolean {
+    const st = this.channels.get(channelId);
+    if (!st || st.tracks[track] === undefined) return false;
+    clearCooldownObservation(st, track);
+    recomputeCooldownUntil(st);
+    return true;
+  }
+
+  probeRecoveryVersion(channelId: string): string | undefined {
+    return probeRecoveryVersion(this.channels.get(channelId), this.now());
+  }
+
+  markProbeRecovered(channelId: string, slowStartWindowMs = 60_000): ChannelHealthSnapshot {
+    const st = this.getOrCreate(channelId);
+    const now = this.now();
+    const epochNow = Math.max(
+      Date.now(),
+      st.circuitAt,
+      st.circuitClearedAt + 1,
+      lastCooldownObservation(st, "auth_quarantine"),
+      lastCooldownObservation(st, "quota_quarantine"),
+    );
+    const prevCircuitId = st.circuitId;
+    st.circuitClearedAt = epochNow;
+    st.trackClearedAt.auth_quarantine = Math.max(st.trackClearedAt.auth_quarantine ?? 0, epochNow);
+    st.trackClearedAt.quota_quarantine = Math.max(
+      st.trackClearedAt.quota_quarantine ?? 0,
+      epochNow,
+    );
+    clearCooldownObservation(st, "auth_quarantine");
+    clearCooldownObservation(st, "quota_quarantine");
+    recomputeCooldownUntil(st);
+    this.closeCircuit(st, Math.max(0, slowStartWindowMs), now);
+    if (prevCircuitId) this.rememberClosed(st, prevCircuitId);
+    this.onStateChange?.({
+      channel_id: channelId,
+      state: "CLOSED",
+      circuit_id: prevCircuitId,
+      issued_at_ms: epochNow,
+      open_duration_ms: 0,
+      cooldown_duration_ms: 0,
+      track: "probe_recovered",
+      ...(slowStartWindowMs > 0
+        ? {
+            slow_start_window_ms: slowStartWindowMs,
+            expires_at_epoch_ms: epochNow + slowStartWindowMs,
+          }
+        : {}),
+      reason: "background_probe_recovered",
+    });
+    return this.snapshotChannel(channelId, st, now);
   }
 
   recordFailure(
     channelId: string,
-    kind: "retryable" | "rate_limit" | "auth_error",
+    kind: "retryable" | "rate_limit" | "auth_error" | "quota_depleted" | "stream_interrupted",
     retryAfterMs?: number,
     latencyMs?: number,
     attempt?: RoutingAttempt,
   ): void {
     const st = this.getOrCreate(channelId);
     if (!this.accepts(st, attempt)) return;
-    const t = this.now();
     st.probe = undefined;
     if (latencyMs !== undefined && latencyMs > 0) {
       st.ewmaLatencyMs = st.ewmaLatencyMs * 0.8 + latencyMs * 0.2;
@@ -290,20 +440,18 @@ export class SmartRouter {
         this.maxCooldownMs,
         Math.max(1000, retryAfterMs ?? this.defaultCooldownMs),
       );
-      st.cooldownUntilMs = Math.max(st.cooldownUntilMs, t + cd);
-      this.onStateChange?.({
-        channel_id: channelId,
-        state: "HALF_OPEN",
-        circuit_id: null,
-        issued_at_ms: Date.now(),
-        open_duration_ms: 0,
-        cooldown_duration_ms: cd,
-      });
+      this.recordCooldown(channelId, "rate_limit", cd);
+      return;
+    }
+    if (kind === "quota_depleted") {
+      const quarantineMs = Math.max(10_000, retryAfterMs ?? this.quotaQuarantineMs);
+      this.recordCooldown(channelId, "quota_quarantine", quarantineMs, "upstream_quota_depleted");
       return;
     }
     if (kind === "auth_error") {
+      const duration = Math.max(5_000, retryAfterMs ?? this.authQuarantineMs);
       st.consecutiveFailures = this.failureThreshold;
-      this.openCircuit(channelId, st, Math.min(this.maxOpenMs, 60_000));
+      this.openCircuit(channelId, st, duration, "auth_quarantine", "auth_error");
       return;
     }
 
@@ -321,39 +469,44 @@ export class SmartRouter {
     ) {
       const duration = Math.min(this.maxOpenMs, this.baseOpenMs * 2 ** st.backoffLevel);
       st.backoffLevel = Math.min(st.backoffLevel + 1, 5);
-      this.openCircuit(channelId, st, duration);
+      this.openCircuit(channelId, st, duration, "circuit", kind);
     }
   }
 
-  applyRemoteEvent(event: CircuitTransition): void {
-    const st = this.getOrCreate(event.channel_id);
-    const elapsed = Number.isFinite(event.issued_at_ms)
-      ? Math.max(0, Date.now() - event.issued_at_ms)
-      : 0;
-    const now = this.now();
-    if (event.cooldown_duration_ms > elapsed) {
-      st.cooldownUntilMs = Math.max(st.cooldownUntilMs, now + event.cooldown_duration_ms - elapsed);
-    }
-    if (!event.circuit_id || !Number.isFinite(event.issued_at_ms)) return;
-    if (event.state === "CLOSED") {
-      this.rememberClosed(st, event.circuit_id);
-      if (event.circuit_id === st.circuitId && st.state !== "CLOSED") this.closeCircuit(st);
-    } else if (
-      event.state === "OPEN" &&
-      event.circuit_id !== st.circuitId &&
-      (event.issued_at_ms > st.circuitAt ||
-        (event.issued_at_ms === st.circuitAt && event.circuit_id > (st.circuitId ?? "")))
+  checkPeerRelativeBreaker(channelId: string, peerChannelIds: readonly string[]): boolean {
+    const st = this.channels.get(channelId);
+    if (!st) return false;
+    this.normalizeSlowStart(st, this.now());
+    if (
+      !isPeerRelativeAnomaly(
+        channelId,
+        st,
+        peerChannelIds,
+        this.channels,
+        this.peerRelativeMinSamples,
+        this.peerRelativeDelta,
+        (state) => this.windowSuccessRate(state),
+      )
     ) {
-      st.circuitId = event.circuit_id;
-      st.circuitAt = event.issued_at_ms;
-      if (st.closedCircuits?.has(event.circuit_id)) {
-        this.closeCircuit(st);
-      } else {
-        st.generation++;
-        st.state = "OPEN";
-        st.openUntilMs = now + event.open_duration_ms - elapsed;
-        st.probe = undefined;
-      }
+      return false;
+    }
+    const duration = Math.min(this.maxOpenMs, this.baseOpenMs * 2 ** st.backoffLevel);
+    st.backoffLevel = Math.min(st.backoffLevel + 1, 5);
+    this.openCircuit(channelId, st, duration, "circuit", "peer_relative_anomaly");
+    return true;
+  }
+
+  applyRemoteEvent(event: CircuitTransition): void {
+    applyRemoteCircuitEvent(this.getOrCreate(event.channel_id), event, this.now(), Date.now(), {
+      rememberClosed: (st, circuitId) => this.rememberClosed(st, circuitId),
+      recomputeCooldownUntil: (st) => recomputeCooldownUntil(st),
+      closeCircuit: (st, slowStartWindowMs, now) => this.closeCircuit(st, slowStartWindowMs, now),
+    });
+  }
+
+  applyActiveAnomalySnapshot(events: readonly CircuitTransition[]): void {
+    for (const event of [...events].sort((a, b) => a.issued_at_ms - b.issued_at_ms)) {
+      this.applyRemoteEvent(event);
     }
   }
 
@@ -363,12 +516,23 @@ export class SmartRouter {
     strategy: "WEIGHTED" | "ROUND_ROBIN" | "LEAST_LATENCY",
     operation: Operation,
     adaptive?: AdaptiveOrdering<T>,
+    options?: SelectCandidatesOptions,
   ): { route: T; probe?: symbol | undefined }[] {
+    const now = this.now();
+    const nowEpochMs = options?.nowEpochMs ?? Date.now();
+    const overrides = options?.runtimeOverrides;
     const eligible: {
       route: T;
       probe?: symbol | undefined;
       st: InternalChannelState | undefined;
+      weightMultiplier: number;
     }[] = [];
+    const softBlocked: {
+      route: T;
+      st: InternalChannelState;
+      unblockAt: number;
+    }[] = [];
+
     let firstPriority: number | undefined;
     let samePriority = true;
     let hasSameProto = false;
@@ -377,27 +541,78 @@ export class SmartRouter {
       const c = candidates[i]!;
       if (!c.enabled || !c.channel_enabled || !c.account_active) continue;
       if (!c.operations.includes(operation)) continue;
-      const avail = this.isAvailable(c.channel_id);
-      if (!avail.available) continue;
+      const override = overrides?.get(c.channel_id);
+      const activeOverride = isOverrideActive(override, nowEpochMs) ? override : undefined;
+      if (activeOverride?.mode === "DRAINED") continue;
+
+      const st = this.channels.get(c.channel_id);
+      if (st && !this.isChannelAvailable(st, now)) {
+        if (
+          options?.allowAllOpenFailOpen &&
+          !this.hasHardQuarantine(st, now) &&
+          !this.probeIsCurrent(st, st.probe, now)
+        ) {
+          softBlocked.push({ route: c, st, unblockAt: this.softUnblockAt(st) });
+        }
+        continue;
+      }
       if (firstPriority === undefined) firstPriority = c.priority;
       else if (c.priority !== firstPriority) samePriority = false;
       if (c.same_protocol === true) hasSameProto = true;
       else hasCrossProto = true;
-      eligible.push({ route: c, probe: avail.probe, st: this.channels.get(c.channel_id) });
+      let weightMultiplier = 1;
+      if (st) weightMultiplier *= this.slowStartFactor(st, now);
+      if (activeOverride?.mode === "DEWEIGHTED" && activeOverride.weight_factor > 0) {
+        weightMultiplier *= activeOverride.weight_factor;
+      }
+      const probe =
+        st && (st.state === "OPEN" || st.state === "HALF_OPEN")
+          ? this.claimProbe(st, now)
+          : undefined;
+      eligible.push({ route: c, probe, st, weightMultiplier });
     }
-    if (eligible.length === 0) return [];
+    if (eligible.length === 0) {
+      if (options?.allowAllOpenFailOpen && softBlocked.length > 0) {
+        softBlocked.sort(
+          (a, b) => a.unblockAt - b.unblockAt || b.route.priority - a.route.priority,
+        );
+        const earliest = softBlocked[0]!;
+        const probe = this.claimProbe(earliest.st, now, true);
+        return [{ route: earliest.route, probe }];
+      }
+      return [];
+    }
     if (eligible.length === 1) {
       return [{ route: eligible[0]!.route, probe: eligible[0]!.probe }];
     }
 
     const ordered: { route: T; probe?: symbol | undefined }[] = [];
+    const firstOnly = options?.firstCandidateOnly === true;
+    const firstWeightedOnly = firstOnly && strategy === "WEIGHTED";
+    const finishOrdering = () => {
+      if (!firstOnly) return ordered;
+      const first = ordered[0]!;
+      for (const item of eligible) {
+        if (item.probe && item.probe !== first.probe) {
+          this.releaseProbe(item.route.channel_id, item.probe);
+        }
+      }
+      return [first];
+    };
+
+    const explorationRate = Math.max(0, Math.min(0.25, options?.explorationRate ?? 0));
 
     const orderSubgroup = (
       p: number,
       suffix: string,
-      group: { route: T; probe?: symbol | undefined; st: InternalChannelState | undefined }[],
+      group: {
+        route: T;
+        probe?: symbol | undefined;
+        st: InternalChannelState | undefined;
+        weightMultiplier: number;
+      }[],
     ) => {
-      if (group.length === 0) return;
+      if (group.length === 0 || (firstWeightedOnly && ordered.length > 0)) return;
       if (group.length === 1) {
         ordered.push({ route: group[0]!.route, probe: group[0]!.probe });
         return;
@@ -417,40 +632,44 @@ export class SmartRouter {
           ordered.push({ route: item.route, probe: item.probe });
         }
       } else {
-        const remaining = [...group];
         const factors = adaptive?.factors(group.map((item) => item.route));
         const scoredWeights =
-          factors && group.map((item) => item.route.weight * (factors.get(item.route.id) ?? 0));
+          factors &&
+          group.map(
+            (item) => item.route.weight * item.weightMultiplier * (factors.get(item.route.id) ?? 0),
+          );
         const adaptiveWeights = scoredWeights?.every(
           (weight) => Number.isFinite(weight) && weight > 0,
         )
           ? scoredWeights
           : undefined;
-        const activeWeights = adaptive?.mode === "active" ? adaptiveWeights : undefined;
-        while (remaining.length > 0) {
-          let totalWeight = 0;
-          const weights =
-            activeWeights ??
-            remaining.map((item) => {
-              const w = item.route.weight * (item.st ? this.healthFactor(item.st) : 1);
-              totalWeight += w;
-              return w;
-            });
-          if (activeWeights) totalWeight = activeWeights.reduce((sum, weight) => sum + weight, 0);
-          const draw = this.random();
-          const chosenIdx = pickWeighted(weights, totalWeight, draw);
-          if (
-            adaptive?.mode === "observe" &&
-            adaptiveWeights &&
-            remaining.length === group.length
-          ) {
-            const adaptiveTotal = adaptiveWeights.reduce((sum, weight) => sum + weight, 0);
-            adaptive.compare(chosenIdx !== pickWeighted(adaptiveWeights, adaptiveTotal, draw));
-          }
-          activeWeights?.splice(chosenIdx, 1);
-          const [chosen] = remaining.splice(chosenIdx, 1);
-          ordered.push({ route: chosen!.route, probe: chosen!.probe });
+        let activeWeights = adaptive?.mode === "active" ? adaptiveWeights : undefined;
+        if (activeWeights && explorationRate > 0 && activeWeights.length > 1) {
+          const total = activeWeights.reduce((sum, weight) => sum + weight, 0);
+          const floor = (total * explorationRate) / activeWeights.length;
+          activeWeights = activeWeights.map((weight) => weight * (1 - explorationRate) + floor);
         }
+        const weights =
+          activeWeights ??
+          group.map(
+            (item) =>
+              item.route.weight *
+              item.weightMultiplier *
+              (item.st ? this.healthFactor(item.st) : 1),
+          );
+        const compareFirst =
+          adaptive?.mode === "observe" && adaptiveWeights
+            ? (index: number, draw: number) =>
+                adaptive.compare(index !== pickWeighted(adaptiveWeights, draw))
+            : undefined;
+        appendWeightedCandidates(
+          group,
+          weights,
+          this.random,
+          ordered,
+          compareFirst,
+          firstWeightedOnly,
+        );
       }
     };
 
@@ -468,7 +687,7 @@ export class SmartRouter {
       } else {
         orderSubgroup(firstPriority!, "", eligible);
       }
-      return ordered;
+      return finishOrdering();
     }
 
     const byPriority = new Map<number, typeof eligible>();
@@ -490,7 +709,7 @@ export class SmartRouter {
         orderSubgroup(p, "", group);
       }
     }
-    return ordered;
+    return finishOrdering();
   }
 
   recordThroughput(channelId: string, outputTokens: number, durationMs: number): void {
@@ -503,108 +722,49 @@ export class SmartRouter {
 
   resetChannel(channelId: string): ChannelHealthSnapshot {
     const st = this.getOrCreate(channelId);
-    const prevCircuitId = st.circuitId;
-    st.state = "CLOSED";
-    st.consecutiveFailures = 0;
-    st.window = [];
-    st.windowCursor = 0;
-    st.openUntilMs = 0;
-    st.cooldownUntilMs = 0;
-    st.dialFailures = 0;
-    st.dialUntilMs = 0;
-    st.probe = undefined;
-    st.probeStartedAtMs = 0;
-    st.backoffLevel = 0;
-    st.generation++;
-    if (prevCircuitId) {
-      (st.closedCircuits ??= new Set()).add(prevCircuitId);
-      st.circuitId = null;
-    }
+    const now = this.now();
+    const issuedAt = resetIssuedAt(st, Date.now());
+    const prevCircuitId = resetChannelState(st, (state, id) => this.rememberClosed(state, id));
+    st.manualResetAt = st.circuitClearedAt = issuedAt;
+    for (const track of TRACK_ORDER) st.trackClearedAt[track] = issuedAt;
     this.onStateChange?.({
       channel_id: channelId,
       state: "CLOSED",
       circuit_id: prevCircuitId,
-      issued_at_ms: Date.now(),
+      issued_at_ms: issuedAt,
       open_duration_ms: 0,
       cooldown_duration_ms: 0,
+      track: "manual_reset",
+      reason: "manual_reset",
     });
-    return {
-      channel_id: channelId,
-      state: st.state,
-      consecutive_failures: st.consecutiveFailures,
-      ewma_latency_ms: st.ewmaLatencyMs,
-      ewma_tokens_per_sec: st.ewmaTokensPerSec,
-      open_until_ms: st.openUntilMs,
-      cooldown_until_ms: st.cooldownUntilMs,
-      probe_in_flight: false,
-      backoff_level: st.backoffLevel,
-    };
+    return this.snapshotChannel(channelId, st, now);
+  }
+
+  private snapshotChannel(
+    id: string,
+    st: InternalChannelState,
+    now: number,
+  ): ChannelHealthSnapshot {
+    return buildChannelHealthSnapshot(id, st, now, {
+      normalizeSlowStart: (state, t) => this.normalizeSlowStart(state, t),
+      windowSuccessRate: (state) => this.windowSuccessRate(state),
+      slowStartFactor: (state, t) => this.slowStartFactor(state, t),
+      probeIsCurrent: (state, probe) => this.probeIsCurrent(state, probe),
+    });
+  }
+
+  snapshotChannelById(channelId: string): ChannelHealthSnapshot | null {
+    const st = this.channels.get(channelId);
+    if (!st) return null;
+    return this.snapshotChannel(channelId, st, this.now());
   }
 
   snapshot(): ChannelHealthSnapshot[] {
+    const now = this.now();
     const out: ChannelHealthSnapshot[] = [];
     for (const [id, st] of this.channels) {
-      out.push({
-        channel_id: id,
-        state: st.state,
-        consecutive_failures: st.consecutiveFailures,
-        ewma_latency_ms: st.ewmaLatencyMs,
-        ewma_tokens_per_sec: st.ewmaTokensPerSec,
-        open_until_ms: st.openUntilMs,
-        cooldown_until_ms: st.cooldownUntilMs,
-        probe_in_flight: this.probeIsCurrent(st, st.probe),
-        backoff_level: st.backoffLevel,
-      });
+      out.push(this.snapshotChannel(id, st, now));
     }
     return out;
-  }
-}
-
-type BucketState = {
-  windowStartMs: number;
-  reqCount: number;
-  tokenCount: number;
-  active: number;
-};
-
-export class LocalRateLimiter {
-  private readonly buckets = new Map<string, BucketState>();
-  private readonly now: () => number;
-
-  constructor(now: () => number = () => performance.now()) {
-    this.now = now;
-  }
-
-  acquire(
-    key: string,
-    limits: { rpm: number; tpm: number; concurrency: number },
-    estimatedTokens: number,
-  ): { ok: true; release: () => void } | { ok: false; reason: "rpm" | "tpm" | "concurrency" } {
-    const t = this.now();
-    let b = this.buckets.get(key);
-    if (!b) {
-      b = { windowStartMs: t, reqCount: 0, tokenCount: 0, active: 0 };
-      this.buckets.set(key, b);
-    }
-    if (t - b.windowStartMs >= 60_000) {
-      b.windowStartMs = t;
-      b.reqCount = 0;
-      b.tokenCount = 0;
-    }
-    if (b.active >= limits.concurrency) return { ok: false, reason: "concurrency" };
-    if (b.reqCount >= limits.rpm) return { ok: false, reason: "rpm" };
-    if (b.tokenCount + estimatedTokens > limits.tpm) return { ok: false, reason: "tpm" };
-    b.reqCount++;
-    b.tokenCount += estimatedTokens;
-    b.active++;
-    let released = false;
-    return {
-      ok: true,
-      release: () => {
-        if (released) return;
-        released = true;
-        if (b.active > 0) b.active--;
-      },
-    };
   }
 }

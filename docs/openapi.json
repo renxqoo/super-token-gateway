@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Super Token Gateway",
-    "version": "2026120702",
+    "version": "2026120803",
     "description": "Public and internal routes use separate listeners. Inference payloads and success responses depend on the endpoint protocol and provider adapter."
   },
   "paths": {
@@ -2461,6 +2461,32 @@
             }
           },
           {
+            "name": "channel_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "failure_kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "failed_channel_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
             "name": "outcome",
             "in": "query",
             "required": false,
@@ -2569,6 +2595,64 @@
         }
       }
     },
+    "/internal/v1/health/channels/probe-due": {
+      "post": {
+        "x-stg-listener": "internal",
+        "x-stg-role": "ops",
+        "security": [
+          {
+            "internalBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "Gateway error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message"],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/internal/v1/health/channels": {
       "get": {
         "x-stg-listener": "internal",
@@ -2578,6 +2662,405 @@
             "internalBearer": []
           }
         ],
+        "parameters": [
+          {
+            "name": "include_all",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "Gateway error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message"],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/v1/health/channels/summary": {
+      "get": {
+        "x-stg-listener": "internal",
+        "x-stg-role": "ops",
+        "security": [
+          {
+            "internalBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "window",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "channel_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "model",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "node_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "Gateway error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message"],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/v1/health/channels/timeseries": {
+      "get": {
+        "x-stg-listener": "internal",
+        "x-stg-role": "ops",
+        "security": [
+          {
+            "internalBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "window",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "granularity",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "channel_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "model",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "node_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "Gateway error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message"],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/v1/health/channels/events": {
+      "get": {
+        "x-stg-listener": "internal",
+        "x-stg-role": "ops",
+        "security": [
+          {
+            "internalBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "channel_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "event_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "severity",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before_occurred_at",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "description": "Gateway error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message"],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/v1/channels/{id}/runtime-override": {
+      "put": {
+        "x-stg-listener": "internal",
+        "x-stg-role": "ops",
+        "security": [
+          {
+            "internalBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": ["NORMAL", "DRAINED", "DEWEIGHTED"]
+                  },
+                  "weight_factor": {
+                    "type": "number",
+                    "minimum": 0.0001,
+                    "maximum": 1,
+                    "multipleOf": 0.0001
+                  },
+                  "reason": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "expires_at": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "format": "date-time",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": ["mode"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful response",
@@ -2714,6 +3197,10 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": ["models", "chat_minimal"]
+                  },
                   "upstream_model": {
                     "type": "string",
                     "minLength": 1,
@@ -2746,6 +3233,9 @@
                     "type": "integer",
                     "minimum": 500,
                     "maximum": 20000
+                  },
+                  "recover_on_success": {
+                    "type": "boolean"
                   }
                 },
                 "additionalProperties": false
@@ -3625,8 +4115,124 @@
                   "routing_policy": {
                     "default": {},
                     "type": "object",
-                    "propertyNames": {
-                      "type": "string"
+                    "properties": {
+                      "zdr": {
+                        "type": "boolean"
+                      },
+                      "data_collection": {
+                        "type": "string",
+                        "enum": ["allow", "deny"]
+                      },
+                      "quantization": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64
+                      },
+                      "tags": {
+                        "maxItems": 32,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
+                        }
+                      },
+                      "timeouts": {
+                        "type": "object",
+                        "properties": {
+                          "connect_timeout_ms": {
+                            "type": "integer",
+                            "minimum": 100,
+                            "maximum": 60000
+                          },
+                          "first_content_timeout_ms": {
+                            "type": "integer",
+                            "minimum": 1000,
+                            "maximum": 1800000
+                          },
+                          "stream_idle_timeout_ms": {
+                            "type": "integer",
+                            "minimum": 1000,
+                            "maximum": 1800000
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      "cache_affinity": {
+                        "type": "object",
+                        "properties": {
+                          "cache_ttl_ms": {
+                            "type": "integer",
+                            "minimum": 10000,
+                            "maximum": 86400000
+                          },
+                          "extended_cache_ttl_ms": {
+                            "type": "integer",
+                            "minimum": 10000,
+                            "maximum": 86400000
+                          },
+                          "min_cache_tokens": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 1000000
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      "health_probe": {
+                        "type": "object",
+                        "properties": {
+                          "enabled": {
+                            "type": "boolean"
+                          },
+                          "interval_ms": {
+                            "type": "integer",
+                            "minimum": 5000,
+                            "maximum": 3600000
+                          },
+                          "mode": {
+                            "type": "string",
+                            "enum": ["models", "chat_minimal"]
+                          },
+                          "upstream_model": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 200
+                          },
+                          "success_threshold": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 10
+                          },
+                          "timeout_ms": {
+                            "type": "integer",
+                            "minimum": 500,
+                            "maximum": 30000
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      "quarantine": {
+                        "type": "object",
+                        "properties": {
+                          "auth_error_ms": {
+                            "type": "integer",
+                            "minimum": 5000,
+                            "maximum": 86400000
+                          },
+                          "quota_depleted_ms": {
+                            "type": "integer",
+                            "minimum": 5000,
+                            "maximum": 86400000
+                          },
+                          "funding_cooldown_ms": {
+                            "type": "integer",
+                            "minimum": 1000,
+                            "maximum": 3600000
+                          }
+                        },
+                        "additionalProperties": false
+                      }
                     },
                     "additionalProperties": {}
                   },
@@ -4768,16 +5374,13 @@
                         "type": "object",
                         "properties": {
                           "operations": {
-                            "type": "array",
-                            "prefixItems": [
-                              {
-                                "type": "string",
-                                "const": "chat"
-                              }
-                            ],
-                            "items": false,
                             "minItems": 1,
-                            "maxItems": 1
+                            "maxItems": 4,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "enum": ["chat", "responses", "messages", "gemini"]
+                            }
                           },
                           "mode": {
                             "type": "string",
@@ -4792,6 +5395,30 @@
                             "minimum": 1,
                             "maximum": 300000
                           },
+                          "profile": {
+                            "type": "string",
+                            "enum": [
+                              "balanced",
+                              "cost_first",
+                              "experience_first",
+                              "availability_first"
+                            ]
+                          },
+                          "exploration_rate": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 0.2
+                          },
+                          "slow_start_window_ms": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 600000
+                          },
+                          "cache_affinity_min_tokens": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 1000000
+                          },
                           "supplier_reserve_limit": {
                             "type": "object",
                             "properties": {
@@ -4805,6 +5432,66 @@
                               }
                             },
                             "required": ["currency", "atoms"],
+                            "additionalProperties": false
+                          },
+                          "fallback_margin_policy": {
+                            "type": "object",
+                            "properties": {
+                              "default_mode": {
+                                "type": "string",
+                                "enum": ["no_loss", "budgeted_subsidy", "availability_first"]
+                              },
+                              "currency": {
+                                "type": "string",
+                                "pattern": "^[A-Z]{3,8}$"
+                              },
+                              "max_loss_bps": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 100000
+                              },
+                              "max_loss_per_request_atoms": {
+                                "type": "string",
+                                "pattern": "^(0|[1-9][0-9]{0,37})$"
+                              },
+                              "max_loss_per_hour_atoms": {
+                                "type": "string",
+                                "pattern": "^(0|[1-9][0-9]{0,37})$"
+                              },
+                              "customer_group_overrides": {
+                                "type": "object",
+                                "propertyNames": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 120
+                                },
+                                "additionalProperties": {
+                                  "type": "object",
+                                  "properties": {
+                                    "mode": {
+                                      "type": "string",
+                                      "enum": ["no_loss", "budgeted_subsidy", "availability_first"]
+                                    },
+                                    "max_loss_bps": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 100000
+                                    },
+                                    "max_loss_per_request_atoms": {
+                                      "type": "string",
+                                      "pattern": "^(0|[1-9][0-9]{0,37})$"
+                                    },
+                                    "max_loss_per_hour_atoms": {
+                                      "type": "string",
+                                      "pattern": "^(0|[1-9][0-9]{0,37})$"
+                                    }
+                                  },
+                                  "required": ["mode"],
+                                  "additionalProperties": false
+                                }
+                              }
+                            },
+                            "required": ["default_mode"],
                             "additionalProperties": false
                           }
                         },
@@ -7062,6 +7749,57 @@
                         "type": "integer",
                         "minimum": 100,
                         "maximum": 1800000
+                      },
+                      "connect_timeout_ms": {
+                        "type": "integer",
+                        "minimum": 100,
+                        "maximum": 60000
+                      },
+                      "first_content_timeout_ms": {
+                        "type": "integer",
+                        "minimum": 1000,
+                        "maximum": 1800000
+                      },
+                      "stream_idle_timeout_ms": {
+                        "type": "integer",
+                        "minimum": 1000,
+                        "maximum": 1800000
+                      },
+                      "total_first_content_budget_ms": {
+                        "type": "integer",
+                        "minimum": 1000,
+                        "maximum": 1800000
+                      },
+                      "allow_final_attempt_no_abort": {
+                        "type": "boolean"
+                      },
+                      "ambiguous_retry_max_input_tokens": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 10000000
+                      },
+                      "ambiguous_retry_max_cost_atoms": {
+                        "type": "string",
+                        "pattern": "^(0|[1-9][0-9]{0,37})$"
+                      },
+                      "cache_429_in_place_retry": {
+                        "type": "object",
+                        "properties": {
+                          "enabled": {
+                            "type": "boolean"
+                          },
+                          "min_input_tokens": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 1000000
+                          },
+                          "max_wait_ms": {
+                            "type": "integer",
+                            "minimum": 100,
+                            "maximum": 10000
+                          }
+                        },
+                        "additionalProperties": false
                       }
                     },
                     "additionalProperties": false

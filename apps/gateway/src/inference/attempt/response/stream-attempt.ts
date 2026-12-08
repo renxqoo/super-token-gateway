@@ -11,7 +11,7 @@ import { canEstimateStreamSettlementError } from "../usage.ts";
 import type { createStreamChunkReader, StreamWriter } from "../stream-relay.ts";
 import type { AttemptContext, AttemptSettle, ChannelVerdictKind } from "../host.ts";
 import { localFaultError } from "../outcome.ts";
-import { streamFailureMessage, upstreamRejection } from "./http.ts";
+import { classifyRequestFailureKind, streamFailureMessage, upstreamRejection } from "./http.ts";
 import { logGatewayErrorMessage } from "../../../inference-request-log.ts";
 
 type ChunkReader = ReturnType<typeof createStreamChunkReader>;
@@ -45,6 +45,8 @@ export type RelayedStreamAttempt = StreamAttempt & {
     blocked: () => boolean,
   ): Promise<Awaited<ReturnType<ChunkReader["read"]>> | null>;
   cancel(): void;
+  readonly awaitingFirstContent: boolean;
+  confirmFirstContent(): void;
   abortedFrame(canEnqueue: boolean): Uint8Array | undefined;
 };
 
@@ -62,6 +64,10 @@ function classifyStreamError(err: unknown): { status: number; code: string; loca
   return err instanceof ModelError
     ? { status: err.status, code: err.code, localFault: false }
     : { status: 502, code: "stream_interrupted", localFault: false };
+}
+
+function firstContentTimedOut(reason: unknown): boolean {
+  return reason instanceof Error && reason.message === "attempt_timeout";
 }
 
 function closeQuietly(writer: StreamWriter): void {
@@ -133,10 +139,33 @@ function streamLifecycle(
           : {}),
       });
       if (estimated) telemetry.noteEstimatedUsage();
+      const outTokens = Number(usage.output_tokens ?? 0);
+      const totalDurationMs = Math.max(1, performance.now() - context.startedAt);
+      if (outTokens > 0) {
+        deps.router.recordThroughput(candidate.channel.id, outTokens, totalDurationMs);
+      }
+      const cacheWriteTokens =
+        usage.cache_write_tokens !== undefined
+          ? Number(usage.cache_write_tokens)
+          : Number(usage.cache_write_5m_tokens ?? 0) + Number(usage.cache_write_1h_tokens ?? 0);
+      deps.healthCollector?.recordAttemptOutcome({
+        channelId: candidate.channel.id,
+        model: context.request.model.name,
+        success: true,
+        failoverIn: context.isFailover,
+        ttftMs: telemetry.firstContentMs,
+        generationMs: totalDurationMs,
+        outputTokens: outTokens,
+        inputTokens: Number(usage.input_tokens ?? 0),
+        cachedInputTokens: Number(usage.cached_input_tokens ?? 0),
+        cacheWriteTokens,
+      });
+      context.request.state?.adaptiveRouting?.observeChannel(candidate.channel.id, true);
       succeed();
     },
     async failMissingUsage(writer, evidence) {
       usageMissing = true;
+      telemetry.setFailureKind?.("logical_stream_error");
       const usage =
         evidence?.usage &&
         (evidence.finalOutputUsage ? evidence.usage : withoutOutputUsage(evidence.usage));
@@ -152,6 +181,13 @@ function streamLifecycle(
         "usage",
       );
       deps.metrics.recordUpstreamError(candidate.channel.name, "missing_usage");
+      deps.healthCollector?.recordAttemptOutcome({
+        channelId: candidate.channel.id,
+        model: context.request.model.name,
+        success: false,
+        failureKind: "logical_stream_error",
+      });
+      context.request.state?.adaptiveRouting?.observeChannel(candidate.channel.id, false);
       failChannel("retryable", undefined);
       await accounting.finalizeHold("unknown");
       try {
@@ -174,6 +210,21 @@ function streamLifecycle(
         if (canEnqueue) telemetry.noteClientTerminalError("plugin_revoked");
         telemetry.emitAccessLog(503, "plugin_revoked");
         return errorFrame(503, "plugin_revoked", pluginSignal.reason.message);
+      }
+      if (firstContentTimedOut(control.signal.reason)) {
+        telemetry.setFailureKind?.("first_content_timeout");
+        telemetry.recordAttemptFailure("upstream_timeout", "timeout");
+        deps.metrics.recordUpstreamError(candidate.channel.name, "timeout");
+        deps.healthCollector?.recordAttemptOutcome({
+          channelId: candidate.channel.id,
+          model: context.request.model.name,
+          success: false,
+          failureKind: "first_content_timeout",
+        });
+        failChannel("retryable", undefined);
+        if (canEnqueue) telemetry.noteClientTerminalError("upstream_timeout");
+        telemetry.emitAccessLog(504, "upstream_timeout");
+        return errorFrame(504, "upstream_timeout", "Upstream exceeded its first-content deadline");
       }
       const quotaLost = resources.quotaLost(true);
       const code = quotaLost ? "rate_limit_unavailable" : "stream_interrupted";
@@ -231,8 +282,22 @@ function streamLifecycle(
         kind !== "client_error"
       ) {
         if (!providerReportedError) telemetry.recordAttemptFailure(code, channelFailureKind(code));
+        const healthFailureKind = classifyRequestFailureKind(code, status) ?? "stream_interrupted";
+        telemetry.setFailureKind?.(healthFailureKind);
         deps.metrics.recordUpstreamError(candidate.channel.name, "stream_interrupted");
-        failChannel(kind, provider?.retry_after_ms);
+        deps.healthCollector?.recordAttemptOutcome({
+          channelId: candidate.channel.id,
+          model: context.request.model.name,
+          success: false,
+          failureKind: healthFailureKind,
+        });
+        context.request.state?.adaptiveRouting?.observeChannel(candidate.channel.id, false);
+        failChannel(
+          kind === "retryable" && healthFailureKind === "stream_interrupted"
+            ? "stream_interrupted"
+            : kind,
+          provider?.retry_after_ms,
+        );
       }
       if (control.clientCancelled()) {
         telemetry.emitAccessLog(499, "client_aborted");
@@ -259,7 +324,7 @@ function streamLifecycle(
   };
 }
 
-function openStreamControl(context: AttemptContext) {
+function openStreamControl(context: AttemptContext, firstContentSignal?: AbortSignal) {
   const {
     request: { c, state, maxStreamDurationMs },
     resources,
@@ -267,6 +332,12 @@ function openStreamControl(context: AttemptContext) {
     pluginSignal,
   } = context;
   const linked = resources.link([c.req.raw.signal, pluginSignal], true, false);
+  const onFirstContentAbort = () => {
+    if (firstContentTimedOut(firstContentSignal?.reason))
+      linked.trigger(firstContentSignal?.reason);
+  };
+  firstContentSignal?.addEventListener("abort", onFirstContentAbort, { once: true });
+  if (firstContentSignal?.aborted) onFirstContentAbort();
   const signal = linked.signal;
   const abort = (reason: unknown) => {
     attempt.abort(reason);
@@ -291,6 +362,7 @@ function openStreamControl(context: AttemptContext) {
     stopped: () => signal.aborted,
     release() {
       cancelDuration();
+      firstContentSignal?.removeEventListener("abort", onFirstContentAbort);
       linked.dispose();
       resources.clearAbortNotifyIf(abort);
     },
@@ -310,6 +382,7 @@ export function openBufferedStreamAttempt(context: AttemptContext) {
 export function openRelayedStreamAttempt(
   context: AttemptContext,
   tracedUpstreamProtocol: Protocol | null,
+  waitForFirstContent: boolean,
 ): RelayedStreamAttempt {
   const {
     request: { c },
@@ -317,8 +390,10 @@ export function openRelayedStreamAttempt(
     telemetry,
     pluginSignal,
   } = context;
-  context.attempt.cancelTimeout();
-  const control = openStreamControl(context);
+  const attempt = context.attempt;
+  let waiting = waitForFirstContent;
+  if (!waiting) attempt.cancelTimeout();
+  const control = openStreamControl(context, waiting ? attempt.signal() : undefined);
   const { signal, clientCancelled } = control;
   const lifecycle = streamLifecycle(context, control, true);
   return {
@@ -348,6 +423,19 @@ export function openRelayedStreamAttempt(
       }
     },
     cancel: control.cancel,
+    get awaitingFirstContent() {
+      return waiting;
+    },
+    confirmFirstContent() {
+      if (waiting) {
+        waiting = false;
+        attempt.cancelTimeout();
+      }
+    },
+    end() {
+      if (waiting) attempt.cancelTimeout();
+      lifecycle.end();
+    },
     abortedFrame: (canEnqueue) =>
       c.req.raw.signal.aborted ? undefined : lifecycle.stopFrame(canEnqueue),
   };

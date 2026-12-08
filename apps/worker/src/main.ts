@@ -24,12 +24,51 @@ const db = createDatabase(databaseUrl, dbPoolSize);
 const currentVersion = await assertSchemaVersion(db);
 if (production) await assertServiceRole(db, "stg_worker");
 
+const gatewayInternalUrl = process.env.GATEWAY_INTERNAL_URL?.replace(/\/+$/, "");
+const gatewayOpsToken = process.env.GATEWAY_OPS_TOKEN;
+const healthDatabaseUrl = process.env.HEALTH_DATABASE_URL;
+if (production && healthDatabaseUrl) {
+  assertProductionPostgresTransport(healthDatabaseUrl, process.env.NODE_TLS_REJECT_UNAUTHORIZED);
+}
+const healthDb = healthDatabaseUrl ? createDatabase(healthDatabaseUrl, 1) : db;
+if (healthDb !== db) {
+  await assertSchemaVersion(healthDb);
+  if (production) await assertServiceRole(healthDb, "stg_worker");
+}
+
+const remoteProbeChannels =
+  gatewayInternalUrl && gatewayOpsToken
+    ? async (signal: AbortSignal): Promise<number> => {
+        const response = await fetch(
+          gatewayInternalUrl + "/internal/v1/health/channels/probe-due",
+          {
+            method: "POST",
+            headers: {
+              authorization: "Bearer " + gatewayOpsToken,
+              "content-type": "application/json",
+            },
+            body: "{}",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+          },
+        );
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => undefined);
+          return 0;
+        }
+        const { probed } = (await response.json()) as { probed: number };
+        return probed;
+      }
+    : undefined;
+
 const worker = createWorkerRunner({
   db,
+  healthDb,
   sweepIntervalMs: Number(process.env.WORKER_SWEEP_MS ?? 2000),
   maintenanceIntervalMs: Number(process.env.WORKER_MAINTENANCE_MS ?? 15_000),
   outboxIntervalMs: Number(process.env.WORKER_OUTBOX_MS ?? 1000),
   monitorIntervalMs: Number(process.env.WORKER_MONITOR_MS ?? 15_000),
+  channelHealthRetentionDays: Number(process.env.CHANNEL_HEALTH_RETENTION_DAYS ?? 30),
+  ...(remoteProbeChannels ? { probeChannels: remoteProbeChannels } : {}),
   ...(process.env.BUSINESS_WEBHOOK_URL
     ? { businessWebhookUrl: process.env.BUSINESS_WEBHOOK_URL }
     : {}),
@@ -83,6 +122,7 @@ async function shutdown(): Promise<void> {
   shuttingDown = true;
   await worker.stop();
   if (server) await server.stop();
+  if (healthDb !== db) await healthDb.close();
   await db.close();
   process.exit(0);
 }

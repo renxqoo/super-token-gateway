@@ -486,24 +486,43 @@ export class GatewayMetrics {
     );
   }
 
-  tryConsumeAmbiguousRetry(channelId: string, maxPerMinute: number): boolean {
+  reserveAmbiguousRetry(channelId: string, maxPerMinute: number): (() => void) | null {
     if (maxPerMinute <= 0) {
       this.ambiguousRetriesCappedTotal++;
-      return false;
+      return null;
     }
     const now = performance.now();
     const existing = this.ambiguousRetryWindows.get(channelId);
-    if (!existing || now - existing.windowStartMs >= 60_000) {
-      if (this.ambiguousRetryWindows.size >= 4096) this.ambiguousRetryWindows.clear();
-      this.ambiguousRetryWindows.set(channelId, { windowStartMs: now, count: 1 });
-      return true;
+    const window =
+      existing && now - existing.windowStartMs < 60_000
+        ? existing
+        : { windowStartMs: now, count: 0 };
+    if (window !== existing) {
+      if (this.ambiguousRetryWindows.size >= 4096) {
+        for (const [id, entry] of this.ambiguousRetryWindows) {
+          if (now - entry.windowStartMs >= 60_000) this.ambiguousRetryWindows.delete(id);
+        }
+      }
+      if (this.ambiguousRetryWindows.size >= 4096 && !existing) {
+        this.ambiguousRetriesCappedTotal++;
+        return null;
+      }
+      this.ambiguousRetryWindows.set(channelId, window);
     }
-    if (existing.count >= maxPerMinute) {
+    if (window.count >= maxPerMinute) {
       this.ambiguousRetriesCappedTotal++;
-      return false;
+      return null;
     }
-    existing.count++;
-    return true;
+    window.count++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      window.count--;
+      if (window.count === 0 && this.ambiguousRetryWindows.get(channelId) === window) {
+        this.ambiguousRetryWindows.delete(channelId);
+      }
+    };
   }
 
   renderPrometheus(gauges: {

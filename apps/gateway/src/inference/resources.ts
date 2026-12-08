@@ -178,6 +178,9 @@ export class InferenceResources {
   private retainVideoAdmission = false;
   private activeAttempt: AttemptLifetime | undefined;
   private handedToStream = false;
+  private asyncOwners = 0;
+  private requestFinished = false;
+  private disposed = false;
 
   constructor(
     private readonly deps: ProxyDependencies,
@@ -359,6 +362,8 @@ export class InferenceResources {
   }
 
   private readonly dispose = (): Promise<void> | undefined => {
+    if (this.disposed) return;
+    this.disposed = true;
     this.restoreSocketTimeout?.();
     this.activeAttempt?.dispose();
     this.activeAttempt = undefined;
@@ -383,15 +388,27 @@ export class InferenceResources {
     releaseGuard?.();
   };
 
-  handToStream(): () => void {
-    this.handedToStream = true;
+  retainAsyncOwner(): () => void {
+    this.asyncOwners++;
+    let released = false;
     return () => {
-      void this.dispose();
+      if (released) return;
+      released = true;
+      if (this.asyncOwners > 0) this.asyncOwners--;
+      if (this.requestFinished && this.asyncOwners === 0) {
+        void this.dispose();
+      }
     };
   }
 
+  handToStream(): () => void {
+    this.handedToStream = true;
+    return this.retainAsyncOwner();
+  }
+
   finishRequest(): Promise<void> | undefined {
-    if (!this.handedToStream) return this.dispose();
+    this.requestFinished = true;
+    if (this.asyncOwners === 0) return this.dispose();
   }
 }
 

@@ -10,7 +10,7 @@ import {
 } from "@gateway/ai";
 import { resolveRouteUpstreamProtocol, routeBinding } from "./provider-binding.ts";
 import { type Operation, ModelError, isConversationalOperation } from "@gateway/ai/values";
-import { DomainError } from "@gateway/kernel";
+import { DomainError, type ReservationMeasurement } from "@gateway/kernel";
 import type {
   BudgetClampResult,
   ChannelRecord,
@@ -19,6 +19,9 @@ import type {
 } from "@gateway/ledger";
 import type { InferenceRequest } from "./types.ts";
 import type { HydratedCandidate } from "../proxy-state.ts";
+import type { EffectiveCustomerPrice } from "../pricing.ts";
+import type { InferenceAccounting } from "./accounting.ts";
+import { enforceSupplierReserveLimit, type FailoverPolicy } from "./failover-policy.ts";
 
 function outputRangeMinimum(policy: ParameterPolicy | undefined, path: string): number {
   const bound = policy?.parameter_ranges?.[path]?.minimum;
@@ -236,4 +239,70 @@ export function createOutputBudgetClamper(options: {
       covers_input: true,
     };
   };
+}
+
+export function createRouteAttemptQuoter(
+  operation: Operation,
+  accounting: InferenceAccounting,
+  failover: FailoverPolicy,
+  minClampedOutputTokens: number,
+) {
+  const buildClamper = (
+    cand: HydratedCandidate,
+    body: Record<string, unknown>,
+    customer: EffectiveCustomerPrice,
+    measurement: ReservationMeasurement,
+    output: ReturnType<typeof routeOutputReservation>,
+    supplierBudget: bigint,
+  ) =>
+    minClampedOutputTokens > 0 && output.enforcesBound
+      ? createOutputBudgetClamper({
+          operation,
+          body,
+          requestedOutputBound: output.bound,
+          minClampedOutputTokens,
+          routeMinOutput: output.minimum,
+          originalSupplierAtoms: supplierBudget,
+          quoteForBound: (bound) =>
+            accounting.quote(cand, customer, measurement, bound === 0 ? "zero" : bound),
+        })
+      : undefined;
+
+  const quoteAttempt = (
+    cand: HydratedCandidate,
+    body: Record<string, unknown>,
+    customer: EffectiveCustomerPrice,
+    measurement: ReservationMeasurement,
+    output: ReturnType<typeof routeOutputReservation>,
+  ) => {
+    const quote = accounting.quote(cand, customer, measurement, output.bound);
+    const currency = customer.supplierSnapshot?.currency ?? cand.costPrice.currency;
+    const limit = failover.supplierReserveLimit;
+    if (!limit) return { quote, bound: output.bound };
+    const budget = BigInt(limit.atoms);
+    if (limit.currency === currency && BigInt(quote.supplierAtoms) > budget) {
+      const lower = buildClamper(
+        cand,
+        body,
+        customer,
+        measurement,
+        output,
+        budget,
+      )?.(BigInt(quote.customerAtoms));
+      if (lower?.clamped) {
+        return {
+          quote: {
+            ...quote,
+            customerAtoms: lower.customer_atoms,
+            supplierAtoms: lower.supplier_atoms,
+          },
+          bound: lower.output_bound,
+        };
+      }
+    }
+    enforceSupplierReserveLimit(failover, currency, quote.supplierAtoms);
+    return { quote, bound: output.bound };
+  };
+
+  return { buildClamper, quoteAttempt };
 }

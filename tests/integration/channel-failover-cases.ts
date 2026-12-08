@@ -519,37 +519,49 @@ export function registerFailoverCases() {
     }
   });
 
-  test("429 cooldown: a rate-limited channel is skipped for the retry-after window and receives no further calls until the cooldown passes", async () => {
-    const A = fakeUpstream("A", { status: 429 });
-    const B = fakeUpstream("B");
-    const runtime = createGatewayRuntime({ config: makeConfig(), db });
-    try {
-      await runtime.start();
-      const ctx = await setup(runtime, [A, B], { priority: [10, 0] });
-      const first = await ctx.chat();
-      expect(first.status).toBe(200);
-      expect(first.headers.get("x-gateway-channel")?.startsWith("B-")).toBe(true);
-      await first.text();
-      for (let i = 0; i < 10; i++) {
-        const r = await ctx.chat();
-        expect(r.status).toBe(200);
-        expect(r.headers.get("x-gateway-channel")?.startsWith("B-")).toBe(true);
-        await r.text();
+  test.each([1, 3])(
+    "symptom: a rate-limited channel is probed before its %i s retry-after expires",
+    async (retryAfterSeconds) => {
+      const headers = { "retry-after": String(retryAfterSeconds) };
+      const A = fakeUpstream("A", { status: 429, headers });
+      const B = fakeUpstream("B");
+      let routerNow = 10_000;
+      const routerOptions = { now: () => routerNow };
+      const runtime = createGatewayRuntime({ config: makeConfig(), db, routerOptions });
+      try {
+        await runtime.start();
+        const ctx = await setup(runtime, [A, B], { priority: [10, 0] });
+        const first = await ctx.chat();
+        expect(first.status).toBe(200);
+        expect(first.headers.get("x-gateway-channel")?.startsWith("B-")).toBe(true);
+        await first.text();
+        A.set({});
+        routerNow += retryAfterSeconds * 1000 - 1;
+        for (let i = 0; i < 10; i++) {
+          const r = await ctx.chat();
+          expect(r.status).toBe(200);
+          expect(r.headers.get("x-gateway-channel")?.startsWith("B-")).toBe(true);
+          await r.text();
+        }
+        expect([A.calls(), B.calls()]).toEqual([1, 11]);
+        const aRow = (await ctx.health())[String(ctx.channels[0]!.id)]!;
+        expect(aRow.cooldown_until_ms).toBe(routerNow + 1);
+        routerNow++;
+        const resumed = await ctx.chat();
+        expect(resumed.status).toBe(200);
+        expect(resumed.headers.get("x-gateway-channel")?.startsWith("A-")).toBe(true);
+        await resumed.text();
+        await ctx.settle();
+        expect([A.calls(), B.calls()]).toEqual([2, 11]);
+        expect(await ctx.charges()).toEqual({ n: 12, u: 12, atoms: "180" });
+        expect((await ctx.audit()).ok).toBe(true);
+      } finally {
+        await runtime.close();
+        A.server.stop(true);
+        B.server.stop(true);
       }
-      await ctx.settle();
-      expect(A.calls()).toBe(1);
-      expect(B.calls()).toBe(11);
-      const h = await ctx.health();
-      const aRow = h[String(ctx.channels[0]!.id)]!;
-      expect(aRow.cooldown_until_ms!).toBeGreaterThan(performance.now());
-      expect(await ctx.charges()).toMatchObject({ n: 11, u: 11 });
-      expect((await ctx.audit()).ok).toBe(true);
-    } finally {
-      await runtime.close();
-      A.server.stop(true);
-      B.server.stop(true);
-    }
-  });
+    },
+  );
 
   test("symptom: unary client abort during retryable primary failure does not fail over to backup channel", async () => {
     const primaryArrived = Promise.withResolvers<void>();

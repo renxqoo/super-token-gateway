@@ -51,6 +51,7 @@ import {
 } from "./funds.ts";
 import type { SQL } from "bun";
 import { readEnterpriseFunding } from "./enterprise-allocations.ts";
+import { readSupplierFundingRevision } from "./supplier-funds.ts";
 import { allocateOrClampSwitchCustomerHold } from "./hold-clamping.ts";
 
 export function activeSupplierAttemptIndex(
@@ -648,6 +649,14 @@ export function createSupplierSwitch({
               ok: false,
               code: "supplier_insufficient_balance",
               message: "Fallback supplier account lacks balance",
+              funding: {
+                revision: await readSupplierFundingRevision(
+                  tx,
+                  input.next_account_id,
+                  input.next_currency,
+                ),
+                rejected_atoms: effectiveSup.toString(),
+              },
             });
           }
           chosen.reserved_atoms += effectiveSup;

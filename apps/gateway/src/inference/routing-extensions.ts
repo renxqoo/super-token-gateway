@@ -1,10 +1,24 @@
 import { GatewayError } from "@gateway/contracts";
 import { optionalObject, normalizedNumber, type Operation } from "@gateway/ai/values";
-import type { Rational } from "@gateway/kernel";
-import { copyExact, defaultReasoningFields, numberLiteral, stringifyExact } from "@gateway/ai";
+import { hashStringHex16, type Rational } from "@gateway/kernel";
+import {
+  copyExact,
+  defaultReasoningFields,
+  extractConversationPrefixSignal,
+  numberLiteral,
+  stringifyExact,
+} from "@gateway/ai";
 import type { BillingAccountRoutingPreferences, ConfigSnapshot } from "@gateway/ledger";
 import type { SmartRouter } from "@gateway/runtime";
 import type { HydratedCandidate } from "../proxy-state.ts";
+
+export type StickyAffinityContext = {
+  key: string;
+  explicit: boolean;
+  hasExplicitCacheControl: boolean;
+  extendedCacheTtl: boolean;
+  estimatedInputTokens: number;
+};
 
 export type ProviderRoutingPreferences = {
   order?: string[];
@@ -242,27 +256,73 @@ export function extractFallbackModels(
   return out;
 }
 
+export function extractStickyAffinityContext(
+  billingAccountId: string,
+  modelName: string,
+  operation: Operation,
+  clientBody: Record<string, unknown>,
+  headers: Headers,
+  initialChars?: number,
+): StickyAffinityContext | undefined {
+  const signal = extractConversationPrefixSignal(operation, clientBody, initialChars);
+  const metadata = optionalObject(clientBody.metadata);
+  const explicitRaw =
+    (typeof clientBody.session_id === "string" && clientBody.session_id.trim()) ||
+    headers.get("x-session-id")?.trim() ||
+    headers.get("x-session-affinity")?.trim() ||
+    headers.get("x-affinity-key")?.trim() ||
+    (typeof clientBody.prompt_cache_key === "string" && clientBody.prompt_cache_key.trim()) ||
+    headers.get("x-prompt-cache-key")?.trim() ||
+    headers.get("x-claude-code-session-id")?.trim() ||
+    (typeof clientBody.user === "string" && clientBody.user.trim()) ||
+    (typeof metadata.user_id === "string" && metadata.user_id.trim()) ||
+    (signal.previousResponseId ? `resp:${signal.previousResponseId}` : undefined) ||
+    undefined;
+
+  const estimatedInputTokens =
+    initialChars !== undefined && Number.isFinite(initialChars) && initialChars > 0
+      ? Math.max(1, Math.ceil(initialChars / 4))
+      : 0;
+
+  if (explicitRaw) {
+    return {
+      key: `${billingAccountId}:${modelName}:${explicitRaw.slice(0, 128)}`,
+      explicit: true,
+      hasExplicitCacheControl: signal.hasExplicitCacheControl,
+      extendedCacheTtl: signal.extendedCacheTtl,
+      estimatedInputTokens,
+    };
+  }
+
+  if (signal.fingerprintSource) {
+    const fp = hashStringHex16(signal.fingerprintSource);
+    return {
+      key: `${billingAccountId}:${modelName}:fp:${fp}`,
+      explicit: false,
+      hasExplicitCacheControl: signal.hasExplicitCacheControl,
+      extendedCacheTtl: signal.extendedCacheTtl,
+      estimatedInputTokens,
+    };
+  }
+  return undefined;
+}
+
 export function extractStickyAffinityKey(
   billingAccountId: string,
   modelName: string,
   clientBody: Record<string, unknown>,
   headers: Headers,
+  operation: Operation = "chat",
+  initialChars?: number,
 ): string | undefined {
-  const metadata = optionalObject(clientBody.metadata);
-  const bodyKey =
-    (typeof clientBody.prompt_cache_key === "string" && clientBody.prompt_cache_key.trim()) ||
-    (typeof clientBody.session_id === "string" && clientBody.session_id.trim()) ||
-    (typeof clientBody.user === "string" && clientBody.user.trim()) ||
-    (typeof metadata.user_id === "string" && metadata.user_id.trim()) ||
-    undefined;
-  const headerKey =
-    headers.get("x-session-id")?.trim() ||
-    headers.get("x-affinity-key")?.trim() ||
-    headers.get("x-prompt-cache-key")?.trim() ||
-    undefined;
-  const key = bodyKey || headerKey;
-  if (!key) return undefined;
-  return `${billingAccountId}:${modelName}:${key.slice(0, 128)}`;
+  return extractStickyAffinityContext(
+    billingAccountId,
+    modelName,
+    operation,
+    clientBody,
+    headers,
+    initialChars,
+  )?.key;
 }
 
 export function extractRequestTags(

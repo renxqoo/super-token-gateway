@@ -37,13 +37,43 @@ export type Channel = SyncedRow & {
   adapterConfig: JsonObject
 }
 
+export type ChannelRuntimeOverrideMode = 'NORMAL' | 'DRAINED' | 'DEWEIGHTED'
+
+export type ChannelRuntimeOverride = {
+  channel_id: string
+  mode: ChannelRuntimeOverrideMode
+  weight_factor: number
+  reason: string | null
+  expires_at: string | null
+  updated_by: string | null
+  updated_at: string
+}
+
+type ChannelHealthTrack = {
+  track: string
+  remaining_ms: number
+}
+
 export type ChannelHealth = {
   channel_id: string
-  state: 'CLOSED' | 'OPEN' | 'HALF_OPEN'
+  state: 'CLOSED' | 'OPEN' | 'HALF_OPEN' | 'SLOW_START'
   consecutive_failures: number
   ewma_latency_ms: number | null
+  ewma_tokens_per_sec?: number | null
+  open_until_ms?: number
+  cooldown_until_ms?: number
+  open_remaining_ms?: number
+  cooldown_remaining_ms?: number
+  cooldown_reason?: string | null
+  active_tracks?: ChannelHealthTrack[]
+  window_success_rate?: number | null
+  window_samples?: number
+  complete_rate_60s?: number | null
+  slow_start_ratio?: number
+  slow_start_remaining_ms?: number
   probe_in_flight: boolean
   backoff_level: number
+  runtime_override?: ChannelRuntimeOverride | null
 }
 
 export type ChannelInput = {

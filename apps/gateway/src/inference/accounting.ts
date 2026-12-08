@@ -2,7 +2,11 @@ import { inspectMeteredRequestSignals, measureReservationInput } from "@gateway/
 import { normalizeRoutePricingInput } from "./provider-binding.ts";
 import type { AttemptOutcome, SettlementDetails, SettlementReceipt } from "./attempt/host.ts";
 import { GatewayError } from "@gateway/contracts";
-import type { AcquireHoldInput, CommitTerminalInput } from "@gateway/ledger";
+import type {
+  AcquireHoldInput,
+  CommitTerminalInput,
+  SupplierFundingObservation,
+} from "@gateway/ledger";
 import {
   AMOUNT_DECIMALS,
   DomainError,
@@ -93,6 +97,23 @@ type AttemptQuote = {
   supplierAtoms: string;
 };
 
+function fundingCooldownMsFor(channelPolicy: Record<string, unknown> | undefined): number {
+  const q =
+    channelPolicy?.quarantine && typeof channelPolicy.quarantine === "object"
+      ? (channelPolicy.quarantine as Record<string, unknown>)
+      : undefined;
+  return typeof q?.funding_cooldown_ms === "number" && q.funding_cooldown_ms > 0
+    ? Math.min(q.funding_cooldown_ms, 3_600_000)
+    : 30_000;
+}
+
+function fundingScope(quote: AttemptQuote) {
+  return {
+    accountId: quote.candidate.account.id,
+    currency: quote.customer.supplierSnapshot?.currency ?? quote.candidate.costPrice.currency,
+  };
+}
+
 type HoldDisposition = "release" | "release_customer" | "unknown";
 
 export class InferenceAccounting {
@@ -103,6 +124,7 @@ export class InferenceAccounting {
   private finalizing: Promise<boolean> | undefined;
   private dispatched = false;
   private _unknownAttempt = false;
+  private subsidyByCurrency?: Map<string, bigint>;
   private pendingReason: ReturnType<InferenceTelemetry["reconciliationReason"]> | undefined;
   private providerRequestIds: Map<string, string> | undefined;
   private _ratedAt: string | undefined;
@@ -254,16 +276,42 @@ export class InferenceAccounting {
     };
   }
 
+  fallbackSubsidyUsed(currency: string): bigint {
+    return this.subsidyByCurrency?.get(currency) ?? 0n;
+  }
+
+  recordFallbackSubsidy(currency: string, total: bigint): void {
+    (this.subsidyByCurrency ??= new Map()).set(currency, total);
+  }
+
   private holdExpiresAt(candidate: HydratedCandidate): string {
     const { deps, state, isStream, maxStreamDurationMs } = this.request;
     const effectiveAttemptMs = routeAttemptTimeoutMs(
       candidate.route.retry_policy,
       deps.config.attemptTimeoutMs,
+      candidate.channel.routing_policy,
     );
     return state.cachedExpiresAt(
       Math.max(deps.config.holdTtlMs, effectiveAttemptMs + 30_000) +
         (isStream ? maxStreamDurationMs : 0),
     );
+  }
+
+  private recordFundingDenial(
+    quote: AttemptQuote,
+    funding: SupplierFundingObservation | undefined,
+  ) {
+    if (!funding) return;
+    const { accountId, currency } = fundingScope(quote);
+    this.request.deps.cluster.supplierFunding.record({
+      kind: "denied",
+      account_id: accountId,
+      currency,
+      channel_id: quote.candidate.channel.id,
+      ...funding,
+      expires_at_epoch_ms:
+        Date.now() + fundingCooldownMsFor(quote.candidate.channel.routing_policy),
+    });
   }
 
   async acquire(
@@ -282,6 +330,8 @@ export class InferenceAccounting {
           return res;
         }
       : undefined;
+    const { accountId, currency } = fundingScope(quote);
+    const hint = deps.cluster.supplierFunding.hint(accountId, currency, supplierAtoms);
     const result = await deps.ledger.acquireHold({
       request_id: requestId,
       attempt_id: attemptId,
@@ -296,7 +346,7 @@ export class InferenceAccounting {
       idempotency_key: idempotency?.key ?? null,
       fingerprint: idempotency?.fingerprint ?? "",
       customer_atoms: customerAtoms,
-      supplier_account_id: candidate.account.id,
+      supplier_account_id: accountId,
       supplier_cost_version_id: customer.supplierSnapshot?.rate_card_id ?? candidate.costPrice.id,
       customer_price_version_id: customer.customerSnapshot?.rate_card_id ?? customer.price.id,
       ...(customer.customerSnapshot
@@ -306,12 +356,25 @@ export class InferenceAccounting {
         ? { supplier_pricing_snapshot: customer.supplierSnapshot }
         : {}),
       supplier_channel_id: candidate.channel.id,
-      supplier_currency: customer.supplierSnapshot?.currency ?? candidate.costPrice.currency,
+      supplier_currency: currency,
       supplier_atoms: supplierAtoms,
+      ...(hint && { supplier_funding_hint: hint }),
       expires_at: this.holdExpiresAt(candidate),
       ...(trackedClamp ? { clamp_to_budget: trackedClamp } : {}),
     });
     if (result.ok && !result.replayed) {
+      if (
+        hint &&
+        result.funding_revision &&
+        BigInt(result.funding_revision) > BigInt(hint.revision)
+      ) {
+        deps.cluster.supplierFunding.apply({
+          kind: "recharged",
+          account_id: accountId,
+          currency,
+          revision: result.funding_revision,
+        });
+      }
       this.acquired = true;
       this.hold = "held";
       this.heldModel = model.name;
@@ -324,6 +387,8 @@ export class InferenceAccounting {
           : supplierAtoms,
       );
     }
+    if (!result.ok && result.code === "supplier_insufficient_balance")
+      this.recordFundingDenial(quote, result.funding);
     return result;
   }
 
@@ -361,6 +426,7 @@ export class InferenceAccounting {
           return res;
         }
       : undefined;
+    const { accountId, currency } = fundingScope(quote);
     const result = await deps.ledger.switchSupplierAttempt({
       request_id: requestId,
       failed_attempt_id: previous.attemptId,
@@ -368,9 +434,9 @@ export class InferenceAccounting {
       ...(diagnostics && { failed_diagnostics: diagnostics }),
       next_attempt_id: nextAttemptId,
       ...(switchingModel ? { next_model: model.name } : {}),
-      next_account_id: candidate.account.id,
+      next_account_id: accountId,
       next_channel_id: candidate.channel.id,
-      next_currency: customer.supplierSnapshot?.currency ?? candidate.costPrice.currency,
+      next_currency: currency,
       next_supplier_atoms: supplierAtoms,
       next_supplier_cost_version_id:
         customer.supplierSnapshot?.rate_card_id ?? candidate.costPrice.id,
@@ -404,6 +470,8 @@ export class InferenceAccounting {
           : supplierAtoms,
       );
     }
+    if (!result.ok && result.code === "supplier_insufficient_balance")
+      this.recordFundingDenial(quote, result.funding);
     return result;
   }
 

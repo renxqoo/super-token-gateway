@@ -21,6 +21,19 @@ export const modelFormSchema = z
     list_rates: z.array(rateRow),
     adaptive_mode: z.enum(['KEEP', 'DEFAULT', 'OFF', 'observe', 'active']),
     execution_policy: z.enum(['route', 'protected']),
+    routing_profile: z.enum([
+      'balanced',
+      'cost_first',
+      'experience_first',
+      'availability_first',
+    ]),
+    fallback_margin_mode: z.enum([
+      'no_loss',
+      'budgeted_subsidy',
+      'availability_first',
+    ]),
+    max_loss_per_request: z.string().trim(),
+    max_loss_per_hour: z.string().trim(),
     first_content_target_ms: integer('首字延迟目标', 1, 300_000),
     reserve_currency: z.string().trim(),
     reserve_limit: z.string().trim(),
@@ -57,6 +70,18 @@ export const modelFormSchema = z
         value.reserve_limit
       )
     }
+    if (custom && value.fallback_margin_mode === 'budgeted_subsidy') {
+      check(
+        'max_loss_per_request',
+        amount('单次补贴上限', { allowZero: true }),
+        value.max_loss_per_request
+      )
+      check(
+        'max_loss_per_hour',
+        amount('每小时补贴上限', { allowZero: true }),
+        value.max_loss_per_hour
+      )
+    }
   })
 
 export type ModelFormValues = z.output<typeof modelFormSchema>
@@ -64,6 +89,13 @@ export type ModelFormValues = z.output<typeof modelFormSchema>
 export function modelFormDefaults(model?: CatalogModel): ModelFormValues {
   const adaptive = model?.adaptiveRouting || null
   const reserve = adaptive?.supplier_reserve_limit
+  const marginPolicy = adaptive?.fallback_margin_policy
+  const rawMarginMode = marginPolicy?.default_mode
+  const fallbackMarginMode =
+    rawMarginMode === 'budgeted_subsidy' ||
+    rawMarginMode === 'availability_first'
+      ? rawMarginMode
+      : 'no_loss'
   return {
     ...emptyModel,
     ...(model
@@ -88,6 +120,14 @@ export function modelFormDefaults(model?: CatalogModel): ModelFormValues {
     list_rates: ratesToRows(model?.listRates),
     adaptive_mode: 'KEEP',
     execution_policy: adaptive?.execution_policy ?? 'protected',
+    routing_profile: adaptive?.profile ?? 'balanced',
+    fallback_margin_mode: fallbackMarginMode,
+    max_loss_per_request: marginPolicy?.max_loss_per_request_atoms
+      ? atomsToDecimal(marginPolicy.max_loss_per_request_atoms)
+      : '',
+    max_loss_per_hour: marginPolicy?.max_loss_per_hour_atoms
+      ? atomsToDecimal(marginPolicy.max_loss_per_hour_atoms)
+      : '',
     first_content_target_ms: adaptive?.first_content_target_ms ?? 1500,
     reserve_currency: reserve?.currency ?? '',
     reserve_limit: reserve ? atomsToDecimal(reserve.atoms) : '',
@@ -110,7 +150,10 @@ function listPriceInput(values: ModelFormValues): Partial<ModelInput> {
   }
 }
 
-function adaptiveInput(values: ModelFormValues): Partial<ModelInput> {
+function adaptiveInput(
+  values: ModelFormValues,
+  existing?: CatalogModel
+): Partial<ModelInput> {
   switch (values.adaptive_mode) {
     case 'KEEP':
       return {}
@@ -119,12 +162,66 @@ function adaptiveInput(values: ModelFormValues): Partial<ModelInput> {
     case 'OFF':
       return { adaptive_routing: false }
     case 'observe':
-    case 'active':
+    case 'active': {
+      const prev =
+        existing?.adaptiveRouting &&
+        typeof existing.adaptiveRouting === 'object'
+          ? existing.adaptiveRouting
+          : undefined
+      const prevMargin = prev?.fallback_margin_policy
+      const marginPolicy: NonNullable<
+        Extract<
+          ModelInput['adaptive_routing'],
+          { mode: string }
+        >['fallback_margin_policy']
+      > = {
+        default_mode: values.fallback_margin_mode,
+        ...(prevMargin?.currency ? { currency: prevMargin.currency } : {}),
+        ...(prevMargin?.max_loss_bps !== undefined
+          ? { max_loss_bps: prevMargin.max_loss_bps }
+          : {}),
+        ...(prevMargin?.customer_group_overrides
+          ? { customer_group_overrides: prevMargin.customer_group_overrides }
+          : {}),
+        ...(values.fallback_margin_mode === 'budgeted_subsidy' &&
+        values.max_loss_per_request
+          ? {
+              max_loss_per_request_atoms: decimalToAtoms(
+                values.max_loss_per_request,
+                { allowZero: true }
+              ),
+            }
+          : {}),
+        ...(values.fallback_margin_mode === 'budgeted_subsidy' &&
+        values.max_loss_per_hour
+          ? {
+              max_loss_per_hour_atoms: decimalToAtoms(
+                values.max_loss_per_hour,
+                {
+                  allowZero: true,
+                }
+              ),
+            }
+          : {}),
+      }
       return {
         adaptive_routing: {
-          operations: ['chat'],
+          operations: prev?.operations?.length
+            ? prev.operations
+            : ['chat', 'responses', 'messages', 'gemini'],
           mode: values.adaptive_mode,
           execution_policy: values.execution_policy,
+          profile: values.routing_profile,
+          ...(prev?.exploration_rate !== undefined
+            ? { exploration_rate: prev.exploration_rate }
+            : {}),
+          ...(prev?.slow_start_window_ms !== undefined
+            ? { slow_start_window_ms: prev.slow_start_window_ms }
+            : {}),
+          ...(prev?.cache_affinity_min_tokens !== undefined
+            ? { cache_affinity_min_tokens: prev.cache_affinity_min_tokens }
+            : {}),
+          fallback_margin_policy: marginPolicy,
           first_content_target_ms: values.first_content_target_ms,
           ...(values.reserve_limit
             ? {
@@ -138,10 +235,14 @@ function adaptiveInput(values: ModelFormValues): Partial<ModelInput> {
             : {}),
         },
       }
+    }
   }
 }
 
-export function toModelInput(values: ModelFormValues): ModelInput {
+export function toModelInput(
+  values: ModelFormValues,
+  existing?: CatalogModel
+): ModelInput {
   return {
     name: values.name,
     display_name: values.display_name,
@@ -156,6 +257,6 @@ export function toModelInput(values: ModelFormValues): ModelInput {
     is_public: values.is_public,
     enabled: values.enabled,
     ...listPriceInput(values),
-    ...adaptiveInput(values),
+    ...adaptiveInput(values, existing),
   }
 }

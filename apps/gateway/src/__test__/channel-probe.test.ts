@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { SmartRouter } from "@gateway/runtime";
 import { probeChannelConnectivity } from "../channel-probe.ts";
 import { makeSnapshot } from "./proxy-fixture.ts";
 
@@ -106,5 +107,65 @@ test.each([404, 405])(
       "https://proxy.example.test/anthropic/v1/models",
     ]);
     expect(result.body).toMatchObject({ ok: false, reachable: true, http_status: status });
+  },
+);
+
+test.each([undefined, "deepseek-chat"])(
+  "models mode sends an unbilled GET with model %s",
+  async (upstream_model) => {
+    const { deps, requests } = channelFixture("https://api.deepseek.com/anthropic", 200);
+    const result = await probeChannelConnectivity(deps, "channel", {
+      timeout_ms: 1000,
+      mode: "models",
+      upstream_model,
+      operation: "messages",
+    });
+    expect(result.status).toBe(200);
+    expect(requests.map(({ method, url }) => [method, url])).toEqual([
+      ["GET", "https://api.deepseek.com/models"],
+    ]);
+  },
+);
+
+test("chat_minimal without an inference model cannot recover from a models response", async () => {
+  const { deps, requests } = channelFixture("https://api.deepseek.com/anthropic", 200);
+  const router = new SmartRouter();
+  router.recordCooldown("channel", "quota_quarantine", 60_000);
+  const result = await probeChannelConnectivity({ ...deps, router }, "channel", {
+    timeout_ms: 1000,
+    mode: "chat_minimal",
+    recover_on_success: true,
+  });
+  expect(result.status).toBe(400);
+  expect(requests).toHaveLength(0);
+  expect(router.peekAvailable("channel")).toBe(false);
+});
+
+test.each([false, true])(
+  "probe recovery requires the original incident (new failure %s)",
+  async (newFailure) => {
+    const { deps } = channelFixture("https://api.deepseek.com/anthropic", 200);
+    const router = new SmartRouter();
+    router.recordCooldown("channel", "quota_quarantine", 60_000);
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const originalFetch = deps.transport.fetch;
+    deps.transport.fetch = async (url, init) => {
+      started.resolve();
+      await finish.promise;
+      return originalFetch(url, init);
+    };
+    const result = probeChannelConnectivity({ ...deps, router }, "channel", {
+      timeout_ms: 1000,
+      mode: "models",
+      recover_on_success: true,
+    });
+    await started.promise;
+    if (newFailure) {
+      router.recordCooldown("channel", "auth_quarantine", 60_000);
+    }
+    finish.resolve();
+    expect((await result).body).toMatchObject({ recovered: !newFailure });
+    expect(router.peekAvailable("channel")).toBe(!newFailure);
   },
 );

@@ -6,18 +6,28 @@ import {
   type PendingRelease,
 } from "./cluster-release.ts";
 import { createAcquireQueue } from "./cluster-acquire-queue.ts";
-import { buildPermitRenewalArgs, jitteredRenewDelay, safetyMarginFor } from "./cluster-renewal.ts";
-import { LocalRateLimiter } from "./router.ts";
+import {
+  buildPermitRenewalArgs,
+  createActivePermit,
+  jitteredRenewDelay,
+  reconcilePermitsOnReconnect,
+} from "./cluster-renewal.ts";
+import { LocalRateLimiter, type ChannelHealthSnapshot } from "./router.ts";
 import {
   RedisClusterConnection,
   type ClusterCircuitEvent,
   type ClusterCoordinatorOptions,
+  type NodeChannelHealthReport,
 } from "./cluster-connection.ts";
 export type {
   ClusterCoordinatorOptions,
   ClusterCircuitEvent,
   ClusterEpochEvent,
+  NodeChannelHealthReport,
 } from "./cluster-connection.ts";
+
+import type { SubsidyBudgetCheckResult } from "./subsidy-budget.ts";
+export type { SubsidyBudgetCheckResult } from "./subsidy-budget.ts";
 import {
   BATCH_ACQUIRE_LUA,
   RENEW_LUA,
@@ -45,12 +55,14 @@ const RELEASE_BATCH_MAX = 512;
 
 export class ClusterCoordinator {
   readonly nodeId: string;
+  readonly supplierFunding;
   private readonly connection: RedisClusterConnection;
   private readonly memberPrefix: string;
   private readonly localLimiter = new LocalRateLimiter();
   private readonly getKeyTriple: ReturnType<typeof createQuotaKeyCache>;
   private readonly shortPermits = new Set<ActivePermit>();
   private readonly sweepPermits = new Set<ActivePermit>();
+  private readonly activeConcCounts = new Map<string, number>();
   private sweepTimer: ReturnType<typeof setInterval> | undefined;
   private permitSeq = 0;
   private readonly acquireQueue = createAcquireQueue();
@@ -78,6 +90,7 @@ export class ClusterCoordinator {
       },
     });
     this.nodeId = this.connection.nodeId;
+    this.supplierFunding = this.connection.supplierFunding;
     this.getKeyTriple = createQuotaKeyCache(this.connection.namespace);
     this.memberPrefix = `${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}:`;
   }
@@ -104,6 +117,37 @@ export class ClusterCoordinator {
 
   publishConfigEpoch(epoch: number): void {
     this.connection.publishConfigEpoch(epoch);
+  }
+
+  reportNodeChannelHealth(channels: ChannelHealthSnapshot[]): Promise<void> {
+    return this.connection.reportNodeChannelHealth(channels);
+  }
+
+  readClusterChannelHealth(staleAfterMs = 30_000): Promise<NodeChannelHealthReport[]> {
+    return this.connection.readClusterChannelHealth(staleAfterMs);
+  }
+
+  getLocalConcurrencyUtilization(key: string, maxConcurrency: number): number {
+    if (!Number.isFinite(maxConcurrency) || maxConcurrency <= 0) return 0;
+    if (!this.connection.redisUrl) return this.localLimiter.getUtilization(key, maxConcurrency);
+    const active = this.activeConcCounts.get(this.getKeyTriple(key).concKey) ?? 0;
+    return active > 0 ? Math.min(1, active / maxConcurrency) : 0;
+  }
+
+  consumeHourlySubsidyBudget(
+    scopeKey: string,
+    lossAtoms: bigint,
+    limitAtoms: bigint,
+    nowMs?: number,
+    reservationId?: string,
+  ): Promise<SubsidyBudgetCheckResult> {
+    return this.connection.consumeHourlySubsidyBudget(
+      scopeKey,
+      lossAtoms,
+      limitAtoms,
+      nowMs,
+      reservationId,
+    );
   }
 
   private failPendingFor(client?: RedisClient): void {
@@ -137,6 +181,9 @@ export class ClusterCoordinator {
     }
     if (isShort) this.shortPermits.delete(entry);
     else this.sweepPermits.delete(entry);
+    const cur = (this.activeConcCounts.get(entry.concKey) ?? 0) - 1;
+    if (cur > 0) this.activeConcCounts.set(entry.concKey, cur);
+    else this.activeConcCounts.delete(entry.concKey);
     if (!sendToRedis) return;
     const activeClient = this.connection.commandClient;
     if (
@@ -307,45 +354,16 @@ export class ClusterCoordinator {
     this.sweepTimer.unref();
   }
 
-  private async reconcileAfterReconnect(maint: RedisClient): Promise<void> {
-    await this.releaseRecovery.flush(maint);
-    const activeSweep: ActivePermit[] = [];
-    for (const p of this.sweepPermits) {
-      if (!p.released) {
-        p.renewing = true;
-        activeSweep.push(p);
-      }
-    }
-    const activeShort: ActivePermit[] = [];
-    for (const p of this.shortPermits) {
-      if (!p.released) {
-        if (p.shortTimer) {
-          clearTimeout(p.shortTimer);
-          p.shortTimer = undefined;
-        }
-        p.renewing = true;
-        activeShort.push(p);
-      }
-    }
-    const verifyGroup = async (group: ActivePermit[], isShort: boolean) => {
-      for (let offset = 0; offset < group.length; offset += RENEW_BATCH_MAX) {
-        await this.renewBatch(maint, group.slice(offset, offset + RENEW_BATCH_MAX), isShort);
-      }
-    };
-    try {
-      await verifyGroup(activeSweep, false);
-      await verifyGroup(activeShort, true);
-      if (this.releaseRecovery.hasPending) {
-        await this.releaseRecovery.flush(maint);
-      }
-    } catch (error) {
-      for (const p of activeSweep) p.renewing = false;
-      for (const p of activeShort) {
-        p.renewing = false;
-        if (!p.released) this.scheduleShortRenew(p);
-      }
-      throw error;
-    }
+  private reconcileAfterReconnect(maint: RedisClient): Promise<void> {
+    return reconcilePermitsOnReconnect({
+      sweepPermits: this.sweepPermits,
+      shortPermits: this.shortPermits,
+      renewBatchMax: RENEW_BATCH_MAX,
+      flushRecovery: () => this.releaseRecovery.flush(maint),
+      hasPendingRecovery: () => this.releaseRecovery.hasPending,
+      renewBatch: (group, isShort) => this.renewBatch(maint, group, isShort),
+      scheduleShortRenew: (permit) => this.scheduleShortRenew(permit),
+    });
   }
 
   private recordOrphanedRelease = (concKey: string, member: string, expiresAtMs: number): void => {
@@ -427,24 +445,14 @@ export class ClusterCoordinator {
     onRevoke: (() => void) | undefined,
     batchNowMs: number,
   ): RateLimitAcquireResult {
-    const revoked = onRevoke ? null : new AbortController();
-    const renewEveryMs = Math.max(1, Math.floor(leaseTtlMs / 3));
-    const safetyMarginMs = safetyMarginFor(leaseTtlMs);
-    const isShort = leaseTtlMs < 3000;
-    const entry: ActivePermit = {
+    const { entry, isShort } = createActivePermit(
       concKey,
       member,
       leaseTtlMs,
       leaseTtlStr,
-      renewEveryMs,
-      safetyMarginMs,
-      confirmedExpiresAtMs: batchNowMs + leaseTtlMs,
-      nextRenewAtMs: batchNowMs + (isShort ? renewEveryMs : jitteredRenewDelay(renewEveryMs)),
-      renewing: false,
-      released: false,
       onRevoke,
-      revoked,
-    };
+      batchNowMs,
+    );
     if (isShort) {
       this.shortPermits.add(entry);
       this.scheduleShortRenew(entry);
@@ -452,8 +460,11 @@ export class ClusterCoordinator {
       this.sweepPermits.add(entry);
       if (!this.sweepTimer) this.ensureSweepTimer();
     }
+    this.activeConcCounts.set(concKey, (this.activeConcCounts.get(concKey) ?? 0) + 1);
     const release = () => this.releasePermit(entry, isShort);
-    return revoked ? { ok: true, release, signal: revoked.signal } : { ok: true, release };
+    return entry.revoked
+      ? { ok: true, release, signal: entry.revoked.signal }
+      : { ok: true, release };
   }
 
   private scheduleAcquireFlush(): void {

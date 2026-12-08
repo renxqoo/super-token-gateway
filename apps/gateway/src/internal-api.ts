@@ -28,13 +28,13 @@ import {
   validateCidr,
   verifier,
 } from "@gateway/runtime";
-import { probeChannelConnectivity } from "./channel-probe.ts";
 import { currentSnapshot } from "./inference/auth.ts";
 import { compileRouteBinding } from "./inference/provider-binding.ts";
 import { routableModelEndpoints } from "./model-endpoints.ts";
 import { authenticateInternal, type InternalRole } from "./internal-auth.ts";
 import { registerInternalFinanceRoutes } from "./internal-finance-routes.ts";
 import { registerInternalEnterpriseRoutes } from "./internal-enterprise-routes.ts";
+import { registerInternalHealthRoutes } from "./internal-health-routes.ts";
 import { registerInternalPluginRoutes } from "./internal-plugin-routes.ts";
 import { registerInternalModelOnboarding } from "./internal-model-onboarding.ts";
 import { registerInternalRouteReleases } from "./internal-route-releases.ts";
@@ -47,7 +47,6 @@ import {
   resetApiKeySpendSchema,
   upsertAccountSchema,
   upsertChannelSchema,
-  probeChannelSchema,
   upsertModelSchema,
   createPriceSchema,
   upsertPricingOverrideSchema,
@@ -65,6 +64,9 @@ const requestLogQuery = z
     enterprise_member_id: z.uuid().optional(),
     model: z.string().trim().min(1).max(150).optional(),
     channel: z.string().trim().min(1).max(120).optional(),
+    channel_id: z.uuid().optional(),
+    failure_kind: z.string().trim().min(1).max(64).optional(),
+    failed_channel_id: z.uuid().optional(),
     tag: z.string().trim().min(1).max(64).optional(),
     outcome: z.enum(["success", "failed"]).optional(),
     before_started_at: z.iso.datetime({ offset: true }).optional(),
@@ -297,44 +299,7 @@ export function createInternalApi(deps: InternalApiDeps) {
     c.json(await requestLogs.list(parseBody(requestLogQuery, c.req.query()))),
   );
 
-  route("GET", "/internal/v1/health", "ops", (c) =>
-    c.json({
-      ok: true,
-      epoch: deps.snapshot.isLoaded() ? deps.snapshot.get().epoch : 0,
-      redis_connected: deps.cluster.isRedisConnected(),
-      channels: deps.router.snapshot(),
-    }),
-  );
-
-  route("GET", "/internal/v1/health/channels", "ops", (c) =>
-    c.json({
-      channels: deps.router.snapshot(),
-      total_channels: deps.snapshot.get().channels.size,
-    }),
-  );
-
-  jsonRoute(
-    "POST",
-    "/internal/v1/channels/:id/circuit/reset",
-    "ops",
-    resetApiKeySpendSchema,
-    (c) => {
-      const channelId = parseUuid(c.req.param("id"), "id");
-      return c.json({ ok: true, channel: deps.router.resetChannel(channelId) });
-    },
-  );
-
-  jsonRoute(
-    "POST",
-    "/internal/v1/channels/:id/probe",
-    "ops",
-    probeChannelSchema,
-    async (c, body) => {
-      const channelId = parseUuid(c.req.param("id"), "id");
-      const result = await probeChannelConnectivity(deps, channelId, body);
-      return c.json(result.body, result.status);
-    },
-  );
+  registerInternalHealthRoutes({ deps, route, jsonRoute, onConfigUpdated });
 
   jsonRoute(
     "PUT",

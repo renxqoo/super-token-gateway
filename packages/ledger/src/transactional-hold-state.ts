@@ -19,12 +19,11 @@ import type { AcquireHoldInput } from "./types.ts";
 import { readStoredSupplierCell } from "./supplier-reservations.ts";
 import type { SQL } from "bun";
 
-async function lockFundedSupplierCell(
+export async function lockFundedSupplierCell(
   tx: SQL,
   item: AcquireHoldInput,
-  supplierAtoms: bigint | null,
+  supplierAtoms: bigint,
 ) {
-  if (supplierAtoms === null) return [];
   const select = tx`
     SELECT account_id, currency, cell, balance_atoms::text, reserved_atoms::text,
       spent_atoms::text, revision::text
@@ -47,7 +46,6 @@ export async function lockTransactionalHoldState({
   cellOffsets,
   items,
   retryContended,
-  parsed,
   idempotencyKeys,
 }: {
   keyIds: string[];
@@ -58,7 +56,6 @@ export async function lockTransactionalHoldState({
   cellOffsets: Buffer<ArrayBufferLike>;
   items: AcquireHoldInput[];
   retryContended: boolean;
-  parsed: { item: AcquireHoldInput; customerAtoms: bigint | null; supplierAtoms: bigint | null }[];
   idempotencyKeys: string[];
 }) {
   if (idempotencyKeys.length > 0) {
@@ -195,14 +192,9 @@ export async function lockTransactionalHoldState({
       ) c
       ORDER BY c.account_id, c.currency, c.cell
     `;
-  let cellRowsRaw;
-  if (retryContended) {
-    cellRowsRaw = await lockFundedSupplierCell(tx, parsed[0]!.item, parsed[0]!.supplierAtoms);
-  } else {
-    cellRowsRaw = await lockLaneCells(true);
-    if (cellRowsRaw.length === 0 && supplierAccounts.length > 0) {
-      cellRowsRaw = await lockLaneCells(false);
-    }
+  let cellRowsRaw = retryContended ? [] : await lockLaneCells(true);
+  if (!retryContended && cellRowsRaw.length === 0 && supplierAccounts.length > 0) {
+    cellRowsRaw = await lockLaneCells(false);
   }
   const targetCells = [...new Set(cellRowsRaw.map((r: Record<string, unknown>) => Number(r.cell)))];
   const cellsByAcctCur = new Map<string, SupplierCellRow[]>();

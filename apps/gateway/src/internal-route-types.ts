@@ -2,6 +2,7 @@ import type { SQL } from "bun";
 import type { Handler, MiddlewareHandler } from "hono";
 import type { z } from "zod";
 import type {
+  ChannelHealthStore,
   createAsyncTasksRepository,
   createCatalogRepository,
   createLedgerEngine,
@@ -14,8 +15,10 @@ import type {
   SmartRouter,
   VertexTokens,
 } from "@gateway/runtime";
+import type { ChannelHealthCollector } from "./channel-health-collector.ts";
 import type { GatewayConfig } from "./config.ts";
 import type { InternalRole } from "./internal-auth.ts";
+import type { ProxyRuntimeState } from "./proxy-state.ts";
 import type { SnapshotManager } from "./snapshot.ts";
 import type { AdminEnv, AdminContext } from "./internal-request.ts";
 
@@ -42,6 +45,10 @@ export type InternalApiDeps = {
   wasmExecutor: WasmRuntimeExecutor | null;
   transport?: ReturnType<typeof createTransport>;
   vertexTokens?: VertexTokens;
+  healthStore?: ChannelHealthStore;
+  runBackgroundChannelProbes?: (signal: AbortSignal) => Promise<number>;
+  healthCollector?: ChannelHealthCollector;
+  state?: ProxyRuntimeState;
 };
 export type InternalAuthorize = (
   method: string,

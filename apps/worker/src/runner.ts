@@ -1,6 +1,7 @@
 import type { SQL } from "bun";
 import {
   createAsyncTasksRepository,
+  createChannelHealthStore,
   createGatewayConfigNodeRepository,
   createLedgerEngine,
   prepareLedgerMonth,
@@ -30,6 +31,10 @@ type WorkerRunnerOptions = {
   outboxConsumerName?: string;
   leaseKey?: number;
   fetchImpl?: typeof fetch;
+  healthDb?: SQL;
+  probeChannels?: (signal: AbortSignal) => Promise<number>;
+  probeIntervalMs?: number;
+  channelHealthRetentionDays?: number;
 };
 
 function currentAndNextMonths(now = new Date()): [string, string] {
@@ -44,6 +49,8 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
   const ledger = createLedgerEngine(db, { enableLeases: false });
   const asyncTasks = createAsyncTasksRepository(db);
   const configNodes = createGatewayConfigNodeRepository(db);
+  const channelHealth = createChannelHealthStore(options.healthDb ?? db);
+  const healthRetentionDays = options.channelHealthRetentionDays ?? 30;
   const leaseKey = options.leaseKey ?? 81442599;
   const consumerName = options.outboxConsumerName ?? "business_webhook";
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -58,6 +65,8 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
 
   let reservedConn: Awaited<ReturnType<SQL["reserve"]>> | null = null;
   let hasLeadership = false;
+  let leadershipProbe: AbortController | undefined;
+  let activeProbe: Promise<void> | undefined;
   let running = false;
   let stopped = false;
   const timers: ReturnType<typeof setInterval>[] = [];
@@ -66,6 +75,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
     outbox: Promise.resolve(),
     monitoring: Promise.resolve(),
     reconciliation: Promise.resolve(),
+    probing: Promise.resolve(),
   };
   let leadershipCheck: Promise<boolean> | null = null;
   let lastSuccessfulSweep: string | null = null;
@@ -79,6 +89,8 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
   let reconciledWaiversTotal = 0;
   let reconciliationLookupsTotal = 0;
   let reconciliationImportsTotal = 0;
+  let probedChannelsTotal = 0;
+  let prunedHealthRowsTotal = 0;
   let reconciliationStop = new AbortController();
   let receiptPoller = createReconciliationPoller(ledger);
 
@@ -102,7 +114,14 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
     return leadershipCheck;
   }
 
+  function revokeLeadership(): void {
+    hasLeadership = false;
+    leadershipProbe?.abort();
+    leadershipProbe = undefined;
+  }
+
   async function checkLeadership(): Promise<boolean> {
+    if (stopped) return false;
     if (hasLeadership && reservedConn) {
       try {
         const [lock] = await reservedConn`SELECT NOT pg_is_in_recovery() AND EXISTS (
@@ -113,7 +132,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
         if (lock?.held) return true;
         throw new Error("Worker session no longer owns the ledger lock");
       } catch {
-        hasLeadership = false;
+        revokeLeadership();
         try {
           reservedConn.release();
         } catch {
@@ -134,9 +153,10 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
         reservedConn.release();
         reservedConn = null;
       }
+      if (hasLeadership) leadershipProbe = new AbortController();
       return hasLeadership;
     } catch {
-      hasLeadership = false;
+      revokeLeadership();
       if (reservedConn) {
         try {
           reservedConn.release();
@@ -150,14 +170,11 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
   }
 
   async function releaseLeadership(): Promise<void> {
-    if (!reservedConn) {
-      hasLeadership = false;
-      return;
-    }
+    const wasLeader = hasLeadership;
+    revokeLeadership();
+    if (!reservedConn) return;
     const conn = reservedConn;
     reservedConn = null;
-    const wasLeader = hasLeadership;
-    hasLeadership = false;
     try {
       if (wasLeader) {
         await conn`SELECT pg_advisory_unlock(${leaseKey})`;
@@ -266,6 +283,30 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
     };
   }
 
+  function probeAsLeader(): Promise<void> {
+    if (!options.probeChannels) return Promise.resolve();
+    const probe = options.probeChannels;
+    activeProbe ??= (async () => {
+      if (!(await ensureLeadership())) return;
+      const term = leadershipProbe;
+      if (!term || stopped) return;
+      const heartbeat = setInterval(
+        () => void ensureLeadership(),
+        Math.min(options.probeIntervalMs ?? 5_000, 1000),
+      );
+      heartbeat.unref();
+      try {
+        const count = await probe(term.signal);
+        if (!term.signal.aborted) probedChannelsTotal += count;
+      } finally {
+        clearInterval(heartbeat);
+      }
+    })().finally(() => {
+      activeProbe = undefined;
+    });
+    return activeProbe;
+  }
+
   async function runOnce(includePartitions = true): Promise<WorkerTickStats> {
     const leader = await ensureLeadership();
     if (!leader) {
@@ -287,6 +328,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
     await reconcileEvidence();
     const maintenance = await maintainLedger();
     const delivered_outbox_events = await deliverOutboxBatch();
+    await probeAsLeader().catch(() => undefined);
     const prepared_months = includePartitions ? await ensurePartitions() : [];
     return {
       is_leader: true,
@@ -358,6 +400,8 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
         reconciliation_waivers_total: reconciledWaiversTotal,
         reconciliation_lookups_total: reconciliationLookupsTotal,
         reconciliation_imports_total: reconciliationImportsTotal,
+        channel_probes_total: probedChannelsTotal,
+        channel_health_pruned_rows_total: prunedHealthRowsTotal,
         operations_sample_timestamp_seconds: lastOperationsSample,
         ...operationsSample,
       };
@@ -433,10 +477,17 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
           "outbox",
         );
       }
+      if (options.probeChannels) {
+        scheduleTask(probeAsLeader, options.probeIntervalMs ?? 5_000, "probing");
+      }
       scheduleTask(async () => {
         if (await ensureLeadership()) {
           await ensurePartitions();
           await configNodes.pruneStaleNodes(24).catch(() => undefined);
+          const pruned = await channelHealth
+            .pruneExpired(healthRetentionDays)
+            .catch(() => ({ deleted_rollups: 0, deleted_events: 0 }));
+          prunedHealthRowsTotal += pruned.deleted_rollups + pruned.deleted_events;
         }
       }, options.partitionIntervalMs ?? 3_600_000);
     },
@@ -445,9 +496,11 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
       stopped = true;
       running = false;
       reconciliationStop.abort();
+      leadershipProbe?.abort();
       for (const t of timers) clearInterval(t);
       timers.length = 0;
-      await Promise.all(Object.values(lanes));
+      await Promise.all([...Object.values(lanes), activeProbe?.catch(() => undefined)]);
+      await leadershipCheck;
       receiptPoller.close();
       await ledger.drain();
       await releaseLeadership();

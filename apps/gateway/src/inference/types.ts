@@ -24,8 +24,9 @@ import type { GatewayMetrics, TraceContext } from "../observability.ts";
 import type { createTraceQueue } from "../trace-queue.ts";
 import type { SnapshotManager } from "../snapshot.ts";
 import type { DeferredIngressIp } from "../public-ingress.ts";
+import type { ChannelHealthCollector } from "../channel-health-collector.ts";
 import type { InferenceRoutingPolicy } from "./routing-policy.ts";
-import type { ProviderRoutingPreferences } from "./routing-extensions.ts";
+import type { ProviderRoutingPreferences, StickyAffinityContext } from "./routing-extensions.ts";
 
 export type InferenceFastHandoff = {
   preAuth?: {
@@ -64,6 +65,7 @@ export type ProxyDependencies = {
   getTokenizerExecutor?: () => WasmRuntimeExecutor | null;
   lifecycle: Lifecycle;
   metrics: GatewayMetrics;
+  healthCollector?: ChannelHealthCollector;
   traceQueue?: ReturnType<typeof createTraceQueue>;
   recordInferenceRequest?: RecordInferenceRequest;
   state: ProxyRuntimeState;
@@ -95,6 +97,7 @@ export type InferenceRequest = {
   providerPrefs?: ProviderRoutingPreferences | undefined;
   explicitProviderPrefs?: ProviderRoutingPreferences | undefined;
   stickyKey?: string | undefined;
+  stickyAffinity?: StickyAffinityContext | undefined;
   fallbackModels?: readonly string[] | undefined;
   routedFromFallback?: boolean | undefined;
   includeUsageCost?: boolean | undefined;

@@ -108,10 +108,15 @@ test("G7 Cross-node publication confirms applied snapshots and revokes pending a
 
   const admin = createGatewayRuntime({ config: makeConfig(), db });
   const peer = createGatewayRuntime({ config: makeConfig({ snapshotPollMs: 250 }), db });
-  const waitFor = async (condition: () => Promise<boolean>) => {
-    const deadline = Date.now() + 3000;
+  const waitFor = async (
+    condition: () => Promise<boolean>,
+    waitingFor = "configuration application",
+  ) => {
+    const deadline = performance.now() + 3000;
     while (!(await condition())) {
-      if (Date.now() >= deadline) throw new Error("Configuration was not applied within 3 seconds");
+      if (performance.now() >= deadline) {
+        throw new Error(`Timed out waiting for ${waitingFor}`);
+      }
       await Bun.sleep(20);
     }
   };
@@ -292,15 +297,29 @@ test("G7 Cross-node publication confirms applied snapshots and revokes pending a
     expect(await cancelledBefore.json()).toMatchObject({ error: { code: "plugin_revoked" } });
     await policyCancelled.promise;
     expect(upstreamCalls).toBe(0);
-    expect(
-      (
-        await internalCall(
-          admin.internalApp,
-          "GET",
-          `/internal/v1/requests/${cancelledBefore.headers.get("x-request-id")}`,
-        )
-      ).status,
-    ).toBe(404);
+    const cancelledId = cancelledBefore.headers.get("x-request-id");
+    expect(cancelledId).not.toBeNull();
+    await waitFor(async () => {
+      const outcome = await internalCall(
+        admin.internalApp,
+        "GET",
+        `/internal/v1/requests/${cancelledId}`,
+      );
+      if (outcome.status === 404) return false;
+      expect(outcome).toMatchObject({
+        status: 200,
+        data: {
+          hold: null,
+          charge: null,
+          entries: [],
+          diagnostics: {
+            request: { request_id: cancelledId, status: 503, error_code: "plugin_revoked" },
+            attempts: [],
+          },
+        },
+      });
+      return true;
+    }, `diagnostics for revoked request ${cancelledId}`);
 
     const running = await request("revoke-after", true);
     expect(running.status).toBe(200);

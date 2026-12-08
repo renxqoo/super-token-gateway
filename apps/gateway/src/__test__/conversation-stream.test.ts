@@ -141,6 +141,7 @@ for (const coalesced of [false, true]) {
         async fail(error: unknown) {
           throw error;
         },
+        confirmFirstContent() {},
       } as unknown as RelayedStreamAttempt;
       let recordedText: boolean | undefined;
       const response = createStreamRelay(

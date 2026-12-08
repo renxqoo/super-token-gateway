@@ -7,6 +7,7 @@ import {
   type SupplierRebindFunding,
 } from "./supplier-switch.ts";
 import type { SwitchSupplierInput, SwitchSupplierResult } from "./types.ts";
+import { readSupplierFundingRevision } from "./supplier-funds.ts";
 import { MicroBatchQueue } from "./micro-batch.ts";
 import {
   cellKey,
@@ -397,6 +398,14 @@ export function createSupplierSwitchQueues({
               ok: false,
               code: "supplier_insufficient_balance",
               message: "Fallback supplier lacks sufficient balance",
+              funding: {
+                revision: await readSupplierFundingRevision(
+                  tx,
+                  input.next_account_id,
+                  input.next_currency,
+                ),
+                rejected_atoms: nextSup.toString(),
+              },
             };
             continue;
           }

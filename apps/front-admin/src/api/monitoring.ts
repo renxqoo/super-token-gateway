@@ -38,10 +38,12 @@ export type AuditLog = {
 
 export type RequestLogAttempt = {
   id: string
+  channel_id?: string | null
   channel: string
   status: number | null
   error_code: string | null
   error_message: string | null
+  failure_kind?: string | null
 }
 
 export type RequestLog = {
@@ -61,10 +63,12 @@ export type RequestLog = {
   duration_ms: number
   operation: string
   model: string | null
+  channel_id?: string | null
   channel: string | null
   status: number
   error_code: string | null
   error_message: string | null
+  failure_kind?: string | null
   attempts: RequestLogAttempt[]
   diagnostics?: RequestDiagnosticSummary | null
 }
@@ -81,6 +85,9 @@ export const monitoringApi = {
       request_id?: string
       model?: string
       channel?: string
+      channel_id?: string
+      failure_kind?: string
+      failed_channel_id?: string
       outcome?: string
     } & Partial<RequestLogCursor>
   ) =>

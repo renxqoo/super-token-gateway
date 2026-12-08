@@ -170,7 +170,7 @@ export function RouteDialog({ route, onClose }: RouteDialogProps) {
             control={control}
             name='retry_policy'
             label='重试策略（JSON）'
-            description='支持 max_attempts、retry_on_ambiguous 和 attempt_timeout_ms。'
+            description='支持 max_attempts、retry_on_ambiguous、ambiguous_retry_max_input_tokens、ambiguous_retry_max_cost_atoms、connect_timeout_ms、first_content_timeout_ms、stream_idle_timeout_ms、total_first_content_budget_ms、allow_final_attempt_no_abort。'
             rows={6}
             code
           />

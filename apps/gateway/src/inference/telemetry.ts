@@ -1,6 +1,7 @@
 import { safeProviderIdentifier } from "@gateway/ai";
 import { isConversationalOperation, type Operation, type Protocol } from "@gateway/ai/values";
 import { generationResponseIdDigest, type ApiKeyRecord } from "@gateway/ledger";
+import type { RequestFailureKind } from "@gateway/kernel";
 import { fastUuid } from "../proxy-state.ts";
 import type { AccessLogRecord, TraceContext } from "../observability.ts";
 import type { UpstreamTimingObserver } from "@gateway/contracts";
@@ -17,6 +18,7 @@ import {
 import type { TraceAttempt } from "../trace-types.ts";
 
 import { logErrorCode } from "../inference-request-log.ts";
+import { classifyRequestFailureKind } from "./attempt/response/http.ts";
 import type { ProxyDependencies } from "./types.ts";
 import type {
   InferenceAttemptDiagnostic,
@@ -47,12 +49,16 @@ export class InferenceTelemetry {
   private logModel: string | null = null;
   private logStream = false;
   private logChannel: string | null = null;
+  private logChannelId: string | null = null;
+  private logFailureKind: RequestFailureKind | null = null;
   private logAttempts = 0;
   private logFailover = false;
   private logModBlocked = false;
   private logTokenizer: AccessLogRecord["tokenizer"];
   private logUsageSource: "estimated" | "observed_partial" | undefined;
   private logTtftMs: number | null = null;
+  private healthAttemptStart = 0;
+  firstContentMs: number | undefined;
   private logResponseId: string | null = null;
   private logResponseIdDigest: string | undefined;
   private logAppReferer: string | null = null;
@@ -130,8 +136,14 @@ export class InferenceTelemetry {
     if (meta.tags !== undefined) this.logTags = [...meta.tags];
   }
 
-  setChannel(channel: string): void {
+  setChannel(channel: string, channelId?: string | null): void {
     this.logChannel = channel;
+    this.logFailureKind = null;
+    if (channelId !== undefined) this.logChannelId = channelId;
+  }
+
+  setFailureKind(kind: RequestFailureKind | null): void {
+    this.logFailureKind = kind;
   }
 
   setStage(stage: ChannelFailureStage): void {
@@ -302,7 +314,7 @@ export class InferenceTelemetry {
   private setRoutingTarget(routingTargetMs?: number): void {
     this.routingTargetMs = routingTargetMs;
     this.routingModel =
-      this.operation === "chat" &&
+      isConversationalOperation(this.operation) &&
       this.logModel &&
       (routingTargetMs !== undefined ||
         this.deps.config.routingObservationModels?.has(this.logModel))
@@ -334,6 +346,8 @@ export class InferenceTelemetry {
       this.routingAttempt = { routeId, dispatch: "not_sent" };
     }
     this.logAttempts = number;
+    this.healthAttemptStart = startedAt;
+    this.firstContentMs = undefined;
     this.traceChannel = channel;
     this.failureRecorded = false;
     this.channelStage = "request_prepare";
@@ -343,6 +357,7 @@ export class InferenceTelemetry {
       this.attempts.set(id, {
         order: this.attempts.get(id)?.order ?? this.attempts.size + 1,
         channel,
+        ...(this.logChannelId && { channel_id: this.logChannelId }),
         route_id: routeId,
         dispatch: "not_sent",
       });
@@ -388,10 +403,12 @@ export class InferenceTelemetry {
   }
 
   observeRoutingContent(): void {
+    const now = performance.now();
+    this.firstContentMs ??= now - this.healthAttemptStart;
     const attempt = this.routingAttempt;
     if (!this.routingModel || attempt?.writtenAt === undefined || attempt.firstContent) return;
     attempt.firstContent = true;
-    const elapsedMs = performance.now() - attempt.writtenAt;
+    const elapsedMs = now - attempt.writtenAt;
     this.observeRoutingLatency(elapsedMs);
     this.deps.metrics.routing.observeFirstContent(
       this.routingModel,
@@ -520,27 +537,28 @@ export class InferenceTelemetry {
   }
 
   recordPreDispatchFailure(
-    channel: string,
+    channel: { id: string; name: string },
     code: string,
     kind: ChannelFailureKind,
     timing?: ReturnType<typeof createTransportTiming>,
     id?: string,
     startedAt?: number,
   ): void {
-    this.deps.metrics.recordChannelFailure(channel, "pre_dispatch", kind);
+    this.deps.metrics.recordChannelFailure(channel.name, "pre_dispatch", kind);
     if ((!this.deps.traceQueue && !this.deps.recordInferenceRequest) || !this.requestTrace) return;
     const at = performance.now();
     const attemptId = id ?? fastUuid();
     if (this.deps.recordInferenceRequest)
       this.attempts.set(attemptId, {
         order: this.attempts.get(attemptId)?.order ?? this.attempts.size + 1,
-        channel,
+        channel: channel.name,
+        channel_id: channel.id,
         dispatch: "not_sent",
         gateway_error: { code: logErrorCode(code) ?? "request_failed", stage: "pre_dispatch" },
       });
     this.requestTrace.recordPreDispatchFailure(
       attemptId,
-      channel,
+      channel.name,
       startedAt ?? at,
       at,
       code,
@@ -668,6 +686,10 @@ export class InferenceTelemetry {
           operation: this.operation,
           model: this.logModel,
           channel,
+          channel_id: this.logChannelId,
+          failure_kind: isFailure
+            ? (this.logFailureKind ?? classifyRequestFailureKind(errorCode, status))
+            : null,
           status,
           error_code: logErrorCode(errorCode),
           error_message:

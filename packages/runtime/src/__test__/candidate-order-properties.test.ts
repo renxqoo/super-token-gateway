@@ -15,6 +15,53 @@ function makeRng(seed: number) {
   };
 }
 
+test.each(["configured", "adaptive"] as const)(
+  `property: %s weighted draws select the remaining candidate at the sampled cumulative weight (seed ${SEED})`,
+  (mode) => {
+    const sample = makeRng(SEED);
+    for (const size of [3, 7, 32, 129]) {
+      for (let round = 0; round < 25; round++) {
+        const candidates = Array.from({ length: size }, (_, i): RoutableCandidate => ({
+          id: String(i),
+          channel_id: String(i),
+          account_id: "account",
+          priority: 1,
+          weight: 1 + Math.floor(sample() * 100),
+          operations: ["chat"],
+          enabled: true,
+          channel_enabled: true,
+          account_active: true,
+        }));
+        const factors = new Map(
+          candidates.map((route) => [route.id, 1 + Math.floor(sample() * 4)]),
+        );
+        const draw = Array.from({ length: size }, (_, index) => (index % 5 === 0 ? 0 : sample()));
+        const remaining = [...candidates];
+        const expected = draw.map((fraction) => {
+          const ends = remaining.map(
+            ({ id, weight }) => weight * (mode === "adaptive" ? factors.get(id)! : 1),
+          );
+          for (let i = 1; i < ends.length; i++) ends[i] = ends[i]! + ends[i - 1]!;
+          const index = ends.findIndex((end) => end >= fraction * ends.at(-1)!);
+          return remaining.splice(index, 1)[0]!.id;
+        });
+        let draws = 0;
+        const router = new SmartRouter({ random: () => draw[draws++]! });
+        const adaptive =
+          mode === "adaptive"
+            ? { mode: "active" as const, factors: () => factors, compare: () => {} }
+            : undefined;
+        const selected = router.selectCandidates("m", candidates, "WEIGHTED", "chat", adaptive);
+        expect(
+          selected.map(({ route }) => route.id),
+          `size ${size}, round ${round}`,
+        ).toEqual(expected);
+        expect(draws).toBe(size);
+      }
+    }
+  },
+);
+
 test.each(strategies)(
   `property: %s orders every eligible route once by priority and protocol (seed ${SEED})`,
   (strategy) => {

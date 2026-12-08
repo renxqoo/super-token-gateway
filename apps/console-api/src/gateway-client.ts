@@ -138,7 +138,11 @@ export class GatewayClient {
   }
 
   getChannelHealth() {
-    return this.request<{ channels: unknown[] }>("ops", "GET", "/internal/v1/health/channels");
+    return this.request<{ channels: unknown[] }>(
+      "ops",
+      "GET",
+      "/internal/v1/health/channels?include_all=true",
+    );
   }
 
   getCatalogModelEndpoints(modelName: string) {

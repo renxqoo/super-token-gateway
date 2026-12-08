@@ -592,7 +592,7 @@ test("proxy retries transient hold finalization failures and preserves upstream 
   }
 });
 
-test("symptom: WASM adapt_response non-client logical errors expose unsanitized non-4xx/5xx HTTP status codes", async () => {
+test("property: WASM logical failures use the public status of their error classification", async () => {
   const proj = makeBillingAccount("11111111-1111-4111-8111-111111111188", 10);
   const rawKey = createKey();
   const snap = makeSnapshot(1, [proj], [makeApiKey(rawKey, proj.id)]);
@@ -749,19 +749,23 @@ test("symptom: WASM adapt_response non-client logical errors expose unsanitized 
     );
 
   try {
-    nextWasmReply = { retry_kind: "retryable", status: 200, error_message: "logical failure" };
-    const r200 = await invoke();
-    expect(r200.status).toBe(502);
-    expect(await r200.json()).toMatchObject({ error: { code: "upstream_error" } });
-
-    nextWasmReply = { retry_kind: "rate_limit", status: 204, error_message: "throttled" };
-    const r204 = await invoke();
-    expect(r204.status).toBe(429);
-    expect(await r204.json()).toMatchObject({ error: { code: "upstream_rate_limited" } });
-
-    nextWasmReply = { retry_kind: "retryable", status: 503, error_message: "overloaded" };
-    const r503 = await invoke();
-    expect(r503.status).toBe(503);
+    for (const internalStatus of [200, 204, 400, 429, 499, 503]) {
+      for (const [kind, status, code] of [
+        ["retryable", 502, "upstream_error"],
+        ["rate_limit", 429, "upstream_rate_limited"],
+        ["auth_error", 502, "upstream_auth_error"],
+      ] as const) {
+        deps.router.resetChannel(chId);
+        nextWasmReply = {
+          retry_kind: kind,
+          status: internalStatus,
+          error_message: "internal detail",
+        };
+        const response = await invoke();
+        expect(response.status, kind + " " + internalStatus).toBe(status);
+        expect(await response.json()).toMatchObject({ error: { code } });
+      }
+    }
   } finally {
     deps.state?.close();
     deps.transport.close();

@@ -5,6 +5,7 @@ import {
   requireWasmHooks,
   createTerminalBuffer,
   evaluateErrorRules,
+  hasSseSubstantiveContent,
   isNamedStreamFailure,
   parseProviderJson,
   type ProviderStreamFrame,
@@ -97,7 +98,12 @@ export async function relayConversationStream(
     finalStep: boolean,
   ) {
     if (frame.hasSourceText) telemetry.requestTrace?.markUpstreamFirstText();
-    if (frame.hasSourceContent) telemetry.observeRoutingContent();
+    const upstreamContent =
+      frame.hasSourceContent ||
+      (stream.awaitingFirstContent &&
+        hasSseSubstantiveContent(event, stream.tracedUpstreamProtocol ?? clientProtocol));
+    if (upstreamContent || frame.terminal) stream.confirmFirstContent();
+    if (upstreamContent) telemetry.observeRoutingContent();
     if (!finalStep && frame.chunks.length && event.event !== "error") stream.confirmProbe();
     const isTerminal = finalStep || frame.terminal || held;
     const knownHasText = frame.hasTargetText
@@ -183,7 +189,10 @@ export async function relayConversationStream(
     }
     if (namedError) throw namedError;
     const frames = (out.chunks ?? []).map((chunk) => {
-      const frame = providerStream.consumePluginChunk(chunk, telemetry.waitingForRoutingContent);
+      const frame = providerStream.consumePluginChunk(
+        chunk,
+        stream.awaitingFirstContent || telemetry.waitingForRoutingContent,
+      );
       return { frame, held: providerStream.holdTerminal };
     });
     const closing = providerStream.reportPluginUsage(out.usage, out.done === true);
@@ -226,7 +235,10 @@ export async function relayConversationStream(
           if (describeFailure) translating = event;
           if (wasmStream) await processWasmEvent(event, step.done);
           else {
-            const frame = providerStream.consume(event, telemetry.waitingForRoutingContent);
+            const frame = providerStream.consume(
+              event,
+              stream.awaitingFirstContent || telemetry.waitingForRoutingContent,
+            );
             await emit(frame, providerStream.holdTerminal, event, step.done);
           }
           translating = undefined;

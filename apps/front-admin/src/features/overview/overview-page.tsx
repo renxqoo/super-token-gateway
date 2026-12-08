@@ -73,10 +73,20 @@ function SystemStatus() {
           <StatCard
             label='未正常运行的渠道'
             value={
-              channels.filter((channel) => channel.state !== 'CLOSED').length
+              channels.filter(
+                (channel) =>
+                  channel.state !== 'CLOSED' ||
+                  (channel.cooldown_remaining_ms ?? 0) > 0 ||
+                  (channel.runtime_override !== null &&
+                    channel.runtime_override !== undefined &&
+                    channel.runtime_override.mode !== 'NORMAL')
+              ).length
             }
             hint={
-              <Link to='/channels' className='underline underline-offset-4'>
+              <Link
+                to='/channel-health'
+                className='underline underline-offset-4'
+              >
                 {total_channels === undefined
                   ? '查看渠道详情'
                   : `共 ${total_channels} 个渠道，查看详情`}

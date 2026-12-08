@@ -370,27 +370,39 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
       );
     }
 
+    async function closeOwnedLease(leaseId: string, close: (leaseId: string) => Promise<boolean>) {
+      if (forceReleaseAll) {
+        let pending = releasingLeases.get(leaseId);
+        while (pending) {
+          await pending.catch(() => undefined);
+          pending = releasingLeases.get(leaseId);
+        }
+      }
+      await close(leaseId).catch(() => undefined);
+    }
+
     await closeIdleWalletLeases(wlToClose);
     await closeInParallel(
       wlToClose.filter((wl) => closingWalletLeases.has(wl)),
-      async (wl) => {
-        await closeWalletLeaseInPg(wl.leaseId).catch(() => undefined);
-      },
+      (wl) => closeOwnedLease(wl.leaseId, closeWalletLeaseInPg),
     );
-    await closeInParallel(slToClose, async (sl) => {
-      await closeSupplierLeaseInPg(sl.leaseId).catch(() => undefined);
-    });
+    await closeInParallel(slToClose, (sl) => closeOwnedLease(sl.leaseId, closeSupplierLeaseInPg));
   }
 
   let maintenance: Promise<void> | undefined;
+  function startMaintenance(forceReleaseAll: boolean): Promise<void> {
+    maintenance = maintainLeases(forceReleaseAll).finally(() => {
+      maintenance = undefined;
+    });
+    return maintenance;
+  }
+
   let maintenanceTimer: ReturnType<typeof setInterval> | null = null;
   if (leaseEnabled) {
     maintenanceTimer = setInterval(
       () => {
         if (maintenance || draining) return;
-        maintenance = maintainLeases(false).finally(() => {
-          maintenance = undefined;
-        });
+        void startMaintenance(false);
       },
       Math.max(100, Math.min(walletLeaseIdleReleaseMs, leaseIdleReleaseMs, 150)),
     );
@@ -668,8 +680,8 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
     settleHold,
     sweepExpiredLeases,
     async releaseIdleLeases(): Promise<void> {
-      await maintenance;
-      await maintainLeases(true);
+      while (maintenance) await maintenance;
+      await startMaintenance(true);
     },
     stopAcquiring(): void {
       draining = true;
