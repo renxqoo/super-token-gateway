@@ -356,11 +356,18 @@ export function registerStandardizedPricingFxRolesCases() {
           INSERT INTO public.fx_rate_versions (
             id, base_currency, quote_currency, rate_numerator, rate_denominator, effective_from, source_digest
           ) VALUES (
-            ${fxId}, 'USD', 'EUR', 92, 100, '2025-01-01T00:00:00Z'::timestamptz, 'digest-1'
+            ${fxId}, 'USD', 'EUR', 92, 100, now() + interval '1 day', 'digest-1'
           )
         `;
       });
 
+      const actor = crypto.randomUUID();
+      const [cancelled] = await roleDb.begin(async (tx) => {
+        await tx.unsafe("SET LOCAL ROLE stg_control");
+        return tx`UPDATE public.fx_rate_versions SET cancelled_at=clock_timestamp(),cancelled_by=${actor}
+          WHERE id=${fxId} RETURNING cancelled_by, cancelled_at < effective_from AS cancelled_before_start`;
+      });
+      expect(cancelled).toMatchObject({ cancelled_by: actor, cancelled_before_start: true });
       let updateRejected = false;
       try {
         await roleDb.begin(async (tx) => {

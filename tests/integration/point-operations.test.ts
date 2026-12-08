@@ -575,16 +575,30 @@ test("anchors whose rate would overflow the largest order are refused", async ()
 });
 
 test("an anchor without a start time takes effect even when the clock ticks during the request", async () => {
+  expect(
+    await f.h.adminApi("POST", "/admin/v1/currencies", f.admin, {
+      code: "SEK",
+      name: "Swedish krona",
+      minor_digits: 2,
+    }),
+  ).toMatchObject({ status: 201 });
+  const id = crypto.randomUUID();
   const realNow = Date.now.bind(Date);
   const clock = spyOn(Date, "now").mockImplementation(() => realNow() + 5);
   try {
     const created = await f.h.adminApi("POST", "/admin/v1/finance/point-anchors", f.admin, {
-      id: crypto.randomUUID(),
-      base_currency: "CNY",
+      id,
+      base_currency: "SEK",
       points_numerator: "100",
       points_denominator: "1",
     });
-    expect(created).toMatchObject({ status: 201, data: { base_currency: "CNY" } });
+    expect(created).toMatchObject({ status: 201, data: { base_currency: "SEK" } });
+    const listed = await f.h.adminApi<{ items: unknown[] }>(
+      "GET",
+      "/admin/v1/finance/point-anchors",
+      f.admin,
+    );
+    expect(listed.data.items).toContainEqual(expect.objectContaining({ id, active: true }));
   } finally {
     clock.mockRestore();
   }

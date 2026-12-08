@@ -5,11 +5,7 @@ import { type ColumnDef } from '@tanstack/react-table'
 import { parityApi } from '@/api'
 import { Plus } from 'lucide-react'
 import { type JsonObject } from '@/api/shared'
-import {
-  formatDateTime,
-  isoToLocalInput,
-  localInputToIso,
-} from '@/lib/datetime'
+import { formatDateTime } from '@/lib/datetime'
 import { formatFxRate, fxRateSchema } from '@/lib/ratio'
 import { currencySchema, optionalDateTime } from '@/lib/validation'
 import { Button } from '@/components/ui/button'
@@ -17,11 +13,12 @@ import { CopyableText } from '@/components/display/copyable-text'
 import { FormDialog, TextField } from '@/components/form'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
-import { DataGrid } from '@/components/resource-table'
 import {
   CurrencyField,
   CurrencySelect,
 } from '@/features/shared/currency-select'
+import { RateVersionTable } from '@/features/shared/rate-version-table'
+import { useIntentId } from '@/features/shared/use-intent-id'
 
 type FxRateRow = {
   id: string
@@ -31,19 +28,14 @@ type FxRateRow = {
   rate_denominator: string
   effective_from: string
   effective_to: string | null
-  created_at?: string
+  cancelled_at?: string
 }
 
 const fxRateFormSchema = z.object({
   base_currency: currencySchema,
   quote_currency: currencySchema,
   rate: fxRateSchema,
-  effective_from: z.string().transform((value, ctx) => {
-    const iso = localInputToIso(value)
-    if (iso) return iso
-    ctx.addIssue({ code: 'custom', message: '请填写有效的生效时间' })
-    return z.NEVER
-  }),
+  effective_from: optionalDateTime,
   effective_to: optionalDateTime,
 })
 
@@ -57,7 +49,9 @@ function asFxRate(raw: JsonObject): FxRateRow {
     effective_from: String(raw.effective_from ?? ''),
     effective_to:
       typeof raw.effective_to === 'string' ? raw.effective_to : null,
-    created_at: typeof raw.created_at === 'string' ? raw.created_at : undefined,
+    ...(typeof raw.cancelled_at === 'string'
+      ? { cancelled_at: raw.cancelled_at }
+      : {}),
   }
 }
 
@@ -92,6 +86,7 @@ const columns: ColumnDef<FxRateRow>[] = [
 ]
 
 function CreateFxRateDialog({ onClose }: { onClose: () => void }) {
+  const intent = useIntentId()
   return (
     <FormDialog
       title='新增汇率版本'
@@ -102,7 +97,7 @@ function CreateFxRateDialog({ onClose }: { onClose: () => void }) {
         base_currency: '',
         quote_currency: '',
         rate: '',
-        effective_from: isoToLocalInput(new Date().toISOString()),
+        effective_from: '',
         effective_to: '',
       }}
       submitText='保存汇率'
@@ -110,11 +105,14 @@ function CreateFxRateDialog({ onClose }: { onClose: () => void }) {
       refresh={['fx-rates']}
       onSubmit={(values) =>
         parityApi.upsertFxRate({
+          id: intent.idFor(values),
           base_currency: values.base_currency,
           quote_currency: values.quote_currency,
           rate_numerator: values.rate.numerator,
           rate_denominator: values.rate.denominator,
-          effective_from: values.effective_from,
+          ...(values.effective_from
+            ? { effective_from: values.effective_from }
+            : {}),
           ...(values.effective_to ? { effective_to: values.effective_to } : {}),
         })
       }
@@ -150,6 +148,7 @@ function CreateFxRateDialog({ onClose }: { onClose: () => void }) {
               control={control}
               name='effective_from'
               label='生效时间'
+              description='留空立即生效，选择未来时间可预约生效。'
               type='datetime-local'
             />
             <TextField
@@ -185,7 +184,7 @@ export function FxRatesPage() {
   return (
     <PageLayout
       title='汇率管理'
-      description='维护多币种精确有理数汇率版本，用于跨币种计费与上游成本毛利换算。'
+      description='维护法币之间的汇率，用于跨币种计费和上游成本换算。'
       actions={
         <Button onClick={() => setCreating(true)}>
           <Plus /> 新增汇率
@@ -212,10 +211,11 @@ export function FxRatesPage() {
       </div>
       <QueryContent query={query}>
         {({ items }) => (
-          <DataGrid
+          <RateVersionTable
             rows={items.map(asFxRate)}
             columns={columns}
-            getRowId={(row) => row.id}
+            cancel={parityApi.cancelFxRate}
+            refresh={['fx-rates']}
             emptyText='暂无汇率版本'
           />
         )}

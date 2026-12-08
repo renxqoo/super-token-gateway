@@ -430,6 +430,9 @@ export const fxRateVersions = pgTable(
     quoteCurrency: text("quote_currency").notNull(),
     rateNumerator: numeric("rate_numerator", { precision: 38, scale: 0 }).notNull(),
     rateDenominator: numeric("rate_denominator", { precision: 38, scale: 0 }).notNull(),
+    cancelledBy: uuid("cancelled_by"),
+    createdImmediately: boolean("created_immediately"),
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true, mode: "date" }),
     effectiveFrom: timestamp("effective_from", { withTimezone: true, mode: "date" }).notNull(),
     effectiveTo: timestamp("effective_to", { withTimezone: true, mode: "date" }),
     sourceDigest: text("source_digest").notNull(),
@@ -438,6 +441,9 @@ export const fxRateVersions = pgTable(
       .defaultNow(),
   },
   (t) => [
+    uniqueIndex("fx_rate_versions_pair_effective_uniq")
+      .on(t.baseCurrency, t.quoteCurrency, t.effectiveFrom)
+      .where(sql`${t.cancelledAt} IS NULL`),
     index("fx_rate_versions_pair_effective_idx").on(
       t.baseCurrency,
       t.quoteCurrency,

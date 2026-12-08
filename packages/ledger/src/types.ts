@@ -206,6 +206,8 @@ export type PricingModifierRecord = {
 };
 
 export type FxRateVersionRecord = {
+  cancelled_at?: string;
+  cancelled_by?: string;
   id: string;
   base_currency: string;
   quote_currency: string;

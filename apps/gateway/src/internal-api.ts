@@ -250,6 +250,7 @@ export function createInternalApi(deps: InternalApiDeps) {
         "billing_unit_conflict",
         "api_key_scope_conflict",
         "price_version_conflict",
+        "fx_rate_unchanged",
         "fx_rate_version_conflict",
         "reconcile_required_conflict",
         "insufficient_balance",

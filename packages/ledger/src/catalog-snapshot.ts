@@ -38,7 +38,7 @@ import {
   providerRevisionReplacements,
   type LedgerDrizzle,
 } from "./schema.ts";
-import { and, eq, asc, desc, inArray } from "drizzle-orm";
+import { and, eq, isNull, asc, desc, inArray } from "drizzle-orm";
 import {
   apiKeyRecord,
   billingAccountRecord,
@@ -275,6 +275,7 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
             tx
               .select()
               .from(fxRateVersions)
+              .where(isNull(fxRateVersions.cancelledAt))
               .orderBy(desc(fxRateVersions.effectiveFrom), desc(fxRateVersions.id)),
             tx
               .select()

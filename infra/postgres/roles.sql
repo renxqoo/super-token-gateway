@@ -107,6 +107,7 @@ GRANT INSERT, UPDATE ON public.billing_accounts, public.api_keys, public.upstrea
   public.channels, public.models, public.routes, public.billing_account_pricing_overrides, public.pricing_modifiers,
   public.wallets, public.wallet_lots,
   public.supplier_root_balances, public.supplier_cells TO stg_control;
+GRANT UPDATE (cancelled_at, cancelled_by) ON public.fx_rate_versions TO stg_control;
 GRANT UPDATE ON public.config_epoch TO stg_control;
 GRANT INSERT ON public.price_versions, public.fx_rate_versions, public.funding_operations, public.billing_resolutions,
   public.config_releases, public.admin_audit_events TO stg_control;

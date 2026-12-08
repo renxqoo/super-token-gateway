@@ -159,10 +159,12 @@ const statuses = {
     CANCELED: { label: '已取消并恢复积分', tone: 'neutral' },
     REJECTED: { label: '可退积分不足', tone: 'danger' },
   },
-  pointAnchor: {
+  rateVersion: {
     ACTIVE: { label: '当前生效', tone: 'success' },
     SCHEDULED: { label: '待生效', tone: 'info' },
-    SUPERSEDED: { label: '已被替换', tone: 'neutral' },
+    SUPERSEDED: { label: '已被替代', tone: 'neutral' },
+    EXPIRED: { label: '已到期', tone: 'neutral' },
+    CANCELLED: { label: '已撤销', tone: 'neutral' },
   },
 } satisfies Record<string, Record<string, StatusMeta>>
 

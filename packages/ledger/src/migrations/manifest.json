@@ -458,6 +458,15 @@
           "checksum": "e7b906885a59d10a30ffdba14a04f365324b64851825c287af35008ccc5f17d0"
         }
       ]
+    },
+    {
+      "version": 2026120810,
+      "files": [
+        {
+          "path": "./migrations/0051_scheduled_fx_cancellation.sql",
+          "checksum": "67ac01d3a05b5cb4bd2213c88d2f3ec38cdff5ce0a45c8b85259b059f44dc932"
+        }
+      ]
     }
   ]
 }

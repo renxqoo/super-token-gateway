@@ -46,7 +46,8 @@ const codeMessages: Record<string, string> = {
   uncredited_refund_conflict: '该付款不能登记原路退款或已登记过不同的退款',
   settlement_conflict: '订单已登记不同的渠道结算，或尚未确认付款',
   invalid_settlement_time: '渠道结算时间不能早于付款时间或晚于当前时间',
-  fx_rate_version_conflict: '锚定价版本冲突，请刷新后重试',
+  fx_rate_version_conflict: '版本状态已变化或生效时间冲突，请刷新后重试',
+  fx_rate_unchanged: '当前版本已使用相同兑换比例和有效期，无需重复保存',
   points_anchor_unavailable: '该付款币种尚未配置生效的锚定价',
   points_credit_unsupported: '积分账户为预付账户，不支持授信',
   custom_package_conflict:

@@ -3,6 +3,7 @@ import { SERVICE_POINTS } from "@gateway/kernel";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { z } from "zod";
 import {
+  recordAuditLog,
   constantTimeEquals,
   extractBearerToken,
   requireBillingAccountAccess,
@@ -291,7 +292,7 @@ export function createClientPointPurchaseRoutes(deps: ConsoleDeps) {
 export function createAdminPointPurchaseRoutes(deps: ConsoleDeps) {
   const app = new Hono<ConsoleEnv>();
   app.get("/finance/point-anchors", async (c) => {
-    const items = await listPointAnchors(deps);
+    const items = await listPointAnchors(deps, true);
     const now = Date.now();
     const active = new Set(
       [...new Set(items.map((item) => item.base_currency))].flatMap((currency) => {
@@ -302,6 +303,18 @@ export function createAdminPointPurchaseRoutes(deps: ConsoleDeps) {
     return c.json({
       items: items.map((item) => ({ ...item, active: active.has(item.id) })),
     });
+  });
+  app.post("/finance/point-anchors/:id/cancel", async (c) => {
+    const id = parseUuid(c.req.param("id"), "id");
+    const result = await deps.gateway.ext.cancelFxRate(id, "points", c.get("user").id);
+    await recordAuditLog(deps.orm, {
+      actor: c.get("user"),
+      action: result.replayed ? "points.anchor.cancel.confirmed" : "points.anchor.cancel",
+      metadata: { cancelled_by: result.cancelled_by, cancelled_at: result.cancelled_at },
+      targetType: "fx_rate",
+      targetId: id,
+    });
+    return c.json(result);
   });
   app.post("/finance/point-anchors", async (c) => {
     const body = await parseJsonBody(c, anchorSchema);

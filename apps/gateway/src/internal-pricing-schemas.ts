@@ -181,7 +181,7 @@ export const createFxRateSchema = z
     quote_currency: currencySchema,
     rate_numerator: positiveAtomsSchema,
     rate_denominator: positiveAtomsSchema,
-    effective_from: z.iso.datetime(),
+    effective_from: z.iso.datetime().optional(),
     effective_to: z.iso.datetime().nullable().optional(),
   })
   .strict();

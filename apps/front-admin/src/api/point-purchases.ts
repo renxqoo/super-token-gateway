@@ -3,6 +3,7 @@ import { type PageQuery } from './pagination'
 import { segment } from './shared'
 
 export type PointAnchor = {
+  cancelled_at?: string
   id: string
   base_currency: string
   rate_numerator: string
@@ -185,6 +186,8 @@ const orderPath = (id: string) => `/finance/point-orders/${segment(id)}`
 
 export const pointPurchasesApi = {
   anchors: () => http.get<{ items: PointAnchor[] }>('/finance/point-anchors'),
+  cancelAnchor: (id: string) =>
+    http.post<PointAnchor>(`/finance/point-anchors/${segment(id)}/cancel`, {}),
   createAnchor: (body: {
     id: string
     base_currency: string

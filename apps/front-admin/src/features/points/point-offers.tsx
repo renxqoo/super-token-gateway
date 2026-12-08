@@ -17,7 +17,7 @@ import { formatFxRate, fxRateSchema } from '@/lib/ratio'
 import { amount, optionalDateTime, requiredText } from '@/lib/validation'
 import { Button } from '@/components/ui/button'
 import { Amount } from '@/components/display/amount'
-import { StatusBadge } from '@/components/display/status-badge'
+import { CopyableText } from '@/components/display/copyable-text'
 import {
   FormDialog,
   SelectField,
@@ -28,6 +28,8 @@ import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { DataGrid } from '@/components/resource-table'
 import { CurrencyField } from '@/features/shared/currency-select'
+import { RateVersionTable } from '@/features/shared/rate-version-table'
+import { useRateClock } from '@/features/shared/rate-versions'
 import { useIntentId } from '@/features/shared/use-intent-id'
 import { currencyCode, minorAmount } from './payment-fields'
 import {
@@ -133,20 +135,9 @@ const anchorColumns: ColumnDef<PointAnchor>[] = [
     cell: ({ row }) => formatDateTime(row.original.effective_from),
   },
   {
-    accessorKey: 'active',
-    header: '状态',
-    cell: ({ row }) => (
-      <StatusBadge
-        domain='pointAnchor'
-        value={
-          row.original.active
-            ? 'ACTIVE'
-            : Date.parse(row.original.effective_from) > Date.now()
-              ? 'SCHEDULED'
-              : 'SUPERSEDED'
-        }
-      />
-    ),
+    accessorKey: 'id',
+    header: '版本 ID',
+    cell: ({ row }) => <CopyableText value={row.original.id} />,
   },
 ]
 
@@ -158,7 +149,6 @@ type AnchorFormInput = {
 type AnchorFormOutput = z.output<typeof anchorForm>
 
 function useAnchorSuggestion(anchors: readonly PointAnchor[], base: string) {
-  const [now] = useState(() => Date.now())
   const needsRate = Boolean(base) && base !== 'CNY'
   const rates = useQuery({
     queryKey: ['fx-rates', { base_currency: base, quote_currency: 'CNY' }],
@@ -166,6 +156,16 @@ function useAnchorSuggestion(anchors: readonly PointAnchor[], base: string) {
       parityApi.listFxRates({ base_currency: base, quote_currency: 'CNY' }),
     enabled: needsRate,
   })
+  const fx = (rates.data?.items ?? [])
+    .filter((item) => !item.cancelled_at)
+    .map((item) => ({
+      numerator: String(item.rate_numerator),
+      denominator: String(item.rate_denominator),
+      effective_from: String(item.effective_from),
+      effective_to:
+        typeof item.effective_to === 'string' ? item.effective_to : null,
+    }))
+  const now = useRateClock([...anchors, ...fx])
   if (base === 'CNY')
     return {
       value: defaultCnyAnchorPoints,
@@ -178,18 +178,7 @@ function useAnchorSuggestion(anchors: readonly PointAnchor[], base: string) {
   const cnyAnchor = cny
     ? { numerator: cny.rate_numerator, denominator: cny.rate_denominator }
     : { numerator: defaultCnyAnchorPoints, denominator: '1' }
-  const rate = needsRate
-    ? effectiveRate(
-        (rates.data?.items ?? []).map((item) => ({
-          numerator: String(item.rate_numerator ?? ''),
-          denominator: String(item.rate_denominator ?? ''),
-          effective_from: String(item.effective_from ?? ''),
-          effective_to:
-            typeof item.effective_to === 'string' ? item.effective_to : null,
-        })),
-        now
-      )
-    : undefined
+  const rate = needsRate ? effectiveRate(fx, now) : undefined
   return rate
     ? {
         value: suggestedAnchorPoints(rate, cnyAnchor),
@@ -305,10 +294,11 @@ export function PointAnchorsSection() {
     >
       <QueryContent query={query}>
         {(data) => (
-          <DataGrid
+          <RateVersionTable
             rows={data.items}
             columns={anchorColumns}
-            getRowId={(row) => row.id}
+            cancel={pointPurchasesApi.cancelAnchor}
+            refresh={[anchorsKey, packagesKey]}
             emptyText='尚未配置锚定价，积分商品无法售卖。'
           />
         )}
@@ -379,8 +369,10 @@ function PackageQuote({
     queryKey: ['currencies'],
     queryFn: currenciesApi.list,
   })
-  const rate = anchors.data?.items.find(
-    (a) => a.base_currency === currency && a.active
+  const items = anchors.data?.items ?? []
+  const rate = effectiveRate(
+    items.filter((a) => a.base_currency === currency),
+    useRateClock(items)
   )
   const digits = currencies.data?.items.find(
     (c) => c.code === currency

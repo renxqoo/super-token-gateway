@@ -116,12 +116,26 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
   app.get("/fx-rates", async (c) => {
     return c.json(
       await deps.gateway.ext.listFxRates({
+        fiat_only: "true",
+        include_cancelled: "true",
         base_currency: c.req.query("base_currency"),
         quote_currency: c.req.query("quote_currency"),
       }),
     );
   });
 
+  app.post("/fx-rates/:id/cancel", async (c) => {
+    const id = parseUuid(c.req.param("id"), "id");
+    const result = await deps.gateway.ext.cancelFxRate(id, "fiat", c.get("user").id);
+    await recordAuditLog(deps.orm, {
+      actor: c.get("user"),
+      action: result.replayed ? "admin.fx_rate.cancel.confirmed" : "admin.fx_rate.cancel",
+      metadata: { cancelled_by: result.cancelled_by, cancelled_at: result.cancelled_at },
+      targetType: "fx_rate",
+      targetId: id,
+    });
+    return c.json(result);
+  });
   app.post("/fx-rates", async (c) => {
     const actor = c.get("user");
     const body = await parseJsonBody(c, jsonObjectSchema);
