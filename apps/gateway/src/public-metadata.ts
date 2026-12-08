@@ -288,6 +288,10 @@ export function registerPublicMetadataRoutes(publicApp: Hono, deps: PublicMetada
               status: h?.state ?? "CLOSED",
               ewma_latency_ms: h?.ewma_latency_ms ?? null,
               ewma_tokens_per_sec: h?.ewma_tokens_per_sec ?? null,
+              latency_p50_ms: h?.latency_p50_ms ?? null,
+              latency_p95_ms: h?.latency_p95_ms ?? null,
+              tps_p50: h?.tps_p50 ?? null,
+              tps_p90: h?.tps_p90 ?? null,
               zdr: channel.routing_policy?.zdr === true,
               data_collection:
                 typeof channel.routing_policy?.data_collection === "string"

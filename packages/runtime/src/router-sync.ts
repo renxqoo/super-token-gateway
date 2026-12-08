@@ -1,3 +1,4 @@
+import { computeSampleQuantile } from "@gateway/kernel";
 import {
   TRACK_ORDER,
   type ChannelActiveTrack,
@@ -6,6 +7,35 @@ import {
   type CooldownTrack,
   type InternalChannelState,
 } from "./router-types.ts";
+
+const SAMPLE_RING_CAPACITY = 64;
+
+export function pushLatencySample(st: InternalChannelState, latencyMs: number): void {
+  const sample = Math.max(1, latencyMs);
+  if (st.latencySamples.length < SAMPLE_RING_CAPACITY) {
+    st.latencySamples.push(sample);
+  } else {
+    st.latencySamples[st.latencyCursor] = sample;
+    st.latencyCursor = (st.latencyCursor + 1) % SAMPLE_RING_CAPACITY;
+  }
+}
+
+export function pushThroughputSample(st: InternalChannelState, tps: number): void {
+  if (st.tpsSamples.length < SAMPLE_RING_CAPACITY) {
+    st.tpsSamples.push(tps);
+  } else {
+    st.tpsSamples[st.tpsCursor] = tps;
+    st.tpsCursor = (st.tpsCursor + 1) % SAMPLE_RING_CAPACITY;
+  }
+}
+
+export function effectiveChannelLatencyMs(st: InternalChannelState | undefined): number {
+  if (!st) return 100;
+  if (st.latencySamples.length < 8) return st.ewmaLatencyMs;
+  const p50 = computeSampleQuantile(st.latencySamples, 0.5)!;
+  const p95 = computeSampleQuantile(st.latencySamples, 0.95)!;
+  return p95 > p50 * 2 ? Math.max(st.ewmaLatencyMs, 0.5 * p50 + 0.5 * p95) : st.ewmaLatencyMs;
+}
 
 export function resetChannelState(
   st: InternalChannelState,
@@ -16,6 +46,10 @@ export function resetChannelState(
   st.consecutiveFailures = 0;
   st.window = [];
   st.windowCursor = 0;
+  st.latencySamples = [];
+  st.latencyCursor = 0;
+  st.tpsSamples = [];
+  st.tpsCursor = 0;
   st.openUntilMs = 0;
   st.cooldownUntilMs = 0;
   st.tracks = {};
@@ -263,6 +297,15 @@ export function buildChannelHealthSnapshot(
     consecutive_failures: st.consecutiveFailures,
     ewma_latency_ms: st.ewmaLatencyMs,
     ewma_tokens_per_sec: st.ewmaTokensPerSec,
+    latency_p50_ms: computeSampleQuantile(st.latencySamples, 0.5),
+    latency_p75_ms: computeSampleQuantile(st.latencySamples, 0.75),
+    latency_p90_ms: computeSampleQuantile(st.latencySamples, 0.9),
+    latency_p95_ms: computeSampleQuantile(st.latencySamples, 0.95),
+    latency_p99_ms: computeSampleQuantile(st.latencySamples, 0.99),
+    tps_p50: computeSampleQuantile(st.tpsSamples, 0.5),
+    tps_p75: computeSampleQuantile(st.tpsSamples, 0.25),
+    tps_p90: computeSampleQuantile(st.tpsSamples, 0.1),
+    tps_p99: computeSampleQuantile(st.tpsSamples, 0.01),
     open_until_ms: st.openUntilMs,
     cooldown_until_ms: st.cooldownUntilMs,
     open_remaining_ms: openRemaining,

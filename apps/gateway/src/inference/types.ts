@@ -1,3 +1,4 @@
+import type { UpstreamSemanticErrorKind } from "@gateway/ai";
 import type { RecordInferenceRequest } from "../inference-request-log.ts";
 import type { Operation } from "@gateway/ai/values";
 import type {
@@ -100,6 +101,9 @@ export type InferenceRequest = {
   stickyAffinity?: StickyAffinityContext | undefined;
   fallbackModels?: readonly string[] | undefined;
   routedFromFallback?: boolean | undefined;
+  fallbackReason?: UpstreamSemanticErrorKind | undefined;
+  hasContextWindowFallback?: boolean | undefined;
+  hasContentPolicyFallback?: boolean | undefined;
   includeUsageCost?: boolean | undefined;
   identityBody?: Record<string, unknown> | undefined;
   identityModel?: string | null;

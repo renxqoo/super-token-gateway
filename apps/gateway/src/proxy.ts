@@ -20,9 +20,10 @@ import { withAdaptiveStreamKeepAlive } from "./inference/adaptive-stream-bridge.
 
 import { findReplayResponse, identifyRequest } from "./inference/request-identity.ts";
 
-function routedResponse(response: Response, modelName: string) {
+function routedResponse(response: Response, modelName: string, fallbackReason?: string) {
   const headers = new Headers(response.headers);
   headers.set("x-gateway-routed-model", modelName);
+  if (fallbackReason) headers.set("x-gateway-fallback-reason", fallbackReason);
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -51,7 +52,7 @@ export async function handleInferenceRequest(
     suspendPublicRequestIdleTimeout(c.req.raw),
   );
   try {
-    const candidates = await admitInferenceRequest(
+    const plan = await admitInferenceRequest(
       c,
       deps,
       state,
@@ -65,7 +66,7 @@ export async function handleInferenceRequest(
       peerAddress,
       handoff,
     );
-    const [request] = candidates;
+    const request = plan.primary;
     const idempotencyKey = c.req.raw.headers.get("idempotency-key")?.trim();
     const idempotency = idempotencyKey ? await identifyRequest(request, idempotencyKey) : null;
     if (idempotency) {
@@ -75,29 +76,55 @@ export async function handleInferenceRequest(
     const accounting = createInferenceAccounting(request, telemetry);
     const executeRouteCandidates = async (): Promise<Response> => {
       let retry: ModelRetry | undefined;
+      const triedModels = new Set<string>();
+      const queue = [plan.primary, ...plan.genericFallbacks];
+      const remainingSemantic = (kind: "context_window_exceeded" | "content_policy_violation") => {
+        const source =
+          kind === "context_window_exceeded"
+            ? plan.contextWindowFallbacks
+            : plan.contentPolicyFallbacks;
+        return source.filter((item) => !triedModels.has(item.model.name));
+      };
       try {
-        for (let index = 0; index < candidates.length; index++) {
+        let attemptIndex = 0;
+        while (queue.length > 0) {
           if (retry && resources.interrupted()) throw retry.error;
-          const candidate = candidates[index]!;
-          if (index > 0) {
+          const baseCandidate = queue.shift()!;
+          if (triedModels.has(baseCandidate.model.name)) continue;
+          triedModels.add(baseCandidate.model.name);
+          const hasContextWindowFallback = remainingSemantic("context_window_exceeded").length > 0;
+          const hasContentPolicyFallback = remainingSemantic("content_policy_violation").length > 0;
+          const candidate = {
+            ...baseCandidate,
+            hasContextWindowFallback,
+            hasContentPolicyFallback,
+          };
+          if (attemptIndex > 0) {
             telemetry.switchModel(
               candidate.model.name,
               candidate.routing.ordering?.first_content_target_ms,
             );
             accounting.useModelRequest(candidate);
           }
+          attemptIndex++;
+          const hasMoreQueued = queue.some((item) => !triedModels.has(item.model.name));
           const result = await routeInference(candidate, resources, telemetry, accounting, {
             idempotency,
-            hasFallback: index + 1 < candidates.length,
+            hasFallback: hasMoreQueued,
             previous: retry?.previous ?? null,
             firstContentDeadlineMs: retry?.firstContentDeadlineMs ?? candidate.firstByteDeadlineMs,
           });
           if (result instanceof Response) {
             return candidate.routedFromFallback
-              ? routedResponse(result, candidate.model.name)
+              ? routedResponse(result, candidate.model.name, candidate.fallbackReason)
               : result;
           }
           retry = result;
+          if (result.semanticFallback) {
+            const nextSemantic = remainingSemantic(result.semanticFallback);
+            queue.length = 0;
+            queue.push(...nextSemantic);
+          }
         }
         throw retry!.error;
       } catch (error) {

@@ -6,8 +6,40 @@ import type { HydratedCandidate } from "../proxy-state.ts";
 import { resolveRouteUpstreamProtocol } from "./provider-binding.ts";
 import type { InferenceRequest } from "./types.ts";
 import { adaptiveOrdering } from "./adaptive-routing.ts";
-import { applyRoutingExtensions } from "./routing-extensions.ts";
+import { applyRoutingExtensions, filterCandidatesByPreferences } from "./routing-extensions.ts";
 import type { InferenceAccounting } from "./accounting.ts";
+
+export function channelTpmLimit(
+  channel: Pick<HydratedCandidate["channel"], "routing_policy">,
+): number | undefined {
+  const raw = channel.routing_policy?.tpm_limit;
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0 ? raw : undefined;
+}
+
+function channelLoadPressure(
+  request: InferenceRequest,
+  channel: Pick<HydratedCandidate["channel"], "id" | "rpm" | "concurrency" | "routing_policy">,
+): number {
+  const tpm = channelTpmLimit(channel);
+  const estimatedTokens =
+    tpm !== undefined
+      ? Math.max(
+          1,
+          Math.ceil((request.initialChars ?? 200) / 4) + Math.min(request.outputBound, 4096),
+        )
+      : 0;
+  return (
+    request.deps.cluster?.getChannelLoad(
+      `channel:${channel.id}`,
+      {
+        rpm: channel.rpm,
+        tpm,
+        concurrency: channel.concurrency,
+      },
+      estimatedTokens,
+    ).pressure ?? 0
+  );
+}
 
 function buildRuntimeOverridesMap(
   snap: InferenceRequest["snap"],
@@ -68,6 +100,10 @@ function shouldBreakStickyPin(
       deps.router.peekAvailable(c.channel_id),
   );
   if (peers.length === 0) return false;
+
+  if (channelLoadPressure(request, stickyCand.channel) >= 1) {
+    if (peers.some((peer) => channelLoadPressure(request, peer.channel) < 1)) return true;
+  }
 
   if (stickyAffinity && !stickyAffinity.explicit && !stickyAffinity.hasExplicitCacheControl) {
     const util = deps.cluster.getLocalConcurrencyUtilization(
@@ -187,6 +223,9 @@ export function selectInferenceRoutes(
 
   const nowEpochMs = Date.now();
   const runtimeOverrides = buildRuntimeOverridesMap(snap);
+  const filteredHydrated = request.providerPrefs
+    ? filterCandidatesByPreferences(hydrated, request.providerPrefs)
+    : hydrated;
 
   let stickyChannelId: string | undefined;
   let unavailableStickyChannelId: string | undefined;
@@ -207,7 +246,7 @@ export function selectInferenceRoutes(
       stickyChannelId = pinned;
       if (!deps.router.peekAvailable(pinned)) unavailableStickyChannelId = pinned;
     } else if (request.stickyAffinity && model.routing_strategy === "WEIGHTED") {
-      const healthy = hydrated.filter(
+      const healthy = filteredHydrated.filter(
         (c) =>
           c.enabled &&
           c.channel_enabled &&
@@ -244,7 +283,7 @@ export function selectInferenceRoutes(
     }
     if (
       stickyChannelId &&
-      shouldBreakStickyPin(request, stickyChannelId, hydrated, runtimeOverrides, nowEpochMs)
+      shouldBreakStickyPin(request, stickyChannelId, filteredHydrated, runtimeOverrides, nowEpochMs)
     ) {
       stickyChannelId = undefined;
     }
@@ -252,21 +291,27 @@ export function selectInferenceRoutes(
 
   const extendedHydrated =
     request.providerPrefs || stickyChannelId
-      ? applyRoutingExtensions(hydrated, request.providerPrefs, stickyChannelId, deps.router, {
-          ...(request.providerPrefs?.sort === "throughput"
-            ? {
-                throughput: (channelId: string) =>
-                  state.providerThroughput(model.name, operation, channelId),
-              }
-            : {}),
-          ...(request.providerPrefs?.sort === "price" && accounting
-            ? {
-                price: (candidate: HydratedCandidate) =>
-                  accounting.estimateCustomerAtoms(candidate),
-              }
-            : {}),
-        })
-      : hydrated;
+      ? applyRoutingExtensions(
+          filteredHydrated,
+          request.providerPrefs,
+          stickyChannelId,
+          deps.router,
+          {
+            ...(request.providerPrefs?.sort === "throughput"
+              ? {
+                  throughput: (channelId: string) =>
+                    state.providerThroughput(model.name, operation, channelId),
+                }
+              : {}),
+            ...(request.providerPrefs?.sort === "price" && accounting
+              ? {
+                  price: (candidate: HydratedCandidate) =>
+                    accounting.estimateCustomerAtoms(candidate),
+                }
+              : {}),
+          },
+        )
+      : filteredHydrated;
 
   const ordering =
     request.providerPrefs?.order?.length || request.providerPrefs?.sort || stickyChannelId
@@ -305,6 +350,10 @@ export function selectInferenceRoutes(
       allowAllOpenFailOpen: !request.fallbackModels?.length,
       nowEpochMs,
       firstCandidateOnly: singleProviderAttempt && !request.providerPrefs?.maxPrice,
+      channelLoad: (channelId) => {
+        const ch = snap.channels.get(channelId);
+        return ch ? channelLoadPressure(request, ch) : 0;
+      },
     },
   );
   if (selected.length === 0) {

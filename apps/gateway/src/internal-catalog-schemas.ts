@@ -37,6 +37,12 @@ export const billingAccountRoutingPreferencesSchema = z
     allowed_providers: z.array(z.string().trim().min(1).max(120)).max(100).optional(),
     ignored_providers: z.array(z.string().trim().min(1).max(120)).max(100).optional(),
     fallback_models: z.array(z.string().trim().min(1).max(150)).max(10).optional(),
+    context_window_fallbacks: z
+      .record(z.string().trim().min(1).max(150), z.array(z.string().trim().min(1).max(150)).max(10))
+      .optional(),
+    content_policy_fallbacks: z
+      .record(z.string().trim().min(1).max(150), z.array(z.string().trim().min(1).max(150)).max(10))
+      .optional(),
     zdr_only: z.boolean().optional(),
   })
   .strict();

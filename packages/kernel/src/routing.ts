@@ -260,3 +260,27 @@ export function evaluateFallbackMargin(input: {
   }
   return { allowed: true, expectedLossAtoms: expectedLoss, consumesSubsidy: true };
 }
+
+export function computeSampleQuantile(samples: readonly number[], quantile: number): number | null {
+  const finite: number[] = [];
+  for (let i = 0; i < samples.length; i++) {
+    const v = samples[i]!;
+    if (Number.isFinite(v)) finite.push(v);
+  }
+  if (finite.length === 0) return null;
+  finite.sort((a, b) => a - b);
+  if (finite.length === 1) return finite[0]!;
+  const q = Math.min(1, Math.max(0, quantile));
+  const pos = q * (finite.length - 1);
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  if (lo === hi) return finite[lo]!;
+  return finite[lo]! + (finite[hi]! - finite[lo]!) * (pos - lo);
+}
+
+export function capacityHeadroomFactor(utilization: number): number {
+  if (!Number.isFinite(utilization) || utilization <= 0.5) return 1;
+  if (utilization >= 1) return 0;
+  const excess = (utilization - 0.5) / 0.5;
+  return Math.max(0.05, (1 - excess) ** 1.5);
+}

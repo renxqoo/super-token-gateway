@@ -62,6 +62,7 @@ export const channelRoutingPolicySchema = z
     data_collection: z.enum(["allow", "deny"]).optional(),
     quantization: z.string().trim().min(1).max(64).optional(),
     tags: z.array(z.string().trim().min(1).max(64)).max(32).optional(),
+    tpm_limit: z.number().int().min(1).max(9_007_199_254_740_991).optional(),
     timeouts: channelTimeoutsSchema.optional(),
     cache_affinity: channelCacheAffinitySchema.optional(),
     health_probe: channelHealthProbeConfigSchema.optional(),

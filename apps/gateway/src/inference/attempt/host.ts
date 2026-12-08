@@ -21,6 +21,7 @@ import type {
   PlaintextStats,
   SSEEvent,
   PreparedUpstreamRequest,
+  UpstreamSemanticErrorKind,
 } from "@gateway/ai";
 import type { ChannelHealthCollector } from "../../channel-health-collector.ts";
 import type {
@@ -40,6 +41,7 @@ export type RetryAttempt = {
   estimatedInputTokens?: number | undefined;
   retryAfterMs?: number | undefined;
   failureKind?: RequestFailureKind | undefined;
+  semanticFallback?: UpstreamSemanticErrorKind | undefined;
 };
 export type HoldDisposition = "release" | "release_customer" | "unknown";
 
@@ -97,6 +99,8 @@ export type AttemptRequest = {
   readonly isStream: boolean;
   readonly includeChatUsage: boolean;
   readonly includeUsageCost?: boolean | undefined;
+  readonly hasContextWindowFallback?: boolean | undefined;
+  readonly hasContentPolicyFallback?: boolean | undefined;
   readonly maxStreamDurationMs: number;
 };
 

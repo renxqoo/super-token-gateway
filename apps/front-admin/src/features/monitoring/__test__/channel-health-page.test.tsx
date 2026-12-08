@@ -51,7 +51,7 @@ const summaryPayload = {
     in_place_cache_retries: 2,
     ambiguous_retry_blocked: 1,
     margin_guard_blocked: 3,
-    subsidy_loss_by_currency: {},
+    subsidy_loss_by_currency: { USD: '104760000000000000' },
     input_tokens_total: 80_000,
     cached_input_tokens_total: 50_000,
     cache_write_tokens_total: 4_000,
@@ -79,6 +79,13 @@ const summaryPayload = {
       consecutive_failures: 0,
       ewma_latency_ms: 380,
       ewma_tokens_per_sec: 72.5,
+      latency_p50_ms: 340,
+      latency_p95_ms: 880,
+      latency_p99_ms: 1420,
+      tps_p50: 74.0,
+      tps_p90: 52.3,
+      in_flight: 3,
+      concurrency_utilization: 0.3,
       open_remaining_ms: 0,
       cooldown_remaining_ms: 0,
       cooldown_reason: null,
@@ -115,17 +122,34 @@ const summaryPayload = {
       cached_input_tokens_total: 45_000,
       cache_write_tokens_total: 3_000,
       output_tokens_total: 10_000,
+      timeline: [
+        {
+          bucket_start: '2026-12-07T00:54:00.000Z',
+          bucket_end: '2026-12-07T00:56:00.000Z',
+          status: 'ok' as const,
+          attempts: 50,
+          complete_deliveries: 50,
+          channel_failures: 0,
+          rate_limited_429: 0,
+          complete_rate: 1,
+          failover_out: 0,
+        },
+        {
+          bucket_start: '2026-12-07T00:56:00.000Z',
+          bucket_end: '2026-12-07T00:58:00.000Z',
+          status: 'ok' as const,
+          attempts: 50,
+          complete_deliveries: 49,
+          channel_failures: 1,
+          rate_limited_429: 0,
+          complete_rate: 0.98,
+          failover_out: 1,
+        },
+      ],
     },
     {
       channel_id: openChannelId,
       channel_name: 'Backup Anthropic',
-      supplier_funding_cooldowns: [
-        {
-          currency: 'EUR',
-          minimum_atoms: '17',
-          expires_at_epoch_ms: Date.now() + 30_000,
-        },
-      ],
       account_id: '44444444-4444-4444-8444-444444444444',
       kind: 'anthropic',
       enabled: true,
@@ -134,6 +158,13 @@ const summaryPayload = {
       consecutive_failures: 5,
       ewma_latency_ms: 2100,
       ewma_tokens_per_sec: 28.0,
+      latency_p50_ms: 1150,
+      latency_p95_ms: 3900,
+      latency_p99_ms: 6200,
+      tps_p50: 30.0,
+      tps_p90: 14.2,
+      in_flight: 8,
+      concurrency_utilization: 0.8,
       open_remaining_ms: 42_000,
       cooldown_remaining_ms: 0,
       cooldown_reason: null,
@@ -165,11 +196,35 @@ const summaryPayload = {
       in_place_cache_retries: 0,
       ambiguous_retry_blocked: 1,
       margin_guard_blocked: 3,
-      subsidy_loss_by_currency: {},
+      subsidy_loss_by_currency: { USD: '104760000000000000' },
       input_tokens_total: 20_000,
       cached_input_tokens_total: 5_000,
       cache_write_tokens_total: 1_000,
       output_tokens_total: 2_000,
+      timeline: [
+        {
+          bucket_start: '2026-12-07T00:54:00.000Z',
+          bucket_end: '2026-12-07T00:56:00.000Z',
+          status: 'degraded' as const,
+          attempts: 10,
+          complete_deliveries: 8,
+          channel_failures: 2,
+          rate_limited_429: 2,
+          complete_rate: 0.8,
+          failover_out: 2,
+        },
+        {
+          bucket_start: '2026-12-07T00:56:00.000Z',
+          bucket_end: '2026-12-07T00:58:00.000Z',
+          status: 'outage' as const,
+          attempts: 10,
+          complete_deliveries: 2,
+          channel_failures: 8,
+          rate_limited_429: 4,
+          complete_rate: 0.2,
+          failover_out: 5,
+        },
+      ],
     },
   ],
   nodes: [
@@ -183,6 +238,8 @@ const summaryPayload = {
           consecutive_failures: 5,
           ewma_latency_ms: 2100,
           ewma_tokens_per_sec: 28,
+          latency_p99_ms: 6200,
+          tps_p90: 14.2,
           open_remaining_ms: 42_000,
           cooldown_remaining_ms: 0,
           probe_in_flight: false,
@@ -260,14 +317,32 @@ beforeEach(() => {
   }))
 })
 
-it('renders channel health matrix, opens trend/events/node drawer, and submits probe + runtime override', async () => {
+it('renders SLA card grid and table view, opens trend/events/node drawer, and submits probe + runtime override', async () => {
   const { screen } = await renderApp('/channel-health')
 
   await expect
-    .element(screen.getByRole('button', { name: 'Primary OpenAI' }))
+    .element(screen.getByRole('button', { name: 'Primary OpenAI' }).first())
     .toBeVisible()
-  await expect.element(screen.getByText('熔断剩余 42s')).toBeVisible()
+  await expect.element(screen.getByText(/上次刷新 /)).toBeVisible()
+  await expect
+    .element(screen.getByRole('button', { name: /刷新 \d+s/ }))
+    .toBeVisible()
   await expect.element(screen.getByText('触发熔断')).toBeVisible()
+  await expect.element(screen.getByText('8 在途').first()).toBeVisible()
+  await expect.element(screen.getByText(/补贴亏损 USD 0\.10476/)).toBeVisible()
+
+  await userEvent.hover(
+    screen.getByRole('img', { name: /故障，完成率 20\.0%/ }).first()
+  )
+  await expect.element(screen.getByText(/10次\/8败\/429:4/)).toBeVisible()
+
+  await userEvent.click(screen.getByRole('button', { name: '表格' }))
+  await expect.element(screen.getByText('渠道实时健康矩阵')).toBeVisible()
+  await expect.element(screen.getByText('熔断剩余 42s')).toBeVisible()
+  await expect.element(screen.getByText('占用 80.0%')).toBeVisible()
+  await expect.element(screen.getByText('实时 P99 6.20 s')).toBeVisible()
+
+  await userEvent.click(screen.getByRole('button', { name: '卡片' }))
 
   await userEvent.click(
     screen.getByRole('button', { name: 'Backup Anthropic' }).first()
@@ -275,12 +350,16 @@ it('renders channel health matrix, opens trend/events/node drawer, and submits p
   const drawer = screen.getByRole('dialog', {
     name: '渠道健康详情：Backup Anthropic',
   })
-  await expect.element(drawer.getByText('窗口内异常分类明细')).toBeVisible()
-  await expect.element(drawer.getByText('供应商账户资金冷却')).toBeVisible()
-  await expect.element(drawer.getByText(/EUR ≥ 17 atoms/)).toBeVisible()
+  await expect.element(drawer.getByText('窗口红绿健康时间条')).toBeVisible()
+  await expect.element(drawer.getByText('8 在途（80.0%）')).toBeVisible()
   await expect
-    .element(drawer.getByRole('link', { name: '查看渠道失败尝试' }))
-    .toHaveAttribute('href', '/request-logs?failed_channel_id=' + openChannelId)
+    .element(drawer.getByText('1.15 s / 3.90 s / 6.20 s'))
+    .toBeVisible()
+  await expect
+    .element(drawer.getByText('30.0 tok/s / 14.2 tok/s'))
+    .toBeVisible()
+  await expect.element(drawer.getByText('USD 0.10476')).toBeVisible()
+  await expect.element(drawer.getByText('窗口内异常分类明细')).toBeVisible()
 
   await userEvent.click(drawer.getByRole('tab', { name: '状态与探测事件' }))
   await expect.element(drawer.getByText(/upstream_5xx burst/)).toBeVisible()
@@ -320,15 +399,106 @@ it('renders channel health matrix, opens trend/events/node drawer, and submits p
   ).toMatchObject({ mode: 'DRAINED', reason: '维护排空' })
 })
 
-it('requests the channel trend for the selected model', async () => {
-  const model = 'claude-3-7-sonnet'
-  const { screen } = await renderApp('/channel-health?model=' + model)
+it.each(['chat-primary', 'chat-secondary'])(
+  'carries the %s model filter from the matrix to the channel trend',
+  async (model) => {
+    const { screen } = await renderApp(`/channel-health?model=${model}`)
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Backup Anthropic' }).first()
+    )
+    await vi.waitFor(() =>
+      expect(
+        adminServer.requestsTo('GET /channels/health/timeseries')[0]?.params
+      ).toMatchObject({ channel_id: openChannelId, model })
+    )
+  }
+)
+
+it('loads older channel events using the returned cursor', async () => {
+  const cursor = {
+    before_occurred_at: '2026-12-07T00:58:00.000Z',
+    before_id: '55555555-5555-4555-8555-555555555555',
+  }
+  adminServer.on('GET /channels/health/events', ({ params }) => ({
+    body: {
+      items: [
+        {
+          id: params.before_id ? 'older' : cursor.before_id,
+          occurred_at: cursor.before_occurred_at,
+          node_id: 'test-node',
+          channel_id: openChannelId,
+          event_type: 'CIRCUIT_OPEN',
+          severity: 'critical',
+          reason: params.before_id ? 'older incident' : 'recent incident',
+          detail: {},
+        },
+      ],
+      next_cursor: params.before_id ? null : cursor,
+    },
+  }))
+  const { screen } = await renderApp('/channel-health')
   await userEvent.click(
     screen.getByRole('button', { name: 'Backup Anthropic' }).first()
   )
-  await vi.waitFor(() => {
-    const [request] = adminServer.requestsTo('GET /channels/health/timeseries')
-    expect(request).toBeDefined()
-    expect(request?.params.model).toBe(model)
+  const drawer = screen.getByRole('dialog', {
+    name: '渠道健康详情：Backup Anthropic',
   })
+  await userEvent.click(drawer.getByRole('tab', { name: '状态与探测事件' }))
+  await userEvent.click(drawer.getByRole('button', { name: '加载更早的事件' }))
+  await expect.element(drawer.getByText(/older incident/)).toBeVisible()
+  await expect.element(drawer.getByText(/recent incident/)).toBeVisible()
+  expect(
+    adminServer
+      .requestsTo('GET /channels/health/events')
+      .map(({ params }) => params)
+  ).toContainEqual({ channel_id: openChannelId, limit: 50, ...cursor })
 })
+
+it.each([null, '2029-06-07T00:00:00.000Z'])(
+  'preserves a drain expiry of %s when editing only the reason',
+  async (expires_at) => {
+    adminServer.on('GET /channels/health/summary', () => ({
+      body: {
+        ...summaryPayload,
+        channels: [
+          summaryPayload.channels[0],
+          {
+            ...summaryPayload.channels[1],
+            runtime_override: {
+              channel_id: openChannelId,
+              mode: 'DRAINED',
+              weight_factor: 1,
+              expires_at,
+              reason: '原有维护说明',
+            },
+          },
+        ],
+      },
+    }))
+    const { screen } = await renderApp('/channel-health')
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Backup Anthropic' }).first()
+    )
+    const drawer = screen.getByRole('dialog', {
+      name: '渠道健康详情：Backup Anthropic',
+    })
+    await userEvent.click(
+      drawer.getByRole('button', { name: '人工排空 / 降权' })
+    )
+    const editor = screen.getByRole('dialog', {
+      name: '人工排空 / 降权：Backup Anthropic',
+    })
+    await userEvent.fill(
+      editor.getByLabelText('操作原因（选填）'),
+      '新维护说明'
+    )
+    await userEvent.click(editor.getByRole('button', { name: '保存' }))
+    await vi.waitFor(() =>
+      expect(
+        adminServer.requestsTo(
+          `PUT /channels/${openChannelId}/runtime-override`
+        )[0]?.body
+      ).toMatchObject({ mode: 'DRAINED', reason: '新维护说明', expires_at })
+    )
+  }
+)

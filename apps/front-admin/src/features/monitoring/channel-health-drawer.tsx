@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { parityApi } from '@/api'
 import {
@@ -18,18 +18,21 @@ import { QueryContent } from '@/components/page/query-content'
 import { ChannelHealthTimeseriesCharts } from './channel-health-charts'
 import {
   cooldownTrackLabel,
-  describeChannelRuntimeState,
+  describeChannelRuntimeDetail,
+  formatConcurrencyLoad,
   formatDurationMs,
   formatLatencyMs,
   formatPercent,
+  formatSubsidyLossByCurrency,
   formatTps,
   healthEventTypeLabel,
 } from './channel-health-format'
+import { ChannelHealthBarcodeStrip } from './channel-health-status-board'
 
 type ChannelHealthDrawerProps = {
   channel: ChannelHealthSummaryItem | null
   window: ChannelHealthWindow
-  model: string | undefined
+  model?: string
   nodes: NodeChannelHealthReport[]
   probePending: boolean
   resetPending: boolean
@@ -58,27 +61,33 @@ export function ChannelHealthDrawer({
     queryKey: [
       'channel-health-timeseries',
       channel?.channel_id,
-      model,
       window,
       granularity,
+      model,
     ],
     queryFn: () =>
       parityApi.getChannelHealthTimeseries({
         channel_id: channel!.channel_id,
-        ...(model ? { model } : {}),
         window,
         granularity,
+        ...(model ? { model } : {}),
       }),
     enabled: channel !== null,
   })
 
-  const eventsQuery = useQuery({
+  const eventsQuery = useInfiniteQuery({
     queryKey: ['channel-health-events', channel?.channel_id],
-    queryFn: () =>
+    initialPageParam: null as {
+      before_occurred_at: string
+      before_id: string
+    } | null,
+    queryFn: ({ pageParam }) =>
       parityApi.getChannelHealthEvents({
         channel_id: channel!.channel_id,
         limit: 50,
+        ...pageParam,
       }),
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
     enabled: channel !== null,
   })
 
@@ -151,7 +160,7 @@ export function ChannelHealthDrawer({
               },
               {
                 label: '实时状态说明',
-                value: describeChannelRuntimeState(channel) || '正常服务中',
+                value: describeChannelRuntimeDetail(channel),
               },
               ...(channel.supplier_funding_cooldowns?.length
                 ? [
@@ -167,6 +176,13 @@ export function ChannelHealthDrawer({
                   ]
                 : []),
               {
+                label: '实时并发负载',
+                value: formatConcurrencyLoad(
+                  channel.in_flight,
+                  channel.concurrency_utilization
+                ),
+              },
+              {
                 label: '窗口完成率 / 60s',
                 value: `${formatPercent(channel.complete_rate)} / ${formatPercent(channel.complete_rate_60s)}`,
               },
@@ -175,8 +191,16 @@ export function ChannelHealthDrawer({
                 value: `${formatLatencyMs(channel.p50_ttft_ms)} / ${formatLatencyMs(channel.p95_ttft_ms)}`,
               },
               {
+                label: '实时滚动延迟（P50 / P95 / P99）',
+                value: `${formatLatencyMs(channel.latency_p50_ms)} / ${formatLatencyMs(channel.latency_p95_ms)} / ${formatLatencyMs(channel.latency_p99_ms)}`,
+              },
+              {
                 label: '输出速率 / 缓存命中',
                 value: `${formatTps(channel.avg_tps ?? channel.ewma_tokens_per_sec)} / ${formatPercent(channel.cache_hit_rate)}`,
+              },
+              {
+                label: '实时吞吐下界（P50 / P90）',
+                value: `${formatTps(channel.tps_p50)} / ${formatTps(channel.tps_p90)}`,
               },
               {
                 label: '连续失败 / 退避级别',
@@ -198,8 +222,32 @@ export function ChannelHealthDrawer({
                 label: '毛利保护拦截',
                 value: channel.margin_guard_blocked,
               },
+              {
+                label: '累计补贴亏损',
+                value: formatSubsidyLossByCurrency(
+                  channel.subsidy_loss_by_currency
+                ),
+              },
             ]}
           />
+
+          {channel.timeline && channel.timeline.length > 0 && (
+            <div className='space-y-1.5 rounded-lg border bg-card p-3'>
+              <div className='flex items-center justify-between text-xs'>
+                <span className='font-medium text-foreground'>
+                  窗口红绿健康时间条
+                </span>
+                <span className='text-[11px] text-muted-foreground'>
+                  悬停细条查看该时间片明细
+                </span>
+              </div>
+              <ChannelHealthBarcodeStrip
+                slots={channel.timeline}
+                window={window}
+                tall
+              />
+            </div>
+          )}
 
           <Tabs defaultValue='trends'>
             <TabsList>
@@ -222,8 +270,9 @@ export function ChannelHealthDrawer({
 
             <TabsContent value='events' className='pt-4'>
               <QueryContent query={eventsQuery}>
-                {({ items }) =>
-                  items.length === 0 ? (
+                {({ pages }) => {
+                  const items = pages.flatMap((page) => page.items)
+                  return items.length === 0 ? (
                     <p className='text-sm text-muted-foreground'>
                       暂无该渠道的状态变迁或探测事件。
                     </p>
@@ -258,9 +307,18 @@ export function ChannelHealthDrawer({
                           )}
                         </div>
                       ))}
+                      {eventsQuery.hasNextPage && (
+                        <Button
+                          variant='outline'
+                          disabled={eventsQuery.isFetchingNextPage}
+                          onClick={() => void eventsQuery.fetchNextPage()}
+                        >
+                          加载更早的事件
+                        </Button>
+                      )}
                     </div>
                   )
-                }
+                }}
               </QueryContent>
             </TabsContent>
 
@@ -307,8 +365,10 @@ export function ChannelHealthDrawer({
                           </span>
                         )}
                         <span className='font-mono text-muted-foreground'>
-                          EWMA {formatLatencyMs(health?.ewma_latency_ms)} ·{' '}
-                          {formatTps(health?.ewma_tokens_per_sec)}
+                          EWMA {formatLatencyMs(health?.ewma_latency_ms)} · P99{' '}
+                          {formatLatencyMs(health?.latency_p99_ms)} ·{' '}
+                          {formatTps(health?.ewma_tokens_per_sec)} (P90{' '}
+                          {formatTps(health?.tps_p90)})
                         </span>
                       </div>
                     </div>

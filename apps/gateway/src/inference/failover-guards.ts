@@ -12,7 +12,7 @@ import { convertAtomsBySnapshotFx, type EffectiveCustomerPrice } from "../pricin
 import { fastUuid, type HydratedCandidate } from "../proxy-state.ts";
 import type { InferenceAccounting } from "./accounting.ts";
 import type { RetryAttempt } from "./attempt/host.ts";
-import type { InferenceRoutes } from "./candidates.ts";
+import { channelTpmLimit, type InferenceRoutes } from "./candidates.ts";
 import { dispatchInferenceAttempt } from "./dispatch.ts";
 import {
   allowsFallback,
@@ -368,10 +368,22 @@ export async function acquireAttemptChannel(
 ): Promise<GatewayError | undefined> {
   const { cluster, config } = request.deps;
   resources.resetChannelPermit();
+  const tpmLimit = channelTpmLimit(cand.channel);
+  const estimatedTokens =
+    tpmLimit !== undefined
+      ? Math.max(
+          1,
+          Math.ceil((request.initialChars ?? 200) / 4) + Math.min(request.outputBound, 4096),
+        )
+      : 1;
   const limit = await cluster.acquireRateLimit(
     `channel:${cand.channel.id}`,
-    { rpm: cand.channel.rpm, tpm: Number.MAX_SAFE_INTEGER, concurrency: cand.channel.concurrency },
-    1,
+    {
+      rpm: cand.channel.rpm,
+      tpm: tpmLimit ?? Number.MAX_SAFE_INTEGER,
+      concurrency: cand.channel.concurrency,
+    },
+    estimatedTokens,
     config.holdTtlMs,
     resources.revokeChannelPermit,
   );
@@ -566,17 +578,18 @@ export function reportClampedOutput(
   result: Response,
   nominalOutput: number | undefined,
   activeOutputBound: number,
+  didFailover = false,
 ): Response {
-  if (nominalOutput !== undefined && activeOutputBound < nominalOutput) {
-    const headers = new Headers(result.headers);
-    headers.set("x-gateway-clamped-max-tokens", String(activeOutputBound));
-    return new Response(result.body, {
-      status: result.status,
-      statusText: result.statusText,
-      headers,
-    });
-  }
-  return result;
+  const clamped = nominalOutput !== undefined && activeOutputBound < nominalOutput;
+  if (!clamped && !didFailover) return result;
+  const headers = new Headers(result.headers);
+  if (clamped) headers.set("x-gateway-clamped-max-tokens", String(activeOutputBound));
+  if (didFailover) headers.set("x-gateway-failover", "true");
+  return new Response(result.body, {
+    status: result.status,
+    statusText: result.statusText,
+    headers,
+  });
 }
 
 export function canContinueFallbackAfterAttempt(input: {

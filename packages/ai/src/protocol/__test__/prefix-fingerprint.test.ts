@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { extractConversationPrefixSignal } from "../prefix-fingerprint.ts";
-import { classifyUpstreamErrorSubcode, hasSseSubstantiveContent } from "../sse.ts";
+import {
+  classifyUpstreamErrorSubcode,
+  classifyUpstreamSemanticError,
+  hasSseSubstantiveContent,
+} from "../sse.ts";
 
 describe("prefix fingerprint and SSE substantive detection", () => {
   test("chat fingerprint stays stable across turns and across reordered tools without mutating body", () => {
@@ -164,5 +168,61 @@ describe("prefix fingerprint and SSE substantive detection", () => {
       "auth_error",
     );
     expect(classifyUpstreamErrorSubcode(400, { error: { message: "bad parameter" } })).toBeNull();
+  });
+
+  test("classifyUpstreamSemanticError identifies context-window and content-policy rejections across providers without false positives", () => {
+    expect(
+      classifyUpstreamSemanticError(400, {
+        error: {
+          code: "context_length_exceeded",
+          message: "This model's maximum context length is 128000 tokens.",
+        },
+      }),
+    ).toBe("context_window_exceeded");
+    expect(
+      classifyUpstreamSemanticError(400, {
+        error: {
+          type: "invalid_request_error",
+          message: "prompt is too long: 210000 tokens > 200000 maximum",
+        },
+      }),
+    ).toBe("context_window_exceeded");
+    expect(
+      classifyUpstreamSemanticError(413, {
+        error: { type: "request_too_large", message: "Request exceeds limit" },
+      }),
+    ).toBe("context_window_exceeded");
+    expect(
+      classifyUpstreamSemanticError(400, {
+        error: {
+          code: "content_policy_violation",
+          message: "Your request was rejected as a result of our safety system.",
+        },
+      }),
+    ).toBe("content_policy_violation");
+    expect(
+      classifyUpstreamSemanticError(400, {
+        error: {
+          code: "content_filter",
+          message:
+            "The response was filtered due to the prompt triggering Azure OpenAI's content management policy.",
+        },
+      }),
+    ).toBe("content_policy_violation");
+    expect(
+      classifyUpstreamSemanticError(400, {
+        error: { type: "invalid_request_error", message: "temperature must be <= 2" },
+      }),
+    ).toBeNull();
+    expect(
+      classifyUpstreamSemanticError(429, {
+        error: { code: "context_length_exceeded", message: "context length exceeded" },
+      }),
+    ).toBeNull();
+    expect(
+      classifyUpstreamSemanticError(500, {
+        error: { code: "content_policy_violation", message: "content policy" },
+      }),
+    ).toBeNull();
   });
 });

@@ -34,6 +34,8 @@ export type GatewayRoutingPreferences = {
   allowed_providers?: string[];
   ignored_providers?: string[];
   fallback_models?: string[];
+  context_window_fallbacks?: Record<string, string[]>;
+  content_policy_fallbacks?: Record<string, string[]>;
   zdr_only?: boolean;
 };
 

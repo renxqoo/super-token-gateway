@@ -5,6 +5,7 @@ import {
   MeteredRequestError,
   type MeteredValidationOptions,
   type UpstreamRequestPlan,
+  type UpstreamSemanticErrorKind,
 } from "@gateway/ai";
 import type { AttemptOutcome } from "./attempt/host.ts";
 import type { EffectiveCustomerPrice } from "../pricing.ts";
@@ -44,6 +45,7 @@ export type ModelRetry = {
   error: GatewayError;
   previous: AttemptSwitch | null;
   firstContentDeadlineMs: number | null;
+  semanticFallback?: UpstreamSemanticErrorKind | undefined;
 };
 
 export async function routeInference(
@@ -126,6 +128,7 @@ export async function routeInference(
         }
       | undefined;
     let lastHoldErr: GatewayError | null = null;
+    let semanticFallback: UpstreamSemanticErrorKind | undefined;
     let loop1FailedChannelId: string | undefined;
     let loop1ChannelFailed = false;
 
@@ -733,48 +736,54 @@ export async function routeInference(
         }
       }
       if (result instanceof Response) {
-        return reportClampedOutput(result, routeOutput.nominal, activeOutputBound);
+        const didFailover = previous !== null || attemptsMade > 1 || inPlaceRetried;
+        return reportClampedOutput(result, routeOutput.nominal, activeOutputBound, didFailover);
       }
       if (c.req.raw.signal.aborted) {
         permitsModelRetry = false;
         lastError = new GatewayError(499, "client_aborted", "Client disconnected");
         break;
       }
+      if (result.semanticFallback) {
+        semanticFallback = result.semanticFallback;
+        lastError = result.error;
+        pendingSwitchFrom = { attemptId: activeAttemptId, outcome: result.outcome };
+        releaseUnusedProbes(cursor + 1);
+        break;
+      }
       lastError = result.error;
       lastFailedChannelId = cand.channel.id;
-      const fallbackAllowed = canContinueFallbackAfterAttempt({
-        request,
-        resources,
-        cand,
-        result,
-      });
-      if (!fallbackAllowed) {
+      if (!canContinueFallbackAfterAttempt({ request, resources, cand, result })) {
         permitsModelRetry = false;
         break;
       }
       if (result.outcome === "UNKNOWN") {
         ambiguousRetry.pending = { sourceId: cand.channel.id, error: result.error };
-      }
-      const maxFallbackCost = cand.route.retry_policy.ambiguous_retry_max_cost_atoms;
-      if (result.outcome === "UNKNOWN" && maxFallbackCost !== undefined) {
-        const ceiling = BigInt(maxFallbackCost);
-        const currency = candBilling.supplierSnapshot?.currency ?? cand.costPrice.currency;
-        const limits = (ambiguousCostLimits ??= new Map());
-        const previousLimit = limits.get(currency);
-        if (previousLimit === undefined || ceiling < previousLimit) limits.set(currency, ceiling);
+        const maxFallbackCost = cand.route.retry_policy.ambiguous_retry_max_cost_atoms;
+        if (maxFallbackCost !== undefined) {
+          const ceiling = BigInt(maxFallbackCost);
+          const currency = candBilling.supplierSnapshot?.currency ?? cand.costPrice.currency;
+          const limits = (ambiguousCostLimits ??= new Map());
+          const previousLimit = limits.get(currency);
+          if (previousLimit === undefined || ceiling < previousLimit) limits.set(currency, ceiling);
+        }
       }
       pendingSwitchFrom = { attemptId: activeAttemptId, outcome: result.outcome };
     }
     const error =
       lastError ?? new GatewayError(502, "upstream_failed", "All upstream channels failed");
     if (
-      permitsModelRetry &&
       pendingSwitchFrom?.outcome === "FAILED" &&
       !accounting.unknownAttempt &&
-      isFallbackError(error)
+      (semanticFallback || (permitsModelRetry && isFallbackError(error)))
     ) {
       accounting.setDispatched(false);
-      return { error, previous: pendingSwitchFrom, firstContentDeadlineMs };
+      return {
+        error,
+        previous: pendingSwitchFrom,
+        firstContentDeadlineMs,
+        ...(semanticFallback ? { semanticFallback } : {}),
+      };
     }
     await accounting.finishFailedRequest();
     throw error;

@@ -196,6 +196,62 @@ export function hasSseSubstantiveContent(event: SSEEvent, protocol: Protocol): b
   );
 }
 
+const CONTEXT_WINDOW_ERROR_CODES = new Set([
+  "context_length_exceeded",
+  "string_above_max_length",
+  "max_tokens_exceeded",
+  "prompt_too_long",
+  "input_too_long",
+  "request_too_large",
+]);
+const CONTEXT_WINDOW_ERROR_MESSAGE =
+  /\b(?:maximum context length|context length exceeded|prompt is too long|exceeds the maximum number of tokens|input is too long|token count exceeds|too many tokens|context window)\b/i;
+const CONTENT_POLICY_ERROR_CODES = new Set([
+  "content_policy_violation",
+  "content_filter",
+  "content_filtered",
+  "prohibited_content",
+  "safety",
+  "moderation_blocked",
+]);
+const CONTENT_POLICY_ERROR_MESSAGE =
+  /\b(?:content policy|content management policy|safety policy|violates?[^.\n]{0,40}safety|flagged by[^.\n]{0,40}moderation|blocked by[^.\n]{0,40}safety)\b/i;
+
+export type UpstreamSemanticErrorKind = "context_window_exceeded" | "content_policy_violation";
+
+export function classifyUpstreamSemanticError(
+  status: number,
+  body: unknown,
+): UpstreamSemanticErrorKind | null {
+  if (status !== 400 && status !== 403 && status !== 413 && status !== 422) return null;
+  const root = optionalObject(body);
+  const errObj = optionalObject(root.error ?? root);
+  const codes = [errObj.code, errObj.type, errObj.status, root.code, root.type].flatMap((value) =>
+    typeof value === "string" ? [value.toLowerCase()] : [],
+  );
+  const message =
+    typeof errObj.message === "string"
+      ? errObj.message
+      : typeof root.message === "string"
+        ? root.message
+        : "";
+  if (
+    status !== 403 &&
+    (codes.some((code) => CONTEXT_WINDOW_ERROR_CODES.has(code)) ||
+      CONTEXT_WINDOW_ERROR_MESSAGE.test(message))
+  ) {
+    return "context_window_exceeded";
+  }
+  if (
+    status !== 413 &&
+    (codes.some((code) => CONTENT_POLICY_ERROR_CODES.has(code)) ||
+      CONTENT_POLICY_ERROR_MESSAGE.test(message))
+  ) {
+    return "content_policy_violation";
+  }
+  return null;
+}
+
 const QUOTA_DEPLETED_PATTERN =
   /\b(?:insufficient_quota|quota_exceeded|billing_hard_limit|credit_balance|credit balance is too low|exceeded your current quota|spending limit|insufficient balance|account balance)\b/i;
 

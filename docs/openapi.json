@@ -3358,6 +3358,40 @@
                           "maxLength": 150
                         }
                       },
+                      "context_window_fallbacks": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 150
+                        },
+                        "additionalProperties": {
+                          "maxItems": 10,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 150
+                          }
+                        }
+                      },
+                      "content_policy_fallbacks": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 150
+                        },
+                        "additionalProperties": {
+                          "maxItems": 10,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 150
+                          }
+                        }
+                      },
                       "zdr_only": {
                         "type": "boolean"
                       }
@@ -4200,6 +4234,11 @@
                           "minLength": 1,
                           "maxLength": 64
                         }
+                      },
+                      "tpm_limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
                       },
                       "timeouts": {
                         "type": "object",
@@ -5557,6 +5596,24 @@
                             },
                             "required": ["default_mode"],
                             "additionalProperties": false
+                          },
+                          "context_window_fallbacks": {
+                            "maxItems": 10,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 150
+                            }
+                          },
+                          "content_policy_fallbacks": {
+                            "maxItems": 10,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 150
+                            }
                           }
                         },
                         "required": [

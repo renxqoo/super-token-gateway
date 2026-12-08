@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, useNavigate } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
@@ -11,9 +11,9 @@ import {
 } from '@/api/parity'
 import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { StatCard } from '@/components/display/stat-card'
 import { StatusBadge } from '@/components/display/status-badge'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
@@ -21,29 +21,58 @@ import { SectionCard } from '@/components/page/section-card'
 import { DataGrid, RowActions } from '@/components/resource-table'
 import { ChannelHealthDrawer } from './channel-health-drawer'
 import {
+  buildFallbackRoutesFromChannels,
+  computeRefreshCountdownSec,
   describeChannelRuntimeState,
   formatLatencyMs,
   formatPercent,
+  formatRefreshTimestamp,
+  formatSubsidyLossByCurrency,
   formatTps,
   healthEventTypeLabel,
+  inferModelFamily,
+  type ModelFamilyKey,
 } from './channel-health-format'
+import { ChannelSlaCardGrid } from './channel-health-status-board'
 import { RuntimeOverrideDialog } from './runtime-override-dialog'
 
 const route = getRouteApi('/_authenticated/channel-health')
 
 const windows: { value: ChannelHealthWindow; label: string }[] = [
-  { value: '15m', label: '15 分钟' },
-  { value: '1h', label: '1 小时' },
-  { value: '6h', label: '6 小时' },
-  { value: '24h', label: '24 小时' },
-  { value: '7d', label: '7 天' },
+  { value: '15m', label: '近 15 分钟' },
+  { value: '1h', label: '近 1 小时' },
+  { value: '6h', label: '近 6 小时' },
+  { value: '24h', label: '近 24 小时' },
+  { value: '7d', label: '近 7 天' },
 ]
 
 const refreshOptions: { value: number | false; label: string }[] = [
-  { value: 10_000, label: '10 秒自动刷新' },
-  { value: 30_000, label: '30 秒自动刷新' },
-  { value: false, label: '手动刷新' },
+  { value: 10_000, label: '10s' },
+  { value: 30_000, label: '30s' },
+  { value: false, label: '手动' },
 ]
+
+const familyOrder: ModelFamilyKey[] = ['Claude', 'GPT', 'Gemini', 'Other']
+
+const familyPillTone: Record<ModelFamilyKey, string> = {
+  Claude:
+    'bg-orange-100/90 text-orange-800 hover:bg-orange-200/80 dark:bg-orange-950/70 dark:text-orange-200',
+  GPT: 'bg-sky-100/90 text-sky-800 hover:bg-sky-200/80 dark:bg-sky-950/70 dark:text-sky-200',
+  Gemini:
+    'bg-violet-100/90 text-violet-800 hover:bg-violet-200/80 dark:bg-violet-950/70 dark:text-violet-200',
+  Other:
+    'bg-emerald-100/90 text-emerald-800 hover:bg-emerald-200/80 dark:bg-emerald-950/70 dark:text-emerald-200',
+}
+
+const familyLabel: Record<ModelFamilyKey, string> = {
+  Claude: 'Claude',
+  GPT: 'GPT',
+  Gemini: 'Gemini',
+  Other: '其他',
+}
+
+const selectClass =
+  'h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground shadow-2xs focus:outline-none focus:ring-2 focus:ring-ring'
 
 function normalizeWindow(raw: string | undefined): ChannelHealthWindow {
   if (
@@ -65,12 +94,24 @@ export function ChannelHealthPage() {
   const queryClient = useQueryClient()
   const activeWindow = normalizeWindow(search.window)
   const [refreshMs, setRefreshMs] = useState<number | false>(30_000)
-  const [modelDraft, setModelDraft] = useState(search.model ?? '')
+  const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards')
+  const [familyFilter, setFamilyFilter] = useState<'ALL' | ModelFamilyKey>(
+    'ALL'
+  )
+  const [accountFilter, setAccountFilter] = useState('ALL')
+  const [channelFilter, setChannelFilter] = useState('ALL')
+  const [statusFilter, setStatusFilter] = useState('ALL')
+  const [sampleFilter, setSampleFilter] = useState<'ALL' | 'SAMPLED' | 'EMPTY'>(
+    'ALL'
+  )
+  const [showDisabled, setShowDisabled] = useState(true)
+  const [keyword, setKeyword] = useState('')
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(
     search.channel_id ?? null
   )
   const [overrideTarget, setOverrideTarget] =
     useState<ChannelHealthSummaryItem | null>(null)
+  const [nowMs, setNowMs] = useState(() => Date.now())
 
   const summaryQuery = useQuery({
     queryKey: ['channel-health-summary', activeWindow, search.model],
@@ -81,6 +122,39 @@ export function ChannelHealthPage() {
       }),
     refetchInterval: refreshMs,
   })
+
+  useEffect(() => {
+    if (refreshMs === false || summaryQuery.dataUpdatedAt <= 0) return
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now())
+    }, 1_000)
+    return () => window.clearInterval(timer)
+  }, [refreshMs, summaryQuery.dataUpdatedAt])
+
+  const lastRefreshedAt = summaryQuery.dataUpdatedAt
+  const latestNodeUpdatedAt = useMemo(() => {
+    const nodes = summaryQuery.data?.nodes ?? []
+    return nodes.reduce(
+      (max, node) => Math.max(max, node.updated_at_ms ?? 0),
+      0
+    )
+  }, [summaryQuery.data?.nodes])
+  const countdownSec = computeRefreshCountdownSec(
+    lastRefreshedAt,
+    refreshMs,
+    nowMs
+  )
+  const refreshButtonLabel = summaryQuery.isFetching
+    ? '刷新中…'
+    : countdownSec !== null
+      ? `刷新 ${countdownSec}s`
+      : '立即刷新'
+  const headerDescription =
+    lastRefreshedAt > 0
+      ? latestNodeUpdatedAt > 0
+        ? `上次刷新 ${formatRefreshTimestamp(lastRefreshedAt)} · 节点上报截至 ${formatRefreshTimestamp(latestNodeUpdatedAt)}`
+        : `上次刷新 ${formatRefreshTimestamp(lastRefreshedAt)}`
+      : '实时路由完成率、时间片红绿状态条、多轨冷却、首字延迟与自动切流监控。'
 
   const eventsQuery = useQuery({
     queryKey: ['channel-health-events', 'recent'],
@@ -221,12 +295,29 @@ export function ChannelHealthPage() {
       ),
     },
     {
+      id: 'concurrency',
+      header: '实时并发',
+      cell: ({ row }) => (
+        <div className='space-y-0.5 font-mono text-xs'>
+          <div>{row.original.in_flight ?? 0} 在途</div>
+          <div className='text-muted-foreground'>
+            占用 {formatPercent(row.original.concurrency_utilization ?? 0)}
+          </div>
+        </div>
+      ),
+    },
+    {
       id: 'ttft',
       header: 'P50 / P95 首字',
       cell: ({ row }) => (
-        <div className='font-mono text-xs'>
-          {formatLatencyMs(row.original.p50_ttft_ms)} /{' '}
-          {formatLatencyMs(row.original.p95_ttft_ms)}
+        <div className='space-y-0.5 font-mono text-xs'>
+          <div>
+            {formatLatencyMs(row.original.p50_ttft_ms)} /{' '}
+            {formatLatencyMs(row.original.p95_ttft_ms)}
+          </div>
+          <div className='text-muted-foreground'>
+            实时 P99 {formatLatencyMs(row.original.latency_p99_ms)}
+          </div>
         </div>
       ),
     },
@@ -241,14 +332,15 @@ export function ChannelHealthPage() {
             )}
           </div>
           <div className='text-muted-foreground'>
-            缓存 {formatPercent(row.original.cache_hit_rate)}
+            P90 {formatTps(row.original.tps_p90)} · 缓存{' '}
+            {formatPercent(row.original.cache_hit_rate)}
           </div>
         </div>
       ),
     },
     {
       id: 'failover',
-      header: '自动切流',
+      header: '自动切流 / 补贴',
       cell: ({ row }) => (
         <div className='space-y-0.5 font-mono text-xs'>
           <div>
@@ -256,7 +348,8 @@ export function ChannelHealthPage() {
             {row.original.failover_in_success_total}
           </div>
           <div className='text-muted-foreground'>
-            缓存重试 {row.original.in_place_cache_retries}
+            缓存重试 {row.original.in_place_cache_retries} · 补贴{' '}
+            {formatSubsidyLossByCurrency(row.original.subsidy_loss_by_currency)}
           </div>
         </div>
       ),
@@ -321,22 +414,26 @@ export function ChannelHealthPage() {
     {
       accessorKey: 'event_type',
       header: '事件类型',
-      cell: ({ row }) => healthEventTypeLabel(row.original.event_type),
+      cell: ({ row }) => (
+        <span className='text-xs font-medium'>
+          {healthEventTypeLabel(row.original.event_type)}
+        </span>
+      ),
     },
     {
       accessorKey: 'channel_id',
       header: '渠道',
       cell: ({ row }) => {
-        const id = row.original.channel_id
-        if (!id) return '—'
-        const name = channelNameById.get(id) ?? id
+        const chId = row.original.channel_id
+        if (!chId)
+          return <span className='text-xs text-muted-foreground'>—</span>
         return (
           <Button
             variant='link'
             className='h-auto p-0 text-xs'
-            onClick={() => setSelectedChannelId(id)}
+            onClick={() => setSelectedChannelId(chId)}
           >
-            {name}
+            {channelNameById.get(chId) ?? chId}
           </Button>
         )
       },
@@ -361,12 +458,12 @@ export function ChannelHealthPage() {
 
   return (
     <PageLayout
-      title='渠道健康监控'
-      description='统一观测各上游渠道的实时熔断、多轨冷却、慢启动恢复、首字延迟、KV 缓存命中率与自动切流效果。'
+      title='渠道 SLA'
+      description={headerDescription}
       actions={
         <div className='flex flex-wrap items-center gap-2'>
           <div
-            className='inline-flex items-center rounded-lg bg-muted p-0.5'
+            className='inline-flex items-center rounded-md bg-muted p-0.5'
             role='group'
             aria-label='自动刷新频率'
           >
@@ -374,11 +471,14 @@ export function ChannelHealthPage() {
               <button
                 key={String(opt.value)}
                 type='button'
-                onClick={() => setRefreshMs(opt.value)}
+                onClick={() => {
+                  setRefreshMs(opt.value)
+                  setNowMs(Date.now())
+                }}
                 className={
                   refreshMs === opt.value
-                    ? 'rounded-md bg-background px-2.5 py-1 text-xs font-medium text-foreground shadow-xs'
-                    : 'rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground'
+                    ? 'rounded bg-background px-2 py-1 text-xs font-medium text-foreground shadow-2xs'
+                    : 'rounded px-2 py-1 text-xs font-medium text-muted-foreground hover:text-foreground'
                 }
               >
                 {opt.label}
@@ -388,127 +488,475 @@ export function ChannelHealthPage() {
           <Button
             variant='outline'
             size='sm'
+            className='h-7 min-w-[78px] px-2.5 font-mono text-xs tabular-nums'
             disabled={summaryQuery.isFetching}
             onClick={() => {
+              setNowMs(Date.now())
               void summaryQuery.refetch()
               void eventsQuery.refetch()
             }}
           >
-            立即刷新
+            {refreshButtonLabel}
           </Button>
         </div>
       }
     >
-      <div className='flex flex-wrap items-center justify-between gap-3'>
-        <div
-          className='flex flex-wrap gap-2'
-          role='group'
-          aria-label='时间窗口'
-        >
-          {windows.map((opt) => (
-            <Button
-              key={opt.value}
-              size='sm'
-              variant={activeWindow === opt.value ? 'secondary' : 'outline'}
-              aria-pressed={activeWindow === opt.value}
-              onClick={() =>
-                void navigate({
-                  search: (previous) => ({ ...previous, window: opt.value }),
-                })
-              }
-            >
-              {opt.label}
-            </Button>
-          ))}
-        </div>
-        <form
-          className='flex items-center gap-2'
-          onSubmit={(event) => {
-            event.preventDefault()
-            void navigate({
-              search: (previous) => ({
-                ...previous,
-                model: modelDraft.trim() || undefined,
-              }),
-            })
-          }}
-        >
-          <Input
-            aria-label='按模型筛选'
-            placeholder='按模型名筛选（选填）'
-            className='h-8 w-52 text-xs'
-            value={modelDraft}
-            onChange={(event) => setModelDraft(event.target.value)}
-          />
-          <Button type='submit' size='sm' variant='outline'>
-            筛选
-          </Button>
-          {search.model && (
-            <Button
-              type='button'
-              size='sm'
-              variant='ghost'
-              onClick={() => {
-                setModelDraft('')
-                void navigate({
-                  search: (previous) => ({ ...previous, model: undefined }),
-                })
-              }}
-            >
-              清除
-            </Button>
-          )}
-        </form>
-      </div>
-
       <QueryContent query={summaryQuery}>
-        {(data) => (
-          <>
-            <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-5'>
-              <StatCard
-                label='健康渠道'
-                value={data.summary_counts.healthy}
-                hint={`共 ${data.total_channels} 个已配置渠道`}
-              />
-              <StatCard
-                label='降级 / 慢启动'
-                value={
-                  data.summary_counts.degraded + data.summary_counts.slow_start
-                }
-                hint={`降级 ${data.summary_counts.degraded} · 慢启动 ${data.summary_counts.slow_start}`}
-              />
-              <StatCard
-                label='熔断 / 冷却中'
-                value={data.summary_counts.open + data.summary_counts.cooldown}
-                hint={`熔断 ${data.summary_counts.open} · 冷却 ${data.summary_counts.cooldown}`}
-              />
-              <StatCard
-                label='人工排空 / 降权'
-                value={
-                  data.summary_counts.drained + data.summary_counts.deweighted
-                }
-                hint={`已停用 ${data.summary_counts.disabled} · 集群节点 ${Math.max(1, data.nodes.length)}`}
-              />
-              <StatCard
-                label='窗口总完成率'
-                value={formatPercent(data.overall.complete_rate)}
-                hint={`切出 ${data.overall.failover_out_total} · 切入 ${data.overall.failover_in_success_total} · 毛利拦截 ${data.overall.margin_guard_blocked}`}
-              />
-            </div>
+        {(data) => {
+          const allRoutes =
+            data.routes && data.routes.length > 0
+              ? data.routes
+              : buildFallbackRoutesFromChannels(data.channels)
 
-            <SectionCard
-              title='渠道实时健康矩阵'
-              description='点击渠道名称查看分钟级/小时级趋势、10 类异常分布、事件时间线及多节点视图。'
-            >
-              <DataGrid
-                rows={data.channels}
-                columns={columns}
-                getRowId={(item) => item.channel_id}
-                emptyText='暂无已配置的渠道'
-              />
-            </SectionCard>
-          </>
-        )}
+          const familyCounts: Record<ModelFamilyKey, number> = {
+            Claude: 0,
+            GPT: 0,
+            Gemini: 0,
+            Other: 0,
+          }
+          for (const item of allRoutes) {
+            familyCounts[inferModelFamily(item.model, item.kind)] += 1
+          }
+
+          const accountOptions = Array.from(
+            new Map(
+              allRoutes.map((r) => [r.account_id, r.account_name])
+            ).entries()
+          )
+          const channelOptions = data.channels.map((ch) => ({
+            id: ch.channel_id,
+            name: ch.channel_name,
+          }))
+          const modelOptions = Array.from(
+            new Set(allRoutes.map((r) => r.model))
+          ).sort()
+
+          const normalizedKeyword = keyword.trim().toLowerCase()
+          const filteredRoutes = allRoutes.filter((item) => {
+            if (!showDisabled && !item.enabled) return false
+            if (
+              familyFilter !== 'ALL' &&
+              inferModelFamily(item.model, item.kind) !== familyFilter
+            ) {
+              return false
+            }
+            if (accountFilter !== 'ALL' && item.account_id !== accountFilter) {
+              return false
+            }
+            if (channelFilter !== 'ALL' && item.channel_id !== channelFilter) {
+              return false
+            }
+            if (
+              statusFilter !== 'ALL' &&
+              item.effective_status !== statusFilter
+            ) {
+              return false
+            }
+            if (sampleFilter === 'SAMPLED' && item.attempts_total === 0) {
+              return false
+            }
+            if (sampleFilter === 'EMPTY' && item.attempts_total > 0) {
+              return false
+            }
+            if (
+              normalizedKeyword &&
+              !`${item.model} ${item.channel_name} ${item.account_name}`
+                .toLowerCase()
+                .includes(normalizedKeyword)
+            ) {
+              return false
+            }
+            return true
+          })
+
+          const filteredChannels = data.channels.filter((ch) => {
+            if (!showDisabled && !ch.enabled) return false
+            if (accountFilter !== 'ALL' && ch.account_id !== accountFilter) {
+              return false
+            }
+            if (channelFilter !== 'ALL' && ch.channel_id !== channelFilter) {
+              return false
+            }
+            if (
+              statusFilter !== 'ALL' &&
+              ch.effective_status !== statusFilter
+            ) {
+              return false
+            }
+            if (sampleFilter === 'SAMPLED' && ch.attempts_total === 0) {
+              return false
+            }
+            if (sampleFilter === 'EMPTY' && ch.attempts_total > 0) {
+              return false
+            }
+            if (
+              normalizedKeyword &&
+              !`${ch.channel_name} ${ch.kind}`
+                .toLowerCase()
+                .includes(normalizedKeyword)
+            ) {
+              return false
+            }
+            return true
+          })
+
+          const sampledCount = allRoutes.filter(
+            (r) => r.attempts_total > 0
+          ).length
+          const activeWindowLabel =
+            windows.find((w) => w.value === activeWindow)?.label ?? '近 1 小时'
+
+          return (
+            <div className='space-y-3'>
+              <div className='flex flex-wrap items-center justify-between gap-2 text-xs'>
+                <div className='flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground'>
+                  <span>
+                    <strong className='font-semibold text-foreground'>
+                      {data.total_channels}
+                    </strong>{' '}
+                    渠道
+                  </span>
+                  <span>
+                    <strong className='font-semibold text-foreground'>
+                      {allRoutes.length}
+                    </strong>{' '}
+                    条路由
+                  </span>
+                  <span>
+                    <strong className='font-semibold text-foreground'>
+                      {sampledCount}
+                    </strong>{' '}
+                    条有样本
+                  </span>
+                  <span>
+                    完成率{' '}
+                    <strong className='font-mono font-semibold text-foreground'>
+                      {formatPercent(data.overall.complete_rate)}
+                    </strong>
+                  </span>
+                  <span>
+                    健康{' '}
+                    <strong className='text-emerald-600 dark:text-emerald-400'>
+                      {data.summary_counts.healthy}
+                    </strong>
+                    {' · '}降级{' '}
+                    <strong className='text-amber-600 dark:text-amber-400'>
+                      {data.summary_counts.degraded +
+                        data.summary_counts.slow_start +
+                        data.summary_counts.cooldown}
+                    </strong>
+                    {' · '}熔断{' '}
+                    <strong className='text-rose-600 dark:text-rose-400'>
+                      {data.summary_counts.open}
+                    </strong>
+                    {' · '}排空/降权{' '}
+                    <strong className='text-foreground'>
+                      {data.summary_counts.drained +
+                        data.summary_counts.deweighted}
+                    </strong>
+                  </span>
+                  <span className='font-mono'>
+                    切出 {data.overall.failover_out_total} · 毛利拦截{' '}
+                    {data.overall.margin_guard_blocked} · 补贴亏损{' '}
+                    {formatSubsidyLossByCurrency(
+                      data.overall.subsidy_loss_by_currency
+                    )}
+                  </span>
+                </div>
+
+                <div
+                  className='flex flex-wrap items-center gap-1.5'
+                  role='group'
+                  aria-label='模型家族筛选'
+                >
+                  <button
+                    type='button'
+                    onClick={() => setFamilyFilter('ALL')}
+                    className={cn(
+                      'rounded-md px-2 py-1 text-xs font-medium transition-colors',
+                      familyFilter === 'ALL'
+                        ? 'bg-foreground text-background'
+                        : 'bg-muted text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    全部 {allRoutes.length}
+                  </button>
+                  {familyOrder
+                    .filter((key) => familyCounts[key] > 0)
+                    .map((key) => (
+                      <button
+                        key={key}
+                        type='button'
+                        onClick={() =>
+                          setFamilyFilter((prev) =>
+                            prev === key ? 'ALL' : key
+                          )
+                        }
+                        className={cn(
+                          'rounded-md px-2 py-1 text-xs font-medium transition-colors',
+                          familyFilter === key
+                            ? 'bg-foreground text-background'
+                            : familyPillTone[key]
+                        )}
+                      >
+                        {familyLabel[key]} {familyCounts[key]}
+                      </button>
+                    ))}
+                </div>
+              </div>
+
+              <div className='grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-7'>
+                <div className='space-y-1'>
+                  <label className='block text-[11px] text-muted-foreground'>
+                    上游账户
+                  </label>
+                  <select
+                    aria-label='上游账户筛选'
+                    value={accountFilter}
+                    onChange={(e) => setAccountFilter(e.target.value)}
+                    className={selectClass}
+                  >
+                    <option value='ALL'>全部上游</option>
+                    {accountOptions.map(([id, name]) => (
+                      <option key={id} value={id}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className='space-y-1'>
+                  <label className='block text-[11px] text-muted-foreground'>
+                    渠道
+                  </label>
+                  <select
+                    aria-label='渠道筛选'
+                    value={channelFilter}
+                    onChange={(e) => setChannelFilter(e.target.value)}
+                    className={selectClass}
+                  >
+                    <option value='ALL'>全部渠道</option>
+                    {channelOptions.map((ch) => (
+                      <option key={ch.id} value={ch.id}>
+                        {ch.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className='space-y-1'>
+                  <label className='block text-[11px] text-muted-foreground'>
+                    模型
+                  </label>
+                  <select
+                    aria-label='按模型筛选'
+                    value={search.model ?? 'ALL'}
+                    onChange={(e) => {
+                      const next = e.target.value
+                      void navigate({
+                        search: (prev) => ({
+                          ...prev,
+                          model: next === 'ALL' ? undefined : next,
+                        }),
+                      })
+                    }}
+                    className={selectClass}
+                  >
+                    <option value='ALL'>全部模型</option>
+                    {modelOptions.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className='space-y-1'>
+                  <label className='block text-[11px] text-muted-foreground'>
+                    实时状态
+                  </label>
+                  <select
+                    aria-label='实时状态筛选'
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value)}
+                    className={selectClass}
+                  >
+                    <option value='ALL'>全部状态</option>
+                    <option value='HEALTHY'>健康</option>
+                    <option value='DEGRADED'>降级</option>
+                    <option value='OPEN'>已熔断</option>
+                    <option value='COOLDOWN'>冷却中</option>
+                    <option value='SLOW_START'>慢启动恢复</option>
+                    <option value='DRAINED'>人工排空</option>
+                    <option value='DEWEIGHTED'>人工降权</option>
+                    <option value='DISABLED'>已停用</option>
+                  </select>
+                </div>
+
+                <div className='space-y-1'>
+                  <label className='block text-[11px] text-muted-foreground'>
+                    样本
+                  </label>
+                  <select
+                    aria-label='样本状态筛选'
+                    value={sampleFilter}
+                    onChange={(e) =>
+                      setSampleFilter(
+                        e.target.value as 'ALL' | 'SAMPLED' | 'EMPTY'
+                      )
+                    }
+                    className={selectClass}
+                  >
+                    <option value='ALL'>全部样本状态</option>
+                    <option value='SAMPLED'>仅有样本</option>
+                    <option value='EMPTY'>仅无样本</option>
+                  </select>
+                </div>
+
+                <div className='space-y-1'>
+                  <label className='block text-[11px] text-muted-foreground'>
+                    统计窗口
+                  </label>
+                  <select
+                    aria-label='统计窗口'
+                    value={activeWindow}
+                    onChange={(e) =>
+                      void navigate({
+                        search: (prev) => ({
+                          ...prev,
+                          window: e.target.value as ChannelHealthWindow,
+                        }),
+                      })
+                    }
+                    className={selectClass}
+                  >
+                    {windows.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className='space-y-1'>
+                  <label className='block text-[11px] text-muted-foreground'>
+                    搜索
+                  </label>
+                  <Input
+                    aria-label='搜索渠道或模型'
+                    placeholder='渠道、模型或上游'
+                    className='h-8 text-xs'
+                    value={keyword}
+                    onChange={(e) => setKeyword(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className='flex flex-wrap items-center justify-between gap-2 border-y py-1.5 text-xs text-muted-foreground'>
+                <div>
+                  显示{' '}
+                  <span className='font-mono font-medium text-foreground'>
+                    {viewMode === 'cards'
+                      ? `${filteredRoutes.length} / ${allRoutes.length}`
+                      : `${filteredChannels.length} / ${data.channels.length}`}
+                  </span>{' '}
+                  {viewMode === 'cards' ? '条路由' : '个渠道'} ·{' '}
+                  {activeWindowLabel}
+                </div>
+
+                <div className='flex flex-wrap items-center gap-3 text-[11px]'>
+                  <span className='font-mono font-semibold text-foreground'>
+                    {activeWindow}
+                  </span>
+                  <span className='inline-flex items-center gap-1'>
+                    <span className='size-2 rounded-[2px] bg-emerald-500' />
+                    成功
+                  </span>
+                  <span className='inline-flex items-center gap-1'>
+                    <span className='size-2 rounded-[2px] bg-rose-500' />
+                    失败
+                  </span>
+                  <span className='inline-flex items-center gap-1'>
+                    <span className='size-2 rounded-[2px] bg-amber-400' />
+                    限流(429)
+                  </span>
+                  <span className='inline-flex items-center gap-1'>
+                    <span className='size-2 rounded-[2px] bg-slate-200 dark:bg-slate-700' />
+                    无流量
+                  </span>
+                  <span className='hidden border-l pl-2.5 text-muted-foreground md:inline'>
+                    下沿：时间片实时轨
+                  </span>
+                </div>
+
+                <div className='flex items-center gap-3'>
+                  <label className='inline-flex cursor-pointer items-center gap-1.5 text-xs text-foreground'>
+                    <input
+                      type='checkbox'
+                      className='size-3.5 rounded accent-foreground'
+                      checked={showDisabled}
+                      onChange={(e) => setShowDisabled(e.target.checked)}
+                    />
+                    显示停用
+                  </label>
+
+                  <div
+                    className='inline-flex items-center rounded-md border bg-muted/60 p-0.5'
+                    role='group'
+                    aria-label='视图切换'
+                  >
+                    <button
+                      type='button'
+                      aria-pressed={viewMode === 'cards'}
+                      onClick={() => setViewMode('cards')}
+                      className={cn(
+                        'rounded px-2.5 py-0.5 text-xs font-medium transition-colors',
+                        viewMode === 'cards'
+                          ? 'bg-foreground text-background'
+                          : 'text-muted-foreground hover:text-foreground'
+                      )}
+                    >
+                      卡片
+                    </button>
+                    <button
+                      type='button'
+                      aria-pressed={viewMode === 'table'}
+                      onClick={() => setViewMode('table')}
+                      className={cn(
+                        'rounded px-2.5 py-0.5 text-xs font-medium transition-colors',
+                        viewMode === 'table'
+                          ? 'bg-foreground text-background'
+                          : 'text-muted-foreground hover:text-foreground'
+                      )}
+                    >
+                      表格
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {viewMode === 'cards' ? (
+                <ChannelSlaCardGrid
+                  routes={filteredRoutes}
+                  window={activeWindow}
+                  onSelectChannel={(id) => setSelectedChannelId(id)}
+                />
+              ) : (
+                <SectionCard
+                  title='渠道实时健康矩阵'
+                  description='点击渠道名称查看分钟级/小时级趋势、12 类异常分布、事件时间线及多节点视图。'
+                >
+                  <DataGrid
+                    rows={filteredChannels}
+                    columns={columns}
+                    getRowId={(item) => item.channel_id}
+                    emptyText='暂无已配置的渠道'
+                  />
+                </SectionCard>
+              )}
+            </div>
+          )
+        }}
       </QueryContent>
 
       <SectionCard

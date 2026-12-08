@@ -158,12 +158,14 @@ export {
 } from "./protocol/json.ts";
 export {
   classifyUpstreamErrorSubcode,
+  classifyUpstreamSemanticError,
   createTerminalBuffer,
   encodeSSE,
   hasSseSubstantiveContent,
   hasSseText,
   type SSEEvent,
   SSEParser,
+  type UpstreamSemanticErrorKind,
 } from "./protocol/sse.ts";
 export { extractConversationPrefixSignal } from "./protocol/prefix-fingerprint.ts";
 export {

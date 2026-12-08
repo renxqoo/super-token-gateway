@@ -24,6 +24,8 @@ export const playgroundInputSchema = z.strictObject({
 const PLAYGROUND_GATEWAY_HEADERS = [
   "x-request-id",
   "x-gateway-routed-model",
+  "x-gateway-failover",
+  "x-gateway-fallback-reason",
   "x-gateway-cost-decimal",
   "x-gateway-cost-currency",
   "content-disposition",

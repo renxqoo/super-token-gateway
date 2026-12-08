@@ -506,7 +506,7 @@ export const channelRuntimeOverrides = pgTable("channel_runtime_overrides", {
   mode: text("mode").$type<ChannelRuntimeOverrideMode>().notNull().default("NORMAL"),
   weightFactor: numeric("weight_factor", { precision: 5, scale: 4 }).notNull().default("1.0000"),
   reason: text("reason"),
-  expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }),
+  expiresAt: timestamp("expires_at", { withTimezone: true, mode: "date" }),
   updatedBy: text("updated_by"),
-  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
 });

@@ -563,6 +563,10 @@ export function createInternalApi(deps: InternalApiDeps) {
           status: status?.state ?? "CLOSED",
           ewma_latency_ms: status?.ewma_latency_ms ?? null,
           ewma_tokens_per_sec: status?.ewma_tokens_per_sec ?? null,
+          latency_p50_ms: status?.latency_p50_ms ?? null,
+          latency_p95_ms: status?.latency_p95_ms ?? null,
+          tps_p50: status?.tps_p50 ?? null,
+          tps_p90: status?.tps_p90 ?? null,
           pricing: { currency: billingPrice.currency, rates: billingPrice.rates },
         };
       }),

@@ -158,6 +158,56 @@ type ChannelHealthMetrics = {
   output_tokens_total: number
 }
 
+export type ChannelHealthStatusSlotState =
+  'ok' | 'degraded' | 'outage' | 'empty'
+
+export type ChannelHealthStatusSlot = {
+  bucket_start: string
+  bucket_end: string
+  status: ChannelHealthStatusSlotState
+  attempts: number
+  complete_deliveries: number
+  channel_failures: number
+  rate_limited_429: number
+  complete_rate: number | null
+  failover_out: number
+}
+
+export type ChannelRouteHealthSlaItem = {
+  route_id: string
+  model: string
+  upstream_model: string
+  channel_id: string
+  channel_name: string
+  account_id: string
+  account_name: string
+  kind: string
+  priority: number
+  weight: number
+  enabled: boolean
+  effective_status: ChannelEffectiveStatus
+  state: ChannelHealth['state']
+  open_remaining_ms?: number
+  cooldown_remaining_ms?: number
+  cooldown_reason?: string | null
+  slow_start_ratio?: number
+  slow_start_remaining_ms?: number
+  probe_in_flight: boolean
+  runtime_override?: ChannelHealth['runtime_override']
+  in_flight?: number
+  concurrency_utilization?: number
+  latency_p99_ms?: number | null
+  tps_p90?: number | null
+  attempts_total: number
+  complete_deliveries: number
+  channel_failures_total: number
+  rate_limited_429: number
+  complete_rate: number | null
+  failover_out_total: number
+  subsidy_loss_atoms: string
+  timeline?: ChannelHealthStatusSlot[]
+}
+
 export type ChannelHealthSummaryItem = ChannelHealth &
   ChannelHealthMetrics & {
     channel_name: string
@@ -170,6 +220,7 @@ export type ChannelHealthSummaryItem = ChannelHealth &
       minimum_atoms: string
       expires_at_epoch_ms: number
     }[]
+    timeline?: ChannelHealthStatusSlot[]
   }
 
 export type NodeChannelHealthReport = {
@@ -194,6 +245,7 @@ export type ChannelHealthSummaryResponse = {
     disabled: number
   }
   channels: ChannelHealthSummaryItem[]
+  routes?: ChannelRouteHealthSlaItem[]
   nodes: NodeChannelHealthReport[]
 }
 

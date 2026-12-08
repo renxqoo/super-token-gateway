@@ -24,7 +24,9 @@ import { PageLayout } from '@/components/page/page-layout'
 import { ResourceTable, RowActions } from '@/components/resource-table'
 import {
   cooldownTrackLabel,
+  formatConcurrencyLoad,
   formatDurationMs,
+  formatLatencyMs,
   formatTps,
 } from '@/features/monitoring/channel-health-format'
 import { RuntimeOverrideDialog } from '@/features/monitoring/runtime-override-dialog'
@@ -50,6 +52,13 @@ function ChannelDetails({ channel, health }: ChannelDetailsProps) {
           { label: '插件绑定版本', value: channel.providerBindingRevision },
           { label: '连续失败次数', value: health?.consecutive_failures },
           {
+            label: '实时并发负载',
+            value: formatConcurrencyLoad(
+              health?.in_flight,
+              health?.concurrency_utilization
+            ),
+          },
+          {
             label: '平均延迟（EWMA）',
             value:
               health?.ewma_latency_ms == null
@@ -57,8 +66,16 @@ function ChannelDetails({ channel, health }: ChannelDetailsProps) {
                 : `${Math.round(health.ewma_latency_ms)} ms`,
           },
           {
+            label: '实时延迟（P50 / P95 / P99）',
+            value: `${formatLatencyMs(health?.latency_p50_ms)} / ${formatLatencyMs(health?.latency_p95_ms)} / ${formatLatencyMs(health?.latency_p99_ms)}`,
+          },
+          {
             label: '输出速率（EWMA）',
             value: formatTps(health?.ewma_tokens_per_sec),
+          },
+          {
+            label: '实时吞吐下界（P50 / P90）',
+            value: `${formatTps(health?.tps_p50)} / ${formatTps(health?.tps_p90)}`,
           },
           {
             label: '冷却状态',

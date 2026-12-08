@@ -29,6 +29,8 @@ export type AdaptiveRoutingPolicy = {
   cache_affinity_min_tokens?: number | undefined;
   supplier_reserve_limit?: { currency: string; atoms: string } | undefined;
   fallback_margin_policy?: FallbackMarginPolicy | undefined;
+  context_window_fallbacks?: string[] | undefined;
+  content_policy_fallbacks?: string[] | undefined;
 };
 export type AdaptiveRoutingSetting = AdaptiveRoutingPolicy | false | null;
 export interface Pricing {

@@ -38,7 +38,7 @@ const schema = z.object({
     .number()
     .min(0.01, '降权系数需在 0.01 到 1 之间')
     .max(1, '降权系数需在 0.01 到 1 之间'),
-  duration: z.enum(['permanent', '15m', '1h', '6h', '24h']),
+  duration: z.enum(['preserve', 'permanent', '15m', '1h', '6h', '24h']),
   reason: z.string().trim().max(500, '原因不能超过 500 个字符'),
 })
 
@@ -66,7 +66,7 @@ export function RuntimeOverrideDialog({
       defaultValues={{
         mode: initialMode,
         weight_factor: currentOverride?.weight_factor ?? 0.1,
-        duration: '1h',
+        duration: currentOverride ? 'preserve' : '1h',
         reason: currentOverride?.reason ?? '',
       }}
       successText='运行时覆盖已生效'
@@ -79,9 +79,13 @@ export function RuntimeOverrideDialog({
       onSubmit={(values) => {
         const ms = durationMsMap[values.duration]
         const expiresAt =
-          values.mode === 'NORMAL' || !ms
+          values.mode === 'NORMAL'
             ? null
-            : new Date(Date.now() + ms).toISOString()
+            : values.duration === 'preserve'
+              ? (currentOverride?.expires_at ?? null)
+              : ms
+                ? new Date(Date.now() + ms).toISOString()
+                : null
         return parityApi.setChannelRuntimeOverride(channelId, {
           mode: values.mode,
           ...(values.mode === 'DEWEIGHTED'
@@ -117,7 +121,14 @@ export function RuntimeOverrideDialog({
                 control={control}
                 name='duration'
                 label='有效期'
-                options={durationOptions}
+                options={
+                  currentOverride
+                    ? [
+                        { value: 'preserve', label: '保留当前有效期' },
+                        ...durationOptions,
+                      ]
+                    : durationOptions
+                }
               />
             )}
             <TextField

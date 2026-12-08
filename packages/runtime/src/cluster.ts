@@ -12,7 +12,13 @@ import {
   jitteredRenewDelay,
   reconcilePermitsOnReconnect,
 } from "./cluster-renewal.ts";
-import { LocalRateLimiter, type ChannelHealthSnapshot } from "./router.ts";
+import {
+  ChannelLoadTracker,
+  LocalRateLimiter,
+  type ChannelLoadSnapshot,
+} from "./local-rate-limiter.ts";
+import type { ChannelHealthSnapshot } from "./router.ts";
+export type { ChannelLoadSnapshot } from "./local-rate-limiter.ts";
 import {
   RedisClusterConnection,
   type ClusterCircuitEvent,
@@ -59,10 +65,10 @@ export class ClusterCoordinator {
   private readonly connection: RedisClusterConnection;
   private readonly memberPrefix: string;
   private readonly localLimiter = new LocalRateLimiter();
+  private readonly loadTracker = new ChannelLoadTracker();
   private readonly getKeyTriple: ReturnType<typeof createQuotaKeyCache>;
   private readonly shortPermits = new Set<ActivePermit>();
   private readonly sweepPermits = new Set<ActivePermit>();
-  private readonly activeConcCounts = new Map<string, number>();
   private sweepTimer: ReturnType<typeof setInterval> | undefined;
   private permitSeq = 0;
   private readonly acquireQueue = createAcquireQueue();
@@ -98,42 +104,39 @@ export class ClusterCoordinator {
   start(): Promise<void> {
     return this.connection.start();
   }
-
   close(): Promise<void> {
     return this.connection.close();
   }
-
   isRedisConnected(): boolean {
     return this.connection.isRedisConnected();
   }
-
   takeIngressWindow(ip: string, limit: number, windowMs: number, timeoutMs: number) {
     return this.connection.takeIngressWindow(ip, limit, windowMs, timeoutMs);
   }
-
   publishCircuitEvent(event: Omit<ClusterCircuitEvent, "node_id">): void {
     this.connection.publishCircuitEvent(event);
   }
-
   publishConfigEpoch(epoch: number): void {
     this.connection.publishConfigEpoch(epoch);
   }
-
   reportNodeChannelHealth(channels: ChannelHealthSnapshot[]): Promise<void> {
     return this.connection.reportNodeChannelHealth(channels);
   }
-
   readClusterChannelHealth(staleAfterMs = 30_000): Promise<NodeChannelHealthReport[]> {
     return this.connection.readClusterChannelHealth(staleAfterMs);
   }
-
   getLocalConcurrencyUtilization(key: string, maxConcurrency: number): number {
-    if (!Number.isFinite(maxConcurrency) || maxConcurrency <= 0) return 0;
-    if (!this.connection.redisUrl) return this.localLimiter.getUtilization(key, maxConcurrency);
-    const active = this.activeConcCounts.get(this.getKeyTriple(key).concKey) ?? 0;
-    return active > 0 ? Math.min(1, active / maxConcurrency) : 0;
+    return this.getChannelLoad(key, { rpm: Number.MAX_SAFE_INTEGER, concurrency: maxConcurrency })
+      .concurrencyUtilization;
   }
-
+  getChannelLoad(
+    key: string,
+    limits: { rpm: number; tpm?: number | undefined; concurrency: number },
+    estimatedTokens = 0,
+  ): ChannelLoadSnapshot {
+    if (!this.connection.redisUrl) return this.localLimiter.getLoad(key, limits, estimatedTokens);
+    return this.loadTracker.getLoad(this.getKeyTriple(key).concKey, limits, estimatedTokens);
+  }
   consumeHourlySubsidyBudget(
     scopeKey: string,
     lossAtoms: bigint,
@@ -141,13 +144,8 @@ export class ClusterCoordinator {
     nowMs?: number,
     reservationId?: string,
   ): Promise<SubsidyBudgetCheckResult> {
-    return this.connection.consumeHourlySubsidyBudget(
-      scopeKey,
-      lossAtoms,
-      limitAtoms,
-      nowMs,
-      reservationId,
-    );
+    const conn = this.connection;
+    return conn.consumeHourlySubsidyBudget(scopeKey, lossAtoms, limitAtoms, nowMs, reservationId);
   }
 
   private failPendingFor(client?: RedisClient): void {
@@ -181,9 +179,7 @@ export class ClusterCoordinator {
     }
     if (isShort) this.shortPermits.delete(entry);
     else this.sweepPermits.delete(entry);
-    const cur = (this.activeConcCounts.get(entry.concKey) ?? 0) - 1;
-    if (cur > 0) this.activeConcCounts.set(entry.concKey, cur);
-    else this.activeConcCounts.delete(entry.concKey);
+    this.loadTracker.onRelease(entry.concKey);
     if (!sendToRedis) return;
     const activeClient = this.connection.commandClient;
     if (
@@ -460,7 +456,7 @@ export class ClusterCoordinator {
       this.sweepPermits.add(entry);
       if (!this.sweepTimer) this.ensureSweepTimer();
     }
-    this.activeConcCounts.set(concKey, (this.activeConcCounts.get(concKey) ?? 0) + 1);
+    this.loadTracker.onPermitRegistered(concKey);
     const release = () => this.releasePermit(entry, isShort);
     return entry.revoked
       ? { ok: true, release, signal: entry.revoked.signal }
@@ -625,6 +621,7 @@ export class ClusterCoordinator {
         const it = items[i]!;
         const denied = decodeAcquireFailure(Number(raw[i]), it.ingressIp);
         if (denied) {
+          if (!denied.ok) this.loadTracker.onDenied(it.keys.concKey, denied.reason);
           it.resolve(denied);
         } else if (disconnected) {
           if (redis.connected) {
@@ -638,6 +635,7 @@ export class ClusterCoordinator {
           }
           it.resolve(failAcquire(it.ingressIp));
         } else {
+          this.loadTracker.onGranted(it.keys.concKey, Number(it.estimatedTokens) || 0);
           it.resolve(
             this.registerPermit(
               it.keys.concKey,
@@ -784,17 +782,18 @@ export class ClusterCoordinator {
   private resumePermitRenewal(): void {
     if (this.sweepPermits.size > 0) this.ensureSweepTimer();
   }
-
   private closePermits(): void {
     this.stopSweep();
     this.failPendingFor();
     this.pendingReleases = [];
     this.releaseRecovery.clear();
-    const activeShort = [...this.shortPermits];
-    this.shortPermits.clear();
-    for (const entry of activeShort) this.revokePermit(entry, true);
-    const activeSweep = [...this.sweepPermits];
-    this.sweepPermits.clear();
-    for (const entry of activeSweep) this.revokePermit(entry, false);
+    for (const [set, isShort] of [
+      [this.shortPermits, true],
+      [this.sweepPermits, false],
+    ] as const) {
+      const items = [...set];
+      set.clear();
+      for (const entry of items) this.revokePermit(entry, isShort);
+    }
   }
 }

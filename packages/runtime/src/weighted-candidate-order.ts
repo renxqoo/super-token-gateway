@@ -1,18 +1,47 @@
+import { capacityHeadroomFactor } from "@gateway/kernel";
 import type { RoutableCandidate } from "./router-types.ts";
+
+export function partitionByCapacityLoad<T extends { route: RoutableCandidate }>(
+  group: T[],
+  channelLoad: ((channelId: string) => number) | undefined,
+): T[][] {
+  if (!channelLoad || group.length <= 1) return [group];
+  const ready: T[] = [];
+  const full: T[] = [];
+  for (const item of group) (channelLoad(item.route.channel_id) >= 1 ? full : ready).push(item);
+  return ready.length > 0 && full.length > 0 ? [ready, full] : [group];
+}
+
+export function candidateLoadWeightFactor(
+  channelLoad: ((channelId: string) => number) | undefined,
+  channelId: string,
+): number {
+  if (!channelLoad) return 1;
+  const factor = capacityHeadroomFactor(channelLoad(channelId));
+  return factor > 0 ? factor : 0.05;
+}
 
 const REMOVED_WEIGHT = -1;
 
 export function pickWeighted(weights: readonly number[], draw: number): number {
-  const total =
-    weights.length === 2
-      ? weights[0]! + weights[1]!
-      : weights.reduce((sum, weight) => sum + weight, 0);
+  let total = 0;
+  let lastPositive = -1;
+  for (let i = 0; i < weights.length; i++) {
+    const w = weights[i]!;
+    if (w > 0) {
+      total += w;
+      lastPositive = i;
+    }
+  }
+  if (total <= 0) return 0;
   let pick = draw * total;
   for (let i = 0; i < weights.length; i++) {
-    pick -= weights[i]!;
+    const w = weights[i]!;
+    if (w <= 0) continue;
+    pick -= w;
     if (pick <= 0) return i;
   }
-  return weights.length - 1;
+  return lastPositive >= 0 ? lastPositive : weights.length - 1;
 }
 
 export function appendWeightedCandidates<T extends RoutableCandidate>(
@@ -47,11 +76,17 @@ export function appendWeightedCandidates<T extends RoutableCandidate>(
   let firstRemaining = leafBase;
   for (let position = 1; position < group.length; position++) {
     const draw = random();
-    let target = draw * sums[1]!;
+    const totalRemaining = sums[1]!;
+    let target = draw * totalRemaining;
     let node = 1;
-    if (target === 0) {
+    if (totalRemaining <= 0) {
       while (sums[firstRemaining] === REMOVED_WEIGHT) firstRemaining++;
       node = firstRemaining;
+    } else if (target === 0) {
+      while (node < leafBase) {
+        const left = node * 2;
+        node = sums[left]! > 0 ? left : left + 1;
+      }
     } else {
       while (node < leafBase) {
         const left = node * 2;

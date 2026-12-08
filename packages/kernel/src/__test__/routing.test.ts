@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
   adaptiveHeaderGraceMs,
+  capacityHeadroomFactor,
   computeFallbackExpectedLoss,
+  computeSampleQuantile,
   emptyTtftBuckets,
   estimateTtftQuantileMs,
   evaluateFallbackMargin,
@@ -140,5 +142,37 @@ describe("routing kernel math", () => {
     expect(routingProfileExponents("cost_first").cost).toBeGreaterThan(
       routingProfileExponents("balanced").cost,
     );
+  });
+
+  test("computeSampleQuantile is order-invariant, monotone, and exact on boundary quantiles", () => {
+    expect(computeSampleQuantile([], 0.5)).toBeNull();
+    expect(computeSampleQuantile([42], 0.99)).toBe(42);
+    const samples = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+    const reversed = [...samples].reverse();
+    let prev = -Infinity;
+    for (const q of [0, 0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99, 1]) {
+      const v1 = computeSampleQuantile(samples, q)!;
+      const v2 = computeSampleQuantile(reversed, q)!;
+      expect(v1).toBe(v2);
+      expect(v1).toBeGreaterThanOrEqual(prev);
+      prev = v1;
+    }
+    expect(computeSampleQuantile(samples, 0.5)).toBe(55);
+    expect(computeSampleQuantile(samples, 0.1)).toBe(19);
+  });
+
+  test("capacityHeadroomFactor stays 1 up to 50% load, tapers monotonically, and hits 0 at saturation", () => {
+    expect(capacityHeadroomFactor(0)).toBe(1);
+    expect(capacityHeadroomFactor(0.5)).toBe(1);
+    expect(capacityHeadroomFactor(1)).toBe(0);
+    expect(capacityHeadroomFactor(1.5)).toBe(0);
+    let prev = 1;
+    for (const u of [0.55, 0.65, 0.75, 0.85, 0.95, 0.99]) {
+      const factor = capacityHeadroomFactor(u);
+      expect(factor).toBeLessThanOrEqual(prev);
+      expect(factor).toBeGreaterThanOrEqual(0.05);
+      expect(factor).toBeLessThan(1);
+      prev = factor;
+    }
   });
 });

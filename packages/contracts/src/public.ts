@@ -85,6 +85,8 @@ export const adaptiveRoutingSchema = z.union([
         .strict()
         .optional(),
       fallback_margin_policy: fallbackMarginPolicySchema.optional(),
+      context_window_fallbacks: z.array(z.string().trim().min(1).max(150)).max(10).optional(),
+      content_policy_fallbacks: z.array(z.string().trim().min(1).max(150)).max(10).optional(),
     })
     .strict(),
   z.literal(false),

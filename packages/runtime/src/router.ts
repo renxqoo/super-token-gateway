@@ -3,8 +3,11 @@ import { slowStartWeightFactor } from "@gateway/kernel";
 import {
   applyRemoteCircuitEvent,
   clearCooldownObservation,
+  effectiveChannelLatencyMs,
   observeCooldown,
   probeRecoveryVersion,
+  pushLatencySample,
+  pushThroughputSample,
   recomputeCooldownUntil,
   cooldownIssuedAt,
   lastCooldownObservation,
@@ -30,7 +33,12 @@ import {
   type SelectCandidatesOptions,
   type SmartRouterOptions,
 } from "./router-types.ts";
-import { appendWeightedCandidates, pickWeighted } from "./weighted-candidate-order.ts";
+import {
+  appendWeightedCandidates,
+  candidateLoadWeightFactor,
+  partitionByCapacityLoad,
+  pickWeighted,
+} from "./weighted-candidate-order.ts";
 export { LocalRateLimiter } from "./local-rate-limiter.ts";
 export type {
   ChannelActiveTrack,
@@ -94,6 +102,10 @@ export class SmartRouter {
         windowCursor: 0,
         ewmaLatencyMs: 100,
         ewmaTokensPerSec: 0,
+        latencySamples: [],
+        latencyCursor: 0,
+        tpsSamples: [],
+        tpsCursor: 0,
         openUntilMs: 0,
         cooldownUntilMs: 0,
         tracks: {},
@@ -323,6 +335,7 @@ export class SmartRouter {
     st.consecutiveFailures = 0;
     st.dialFailures = 0;
     st.ewmaLatencyMs = st.ewmaLatencyMs * 0.8 + Math.max(1, latencyMs) * 0.2;
+    pushLatencySample(st, latencyMs);
     this.pushWindow(st, true);
     return true;
   }
@@ -601,75 +614,89 @@ export class SmartRouter {
     };
 
     const explorationRate = Math.max(0, Math.min(0.25, options?.explorationRate ?? 0));
+    const channelLoad = options?.channelLoad;
 
     const orderSubgroup = (
       p: number,
       suffix: string,
-      group: {
+      rawGroup: {
         route: T;
         probe?: symbol | undefined;
         st: InternalChannelState | undefined;
         weightMultiplier: number;
       }[],
     ) => {
-      if (group.length === 0 || (firstWeightedOnly && ordered.length > 0)) return;
-      if (group.length === 1) {
-        ordered.push({ route: group[0]!.route, probe: group[0]!.probe });
+      if (rawGroup.length === 0 || (firstWeightedOnly && ordered.length > 0)) return;
+      if (rawGroup.length === 1) {
+        ordered.push({ route: rawGroup[0]!.route, probe: rawGroup[0]!.probe });
         return;
       }
-      if (strategy === "LEAST_LATENCY") {
-        group.sort((a, b) => (a.st?.ewmaLatencyMs ?? 100) - (b.st?.ewmaLatencyMs ?? 100));
-        for (let i = 0; i < group.length; i++) {
-          const item = group[i]!;
-          ordered.push({ route: item.route, probe: item.probe });
+      const batches = partitionByCapacityLoad(rawGroup, channelLoad);
+      for (const group of batches) {
+        if (firstWeightedOnly && ordered.length > 0) return;
+        if (group.length === 1) {
+          ordered.push({ route: group[0]!.route, probe: group[0]!.probe });
+          continue;
         }
-      } else if (strategy === "ROUND_ROBIN") {
-        const cursorKey = `${modelKey}:${p}${suffix}`;
-        const cursor = this.rrCursors.get(cursorKey) ?? 0;
-        this.rrCursors.set(cursorKey, (cursor + 1) % group.length);
-        for (let i = 0; i < group.length; i++) {
-          const item = group[(cursor + i) % group.length]!;
-          ordered.push({ route: item.route, probe: item.probe });
-        }
-      } else {
-        const factors = adaptive?.factors(group.map((item) => item.route));
-        const scoredWeights =
-          factors &&
-          group.map(
-            (item) => item.route.weight * item.weightMultiplier * (factors.get(item.route.id) ?? 0),
-          );
-        const adaptiveWeights = scoredWeights?.every(
-          (weight) => Number.isFinite(weight) && weight > 0,
-        )
-          ? scoredWeights
-          : undefined;
-        let activeWeights = adaptive?.mode === "active" ? adaptiveWeights : undefined;
-        if (activeWeights && explorationRate > 0 && activeWeights.length > 1) {
-          const total = activeWeights.reduce((sum, weight) => sum + weight, 0);
-          const floor = (total * explorationRate) / activeWeights.length;
-          activeWeights = activeWeights.map((weight) => weight * (1 - explorationRate) + floor);
-        }
-        const weights =
-          activeWeights ??
-          group.map(
-            (item) =>
-              item.route.weight *
-              item.weightMultiplier *
-              (item.st ? this.healthFactor(item.st) : 1),
-          );
-        const compareFirst =
-          adaptive?.mode === "observe" && adaptiveWeights
-            ? (index: number, draw: number) =>
-                adaptive.compare(index !== pickWeighted(adaptiveWeights, draw))
+        if (strategy === "LEAST_LATENCY") {
+          group.sort((a, b) => effectiveChannelLatencyMs(a.st) - effectiveChannelLatencyMs(b.st));
+          for (let i = 0; i < group.length; i++) {
+            const item = group[i]!;
+            ordered.push({ route: item.route, probe: item.probe });
+          }
+        } else if (strategy === "ROUND_ROBIN") {
+          const cursorKey = `${modelKey}:${p}${suffix}`;
+          const cursor = this.rrCursors.get(cursorKey) ?? 0;
+          this.rrCursors.set(cursorKey, (cursor + 1) % group.length);
+          for (let i = 0; i < group.length; i++) {
+            const item = group[(cursor + i) % group.length]!;
+            ordered.push({ route: item.route, probe: item.probe });
+          }
+        } else {
+          const factors = adaptive?.factors(group.map((item) => item.route));
+          const scoredWeights =
+            factors &&
+            group.map(
+              (item) =>
+                item.route.weight *
+                item.weightMultiplier *
+                candidateLoadWeightFactor(channelLoad, item.route.channel_id) *
+                (factors.get(item.route.id) ?? 0),
+            );
+          const adaptiveWeights = scoredWeights?.every(
+            (weight) => Number.isFinite(weight) && weight > 0,
+          )
+            ? scoredWeights
             : undefined;
-        appendWeightedCandidates(
-          group,
-          weights,
-          this.random,
-          ordered,
-          compareFirst,
-          firstWeightedOnly,
-        );
+          let activeWeights = adaptive?.mode === "active" ? adaptiveWeights : undefined;
+          if (activeWeights && explorationRate > 0 && activeWeights.length > 1) {
+            const total = activeWeights.reduce((sum, weight) => sum + weight, 0);
+            const floor = (total * explorationRate) / activeWeights.length;
+            activeWeights = activeWeights.map((weight) => weight * (1 - explorationRate) + floor);
+          }
+          const weights =
+            activeWeights ??
+            group.map(
+              (item) =>
+                item.route.weight *
+                item.weightMultiplier *
+                candidateLoadWeightFactor(channelLoad, item.route.channel_id) *
+                (item.st ? this.healthFactor(item.st) : 1),
+            );
+          const compareFirst =
+            adaptive?.mode === "observe" && adaptiveWeights
+              ? (index: number, draw: number) =>
+                  adaptive.compare(index !== pickWeighted(adaptiveWeights, draw))
+              : undefined;
+          appendWeightedCandidates(
+            group,
+            weights,
+            this.random,
+            ordered,
+            compareFirst,
+            firstWeightedOnly,
+          );
+        }
       }
     };
 
@@ -718,6 +745,7 @@ export class SmartRouter {
     const st = this.getOrCreate(channelId);
     const tps = outputTokens / (durationMs / 1000);
     st.ewmaTokensPerSec = st.ewmaTokensPerSec <= 0 ? tps : st.ewmaTokensPerSec * 0.7 + tps * 0.3;
+    pushThroughputSample(st, tps);
   }
 
   resetChannel(channelId: string): ChannelHealthSnapshot {

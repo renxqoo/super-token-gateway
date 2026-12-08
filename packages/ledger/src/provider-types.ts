@@ -5,6 +5,8 @@ export type BillingAccountRoutingPreferences = {
   allowed_providers?: string[] | undefined;
   ignored_providers?: string[] | undefined;
   fallback_models?: string[] | undefined;
+  context_window_fallbacks?: Record<string, string[]> | undefined;
+  content_policy_fallbacks?: Record<string, string[]> | undefined;
   zdr_only?: boolean | undefined;
 };
 

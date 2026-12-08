@@ -7,7 +7,23 @@ import {
   TTFT_BUCKET_COUNT,
 } from "@gateway/kernel";
 import { fastUuid } from "./funds.ts";
+import {
+  buildEmptyStatusTimeline,
+  classifyHealthSlotStatus,
+  queryChannelStatusTimelines,
+  type ChannelHealthStatusSlot,
+  type ChannelHealthStatusSlotState,
+  type RouteHealthRollupTimeline,
+} from "./channel-health-timeline.ts";
 import type { ChannelRuntimeOverrideMode, ChannelRuntimeOverrideRecord } from "./types.ts";
+
+export {
+  buildEmptyStatusTimeline,
+  classifyHealthSlotStatus,
+  type ChannelHealthStatusSlot,
+  type ChannelHealthStatusSlotState,
+  type RouteHealthRollupTimeline,
+};
 
 export type ChannelHealthMinuteRollupDelta = {
   bucket_minute: string;
@@ -518,16 +534,20 @@ export function createChannelHealthStore(db: SQL) {
       model?: string | undefined;
       node_id?: string | undefined;
     }) {
-      const since = new Date(Date.now() - WINDOW_MS[query.window]).toISOString();
-      const rows = await db<Omit<RawRollupRow, "bucket_minute">[]>`
-        SELECT channel_id, subsidy_currency, ${rollupTotals()}
-        FROM public.channel_health_minute_rollups
-        WHERE bucket_minute >= ${since}::timestamptz
-          AND (${query.channel_id ?? null}::uuid IS NULL OR channel_id = ${query.channel_id ?? null}::uuid)
-          AND (${query.model ?? null}::text IS NULL OR model = ${query.model ?? null})
-          AND (${query.node_id ?? null}::text IS NULL OR node_id = ${query.node_id ?? null})
-        GROUP BY channel_id, subsidy_currency
-      `;
+      const nowMs = Date.now();
+      const since = new Date(nowMs - WINDOW_MS[query.window]).toISOString();
+      const [rows, timelines] = await Promise.all([
+        db<Omit<RawRollupRow, "bucket_minute">[]>`
+          SELECT channel_id, subsidy_currency, ${rollupTotals()}
+          FROM public.channel_health_minute_rollups
+          WHERE bucket_minute >= ${since}::timestamptz
+            AND (${query.channel_id ?? null}::uuid IS NULL OR channel_id = ${query.channel_id ?? null}::uuid)
+            AND (${query.model ?? null}::text IS NULL OR model = ${query.model ?? null})
+            AND (${query.node_id ?? null}::text IS NULL OR node_id = ${query.node_id ?? null})
+          GROUP BY channel_id, subsidy_currency
+        `,
+        queryChannelStatusTimelines(db, query, nowMs),
+      ]);
       const overall = newAccumulator();
       const byChannel = new Map<string, AggregateAccumulator>();
       for (const row of rows) {
@@ -542,11 +562,15 @@ export function createChannelHealthStore(db: SQL) {
       return {
         window: query.window,
         since,
+        timeline_now_ms: nowMs,
         overall: finalizeMetrics(overall),
         channels: [...byChannel.entries()].map(([channel_id, acc]) => ({
           channel_id,
           ...finalizeMetrics(acc),
+          timeline:
+            timelines.byChannel.get(channel_id) ?? buildEmptyStatusTimeline(query.window, nowMs),
         })),
+        routes: [...timelines.byRoute.values()],
       };
     },
 

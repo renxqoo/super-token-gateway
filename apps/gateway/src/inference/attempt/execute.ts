@@ -9,6 +9,7 @@ import {
 } from "@gateway/contracts";
 import {
   classifyUpstreamErrorSubcode,
+  classifyUpstreamSemanticError,
   formatProtocolError,
   inspectProviderUnaryResponse,
   isReviewedOperation,
@@ -481,6 +482,8 @@ async function rejectUpstreamStatus(
     upstreamStatus === 401 ||
     upstreamStatus === 402 ||
     upstreamStatus === 403 ||
+    upstreamStatus === 413 ||
+    upstreamStatus === 422 ||
     upstreamStatus === 429;
   let parsedErrorBody: unknown;
   if (
@@ -555,11 +558,29 @@ async function rejectUpstreamStatus(
     upstreamStatus,
     subcode === "upstream_quota_depleted" ? "quota_depleted" : matched?.retry_kind,
   );
+  const semanticError =
+    !retryKind || retryKind === "client_error"
+      ? classifyUpstreamSemanticError(upstreamStatus, parsedErrorBody)
+      : null;
+  const canSemanticFallback =
+    (!retryKind || retryKind === "client_error") &&
+    ((semanticError === "context_window_exceeded" && request.hasContextWindowFallback === true) ||
+      (semanticError === "content_policy_violation" && request.hasContentPolicyFallback === true));
+  if (canSemanticFallback) confirmedNotExecuted = true;
   const adaptiveThinkingMessage =
     kind === "client_error" && operation === "messages" && upstreamStatus === 400
       ? publicAdaptiveThinkingMessage(detail, candidate.route.upstream_model)
       : undefined;
-  const rejection = upstreamRejection(kind, adaptiveThinkingMessage);
+  const baseRejection = upstreamRejection(kind, adaptiveThinkingMessage);
+  const rejection = canSemanticFallback
+    ? new GatewayError(
+        upstreamStatus === 413 ? 413 : 400,
+        semanticError === "context_window_exceeded"
+          ? "context_length_exceeded"
+          : "content_policy_violation",
+        typeof detail === "string" ? detail : baseRejection.message,
+      )
+    : baseRejection;
   telemetry.recordAttemptFailure(rejection.code, failureKind, detail);
   attempt.dispose();
   void upstreamResp?.body?.cancel().catch(() => undefined);
@@ -613,6 +634,20 @@ async function rejectUpstreamStatus(
     };
   }
   routing.channel.release();
+  if (canSemanticFallback && semanticError) {
+    deps.healthCollector?.recordAttemptOutcome({
+      channelId: candidate.channel.id,
+      model: request.model.name,
+      success: false,
+      failureKind: "client_error",
+    });
+    return {
+      outcome,
+      failureKind: "client_error",
+      error: rejection,
+      semanticFallback: semanticError,
+    };
+  }
   routing.releaseBackups();
   await accounting.finishFailedRequest();
   const aborted = c.req.raw.signal.aborted;
