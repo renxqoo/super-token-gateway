@@ -95,7 +95,15 @@ export const navGroups: NavGroup[] = [
     title: '财务',
     items: [
       { title: '费用明细', url: '/charges', icon: CircleDollarSign },
-      { title: '积分运营', url: '/points', icon: Coins },
+      {
+        title: '积分运营',
+        icon: Coins,
+        items: [
+          { title: '积分订单', url: '/points/orders' },
+          { title: '商品与定价', url: '/points/products' },
+          { title: '销售与预收', url: '/points/sales' },
+        ],
+      },
       { title: '资金流水', url: '/transactions', icon: Landmark },
       { title: '账本分录', url: '/ledger-entries', icon: ScrollText },
       {

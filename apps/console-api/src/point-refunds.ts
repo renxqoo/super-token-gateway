@@ -33,6 +33,7 @@ export type PointRefund = {
   bonus_points_atoms: string | null;
   state: PointRefundState;
   provider_ref: string | null;
+  refunded_at?: string | null;
   created_at: Date;
 };
 
@@ -50,7 +51,7 @@ export type RefundOutcome =
 
 function refundColumns(sql: SQL) {
   return sql`id, order_id, refund_minor::text, points_atoms::text, bonus_points_atoms::text,
-    state, provider_ref, created_at`;
+    state, provider_ref, created_at, provider_result->>'refunded_at' AS refunded_at`;
 }
 
 function refundRecordColumns(sql: SQL) {
@@ -67,6 +68,7 @@ function refundView(refund: PointRefund): PointRefund {
     state: refund.state,
     provider_ref: refund.provider_ref,
     created_at: refund.created_at,
+    ...(refund.refunded_at && { refunded_at: refund.refunded_at }),
   };
 }
 

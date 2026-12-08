@@ -179,6 +179,14 @@ test("payment credits paid and bonus lots once after a lost acknowledgement", as
 
 test("payment receipts separate clock skew, retained exceptions and conflicting reports", async () => {
   const customer = await f.pointsCustomer("points-receipts@example.test");
+  const exceptionQueue = () =>
+    f.h.adminApi<{ items: { id: string }[]; attention: { payment_exceptions: number } }>(
+      "GET",
+      "/admin/v1/finance/point-orders?state=PAYMENT_EXCEPTION&billing_account_id=" +
+        customer.accountId,
+      f.admin,
+    );
+  const baseline = (await exceptionQueue()).data.attention.payment_exceptions;
   const pkg = await f.savePackage({ payment_currency: "USD", payment_minor: "999" });
   const order = await f.placeOrder(customer, pkg.id);
   const receipt = {
@@ -221,6 +229,10 @@ test("payment receipts separate clock skew, retained exceptions and conflicting 
     expect.objectContaining({ payment_ref: "checkout:short", reason: "payment_amount_mismatch" }),
     expect.objectContaining({ payment_ref: "checkout:twice", reason: "payment_duplicate" }),
   ]);
+
+  const exceptions = await exceptionQueue();
+  expect(exceptions.data.items.map((row) => row.id)).toEqual([order.id]);
+  expect(exceptions.data.attention.payment_exceptions).toBe(baseline + 1);
 
   const late = await f.placeOrder(customer, pkg.id);
   expect(
@@ -364,6 +376,13 @@ test("refunds follow unused paid points, claw back unused bonus proportionally a
   }
   expect(await f.walletAtoms(customer)).toBe(points(10_500n));
 
+  const completedRefundOrders = () =>
+    f.h.adminApi(
+      "GET",
+      "/admin/v1/finance/point-orders?state=HAS_REFUND&billing_account_id=" + customer.accountId,
+      f.admin,
+    );
+  expect(await completedRefundOrders()).toMatchObject({ status: 200, data: { items: [] } });
   const full = await begin("9000");
   expect(full).toMatchObject({
     status: 200,
@@ -385,6 +404,10 @@ test("refunds follow unused paid points, claw back unused bonus proportionally a
   expect(await replayOrder()).toMatchObject({
     status: 200,
     data: { refunded_minor: "9000", refund_in_progress: false, refundable_minor: "0" },
+  });
+  expect(await completedRefundOrders()).toMatchObject({
+    status: 200,
+    data: { items: [{ id: order.id }] },
   });
   expect(await begin("1")).toMatchObject({
     status: 409,
@@ -474,6 +497,22 @@ test("the operations queue isolates attention orders and the summary splits paym
     refunding.id,
     credited.id,
   ]);
+
+  expect((await queue("REFUND_IN_PROGRESS")).data.items.map((row) => row.id)).toEqual([
+    refunding.id,
+  ]);
+  expect((await queue("BONUS_FAILURE")).data.items).toEqual([]);
+  const contributions = await f.h.adminApi(
+    "GET",
+    "/admin/v1/finance/points-summary?metric=refunding_minor&currency=USD&digits=2&from=" +
+      encodeURIComponent(from),
+    f.admin,
+  );
+  expect(contributions.status).toBe(200);
+  expect(contributions.data.breakdown).toMatchObject({
+    total: 1,
+    items: [{ order_id: refunding.id, amount_minor: "100" }],
+  });
 
   const summary = await f.h.adminApi<{ items: Record<string, unknown>[] }>(
     "GET",

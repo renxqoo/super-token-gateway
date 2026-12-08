@@ -12,20 +12,15 @@ import {
 } from "./point-purchases.ts";
 import type { ConsoleDeps } from "./routes/shared.ts";
 
-export type PointOrderQueueFilter = PointOrderState | "ATTENTION";
+export type PointOrderQueueFilter =
+  | PointOrderState
+  | "ATTENTION"
+  | "BONUS_FAILURE"
+  | "PAYMENT_EXCEPTION"
+  | "REFUND_IN_PROGRESS"
+  | "HAS_REFUND";
 
-const attentionOrder = (sql: SQL) => sql`
-  (paid_at IS NOT NULL AND credited_at IS NULL AND credit_hold_reason IS NULL)
-  OR (credit_hold_reason IS NOT NULL AND uncredited_refund IS NULL)
-  OR bonus_credit_error IS NOT NULL
-  OR EXISTS (SELECT 1 FROM public.point_payment_exceptions e
-    WHERE e.order_id = point_orders.id AND e.refund_receipt IS NULL)
-  OR EXISTS (SELECT 1 FROM public.point_refunds r
-    WHERE r.order_id = point_orders.id
-      AND (r.state IN ('DEBITING', 'READY', 'RESTORING') OR r.finalize_pending))
-`;
-
-function stateCondition(sql: SQL, state: PointOrderQueueFilter | undefined) {
+function stateCondition(sql: SQL, state: PointOrderQueueFilter | undefined): SQL.Query<unknown> {
   switch (state) {
     case undefined:
       return sql`true`;
@@ -41,8 +36,16 @@ function stateCondition(sql: SQL, state: PointOrderQueueFilter | undefined) {
       return sql`credit_hold_reason IS NOT NULL AND uncredited_refund IS NULL`;
     case "REFUNDED":
       return sql`uncredited_refund IS NOT NULL`;
+    case "BONUS_FAILURE":
+      return sql`bonus_credit_error IS NOT NULL`;
+    case "PAYMENT_EXCEPTION":
+      return sql`EXISTS (SELECT 1 FROM public.point_payment_exceptions e WHERE e.order_id = point_orders.id AND e.refund_receipt IS NULL)`;
+    case "HAS_REFUND":
+      return sql`(uncredited_refund IS NOT NULL OR EXISTS (SELECT 1 FROM public.point_refunds r WHERE r.order_id = point_orders.id AND r.state = 'REFUNDED'))`;
+    case "REFUND_IN_PROGRESS":
+      return sql`EXISTS (SELECT 1 FROM public.point_refunds r WHERE r.order_id = point_orders.id AND (r.state IN ('DEBITING','READY','RESTORING') OR r.finalize_pending))`;
     case "ATTENTION":
-      return sql`(${attentionOrder(sql)})`;
+      return sql`(${stateCondition(sql, "PAID")} OR ${stateCondition(sql, "PAYMENT_REVIEW")} OR ${stateCondition(sql, "BONUS_FAILURE")} OR ${stateCondition(sql, "PAYMENT_EXCEPTION")} OR ${stateCondition(sql, "REFUND_IN_PROGRESS")})`;
   }
 }
 
@@ -54,7 +57,8 @@ type PointAttention = {
   refunds_in_progress: number;
 };
 
-export async function readPointAttention(sql: SQL): Promise<PointAttention> {
+export async function readPointAttention(sql: SQL, countOrders = false): Promise<PointAttention> {
+  const relatedCount = countOrders ? sql`count(DISTINCT order_id)::int` : sql`count(*)::int`;
   const [attention] = await sql<PointAttention[]>`
     SELECT
       (SELECT count(*)::int FROM public.point_orders WHERE paid_at IS NOT NULL
@@ -63,9 +67,9 @@ export async function readPointAttention(sql: SQL): Promise<PointAttention> {
         AND uncredited_refund IS NULL) AS payment_review,
       (SELECT count(*)::int FROM public.point_orders WHERE bonus_credit_error IS NOT NULL)
         AS bonus_failures,
-      (SELECT count(*)::int FROM public.point_payment_exceptions WHERE refund_receipt IS NULL)
+      (SELECT ${relatedCount} FROM public.point_payment_exceptions WHERE refund_receipt IS NULL)
         AS payment_exceptions,
-      (SELECT count(*)::int FROM public.point_refunds
+      (SELECT ${relatedCount} FROM public.point_refunds
         WHERE state IN ('DEBITING', 'READY', 'RESTORING') OR finalize_pending) AS refunds_in_progress
   `;
   return attention!;
@@ -90,7 +94,7 @@ export async function listPointOrderQueue(
       WHERE ${stateCondition(sql, query.state)} AND ${account}
       ORDER BY created_at DESC, id LIMIT ${query.limit} OFFSET ${query.offset}
     `,
-    readPointAttention(sql),
+    readPointAttention(sql, true),
   ]);
   return {
     items: await describePointOrders(deps, rows, { audit: true }),
@@ -100,7 +104,18 @@ export async function listPointOrderQueue(
   };
 }
 
+export const salesMetrics = [
+  "paid_minor",
+  "refunded_minor",
+  "refunding_minor",
+  "deferred_minor",
+  "recognized_minor",
+] as const;
+
 type SummaryRow = {
+  id: string;
+  package_name: string;
+  paid_at: Date;
   payment_currency: string;
   payment_minor_digits: number;
   payment_minor: string;
@@ -135,10 +150,17 @@ type CurrencySummary = {
 export async function summarizePointSales(
   deps: ConsoleDeps,
   range: { from?: string | undefined; to?: string | undefined },
+  breakdown?: {
+    metric: (typeof salesMetrics)[number];
+    currency: string;
+    digits: number;
+    limit: number;
+    offset: number;
+  },
 ) {
   const sql = deps.db;
   const rows = await sql<SummaryRow[]>`
-    SELECT o.payment_currency, o.payment_minor_digits, o.payment_minor::text, o.points_atoms::text,
+    SELECT o.id, o.package_name, o.paid_at, o.payment_currency, o.payment_minor_digits, o.payment_minor::text, o.points_atoms::text,
       o.bonus_points_atoms::text, o.anchor_numerator::text, o.anchor_denominator::text,
       o.lot_id, o.bonus_lot_id,
       coalesce(sum(r.refund_minor) FILTER (WHERE r.state = 'REFUNDED'), 0)::text AS refunded_minor,
@@ -149,12 +171,15 @@ export async function summarizePointSales(
     WHERE o.credited_at IS NOT NULL
       AND ${range.from ? sql`o.paid_at >= ${range.from}::timestamptz` : sql`true`}
       AND ${range.to ? sql`o.paid_at < ${range.to}::timestamptz` : sql`true`}
-    GROUP BY o.id
+    GROUP BY o.id ORDER BY o.paid_at DESC, o.id
   `;
   const lots = await deps.gateway.ext.queryWalletLots(
     rows.flatMap((row) => (row.bonus_lot_id ? [row.lot_id, row.bonus_lot_id] : [row.lot_id])),
   );
   const totals = new Map<string, CurrencySummary>();
+  const entries: { order_id: string; package_name: string; paid_at: Date; amount_minor: string }[] =
+    [];
+  let matching = 0;
   for (const row of rows) {
     const key = `${row.payment_currency}:${row.payment_minor_digits}`;
     const total = totals.get(key) ?? {
@@ -201,6 +226,29 @@ export async function summarizePointSales(
     total.refunding_minor += refunding;
     total.recognized_minor += recognized;
     total.deferred_minor += refundable - refunding;
+    if (
+      breakdown &&
+      row.payment_currency === breakdown.currency &&
+      row.payment_minor_digits === breakdown.digits
+    ) {
+      const amount = {
+        paid_minor: paymentMinor,
+        refunded_minor: refunded,
+        refunding_minor: refunding,
+        recognized_minor: recognized,
+        deferred_minor: refundable - refunding,
+      }[breakdown.metric];
+      if (amount !== 0n) {
+        if (matching >= breakdown.offset && entries.length < breakdown.limit)
+          entries.push({
+            order_id: row.id,
+            package_name: row.package_name,
+            paid_at: row.paid_at,
+            amount_minor: amount.toString(),
+          });
+        matching++;
+      }
+    }
     if (!bonus) continue;
     const unspent = BigInt(bonus.available_atoms) + BigInt(bonus.reserved_atoms);
     const remaining = bonus.expired ? 0n : unspent;
@@ -220,6 +268,7 @@ export async function summarizePointSales(
     });
   }
   return {
+    ...(breakdown && { breakdown: { items: entries, total: matching } }),
     from: range.from ?? null,
     to: range.to ?? null,
     items: [...totals.values()].map((total) => ({

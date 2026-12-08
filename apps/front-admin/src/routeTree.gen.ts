@@ -36,7 +36,6 @@ import { Route as AuthenticatedModelsRouteImport } from './routes/_authenticated
 import { Route as AuthenticatedPlaygroundRouteImport } from './routes/_authenticated/playground'
 import { Route as AuthenticatedPluginCenterRouteImport } from './routes/_authenticated/plugin-center'
 import { Route as AuthenticatedPluginReleasesRouteImport } from './routes/_authenticated/plugin-releases'
-import { Route as AuthenticatedPointsRouteImport } from './routes/_authenticated/points'
 import { Route as AuthenticatedPricingModifiersRouteImport } from './routes/_authenticated/pricing-modifiers'
 import { Route as AuthenticatedPricingOverridesRouteImport } from './routes/_authenticated/pricing-overrides'
 import { Route as AuthenticatedPricingTemplatesRouteImport } from './routes/_authenticated/pricing-templates'
@@ -51,8 +50,13 @@ import { Route as AuthenticatedUsageMonitorRouteImport } from './routes/_authent
 import { Route as AuthenticatedUsersRouteImport } from './routes/_authenticated/users'
 import { Route as AuthenticatedBillingAccountsIndexRouteImport } from './routes/_authenticated/billing-accounts/index'
 import { Route as AuthenticatedBillingAccountsAccountIdRouteImport } from './routes/_authenticated/billing-accounts/$accountId'
+import { Route as AuthenticatedPointsIndexRouteImport } from './routes/_authenticated/points/index'
+import { Route as AuthenticatedPointsProductsRouteImport } from './routes/_authenticated/points/products'
+import { Route as AuthenticatedPointsSalesRouteImport } from './routes/_authenticated/points/sales'
 import { Route as AuthenticatedRequestsIndexRouteImport } from './routes/_authenticated/requests/index'
 import { Route as AuthenticatedRequestsRequestIdRouteImport } from './routes/_authenticated/requests/$requestId'
+import { Route as AuthenticatedPointsOrdersIndexRouteImport } from './routes/_authenticated/points/orders/index'
+import { Route as AuthenticatedPointsOrdersOrderIdRouteImport } from './routes/_authenticated/points/orders/$orderId'
 
 const AuthenticatedRouteRoute = AuthenticatedRouteRouteImport.update({
   id: '/_authenticated',
@@ -200,11 +204,6 @@ const AuthenticatedPluginReleasesRoute =
     path: '/plugin-releases',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
-const AuthenticatedPointsRoute = AuthenticatedPointsRouteImport.update({
-  id: '/points',
-  path: '/points',
-  getParentRoute: () => AuthenticatedRouteRoute,
-} as any)
 const AuthenticatedPricingModifiersRoute =
   AuthenticatedPricingModifiersRouteImport.update({
     id: '/pricing-modifiers',
@@ -287,6 +286,24 @@ const AuthenticatedBillingAccountsAccountIdRoute =
     path: '/billing-accounts/$accountId',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedPointsIndexRoute =
+  AuthenticatedPointsIndexRouteImport.update({
+    id: '/points/',
+    path: '/points/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedPointsProductsRoute =
+  AuthenticatedPointsProductsRouteImport.update({
+    id: '/points/products',
+    path: '/points/products',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedPointsSalesRoute =
+  AuthenticatedPointsSalesRouteImport.update({
+    id: '/points/sales',
+    path: '/points/sales',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedRequestsIndexRoute =
   AuthenticatedRequestsIndexRouteImport.update({
     id: '/requests/',
@@ -297,6 +314,18 @@ const AuthenticatedRequestsRequestIdRoute =
   AuthenticatedRequestsRequestIdRouteImport.update({
     id: '/requests/$requestId',
     path: '/requests/$requestId',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedPointsOrdersIndexRoute =
+  AuthenticatedPointsOrdersIndexRouteImport.update({
+    id: '/points/orders/',
+    path: '/points/orders/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedPointsOrdersOrderIdRoute =
+  AuthenticatedPointsOrdersOrderIdRouteImport.update({
+    id: '/points/orders/$orderId',
+    path: '/points/orders/$orderId',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 
@@ -327,7 +356,6 @@ export interface FileRoutesByFullPath {
   '/playground': typeof AuthenticatedPlaygroundRoute
   '/plugin-center': typeof AuthenticatedPluginCenterRoute
   '/plugin-releases': typeof AuthenticatedPluginReleasesRoute
-  '/points': typeof AuthenticatedPointsRoute
   '/pricing-modifiers': typeof AuthenticatedPricingModifiersRoute
   '/pricing-overrides': typeof AuthenticatedPricingOverridesRoute
   '/pricing-templates': typeof AuthenticatedPricingTemplatesRoute
@@ -341,9 +369,14 @@ export interface FileRoutesByFullPath {
   '/usage-monitor': typeof AuthenticatedUsageMonitorRoute
   '/users': typeof AuthenticatedUsersRoute
   '/billing-accounts/$accountId': typeof AuthenticatedBillingAccountsAccountIdRoute
+  '/points/products': typeof AuthenticatedPointsProductsRoute
+  '/points/sales': typeof AuthenticatedPointsSalesRoute
   '/requests/$requestId': typeof AuthenticatedRequestsRequestIdRoute
   '/billing-accounts/': typeof AuthenticatedBillingAccountsIndexRoute
+  '/points/': typeof AuthenticatedPointsIndexRoute
   '/requests/': typeof AuthenticatedRequestsIndexRoute
+  '/points/orders/$orderId': typeof AuthenticatedPointsOrdersOrderIdRoute
+  '/points/orders/': typeof AuthenticatedPointsOrdersIndexRoute
 }
 export interface FileRoutesByTo {
   '/bootstrap': typeof authBootstrapRoute
@@ -371,7 +404,6 @@ export interface FileRoutesByTo {
   '/playground': typeof AuthenticatedPlaygroundRoute
   '/plugin-center': typeof AuthenticatedPluginCenterRoute
   '/plugin-releases': typeof AuthenticatedPluginReleasesRoute
-  '/points': typeof AuthenticatedPointsRoute
   '/pricing-modifiers': typeof AuthenticatedPricingModifiersRoute
   '/pricing-overrides': typeof AuthenticatedPricingOverridesRoute
   '/pricing-templates': typeof AuthenticatedPricingTemplatesRoute
@@ -386,9 +418,14 @@ export interface FileRoutesByTo {
   '/users': typeof AuthenticatedUsersRoute
   '/': typeof AuthenticatedIndexRoute
   '/billing-accounts/$accountId': typeof AuthenticatedBillingAccountsAccountIdRoute
+  '/points/products': typeof AuthenticatedPointsProductsRoute
+  '/points/sales': typeof AuthenticatedPointsSalesRoute
   '/requests/$requestId': typeof AuthenticatedRequestsRequestIdRoute
   '/billing-accounts': typeof AuthenticatedBillingAccountsIndexRoute
+  '/points': typeof AuthenticatedPointsIndexRoute
   '/requests': typeof AuthenticatedRequestsIndexRoute
+  '/points/orders/$orderId': typeof AuthenticatedPointsOrdersOrderIdRoute
+  '/points/orders': typeof AuthenticatedPointsOrdersIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -418,7 +455,6 @@ export interface FileRoutesById {
   '/_authenticated/playground': typeof AuthenticatedPlaygroundRoute
   '/_authenticated/plugin-center': typeof AuthenticatedPluginCenterRoute
   '/_authenticated/plugin-releases': typeof AuthenticatedPluginReleasesRoute
-  '/_authenticated/points': typeof AuthenticatedPointsRoute
   '/_authenticated/pricing-modifiers': typeof AuthenticatedPricingModifiersRoute
   '/_authenticated/pricing-overrides': typeof AuthenticatedPricingOverridesRoute
   '/_authenticated/pricing-templates': typeof AuthenticatedPricingTemplatesRoute
@@ -433,9 +469,14 @@ export interface FileRoutesById {
   '/_authenticated/users': typeof AuthenticatedUsersRoute
   '/_authenticated/': typeof AuthenticatedIndexRoute
   '/_authenticated/billing-accounts/$accountId': typeof AuthenticatedBillingAccountsAccountIdRoute
+  '/_authenticated/points/products': typeof AuthenticatedPointsProductsRoute
+  '/_authenticated/points/sales': typeof AuthenticatedPointsSalesRoute
   '/_authenticated/requests/$requestId': typeof AuthenticatedRequestsRequestIdRoute
   '/_authenticated/billing-accounts/': typeof AuthenticatedBillingAccountsIndexRoute
+  '/_authenticated/points/': typeof AuthenticatedPointsIndexRoute
   '/_authenticated/requests/': typeof AuthenticatedRequestsIndexRoute
+  '/_authenticated/points/orders/$orderId': typeof AuthenticatedPointsOrdersOrderIdRoute
+  '/_authenticated/points/orders/': typeof AuthenticatedPointsOrdersIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -466,7 +507,6 @@ export interface FileRouteTypes {
     | '/playground'
     | '/plugin-center'
     | '/plugin-releases'
-    | '/points'
     | '/pricing-modifiers'
     | '/pricing-overrides'
     | '/pricing-templates'
@@ -480,9 +520,14 @@ export interface FileRouteTypes {
     | '/usage-monitor'
     | '/users'
     | '/billing-accounts/$accountId'
+    | '/points/products'
+    | '/points/sales'
     | '/requests/$requestId'
     | '/billing-accounts/'
+    | '/points/'
     | '/requests/'
+    | '/points/orders/$orderId'
+    | '/points/orders/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/bootstrap'
@@ -510,7 +555,6 @@ export interface FileRouteTypes {
     | '/playground'
     | '/plugin-center'
     | '/plugin-releases'
-    | '/points'
     | '/pricing-modifiers'
     | '/pricing-overrides'
     | '/pricing-templates'
@@ -525,9 +569,14 @@ export interface FileRouteTypes {
     | '/users'
     | '/'
     | '/billing-accounts/$accountId'
+    | '/points/products'
+    | '/points/sales'
     | '/requests/$requestId'
     | '/billing-accounts'
+    | '/points'
     | '/requests'
+    | '/points/orders/$orderId'
+    | '/points/orders'
   id:
     | '__root__'
     | '/_authenticated'
@@ -556,7 +605,6 @@ export interface FileRouteTypes {
     | '/_authenticated/playground'
     | '/_authenticated/plugin-center'
     | '/_authenticated/plugin-releases'
-    | '/_authenticated/points'
     | '/_authenticated/pricing-modifiers'
     | '/_authenticated/pricing-overrides'
     | '/_authenticated/pricing-templates'
@@ -571,9 +619,14 @@ export interface FileRouteTypes {
     | '/_authenticated/users'
     | '/_authenticated/'
     | '/_authenticated/billing-accounts/$accountId'
+    | '/_authenticated/points/products'
+    | '/_authenticated/points/sales'
     | '/_authenticated/requests/$requestId'
     | '/_authenticated/billing-accounts/'
+    | '/_authenticated/points/'
     | '/_authenticated/requests/'
+    | '/_authenticated/points/orders/$orderId'
+    | '/_authenticated/points/orders/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -773,13 +826,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedPluginReleasesRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/points': {
-      id: '/_authenticated/points'
-      path: '/points'
-      fullPath: '/points'
-      preLoaderRoute: typeof AuthenticatedPointsRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
     '/_authenticated/pricing-modifiers': {
       id: '/_authenticated/pricing-modifiers'
       path: '/pricing-modifiers'
@@ -878,6 +924,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedBillingAccountsAccountIdRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/points/': {
+      id: '/_authenticated/points/'
+      path: '/points'
+      fullPath: '/points/'
+      preLoaderRoute: typeof AuthenticatedPointsIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/points/products': {
+      id: '/_authenticated/points/products'
+      path: '/points/products'
+      fullPath: '/points/products'
+      preLoaderRoute: typeof AuthenticatedPointsProductsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/points/sales': {
+      id: '/_authenticated/points/sales'
+      path: '/points/sales'
+      fullPath: '/points/sales'
+      preLoaderRoute: typeof AuthenticatedPointsSalesRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/requests/': {
       id: '/_authenticated/requests/'
       path: '/requests'
@@ -890,6 +957,20 @@ declare module '@tanstack/react-router' {
       path: '/requests/$requestId'
       fullPath: '/requests/$requestId'
       preLoaderRoute: typeof AuthenticatedRequestsRequestIdRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/points/orders/': {
+      id: '/_authenticated/points/orders/'
+      path: '/points/orders'
+      fullPath: '/points/orders/'
+      preLoaderRoute: typeof AuthenticatedPointsOrdersIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/points/orders/$orderId': {
+      id: '/_authenticated/points/orders/$orderId'
+      path: '/points/orders/$orderId'
+      fullPath: '/points/orders/$orderId'
+      preLoaderRoute: typeof AuthenticatedPointsOrdersOrderIdRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
   }
@@ -919,7 +1000,6 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedPlaygroundRoute: typeof AuthenticatedPlaygroundRoute
   AuthenticatedPluginCenterRoute: typeof AuthenticatedPluginCenterRoute
   AuthenticatedPluginReleasesRoute: typeof AuthenticatedPluginReleasesRoute
-  AuthenticatedPointsRoute: typeof AuthenticatedPointsRoute
   AuthenticatedPricingModifiersRoute: typeof AuthenticatedPricingModifiersRoute
   AuthenticatedPricingOverridesRoute: typeof AuthenticatedPricingOverridesRoute
   AuthenticatedPricingTemplatesRoute: typeof AuthenticatedPricingTemplatesRoute
@@ -934,9 +1014,14 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedUsersRoute: typeof AuthenticatedUsersRoute
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute
   AuthenticatedBillingAccountsAccountIdRoute: typeof AuthenticatedBillingAccountsAccountIdRoute
+  AuthenticatedPointsProductsRoute: typeof AuthenticatedPointsProductsRoute
+  AuthenticatedPointsSalesRoute: typeof AuthenticatedPointsSalesRoute
   AuthenticatedRequestsRequestIdRoute: typeof AuthenticatedRequestsRequestIdRoute
   AuthenticatedBillingAccountsIndexRoute: typeof AuthenticatedBillingAccountsIndexRoute
+  AuthenticatedPointsIndexRoute: typeof AuthenticatedPointsIndexRoute
   AuthenticatedRequestsIndexRoute: typeof AuthenticatedRequestsIndexRoute
+  AuthenticatedPointsOrdersOrderIdRoute: typeof AuthenticatedPointsOrdersOrderIdRoute
+  AuthenticatedPointsOrdersIndexRoute: typeof AuthenticatedPointsOrdersIndexRoute
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
@@ -965,7 +1050,6 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedPlaygroundRoute: AuthenticatedPlaygroundRoute,
   AuthenticatedPluginCenterRoute: AuthenticatedPluginCenterRoute,
   AuthenticatedPluginReleasesRoute: AuthenticatedPluginReleasesRoute,
-  AuthenticatedPointsRoute: AuthenticatedPointsRoute,
   AuthenticatedPricingModifiersRoute: AuthenticatedPricingModifiersRoute,
   AuthenticatedPricingOverridesRoute: AuthenticatedPricingOverridesRoute,
   AuthenticatedPricingTemplatesRoute: AuthenticatedPricingTemplatesRoute,
@@ -981,10 +1065,15 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,
   AuthenticatedBillingAccountsAccountIdRoute:
     AuthenticatedBillingAccountsAccountIdRoute,
+  AuthenticatedPointsProductsRoute: AuthenticatedPointsProductsRoute,
+  AuthenticatedPointsSalesRoute: AuthenticatedPointsSalesRoute,
   AuthenticatedRequestsRequestIdRoute: AuthenticatedRequestsRequestIdRoute,
   AuthenticatedBillingAccountsIndexRoute:
     AuthenticatedBillingAccountsIndexRoute,
+  AuthenticatedPointsIndexRoute: AuthenticatedPointsIndexRoute,
   AuthenticatedRequestsIndexRoute: AuthenticatedRequestsIndexRoute,
+  AuthenticatedPointsOrdersOrderIdRoute: AuthenticatedPointsOrdersOrderIdRoute,
+  AuthenticatedPointsOrdersIndexRoute: AuthenticatedPointsOrdersIndexRoute,
 }
 
 const AuthenticatedRouteRouteWithChildren =
