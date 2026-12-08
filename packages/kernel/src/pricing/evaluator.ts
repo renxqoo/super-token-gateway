@@ -176,32 +176,63 @@ function isDimensionPricedPositive(
   return rate !== undefined && rate.numerator > 0n;
 }
 
+function requiredTokenGapMask(
+  usage: Usage,
+  card: CompiledRateCard,
+  tier: CompiledCliffTier | null,
+): number {
+  const priced = (dim: Dimension) =>
+    isDimensionPricedPositive(dim, card.rates, card.progressive, tier?.rates);
+  const reasoningRate = tier?.reasoningRate ?? card.reasoningRate;
+  return (
+    (usage.input_tokens === undefined && priced("input_tokens") ? 1 : 0) |
+    (usage.output_tokens === undefined && (priced("output_tokens") || reasoningRate?.numerator)
+      ? 2
+      : 0)
+  );
+}
+
 function hasRequiredTokenCounts(
   usage: Usage,
   card: CompiledRateCard,
   tier: CompiledCliffTier | null,
 ): boolean {
-  const priced = (dim: Dimension) =>
-    isDimensionPricedPositive(dim, card.rates, card.progressive, tier?.rates);
-  const reasoningRate = tier?.reasoningRate ?? card.reasoningRate;
-  return (
-    (usage.input_tokens !== undefined || !priced("input_tokens")) &&
-    (usage.output_tokens !== undefined || (!priced("output_tokens") && !reasoningRate?.numerator))
-  );
+  return requiredTokenGapMask(usage, card, tier) === 0;
 }
 
-export function hasRequiredSnapshotTokenUsage(snapshot: PricingSnapshot, usage: Usage): boolean {
-  const { card } = compileSnapshot(snapshot);
+function snapshotTokenGapMask(card: CompiledRateCard, usage: Usage): number | undefined {
   if (card.cliff) {
     try {
       usage = withTtlCliffEvidence(usage, card);
-      if (!hasCliffDriverEvidence(usage, card, false)) return false;
+      if (!hasCliffDriverEvidence(usage, card, false)) return undefined;
     } catch {
-      return false;
+      return undefined;
     }
   }
   const tier = selectCliffTierIndex(card, usage);
-  return hasRequiredTokenCounts(usage, card, tier === null ? null : card.cliff!.tiers[tier]!);
+  return requiredTokenGapMask(usage, card, tier === null ? null : card.cliff!.tiers[tier]!);
+}
+
+export function hasRequiredSnapshotTokenUsage(snapshot: PricingSnapshot, usage: Usage): boolean {
+  return snapshotTokenGapMask(compileSnapshot(snapshot).card, usage) === 0;
+}
+
+export function missingSnapshotUsageDimensions(
+  snapshot: PricingSnapshot,
+  usage: Usage,
+): Dimension[] {
+  const { card } = compileSnapshot(snapshot);
+  const mask = snapshotTokenGapMask(card, usage);
+  if (mask === undefined && card.cliff) {
+    const cliff = card.cliff;
+    return cliff.driver.filter(
+      (dim) => !hasCliffDimensionEvidence(usage, dim, false, cliff.hasAggregateCacheWrite),
+    );
+  }
+  const missing: Dimension[] = [];
+  if ((mask ?? 0) & 1) missing.push("input_tokens");
+  if ((mask ?? 0) & 2) missing.push("output_tokens");
+  return missing;
 }
 
 function checkCacheWriteCompleteness(
@@ -294,19 +325,30 @@ function hasCliffDriverEvidence(
   requireCacheEvidence: boolean,
 ): boolean {
   const cliff = card.cliff;
-  if (!cliff) return true;
-  return cliff.driver.every((dim) => {
-    if (usage[dim] !== undefined) return true;
-    if (dim === "cache_write_tokens") {
-      const reported5m = usage.cache_write_5m_tokens !== undefined;
-      const reported1h = usage.cache_write_1h_tokens !== undefined;
-      return (reported5m && reported1h) || (!requireCacheEvidence && !reported5m && !reported1h);
-    }
-    if (dim === "cache_write_5m_tokens" || dim === "cache_write_1h_tokens") {
-      return cliff.hasAggregateCacheWrite;
-    }
-    return dim === "cached_input_tokens" && !requireCacheEvidence;
-  });
+  return (
+    !cliff ||
+    cliff.driver.every((dim) =>
+      hasCliffDimensionEvidence(usage, dim, requireCacheEvidence, cliff.hasAggregateCacheWrite),
+    )
+  );
+}
+
+function hasCliffDimensionEvidence(
+  usage: Usage,
+  dim: Dimension,
+  requireCacheEvidence: boolean,
+  hasAggregateCacheWrite: boolean,
+): boolean {
+  if (usage[dim] !== undefined) return true;
+  if (dim === "cache_write_tokens") {
+    const reported5m = usage.cache_write_5m_tokens !== undefined;
+    const reported1h = usage.cache_write_1h_tokens !== undefined;
+    return (reported5m && reported1h) || (!requireCacheEvidence && !reported5m && !reported1h);
+  }
+  if (dim === "cache_write_5m_tokens" || dim === "cache_write_1h_tokens") {
+    return hasAggregateCacheWrite;
+  }
+  return dim === "cached_input_tokens" && !requireCacheEvidence;
 }
 
 export function evaluateCompiledSnapshotInternal(

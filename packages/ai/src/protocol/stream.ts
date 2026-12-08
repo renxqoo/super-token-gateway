@@ -45,6 +45,10 @@ export class StreamTranslator {
   get failed(): boolean {
     return this.streamFailed || this.metering.failed;
   }
+
+  get protocolComplete(): boolean {
+    return this.terminal && !this.streamFailed;
+  }
   holdTerminal = false;
   private readonly nativeChatUsageTail: ReturnType<typeof createNativeChatUsageTail> | undefined;
   constructor(
@@ -95,8 +99,18 @@ export class StreamTranslator {
     return this.options.meterFrames !== false;
   }
 
+  get terminalChatUsageError(): ModelError | undefined {
+    return this.metering.terminalChatUsageError;
+  }
+
+  observeTerminalChatUsage<T>(read: () => T): T | undefined {
+    return this.metering.observeTerminalChatUsage(read);
+  }
+
   private meter(...args: Parameters<StreamUsage["consume"]>) {
-    return this.metersFrames ? this.metering.consume(...args) : undefined;
+    return this.metersFrames
+      ? this.metering.observeTerminalChatUsage(() => this.metering.consume(...args))
+      : undefined;
   }
 
   private failProviderStream(): never {
@@ -153,10 +167,15 @@ export class StreamTranslator {
       if (this.source !== "chat")
         throw new ModelError(502, "invalid_upstream", "Unexpected terminal sentinel");
       if (this.terminal) this.failTrailingFrame();
-      this.metering.finishChat(this.observedOutput.chunks, hasExplicitAliasedOutput);
+      this.metering.observeTerminalChatUsage(() =>
+        this.metering.finishChat(this.observedOutput.chunks, hasExplicitAliasedOutput),
+      );
       this.terminal = true;
       return {
-        chunks: this.converter || this.nativeChatUsageTail ? [] : [encodeSSE("[DONE]")],
+        chunks:
+          this.converter || this.nativeChatUsageTail || this.terminalChatUsageError
+            ? []
+            : [encodeSSE("[DONE]")],
         terminal: true,
       };
     }
@@ -239,6 +258,7 @@ export class StreamTranslator {
       aliasedCacheWrites,
       aliasedUsage,
     });
+    if (this.terminalChatUsageError) return { chunks: [], terminal: decoded.terminal };
     let hasTargetText = decoded.hasSourceText;
     if (this.converter) {
       hasTargetText = this.converter.render(

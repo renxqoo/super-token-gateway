@@ -1,5 +1,6 @@
 import type { SupplierAttemptAction, SupplierOverrun } from "./supplier-overrun.ts";
 import type { BudgetClampResult } from "./hold-clamping.ts";
+import type { InferenceAttemptWrite } from "./inference-attempt-diagnostics.ts";
 import type {
   AdaptiveRoutingSetting,
   ModifierKind,
@@ -451,6 +452,7 @@ export type AcquireHoldResult =
     };
 
 export type SwitchSupplierInput = {
+  failed_diagnostics?: InferenceAttemptWrite;
   request_id: string;
   failed_attempt_id: string;
   failed_outcome: "FAILED" | "UNKNOWN";
@@ -493,6 +495,7 @@ export type SwitchSupplierResult =
     };
 
 export type CommitTerminalInput = {
+  diagnostics?: InferenceAttemptWrite;
   request_id: string;
   billing_account_id?: string;
   selected_attempt_id: string;

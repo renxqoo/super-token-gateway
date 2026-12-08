@@ -11,11 +11,17 @@ import type {
   CommitTerminalInput,
   CommitTerminalResult,
   ConfigSnapshot,
+  InferenceAttemptDiagnostic,
   PluginAuditEntry,
   RouteRecord,
 } from "@gateway/ledger";
 import type { PluginPipelineEngine, WasmRuntimeExecutor } from "@gateway/plugin-engine";
-import type { PlaintextStats, SSEEvent, PreparedUpstreamRequest } from "@gateway/ai";
+import type {
+  MatchedProviderError,
+  PlaintextStats,
+  SSEEvent,
+  PreparedUpstreamRequest,
+} from "@gateway/ai";
 import type { ChannelHealthCollector } from "../../channel-health-collector.ts";
 import type {
   ChannelFailureKind,
@@ -31,9 +37,9 @@ export type AttemptOutcome = "FAILED" | "UNKNOWN";
 export type RetryAttempt = {
   outcome: AttemptOutcome;
   error: GatewayError;
-  statusCode?: number | undefined;
   retryAfterMs?: number | undefined;
   failureKind?: RequestFailureKind | undefined;
+  deferredRateLimitCooldown?: boolean | undefined;
 };
 export type HoldDisposition = "release" | "release_customer" | "unknown";
 
@@ -133,6 +139,7 @@ export type AttemptAccounting = {
   finalizeHold(mode: HoldDisposition): Promise<boolean>;
   finishFailedRequest(): Promise<boolean>;
   noteUnknownAttempt(): void;
+  noteRejectedAttempt(): void;
   setDispatched(value: boolean): void;
 };
 
@@ -146,6 +153,12 @@ export type AttemptTrace = {
 };
 
 export type AttemptTelemetry = {
+  confirmUpstreamTerminal(event: string): void;
+  observeAttempt(observation: Partial<InferenceAttemptDiagnostic>): void;
+  observeGatewayError(code: string, message?: string, stage?: string): void;
+  ensureGatewayError(code: string, message?: string): void;
+  noteClientSse(kind: "buffered" | "relayed"): void;
+  noteClientTerminalError(code: string): void;
   readonly requestTrace: AttemptTrace | undefined;
   readonly trackFirstText: boolean;
   readonly waitingForRoutingContent: boolean;
@@ -195,6 +208,7 @@ export type ModerationUsageEvidence = {
 };
 
 export type AttemptPricing = {
+  missingUsageDimensions(usage: Usage): string[];
   usageForOperation(
     rawUsage: Usage | undefined,
     deliveredImages: number | undefined,
@@ -243,7 +257,7 @@ export type HeldChannelOutcome = ChannelOutcome & {
 };
 
 export type AttemptRouting = {
-  rejectedOutcome(notExecuted?: boolean): AttemptOutcome;
+  rejectedOutcome(notExecuted?: boolean, requireEvidence?: boolean): AttemptOutcome;
   releaseBackups(): void;
   readonly channel: ChannelOutcome;
   holdChannel(): HeldChannelOutcome;
@@ -252,6 +266,12 @@ export type AttemptRouting = {
 export type AttemptDiagnostics = {
   describeFailure: ((body?: unknown) => ProviderErrorDetail | undefined) | undefined;
   describeEventFailure: ((data: string) => ProviderErrorDetail | undefined) | undefined;
+  observeResponse(
+    body: Record<string, unknown> | undefined,
+    event?: string,
+    error?: MatchedProviderError,
+    adapted?: Operation,
+  ): void;
 };
 
 export type AttemptContext = AttemptRouting &

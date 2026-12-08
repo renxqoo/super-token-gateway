@@ -54,11 +54,11 @@ test.each([
     frames: [final("completed", base, 15)],
     error: "usage_alias_conflict",
   },
-  { name: "failed status", frames: [final("failed", base, 12)], error: "provider_stream_error" },
+  { name: "failed status", frames: [final("failed", base, 12)], error: "upstream_error" },
   {
     name: "cancelled status",
     frames: [final("cancelled", base, 12)],
-    error: "provider_stream_error",
+    error: "upstream_error",
   },
   {
     name: "trailing content",

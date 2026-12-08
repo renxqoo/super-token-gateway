@@ -68,7 +68,7 @@ test.each([false, true])(
           configOverrides: { streamEstimatedSettlement: false },
         });
         expect(result.status, name).toBe(200);
-        expect(result.wire, name).toContain("provider_stream_error");
+        expect(result.wire, name).toContain("upstream_error");
         expect(result.wire, name).not.toContain("response.completed");
         expect(result.wire, name).not.toContain("private provider diagnostics");
         expect(result.finalized, name).toEqual(["UNKNOWN"]);

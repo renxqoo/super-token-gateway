@@ -1,6 +1,7 @@
 import {
   activeSupplierAttemptIndex,
   checkSupplierRebindFunding,
+  closeSwitchedSupplierAttempt,
   inactiveSupplierAttempt,
   inactiveSwitchFunding,
   nextSupplierHold,
@@ -27,6 +28,10 @@ import {
 } from "./supplier-reservations.ts";
 import type { SQL } from "bun";
 import type { HoldTransitionLeaseHooks } from "./hold-transitions.ts";
+import {
+  writeInferenceAttempts,
+  type InferenceAttemptWrite,
+} from "./inference-attempt-diagnostics.ts";
 
 export function createSupplierSwitchQueues({
   db,
@@ -157,6 +162,7 @@ export function createSupplierSwitchQueues({
           supplier_holds: string;
           expires_at: string | null;
         }[] = [];
+        const diagnostics: InferenceAttemptWrite[] = [];
         for (const {
           index,
           job: { input, nextSup },
@@ -171,13 +177,14 @@ export function createSupplierSwitchQueues({
             out[index] = failure;
             continue;
           }
-          attempts[failedIdx] = { ...attempts[failedIdx]!, state: "RELEASED" };
+          attempts[failedIdx] = closeSwitchedSupplierAttempt(attempts[failedIdx]!, input);
           attempts.push(nextSupplierHold(input, nextSup, source.cell));
           updates.push({
             request_id: input.request_id,
             supplier_holds: JSON.stringify(attempts),
             expires_at: input.expires_at ?? null,
           });
+          if (input.failed_diagnostics) diagnostics.push(input.failed_diagnostics);
           rebound.push({
             requestId: input.request_id,
             nextAttemptId: input.next_attempt_id,
@@ -202,6 +209,7 @@ export function createSupplierSwitchQueues({
             WHERE h.request_id = u.request_id
           `;
         }
+        await writeInferenceAttempts(tx, diagnostics);
       });
       for (const r of rebound) {
         leases.rebindHoldAttempt(r.requestId, r.nextAttemptId, r.nextChannelId);
@@ -336,6 +344,7 @@ export function createSupplierSwitchQueues({
           clear_sl: boolean;
           expires_at: string | null;
         }[] = [];
+        const diagnostics: InferenceAttemptWrite[] = [];
         for (const { index, job } of uniqueJobs) {
           const { input, nextSup } = job;
           const hold = holdByReq.get(input.request_id);
@@ -418,13 +427,7 @@ export function createSupplierSwitchQueues({
             });
           }
 
-          supplierHolds[failedIdx] = {
-            ...supplierHolds[failedIdx]!,
-            ...(input.failed_provider_request_id
-              ? { provider_request_id: input.failed_provider_request_id }
-              : {}),
-            state: "UNKNOWN",
-          };
+          supplierHolds[failedIdx] = closeSwitchedSupplierAttempt(supplierHolds[failedIdx]!, input);
           chosen.reserved_atoms += nextSup;
           chosen.revision += 1n;
           chosen.dirty = true;
@@ -435,6 +438,7 @@ export function createSupplierSwitchQueues({
             clear_sl: clearSl,
             expires_at: input.expires_at ?? null,
           });
+          if (input.failed_diagnostics) diagnostics.push(input.failed_diagnostics);
           out[index] = {
             ok: true,
             next_cell: chosen.cell,
@@ -486,6 +490,7 @@ export function createSupplierSwitchQueues({
             SELECT 1
           `;
         }
+        await writeInferenceAttempts(tx, diagnostics);
       });
       for (const d of detachedSuppliers) {
         leases.notifySupplierDetachedLocal(d.requestId, d.slId, d.supAtoms);

@@ -13,7 +13,7 @@ export function createStreamRelay(
     signal: AbortSignal;
     cancel: () => void;
     fail: () => Promise<unknown>;
-    abortedFrame: () => Uint8Array | undefined;
+    abortedFrame: (canEnqueue: boolean) => Uint8Array | undefined;
     finish: () => void;
     onEnqueued?: (chunk: Uint8Array) => boolean;
     onFirstTextEnqueued?: () => void;
@@ -67,8 +67,9 @@ export function createStreamRelay(
           if (cancelled || closed) return;
           closed = true;
           if (options.signal.aborted) {
-            const failure = options.abortedFrame();
-            if (failure && (controller.desiredSize ?? 0) <= 0) {
+            const canEnqueue = (controller.desiredSize ?? 0) > 0;
+            const failure = options.abortedFrame(canEnqueue);
+            if (failure && !canEnqueue) {
               controller.error(options.signal.reason);
               return;
             }

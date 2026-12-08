@@ -33,7 +33,7 @@ test.each(["before", "during", "after"] as const)(
     const context = {
       resources: { serverInterrupted: () => permitRevoked },
       accounting: { isSettled: false, heldLimits: { customerAtoms: 1000n, supplierAtoms: 1000n } },
-      telemetry: { noteTokenizer() {}, noteEstimatedUsage() {} },
+      telemetry: { observeAttempt() {}, noteTokenizer() {}, noteEstimatedUsage() {} },
       pluginSignal: signal,
       preRequestAudit: [],
       pricing: {

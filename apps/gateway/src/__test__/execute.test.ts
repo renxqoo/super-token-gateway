@@ -35,6 +35,7 @@ type HarnessOptions = {
 const diagnostics: ResponseDiagnostics = {
   describeFailure: undefined,
   describeEventFailure: undefined,
+  observeResponse() {},
   bodyLimit: 0,
   codePathDiagnostics: false,
   logDiagnostics: false,
@@ -81,6 +82,7 @@ function harness(options: HarnessOptions = {}): Harness {
     },
     telemetry: {
       transportObserver: undefined,
+      observeAttempt() {},
       setStage: (stage: string) => events.push(`stage:${stage}`),
       noteRoutingDispatch: (dispatch: string) => events.push(`dispatch:${dispatch}`),
       recordAttemptFailure: (code: string, kind?: string, _detail?: unknown, stage?: string) =>
@@ -89,6 +91,7 @@ function harness(options: HarnessOptions = {}): Harness {
       emitAccessLog: (status: number, code: string | null) => events.push(`log:${status}:${code}`),
     },
     accounting: {
+      noteRejectedAttempt() {},
       get unknownAttempt() {
         return state.unknownAttempt;
       },
@@ -118,7 +121,10 @@ function harness(options: HarnessOptions = {}): Harness {
     candidate: { channel: { id: "ch_1", name: "primary" }, route: { upstream_model: "m" } },
     pricing: {},
     routing: {
-      rejectedOutcome: (notExecuted = false) => (notExecuted ? "FAILED" : "UNKNOWN"),
+      rejectedOutcome: (notExecuted = false) => {
+        if (notExecuted) events.push("dispatched:false");
+        return notExecuted ? "FAILED" : "UNKNOWN";
+      },
       releaseBackups: record("release_backups"),
       channel: {
         succeed: record("channel_success"),
@@ -386,7 +392,7 @@ test("a non-retryable provider status is returned to the client in its protocol 
   expect(await response.json()).toMatchObject({
     error: {
       code: "upstream_client_error",
-      message: "Upstream rejected request with HTTP 400",
+      message: "Upstream rejected the request",
       request_id: "req_1",
     },
   });

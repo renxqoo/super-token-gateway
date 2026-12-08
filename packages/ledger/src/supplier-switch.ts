@@ -5,6 +5,7 @@ import type {
   SupplierHoldEntry,
 } from "./types.ts";
 import { lockExactCells, type CellTarget } from "./supplier-cell-locks.ts";
+import { writeInferenceAttempts } from "./inference-attempt-diagnostics.ts";
 import type { HoldTransitionLeaseHooks } from "./hold-transitions.ts";
 import {
   detachHoldFromLeaseTx,
@@ -168,6 +169,18 @@ export async function checkSupplierRebindFunding(
   return rejected;
 }
 
+export function closeSwitchedSupplierAttempt(
+  attempt: StoredSupplierHoldEntry,
+  input: SwitchSupplierInput,
+): StoredSupplierHoldEntry {
+  const providerRequestId = attempt.provider_request_id ?? input.failed_provider_request_id;
+  return {
+    ...attempt,
+    ...(providerRequestId ? { provider_request_id: providerRequestId } : {}),
+    state: input.failed_outcome === "FAILED" ? "RELEASED" : "UNKNOWN",
+  };
+}
+
 export function nextSupplierHold(
   input: SwitchSupplierInput,
   heldAtoms: bigint,
@@ -308,7 +321,7 @@ export function createSupplierSwitch({
               ]);
               const failure = rejected.get(input.request_id);
               if (failure) throw new SupplierSwitchRejected(failure);
-              supplierHolds[failedIdx] = { ...oldSh, state: "RELEASED" };
+              supplierHolds[failedIdx] = closeSwitchedSupplierAttempt(oldSh, input);
               supplierHolds.push(nextSupplierHold(input, nextSup, previousFunding.cell));
               await tx`
                 UPDATE public.billing_holds
@@ -319,6 +332,8 @@ export function createSupplierSwitch({
                     )
                 WHERE request_id = ${input.request_id}
               `;
+              if (input.failed_diagnostics)
+                await writeInferenceAttempts(tx, [input.failed_diagnostics]);
               reboundAttempt = true;
               return {
                 ok: true,
@@ -587,16 +602,8 @@ export function createSupplierSwitch({
             oldCell.reserved_atoms -= previousFunding.atoms;
             oldCell.revision += 1n;
             oldCell.dirty = true;
-            supplierHolds[failedIdx] = { ...sh, state: "RELEASED" };
-          } else {
-            supplierHolds[failedIdx] = {
-              ...sh,
-              ...(input.failed_provider_request_id
-                ? { provider_request_id: input.failed_provider_request_id }
-                : {}),
-              state: "UNKNOWN",
-            };
           }
+          supplierHolds[failedIdx] = closeSwitchedSupplierAttempt(sh, input);
 
           const pickFromNext = (): SupplierCellRow | undefined => {
             const nextAcctCells = cells.filter(
@@ -670,6 +677,8 @@ export function createSupplierSwitch({
               WHERE request_id = ${input.request_id}
             `;
 
+          if (input.failed_diagnostics)
+            await writeInferenceAttempts(tx, [input.failed_diagnostics]);
           return {
             ok: true,
             next_cell: chosen.cell,

@@ -1,5 +1,5 @@
 import { ModelError, providerObject as object, optionalObject, text } from "../values/errors.ts";
-import type { Protocol, UsageDialect, Usage } from "../values/vocabulary.ts";
+import type { Operation, Protocol, UsageDialect, Usage } from "../values/vocabulary.ts";
 import { extractFinalUsage } from "./usage.ts";
 import { stringifyExact, parseProviderJson, trackExactChild } from "./json.ts";
 import { finishReason, blockedPrompt, responsesIncompleteFinish } from "./finish.ts";
@@ -64,15 +64,22 @@ export function isGeminiThoughtMetadata(part: Record<string, unknown>): boolean 
   );
 }
 
+export function isProviderFailureResponse(
+  body: Record<string, unknown>,
+  source: Operation,
+): boolean {
+  return Boolean(
+    body.error ||
+    body.type === "error" ||
+    (source === "responses" && (body.status === "failed" || body.status === "cancelled")),
+  );
+}
+
 export function assertSuccessfulResponse(
   body: Record<string, unknown>,
   source: Protocol | "completions",
 ): unknown[] {
-  if (
-    body.error ||
-    body.type === "error" ||
-    (source === "responses" && (body.status === "failed" || body.status === "cancelled"))
-  )
+  if (isProviderFailureResponse(body, source))
     throw new ModelError(502, "provider_failed", "Provider response failed");
   if (
     source === "responses" &&

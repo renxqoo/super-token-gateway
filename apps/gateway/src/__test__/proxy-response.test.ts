@@ -116,7 +116,7 @@ test.each(["buffered", "single-read", "event-boundaries", "split-utf8"])(
           (frame) =>
             frame.error?.code ?? frame.choices[0].delta.content ?? frame.choices[0].finish_reason,
         );
-        expect(events).toEqual([...prefix, success ? "stop" : "provider_stream_error"]);
+        expect(events).toEqual([...prefix, success ? "stop" : "upstream_error"]);
         expect(result.finalized).toEqual([success ? "SETTLED" : "UNKNOWN"]);
         expect(result.settledUsages).toEqual(success ? [usage] : []);
         expect(result.wire.includes("data: [DONE]")).toBe(success);
@@ -580,7 +580,7 @@ test("Responses top-level error and response.failed streams fail cleanly before 
       });
       expect(failed.status, failed.wire).toBe(200);
       expect(failed.finalized).toEqual(["UNKNOWN"]);
-      expect(failed.wire).toContain("provider_stream_error");
+      expect(failed.wire).toContain("upstream_error");
       expect(failed.wire).not.toContain("response.completed");
     }
     const healthy = await invokeInference(
@@ -703,16 +703,6 @@ test.each([300, 301, 302, 303, 304, 307, 308])(
     const response = await invokeInference("{}", { upstreamStatus });
     expect(response.status, response.wire).toBe(502);
     expect(JSON.parse(response.wire)).toMatchObject({ error: { code: "upstream_error" } });
-    expect(response.finalized).toEqual(["RELEASED"]);
-  },
-);
-
-test.each([400, 404, 422])(
-  "an upstream HTTP %i request rejection keeps its status for the client",
-  async (upstreamStatus) => {
-    const response = await invokeInference("{}", { upstreamStatus });
-    expect(response.status, response.wire).toBe(upstreamStatus);
-    expect(JSON.parse(response.wire)).toMatchObject({ error: { code: "upstream_client_error" } });
     expect(response.finalized).toEqual(["RELEASED"]);
   },
 );

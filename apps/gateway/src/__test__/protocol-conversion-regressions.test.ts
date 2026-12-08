@@ -410,9 +410,9 @@ test.each(["responses", "chat", "messages", "gemini"] as const)(
       for (const [event, status, errorCode] of [
         ["response.completed", "completed", null],
         ["response.incomplete", "incomplete", null],
-        ["response.completed", "failed", "provider_stream_error"],
-        ["response.incomplete", "cancelled", "provider_stream_error"],
-        ["response.completed", "completed", "provider_stream_error"],
+        ["response.completed", "failed", "upstream_error"],
+        ["response.incomplete", "cancelled", "upstream_error"],
+        ["response.completed", "completed", "upstream_error"],
         ["response.completed", "queued", "invalid_upstream"],
         ["response.completed", "incomplete", "invalid_upstream"],
         ["response.incomplete", "completed", "invalid_upstream"],
@@ -434,7 +434,7 @@ test.each(["responses", "chat", "messages", "gemini"] as const)(
                 output,
                 usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 },
                 ...(incomplete ? { incomplete_details: { reason: "max_output_tokens" } } : {}),
-                ...(errorCode === "provider_stream_error" &&
+                ...(errorCode === "upstream_error" &&
                 (status === "failed" || status === "completed")
                   ? { error: { code: "server_error", message: "upstream failure" } }
                   : {}),

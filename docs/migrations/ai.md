@@ -202,7 +202,7 @@ Gateway 在 `inference/provider-binding.ts` 中以路由记录为键缓存 Bindi
 
 `ModelError(status, code, message, options)` 是带 HTTP 状态与稳定错误码的错误，`ai` 包只抛出它与它的子类。`contracts` 的 `GatewayError` 继承它；Gateway 的错误判断统一使用 `instanceof ModelError`，Console 只处理自身抛出的 `GatewayError`，判断不变。精确数字规范化抛出不带状态码的 `NumericLiteralError`，`ai` 包解析上游 JSON 时按原规则转为 502。除下一段的有意差异外，错误的状态码、错误码与消息保持不变。
 
-错误规则或 WASM 钩子判定的 Provider 错误，客户端状态只由 `providerErrorStatus` 决定：规则给出 400–599 的 `http_status` 时使用它，否则 `client_error` 为 400、`rate_limit` 为 429、其余为 502，与非流式、流首帧、流中途或所走的转换路径无关。WASM 结果先经 `wasmProviderError` 转为同一结构。流中途命中时抛出 `UpstreamStreamError`（错误码 `upstream_stream_error`），它携带原始判定，Gateway 据此记录线路健康：`client_error` 不计入，`rate_limit` 按 `retry_after` 冷却，其余记为失败。发送前的错误码由 Gateway 的 `upstreamRejectionCode` 按判定映射为 `upstream_client_error`、`upstream_rate_limited`、`upstream_auth_error` 或 `upstream_error`。
+Provider 错误规则和 WASM 钩子提供分类。Gateway 统一按分类选择公开状态和错误码。流中途命中规则时，适配层以 `UpstreamStreamError` 携带原始判定，Gateway 使用同一公开映射发送 SSE 错误帧。已提交的响应保持 HTTP 200。线路健康使用原 Provider 分类，`client_error` 不计入失败，`rate_limit` 按 `retry_after` 冷却。当前状态与错误码见[推理错误映射](../inference-errors-and-reconciliation.md#上游错误映射)。
 
 ### 4.4 文本审阅
 

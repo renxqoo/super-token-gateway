@@ -1,7 +1,7 @@
-import { ModelError, sanitizeHttpErrorStatus } from "@gateway/ai/values";
 import type { RequestFailureKind } from "@gateway/kernel";
+import { ModelError, sanitizeHttpErrorStatus } from "@gateway/ai/values";
 import {
-  type MatchedProviderError,
+  classifyUpstreamErrorSubcode,
   providerErrorStatus,
   type ProviderRetryKind,
 } from "@gateway/ai";
@@ -45,9 +45,7 @@ export function streamFailureMessage(error: unknown): string {
   return error instanceof ModelError ? error.message : "Stream was interrupted";
 }
 
-export function isRetryableStatus(
-  status: number,
-): "rate_limit" | "auth_error" | "retryable" | null {
+function isRetryableStatus(status: number): "rate_limit" | "auth_error" | "retryable" | null {
   if (status === 429) return "rate_limit";
   if (status === 401 || status === 402 || status === 403) return "auth_error";
   if (
@@ -62,6 +60,47 @@ export function isRetryableStatus(
     return "retryable";
   }
   return null;
+}
+
+export function classifyUpstreamHttpRejection(
+  status: number,
+  matched?: ProviderRetryKind,
+  body?: unknown,
+) {
+  const retryKind = matched ?? isRetryableStatus(status);
+  const kind =
+    !matched && (status === 408 || status === 504)
+      ? "timeout"
+      : (retryKind ?? (status === 400 || status === 422 ? "client_error" : "retryable"));
+  const failureKind =
+    kind === "timeout"
+      ? "timeout"
+      : (retryKind ?? (status >= 400 && status < 500 ? "client_error" : "other"));
+  const subcode = classifyUpstreamErrorSubcode(status, body);
+  const channelFailure =
+    subcode === "upstream_quota_depleted"
+      ? "quota_depleted"
+      : subcode === "auth_error"
+        ? "auth_error"
+        : subcode === "rate_limited_429"
+          ? "rate_limit"
+          : retryKind === "client_error" || (status === 403 && !matched)
+            ? null
+            : retryKind;
+  const retryRoute = channelFailure !== null && matched !== "client_error";
+  const healthFailureKind: RequestFailureKind =
+    channelFailure === "quota_depleted"
+      ? "upstream_quota_depleted"
+      : channelFailure === "rate_limit"
+        ? "rate_limited_429"
+        : channelFailure === "auth_error"
+          ? "auth_error"
+          : failureKind === "timeout"
+            ? "first_content_timeout"
+            : channelFailure || status >= 500
+              ? "upstream_5xx"
+              : "client_error";
+  return { kind, channelFailure, failureKind, healthFailureKind, retryRoute } as const;
 }
 
 export function responseHeaders(
@@ -128,20 +167,12 @@ export function channelResponseHeaders(
   return out;
 }
 
-export function upstreamRejectionCode(kind: ProviderRetryKind | "quota_depleted"): string {
-  switch (kind) {
-    case "client_error":
-      return "upstream_client_error";
-    case "rate_limit":
-      return "upstream_rate_limited";
-    case "auth_error":
-      return "upstream_auth_error";
-    case "quota_depleted":
-      return "upstream_quota_depleted";
-    default:
-      return "upstream_error";
-  }
-}
+const providerRejection = {
+  client_error: ["upstream_client_error", "Upstream rejected the request"],
+  rate_limit: ["upstream_rate_limited", "Upstream rate limit exceeded"],
+  auth_error: ["upstream_auth_error", "Upstream authentication failed"],
+  retryable: ["upstream_error", "Upstream request failed"],
+} as const satisfies Record<ProviderRetryKind, readonly [string, string]>;
 
 export function classifyRequestFailureKind(
   code: string | null,
@@ -167,8 +198,6 @@ export function classifyRequestFailureKind(
       return "rate_limited_429";
     case "channel_saturated":
       return "channel_saturated";
-    case "upstream_quota_depleted":
-      return "upstream_quota_depleted";
     case "upstream_auth_error":
       return "auth_error";
     case "supplier_insufficient_balance":
@@ -207,14 +236,14 @@ export function classifyRequestFailureKind(
 }
 
 export function upstreamRejection(
-  error: MatchedProviderError,
-  fallbackMessage: string,
+  kind: ProviderRetryKind | "timeout",
+  message?: string,
 ): GatewayError {
-  return new GatewayError(
-    providerErrorStatus(error),
-    upstreamRejectionCode(error.retry_kind),
-    error.message ?? fallbackMessage,
-  );
+  if (kind === "timeout") {
+    return new GatewayError(504, "upstream_timeout", message ?? "Upstream request timed out");
+  }
+  const [code, fallback] = providerRejection[kind];
+  return new GatewayError(providerErrorStatus(kind), code, message ?? fallback);
 }
 
 function adaptiveThinkingMessage(model: string): string | undefined {

@@ -1,7 +1,9 @@
+import { cacheWriteTokenCount } from "../usage.ts";
 import {
   adaptMinimaxSpeechResponse,
   createProviderUnaryBody,
   inspectProviderUnaryResponse,
+  isProviderFailureResponse,
   countImageArtifacts,
   extractUpstreamTaskId,
   type MatchedProviderError,
@@ -74,6 +76,7 @@ export async function handleUnaryResponse(
     releaseBackups,
     channel,
     describeFailure,
+    observeResponse,
   } = context;
   const provider = prepared.resolvedProvider;
   const asyncTaskConfig =
@@ -94,10 +97,19 @@ export async function handleUnaryResponse(
         : resources.admissionError(resources.quotaLost());
     }
     let respBytes: Uint8Array;
+    const noteBodyLimit = (bytes: number, source: "body" | "header") => {
+      telemetry.observeAttempt({
+        response_body_limit: {
+          limit_bytes: deps.config.maxBodyBytes,
+          ...(source === "body" ? { observed_bytes_at_least: bytes } : { declared_bytes: bytes }),
+        },
+      });
+    };
     try {
       if (fastResult.fast) {
         if (attempt.aborted) throw attempt.reason ?? new Error("Upstream request aborted");
         if (fastResult.body.byteLength > deps.config.maxBodyBytes) {
+          noteBodyLimit(fastResult.body.byteLength, "body");
           throw new GatewayError(
             413,
             "body_too_large",
@@ -111,6 +123,7 @@ export async function handleUnaryResponse(
           deps.config.maxBodyBytes,
           attempt.signal(),
           deps.transport.bufferedBody(upstreamResp!),
+          noteBodyLimit,
         );
       }
     } catch (error) {
@@ -121,6 +134,13 @@ export async function handleUnaryResponse(
         throw error;
       }
       if (error instanceof ModelError && error.code === "body_too_large") {
+        telemetry.observeAttempt({
+          response_body_limit: { limit_bytes: deps.config.maxBodyBytes },
+        });
+        telemetry.observeGatewayError(
+          "response_body_limit",
+          "Upstream response exceeds the configured size limit",
+        );
         telemetry.noteRoutingOutcome("rejected");
         throw new GatewayError(
           502,
@@ -142,17 +162,25 @@ export async function handleUnaryResponse(
       channel.fail("retryable", undefined, latencyMs);
       throw failure.error;
     }
+    telemetry.observeAttempt({ response_body_complete: true });
     telemetry.observeRoutingUnaryBody();
     attempt.finishExchange();
     pluginSignal.throwIfAborted();
 
     if (!isUpstreamJson) {
+      telemetry.observeAttempt({ terminal_event: "response_body" });
       releaseBackups();
       if (asyncTaskConfig) {
         throw invalidVideoTask();
       }
       const usage = pricing.usageForOperation(undefined, undefined, undefined);
       if (!usage) {
+        telemetry.observeAttempt({ billing_usage: { status: "missing" } });
+        telemetry.observeGatewayError(
+          "invalid_upstream_usage",
+          "Non-JSON response requires character or request pricing basis",
+          "usage",
+        );
         await accounting.finalizeHold("unknown");
         throw new GatewayError(
           502,
@@ -164,6 +192,7 @@ export async function handleUnaryResponse(
         "content-type": upstreamContentType,
       });
       telemetry.noteRoutingOutcome("complete");
+      telemetry.observeAttempt({ billing_usage: { status: "complete", source: "observed" } });
       await settle({
         usage,
         plugin_audit: preRequestAudit,
@@ -191,6 +220,7 @@ export async function handleUnaryResponse(
       }
       throw error;
     }
+    observeResponse(rawJson);
     const inspected = inspectProviderUnaryResponse(
       prepared,
       operation,
@@ -230,6 +260,21 @@ export async function handleUnaryResponse(
     if (outcome.error) return await handleLogicalError(outcome.error, rawJson);
 
     releaseBackups();
+    const source = prepared.upstreamProtocol ?? operation;
+    const wasmBody = outcome.wasm?.body;
+    if (wasmBody && wasmBody !== rawJson)
+      observeResponse(wasmBody, undefined, undefined, operation);
+    if (isProviderFailureResponse(rawJson, source)) {
+      return rejectUnclassifiedProviderFailure(rawJson);
+    }
+    const unary = createProviderUnaryBody(prepared, rawJson, outcome.wasm);
+    if (
+      unary.adaptedBody !== rawJson &&
+      isProviderFailureResponse(unary.adaptedBody, wasmBody === undefined ? source : operation)
+    ) {
+      if (wasmBody === undefined) observeResponse(unary.adaptedBody, undefined, undefined, source);
+      return rejectUnclassifiedProviderFailure(rawJson);
+    }
     if (isFakeJsonOnStream) {
       await accounting.finalizeHold("unknown");
       throw new GatewayError(
@@ -238,7 +283,6 @@ export async function handleUnaryResponse(
         "Upstream returned JSON body instead of event stream",
       );
     }
-    const unary = createProviderUnaryBody(prepared, rawJson, outcome.wasm);
     const upstreamTaskId =
       operation === "videos" && deps.asyncTasks
         ? extractUpstreamTaskId(unary.adaptedBody, asyncTaskConfig ?? null)
@@ -249,6 +293,12 @@ export async function handleUnaryResponse(
     try {
       rawUsage = unary.readUsage();
     } catch (err) {
+      if (err instanceof ModelError) {
+        telemetry.observeAttempt({
+          billing_usage: { status: err.code === "usage_alias_conflict" ? "conflict" : "invalid" },
+        });
+        telemetry.observeGatewayError(err.code, undefined, "usage");
+      }
       await accounting.finalizeHold("unknown");
       channel.fail("retryable", undefined, latencyMs);
       throw err;
@@ -262,6 +312,8 @@ export async function handleUnaryResponse(
       responseModified = rendered.modified;
     } catch (err) {
       if (err instanceof ModelError && err.code === "usage_alias_conflict") {
+        telemetry.observeAttempt({ billing_usage: { status: "conflict" } });
+        telemetry.observeGatewayError(err.code, undefined, "usage");
         await accounting.finalizeHold("unknown");
       }
       throw err;
@@ -279,17 +331,45 @@ export async function handleUnaryResponse(
             ? (optionalObject(clientJson.data).image_urls as unknown[])
             : undefined
         : undefined;
-    const usage = pricing.usageForOperation(
-      rawUsage,
-      imageEntries ? countImageArtifacts(imageEntries) : undefined,
-      authorizedImages,
-    );
+    let usage: Usage | null;
+    try {
+      usage = pricing.usageForOperation(
+        rawUsage,
+        imageEntries ? countImageArtifacts(imageEntries) : undefined,
+        authorizedImages,
+      );
+    } catch (error) {
+      if (
+        error instanceof ModelError &&
+        (error.code === "usage_alias_conflict" || error.code === "invalid_upstream_usage")
+      ) {
+        telemetry.observeAttempt({
+          billing_usage: { status: error.code === "usage_alias_conflict" ? "conflict" : "invalid" },
+        });
+        telemetry.observeGatewayError(error.code, undefined, "usage");
+      }
+      throw error;
+    }
     if (!usage) {
+      telemetry.observeAttempt({
+        billing_usage: {
+          status: rawUsage ? "incomplete" : "missing",
+          ...(rawUsage && { missing_dimensions: pricing.missingUsageDimensions(rawUsage) }),
+        },
+      });
+      telemetry.observeGatewayError(
+        "invalid_upstream_usage",
+        rawUsage
+          ? "Upstream usage is missing required billing evidence"
+          : "Upstream omitted usage metadata",
+        "usage",
+      );
       await accounting.finalizeHold("unknown");
       channel.fail("retryable", undefined, latencyMs);
       throw new GatewayError(502, "invalid_upstream_usage", "Upstream omitted usage metadata");
     }
     telemetry.noteRoutingOutcome("complete");
+    telemetry.observeAttempt({ billing_usage: { status: "complete", source: "observed" } });
 
     let block:
       | (ReturnType<typeof classifyPluginBlock> & {
@@ -453,10 +533,7 @@ export async function handleUnaryResponse(
     if (outTokens > 0 && latencyMs > 0) {
       deps.router.recordThroughput(cand.channel.id, outTokens, latencyMs);
     }
-    const cacheWriteTokens =
-      Number(usage.cache_write_tokens ?? 0) +
-      Number(usage.cache_write_5m_tokens ?? 0) +
-      Number(usage.cache_write_1h_tokens ?? 0);
+    const cacheWriteTokens = cacheWriteTokenCount(usage);
     deps.healthCollector?.recordAttemptOutcome({
       channelId: cand.channel.id,
       model: model.name,
@@ -474,6 +551,7 @@ export async function handleUnaryResponse(
     channel.succeed(latencyMs);
     if (c.req.raw.signal.aborted) return respondClientAborted(telemetry);
     if (block) {
+      telemetry.noteClientTerminalError(block.code);
       telemetry.emitAccessLog(block.status, block.rule);
       return c.json(
         formatProtocolError(
@@ -505,23 +583,30 @@ export async function handleUnaryResponse(
     postResponse?.dispose();
   }
 
+  async function rejectUnclassifiedProviderFailure(body: Record<string, unknown>): Promise<never> {
+    const error = upstreamRejection("retryable");
+    telemetry.recordAttemptFailure(error.code, "protocol", describeFailure?.(body));
+    await accounting.finalizeHold("unknown");
+    throw error;
+  }
+
   async function handleLogicalError(
     logical: MatchedProviderError,
     body: Record<string, unknown>,
   ): Promise<Response | RetryAttempt> {
     const { retry_kind, retry_after_ms, execution } = logical;
+    observeResponse(body, undefined, logical);
     if (operation === "videos" && execution === "NOT_EXECUTED") {
       resources.setVideoAdmissionRetained(false);
     }
-    const failure = `logical_${retry_kind}`;
-    telemetry.recordAttemptFailure(failure, retry_kind, describeFailure?.(body));
+    const rejection = upstreamRejection(retry_kind);
+    telemetry.recordAttemptFailure(rejection.code, retry_kind, describeFailure?.(body));
     const outcome = rejectedOutcome(execution === "NOT_EXECUTED");
     if (retry_kind === "client_error") {
       channel.release();
       releaseBackups();
       await accounting.finishFailedRequest();
       if (c.req.raw.signal.aborted) return respondClientAborted(telemetry);
-      const rejection = upstreamRejection(logical, "Upstream rejected request");
       telemetry.emitAccessLog(rejection.status, rejection.code);
       return c.json(
         formatProtocolError(
@@ -531,13 +616,13 @@ export async function handleUnaryResponse(
           rejection.message,
           requestId,
         ),
-        rejection.status as 400,
+        rejection.status,
         responseHeaders(requestId, trace),
       );
     }
 
-    deps.metrics.recordUpstreamError(cand.channel.name, failure);
+    deps.metrics.recordUpstreamError(cand.channel.name, `logical_${retry_kind}`);
     channel.fail(retry_kind, retry_after_ms, latencyMs);
-    return { outcome, error: upstreamRejection(logical, "Upstream logical error") };
+    return { outcome, error: rejection };
   }
 }

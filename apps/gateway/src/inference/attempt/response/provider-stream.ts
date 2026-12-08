@@ -25,6 +25,13 @@ export function openProviderStream(
     thinkingDisplay: prepared.thinkingDisplay,
     includeChatUsage,
     pluginUsage,
+    observeTerminalUsageError: ({ code }) =>
+      context.telemetry.observeAttempt({
+        billing_usage: { status: code === "usage_alias_conflict" ? "conflict" : "invalid" },
+      }),
+    observeResponse: pluginUsage
+      ? (body, event) => context.observeResponse(body, event, undefined, clientProtocol)
+      : context.observeResponse,
   });
   if (candidate.route.adapter_overrides?.tokenizer)
     enableStreamTokenizer(context, stream.observedOutput);

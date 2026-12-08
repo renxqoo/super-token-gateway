@@ -103,6 +103,8 @@ BEGIN
         GRANT SELECT, INSERT, UPDATE ON public.channel_health_minute_rollups TO stg_data;
         GRANT SELECT, INSERT ON public.channel_health_events TO stg_data;
         GRANT SELECT ON public.channel_runtime_overrides TO stg_data;
+        GRANT SELECT (request_id, attempt_id, state, verdict)
+            ON public.billing_reconciliation_receipts TO stg_data;
     END IF;
     IF to_regrole('stg_control') IS NOT NULL THEN
         GRANT SELECT ON public.channel_health_minute_rollups TO stg_control;

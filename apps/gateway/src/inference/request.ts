@@ -7,6 +7,7 @@ import {
   requestCharacters,
   inspectMeteredRequestSignals,
   isMultipartOperation,
+  observedOutputLimit,
   resolveOutputReservationBounds,
   validateMeteredRequest,
 } from "@gateway/ai";
@@ -108,6 +109,16 @@ function* fallbackRequests(request: InferenceRequest): Iterable<InferenceRequest
     if (!model?.enabled || !model.operations.includes(operation)) continue;
     if (request.key.models.length > 0 && !request.key.models.includes(model.name)) continue;
     const clientBody = bodyForModel(baseBody, operation, parsed);
+    const routing = resolveInferenceRoutingPolicy(model, operation);
+    const stickyAffinity = extractStickyAffinityContext(
+      billingAccount.id,
+      model.name,
+      operation,
+      baseBody,
+      request.c.req.raw.headers,
+      request.initialChars,
+      routing.ordering?.cacheAffinityMinTokens,
+    );
     yield {
       ...request,
       model,
@@ -118,22 +129,12 @@ function* fallbackRequests(request: InferenceRequest): Iterable<InferenceRequest
         model.max_output_tokens,
         request.deps.config.defaultOmittedMaxOutputTokens ?? DEFAULT_OMITTED_MAX_OUTPUT_TOKENS,
       ),
-      routing: resolveInferenceRoutingPolicy(model, operation),
+      routing,
       providerPrefs: mergeAccountRoutingPreferences(
         preferencesForModel(explicitProviderPrefs, parsed, request.identityBody ?? baseBody),
         billingAccount.routing_preferences,
       ),
-      ...(() => {
-        const stickyAffinity = extractStickyAffinityContext(
-          billingAccount.id,
-          model.name,
-          operation,
-          baseBody,
-          request.c.req.raw.headers,
-          request.initialChars,
-        );
-        return stickyAffinity ? { stickyKey: stickyAffinity.key, stickyAffinity } : {};
-      })(),
+      stickyAffinity,
       routedFromFallback: true,
     };
   }
@@ -266,6 +267,7 @@ export async function admitInferenceRequest(
         : parsedRaw;
     }
 
+    telemetry.setRequestedOutputLimit(observedOutputLimit(clientBody, operation));
     let selectedInputModel = typeof clientBody.model === "string" ? clientBody.model.trim() : "";
     let rawModelName = selectedInputModel;
     if (!rawModelName && (operation === "files" || operation === "batches")) {
@@ -360,7 +362,7 @@ export async function admitInferenceRequest(
     const appTitle = reqHeaders.get("x-title")?.trim() || undefined;
     const requestTags = extractRequestTags(clientBody, reqHeaders, key.tags);
     telemetry.setAttribution({ appReferer, appTitle, tags: requestTags });
-    const rawStickyBody = clientBody;
+    const stickyBody = clientBody;
     let identityBody: Record<string, unknown> | undefined;
     if (!isMultipartOp) {
       const transformed = applyMiddleOutTransform(operation, clientBody);
@@ -398,11 +400,11 @@ export async function admitInferenceRequest(
       billingAccount.id,
       model.name,
       operation,
-      rawStickyBody,
+      stickyBody,
       c.req.raw.headers,
       initialChars,
+      routing.ordering?.cacheAffinityMinTokens,
     );
-    const stickyKey = stickyAffinity?.key;
     const maxStreamDurationMs = deps.config.streamMaxDurationMs ?? DEFAULT_INFERENCE_TIMEOUT_MS;
     const firstByteDeadlineMs =
       deps.config.firstByteTimeoutMs !== undefined
@@ -433,7 +435,6 @@ export async function admitInferenceRequest(
       firstByteDeadlineMs,
       ...(providerPrefs ? { providerPrefs } : {}),
       ...(explicitProviderPrefs ? { explicitProviderPrefs } : {}),
-      ...(stickyKey ? { stickyKey } : {}),
       ...(stickyAffinity ? { stickyAffinity } : {}),
       ...(fallbackModels.length > 0 ? { fallbackModels } : {}),
       ...(routedFromFallback ? { routedFromFallback: true } : {}),

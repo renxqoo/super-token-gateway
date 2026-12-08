@@ -79,11 +79,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
   const queries = createLedgerQueries(db);
   const requestLogDb = createDatabase(config.databaseUrl, 1);
   const requestLogs = createInferenceRequestLogWriter(requestLogDb);
-  const healthDb = config.healthDatabaseUrl
-    ? createDatabase(config.healthDatabaseUrl, 1)
-    : ownsDb
-      ? createDatabase(config.databaseUrl, 1)
-      : db;
+  const healthDb = ownsDb ? createDatabase(config.databaseUrl, 1) : db;
   const ownsHealthDb = healthDb !== db;
   const healthStore = createChannelHealthStore(healthDb);
   const nodeId = crypto.randomUUID();
@@ -222,7 +218,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
       return { event_type: "QUOTA_QUARANTINE", severity: "critical" };
     if (event.track === "rate_limit")
       return { event_type: "RATE_LIMIT_COOLDOWN", severity: "warn" };
-    if (event.track === "probe_recovered")
+    if (event.track === "probe_recovered" || event.track === "auth_recovered")
       return { event_type: "CIRCUIT_SLOW_START", severity: "info" };
     if (event.state === "OPEN") return { event_type: "CIRCUIT_OPEN", severity: "critical" };
     if (event.state === "CLOSED") return { event_type: "CIRCUIT_CLOSED", severity: "info" };
@@ -431,6 +427,8 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     snapshot,
     asyncTasks,
     resolveRefundableFailure: controlAsyncTasks.resolveRefundableFailure,
+    metrics,
+    recordInferenceRequest: requestLogs.record,
     cluster,
     transport,
     vertexTokens,
@@ -633,7 +631,6 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
       if (checks.length > 0) await Promise.all(checks);
       await assertSchemaVersion(db);
       if (controlDb !== db) await assertSchemaVersion(controlDb);
-      if (healthDb !== db) await assertSchemaVersion(healthDb);
       if (config.requireDbRoles) {
         await Promise.all([
           assertServiceRole(db, "stg_data"),

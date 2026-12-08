@@ -364,8 +364,26 @@
       "version": 2026120701,
       "files": [
         {
-          "path": "./migrations/0040_intelligent_routing_channel_health.sql",
-          "checksum": "1e8020f30ea79b570ca918c987399fb1186d792e081ce9a0943c16cd604a9f49"
+          "path": "./migrations/0040_inference_diagnostics.sql",
+          "checksum": "8aaa0bf0445676a096d46fe7d341fb76a9415ee1209a00a7a9181de3cd5f2819"
+        }
+      ]
+    },
+    {
+      "version": 2026120702,
+      "files": [
+        {
+          "path": "./migrations/0041_generation_response_id_digest.sql",
+          "checksum": "2dca85842c8f80af3dffaa431a119cf75238ff28a16e75b38f7d007a1913e24d"
+        }
+      ]
+    },
+    {
+      "version": 2026120703,
+      "files": [
+        {
+          "path": "./migrations/0042_intelligent_routing_channel_health.sql",
+          "checksum": "8a35c894406799fdcd56ee86c0ea7cc8e4c8bafe8d8517345cf16456d5a09538"
         }
       ]
     }

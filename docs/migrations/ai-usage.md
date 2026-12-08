@@ -278,7 +278,7 @@ const { method, url, headers } = planTaskQuery({
 - `ai` 包只抛出 `ModelError(status, code, message, options)` 及其子类。`contracts` 的 `GatewayError` 继承它，Gateway 的错误判断统一使用 `instanceof ModelError`。
 - 精确数字规范化抛出 `NumericLiteralError`（`numeric_limit` 或 `invalid_numeric_literal`），`ai` 包解析上游 JSON 时转为同码的 502。
 - `ProviderCapacityError` 与 `ProviderPluginFaultError` 由 WASM 钩子抛出，映射见 5.2。
-- 错误规则或 WASM 钩子判定的 Provider 错误，客户端状态由 `providerErrorStatus` 决定（规则 `http_status` 优先，否则 `client_error` 400、`rate_limit` 429、其余 502）。流中途命中时抛出 `UpstreamStreamError`，Gateway 从中读取判定：`client_error` 不计入线路健康，`rate_limit` 按 `retry_after` 冷却，其余记为失败。
+- 错误规则或 WASM 钩子提供 Provider 分类。Gateway 在 HTTP、JSON 和 SSE 使用同一组公开状态和错误码。已提交 SSE 的 HTTP 状态保持 200，错误帧使用归一后的错误码。`UpstreamStreamError` 将原始判定交给 Gateway，供线路健康及冷却逻辑使用。 [推理错误映射](../inference-errors-and-reconciliation.md#上游错误映射)
 
 ## 8. 扩展
 

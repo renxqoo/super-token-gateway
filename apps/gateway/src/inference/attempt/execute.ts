@@ -1,5 +1,5 @@
-import { ModelError, sanitizeHttpErrorStatus, isConversationalOperation } from "@gateway/ai/values";
 import type { RequestFailureKind } from "@gateway/kernel";
+import { ModelError, isConversationalOperation } from "@gateway/ai/values";
 import {
   GatewayError,
   readBounded,
@@ -8,11 +8,11 @@ import {
   type UpstreamTimingObserver,
 } from "@gateway/contracts";
 import {
-  classifyUpstreamErrorSubcode,
-  evaluateErrorRules,
   formatProtocolError,
+  inspectProviderUnaryResponse,
   isReviewedOperation,
   parseProviderJson,
+  type MatchedProviderError,
   type PreparedUpstreamRequest,
 } from "@gateway/ai";
 import type {
@@ -32,14 +32,14 @@ import type {
 import { channelFailureKind } from "./observation.ts";
 import { utf8FatalDecoder } from "../body.ts";
 import {
-  classifyRequestFailureKind,
   getHeaderValue,
-  isRetryableStatus,
+  classifyUpstreamHttpRejection,
+  classifyRequestFailureKind,
   parseRetryAfterMs,
   publicAdaptiveThinkingMessage,
   responseHeaders,
   upstreamFailure,
-  upstreamRejectionCode,
+  upstreamRejection,
 } from "./response/http.ts";
 import { inspectStreamPrelude } from "./response/stream-prelude.ts";
 import { respondToStream } from "./response/stream.ts";
@@ -80,7 +80,7 @@ export type AttemptExecution = {
   attemptTimeoutMs: number;
   baseAttemptTimeoutMs: number;
   streamIdleTimeoutMs?: number | undefined;
-  deferRateLimitCooldown?: boolean | undefined;
+  cacheRetry?: "initial" | "retry" | undefined;
   unaryClientAbortGraceMs: number;
   requireExecutionEvidence: boolean;
   supplierRequiresEvidence: boolean;
@@ -197,6 +197,7 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
     attempt.finishExchange();
     if (isPreDispatch) {
       accounting.setDispatched(false);
+      accounting.noteRejectedAttempt();
       telemetry.noteRoutingDispatch("not_sent");
     }
     if (pluginSignal.aborted) throw pluginSignal.reason;
@@ -271,11 +272,6 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
   const observed = input.afterHeaders(upstreamStatus, upstreamHeaders);
   const diagnostics = observed instanceof Promise ? await observed : observed;
 
-  if (pluginSignal.aborted) {
-    attempt.dispose();
-    void upstreamResp?.body?.cancel(pluginSignal.reason).catch(() => undefined);
-    throw pluginSignal.reason;
-  }
   const latencyMs = performance.now() - startedAt;
   telemetry.setLatency(latencyMs);
   if (upstreamStatus < 200 || upstreamStatus >= 300) {
@@ -290,6 +286,11 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
     });
   }
 
+  if (pluginSignal.aborted) {
+    attempt.dispose();
+    void upstreamResp?.body?.cancel(pluginSignal.reason).catch(() => undefined);
+    throw pluginSignal.reason;
+  }
   const upstreamContentType =
     (fastResult.fast
       ? fastResult.contentType || getHeaderValue(fastResult.headers, "content-type")
@@ -340,6 +341,7 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
     holdChannel: routing.holdChannel,
     describeFailure: diagnostics.describeFailure,
     describeEventFailure: diagnostics.describeEventFailure,
+    observeResponse: diagnostics.observeResponse,
   };
   if (operation === "videos" || (!isStream && !isUpstreamSse) || isFakeJsonOnStream) {
     return handleUnaryResponse(context);
@@ -403,180 +405,160 @@ async function rejectUpstreamStatus(
 ): Promise<Response | RetryAttempt> {
   const { request, resources, telemetry, accounting, attempt, candidate, routing, prepared } =
     input;
-  const { c, deps, operation, requestId, trace } = request;
+  const { c, billingAccount, deps, operation, requestId, trace } = request;
   const { fastResult, upstreamResp, upstreamStatus, upstreamHeaders, diagnostics, latencyMs } =
     response;
   const { describeFailure, bodyLimit: diagnosticBodyLimit, logDiagnostics } = diagnostics;
   telemetry.setStage("http_response");
   let detail = describeFailure?.();
+  let matched: MatchedProviderError | null = null;
+  let subcodeBody: unknown;
   let confirmedNotExecuted = false;
   const contentType = getHeaderValue(upstreamHeaders, "content-type") ?? "";
   const jsonError = jsonContentType.test(contentType);
   const rules = prepared.mergedOverrides.error_rules;
+  const hasApplicableRules = rules.some((rule) => rule.when_http_status?.includes(upstreamStatus));
+  const hasWasmHook =
+    prepared.resolvedProvider.kind === "WASM" &&
+    prepared.resolvedProvider.config.hooks.includes("adapt_response");
+  const needsClassification = hasApplicableRules || hasWasmHook;
+  const cacheRetryCandidate = upstreamStatus === 429 && input.cacheRetry !== undefined;
   const needsEvidence =
-    (input.requireExecutionEvidence ||
-      input.supplierRequiresEvidence ||
-      response.videoMayHaveStarted) &&
-    rules.some(
-      (rule) =>
-        rule.execution === "NOT_EXECUTED" && rule.when_http_status?.includes(upstreamStatus),
-    );
-  const needsDiagnostic =
-    !detail &&
-    describeFailure &&
-    diagnosticBodyLimit > 0 &&
-    (diagnostics.codePathDiagnostics || (logDiagnostics && upstreamStatus >= 400));
+    input.requireExecutionEvidence ||
+    input.supplierRequiresEvidence ||
+    response.videoMayHaveStarted ||
+    cacheRetryCandidate;
   const needsSubcodeInspection =
     upstreamStatus === 400 ||
     upstreamStatus === 401 ||
     upstreamStatus === 402 ||
     upstreamStatus === 403 ||
     upstreamStatus === 429;
-  let parsedErrorBody: unknown;
-  if (jsonError && (needsEvidence || needsDiagnostic || needsSubcodeInspection)) {
-    const evidenceLimit = Math.min(deps.config.maxBodyBytes, 8192);
-    const bodyLimit = needsEvidence
-      ? evidenceLimit
-      : Math.max(diagnosticBodyLimit, needsSubcodeInspection ? 4096 : 0);
+  const subcodeLimit = Math.min(deps.config.maxBodyBytes, 4096);
+  const needsDiagnostic =
+    !detail &&
+    describeFailure &&
+    diagnosticBodyLimit > 0 &&
+    (diagnostics.codePathDiagnostics || (logDiagnostics && upstreamStatus >= 400));
+  if (
+    jsonError &&
+    (needsClassification || needsDiagnostic || logDiagnostics || needsSubcodeInspection)
+  ) {
+    const bodyLimit = needsClassification
+      ? Math.min(deps.config.maxBodyBytes, 8192)
+      : Math.max(diagnosticBodyLimit, needsSubcodeInspection ? subcodeLimit : 0);
     try {
-      const signal = attempt.signal();
+      const attemptSignal = attempt.signal();
+      const signal = needsClassification
+        ? attemptSignal
+        : AbortSignal.any([attemptSignal, AbortSignal.timeout(200)]);
       const bytes = fastResult.fast
         ? fastResult.body
         : (deps.transport.bufferedBody(fastResult.response) ??
-          (needsEvidence || logDiagnostics || needsSubcodeInspection
-            ? await readBounded(
-                fastResult.response.body,
-                bodyLimit,
-                needsEvidence ? signal : AbortSignal.any([signal, AbortSignal.timeout(200)]),
-              )
+          (needsClassification || logDiagnostics || needsSubcodeInspection
+            ? await readBounded(fastResult.response.body, bodyLimit, signal)
             : undefined));
       signal.throwIfAborted();
       if (bytes?.byteLength && bytes.byteLength <= bodyLimit) {
+        telemetry.observeAttempt({ response_body_complete: true });
         const body = parseProviderJson(utf8FatalDecoder.decode(bytes));
-        parsedErrorBody = body;
-        if (needsEvidence)
-          confirmedNotExecuted =
-            evaluateErrorRules(upstreamStatus, body, rules)?.execution === "NOT_EXECUTED";
+        if (needsSubcodeInspection && bytes.byteLength <= subcodeLimit) subcodeBody = body;
+        if (body && typeof body === "object" && !Array.isArray(body)) {
+          const fields = body as Record<string, unknown>;
+          try {
+            if (needsClassification) {
+              const inspected = await inspectProviderUnaryResponse(
+                prepared,
+                operation,
+                candidate.route.upstream_model,
+                { status: upstreamStatus, headers: upstreamHeaders, body: fields },
+                () => ({ tenantId: billingAccount.id, signal }),
+              );
+              signal.throwIfAborted();
+              matched = inspected.error;
+              if (needsEvidence) confirmedNotExecuted = matched?.execution === "NOT_EXECUTED";
+            }
+          } finally {
+            diagnostics.observeResponse(fields, undefined, matched ?? undefined);
+          }
+        }
         if (bytes.byteLength <= diagnosticBodyLimit) detail ??= describeFailure?.(body);
       }
     } catch {
-      confirmedNotExecuted = false;
+      void 0;
     }
   }
+  const { kind, channelFailure, failureKind, healthFailureKind, retryRoute } =
+    classifyUpstreamHttpRejection(upstreamStatus, matched?.retry_kind, subcodeBody);
+  const retryAfterMs =
+    matched?.retry_after_ms ?? parseRetryAfterMs(getHeaderValue(upstreamHeaders, "retry-after"));
+  const deferCooldown =
+    input.cacheRetry === "initial" &&
+    cacheRetryCandidate &&
+    channelFailure === "rate_limit" &&
+    retryRoute &&
+    confirmedNotExecuted &&
+    !input.pluginSignal.aborted &&
+    !resources.interrupted(true);
   if (response.videoMayHaveStarted && confirmedNotExecuted) {
     resources.setVideoAdmissionRetained(false);
   }
+  const adaptiveThinkingMessage =
+    kind === "client_error" && operation === "messages" && upstreamStatus === 400
+      ? publicAdaptiveThinkingMessage(detail, candidate.route.upstream_model)
+      : undefined;
+  const rejection = upstreamRejection(kind, adaptiveThinkingMessage);
+  telemetry.setFailureKind?.(healthFailureKind);
+  telemetry.recordAttemptFailure(rejection.code, failureKind, detail);
+  const outcome = routing.rejectedOutcome(confirmedNotExecuted, cacheRetryCandidate);
+  attempt.finishExchange();
   if (input.pluginSignal.aborted) {
-    attempt.dispose();
     void upstreamResp?.body?.cancel(input.pluginSignal.reason).catch(() => undefined);
     throw input.pluginSignal.reason;
   }
-  if (input.requireExecutionEvidence && resources.interrupted(true)) {
-    attempt.dispose();
-    void upstreamResp?.body?.cancel().catch(() => undefined);
-    routing.channel.release();
-    routing.releaseBackups();
-    await accounting.finalizeHold("unknown");
-    throw resources.admissionError(resources.quotaLost(true));
-  }
-  const subcode = needsSubcodeInspection
-    ? classifyUpstreamErrorSubcode(upstreamStatus, parsedErrorBody)
-    : null;
-  const baseRetryKind = isRetryableStatus(upstreamStatus);
-  const effectiveRetryKind: "rate_limit" | "auth_error" | "quota_depleted" | "retryable" | null =
-    subcode === "upstream_quota_depleted"
-      ? "quota_depleted"
-      : subcode === "auth_error"
-        ? "auth_error"
-        : baseRetryKind;
-  const healthFailureKind: RequestFailureKind =
-    effectiveRetryKind === "quota_depleted"
-      ? "upstream_quota_depleted"
-      : effectiveRetryKind === "auth_error"
-        ? "auth_error"
-        : effectiveRetryKind === "rate_limit"
-          ? "rate_limited_429"
-          : effectiveRetryKind === "retryable"
-            ? "upstream_5xx"
-            : "client_error";
-  telemetry.setFailureKind?.(healthFailureKind);
-  telemetry.recordAttemptFailure(
-    "upstream_http_error",
-    effectiveRetryKind === "quota_depleted"
-      ? "auth_error"
-      : (effectiveRetryKind ??
-          (upstreamStatus >= 400 && upstreamStatus < 500 ? "client_error" : "other")),
-    detail,
-  );
-  attempt.dispose();
   void upstreamResp?.body?.cancel().catch(() => undefined);
-  resources.clearChannelLimit();
-  const outcome = routing.rejectedOutcome(confirmedNotExecuted);
   deps.healthCollector?.recordAttemptOutcome({
     channelId: candidate.channel.id,
     model: request.model.name,
     success: false,
     failureKind: healthFailureKind,
   });
-  if (effectiveRetryKind) {
-    const quarantine =
-      candidate.channel.routing_policy?.quarantine &&
-      typeof candidate.channel.routing_policy.quarantine === "object"
-        ? (candidate.channel.routing_policy.quarantine as Record<string, unknown>)
-        : undefined;
-    const retryAfterMs = parseRetryAfterMs(getHeaderValue(upstreamHeaders, "retry-after"));
+  if (channelFailure) {
+    const quarantine = candidate.channel.routing_policy?.quarantine as
+      { quota_depleted_ms?: number; auth_error_ms?: number } | undefined;
+    const delay =
+      channelFailure === "quota_depleted"
+        ? quarantine?.quota_depleted_ms
+        : channelFailure === "auth_error"
+          ? quarantine?.auth_error_ms
+          : retryAfterMs;
     deps.metrics.recordUpstreamError(candidate.channel.name, `http_${upstreamStatus}`);
     request.state?.adaptiveRouting?.observeChannel(candidate.channel.id, false);
-    if (effectiveRetryKind === "quota_depleted") {
-      const quotaMs =
-        typeof quarantine?.quota_depleted_ms === "number" ? quarantine.quota_depleted_ms : 300_000;
-      routing.channel.fail("quota_depleted", quotaMs, latencyMs);
-    } else if (effectiveRetryKind === "auth_error") {
-      const authMs =
-        typeof quarantine?.auth_error_ms === "number" ? quarantine.auth_error_ms : undefined;
-      routing.channel.fail("auth_error", authMs, latencyMs);
-    } else if (effectiveRetryKind === "rate_limit") {
-      if (!input.deferRateLimitCooldown) {
-        routing.channel.fail("rate_limit", retryAfterMs, latencyMs);
-      }
-    } else {
-      routing.channel.fail("retryable", retryAfterMs, latencyMs);
-    }
+    if (!deferCooldown) routing.channel.fail(channelFailure, delay, latencyMs);
+  } else {
+    routing.channel.release();
+  }
+  if (input.requireExecutionEvidence && resources.interrupted(true)) {
+    routing.releaseBackups();
+    await accounting.finishFailedRequest();
+    throw resources.admissionError(resources.quotaLost(true));
+  }
+  if (retryRoute) {
     return {
       outcome,
-      statusCode: upstreamStatus,
+      deferredRateLimitCooldown: deferCooldown,
       retryAfterMs,
       failureKind: healthFailureKind,
-      error: new GatewayError(
-        effectiveRetryKind === "rate_limit" ? 429 : 502,
-        upstreamRejectionCode(effectiveRetryKind),
-        `Upstream returned HTTP ${upstreamStatus}`,
-      ),
+      error: rejection,
     };
   }
-  routing.channel.release();
   routing.releaseBackups();
   await accounting.finishFailedRequest();
   if (c.req.raw.signal.aborted) return respondClientAborted(telemetry);
-  const clientStatus = sanitizeHttpErrorStatus(upstreamStatus, 502);
-  const rejected = clientStatus === upstreamStatus;
-  const code = rejected ? "upstream_client_error" : "upstream_error";
-  const adaptiveThinkingMessage =
-    operation === "messages" && upstreamStatus === 400
-      ? publicAdaptiveThinkingMessage(detail, candidate.route.upstream_model)
-      : undefined;
-  telemetry.emitAccessLog(clientStatus, code);
+  telemetry.emitAccessLog(rejection.status, rejection.code);
   return c.json(
-    formatProtocolError(
-      operation,
-      clientStatus,
-      code,
-      rejected
-        ? (adaptiveThinkingMessage ?? `Upstream rejected request with HTTP ${upstreamStatus}`)
-        : `Upstream returned HTTP ${upstreamStatus}`,
-      requestId,
-    ),
-    clientStatus,
+    formatProtocolError(operation, rejection.status, rejection.code, rejection.message, requestId),
+    rejection.status,
     responseHeaders(requestId, trace),
   );
 }

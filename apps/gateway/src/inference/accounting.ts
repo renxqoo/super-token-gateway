@@ -17,7 +17,6 @@ import { fastUuid, type HydratedCandidate } from "../proxy-state.ts";
 import type { InferenceRequest } from "./types.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { RequestIdentity } from "./request-identity.ts";
-import { routeAttemptTimeoutMs } from "./failover-policy.ts";
 import type { ProviderRoutingPreferences } from "./routing-extensions.ts";
 
 export function mapHoldError(code: string, message: string): GatewayError {
@@ -103,9 +102,12 @@ export class InferenceAccounting {
   private finalizing: Promise<boolean> | undefined;
   private dispatched = false;
   private _unknownAttempt = false;
+  private pendingReason: ReturnType<InferenceTelemetry["reconciliationReason"]> | undefined;
   private providerRequestIds: Map<string, string> | undefined;
   private _ratedAt: string | undefined;
   private heldModel: string | undefined;
+  private heldAttemptId: string | undefined;
+  private heldAttemptDisposition: "not_sent" | "at_risk" | "rejected" = "not_sent";
 
   constructor(
     private request: InferenceRequest,
@@ -123,14 +125,31 @@ export class InferenceAccounting {
   private async finalize(mode: HoldDisposition): Promise<boolean> {
     const { ledger } = this.request.deps;
     const { requestId } = this.request;
+    const attemptReason = mode !== "release" ? this.telemetry.reconciliationReason() : undefined;
+    const knownFailedAttempt =
+      mode === "unknown" && this.heldAttemptDisposition !== "at_risk"
+        ? this.heldAttemptId
+        : undefined;
+    const reason = mode === "unknown" ? (this.pendingReason ?? attemptReason) : undefined;
+    if (attemptReason && !knownFailedAttempt)
+      this.telemetry.observeAttempt({ reconciliation_reason: attemptReason });
+    const diagnostics = this.telemetry.attemptSnapshot(this.heldAttemptId);
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        if (mode === "unknown") await ledger.markUnknown(requestId, this.providerRequestIds);
+        if (mode === "unknown")
+          await ledger.markUnknown(
+            requestId,
+            this.providerRequestIds,
+            reason,
+            diagnostics,
+            knownFailedAttempt,
+          );
         else
           await ledger.releaseHold(
             requestId,
             mode === "release_customer" ? "CUSTOMER" : "ALL",
             this.providerRequestIds,
+            diagnostics,
           );
         this.hold = "settled";
         return true;
@@ -234,16 +253,11 @@ export class InferenceAccounting {
     };
   }
 
-  private holdExpiresAt(candidate: HydratedCandidate): string {
+  private holdExpiresAt(executionDeadlineMs: number): string {
     const { deps, state, isStream, maxStreamDurationMs } = this.request;
-    const effectiveAttemptMs = routeAttemptTimeoutMs(
-      candidate.route.retry_policy,
-      deps.config.attemptTimeoutMs,
-      candidate.channel.routing_policy,
-    );
+    const remainingMs = Math.ceil(Math.max(0, executionDeadlineMs - performance.now()) / 100) * 100;
     return state.cachedExpiresAt(
-      Math.max(deps.config.holdTtlMs, effectiveAttemptMs + 30_000) +
-        (isStream ? maxStreamDurationMs : 0),
+      Math.max(deps.config.holdTtlMs, remainingMs + 30_000) + (isStream ? maxStreamDurationMs : 0),
     );
   }
 
@@ -251,6 +265,7 @@ export class InferenceAccounting {
     attemptId: string,
     quote: AttemptQuote,
     idempotency: RequestIdentity | null,
+    executionDeadlineMs: number,
     clampToBudget?: AcquireHoldInput["clamp_to_budget"],
   ) {
     const { deps, requestId, operation, billingAccount, key, model } = this.request;
@@ -289,13 +304,15 @@ export class InferenceAccounting {
       supplier_channel_id: candidate.channel.id,
       supplier_currency: customer.supplierSnapshot?.currency ?? candidate.costPrice.currency,
       supplier_atoms: supplierAtoms,
-      expires_at: this.holdExpiresAt(candidate),
+      expires_at: this.holdExpiresAt(executionDeadlineMs),
       ...(trackedClamp ? { clamp_to_budget: trackedClamp } : {}),
     });
     if (result.ok && !result.replayed) {
       this.acquired = true;
       this.hold = "held";
       this.heldModel = model.name;
+      this.heldAttemptId = attemptId;
+      this.heldAttemptDisposition = "not_sent";
       this.heldCustomerAtoms = BigInt(result.held_atoms);
       this.heldSupplierAtoms = BigInt(
         result.effective_output_bound !== undefined && clampedSupplierAtoms
@@ -325,12 +342,14 @@ export class InferenceAccounting {
     previous: { attemptId: string; outcome: AttemptOutcome },
     nextAttemptId: string,
     quote: AttemptQuote,
+    executionDeadlineMs: number,
     clampToBudget?: AcquireHoldInput["clamp_to_budget"],
   ) {
     const { deps, requestId, model } = this.request;
     const { candidate, customer, customerAtoms, supplierAtoms } = quote;
     const switchingModel = this.heldModel !== model.name;
     const providerRequestId = this.providerRequestIds?.get(previous.attemptId);
+    const diagnostics = this.telemetry.attemptSnapshot(previous.attemptId);
     let clampedSupplierAtoms: string | undefined;
     const trackedClamp: AcquireHoldInput["clamp_to_budget"] = clampToBudget
       ? (maxCustomerAtoms) => {
@@ -343,6 +362,7 @@ export class InferenceAccounting {
       request_id: requestId,
       failed_attempt_id: previous.attemptId,
       failed_outcome: previous.outcome,
+      ...(diagnostics && { failed_diagnostics: diagnostics }),
       next_attempt_id: nextAttemptId,
       ...(switchingModel ? { next_model: model.name } : {}),
       next_account_id: candidate.account.id,
@@ -363,7 +383,7 @@ export class InferenceAccounting {
       ...(customer.supplierSnapshot
         ? { next_supplier_pricing_snapshot: customer.supplierSnapshot }
         : {}),
-      expires_at: this.holdExpiresAt(candidate),
+      expires_at: this.holdExpiresAt(executionDeadlineMs),
       ...(providerRequestId ? { failed_provider_request_id: providerRequestId } : {}),
       ...(switchingModel || BigInt(customerAtoms) > this.heldCustomerAtoms
         ? { required_customer_atoms: customerAtoms }
@@ -372,6 +392,8 @@ export class InferenceAccounting {
     });
     if (result.ok) {
       this.heldModel = model.name;
+      this.heldAttemptId = nextAttemptId;
+      this.heldAttemptDisposition = "not_sent";
       this.heldCustomerAtoms = BigInt(result.held_atoms);
       this.heldSupplierAtoms = BigInt(
         result.effective_output_bound !== undefined && clampedSupplierAtoms
@@ -384,10 +406,18 @@ export class InferenceAccounting {
 
   setDispatched(value: boolean): void {
     this.dispatched = value;
+    if (value) this.heldAttemptDisposition = "at_risk";
+  }
+
+  noteRejectedAttempt(): void {
+    this.heldAttemptDisposition = "rejected";
   }
 
   noteUnknownAttempt(): void {
     this._unknownAttempt = true;
+    const reason = this.telemetry.reconciliationReason();
+    this.pendingReason ??= reason;
+    this.telemetry.observeAttempt({ reconciliation_reason: reason });
   }
 
   get unknownAttempt(): boolean {
@@ -464,6 +494,8 @@ export class InferenceAccounting {
       if (details.charge_policy !== undefined) input.charge_policy = details.charge_policy;
       if (details.moderation_blocked !== undefined)
         input.moderation_blocked = details.moderation_blocked;
+      const diagnostics = this.telemetry.attemptSnapshot(attemptId);
+      if (diagnostics) input.diagnostics = diagnostics;
       if (details.async_task !== undefined) {
         input.async_task = { id: `vid_${fastUuid().replaceAll("-", "")}`, ...details.async_task };
       }
@@ -474,10 +506,21 @@ export class InferenceAccounting {
         (result.code === "invalid_upstream_usage" || result.code === "usage_alias_conflict")
       ) {
         this.telemetry.noteRoutingInvalidUsage();
+        this.telemetry.observeAttempt({
+          billing_usage: {
+            status: result.code === "usage_alias_conflict" ? "conflict" : "invalid",
+          },
+        });
+        this.telemetry.observeGatewayError(result.code, undefined, "settlement");
         throw new GatewayError(502, result.code, result.message);
       }
       if (!result?.ok) {
         deps.metrics.ledgerCommitFailures++;
+        this.telemetry.observeGatewayError(
+          "ledger_commit_failed",
+          "Ledger could not confirm settlement",
+          "settlement",
+        );
         throw new GatewayError(503, "ledger_commit_failed", "Ledger could not confirm settlement");
       }
       this.hold = "settled";

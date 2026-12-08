@@ -133,6 +133,7 @@ GRANT SELECT ON public.billing_reconciliation_receipts, public.billing_reconcili
 GRANT INSERT ON public.billing_reconciliation_receipts, public.billing_reconciliation_budgets,
   public.billing_reconciliation_policies TO stg_control;
 GRANT INSERT ON public.billing_reconciliation_receipts TO stg_worker;
+GRANT SELECT (request_id, attempt_id, state, verdict) ON public.billing_reconciliation_receipts TO stg_data;
 GRANT SELECT, INSERT ON public.billing_reconciliation_polls TO stg_worker;
 GRANT UPDATE (next_at, poll_count) ON public.billing_reconciliation_polls TO stg_worker;
 GRANT UPDATE (state, result, reviewed_at) ON public.billing_reconciliation_receipts TO stg_control, stg_worker;
@@ -154,6 +155,9 @@ GRANT INSERT ON public.billing_charges TO stg_worker;
 GRANT INSERT (event_id, kind, request_id, billing_account_id, payload) ON public.outbox_events TO stg_worker;
 GRANT USAGE ON SEQUENCE public.outbox_events_seq_seq TO stg_worker;
 GRANT INSERT ON public.inference_request_logs TO stg_data;
+GRANT SELECT (request_id, billing_request_id, billing_account_id, channel, duration_ms, response_id,
+  response_id_digest, app_referer, app_title, tags, enterprise_member_id, status, started_at)
+  ON public.inference_request_logs TO stg_data;
 GRANT SELECT ON public.inference_request_logs TO stg_control;
 GRANT SELECT, INSERT, UPDATE ON public.channel_health_minute_rollups TO stg_data;
 GRANT SELECT ON public.channel_health_minute_rollups TO stg_control, stg_audit;
@@ -163,4 +167,9 @@ GRANT DELETE ON public.channel_health_events TO stg_worker;
 GRANT SELECT ON public.channel_health_events TO stg_audit;
 GRANT SELECT ON public.channel_runtime_overrides TO stg_data, stg_control, stg_worker, stg_audit;
 GRANT INSERT, UPDATE, DELETE ON public.channel_runtime_overrides TO stg_control;
+GRANT INSERT ON public.inference_attempt_diagnostics TO stg_data;
+GRANT SELECT (attempt_id, request_id, write_version, details), UPDATE (write_version, details)
+  ON public.inference_attempt_diagnostics TO stg_data;
+GRANT SELECT ON public.inference_attempt_diagnostics TO stg_control;
+GRANT UPDATE (reconciliation_reason) ON public.billing_holds TO stg_data, stg_worker;
 COMMIT;

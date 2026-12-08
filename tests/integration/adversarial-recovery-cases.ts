@@ -543,116 +543,126 @@ export function registerRecoveryCases() {
     }
   });
 
-  test("symptom: an upstream business error prematurely releases an evidence-required hold", async () => {
-    const upstream = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: () =>
-        Response.json(
-          { vendor: { code: "BUSY" } },
-          {
-            headers: { "x-vendor-request-id": "vendor-throttle-reconciliation" },
-          },
-        ),
-    });
-    const runtime = createGatewayRuntime({ config: makeConfig(), db });
-    try {
-      await runtime.start();
-      const { billingAccountId, key, channel, customer, supplier, call } = await seed(
-        runtime,
-        `http://127.0.0.1:${upstream.port}`,
-      );
-      const model = "reconciliation-provider-error";
-      const routeId = crypto.randomUUID();
-      await call("PUT", "/internal/v1/models", {
-        name: model,
-        operations: ["chat"],
-        max_output_tokens: 64,
+  test.each([
+    ["ordinary", "vendor-throttle-reconciliation"],
+    ["prefixed", "rk-confirmed-order-20261207"],
+    ["encoded", "eyJ-reference-42"],
+    ["vendor-url", "https://vendor.example/request/42"],
+  ])(
+    "symptom: an upstream business error loses the evidence-required hold or its request ID (%s)",
+    async (scenario, providerRequestId) => {
+      const upstream = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: () =>
+          Response.json(
+            { vendor: { code: "BUSY" } },
+            {
+              headers: { "x-vendor-request-id": providerRequestId },
+            },
+          ),
       });
-      const putRoute = (definitive: boolean) =>
-        call("PUT", "/internal/v1/routes", {
-          id: routeId,
-          model_name: model,
-          channel_id: channel.id,
-          upstream_model: model,
+      const runtime = createGatewayRuntime({ config: makeConfig(), db });
+      try {
+        await runtime.start();
+        const { billingAccountId, key, channel, customer, supplier, call } = await seed(
+          runtime,
+          `http://127.0.0.1:${upstream.port}`,
+        );
+        const model = `reconciliation-provider-error-${scenario}`;
+        const routeId = crypto.randomUUID();
+        await call("PUT", "/internal/v1/models", {
+          name: model,
           operations: ["chat"],
-          billing_price_id: customer.id,
-          cost_version_id: supplier.id,
-          adapter_overrides: {
-            reconciliation_response_id_header: "x-vendor-request-id",
-            error_rules: [
-              {
-                path: "vendor.code",
-                equals: "BUSY",
-                retry_kind: "client_error",
-                http_status: 429,
-                ...(definitive ? { execution: "NOT_EXECUTED" } : {}),
-              },
-            ],
-          },
+          max_output_tokens: 64,
         });
+        const putRoute = (definitive: boolean) =>
+          call("PUT", "/internal/v1/routes", {
+            id: routeId,
+            model_name: model,
+            channel_id: channel.id,
+            upstream_model: model,
+            operations: ["chat"],
+            billing_price_id: customer.id,
+            cost_version_id: supplier.id,
+            adapter_overrides: {
+              reconciliation_response_id_header: "x-vendor-request-id",
+              error_rules: [
+                {
+                  path: "vendor.code",
+                  equals: "BUSY",
+                  retry_kind: "client_error",
+                  http_status: 429,
+                  ...(definitive ? { execution: "NOT_EXECUTED" } : {}),
+                },
+              ],
+            },
+          });
 
-      await putRoute(false);
-      const unknown = await runtime.publicApp.fetch(chatRequest(key, model, { stream: false }));
-      expect(unknown.status).toBe(429);
-      await unknown.text();
-      const requestId = unknown.headers.get("x-request-id")!;
-      const [hold] =
-        await db`SELECT state, supplier_holds FROM public.billing_holds WHERE request_id=${requestId}`;
-      expect(hold.state).toBe("UNKNOWN");
-      expect(hold.supplier_holds).toMatchObject([
-        { state: "UNKNOWN", provider_request_id: "vendor-throttle-reconciliation" },
-      ]);
+        await putRoute(false);
+        const unknown = await runtime.publicApp.fetch(chatRequest(key, model, { stream: false }));
+        expect(unknown.status).toBe(400);
+        expect(await unknown.json()).toMatchObject({ error: { code: "upstream_client_error" } });
+        const requestId = unknown.headers.get("x-request-id")!;
+        const [hold] =
+          await db`SELECT state, supplier_holds FROM public.billing_holds WHERE request_id=${requestId}`;
+        expect(hold.state).toBe("UNKNOWN");
+        expect(hold.supplier_holds).toMatchObject([
+          { state: "UNKNOWN", provider_request_id: providerRequestId },
+        ]);
 
-      const wrongReceipt = {
-        request_id: requestId,
-        attempt_id: hold.supplier_holds[0].attempt_id,
-        provider_request_id: "other-provider-request",
-        account_id: hold.supplier_holds[0].account_id,
-        channel_id: channel.id,
-        currency: "USD",
-        evidence_ref: "supplier-proof",
-        verdict: "NOT_EXECUTED",
-      };
-      const rejected = await internalCall(
-        runtime.internalApp,
-        "POST",
-        "/internal/v1/reconciliation/receipts",
-        { receipts: [wrongReceipt] },
-      );
-      expect(rejected.data).toEqual({
-        results: [{ attempt_id: wrongReceipt.attempt_id, status: "identity_conflict" }],
-      });
-      expect(BigInt((await wallet(runtime, billingAccountId)).reserved_atoms)).toBeGreaterThan(0n);
+        const wrongReceipt = {
+          request_id: requestId,
+          attempt_id: hold.supplier_holds[0].attempt_id,
+          provider_request_id: "other-provider-request",
+          account_id: hold.supplier_holds[0].account_id,
+          channel_id: channel.id,
+          currency: "USD",
+          evidence_ref: "supplier-proof",
+          verdict: "NOT_EXECUTED",
+        };
+        const rejected = await internalCall(
+          runtime.internalApp,
+          "POST",
+          "/internal/v1/reconciliation/receipts",
+          { receipts: [wrongReceipt] },
+        );
+        expect(rejected.data).toEqual({
+          results: [{ attempt_id: wrongReceipt.attempt_id, status: "identity_conflict" }],
+        });
+        expect(BigInt((await wallet(runtime, billingAccountId)).reserved_atoms)).toBeGreaterThan(
+          0n,
+        );
 
-      await putRoute(true);
-      const certain = await runtime.publicApp.fetch(chatRequest(key, model, { stream: false }));
-      expect(certain.status).toBe(429);
-      await certain.text();
-      const [released] =
-        await db`SELECT state FROM public.billing_holds WHERE request_id=${certain.headers.get("x-request-id")}`;
-      expect(released.state).toBe("RELEASED");
+        await putRoute(true);
+        const certain = await runtime.publicApp.fetch(chatRequest(key, model, { stream: false }));
+        expect(certain.status).toBe(400);
+        expect(await certain.json()).toMatchObject({ error: { code: "upstream_client_error" } });
+        const [released] =
+          await db`SELECT state FROM public.billing_holds WHERE request_id=${certain.headers.get("x-request-id")}`;
+        expect(released.state).toBe("RELEASED");
 
-      const valid = await internalCall(
-        runtime.internalApp,
-        "POST",
-        "/internal/v1/reconciliation/receipts",
-        {
-          receipts: [{ ...wrongReceipt, provider_request_id: "vendor-throttle-reconciliation" }],
-        },
-      );
-      expect(valid.data).toEqual({
-        results: [{ attempt_id: wrongReceipt.attempt_id, status: "accepted" }],
-      });
-      expect(await runtime.ledger.processReconciliation(5)).toEqual({ receipts: 1, waivers: 0 });
-      expect(await wallet(runtime, billingAccountId)).toMatchObject({
-        reserved_atoms: "0",
-        spent_atoms: "0",
-      });
-      expect((await runtime.ledger.auditConservation()).ok).toBe(true);
-    } finally {
-      await runtime.close();
-      await upstream.stop(true);
-    }
-  });
+        const valid = await internalCall(
+          runtime.internalApp,
+          "POST",
+          "/internal/v1/reconciliation/receipts",
+          {
+            receipts: [{ ...wrongReceipt, provider_request_id: providerRequestId }],
+          },
+        );
+        expect(valid.data).toEqual({
+          results: [{ attempt_id: wrongReceipt.attempt_id, status: "accepted" }],
+        });
+        expect(await runtime.ledger.processReconciliation(5)).toEqual({ receipts: 1, waivers: 0 });
+        expect(await wallet(runtime, billingAccountId)).toMatchObject({
+          reserved_atoms: "0",
+          spent_atoms: "0",
+        });
+        expect((await runtime.ledger.auditConservation()).ok).toBe(true);
+      } finally {
+        await runtime.close();
+        await upstream.stop(true);
+      }
+    },
+  );
 }

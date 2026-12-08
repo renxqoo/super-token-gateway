@@ -1,6 +1,10 @@
 import { ModelError, isConversationalOperation } from "@gateway/ai/values";
-import { GatewayError } from "@gateway/contracts";
-import { prepareUpstreamRequest, type UpstreamRequestPlan } from "@gateway/ai";
+import { DEFAULT_EXTENDED_CACHE_STICKY_TTL_MS, GatewayError } from "@gateway/contracts";
+import {
+  prepareUpstreamRequest,
+  providerReconciliationId,
+  type UpstreamRequestPlan,
+} from "@gateway/ai";
 import { executeAttempt } from "./attempt/execute.ts";
 import { getHeaderValue } from "./attempt/response/http.ts";
 import type { RetryAttempt } from "./attempt/host.ts";
@@ -25,6 +29,24 @@ import {
   type UpstreamPreparation,
 } from "./upstream-attempt.ts";
 
+function positiveMs(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function stickyPinTtlMs(
+  channelRoutingPolicy: Record<string, unknown> | undefined,
+  extendedCacheTtl: boolean | undefined,
+): number | undefined {
+  const raw = channelRoutingPolicy?.cache_affinity;
+  const cacheAffinity =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : undefined;
+  return extendedCacheTtl
+    ? (positiveMs(cacheAffinity?.extended_cache_ttl_ms) ?? DEFAULT_EXTENDED_CACHE_STICKY_TTL_MS)
+    : positiveMs(cacheAffinity?.cache_ttl_ms);
+}
+
 export async function dispatchInferenceAttempt(
   request: InferenceRequest,
   resources: InferenceResources,
@@ -44,7 +66,7 @@ export async function dispatchInferenceAttempt(
     attemptTimeoutMs: number;
     baseAttemptTimeoutMs: number;
     streamIdleTimeoutMs?: number | undefined;
-    deferRateLimitCooldown?: boolean | undefined;
+    cacheRetry?: "initial" | "retry" | undefined;
     previousFailedChannelId?: string | undefined;
     subsidyLossAtoms?: bigint | undefined;
     preparedAttempt: UpstreamRequestPlan | null;
@@ -94,13 +116,19 @@ export async function dispatchInferenceAttempt(
       subsidyLossAtoms: options.subsidyLossAtoms ?? 0n,
     },
   );
+  telemetry.observeAttempt({ upstream_model: cand.route.upstream_model });
   const { providerIdHeader, requiresEvidence } = supplierReconciliation(cand);
-  const rejectedOutcome = (notExecuted = false) => {
+  const rejectedOutcome = (notExecuted = false, requireEvidence = false) => {
     const outcome = rejectedAttemptOutcome(
       notExecuted,
-      requireExecutionEvidence || requiresEvidence || resources.videoAdmissionRetained,
+      requireEvidence ||
+        requireExecutionEvidence ||
+        requiresEvidence ||
+        resources.videoAdmissionRetained,
     );
+    if (notExecuted) accounting.setDispatched(false);
     if (outcome === "UNKNOWN") accounting.noteUnknownAttempt();
+    else accounting.noteRejectedAttempt();
     return outcome;
   };
   const { channel, holdChannel, recordDialFailure } = openChannelOutcome(
@@ -175,7 +203,15 @@ export async function dispatchInferenceAttempt(
     throw err;
   }
 
-  const execResult = await executeAttempt({
+  telemetry.observePreparedOutput(prepared.outputLimit, options.outputBound);
+  const provider = prepared.resolvedProvider;
+  telemetry.observeAttempt({
+    provider_name: provider.name,
+    provider_version: provider.version,
+    ...(provider.plugin_id && { provider_plugin_id: provider.plugin_id }),
+  });
+
+  return executeAttempt({
     request,
     resources,
     telemetry,
@@ -209,7 +245,7 @@ export async function dispatchInferenceAttempt(
     attemptTimeoutMs,
     baseAttemptTimeoutMs,
     streamIdleTimeoutMs: options.streamIdleTimeoutMs,
-    deferRateLimitCooldown: options.deferRateLimitCooldown,
+    cacheRetry: options.cacheRetry,
     unaryClientAbortGraceMs: deps.config.unaryClientAbortGraceMs ?? 600_000,
     requireExecutionEvidence,
     supplierRequiresEvidence: requiresEvidence,
@@ -250,21 +286,7 @@ export async function dispatchInferenceAttempt(
       });
     },
     afterHeaders(status, headers) {
-      const stickyKey = request.stickyAffinity?.key ?? request.stickyKey;
-      if (status < 400 && stickyKey) {
-        const cacheAffinity =
-          cand.channel.routing_policy?.cache_affinity &&
-          typeof cand.channel.routing_policy.cache_affinity === "object"
-            ? (cand.channel.routing_policy.cache_affinity as Record<string, unknown>)
-            : undefined;
-        const stickyTtlMs = request.stickyAffinity?.extendedCacheTtl
-          ? typeof cacheAffinity?.extended_cache_ttl_ms === "number" &&
-            cacheAffinity.extended_cache_ttl_ms > 0
-            ? cacheAffinity.extended_cache_ttl_ms
-            : 59 * 60_000 + 45_000
-          : typeof cacheAffinity?.cache_ttl_ms === "number" && cacheAffinity.cache_ttl_ms > 0
-            ? cacheAffinity.cache_ttl_ms
-            : 15 * 60_000;
+      if (status < 400 && request.stickyAffinity) {
         const failedPrimary = options.previousFailedChannelId;
         const skipStickyPin =
           (options.subsidyLossAtoms ?? 0n) > 0n ||
@@ -273,11 +295,9 @@ export async function dispatchInferenceAttempt(
             deps.router.peekAvailable(failedPrimary));
         if (!skipStickyPin) {
           request.state.setStickyChannel(
-            stickyKey,
+            request.stickyAffinity.key,
             cand.channel.id,
-            stickyTtlMs,
-            Date.now(),
-            failedPrimary !== undefined && failedPrimary !== cand.channel.id,
+            stickyPinTtlMs(cand.channel.routing_policy, request.stickyAffinity?.extendedCacheTtl),
           );
         }
       }
@@ -289,11 +309,12 @@ export async function dispatchInferenceAttempt(
         status,
         headers,
         providerIdHeader,
+        operation,
       );
       const providerId = providerIdHeader
-        ? getHeaderValue(headers, providerIdHeader.toLowerCase())
+        ? providerReconciliationId(getHeaderValue(headers, providerIdHeader.toLowerCase()))
         : undefined;
-      if (!providerId || !/^[A-Za-z0-9._:/-]{1,256}$/.test(providerId)) return diagnostics;
+      if (!providerId) return diagnostics;
       const persistenceStarted = telemetry.routingProcessingStart;
       return accounting.rememberProviderRequestId(activeAttemptId, providerId).then(() => {
         telemetry.excludeRoutingProcessing(persistenceStarted);
@@ -301,11 +322,4 @@ export async function dispatchInferenceAttempt(
       });
     },
   });
-  if (!(execResult instanceof Response)) {
-    deps.router.checkPeerRelativeBreaker(
-      cand.channel.id,
-      routes.selected.map((item) => item.route.channel_id),
-    );
-  }
-  return execResult;
 }

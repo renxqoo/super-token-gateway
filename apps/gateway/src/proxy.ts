@@ -71,38 +71,40 @@ export async function handleInferenceRequest(
       if (prior) return prior;
     }
     const accounting = createInferenceAccounting(request, telemetry);
-    const executeRouteCandidates = async (): Promise<Response> => {
-      let retry: ModelRetry | undefined;
-      try {
-        for (let index = 0; index < candidates.length; index++) {
-          if (retry && resources.interrupted()) throw retry.error;
-          const candidate = candidates[index]!;
-          if (index > 0) {
-            telemetry.switchModel(
-              candidate.model.name,
-              candidate.routing.ordering?.first_content_target_ms,
-            );
-            accounting.useModelRequest(candidate);
-          }
-          const result = await routeInference(candidate, resources, telemetry, accounting, {
-            idempotency,
-            hasFallback: index + 1 < candidates.length,
-            previous: retry?.previous ?? null,
-          });
-          if (result instanceof Response) {
-            return candidate.routedFromFallback
-              ? routedResponse(result, candidate.model.name)
-              : result;
-          }
-          retry = result;
+    let retry: ModelRetry | undefined;
+    try {
+      for (let index = 0; index < candidates.length; index++) {
+        if (retry && resources.interrupted()) throw retry.error;
+        const candidate = candidates[index]!;
+        if (index > 0) {
+          telemetry.switchModel(
+            candidate.model.name,
+            candidate.routing.ordering?.first_content_target_ms,
+          );
+          accounting.useModelRequest(candidate);
         }
-        throw retry!.error;
-      } catch (error) {
-        if (!resources.streamOwnsRequest) await accounting.rejectOutstandingHold();
-        throw error;
+        const result = await routeInference(candidate, resources, telemetry, accounting, {
+          idempotency,
+          hasFallback: index + 1 < candidates.length,
+          previous: retry?.previous ?? null,
+        });
+        if (result instanceof Response) {
+          return candidate.routedFromFallback
+            ? routedResponse(result, candidate.model.name)
+            : result;
+        }
+        retry = result;
       }
-    };
-    return await executeRouteCandidates();
+      throw retry!.error;
+    } catch (error) {
+      if (error instanceof ModelError)
+        telemetry.ensureGatewayError(
+          error.code,
+          logGatewayErrorMessage(error.message) ?? undefined,
+        );
+      if (!resources.streamOwnsRequest) await accounting.rejectOutstandingHold();
+      throw error;
+    }
   } catch (error) {
     const status = error instanceof ModelError ? error.status : 500;
     const code = error instanceof ModelError ? error.code : "internal_error";
