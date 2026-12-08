@@ -248,6 +248,8 @@ export const parityApi = {
     http.put<JsonObject>('/pricing-modifiers', body),
   listFxRates: (query?: { base_currency?: string; quote_currency?: string }) =>
     http.get<{ items: JsonObject[] }>('/fx-rates', query),
+  cancelFxRate: (id: string) =>
+    http.post<JsonObject>(`/fx-rates/${segment(id)}/cancel`, {}),
   upsertFxRate: (body: JsonObject) => http.post<JsonObject>('/fx-rates', body),
   simulatePricing: (body: JsonObject) =>
     http.post<JsonObject>('/pricing/simulate', body),

@@ -188,3 +188,78 @@ test("deleting a directory entry preserves FX history and accepts existing curre
     }),
   ).toMatchObject({ status: 200 });
 });
+
+test("scheduled anchors stay out of fiat FX and cancelled slots can be booked again", async () => {
+  const anchors = "/admin/v1/finance/point-anchors";
+  const fx = "/admin/v1/fx-rates";
+  const future = new Date(Date.now() + 3_600_000).toISOString();
+  const id = crypto.randomUUID();
+  const body = {
+    id,
+    base_currency: "USD",
+    points_numerator: "91",
+    points_denominator: "1",
+    effective_from: future,
+  };
+  expect(await h.adminApi("POST", anchors, admin, body)).toMatchObject({ status: 201 });
+  const { effective_from: _scheduled, ...immediate } = body;
+  expect(await h.adminApi("POST", anchors, admin, immediate)).toMatchObject({
+    status: 409,
+    data: { error: { code: "fx_rate_version_conflict" } },
+  });
+  const listed = await h.adminApi<{ items: { id: string }[] }>(
+    "GET",
+    fx + "?quote_currency=POINTS",
+    admin,
+  );
+  expect(listed.data.items).toEqual([]);
+  expect(await h.adminApi("POST", fx + "/" + id + "/cancel", admin, {})).toMatchObject({
+    status: 404,
+  });
+  expect(h.gateway.snapshot.get().fxRateVersions?.map((rate) => rate.id)).toContain(id);
+  for (let i = 0; i < 2; i++) {
+    expect(await h.adminApi("POST", anchors + "/" + id + "/cancel", admin, {})).toMatchObject({
+      status: 200,
+      data: { id, cancelled_at: expect.any(String), cancelled_by: expect.any(String) },
+    });
+  }
+  expect(
+    await h.adminApi("POST", anchors, admin, { ...body, id: crypto.randomUUID() }),
+  ).toMatchObject({ status: 201 });
+  const billableRates = h.gateway.snapshot.get().fxRateVersions ?? [];
+  expect(
+    billableRates.some((rate) => rate.base_currency === "USD" && rate.quote_currency === "POINTS"),
+  ).toBe(true);
+  expect(billableRates.map((rate) => rate.id)).not.toContain(id);
+  const history = await h.adminApi<{ items: unknown[] }>("GET", anchors, admin);
+  expect(history.data.items).toContainEqual(
+    expect.objectContaining({ id, active: false, cancelled_at: expect.any(String) }),
+  );
+});
+
+test("equivalent immediate prices do not create versions and current prices cannot be cancelled", async () => {
+  const fx = "/admin/v1/fx-rates";
+  const body = {
+    id: crypto.randomUUID(),
+    base_currency: "JPY",
+    quote_currency: "GBP",
+    rate_numerator: "2",
+    rate_denominator: "3",
+  };
+  expect(await h.adminApi("POST", fx, admin, body)).toMatchObject({ status: 200 });
+  expect(await h.adminApi("POST", fx, admin, body)).toMatchObject({
+    status: 200,
+    data: { id: body.id },
+  });
+  expect(
+    await h.adminApi("POST", fx, admin, {
+      ...body,
+      id: crypto.randomUUID(),
+      rate_numerator: "4",
+      rate_denominator: "6",
+    }),
+  ).toMatchObject({ status: 409, data: { error: { code: "fx_rate_unchanged" } } });
+  expect(await h.adminApi("POST", fx + "/" + body.id + "/cancel", admin, {})).toMatchObject({
+    status: 409,
+  });
+});

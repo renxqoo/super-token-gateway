@@ -72,6 +72,43 @@ describe('front-admin bug fix regressions', () => {
 })
 
 describe('front-admin parity pages', () => {
+  it('separates current, scheduled and historical rates even when the same pair has several open versions', async () => {
+    const rate = (id: string, from: string, numerator: string) => ({
+      id,
+      base_currency: 'USD',
+      quote_currency: 'CNY',
+      rate_numerator: numerator,
+      rate_denominator: '1',
+      effective_from: from,
+      effective_to: null,
+    })
+    const items = [
+      rate('old', '2000-01-01T00:00:00Z', '5'),
+      rate('scheduled', '2100-01-01T00:00:00Z', '9'),
+      {
+        ...rate('cancelled', '2099-01-01T00:00:00Z', '8'),
+        cancelled_at: '2001-01-01T00:00:00Z',
+      },
+      rate('current', '2002-01-01T00:00:00Z', '7'),
+    ]
+    adminServer.on('GET /fx-rates', () => ({ body: { items } }))
+    adminServer.on('GET /currencies', () => ({ body: { items: [] } }))
+    const { screen } = await renderApp('/fx-rates')
+    const table = screen.getByRole('table')
+    await expect.element(table.getByText('7', { exact: true })).toBeVisible()
+    expect(table.getByRole('row').all()).toHaveLength(2)
+    await userEvent.click(screen.getByRole('tab', { name: '待生效' }))
+    await expect.element(table.getByText('9', { exact: true })).toBeVisible()
+    await expect
+      .element(table.getByRole('button', { name: '撤销预约' }))
+      .toBeVisible()
+    expect(table.getByRole('row').all()).toHaveLength(2)
+    await userEvent.click(screen.getByRole('tab', { name: '历史版本' }))
+    await expect.element(table.getByText('已被替代')).toBeVisible()
+    await expect.element(table.getByText('已撤销')).toBeVisible()
+    expect(table.getByRole('row').all()).toHaveLength(3)
+  })
+
   it('creates FX rates with searchable currency options and rejects unlisted search text', async () => {
     const items = [
       {
@@ -153,7 +190,9 @@ describe('front-admin parity pages', () => {
       .element(screen.getByText('1.125', { exact: true }))
       .toBeVisible()
     expect(adminServer.requestsTo('POST /fx-rates')).toEqual([
-      expect.objectContaining({ body: submitted }),
+      expect.objectContaining({
+        body: { ...submitted, id: expect.stringMatching(/^[0-9a-f-]{36}$/) },
+      }),
     ])
   })
 

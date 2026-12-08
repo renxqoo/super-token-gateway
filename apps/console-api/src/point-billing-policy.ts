@@ -13,6 +13,7 @@ export const UNCREDITED_REFUND_PREPARED = "uncredited_refund_prepared";
 const DAY_MS = 24 * 60 * 60_000;
 
 export type PointAnchor = {
+  cancelled_at?: string;
   id: string;
   base_currency: string;
   rate_numerator: string;
@@ -28,7 +29,7 @@ export function selectActiveAnchor(
 ): PointAnchor | null {
   let best: PointAnchor | null = null;
   for (const anchor of anchors) {
-    if (anchor.base_currency !== baseCurrency) continue;
+    if (anchor.cancelled_at || anchor.base_currency !== baseCurrency) continue;
     const from = Date.parse(anchor.effective_from);
     if (from > nowMs) continue;
     if (anchor.effective_to !== null && Date.parse(anchor.effective_to) <= nowMs) continue;

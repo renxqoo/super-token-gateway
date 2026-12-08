@@ -105,15 +105,43 @@ export function registerInternalPricingRoutes({
       quote_currency: body.quote_currency,
       rate_numerator: body.rate_numerator,
       rate_denominator: body.rate_denominator,
-      effective_from: body.effective_from,
+      ...(body.effective_from ? { effective_from: body.effective_from } : {}),
       effective_to: body.effective_to ?? null,
     });
     if (!rec.replayed) await onConfigUpdated(rec.config_epoch);
     return c.json(rec, rec.replayed ? 200 : 201);
   });
 
+  jsonRoute(
+    "POST",
+    "/internal/v1/fx-rates/:id/cancel",
+    "finance",
+    z.strictObject({ scope: z.enum(["fiat", "points"]), actor_id: z.uuid() }),
+    async (c, body) => {
+      const version = await deps.catalog.cancelFxRateVersion(
+        parseUuid(c.req.param("id"), "id"),
+        body.scope,
+        body.actor_id,
+      );
+      if (!version.replayed) await onConfigUpdated(version.config_epoch);
+      return c.json(version);
+    },
+  );
+
   route("GET", "/internal/v1/fx-rates", "auditor", async (c) => {
-    assertKnownQueryParameters(c.req.query(), ["base_currency", "quote_currency"]);
+    assertKnownQueryParameters(c.req.query(), [
+      "base_currency",
+      "quote_currency",
+      "fiat_only",
+      "include_cancelled",
+    ]);
+    const opts = z
+      .object({
+        fiat_only: z.enum(["true", "false"]).optional(),
+        include_cancelled: z.enum(["true", "false"]).optional(),
+      })
+      .safeParse(c.req.query());
+    if (!opts.success) throw new GatewayError(400, "validation_error", "Invalid rate filters");
     const rawBase = c.req.query("base_currency");
     const rawQuote = c.req.query("quote_currency");
     if (rawBase !== undefined && !currencySchema.safeParse(rawBase).success) {
@@ -123,6 +151,8 @@ export function registerInternalPricingRoutes({
       throw new GatewayError(400, "validation_error", "Invalid quote_currency");
     }
     const items = await deps.catalog.listFxRateVersions({
+      fiat_only: opts.data.fiat_only === "true",
+      include_cancelled: opts.data.include_cancelled === "true",
       ...(rawBase ? { base_currency: rawBase } : {}),
       ...(rawQuote ? { quote_currency: rawQuote } : {}),
     });

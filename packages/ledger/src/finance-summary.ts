@@ -91,6 +91,7 @@ export function getFinanceSummary(
         JOIN public.fx_rate_versions fx
           ON fx.base_currency = billing.supplier_currency
           AND fx.quote_currency = billing.currency
+          AND fx.cancelled_at IS NULL
           AND fx.effective_from <= rated.at
           AND (fx.effective_to IS NULL OR rated.at < fx.effective_to)
         WHERE billing.supplier_currency <> billing.currency

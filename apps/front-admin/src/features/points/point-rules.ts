@@ -46,11 +46,16 @@ export function suggestedAnchorPoints(rateToCny: Rate, cnyAnchor: Rate) {
 }
 
 export function effectiveRate<
-  T extends { effective_from: string; effective_to: string | null },
+  T extends {
+    effective_from: string
+    effective_to: string | null
+    cancelled_at?: string
+  },
 >(versions: readonly T[], now: number) {
   return versions
     .filter(
-      ({ effective_from, effective_to }) =>
+      ({ effective_from, effective_to, cancelled_at }) =>
+        !cancelled_at &&
         Date.parse(effective_from) <= now &&
         (effective_to === null || Date.parse(effective_to) > now)
     )

@@ -81,6 +81,8 @@ export function createGatewayExtensionsClient(gateway: GatewayClient) {
       );
     },
     listFxRates(query?: {
+      fiat_only?: "true";
+      include_cancelled?: "true";
       base_currency?: string | undefined;
       quote_currency?: string | undefined;
     }) {
@@ -88,6 +90,14 @@ export function createGatewayExtensionsClient(gateway: GatewayClient) {
         "auditor",
         "GET",
         `/internal/v1/fx-rates${buildQuery(query)}`,
+      );
+    },
+    cancelFxRate(id: string, scope: "fiat" | "points", actorId: string) {
+      return gateway.request<Record<string, unknown>>(
+        "finance",
+        "POST",
+        `/internal/v1/fx-rates/${encodeURIComponent(id)}/cancel`,
+        { scope, actor_id: actorId },
       );
     },
     upsertFxRate(body: Record<string, unknown>) {

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { z } from 'zod'
 import { useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { currenciesApi } from '@/api'
 import { Plus } from 'lucide-react'
@@ -143,6 +144,24 @@ export function CurrenciesPage() {
         </Button>
       }
     >
+      <section
+        aria-label='系统内置积分'
+        className='flex flex-wrap items-center justify-between gap-3 rounded-md border p-4'
+      >
+        <div>
+          <h2 className='font-medium'>POINTS · 系统内置积分</h2>
+          <p className='text-sm text-muted-foreground'>
+            积分账户的计量单位，由系统维护。下方列出可维护的法币。
+          </p>
+        </div>
+        <Link
+          to='/points/products'
+          search={{ tab: 'anchors' }}
+          className='text-sm font-medium underline'
+        >
+          在商品与定价维护兑换价
+        </Link>
+      </section>
       <QueryContent query={query}>
         {({ items }) => (
           <DataGrid

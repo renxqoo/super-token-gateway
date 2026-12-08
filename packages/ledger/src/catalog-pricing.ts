@@ -1,6 +1,7 @@
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNull, lte, ne, or, sql } from "drizzle-orm";
 import {
   canonical,
+  SERVICE_POINTS,
   DomainError,
   validateFxRateVersion,
   validatePriceModifier,
@@ -123,6 +124,8 @@ function toFxRateVersionRecord(row: typeof fxRateVersions.$inferSelect): FxRateV
     rate_denominator: row.rateDenominator,
     effective_from: row.effectiveFrom.toISOString(),
     effective_to: row.effectiveTo ? row.effectiveTo.toISOString() : null,
+    ...(row.cancelledBy ? { cancelled_by: row.cancelledBy } : {}),
+    ...(row.cancelledAt ? { cancelled_at: row.cancelledAt.toISOString() } : {}),
     source_digest: row.sourceDigest,
   };
 }
@@ -392,43 +395,95 @@ export function createCatalogPricingOperations({ orm }: { orm: LedgerDrizzle }) 
       quote_currency: string;
       rate_numerator: string;
       rate_denominator: string;
-      effective_from: string;
+      effective_from?: string;
       effective_to?: string | null;
     }): Promise<FxRateVersionRecord & { config_epoch: number; replayed?: boolean }> {
       const id = input.id ?? crypto.randomUUID();
-      const effectiveToStr = input.effective_to ?? null;
-      try {
-        validateFxRateVersion({
-          id,
-          base_currency: input.base_currency,
-          quote_currency: input.quote_currency,
-          rate: { numerator: input.rate_numerator, denominator: input.rate_denominator },
-          effective_from: input.effective_from,
-          ...(effectiveToStr !== null ? { effective_to: effectiveToStr } : {}),
-        });
-      } catch (err) {
-        throw new DomainError(
-          "invalid_fx_rate",
-          err instanceof Error ? err.message : "Invalid FX rate version",
-        );
-      }
-      const effectiveFrom = new Date(input.effective_from);
-      const effectiveTo = effectiveToStr !== null ? new Date(effectiveToStr) : null;
-      const sourceDigest = catalogDigest(
-        canonical({
-          base_currency: input.base_currency,
-          quote_currency: input.quote_currency,
-          rate_numerator: input.rate_numerator,
-          rate_denominator: input.rate_denominator,
-          effective_from: effectiveFrom.toISOString(),
-          effective_to: effectiveTo ? effectiveTo.toISOString() : null,
-        }),
-      );
       return orm.transaction(async (tx) => {
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended(${input.base_currency + "/" + input.quote_currency}, 0))`,
+        );
+        const [prior] = await tx
+          .select()
+          .from(fxRateVersions)
+          .where(eq(fxRateVersions.id, id))
+          .limit(1);
+        const [clock] = await tx
+          .select({ now: sql<string>`clock_timestamp()::text` })
+          .from(configEpoch)
+          .where(eq(configEpoch.id, 1));
+        const immediate = input.effective_from === undefined;
+        if (
+          prior &&
+          (prior.createdImmediately !== null
+            ? prior.createdImmediately !== immediate
+            : immediate && prior.effectiveFrom.getTime() > Date.parse(clock!.now))
+        ) {
+          throw new DomainError(
+            "fx_rate_version_conflict",
+            "The version was submitted with a different effective time",
+          );
+        }
+        const effectiveFrom = new Date(input.effective_from ?? prior?.effectiveFrom ?? clock!.now);
+        const effectiveToStr = input.effective_to ?? null;
+        try {
+          validateFxRateVersion({
+            id,
+            base_currency: input.base_currency,
+            quote_currency: input.quote_currency,
+            rate: { numerator: input.rate_numerator, denominator: input.rate_denominator },
+            effective_from: effectiveFrom.toISOString(),
+            ...(effectiveToStr !== null ? { effective_to: effectiveToStr } : {}),
+          });
+        } catch (err) {
+          throw new DomainError(
+            "invalid_fx_rate",
+            err instanceof Error ? err.message : "Invalid FX rate version",
+          );
+        }
+        const effectiveTo = effectiveToStr !== null ? new Date(effectiveToStr) : null;
+        const sourceDigest = catalogDigest(
+          canonical({
+            base_currency: input.base_currency,
+            quote_currency: input.quote_currency,
+            rate_numerator: input.rate_numerator,
+            rate_denominator: input.rate_denominator,
+            effective_from: effectiveFrom.toISOString(),
+            effective_to: effectiveTo ? effectiveTo.toISOString() : null,
+          }),
+        );
+        if (!prior && input.effective_from === undefined) {
+          const [active] = await tx
+            .select()
+            .from(fxRateVersions)
+            .where(
+              and(
+                eq(fxRateVersions.baseCurrency, input.base_currency),
+                eq(fxRateVersions.quoteCurrency, input.quote_currency),
+                isNull(fxRateVersions.cancelledAt),
+                lte(fxRateVersions.effectiveFrom, effectiveFrom),
+                or(
+                  isNull(fxRateVersions.effectiveTo),
+                  gt(fxRateVersions.effectiveTo, effectiveFrom),
+                ),
+              ),
+            )
+            .orderBy(desc(fxRateVersions.effectiveFrom))
+            .limit(1);
+          if (
+            active &&
+            active.effectiveTo?.getTime() === effectiveTo?.getTime() &&
+            BigInt(active.rateNumerator) * BigInt(input.rate_denominator) ===
+              BigInt(active.rateDenominator) * BigInt(input.rate_numerator)
+          ) {
+            throw new DomainError("fx_rate_unchanged", "The current version already has this rate");
+          }
+        }
         const rows = await tx
           .insert(fxRateVersions)
           .values({
             id,
+            createdImmediately: immediate,
             baseCurrency: input.base_currency,
             quoteCurrency: input.quote_currency,
             rateNumerator: input.rate_numerator,
@@ -470,11 +525,57 @@ export function createCatalogPricingOperations({ orm }: { orm: LedgerDrizzle }) 
       });
     },
 
+    async cancelFxRateVersion(id: string, scope: "fiat" | "points", actorId: string) {
+      return orm.transaction(async (tx) => {
+        const [row] = await tx
+          .select()
+          .from(fxRateVersions)
+          .where(
+            and(
+              eq(fxRateVersions.id, id),
+              scope === "points"
+                ? eq(fxRateVersions.quoteCurrency, SERVICE_POINTS)
+                : ne(fxRateVersions.quoteCurrency, SERVICE_POINTS),
+            ),
+          )
+          .for("update");
+        if (!row) throw new DomainError("not_found", "Rate version does not exist");
+        if (row.cancelledAt) {
+          const [epoch] = await tx.select().from(configEpoch).where(eq(configEpoch.id, 1));
+          return { ...toFxRateVersionRecord(row), config_epoch: epoch!.version, replayed: true };
+        }
+        const [updated] = await tx
+          .update(fxRateVersions)
+          .set({ cancelledAt: sql`clock_timestamp()`, cancelledBy: actorId })
+          .where(
+            and(
+              eq(fxRateVersions.id, id),
+              sql`${fxRateVersions.effectiveFrom} > clock_timestamp()`,
+            ),
+          )
+          .returning();
+        if (!updated)
+          throw new DomainError(
+            "fx_rate_version_conflict",
+            "Only scheduled versions can be cancelled",
+          );
+        return {
+          ...toFxRateVersionRecord(updated),
+          config_epoch: await bumpEpoch(tx),
+          replayed: false,
+        };
+      });
+    },
+
     async listFxRateVersions(filter?: {
+      fiat_only?: boolean;
+      include_cancelled?: boolean;
       base_currency?: string;
       quote_currency?: string;
     }): Promise<FxRateVersionRecord[]> {
       const conds = [];
+      if (!filter?.include_cancelled) conds.push(isNull(fxRateVersions.cancelledAt));
+      if (filter?.fiat_only) conds.push(ne(fxRateVersions.quoteCurrency, SERVICE_POINTS));
       if (filter?.base_currency !== undefined) {
         conds.push(eq(fxRateVersions.baseCurrency, filter.base_currency));
       }

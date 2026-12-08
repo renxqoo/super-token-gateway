@@ -19,6 +19,7 @@ export type NewPointAnchor = {
 function toPointAnchor(item: Record<string, unknown>): PointAnchor {
   return {
     id: String(item.id),
+    ...(typeof item.cancelled_at === "string" ? { cancelled_at: item.cancelled_at } : {}),
     base_currency: String(item.base_currency),
     rate_numerator: String(item.rate_numerator),
     rate_denominator: String(item.rate_denominator),
@@ -27,8 +28,14 @@ function toPointAnchor(item: Record<string, unknown>): PointAnchor {
   };
 }
 
-export async function listPointAnchors(deps: ConsoleDeps): Promise<PointAnchor[]> {
-  const { items } = await deps.gateway.ext.listFxRates({ quote_currency: SERVICE_POINTS });
+export async function listPointAnchors(
+  deps: ConsoleDeps,
+  includeCancelled = false,
+): Promise<PointAnchor[]> {
+  const { items } = await deps.gateway.ext.listFxRates({
+    quote_currency: SERVICE_POINTS,
+    ...(includeCancelled ? { include_cancelled: "true" } : {}),
+  });
   return items.map(toPointAnchor);
 }
 
@@ -38,54 +45,44 @@ export async function currentPointAnchors(deps: ConsoleDeps, nowMs = Date.now())
 }
 
 export async function createPointAnchor(deps: ConsoleDeps, input: NewPointAnchor, actor: AuthUser) {
-  const existing = (await listPointAnchors(deps)).find((anchor) => anchor.id === input.id);
-  if (existing) {
-    if (
-      existing.base_currency !== input.base_currency ||
-      existing.rate_numerator !== input.points_numerator ||
-      existing.rate_denominator !== input.points_denominator ||
-      (input.effective_from !== undefined &&
-        Date.parse(existing.effective_from) !== Date.parse(input.effective_from))
-    ) {
-      throw new GatewayError(409, "fx_rate_version_conflict", "Anchor id is already used");
-    }
-    return { anchor: existing, created: false };
-  }
-  const [currency] = await deps.db<{ minor_digits: number }[]>`
+  const existing = (await listPointAnchors(deps, true)).find((anchor) => anchor.id === input.id);
+  if (!existing) {
+    const [currency] = await deps.db<{ minor_digits: number }[]>`
     SELECT minor_digits FROM public.currencies WHERE code = ${input.base_currency}
   `;
-  if (!currency) throw new GatewayError(404, "currency_not_found", "Currency does not exist");
-  if (
-    !anchorFitsLargestOrder(currency.minor_digits, {
-      rate_numerator: input.points_numerator,
-      rate_denominator: input.points_denominator,
-    })
-  ) {
-    throw new GatewayError(
-      400,
-      "validation_error",
-      "Points for the largest order must stay below 10^20",
-    );
+    if (!currency) throw new GatewayError(404, "currency_not_found", "Currency does not exist");
+    if (
+      !anchorFitsLargestOrder(currency.minor_digits, {
+        rate_numerator: input.points_numerator,
+        rate_denominator: input.points_denominator,
+      })
+    ) {
+      throw new GatewayError(
+        400,
+        "validation_error",
+        "Points for the largest order must stay below 10^20",
+      );
+    }
+    const now = Date.now();
+    if (input.effective_from !== undefined && Date.parse(input.effective_from) < now) {
+      throw new GatewayError(400, "validation_error", "effective_from must not be in the past");
+    }
   }
-  const now = Date.now();
-  if (input.effective_from !== undefined && Date.parse(input.effective_from) < now) {
-    throw new GatewayError(400, "validation_error", "effective_from must not be in the past");
-  }
-  const effectiveFrom = input.effective_from ?? new Date(now).toISOString();
   const created = await deps.gateway.ext.upsertFxRate({
     id: input.id,
     base_currency: input.base_currency,
     quote_currency: SERVICE_POINTS,
     rate_numerator: input.points_numerator,
     rate_denominator: input.points_denominator,
-    effective_from: effectiveFrom,
+    ...(input.effective_from ? { effective_from: input.effective_from } : {}),
   });
-  await recordAuditLog(deps.orm, {
-    actor,
-    action: "points.anchor.create",
-    targetType: "fx_rate",
-    targetId: input.id,
-    metadata: { ...input, effective_from: effectiveFrom },
-  });
-  return { anchor: toPointAnchor(created), created: true };
+  if (!created.replayed)
+    await recordAuditLog(deps.orm, {
+      actor,
+      action: "points.anchor.create",
+      targetType: "fx_rate",
+      targetId: input.id,
+      metadata: { ...input, effective_from: created.effective_from },
+    });
+  return { anchor: toPointAnchor(created), created: !created.replayed };
 }
