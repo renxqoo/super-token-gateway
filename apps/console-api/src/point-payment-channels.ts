@@ -64,15 +64,14 @@ export async function listPointStatement(
         o.id AS order_id, o.payment_ref, o.payment_receipt->>'payment_currency' AS currency,
         o.payment_minor_digits::int AS minor_digits,
         o.payment_receipt->>'payment_minor' AS amount_minor,
-        (o.payment_receipt->>'paid_at')::timestamptz AS occurred_at
+        o.paid_at AS occurred_at
       FROM public.point_orders o
-      WHERE o.paid_at >= ${from} - interval '10 minutes' AND o.paid_at < ${to} + interval '1 second'
+      WHERE o.paid_at >= ${from} AND o.paid_at < ${to}
       UNION ALL
       SELECT 'PAYMENT', 'EXCEPTION_PAYMENT', e.payment_ref, e.order_id, e.payment_ref,
-        e.receipt->>'payment_currency', c.minor_digits::int, e.receipt->>'payment_minor',
+        e.receipt->>'payment_currency', e.minor_digits::int, e.receipt->>'payment_minor',
         (e.receipt->>'paid_at')::timestamptz
       FROM public.point_payment_exceptions e
-      LEFT JOIN public.currencies c ON c.code = e.receipt->>'payment_currency'
       UNION ALL
       SELECT 'REFUND', 'POINTS_REFUND', r.provider_ref, r.order_id, o.payment_ref,
         o.payment_currency, o.payment_minor_digits::int, r.refund_minor::text,
@@ -86,10 +85,9 @@ export async function listPointStatement(
       FROM public.point_orders o WHERE o.uncredited_refund IS NOT NULL
       UNION ALL
       SELECT 'REFUND', 'UNCREDITED_REFUND', e.refund_receipt->>'provider_ref', e.order_id,
-        e.payment_ref, e.refund_receipt->>'payment_currency', c.minor_digits::int,
+        e.payment_ref, e.refund_receipt->>'payment_currency', e.minor_digits::int,
         e.refund_receipt->>'refund_minor', (e.refund_receipt->>'refunded_at')::timestamptz
       FROM public.point_payment_exceptions e
-      LEFT JOIN public.currencies c ON c.code = e.refund_receipt->>'payment_currency'
       WHERE e.refund_receipt IS NOT NULL
     ) entries
     WHERE occurred_at >= ${from} AND occurred_at < ${to}

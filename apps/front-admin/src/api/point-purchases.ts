@@ -154,6 +154,7 @@ export type PointSalesSummary = {
       remaining_atoms: string
       expired_atoms: string
       clawed_back_atoms: string
+      other_adjusted_atoms: string
       consumed_atoms: string
       consumed_minor: string
     }
@@ -208,6 +209,14 @@ export const pointPurchasesApi = {
     ),
   retryCredit: (id: string) =>
     http.post<PointOrderDetails>(`${orderPath(id)}/credit-retry`),
+  prepareUncreditedRefund: (id: string, payment_ref: string) =>
+    http.post<
+      Pick<RefundReceipt, 'payment_currency' | 'refund_minor'> & {
+        id: string
+        payment_ref: string
+        payment_minor_digits: number
+      }
+    >(`${orderPath(id)}/uncredited-refund`, { payment_ref }),
   refundUncredited: (
     id: string,
     body: RefundReceipt & { payment_ref: string }

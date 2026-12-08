@@ -1,4 +1,5 @@
 import type { SQL } from "bun";
+import { SERVICE_POINTS } from "@gateway/kernel";
 import { earliestExpiryOf, type ActiveSupplierLease, type ActiveWalletLease } from "./leases.ts";
 import type {
   AcquireHoldInput,
@@ -415,6 +416,7 @@ export function createTransactionalHoldBatch(
           });
         } else if (
           !enterprise &&
+          wallet.currency !== SERVICE_POINTS &&
           leases.canAcquire() &&
           item.customer_pricing_snapshot === undefined &&
           item.supplier_pricing_snapshot === undefined &&

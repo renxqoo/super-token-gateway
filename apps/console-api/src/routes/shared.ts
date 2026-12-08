@@ -96,6 +96,7 @@ function enrichWalletLotDecimals(lot: Record<string, unknown>) {
     reserved_decimal: safeFormatAtoms(lot.reserved_atoms),
     spent_decimal: safeFormatAtoms(lot.spent_atoms),
     expired_decimal: safeFormatAtoms(lot.expired_atoms),
+    adjusted_decimal: safeFormatAtoms(lot.adjusted_atoms),
   };
 }
 

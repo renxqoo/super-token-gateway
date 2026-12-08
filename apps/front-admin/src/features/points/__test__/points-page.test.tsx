@@ -236,6 +236,7 @@ describe('points operations', () => {
                   remaining_atoms: '0',
                   expired_atoms: '0',
                   clawed_back_atoms: '0',
+                  other_adjusted_atoms: '0',
                   consumed_atoms: '0',
                   consumed_minor: '0',
                 },
@@ -463,10 +464,56 @@ describe('points operations', () => {
       })
       await expect.element(sheet.getByText(/入账暂停/)).toBeVisible()
       expect(
-        sheet.getByRole('button', { name: '登记原路退款' }).all()
+        sheet.getByRole('button', { name: '准备原路退款' }).all()
       ).toHaveLength(buttons)
     }
   )
+
+  it('prepares a held payment before showing the refund receipt action', async () => {
+    const held = {
+      ...creditedOrder,
+      state: 'PAYMENT_REVIEW',
+      credited_at: null,
+      credit_hold_reason: 'wallet_balance_limit_exceeded',
+    }
+    const { screen, sheet } = await openOrder(held)
+    let prepared = false
+    adminServer.on(`GET /finance/point-orders/${orderId}`, () => ({
+      body: prepared
+        ? { ...held, credit_hold_reason: 'uncredited_refund_prepared' }
+        : held,
+    }))
+    const path = `/finance/point-orders/${orderId}/uncredited-refund`
+    adminServer.on(`POST ${path}`, () => {
+      prepared = true
+      return {
+        body: {
+          id: orderId,
+          payment_ref: held.payment_ref,
+          payment_currency: 'CNY',
+          payment_minor_digits: 2,
+          refund_minor: held.payment_minor,
+        },
+      }
+    })
+    await expect
+      .element(sheet.getByRole('button', { name: '登记原路退款' }))
+      .not.toBeInTheDocument()
+    await userEvent.click(sheet.getByRole('button', { name: '准备原路退款' }))
+    await userEvent.click(
+      screen
+        .getByRole('alertdialog', { name: '准备原路退款' })
+        .getByRole('button', { name: '确认准备' })
+    )
+    await expect
+      .element(sheet.getByRole('button', { name: '登记原路退款' }))
+      .toBeVisible()
+    await expect
+      .element(sheet.getByRole('button', { name: '重试入账' }))
+      .not.toBeInTheDocument()
+    expect(adminServer.requestsTo(`POST ${path}`)).toHaveLength(1)
+    expect(adminServer.requestsTo(`PUT ${path}`)).toHaveLength(0)
+  })
 
   it('starts a refund for the refundable amount', async () => {
     const { screen, sheet } = await openOrder(creditedOrder)

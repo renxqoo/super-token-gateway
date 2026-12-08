@@ -1,4 +1,5 @@
 import type { SQL } from "bun";
+import { GatewayError } from "@gateway/contracts";
 import {
   paidPointsValueMinor,
   pointsValueMinor,
@@ -20,7 +21,8 @@ const attentionOrder = (sql: SQL) => sql`
   OR EXISTS (SELECT 1 FROM public.point_payment_exceptions e
     WHERE e.order_id = point_orders.id AND e.refund_receipt IS NULL)
   OR EXISTS (SELECT 1 FROM public.point_refunds r
-    WHERE r.order_id = point_orders.id AND r.state IN ('DEBITING', 'READY', 'RESTORING'))
+    WHERE r.order_id = point_orders.id
+      AND (r.state IN ('DEBITING', 'READY', 'RESTORING') OR r.finalize_pending))
 `;
 
 function stateCondition(sql: SQL, state: PointOrderQueueFilter | undefined) {
@@ -44,6 +46,31 @@ function stateCondition(sql: SQL, state: PointOrderQueueFilter | undefined) {
   }
 }
 
+type PointAttention = {
+  awaiting_credit: number;
+  payment_review: number;
+  bonus_failures: number;
+  payment_exceptions: number;
+  refunds_in_progress: number;
+};
+
+export async function readPointAttention(sql: SQL): Promise<PointAttention> {
+  const [attention] = await sql<PointAttention[]>`
+    SELECT
+      (SELECT count(*)::int FROM public.point_orders WHERE paid_at IS NOT NULL
+        AND credited_at IS NULL AND credit_hold_reason IS NULL) AS awaiting_credit,
+      (SELECT count(*)::int FROM public.point_orders WHERE credit_hold_reason IS NOT NULL
+        AND uncredited_refund IS NULL) AS payment_review,
+      (SELECT count(*)::int FROM public.point_orders WHERE bonus_credit_error IS NOT NULL)
+        AS bonus_failures,
+      (SELECT count(*)::int FROM public.point_payment_exceptions WHERE refund_receipt IS NULL)
+        AS payment_exceptions,
+      (SELECT count(*)::int FROM public.point_refunds
+        WHERE state IN ('DEBITING', 'READY', 'RESTORING') OR finalize_pending) AS refunds_in_progress
+  `;
+  return attention!;
+}
+
 export async function listPointOrderQueue(
   deps: ConsoleDeps,
   query: {
@@ -57,37 +84,17 @@ export async function listPointOrderQueue(
   const account = query.billingAccountId
     ? sql`billing_account_id = ${query.billingAccountId}`
     : sql`true`;
-  const [rows, [attention]] = await Promise.all([
+  const [rows, attention] = await Promise.all([
     sql<PointOrderWithRefunds[]>`
       SELECT ${orderWithRefundsColumns(sql)} FROM public.point_orders
       WHERE ${stateCondition(sql, query.state)} AND ${account}
       ORDER BY created_at DESC, id LIMIT ${query.limit} OFFSET ${query.offset}
     `,
-    sql<
-      {
-        awaiting_credit: number;
-        payment_review: number;
-        bonus_failures: number;
-        payment_exceptions: number;
-        refunds_in_progress: number;
-      }[]
-    >`
-      SELECT
-        (SELECT count(*)::int FROM public.point_orders WHERE paid_at IS NOT NULL
-          AND credited_at IS NULL AND credit_hold_reason IS NULL) AS awaiting_credit,
-        (SELECT count(*)::int FROM public.point_orders WHERE credit_hold_reason IS NOT NULL
-          AND uncredited_refund IS NULL) AS payment_review,
-        (SELECT count(*)::int FROM public.point_orders WHERE bonus_credit_error IS NOT NULL)
-          AS bonus_failures,
-        (SELECT count(*)::int FROM public.point_payment_exceptions WHERE refund_receipt IS NULL)
-          AS payment_exceptions,
-        (SELECT count(*)::int FROM public.point_refunds
-          WHERE state IN ('DEBITING', 'READY', 'RESTORING')) AS refunds_in_progress
-    `,
+    readPointAttention(sql),
   ]);
   return {
     items: await describePointOrders(deps, rows, { audit: true }),
-    attention: attention!,
+    attention,
     limit: query.limit,
     offset: query.offset,
   };
@@ -105,7 +112,6 @@ type SummaryRow = {
   bonus_lot_id: string | null;
   refunded_minor: string;
   refunding_minor: string;
-  bonus_clawed_atoms: string;
 };
 
 type CurrencySummary = {
@@ -116,10 +122,12 @@ type CurrencySummary = {
   refunded_minor: bigint;
   refunding_minor: bigint;
   deferred_minor: bigint;
+  recognized_minor: bigint;
   bonus_issued_atoms: bigint;
   bonus_remaining_atoms: bigint;
   bonus_expired_atoms: bigint;
   bonus_clawed_back_atoms: bigint;
+  bonus_other_adjusted_atoms: bigint;
   bonus_consumed_atoms: bigint;
   bonus_consumed_minor: bigint;
 };
@@ -135,9 +143,7 @@ export async function summarizePointSales(
       o.lot_id, o.bonus_lot_id,
       coalesce(sum(r.refund_minor) FILTER (WHERE r.state = 'REFUNDED'), 0)::text AS refunded_minor,
       coalesce(sum(r.refund_minor) FILTER (WHERE r.state IN ('DEBITING', 'READY', 'RESTORING')), 0)::text
-        AS refunding_minor,
-      coalesce(sum(r.bonus_points_atoms) FILTER (WHERE r.state IN ('READY', 'REFUNDED')), 0)::text
-        AS bonus_clawed_atoms
+        AS refunding_minor
     FROM public.point_orders o
     LEFT JOIN public.point_refunds r ON r.order_id = o.id
     WHERE o.credited_at IS NOT NULL
@@ -145,7 +151,7 @@ export async function summarizePointSales(
       AND ${range.to ? sql`o.paid_at < ${range.to}::timestamptz` : sql`true`}
     GROUP BY o.id
   `;
-  const lots = await deps.gateway.queryWalletLots(
+  const lots = await deps.gateway.ext.queryWalletLots(
     rows.flatMap((row) => (row.bonus_lot_id ? [row.lot_id, row.bonus_lot_id] : [row.lot_id])),
   );
   const totals = new Map<string, CurrencySummary>();
@@ -159,36 +165,54 @@ export async function summarizePointSales(
       refunded_minor: 0n,
       refunding_minor: 0n,
       deferred_minor: 0n,
+      recognized_minor: 0n,
       bonus_issued_atoms: 0n,
       bonus_remaining_atoms: 0n,
       bonus_expired_atoms: 0n,
       bonus_clawed_back_atoms: 0n,
+      bonus_other_adjusted_atoms: 0n,
       bonus_consumed_atoms: 0n,
       bonus_consumed_minor: 0n,
     };
     totals.set(key, total);
     const paymentMinor = BigInt(row.payment_minor);
     const paid = lots.get(row.lot_id);
-    total.order_count += 1;
-    total.paid_minor += paymentMinor;
-    total.refunded_minor += BigInt(row.refunded_minor);
-    total.refunding_minor += BigInt(row.refunding_minor);
-    total.deferred_minor += paidPointsValueMinor({
+    const bonus = row.bonus_lot_id ? lots.get(row.bonus_lot_id) : undefined;
+    if (!paid || (row.bonus_lot_id && !bonus)) {
+      throw new GatewayError(
+        503,
+        "points_sales_lot_unavailable",
+        "Points sales require all credited wallet lots",
+      );
+    }
+    const refunded = BigInt(row.refunded_minor);
+    const refundRequested = BigInt(row.refunding_minor);
+    const recognized = paidPointsValueMinor({
       paymentMinor,
       paidPointsAtoms: BigInt(row.points_atoms),
-      atoms: paid ? BigInt(paid.available_atoms) + BigInt(paid.reserved_atoms) : 0n,
+      atoms: BigInt(paid.spent_atoms),
     });
-    const bonus = row.bonus_lot_id ? lots.get(row.bonus_lot_id) : undefined;
+    const outstanding = paymentMinor - refunded - recognized;
+    const refundable = outstanding > 0n ? outstanding : 0n;
+    const refunding = refundRequested < refundable ? refundRequested : refundable;
+    total.order_count += 1;
+    total.paid_minor += paymentMinor;
+    total.refunded_minor += refunded;
+    total.refunding_minor += refunding;
+    total.recognized_minor += recognized;
+    total.deferred_minor += refundable - refunding;
     if (!bonus) continue;
     const unspent = BigInt(bonus.available_atoms) + BigInt(bonus.reserved_atoms);
     const remaining = bonus.expired ? 0n : unspent;
     const expired = BigInt(bonus.expired_atoms) + (bonus.expired ? unspent : 0n);
-    const clawed = BigInt(row.bonus_clawed_atoms);
-    const consumed = BigInt(row.bonus_points_atoms) - remaining - expired - clawed;
+    const adjusted = BigInt(bonus.adjusted_atoms);
+    const clawed = BigInt(bonus.refund_adjusted_atoms);
+    const consumed = BigInt(bonus.spent_atoms);
     total.bonus_issued_atoms += BigInt(row.bonus_points_atoms);
     total.bonus_remaining_atoms += remaining;
     total.bonus_expired_atoms += expired;
     total.bonus_clawed_back_atoms += clawed;
+    total.bonus_other_adjusted_atoms += adjusted - clawed;
     total.bonus_consumed_atoms += consumed;
     total.bonus_consumed_minor += pointsValueMinor(row.payment_minor_digits, consumed, {
       rate_numerator: row.anchor_numerator,
@@ -206,17 +230,13 @@ export async function summarizePointSales(
       refunded_minor: total.refunded_minor.toString(),
       refunding_minor: total.refunding_minor.toString(),
       deferred_minor: total.deferred_minor.toString(),
-      recognized_minor: (
-        total.paid_minor -
-        total.refunded_minor -
-        total.refunding_minor -
-        total.deferred_minor
-      ).toString(),
+      recognized_minor: total.recognized_minor.toString(),
       bonus: {
         issued_atoms: total.bonus_issued_atoms.toString(),
         remaining_atoms: total.bonus_remaining_atoms.toString(),
         expired_atoms: total.bonus_expired_atoms.toString(),
         clawed_back_atoms: total.bonus_clawed_back_atoms.toString(),
+        other_adjusted_atoms: total.bonus_other_adjusted_atoms.toString(),
         consumed_atoms: total.bonus_consumed_atoms.toString(),
         consumed_minor: total.bonus_consumed_minor.toString(),
       },

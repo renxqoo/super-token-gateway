@@ -1,14 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import {
   anchorFitsLargestOrder,
-  bonusClawback,
   bonusExpiresAt,
   paidPointsAtoms,
   paidPointsValueMinor,
   pointOrderState,
   pointsValueMinor,
   refundPaidPoints,
+  refundPointsDelta,
   refundWindowOpen,
+  refundablePaymentMinor,
   selectActiveAnchor,
   type PointAnchor,
 } from "../point-billing-policy.ts";
@@ -177,30 +178,100 @@ describe("refund rules", () => {
     expect(refundPaidPoints({ ...order, refundMinor })).toBe(remaining);
   });
 
-  test.each([
-    ["claws back the proportional bonus when enough is left", 1500n * POINT, 1000n * POINT],
-    ["claws back only what the customer has not used", 400n * POINT, 400n * POINT],
-    ["claws back nothing once the bonus is used up", 0n, 0n],
-  ] as const)("%s", (_name, available, expected) => {
-    expect(
-      bonusClawback({
-        paymentMinor: 10_000n,
-        bonusPointsAtoms: 2000n * POINT,
-        refundMinor: 5000n,
-        bonusAvailableAtoms: available,
-      }),
-    ).toBe(expected);
+  test("property: refundable quotes and proportional debits are exact integer inverses", () => {
+    for (const paymentMinor of [1n, 3n, 17n, 999n, 10n ** 12n]) {
+      for (const paidPointsAtoms of [1n, 2n, 31n, 100n * POINT, 10n ** 38n - 1n]) {
+        for (const atoms of [0n, 1n, paidPointsAtoms / 3n, paidPointsAtoms - 1n, paidPointsAtoms]) {
+          const value = { paymentMinor, paidPointsAtoms, atoms };
+          const availableMinor = paidPointsValueMinor(value);
+          const label = JSON.stringify(value, (_key, value) =>
+            typeof value === "bigint" ? String(value) : value,
+          );
+          expect(availableMinor * paidPointsAtoms, label).toBeLessThanOrEqual(atoms * paymentMinor);
+          expect((availableMinor + 1n) * paidPointsAtoms, label).toBeGreaterThan(
+            atoms * paymentMinor,
+          );
+          const debit = (refundMinor: bigint) => refundPaidPoints({ ...value, refundMinor });
+          expect(debit(availableMinor), label).toBeLessThanOrEqual(atoms);
+          expect(debit(availableMinor + 1n), label).toBeGreaterThan(atoms);
+        }
+      }
+    }
   });
 
-  test("bonus clawback rounds up to the atom", () => {
-    expect(
-      bonusClawback({
-        paymentMinor: 300n,
-        bonusPointsAtoms: 100n,
-        refundMinor: 1n,
-        bonusAvailableAtoms: 100n,
-      }),
-    ).toBe(1n);
+  test("property: multiple settled refunds leave enough cash for recognized usage", () => {
+    for (let paidPointsAtoms = 1n; paidPointsAtoms <= 18n; paidPointsAtoms++) {
+      for (let paymentMinor = 1n; paymentMinor <= 12n; paymentMinor++) {
+        const quote = { paidPointsAtoms, paymentMinor };
+        for (let first = 0n; first <= paymentMinor; first++) {
+          for (let second = 0n; second + first <= paymentMinor; second++) {
+            const debited = refundPointsDelta({
+              ...quote,
+              refundedMinor: 0n,
+              refundMinor: first,
+              debitedAtoms: 0n,
+            });
+            const next = refundPointsDelta({
+              ...quote,
+              refundedMinor: first,
+              refundMinor: second,
+              debitedAtoms: debited,
+            });
+            const expectedDebit = (first + second) * paidPointsAtoms;
+            const label = `${paidPointsAtoms}/${paymentMinor}/${first}/${second}`;
+            expect((debited + next) * paymentMinor, label).toBeGreaterThanOrEqual(expectedDebit);
+            expect((debited + next - 1n) * paymentMinor, label).toBeLessThan(expectedDebit);
+            const remaining = paidPointsAtoms - debited - next;
+            const recognized = paidPointsValueMinor({ ...quote, atoms: remaining });
+            expect(first + second + recognized, label).toBeLessThanOrEqual(paymentMinor);
+          }
+        }
+      }
+    }
+  });
+
+  test("property: a quote accounts for historical round-up and admits exactly the cash backed by paid atoms", () => {
+    for (const paymentMinor of [3n, 7n, 10n ** 12n]) {
+      for (const paidPointsAtoms of [1n, 2n, 31n, 10n ** 38n - 1n]) {
+        for (const refundedMinor of [0n, 1n, paymentMinor - 1n, paymentMinor]) {
+          for (const debitedAtoms of [1n, paidPointsAtoms]) {
+            if (debitedAtoms * paymentMinor < refundedMinor * paidPointsAtoms) continue;
+            for (const availableAtoms of [
+              0n,
+              (paidPointsAtoms - debitedAtoms) / 2n,
+              paidPointsAtoms - debitedAtoms,
+            ]) {
+              const state = {
+                paymentMinor,
+                paidPointsAtoms,
+                refundedMinor,
+                debitedAtoms,
+                availableAtoms,
+              };
+              const quoted = refundablePaymentMinor(state);
+              const backed = (debitedAtoms + availableAtoms) * paymentMinor;
+              const label = `${paymentMinor}/${paidPointsAtoms}/${refundedMinor}/${debitedAtoms}/${availableAtoms}`;
+              expect(quoted, label).toBeGreaterThanOrEqual(0n);
+              expect(quoted + refundedMinor, label).toBeLessThanOrEqual(paymentMinor);
+              expect((quoted + refundedMinor) * paidPointsAtoms, label).toBeLessThanOrEqual(backed);
+              if (quoted + refundedMinor < paymentMinor) {
+                expect((quoted + refundedMinor + 1n) * paidPointsAtoms, label).toBeGreaterThan(
+                  backed,
+                );
+                expect(
+                  refundPointsDelta({ ...state, refundMinor: quoted + 1n }),
+                  label,
+                ).toBeGreaterThan(availableAtoms);
+              }
+              expect(
+                refundPointsDelta({ ...state, refundMinor: quoted }),
+                label,
+              ).toBeLessThanOrEqual(availableAtoms);
+            }
+          }
+        }
+      }
+    }
   });
 });
 

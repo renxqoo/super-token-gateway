@@ -84,6 +84,110 @@ function resolveRefund(orderId: string, refundId: string, body: Record<string, s
   );
 }
 
+test.each([1, 4])(
+  "payment rights and sales use the accepted capture time with %d minutes of clock skew",
+  async (minutes) => {
+    const customer = await f.pointsCustomer(`reported-points-time-${minutes}@points.test`);
+    const pkg = await f.savePackage({
+      payment_currency: "CNY",
+      payment_minor: "481",
+      bonus_points_atoms: points(3n),
+      bonus_valid_days: 3,
+    });
+    const order = await f.placeOrder(customer, pkg.id);
+    const captured = Date.parse(order.created_at) + minutes * 60_000;
+    const asUtc = (time: number) => new Date(time).toISOString();
+    const paid_at = asUtc(captured);
+    expect(
+      await f.pay(order.id, {
+        payment_ref: `clock-rights:${order.id}`,
+        payment_currency: "CNY",
+        payment_minor: "481",
+        paid_at,
+      }),
+    ).toMatchObject({
+      status: 200,
+      data: {
+        state: "CREDITED",
+        paid_at,
+        refund_deadline: asUtc(captured + 7 * 86_400_000),
+        bonus_expires_at: asUtc(captured + 3 * 86_400_000),
+      },
+    });
+    const wallet = await f.h.gateway.ledger.getWalletWithLots(customer.accountId, "POINTS");
+    expect(wallet).toMatchObject({
+      lots: expect.arrayContaining([
+        expect.objectContaining({ kind: "GRANT", expires_at: asUtc(captured + 3 * 86_400_000) }),
+      ]),
+    });
+    const query = new URLSearchParams({ from: paid_at, to: asUtc(captured + 1) });
+    expect(
+      await f.h.adminApi("GET", `/admin/v1/finance/points-summary?${query}`, f.admin),
+    ).toMatchObject({
+      status: 200,
+      data: {
+        items: [
+          expect.objectContaining({ payment_currency: "CNY", order_count: 1, paid_minor: "481" }),
+        ],
+      },
+    });
+    const refund = await readyRefund(order.id, "1");
+    expect(await readyRefunds("?channel=clock-rights")).toMatchObject({
+      status: 200,
+      data: {
+        items: expect.arrayContaining([expect.objectContaining({ id: refund.id, paid_at })]),
+      },
+    });
+  },
+);
+
+test.each(["settlement", "refund"] as const)(
+  "a channel %s cannot precede the original payment timestamp even with accepted clock skew",
+  async (operation) => {
+    const customer = await f.pointsCustomer(`points-chronology-${operation}@example.test`);
+    const order = await f.placeOrder(customer, yuan.id);
+    const reported = new Date(Date.now() + 60_000).toISOString();
+    expect(
+      await f.pay(order.id, {
+        payment_ref: `clock:${order.id}`,
+        payment_currency: "CNY",
+        payment_minor: "2000",
+        paid_at: reported,
+      }),
+    ).toMatchObject({ status: 200, data: { state: "CREDITED" } });
+    if (operation === "settlement") {
+      const settle = (settled_at: string) =>
+        f.h.adminApi("PUT", `/internal/points-orders/${order.id}/settlement`, f.token, {
+          reference: `settle:${order.id}`,
+          currency: "CNY",
+          net_minor: "1990",
+          fee_minor: "10",
+          settled_at,
+        });
+      expect(await settle(new Date().toISOString())).toMatchObject({
+        status: 409,
+        data: { error: { code: "invalid_settlement_time" } },
+      });
+      expect((await settle(reported)).status).toBe(200);
+    } else {
+      const refund = await readyRefund(order.id, "100");
+      const confirm = (refunded_at: string) =>
+        resolveRefund(order.id, refund.id, {
+          action: "REFUND",
+          provider_ref: `clock:${refund.id}`,
+          payment_currency: "CNY",
+          refund_minor: refund.refund_minor,
+          refunded_at,
+        });
+      expect(await confirm(new Date().toISOString())).toMatchObject({
+        status: 409,
+        data: { error: { code: "refund_receipt_mismatch" } },
+      });
+      expect(await confirm(reported)).toMatchObject({ status: 200, data: { state: "REFUNDED" } });
+    }
+  },
+);
+
 describe("ready refund queue", () => {
   test.each(["REFUND", "CANCEL"])(
     "lists a READY refund under its payment channel until %s is recorded",
@@ -316,6 +420,92 @@ describe("payment references carry a channel", () => {
 });
 
 describe("payment currencies from the catalog", () => {
+  test.each([
+    { mutation: "update", currency: "XZA", originalDigits: 0 },
+    { mutation: "delete", currency: "XZB", originalDigits: 3 },
+    { mutation: "add", currency: "XZC", originalDigits: null },
+  ])(
+    "retained payments and refunds keep their captured precision after a catalog $mutation",
+    async ({ mutation, currency, originalDigits }) => {
+      const catalog = "/admin/v1/currencies";
+      if (originalDigits !== null) {
+        expect(
+          (
+            await f.h.adminApi("POST", catalog, f.admin, {
+              code: currency,
+              name: currency,
+              minor_digits: originalDigits,
+            })
+          ).status,
+        ).toBe(201);
+      }
+      const customer = await f.pointsCustomer(`exception-${currency.toLowerCase()}@points.test`);
+      const order = await f.placeOrder(customer, yuan.id);
+      const channel = `precision-${mutation}`;
+      const payment_ref = `${channel}:purchase-${order.id}`;
+      expect(
+        await f.pay(order.id, {
+          payment_ref,
+          payment_currency: currency,
+          payment_minor: "135",
+          paid_at: order.created_at,
+        }),
+      ).toMatchObject({
+        status: 409,
+        data: { error: { code: "payment_amount_mismatch" } },
+      });
+      const report = () =>
+        statement({
+          channel,
+          from: order.created_at,
+          to: new Date(Date.now() + 60_000).toISOString(),
+        });
+      const payment = {
+        kind: "PAYMENT",
+        currency,
+        minor_digits: originalDigits,
+        amount_minor: "135",
+      };
+      expect(await report()).toMatchObject({ status: 200, data: { items: [payment] } });
+      const changed =
+        mutation === "delete"
+          ? await f.h.adminApi("DELETE", `${catalog}/${currency}`, f.admin)
+          : mutation === "add"
+            ? await f.h.adminApi("POST", catalog, f.admin, {
+                code: currency,
+                name: currency,
+                minor_digits: 2,
+              })
+            : await f.h.adminApi("PUT", `${catalog}/${currency}`, f.admin, {
+                name: currency,
+                minor_digits: 2,
+              });
+      expect(changed.status).toBe(mutation === "add" ? 201 : mutation === "delete" ? 204 : 200);
+      expect(
+        await f.h.adminApi(
+          "PUT",
+          `/internal/points-orders/${order.id}/uncredited-refund`,
+          f.token,
+          {
+            payment_ref,
+            provider_ref: `${channel}:refund-${order.id}`,
+            payment_currency: currency,
+            refund_minor: "135",
+            refunded_at: new Date().toISOString(),
+          },
+        ),
+      ).toMatchObject({ status: 200 });
+      expect(await report()).toMatchObject({
+        status: 200,
+        data: { items: [payment, { ...payment, kind: "REFUND" }] },
+      });
+      expect(await f.orderDetails(order.id)).toMatchObject({
+        status: 200,
+        data: { payment_exceptions: [{ payment_ref, minor_digits: originalDigits }] },
+      });
+    },
+  );
+
   test("a currency without a minor unit quotes and credits whole units", async () => {
     expect(
       await f.h.adminApi("POST", "/admin/v1/currencies", f.admin, {

@@ -179,12 +179,12 @@ test.each(
             await tx`INSERT INTO public.wallet_leases (id, node_id, wallet_id, currency, expires_at, remaining_atoms, lot_allocations)
               VALUES (${peerLeaseId}::uuid, 'peer-node', ${lease.wallet_id}::uuid, 'PTS', now() + interval '5 minutes', 80,
                 jsonb_build_array(jsonb_build_object('lot_id', ${credited.lot_id}::text, 'amount_atoms', '80', 'expires_at_ms', null)))`;
-            await tx`UPDATE public.wallet_lots
-              SET available_atoms = available_atoms - 79, reserved_atoms = reserved_atoms + 79
-              WHERE id = ${credited.lot_id}::uuid`;
             await tx`UPDATE public.wallets
               SET available_atoms = available_atoms - 79, reserved_atoms = reserved_atoms + 79
               WHERE id = ${lease.wallet_id}::uuid`;
+            await tx`UPDATE public.wallet_lots
+              SET available_atoms = available_atoms - 79, reserved_atoms = reserved_atoms + 79
+              WHERE id = ${credited.lot_id}::uuid`;
           });
         } else {
           const direct = await acquireChatHold(worker, f, f.billingAccount.id, expires, {
@@ -195,12 +195,12 @@ test.each(
           expect(direct.res.ok).toBe(true);
           directPeerRequestId = direct.requestId;
           await db.begin(async (tx) => {
-            await tx`UPDATE public.wallet_lots
-              SET available_atoms = available_atoms + 1, reserved_atoms = reserved_atoms - 1
-              WHERE id = ${credited.lot_id}::uuid`;
             await tx`UPDATE public.wallets
               SET available_atoms = available_atoms + 1, reserved_atoms = reserved_atoms - 1
               WHERE id = ${lease.wallet_id}::uuid`;
+            await tx`UPDATE public.wallet_lots
+              SET available_atoms = available_atoms + 1, reserved_atoms = reserved_atoms - 1
+              WHERE id = ${credited.lot_id}::uuid`;
           });
         }
 
@@ -255,12 +255,12 @@ test.each(
         }
 
         await db.begin(async (tx) => {
-          await tx`UPDATE public.wallet_lots
-            SET available_atoms = available_atoms - 1, reserved_atoms = reserved_atoms + 1
-            WHERE id = ${credited.lot_id}::uuid`;
           await tx`UPDATE public.wallets
             SET available_atoms = available_atoms - 1, reserved_atoms = reserved_atoms + 1
             WHERE id = ${lease.wallet_id}::uuid`;
+          await tx`UPDATE public.wallet_lots
+            SET available_atoms = available_atoms - 1, reserved_atoms = reserved_atoms + 1
+            WHERE id = ${credited.lot_id}::uuid`;
         });
         expect(await worker.auditConservation()).toMatchObject({ ok: true });
 

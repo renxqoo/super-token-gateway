@@ -53,6 +53,7 @@ export type WalletLot = {
   reserved_atoms: string
   spent_atoms: string
   expired_atoms: string
+  adjusted_atoms: string
 }
 
 export type Wallet = {

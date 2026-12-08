@@ -61,6 +61,8 @@ import {
 import {
   enterpriseAllocations,
   enterpriseSettlementOverruns,
+  pointPurchaseCreditBlocks,
+  pointRefundCapacity,
   walletLots,
   wallets,
 } from "./schema-wallets.ts";
@@ -411,6 +413,11 @@ export const fundingOperations = pgTable(
       t.kind,
       t.externalRef,
     ),
+    index("funding_operations_customer_adjustment_lot_idx")
+      .on(t.entityId, sql`(${t.payload}->>'target_lot_id')`)
+      .where(
+        sql`${t.side} = 'CUSTOMER' AND ${t.kind} = 'ADJUST' AND ${t.payload} ? 'target_lot_id'`,
+      ),
   ],
 );
 
@@ -762,6 +769,8 @@ export const ledgerSchema = {
   walletLots,
   enterpriseAllocations,
   enterpriseSettlementOverruns,
+  pointPurchaseCreditBlocks,
+  pointRefundCapacity,
   supplierRootBalances,
   supplierCells,
   walletLeases,

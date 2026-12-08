@@ -65,6 +65,7 @@ export const adjustWalletSchema = z
     force_debt: z.boolean().optional(),
     target_lot_id: z.uuid().optional(),
     reverse_adjustment_ref: z.string().min(1).max(190).optional(),
+    point_refund_debit: z.literal(true).optional(),
     reason: z.string().min(1).max(500),
   })
   .strict();

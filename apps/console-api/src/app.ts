@@ -42,6 +42,7 @@ import {
 } from "./routes/point-purchases.ts";
 import { reconcilePointOrders } from "./point-purchases.ts";
 import { reconcilePointRefunds } from "./point-refunds.ts";
+import { pointMetrics } from "./point-metrics.ts";
 import {
   extractPgErrno,
   parseJsonBody,
@@ -224,12 +225,17 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
   attachCommonHandlers(adminApp, db, peerIpMap);
   attachConsolePortal(adminApp, "admin");
 
-  adminApp.get("/metrics", (c) =>
-    c.text(usageMonitor?.metrics() ?? "stg_console_usage_monitor_enabled 0\n", 200, {
+  adminApp.get("/metrics", async (c) => {
+    const usage = usageMonitor?.metrics() ?? "stg_console_usage_monitor_enabled 0\n";
+    const points = await pointMetrics(db).catch((error: unknown) => {
+      logStructuredError("points_metrics_failed", error);
+      return "# TYPE stg_console_points_metrics_ready gauge\nstg_console_points_metrics_ready 0\n";
+    });
+    return c.text(`${usage}${points}`, 200, {
       "content-type": "text/plain; version=0.0.4; charset=utf-8",
       "cache-control": "no-store",
-    }),
-  );
+    });
+  });
 
   adminApp.post("/internal/outbox/events", async (c) => {
     const token = extractBearerToken(c.req.header("authorization"));

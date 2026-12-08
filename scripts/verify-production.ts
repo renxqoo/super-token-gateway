@@ -507,6 +507,8 @@ synchronous_commit = on
       limitedWorker`UPDATE public.billing_charges SET customer_atoms = 3`,
       data`UPDATE public.wallets SET credit_limit_atoms = 99`,
       data`SELECT public.prepare_ledger_month(date_trunc('month', now())::date)`,
+      data`SELECT 1 FROM public.point_refund_capacity LIMIT 1`,
+      limitedWorker`SELECT 1 FROM public.point_refund_capacity LIMIT 1`,
       data`UPDATE public.console_organization_admission SET suspended = false`,
       consoleDb`UPDATE public.console_schema_migrations SET checksum = checksum`,
       consoleDb`DELETE FROM public.console_audit_logs`,

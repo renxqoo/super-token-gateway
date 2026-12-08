@@ -1,4 +1,5 @@
 import type { SQL } from "bun";
+import { SERVICE_POINTS } from "@gateway/kernel";
 import type { ChargeLotAllocation } from "./types.ts";
 import {
   computeFreezeReason,
@@ -161,7 +162,9 @@ export async function collectDebtInTx(tx: SQL, walletId: string): Promise<number
     let accountDebt = wallet.debt_atoms - chargeDebtTotal;
     if (accountDebt > 0n) {
       let paidAccount = 0n;
+      const points = wallet.currency === SERVICE_POINTS;
       const lines: { account: string; atoms: bigint }[] = [];
+      const pointDebits: { id: string; atoms: string }[] = [];
       for (const lot of lots) {
         if (accountDebt === 0n) break;
         if (lot.kind !== "CASH" || lot.available_atoms <= 0n) continue;
@@ -171,14 +174,15 @@ export async function collectDebtInTx(tx: SQL, walletId: string): Promise<number
         accountDebt -= take;
         paidAccount += take;
         lot.available_atoms -= take;
-        lot.spent_atoms += take;
+        if (points) pointDebits.push({ id: lot.id, atoms: take.toString() });
+        else lot.spent_atoms += take;
         lot.dirty = true;
         lines.push({ account: `lot:${lot.id}:available`, atoms: -take });
       }
       if (paidAccount > 0n) {
         collectedCharges++;
         wallet.available_atoms -= paidAccount;
-        wallet.spent_atoms += paidAccount;
+        if (!points) wallet.spent_atoms += paidAccount;
         wallet.debt_atoms -= paidAccount;
         wallet.freeze_reason = computeFreezeReason(wallet);
         wallet.dirty = true;
@@ -198,6 +202,16 @@ export async function collectDebtInTx(tx: SQL, walletId: string): Promise<number
             atoms: lines[ord]!.atoms,
           });
         }
+      }
+      if (pointDebits.length) {
+        await tx`
+          UPDATE public.wallet_lots l
+          SET available_atoms = l.available_atoms - d.atoms,
+            adjusted_atoms = l.adjusted_atoms + d.atoms
+          FROM unnest(${pointDebits.map(({ id }) => id)}::uuid[],
+            ${pointDebits.map(({ atoms }) => atoms)}::numeric[]) AS d(id, atoms)
+          WHERE l.id = d.id
+        `;
       }
     }
   }

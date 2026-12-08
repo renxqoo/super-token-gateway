@@ -1,6 +1,22 @@
 import type { GatewayClient } from "./gateway-client.ts";
 import type { Pricing } from "@gateway/kernel";
 
+type WalletLotBalance = {
+  id: string;
+  billing_account_id: string;
+  currency: string;
+  kind: "CASH" | "GRANT";
+  issued_atoms: string;
+  available_atoms: string;
+  reserved_atoms: string;
+  spent_atoms: string;
+  expired_atoms: string;
+  adjusted_atoms: string;
+  refund_adjusted_atoms: string;
+  expires_at: string | null;
+  expired: boolean;
+};
+
 function buildQuery(query?: Record<string, string | undefined>): string {
   if (!query) return "";
   const sp = new URLSearchParams();
@@ -12,6 +28,35 @@ function buildQuery(query?: Record<string, string | undefined>): string {
 
 export function createGatewayExtensionsClient(gateway: GatewayClient) {
   return {
+    async queryWalletLots(lotIds: readonly string[]) {
+      const items: WalletLotBalance[] = [];
+      for (let offset = 0; offset < lotIds.length; offset += 500) {
+        const page = await gateway.request<{ items: WalletLotBalance[] }>(
+          "auditor",
+          "POST",
+          "/internal/v1/wallet-lots/query",
+          { lot_ids: lotIds.slice(offset, offset + 500) },
+        );
+        items.push(...page.items);
+      }
+      return new Map(items.map((lot) => [lot.id, lot]));
+    },
+    blockPointPurchaseCredit(billingAccountId: string, orderId: string) {
+      return gateway.request<{ blocked: true }>(
+        "finance",
+        "POST",
+        `/internal/v1/wallets/${billingAccountId}/point-purchases/${orderId}/credit-block`,
+        {},
+      );
+    },
+    finalizePointRefund(billingAccountId: string, refundId: string) {
+      return gateway.request<{ finalized: true }>(
+        "finance",
+        "POST",
+        `/internal/v1/wallets/${billingAccountId}/point-refunds/${refundId}/finalize`,
+        {},
+      );
+    },
     pointQuotes(models: string[], billingAccountId?: string) {
       return gateway.request<{
         items: { model: string; operation: string; rates: Pricing["rates"] }[];

@@ -57,6 +57,7 @@ export function pointQuotes(
             {
               model: name,
               operation,
+              execution_mode: "SYNC",
               side: "CUSTOMER",
               currency: SERVICE_POINTS,
               rated_at: ratedAt,
@@ -68,6 +69,7 @@ export function pointQuotes(
                 : {}),
             },
             effectivePrice,
+            { requireUniformRates: true },
           );
           const card = price.effective_card;
           if (
@@ -76,8 +78,7 @@ export function pointQuotes(
             card.quantizers ||
             card.reasoning_rate ||
             card.min_charge_atoms !== undefined ||
-            card.max_charge_atoms !== undefined ||
-            price.matched_matrix_index !== null
+            card.max_charge_atoms !== undefined
           ) {
             uniform = false;
             break;

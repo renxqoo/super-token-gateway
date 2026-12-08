@@ -24,7 +24,12 @@ import {
   lockLots,
   lotExpired,
 } from "./funds.ts";
-import { DomainError, SERVICE_POINTS } from "@gateway/kernel";
+import {
+  DomainError,
+  POINTS_BONUS_REFUND_REFERENCE_PREFIX,
+  POINTS_REFUND_REFERENCE_PREFIX,
+  SERVICE_POINTS,
+} from "@gateway/kernel";
 import { returnClosedEnterpriseAllocations } from "./enterprise-allocations.ts";
 import { collectDebtInTx } from "./wallet-debt.ts";
 import {
@@ -33,7 +38,7 @@ import {
   type PendingLeaseSpend,
 } from "./leases.ts";
 import { createDrizzle, wallets, walletLots, type LedgerDrizzle } from "./schema.ts";
-import { and, eq, desc, sql } from "drizzle-orm";
+import { and, eq, desc, getTableColumns, sql } from "drizzle-orm";
 import type { SQL } from "bun";
 
 export async function assertWalletBillingUnit(tx: SQL, accountId: string, unit: string) {
@@ -66,11 +71,33 @@ export function createWalletAdministration({
       }
       const lotKind = delta > 0n ? (input.lot_kind ?? "CASH") : (input.lot_kind ?? null);
       const forceDebt = Boolean(input.force_debt);
-      const { target_lot_id: targetLotId, reverse_adjustment_ref: reverseRef } = input;
+      const points = input.currency === SERVICE_POINTS;
+      const targetLotId = input.target_lot_id?.toLowerCase();
+      const { reverse_adjustment_ref: reverseRef } = input;
+      const refundDebit = input.point_refund_debit === true;
+      if (
+        refundDebit &&
+        (!points ||
+          !targetLotId ||
+          delta >= 0n ||
+          forceDebt ||
+          (lotKind === "CASH"
+            ? !input.external_ref.startsWith(POINTS_REFUND_REFERENCE_PREFIX)
+            : lotKind !== "GRANT" ||
+              !input.external_ref.startsWith(POINTS_BONUS_REFUND_REFERENCE_PREFIX)))
+      ) {
+        throw new DomainError("invalid_lot_adjustment", "Invalid points refund debit");
+      }
+      if (points && delta > 0n && !reverseRef) {
+        throw new DomainError(
+          "points_manual_credit_unsupported",
+          "Issue a points grant for compensation",
+        );
+      }
       if (
         (targetLotId || reverseRef) &&
         (!targetLotId ||
-          input.currency !== SERVICE_POINTS ||
+          !points ||
           lotKind === null ||
           forceDebt ||
           (delta > 0n && (!reverseRef || input.external_ref !== `restore:${reverseRef}`)) ||
@@ -89,7 +116,8 @@ export function createWalletAdministration({
         ...(targetLotId ? { target_lot_id: targetLotId } : {}),
         ...(reverseRef ? { reverse_adjustment_ref: reverseRef } : {}),
       };
-      const fingerprint = sha256Hex(intent);
+      const refundIntent = refundDebit ? { point_refund_debit: true } : {};
+      const fingerprint = sha256Hex({ ...intent, ...refundIntent });
 
       return db.begin(async (tx) => {
         await assertWalletBillingUnit(tx, input.billing_account_id, input.currency);
@@ -119,21 +147,28 @@ export function createWalletAdministration({
         const wallet = toWalletRow(wRows[0]!);
 
         const existingOp = await tx`
-          SELECT id, fingerprint, receipt, payload ? 'lot_kind_enforced' AS scoped_lots
+          SELECT id, fingerprint, receipt, payload ? 'lot_kind_enforced' AS scoped_lots,
+            payload->>'target_lot_id' AS target_lot_id
           FROM public.funding_operations
           WHERE side = 'CUSTOMER' AND entity_id = ${wallet.id}::uuid
             AND kind = 'ADJUST' AND external_ref = ${input.external_ref}
         `;
         if (existingOp.length > 0) {
-          const saved = String(existingOp[0]!.fingerprint);
+          const original = existingOp[0]!;
+          const saved = String(original.fingerprint);
+          const storedTarget = original.target_lot_id as string | null;
+          const legacyIntent =
+            storedTarget && storedTarget.toLowerCase() === targetLotId
+              ? { ...intent, target_lot_id: storedTarget }
+              : intent;
+          const matches =
+            saved === fingerprint ||
+            (legacyIntent !== intent && saved === sha256Hex({ ...legacyIntent, ...refundIntent }));
           const legacyUnspecified =
-            !existingOp[0]!.scoped_lots &&
+            !original.scoped_lots &&
             lotKind === null &&
             saved === sha256Hex({ ...intent, lot_kind: "CASH" });
-          if (saved !== fingerprint && !legacyUnspecified) {
-            throw new DomainError("adjustment_conflict", "Wallet adjustment external_ref conflict");
-          }
-          const rec = existingOp[0]!.receipt as {
+          const rec = original.receipt as {
             lot_id: string | null;
             delta_atoms: string;
             funded_atoms: string;
@@ -142,8 +177,19 @@ export function createWalletAdministration({
             debt_atoms: string;
             freeze_reason: string | null;
           };
+          const legacyRefund =
+            refundDebit &&
+            typeof rec.funded_atoms === "string" &&
+            BigInt(rec.funded_atoms) > 0n &&
+            (lotKind === "GRANT"
+              ? BigInt(rec.funded_atoms) <= -delta
+              : BigInt(rec.funded_atoms) === -delta) &&
+            saved === sha256Hex({ ...legacyIntent, delta_atoms: rec.delta_atoms });
+          if (!matches && !legacyUnspecified && !legacyRefund) {
+            throw new DomainError("adjustment_conflict", "Wallet adjustment external_ref conflict");
+          }
           return {
-            operation_id: String(existingOp[0]!.id),
+            operation_id: String(original.id),
             wallet_id: wallet.id,
             replayed: true,
             delta_atoms: rec.delta_atoms,
@@ -170,6 +216,7 @@ export function createWalletAdministration({
             force_debt: delta < 0n && forceDebt,
             ...(targetLotId ? { target_lot_id: targetLotId } : {}),
             ...(reverseRef ? { reverse_adjustment_ref: reverseRef } : {}),
+            ...(refundDebit ? { point_refund_debit: true } : {}),
           };
           await tx`
             INSERT INTO public.funding_operations (
@@ -178,10 +225,16 @@ export function createWalletAdministration({
             )
             VALUES (
               ${opId}::uuid, 'CUSTOMER', ${wallet.id}::uuid, 'ADJUST',
-              ${input.external_ref}, ${fingerprint}, ${delta.toString()}::numeric,
+              ${input.external_ref}, ${fingerprint}, ${receipt.delta_atoms}::numeric,
               ${wallet.currency}, ${input.reason}, ${payload}::jsonb, ${receipt}::jsonb
             )
           `;
+          if (refundDebit && receipt.funded_atoms !== "0") {
+            await tx`
+              INSERT INTO public.point_refund_capacity (wallet_id, external_ref, atoms)
+              VALUES (${wallet.id}::uuid, ${input.external_ref}, ${receipt.funded_atoms}::numeric)
+            `;
+          }
           return {
             operation_id: opId,
             replayed: false,
@@ -191,33 +244,41 @@ export function createWalletAdministration({
         };
         if (delta > 0n) {
           const lotId = targetLotId ?? crypto.randomUUID();
+          let expired = 0n;
           if (reverseRef) {
             const [debit] = await tx`
               SELECT 1 FROM public.funding_operations WHERE side = 'CUSTOMER'
                 AND entity_id = ${wallet.id}::uuid AND kind = 'ADJUST' AND external_ref = ${reverseRef}
-                AND amount_atoms = ${(-delta).toString()}::numeric AND payload->>'target_lot_id' = ${lotId}
+                AND amount_atoms = ${(-delta).toString()}::numeric
+                AND lower(payload->>'target_lot_id') = ${lotId}
             `;
             const [lot] = await lockLots(
               tx,
               tx`wallet_id = ${wallet.id}::uuid AND id = ${lotId}::uuid`,
             );
-            if (
-              !debit ||
-              !lot ||
-              lot.kind !== lotKind ||
-              lot.spent_atoms < delta ||
-              wallet.spent_atoms < delta
-            ) {
+            let restored = false;
+            if (debit && lot?.kind === lotKind) {
+              expired = lotExpired(lot) ? delta : 0n;
+              const [updated] = await tx`
+                UPDATE public.wallet_lots
+                SET adjusted_atoms = adjusted_atoms - ${delta.toString()}::numeric,
+                  available_atoms = available_atoms + ${(delta - expired).toString()}::numeric,
+                  expired_atoms = expired_atoms + ${expired.toString()}::numeric
+                WHERE id = ${lotId}::uuid AND adjusted_atoms >= ${delta.toString()}::numeric
+                RETURNING id
+              `;
+              restored = Boolean(updated);
+            }
+            if (!restored) {
               throw new DomainError(
                 "adjustment_conflict",
                 "Original points refund debit not found",
               );
             }
-            lot.spent_atoms -= delta;
-            lot.available_atoms += delta;
-            lot.dirty = true;
-            wallet.spent_atoms -= delta;
-            await flushDirtyLots(tx, [lot]);
+            await tx`
+              DELETE FROM public.point_refund_capacity
+              WHERE wallet_id = ${wallet.id}::uuid AND external_ref = ${reverseRef}
+            `;
           } else {
             await tx`
               INSERT INTO public.wallet_lots (
@@ -230,7 +291,9 @@ export function createWalletAdministration({
               )
             `;
           }
-          await addAvailableWalletFunds(tx, wallet, delta);
+          await addAvailableWalletFunds(tx, wallet, delta - expired);
+          wallet.expired_atoms += expired;
+          wallet.dirty = true;
           wallet.freeze_reason = computeFreezeReason(wallet);
           await flushDirtyWallets(tx, [wallet]);
           await insertJournalLines(tx, [
@@ -243,7 +306,7 @@ export function createWalletAdministration({
               reference: `wallet_adjust:${input.external_ref}`,
               kind: "ADJUST",
               currency: wallet.currency,
-              account: `lot:${lotId}:available`,
+              account: `lot:${lotId}:${expired > 0n ? "expired" : "available"}`,
               atoms: delta,
             },
             {
@@ -291,7 +354,7 @@ export function createWalletAdministration({
           SELECT 1 FROM public.enterprise_accounts WHERE billing_account_id = ${input.billing_account_id}
         `;
         if (enterprise) await returnClosedEnterpriseAllocations(tx, [wallet.id]);
-        const amount = -delta;
+        let amount = -delta;
         const lots = sortLots(
           await lockLots(
             tx,
@@ -302,11 +365,32 @@ export function createWalletAdministration({
           wallet.policy,
         );
         const journals: JournalLine[] = [];
-        expireLotsInMemory(wallet, lots, journals);
+        const expired = expireLotsInMemory(wallet, lots, journals);
+        if (points && expired > 0n) await flushDirtyLots(tx, lots);
+
+        if (refundDebit) {
+          const [target] = await tx<{ kind: string; reserved: boolean }[]>`
+            SELECT kind, (reserved_atoms > 0 AND (expires_at IS NULL OR expires_at > now())) AS reserved
+            FROM public.wallet_lots WHERE wallet_id = ${wallet.id}::uuid AND id = ${targetLotId!}::uuid
+          `;
+          if (!target || target.kind !== lotKind) {
+            throw new DomainError("invalid_lot_adjustment", "Original purchase lot not found");
+          }
+          const available = lots[0] && !lotExpired(lots[0]) ? lots[0].available_atoms : 0n;
+          if (available < amount) {
+            if (target.reserved) {
+              throw new DomainError(
+                "active_wallet_leases",
+                "Original purchase points are still reserved",
+              );
+            }
+            amount = lotKind === "CASH" ? 0n : available;
+          }
+        }
 
         let rem = amount;
         let fundedPart = 0n;
-        const lines: { account: string; atoms: bigint }[] = [];
+        const debits: { lotId: string; atoms: bigint }[] = [];
         for (const lot of lots) {
           if (rem === 0n) break;
           if (lot.available_atoms <= 0n || (lotKind !== null && lot.kind !== lotKind)) continue;
@@ -315,11 +399,15 @@ export function createWalletAdministration({
           rem -= take;
           fundedPart += take;
           lot.available_atoms -= take;
-          lot.spent_atoms += take;
+          if (!points) lot.spent_atoms += take;
           lot.dirty = true;
-          lines.push({ account: `lot:${lot.id}:available`, atoms: -take });
+          debits.push({ lotId: lot.id, atoms: take });
         }
 
+        const lines = debits.map(({ lotId, atoms }) => ({
+          account: `lot:${lotId}:available`,
+          atoms: -atoms,
+        }));
         const shortfall = rem;
         if (shortfall > 0n) {
           if (targetLotId) {
@@ -334,14 +422,16 @@ export function createWalletAdministration({
               );
             }
           }
-          if (enterprise || lotKind === "GRANT" || targetLotId) {
+          if (enterprise || lotKind === "GRANT" || targetLotId || points) {
             throw new DomainError(
               "insufficient_balance",
               enterprise
                 ? "Insufficient unallocated enterprise funds"
                 : targetLotId
                   ? "Insufficient unused points in the original purchase"
-                  : "Insufficient grant balance",
+                  : points && lotKind !== "GRANT"
+                    ? "Insufficient points balance"
+                    : "Insufficient grant balance",
             );
           }
           if (!forceDebt) {
@@ -365,9 +455,9 @@ export function createWalletAdministration({
           lines.push({ account: "system:receivable", atoms: -shortfall });
         }
 
-        lines.push({ account: "system:adjustment", atoms: amount });
+        if (amount > 0n) lines.push({ account: "system:adjustment", atoms: amount });
         wallet.available_atoms -= fundedPart;
-        wallet.spent_atoms += fundedPart;
+        if (!points) wallet.spent_atoms += fundedPart;
         wallet.freeze_reason = computeFreezeReason(wallet);
         wallet.dirty = true;
 
@@ -386,14 +476,27 @@ export function createWalletAdministration({
           });
         }
 
-        await flushDirtyLots(tx, lots);
+        if (points) {
+          await tx`
+            UPDATE public.wallet_lots AS l
+            SET adjusted_atoms = l.adjusted_atoms + d.atoms,
+              available_atoms = l.available_atoms - d.atoms
+            FROM unnest(
+              ${debits.map(({ lotId }) => lotId)}::uuid[],
+              ${debits.map(({ atoms }) => atoms.toString())}::numeric[]
+            ) AS d(id, atoms)
+            WHERE l.id = d.id
+          `;
+        } else {
+          await flushDirtyLots(tx, lots);
+        }
         await flushDirtyWallets(tx, [wallet]);
         await insertJournalLines(tx, journals);
 
         const receipt = {
           wallet_id: wallet.id,
           lot_id: null,
-          delta_atoms: delta.toString(),
+          delta_atoms: (-amount).toString(),
           funded_atoms: fundedPart.toString(),
           debt_delta_atoms: shortfall.toString(),
           available_atoms: wallet.available_atoms.toString(),
@@ -482,7 +585,8 @@ export function createWalletAdministration({
           l.issued_atoms::text, l.available_atoms::text,
           (l.reserved_atoms - coalesce(d.spent, 0))::text AS reserved_atoms,
           (l.spent_atoms + coalesce(d.spent, 0))::text AS spent_atoms,
-          l.expired_atoms::text, l.expires_at,
+          l.expired_atoms::text, l.adjusted_atoms::text,
+          coalesce(r.atoms, 0)::text AS refund_adjusted_atoms, l.expires_at,
           (l.expires_at IS NOT NULL AND l.expires_at <= clock_timestamp()) AS expired
         FROM public.wallet_lots l
         JOIN public.wallets w ON w.id = l.wallet_id
@@ -490,6 +594,14 @@ export function createWalletAdministration({
           SELECT sum(spent_atoms) AS spent FROM public.wallet_leases
           WHERE wallet_id = l.wallet_id AND spent_lot_id = l.id AND state = 'ACTIVE' AND spent_atoms > 0
         ) d ON true
+        LEFT JOIN LATERAL (
+          SELECT -sum(f.amount_atoms) AS atoms FROM public.funding_operations f
+          WHERE w.currency = ${SERVICE_POINTS} AND l.kind = 'GRANT'
+            AND f.side = 'CUSTOMER' AND f.kind = 'ADJUST' AND f.entity_id = l.wallet_id
+            AND f.payload ? 'target_lot_id' AND lower(f.payload->>'target_lot_id') = l.id::text
+            AND (f.external_ref LIKE ${`${POINTS_BONUS_REFUND_REFERENCE_PREFIX}%`}
+              OR f.external_ref LIKE ${`restore:${POINTS_BONUS_REFUND_REFERENCE_PREFIX}%`})
+        ) r ON true
         WHERE l.id = ANY(${[...lotIds]}::uuid[])
         ORDER BY l.id
       `;
@@ -509,8 +621,15 @@ export function createWalletAdministration({
           );
         const w = rows[0];
         if (!w) return null;
+        const lotTimestamp = 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"';
         const lotRows = await txOrm
-          .select()
+          .select({
+            ...getTableColumns(walletLots),
+            expiresAt: sql<
+              string | null
+            >`to_char(${walletLots.expiresAt} AT TIME ZONE 'UTC', ${lotTimestamp})`,
+            createdAt: sql<string>`to_char(${walletLots.createdAt} AT TIME ZONE 'UTC', ${lotTimestamp})`,
+          })
           .from(walletLots)
           .where(eq(walletLots.walletId, w.id))
           .orderBy(desc(walletLots.createdAt), desc(walletLots.id))
@@ -546,6 +665,7 @@ export function createWalletAdministration({
             reserved_atoms: (BigInt(l.reservedAtoms) - lotSpent).toString(),
             spent_atoms: (BigInt(l.spentAtoms) + lotSpent).toString(),
             expired_atoms: l.expiredAtoms,
+            adjusted_atoms: l.adjustedAtoms,
             created_at: l.createdAt,
           };
         });

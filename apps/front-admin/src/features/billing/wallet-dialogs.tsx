@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { financeApi } from '@/api'
+import { SERVICE_POINTS } from '@gateway/kernel'
 import { type Wallet } from '@/api/finance'
 import {
   atomsToDecimal,
@@ -247,11 +248,19 @@ export function WalletAdjustDialog({
   wallet,
   onClose,
 }: WalletDialogProps) {
+  const points = wallet.currency === SERVICE_POINTS
   return (
     <FormDialog
       title='钱包调账'
-      description='正数增加余额，负数扣减余额。操作会写入账本，无法删除。'
-      schema={adjustmentSchema}
+      description={
+        points
+          ? '积分钱包只支持调减。补偿客户请发放赠送积分。'
+          : '正数增加余额，负数扣减余额。操作会写入账本，无法删除。'
+      }
+      schema={adjustmentSchema.refine(
+        ({ delta_decimal }) => !points || delta_decimal.trim().startsWith('-'),
+        { path: ['delta_decimal'], message: '积分钱包调账金额必须为负数' }
+      )}
       defaultValues={{
         delta_decimal: '',
         external_ref: createReference('adjust'),
@@ -291,12 +300,14 @@ export function WalletAdjustDialog({
             label='额度类型'
             options={lotKindOptions}
           />
-          <SwitchField
-            control={control}
-            name='force_debt'
-            label='允许产生欠款'
-            description='提交 force_debt，余额不足时可能形成欠款。'
-          />
+          {!points && (
+            <SwitchField
+              control={control}
+              name='force_debt'
+              label='允许产生欠款'
+              description='提交 force_debt，余额不足时可能形成欠款。'
+            />
+          )}
           <div className='full'>
             <TextareaField control={control} name='reason' label='原因' />
           </div>

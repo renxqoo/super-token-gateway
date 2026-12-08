@@ -8,6 +8,7 @@ import {
   integer,
   numeric,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -53,6 +54,35 @@ export const wallets = pgTable(
       sql`${t.spentAtoms} < 'Infinity'::numeric AND ${t.expiredAtoms} < 'Infinity'::numeric
           AND scale(${t.spentAtoms}) = 0 AND scale(${t.expiredAtoms}) = 0`,
     ),
+  ],
+);
+
+export const pointPurchaseCreditBlocks = pgTable(
+  "point_purchase_credit_blocks",
+  {
+    walletId: uuid("wallet_id")
+      .notNull()
+      .references(() => wallets.id),
+    externalRef: text("external_ref").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.walletId, t.externalRef] })],
+);
+
+export const pointRefundCapacity = pgTable(
+  "point_refund_capacity",
+  {
+    walletId: uuid("wallet_id")
+      .notNull()
+      .references(() => wallets.id),
+    externalRef: text("external_ref").notNull(),
+    atoms: numeric("atoms", { precision: 38, scale: 0 }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.walletId, t.externalRef] }),
+    check("point_refund_capacity_atoms_check", sql`${t.atoms} > 0`),
   ],
 );
 
@@ -122,6 +152,7 @@ export const walletLots = pgTable(
     availableAtoms: numeric("available_atoms", { precision: 38, scale: 0 }).notNull(),
     reservedAtoms: numeric("reserved_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
     spentAtoms: numeric("spent_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
+    adjustedAtoms: numeric("adjusted_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
     expiredAtoms: numeric("expired_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
       .notNull()
@@ -136,6 +167,11 @@ export const walletLots = pgTable(
       .where(sql`${t.enterpriseAllocationId} IS NOT NULL`),
     foreignKey({ columns: [t.enterpriseSourceLotId], foreignColumns: [t.id] }),
     check("wallet_lots_issued_atoms_check", sql`${t.issuedAtoms} >= 0`),
+    check("wallet_lots_adjusted_atoms_check", sql`${t.adjustedAtoms} >= 0`),
+    check(
+      "wallet_lots_check",
+      sql`${t.issuedAtoms} = ${t.availableAtoms} + ${t.reservedAtoms} + ${t.spentAtoms} + ${t.expiredAtoms} + ${t.adjustedAtoms}`,
+    ),
     check(
       "wallet_lots_enterprise_scope_check",
       sql`

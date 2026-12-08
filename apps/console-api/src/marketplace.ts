@@ -46,7 +46,7 @@ export async function readMarketplaceAccountPricing(
       overrides: [],
       exactPrices: new Map(),
       accountCurrency: SERVICE_POINTS,
-      ...(billingAccount.gatewaySynced
+      ...(billingAccount.gatewaySynced && billingAccount.enabled
         ? { pointsAccountId: billingAccount.gatewayBillingAccountId }
         : {}),
     };

@@ -386,6 +386,51 @@
           "checksum": "cf708e229fd4ec65f8a85f53a00cf4bf39b7005709845b5b2bc62176ee36c3fe"
         }
       ]
+    },
+    {
+      "version": 2026120801,
+      "files": [
+        {
+          "path": "./migrations/0043_points_lot_adjustments.sql",
+          "checksum": "aeb4b78ea66cfab505acbd0adb96a44590cbda30cc590d5f1640a2646d3c1034"
+        }
+      ]
+    },
+    {
+      "version": 2026120802,
+      "files": [
+        {
+          "path": "./migrations/0044_point_purchase_credit_blocks.sql",
+          "checksum": "b76226321436081b7fbd94cd1382da85989b33b785e0ef96681beec6cfbc039c"
+        }
+      ]
+    },
+    {
+      "version": 2026120803,
+      "files": [
+        {
+          "path": "./migrations/0045_point_refund_capacity.sql",
+          "checksum": "86821a52c218f585fa21ca30d6b8d13c1973d54b53f5fdaa2e80e9256d586f24"
+        }
+      ]
+    },
+    {
+      "version": 2026120804,
+      "files": [
+        {
+          "path": "./migrations/0046_points_account_debt_usage.sql",
+          "checksum": "189251283e8541bf7cb3d6330d2c307f4a8919611efafd2d10803ac5055da93a"
+        }
+      ]
+    },
+    {
+      "version": 2026120805,
+      "files": [
+        {
+          "path": "./migrations/0047_point_refund_lot_reporting.sql",
+          "checksum": "e7b906885a59d10a30ffdba14a04f365324b64851825c287af35008ccc5f17d0"
+        }
+      ]
     }
   ]
 }

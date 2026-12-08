@@ -42,6 +42,10 @@ const refreshKeys = [
 ]
 
 const holdReasons: Record<string, string> = {
+  uncredited_refund_prepared:
+    '已停止发放本订单积分，请按原支付交易退回后登记凭证',
+  point_purchase_credit_blocked:
+    'Gateway 已停止发放本订单积分，请重新确认准备退款',
   credit_reference_conflict:
     'Gateway 已有同号发放记录但内容不同，需人工核对账本，不能直接原路退款',
   wallet_balance_limit_exceeded:
@@ -320,6 +324,8 @@ function PaymentReviewList({
   order: PointOrderDetails
   onRefund: (target: { ref: string; currency: string; minor: string }) => void
 }) {
+  const [preparing, setPreparing] = useState(false)
+  const prepared = order.credit_hold_reason === 'uncredited_refund_prepared'
   const holdRefundable =
     order.state === 'PAYMENT_REVIEW' &&
     order.payment_ref &&
@@ -340,15 +346,33 @@ function PaymentReviewList({
               size='sm'
               variant='outline'
               onClick={() =>
-                onRefund({
-                  ref: order.payment_ref!,
-                  currency: order.payment_currency,
-                  minor: order.payment_minor,
-                })
+                prepared
+                  ? onRefund({
+                      ref: order.payment_ref!,
+                      currency: order.payment_currency,
+                      minor: order.payment_minor,
+                    })
+                  : setPreparing(true)
               }
             >
-              登记原路退款
+              {prepared ? '登记原路退款' : '准备原路退款'}
             </Button>
+          )}
+          {holdRefundable && preparing && (
+            <ConfirmAction
+              title='准备原路退款'
+              description='确认后将停止发放本订单积分。请等系统确认，再通过渠道原路退回并登记凭证。'
+              confirmText='确认准备'
+              successText='积分发放已停止，可以在渠道原路退款'
+              refresh={refreshKeys}
+              onConfirm={() =>
+                pointPurchasesApi.prepareUncreditedRefund(
+                  order.id,
+                  order.payment_ref!
+                )
+              }
+              onClose={() => setPreparing(false)}
+            />
           )}
         </li>
       )}
@@ -512,7 +536,9 @@ function creditRetry(order: PointOrderDetails) {
     }
   if (
     order.state === 'PAYMENT_REVIEW' &&
-    order.credit_hold_reason !== 'credit_reference_conflict'
+    order.credit_hold_reason !== 'credit_reference_conflict' &&
+    order.credit_hold_reason !== 'uncredited_refund_prepared' &&
+    order.credit_hold_reason !== 'point_purchase_credit_blocked'
   )
     return {
       label: '重试入账',

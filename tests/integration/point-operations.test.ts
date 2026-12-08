@@ -111,6 +111,11 @@ test.each([
     f.h.setGatewayInterceptor(null);
   }
   if (returned) {
+    expect(
+      await f.h.adminApi("POST", `/internal/points-orders/${order.id}/uncredited-refund`, f.token, {
+        payment_ref: receipt.payment_ref,
+      }),
+    ).toMatchObject({ status: 200 });
     const refund = await f.h.adminApi(
       "PUT",
       `/internal/points-orders/${order.id}/uncredited-refund`,
@@ -245,6 +250,55 @@ test("the reconcile loop finishes a refund whose points debit got no Gateway res
   expect(await f.walletAtoms(customer)).toBe(points(500n));
 });
 
+test.each(["before Gateway", "after Gateway"] as const)(
+  "confirmed refund capacity finalizes after losing the reply %s",
+  async (loss) => {
+    const customer = await f.pointsCustomer(
+      `points-finalize-${loss === "before Gateway" ? "before" : "after"}@example.test`,
+    );
+    const pkg = await f.savePackage({ payment_currency: "CNY", payment_minor: "100" });
+    const order = await f.paidOrder(customer, pkg);
+    const refundPath = `/internal/points-orders/${order.id}/refunds`;
+    const refund = { id: crypto.randomUUID(), refund_minor: "100" };
+    expect(await f.h.adminApi("POST", refundPath, f.token, refund)).toMatchObject({
+      status: 200,
+      data: { state: "READY" },
+    });
+    f.h.setGatewayInterceptor(async (url, _init, forward) => {
+      if (!url.endsWith("/finalize")) return forward();
+      if (loss === "after Gateway") expect((await forward()).status).toBe(200);
+      return new Response("lost confirmation", { status: 503 });
+    });
+    try {
+      expect(
+        await f.h.adminApi("PUT", `${refundPath}/${refund.id}`, f.token, {
+          action: "REFUND",
+          provider_ref: `checkout:${refund.id}`,
+          payment_currency: "CNY",
+          refund_minor: "100",
+          refunded_at: new Date().toISOString(),
+        }),
+      ).toMatchObject({ status: 200, data: { state: "REFUNDED" } });
+      expect(await attentionIds(customer.accountId)).toContain(order.id);
+    } finally {
+      f.h.setGatewayInterceptor(null);
+    }
+    await f.h.conDb`UPDATE public.point_refunds SET next_retry_at = now() WHERE id = ${refund.id}`;
+    await eventually(
+      () => attentionIds(customer.accountId),
+      (ids) => !ids.includes(order.id),
+    );
+    expect(
+      await f.h.gatewayInternalApi("POST", `/internal/v1/wallets/${customer.accountId}/credits`, {
+        currency: "POINTS",
+        kind: "GRANT",
+        external_ref: `after-refund:${order.id}`,
+        amount_atoms: "9".repeat(38),
+      }),
+    ).toMatchObject({ status: 200 });
+  },
+);
+
 test("retrying a hold credits the paid points even when the bonus is refused and leaves the bonus to its own retry", async () => {
   const customer = await f.pointsCustomer("points-retry-partial@example.test");
   const pkg = await f.savePackage({
@@ -353,6 +407,37 @@ test("a retry refused while syncing the account puts the order back on hold", as
   expect(await retry(order.id)).toMatchObject({ status: 200, data: { state: "CREDITED" } });
   expect(await f.walletAtoms(customer)).toBe(points(350n));
 });
+
+test.each([409, 502])(
+  "initial payment preserves the account sync outcome when Gateway returns %d",
+  async (status) => {
+    const customer = await f.pointsCustomer(`points-initial-sync-${status}@example.test`);
+    const pkg = await f.savePackage({ payment_currency: "CNY", payment_minor: "350" });
+    const order = await f.placeOrder(customer, pkg.id);
+    f.h.setGatewayInterceptor(async (url, init, forward) =>
+      url.endsWith("/internal/v1/billing-accounts") && init?.method === "PUT"
+        ? Response.json(
+            { error: { code: "billing_unit_conflict", message: "rejected" } },
+            { status },
+          )
+        : forward(),
+    );
+    try {
+      await f.h
+        .conDb`UPDATE public.billing_accounts SET desired_revision = desired_revision + 1 WHERE id = ${customer.accountId}`;
+      expect(await f.pay(order.id, receiptFor(order, "350"))).toMatchObject({
+        status: 202,
+        data:
+          status === 409
+            ? { state: "PAYMENT_REVIEW", credit_hold_reason: "billing_unit_conflict" }
+            : { state: "PAID", credit_hold_reason: null },
+      });
+      expect(await f.walletAtoms(customer)).toBe("0");
+    } finally {
+      f.h.setGatewayInterceptor(null);
+    }
+  },
+);
 
 test("a bonus retry that gets no Gateway response keeps the bonus pending for another retry", async () => {
   const customer = await f.pointsCustomer("points-retry-bonus-silent@example.test");
@@ -503,4 +588,147 @@ test("an anchor without a start time takes effect even when the clock ticks duri
   } finally {
     clock.mockRestore();
   }
+});
+
+test("a refund cannot be recorded before preparation and preparation fences an already dispatched credit", async () => {
+  const customer = await f.pointsCustomer("points-credit-fence@example.test");
+  const pkg = await f.savePackage({ payment_currency: "CNY", payment_minor: "250" });
+  const order = await f.placeOrder(customer, pkg.id);
+  const receipt = receiptFor(order, "250");
+  const path = `/internal/points-orders/${order.id}/uncredited-refund`;
+  const result = {
+    payment_ref: receipt.payment_ref,
+    provider_ref: `refund:fenced:${order.id}`,
+    payment_currency: "CNY",
+    refund_minor: "250",
+    refunded_at: new Date().toISOString(),
+  };
+  const pending = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let calls = 0;
+  f.h.setGatewayInterceptor(async (url, init, forward) => {
+    if (!url.endsWith("/credits") || !String(init?.body).includes(`points-order:${order.id}`)) {
+      return forward();
+    }
+    calls++;
+    if (calls !== 1) return refusal();
+    pending.resolve();
+    await resume.promise;
+    return forward();
+  });
+  const paying = f.pay(order.id, receipt);
+  try {
+    await Promise.race([
+      pending.promise,
+      paying.then(() => {
+        throw new Error("First credit was not held");
+      }),
+    ]);
+    expect(await f.pay(order.id, receipt)).toMatchObject({
+      status: 202,
+      data: { state: "PAYMENT_REVIEW" },
+    });
+    expect(await f.h.adminApi("PUT", path, f.token, result)).toMatchObject({
+      status: 409,
+      data: { error: { code: "uncredited_refund_not_prepared" } },
+    });
+    for (const _attempt of [1, 2]) {
+      expect(
+        await f.h.adminApi("POST", path, f.token, { payment_ref: receipt.payment_ref }),
+      ).toMatchObject({
+        status: 200,
+        data: { id: order.id, payment_ref: receipt.payment_ref, refund_minor: "250" },
+      });
+    }
+    expect(await retry(order.id)).toMatchObject({
+      status: 409,
+      data: { error: { code: "credit_retry_unavailable" } },
+    });
+    resume.resolve();
+    expect(await paying).toMatchObject({ status: 202, data: { state: "PAYMENT_REVIEW" } });
+    for (const _attempt of [1, 2]) {
+      expect(await f.h.adminApi("PUT", path, f.token, result)).toMatchObject({
+        status: 200,
+        data: result,
+      });
+    }
+    expect(await f.orderDetails(order.id)).toMatchObject({ data: { state: "REFUNDED" } });
+    expect(
+      await f.h.adminApi("POST", path, f.token, { payment_ref: receipt.payment_ref }),
+    ).toMatchObject({
+      status: 409,
+      data: { error: { code: "uncredited_refund_already_recorded" } },
+    });
+    expect(await f.walletAtoms(customer)).toBe("0");
+  } finally {
+    resume.resolve();
+    f.h.setGatewayInterceptor(null);
+    await paying;
+  }
+});
+
+test("a lost credit block reply still prevents credit and the same refund can be prepared again", async () => {
+  const customer = await f.pointsCustomer("points-lost-credit-block-reply@example.test");
+  const pkg = await f.savePackage({ payment_currency: "CNY", payment_minor: "430" });
+  const order = await f.placeOrder(customer, pkg.id);
+  const receipt = receiptFor(order, "430");
+  const path = `/internal/points-orders/${order.id}/uncredited-refund`;
+  const prepare = () => f.h.adminApi("POST", path, f.token, { payment_ref: receipt.payment_ref });
+  refuseCredits("wallet_balance_limit_exceeded");
+  try {
+    expect(await f.pay(order.id, receipt)).toMatchObject({
+      status: 202,
+      data: { state: "PAYMENT_REVIEW" },
+    });
+    f.h.setGatewayInterceptor(async (url, _init, forward) => {
+      const result = await forward();
+      return url.endsWith("/credit-block") && result.ok
+        ? new Response("reply lost", { status: 503 })
+        : result;
+    });
+    expect(await prepare()).toMatchObject({ status: 503 });
+  } finally {
+    f.h.setGatewayInterceptor(null);
+  }
+  expect(await retry(order.id)).toMatchObject({
+    status: 409,
+    data: { error: { code: "point_purchase_credit_blocked" } },
+  });
+  expect(await f.walletAtoms(customer)).toBe("0");
+  expect(await prepare()).toMatchObject({
+    status: 200,
+    data: { id: order.id, refund_minor: "430" },
+  });
+});
+
+test("a late credit refusal cannot authorize refunding a payment already credited by Gateway", async () => {
+  const customer = await f.pointsCustomer("points-credit-wins-refund-fence@example.test");
+  const pkg = await f.savePackage({ payment_currency: "CNY", payment_minor: "530" });
+  const order = await f.placeOrder(customer, pkg.id);
+  const receipt = receiptFor(order, "530");
+  let attempted = false;
+  f.h.setGatewayInterceptor(async (url, _init, forward) => {
+    if (!url.endsWith("/credits")) return forward();
+    if (attempted) return refusal();
+    attempted = true;
+    const result = await forward();
+    expect(result.ok).toBe(true);
+    return new Response("reply lost", { status: 503 });
+  });
+  try {
+    expect(await f.pay(order.id, receipt)).toMatchObject({ status: 202, data: { state: "PAID" } });
+    expect(await f.pay(order.id, receipt)).toMatchObject({
+      status: 202,
+      data: { state: "PAYMENT_REVIEW" },
+    });
+  } finally {
+    f.h.setGatewayInterceptor(null);
+  }
+  expect(
+    await f.h.adminApi("POST", `/internal/points-orders/${order.id}/uncredited-refund`, f.token, {
+      payment_ref: receipt.payment_ref,
+    }),
+  ).toMatchObject({ status: 409, data: { error: { code: "point_purchase_already_credited" } } });
+  expect(await retry(order.id)).toMatchObject({ status: 200, data: { state: "CREDITED" } });
+  expect(await f.walletAtoms(customer)).toBe(points(530n));
 });

@@ -25,12 +25,12 @@ import {
   listPointPaymentExceptions,
   orderWithRefundsColumns,
   recordPointSettlement,
-  recordUncreditedRefund,
   retryPointCredit,
   type PointOrderWithRefunds,
 } from "../point-purchases.ts";
 import { listPointPackages, savePointPackage } from "../point-packages.ts";
 import { beginPointRefund, listPointRefunds, resolvePointRefund } from "../point-refunds.ts";
+import { prepareUncreditedRefund, recordUncreditedRefund } from "../point-uncredited-refunds.ts";
 import { listPointOrderQueue, summarizePointSales } from "../point-reports.ts";
 import {
   nonNegativeAtomsSchema,
@@ -48,6 +48,7 @@ const minor = z
   .regex(/^[1-9][0-9]{0,12}$/)
   .refine((v) => BigInt(v) <= MAX_PAYMENT_MINOR);
 const paymentCurrency = fiatCurrencySchema;
+const uuid = z.uuid().transform((value) => value.toLowerCase());
 const timestamp = z.iso
   .datetime({ offset: true })
   .transform((value) => new Date(value).toISOString());
@@ -73,7 +74,7 @@ const statementSchema = z
     return span > 0 && span <= STATEMENT_MAX_RANGE_MS;
   });
 const packageFields = {
-  id: z.uuid(),
+  id: uuid,
   name: z.string().trim().min(1).max(120),
   payment_currency: paymentCurrency,
   enabled: z.boolean(),
@@ -102,18 +103,18 @@ const packageSchema = z.discriminatedUnion("amount_mode", [
     }),
 ]);
 const anchorSchema = z.strictObject({
-  id: z.uuid(),
+  id: uuid,
   base_currency: paymentCurrency,
   points_numerator: positiveAtomsSchema,
   points_denominator: positiveAtomsSchema,
   effective_from: timestamp.optional(),
 });
 const orderSchema = z.strictObject({
-  id: z.uuid(),
-  package_id: z.uuid(),
+  id: uuid,
+  package_id: uuid,
   payment_minor: minor.optional(),
 });
-const refundSchema = z.strictObject({ id: z.uuid(), refund_minor: minor });
+const refundSchema = z.strictObject({ id: uuid, refund_minor: minor });
 const refundOutcomeSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("CANCEL"), provider_ref: channelReference }),
   z.strictObject({
@@ -203,6 +204,14 @@ function createPointOrderOperationRoutes(
     const refund = await resolvePointRefund(deps, id, refundId, body, actorOf(c));
     return c.json(refund, refund.state === "RESTORING" ? 202 : 200);
   });
+  app.post("/:orderId/uncredited-refund", async (c) => {
+    const id = orderId(c);
+    const { payment_ref } = await parseJsonBody(
+      c,
+      z.strictObject({ payment_ref: channelReference }),
+    );
+    return c.json(await prepareUncreditedRefund(deps, id, payment_ref, actorOf(c)));
+  });
   app.put("/:orderId/uncredited-refund", async (c) => {
     const id = orderId(c);
     const body = await parseJsonBody(c, uncreditedRefundSchema);
@@ -249,11 +258,9 @@ export function createClientPointPurchaseRoutes(deps: ConsoleDeps) {
       ...body,
       billingAccountId: id,
     });
-    const [view] = await describePointOrders(
-      deps,
-      [{ ...result.order, refunded_minor: "0", refund_in_progress: false }],
-      { checkoutBase: deps.config.pointsCheckoutUrl },
-    );
+    const view = await describePointOrder(deps, result.order.id, {
+      checkoutBase: deps.config.pointsCheckoutUrl,
+    });
     return c.json(view, result.created ? 201 : 200);
   });
 

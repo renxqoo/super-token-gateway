@@ -417,16 +417,63 @@ test.each(["1", "20"])(
     }),
 );
 
-test("symptom: a settlement during a finance report appears in only some dimensions", () =>
+test("a concurrent finance report projects one committed prefix across all grouping dimensions", () =>
   withLedgerDb(async (db, dbUrl) => {
     const f = await seedFixture(db);
-    const { settle } = await fundedRequest(f);
+    await f.catalog.createFxRateVersion({
+      base_currency: "USD",
+      quote_currency: "PTS",
+      rate_numerator: "2",
+      rate_denominator: "1",
+      effective_from: "2025-01-01T00:00:00Z",
+    });
+    const [opening, first, second] = await Promise.all([
+      fundedRequest(f),
+      fundedRequest({ ...f, accountA: f.accountB, channelA: f.channelB }),
+      fundedRequest({ ...f, accountA: f.accountC, channelA: f.channelC }),
+    ]);
+    expect(await opening.settle("31")).toMatchObject({
+      ok: true,
+      customer_atoms: "31",
+      supplier_cost_atoms: "16",
+    });
     await using reportDb = new SQL(dbUrl, { max: 1 });
     const [reader] = await reportDb<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
     const report = () =>
-      createLedgerQueries(reportDb).getFinanceSummary({
-        billing_account_id: f.billingAccount.id,
-      });
+      createLedgerQueries(reportDb).getFinanceSummary({ billing_account_id: f.billingAccount.id });
+    const signature = (result: Awaited<ReturnType<typeof report>>) => {
+      const amounts = (row: {
+        charge_count: number;
+        customer_billed_atoms: string;
+        supplier_cost_atoms: string | null;
+      }) => [row.charge_count, row.customer_billed_atoms, row.supplier_cost_atoms] as const;
+      return {
+        currency: result.by_currency.map(amounts),
+        model: result.by_model.map(amounts),
+        account: result.by_billing_account.map(amounts),
+        channels: result.by_channel
+          .map((row) => [row.key, amounts(row)] as const)
+          .sort((a, b) => a[0].localeCompare(b[0])),
+      };
+    };
+    const channelTotals = [
+      [f.channelA.id, [1, "31", "32"]],
+      [f.channelB.id, [1, "69", "70"]],
+      [f.channelC.id, [1, "39", "40"]],
+    ] as const;
+    const prefixes: ReturnType<typeof signature>[] = (
+      [
+        [1, "31", "32"],
+        [2, "100", "102"],
+        [3, "139", "142"],
+      ] as const
+    ).map((totals, index) => ({
+      currency: [totals],
+      model: [totals],
+      account: [totals],
+      channels: channelTotals.slice(0, index + 1).sort((a, b) => a[0].localeCompare(b[0])),
+    }));
+    expect(signature(await report())).toEqual(prefixes[0]!);
     const locked = Promise.withResolvers<number>();
     const unlock = Promise.withResolvers<void>();
     const blocker = db.begin(async (tx) => {
@@ -449,34 +496,20 @@ test("symptom: a settlement during a finance report appears in only some dimensi
           throw new Error("Finance report did not reach the funding read");
         await Bun.sleep(15);
       }
-      expect(await settle("100")).toMatchObject({ ok: true, customer_atoms: "100" });
+      expect(await first.settle("69")).toMatchObject({
+        ok: true,
+        customer_atoms: "69",
+        supplier_cost_atoms: "35",
+      });
+      expect(await second.settle("39")).toMatchObject({
+        ok: true,
+        customer_atoms: "39",
+        supplier_cost_atoms: "20",
+      });
       unlock.resolve();
       await blocker;
-      const prior = await inProgress;
-      const settled = [{ charge_count: 1, customer_billed_atoms: "100" }];
-      if (prior.by_currency[0]?.charge_count === 0) {
-        expect(prior.by_currency).toMatchObject([{ charge_count: 0, customer_billed_atoms: "0" }]);
-        expect(prior.by_model).toEqual([]);
-        expect(prior.by_billing_account).toEqual([]);
-        expect(prior.by_channel).toEqual([]);
-      } else {
-        for (const rows of [
-          prior.by_currency,
-          prior.by_model,
-          prior.by_billing_account,
-          prior.by_channel,
-        ]) {
-          expect(rows).toMatchObject(settled);
-        }
-      }
-      const next = await report();
-      for (const rows of [
-        next.by_currency,
-        next.by_model,
-        next.by_billing_account,
-        next.by_channel,
-      ])
-        expect(rows).toMatchObject(settled);
+      expect(prefixes).toContainEqual(signature(await inProgress));
+      expect(signature(await report())).toEqual(prefixes[2]!);
     } finally {
       unlock.resolve();
       await Promise.all([blocker, inProgress?.catch(() => undefined)]);

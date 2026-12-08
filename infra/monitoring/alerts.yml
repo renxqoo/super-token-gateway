@@ -167,3 +167,40 @@ groups:
           severity: warning
         annotations:
           summary: Upstream usage monitoring has stalled evaluation or backlog
+  - name: stg-console-points
+    rules:
+      - alert: STGPointsMetricsUnavailable
+        expr: max by (stg_cluster) (stg_console_points_metrics_ready{job="stg-console"}) == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Console could not collect points operations metrics
+      - alert: STGPointsOrdersPending
+        expr: max by (stg_cluster, reason) (stg_console_points_orders_pending{job="stg-console"}) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Points orders require attention ({{ $labels.reason }})
+      - alert: STGPointsPaymentExceptionsPending
+        expr: max by (stg_cluster) (stg_console_points_payment_exceptions_pending{job="stg-console"}) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Exceptional points payments are awaiting return
+      - alert: STGPointsRefundBacklog
+        expr: time() - min by (stg_cluster, state) (stg_console_points_refund_oldest_timestamp_seconds{job="stg-console"} > 0) > 900
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: A points refund has been pending more than 15 minutes ({{ $labels.state }})
+      - alert: STGPointsRefundOverdue
+        expr: max by (stg_cluster, state) (stg_console_points_refunds_overdue{job="stg-console"}) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: A points refund has been pending more than one hour ({{ $labels.state }})

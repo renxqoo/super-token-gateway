@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
+import { waitFor } from "./adversarial-billing-fixture.ts";
 import {
   accountId,
   adminAccess,
@@ -245,9 +246,18 @@ test("parallel publishes leave one committed pair and replicas confirm the exact
     expect(
       winner.targets.map((target) => routes.find((route) => route.id === target.route_id)),
     ).toMatchObject(winner.targets.map(({ priority, weight }) => ({ priority, weight })));
-    const observed = await h.adminApi("GET", releases + "/" + winner.id, adminAccess);
-    expect(observed.data.config_epoch).toBe(epoch);
-    expect(observed.data.nodes).toMatchObject([{ status: "APPLIED" }, { status: "APPLIED" }]);
+    await waitFor(async () => {
+      const observed = await h.adminApi<{
+        config_epoch: number;
+        nodes: { status: string; applied_epoch: number }[];
+      }>("GET", releases + "/" + winner.id, adminAccess);
+      expect(observed.status).toBe(200);
+      expect(observed.data.config_epoch).toBe(epoch);
+      expect(observed.data.nodes).toHaveLength(2);
+      return observed.data.nodes.every(
+        (node) => node.status === "APPLIED" && node.applied_epoch === epoch,
+      );
+    });
     const loser = results[0]!.status === 409 ? input : competing;
     expect((await h.adminApi("GET", releases + "/" + loser.id, adminAccess)).status).toBe(404);
   } finally {

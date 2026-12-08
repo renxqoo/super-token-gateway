@@ -177,6 +177,20 @@ export function BillingPage() {
         />
       ),
     },
+    ...(walletQuery.data?.currency === SERVICE_POINTS
+      ? [
+          {
+            accessorKey: 'adjusted_atoms',
+            header: '调减',
+            cell: ({ row }) => (
+              <Amount
+                atoms={row.original.adjusted_atoms}
+                currency={SERVICE_POINTS}
+              />
+            ),
+          } satisfies ColumnDef<WalletLot>,
+        ]
+      : []),
     {
       accessorKey: 'expires_at',
       header: '过期时间',

@@ -479,9 +479,15 @@ test("symptom: Console clock skew prevents recovery of a durable draft due at th
   expect(pending.data).toEqual({ id: input.id, state: "PENDING" });
   setSystemTime(new Date(Date.now() - 1_000));
   try {
-    expect(
-      (await h.consoleRuntime.sync.routeReleases.reconcilePending()).synced,
-    ).toBeGreaterThanOrEqual(1);
+    expect(await h.consoleRuntime.sync.routeReleases.reconcilePending()).toMatchObject({
+      failed: 0,
+    });
+    const applied = await h.gatewayInternalApi(
+      "GET",
+      statusPath(input).replace("/admin/v1/", "/internal/v1/"),
+    );
+    expect(applied.status).toBe(200);
+    expect(applied.data).toMatchObject({ id: input.id, config_epoch: input.expected_epoch + 1 });
   } finally {
     setSystemTime();
   }

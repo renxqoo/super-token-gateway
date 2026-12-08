@@ -127,6 +127,12 @@ export async function verifyRestrictedPoints(
     200,
   );
   await admin(path, "GET", undefined, 200);
+  await admin(
+    `/finance/billing-accounts/${accountId}/grants`,
+    "POST",
+    { external_ref: `release-capacity:${id}`, amount_atoms: "9".repeat(38) },
+    200,
+  );
 }
 
 export async function bootstrapConsoleEnrollment(

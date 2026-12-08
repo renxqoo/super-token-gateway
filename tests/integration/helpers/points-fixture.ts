@@ -132,6 +132,81 @@ export async function createPointsFixture(overrides: Partial<ConsoleConfig> = {}
     });
   }
 
+  async function settlePointsInference(customer: Customer) {
+    const post = async <T extends Record<string, unknown>>(path: string, body: object) => {
+      const response = await h.adminApi<T>("POST", `/admin/v1/${path}`, admin, body);
+      expect(response.status).toBe(201);
+      return response.data;
+    };
+    const model = `points-accounting-chat-${customer.accountId}`;
+    const account = await post<{ id: string }>("upstream-accounts", { name: model });
+    await h.adminApi("POST", `/admin/v1/upstream-accounts/${account.id}/recharges`, admin, {
+      currency: "USD",
+      external_ref: model,
+      amount_atoms: "10000000",
+    });
+    const channel = await post<{ id: string }>("channels", {
+      account_id: account.id,
+      name: model,
+      kind: "openai",
+      base_url: h.mockUrl,
+      api_key: "points-fixture-key",
+    });
+    const billing = await post<{ id: string; currentPriceVersionId: string }>("pricing-templates", {
+      name: model,
+      side: "CUSTOMER",
+      currency: "POINTS",
+      rates: {
+        input_tokens: { numerator: points(4n), denominator: "1" },
+        output_tokens: { numerator: points(2n), denominator: "1" },
+      },
+      ceilings: { input_tokens: "100", output_tokens: "50" },
+    });
+    const supplier = await post<{ currentPriceVersionId: string }>("pricing-templates", {
+      name: `${model}-supplier`,
+      side: "SUPPLIER",
+      currency: "USD",
+      rates: {
+        input_tokens: { numerator: "1", denominator: "1" },
+        output_tokens: { numerator: "1", denominator: "1" },
+      },
+      ceilings: { input_tokens: "100", output_tokens: "50" },
+    });
+    await post("models", {
+      name: model,
+      display_name: model,
+      operations: ["chat"],
+      max_output_tokens: 50,
+      list_price_template_id: billing.id,
+    });
+    await post("routes", {
+      model_name: model,
+      channel_id: channel.id,
+      upstream_model: model,
+      operations: ["chat"],
+      billing_price_id: billing.currentPriceVersionId,
+      cost_version_id: supplier.currentPriceVersionId,
+    });
+    const key = await h.clientApi<{ key: string }>(
+      "POST",
+      `/api/v1/billing-accounts/${customer.accountId}/api-keys`,
+      customer.accessToken,
+      { name: model },
+    );
+    expect(key.status).toBe(201);
+    const inference = await fetch(`${h.gatewayPublicUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${key.data.key}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        model,
+        messages: [{ role: "user", content: "Points accounting" }],
+        max_tokens: 50,
+      }),
+    });
+    expect(inference.status).toBe(200);
+    await inference.json();
+  }
+
   return {
     h,
     admin,
@@ -145,6 +220,7 @@ export async function createPointsFixture(overrides: Partial<ConsoleConfig> = {}
     orderDetails,
     walletAtoms,
     consume,
+    settlePointsInference,
   };
 }
 

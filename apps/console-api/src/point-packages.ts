@@ -3,7 +3,7 @@ import { GatewayError } from "@gateway/contracts";
 import { recordAuditLog, type AuthUser } from "./auth.ts";
 import { createConsoleDrizzle } from "./db/schema.ts";
 import { currentPointAnchors } from "./point-anchors.ts";
-import { paidPointsAtoms } from "./point-billing-policy.ts";
+import { anchorFitsOffer, paidPointsAtoms, type PointAnchor } from "./point-billing-policy.ts";
 import { extractPgErrno, type ConsoleDeps } from "./routes/shared.ts";
 
 type PointPackageBase = {
@@ -47,6 +47,21 @@ function packageColumns(sql: SQL) {
 
 const withCurrency = (sql: SQL) => sql`JOIN public.currencies c ON c.code = p.payment_currency`;
 
+export function usablePointAnchor(pkg: PointPackageRow, anchor: PointAnchor | null) {
+  const minimum = BigInt(pkg.payment_minor ?? pkg.min_payment_minor!);
+  const maximum = BigInt(pkg.payment_minor ?? pkg.max_payment_minor!);
+  return anchor &&
+    anchorFitsOffer(
+      pkg.payment_minor_digits,
+      minimum,
+      maximum,
+      anchor,
+      BigInt(pkg.bonus_points_atoms),
+    )
+    ? anchor
+    : null;
+}
+
 export async function listPointPackages(deps: ConsoleDeps, forCustomers: boolean) {
   const rows = await deps.db<PointPackageRow[]>`
     SELECT ${packageColumns(deps.db)}
@@ -55,7 +70,7 @@ export async function listPointPackages(deps: ConsoleDeps, forCustomers: boolean
   `;
   const anchorFor = await currentPointAnchors(deps);
   const items = rows.map((row) => {
-    const anchor = anchorFor(row.payment_currency);
+    const anchor = usablePointAnchor(row, anchorFor(row.payment_currency));
     return {
       ...row,
       points_atoms:

@@ -1,9 +1,15 @@
-import { AMOUNT_DECIMALS } from "@gateway/kernel";
+import {
+  AMOUNT_DECIMALS,
+  POINTS_BONUS_REFUND_REFERENCE_PREFIX,
+  POINTS_ORDER_REFERENCE_PREFIX,
+  POINTS_REFUND_REFERENCE_PREFIX,
+} from "@gateway/kernel";
 
 export const MAX_PAYMENT_MINOR = 1_000_000_000_000n;
 const ATOMS_STORAGE_LIMIT = 10n ** 38n;
 export const POINT_REFUND_WINDOW_MS = 7 * 24 * 60 * 60_000;
 export const PAYMENT_CLOCK_SKEW_MS = 5 * 60_000;
+export const UNCREDITED_REFUND_PREPARED = "uncredited_refund_prepared";
 const DAY_MS = 24 * 60 * 60_000;
 
 export type PointAnchor = {
@@ -49,6 +55,19 @@ export function anchorFitsLargestOrder(
   anchor: Pick<PointAnchor, "rate_numerator" | "rate_denominator">,
 ): boolean {
   return paidPointsAtoms(minorDigits, MAX_PAYMENT_MINOR, anchor) < ATOMS_STORAGE_LIMIT;
+}
+
+export function anchorFitsOffer(
+  minorDigits: number,
+  minimumMinor: bigint,
+  maximumMinor: bigint,
+  anchor: Pick<PointAnchor, "rate_numerator" | "rate_denominator">,
+  bonusAtoms: bigint,
+): boolean {
+  return (
+    paidPointsAtoms(minorDigits, minimumMinor, anchor) > 0n &&
+    paidPointsAtoms(minorDigits, maximumMinor, anchor) + bonusAtoms < ATOMS_STORAGE_LIMIT
+  );
 }
 
 export function pointsValueMinor(
@@ -106,25 +125,50 @@ export function refundPaidPoints(input: {
   return ceilDiv(input.paidPointsAtoms * input.refundMinor, input.paymentMinor);
 }
 
-export function bonusClawback(input: {
+export function refundPointsDelta(input: {
   paymentMinor: bigint;
-  bonusPointsAtoms: bigint;
+  paidPointsAtoms: bigint;
+  refundedMinor: bigint;
   refundMinor: bigint;
-  bonusAvailableAtoms: bigint;
+  debitedAtoms: bigint;
 }): bigint {
-  if (input.bonusAvailableAtoms <= 0n) return 0n;
-  const proportional = ceilDiv(input.bonusPointsAtoms * input.refundMinor, input.paymentMinor);
-  return proportional < input.bonusAvailableAtoms ? proportional : input.bonusAvailableAtoms;
+  const difference =
+    refundPaidPoints({
+      ...input,
+      refundMinor: input.refundedMinor + input.refundMinor,
+    }) - input.debitedAtoms;
+  return difference > 0n ? difference : 0n;
+}
+
+export function refundablePaymentMinor(input: {
+  paymentMinor: bigint;
+  paidPointsAtoms: bigint;
+  refundedMinor: bigint;
+  debitedAtoms: bigint;
+  availableAtoms: bigint;
+}): bigint {
+  const coveredMinor = paidPointsValueMinor({
+    ...input,
+    atoms: input.debitedAtoms + input.availableAtoms,
+  });
+  const total = coveredMinor < input.paymentMinor ? coveredMinor : input.paymentMinor;
+  return total > input.refundedMinor ? total - input.refundedMinor : 0n;
 }
 
 function ceilDiv(numerator: bigint, denominator: bigint): bigint {
   return (numerator + denominator - 1n) / denominator;
 }
 
-export const pointPurchaseReference = "points-order:";
+export function refundBlockedByBonus(order: { bonus_credit_error: string | null }): boolean {
+  return (
+    order.bonus_credit_error !== null && order.bonus_credit_error !== "credit_reference_conflict"
+  );
+}
+
+export const pointPurchaseReference = POINTS_ORDER_REFERENCE_PREFIX;
 export const pointBonusReference = "points-bonus:";
-export const pointRefundReference = "points-refund:";
-export const pointBonusRefundReference = "points-refund-bonus:";
+export const pointRefundReference = POINTS_REFUND_REFERENCE_PREFIX;
+export const pointBonusRefundReference = POINTS_BONUS_REFUND_REFERENCE_PREFIX;
 
 const reservedReferences = [
   pointPurchaseReference,

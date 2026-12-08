@@ -50,8 +50,18 @@ test("points accounts charge anchor-derived prices unless an explicit points car
     const fiatWallet = `/internal/v1/wallets/${fiat.id}/credits`;
     await call("POST", pointsWallet, { ...fund, currency: "CNY" }, 400);
     await call("POST", fiatWallet, { ...fund, currency: "POINTS" }, 400);
-    await call("POST", pointsWallet, { ...fund, currency: "POINTS" });
-    expect((await call("POST", pointsWallet, { ...fund, currency: "POINTS" })).replayed).toBe(true);
+    const paidPoints = {
+      ...fund,
+      external_ref: `points-order:${crypto.randomUUID()}`,
+      currency: "POINTS",
+    };
+    for (const expiresAt of ["2020-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z"]) {
+      expect(
+        await call("POST", pointsWallet, { ...paidPoints, expires_at: expiresAt }, 400),
+      ).toMatchObject({ error: { code: "invalid_billing_unit" } });
+    }
+    await call("POST", pointsWallet, paidPoints);
+    expect((await call("POST", pointsWallet, paidPoints)).replayed).toBe(true);
     await call("POST", fiatWallet, { ...fund, currency: "CNY" });
     const pointsKey = await call("PUT", "/internal/v1/api-keys", { billing_account_id: points.id });
     const fiatKey = await call("PUT", "/internal/v1/api-keys", { billing_account_id: fiat.id });
@@ -129,7 +139,7 @@ test("points accounts charge anchor-derived prices unless an explicit points car
         })
       ).items;
 
-    async function invoke(key: unknown) {
+    async function invoke(key: unknown, attributes: Record<string, unknown> = {}) {
       if (typeof key !== "string") throw new Error("Expected an API key");
       const response = await runtime.publicApp.request("/v1/chat/completions", {
         method: "POST",
@@ -138,6 +148,7 @@ test("points accounts charge anchor-derived prices unless an explicit points car
           model: "dual-unit",
           messages: [{ role: "user", content: "hello" }],
           max_tokens: 8,
+          ...attributes,
         }),
       });
       expect(response.status, await response.text()).toBe(200);
@@ -220,7 +231,65 @@ test("points accounts charge anchor-derived prices unless an explicit points car
     expect(refund.refunded_atoms).toBe("254");
     const wallet = await call("GET", `/internal/v1/wallets/${points.id}?currency=POINTS`);
     expect(wallet.available_atoms).toBe("9999999999999976000");
+    const adjustments = `/internal/v1/charges/${bills[1]!.id}/adjustments`;
+    const supplemental = { reason: "Correct points billing", external_ref: "supplemental-points" };
+    const tooMuch = await call(
+      "POST",
+      adjustments,
+      {
+        ...supplemental,
+        delta_atoms: (BigInt(String(wallet.available_atoms)) + 1n).toString(),
+      },
+      409,
+    );
+    expect(tooMuch).toMatchObject({ error: { code: "insufficient_balance" } });
+    expect(await call("GET", `/internal/v1/wallets/${points.id}?currency=POINTS`)).toEqual(wallet);
+    expect(await call("POST", adjustments, { ...supplemental, delta_atoms: "10" })).toMatchObject({
+      replayed: false,
+      delta_atoms: "10",
+    });
+    expect(await call("POST", adjustments, { ...supplemental, delta_atoms: "10" })).toMatchObject({
+      replayed: true,
+      delta_atoms: "10",
+    });
+    expect(await call("GET", `/internal/v1/wallets/${points.id}?currency=POINTS`)).toMatchObject({
+      available_atoms: "9999999999999975990",
+      debt_atoms: "0",
+    });
     expect((await runtime.ledger.auditConservation()).ok).toBe(true);
+
+    const conditionalPrice = await call(
+      "POST",
+      "/internal/v1/prices",
+      {
+        side: "CUSTOMER",
+        currency: "POINTS",
+        rates: rates("13", "17")[0]!.rates,
+        ceilings: { input_tokens: "512", output_tokens: "8" },
+        pricing_spec: {
+          matrix: [{ match: { reasoning_effort: "high" }, rates: rates("50", "17")[0]!.rates }],
+        },
+      },
+      201,
+    );
+    await call("PUT", "/internal/v1/pricing-modifiers", {
+      layer: "COMMERCIAL",
+      kind: "EXACT_RATE_CARD",
+      stacking: "EXCLUSIVE",
+      priority: 0,
+      match: { side: "CUSTOMER", model: "dual-unit", currency: "POINTS" },
+      rate_card_price_version_id: conditionalPrice.id,
+    });
+    expect(await quote()).toEqual([]);
+    for (const [reasoningEffort, expected] of [
+      ["low", "254"],
+      ["high", "735"],
+    ] as const) {
+      const id = await invoke(pointsKey.key, { reasoning_effort: reasoningEffort });
+      const [bill] =
+        await db`SELECT customer_atoms::text AS cost FROM public.billing_charges WHERE request_id = ${id}`;
+      expect(bill?.cost, reasoningEffort).toBe(expected);
+    }
   } finally {
     await runtime.close();
     upstream.stop(true);

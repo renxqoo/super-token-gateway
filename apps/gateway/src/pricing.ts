@@ -1,5 +1,6 @@
 import {
   compileRatingPlan,
+  DomainError,
   formatRational,
   matchesPricingRouteScope,
   multiplyRational,
@@ -348,6 +349,7 @@ export function canRouteMatchCurrency(
         !m.rate_card_price_version_id ||
         !matchesPricingRouteScope(m.match, {
           side: "CUSTOMER",
+          currency: targetCurrency,
           model: modelName,
           operation,
           billing_account_id: billingAccountId,
@@ -421,6 +423,7 @@ export function resolveCustomerPricingSnapshot(
   basePrice: PriceVersionRecord,
   context: PricingContext,
   accountPrice?: EffectiveCustomerPrice,
+  options?: { requireUniformRates?: boolean },
 ): { snapshot: PricingSnapshot; overrideApplied: boolean } {
   if (accountPrice?.overrideId && accountPrice.discountNumerator === null) {
     if (hasPricingModifiers(plan, "CUSTOMER", context.model)) {
@@ -430,8 +433,15 @@ export function resolveCustomerPricingSnapshot(
           plan,
           rateCardFromPriceVersion(basePrice),
           context,
+          options,
         );
-      } catch {
+      } catch (error) {
+        if (
+          options?.requireUniformRates &&
+          error instanceof DomainError &&
+          error.code === "non_uniform_pricing"
+        )
+          throw error;
         baseSnapshot = undefined;
       }
       if (
@@ -448,6 +458,7 @@ export function resolveCustomerPricingSnapshot(
         plan,
         rateCardFromPriceVersion(accountPrice.price),
         context,
+        options,
       ),
       overrideApplied: true,
     };
@@ -457,6 +468,7 @@ export function resolveCustomerPricingSnapshot(
     plan,
     rateCardFromPriceVersion(basePrice),
     context,
+    options,
   );
   if (
     accountPrice?.overrideId &&

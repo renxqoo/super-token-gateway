@@ -75,17 +75,23 @@ test("refund migration recovers committed receipts and sends unconfirmed video r
         const committed = await recordOldClaim("vid_refund_committed");
         const missing = await recordOldClaim("vid_refund_missing");
         const manual = await recordOldClaim("vid_refund_manual");
+        const wrongReason = await recordOldClaim("vid_refund_wrong_reason");
+        const wrongReference = await recordOldClaim("vid_refund_wrong_reference");
+        const wrongCharge = await recordOldClaim("vid_refund_wrong_charge");
+        const foreign = await recordOldClaim("vid_refund_foreign");
+        const corroborated = await recordOldClaim("vid_refund_corroborated");
+        const verifiedReason = "Verified upstream system failure (5001)";
         const receipt = await ledger.refundCharge({
           charge_id: committed.chargeId,
           external_ref: `auto-refund:async-task:${committed.taskId}`,
           amount_atoms: "10",
-          reason: "Verified upstream system failure (5001)",
+          reason: verifiedReason,
         });
         await ledger.refundCharge({
           charge_id: manual.chargeId,
           external_ref: `auto-refund:async-task:${manual.taskId}`,
           amount_atoms: "5",
-          reason: "Verified upstream system failure (5001)",
+          reason: verifiedReason,
         });
         await ledger.refundCharge({
           charge_id: manual.chargeId,
@@ -93,25 +99,65 @@ test("refund migration recovers committed receipts and sends unconfirmed video r
           amount_atoms: "5",
           reason: "Manual refund",
         });
+        for (const item of [
+          {
+            charge_id: wrongReason.chargeId,
+            external_ref: `auto-refund:async-task:${wrongReason.taskId}`,
+            reason: "Manual refund",
+          },
+          {
+            charge_id: wrongReference.chargeId,
+            external_ref: `auto-refund:async-task:${wrongReference.taskId}-different`,
+            reason: verifiedReason,
+          },
+          {
+            charge_id: foreign.chargeId,
+            external_ref: `auto-refund:async-task:${wrongCharge.taskId}`,
+            reason: verifiedReason,
+          },
+          {
+            charge_id: wrongCharge.chargeId,
+            external_ref: `auto-refund:async-task:${corroborated.taskId}`,
+            reason: verifiedReason,
+          },
+        ])
+          await ledger.refundCharge({ ...item, amount_atoms: "10" });
+        const corroboratedReceipt = await ledger.refundCharge({
+          charge_id: corroborated.chargeId,
+          external_ref: `auto-refund:async-task:${corroborated.taskId}`,
+          amount_atoms: "10",
+          reason: verifiedReason,
+        });
 
         await restoreLegacySchema();
+        await migrate(db);
         await migrate(db);
         expect(await assertSchemaVersion(db)).toBe(SCHEMA_VERSION);
         expect(await getAsyncTaskFixture(db, committed.taskId)).toMatchObject({
           refund_eligibility: "AUTO_REFUNDED",
           refund_id: receipt.operation_id,
         });
-        expect(await getAsyncTaskFixture(db, missing.taskId)).toMatchObject({
-          refund_eligibility: "MANUAL_REVIEW",
-          refund_id: null,
+        expect(await getAsyncTaskFixture(db, corroborated.taskId)).toMatchObject({
+          refund_eligibility: "AUTO_REFUNDED",
+          refund_id: corroboratedReceipt.operation_id,
         });
-        expect(await getAsyncTaskFixture(db, manual.taskId)).toMatchObject({
-          refund_eligibility: "MANUAL_REVIEW",
-          refund_id: null,
-        });
+        for (const { taskId } of [
+          missing,
+          manual,
+          wrongReason,
+          wrongReference,
+          wrongCharge,
+          foreign,
+        ]) {
+          expect(await getAsyncTaskFixture(db, taskId), taskId).toMatchObject({
+            refund_eligibility: "MANUAL_REVIEW",
+            refund_id: null,
+          });
+        }
         expect(await ledger.getWallet(billingAccount.id, "PTS")).toMatchObject({
           available_atoms: "990",
         });
+        expect((await ledger.auditConservation()).ok).toBe(true);
         await expect(db`UPDATE public.async_tasks SET refund_eligibility = 'AUTO_REFUNDED'
         WHERE id = ${missing.taskId}`).rejects.toThrow(/async_tasks_auto_refund_receipt_check/);
       } finally {

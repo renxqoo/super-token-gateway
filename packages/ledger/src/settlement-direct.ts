@@ -3,7 +3,7 @@ import { readSupplierDebits, type StoredSupplierHoldEntry } from "./supplier-res
 import { settleSupplierAttempt } from "./supplier-overrun.ts";
 import type { SQL } from "bun";
 import { returnClosedEnterpriseAllocations } from "./enterprise-allocations.ts";
-import { DomainError } from "@gateway/kernel";
+import { DomainError, SERVICE_POINTS } from "@gateway/kernel";
 import type { ChargeLotAllocation, ChargePricingSnapshot, CommitTerminalResult } from "./types.ts";
 import {
   consumeSharedWalletReserve,
@@ -285,19 +285,23 @@ export async function applyDirectSettlements(
 
     const chargePolicy = item.charge_policy ?? "CHARGE_CUSTOMER";
     const absorbed = Boolean(item.moderation_blocked && chargePolicy === "PLATFORM_ABSORB");
-    const enterpriseOverrun =
-      hold.enterprise_member_id && !absorbed && computedCustomerAtoms > hold.held_atoms
-        ? computedCustomerAtoms - hold.held_atoms
+    const prepaidPoints = wallet.currency === SERVICE_POINTS;
+    const authorizedAtoms = prepaidPoints ? heldFunded : hold.held_atoms;
+    const customerOverrun =
+      (hold.enterprise_member_id || prepaidPoints) &&
+      !absorbed &&
+      computedCustomerAtoms > authorizedAtoms
+        ? computedCustomerAtoms - authorizedAtoms
         : 0n;
-    const billableCustomerAtoms = absorbed ? 0n : computedCustomerAtoms - enterpriseOverrun;
+    const billableCustomerAtoms = absorbed ? 0n : computedCustomerAtoms - customerOverrun;
     const waivedCustomerAtoms = absorbed ? computedCustomerAtoms : 0n;
-    if (enterpriseOverrun > 0n) {
+    if (hold.enterprise_member_id && customerOverrun > 0n) {
       await tx`
         INSERT INTO public.enterprise_settlement_overruns (
           request_id, billing_account_id, member_id, currency, authorized_atoms, actual_atoms
         ) VALUES (
           ${hold.request_id}, ${hold.billing_account_id}, ${hold.enterprise_member_id}, ${wallet.currency},
-          ${hold.held_atoms.toString()}::numeric, ${computedCustomerAtoms.toString()}::numeric
+          ${authorizedAtoms.toString()}::numeric, ${computedCustomerAtoms.toString()}::numeric
         )
       `;
     }
@@ -590,10 +594,12 @@ export async function applyDirectSettlements(
         request_id: item.request_id,
         api_key_id: effectiveApiKeyId,
         ...(hold.enterprise_member_id ? { member_id: hold.enterprise_member_id } : {}),
-        ...(enterpriseOverrun > 0n
+        ...(customerOverrun > 0n
           ? {
-              enterprise_overrun_atoms: enterpriseOverrun.toString(),
-              quoted_customer_atoms: hold.held_atoms.toString(),
+              ...(prepaidPoints
+                ? { points_overrun_atoms: customerOverrun.toString() }
+                : { enterprise_overrun_atoms: customerOverrun.toString() }),
+              quoted_customer_atoms: authorizedAtoms.toString(),
               computed_customer_atoms: computedCustomerAtoms.toString(),
             }
           : {}),

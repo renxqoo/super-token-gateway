@@ -9,6 +9,7 @@ export type AdjustWalletInput = {
   force_debt?: boolean;
   target_lot_id?: string;
   reverse_adjustment_ref?: string;
+  point_refund_debit?: boolean;
   reason: string;
   actor?: string;
 };
@@ -37,6 +38,8 @@ export type WalletLotBalance = {
   reserved_atoms: string;
   spent_atoms: string;
   expired_atoms: string;
+  adjusted_atoms: string;
+  refund_adjusted_atoms: string;
   expires_at: Date | null;
   expired: boolean;
 };

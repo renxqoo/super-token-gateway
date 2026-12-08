@@ -4,17 +4,19 @@ import { SERVICE_POINTS } from "@gateway/kernel";
 import { recordAuditLog, type AuthUser } from "./auth.ts";
 import { createConsoleDrizzle } from "./db/schema.ts";
 import { currentPointAnchors } from "./point-anchors.ts";
-import { findPackageOnSale, orderPaymentMinor } from "./point-packages.ts";
+import { findPackageOnSale, orderPaymentMinor, usablePointAnchor } from "./point-packages.ts";
 import {
   bonusExpiresAt,
   paidPointsAtoms,
-  paidPointsValueMinor,
   PAYMENT_CLOCK_SKEW_MS,
   pointBonusReference,
   pointPurchaseReference,
   POINT_REFUND_WINDOW_MS,
   pointOrderState,
+  refundablePaymentMinor,
+  refundBlockedByBonus,
   refundWindowOpen,
+  UNCREDITED_REFUND_PREPARED,
 } from "./point-billing-policy.ts";
 import { extractPgErrno, type ConsoleDeps } from "./routes/shared.ts";
 
@@ -51,12 +53,14 @@ export type PointOrder = {
   billing_account_id: string;
   package_id: string;
   package_name: string;
+  amount_mode: "FIXED" | "CUSTOM" | null;
   payment_currency: string;
   payment_minor_digits: number;
   payment_minor: string;
   points_atoms: string;
   bonus_points_atoms: string;
   bonus_valid_days: number | null;
+  bonus_expires_at: Date | null;
   anchor_fx_id: string;
   anchor_numerator: string;
   anchor_denominator: string;
@@ -74,10 +78,14 @@ export type PointOrder = {
   settlement: RecordedSettlement | null;
 };
 
-export type PointOrderWithRefunds = PointOrder & {
+export type PointRefundTotals = {
   refunded_minor: string;
+  refunded_points_atoms: string;
+  refunded_bonus_atoms: string;
   refund_in_progress: boolean;
 };
+
+export type PointOrderWithRefunds = PointOrder & { refund_totals: PointRefundTotals };
 
 export const orderNotFound = () => new GatewayError(404, "not_found", "Points order not found");
 
@@ -91,10 +99,19 @@ export function orderColumns(sql: SQL) {
 export function orderWithRefundsColumns(sql: SQL) {
   return sql`
     ${orderColumns(sql)},
-    (SELECT coalesce(sum(r.refund_minor), 0) FROM public.point_refunds r
-      WHERE r.order_id = point_orders.id AND r.state = 'REFUNDED')::text AS refunded_minor,
-    EXISTS (SELECT 1 FROM public.point_refunds r WHERE r.order_id = point_orders.id
-      AND r.state IN ('DEBITING', 'READY', 'RESTORING')) AS refund_in_progress
+    (SELECT row_to_json(totals) FROM (
+      SELECT ${pointRefundTotalsColumns(sql)} FROM public.point_refunds
+      WHERE order_id = point_orders.id
+    ) totals) AS refund_totals
+  `;
+}
+
+export function pointRefundTotalsColumns(sql: SQL) {
+  return sql`
+    coalesce(sum(refund_minor) FILTER (WHERE state = 'REFUNDED'), 0)::text AS refunded_minor,
+    coalesce(sum(points_atoms) FILTER (WHERE state = 'REFUNDED'), 0)::text AS refunded_points_atoms,
+    coalesce(sum(bonus_points_atoms) FILTER (WHERE state = 'REFUNDED'), 0)::text AS refunded_bonus_atoms,
+    coalesce(bool_or(state IN ('DEBITING', 'READY', 'RESTORING')), false) AS refund_in_progress
   `;
 }
 
@@ -109,30 +126,31 @@ export async function describePointOrders(
       (order) =>
         order.lot_id &&
         order.paid_at &&
-        !order.refund_in_progress &&
+        !order.refund_totals.refund_in_progress &&
+        !refundBlockedByBonus(order) &&
         refundWindowOpen(order.paid_at, now),
     )
     .map((order) => order.lot_id!);
   const lots = refundableLots.length
-    ? await deps.gateway.queryWalletLots(refundableLots)
+    ? await deps.gateway.ext.queryWalletLots(refundableLots)
     : new Map();
   return orders.map((order) => {
     const state = pointOrderState(order, now);
+    const totals = order.refund_totals;
     const lot = order.lot_id ? lots.get(order.lot_id) : undefined;
-    const refundable = lot
-      ? paidPointsValueMinor({
-          paymentMinor: BigInt(order.payment_minor),
-          paidPointsAtoms: BigInt(order.points_atoms),
-          atoms: BigInt(lot.available_atoms),
-        })
-      : 0n;
+    const refundable =
+      lot && !lot.expired && !totals.refund_in_progress && !refundBlockedByBonus(order)
+        ? refundablePaymentMinor({
+            paymentMinor: BigInt(order.payment_minor),
+            paidPointsAtoms: BigInt(order.points_atoms),
+            refundedMinor: BigInt(totals.refunded_minor),
+            debitedAtoms: BigInt(totals.refunded_points_atoms),
+            availableAtoms: BigInt(lot.available_atoms),
+          })
+        : 0n;
     const checkout =
       options.checkoutBase && state === "PENDING" ? new URL(options.checkoutBase) : null;
     if (checkout) checkout.searchParams.set("order_id", order.id);
-    const bonusExpiry =
-      order.paid_at && BigInt(order.bonus_points_atoms) > 0n
-        ? bonusExpiresAt(order.paid_at, order.bonus_valid_days)
-        : null;
     const view = {
       id: order.id,
       billing_account_id: order.billing_account_id,
@@ -144,15 +162,15 @@ export async function describePointOrders(
       points_atoms: order.points_atoms,
       bonus_points_atoms: order.bonus_points_atoms,
       bonus_valid_days: order.bonus_valid_days,
-      bonus_expires_at: bonusExpiry,
+      bonus_expires_at: order.bonus_expires_at,
       bonus_credited: order.bonus_lot_id !== null,
       state,
       created_at: order.created_at,
       expires_at: order.expires_at,
       paid_at: order.paid_at,
       credited_at: order.credited_at,
-      refunded_minor: order.uncredited_refund?.refund_minor ?? order.refunded_minor,
-      refund_in_progress: order.refund_in_progress,
+      refunded_minor: order.uncredited_refund?.refund_minor ?? totals.refunded_minor,
+      refund_in_progress: totals.refund_in_progress,
       refundable_minor: refundable.toString(),
       refund_deadline: order.paid_at
         ? new Date(order.paid_at.getTime() + POINT_REFUND_WINDOW_MS)
@@ -179,12 +197,16 @@ export async function describePointOrders(
   });
 }
 
-export async function describePointOrder(deps: ConsoleDeps, id: string) {
+export async function describePointOrder(
+  deps: ConsoleDeps,
+  id: string,
+  options: Parameters<typeof describePointOrders>[2] = { audit: true },
+) {
   const [row] = await deps.db<PointOrderWithRefunds[]>`
     SELECT ${orderWithRefundsColumns(deps.db)} FROM public.point_orders WHERE id = ${id}
   `;
   if (!row) throw orderNotFound();
-  const [view] = await describePointOrders(deps, [row], { audit: true });
+  const [view] = await describePointOrders(deps, [row], options);
   return view!;
 }
 
@@ -199,14 +221,13 @@ export async function listPointPaymentExceptions(deps: ConsoleDeps, orderId: str
       created_at: Date;
     }[]
   >`
-    SELECT e.payment_ref, e.receipt, e.reason, e.refund_receipt, c.minor_digits, e.created_at
-    FROM public.point_payment_exceptions e
-    LEFT JOIN public.currencies c ON c.code = e.receipt->>'payment_currency'
-    WHERE e.order_id = ${orderId} ORDER BY e.created_at, e.payment_ref
+    SELECT payment_ref, receipt, reason, refund_receipt, minor_digits, created_at
+    FROM public.point_payment_exceptions
+    WHERE order_id = ${orderId} ORDER BY created_at, payment_ref
   `;
 }
 
-async function findPointOrder(sql: SQL, id: string, lock = false) {
+export async function findPointOrder(sql: SQL, id: string, lock = false) {
   const [row] = lock
     ? await sql<PointOrder[]>`
         SELECT ${orderColumns(sql)} FROM public.point_orders WHERE id = ${id} FOR UPDATE
@@ -234,6 +255,8 @@ function replayPointOrder(order: PointOrder, input: NewPointOrder) {
   if (
     order.billing_account_id !== input.billingAccountId ||
     order.package_id !== input.package_id ||
+    (order.amount_mode === "FIXED" && input.payment_minor !== undefined) ||
+    (order.amount_mode === "CUSTOM" && input.payment_minor === undefined) ||
     (input.payment_minor !== undefined && input.payment_minor !== order.payment_minor)
   ) {
     throw new GatewayError(409, "point_order_conflict", "Order reference already used");
@@ -246,24 +269,22 @@ export async function createPointOrder(deps: ConsoleDeps, input: NewPointOrder) 
   if (existing) return replayPointOrder(existing, input);
   const pkg = await findPackageOnSale(deps, input.package_id);
   const paymentMinor = orderPaymentMinor(pkg, input.payment_minor);
-  const anchor = (await currentPointAnchors(deps))(pkg.payment_currency);
-  const points = anchor
-    ? paidPointsAtoms(pkg.payment_minor_digits, BigInt(paymentMinor), anchor)
-    : 0n;
-  if (!anchor || points <= 0n) {
+  const anchor = usablePointAnchor(pkg, (await currentPointAnchors(deps))(pkg.payment_currency));
+  if (!anchor) {
     throw new GatewayError(
       409,
       "points_anchor_unavailable",
       "Points are not on sale in this currency",
     );
   }
+  const points = paidPointsAtoms(pkg.payment_minor_digits, BigInt(paymentMinor), anchor);
   const [created] = await deps.db<PointOrder[]>`
     INSERT INTO public.point_orders (
-      id, billing_account_id, package_id, package_name, payment_currency, payment_minor_digits,
+      id, billing_account_id, package_id, package_name, amount_mode, payment_currency, payment_minor_digits,
       payment_minor, points_atoms, bonus_points_atoms, bonus_valid_days, anchor_fx_id,
       anchor_numerator, anchor_denominator
     )
-    VALUES (${input.id}, ${input.billingAccountId}, ${pkg.id}, ${pkg.name}, ${pkg.payment_currency},
+    VALUES (${input.id}, ${input.billingAccountId}, ${pkg.id}, ${pkg.name}, ${pkg.amount_mode}, ${pkg.payment_currency},
       ${pkg.payment_minor_digits}, ${paymentMinor}::bigint, ${points.toString()}::numeric, ${pkg.bonus_points_atoms}::numeric,
       ${pkg.bonus_valid_days}, ${anchor.id}, ${anchor.rate_numerator}::numeric,
       ${anchor.rate_denominator}::numeric)
@@ -295,24 +316,20 @@ async function creditLot(
   input: Parameters<ConsoleDeps["gateway"]["creditWallet"]>[1],
 ) {
   const result = await deps.gateway.creditWallet(gatewayAccountId, input);
-  if (typeof result.lot_id !== "string") {
+  if (typeof result?.lot_id !== "string") {
     throw new GatewayError(502, "gateway_invalid_response", "Missing points lot receipt");
   }
   return result.lot_id;
 }
 
-async function issueBonusLot(
-  deps: ConsoleDeps,
-  gatewayAccountId: string,
-  order: PointOrder & { paid_at: Date },
-) {
+async function issueBonusLot(deps: ConsoleDeps, gatewayAccountId: string, order: PointOrder) {
   try {
     const bonusLotId = await creditLot(deps, gatewayAccountId, {
       currency: SERVICE_POINTS,
       external_ref: pointBonusReference + order.id,
       amount_atoms: order.bonus_points_atoms,
       kind: "GRANT",
-      expires_at: bonusExpiresAt(order.paid_at, order.bonus_valid_days)?.toISOString() ?? null,
+      expires_at: order.bonus_expires_at?.toISOString() ?? null,
       reason: "Points purchase bonus",
     });
     return { bonusLotId, bonusError: null };
@@ -323,15 +340,14 @@ async function issueBonusLot(
   }
 }
 
-async function issuePointLots(
-  deps: ConsoleDeps,
-  order: PointOrder & { paid_at: Date },
-): Promise<IssueOutcome> {
-  const account = await deps.sync.admission.ensureBillingAccountSynced(order.billing_account_id);
-  if (account.currency !== SERVICE_POINTS) return { hold: "billing_unit_conflict" };
+async function issuePointLots(deps: ConsoleDeps, order: PointOrder): Promise<IssueOutcome> {
+  let gatewayAccountId: string;
   let lotId: string;
   try {
-    lotId = await creditLot(deps, account.gatewayBillingAccountId, {
+    const account = await deps.sync.admission.ensureBillingAccountSynced(order.billing_account_id);
+    if (account.currency !== SERVICE_POINTS) return { hold: "billing_unit_conflict" };
+    gatewayAccountId = account.gatewayBillingAccountId;
+    lotId = await creditLot(deps, gatewayAccountId, {
       currency: SERVICE_POINTS,
       external_ref: pointPurchaseReference + order.id,
       amount_atoms: order.points_atoms,
@@ -346,17 +362,14 @@ async function issuePointLots(
   if (BigInt(order.bonus_points_atoms) === 0n) return { lotId, bonusLotId: null, bonusError: null };
   return {
     lotId,
-    ...(await issueBonusLot(deps, account.gatewayBillingAccountId, order)),
+    ...(await issueBonusLot(deps, gatewayAccountId, order)),
   };
 }
 
 export async function creditPaidPointOrder(deps: ConsoleDeps, id: string) {
   const order = await getPointOrder(deps, id);
   if (order.credited_at || !order.paid_at || order.credit_hold_reason) return order;
-  const outcome = await issuePointLots(deps, {
-    ...order,
-    paid_at: order.paid_at,
-  });
+  const outcome = await issuePointLots(deps, order);
   const [updated] =
     "hold" in outcome
       ? await deps.db<PointOrder[]>`
@@ -369,6 +382,7 @@ export async function creditPaidPointOrder(deps: ConsoleDeps, id: string) {
             bonus_credit_error = ${outcome.bonusError}, credited_at = clock_timestamp(),
             credit_hold_reason = NULL
           WHERE id = ${id} AND credited_at IS NULL AND uncredited_refund IS NULL
+            AND credit_hold_reason IS DISTINCT FROM ${UNCREDITED_REFUND_PREPARED}
           RETURNING ${orderColumns(deps.db)}
         `;
   return updated ?? getPointOrder(deps, id);
@@ -377,7 +391,7 @@ export async function creditPaidPointOrder(deps: ConsoleDeps, id: string) {
 const creditRefused = (code: string) =>
   new GatewayError(409, code, "Gateway refused the points credit again");
 
-async function retryBonusCredit(deps: ConsoleDeps, order: PointOrder & { paid_at: Date }) {
+async function retryBonusCredit(deps: ConsoleDeps, order: PointOrder) {
   const account = await deps.sync.admission.ensureBillingAccountSynced(order.billing_account_id);
   const { bonusLotId, bonusError } = await issueBonusLot(
     deps,
@@ -399,6 +413,8 @@ export async function retryPointCredit(deps: ConsoleDeps, id: string, actor: Aut
     const held =
       locked.credit_hold_reason !== null &&
       locked.credit_hold_reason !== "credit_reference_conflict" &&
+      locked.credit_hold_reason !== UNCREDITED_REFUND_PREPARED &&
+      locked.credit_hold_reason !== "point_purchase_credit_blocked" &&
       locked.uncredited_refund === null;
     const bonusRetryable =
       locked.bonus_credit_error !== null &&
@@ -425,30 +441,16 @@ export async function retryPointCredit(deps: ConsoleDeps, id: string, actor: Aut
     return released!;
   });
   if (pending.credited_at) {
-    const order = await retryBonusCredit(deps, {
-      ...pending,
-      paid_at: pending.paid_at!,
-    });
+    const order = await retryBonusCredit(deps, pending);
     if (order.bonus_credit_error) throw creditRefused(order.bonus_credit_error);
     return order;
   }
-  let order: PointOrder;
-  try {
-    order = await creditPaidPointOrder(deps, id);
-  } catch (error) {
-    const code = rejectionCode(error);
-    if (!code) return pending;
-    await deps.db`
-      UPDATE public.point_orders SET credit_hold_reason = ${code}
-      WHERE id = ${id} AND credited_at IS NULL AND credit_hold_reason IS NULL
-    `;
-    throw creditRefused(code);
-  }
+  const order = await creditPaidPointOrder(deps, id).catch(() => pending);
   if (order.credit_hold_reason) throw creditRefused(order.credit_hold_reason);
   return order;
 }
 
-function sameRecord<T extends object>(saved: T, input: T) {
+export function sameRecord<T extends object>(saved: T, input: T) {
   return Object.entries(input).every(([key, value]) => saved[key as keyof T] === value);
 }
 
@@ -509,8 +511,10 @@ export async function confirmPointPayment(
       }
       const retain = async (reason: RetainedReason) => {
         await tx`
-          INSERT INTO public.point_payment_exceptions (payment_ref, order_id, receipt, reason)
-          VALUES (${receipt.payment_ref}, ${id}, ${receipt}::jsonb, ${reason})
+          INSERT INTO public.point_payment_exceptions (payment_ref, order_id, receipt, reason, minor_digits)
+          VALUES (${receipt.payment_ref}, ${id}, ${receipt}::jsonb, ${reason},
+            CASE WHEN ${receipt.payment_currency} = ${locked.payment_currency} THEN ${locked.payment_minor_digits}::smallint
+            ELSE (SELECT minor_digits FROM public.currencies WHERE code = ${receipt.payment_currency}) END)
         `;
         await recordAuditLog(createConsoleDrizzle(tx), {
           actor: actor ?? null,
@@ -531,7 +535,8 @@ export async function confirmPointPayment(
       const [updated] = await tx<PointOrder[]>`
         UPDATE public.point_orders SET payment_ref = ${receipt.payment_ref},
           payment_receipt = ${receipt}::jsonb,
-          paid_at = least(greatest(${paidAt}::timestamptz, created_at), clock_timestamp()),
+          paid_at = ${paidAt}::timestamptz,
+          bonus_expires_at = ${bonusExpiresAt(paidAt, locked.bonus_valid_days)}::timestamptz,
           next_credit_attempt_at = clock_timestamp() + interval '1 minute'
         WHERE id = ${id} AND ${paidAt}::timestamptz BETWEEN
           date_trunc('milliseconds', created_at) AND date_trunc('milliseconds', expires_at)
@@ -580,6 +585,14 @@ export async function recordPointSettlement(
   return deps.db.begin(async (tx) => {
     const row = await findPointOrder(tx, id, true);
     if (!row) throw orderNotFound();
+    if (row.settlement) {
+      if (sameRecord(row.settlement, input)) return row;
+      throw new GatewayError(
+        409,
+        "settlement_conflict",
+        "Order already has a different settlement",
+      );
+    }
     const [currency] = await tx<{ minor_digits: number }[]>`
       SELECT minor_digits FROM public.currencies WHERE code = ${input.currency}
     `;
@@ -595,14 +608,6 @@ export async function recordPointSettlement(
         "Settlement must follow confirmed payment",
       );
     }
-    if (row.settlement) {
-      if (sameRecord(row.settlement, input)) return row;
-      throw new GatewayError(
-        409,
-        "settlement_conflict",
-        "Order already has a different settlement",
-      );
-    }
     const settlement: RecordedSettlement = { ...input, minor_digits: currency.minor_digits };
     const [updated] = await tx<PointOrder[]>`
       UPDATE public.point_orders SET settlement = ${settlement}::jsonb WHERE id = ${id}
@@ -616,86 +621,6 @@ export async function recordPointSettlement(
       metadata: input,
     });
     return updated!;
-  });
-}
-
-export async function recordUncreditedRefund(
-  deps: ConsoleDeps,
-  id: string,
-  input: UncreditedRefund,
-  actor?: AuthUser,
-) {
-  return deps.db.begin(async (tx) => {
-    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${input.provider_ref}, 71464))`;
-    const order = await findPointOrder(tx, id, true);
-    if (!order) throw orderNotFound();
-    const [exception] = await tx<
-      {
-        receipt: PaymentConfirmation;
-        refund_receipt: UncreditedRefund | null;
-      }[]
-    >`
-      SELECT receipt, refund_receipt FROM public.point_payment_exceptions
-      WHERE order_id = ${id} AND payment_ref = ${input.payment_ref} FOR UPDATE
-    `;
-    if (
-      !exception &&
-      (!order.credit_hold_reason ||
-        order.credit_hold_reason === "credit_reference_conflict" ||
-        order.payment_ref !== input.payment_ref)
-    ) {
-      throw new GatewayError(
-        409,
-        "uncredited_refund_conflict",
-        "Payment is not held for an uncredited refund",
-      );
-    }
-    const paid = exception?.receipt ?? order.payment_receipt!;
-    if (
-      input.payment_currency !== paid.payment_currency ||
-      input.refund_minor !== paid.payment_minor ||
-      Date.parse(input.refunded_at) < Date.parse(paid.paid_at) ||
-      Date.parse(input.refunded_at) > Date.now() + PAYMENT_CLOCK_SKEW_MS
-    ) {
-      throw new GatewayError(
-        409,
-        "refund_receipt_mismatch",
-        "Returned amount differs from captured payment",
-      );
-    }
-    const saved = exception ? exception.refund_receipt : order.uncredited_refund;
-    if (saved) {
-      if (sameRecord(saved, input)) return saved;
-      throw new GatewayError(
-        409,
-        "uncredited_refund_conflict",
-        "Payment already has a different refund receipt",
-      );
-    }
-    const [used] = await tx`
-      SELECT 1 FROM public.point_orders WHERE uncredited_refund->>'provider_ref' = ${input.provider_ref}
-      UNION ALL SELECT 1 FROM public.point_payment_exceptions WHERE refund_receipt->>'provider_ref' = ${input.provider_ref}
-      UNION ALL SELECT 1 FROM public.point_refunds WHERE provider_ref = ${input.provider_ref}
-    `;
-    if (used) {
-      throw new GatewayError(409, "uncredited_refund_conflict", "Refund receipt already recorded");
-    }
-    if (exception) {
-      await tx`
-        UPDATE public.point_payment_exceptions SET refund_receipt = ${input}::jsonb
-        WHERE payment_ref = ${input.payment_ref}
-      `;
-    } else {
-      await tx`UPDATE public.point_orders SET uncredited_refund = ${input}::jsonb WHERE id = ${id}`;
-    }
-    await recordAuditLog(createConsoleDrizzle(tx), {
-      actor: actor ?? null,
-      action: "points.payment.review_refund",
-      targetType: "point_order",
-      targetId: id,
-      metadata: input,
-    });
-    return input;
   });
 }
 

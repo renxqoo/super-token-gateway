@@ -245,6 +245,7 @@ export function matchesPricingRouteScope(
   context: Pick<
     PricingContext,
     | "side"
+    | "currency"
     | "model"
     | "operation"
     | "execution_mode"
@@ -256,6 +257,7 @@ export function matchesPricingRouteScope(
 ): boolean {
   return (
     (match.side === undefined || match.side === context.side) &&
+    (match.currency === undefined || match.currency === context.currency) &&
     matchesPricingRoute(match, context) &&
     (match.billing_account_id === undefined ||
       match.billing_account_id.toLowerCase() === context.billing_account_id?.toLowerCase()) &&
@@ -267,6 +269,7 @@ function modifierMatches(
   mod: CompiledModifier,
   context: PricingContext,
   ratedAtMs: number,
+  requireUniformRates: boolean,
 ): boolean {
   if (!matchesEffectiveRange(ratedAtMs, mod.fromMs, mod.toMs)) return false;
   if (mod.timeWindows.length > 0) {
@@ -281,11 +284,16 @@ function modifierMatches(
   }
   const m = mod.raw.match;
   if (!matchesPricingRouteScope(m, context)) return false;
+  if (
+    requireUniformRates &&
+    (m.service_tier !== undefined || m.region !== undefined || mod.attrEntries.length > 0)
+  ) {
+    throw new DomainError("non_uniform_pricing", "A price modifier depends on request attributes");
+  }
   if (m.service_tier !== undefined && m.service_tier !== (context.service_tier ?? "standard")) {
     return false;
   }
   if (m.region !== undefined && m.region !== context.region) return false;
-  if (m.currency !== undefined && m.currency !== context.currency) return false;
   if (mod.attrEntries.length > 0) {
     const attrs = context.attrs;
     if (!attrs) return false;
@@ -422,6 +430,7 @@ function resolveFromBaseCard(
   initialFx: CompiledFxRate | null,
   context: PricingContext,
   ratedAtMs: number,
+  requireUniformRates = false,
 ): PricingSnapshot {
   let activeCard = baseCard;
   let activeFx = initialFx;
@@ -435,10 +444,10 @@ function resolveFromBaseCard(
     if (!list) return;
     for (let i = 0; i < list.length; i++) {
       const mod = list[i]!;
-      if (!modifierMatches(mod, context, ratedAtMs)) continue;
       if (mod.raw.rate_card?.currency === SERVICE_POINTS && context.currency !== SERVICE_POINTS) {
         continue;
       }
+      if (!modifierMatches(mod, context, ratedAtMs, requireUniformRates)) continue;
       if (mod.raw.layer === "PRODUCT") productMods.push(mod);
       else commercialMods.push(mod);
     }
@@ -471,6 +480,9 @@ function resolveFromBaseCard(
     }
   }
 
+  if (requireUniformRates && activeCard.matrix?.length) {
+    throw new DomainError("non_uniform_pricing", "A price matrix depends on request attributes");
+  }
   const matrixApplied = applyMatrix(activeCard, context.attrs);
   const effectiveCard = matrixApplied.card;
 
@@ -509,6 +521,7 @@ export function resolvePricingSnapshotForCard(
   plan: CompiledRatingPlan,
   baseCard: RateCard,
   context: PricingContext,
+  options?: { requireUniformRates?: boolean },
 ): PricingSnapshot {
   if (baseCard.side !== context.side) {
     throw new DomainError(
@@ -517,5 +530,12 @@ export function resolvePricingSnapshotForCard(
     );
   }
   const ratedAtMs = parseIsoTimestampMs(context.rated_at);
-  return resolveFromBaseCard(plan, baseCard, null, context, ratedAtMs);
+  return resolveFromBaseCard(
+    plan,
+    baseCard,
+    null,
+    context,
+    ratedAtMs,
+    options?.requireUniformRates,
+  );
 }

@@ -295,6 +295,9 @@ test("rejected credits hold the payment and only refundable holds accept an uncr
   });
   const returned = refundBody(fullReceipt.payment_ref, "refund:wallet-full");
   const uncreditedPath = `/internal/points-orders/${full.id}/uncredited-refund`;
+  expect(
+    await f.h.adminApi("POST", uncreditedPath, f.token, { payment_ref: fullReceipt.payment_ref }),
+  ).toMatchObject({ status: 200 });
   expect(await f.h.adminApi("PUT", uncreditedPath, f.token, returned)).toMatchObject({
     status: 200,
   });
@@ -326,6 +329,13 @@ test("refunds follow unused paid points, claw back unused bonus proportionally a
   expect(await f.orderDetails(order.id)).toMatchObject({ data: { refundable_minor: "9000" } });
 
   const refunds = `/internal/points-orders/${order.id}/refunds`;
+  const replayOrder = () =>
+    f.h.clientApi(
+      "POST",
+      `/api/v1/billing-accounts/${customer.accountId}/point-orders`,
+      customer.accessToken,
+      { id: order.id, package_id: pkg.id },
+    );
   const begin = (refund_minor: string) =>
     f.h.adminApi("POST", refunds, f.token, { id: crypto.randomUUID(), refund_minor });
   expect(await begin("9001")).toMatchObject({
@@ -336,6 +346,10 @@ test("refunds follow unused paid points, claw back unused bonus proportionally a
   expect(partial).toMatchObject({
     status: 200,
     data: { state: "READY", points_atoms: points(4500n), bonus_points_atoms: points(900n) },
+  });
+  expect(await replayOrder()).toMatchObject({
+    status: 200,
+    data: { refunded_minor: "0", refund_in_progress: true, refundable_minor: "0" },
   });
   expect(await f.walletAtoms(customer)).toBe(points(5100n));
   expect(await begin("100")).toMatchObject({
@@ -368,6 +382,10 @@ test("refunds follow unused paid points, claw back unused bonus proportionally a
   expect(await f.orderDetails(order.id)).toMatchObject({
     data: { refunded_minor: "9000", refundable_minor: "0" },
   });
+  expect(await replayOrder()).toMatchObject({
+    status: 200,
+    data: { refunded_minor: "9000", refund_in_progress: false, refundable_minor: "0" },
+  });
   expect(await begin("1")).toMatchObject({
     status: 409,
     data: { error: { code: "refund_amount_exceeded" } },
@@ -379,9 +397,11 @@ test("refunds close seven days after payment", async () => {
   const customer = await f.pointsCustomer("points-refund-window@example.test");
   const pkg = await f.savePackage({ payment_currency: "CNY", payment_minor: "300" });
   const order = await f.paidOrder(customer, pkg);
+  const paidAt = new Date(Date.parse(order.paid_at!) - 8 * 86_400_000);
   await f.h.conDb`
     UPDATE public.point_orders SET created_at = created_at - interval '8 days',
-      expires_at = expires_at - interval '8 days', paid_at = paid_at - interval '8 days'
+      expires_at = expires_at - interval '8 days', paid_at = ${paidAt},
+      payment_receipt = jsonb_set(payment_receipt, '{paid_at}', to_jsonb(${paidAt.toISOString()}::text))
     WHERE id = ${order.id}
   `;
   expect(await f.orderDetails(order.id)).toMatchObject({ data: { refundable_minor: "0" } });
@@ -404,9 +424,14 @@ test("the operations queue isolates attention orders and the summary splits paym
   });
   const dollar = await f.savePackage({ payment_currency: "USD", payment_minor: "500" });
   const credited = await f.paidOrder(customer, yuan);
-  const creditedLots = (await f.orderDetails(credited.id)).data;
-  await f.consume(customer.accountId, creditedLots.lot_id!, "CASH", points(500n));
-  await f.consume(customer.accountId, creditedLots.bonus_lot_id!, "GRANT", points(30n));
+  await f.settlePointsInference(customer);
+  expect(
+    await f.h.clientApi(
+      "GET",
+      `/api/v1/billing-accounts/${customer.accountId}/wallet`,
+      customer.accessToken,
+    ),
+  ).toMatchObject({ status: 200, data: { spent_atoms: points(500n) } });
   const refunding = await f.paidOrder(customer, dollar);
   expect(
     await f.h.adminApi("POST", `/internal/points-orders/${refunding.id}/refunds`, f.token, {
@@ -468,15 +493,16 @@ test("the operations queue isolates attention orders and the summary splits paym
       paid_minor: "2000",
       refunded_minor: "0",
       refunding_minor: "0",
-      deferred_minor: "1500",
-      recognized_minor: "500",
+      deferred_minor: "1600",
+      recognized_minor: "400",
       bonus: {
         issued_atoms: points(100n),
-        remaining_atoms: points(70n),
+        remaining_atoms: "0",
         expired_atoms: "0",
         clawed_back_atoms: "0",
-        consumed_atoms: points(30n),
-        consumed_minor: "30",
+        other_adjusted_atoms: "0",
+        consumed_atoms: points(100n),
+        consumed_minor: "100",
       },
     },
     {
@@ -493,6 +519,7 @@ test("the operations queue isolates attention orders and the summary splits paym
         remaining_atoms: "0",
         expired_atoms: "0",
         clawed_back_atoms: "0",
+        other_adjusted_atoms: "0",
         consumed_atoms: "0",
         consumed_minor: "0",
       },
@@ -678,71 +705,50 @@ test("the summary counts a refund whose paid points are already debited as refun
   });
 });
 
-test("a replayed refund that read no bonus amount keeps the clawback already debited by the first request", async () => {
-  const customer = await f.pointsCustomer("points-clawback-race@example.test");
-  const pkg = await f.savePackage({
-    payment_currency: "CNY",
-    payment_minor: "1000",
-    bonus_points_atoms: points(100n),
-    bonus_valid_days: 30,
-  });
-  const order = await f.paidOrder(customer, pkg);
-  const bonusLotId = (await f.orderDetails(order.id)).data.bonus_lot_id!;
-  const firstQuery = Promise.withResolvers<void>();
-  const releaseFirst = Promise.withResolvers<void>();
-  const secondQuery = Promise.withResolvers<void>();
-  const releaseSecond = Promise.withResolvers<void>();
-  const firstClawback = Promise.withResolvers<void>();
-  const releaseFirstState = Promise.withResolvers<void>();
-  let bonusQueries = 0;
-  let clawbacks = 0;
-  f.h.setGatewayInterceptor(async (url, init, forward) => {
-    const body = String(init?.body ?? "");
-    if (url.endsWith("/wallet-lots/query") && body.includes(bonusLotId)) {
-      bonusQueries += 1;
-      if (bonusQueries === 1) {
-        firstQuery.resolve();
-        await releaseFirst.promise;
-      } else if (bonusQueries === 2) {
-        secondQuery.resolve();
-        await releaseSecond.promise;
+test.each([true, false])(
+  "a concurrent refund replay writes the Gateway clawback receipt once (lost response: %s)",
+  async (lostResponse) => {
+    const customer = await f.pointsCustomer(`points-clawback-${lostResponse}@example.test`);
+    const pkg = await f.savePackage({
+      payment_currency: "CNY",
+      payment_minor: "1000",
+      bonus_points_atoms: points(100n),
+      bonus_valid_days: 30,
+    });
+    const order = await f.paidOrder(customer, pkg);
+    const firstClawback = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    let clawbacks = 0;
+    f.h.setGatewayInterceptor(async (url, init, forward) => {
+      if (!url.endsWith("/adjustments") || !String(init?.body).includes("points-refund-bonus:")) {
+        return forward();
       }
-      return forward();
-    }
-    if (url.endsWith("/adjustments") && body.includes("points-refund-bonus:")) {
       const response = await forward();
-      clawbacks += 1;
-      if (clawbacks === 1) {
-        firstClawback.resolve();
-        await releaseFirstState.promise;
-      }
-      return response;
+      if (++clawbacks !== 1) return response;
+      firstClawback.resolve();
+      await releaseFirst.promise;
+      return lostResponse ? new Response("lost response", { status: 503 }) : response;
+    });
+    const refunds = `/internal/points-orders/${order.id}/refunds`;
+    const refund = { id: crypto.randomUUID(), refund_minor: "600" };
+    const begin = () => f.h.adminApi("POST", refunds, f.token, refund);
+    const first = begin();
+    try {
+      await Promise.race([
+        firstClawback.promise,
+        first.then(() => {
+          throw new Error("Refund finished before the bonus debit");
+        }),
+      ]);
+      const ready = { status: 200, data: { state: "READY", bonus_points_atoms: points(60n) } };
+      expect(await begin()).toMatchObject(ready);
+      releaseFirst.resolve();
+      expect(await first).toMatchObject(ready);
+      expect(await f.walletAtoms(customer)).toBe(points(440n));
+    } finally {
+      releaseFirst.resolve();
+      await first;
+      f.h.setGatewayInterceptor(null);
     }
-    return forward();
-  });
-  const refunds = `/internal/points-orders/${order.id}/refunds`;
-  const refund = { id: crypto.randomUUID(), refund_minor: "600" };
-  try {
-    const first = f.h.adminApi<{ state: string }>("POST", refunds, f.token, refund);
-    await firstQuery.promise;
-    const second = f.h.adminApi<{ state: string }>("POST", refunds, f.token, refund);
-    await secondQuery.promise;
-    releaseFirst.resolve();
-    await firstClawback.promise;
-    releaseSecond.resolve();
-    expect(await second).toMatchObject({ status: 200, data: { state: "READY" } });
-    releaseFirstState.resolve();
-    expect(await first).toMatchObject({ status: 200, data: { state: "READY" } });
-  } finally {
-    f.h.setGatewayInterceptor(null);
-  }
-  const details = await f.h.adminApi<{ refunds: { id: string; bonus_points_atoms: string }[] }>(
-    "GET",
-    `/internal/points-orders/${order.id}`,
-    f.token,
-  );
-  expect(details.data.refunds).toEqual([
-    expect.objectContaining({ id: refund.id, bonus_points_atoms: points(60n) }),
-  ]);
-  expect(await f.walletAtoms(customer)).toBe(points(440n));
-});
+  },
+);

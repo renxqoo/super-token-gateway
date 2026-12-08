@@ -74,6 +74,15 @@ function lotColumns(currency: string): ColumnDef<WalletLot>[] {
       header: '已用',
       cell: ({ row }) => <Amount atoms={row.original.spent_atoms} />,
     },
+    ...(currency === SERVICE_POINTS
+      ? [
+          {
+            accessorKey: 'adjusted_atoms',
+            header: '调减',
+            cell: ({ row }) => <Amount atoms={row.original.adjusted_atoms} />,
+          } satisfies ColumnDef<WalletLot>,
+        ]
+      : []),
     { accessorKey: 'priority', header: '优先级' },
     {
       accessorKey: 'models',
@@ -114,9 +123,9 @@ function WalletActions({
 }) {
   return (
     <div className='flex flex-wrap gap-2'>
-      <Button onClick={() => onOpen('topup')}>充值</Button>
+      {!prepaid && <Button onClick={() => onOpen('topup')}>充值</Button>}
       <Button variant='outline' onClick={() => onOpen('grant')}>
-        发放赠金
+        {prepaid ? '发放赠送积分' : '发放赠金'}
       </Button>
       <Button variant='outline' onClick={() => onOpen('adjust')}>
         调账

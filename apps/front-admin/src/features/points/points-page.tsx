@@ -67,25 +67,23 @@ function SummaryCurrency({
         <StatCard
           label='退款处理中'
           value={money(item.refunding_minor)}
-          hint='锁定积分、等待渠道退款或恢复积分中'
+          hint='按尚未确认收入、尚未退款的实收金额计入'
         />
-        <StatCard
-          label='预收（未消耗付费积分）'
-          value={money(item.deferred_minor)}
-        />
+        <StatCard label='预收负债' value={money(item.deferred_minor)} />
         <StatCard
           label='已确认收入'
           value={money(item.recognized_minor)}
-          hint='入账实收扣除已退款、退款中与预收'
+          hint='按已结算的付费积分和原订单单价计算'
         />
       </div>
-      <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-5'>
+      <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-3'>
         {(
           [
             ['已发放赠送', item.bonus.issued_atoms],
             ['赠送剩余', item.bonus.remaining_atoms],
             ['赠送已过期', item.bonus.expired_atoms],
             ['退款收回赠送', item.bonus.clawed_back_atoms],
+            ['其他调减赠送', item.bonus.other_adjusted_atoms],
           ] as const
         ).map(([label, atoms]) => (
           <StatCard

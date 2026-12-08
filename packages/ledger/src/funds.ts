@@ -1,5 +1,5 @@
 import type { SQL } from "bun";
-import { canonical, DomainError } from "@gateway/kernel";
+import { canonical, DomainError, SERVICE_POINTS } from "@gateway/kernel";
 import type { HoldLotAllocation, WalletPolicy, WalletSnapshot } from "./types.ts";
 
 export const MAX_ATOMS = 10n ** 38n - 1n;
@@ -515,7 +515,14 @@ export async function addAvailableWalletFunds(
 ): Promise<void> {
   if (amount === 0n) return;
   const available = wallet.available_atoms + amount;
-  const total = available + wallet.reserved_atoms;
+  let total = available + wallet.reserved_atoms;
+  if (wallet.currency === SERVICE_POINTS) {
+    const [refunds] = await tx<{ atoms: string }[]>`
+      SELECT coalesce(sum(atoms), 0)::text AS atoms
+      FROM public.point_refund_capacity WHERE wallet_id = ${wallet.id}::uuid
+    `;
+    total += BigInt(refunds!.atoms);
+  }
   if (
     available > MAX_ATOMS ||
     (total > MAX_ATOMS && total - (await readDeferredWalletSpend(tx, wallet.id)) > MAX_ATOMS)

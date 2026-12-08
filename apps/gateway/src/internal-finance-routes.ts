@@ -76,6 +76,19 @@ export function registerInternalFinanceRoutes({
 
   jsonRoute(
     "POST",
+    "/internal/v1/wallets/:billingAccountId/point-purchases/:orderId/credit-block",
+    "finance",
+    z.strictObject({}),
+    async (c) => {
+      const accountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
+      const orderId = parseUuid(c.req.param("orderId"), "orderId");
+      await deps.ledger.blockPointPurchaseCredit(accountId, orderId);
+      return c.json({ blocked: true });
+    },
+  );
+
+  jsonRoute(
+    "POST",
     "/internal/v1/wallets/:billingAccountId/credit-policy",
     "finance",
     creditPolicySchema,
@@ -89,6 +102,19 @@ export function registerInternalFinanceRoutes({
         ...(body.policy ? { policy: body.policy as WalletPolicy } : {}),
       });
       return c.json(res);
+    },
+  );
+
+  jsonRoute(
+    "POST",
+    "/internal/v1/wallets/:billingAccountId/point-refunds/:refundId/finalize",
+    "finance",
+    z.strictObject({}),
+    async (c) => {
+      const accountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
+      const refundId = parseUuid(c.req.param("refundId"), "refundId");
+      await deps.ledger.finalizePointRefund(accountId, refundId);
+      return c.json({ finalized: true });
     },
   );
 
@@ -110,6 +136,7 @@ export function registerInternalFinanceRoutes({
         ...(body.reverse_adjustment_ref
           ? { reverse_adjustment_ref: body.reverse_adjustment_ref }
           : {}),
+        ...(body.point_refund_debit ? { point_refund_debit: true } : {}),
         reason: body.reason,
         actor: c.get("principal").id,
       });

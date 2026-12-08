@@ -685,6 +685,7 @@ export type WalletLotSnapshot = {
   reserved_atoms: string;
   spent_atoms: string;
   expired_atoms: string;
+  adjusted_atoms: string;
   created_at: string;
 };
 

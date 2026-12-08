@@ -1,5 +1,8 @@
 export const AMOUNT_DECIMALS = 18;
 export const SERVICE_POINTS = "POINTS";
+export const POINTS_ORDER_REFERENCE_PREFIX = "points-order:";
+export const POINTS_REFUND_REFERENCE_PREFIX = "points-refund:";
+export const POINTS_BONUS_REFUND_REFERENCE_PREFIX = "points-refund-bonus:";
 
 const MAX_ATOMS = 10n ** 38n - 1n;
 
