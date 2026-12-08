@@ -230,7 +230,10 @@ export function createInternalApi(deps: InternalApiDeps) {
         500,
       );
     }
-    if (err instanceof DomainError && ["not_found", "wallet_not_found"].includes(err.code)) {
+    if (
+      err instanceof DomainError &&
+      ["not_found", "wallet_not_found", "credit_receipt_not_found"].includes(err.code)
+    ) {
       return c.json({ error: { code: err.code, message: err.message } }, 404);
     }
     if (

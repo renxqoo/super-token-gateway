@@ -159,9 +159,13 @@ function ceilDiv(numerator: bigint, denominator: bigint): bigint {
   return (numerator + denominator - 1n) / denominator;
 }
 
-export function refundBlockedByBonus(order: { bonus_credit_error: string | null }): boolean {
+export function refundBlockedByBonus(order: {
+  bonus_credit_error: string | null;
+  bonus_credit_attempt_ids: readonly string[];
+}): boolean {
   return (
-    order.bonus_credit_error !== null && order.bonus_credit_error !== "credit_reference_conflict"
+    order.bonus_credit_attempt_ids.length > 0 ||
+    (order.bonus_credit_error !== null && order.bonus_credit_error !== "credit_reference_conflict")
   );
 }
 

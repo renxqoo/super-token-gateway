@@ -224,8 +224,9 @@ test.each([null, "0", "2"] as const)(
         });
       }
       await legacy.h.conDb.begin(async (tx) => {
+        await tx`ALTER TABLE public.point_orders DROP COLUMN bonus_credit_attempt_ids`;
         await tx`ALTER TABLE public.point_refunds DROP COLUMN bonus_debit_limit_atoms`;
-        await tx`DELETE FROM public.console_schema_migrations WHERE version = 2026120804`;
+        await tx`DELETE FROM public.console_schema_migrations WHERE version >= 2026120804`;
         await tx`
         INSERT INTO public.point_refunds (id, order_id, refund_minor, points_atoms, bonus_points_atoms, state)
         VALUES (${pending}, ${order.id}, 1, 1000000000000000000, ${legacyQuote}::numeric, 'DEBITING')

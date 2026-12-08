@@ -409,11 +409,12 @@ export class GatewayClient {
       operations?: string[];
       reason?: string;
     },
+    receiptOnly = false,
   ) {
     return this.request<Record<string, unknown>>(
       "finance",
       "POST",
-      `/internal/v1/wallets/${billingAccountId}/credits`,
+      `/internal/v1/wallets/${billingAccountId}/credits${receiptOnly ? "/receipt" : ""}`,
       input,
     );
   }

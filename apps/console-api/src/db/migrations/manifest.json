@@ -129,6 +129,11 @@
       "version": 2026120804,
       "path": "./migrations/0025_point_refund_rounding.sql",
       "checksum": "9a3d3f698bee6cfc451496cefb30e5f65283ce576df3062572f6843dd78376f7"
+    },
+    {
+      "version": 2026120805,
+      "path": "./migrations/0026_point_bonus_credit_recovery.sql",
+      "checksum": "ff22476c7416b44aecc90b4161dec9923e4d60c7da76594b14b4d1858d7595cf"
     }
   ]
 }

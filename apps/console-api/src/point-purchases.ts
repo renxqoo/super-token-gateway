@@ -72,6 +72,7 @@ export type PointOrder = {
   lot_id: string | null;
   bonus_lot_id: string | null;
   bonus_credit_error: string | null;
+  bonus_credit_attempt_ids: string[];
   credited_at: Date | null;
   credit_hold_reason: string | null;
   uncredited_refund: UncreditedRefund | null;
@@ -298,8 +299,13 @@ export async function createPointOrder(deps: ConsoleDeps, input: NewPointOrder) 
 const referenceConflict = (code: string) =>
   code === "credit_external_ref_conflict" ? "credit_reference_conflict" : code;
 
-type IssueOutcome =
-  { hold: string } | { lotId: string; bonusLotId: string | null; bonusError: string | null };
+type BonusCreditOutcome = {
+  bonusLotId: string | null;
+  bonusError: string | null;
+  attemptId: string | null;
+};
+
+type IssueOutcome = { hold: string } | ({ lotId: string } & BonusCreditOutcome);
 
 function rejectionCode(error: unknown) {
   return error instanceof GatewayError &&
@@ -314,29 +320,86 @@ async function creditLot(
   deps: ConsoleDeps,
   gatewayAccountId: string,
   input: Parameters<ConsoleDeps["gateway"]["creditWallet"]>[1],
+  receiptOnly = false,
 ) {
-  const result = await deps.gateway.creditWallet(gatewayAccountId, input);
+  const result = await deps.gateway.creditWallet(gatewayAccountId, input, receiptOnly);
   if (typeof result?.lot_id !== "string") {
     throw new GatewayError(502, "gateway_invalid_response", "Missing points lot receipt");
   }
   return result.lot_id;
 }
 
-async function issueBonusLot(deps: ConsoleDeps, gatewayAccountId: string, order: PointOrder) {
+function bonusCreditInput(order: PointOrder) {
+  return {
+    currency: SERVICE_POINTS,
+    external_ref: pointBonusReference + order.id,
+    amount_atoms: order.bonus_points_atoms,
+    kind: "GRANT" as const,
+    expires_at: order.bonus_expires_at?.toISOString() ?? null,
+    reason: "Points purchase bonus",
+  };
+}
+
+async function issueBonusLot(
+  deps: ConsoleDeps,
+  gatewayAccountId: string,
+  order: PointOrder,
+): Promise<BonusCreditOutcome> {
+  const attemptId = crypto.randomUUID();
+  const [started] = await deps.db`
+    UPDATE public.point_orders
+    SET bonus_credit_attempt_ids = array_append(bonus_credit_attempt_ids, ${attemptId}::uuid),
+      next_credit_attempt_at = CASE WHEN cardinality(bonus_credit_attempt_ids) = 0
+        THEN clock_timestamp() + interval '1 minute' ELSE next_credit_attempt_at END
+    WHERE id = ${order.id} AND bonus_lot_id IS NULL AND uncredited_refund IS NULL
+      AND credit_hold_reason IS DISTINCT FROM ${UNCREDITED_REFUND_PREPARED}
+      AND bonus_credit_error IS DISTINCT FROM 'credit_reference_conflict'
+    RETURNING id
+  `;
+  if (!started) {
+    const current = await getPointOrder(deps, order.id);
+    if (current.bonus_lot_id) {
+      return { bonusLotId: current.bonus_lot_id, bonusError: null, attemptId: null };
+    }
+    if (current.bonus_credit_error === "credit_reference_conflict") {
+      return { bonusLotId: null, bonusError: current.bonus_credit_error, attemptId: null };
+    }
+    throw new GatewayError(409, "bonus_credit_unavailable", "Order does not accept a bonus credit");
+  }
   try {
-    const bonusLotId = await creditLot(deps, gatewayAccountId, {
-      currency: SERVICE_POINTS,
-      external_ref: pointBonusReference + order.id,
-      amount_atoms: order.bonus_points_atoms,
-      kind: "GRANT",
-      expires_at: order.bonus_expires_at?.toISOString() ?? null,
-      reason: "Points purchase bonus",
-    });
-    return { bonusLotId, bonusError: null };
+    const bonusLotId = await creditLot(deps, gatewayAccountId, bonusCreditInput(order));
+    return { bonusLotId, bonusError: null, attemptId };
   } catch (error) {
-    const code = rejectionCode(error);
-    if (!code) throw error;
-    return { bonusLotId: null, bonusError: referenceConflict(code) };
+    const code =
+      error instanceof GatewayError && error.status !== 408 ? rejectionCode(error) : null;
+    if (code && code !== "gateway_upstream_error") {
+      return { bonusLotId: null, bonusError: referenceConflict(code), attemptId };
+    }
+    await deps.db`
+      UPDATE public.point_orders SET bonus_credit_attempt_ids = CASE
+        WHEN id = ANY(bonus_credit_attempt_ids) THEN array_remove(bonus_credit_attempt_ids, ${attemptId}::uuid)
+        ELSE array_append(array_remove(bonus_credit_attempt_ids, ${attemptId}::uuid), id)
+      END WHERE id = ${order.id} AND ${attemptId}::uuid = ANY(bonus_credit_attempt_ids)
+    `;
+    throw error;
+  }
+}
+
+async function recoverBonusLot(
+  deps: ConsoleDeps,
+  gatewayAccountId: string,
+  order: PointOrder,
+): Promise<BonusCreditOutcome | null> {
+  try {
+    const bonusLotId = await creditLot(deps, gatewayAccountId, bonusCreditInput(order), true);
+    return { bonusLotId, bonusError: null, attemptId: null };
+  } catch (error) {
+    if (!(error instanceof GatewayError)) throw error;
+    if (error.code === "credit_receipt_not_found") return null;
+    if (error.code === "credit_external_ref_conflict") {
+      return { bonusLotId: null, bonusError: referenceConflict(error.code), attemptId: null };
+    }
+    throw error;
   }
 }
 
@@ -359,16 +422,35 @@ async function issuePointLots(deps: ConsoleDeps, order: PointOrder): Promise<Iss
     if (!code) throw error;
     return { hold: referenceConflict(code) };
   }
-  if (BigInt(order.bonus_points_atoms) === 0n) return { lotId, bonusLotId: null, bonusError: null };
+  if (BigInt(order.bonus_points_atoms) === 0n)
+    return { lotId, bonusLotId: null, bonusError: null, attemptId: null };
   return {
     lotId,
     ...(await issueBonusLot(deps, gatewayAccountId, order)),
   };
 }
 
+function bonusOutcomeIsFinal(outcome: BonusCreditOutcome) {
+  return outcome.bonusLotId !== null || outcome.bonusError === "credit_reference_conflict";
+}
+
+function bonusCreditAttemptsAfterReceipt(sql: SQL, outcome: BonusCreditOutcome) {
+  return sql`CASE WHEN ${bonusOutcomeIsFinal(outcome)}
+    THEN '{}'::uuid[] ELSE array_remove(bonus_credit_attempt_ids, ${outcome.attemptId}::uuid) END`;
+}
+
 export async function creditPaidPointOrder(deps: ConsoleDeps, id: string) {
   const order = await getPointOrder(deps, id);
-  if (order.credited_at || !order.paid_at || order.credit_hold_reason) return order;
+  if (order.credited_at) {
+    return order.bonus_credit_attempt_ids.length > 0 ? retryBonusCredit(deps, order, true) : order;
+  }
+  if (
+    !order.paid_at ||
+    order.credit_hold_reason === UNCREDITED_REFUND_PREPARED ||
+    (order.credit_hold_reason && order.bonus_credit_attempt_ids.length === 0)
+  ) {
+    return order;
+  }
   const outcome = await issuePointLots(deps, order);
   const [updated] =
     "hold" in outcome
@@ -379,10 +461,17 @@ export async function creditPaidPointOrder(deps: ConsoleDeps, id: string) {
         `
       : await deps.db<PointOrder[]>`
           UPDATE public.point_orders SET lot_id = ${outcome.lotId}, bonus_lot_id = ${outcome.bonusLotId},
-            bonus_credit_error = ${outcome.bonusError}, credited_at = clock_timestamp(),
+            bonus_credit_error = CASE WHEN credited_at IS NULL OR ${bonusOutcomeIsFinal(outcome)}
+              THEN ${outcome.bonusError} ELSE bonus_credit_error END,
+            credited_at = COALESCE(credited_at, clock_timestamp()),
+            bonus_credit_attempt_ids = ${bonusCreditAttemptsAfterReceipt(deps.db, outcome)},
             credit_hold_reason = NULL
-          WHERE id = ${id} AND credited_at IS NULL AND uncredited_refund IS NULL
+          WHERE id = ${id} AND uncredited_refund IS NULL
             AND credit_hold_reason IS DISTINCT FROM ${UNCREDITED_REFUND_PREPARED}
+            AND (credited_at IS NULL OR (
+              lot_id = ${outcome.lotId} AND bonus_lot_id IS NULL
+              AND (${bonusOutcomeIsFinal(outcome)} OR ${outcome.attemptId}::uuid = ANY(bonus_credit_attempt_ids))
+            ))
           RETURNING ${orderColumns(deps.db)}
         `;
   return updated ?? getPointOrder(deps, id);
@@ -391,16 +480,17 @@ export async function creditPaidPointOrder(deps: ConsoleDeps, id: string) {
 const creditRefused = (code: string) =>
   new GatewayError(409, code, "Gateway refused the points credit again");
 
-async function retryBonusCredit(deps: ConsoleDeps, order: PointOrder) {
+async function retryBonusCredit(deps: ConsoleDeps, order: PointOrder, receiptOnly = false) {
   const account = await deps.sync.admission.ensureBillingAccountSynced(order.billing_account_id);
-  const { bonusLotId, bonusError } = await issueBonusLot(
-    deps,
-    account.gatewayBillingAccountId,
-    order,
-  );
+  const outcome = receiptOnly
+    ? await recoverBonusLot(deps, account.gatewayBillingAccountId, order)
+    : await issueBonusLot(deps, account.gatewayBillingAccountId, order);
+  if (!outcome) return order;
   const [updated] = await deps.db<PointOrder[]>`
-    UPDATE public.point_orders SET bonus_lot_id = ${bonusLotId}, bonus_credit_error = ${bonusError}
+    UPDATE public.point_orders SET bonus_lot_id = ${outcome.bonusLotId}, bonus_credit_error = ${outcome.bonusError},
+      bonus_credit_attempt_ids = ${bonusCreditAttemptsAfterReceipt(deps.db, outcome)}
     WHERE id = ${order.id} AND bonus_lot_id IS NULL AND bonus_credit_error IS NOT NULL
+      AND (${bonusOutcomeIsFinal(outcome)} OR ${outcome.attemptId}::uuid = ANY(bonus_credit_attempt_ids))
     RETURNING ${orderColumns(deps.db)}
   `;
   return updated ?? getPointOrder(deps, order.id);
@@ -629,8 +719,9 @@ export async function reconcilePointOrders(deps: ConsoleDeps, signal: AbortSigna
   const rows = await deps.db<{ id: string }[]>`
     UPDATE public.point_orders SET next_credit_attempt_at = now() + interval '1 minute'
     WHERE id IN (
-      SELECT id FROM public.point_orders WHERE paid_at IS NOT NULL AND credited_at IS NULL
-        AND credit_hold_reason IS NULL AND next_credit_attempt_at <= now()
+      SELECT id FROM public.point_orders WHERE next_credit_attempt_at <= now()
+        AND ((paid_at IS NOT NULL AND credited_at IS NULL AND credit_hold_reason IS NULL)
+          OR (cardinality(bonus_credit_attempt_ids) > 0 AND credit_hold_reason IS DISTINCT FROM ${UNCREDITED_REFUND_PREPARED}))
       ORDER BY next_credit_attempt_at, id LIMIT 20 FOR UPDATE SKIP LOCKED
     )
     RETURNING id

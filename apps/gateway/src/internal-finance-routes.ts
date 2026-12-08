@@ -51,28 +51,33 @@ export function registerInternalFinanceRoutes({
   route: InternalRoute;
   onConfigUpdated: (epoch: number) => Promise<void>;
 }) {
-  jsonRoute(
-    "POST",
-    "/internal/v1/wallets/:billingAccountId/credits",
-    "finance",
-    creditWalletSchema,
-    async (c, body) => {
-      const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-      const res = await deps.ledger.creditWallet({
-        billing_account_id: billingAccountId,
-        currency: body.currency,
-        external_ref: body.external_ref,
-        amount_atoms: body.amount_atoms,
-        kind: body.kind as LotKind,
-        ...(body.priority !== undefined ? { priority: body.priority } : {}),
-        expires_at: body.expires_at ?? null,
-        ...(body.models ? { models: body.models } : {}),
-        ...(body.operations ? { operations: body.operations } : {}),
-        ...(body.reason ? { reason: body.reason } : {}),
-      });
-      return c.json(res);
-    },
-  );
+  for (const receiptOnly of [false, true]) {
+    jsonRoute(
+      "POST",
+      `/internal/v1/wallets/:billingAccountId/credits${receiptOnly ? "/receipt" : ""}`,
+      "finance",
+      creditWalletSchema,
+      async (c, body) => {
+        const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
+        const res = await deps.ledger.creditWallet(
+          {
+            billing_account_id: billingAccountId,
+            currency: body.currency,
+            external_ref: body.external_ref,
+            amount_atoms: body.amount_atoms,
+            kind: body.kind as LotKind,
+            ...(body.priority !== undefined ? { priority: body.priority } : {}),
+            expires_at: body.expires_at ?? null,
+            ...(body.models ? { models: body.models } : {}),
+            ...(body.operations ? { operations: body.operations } : {}),
+            ...(body.reason ? { reason: body.reason } : {}),
+          },
+          receiptOnly,
+        );
+        return c.json(res);
+      },
+    );
+  }
 
   jsonRoute(
     "POST",

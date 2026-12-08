@@ -296,6 +296,19 @@ export async function refundChargeInTransaction(
   };
 }
 
+async function expireWalletLotsInTx(tx: SQL, wallet: WalletRow): Promise<boolean> {
+  const lots = await lockLots(
+    tx,
+    tx`wallet_id = ${wallet.id} AND available_atoms > 0 AND expires_at <= statement_timestamp()`,
+  );
+  const journals: JournalLine[] = [];
+  if (expireLotsInMemory(wallet, lots, journals) === 0n) return false;
+  await flushDirtyWallets(tx, [wallet]);
+  await flushDirtyLots(tx, lots);
+  await insertJournalLines(tx, journals);
+  return true;
+}
+
 export function createWalletOperations(
   db: SQL,
   orm: LedgerDrizzle,
@@ -307,20 +320,28 @@ export function createWalletOperations(
     return result;
   }
 
-  async function lockCreditWallet(tx: SQL, accountId: string, currency: string) {
-    await assertWalletBillingUnit(tx, accountId, currency);
-    await tx`
+  async function lockCreditWallet(
+    tx: SQL,
+    accountId: string,
+    currency: string,
+    receiptOnly = false,
+  ) {
+    if (!receiptOnly) {
+      await assertWalletBillingUnit(tx, accountId, currency);
+      await tx`
       INSERT INTO public.wallets (id, billing_account_id, currency)
       VALUES (${crypto.randomUUID()}, ${accountId}, ${currency})
       ON CONFLICT (billing_account_id, currency) DO NOTHING
     `;
+    }
     const [row] = await tx`
       SELECT ${walletColumns(tx)}
       FROM public.wallets
       WHERE billing_account_id = ${accountId} AND currency = ${currency}
-      FOR NO KEY UPDATE
+      ${receiptOnly ? tx`` : tx`FOR NO KEY UPDATE`}
     `;
-    return toWalletRow(row!);
+    if (!row) throw new DomainError("credit_receipt_not_found", "Credit receipt not found");
+    return toWalletRow(row);
   }
 
   return {
@@ -358,7 +379,10 @@ export function createWalletOperations(
         `;
       });
     },
-    async creditWallet(input: CreditWalletInput): Promise<{
+    async creditWallet(
+      input: CreditWalletInput,
+      receiptOnly = false,
+    ): Promise<{
       lot_id: string;
       wallet_id: string;
       replayed: boolean;
@@ -369,7 +393,7 @@ export function createWalletOperations(
       if (atoms === null || atoms <= 0n) {
         throw new Error("Credit amount must be a positive integer");
       }
-      invalidateWallet(input.billing_account_id, input.currency);
+      if (!receiptOnly) invalidateWallet(input.billing_account_id, input.currency);
       const fingerprint = sha256Hex({
         billing_account_id: input.billing_account_id,
         currency: input.currency,
@@ -380,8 +404,13 @@ export function createWalletOperations(
         models: input.models ?? [],
         operations: input.operations ?? [],
       });
-      return db.begin(async (tx) => {
-        const wallet = await lockCreditWallet(tx, input.billing_account_id, input.currency);
+      const readOrIssueCredit = async (tx: SQL) => {
+        const wallet = await lockCreditWallet(
+          tx,
+          input.billing_account_id,
+          input.currency,
+          receiptOnly,
+        );
         const existingOp = await tx`
           SELECT fingerprint, reason, receipt FROM public.funding_operations
           WHERE side = 'CUSTOMER' AND entity_id = ${wallet.id} AND kind = 'CREDIT' AND external_ref = ${input.external_ref}
@@ -409,6 +438,8 @@ export function createWalletOperations(
             debt_collected_charges: rec.debt_collected_charges ?? 0,
           };
         }
+        if (receiptOnly)
+          throw new DomainError("credit_receipt_not_found", "Credit receipt not found");
 
         if (
           input.currency === SERVICE_POINTS &&
@@ -441,7 +472,18 @@ export function createWalletOperations(
             );
           }
         }
-        await addAvailableWalletFunds(tx, wallet, atoms);
+        try {
+          await addAvailableWalletFunds(tx, wallet, atoms);
+        } catch (error) {
+          if (
+            wallet.currency !== SERVICE_POINTS ||
+            !(error instanceof DomainError) ||
+            error.code !== "wallet_balance_limit_exceeded"
+          )
+            throw error;
+          if (!(await expireWalletLotsInTx(tx, wallet))) throw error;
+          await addAvailableWalletFunds(tx, wallet, atoms);
+        }
         const lotId = crypto.randomUUID();
         const opId = crypto.randomUUID();
         const priority = input.priority ?? 100;
@@ -511,7 +553,8 @@ export function createWalletOperations(
           available_atoms: receipt.available_atoms,
           debt_collected_charges: receipt.debt_collected_charges,
         };
-      });
+      };
+      return receiptOnly ? db.begin("read only", readOrIssueCredit) : db.begin(readOrIssueCredit);
     },
 
     async adjustCharge(input: AdjustChargeInput): Promise<{
@@ -715,26 +758,14 @@ export function createWalletOperations(
       let totalWallets = 0;
       for (const row of targetWallets) {
         const wid = String(row.wallet_id);
-        await db.begin(async (tx) => {
+        const expired = await db.begin(async (tx) => {
           const wRows = await tx`
             SELECT ${walletColumns(tx)}
             FROM public.wallets WHERE id = ${wid} FOR NO KEY UPDATE
           `;
-          if (!wRows.length) return;
-          const wallet = toWalletRow(wRows[0]!);
-          const lots = await lockLots(
-            tx,
-            tx`wallet_id = ${wid} AND available_atoms > 0 AND expires_at <= now()`,
-          );
-          const journals: JournalLine[] = [];
-          const expired = expireLotsInMemory(wallet, lots, journals);
-          if (expired > 0n) {
-            totalWallets++;
-            await flushDirtyWallets(tx, [wallet]);
-            await flushDirtyLots(tx, lots);
-            await insertJournalLines(tx, journals);
-          }
+          return wRows.length > 0 && expireWalletLotsInTx(tx, toWalletRow(wRows[0]!));
         });
+        if (expired) totalWallets++;
       }
       return totalWallets;
     },

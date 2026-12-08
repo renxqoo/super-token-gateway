@@ -183,8 +183,9 @@ function createPointOrderOperationRoutes(
   app.post("/:orderId/payment", async (c) => {
     const id = orderId(c);
     const body = await parseJsonBody(c, paymentSchema);
-    const order = await confirmPointPayment(deps, id, body, actorOf(c));
-    return c.json(await describePointOrder(deps, id), order.credited_at ? 200 : 202);
+    await confirmPointPayment(deps, id, body, actorOf(c));
+    const order = await describePointOrder(deps, id);
+    return c.json(order, order.state === "CREDITED" ? 200 : 202);
   });
   app.put("/:orderId/settlement", async (c) => {
     const id = orderId(c);
@@ -312,8 +313,9 @@ export function createAdminPointPurchaseRoutes(deps: ConsoleDeps) {
   });
   app.post("/finance/point-orders/:orderId/credit-retry", async (c) => {
     const id = parseUuid(c.req.param("orderId"), "orderId");
-    const order = await retryPointCredit(deps, id, c.get("user"));
-    return c.json(await pointOrderDetails(deps, id), order.credited_at ? 200 : 202);
+    await retryPointCredit(deps, id, c.get("user"));
+    const order = await pointOrderDetails(deps, id);
+    return c.json(order, order.state === "CREDITED" ? 200 : 202);
   });
   app.route(
     "/finance/point-orders",
