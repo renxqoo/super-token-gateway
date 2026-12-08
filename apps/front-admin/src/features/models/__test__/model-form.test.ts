@@ -65,14 +65,21 @@ describe('model form', () => {
     })
   })
 
-  it('requires at least one subsidy cap for budgeted_subsidy and preserves advanced adaptive fields', () => {
-    expect(
-      modelFormSchema.safeParse({
-        ...valid,
-        adaptive_mode: 'active',
-        fallback_margin_mode: 'budgeted_subsidy',
-      }).success
-    ).toBe(false)
+  it('requires both subsidy caps for budgeted_subsidy and preserves advanced adaptive fields', () => {
+    for (const limits of [
+      {},
+      { max_loss_per_request: '1' },
+      { max_loss_per_hour: '1' },
+    ]) {
+      expect(
+        modelFormSchema.safeParse({
+          ...valid,
+          adaptive_mode: 'active',
+          fallback_margin_mode: 'budgeted_subsidy',
+          ...limits,
+        }).success
+      ).toBe(false)
+    }
 
     const existing = {
       name: 'demo',
@@ -97,6 +104,7 @@ describe('model form', () => {
           default_mode: 'budgeted_subsidy' as const,
           currency: 'USD',
           max_loss_bps: 100,
+          max_loss_per_request_atoms: '1000000000000000000',
           max_loss_per_hour_atoms: '5000000000000000000',
           customer_group_overrides: { vip: { mode: 'availability_first' } },
         },
@@ -130,6 +138,7 @@ describe('model form', () => {
         default_mode: 'budgeted_subsidy',
         currency: 'USD',
         max_loss_bps: 100,
+        max_loss_per_request_atoms: '1000000000000000000',
         max_loss_per_hour_atoms: '5000000000000000000',
         customer_group_overrides: { vip: { mode: 'availability_first' } },
       },

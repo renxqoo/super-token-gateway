@@ -1,4 +1,4 @@
-import type { Operation } from "@gateway/ai/values";
+import { isConversationalOperation, type Operation } from "@gateway/ai/values";
 import {
   classifyUpstreamErrorSubcode,
   parseProviderJson,
@@ -11,14 +11,14 @@ import { createChannelSigner } from "./inference/ai.ts";
 import type { InternalApiDeps } from "./internal-route-types.ts";
 
 const probeExcerptLength = 500;
-const probeExcerptByteLimit = probeExcerptLength * 4 + 3;
+const probeBodyLimitBytes = 256 * 1024;
 
 type ChannelProbeDeps = {
   config: Pick<InternalApiDeps["config"], "allowPrivateUpstreams" | "privateUpstreamCidrs">;
   snapshot: Pick<InternalApiDeps["snapshot"], "isLoaded" | "get" | "load" | "decryptChannelSecret">;
   transport?: Pick<NonNullable<InternalApiDeps["transport"]>, "fetch">;
   vertexTokens?: InternalApiDeps["vertexTokens"];
-  router?: Pick<InternalApiDeps["router"], "snapshotChannelById" | "markProbeRecovered">;
+  router?: Pick<InternalApiDeps["router"], "probeRecoveryVersion" | "markProbeRecovered">;
   healthCollector?: InternalApiDeps["healthCollector"];
 };
 
@@ -38,8 +38,8 @@ function modelListOverride(baseUrl: string, auth: PreparedProbe["auth"]) {
   };
 }
 
-async function readProbeExcerpt(body: ReadableStream<Uint8Array> | null, signal: AbortSignal) {
-  if (!body) return "";
+async function readProbeBody(body: ReadableStream<Uint8Array> | null, signal: AbortSignal) {
+  if (!body) return { text: "", complete: true };
   const reader = body.getReader();
   const decoder = new TextDecoder();
   const abort = () => {
@@ -47,23 +47,22 @@ async function readProbeExcerpt(body: ReadableStream<Uint8Array> | null, signal:
   };
   signal.addEventListener("abort", abort, { once: true });
   try {
-    let remainingBytes = probeExcerptByteLimit;
-    let excerpt = "";
-    while (remainingBytes > 0 && excerpt.length < probeExcerptLength) {
+    let remaining = probeBodyLimitBytes;
+    let text = "";
+    for (;;) {
       signal.throwIfAborted();
       const { value, done } = await reader.read();
       signal.throwIfAborted();
-      if (done) {
-        excerpt += decoder.decode();
-        break;
+      if (done) return { text: text + decoder.decode(), complete: true };
+      if (value.byteLength > remaining) {
+        return { text: text + decoder.decode(value.subarray(0, remaining)), complete: false };
       }
-      const fragment = value.subarray(0, remainingBytes);
-      remainingBytes -= fragment.byteLength;
-      excerpt += decoder.decode(fragment, { stream: true });
+      remaining -= value.byteLength;
+      text += decoder.decode(value, { stream: true });
+      if (text.length >= probeExcerptLength && !/^[{[]/.test(text.trimStart())) {
+        return { text, complete: false };
+      }
     }
-    return excerpt.slice(0, probeExcerptLength);
-  } catch {
-    return "";
   } finally {
     signal.removeEventListener("abort", abort);
     await reader.cancel().catch(() => undefined);
@@ -81,6 +80,7 @@ export async function probeChannelConnectivity(
     timeout_ms: number;
     recover_on_success?: boolean | undefined;
   },
+  signal?: AbortSignal,
 ) {
   const snap = deps.snapshot.isLoaded() ? deps.snapshot.get() : await deps.snapshot.load();
   const channel = snap.channels.get(channelId);
@@ -108,18 +108,25 @@ export async function probeChannelConnectivity(
     (policyProbe?.mode === "chat_minimal" || policyProbe?.mode === "models"
       ? policyProbe.mode
       : undefined);
-  let effectiveUpstreamModel = body.upstream_model;
+  let effectiveUpstreamModel = effectiveMode === "models" ? undefined : body.upstream_model;
   let effectiveOperation = body.operation;
   if (effectiveMode === "chat_minimal") {
-    effectiveOperation ??= "chat";
     if (!effectiveUpstreamModel && typeof policyProbe?.upstream_model === "string") {
       effectiveUpstreamModel = policyProbe.upstream_model;
     }
     if (!effectiveUpstreamModel) {
       for (const routeList of snap.routesByModel.values()) {
-        const match = routeList.find((r) => r.channel_id === channelId && r.enabled);
+        const match = routeList.find(
+          (route) =>
+            route.channel_id === channelId &&
+            route.enabled &&
+            (effectiveOperation
+              ? route.operations.includes(effectiveOperation)
+              : route.operations.some(isConversationalOperation)),
+        );
         if (match) {
           effectiveUpstreamModel = match.upstream_model;
+          effectiveOperation ??= match.operations.find(isConversationalOperation);
           break;
         }
       }
@@ -128,8 +135,10 @@ export async function probeChannelConnectivity(
   const secret = deps.snapshot.decryptChannelSecret(channel);
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), body.timeout_ms);
+  const probeSignal = signal ? AbortSignal.any([ac.signal, signal]) : ac.signal;
   const vertexTokens = deps.vertexTokens ?? new VertexTokens((url, init) => fetch(url, init));
   const started = performance.now();
+  const recoveryVersion = deps.router?.probeRecoveryVersion(channelId);
   let probe: PreparedProbe | undefined;
   try {
     probe = await planChannelProbe(
@@ -138,15 +147,27 @@ export async function probeChannelConnectivity(
       effectiveUpstreamModel,
       effectiveOperation,
       modelListOverride(channel.base_url, resolved.config.auth),
-      ac.signal,
+      probeSignal,
     );
     const { method, url, headers, auth, payload } = probe;
+    if (effectiveMode === "chat_minimal" && method !== "POST") {
+      return {
+        status: 400 as const,
+        body: {
+          error: {
+            code: "validation_error",
+            message: "chat_minimal requires a compatible inference model",
+          },
+        },
+      };
+    }
     const bodyBytes = payload ? new TextEncoder().encode(payload) : new Uint8Array();
     await createChannelSigner(secret, vertexTokens).sign(
       auth,
       { method, url, headers, body: bodyBytes },
-      ac.signal,
+      probeSignal,
     );
+    probeSignal.throwIfAborted();
     const resp = deps.transport
       ? await deps.transport.fetch(
           url,
@@ -154,7 +175,7 @@ export async function probeChannelConnectivity(
             method,
             headers,
             ...(payload ? { body: payload } : {}),
-            signal: ac.signal,
+            signal: probeSignal,
           },
           deps.config.allowPrivateUpstreams,
           deps.config.privateUpstreamCidrs,
@@ -163,35 +184,39 @@ export async function probeChannelConnectivity(
           method,
           headers,
           ...(payload ? { body: payload } : {}),
-          signal: ac.signal,
+          signal: probeSignal,
         });
     const latencyMs = Math.round(performance.now() - started);
-    const text = await readProbeExcerpt(resp.body, ac.signal);
+    const { text, complete } = await readProbeBody(resp.body, probeSignal);
+    probeSignal.throwIfAborted();
     const reachable = resp.status < 500 && resp.status !== 401 && resp.status !== 403;
     let parsedProbeBody: unknown;
-    if (text.trimStart().startsWith("{")) {
+    let classified = complete;
+    if (classified && /^[{[]/.test(text.trimStart())) {
       try {
         parsedProbeBody = parseProviderJson(text);
       } catch {
-        parsedProbeBody = undefined;
+        classified = false;
       }
     }
+    const declaredError =
+      parsedProbeBody !== null &&
+      typeof parsedProbeBody === "object" &&
+      "error" in parsedProbeBody &&
+      parsedProbeBody.error !== null &&
+      parsedProbeBody.error !== undefined;
     const probeSubcode = classifyUpstreamErrorSubcode(resp.status, parsedProbeBody);
-    const recoverable =
-      reachable && resp.status !== 402 && resp.status !== 429 && probeSubcode === null;
+    const recoverable = resp.ok && classified && !declaredError && probeSubcode === null;
     let recovered = false;
-    if (body.recover_on_success && recoverable && deps.router) {
-      const current = deps.router.snapshotChannelById(channelId);
-      if (
-        current &&
-        (current.state === "OPEN" ||
-          current.state === "HALF_OPEN" ||
-          current.cooldown_reason === "auth_quarantine" ||
-          current.cooldown_reason === "quota_quarantine")
-      ) {
-        deps.router.markProbeRecovered(channelId, 60_000);
-        recovered = true;
-      }
+    if (
+      body.recover_on_success &&
+      recoverable &&
+      recoveryVersion !== undefined &&
+      deps.router?.probeRecoveryVersion(channelId) === recoveryVersion &&
+      deps.snapshot.get().channels.get(channelId)?.config_revision === channel.config_revision
+    ) {
+      deps.router.markProbeRecovered(channelId, 60_000);
+      recovered = true;
     }
     deps.healthCollector?.recordEvent({
       channel_id: channelId,
@@ -208,6 +233,7 @@ export async function probeChannelConnectivity(
     });
     return {
       status: 200 as const,
+      recoverable,
       body: {
         ok: resp.ok,
         reachable,
@@ -216,7 +242,7 @@ export async function probeChannelConnectivity(
         latency_ms: latencyMs,
         probe_method: method,
         probe_path: url.pathname,
-        response_excerpt: text,
+        response_excerpt: text.slice(0, probeExcerptLength),
       },
     };
   } catch (err) {
@@ -235,6 +261,7 @@ export async function probeChannelConnectivity(
     });
     return {
       status: 200 as const,
+      recoverable: false,
       body: {
         ok: false,
         reachable: false,

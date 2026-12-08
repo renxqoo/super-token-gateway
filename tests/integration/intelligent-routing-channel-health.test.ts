@@ -1,3 +1,4 @@
+import { RedisClient } from "bun";
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import {
@@ -428,16 +429,24 @@ test("quota depletion quarantine and funding cooldown with recharge recovery", a
       ((await f1.json()) as { choices: { message: { content: string } }[] }).choices[0]!.message
         .content,
     ).toBe("backup-ok");
-    const fundSnap = runtime.router.snapshotChannelById(String(chFunding.id));
-    expect(fundSnap?.cooldown_reason).toBe("funding_depleted");
-    expect(fundSnap?.cooldown_remaining_ms).toBeGreaterThan(0);
+    const fundingSummaryPath = "/internal/v1/health/channels/summary?channel_id=" + chFunding.id;
+    const funding = await call("GET", fundingSummaryPath);
+    expect(funding.channels).toEqual([
+      expect.objectContaining({
+        supplier_funding_cooldowns: [
+          expect.objectContaining({ currency: "USD", minimum_atoms: "5" }),
+        ],
+      }),
+    ]);
 
     await call("POST", `/internal/v1/upstream-accounts/${emptyAcc.id}/recharges`, {
       currency: "USD",
       external_ref: `r-empty-${tag}`,
       amount_atoms: "100000000",
     });
-    expect(runtime.router.snapshotChannelById(String(chFunding.id))?.cooldown_remaining_ms).toBe(0);
+    expect((await call("GET", fundingSummaryPath)).channels).toEqual([
+      expect.objectContaining({ supplier_funding_cooldowns: [] }),
+    ]);
 
     const f2 = await send(fundingModel);
     expect(f2.status).toBe(200);
@@ -564,8 +573,38 @@ test("multi-node Redis health Pub/Sub, cold-start active anomaly replay, and clu
       }),
     );
     expect(resA.status).toBe(200);
+    await resA.text();
+    const requestId = resA.headers.get("x-request-id");
+    expect(requestId).toBeTruthy();
+    const matchingLogs = async (failedChannel: unknown) => {
+      const response = await internalCall(
+        nodeA.internalApp,
+        "GET",
+        "/internal/v1/request-logs?request_id=" + requestId + "&failed_channel_id=" + failedChannel,
+      );
+      expect(response.status).toBe(200);
+      return response.data.items as Record<string, unknown>[];
+    };
+    await waitUntil(async () => (await matchingLogs(chFail.id)).length === 1);
+    expect(await matchingLogs(chFail.id)).toMatchObject([
+      { request_id: requestId, channel_id: chOk.id, status: 200, failure_kind: null },
+    ]);
+    expect(await matchingLogs(chOk.id)).toEqual([]);
 
     await waitUntil(() => nodeB.router.snapshotChannelById(String(chFail.id))?.state === "OPEN");
+
+    nodeA.router.recordCooldown(String(chFail.id), "quota_quarantine", 7_200_000);
+    await waitUntil(
+      () =>
+        nodeB.router.snapshotChannelById(String(chFail.id))?.cooldown_reason === "quota_quarantine",
+    );
+
+    nodeB.router.recordCooldown(String(chFail.id), "quota_quarantine", 10_000);
+    const sentinel = crypto.randomUUID();
+    nodeB.router.recordCooldown(sentinel, "quota_quarantine", 30_000);
+    await waitUntil(
+      () => nodeA.router.snapshotChannelById(sentinel)?.cooldown_reason === "quota_quarantine",
+    );
 
     nodeC = createGatewayRuntime({
       config: fx.makeConfig({ redisUrl: fx.redisUrl, redisNamespace: ns, nodeHealthReportMs: 100 }),
@@ -577,7 +616,9 @@ test("multi-node Redis health Pub/Sub, cold-start active anomaly replay, and clu
     await waitUntil(
       () =>
         nodeC!.cluster.isRedisConnected() &&
-        nodeC!.router.snapshotChannelById(String(chFail.id))?.state === "OPEN",
+        nodeC!.router.snapshotChannelById(String(chFail.id))?.state === "OPEN" &&
+        nodeC!.router.snapshotChannelById(String(chFail.id))?.cooldown_reason ===
+          "quota_quarantine",
     );
 
     await waitUntil(async () => {
@@ -605,8 +646,92 @@ test("multi-node Redis health Pub/Sub, cold-start active anomaly replay, and clu
     );
     expect(sub3.allowed).toBe(true);
     expect(sub3.used_atoms).toBe(bigLimit);
+    const redis = new RedisClient(fx.redisUrl);
+    try {
+      const keys = (await redis.send("KEYS", [ns + ":subsidy:big:USD:*"])) as string[];
+      expect(keys).toHaveLength(1);
+      expect(Number(await redis.send("PTTL", [keys[0]!]))).toBeGreaterThan(0);
+      const ttl = (await redis.send("HPTTL", [
+        ns + ":channel_health:active",
+        "FIELDS",
+        "1",
+        String(chFail.id) + ":quota_quarantine",
+      ])) as number[];
+      expect(ttl[0]).toBeGreaterThan(3_600_000);
+    } finally {
+      redis.close();
+    }
   } finally {
     await Promise.all([nodeA.close(), nodeB.close(), nodeC?.close()]);
     await Promise.all([failingUp.stop(), okUp.stop()]);
+  }
+});
+
+test("symptom: the seven-day trend omits recent buckets when raw rows exceed 50,000", async () => {
+  const channel = crypto.randomUUID();
+  await fx.db`INSERT INTO public.channel_health_minute_rollups
+    (bucket_minute, node_id, channel_id, model, attempts_total, success_total, complete_deliveries)
+    SELECT '2026-01-01T00:00:00Z'::timestamptz + m * interval '1 minute',
+           n::text, ${channel}, 'test', 1, 1, 1
+      FROM generate_series(0, 10079) AS m
+      CROSS JOIN generate_series(1, 5) AS n`;
+  const runtime = createGatewayRuntime({ config: fx.makeConfig(), db: fx.db, wasmExecutor: null });
+  try {
+    await runtime.start();
+    const { status, data } = await internalCall(
+      runtime.internalApp,
+      "GET",
+      "/internal/v1/health/channels/timeseries?granularity=hour" +
+        "&channel_id=" +
+        channel +
+        "&from=2026-01-01T00:00:00Z&to=2026-01-07T23:59:00Z",
+    );
+    expect(status).toBe(200);
+    const items = data.items as { bucket: string; attempts_total: number }[];
+    expect(items).toHaveLength(168);
+    expect(items[0]).toMatchObject({ bucket: "2026-01-01T00:00:00.000Z", attempts_total: 300 });
+    expect(items.at(-1)).toMatchObject({ bucket: "2026-01-07T23:00:00.000Z", attempts_total: 300 });
+    expect(items.reduce((count, item) => count + item.attempts_total, 0)).toBe(50_400);
+  } finally {
+    await runtime.close();
+  }
+});
+
+test("symptom: subsidy estimates in different currencies collapse into one channel total", async () => {
+  const channelId = crypto.randomUUID();
+  const runtime = createGatewayRuntime({ config: fx.makeConfig(), db: fx.db, wasmExecutor: null });
+  const now = Date.now();
+  const from = new Date(Math.floor(now / 60_000) * 60_000).toISOString();
+  try {
+    await runtime.start();
+    for (const [currency, atoms] of [
+      ["USD", 9_007_199_254_740_993n],
+      ["EUR", 13n],
+      ["USD", 5n],
+    ] as const) {
+      runtime.healthCollector.recordAttemptOutcome({
+        channelId,
+        model: "m",
+        success: false,
+        subsidyLoss: { currency, atoms },
+        nowMs: now,
+      });
+    }
+    await runtime.healthCollector.flush();
+    const summary = await runtime.healthStore.querySummary({ window: "1h", channel_id: channelId });
+    const timeseries = await runtime.healthStore.queryTimeseries({
+      from,
+      granularity: "hour",
+      channel_id: channelId,
+    });
+    const expected = {
+      attempts_total: 0,
+      subsidy_loss_by_currency: { USD: "9007199254740998", EUR: "13" },
+    };
+    expect(summary.overall).toMatchObject(expected);
+    expect(timeseries.items).toHaveLength(1);
+    expect(timeseries.items[0]).toMatchObject(expected);
+  } finally {
+    await runtime.close();
   }
 });

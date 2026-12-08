@@ -1,13 +1,14 @@
 import { z } from 'zod'
 import { catalogApi } from '@/api'
 import { type PricingOverride } from '@/api/catalog'
+import { ratioPercentInput } from '@/lib/ratio'
 import { uuidSchema } from '@/lib/validation'
 import {
   ComboboxField,
   FormDialog,
+  PercentageField,
   SelectField,
   SwitchField,
-  TextField,
 } from '@/components/form'
 import {
   useBillingAccounts,
@@ -22,38 +23,30 @@ import {
 } from '@/features/shared/price-source'
 import { overrideKindOptions } from './pricing-options'
 
-const multiplierPattern = /^[1-9][0-9]{0,12}$/
 const modelNamePattern = /^(\*|[A-Za-z0-9][A-Za-z0-9_.:/-]{0,149})$/
 
-const schema = z
-  .object({
-    billing_account_id: uuidSchema,
-    model_name: z
-      .string()
-      .trim()
-      .min(1, '请选择模型')
-      .regex(modelNamePattern, '模型名称格式不正确'),
-    operation: z.string().min(1, '请选择操作类型'),
-    override_kind: z.enum(['EXACT_PRICE', 'MULTIPLIER']),
-    customer_price: z.string(),
-    multiplier_numerator: z.string().trim(),
-    multiplier_denominator: z.string().trim(),
-    enabled: z.boolean(),
-  })
+const commonSchema = z.object({
+  billing_account_id: uuidSchema,
+  model_name: z
+    .string()
+    .trim()
+    .min(1, '请选择模型')
+    .regex(modelNamePattern, '模型名称格式不正确'),
+  operation: z.string().min(1, '请选择操作类型'),
+  customer_price: z.string(),
+  multiplier_percent: z.string(),
+  enabled: z.boolean(),
+})
+
+const exactPriceSchema = commonSchema
+  .extend({ override_kind: z.literal('EXACT_PRICE') })
   .superRefine((value, ctx) => {
     const issue = (path: string, message: string) =>
       ctx.addIssue({ code: 'custom', path: [path], message })
-    if (value.override_kind === 'EXACT_PRICE') {
-      if (value.model_name === '*')
-        issue('model_name', '指定价格时必须选择具体模型')
-      const price = priceSourceSchema.safeParse(value.customer_price)
-      if (!price.success) issue('customer_price', price.error.issues[0].message)
-      return
-    }
-    if (!multiplierPattern.test(value.multiplier_numerator))
-      issue('multiplier_numerator', '请填写最多 13 位的正整数')
-    if (!multiplierPattern.test(value.multiplier_denominator))
-      issue('multiplier_denominator', '请填写最多 13 位的正整数')
+    if (value.model_name === '*')
+      issue('model_name', '指定价格时必须选择具体模型')
+    const price = priceSourceSchema.safeParse(value.customer_price)
+    if (!price.success) issue('customer_price', price.error.issues[0].message)
   })
 
 type OverrideDialogProps = {
@@ -65,6 +58,17 @@ export function OverrideDialog({ override, onClose }: OverrideDialogProps) {
   const accounts = useBillingAccounts()
   const models = useModels()
   const prices = usePricingTemplates('CUSTOMER')
+  const multiplier = ratioPercentInput(13, {
+    numerator: override?.multiplierNumerator ?? '1',
+    denominator: override?.multiplierDenominator ?? '1',
+  })
+  const schema = z.discriminatedUnion('override_kind', [
+    exactPriceSchema,
+    commonSchema.extend({
+      override_kind: z.literal('MULTIPLIER'),
+      multiplier_percent: multiplier.schema,
+    }),
+  ])
 
   return (
     <FormDialog
@@ -78,25 +82,23 @@ export function OverrideDialog({ override, onClose }: OverrideDialogProps) {
         operation: override?.operation ?? '*',
         override_kind: override?.overrideKind ?? 'MULTIPLIER',
         customer_price: override?.billingPriceId ?? '',
-        multiplier_numerator: override?.multiplierNumerator ?? '1',
-        multiplier_denominator: override?.multiplierDenominator ?? '1',
+        multiplier_percent: multiplier.defaultValue,
         enabled: override?.enabled ?? true,
       }}
       successText='客户专属价已保存'
       refresh={['pricing-overrides']}
-      onSubmit={({
-        customer_price,
-        multiplier_numerator,
-        multiplier_denominator,
-        ...values
-      }) =>
-        catalogApi.savePricingOverride({
-          ...values,
+      onSubmit={(values) => {
+        const { customer_price, multiplier_percent, ...scope } = values
+        return catalogApi.savePricingOverride({
+          ...scope,
           ...(values.override_kind === 'EXACT_PRICE'
             ? customerPriceInput(customer_price)
-            : { multiplier_numerator, multiplier_denominator }),
+            : {
+                multiplier_numerator: values.multiplier_percent.numerator,
+                multiplier_denominator: values.multiplier_percent.denominator,
+              }),
         })
-      }
+      }}
       onClose={onClose}
     >
       {({ control, watch }) => (
@@ -145,19 +147,13 @@ export function OverrideDialog({ override, onClose }: OverrideDialogProps) {
               />
             </div>
           ) : (
-            <>
-              <TextField
-                control={control}
-                name='multiplier_numerator'
-                label='倍率分子'
-                description='例如 9/10 表示打九折。'
-              />
-              <TextField
-                control={control}
-                name='multiplier_denominator'
-                label='倍率分母'
-              />
-            </>
+            <PercentageField
+              control={control}
+              name='multiplier_percent'
+              label='价格倍率'
+              description='例如 90% 表示按原价的 90% 计费。'
+              approximate={multiplier.approximate}
+            />
           )}
           <div className='full'>
             <SwitchField control={control} name='enabled' label='启用规则' />

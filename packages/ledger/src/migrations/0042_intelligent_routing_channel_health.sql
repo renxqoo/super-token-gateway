@@ -3,6 +3,7 @@ CREATE TABLE public.channel_health_minute_rollups (
     node_id text NOT NULL,
     channel_id uuid NOT NULL,
     model text NOT NULL DEFAULT '',
+    subsidy_currency text NOT NULL DEFAULT '',
     attempts_total bigint NOT NULL DEFAULT 0 CHECK (attempts_total >= 0),
     success_total bigint NOT NULL DEFAULT 0 CHECK (success_total >= 0),
     complete_deliveries bigint NOT NULL DEFAULT 0 CHECK (complete_deliveries >= 0),
@@ -34,7 +35,8 @@ CREATE TABLE public.channel_health_minute_rollups (
     cached_input_tokens_total bigint NOT NULL DEFAULT 0 CHECK (cached_input_tokens_total >= 0),
     cache_write_tokens_total bigint NOT NULL DEFAULT 0 CHECK (cache_write_tokens_total >= 0),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (bucket_minute, node_id, channel_id, model)
+    CHECK (subsidy_loss_atoms = 0 OR subsidy_currency <> ''),
+    PRIMARY KEY (bucket_minute, node_id, channel_id, model, subsidy_currency)
 );
 
 CREATE INDEX channel_health_minute_rollups_channel_idx

@@ -629,7 +629,9 @@ test("long-context failover margin guard (no_loss vs budgeted_subsidy vs VIP ava
       (r) => r.channel_id === chExpensive.id,
     )!;
     expect(expRow.margin_guard_blocked).toBe(2);
-    expect(BigInt(String(expRow.subsidy_loss_atoms)) > 0n).toBe(true);
+    expect(BigInt((expRow.subsidy_loss_by_currency as Record<string, string>).USD!) > 0n).toBe(
+      true,
+    );
 
     const events = await call("GET", "/internal/v1/health/channels/events?limit=50");
     const eventTypes = (events.items as { event_type: string }[]).map((e) => e.event_type);

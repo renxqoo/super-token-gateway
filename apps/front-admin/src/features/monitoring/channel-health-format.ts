@@ -21,7 +21,6 @@ const channelFailureKeys: (keyof ChannelFailureBreakdown)[] = [
 
 const trackLabels: Record<string, string> = {
   rate_limit: '限流冷却',
-  funding_depleted: '余额不足冷却',
   auth_quarantine: '鉴权隔离',
   quota_quarantine: '额度耗尽隔离',
   dial_backoff: '建连退避',

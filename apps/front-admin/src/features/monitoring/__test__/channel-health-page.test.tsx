@@ -51,7 +51,7 @@ const summaryPayload = {
     in_place_cache_retries: 2,
     ambiguous_retry_blocked: 1,
     margin_guard_blocked: 3,
-    subsidy_loss_atoms: '0',
+    subsidy_loss_by_currency: {},
     input_tokens_total: 80_000,
     cached_input_tokens_total: 50_000,
     cache_write_tokens_total: 4_000,
@@ -110,7 +110,7 @@ const summaryPayload = {
       in_place_cache_retries: 2,
       ambiguous_retry_blocked: 0,
       margin_guard_blocked: 0,
-      subsidy_loss_atoms: '0',
+      subsidy_loss_by_currency: {},
       input_tokens_total: 60_000,
       cached_input_tokens_total: 45_000,
       cache_write_tokens_total: 3_000,
@@ -119,6 +119,13 @@ const summaryPayload = {
     {
       channel_id: openChannelId,
       channel_name: 'Backup Anthropic',
+      supplier_funding_cooldowns: [
+        {
+          currency: 'EUR',
+          minimum_atoms: '17',
+          expires_at_epoch_ms: Date.now() + 30_000,
+        },
+      ],
       account_id: '44444444-4444-4444-8444-444444444444',
       kind: 'anthropic',
       enabled: true,
@@ -158,7 +165,7 @@ const summaryPayload = {
       in_place_cache_retries: 0,
       ambiguous_retry_blocked: 1,
       margin_guard_blocked: 3,
-      subsidy_loss_atoms: '0',
+      subsidy_loss_by_currency: {},
       input_tokens_total: 20_000,
       cached_input_tokens_total: 5_000,
       cache_write_tokens_total: 1_000,
@@ -269,6 +276,11 @@ it('renders channel health matrix, opens trend/events/node drawer, and submits p
     name: '渠道健康详情：Backup Anthropic',
   })
   await expect.element(drawer.getByText('窗口内异常分类明细')).toBeVisible()
+  await expect.element(drawer.getByText('供应商账户资金冷却')).toBeVisible()
+  await expect.element(drawer.getByText(/EUR ≥ 17 atoms/)).toBeVisible()
+  await expect
+    .element(drawer.getByRole('link', { name: '查看渠道失败尝试' }))
+    .toHaveAttribute('href', '/request-logs?failed_channel_id=' + openChannelId)
 
   await userEvent.click(drawer.getByRole('tab', { name: '状态与探测事件' }))
   await expect.element(drawer.getByText(/upstream_5xx burst/)).toBeVisible()
@@ -306,4 +318,17 @@ it('renders channel health matrix, opens trend/events/node drawer, and submits p
     adminServer.requestsTo(`PUT /channels/${openChannelId}/runtime-override`)[0]
       ?.body
   ).toMatchObject({ mode: 'DRAINED', reason: '维护排空' })
+})
+
+it('requests the channel trend for the selected model', async () => {
+  const model = 'claude-3-7-sonnet'
+  const { screen } = await renderApp('/channel-health?model=' + model)
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Backup Anthropic' }).first()
+  )
+  await vi.waitFor(() => {
+    const [request] = adminServer.requestsTo('GET /channels/health/timeseries')
+    expect(request).toBeDefined()
+    expect(request?.params.model).toBe(model)
+  })
 })

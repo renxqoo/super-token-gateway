@@ -17,6 +17,7 @@ import {
   TextareaField,
   UsageField,
 } from '@/components/form'
+import { CurrencyField } from '@/features/shared/currency-select'
 
 const submitSchema = z
   .object({
@@ -87,7 +88,7 @@ export function SubmitReceiptDialog({
         attempt_id: firstHold?.attempt_id ?? '',
         account_id: firstHold?.account_id ?? '',
         channel_id: firstHold?.channel_id ?? '',
-        currency: firstHold?.currency ?? 'USD',
+        currency: firstHold?.currency ?? '',
         provider_request_id: firstHold?.provider_request_id ?? '',
         evidence_ref: '',
         match_reason: '',
@@ -144,7 +145,12 @@ export function SubmitReceiptDialog({
           <TextField control={control} name='attempt_id' label='上游调用 ID' />
           <TextField control={control} name='account_id' label='上游账户 ID' />
           <TextField control={control} name='channel_id' label='渠道 ID' />
-          <TextField control={control} name='currency' label='上游币种' />
+          <CurrencyField
+            control={control}
+            name='currency'
+            label='上游币种'
+            existingCodes={item?.supplier_holds?.map((hold) => hold.currency)}
+          />
           <TextField
             control={control}
             name='provider_request_id'

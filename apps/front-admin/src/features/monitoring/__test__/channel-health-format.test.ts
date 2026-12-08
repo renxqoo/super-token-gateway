@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import {
-  cooldownTrackLabel,
   describeChannelRuntimeState,
   failureBreakdownRows,
   formatDurationMs,
@@ -46,7 +45,6 @@ describe('channel health formatting', () => {
     ).toBe(
       '降权 ×0.2（上游抖动） · 限流冷却 15s · 慢启动 35%（剩余 39s） · 探测中'
     )
-    expect(cooldownTrackLabel('funding_depleted')).toBe('余额不足冷却')
     expect(healthEventTypeLabel('SUBSIDY_BUDGET_WARN')).toBe(
       '补贴预算达 80% 告警'
     )

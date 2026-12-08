@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { ClusterCoordinator } from "../cluster.ts";
 import {
   SmartRouter,
@@ -26,7 +26,7 @@ function makeCandidate(
   };
 }
 
-test("SmartRouter keeps 429 rate-limit and funding cooldown tracks strictly independent from circuit OPEN state", () => {
+test("SmartRouter keeps 429 rate-limit cooldown strictly independent from circuit OPEN state", () => {
   let clock = 10_000;
   const events: CircuitTransition[] = [];
   const router = new SmartRouter({
@@ -43,17 +43,8 @@ test("SmartRouter keeps 429 rate-limit and funding cooldown tracks strictly inde
   expect(snapAfter429.state).toBe("CLOSED");
   expect(snapAfter429.consecutive_failures).toBe(0);
 
-  router.recordCooldown("ch-a", "funding_depleted", 30_000, "supplier_insufficient_balance");
-  expect(router.peekAvailable("ch-a")).toBe(false);
-  const snapFunding = router.snapshotChannelById("ch-a")!;
-  expect(snapFunding.state).toBe("CLOSED");
-  expect(snapFunding.cooldown_reason).toBe("funding_depleted");
-  expect(snapFunding.cooldown_remaining_ms).toBe(30_000);
-
-  const cleared = router.clearFundingCooldownForChannels(["ch-a", "ch-other"]);
-  expect(cleared).toEqual(["ch-a"]);
   expect(router.peekAvailable("ch-a")).toBe(true);
-  expect(events.at(-1)?.track).toBe("funding_cleared");
+  expect(events.at(-1)?.track).toBe("rate_limit");
 });
 
 test("SmartRouter isolates upstream quota_depleted quarantine and supports background probe recovery into SLOW_START", () => {
@@ -196,12 +187,12 @@ test("SmartRouter cold-start replay restores active anomalies and manual_reset c
     onStateChange: (ev) => emitted.push(ev),
   });
   source.recordFailure("ch-open", "retryable");
-  source.recordCooldown("ch-fund", "funding_depleted", 30_000);
+  source.recordCooldown("ch-quota", "quota_quarantine", 30_000);
 
   const coldNode = new SmartRouter({ now: () => clock });
   coldNode.applyActiveAnomalySnapshot(emitted);
   expect(coldNode.peekAvailable("ch-open")).toBe(false);
-  expect(coldNode.peekAvailable("ch-fund")).toBe(false);
+  expect(coldNode.peekAvailable("ch-quota")).toBe(false);
 
   emitted.length = 0;
   source.resetChannel("ch-open");
@@ -262,4 +253,84 @@ test("SmartRouter keeps 300s default auth quarantine unclamped and applies remot
   expect(recoveredEv).toBeDefined();
   peerB.applyRemoteEvent(recoveredEv!);
   expect(peerB.snapshotChannelById("ch-split")?.state).toBe("SLOW_START");
+});
+
+test.each(["rate_limit", "dial_backoff"] as const)(
+  "symptom: all-open selects a %s candidate whose probe cannot be dispatched",
+  (track) => {
+    const router = new SmartRouter({ now: () => 10_000 });
+    const candidate = makeCandidate("route", "channel");
+    const select = () =>
+      router.selectCandidates("model", [candidate], "WEIGHTED", "chat", undefined, {
+        allowAllOpenFailOpen: true,
+      });
+    router.recordCooldown("channel", track, 30_000);
+    expect(router.peekAvailable("channel")).toBe(false);
+    const [entry] = select();
+    expect(entry?.probe).toEqual(expect.any(Symbol));
+    expect(router.peekAvailable("channel", entry!.probe)).toBe(true);
+    expect(select()).toEqual([]);
+    router.recordCooldown("channel", "quota_quarantine", 60_000);
+    expect(router.peekAvailable("channel", entry!.probe)).toBe(false);
+    router.releaseProbe("channel", entry!.probe!);
+    expect(select()).toEqual([]);
+  },
+);
+
+test.each(["reset", "probe"] as const)(
+  "symptom: same-millisecond health updates ignore the final %s",
+  (last) => {
+    const clock = spyOn(Date, "now").mockReturnValue(1_790_000_000_000);
+    try {
+      const events: CircuitTransition[] = [];
+      const peer = new SmartRouter();
+      const cold = new SmartRouter();
+      const source = new SmartRouter({
+        onStateChange(event) {
+          events.push(event);
+          peer.applyRemoteEvent(event);
+        },
+      });
+      source.recordCooldown("ch", "quota_quarantine", 30_000);
+      if (last === "reset") {
+        source.markProbeRecovered("ch");
+        source.resetChannel("ch");
+      } else {
+        source.resetChannel("ch");
+        source.markProbeRecovered("ch");
+      }
+      cold.applyActiveAnomalySnapshot([...events].reverse());
+      const expected = last === "reset" ? "CLOSED" : "SLOW_START";
+      for (const router of [source, peer, cold])
+        expect(router.snapshotChannelById("ch")?.state).toBe(expected);
+    } finally {
+      clock.mockRestore();
+    }
+  },
+);
+
+test("symptom: resetting locally lowers the clearance and replays an older quota quarantine", () => {
+  const now = Date.now();
+  const router = new SmartRouter();
+  const base = {
+    channel_id: "ch",
+    circuit_id: null,
+    open_duration_ms: 0,
+    cooldown_duration_ms: 0,
+  };
+  router.applyRemoteEvent({
+    ...base,
+    track: "probe_recovered",
+    state: "CLOSED",
+    issued_at_ms: now + 2000,
+  });
+  router.resetChannel("ch");
+  router.applyRemoteEvent({
+    ...base,
+    track: "quota_quarantine",
+    state: "HALF_OPEN",
+    issued_at_ms: now + 1000,
+    cooldown_duration_ms: 9000,
+  });
+  expect(router.peekAvailable("ch")).toBe(true);
 });

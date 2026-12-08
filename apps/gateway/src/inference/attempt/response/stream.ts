@@ -49,6 +49,7 @@ async function respondToFastBufferedSse(
     describeFailure,
   } = context;
   const stream = openBufferedStreamAttempt(context);
+  telemetry.noteClientSse("buffered");
   const interrupted = () =>
     stream.durationTimeout() !== undefined ||
     pluginSignal.aborted ||
@@ -68,7 +69,7 @@ async function respondToFastBufferedSse(
   };
   const stop = () => {
     const traced = out.length > 0;
-    out.enqueue(stream.stopFrame());
+    out.enqueue(stream.stopFrame(true));
     return respond(traced);
   };
   try {
@@ -108,10 +109,12 @@ async function respondToFastBufferedSse(
         "Upstream ended with an incomplete stream frame",
       );
     }
+    if (translator.protocolComplete) telemetry.confirmUpstreamTerminal("protocol_complete");
     translator.assertComplete();
+    const evidence = translator.billingEvidence();
     const settledUsage = await resolveStreamUsage(
       context,
-      translator.billingEvidence(),
+      evidence,
       translator.observedOutput,
       true,
     );
@@ -121,7 +124,7 @@ async function respondToFastBufferedSse(
     }
     if (!settledUsage) {
       const traced = out.length > 0;
-      await stream.failMissingUsage(out);
+      await stream.failMissingUsage(out, evidence);
       return respond(traced);
     }
     const finalized = translator.finalize(settledUsage.usage);
@@ -201,7 +204,8 @@ export function respondToStream(
   }
   const resolvedUpstreamBody =
     upstreamBody ?? (fastSseBody !== undefined ? new Response(fastSseBody as BodyInit).body : null);
-  const stream = openRelayedStreamAttempt(context, tracedUpstreamProtocol);
+  const stream = openRelayedStreamAttempt(context, tracedUpstreamProtocol, isConversation);
+  telemetry.noteClientSse("relayed");
   const body = createStreamRelay(
     async (writer) => {
       const reader = resolvedUpstreamBody?.getReader();

@@ -2,12 +2,20 @@ import type { Operation } from "@gateway/ai/values";
 import { slowStartWeightFactor } from "@gateway/kernel";
 import {
   applyRemoteCircuitEvent,
+  clearCooldownObservation,
+  observeCooldown,
+  probeRecoveryVersion,
+  recomputeCooldownUntil,
+  cooldownIssuedAt,
+  lastCooldownObservation,
+  resetIssuedAt,
   buildChannelHealthSnapshot,
   isPeerRelativeAnomaly,
   resetChannelState,
 } from "./router-sync.ts";
 import {
   isOverrideActive,
+  TRACK_ORDER,
   type AdaptiveOrdering,
   type ChannelActiveTrack,
   type ChannelHealthSnapshot,
@@ -23,7 +31,6 @@ import {
   type SmartRouterOptions,
 } from "./router-types.ts";
 import { appendWeightedCandidates, pickWeighted } from "./weighted-candidate-order.ts";
-
 export { LocalRateLimiter } from "./local-rate-limiter.ts";
 export type {
   ChannelActiveTrack,
@@ -90,6 +97,10 @@ export class SmartRouter {
         openUntilMs: 0,
         cooldownUntilMs: 0,
         tracks: {},
+        trackObservations: {},
+        trackClearedAt: {},
+        circuitClearedAt: 0,
+        manualResetAt: 0,
         slowStartStartedAtMs: 0,
         slowStartUntilMs: 0,
         slowStartWindowMs: 0,
@@ -100,6 +111,7 @@ export class SmartRouter {
         dialFailures: 0,
         dialUntilMs: 0,
         probeStartedAtMs: 0,
+        probeAllowsSoftCooldown: false,
         backoffLevel: 0,
       };
       this.channels.set(channelId, st);
@@ -114,15 +126,6 @@ export class SmartRouter {
       st.slowStartUntilMs = 0;
       st.slowStartWindowMs = 0;
     }
-  }
-
-  private recomputeCooldownUntil(st: InternalChannelState): void {
-    const rate = st.tracks.rate_limit ?? 0;
-    const funding = st.tracks.funding_depleted ?? 0;
-    const auth = st.tracks.auth_quarantine ?? 0;
-    const quota = st.tracks.quota_quarantine ?? 0;
-    st.cooldownUntilMs = Math.max(rate, funding, auth, quota);
-    st.dialUntilMs = st.tracks.dial_backoff ?? 0;
   }
 
   private pushWindow(st: InternalChannelState, success: boolean): void {
@@ -163,11 +166,7 @@ export class SmartRouter {
   }
 
   private hasHardQuarantine(st: InternalChannelState, now: number): boolean {
-    return (
-      (st.tracks.auth_quarantine ?? 0) > now ||
-      (st.tracks.quota_quarantine ?? 0) > now ||
-      (st.tracks.funding_depleted ?? 0) > now
-    );
+    return (st.tracks.auth_quarantine ?? 0) > now || (st.tracks.quota_quarantine ?? 0) > now;
   }
 
   private softUnblockAt(st: InternalChannelState): number {
@@ -178,11 +177,12 @@ export class SmartRouter {
     );
   }
 
-  private claimProbe(st: InternalChannelState, now: number): symbol {
+  private claimProbe(st: InternalChannelState, now: number, allowSoftCooldown = false): symbol {
     const probe = Symbol();
     st.state = "HALF_OPEN";
     st.probe = probe;
     st.probeStartedAtMs = now;
+    st.probeAllowsSoftCooldown = allowSoftCooldown;
     return probe;
   }
 
@@ -202,15 +202,15 @@ export class SmartRouter {
 
   private isChannelAvailable(st: InternalChannelState, now: number, probe?: symbol): boolean {
     this.normalizeSlowStart(st, now);
-    if (
-      (st.state === "CLOSED" || st.state === "SLOW_START") &&
-      st.cooldownUntilMs === 0 &&
-      st.dialUntilMs === 0
-    ) {
-      return !probe;
+    if (probe) {
+      return (
+        st.state === "HALF_OPEN" &&
+        this.probeIsCurrent(st, probe, now) &&
+        !this.hasHardQuarantine(st, now) &&
+        (st.probeAllowsSoftCooldown || (st.cooldownUntilMs <= now && st.dialUntilMs <= now))
+      );
     }
     if (st.cooldownUntilMs > now || st.dialUntilMs > now) return false;
-    if (probe) return st.state === "HALF_OPEN" && this.probeIsCurrent(st, probe, now);
     if (st.state === "OPEN") return st.openUntilMs <= now;
     return (
       st.state === "CLOSED" || st.state === "SLOW_START" || !this.probeIsCurrent(st, st.probe, now)
@@ -268,7 +268,11 @@ export class SmartRouter {
     reason?: string,
   ): void {
     const now = this.now();
-    const epochNow = Date.now();
+    const epochNow = Math.max(
+      Date.now(),
+      st.circuitClearedAt + 1,
+      (st.trackClearedAt.auth_quarantine ?? 0) + 1,
+    );
     st.generation++;
     st.state = "OPEN";
     st.openUntilMs = now + duration;
@@ -278,6 +282,8 @@ export class SmartRouter {
     st.probe = undefined;
     st.circuitId = crypto.randomUUID();
     st.circuitAt = epochNow;
+    if (track === "auth_quarantine") observeCooldown(st, track, epochNow, now + duration, now);
+    recomputeCooldownUntil(st);
     this.onStateChange?.({
       channel_id: channelId,
       state: "OPEN",
@@ -300,7 +306,7 @@ export class SmartRouter {
       const closedCircuitId = st.circuitId;
       this.closeCircuit(st, slowStartMs, now);
       if (closedCircuitId) this.rememberClosed(st, closedCircuitId);
-      const epochNow = Date.now();
+      const epochNow = Math.max(Date.now(), st.circuitAt);
       this.onStateChange?.({
         channel_id: channelId,
         state: "CLOSED",
@@ -329,8 +335,7 @@ export class SmartRouter {
     if (st.dialUntilMs > now) return;
     if (++st.dialFailures >= this.failureThreshold) {
       st.dialFailures = 0;
-      st.tracks.dial_backoff = now + 250;
-      st.dialUntilMs = st.tracks.dial_backoff;
+      this.recordCooldown(channelId, "dial_backoff", 250);
     }
   }
 
@@ -347,10 +352,10 @@ export class SmartRouter {
       track === "rate_limit"
         ? Math.min(this.maxCooldownMs, Math.max(1_000, durationMs))
         : Math.max(250, durationMs);
-    st.tracks[track] = Math.max(st.tracks[track] ?? 0, now + clamped);
-    this.recomputeCooldownUntil(st);
+    const epochNow = cooldownIssuedAt(st, track, Date.now());
+    observeCooldown(st, track, epochNow, now + clamped, now);
+    recomputeCooldownUntil(st);
     if (track === "dial_backoff") return;
-    const epochNow = Date.now();
     this.onStateChange?.({
       channel_id: channelId,
       state: st.state === "OPEN" ? "OPEN" : "HALF_OPEN",
@@ -367,40 +372,35 @@ export class SmartRouter {
   clearCooldown(channelId: string, track: CooldownTrack): boolean {
     const st = this.channels.get(channelId);
     if (!st || st.tracks[track] === undefined) return false;
-    delete st.tracks[track];
-    this.recomputeCooldownUntil(st);
+    clearCooldownObservation(st, track);
+    recomputeCooldownUntil(st);
     return true;
   }
 
-  clearFundingCooldownForChannels(channelIds: readonly string[]): string[] {
-    const cleared: string[] = [];
-    const epochNow = Date.now();
-    for (const channelId of channelIds) {
-      if (!this.clearCooldown(channelId, "funding_depleted")) continue;
-      cleared.push(channelId);
-      const st = this.channels.get(channelId);
-      this.onStateChange?.({
-        channel_id: channelId,
-        state: st?.state ?? "CLOSED",
-        circuit_id: null,
-        issued_at_ms: epochNow,
-        open_duration_ms: 0,
-        cooldown_duration_ms: 0,
-        track: "funding_cleared",
-        reason: "supplier_recharged",
-      });
-    }
-    return cleared;
+  probeRecoveryVersion(channelId: string): string | undefined {
+    return probeRecoveryVersion(this.channels.get(channelId), this.now());
   }
 
   markProbeRecovered(channelId: string, slowStartWindowMs = 60_000): ChannelHealthSnapshot {
     const st = this.getOrCreate(channelId);
     const now = this.now();
-    const epochNow = Date.now();
+    const epochNow = Math.max(
+      Date.now(),
+      st.circuitAt,
+      st.circuitClearedAt + 1,
+      lastCooldownObservation(st, "auth_quarantine"),
+      lastCooldownObservation(st, "quota_quarantine"),
+    );
     const prevCircuitId = st.circuitId;
-    delete st.tracks.auth_quarantine;
-    delete st.tracks.quota_quarantine;
-    this.recomputeCooldownUntil(st);
+    st.circuitClearedAt = epochNow;
+    st.trackClearedAt.auth_quarantine = Math.max(st.trackClearedAt.auth_quarantine ?? 0, epochNow);
+    st.trackClearedAt.quota_quarantine = Math.max(
+      st.trackClearedAt.quota_quarantine ?? 0,
+      epochNow,
+    );
+    clearCooldownObservation(st, "auth_quarantine");
+    clearCooldownObservation(st, "quota_quarantine");
+    recomputeCooldownUntil(st);
     this.closeCircuit(st, Math.max(0, slowStartWindowMs), now);
     if (prevCircuitId) this.rememberClosed(st, prevCircuitId);
     this.onStateChange?.({
@@ -431,7 +431,6 @@ export class SmartRouter {
   ): void {
     const st = this.getOrCreate(channelId);
     if (!this.accepts(st, attempt)) return;
-    const t = this.now();
     st.probe = undefined;
     if (latencyMs !== undefined && latencyMs > 0) {
       st.ewmaLatencyMs = st.ewmaLatencyMs * 0.8 + latencyMs * 0.2;
@@ -441,44 +440,17 @@ export class SmartRouter {
         this.maxCooldownMs,
         Math.max(1000, retryAfterMs ?? this.defaultCooldownMs),
       );
-      st.tracks.rate_limit = Math.max(st.tracks.rate_limit ?? 0, t + cd);
-      this.recomputeCooldownUntil(st);
-      const epochNow = Date.now();
-      this.onStateChange?.({
-        channel_id: channelId,
-        state: "HALF_OPEN",
-        circuit_id: null,
-        issued_at_ms: epochNow,
-        open_duration_ms: 0,
-        cooldown_duration_ms: cd,
-        track: "rate_limit",
-        expires_at_epoch_ms: epochNow + cd,
-      });
+      this.recordCooldown(channelId, "rate_limit", cd);
       return;
     }
     if (kind === "quota_depleted") {
       const quarantineMs = Math.max(10_000, retryAfterMs ?? this.quotaQuarantineMs);
-      st.tracks.quota_quarantine = Math.max(st.tracks.quota_quarantine ?? 0, t + quarantineMs);
-      this.recomputeCooldownUntil(st);
-      const epochNow = Date.now();
-      this.onStateChange?.({
-        channel_id: channelId,
-        state: st.state === "OPEN" ? "OPEN" : "HALF_OPEN",
-        circuit_id: null,
-        issued_at_ms: epochNow,
-        open_duration_ms: 0,
-        cooldown_duration_ms: quarantineMs,
-        track: "quota_quarantine",
-        expires_at_epoch_ms: epochNow + quarantineMs,
-        reason: "upstream_quota_depleted",
-      });
+      this.recordCooldown(channelId, "quota_quarantine", quarantineMs, "upstream_quota_depleted");
       return;
     }
     if (kind === "auth_error") {
       const duration = Math.max(5_000, retryAfterMs ?? this.authQuarantineMs);
       st.consecutiveFailures = this.failureThreshold;
-      st.tracks.auth_quarantine = Math.max(st.tracks.auth_quarantine ?? 0, t + duration);
-      this.recomputeCooldownUntil(st);
       this.openCircuit(channelId, st, duration, "auth_quarantine", "auth_error");
       return;
     }
@@ -527,13 +499,13 @@ export class SmartRouter {
   applyRemoteEvent(event: CircuitTransition): void {
     applyRemoteCircuitEvent(this.getOrCreate(event.channel_id), event, this.now(), Date.now(), {
       rememberClosed: (st, circuitId) => this.rememberClosed(st, circuitId),
-      recomputeCooldownUntil: (st) => this.recomputeCooldownUntil(st),
+      recomputeCooldownUntil: (st) => recomputeCooldownUntil(st),
       closeCircuit: (st, slowStartWindowMs, now) => this.closeCircuit(st, slowStartWindowMs, now),
     });
   }
 
   applyActiveAnomalySnapshot(events: readonly CircuitTransition[]): void {
-    for (const event of events) {
+    for (const event of [...events].sort((a, b) => a.issued_at_ms - b.issued_at_ms)) {
       this.applyRemoteEvent(event);
     }
   }
@@ -575,7 +547,11 @@ export class SmartRouter {
 
       const st = this.channels.get(c.channel_id);
       if (st && !this.isChannelAvailable(st, now)) {
-        if (options?.allowAllOpenFailOpen && !this.hasHardQuarantine(st, now)) {
+        if (
+          options?.allowAllOpenFailOpen &&
+          !this.hasHardQuarantine(st, now) &&
+          !this.probeIsCurrent(st, st.probe, now)
+        ) {
           softBlocked.push({ route: c, st, unblockAt: this.softUnblockAt(st) });
         }
         continue;
@@ -601,7 +577,7 @@ export class SmartRouter {
           (a, b) => a.unblockAt - b.unblockAt || b.route.priority - a.route.priority,
         );
         const earliest = softBlocked[0]!;
-        const probe = earliest.st.state === "OPEN" ? this.claimProbe(earliest.st, now) : undefined;
+        const probe = this.claimProbe(earliest.st, now, true);
         return [{ route: earliest.route, probe }];
       }
       return [];
@@ -747,12 +723,15 @@ export class SmartRouter {
   resetChannel(channelId: string): ChannelHealthSnapshot {
     const st = this.getOrCreate(channelId);
     const now = this.now();
+    const issuedAt = resetIssuedAt(st, Date.now());
     const prevCircuitId = resetChannelState(st, (state, id) => this.rememberClosed(state, id));
+    st.manualResetAt = st.circuitClearedAt = issuedAt;
+    for (const track of TRACK_ORDER) st.trackClearedAt[track] = issuedAt;
     this.onStateChange?.({
       channel_id: channelId,
       state: "CLOSED",
       circuit_id: prevCircuitId,
-      issued_at_ms: Date.now(),
+      issued_at_ms: issuedAt,
       open_duration_ms: 0,
       cooldown_duration_ms: 0,
       track: "manual_reset",

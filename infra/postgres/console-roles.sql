@@ -32,7 +32,7 @@ GRANT SELECT, INSERT, UPDATE ON public.users, public.organizations, public.org_i
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.sessions, public.org_members, public.api_key_records,
   public.upstream_accounts, public.channels, public.pricing_templates, public.model_catalog,
   public.routes, public.pricing_overrides, public.alert_rules, public.alert_eval_queue,
-  public.billing_account_preferences, public.org_billing_profiles TO stg_console;
+  public.billing_account_preferences, public.org_billing_profiles, public.currencies TO stg_console;
 GRANT SELECT, INSERT ON public.price_version_snapshots, public.usage_events, public.console_audit_logs TO stg_console;
 GRANT SELECT, INSERT ON public.enterprise_membership_history TO stg_console;
 GRANT SELECT, INSERT ON public.enterprise_legacy_migrations TO stg_console;

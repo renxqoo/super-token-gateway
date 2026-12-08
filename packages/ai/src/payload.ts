@@ -41,6 +41,7 @@ export type PreparedUpstreamRequest = {
   headers: Headers | Record<string, string>;
   headersValidated?: boolean;
   body: string | Uint8Array;
+  outputLimit?: string | undefined;
   estimatedInputTokens?: number;
   upstreamProtocol: Protocol | null;
   usageDialect: UsageDialect;

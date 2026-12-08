@@ -12,6 +12,7 @@ import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { FilterBar, type FilterField } from '@/components/resource-table'
+import { CurrencyFilter } from '@/features/shared/currency-select'
 import {
   useBillingAccounts,
   useChannels,
@@ -38,7 +39,7 @@ const filters: FilterField[] = [
   { key: 'from', label: '开始时间', type: 'datetime' },
   { key: 'to', label: '结束时间', type: 'datetime' },
   { key: 'billing_account_id', label: '计费账户 ID' },
-  { key: 'currency', label: '币种' },
+  { key: 'currency', label: '币种', control: CurrencyFilter },
 ]
 
 function SystemStatus() {
@@ -240,7 +241,16 @@ export function OverviewPage() {
           ))}
         </div>
         <FilterBar
-          fields={filters}
+          fields={filters.map((field) =>
+            field.key === 'currency'
+              ? {
+                  ...field,
+                  knownValues: query.data?.by_currency.map(
+                    (item) => item.currency
+                  ),
+                }
+              : field
+          )}
           value={search}
           onApply={(patch) =>
             void navigate({

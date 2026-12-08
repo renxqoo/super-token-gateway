@@ -9,6 +9,7 @@ export const Route = createFileRoute('/_authenticated/request-logs')({
     'channel',
     'channel_id',
     'failure_kind',
+    'failed_channel_id',
     'outcome'
   ),
   component: RequestLogsPage,

@@ -3,6 +3,7 @@ import { type ColumnDef } from '@tanstack/react-table'
 import { catalogApi } from '@/api'
 import { Plus } from 'lucide-react'
 import { type PricingOverride } from '@/api/catalog'
+import { formatRatioPercent } from '@/lib/ratio'
 import { Button } from '@/components/ui/button'
 import { CopyableText } from '@/components/display/copyable-text'
 import { StatusBadge } from '@/components/display/status-badge'
@@ -59,7 +60,10 @@ export function PricingOverridesPage() {
         row.original.overrideKind === 'EXACT_PRICE' ? (
           <CopyableText value={row.original.billingPriceId} />
         ) : (
-          `${row.original.multiplierNumerator} / ${row.original.multiplierDenominator}`
+          formatRatioPercent(
+            row.original.multiplierNumerator,
+            row.original.multiplierDenominator
+          )
         ),
     },
     {

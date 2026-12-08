@@ -151,7 +151,7 @@ type ChannelHealthMetrics = {
   in_place_cache_retries: number
   ambiguous_retry_blocked: number
   margin_guard_blocked: number
-  subsidy_loss_atoms: string
+  subsidy_loss_by_currency: Record<string, string>
   input_tokens_total: number
   cached_input_tokens_total: number
   cache_write_tokens_total: number
@@ -165,6 +165,11 @@ export type ChannelHealthSummaryItem = ChannelHealth &
     kind: string
     enabled: boolean
     effective_status: ChannelEffectiveStatus
+    supplier_funding_cooldowns?: {
+      currency: string
+      minimum_atoms: string
+      expires_at_epoch_ms: number
+    }[]
   }
 
 export type NodeChannelHealthReport = {

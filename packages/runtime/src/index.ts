@@ -5,3 +5,4 @@ export * from "./cloud-auth.ts";
 export * from "./crypto.ts";
 export * from "./router.ts";
 export * from "./cluster.ts";
+export type { SupplierFundingEvent } from "./supplier-funding-cooldowns.ts";

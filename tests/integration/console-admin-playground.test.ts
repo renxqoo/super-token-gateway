@@ -63,53 +63,59 @@ test.each([
   },
 );
 
-test("symptom: disconnecting a pending admin Playground request leaves the Gateway call open", async () => {
-  const gatewayReceived = Promise.withResolvers<void>();
-  const gatewayAborted = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<Response>();
-  await using mock = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(request) {
-      await request.json();
-      request.signal.addEventListener("abort", () => gatewayAborted.resolve(), { once: true });
-      gatewayReceived.resolve();
-      return release.promise;
-    },
-  });
-  const harness = await createConsoleTestHarness({
-    enableWorker: false,
-    consoleConfigOverrides: { gatewayPublicUrl: mock.url.origin },
-  });
-
-  try {
-    const admin = await harness.bootstrapAdmin();
-    const controller = new AbortController();
-    const infer = fetch(harness.adminUrlHttp + "/admin/v1/playground/completions", {
-      method: "POST",
-      body: JSON.stringify({
-        protocol: "chat",
-        model: "fixture",
-        api_key: "sk_local_mock",
-        body: { messages: [{ role: "user", content: "hello" }], stream: false },
-      }),
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${admin.accessToken}`,
+test.each([false, true])(
+  "symptom: disconnecting a pending admin Playground request leaves the Gateway call open (stream=%s)",
+  async (stream) => {
+    const gatewayReceived = Promise.withResolvers<void>();
+    const gatewayAborted = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<Response>();
+    await using mock = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        await request.json();
+        request.signal.addEventListener("abort", () => gatewayAborted.resolve(), { once: true });
+        gatewayReceived.resolve();
+        return release.promise;
       },
-      signal: controller.signal,
     });
-    const cancellation = expect(infer).rejects.toMatchObject({ name: "AbortError" });
-    await gatewayReceived.promise;
-    controller.abort();
-    await cancellation;
-    const withinDeadline = await Promise.race([
-      gatewayAborted.promise.then(() => true),
-      Bun.sleep(1000).then(() => false),
-    ]);
-    expect(withinDeadline).toBe(true);
-  } finally {
-    release.resolve(new Response("{}"));
-    await harness.close();
-  }
-});
+    const harness = await createConsoleTestHarness({
+      enableWorker: false,
+      consoleConfigOverrides: { gatewayPublicUrl: mock.url.origin },
+    });
+
+    try {
+      const admin = await harness.bootstrapAdmin();
+      const controller = new AbortController();
+      const infer = fetch(harness.adminUrlHttp + "/admin/v1/playground/completions", {
+        method: "POST",
+        body: JSON.stringify({
+          protocol: "chat",
+          model: "fixture",
+          api_key: "sk_local_mock",
+          body: { messages: [{ role: "user", content: "hello" }], stream },
+        }),
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${admin.accessToken}`,
+        },
+        signal: controller.signal,
+      });
+      const cancellation = infer.then(
+        () => null,
+        (error: unknown) => (error instanceof Error ? error.name : null),
+      );
+      await gatewayReceived.promise;
+      controller.abort();
+      expect(await cancellation).toBe("AbortError");
+      const withinDeadline = await Promise.race([
+        gatewayAborted.promise.then(() => true),
+        Bun.sleep(1000).then(() => false),
+      ]);
+      expect(withinDeadline).toBe(true);
+    } finally {
+      release.resolve(new Response("{}"));
+      await harness.close();
+    }
+  },
+);

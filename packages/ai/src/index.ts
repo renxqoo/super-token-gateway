@@ -15,6 +15,7 @@ export {
 } from "./input-estimate.ts";
 export {
   explicitThinkingMinOutputTokens,
+  observedOutputLimit,
   inspectMeteredRequestSignals,
   measureReservationInput,
   MeteredRequestError,
@@ -31,6 +32,7 @@ export {
 } from "./payload.ts";
 export {
   createProviderStream,
+  parseProviderSseObject,
   type ProviderStream,
   type ProviderStreamFrame,
   type StreamBillingEvidence,
@@ -42,7 +44,11 @@ export {
   type UpstreamRequestPlan,
 } from "./plan.ts";
 export { previewProviderRequest } from "./preview.ts";
-export { extractUpstreamTaskId, interpretAsyncTaskPoll } from "./provider/async-tasks.ts";
+export {
+  extractUpstreamTaskId,
+  interpretAsyncTaskPoll,
+  taskFailureCodePath,
+} from "./provider/async-tasks.ts";
 export {
   adaptMinimaxMediaRequest,
   adaptMinimaxSpeechResponse,
@@ -74,6 +80,13 @@ export {
   createProviderUnaryBody,
   inspectProviderUnaryResponse,
 } from "./provider/unary-response.ts";
+export {
+  observeProviderResponse,
+  providerTaskQueryError,
+  providerReconciliationId,
+  safeProviderIdentifier,
+  type ProviderResponseObservation,
+} from "./provider/response-observation.ts";
 export {
   capKnownOutput,
   knownOutputLimitPath,
@@ -107,6 +120,7 @@ export {
   type DeclarativeProviderConfig,
   type ParameterPolicy,
   type ProviderAdapterOverrides,
+  type ErrorMatchRule,
   type ProviderModelProfile,
   type ProviderPluginConfig,
   type ReasoningProfile,
@@ -174,3 +188,4 @@ export {
   type TokenizerSequence,
 } from "./protocol/plaintext.ts";
 export { isNamedStreamFailure } from "./protocol/finish.ts";
+export { isProviderFailureResponse } from "./protocol/response.ts";

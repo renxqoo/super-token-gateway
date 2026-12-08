@@ -1,6 +1,6 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
-import type { ModelOnboardingResult } from "@gateway/contracts";
+import type { GatewayModelOnboardingResult, ModelOnboardingResult } from "@gateway/contracts";
 import {
   accountId,
   adminAccess,
@@ -11,6 +11,7 @@ import {
   h,
   registerSyncFixture,
   supplierPriceId,
+  withBlockedConfigReport,
 } from "./console-sync-fixture.ts";
 
 import {
@@ -459,35 +460,114 @@ test("the draft quote applies FX and account-specific pricing like the settled r
   expect(charge).toEqual([{ atoms: "600", currency: "USD" }]);
 });
 
-test("symptom: Console clock skew prevents recovery of a durable draft due at the database", async () => {
-  const input = await draft("onboarding/reconcile");
-  h.setGatewayInterceptor(async (url, init, forward) => {
-    if (init?.method === "POST" && new URL(url).pathname === "/internal/v1/models/onboarding") {
-      return new Response("Temporarily unavailable", { status: 503 });
-    }
-    return forward();
-  });
-  try {
-    const unavailable = await h.adminApi("POST", onboarding, adminAccess, input);
-    expect(unavailable.status).toBe(503);
-  } finally {
-    h.setGatewayInterceptor(null);
-  }
+test.each([1, 60_000])(
+  "symptom: Console clock skew replays drafts early or prevents recovery of due drafts (%i ms from the schedule)",
+  async (offset) => {
+    const input = await draft(`onboarding/reconcile-${offset}`);
+    try {
+      h.setGatewayInterceptor(async (url, init, forward) => {
+        if (init?.method === "POST" && new URL(url).pathname === "/internal/v1/models/onboarding") {
+          return new Response("Temporarily unavailable", { status: 503 });
+        }
+        return forward();
+      });
+      try {
+        const unavailable = await h.adminApi("POST", onboarding, adminAccess, input);
+        expect(unavailable.status).toBe(503);
+      } finally {
+        h.setGatewayInterceptor(null);
+      }
 
-  const pending = await h.adminApi("GET", statusPath(input), adminAccess);
-  expect(pending.status).toBe(202);
-  expect(pending.data).toEqual({ id: input.id, state: "PENDING" });
-  setSystemTime(new Date(Date.now() - 1_000));
-  try {
-    expect(
-      (await h.consoleRuntime.sync.routeReleases.reconcilePending()).synced,
-    ).toBeGreaterThanOrEqual(1);
-  } finally {
-    setSystemTime();
-  }
-  const committed = await waitForCommit(input);
-  expect(committed).toMatchObject({ id: input.id, config_epoch: input.expected_epoch + 1 });
-});
+      const path = statusPath(input);
+      const market = "/api/v1/models/" + encodeURIComponent(input.model.name);
+      const pending = await h.adminApi("GET", path, adminAccess);
+      expect(pending.status).toBe(202);
+      expect(pending.data).toEqual({ id: input.id, state: "PENDING" });
+      const [future] = await h.conDb<{ next_attempt_at: Date }[]>`
+        UPDATE public.route_release_requests SET next_attempt_at = now() + interval '5 minutes'
+        WHERE id = ${input.id} RETURNING next_attempt_at
+      `;
+      setSystemTime(new Date(future!.next_attempt_at.getTime() + offset));
+      try {
+        await h.consoleRuntime.sync.routeReleases.reconcilePending();
+      } finally {
+        setSystemTime();
+      }
+      const notYetDue = await h.adminApi("GET", path, adminAccess);
+      expect(notYetDue.status).toBe(202);
+      expect(notYetDue.data).toEqual({ id: input.id, state: "PENDING" });
+
+      const [due] = await h.conDb<{ next_attempt_at: Date }[]>`
+        UPDATE public.route_release_requests SET next_attempt_at = now()
+        WHERE id = ${input.id} RETURNING next_attempt_at
+      `;
+      const epoch = input.expected_epoch + 1;
+      const nodeId = h.gateway.cluster.nodeId;
+      await withBlockedConfigReport(nodeId, async () => {
+        setSystemTime(new Date(due!.next_attempt_at.getTime() - offset));
+        try {
+          await h.consoleRuntime.sync.routeReleases.reconcilePending();
+        } finally {
+          setSystemTime();
+        }
+        const submitted = await h.adminApi<ModelOnboardingResult>("GET", path, adminAccess);
+        expect(submitted.status).toBe(202);
+        expect(submitted.data).toMatchObject({
+          id: input.id,
+          state: "PENDING",
+          config_epoch: epoch,
+          nodes: [{ node_id: nodeId, status: "PENDING", applied_at: null }],
+        });
+        expect((await h.clientApi("GET", market, customerAccess)).status).toBe(404);
+      });
+      const gatewayPath = path.replace(/^\/admin\//, "/internal/");
+      const deadline = performance.now() + 5_000;
+      for (;;) {
+        const submitted = await h.gatewayInternalApi<GatewayModelOnboardingResult>(
+          "GET",
+          gatewayPath,
+        );
+        expect(submitted.status).toBe(200);
+        const node = submitted.data.nodes.find(({ node_id }) => node_id === nodeId);
+        if (node?.status === "APPLIED" || performance.now() >= deadline) {
+          expect(node).toMatchObject({
+            status: "APPLIED",
+            applied_epoch: epoch,
+            applied_at: expect.any(String),
+          });
+          break;
+        }
+        await Bun.sleep(20);
+      }
+      expect((await h.clientApi("GET", market, customerAccess)).status).toBe(404);
+      await h.conDb`
+        UPDATE public.route_release_requests SET next_attempt_at = now() WHERE id = ${input.id}
+      `;
+      await h.consoleRuntime.sync.routeReleases.reconcilePending();
+      expect((await h.clientApi("GET", market, customerAccess)).status).toBe(200);
+      const committed = await h.adminApi<ModelOnboardingResult>("GET", path, adminAccess);
+      expect(committed.status).toBe(200);
+      expect(committed.data).toMatchObject({
+        id: input.id,
+        state: "COMMITTED",
+        config_epoch: epoch,
+        nodes: [
+          {
+            node_id: nodeId,
+            status: "APPLIED",
+            applied_epoch: epoch,
+            applied_at: expect.any(String),
+          },
+        ],
+      });
+    } finally {
+      await h.conDb`
+        UPDATE public.route_release_requests SET next_attempt_at = now() + interval '1 day'
+        WHERE id = ${input.id} AND state = 'PENDING'
+      `;
+    }
+  },
+);
 
 test("a second model edit can sync after the first edit commits but loses its reply", async () => {
   const input = await draft("onboarding/lost-model-edit");

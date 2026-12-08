@@ -101,7 +101,7 @@ flowchart LR
 | 分类代码（`failure_kind`） | 典型来源与判定规则（含上游错误体子码解析）                                                    | 计入渠道故障率                     | 热路径即时动作                                                                        | 切换安全级别           |
 | -------------------------- | --------------------------------------------------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------- | ---------------------- |
 | `connect_error`            | DNS / TCP / TLS 建连失败、`UpstreamPreDispatchError`                                          | 是                                 | 立刻切；连续建连失败进入短冷却（`dial_backoff` 2s–10s）                               | 确定未执行（`FAILED`） |
-| `supplier_funding_failed`  | 本地账本 `supplier_insufficient_balance` / `supplier_unavailable`                             | 是（资金轨）                       | 立刻切；上游账户+币种进入**资金冷却（默认 30s）**，收到充值事件秒级清零               | 确定未执行（`FAILED`） |
+| `supplier_funding_failed`  | 本地账本 `supplier_insufficient_balance` / `supplier_unavailable`                             | 是（资金轨）                       | 立刻切。已核实的余额不足按供应商账户、报价币种和实际拒绝金额冷却（默认 30s）          | 确定未执行（`FAILED`） |
 | `upstream_quota_depleted`  | HTTP `402`，或错误体命中 `insufficient_quota` / Anthropic credit limit（**含 HTTP 429/400**） | 是（隔离轨）                       | 立刻切；进入**欠费长隔离（默认 5m，可配）** + 写高优告警事件                          | 确定未执行（`FAILED`） |
 | `auth_error`               | HTTP `401` / `403`（排除地区/内容策略 403）                                                   | 是（隔离轨）                       | 立刻切；进入**鉴权长隔离（默认 5m）** + 写高优告警事件                                | 确定未执行（`FAILED`） |
 | `rate_limited_429`         | 非欠费 HTTP `429` 或流首帧逻辑 `rate_limit`                                                   | 单独计 429 率（**不触发故障 CB**） | 进入**独立 429 冷却**（尊重 `Retry-After` 上限 60s）；满足高缓存条件先原地等 1 次再切 | 确定未执行（`FAILED`） |
@@ -115,11 +115,13 @@ flowchart LR
 | `customer_budget_rejected` | 客户钱包余额不足/冻结/API Key 限额                                                            | **否**                             | 不惩罚渠道                                                                            | —                      |
 | `moderation_blocked`       | 平台内容审核插件拦截                                                                          | **否**                             | 不惩罚渠道                                                                            | —                      |
 
+余额不足的提示按供应商账户、币种和实际拒绝金额匹配。账本先处理幂等回放、可复用预留和客户准入，再按实际报价核对资金版本与可用资金单元。同范围、同版本且确实仍缺资时，可跳过争用锁重试。较低报价和可复用预留仍可获批。充值只清除同范围的旧版本拒绝，重复充值使用原版本。Redis 漏掉充值通知时，账本核对仍可恢复请求。账户不可用仍记录资金失败。
+
 ### 3.2 三类权威状态严格分离
 
 1. **静态配置态**（`channels.enabled`）：仅人工配置修改，运行期自动逻辑**只读不写**。
 2. **人工运维覆盖态**（`channel_runtime_overrides.mode`）：`NORMAL` / `DRAINED`（人工临时隔离，停止新流量但不改配置、不被后台探活误恢复） / `DEWEIGHTED`（人工降权，如乘数 `0.1`），支持可选过期时间 `expires_at`，随目录 `config_epoch` 同步全集群。
-3. **自动运行态**（`SmartRouter` 内存 + Redis 活跃异常 Hash）：拆分为**故障熔断状态机**与**独立冷却轨**（`rate_limit` / `funding_depleted` / `auth_quarantine` / `quota_quarantine` / `dial_backoff` 互不串台）。
+3. **自动运行态**（`SmartRouter` 内存 + Redis 活跃异常 Hash）：拆分为**故障熔断状态机**与**独立冷却轨**（`rate_limit` / `auth_quarantine` / `quota_quarantine` / `dial_backoff` 互不串台）。供应商资金状态按账户和币种单独判断。
 
 ```mermaid
 stateDiagram-v2
@@ -221,6 +223,8 @@ $$\text{Score}(r) = W_{\text{op}} \times W_{\text{override}} \times W_{\text{slo
 
 ---
 
+探活的恢复资格绑定发起时的熔断与鉴权、额度隔离事件。有费探活的连续成功次数只在同一次故障和同一渠道配置版本内累积。`models` 请求只读取模型列表。`chat_minimal` 必须具备可用的推理模型和协议。
+
 ## 5. 分段超时、流式无感切换与双轨经济护栏
 
 ### 5.1 三层超时继承与最后一跳保护
@@ -234,6 +238,8 @@ $$\text{Score}(r) = W_{\text{op}} \times W_{\text{override}} \times W_{\text{slo
 | `stream_idle_timeout_ms`        | `60,000 ms`        | 首字之后任意相邻内容帧间隔  | 防止中途静默卡死，超限断流并重罚完整率                                                         |
 | `total_first_content_budget_ms` | `120,000 ms`       | 多跳切换累计首字预算        | 防止 3 跳各等 60s 拖成 3 分钟                                                                  |
 | **最后一跳不强杀**              | 默认开启（可关闭） | 切到最后一个可用候选时      | 已无退路时放宽首字超时至路由允许上限（如 300s 或直至客户端断开），避免慢思考请求在最后一跳白死 |
+
+备选渠道和模型只能收紧已生效的累计首字截止时间。
 
 ### 5.2 自适应流式首字保活与 Commit Point 时序
 
@@ -266,30 +272,30 @@ sequenceDiagram
 
 1. 命中热粘性锚点且渠道未熔断/未隔离；
 2. 估算输入 ≥ `16,000` tokens（可配）或带显式 `cache_control` / `prompt_cache_key`；
-3. 上游 `Retry-After`（或默认短退避）≤ `2,000 ms`（可配），且剩余总首字预算充裕；
+3. 上游 `Retry-After`（缺省 250 ms，受配置上限约束）≤ `2,000 ms`（可配），且剩余总首字预算充裕；
 4. 渠道具备缓存折扣（`cached_input_tokens` 费率 < `input_tokens` 费率）；
 5. 本请求尚未执行过原地重试。
 
-若原地重试仍失败或 `Retry-After > 2s`，立刻跨渠道切换。
+原地重试使用新的账本尝试 ID，继承同一供应商预留。原 429 及其请求标识保留在已释放的尝试上。若原地重试仍失败或 `Retry-After > 2s`，立刻跨渠道切换。
 
 ### 5.4 `UNKNOWN` 超时/断连的双阈值门控（防长上下文双扣）
 
 1. 触发 `first_content_timeout_ms` 或发送后断连时，**先立即 `abort` 旧连接**止损；
 2. 同时通过以下门控才允许切备渠道（未配某项则该项不限制）：
-   - `ambiguous_retry_max_input_tokens`（默认 `32,000`）；
-   - `ambiguous_retry_max_cost_atoms`（按备渠道**未缓存输入价**估算潜在双扣敞口，如等值 \$0.05）；
+   - `ambiguous_retry_max_input_tokens`（例如 `32,000`），以协议输入估算计量，包含工具定义；
+   - `ambiguous_retry_max_cost_atoms`（按备渠道**未缓存输入价**估算潜在双扣敞口，折算至触发 UNKNOWN 的路由供应商报价币种。缺少有效汇率时跳过该备渠道。示例为等值 \$0.05）；
    - `max_ambiguous_retries_per_minute`（每分钟总频次预算，防大面积卡死放大敞口）。
 3. 门控未通过时，旧尝试挂 `UNKNOWN` 待对账，直接返回超时错误并扣减该渠道健康分。
 
 ### 5.5 确定失败切备渠道的毛利护栏（一步到位全功能）
 
-在 `switchSupplierAttempt` 报价阶段基于统一币种折算计算预期单次亏损：
+备选渠道按实际获批的输出上限，以统一币种计算预期亏损和补贴。钱包或 Key 限额压低输出上限后，网关按新报价复核再派发：
 $$\text{expected\_loss} = \max(0,\ \text{estimated\_supplier\_atoms} - \text{estimated\_customer\_atoms})$$
 
 支持 3 种模式（模型级默认 + 按 `customer_group_id` 差异化覆写）：
 
 - **`no_loss`（零倒挂底线）**：要求 `expected_loss === 0`（或不超过允许微亏 `max_loss_bps`），否则跳过该高价应急渠道。适合赠金/试用/低毛利分组及未显式配补贴的模型。
-- **`budgeted_subsidy`（预算内贴钱兜底）**：盈利渠道直接切；会亏损的高价渠道同时受**单次亏损上限** `max_loss_per_request_atoms` 与**小时亏损总预算** `max_loss_per_hour_atoms` 封顶（单机内存小时桶，集群 Redis `INCRBY` + 2h TTL；消耗达 80% / 100% 写 `channel_health_events` 告警）。
+- **`budgeted_subsidy`（预算内贴钱兜底）**：盈利渠道直接切；会亏损的高价渠道同时受**同一请求累计亏损上限** `max_loss_per_request_atoms` 与**小时亏损总预算** `max_loss_per_hour_atoms` 封顶（单机内存小时桶，集群 Redis `INCRBY` + 2h TTL；消耗达 80% / 100% 写 `channel_health_events` 告警）。
 - **`availability_first`（可用优先）**：在 `supplier_reserve_limit` 与上游账户余额内直接放行。适合企业 VIP 大客户分组。
 - **0-token 客户免扣费保护**：上游返回错误终态或 0 output token 且非正常 `finish_reason` 时，客户侧零扣费，实际敞口归平台吸收/对账。
 
@@ -299,6 +305,8 @@ $$\text{expected\_loss} = \max(0,\ \text{estimated\_supplier\_atoms} - \text{est
 
 ### 6.1 双轨恢复
 
+独立 Worker 通过 `POST /internal/v1/health/channels/probe-due` 请求网关执行到期探活，与内置 Worker 共用同一套启用状态、间隔、超时和连续成功门槛。HTTP 402、429 及可识别的欠费响应不计入恢复成功。Redis 7.4 对每条有效异常、清除事件和每个节点快照独立设置字段过期时间。人工重置、充值清除和探活恢复可以在重连时回放。清除事件按作用范围和时间生效。Worker 验证其 PostgreSQL 选主会话并在失去选主锁时取消探活批次。有费的 `chat_minimal` 背景探活在业务主库按渠道持久化发起资格，跨网关沿用同一个探测间隔。资格至少保留一个探测超时，Worker 或数据库会话断开后仍生效。有费探活共用渠道的连续成功次数，失败、中断和未完成的旧资格会打断计数。已经到达供应商的请求仍可能执行和计费。
+
 1. **轨道 A — `OPEN` / 欠费隔离渠道后台单主定时探活**：
    - 单机在 `--mode=all-in-one` 内置 Worker 执行，集群复用 `apps/worker` Leader Election（[runner.ts](file:///Users/wrr/work/super-token-gateway/apps/worker/src/runner.ts#L270-L295)），全集群只发 1 份探活请求。
    - 默认每 `30s` 扫一次处于 `OPEN` 的渠道，复用 [channel-probe.ts](file:///Users/wrr/work/super-token-gateway/apps/gateway/src/channel-probe.ts#L142-L234)（支持 `models` 零成本轻探与 `chat_minimal` 1-token 探测）；结果写 `channel_health_events`，达 `success_threshold` 后广播恢复并进入 `HALF_OPEN -> SLOW_START`。
@@ -307,8 +315,8 @@ $$\text{expected\_loss} = \max(0,\ \text{estimated\_supplier\_atoms} - \text{est
 
 ### 6.2 Redis 跨节点协同键（无 Redis 时自动降级零报错）
 
-- **Pub/Sub** `{ns}:circuit`：同步 `circuit_open`、`circuit_close`、`rate_limit_cooldown`、`funding_cooldown`、`funding_cleared`（充值瞬间解冻！）、`auth_quarantine`、`quota_quarantine`、`probe_recovered`。
-- **Hash（活跃异常快照）** `{ns}:channel_health:active`：存 `{channel_id}:{track}` 及 `expires_at_epoch_ms`，新节点启动或重连 Redis 时 `HGETALL` 回放，消除冷启动漏熔断。
+- **Pub/Sub** `{ns}:circuit`：同步渠道熔断、渠道冷却、探活恢复，以及独立的供应商资金拒绝与充值事件。
+- **Hash（活跃异常快照）** `{ns}:channel_health:active`：按渠道保存健康状态，按供应商账户和币种保存资金事件。新节点启动或重连 Redis 时回放有期限的状态。
 - **Hash（节点实时快照）** `{ns}:channel_health:nodes`：各节点每 5s 上报精简快照，供 Admin 聚合展示集群与分节点状态。
 - **String（小时补贴计数）** `{ns}:subsidy:{scope}:{yyyyMMddHH}`：原子 `INCRBY` + 2h TTL。
 
@@ -396,11 +404,11 @@ $$\text{expected\_loss} = \max(0,\ \text{estimated\_supplier\_atoms} - \text{est
 
 ### 7.2 Gateway 库持久化表（独立异步连接池，支持可选 `HEALTH_DATABASE_URL` 分库）
 
-1. **`public.channel_health_minute_rollups`**（Gateway 内存聚合每 15–30s 批量 `UPSERT`，主键 `(bucket_minute, node_id, channel_id, model)`）：
+1. **`public.channel_health_minute_rollups`**（Gateway 内存聚合每 15–30s 批量 `UPSERT`，主键 `(bucket_minute, node_id, channel_id, model, subsidy_currency)`）：
    - 计数：`attempts_total`, `success_total`, `complete_deliveries`
    - 10 类渠道失败：`connect_failures`, `funding_failures`, `quota_depleted_failures`, `auth_failures`, `rate_limit_failures`, `saturated_failures`, `upstream_5xx_failures`, `logical_stream_failures`, `first_content_timeouts`, `stream_interruptions`
    - 非渠道参考：`client_errors`, `client_aborts`
-   - 切换与护栏：`failover_out_total`, `failover_in_success_total`, `in_place_cache_retries`, `ambiguous_retry_blocked`, `margin_guard_blocked`, `subsidy_loss_atoms numeric(38,0)`
+   - 切换与护栏：`failover_out_total`, `failover_in_success_total`, `in_place_cache_retries`, `ambiguous_retry_blocked`, `margin_guard_blocked`, `subsidy_loss_atoms numeric(38,0)`。汇总 API 按预算币种返回 `subsidy_loss_by_currency`
    - 延迟与吞吐：`ttft_buckets jsonb`（固定 14 桶 `[200, 500, 1000, 2000, 3000, 5000, 10000, 20000, 30000, 45000, 60000, 90000, 120000, +Inf]`，任意窗口可合并算 P50/P95/P99）、`ttft_sum_ms`, `ttft_count`, `output_tokens_total`, `generation_ms_total`
    - KV Cache：`input_tokens_total`, `cached_input_tokens_total`, `cache_write_tokens_total`
    - 索引：`(channel_id, bucket_minute DESC)`、`(bucket_minute DESC)`；Worker 定时清理过期记录（默认 30 天）。
@@ -609,7 +617,7 @@ flowchart LR
     end
 
     T1 --> R1
-    T2 -->|"资金冷却30s / 欠费隔离5m\n10ms内G2/G3/新节点避开"| R1
+    T2 -->|"发布同资金范围的冷却提示\n渠道欠费隔离单独同步"| R1
     T3 -->|"Admin一键临时隔离"| R2
 
     R1 --> P1
@@ -617,7 +625,7 @@ flowchart LR
     R2 -.->|"隔离期内不被探活误拉起"| P3
 
     P1 -->|"探通写 PROBE_SUCCEEDED\n广播全集群"| SS
-    P2 -->|"秒级清零30s冷却"| OK
+    P2 -->|"账本核对新资金版本\n清除该范围的旧拒绝"| OK
     P3 --> SS
     T4 --> P4 -->|"60s滑窗延迟恢复"| OK
     SS -->|"60s无复发"| OK

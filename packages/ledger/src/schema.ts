@@ -22,6 +22,11 @@ import { sql } from "drizzle-orm";
 import type { Usage } from "@gateway/ai/values";
 import type { InferenceRequestAttempt } from "./inference-request-logs.ts";
 import type {
+  InferenceAttemptDiagnostic,
+  ReconciliationReason,
+} from "./inference-attempt-diagnostics.ts";
+import type { InferenceRequestDiagnostic } from "./inference-request-logs.ts";
+import type {
   ChargeLotAllocation,
   ChargePolicy,
   ChargePricingSnapshot,
@@ -60,7 +65,7 @@ import {
   walletLots,
   wallets,
 } from "./schema-wallets.ts";
-import { channelHealthEvents, channelHealthMinuteRollups } from "./schema-health.ts";
+import { channelHealthSchema } from "./schema-health.ts";
 export { wallets, walletLots } from "./schema-wallets.ts";
 export { channelHealthEvents, channelHealthMinuteRollups } from "./schema-health.ts";
 export {
@@ -221,6 +226,7 @@ export const billingHolds = pgTable(
       withTimezone: true,
       mode: "date",
     }),
+    reconciliationReason: text("reconciliation_reason").$type<ReconciliationReason>(),
   },
   (t) => [
     uniqueIndex("billing_holds_idempotency_idx")
@@ -316,6 +322,7 @@ export const inferenceRequestLogs = pgTable(
     apiKeyId: uuid("api_key_id"),
     enterpriseMemberId: uuid("enterprise_member_id"),
     responseId: text("response_id"),
+    responseIdDigest: text("response_id_digest"),
     appReferer: text("app_referer"),
     appTitle: text("app_title"),
     tags: text("tags")
@@ -323,15 +330,37 @@ export const inferenceRequestLogs = pgTable(
       .notNull()
       .default(sql`'{}'::text[]`),
     attempts: pgJsonb<InferenceRequestAttempt[]>("attempts").notNull(),
+    diagnostics: pgJsonb<InferenceRequestDiagnostic>("diagnostics"),
   },
   (t) => [
     check("inference_request_logs_duration_ms_check", sql`${t.durationMs} >= 0`),
     check("inference_request_logs_status_check", sql`${t.status} BETWEEN 100 AND 599`),
     check("inference_request_logs_attempts_check", sql`jsonb_typeof(${t.attempts}) = 'array'`),
+    index("inference_request_logs_response_digest_idx")
+      .on(t.billingAccountId, t.responseIdDigest)
+      .where(sql`${t.responseIdDigest} IS NOT NULL`),
     index("inference_request_logs_started_idx").on(t.startedAt.desc(), t.requestId.desc()),
     index("inference_request_logs_billing_request_idx")
       .on(t.billingRequestId)
       .where(sql`${t.billingRequestId} IS NOT NULL`),
+  ],
+);
+
+export const inferenceAttemptDiagnostics = pgTable(
+  "inference_attempt_diagnostics",
+  {
+    attemptId: uuid("attempt_id").primaryKey(),
+    requestId: uuid("request_id").notNull(),
+    writeVersion: integer("write_version").notNull(),
+    details: pgJsonb<InferenceAttemptDiagnostic>("details").notNull(),
+  },
+  (t) => [
+    index("inference_attempt_diagnostics_request_idx").on(t.requestId),
+    check("inference_attempt_diagnostics_write_version_check", sql`${t.writeVersion} > 0`),
+    check(
+      "inference_attempt_diagnostics_details_check",
+      sql`jsonb_typeof(${t.details}) = 'object'`,
+    ),
   ],
 );
 
@@ -722,8 +751,7 @@ export const ledgerSchema = {
   upstreamAccounts,
   channels,
   channelRuntimeOverrides,
-  channelHealthMinuteRollups,
-  channelHealthEvents,
+  ...channelHealthSchema,
   models,
   priceVersions,
   pricingModifiers,
@@ -749,6 +777,7 @@ export const ledgerSchema = {
   billingHolds,
   billingCharges,
   inferenceRequestLogs,
+  inferenceAttemptDiagnostics,
   ledgerEntries,
   fundingOperations,
   billingResolutions,

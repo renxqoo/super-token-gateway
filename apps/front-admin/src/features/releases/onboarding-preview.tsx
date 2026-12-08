@@ -27,6 +27,7 @@ import {
   TextareaField,
   UsageField,
 } from '@/components/form'
+import { CurrencyField } from '@/features/shared/currency-select'
 import { useBillingAccounts } from '@/features/shared/entity-options'
 
 const schema = z.object({
@@ -160,7 +161,7 @@ export function OnboardingPreview({ release }: { release: OnboardingRelease }) {
         defaultValues={{
           route_id: release.deployments[0]?.id ?? '',
           operation: release.model.operations[0] ?? '',
-          currency: 'USD',
+          currency: '',
           billing_account_id: '',
           execution_mode: 'SYNC',
           usage: [
@@ -217,7 +218,7 @@ export function OnboardingPreview({ release }: { release: OnboardingRelease }) {
                 label: value,
               }))}
             />
-            <TextField control={control} name='currency' label='客户币种' />
+            <CurrencyField control={control} name='currency' label='客户币种' />
             <ComboboxField
               control={control}
               name='billing_account_id'

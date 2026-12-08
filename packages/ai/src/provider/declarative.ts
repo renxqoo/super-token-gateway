@@ -1,4 +1,4 @@
-import { ModelError, sanitizeHttpErrorStatus } from "../values/errors.ts";
+import { ModelError } from "../values/errors.ts";
 import type { Protocol, Usage, UsageCachePartition } from "../values/vocabulary.ts";
 import { compareExactNumber } from "../protocol/policy.ts";
 import {
@@ -392,23 +392,18 @@ export function renderEndpointUrl(options: {
 
 export type MatchedProviderError = {
   retry_kind: ProviderRetryKind;
+  code?: string | number;
   execution?: "NOT_EXECUTED";
-  http_status?: number;
+  rule_index?: number;
   message?: string;
   retry_after_ms?: number;
 };
 
-export function providerErrorStatus(
-  error: Pick<MatchedProviderError, "retry_kind" | "http_status">,
-): number {
-  return sanitizeHttpErrorStatus(
-    error.http_status,
-    error.retry_kind === "client_error" ? 400 : error.retry_kind === "rate_limit" ? 429 : 502,
-  );
+export function providerErrorStatus(kind: ProviderRetryKind): 400 | 429 | 502 {
+  return kind === "client_error" ? 400 : kind === "rate_limit" ? 429 : 502;
 }
 
 export function wasmProviderError(output: {
-  status?: number;
   retry_kind?: ProviderRetryKind;
   retry_after_ms?: number;
   error_message?: string;
@@ -416,7 +411,6 @@ export function wasmProviderError(output: {
   if (!output.retry_kind) return null;
   return {
     retry_kind: output.retry_kind,
-    ...(output.status !== undefined ? { http_status: output.status } : {}),
     ...(output.error_message !== undefined ? { message: output.error_message } : {}),
     ...(output.retry_after_ms !== undefined ? { retry_after_ms: output.retry_after_ms } : {}),
   };
@@ -428,7 +422,7 @@ export class UpstreamStreamError extends ModelError {
     fallbackMessage: string,
   ) {
     super(
-      providerErrorStatus(provider),
+      providerErrorStatus(provider.retry_kind),
       "upstream_stream_error",
       provider.message ?? fallbackMessage,
     );
@@ -457,9 +451,11 @@ export function evaluateErrorRules(
   httpStatus: number,
   body: unknown,
   rules: readonly ErrorMatchRule[],
+  ignoredPath?: string,
 ): MatchedProviderError | null {
   if (rules.length === 0 || body === null || typeof body !== "object") return null;
-  for (const rule of rules) {
+  for (const [index, rule] of rules.entries()) {
+    if (rule.path === ignoredPath) continue;
     const statuses = rule.when_http_status ?? [200];
     if (!statuses.includes(httpStatus)) continue;
     const path = assertSafeFieldPath(rule.path);
@@ -493,8 +489,15 @@ export function evaluateErrorRules(
         typeof evidenceParent === "object" &&
         evidenceParent !== null &&
         numberLiteral(evidenceParent, path.at(-1)!) === undefined);
+    const configuredCode =
+      val === rule.equals ||
+      rule.in?.includes(val as string | number) ||
+      (rule.path === "base_resp.status_code" && typeof val === "number");
     return {
       retry_kind: rule.retry_kind,
+      ...(configuredCode &&
+        exactEvidence &&
+        (typeof val === "string" || typeof val === "number") && { code: val }),
       ...(rule.execution === "NOT_EXECUTED" &&
       exactEvidence &&
       rule.regex === undefined &&
@@ -502,7 +505,7 @@ export function evaluateErrorRules(
       (rule.equals !== undefined || rule.in?.length)
         ? { execution: rule.execution }
         : {}),
-      ...(rule.http_status !== undefined ? { http_status: rule.http_status } : {}),
+      rule_index: index,
       ...(typeof msgVal === "string" && msgVal.length > 0 ? { message: msgVal } : {}),
       ...(retryAfterMs !== undefined ? { retry_after_ms: retryAfterMs } : {}),
     };

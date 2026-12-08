@@ -1,6 +1,7 @@
 import {
   bigint,
   index,
+  integer,
   numeric,
   pgTable,
   primaryKey,
@@ -9,7 +10,17 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
-import { pgJsonb } from "./schema-catalog.ts";
+import { channels, pgJsonb } from "./schema-catalog.ts";
+
+export const channelProbeClaims = pgTable("channel_probe_claims", {
+  channelId: uuid("channel_id")
+    .primaryKey()
+    .references(() => channels.id, { onDelete: "cascade" }),
+  nextProbeAt: timestamp("next_probe_at", { withTimezone: true, mode: "string" }).notNull(),
+  claimId: uuid("claim_id"),
+  recoveryVersion: text("recovery_version"),
+  consecutiveSuccesses: integer("consecutive_successes").notNull().default(0),
+});
 
 export const channelHealthMinuteRollups = pgTable(
   "channel_health_minute_rollups",
@@ -18,6 +29,7 @@ export const channelHealthMinuteRollups = pgTable(
     nodeId: text("node_id").notNull(),
     channelId: uuid("channel_id").notNull(),
     model: text("model").notNull().default(""),
+    subsidyCurrency: text("subsidy_currency").notNull().default(""),
     attemptsTotal: bigint("attempts_total", { mode: "number" }).notNull().default(0),
     successTotal: bigint("success_total", { mode: "number" }).notNull().default(0),
     completeDeliveries: bigint("complete_deliveries", { mode: "number" }).notNull().default(0),
@@ -69,7 +81,7 @@ export const channelHealthMinuteRollups = pgTable(
       .defaultNow(),
   },
   (t) => [
-    primaryKey({ columns: [t.bucketMinute, t.nodeId, t.channelId, t.model] }),
+    primaryKey({ columns: [t.bucketMinute, t.nodeId, t.channelId, t.model, t.subsidyCurrency] }),
     index("channel_health_minute_rollups_channel_idx").on(t.channelId, t.bucketMinute.desc()),
     index("channel_health_minute_rollups_bucket_idx").on(t.bucketMinute.desc()),
   ],
@@ -100,3 +112,9 @@ export const channelHealthEvents = pgTable(
     index("channel_health_events_occurred_idx").on(t.occurredAt.desc(), t.id.desc()),
   ],
 );
+
+export const channelHealthSchema = {
+  channelHealthMinuteRollups,
+  channelHealthEvents,
+  channelProbeClaims,
+};

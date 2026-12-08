@@ -19,6 +19,7 @@ export function resetChannelState(
   st.openUntilMs = 0;
   st.cooldownUntilMs = 0;
   st.tracks = {};
+  st.trackObservations = {};
   st.slowStartStartedAtMs = 0;
   st.slowStartUntilMs = 0;
   st.slowStartWindowMs = 0;
@@ -33,6 +34,76 @@ export function resetChannelState(
     st.circuitId = null;
   }
   return prevCircuitId;
+}
+
+export function observeCooldown(
+  st: InternalChannelState,
+  track: CooldownTrack,
+  issuedAt: number,
+  until: number,
+  now: number,
+): void {
+  if (issuedAt <= (st.trackClearedAt[track] ?? 0) || until <= now) return;
+  const observations = (st.trackObservations[track] ?? []).filter((item) => item.until > now);
+  if (observations.some((item) => item.issuedAt >= issuedAt && item.until >= until)) return;
+  const relevant = observations.filter((item) => item.issuedAt > issuedAt || item.until > until);
+  relevant.push({ issuedAt, until });
+  st.trackObservations[track] = relevant;
+  st.tracks[track] = Math.max(st.tracks[track] ?? 0, until);
+}
+
+export function lastCooldownObservation(st: InternalChannelState, track: CooldownTrack): number {
+  return (st.trackObservations[track] ?? []).reduce(
+    (latest, item) => Math.max(latest, item.issuedAt),
+    0,
+  );
+}
+
+export function recomputeCooldownUntil(st: InternalChannelState): void {
+  const rate = st.tracks.rate_limit ?? 0;
+  const auth = st.tracks.auth_quarantine ?? 0;
+  const quota = st.tracks.quota_quarantine ?? 0;
+  st.cooldownUntilMs = Math.max(rate, auth, quota);
+  st.dialUntilMs = st.tracks.dial_backoff ?? 0;
+}
+export function probeRecoveryVersion(
+  st: InternalChannelState | undefined,
+  now: number,
+): string | undefined {
+  if (!st) return undefined;
+  const circuit = st.state === "OPEN" || st.state === "HALF_OPEN" ? st.circuitId : null;
+  const auth =
+    (st.tracks.auth_quarantine ?? 0) > now ? lastCooldownObservation(st, "auth_quarantine") : 0;
+  const quota =
+    (st.tracks.quota_quarantine ?? 0) > now ? lastCooldownObservation(st, "quota_quarantine") : 0;
+  return circuit || auth || quota ? `${circuit ?? ""}:${auth}:${quota}` : undefined;
+}
+
+export function cooldownIssuedAt(
+  st: InternalChannelState,
+  track: CooldownTrack,
+  epochNow: number,
+): number {
+  return Math.max(
+    epochNow,
+    (st.trackClearedAt[track] ?? 0) + 1,
+    track === "auth_quarantine" || track === "quota_quarantine"
+      ? lastCooldownObservation(st, track) + 1
+      : 0,
+  );
+}
+
+export function resetIssuedAt(st: InternalChannelState, now: number): number {
+  return TRACK_ORDER.reduce(
+    (latest, track) =>
+      Math.max(latest, lastCooldownObservation(st, track), st.trackClearedAt[track] ?? 0),
+    Math.max(now, st.circuitAt, st.circuitClearedAt + 1),
+  );
+}
+
+export function clearCooldownObservation(st: InternalChannelState, track: CooldownTrack): void {
+  delete st.tracks[track];
+  delete st.trackObservations[track];
 }
 
 export function applyRemoteCircuitEvent(
@@ -50,14 +121,35 @@ export function applyRemoteCircuitEvent(
     ? Math.max(0, epochNow - event.issued_at_ms)
     : 0;
 
-  if (event.track === "manual_reset") {
-    resetChannelState(st, helpers.rememberClosed);
-    if (event.circuit_id) helpers.rememberClosed(st, event.circuit_id);
-    return;
-  }
+  const issuedAt = Number.isFinite(event.issued_at_ms) ? event.issued_at_ms : epochNow;
+  const clearTrack = (track: CooldownTrack) => {
+    if ((st.trackClearedAt[track] ?? 0) >= issuedAt) return;
+    st.trackClearedAt[track] = issuedAt;
+    const remaining = (st.trackObservations[track] ?? []).filter(
+      (item) => item.issuedAt > issuedAt && item.until > now,
+    );
+    if (!remaining.length) clearCooldownObservation(st, track);
+    else {
+      st.trackObservations[track] = remaining;
+      st.tracks[track] = remaining.reduce((expiry, item) => Math.max(expiry, item.until), 0);
+    }
+  };
 
-  if (event.track === "funding_cleared") {
-    delete st.tracks.funding_depleted;
+  if (event.track === "manual_reset") {
+    if (event.circuit_id) helpers.rememberClosed(st, event.circuit_id);
+    if (
+      issuedAt >= st.circuitClearedAt &&
+      issuedAt >= st.circuitAt &&
+      issuedAt > st.manualResetAt
+    ) {
+      const { tracks, trackObservations } = st;
+      resetChannelState(st, helpers.rememberClosed);
+      st.tracks = tracks;
+      st.trackObservations = trackObservations;
+    }
+    st.circuitClearedAt = Math.max(st.circuitClearedAt, issuedAt);
+    st.manualResetAt = Math.max(st.manualResetAt, issuedAt);
+    for (const track of TRACK_ORDER) clearTrack(track);
     helpers.recomputeCooldownUntil(st);
     return;
   }
@@ -71,24 +163,22 @@ export function applyRemoteCircuitEvent(
 
   if (remainingCooldown > 0) {
     const track: CooldownTrack =
-      event.track === "funding_depleted" ||
       event.track === "auth_quarantine" ||
       event.track === "quota_quarantine" ||
       event.track === "rate_limit"
         ? event.track
         : "rate_limit";
-    st.tracks[track] = Math.max(st.tracks[track] ?? 0, now + remainingCooldown);
+    observeCooldown(st, track, issuedAt, now + remainingCooldown, now);
     helpers.recomputeCooldownUntil(st);
   }
 
   if (event.track === "probe_recovered") {
-    delete st.tracks.auth_quarantine;
-    delete st.tracks.quota_quarantine;
+    clearTrack("auth_quarantine");
+    clearTrack("quota_quarantine");
     helpers.recomputeCooldownUntil(st);
-    if (
-      (st.state === "OPEN" || st.state === "HALF_OPEN") &&
-      (!Number.isFinite(event.issued_at_ms) || event.issued_at_ms >= st.circuitAt)
-    ) {
+    if (issuedAt <= st.circuitClearedAt) return;
+    st.circuitClearedAt = issuedAt;
+    if (issuedAt >= st.circuitAt && st.state !== "SLOW_START") {
       if (st.circuitId) helpers.rememberClosed(st, st.circuitId);
       if (event.circuit_id) helpers.rememberClosed(st, event.circuit_id);
       const remainingSlowStart =
@@ -98,6 +188,11 @@ export function applyRemoteCircuitEvent(
       helpers.closeCircuit(st, remainingSlowStart, now);
     }
     return;
+  }
+
+  if (event.track === "auth_quarantine" && event.state === "OPEN" && event.circuit_id) {
+    observeCooldown(st, "auth_quarantine", issuedAt, now + event.open_duration_ms - elapsed, now);
+    helpers.recomputeCooldownUntil(st);
   }
 
   if (!event.circuit_id || !Number.isFinite(event.issued_at_ms)) return;
@@ -112,6 +207,7 @@ export function applyRemoteCircuitEvent(
     }
   } else if (
     event.state === "OPEN" &&
+    issuedAt > st.circuitClearedAt &&
     event.circuit_id !== st.circuitId &&
     (event.issued_at_ms > st.circuitAt ||
       (event.issued_at_ms === st.circuitAt && event.circuit_id > (st.circuitId ?? "")))
@@ -128,13 +224,6 @@ export function applyRemoteCircuitEvent(
       st.slowStartUntilMs = 0;
       st.slowStartWindowMs = 0;
       st.probe = undefined;
-      if (event.track === "auth_quarantine" && event.open_duration_ms > elapsed) {
-        st.tracks.auth_quarantine = Math.max(
-          st.tracks.auth_quarantine ?? 0,
-          now + event.open_duration_ms - elapsed,
-        );
-        helpers.recomputeCooldownUntil(st);
-      }
     }
   }
 }

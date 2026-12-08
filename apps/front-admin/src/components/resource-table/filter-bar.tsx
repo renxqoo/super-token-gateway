@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { type ComponentType, useState } from 'react'
 import { Search, X } from 'lucide-react'
 import { isoToLocalInput, localInputToIso } from '@/lib/datetime'
 import { type SearchPatch } from '@/lib/list-search'
@@ -18,6 +18,13 @@ export type FilterField = {
   label: string
   type?: 'text' | 'datetime'
   options?: { value: string; label: string }[]
+  knownValues?: readonly string[]
+  control?: ComponentType<{
+    id: string
+    value: string
+    onValueChange: (value: string) => void
+    knownValues?: readonly string[]
+  }>
 }
 
 type FilterBarProps = {
@@ -66,42 +73,51 @@ function FilterForm({ fields, value, onApply }: FilterBarProps) {
         onApply(toPatch(fields, draft))
       }}
     >
-      {fields.map(({ key, label, type, options }) => (
-        <div key={key} className='grid gap-1.5'>
-          <Label htmlFor={`filter-${key}`} className='text-xs'>
-            {label}
-          </Label>
-          {options ? (
-            <Select
-              value={draft[key] || allValue}
-              onValueChange={(next) =>
-                update(key, next === allValue ? '' : next)
-              }
-            >
-              <SelectTrigger id={`filter-${key}`} size='sm' className='w-40'>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={allValue}>全部</SelectItem>
-                {options.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          ) : (
-            <Input
-              id={`filter-${key}`}
-              type={type === 'datetime' ? 'datetime-local' : 'text'}
-              step={type === 'datetime' ? 1 : undefined}
-              value={draft[key]}
-              onChange={(event) => update(key, event.target.value)}
-              className='h-8 w-52'
-            />
-          )}
-        </div>
-      ))}
+      {fields.map(
+        ({ key, label, type, options, knownValues, control: Control }) => (
+          <div key={key} className='grid gap-1.5'>
+            <Label htmlFor={`filter-${key}`} className='text-xs'>
+              {label}
+            </Label>
+            {Control ? (
+              <Control
+                id={`filter-${key}`}
+                value={draft[key]}
+                onValueChange={(next) => update(key, next)}
+                knownValues={knownValues}
+              />
+            ) : options ? (
+              <Select
+                value={draft[key] || allValue}
+                onValueChange={(next) =>
+                  update(key, next === allValue ? '' : next)
+                }
+              >
+                <SelectTrigger id={`filter-${key}`} size='sm' className='w-40'>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={allValue}>全部</SelectItem>
+                  {options.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : (
+              <Input
+                id={`filter-${key}`}
+                type={type === 'datetime' ? 'datetime-local' : 'text'}
+                step={type === 'datetime' ? 1 : undefined}
+                value={draft[key]}
+                onChange={(event) => update(key, event.target.value)}
+                className='h-8 w-52'
+              />
+            )}
+          </div>
+        )
+      )}
       <Button type='submit' size='sm'>
         <Search /> 查询
       </Button>

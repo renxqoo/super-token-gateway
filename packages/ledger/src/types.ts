@@ -1,5 +1,6 @@
 import type { SupplierAttemptAction, SupplierOverrun } from "./supplier-overrun.ts";
 import type { BudgetClampResult } from "./hold-clamping.ts";
+import type { InferenceAttemptWrite } from "./inference-attempt-diagnostics.ts";
 import type {
   AdaptiveRoutingSetting,
   ModifierKind,
@@ -20,6 +21,8 @@ import type {
 import type { ProviderPluginConfig } from "@gateway/ai";
 export type * from "./provider-types.ts";
 export type * from "./types-health.ts";
+export type * from "./supplier-funds-types.ts";
+import type { SupplierFundingHint, SupplierFundingObservation } from "./supplier-funds-types.ts";
 import type { ChannelRuntimeOverrideRecord, RouteRetryPolicy } from "./types-health.ts";
 
 export type RoutingStrategy = "WEIGHTED" | "ROUND_ROBIN" | "LEAST_LATENCY";
@@ -417,6 +420,7 @@ export type AcquireHoldInput = {
   supplier_channel_id: string;
   supplier_currency: string;
   supplier_atoms: string;
+  supplier_funding_hint?: SupplierFundingHint;
   expires_at: string;
   clamp_to_budget?: (maxCustomerAtoms: bigint) => BudgetClampResult | null;
 };
@@ -428,6 +432,7 @@ export type AcquireHoldResult =
       wallet_id: string;
       held_atoms: string;
       credit_atoms: string;
+      funding_revision?: string;
       effective_output_bound?: number;
     } & (
       | { replayed: false; supplier_cell: number; existing_state?: never }
@@ -444,13 +449,15 @@ export type AcquireHoldResult =
         | "member_not_active"
         | "idempotency_conflict"
         | "supplier_unavailable"
-        | "supplier_insufficient_balance"
         | "ledger_busy"
-        | "invalid_amount";
+        | "invalid_amount"
+        | "supplier_insufficient_balance";
       message: string;
+      funding?: SupplierFundingObservation;
     };
 
 export type SwitchSupplierInput = {
+  failed_diagnostics?: InferenceAttemptWrite;
   request_id: string;
   failed_attempt_id: string;
   failed_outcome: "FAILED" | "UNKNOWN";
@@ -490,9 +497,11 @@ export type SwitchSupplierResult =
         | "supplier_unavailable"
         | "supplier_insufficient_balance";
       message: string;
+      funding?: SupplierFundingObservation;
     };
 
 export type CommitTerminalInput = {
+  diagnostics?: InferenceAttemptWrite;
   request_id: string;
   billing_account_id?: string;
   selected_attempt_id: string;
@@ -606,34 +615,6 @@ export type SetWalletFreezeInput = {
   frozen: boolean;
   reason: string;
   actor?: string;
-};
-
-export type RechargeSupplierInput = {
-  account_id: string;
-  currency: string;
-  external_ref: string;
-  amount_atoms: string;
-  reason?: string;
-};
-
-export type AdjustSupplierBalanceInput = {
-  account_id: string;
-  currency: string;
-  external_ref: string;
-  delta_atoms: string;
-  allow_negative?: boolean;
-  reason: string;
-  actor?: string;
-};
-
-export type AdjustSupplierBalanceResult = {
-  operation_id: string;
-  replayed: boolean;
-  delta_atoms: string;
-  total_balance_atoms: string;
-  reserved_atoms: string;
-  account_state: "ACTIVE" | "DISABLED" | "RECONCILE_REQUIRED";
-  config_epoch?: number;
 };
 
 export type ResolveRequestInput = {

@@ -665,7 +665,7 @@ test.each([true, false])(
         },
       },
     );
-    expect(response.wire).toContain("upstream_stream_error");
+    expect(response.wire).toContain("upstream_rate_limited");
     expect(response.settledUsages).toEqual([]);
   },
 );

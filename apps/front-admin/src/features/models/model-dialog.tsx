@@ -13,6 +13,7 @@ import {
   SwitchField,
   TextField,
 } from '@/components/form'
+import { CurrencyField } from '@/features/shared/currency-select'
 import { usePricingTemplates } from '@/features/shared/entity-options'
 import { ModelFields } from './model-fields'
 import { modelFormDefaults, modelFormSchema, toModelInput } from './model-form'
@@ -176,6 +177,7 @@ function SavedAdaptiveRouting({ model }: { model: CatalogModel }) {
 
 export function ModelDialog({ model, onClose }: ModelDialogProps) {
   const templates = usePricingTemplates('CUSTOMER')
+  const defaults = modelFormDefaults(model)
   const savedVersion = model?.listPriceVersionId
   const savedTemplate = savedVersion
     ? templates.templates.find(
@@ -192,7 +194,7 @@ export function ModelDialog({ model, onClose }: ModelDialogProps) {
       }
       wide
       schema={modelFormSchema}
-      defaultValues={modelFormDefaults(model)}
+      defaultValues={defaults}
       successText='模型已保存'
       refresh={['models']}
       onSubmit={(values) => catalogApi.saveModel(toModelInput(values, model))}
@@ -229,21 +231,22 @@ export function ModelDialog({ model, onClose }: ModelDialogProps) {
                 />
               </div>
             )}
+            {(priceMode === 'RATES' || priceMode === 'CLEAR') && (
+              <CurrencyField
+                control={control}
+                name='currency'
+                label='展示价币种'
+                existingCodes={[defaults.currency]}
+              />
+            )}
             {priceMode === 'RATES' && (
-              <>
-                <TextField
+              <div className='full'>
+                <RatesField
                   control={control}
-                  name='currency'
-                  label='展示价币种'
+                  name='list_rates'
+                  label='展示价'
                 />
-                <div className='full'>
-                  <RatesField
-                    control={control}
-                    name='list_rates'
-                    label='展示价'
-                  />
-                </div>
-              </>
+              </div>
             )}
             <SelectField
               control={control}
@@ -294,10 +297,12 @@ export function ModelDialog({ model, onClose }: ModelDialogProps) {
                   name='first_content_target_ms'
                   label='首字延迟目标（毫秒）'
                 />
-                <TextField
+                <CurrencyField
                   control={control}
                   name='reserve_currency'
                   label='上游预留币种（选填）'
+                  emptyLabel='不指定'
+                  existingCodes={[defaults.reserve_currency]}
                 />
                 <TextField
                   control={control}

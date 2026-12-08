@@ -203,7 +203,7 @@ export async function previewProviderRequest(options: {
     );
     if (error) {
       result.decoded_response = {
-        status: providerErrorStatus(error),
+        status: providerErrorStatus(error.retry_kind),
         retry_kind: error.retry_kind,
         ...(error.message ? { error_message: error.message } : {}),
         ...(error.retry_after_ms !== undefined ? { retry_after_ms: error.retry_after_ms } : {}),

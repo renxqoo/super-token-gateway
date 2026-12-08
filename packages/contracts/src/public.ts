@@ -34,24 +34,23 @@ export const fallbackMarginPolicySchema = z
   .superRefine((value, context) => {
     if (
       value.default_mode === "budgeted_subsidy" &&
-      !value.max_loss_per_request_atoms &&
-      !value.max_loss_per_hour_atoms
+      (!value.max_loss_per_request_atoms || !value.max_loss_per_hour_atoms)
     ) {
       context.addIssue({
         code: "custom",
         path: ["default_mode"],
-        message: "budgeted_subsidy requires max_loss_per_request_atoms or max_loss_per_hour_atoms",
+        message: "budgeted_subsidy requires max_loss_per_request_atoms and max_loss_per_hour_atoms",
       });
     }
     for (const [group, override] of Object.entries(value.customer_group_overrides ?? {})) {
       const perReq = override.max_loss_per_request_atoms ?? value.max_loss_per_request_atoms;
       const perHour = override.max_loss_per_hour_atoms ?? value.max_loss_per_hour_atoms;
-      if (override.mode === "budgeted_subsidy" && !perReq && !perHour) {
+      if (override.mode === "budgeted_subsidy" && (!perReq || !perHour)) {
         context.addIssue({
           code: "custom",
           path: ["customer_group_overrides", group],
           message:
-            "budgeted_subsidy override requires max_loss_per_request_atoms or max_loss_per_hour_atoms",
+            "budgeted_subsidy override requires max_loss_per_request_atoms and max_loss_per_hour_atoms",
         });
       }
     }

@@ -16,7 +16,6 @@ export type FailoverPolicy = {
   requireExecutionEvidence: boolean;
   supplierReserveLimit?: NonNullable<AdaptiveRoutingPolicy["supplier_reserve_limit"]>;
   fallbackMarginPolicy?: FallbackMarginPolicy | undefined;
-  fallbackMarginPolicyExplicit?: boolean | undefined;
 };
 
 export type ResolvedChannelTimeouts = {
@@ -64,8 +63,11 @@ export function resolveChannelTimeouts(
     config.connectTimeoutMs ??
     DEFAULT_CONNECT_TIMEOUT_MS;
 
+  const channelFirstContentMs = readPositiveNumber(channelTimeouts, "first_content_timeout_ms");
   const explicitAttemptTimeout =
-    retry.first_content_timeout_ms !== undefined || retry.attempt_timeout_ms !== undefined;
+    retry.first_content_timeout_ms !== undefined ||
+    retry.attempt_timeout_ms !== undefined ||
+    channelFirstContentMs !== undefined;
 
   const globalFirstContentDefault =
     config.defaultFirstContentTimeoutMs !== undefined
@@ -75,7 +77,7 @@ export function resolveChannelTimeouts(
   const firstContentTimeoutMs =
     retry.first_content_timeout_ms ??
     retry.attempt_timeout_ms ??
-    readPositiveNumber(channelTimeouts, "first_content_timeout_ms") ??
+    channelFirstContentMs ??
     globalFirstContentDefault;
 
   const streamIdleTimeoutMs =
@@ -86,8 +88,8 @@ export function resolveChannelTimeouts(
 
   const totalFirstContentBudgetMs =
     retry.total_first_content_budget_ms ??
-    config.firstByteTimeoutMs ??
     config.defaultTotalFirstContentBudgetMs ??
+    config.firstByteTimeoutMs ??
     DEFAULT_TOTAL_FIRST_CONTENT_BUDGET_MS;
 
   return {
@@ -140,20 +142,20 @@ export function attemptTimeoutWithinBudget(
   );
 }
 
-export function allowsFallback(
-  options: {
-    requireExecutionEvidence: boolean;
-    operation: Operation;
-    outcome: AttemptOutcome;
-    videoAdmissionRetained: boolean;
-    retryOnAmbiguous: boolean | undefined;
-    estimatedInputTokens?: number | undefined;
-    ambiguousRetryMaxInputTokens?: number | undefined;
-    estimatedBackupSupplierAtoms?: bigint | undefined;
-    ambiguousRetryMaxCostAtoms?: string | undefined;
-  },
-  consumeAmbiguousRetry: () => boolean,
-): boolean {
+export type AmbiguousRetryState = {
+  pending?: { sourceId: string; error: GatewayError };
+  capped: boolean;
+};
+
+export function allowsFallback(options: {
+  requireExecutionEvidence: boolean;
+  operation: Operation;
+  outcome: AttemptOutcome;
+  videoAdmissionRetained: boolean;
+  retryOnAmbiguous: boolean | undefined;
+  estimatedInputTokens?: number | undefined;
+  ambiguousRetryMaxInputTokens?: number | undefined;
+}): boolean {
   const {
     requireExecutionEvidence,
     operation,
@@ -162,8 +164,6 @@ export function allowsFallback(
     retryOnAmbiguous,
     estimatedInputTokens,
     ambiguousRetryMaxInputTokens,
-    estimatedBackupSupplierAtoms,
-    ambiguousRetryMaxCostAtoms,
   } = options;
   if (videoAdmissionRetained) return false;
   if (outcome === "FAILED") return true;
@@ -175,14 +175,7 @@ export function allowsFallback(
   ) {
     return false;
   }
-  if (
-    ambiguousRetryMaxCostAtoms !== undefined &&
-    estimatedBackupSupplierAtoms !== undefined &&
-    estimatedBackupSupplierAtoms > BigInt(ambiguousRetryMaxCostAtoms)
-  ) {
-    return false;
-  }
-  return consumeAmbiguousRetry();
+  return true;
 }
 
 export function rejectedAttemptOutcome(

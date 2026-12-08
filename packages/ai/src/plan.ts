@@ -30,7 +30,11 @@ import {
   type ProviderBinding,
 } from "./binding.ts";
 import { estimateTextInputForProtocol } from "./input-estimate.ts";
-import { validateMeteredRequest, type MeteredValidationOptions } from "./metering.ts";
+import {
+  observedOutputLimit,
+  validateMeteredRequest,
+  type MeteredValidationOptions,
+} from "./metering.ts";
 import { annotateProviderParameterError } from "./parameter-diagnostics.ts";
 import {
   encodeMultipartWithModel,
@@ -300,6 +304,7 @@ export function planDeclarativeRequest(
     headers,
     headersValidated: extraHeaderEntries.length === 0 && auth.scheme !== "header" && secretValid,
     body,
+    outputLimit: observedOutputLimit(payload, upstreamProtocol ?? options.operation),
     ...(estimatedInputTokens !== undefined ? { estimatedInputTokens } : {}),
     upstreamProtocol,
     usageDialect,
@@ -432,6 +437,7 @@ export async function prepareUpstreamRequest(
     url,
     headers,
     body: bodyBytes,
+    outputLimit: observedOutputLimit(finalBody, upstreamProtocol ?? operation),
     upstreamProtocol,
     usageDialect,
     streamFraming,

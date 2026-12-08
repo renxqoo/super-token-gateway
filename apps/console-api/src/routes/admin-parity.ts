@@ -540,8 +540,7 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
         ? ch.adapterConfig
         : undefined;
     const probeModel = opts.upstream_model ?? "health-check-probe";
-    const [health, preview, probe] = await Promise.all([
-      deps.gateway.getChannelHealth().catch(() => ({ channels: [] })),
+    const [preview, probe] = await Promise.all([
       deps.gateway
         .previewProvider({
           provider: ch.kind,
@@ -573,6 +572,7 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
               error: err instanceof Error ? err.message : String(err),
             })),
     ]);
+    const health = await deps.gateway.getChannelHealth().catch(() => ({ channels: [] }));
     const healthItem =
       (health.channels as Array<Record<string, unknown>>).find(
         (item) => item.channel_id === ch.id,

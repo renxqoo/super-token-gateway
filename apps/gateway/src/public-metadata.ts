@@ -427,14 +427,18 @@ export function registerPublicMetadataRoutes(publicApp: Hono, deps: PublicMetada
     try {
       const { key, billingAccount } = await authenticatePublicMetadata(c, proxyDeps);
       const inputId = rawId?.trim() ?? "";
-      if (!inputId || inputId.length > 200) {
+      const deliveredId = rawId && rawId.length <= 200 ? rawId : inputId;
+      if (!deliveredId || deliveredId.length > 200) {
         throw new GatewayError(400, "invalid_request", "Missing generation id");
       }
       const strippedGen =
         inputId.startsWith("gen_") && UUID_RE.test(inputId.slice(4)) ? inputId.slice(4) : null;
-      const logEntry = await logReader
-        .findByResponseOrRequestId(strippedGen ?? inputId, billingAccount.id)
-        .catch(() => null);
+      const fallbackId = strippedGen ?? inputId;
+      const lookup = (id: string) =>
+        logReader.findByResponseOrRequestId(id, billingAccount.id).catch(() => null);
+      const logEntry =
+        (await lookup(deliveredId)) ??
+        (fallbackId && fallbackId !== deliveredId ? await lookup(fallbackId) : null);
       const resolvedUuid =
         logEntry?.billing_request_id ??
         logEntry?.request_id ??

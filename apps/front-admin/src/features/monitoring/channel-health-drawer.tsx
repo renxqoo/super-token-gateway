@@ -29,6 +29,7 @@ import {
 type ChannelHealthDrawerProps = {
   channel: ChannelHealthSummaryItem | null
   window: ChannelHealthWindow
+  model: string | undefined
   nodes: NodeChannelHealthReport[]
   probePending: boolean
   resetPending: boolean
@@ -41,6 +42,7 @@ type ChannelHealthDrawerProps = {
 export function ChannelHealthDrawer({
   channel,
   window,
+  model,
   nodes,
   probePending,
   resetPending,
@@ -56,12 +58,14 @@ export function ChannelHealthDrawer({
     queryKey: [
       'channel-health-timeseries',
       channel?.channel_id,
+      model,
       window,
       granularity,
     ],
     queryFn: () =>
       parityApi.getChannelHealthTimeseries({
         channel_id: channel!.channel_id,
+        ...(model ? { model } : {}),
         window,
         granularity,
       }),
@@ -122,9 +126,9 @@ export function ChannelHealthDrawer({
             <Button size='sm' variant='outline' asChild>
               <Link
                 to='/request-logs'
-                search={{ channel_id: channel.channel_id, outcome: 'failed' }}
+                search={{ failed_channel_id: channel.channel_id }}
               >
-                查看失败请求日志
+                查看渠道失败尝试
               </Link>
             </Button>
           </div>
@@ -149,6 +153,19 @@ export function ChannelHealthDrawer({
                 label: '实时状态说明',
                 value: describeChannelRuntimeState(channel) || '正常服务中',
               },
+              ...(channel.supplier_funding_cooldowns?.length
+                ? [
+                    {
+                      label: '供应商账户资金冷却',
+                      value: channel.supplier_funding_cooldowns
+                        .map(
+                          ({ currency, minimum_atoms, expires_at_epoch_ms }) =>
+                            `${currency} ≥ ${minimum_atoms} atoms，到期 ${formatDateTime(new Date(expires_at_epoch_ms).toISOString(), true)}`
+                        )
+                        .join(' · '),
+                    },
+                  ]
+                : []),
               {
                 label: '窗口完成率 / 60s',
                 value: `${formatPercent(channel.complete_rate)} / ${formatPercent(channel.complete_rate_60s)}`,

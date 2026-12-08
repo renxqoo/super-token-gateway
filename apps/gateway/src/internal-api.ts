@@ -66,6 +66,7 @@ const requestLogQuery = z
     channel: z.string().trim().min(1).max(120).optional(),
     channel_id: z.uuid().optional(),
     failure_kind: z.string().trim().min(1).max(64).optional(),
+    failed_channel_id: z.uuid().optional(),
     tag: z.string().trim().min(1).max(64).optional(),
     outcome: z.enum(["success", "failed"]).optional(),
     before_started_at: z.iso.datetime({ offset: true }).optional(),

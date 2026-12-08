@@ -7,6 +7,7 @@ import { Plus } from 'lucide-react'
 import { type JsonObject } from '@/api/shared'
 import { formatDateTime, isoToLocalInput } from '@/lib/datetime'
 import { rowsToQuantities, usageRowsSchema } from '@/lib/pricing'
+import { formatRatioPercent, ratioPercentInput } from '@/lib/ratio'
 import {
   currencySchema,
   integer,
@@ -28,6 +29,7 @@ import {
   ComboboxField,
   FormDialog,
   NumberField,
+  PercentageField,
   SelectField,
   SwitchField,
   TextField,
@@ -38,6 +40,7 @@ import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { DataGrid, RowActions } from '@/components/resource-table'
+import { CurrencyField } from '@/features/shared/currency-select'
 import {
   useBillingAccounts,
   useChannels,
@@ -99,8 +102,6 @@ function asModifier(raw: JsonObject): ModifierRow {
   }
 }
 
-const positiveInt = /^[1-9][0-9]{0,37}$/
-
 const optionalTimeWindows = z.string().transform((raw, ctx) => {
   const trimmed = raw.trim()
   if (!trimmed) return null
@@ -117,39 +118,22 @@ const optionalTimeWindows = z.string().transform((raw, ctx) => {
   }
 })
 
-const modifierSchema = z
-  .object({
-    layer: z.enum(['PRODUCT', 'COMMERCIAL']),
-    kind: z.enum(['MULTIPLIER', 'EXACT_RATE_CARD']),
-    stacking: z.enum(['MULTIPLY', 'BEST_FOR_CUSTOMER', 'EXCLUSIVE']),
-    priority: integer('优先级', -1_000_000, 1_000_000),
-    enabled: z.boolean(),
-    effective_from: optionalDateTime,
-    effective_to: optionalDateTime,
-    time_windows: optionalTimeWindows,
-    match: jsonObjectText,
-    multiplier_numerator: z.string().trim(),
-    multiplier_denominator: z.string().trim(),
-    rate_card_price_version_id: z.string().trim(),
-  })
+const modifierSchema = z.object({
+  layer: z.enum(['PRODUCT', 'COMMERCIAL']),
+  stacking: z.enum(['MULTIPLY', 'BEST_FOR_CUSTOMER', 'EXCLUSIVE']),
+  priority: integer('优先级', -1_000_000, 1_000_000),
+  enabled: z.boolean(),
+  effective_from: optionalDateTime,
+  effective_to: optionalDateTime,
+  time_windows: optionalTimeWindows,
+  match: jsonObjectText,
+  multiplier_percent: z.string(),
+  rate_card_price_version_id: z.string().trim(),
+})
+
+const exactRateCardSchema = modifierSchema
+  .extend({ kind: z.literal('EXACT_RATE_CARD') })
   .superRefine((value, ctx) => {
-    if (value.kind === 'MULTIPLIER') {
-      if (!positiveInt.test(value.multiplier_numerator)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['multiplier_numerator'],
-          message: '请填写正整数分子',
-        })
-      }
-      if (!positiveInt.test(value.multiplier_denominator)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['multiplier_denominator'],
-          message: '请填写正整数分母',
-        })
-      }
-      return
-    }
     if (value.stacking === 'BEST_FOR_CUSTOMER') {
       ctx.addIssue({
         code: 'custom',
@@ -188,6 +172,17 @@ function ModifierDialog({
 }) {
   const customerPrices = usePricingTemplates('CUSTOMER')
   const supplierPrices = usePricingTemplates('SUPPLIER')
+  const multiplier = ratioPercentInput(38, {
+    numerator: modifier?.multiplier_numerator ?? '9',
+    denominator: modifier?.multiplier_denominator ?? '10',
+  })
+  const schema = z.discriminatedUnion('kind', [
+    exactRateCardSchema,
+    modifierSchema.extend({
+      kind: z.literal('MULTIPLIER'),
+      multiplier_percent: multiplier.schema,
+    }),
+  ])
   const allPriceOptions = [
     ...customerPrices.priceOptions.map((o) => ({
       ...o,
@@ -203,7 +198,7 @@ function ModifierDialog({
       title={modifier ? '编辑调价规则' : '新建调价规则'}
       description='支持按产品层（PRODUCT）或商务层（COMMERCIAL）配置倍率折扣、分时高峰加价或指定价目表。'
       wide
-      schema={modifierSchema}
+      schema={schema}
       defaultValues={{
         layer: modifier?.layer ?? 'COMMERCIAL',
         kind: modifier?.kind ?? 'MULTIPLIER',
@@ -220,8 +215,7 @@ function ModifierDialog({
           ? JSON.stringify(modifier.time_windows, null, 2)
           : '',
         match: JSON.stringify(modifier?.match ?? { side: 'CUSTOMER' }, null, 2),
-        multiplier_numerator: modifier?.multiplier_numerator ?? '9',
-        multiplier_denominator: modifier?.multiplier_denominator ?? '10',
+        multiplier_percent: multiplier.defaultValue,
         rate_card_price_version_id: modifier?.rate_card_price_version_id ?? '',
       }}
       submitText='保存规则'
@@ -241,8 +235,8 @@ function ModifierDialog({
           time_windows: values.time_windows,
           ...(values.kind === 'MULTIPLIER'
             ? {
-                multiplier_numerator: values.multiplier_numerator,
-                multiplier_denominator: values.multiplier_denominator,
+                multiplier_numerator: values.multiplier_percent.numerator,
+                multiplier_denominator: values.multiplier_percent.denominator,
               }
             : {
                 rate_card_price_version_id: values.rate_card_price_version_id,
@@ -286,18 +280,13 @@ function ModifierDialog({
           />
           <NumberField control={control} name='priority' label='优先级' />
           {watch('kind') === 'MULTIPLIER' ? (
-            <>
-              <TextField
-                control={control}
-                name='multiplier_numerator'
-                label='倍率分子'
-              />
-              <TextField
-                control={control}
-                name='multiplier_denominator'
-                label='倍率分母'
-              />
-            </>
+            <PercentageField
+              control={control}
+              name='multiplier_percent'
+              label='价格倍率'
+              description='例如 90% 表示按原价的 90% 计费。'
+              approximate={multiplier.approximate}
+            />
           ) : (
             <div className='full'>
               <ComboboxField
@@ -378,7 +367,7 @@ function PricingSimulator() {
         defaultValues={{
           model: '',
           operation: 'chat',
-          currency: 'USD',
+          currency: '',
           billing_account_id: '',
           channel_id: '',
           execution_mode: 'SYNC',
@@ -417,7 +406,7 @@ function PricingSimulator() {
               label='操作类型'
               options={operationOptions}
             />
-            <TextField control={control} name='currency' label='客户币种' />
+            <CurrencyField control={control} name='currency' label='客户币种' />
             <SelectField
               control={control}
               name='execution_mode'
@@ -539,7 +528,10 @@ export function PricingModifiersPage() {
       header: '效果',
       cell: ({ row: { original } }) =>
         original.kind === 'MULTIPLIER'
-          ? `${original.multiplier_numerator ?? '1'} / ${original.multiplier_denominator ?? '1'}`
+          ? formatRatioPercent(
+              original.multiplier_numerator,
+              original.multiplier_denominator
+            )
           : original.rate_card_price_version_id
             ? original.rate_card_price_version_id.slice(0, 8)
             : '—',

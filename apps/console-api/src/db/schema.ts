@@ -603,6 +603,12 @@ export const orgBillingProfiles = pgTable("org_billing_profiles", {
   updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
 });
 
+export const currencies = pgTable("currencies", {
+  code: text("code").primaryKey(),
+  name: text("name").notNull(),
+  symbol: text("symbol"),
+});
+
 export const consoleSchema = {
   users,
   sessions,
@@ -630,6 +636,7 @@ export const consoleSchema = {
   consoleAuditLogs,
   platformCreditDefaultPolicies,
   billingAccountCreditPolicies,
+  currencies,
 };
 
 export function createConsoleDrizzle(db: SQL) {

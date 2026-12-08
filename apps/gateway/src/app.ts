@@ -3,6 +3,8 @@ import type { SQL } from "bun";
 import {
   assertSchemaVersion,
   assertServiceRole,
+  claimBackgroundChannelProbe,
+  completeBackgroundChannelProbe,
   createAsyncTasksRepository,
   createCatalogRepository,
   createChannelHealthStore,
@@ -28,7 +30,6 @@ import {
   Lifecycle,
   SmartRouter,
   VertexTokens,
-  type CircuitTransition,
 } from "@gateway/runtime";
 import { createWorkerRunner } from "@gateway/worker";
 import { createChannelHealthCollector } from "./channel-health-collector.ts";
@@ -208,27 +209,6 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     },
   );
 
-  function mapTransitionToEvent(
-    event: CircuitTransition,
-  ): { event_type: string; severity: "info" | "warn" | "critical" } | null {
-    if (event.track === "manual_reset") return { event_type: "MANUAL_RESET", severity: "info" };
-    if (event.track === "funding_depleted")
-      return { event_type: "FUNDING_COOLDOWN", severity: "critical" };
-    if (event.track === "funding_cleared")
-      return { event_type: "FUNDING_CLEARED", severity: "info" };
-    if (event.track === "auth_quarantine")
-      return { event_type: "AUTH_QUARANTINE", severity: "critical" };
-    if (event.track === "quota_quarantine")
-      return { event_type: "QUOTA_QUARANTINE", severity: "critical" };
-    if (event.track === "rate_limit")
-      return { event_type: "RATE_LIMIT_COOLDOWN", severity: "warn" };
-    if (event.track === "probe_recovered")
-      return { event_type: "CIRCUIT_SLOW_START", severity: "info" };
-    if (event.state === "OPEN") return { event_type: "CIRCUIT_OPEN", severity: "critical" };
-    if (event.state === "CLOSED") return { event_type: "CIRCUIT_CLOSED", severity: "info" };
-    return null;
-  }
-
   let clusterRef: ClusterCoordinator | null = null;
   const externalOnStateChange = options.routerOptions?.onStateChange;
   const router = new SmartRouter({
@@ -237,23 +217,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     onStateChange(event) {
       externalOnStateChange?.(event);
       clusterRef?.publishCircuitEvent(event);
-      const mapped = mapTransitionToEvent(event);
-      if (mapped) {
-        healthCollector.recordEvent({
-          channel_id: event.channel_id,
-          event_type: mapped.event_type,
-          severity: mapped.severity,
-          reason: event.reason ?? event.track ?? null,
-          detail: {
-            to_state: event.state,
-            open_duration_ms: event.open_duration_ms,
-            cooldown_duration_ms: event.cooldown_duration_ms,
-            ...(event.slow_start_window_ms
-              ? { slow_start_window_ms: event.slow_start_window_ms }
-              : {}),
-          },
-        });
-      }
+      healthCollector.recordCircuitTransition(event);
     },
   });
 
@@ -265,6 +229,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     onCircuitEvent(event) {
       router.applyRemoteEvent(event);
     },
+    onSupplierFundingEvent: healthCollector.recordSupplierFunding,
     onActiveHealthReplay(events) {
       router.applyActiveAnomalySnapshot(events);
     },
@@ -431,6 +396,8 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     snapshot,
     asyncTasks,
     resolveRefundableFailure: controlAsyncTasks.resolveRefundableFailure,
+    metrics,
+    recordInferenceRequest: requestLogs.record,
     cluster,
     transport,
     vertexTokens,
@@ -573,45 +540,61 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     vertexTokens,
     healthStore,
     healthCollector,
+    runBackgroundChannelProbes,
     state: proxyState,
   });
 
   let nodeHealthTimer: ReturnType<typeof setInterval> | undefined;
   const probeLastAttemptAt = new Map<string, number>();
-  const probeConsecutiveSuccesses = new Map<string, number>();
+  const probeConsecutiveSuccesses = new Map<string, { version: string; count: number }>();
 
   async function runBackgroundChannelProbes(signal: AbortSignal): Promise<number> {
     if (!snapshot.isLoaded()) return 0;
     const snap = snapshot.get();
     const nowMs = Date.now();
     let probed = 0;
-    for (const live of router.snapshot()) {
+    const dueOrder = router
+      .snapshot()
+      .sort(
+        (left, right) =>
+          (probeLastAttemptAt.get(left.channel_id) ?? 0) -
+          (probeLastAttemptAt.get(right.channel_id) ?? 0),
+      );
+    for (const live of dueOrder) {
       if (signal.aborted) break;
-      const needsProbe =
-        live.state === "OPEN" ||
-        live.cooldown_reason === "auth_quarantine" ||
-        live.cooldown_reason === "quota_quarantine";
-      if (!needsProbe) {
+      const recoveryVersion = router.probeRecoveryVersion(live.channel_id);
+      if (recoveryVersion === undefined) {
         probeConsecutiveSuccesses.delete(live.channel_id);
         continue;
       }
       const ch = snap.channels.get(live.channel_id);
-      if (!ch || !ch.enabled) continue;
+      if (!ch?.enabled || snap.accounts.get(ch.account_id)?.state !== "ACTIVE") {
+        probeLastAttemptAt.delete(live.channel_id);
+        probeConsecutiveSuccesses.delete(live.channel_id);
+        continue;
+      }
+      const override = snap.channelRuntimeOverrides?.get(ch.id);
+      if (
+        override?.mode === "DRAINED" &&
+        (!override.expires_at || Date.parse(override.expires_at) > nowMs)
+      ) {
+        probeConsecutiveSuccesses.delete(ch.id);
+        continue;
+      }
       const probeCfg =
         ch.routing_policy?.health_probe &&
         typeof ch.routing_policy.health_probe === "object" &&
         !Array.isArray(ch.routing_policy.health_probe)
           ? (ch.routing_policy.health_probe as Record<string, unknown>)
           : undefined;
-      if (probeCfg?.enabled === false) continue;
+      if (probeCfg?.enabled === false) {
+        probeConsecutiveSuccesses.delete(ch.id);
+        continue;
+      }
       const intervalMs =
         typeof probeCfg?.interval_ms === "number" && probeCfg.interval_ms >= 5_000
           ? probeCfg.interval_ms
           : 30_000;
-      const lastAt = probeLastAttemptAt.get(ch.id) ?? 0;
-      if (nowMs - lastAt < intervalMs) continue;
-      probeLastAttemptAt.set(ch.id, nowMs);
-
       const timeoutMs =
         typeof probeCfg?.timeout_ms === "number" && probeCfg.timeout_ms >= 500
           ? probeCfg.timeout_ms
@@ -622,30 +605,52 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
           : 1;
       const mode =
         probeCfg?.mode === "chat_minimal" || probeCfg?.mode === "models" ? probeCfg.mode : "models";
+      const leaseMs = Math.max(intervalMs, timeoutMs);
+      const dueCheckStartedAt = performance.now();
+      const version = `${ch.config_revision}:${recoveryVersion}`;
+      const currentRecovery = () =>
+        router.probeRecoveryVersion(ch.id) === recoveryVersion &&
+        snapshot.get().channels.get(ch.id)?.config_revision === ch.config_revision;
+      const claim =
+        mode === "chat_minimal"
+          ? await claimBackgroundChannelProbe(db, ch.id, leaseMs, version)
+          : undefined;
+      if ((mode === "chat_minimal" && !claim) || signal.aborted) continue;
+      if (!claim && Date.now() - (probeLastAttemptAt.get(ch.id) ?? 0) < intervalMs) continue;
+      const budgetMs = claim
+        ? Math.floor(leaseMs - (performance.now() - dueCheckStartedAt))
+        : timeoutMs;
+      if (budgetMs <= 0 || !currentRecovery()) continue;
+      probeLastAttemptAt.set(ch.id, Date.now());
       const res = await probeChannelConnectivity(
-        {
-          config,
-          snapshot,
-          transport,
-          vertexTokens,
-          router,
-          healthCollector,
-        },
+        { config, snapshot, transport, vertexTokens, router, healthCollector },
         ch.id,
-        {
-          mode,
-          timeout_ms: timeoutMs,
-          recover_on_success: false,
-        },
+        { mode, timeout_ms: Math.min(timeoutMs, budgetMs), recover_on_success: false },
+        signal,
       );
+      const success = !signal.aborted && currentRecovery() && res.status === 200 && res.recoverable;
+      if (claim) {
+        const recovered = await completeBackgroundChannelProbe(
+          db,
+          ch.id,
+          claim,
+          success,
+          successThreshold,
+        );
+        if (recovered && !signal.aborted && currentRecovery())
+          router.markProbeRecovered(ch.id, 60_000);
+      }
+      if (signal.aborted) continue;
       probed++;
-      if (res.status === 200 && "reachable" in res.body && res.body.reachable) {
-        const nextCount = (probeConsecutiveSuccesses.get(ch.id) ?? 0) + 1;
+      if (claim) continue;
+      if (success) {
+        const previous = probeConsecutiveSuccesses.get(ch.id);
+        const nextCount = (previous?.version === version ? previous.count : 0) + 1;
         if (nextCount >= successThreshold) {
           probeConsecutiveSuccesses.delete(ch.id);
           router.markProbeRecovered(ch.id, 60_000);
         } else {
-          probeConsecutiveSuccesses.set(ch.id, nextCount);
+          probeConsecutiveSuccesses.set(ch.id, { version, count: nextCount });
         }
       } else {
         probeConsecutiveSuccesses.delete(ch.id);
@@ -663,6 +668,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
             ? { businessWebhookToken: config.businessWebhookToken }
             : {}),
           probeChannels: runBackgroundChannelProbes,
+          healthDb,
           channelHealthRetentionDays: config.channelHealthRetentionDays ?? 30,
         })
       : null;

@@ -273,7 +273,7 @@ test("a configured Responses client error retains its circuit classification on 
       },
     },
   );
-  expect(result.wire).toContain("upstream_stream_error");
+  expect(result.wire).toContain("upstream_client_error");
   expect(result.channelAvailable).toBe(true);
   expect(result.finalized).toEqual(["UNKNOWN"]);
 });

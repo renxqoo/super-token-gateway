@@ -32,7 +32,7 @@ const balance = (
 })
 
 describe('upstream balance utilities', () => {
-  it('orders active currencies with spend or reservation ahead of untouched balances and falls back to USD', () => {
+  it('suggests an active balance currency when the account has a clear preference', () => {
     const sorted = sortUpstreamBalances([
       balance('USD', '50000000000000000000', '0'),
       balance('EUR', '0', '0'),
@@ -40,7 +40,7 @@ describe('upstream balance utilities', () => {
     ])
     expect(sorted.map((item) => item.currency)).toEqual(['CNY', 'USD', 'EUR'])
     expect(defaultUpstreamCurrency(sorted)).toBe('CNY')
-    expect(defaultUpstreamCurrency([])).toBe('USD')
+    expect(defaultUpstreamCurrency([])).toBe('')
     expect(defaultUpstreamCurrency(undefined)).toBe('')
   })
 })
@@ -54,6 +54,9 @@ describe('upstream accounts multi-currency balances', () => {
   beforeEach(() => {
     adminServer.reset()
     useAuthStore.getState().setSession(testSession)
+    adminServer.on('GET /currencies', () => ({
+      body: { items: [{ code: 'EUR', name: '欧元', symbol: '€' }] },
+    }))
     adminServer.on('GET /upstream-accounts', () => ({
       body: {
         items: [
@@ -103,7 +106,9 @@ describe('upstream accounts multi-currency balances', () => {
       },
     }))
     adminServer.on(`GET /upstream-accounts/${minimaxId}/balances`, () => ({
-      body: { items: minimaxBalances },
+      body: {
+        items: [...minimaxBalances, balance('GBP', '2000000000000000000', '0')],
+      },
     }))
     adminServer.on(
       `GET /upstream-accounts/${minimaxId}/balance`,
@@ -137,8 +142,12 @@ describe('upstream accounts multi-currency balances', () => {
     await expect.element(sheet.getByText('8.2375981')).toBeVisible()
     await expect.element(sheet.getByText('50.00')).toBeVisible()
 
-    await userEvent.fill(screen.getByLabelText('查询其他币种'), 'eur')
-    await userEvent.click(screen.getByRole('button', { name: '查询' }))
+    await userEvent.click(sheet.getByLabelText('查询其他币种'))
+    await userEvent.fill(screen.getByPlaceholder('搜索'), 'eur')
+    await userEvent.click(screen.getByRole('option', { name: 'EUR · 欧元' }))
+    await userEvent.click(
+      screen.getByRole('button', { name: '查询', exact: true })
+    )
 
     await vi.waitFor(() =>
       expect(
@@ -157,7 +166,28 @@ describe('upstream accounts multi-currency balances', () => {
     const row = screen.getByRole('row', { name: /MiniMax-Live/ })
     await userEvent.click(row.getByRole('button', { name: '更多操作' }))
     await userEvent.click(screen.getByRole('menuitem', { name: '登记充值' }))
-    await expect.element(screen.getByLabelText('币种')).toHaveValue('CNY')
+    await expect.element(screen.getByLabelText('币种')).toHaveTextContent('CNY')
+  })
+
+  it('offers currencies from the balance detail even if the account list and directory omit them', async () => {
+    const { screen } = await renderApp('/upstream-accounts')
+    await userEvent.click(screen.getByText('491.7624019'))
+    const sheet = screen.getByRole('dialog', { name: '上游账户余额' })
+    await expect
+      .element(sheet.getByText('GBP', { exact: true }).first())
+      .toBeVisible()
+    await userEvent.click(sheet.getByLabelText('查询其他币种'))
+    await userEvent.click(
+      screen.getByRole('option', { name: 'GBP', exact: true })
+    )
+    await userEvent.click(
+      sheet.getByRole('button', { name: '查询', exact: true })
+    )
+    await vi.waitFor(() => {
+      expect(
+        adminServer.requestsTo(`GET /upstream-accounts/${minimaxId}/balance`)
+      ).toEqual([expect.objectContaining({ params: { currency: 'GBP' } })])
+    })
   })
 
   it.each([
@@ -165,6 +195,7 @@ describe('upstream accounts multi-currency balances', () => {
     ['Multi-Active-Upstream', '调账'],
     ['Offline-Upstream', '登记充值'],
     ['Offline-Upstream', '调账'],
+    ['Empty-Upstream', '登记充值'],
   ])(
     'symptom: %s defaults a financial operation (%s) to an unconfirmed currency',
     async (account, action) => {
@@ -172,7 +203,9 @@ describe('upstream accounts multi-currency balances', () => {
       const row = screen.getByRole('row', { name: new RegExp(account) })
       await userEvent.click(row.getByRole('button', { name: '更多操作' }))
       await userEvent.click(screen.getByRole('menuitem', { name: action }))
-      await expect.element(screen.getByLabelText('币种')).toHaveValue('')
+      await expect
+        .element(screen.getByLabelText('币种'))
+        .toHaveTextContent('请选择')
     }
   )
 })

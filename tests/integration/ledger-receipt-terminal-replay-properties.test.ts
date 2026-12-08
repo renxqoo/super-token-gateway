@@ -51,10 +51,8 @@ test.each(["receipt", "manual"] as const)(
           SELECT wallet_lease_id, supplier_lease_id
           FROM public.billing_holds WHERE request_id = ${request_id}
         `;
-        expect(leased).toMatchObject({
-          wallet_lease_id: expect.any(String),
-          supplier_lease_id: expect.any(String),
-        });
+        expect(typeof leased?.wallet_lease_id).toBe("string");
+        expect(typeof leased?.supplier_lease_id).toBe("string");
         const providerRequestId = crypto.randomUUID();
         const evidenceRef = `confirmed-cost:${providerRequestId}`;
         await owner.rememberProviderRequestId(request_id, attempt_id, providerRequestId);

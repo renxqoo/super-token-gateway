@@ -5,6 +5,7 @@ import type {
   SupplierHoldEntry,
 } from "./types.ts";
 import { lockExactCells, type CellTarget } from "./supplier-cell-locks.ts";
+import { writeInferenceAttempts } from "./inference-attempt-diagnostics.ts";
 import type { HoldTransitionLeaseHooks } from "./hold-transitions.ts";
 import {
   detachHoldFromLeaseTx,
@@ -50,6 +51,7 @@ import {
 } from "./funds.ts";
 import type { SQL } from "bun";
 import { readEnterpriseFunding } from "./enterprise-allocations.ts";
+import { readSupplierFundingRevision } from "./supplier-funds.ts";
 import { allocateOrClampSwitchCustomerHold } from "./hold-clamping.ts";
 
 export function activeSupplierAttemptIndex(
@@ -319,6 +321,8 @@ export function createSupplierSwitch({
                     )
                 WHERE request_id = ${input.request_id}
               `;
+              if (input.failed_diagnostics)
+                await writeInferenceAttempts(tx, [input.failed_diagnostics]);
               reboundAttempt = true;
               return {
                 ok: true,
@@ -645,6 +649,14 @@ export function createSupplierSwitch({
               ok: false,
               code: "supplier_insufficient_balance",
               message: "Fallback supplier account lacks balance",
+              funding: {
+                revision: await readSupplierFundingRevision(
+                  tx,
+                  input.next_account_id,
+                  input.next_currency,
+                ),
+                rejected_atoms: effectiveSup.toString(),
+              },
             });
           }
           chosen.reserved_atoms += effectiveSup;
@@ -670,6 +682,8 @@ export function createSupplierSwitch({
               WHERE request_id = ${input.request_id}
             `;
 
+          if (input.failed_diagnostics)
+            await writeInferenceAttempts(tx, [input.failed_diagnostics]);
           return {
             ok: true,
             next_cell: chosen.cell,

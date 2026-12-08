@@ -26,7 +26,7 @@ export type {
   NodeChannelHealthReport,
 } from "./cluster-connection.ts";
 
-import { LocalSubsidyBudgetTracker, type SubsidyBudgetCheckResult } from "./subsidy-budget.ts";
+import type { SubsidyBudgetCheckResult } from "./subsidy-budget.ts";
 export type { SubsidyBudgetCheckResult } from "./subsidy-budget.ts";
 import {
   BATCH_ACQUIRE_LUA,
@@ -55,10 +55,10 @@ const RELEASE_BATCH_MAX = 512;
 
 export class ClusterCoordinator {
   readonly nodeId: string;
+  readonly supplierFunding;
   private readonly connection: RedisClusterConnection;
   private readonly memberPrefix: string;
   private readonly localLimiter = new LocalRateLimiter();
-  private readonly subsidyBudget = new LocalSubsidyBudgetTracker();
   private readonly getKeyTriple: ReturnType<typeof createQuotaKeyCache>;
   private readonly shortPermits = new Set<ActivePermit>();
   private readonly sweepPermits = new Set<ActivePermit>();
@@ -90,6 +90,7 @@ export class ClusterCoordinator {
       },
     });
     this.nodeId = this.connection.nodeId;
+    this.supplierFunding = this.connection.supplierFunding;
     this.getKeyTriple = createQuotaKeyCache(this.connection.namespace);
     this.memberPrefix = `${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}:`;
   }
@@ -137,15 +138,15 @@ export class ClusterCoordinator {
     scopeKey: string,
     lossAtoms: bigint,
     limitAtoms: bigint,
-    nowMs = Date.now(),
+    nowMs?: number,
+    reservationId?: string,
   ): Promise<SubsidyBudgetCheckResult> {
-    return this.subsidyBudget.consume(
+    return this.connection.consumeHourlySubsidyBudget(
       scopeKey,
       lossAtoms,
       limitAtoms,
-      (k, bucket, loss, limit) => this.connection.consumeRedisSubsidyBudget(k, bucket, loss, limit),
       nowMs,
-      Boolean(this.connection.redisUrl),
+      reservationId,
     );
   }
 

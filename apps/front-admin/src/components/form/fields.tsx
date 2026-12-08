@@ -1,4 +1,4 @@
-import { type ReactNode } from 'react'
+import { type ComponentProps, type ReactNode } from 'react'
 import { type Control, type FieldPath, type FieldValues } from 'react-hook-form'
 import {
   FormControl,
@@ -35,6 +35,7 @@ type TextFieldProps<In extends FieldValues, Out> = FieldProps<In, Out> & {
   placeholder?: string
   type?: 'text' | 'email' | 'datetime-local'
   autoComplete?: string
+  inputMode?: ComponentProps<typeof Input>['inputMode']
   suffix?: string
 }
 
@@ -47,6 +48,7 @@ export function TextField<In extends FieldValues, Out>({
   placeholder,
   type = 'text',
   autoComplete = 'off',
+  inputMode,
   suffix,
 }: TextFieldProps<In, Out>) {
   return (
@@ -66,6 +68,7 @@ export function TextField<In extends FieldValues, Out>({
                 disabled={disabled}
                 placeholder={placeholder}
                 autoComplete={autoComplete}
+                inputMode={inputMode}
               />
             </FormControl>
             {suffix && (

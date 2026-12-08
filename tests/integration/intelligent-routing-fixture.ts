@@ -1,3 +1,4 @@
+import type { createGatewayRuntime } from "@gateway/gateway";
 import { afterAll, beforeAll, expect } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -478,4 +479,129 @@ export async function fetchChargeRow(db: SQL, requestId: string): Promise<Charge
   `;
   expect(rows).toHaveLength(1);
   return rows[0]!;
+}
+
+export const CACHE_429_NOT_EXECUTED_FIXTURE = {
+  path: "error.code",
+  equals: "rejected_before_generation",
+  when_http_status: [429],
+  execution: "NOT_EXECUTED",
+  retry_kind: "rate_limit",
+};
+
+export async function seedRoutingProperty(
+  runtime: ReturnType<typeof createGatewayRuntime>,
+  routes: {
+    upstream: ReturnType<typeof startMockUpstream>;
+    cost: number;
+    supplierCurrency?: string;
+    unfunded?: boolean;
+    concurrency?: number;
+    channelPolicy?: Record<string, unknown>;
+    supplierPricing?: Record<string, unknown>;
+    retryPolicy: Record<string, unknown>;
+    adapterOverrides?: Record<string, unknown>;
+  }[],
+  adaptiveRouting?: Record<string, unknown>,
+  routingStrategy = "WEIGHTED",
+) {
+  const model = "retry-budget-" + crypto.randomUUID();
+  const admin = async (path: string, body: unknown, method = "PUT") => {
+    const result = await internalCall(runtime.internalApp, method, "/internal/v1" + path, body);
+    expect(result.status, JSON.stringify(result.data)).toBe(path === "/prices" ? 201 : 200);
+    return result.data;
+  };
+  const customer = await admin("/billing-accounts", { name: model, currency: "USD" });
+  await admin(
+    "/wallets/" + customer.id + "/credits",
+    {
+      currency: "USD",
+      external_ref: model,
+      amount_atoms: "1000000000",
+      kind: "CASH",
+    },
+    "POST",
+  );
+  const key = await admin("/api-keys", { billing_account_id: customer.id, name: "retry-budget" });
+  const account = await admin("/upstream-accounts", { name: model });
+  for (const currency of new Set(routes.map((route) => route.supplierCurrency ?? "USD"))) {
+    await admin(
+      "/upstream-accounts/" + account.id + "/recharges",
+      { currency, external_ref: model + currency, amount_atoms: "1000000000" },
+      "POST",
+    );
+  }
+  const price = await admin(
+    "/prices",
+    { currency: "USD", side: "CUSTOMER", ...flatFee("100") },
+    "POST",
+  );
+  await admin("/models", {
+    name: model,
+    operations: ["chat"],
+    max_output_tokens: 16,
+    routing_strategy: routingStrategy,
+    ...(adaptiveRouting ? { adaptive_routing: adaptiveRouting } : {}),
+  });
+  const channels: string[] = [];
+  for (const [i, route] of routes.entries()) {
+    const channel = await admin("/channels", {
+      account_id: route.unfunded
+        ? (await admin("/upstream-accounts", { name: model + "-unfunded" })).id
+        : account.id,
+      kind: "openai",
+      name: model + "-" + i,
+      base_url: route.upstream.url + "/openai",
+      api_key: "fixture",
+      rpm: 100,
+      concurrency: route.concurrency ?? 10,
+      ...(route.channelPolicy ? { routing_policy: route.channelPolicy } : {}),
+    });
+    channels.push(String(channel.id));
+    const supplier = await admin(
+      "/prices",
+      {
+        currency: route.supplierCurrency ?? "USD",
+        side: "SUPPLIER",
+        ...(route.supplierPricing ?? flatFee(String(route.cost))),
+      },
+      "POST",
+    );
+    await admin("/routes", {
+      model_name: model,
+      channel_id: channel.id,
+      upstream_model: "m",
+      operations: ["chat"],
+      billing_price_id: price.id,
+      cost_version_id: supplier.id,
+      priority: routes.length - i,
+      retry_policy: route.retryPolicy,
+      ...(route.adapterOverrides ? { adapter_overrides: route.adapterOverrides } : {}),
+    });
+  }
+  return {
+    model,
+    channels,
+    request: (
+      fields: Record<string, unknown>,
+      headers: Record<string, string>,
+      signal?: AbortSignal,
+    ) =>
+      runtime.publicApp.fetch(
+        new Request("http://gateway.local/v1/chat/completions", {
+          method: "POST",
+          ...(signal ? { signal } : {}),
+          headers: {
+            authorization: "Bearer " + key.key,
+            "content-type": "application/json",
+            ...headers,
+          },
+          body: JSON.stringify({
+            model,
+            messages: [{ role: "user", content: "hello" }],
+            ...fields,
+          }),
+        }),
+      ),
+  };
 }

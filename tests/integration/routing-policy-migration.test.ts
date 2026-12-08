@@ -7,7 +7,7 @@ import {
 } from "@gateway/console-api";
 import gatewayManifest from "../../packages/ledger/src/migrations/manifest.json";
 import consoleManifest from "../../apps/console-api/src/db/migrations/manifest.json";
-import { withLedgerDb } from "./ledger-fixture.ts";
+import { migrateGatewayThrough, withLedgerDb } from "./ledger-fixture.ts";
 
 const policy = {
   operations: ["chat"],
@@ -142,3 +142,46 @@ test("Console migrates an outstanding model sync to the same explicit contract",
     },
     async () => {},
   ));
+
+test.each([2026120701, 2026120702])(
+  "symptom: upgrading main ledger schema %i collides with the channel-health migration",
+  (installedVersion) =>
+    withLedgerDb(
+      async (db) => {
+        const before = await db`
+      SELECT version, checksum, manifest FROM public.schema_migrations ORDER BY version
+    `;
+        expect(before.at(-1)?.manifest).toMatchObject({
+          version: installedVersion,
+          files: [
+            {
+              path:
+                installedVersion === 2026120701
+                  ? "./migrations/0040_inference_diagnostics.sql"
+                  : "./migrations/0041_generation_response_id_digest.sql",
+            },
+          ],
+        });
+        expect(
+          (await db`SELECT to_regclass('public.channel_health_minute_rollups') AS rollups`)[0]
+            ?.rollups,
+        ).toBeNull();
+
+        await Promise.all([migrate(db), migrate(db)]);
+        expect(await assertSchemaVersion(db)).toBe(SCHEMA_VERSION);
+        const after = await db`
+      SELECT version, checksum, manifest FROM public.schema_migrations ORDER BY version
+    `;
+        expect(after.slice(0, before.length)).toEqual(before);
+        const [tables] = await db`SELECT
+      to_regclass('public.channel_health_minute_rollups')::text AS rollups,
+      to_regclass('public.inference_attempt_diagnostics')::text AS diagnostics
+    `;
+        expect(tables).toMatchObject({
+          rollups: "channel_health_minute_rollups",
+          diagnostics: "inference_attempt_diagnostics",
+        });
+      },
+      (db) => migrateGatewayThrough(db, installedVersion),
+    ),
+);

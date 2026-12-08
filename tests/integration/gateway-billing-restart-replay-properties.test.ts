@@ -91,11 +91,9 @@ test.each([1, 2])(
         return row!;
       };
       const original = await links();
-      expect(original).toMatchObject({
-        state: "HELD",
-        wallet_lease_id: expect.any(String),
-        supplier_lease_id: expect.any(String),
-      });
+      expect(original.state).toBe("HELD");
+      expect(typeof original?.wallet_lease_id).toBe("string");
+      expect(typeof original?.supplier_lease_id).toBe("string");
 
       const idem = crypto.randomUUID();
       const submit = (server: ReturnType<typeof Bun.serve>, content = "hi") =>

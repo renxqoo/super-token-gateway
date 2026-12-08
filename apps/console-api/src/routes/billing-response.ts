@@ -1,3 +1,4 @@
+import { customerAsyncTaskResult } from "@gateway/contracts";
 import { AMOUNT_DECIMALS } from "@gateway/kernel";
 import { enrichChargeAmountDecimals, safeFormatAtoms } from "./shared.ts";
 
@@ -61,7 +62,7 @@ export function sanitizeCustomerAsyncTask(raw: Record<string, unknown>, billingA
     failure_category: raw.failure_category,
     refund_eligibility: raw.refund_eligibility,
     refund_id: raw.refund_id,
-    result_json: raw.result_json ?? {},
+    result_json: customerAsyncTaskResult(raw.status, raw.result_json),
     created_at: raw.created_at,
     updated_at: raw.updated_at,
     completed_at: raw.completed_at,

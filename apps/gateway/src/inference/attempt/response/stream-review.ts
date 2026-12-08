@@ -83,6 +83,15 @@ export async function settleBlockedStream(
     heldSupplierAtoms: limits.supplierAtoms,
   });
   if (usage) {
+    telemetry.observeAttempt({
+      billing_usage: {
+        status: "complete",
+        source:
+          observed.usage?.input_tokens === undefined || observed.usage.output_tokens === undefined
+            ? "estimated"
+            : "observed_partial",
+      },
+    });
     const committed = await stream.settle({
       usage,
       plugin_audit: observed.audit,
@@ -92,19 +101,31 @@ export async function settleBlockedStream(
     if (!classified.isContentDecision)
       deps.metrics.recordPlatformAbsorb(billingAccount.id, committed.supplier_cost_atoms);
   } else {
+    telemetry.observeAttempt({
+      billing_usage: {
+        status: observed.usage ? "incomplete" : "missing",
+        ...(observed.usage && {
+          missing_dimensions: pricing.missingUsageDimensions(observed.usage),
+        }),
+      },
+    });
     await accounting.finalizeHold("unknown");
   }
   stream.succeed();
-  telemetry.emitAccessLog(classified.status, decision.rule_code ?? classified.code);
-  await controller.enqueue(
-    formatProtocolSseError(
-      operation,
-      classified.status,
-      classified.code,
-      classified.message,
-      requestId,
-      decision.rule_code ? { rule_code: decision.rule_code } : undefined,
-    ),
-  );
-  controller.close();
+  try {
+    await controller.enqueue(
+      formatProtocolSseError(
+        operation,
+        classified.status,
+        classified.code,
+        classified.message,
+        requestId,
+        decision.rule_code ? { rule_code: decision.rule_code } : undefined,
+      ),
+    );
+    telemetry.noteClientTerminalError(classified.code);
+    controller.close();
+  } finally {
+    stream.emitTerminal(classified.status, decision.rule_code ?? classified.code);
+  }
 }

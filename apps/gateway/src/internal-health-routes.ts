@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   channelHealthEventsQuerySchema,
   channelHealthSummaryQuerySchema,
@@ -70,6 +71,15 @@ export function registerInternalHealthRoutes({
       redis_connected: deps.cluster.isRedisConnected(),
       channels: deps.router.snapshot(),
     }),
+  );
+
+  jsonRoute(
+    "POST",
+    "/internal/v1/health/channels/probe-due",
+    "ops",
+    z.strictObject({}),
+    async (c) =>
+      c.json({ probed: (await deps.runBackgroundChannelProbes?.(c.req.raw.signal)) ?? 0 }),
   );
 
   route("GET", "/internal/v1/health/channels", "ops", async (c) => {
@@ -152,7 +162,7 @@ export function registerInternalHealthRoutes({
         | "DEWEIGHTED"
         | "DEGRADED"
         | "HEALTHY";
-      if (!ch.enabled) {
+      if (!ch.enabled || snap.accounts.get(ch.account_id)?.state !== "ACTIVE") {
         effectiveStatus = "DISABLED";
         summaryCounts.disabled++;
       } else if (override?.mode === "DRAINED") {
@@ -161,7 +171,7 @@ export function registerInternalHealthRoutes({
       } else if (live.state === "OPEN" || live.state === "HALF_OPEN") {
         effectiveStatus = "OPEN";
         summaryCounts.open++;
-      } else if (live.cooldown_remaining_ms > 0) {
+      } else if (live.active_tracks.length > 0) {
         effectiveStatus = "COOLDOWN";
         summaryCounts.cooldown++;
       } else if (live.state === "SLOW_START") {
@@ -187,6 +197,10 @@ export function registerInternalHealthRoutes({
         ...live,
         channel_name: ch.name,
         account_id: ch.account_id,
+        supplier_funding_cooldowns: deps.cluster.supplierFunding.activeForAccount(
+          ch.account_id,
+          nowMs,
+        ),
         kind: ch.kind,
         enabled: ch.enabled,
         effective_status: effectiveStatus,
@@ -210,7 +224,7 @@ export function registerInternalHealthRoutes({
         in_place_cache_retries: rollup?.in_place_cache_retries ?? 0,
         ambiguous_retry_blocked: rollup?.ambiguous_retry_blocked ?? 0,
         margin_guard_blocked: rollup?.margin_guard_blocked ?? 0,
-        subsidy_loss_atoms: rollup?.subsidy_loss_atoms ?? "0",
+        subsidy_loss_by_currency: rollup?.subsidy_loss_by_currency ?? {},
         output_tokens_total: rollup?.output_tokens_total ?? 0,
         input_tokens_total: rollup?.input_tokens_total ?? 0,
         cached_input_tokens_total: rollup?.cached_input_tokens_total ?? 0,
@@ -261,6 +275,10 @@ export function registerInternalHealthRoutes({
     const query = parseBody(channelHealthEventsQuerySchema, c.req.query());
     const result = await healthStore.listEvents({
       channel_id: query.channel_id,
+      funding_account_id:
+        query.channel_id === undefined
+          ? undefined
+          : deps.snapshot.get().channels.get(query.channel_id.toLowerCase())?.account_id,
       event_type: query.event_type,
       severity: query.severity,
       limit: query.limit,

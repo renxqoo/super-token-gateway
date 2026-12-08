@@ -71,27 +71,16 @@ export const modelFormSchema = z
       )
     }
     if (custom && value.fallback_margin_mode === 'budgeted_subsidy') {
-      if (!value.max_loss_per_request && !value.max_loss_per_hour) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['max_loss_per_request'],
-          message: '有界补贴模式需至少配置单次或每小时补贴上限',
-        })
-      }
-      if (value.max_loss_per_request) {
-        check(
-          'max_loss_per_request',
-          amount('单次补贴上限', { allowZero: true }),
-          value.max_loss_per_request
-        )
-      }
-      if (value.max_loss_per_hour) {
-        check(
-          'max_loss_per_hour',
-          amount('每小时补贴上限', { allowZero: true }),
-          value.max_loss_per_hour
-        )
-      }
+      check(
+        'max_loss_per_request',
+        amount('单次补贴上限', { allowZero: true }),
+        value.max_loss_per_request
+      )
+      check(
+        'max_loss_per_hour',
+        amount('每小时补贴上限', { allowZero: true }),
+        value.max_loss_per_hour
+      )
     }
   })
 
@@ -127,7 +116,7 @@ export function modelFormDefaults(model?: CatalogModel): ModelFormValues {
     enabled: model?.enabled ?? true,
     price_mode: 'KEEP',
     list_price_template_id: '',
-    currency: model?.currency ?? 'USD',
+    currency: model?.currency ?? '',
     list_rates: ratesToRows(model?.listRates),
     adaptive_mode: 'KEEP',
     execution_policy: adaptive?.execution_policy ?? 'protected',

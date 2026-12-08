@@ -47,16 +47,15 @@ const defaultOrdering: AdaptiveOrderingPolicy = {
 
 const baselinePolicy: InferenceRoutingPolicy = {
   ordering: undefined,
-  failover: { requireExecutionEvidence: false },
+  failover: {
+    requireExecutionEvidence: false,
+    fallbackMarginPolicy: defaultFallbackMarginPolicy,
+  },
 };
 
 const weightedConversationalPolicy: InferenceRoutingPolicy = {
   ordering: defaultOrdering,
-  failover: {
-    requireExecutionEvidence: false,
-    fallbackMarginPolicy: defaultFallbackMarginPolicy,
-    fallbackMarginPolicyExplicit: false,
-  },
+  failover: baselinePolicy.failover,
 };
 
 export function resolveInferenceRoutingPolicy(
@@ -90,7 +89,6 @@ export function resolveInferenceRoutingPolicy(
         ? { supplierReserveLimit: configured.supplier_reserve_limit }
         : {}),
       fallbackMarginPolicy: configured.fallback_margin_policy ?? defaultFallbackMarginPolicy,
-      fallbackMarginPolicyExplicit: configured.fallback_margin_policy !== undefined,
     },
   };
 }

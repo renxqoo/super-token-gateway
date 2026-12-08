@@ -13,7 +13,6 @@ import {
 } from '@/lib/validation'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Amount } from '@/components/display/amount'
 import { DetailList } from '@/components/display/detail-list'
@@ -26,6 +25,10 @@ import {
   TextareaField,
 } from '@/components/form'
 import { QueryContent } from '@/components/page/query-content'
+import {
+  CurrencyField,
+  CurrencySelect,
+} from '@/features/shared/currency-select'
 import { createReference } from '@/features/shared/external-reference'
 import {
   defaultUpstreamCurrency,
@@ -131,11 +134,11 @@ export function UpstreamRechargeDialog({
       {({ control }) => (
         <>
           <TextField control={control} name='amount_decimal' label='充值金额' />
-          <TextField
+          <CurrencyField
             control={control}
             name='currency'
             label='币种'
-            placeholder='例如 CNY / USD'
+            existingCodes={account.balances?.map((balance) => balance.currency)}
           />
           <div className='full'>
             <TextField
@@ -181,11 +184,11 @@ export function UpstreamAdjustDialog({ account, onClose }: AccountDialogProps) {
       {({ control }) => (
         <>
           <TextField control={control} name='delta_decimal' label='调整金额' />
-          <TextField
+          <CurrencyField
             control={control}
             name='currency'
             label='币种'
-            placeholder='例如 CNY / USD'
+            existingCodes={account.balances?.map((balance) => balance.currency)}
           />
           <div className='full'>
             <TextField
@@ -238,31 +241,22 @@ function CurrencyBalanceCard({ balance }: { balance: UpstreamBalance }) {
   )
 }
 
-function AllBalances({ id }: { id: string }) {
-  const query = useQuery({
-    queryKey: ['upstream-balances', id],
-    queryFn: () => upstreamApi.listBalances(id),
-  })
+function AllBalances({ items }: { items: UpstreamBalance[] }) {
+  const sorted = sortUpstreamBalances(items)
+  if (sorted.length === 0) {
+    return (
+      <p className='rounded-md border border-dashed p-3 text-sm text-muted-foreground'>
+        该上游账户暂无已入账币种，可先登记充值或在下方按币种查询。
+      </p>
+    )
+  }
+
   return (
-    <QueryContent query={query}>
-      {({ items }) => {
-        const sorted = sortUpstreamBalances(items)
-        if (sorted.length === 0) {
-          return (
-            <p className='rounded-md border border-dashed p-3 text-sm text-muted-foreground'>
-              该上游账户暂无已入账币种，可先登记充值或在下方按币种查询。
-            </p>
-          )
-        }
-        return (
-          <div className='space-y-3'>
-            {sorted.map((item) => (
-              <CurrencyBalanceCard key={item.currency} balance={item} />
-            ))}
-          </div>
-        )
-      }}
-    </QueryContent>
+    <div className='space-y-3'>
+      {sorted.map((item) => (
+        <CurrencyBalanceCard key={item.currency} balance={item} />
+      ))}
+    </div>
   )
 }
 
@@ -281,8 +275,10 @@ function BalanceLookup({ id, currency }: { id: string; currency: string }) {
 export function UpstreamBalanceSheet({ account, onClose }: AccountDialogProps) {
   const [lookupCurrency, setLookupCurrency] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
-  const trimmed = draft.trim()
-  const valid = currencySchema.safeParse(trimmed).success
+  const balances = useQuery({
+    queryKey: ['upstream-balances', account.id],
+    queryFn: () => upstreamApi.listBalances(account.id),
+  })
   return (
     <DetailSheet
       open
@@ -292,27 +288,30 @@ export function UpstreamBalanceSheet({ account, onClose }: AccountDialogProps) {
     >
       <div className='space-y-2'>
         <h3 className='text-sm font-medium'>全部已入账币种</h3>
-        <AllBalances id={account.id} />
+        <QueryContent query={balances}>
+          {({ items }) => <AllBalances items={items} />}
+        </QueryContent>
       </div>
       <div className='space-y-3 border-t pt-4'>
         <form
           className='flex items-end gap-2'
           onSubmit={(event) => {
             event.preventDefault()
-            if (valid) setLookupCurrency(trimmed)
+            if (draft) setLookupCurrency(draft)
           }}
         >
           <div className='grid flex-1 gap-2'>
             <Label htmlFor='balance-currency'>查询其他币种</Label>
-            <Input
+            <CurrencySelect
               id='balance-currency'
-              placeholder='例如 EUR / JPY'
               value={draft}
-              aria-invalid={trimmed.length > 0 && !valid}
-              onChange={(event) => setDraft(event.target.value.toUpperCase())}
+              onValueChange={setDraft}
+              existingCodes={(balances.data?.items ?? account.balances)?.map(
+                (balance) => balance.currency
+              )}
             />
           </div>
-          <Button type='submit' disabled={!valid}>
+          <Button type='submit' disabled={!draft}>
             查询
           </Button>
         </form>

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   adaptiveRoutingSchema,
   channelRoutingPolicySchema,
+  fallbackMarginPolicySchema,
   channelRuntimeOverrideInputSchema,
   routeRetryPolicySchema,
 } from "../index.ts";
@@ -71,6 +72,7 @@ describe("routing health contracts", () => {
         first_content_target_ms: 1500,
         fallback_margin_policy: {
           default_mode: "no_loss",
+          max_loss_per_request_atoms: "10",
           max_loss_per_hour_atoms: "1000",
           customer_group_overrides: {
             vip: { mode: "budgeted_subsidy" },
@@ -117,4 +119,32 @@ describe("routing health contracts", () => {
         .success,
     ).toBe(true);
   });
+});
+
+test.each(["max_loss_per_request_atoms", "max_loss_per_hour_atoms"] as const)(
+  "symptom: a single %s cap admits a budgeted subsidy without both limits",
+  (field) => {
+    for (const policy of [
+      { default_mode: "budgeted_subsidy", [field]: "1" },
+      {
+        default_mode: "no_loss",
+        [field]: "1",
+        customer_group_overrides: { paid: { mode: "budgeted_subsidy" } },
+      },
+    ]) {
+      expect(fallbackMarginPolicySchema.safeParse(policy).success).toBe(false);
+    }
+  },
+);
+
+test.each([
+  [0.00001, false],
+  [0.0001, true],
+  [0.10345, false],
+  [0.1034, true],
+  [1, true],
+])("a runtime override accepts only exactly representable weight %s", (weight_factor, accepted) => {
+  const result = channelRuntimeOverrideInputSchema.safeParse({ mode: "DEWEIGHTED", weight_factor });
+  expect(result.success).toBe(accepted);
+  if (result.success) expect(result.data.weight_factor).toBe(weight_factor);
 });

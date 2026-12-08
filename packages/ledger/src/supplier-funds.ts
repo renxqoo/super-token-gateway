@@ -9,6 +9,7 @@ import type {
   AdjustSupplierBalanceInput,
   AdjustSupplierBalanceResult,
   RechargeSupplierInput,
+  SupplierFundingHint,
 } from "./types.ts";
 import {
   CELL_COUNT,
@@ -127,12 +128,49 @@ function creditFunding(cells: SupplierCellRow[], root: bigint, credit: bigint) {
   return distributeRoot(cells, coverSupplierCells(cells, root + credit).rootBalance);
 }
 
+export async function readSupplierFundingRevision(
+  db: SQL,
+  accountId: string,
+  currency: string,
+): Promise<string> {
+  const [root] = await db<{ revision: string }[]>`
+    SELECT revision::text FROM public.supplier_root_balances
+    WHERE account_id = ${accountId}::uuid AND currency = ${currency}
+  `;
+  return root?.revision ?? "0";
+}
+
+export async function validateSupplierFundingHint(
+  tx: SQL,
+  accountId: string,
+  currency: string,
+  atoms: bigint,
+  hint: SupplierFundingHint,
+) {
+  if (hint.expires_at_epoch_ms <= Date.now() || atoms < BigInt(hint.rejected_atoms)) {
+    return undefined;
+  }
+  const [status] = await tx<{ revision: string; funded: boolean }[]>`
+    SELECT coalesce((
+      SELECT revision FROM public.supplier_root_balances
+      WHERE account_id = ${accountId}::uuid AND currency = ${currency}
+    ), 0)::text AS revision,
+    EXISTS (
+      SELECT FROM public.supplier_cells
+      WHERE account_id = ${accountId}::uuid AND currency = ${currency}
+        AND balance_atoms - reserved_atoms >= ${atoms.toString()}::numeric
+    ) AS funded
+  `;
+  return status!;
+}
+
 export function createSupplierFunds(db: SQL) {
   return {
     async rechargeSupplier(input: RechargeSupplierInput): Promise<{
       operation_id: string;
       replayed: boolean;
       total_balance_atoms: string;
+      funding_revision?: string;
     }> {
       const atoms = parseAtoms(input.amount_atoms);
       if (atoms === null || atoms <= 0n) throw new Error("Recharge amount must be positive");
@@ -153,21 +191,26 @@ export function createSupplierFunds(db: SQL) {
           if (!existingOp[0]!.matches) {
             throw new DomainError("adjustment_conflict", "Supplier recharge external_ref conflict");
           }
-          const rec = existingOp[0]!.receipt as { total_balance_atoms: string };
+          const rec = existingOp[0]!.receipt as {
+            total_balance_atoms: string;
+            funding_revision?: string;
+          };
           return {
             operation_id: String(existingOp[0]!.id),
             replayed: true,
             total_balance_atoms: rec.total_balance_atoms,
+            ...(rec.funding_revision !== undefined && { funding_revision: rec.funding_revision }),
           };
         }
 
         const { roots, cells } = await openSupplierFunding(tx, input);
         const rootBal = creditFunding(cells, BigInt(roots[0]!.balance_atoms), atoms);
         await flushDirtyCells(tx, cells);
-        await tx`
+        const [root] = await tx<{ revision: string }[]>`
           UPDATE public.supplier_root_balances
           SET balance_atoms = ${rootBal.toString()}::numeric, revision = revision + 1
           WHERE account_id = ${input.account_id} AND currency = ${input.currency}
+          RETURNING revision::text
         `;
         const [leaseSpend] = await tx<{ spent: string }[]>`
           SELECT coalesce(sum(spent_atoms), 0)::text AS spent
@@ -205,12 +248,12 @@ export function createSupplierFunds(db: SQL) {
             atoms: -atoms,
           },
         ]);
-        const receipt = { total_balance_atoms: total.toString() };
+        const receipt = { total_balance_atoms: total.toString(), funding_revision: root!.revision };
         await tx`
           INSERT INTO public.funding_operations (id, side, entity_id, kind, external_ref, fingerprint, amount_atoms, currency, reason, receipt)
           VALUES (${opId}, 'SUPPLIER', ${input.account_id}, 'SUPPLIER_RECHARGE', ${input.external_ref}, ${fingerprint}, ${atoms.toString()}::numeric, ${input.currency}, ${input.reason ?? ""}, ${receipt}::jsonb)
         `;
-        return { operation_id: opId, replayed: false, total_balance_atoms: total.toString() };
+        return { operation_id: opId, replayed: false, ...receipt };
       });
     },
 

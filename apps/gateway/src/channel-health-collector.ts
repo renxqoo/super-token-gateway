@@ -10,6 +10,24 @@ import type {
   ChannelHealthStore,
 } from "@gateway/ledger";
 
+import type { CircuitTransition, SupplierFundingEvent } from "@gateway/runtime";
+
+function mapTransitionToEvent(
+  event: CircuitTransition,
+): { event_type: string; severity: "info" | "warn" | "critical" } | null {
+  if (event.track === "manual_reset") return { event_type: "MANUAL_RESET", severity: "info" };
+  if (event.track === "auth_quarantine")
+    return { event_type: "AUTH_QUARANTINE", severity: "critical" };
+  if (event.track === "quota_quarantine")
+    return { event_type: "QUOTA_QUARANTINE", severity: "critical" };
+  if (event.track === "rate_limit") return { event_type: "RATE_LIMIT_COOLDOWN", severity: "warn" };
+  if (event.track === "probe_recovered")
+    return { event_type: "CIRCUIT_SLOW_START", severity: "info" };
+  if (event.state === "OPEN") return { event_type: "CIRCUIT_OPEN", severity: "critical" };
+  if (event.state === "CLOSED") return { event_type: "CIRCUIT_CLOSED", severity: "info" };
+  return null;
+}
+
 export type ChannelAttemptHealthObservation = {
   channelId: string;
   model: string;
@@ -27,7 +45,7 @@ export type ChannelAttemptHealthObservation = {
   inPlaceCacheRetry?: boolean | undefined;
   ambiguousRetryBlocked?: boolean | undefined;
   marginGuardBlocked?: boolean | undefined;
-  subsidyLossAtoms?: bigint | undefined;
+  subsidyLoss?: { currency: string; atoms: bigint } | undefined;
   nowMs?: number | undefined;
 };
 
@@ -57,12 +75,14 @@ function emptyRollup(
   nodeId: string,
   channelId: string,
   model: string,
+  subsidyCurrency: string,
 ): MutableRollup {
   return {
     bucket_minute: bucketMinute,
     node_id: nodeId,
     channel_id: channelId,
     model,
+    subsidy_currency: subsidyCurrency,
     attempts_total: 0,
     success_total: 0,
     complete_deliveries: 0,
@@ -201,14 +221,15 @@ export function createChannelHealthCollector(options: {
     if (closed) return;
     const nowMs = obs.nowMs ?? Date.now();
     const { iso, minuteMs } = truncateMinuteIso(nowMs);
-    const key = `${iso}\0${obs.channelId}\0${obs.model}`;
+    const currency = obs.subsidyLoss?.currency ?? "";
+    const key = `${iso}\0${obs.channelId}\0${obs.model}\0${currency}`;
     let row = rollups.get(key);
     if (!row) {
       if (rollups.size >= MAX_ROLLUP_KEYS) {
         droppedRollups++;
         return;
       }
-      row = emptyRollup(iso, nodeId, obs.channelId, obs.model);
+      row = emptyRollup(iso, nodeId, obs.channelId, obs.model, currency);
       rollups.set(key, row);
     }
 
@@ -220,7 +241,7 @@ export function createChannelHealthCollector(options: {
         !obs.inPlaceCacheRetry &&
         !obs.ambiguousRetryBlocked &&
         !obs.marginGuardBlocked &&
-        !(obs.subsidyLossAtoms && obs.subsidyLossAtoms > 0n));
+        !obs.subsidyLoss);
     if (countsAsAttempt) {
       row.attempts_total++;
       if (obs.success) {
@@ -234,9 +255,7 @@ export function createChannelHealthCollector(options: {
     if (obs.inPlaceCacheRetry) row.in_place_cache_retries++;
     if (obs.ambiguousRetryBlocked) row.ambiguous_retry_blocked++;
     if (obs.marginGuardBlocked) row.margin_guard_blocked++;
-    if (obs.subsidyLossAtoms && obs.subsidyLossAtoms > 0n) {
-      row.subsidy_loss_atoms_bigint += obs.subsidyLossAtoms;
-    }
+    if (obs.subsidyLoss) row.subsidy_loss_atoms_bigint += obs.subsidyLoss.atoms;
     if (
       obs.ttftMs !== null &&
       obs.ttftMs !== undefined &&
@@ -276,9 +295,16 @@ export function createChannelHealthCollector(options: {
     if (
       (obs.ttftMs !== null && obs.ttftMs !== undefined) ||
       inputTokens > 0 ||
-      cachedInputTokens > 0
+      cachedInputTokens > 0 ||
+      cacheWriteTokens > 0
     ) {
-      recordRolling(obs.channelId, minuteMs, obs.ttftMs, inputTokens, cachedInputTokens);
+      recordRolling(
+        obs.channelId,
+        minuteMs,
+        obs.ttftMs,
+        inputTokens + cacheWriteTokens,
+        cachedInputTokens,
+      );
     }
   }
 
@@ -290,7 +316,48 @@ export function createChannelHealthCollector(options: {
     }
     pendingEvents.push({
       ...event,
+      occurred_at: event.occurred_at ?? new Date().toISOString(),
       node_id: nodeId,
+    });
+  }
+
+  function recordCircuitTransition(event: CircuitTransition): void {
+    const mapped = mapTransitionToEvent(event);
+    if (mapped) {
+      recordEvent({
+        channel_id: event.channel_id,
+        occurred_at: new Date(event.issued_at_ms).toISOString(),
+        event_type: mapped.event_type,
+        severity: mapped.severity,
+        reason: event.reason ?? event.track ?? null,
+        detail: {
+          to_state: event.state,
+          open_duration_ms: event.open_duration_ms,
+          cooldown_duration_ms: event.cooldown_duration_ms,
+          ...(event.slow_start_window_ms
+            ? { slow_start_window_ms: event.slow_start_window_ms }
+            : {}),
+        },
+      });
+    }
+  }
+
+  function recordSupplierFunding(event: SupplierFundingEvent): void {
+    const denied = event.kind === "denied";
+    recordEvent({
+      channel_id: denied ? event.channel_id : null,
+      account_id: event.account_id,
+      event_type: denied ? "FUNDING_COOLDOWN" : "FUNDING_CLEARED",
+      severity: denied ? "critical" : "info",
+      reason: denied ? "supplier_insufficient_balance" : "supplier_recharged",
+      detail: {
+        currency: event.currency,
+        funding_revision: event.revision,
+        ...(denied && {
+          rejected_atoms: event.rejected_atoms,
+          expires_at_epoch_ms: event.expires_at_epoch_ms,
+        }),
+      },
     });
   }
 
@@ -401,6 +468,8 @@ export function createChannelHealthCollector(options: {
   return {
     recordAttemptOutcome,
     recordEvent,
+    recordCircuitTransition,
+    recordSupplierFunding,
     getP90TtftMs,
     getEffectiveCacheHitRatio,
     flush,

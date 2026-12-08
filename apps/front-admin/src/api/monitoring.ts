@@ -1,4 +1,5 @@
 import { http } from './client'
+import { type RequestDiagnosticSummary } from './finance'
 import { type OffsetPage, type PageQuery } from './pagination'
 import { segment, type JsonObject } from './shared'
 
@@ -48,6 +49,7 @@ export type RequestLogAttempt = {
 export type RequestLog = {
   request_id: string
   billing_request_id: string | null
+  billing_link_id?: string | null
   billing_account_id: string | null
   api_key_id: string | null
   api_key_name: string | null
@@ -68,6 +70,7 @@ export type RequestLog = {
   error_message: string | null
   failure_kind?: string | null
   attempts: RequestLogAttempt[]
+  diagnostics?: RequestDiagnosticSummary | null
 }
 
 export type RequestLogCursor = {
@@ -84,6 +87,7 @@ export const monitoringApi = {
       channel?: string
       channel_id?: string
       failure_kind?: string
+      failed_channel_id?: string
       outcome?: string
     } & Partial<RequestLogCursor>
   ) =>

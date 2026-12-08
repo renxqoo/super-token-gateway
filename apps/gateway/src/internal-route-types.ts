@@ -46,6 +46,7 @@ export type InternalApiDeps = {
   transport?: ReturnType<typeof createTransport>;
   vertexTokens?: VertexTokens;
   healthStore?: ChannelHealthStore;
+  runBackgroundChannelProbes?: (signal: AbortSignal) => Promise<number>;
   healthCollector?: ChannelHealthCollector;
   state?: ProxyRuntimeState;
 };

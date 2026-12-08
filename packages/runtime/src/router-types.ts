@@ -2,11 +2,9 @@ import type { Operation } from "@gateway/ai/values";
 
 export type CircuitState = "CLOSED" | "OPEN" | "HALF_OPEN" | "SLOW_START";
 
-export type CooldownTrack =
-  "rate_limit" | "funding_depleted" | "auth_quarantine" | "quota_quarantine" | "dial_backoff";
+export type CooldownTrack = "rate_limit" | "auth_quarantine" | "quota_quarantine" | "dial_backoff";
 
-export type CircuitEventTrack =
-  "circuit" | CooldownTrack | "probe_recovered" | "funding_cleared" | "manual_reset";
+export type CircuitEventTrack = "circuit" | CooldownTrack | "probe_recovered" | "manual_reset";
 
 export type ChannelActiveTrack = {
   track: CooldownTrack;
@@ -104,7 +102,6 @@ export type RoutingAttempt = { generation: number; probe: symbol | undefined };
 export const TRACK_ORDER: readonly CooldownTrack[] = [
   "auth_quarantine",
   "quota_quarantine",
-  "funding_depleted",
   "rate_limit",
   "dial_backoff",
 ];
@@ -119,6 +116,10 @@ export type InternalChannelState = {
   openUntilMs: number;
   cooldownUntilMs: number;
   tracks: Partial<Record<CooldownTrack, number>>;
+  trackObservations: Partial<Record<CooldownTrack, { issuedAt: number; until: number }[]>>;
+  trackClearedAt: Partial<Record<CooldownTrack, number>>;
+  circuitClearedAt: number;
+  manualResetAt: number;
   slowStartStartedAtMs: number;
   slowStartUntilMs: number;
   slowStartWindowMs: number;
@@ -130,6 +131,7 @@ export type InternalChannelState = {
   dialFailures: number;
   dialUntilMs: number;
   probeStartedAtMs: number;
+  probeAllowsSoftCooldown: boolean;
   backoffLevel: number;
 };
 

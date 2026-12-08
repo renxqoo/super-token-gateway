@@ -8,6 +8,7 @@ import {
   matchesMediaStreamTerminal,
   type MatchedProviderError,
   parseProviderJson,
+  parseProviderSseObject,
   requireWasmHooks,
   type SSEEvent,
   type WasmProviderStreamOutput,
@@ -15,6 +16,7 @@ import {
 } from "@gateway/ai";
 import { peekStream } from "../stream-relay.ts";
 import { upstreamRejection } from "./http.ts";
+import { observeLogicalRejection } from "./logical-rejection.ts";
 import type { AttemptContext, RetryAttempt } from "../host.ts";
 import type { ProviderErrorDetail } from "../observation.ts";
 import { localFaultError } from "../outcome.ts";
@@ -55,6 +57,7 @@ export async function inspectStreamPrelude(
     upstreamStatus,
     describeFailure,
     describeEventFailure,
+    observeResponse,
     releaseBackups,
     channel,
     rejectedOutcome,
@@ -125,7 +128,36 @@ export async function inspectStreamPrelude(
           "Upstream ended before sending a stream frame",
         );
       }
-      if (first?.data && isWasmStreamProvider && prepared.resolvedProvider.kind === "WASM") {
+      if (
+        checksProviderError &&
+        first?.data &&
+        first.data !== "[DONE]" &&
+        !(
+          matchesMediaStreamTerminal(mediaTerminal, first.event) &&
+          !first.data.trimStart().startsWith("{")
+        )
+      ) {
+        let data: Record<string, unknown> | undefined;
+        try {
+          data = parseProviderSseObject(first);
+        } catch (error) {
+          if (!isWasmStreamProvider) throw error;
+        }
+        logicalError = evaluateErrorRules(upstreamStatus, data, errorRules);
+        if (logicalError) {
+          providerError = describeFailure?.(data);
+          observeResponse(data, first.event, logicalError);
+        }
+      }
+      if (
+        !logicalError &&
+        first?.data &&
+        isWasmStreamProvider &&
+        prepared.resolvedProvider.kind === "WASM"
+      ) {
+        const namedFailure = isNamedStreamFailure(first.event);
+        const failureBody = namedFailure ? parseProviderSseObject(first) : undefined;
+        if (namedFailure) observeResponse(failureBody, first.event);
         const adaptationStarted = telemetry.routingProcessingStart;
         const result = await requireWasmHooks(prepared.wasmHooks).adaptStreamEvent(
           {
@@ -143,19 +175,18 @@ export async function inspectStreamPrelude(
         logicalError = wasmProviderError(result);
         if (logicalError) {
           providerError = describeEventFailure?.(first.data) ?? describeFailure?.();
+          if (namedFailure) {
+            observeResponse(failureBody, first.event, logicalError);
+          } else if (first.data.trimStart().startsWith("{")) {
+            try {
+              observeResponse(parseProviderSseObject(first), first.event, logicalError);
+            } catch {
+              observeResponse(undefined, first.event, logicalError);
+            }
+          } else {
+            observeResponse(undefined, first.event, logicalError);
+          }
         }
-      } else if (
-        checksProviderError &&
-        first?.data &&
-        first.data !== "[DONE]" &&
-        !(
-          matchesMediaStreamTerminal(mediaTerminal, first.event) &&
-          !first.data.trimStart().startsWith("{")
-        )
-      ) {
-        const data = parseProviderJson(first.data);
-        logicalError = evaluateErrorRules(upstreamStatus, data, errorRules);
-        if (logicalError) providerError = describeFailure?.(data);
       }
     } catch (err) {
       attempt.dispose();
@@ -230,29 +261,18 @@ export async function inspectStreamPrelude(
       throw failure;
     }
     if (logicalError) {
-      telemetry.recordAttemptFailure(
-        `logical_${logicalError.retry_kind}`,
-        logicalError.retry_kind,
-        providerError,
-      );
+      const rejection = upstreamRejection(logicalError.retry_kind);
+      telemetry.recordAttemptFailure(rejection.code, logicalError.retry_kind, providerError);
+      const failureKind = observeLogicalRejection(context, logicalError, rejection.code);
       const outcome = rejectedOutcome(logicalError.execution === "NOT_EXECUTED");
       attempt.dispose();
       await upstreamBody?.cancel().catch(() => undefined);
       resources.clearChannelLimit();
       if (logicalError.retry_kind === "client_error") {
         await accounting.finishFailedRequest();
-        throw upstreamRejection(logicalError, "Upstream rejected the request");
+        throw rejection;
       }
-      deps.metrics.recordUpstreamError(cand.channel.name, `logical_${logicalError.retry_kind}`);
-      channel.fail(
-        logicalError.retry_kind,
-        logicalError.retry_after_ms,
-        performance.now() - startedAt,
-      );
-      return {
-        outcome,
-        error: upstreamRejection(logicalError, "Upstream stream rejected the request"),
-      };
+      return { outcome, error: rejection, failureKind, retryAfterMs: logicalError.retry_after_ms };
     }
   }
   return { upstreamBody, wasmPrelude };

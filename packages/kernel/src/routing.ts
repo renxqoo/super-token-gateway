@@ -243,22 +243,20 @@ export function evaluateFallbackMargin(input: {
     }
     return { allowed: false, expectedLossAtoms: expectedLoss, reason: "no_loss_exceeded" };
   }
-  if (rule.maxLossPerRequestAtoms !== null && expectedLoss > rule.maxLossPerRequestAtoms) {
+  if (expectedLoss > (rule.maxLossPerRequestAtoms ?? 0n)) {
     return {
       allowed: false,
       expectedLossAtoms: expectedLoss,
       reason: "per_request_subsidy_exceeded",
     };
   }
-  if (rule.maxLossPerHourAtoms !== null) {
-    const used = input.currentHourLossAtoms ?? 0n;
-    if (used + expectedLoss > rule.maxLossPerHourAtoms) {
-      return {
-        allowed: false,
-        expectedLossAtoms: expectedLoss,
-        reason: "hourly_subsidy_exceeded",
-      };
-    }
+  const used = input.currentHourLossAtoms ?? 0n;
+  if (used + expectedLoss > (rule.maxLossPerHourAtoms ?? 0n)) {
+    return {
+      allowed: false,
+      expectedLossAtoms: expectedLoss,
+      reason: "hourly_subsidy_exceeded",
+    };
   }
   return { allowed: true, expectedLossAtoms: expectedLoss, consumesSubsidy: true };
 }

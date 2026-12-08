@@ -4,6 +4,8 @@ export type SubsidyBudgetCheckResult = {
   limit_atoms: bigint;
   ratio: number;
   previous_ratio: number;
+  release?: () => Promise<void>;
+  confirm?: () => void;
 };
 
 export function currentUtcHourBucket(nowMs = Date.now()): string {
@@ -30,6 +32,8 @@ export class LocalSubsidyBudgetTracker {
     ) => Promise<{ allowed: boolean; used: bigint } | null>,
     nowMs = Date.now(),
     redisConfigured = false,
+    releaseRedis?: (bucket: string) => Promise<void>,
+    confirmRedis?: (bucket: string) => void,
   ): Promise<SubsidyBudgetCheckResult> {
     if (lossAtoms <= 0n) {
       return {
@@ -60,9 +64,12 @@ export class LocalSubsidyBudgetTracker {
         limit_atoms: limitAtoms,
         ratio: denom > 0 ? Number(redisRes.used) / denom : 1,
         previous_ratio: denom > 0 ? Number(prevUsed) / denom : 1,
+        ...(redisRes.allowed && releaseRedis ? { release: () => releaseRedis(bucket) } : {}),
+        ...(redisRes.allowed && confirmRedis ? { confirm: () => confirmRedis(bucket) } : {}),
       };
     }
     if (redisConfigured) {
+      await releaseRedis?.(bucket);
       return {
         allowed: false,
         used_atoms: limitAtoms,
@@ -94,12 +101,23 @@ export class LocalSubsidyBudgetTracker {
       };
     }
     entry.used += lossAtoms;
+    const charged = entry;
+    let released = false;
     return {
       allowed: true,
       used_atoms: entry.used,
       limit_atoms: limitAtoms,
       ratio: denom > 0 ? Number(entry.used) / denom : 1,
       previous_ratio: previousRatio,
+      ...(releaseRedis
+        ? {
+            release: async () => {
+              if (released) return;
+              released = true;
+              charged.used -= lossAtoms;
+            },
+          }
+        : {}),
     };
   }
 }

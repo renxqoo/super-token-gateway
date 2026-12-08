@@ -189,6 +189,7 @@ export function selectInferenceRoutes(
   const runtimeOverrides = buildRuntimeOverridesMap(snap);
 
   let stickyChannelId: string | undefined;
+  let unavailableStickyChannelId: string | undefined;
   const stickyKey = request.stickyAffinity?.key ?? request.stickyKey;
   const stickyQualifies =
     stickyKey !== undefined &&
@@ -204,6 +205,7 @@ export function selectInferenceRoutes(
     const pinned = state.getStickyChannel(stickyKey, nowEpochMs);
     if (pinned) {
       stickyChannelId = pinned;
+      if (!deps.router.peekAvailable(pinned)) unavailableStickyChannelId = pinned;
     } else if (request.stickyAffinity && model.routing_strategy === "WEIGHTED") {
       const healthy = hydrated.filter(
         (c) =>
@@ -316,6 +318,19 @@ export function selectInferenceRoutes(
     }
     throw new GatewayError(503, "no_route", "No healthy channel available for this model");
   }
+  const preferred = selected[0]!.route;
+  const bypassedPreferredRoute = extendedHydrated.some(
+    (candidate) =>
+      candidate.enabled &&
+      candidate.channel_enabled &&
+      candidate.account_active &&
+      candidate.operations.includes(operation) &&
+      !isChannelDrained(runtimeOverrides, candidate.channel_id, nowEpochMs) &&
+      candidate.channel_id !== preferred.channel_id &&
+      (candidate.priority > preferred.priority ||
+        candidate.channel_id === unavailableStickyChannelId) &&
+      !selected.some(({ route }) => route.id === candidate.id),
+  );
   for (let i = 0; i < selected.length; i++) {
     const entry = selected[i]!;
     if (entry.probe) (acquiredProbes ??= new Map()).set(entry.route.channel_id, entry.probe);
@@ -350,6 +365,7 @@ export function selectInferenceRoutes(
   return {
     selected,
     singleProviderAttempt,
+    bypassedPreferredRoute,
     adaptive,
     stickyPrimaryChannelId: stickyChannelId,
     releaseAllPendingProbes,

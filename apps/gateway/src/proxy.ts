@@ -90,6 +90,7 @@ export async function handleInferenceRequest(
             idempotency,
             hasFallback: index + 1 < candidates.length,
             previous: retry?.previous ?? null,
+            firstContentDeadlineMs: retry?.firstContentDeadlineMs ?? candidate.firstByteDeadlineMs,
           });
           if (result instanceof Response) {
             return candidate.routedFromFallback
@@ -100,6 +101,11 @@ export async function handleInferenceRequest(
         }
         throw retry!.error;
       } catch (error) {
+        if (error instanceof ModelError)
+          telemetry.ensureGatewayError(
+            error.code,
+            logGatewayErrorMessage(error.message) ?? undefined,
+          );
         if (!resources.streamOwnsRequest) await accounting.rejectOutstandingHold();
         throw error;
       }

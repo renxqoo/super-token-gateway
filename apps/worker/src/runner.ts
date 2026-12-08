@@ -31,6 +31,7 @@ type WorkerRunnerOptions = {
   outboxConsumerName?: string;
   leaseKey?: number;
   fetchImpl?: typeof fetch;
+  healthDb?: SQL;
   probeChannels?: (signal: AbortSignal) => Promise<number>;
   probeIntervalMs?: number;
   channelHealthRetentionDays?: number;
@@ -48,7 +49,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
   const ledger = createLedgerEngine(db, { enableLeases: false });
   const asyncTasks = createAsyncTasksRepository(db);
   const configNodes = createGatewayConfigNodeRepository(db);
-  const channelHealth = createChannelHealthStore(db);
+  const channelHealth = createChannelHealthStore(options.healthDb ?? db);
   const healthRetentionDays = options.channelHealthRetentionDays ?? 30;
   const leaseKey = options.leaseKey ?? 81442599;
   const consumerName = options.outboxConsumerName ?? "business_webhook";
@@ -64,6 +65,8 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
 
   let reservedConn: Awaited<ReturnType<SQL["reserve"]>> | null = null;
   let hasLeadership = false;
+  let leadershipProbe: AbortController | undefined;
+  let activeProbe: Promise<void> | undefined;
   let running = false;
   let stopped = false;
   const timers: ReturnType<typeof setInterval>[] = [];
@@ -111,7 +114,14 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
     return leadershipCheck;
   }
 
+  function revokeLeadership(): void {
+    hasLeadership = false;
+    leadershipProbe?.abort();
+    leadershipProbe = undefined;
+  }
+
   async function checkLeadership(): Promise<boolean> {
+    if (stopped) return false;
     if (hasLeadership && reservedConn) {
       try {
         const [lock] = await reservedConn`SELECT NOT pg_is_in_recovery() AND EXISTS (
@@ -122,7 +132,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
         if (lock?.held) return true;
         throw new Error("Worker session no longer owns the ledger lock");
       } catch {
-        hasLeadership = false;
+        revokeLeadership();
         try {
           reservedConn.release();
         } catch {
@@ -143,9 +153,10 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
         reservedConn.release();
         reservedConn = null;
       }
+      if (hasLeadership) leadershipProbe = new AbortController();
       return hasLeadership;
     } catch {
-      hasLeadership = false;
+      revokeLeadership();
       if (reservedConn) {
         try {
           reservedConn.release();
@@ -159,14 +170,11 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
   }
 
   async function releaseLeadership(): Promise<void> {
-    if (!reservedConn) {
-      hasLeadership = false;
-      return;
-    }
+    const wasLeader = hasLeadership;
+    revokeLeadership();
+    if (!reservedConn) return;
     const conn = reservedConn;
     reservedConn = null;
-    const wasLeader = hasLeadership;
-    hasLeadership = false;
     try {
       if (wasLeader) {
         await conn`SELECT pg_advisory_unlock(${leaseKey})`;
@@ -275,6 +283,30 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
     };
   }
 
+  function probeAsLeader(): Promise<void> {
+    if (!options.probeChannels) return Promise.resolve();
+    const probe = options.probeChannels;
+    activeProbe ??= (async () => {
+      if (!(await ensureLeadership())) return;
+      const term = leadershipProbe;
+      if (!term || stopped) return;
+      const heartbeat = setInterval(
+        () => void ensureLeadership(),
+        Math.min(options.probeIntervalMs ?? 5_000, 1000),
+      );
+      heartbeat.unref();
+      try {
+        const count = await probe(term.signal);
+        if (!term.signal.aborted) probedChannelsTotal += count;
+      } finally {
+        clearInterval(heartbeat);
+      }
+    })().finally(() => {
+      activeProbe = undefined;
+    });
+    return activeProbe;
+  }
+
   async function runOnce(includePartitions = true): Promise<WorkerTickStats> {
     const leader = await ensureLeadership();
     if (!leader) {
@@ -296,9 +328,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
     await reconcileEvidence();
     const maintenance = await maintainLedger();
     const delivered_outbox_events = await deliverOutboxBatch();
-    if (options.probeChannels) {
-      probedChannelsTotal += await options.probeChannels(reconciliationStop.signal).catch(() => 0);
-    }
+    await probeAsLeader().catch(() => undefined);
     const prepared_months = includePartitions ? await ensurePartitions() : [];
     return {
       is_leader: true,
@@ -448,16 +478,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
         );
       }
       if (options.probeChannels) {
-        const probeFn = options.probeChannels;
-        scheduleTask(
-          async () => {
-            if (await ensureLeadership()) {
-              probedChannelsTotal += await probeFn(reconciliationStop.signal);
-            }
-          },
-          options.probeIntervalMs ?? 5_000,
-          "probing",
-        );
+        scheduleTask(probeAsLeader, options.probeIntervalMs ?? 5_000, "probing");
       }
       scheduleTask(async () => {
         if (await ensureLeadership()) {
@@ -475,9 +496,11 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
       stopped = true;
       running = false;
       reconciliationStop.abort();
+      leadershipProbe?.abort();
       for (const t of timers) clearInterval(t);
       timers.length = 0;
-      await Promise.all(Object.values(lanes));
+      await Promise.all([...Object.values(lanes), activeProbe?.catch(() => undefined)]);
+      await leadershipCheck;
       receiptPoller.close();
       await ledger.drain();
       await releaseLeadership();

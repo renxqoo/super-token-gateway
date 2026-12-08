@@ -12,5 +12,6 @@ export {
 } from './fields'
 export { FileField } from './file-field'
 export { FormDialog } from './form-dialog'
+export { PercentageField } from './percentage-field'
 export { CeilingsField, RatesField, UsageField } from './pricing-fields'
 export { ReasonDialog } from './reason-dialog'

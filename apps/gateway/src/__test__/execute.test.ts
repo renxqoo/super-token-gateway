@@ -35,6 +35,7 @@ type HarnessOptions = {
 const diagnostics: ResponseDiagnostics = {
   describeFailure: undefined,
   describeEventFailure: undefined,
+  observeResponse() {},
   bodyLimit: 0,
   codePathDiagnostics: false,
   logDiagnostics: false,
@@ -81,6 +82,7 @@ function harness(options: HarnessOptions = {}): Harness {
     },
     telemetry: {
       transportObserver: undefined,
+      observeAttempt() {},
       setStage: (stage: string) => events.push(`stage:${stage}`),
       noteRoutingDispatch: (dispatch: string) => events.push(`dispatch:${dispatch}`),
       recordAttemptFailure: (code: string, kind?: string, _detail?: unknown, stage?: string) =>
@@ -89,6 +91,7 @@ function harness(options: HarnessOptions = {}): Harness {
       emitAccessLog: (status: number, code: string | null) => events.push(`log:${status}:${code}`),
     },
     accounting: {
+      noteRejectedAttempt() {},
       get unknownAttempt() {
         return state.unknownAttempt;
       },
@@ -184,16 +187,16 @@ function harness(options: HarnessOptions = {}): Harness {
     },
     input,
   };
+}
 
-  function fastJson(status: number, body: unknown): FastUpstreamResult {
-    return {
-      fast: true,
-      status,
-      contentType: "application/json",
-      headers: { "content-type": "application/json" },
-      body: new TextEncoder().encode(JSON.stringify(body)),
-    };
-  }
+function fastJson(status: number, body: unknown): FastUpstreamResult {
+  return {
+    fast: true,
+    status,
+    contentType: "application/json",
+    headers: { "content-type": "application/json" },
+    body: new TextEncoder().encode(JSON.stringify(body)),
+  };
 }
 
 function streamedResponse(
@@ -386,7 +389,7 @@ test("a non-retryable provider status is returned to the client in its protocol 
   expect(await response.json()).toMatchObject({
     error: {
       code: "upstream_client_error",
-      message: "Upstream rejected request with HTTP 400",
+      message: "Upstream rejected the request",
       request_id: "req_1",
     },
   });
@@ -444,3 +447,39 @@ test("a video request that may have started upstream retains its admission until
   expect(run.events).toContain("video_retained:true");
   expect(run.events).not.toContain("video_retained:false");
 });
+
+test.each([false, true])(
+  "symptom: a deadline expiring during final admission marks an unsent attempt UNKNOWN (stream=%s)",
+  async (isStream) => {
+    const admission = Promise.withResolvers<undefined>();
+    const run = harness({ isStream, admitDispatch: () => admission.promise });
+    const outcome = executeAttempt(run.input);
+    Object.assign(run.input.attempt, { aborted: true, reason: new Error("attempt_timeout") });
+    admission.resolve(undefined);
+
+    const result = await outcome;
+    expect(isRetry(result)).toBe(true);
+    if (!isRetry(result)) throw new Error("Expected the attempted dispatch to fail");
+    expect(result.outcome).toBe("FAILED");
+    expect(result.error.code).toBe("upstream_timeout");
+    expect(run.sent).toHaveLength(0);
+    expect(run.events).not.toContain("unknown_attempt");
+    expect(run.events.some((event) => event.startsWith("channel_failure:"))).toBe(false);
+  },
+);
+
+test.each([false, true])(
+  "an expired dispatch deadline holds even before the abort callback runs (stream=%s)",
+  async (isStream) => {
+    const run = harness({
+      isStream,
+      respond: async () => fastJson(503, { error: { message: "target should not be called" } }),
+    });
+    run.input.startedAt = performance.now() - run.input.attemptTimeoutMs - 10;
+    const result = await executeAttempt(run.input);
+    expect(result).toMatchObject({ outcome: "FAILED", error: { code: "upstream_timeout" } });
+    expect(run.sent).toHaveLength(0);
+    expect(run.events).not.toContain("unknown_attempt");
+    expect(run.events.some((event) => event.startsWith("channel_failure:"))).toBe(false);
+  },
+);

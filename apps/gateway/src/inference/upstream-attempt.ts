@@ -214,7 +214,7 @@ export function createDispatchReservation(
     } catch (error) {
       if (error instanceof UpstreamPreDispatchError && !linked.signal.aborted) {
         telemetry.recordPreDispatchFailure(
-          candidate.channel.name,
+          candidate.channel,
           error.code,
           channelFailureKind(error.code),
           timing,

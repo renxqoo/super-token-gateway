@@ -403,19 +403,43 @@ local function add(a, b)
   for m = 1, k do rev[m] = out[k - m + 1] end
   return strip(table.concat(rev))
 end
+local function sub(a, b)
+  local out = {}
+  local borrow = 0
+  for i=0,#a-1 do
+    local left = string.byte(a, #a-i) - 48
+    local right = i < #b and string.byte(b, #b-i) - 48 or 0
+    local digit = left - right - borrow
+    borrow = digit < 0 and 1 or 0
+    out[i+1] = string.char((digit + 10) % 10 + 48)
+  end
+  return strip(string.reverse(table.concat(out)))
+end
 local key = KEYS[1]
+local receipt = KEYS[2]
 local loss = strip(ARGV[1])
 local limit = strip(ARGV[2])
 local ttlSec = tonumber(ARGV[3])
 local cur = strip(redis.call('GET', key) or '0')
+local charged = receipt and redis.call('GET', receipt) or false
+if receipt and loss == '0' then
+  if charged and charged ~= '0' and cmp(cur, charged) >= 0 then
+    cur = sub(cur, charged)
+    redis.call('SET', key, cur, 'KEEPTTL')
+  end
+  redis.call('SET', receipt, '0', 'EX', 120)
+  return {0, cur}
+end
+if charged then
+  return {charged == loss and 1 or 0, cur}
+end
 local nextVal = add(cur, loss)
 if cmp(nextVal, limit) > 0 then
   return {0, cur}
 end
-redis.call('SET', key, nextVal)
-if cur == '0' then
-  redis.call('EXPIRE', key, ttlSec)
-end
+local ttlRemaining = redis.call('PTTL', key)
+redis.call('SET', key, nextVal, 'PX', ttlRemaining > 0 and ttlRemaining or ttlSec * 1000)
+if receipt then redis.call('SET', receipt, loss, 'EX', ttlSec) end
 return {1, nextVal}
 `;
 export const subsidyBudgetSha = new Bun.CryptoHasher("sha1")

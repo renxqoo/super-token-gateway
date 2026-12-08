@@ -38,6 +38,7 @@ import {
   supplierBalanceAccountIdsSchema,
 } from "@gateway/contracts";
 import type { InternalApiDeps, InternalJsonRoute, InternalRoute } from "./internal-route-types.ts";
+import { createInferenceRequestLogReader } from "@gateway/ledger";
 
 export function registerInternalFinanceRoutes({
   jsonRoute,
@@ -181,22 +182,21 @@ export function registerInternalFinanceRoutes({
     "finance",
     rechargeSupplierSchema,
     async (c, body) => {
-      const accountId = parseUuid(c.req.param("accountId"), "accountId");
-      const res = await deps.ledger.rechargeSupplier({
+      const accountId = parseUuid(c.req.param("accountId"), "accountId").toLowerCase();
+      const { funding_revision, ...res } = await deps.ledger.rechargeSupplier({
         account_id: accountId,
         currency: body.currency,
         external_ref: body.external_ref,
         amount_atoms: body.amount_atoms,
         ...(body.reason ? { reason: body.reason } : {}),
       });
-      if (deps.snapshot.isLoaded()) {
-        const affectedChannels: string[] = [];
-        for (const ch of deps.snapshot.get().channels.values()) {
-          if (ch.account_id === accountId) affectedChannels.push(ch.id);
-        }
-        if (affectedChannels.length > 0) {
-          deps.router.clearFundingCooldownForChannels(affectedChannels);
-        }
+      if (funding_revision !== undefined) {
+        deps.cluster.supplierFunding.record({
+          kind: "recharged",
+          account_id: accountId,
+          currency: body.currency,
+          revision: funding_revision,
+        });
       }
       return c.json(res);
     },
@@ -603,11 +603,14 @@ export function registerInternalFinanceRoutes({
 
   route("GET", "/internal/v1/requests/:requestId", "auditor", async (c) => {
     const requestId = parseUuid(c.req.param("requestId"), "requestId");
-    const res = await deps.queries.getRequestBilling(requestId);
-    if (!res.hold && !res.charge) {
-      return c.json({ error: { code: "not_found", message: "Request billing not found" } }, 404);
+    const [billing, diagnostics] = await Promise.all([
+      deps.queries.getRequestBilling(requestId),
+      createInferenceRequestLogReader(deps.db).diagnostics(requestId),
+    ]);
+    if (!billing.hold && !billing.charge && !diagnostics) {
+      return c.json({ error: { code: "not_found", message: "Request not found" } }, 404);
     }
-    return c.json(res);
+    return c.json({ ...billing, diagnostics });
   });
 
   jsonRoute("POST", "/internal/v1/events/claim", "events", claimEventsSchema, async (c, body) => {

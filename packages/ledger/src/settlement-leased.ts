@@ -9,6 +9,7 @@ import type {
 } from "./types.ts";
 import type { LeaseManager } from "./lease-manager.ts";
 import { lockExactCells } from "./supplier-cell-locks.ts";
+import { inferenceAttemptInsert, writeInferenceAttempts } from "./inference-attempt-diagnostics.ts";
 import {
   cellKey,
   fastUuid,
@@ -118,6 +119,9 @@ export async function commitLeasedBatch(
     pChargePolicies.push(item.charge_policy ?? "CHARGE_CUSTOMER");
   }
 
+  const diagnostics = candidates.flatMap(({ item }) =>
+    item.diagnostics ? [item.diagnostics] : [],
+  );
   const [fastRow] = await db<
     {
       res: {
@@ -127,7 +131,7 @@ export async function commitLeasedBatch(
       };
     }[]
   >`
-    SELECT public.commit_leased_batch(
+    WITH settlement AS MATERIALIZED (SELECT public.commit_leased_batch(
       ${pgTextArray(pChargeIds)}::uuid[],
       ${pgTextArray(pEventIds)}::uuid[],
       ${pgTextArray(pRequestIds)}::uuid[],
@@ -156,7 +160,17 @@ export async function commitLeasedBatch(
       ${nextExpIso}::timestamptz,
       ${renewThresholdIso}::timestamptz,
       ${nowIso}::timestamptz
-    ) AS res
+    ) AS res)
+    ${
+      diagnostics.length
+        ? db`, recorded AS (${inferenceAttemptInsert(
+            db,
+            diagnostics,
+            db`EXISTS (SELECT 1 FROM settlement WHERE res->>'fast' = 'true')`,
+          )})`
+        : db.unsafe("")
+    }
+    SELECT res FROM settlement
   `;
 
   if (fastRow?.res?.fast) {
@@ -746,6 +760,10 @@ export async function commitLeasedBatch(
       )
     `;
 
+    await writeInferenceAttempts(
+      tx,
+      prepared.flatMap(({ cand: { item } }) => (item.diagnostics ? [item.diagnostics] : [])),
+    );
     for (const p of prepared) {
       results[p.cand.index] = {
         ok: true,

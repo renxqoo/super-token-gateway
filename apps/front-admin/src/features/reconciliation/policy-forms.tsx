@@ -18,6 +18,7 @@ import {
   TextField,
 } from '@/components/form'
 import { SectionCard } from '@/components/page/section-card'
+import { CurrencyField } from '@/features/shared/currency-select'
 import {
   useBillingAccounts,
   useChannels,
@@ -67,7 +68,7 @@ export function BudgetForm() {
     >
       <ApiForm
         schema={budgetSchema}
-        defaultValues={{ currency: 'USD', limit_decimal: '' }}
+        defaultValues={{ currency: '', limit_decimal: '' }}
         submitText='保存预算'
         successText='对账预算已保存'
         onSubmit={async ({ currency, limit_decimal }) => {
@@ -81,7 +82,7 @@ export function BudgetForm() {
       >
         {({ control }) => (
           <>
-            <TextField control={control} name='currency' label='币种' />
+            <CurrencyField control={control} name='currency' label='币种' />
             <TextField
               control={control}
               name='limit_decimal'
@@ -110,7 +111,7 @@ export function PolicyForm() {
         defaultValues={{
           billing_account_id: '',
           channel_id: '',
-          supplier_currency: 'USD',
+          supplier_currency: '',
           age_seconds: 86_400,
           max_customer_decimal: '',
           limit_decimal: '',
@@ -149,7 +150,7 @@ export function PolicyForm() {
               options={channels.options}
               loading={channels.loading}
             />
-            <TextField
+            <CurrencyField
               control={control}
               name='supplier_currency'
               label='上游币种'

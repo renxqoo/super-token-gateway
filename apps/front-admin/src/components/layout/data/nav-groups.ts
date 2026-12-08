@@ -75,6 +75,7 @@ export const navGroups: NavGroup[] = [
           { title: '价格模板', url: '/pricing-templates' },
           { title: '客户专属价', url: '/pricing-overrides' },
           { title: '调价规则与试算', url: '/pricing-modifiers' },
+          { title: '币种管理', url: '/currencies' },
           { title: '汇率管理', url: '/fx-rates' },
         ],
       },

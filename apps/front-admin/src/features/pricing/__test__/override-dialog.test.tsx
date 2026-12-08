@@ -94,3 +94,35 @@ describe('exact customer prices', () => {
     expect(body).not.toHaveProperty('billing_template_id')
   })
 })
+
+it('edits the price multiplier as a percentage and sends the exact ratio', async () => {
+  adminServer.reset()
+  useAuthStore.getState().setSession(testSession)
+  const discounted = {
+    ...override,
+    overrideKind: 'MULTIPLIER',
+    billingPriceId: null,
+    multiplierNumerator: '9',
+    multiplierDenominator: '10',
+  }
+  adminServer.on('GET /pricing-overrides', () => ({
+    body: { items: [discounted] },
+  }))
+  adminServer.on('PUT /pricing-overrides', () => ({ body: discounted }))
+
+  const screen = await editOverride()
+  const dialog = screen.getByRole('dialog', { name: '编辑客户专属价' })
+  const percentage = dialog.getByLabelText('价格倍率')
+  await expect.element(percentage).toHaveValue('90')
+  await userEvent.fill(percentage, '88.5%')
+  await expect
+    .element(dialog.getByText('%', { exact: true }))
+    .not.toBeInTheDocument()
+  await userEvent.click(dialog.getByRole('button', { name: '保存' }))
+
+  expect(await savedBody('PUT /pricing-overrides')).toMatchObject({
+    override_kind: 'MULTIPLIER',
+    multiplier_numerator: '177',
+    multiplier_denominator: '200',
+  })
+})

@@ -1,7 +1,7 @@
-import { isConversationalOperation } from "@gateway/ai/values";
+import { safeProviderIdentifier } from "@gateway/ai";
+import { isConversationalOperation, type Operation, type Protocol } from "@gateway/ai/values";
+import { generationResponseIdDigest, type ApiKeyRecord } from "@gateway/ledger";
 import type { RequestFailureKind } from "@gateway/kernel";
-import type { ApiKeyRecord } from "@gateway/ledger";
-import type { Operation, Protocol } from "@gateway/ai/values";
 import { fastUuid } from "../proxy-state.ts";
 import type { AccessLogRecord, TraceContext } from "../observability.ts";
 import type { UpstreamTimingObserver } from "@gateway/contracts";
@@ -20,9 +20,29 @@ import type { TraceAttempt } from "../trace-types.ts";
 import { logErrorCode } from "../inference-request-log.ts";
 import { classifyRequestFailureKind } from "./attempt/response/http.ts";
 import type { ProxyDependencies } from "./types.ts";
+import type {
+  InferenceAttemptDiagnostic,
+  InferenceAttemptWrite,
+  InferenceRequestDiagnostic,
+  ReconciliationReason,
+} from "@gateway/ledger";
+
+type InferenceTelemetryDependencies = Pick<
+  ProxyDependencies,
+  "config" | "metrics" | "recordInferenceRequest" | "traceQueue"
+>;
 
 export class InferenceTelemetry {
+  private readonly attempts = new Map<string, InferenceAttemptDiagnostic>();
+  private activeAttemptId: string | undefined;
+  private preparedOutputLimit: string | undefined;
+  private readonly snapshots = new WeakMap<InferenceAttemptDiagnostic, InferenceAttemptWrite>();
+  private attemptWriteVersion = 0;
+  private clientSse: "buffered" | "relayed" | undefined;
+  private clientTerminalError: string | undefined;
+  private requestedOutputLimit: string | undefined;
   private logBillingRequestId: string | null = null;
+  private videoTask: InferenceRequestDiagnostic["video_task"];
   private logBillingAccountId: string | null = null;
   private logApiKeyId: string | null = null;
   private logEnterpriseMemberId: string | null = null;
@@ -37,7 +57,10 @@ export class InferenceTelemetry {
   private logTokenizer: AccessLogRecord["tokenizer"];
   private logUsageSource: "estimated" | "observed_partial" | undefined;
   private logTtftMs: number | null = null;
+  private healthAttemptStart = 0;
+  firstContentMs: number | undefined;
   private logResponseId: string | null = null;
+  private logResponseIdDigest: string | undefined;
   private logAppReferer: string | null = null;
   private logAppTitle: string | null = null;
   private logTags: string[] = [];
@@ -66,7 +89,7 @@ export class InferenceTelemetry {
     | undefined;
 
   constructor(
-    private readonly deps: ProxyDependencies,
+    private readonly deps: InferenceTelemetryDependencies,
     private readonly operation: Operation,
     private readonly requestId: string,
     private readonly trace: TraceContext,
@@ -75,6 +98,10 @@ export class InferenceTelemetry {
 
   get trackFirstText(): boolean {
     return this.traceProtocol !== null;
+  }
+
+  observeVideoTask(observation: NonNullable<InferenceRequestDiagnostic["video_task"]>): void {
+    this.videoTask = observation;
   }
 
   setBillingRequestId(id: string): void {
@@ -94,7 +121,9 @@ export class InferenceTelemetry {
   }
 
   setResponseId(id: string | null): void {
-    this.logResponseId = id;
+    this.logResponseId = safeProviderIdentifier(id, 256) ?? null;
+    this.logResponseIdDigest =
+      id && id.length <= 200 && !this.logResponseId ? generationResponseIdDigest(id) : undefined;
   }
 
   setAttribution(meta: {
@@ -109,6 +138,7 @@ export class InferenceTelemetry {
 
   setChannel(channel: string, channelId?: string | null): void {
     this.logChannel = channel;
+    this.logFailureKind = null;
     if (channelId !== undefined) this.logChannelId = channelId;
   }
 
@@ -118,6 +148,130 @@ export class InferenceTelemetry {
 
   setStage(stage: ChannelFailureStage): void {
     this.channelStage = stage;
+  }
+
+  setRequestedOutputLimit(value: string | undefined): void {
+    this.requestedOutputLimit = value;
+  }
+
+  observePreparedOutput(sent: string | undefined, reserved: number | undefined): void {
+    this.preparedOutputLimit = sent;
+    const requested = this.requestedOutputLimit;
+    this.observeAttempt({
+      ...(requested && { requested_output_tokens: requested }),
+      ...(reserved !== undefined && { reserved_output_tokens: reserved }),
+      ...(sent && {
+        output_limit_source:
+          sent === requested
+            ? sent === String(reserved)
+              ? "request_or_gateway"
+              : "request"
+            : sent === String(reserved)
+              ? "gateway"
+              : "provider_adapter",
+      }),
+    });
+  }
+
+  observeAttempt(observation: Partial<InferenceAttemptDiagnostic>): void {
+    const active = this.activeAttemptId ? this.attempts.get(this.activeAttemptId) : undefined;
+    if (!active) return;
+    const {
+      finish_reasons,
+      adapted_finish_reasons,
+      provider_error,
+      response_body_limit,
+      ...fields
+    } = observation;
+    this.snapshots.delete(active);
+    Object.assign(active, fields);
+    if (provider_error) {
+      active.provider_error = { ...active.provider_error, ...provider_error };
+    }
+    if (response_body_limit)
+      active.response_body_limit = { ...active.response_body_limit, ...response_body_limit };
+    for (const [key, reasons] of [
+      ["finish_reasons", finish_reasons],
+      ["adapted_finish_reasons", adapted_finish_reasons],
+    ] as const) {
+      if (!reasons) continue;
+      const existing = active[key] ?? [];
+      for (const finish of reasons) {
+        if (
+          existing.length < 32 &&
+          !existing.some((prior) => prior.index === finish.index && prior.reason === finish.reason)
+        )
+          existing.push(finish);
+      }
+      active[key] = existing;
+    }
+  }
+
+  observeGatewayError(code: string, message?: string, stage: string = this.channelStage): void {
+    this.observeAttempt({
+      gateway_error: {
+        code: logErrorCode(code) ?? "request_failed",
+        stage,
+        ...(message && { message }),
+      },
+    });
+  }
+
+  confirmUpstreamTerminal(event: string): void {
+    const active = this.activeAttemptId ? this.attempts.get(this.activeAttemptId) : undefined;
+    if (active)
+      this.observeAttempt({
+        terminal_event: active.terminal_event ?? event,
+        upstream_protocol_complete: true,
+      });
+  }
+
+  ensureGatewayError(code: string, message?: string): void {
+    const active = this.activeAttemptId ? this.attempts.get(this.activeAttemptId) : undefined;
+    if (!active?.gateway_error) this.observeGatewayError(code, message);
+  }
+
+  noteClientSse(kind: "buffered" | "relayed"): void {
+    this.clientSse = kind;
+  }
+
+  noteClientTerminalError(code: string): void {
+    this.clientTerminalError = logErrorCode(code) ?? "request_failed";
+  }
+
+  reconciliationReason(): ReconciliationReason {
+    const active = this.activeAttemptId ? this.attempts.get(this.activeAttemptId) : undefined;
+    if (!active) return "upstream_outcome_unobserved";
+    switch (active.billing_usage?.status) {
+      case "missing":
+        return "usage_missing";
+      case "incomplete":
+        return "usage_incomplete";
+      case "invalid":
+        return "usage_invalid";
+      case "conflict":
+        return "usage_conflict";
+    }
+    if (active.response_body_limit) return "response_body_limit";
+    if (active.gateway_error?.code === "ledger_commit_failed") return "ledger_commit_unconfirmed";
+    if (active.terminal_event || active.provider_error || (active.upstream_status ?? 0) >= 400)
+      return "upstream_fee_unconfirmed";
+    return "upstream_outcome_unobserved";
+  }
+
+  attemptSnapshot(attemptId = this.activeAttemptId): InferenceAttemptWrite | undefined {
+    const details = attemptId && this.attempts.get(attemptId);
+    if (!details || !attemptId) return undefined;
+    const existing = this.snapshots.get(details);
+    if (existing) return existing;
+    const snapshot = {
+      attempt_id: attemptId,
+      request_id: this.requestId,
+      write_version: ++this.attemptWriteVersion,
+      details: structuredClone(details),
+    };
+    this.snapshots.set(details, snapshot);
+    return snapshot;
   }
 
   setLatency(latency: number): void {
@@ -192,28 +346,53 @@ export class InferenceTelemetry {
       this.routingAttempt = { routeId, dispatch: "not_sent" };
     }
     this.logAttempts = number;
+    this.healthAttemptStart = startedAt;
+    this.firstContentMs = undefined;
     this.traceChannel = channel;
     this.failureRecorded = false;
     this.channelStage = "request_prepare";
+    this.activeAttemptId = id;
+    this.preparedOutputLimit = undefined;
+    if (this.deps.recordInferenceRequest)
+      this.attempts.set(id, {
+        order: this.attempts.get(id)?.order ?? this.attempts.size + 1,
+        channel,
+        ...(this.logChannelId && { channel_id: this.logChannelId }),
+        route_id: routeId,
+        dispatch: "not_sent",
+      });
     this.requestTrace?.beginAttempt(startedAt, { id, number, channel }, timing);
   }
 
   get transportObserver(): UpstreamTimingObserver | undefined {
     const trace = this.requestTrace?.transportObserver;
     const routing = this.routingAttempt;
-    if (!routing) return trace;
+    if (!routing && !this.deps.recordInferenceRequest) return trace;
+    const attemptId = this.activeAttemptId;
     return (phase, at) => {
       if (phase === "request_written") {
-        routing.dispatch = "sent";
-        routing.writtenAt ??= at;
-      } else if (phase === "response_headers") {
+        if (this.activeAttemptId === attemptId) this.observeDispatch("sent");
+        if (routing) {
+          routing.dispatch = "sent";
+          routing.writtenAt ??= at;
+        }
+      } else if (phase === "response_headers" && routing) {
         routing.headersAt ??= at;
       }
       trace?.(phase, at);
     };
   }
 
+  private observeDispatch(dispatch: RoutingDispatch): void {
+    this.observeAttempt({
+      dispatch: dispatch === "possible" ? "uncertain" : dispatch,
+      ...(dispatch === "sent" &&
+        this.preparedOutputLimit && { sent_output_tokens: this.preparedOutputLimit }),
+    });
+  }
+
   noteRoutingDispatch(dispatch: RoutingDispatch): void {
+    this.observeDispatch(dispatch);
     if (this.routingAttempt && this.routingAttempt.dispatch !== "sent") {
       this.routingAttempt.dispatch = dispatch;
     }
@@ -224,10 +403,12 @@ export class InferenceTelemetry {
   }
 
   observeRoutingContent(): void {
+    const now = performance.now();
+    this.firstContentMs ??= now - this.healthAttemptStart;
     const attempt = this.routingAttempt;
     if (!this.routingModel || attempt?.writtenAt === undefined || attempt.firstContent) return;
     attempt.firstContent = true;
-    const elapsedMs = performance.now() - attempt.writtenAt;
+    const elapsedMs = now - attempt.writtenAt;
     this.observeRoutingLatency(elapsedMs);
     this.deps.metrics.routing.observeFirstContent(
       this.routingModel,
@@ -332,6 +513,16 @@ export class InferenceTelemetry {
     details?: TraceAttempt["providerError"],
     stage = this.channelStage,
   ): void {
+    const active = this.activeAttemptId ? this.attempts.get(this.activeAttemptId) : undefined;
+    if (active && !active.gateway_error) this.observeGatewayError(code, undefined, stage);
+    if (
+      details &&
+      active?.provider_error &&
+      (!active.provider_error.code || details.code === active.provider_error.code)
+    )
+      this.observeAttempt({
+        provider_error: { ...active.provider_error, summary: details.summary },
+      });
     if (!this.traceChannel || this.failureRecorded) return;
     this.failureRecorded = true;
     if (this.routingAttempt && stage !== "request_prepare") {
@@ -346,19 +537,28 @@ export class InferenceTelemetry {
   }
 
   recordPreDispatchFailure(
-    channel: string,
+    channel: { id: string; name: string },
     code: string,
     kind: ChannelFailureKind,
     timing?: ReturnType<typeof createTransportTiming>,
     id?: string,
     startedAt?: number,
   ): void {
-    this.deps.metrics.recordChannelFailure(channel, "pre_dispatch", kind);
+    this.deps.metrics.recordChannelFailure(channel.name, "pre_dispatch", kind);
     if ((!this.deps.traceQueue && !this.deps.recordInferenceRequest) || !this.requestTrace) return;
     const at = performance.now();
+    const attemptId = id ?? fastUuid();
+    if (this.deps.recordInferenceRequest)
+      this.attempts.set(attemptId, {
+        order: this.attempts.get(attemptId)?.order ?? this.attempts.size + 1,
+        channel: channel.name,
+        channel_id: channel.id,
+        dispatch: "not_sent",
+        gateway_error: { code: logErrorCode(code) ?? "request_failed", stage: "pre_dispatch" },
+      });
     this.requestTrace.recordPreDispatchFailure(
-      id ?? fastUuid(),
-      channel,
+      attemptId,
+      channel.name,
       startedAt ?? at,
       at,
       code,
@@ -376,15 +576,15 @@ export class InferenceTelemetry {
     this.logged = true;
     const ended = performance.now();
     const durationMs = ended - this.requestStart;
+    const clientCancelled = status === 499 && errorCode === "client_aborted";
     if (this.routingModel) {
-      const outcome =
-        status === 499
-          ? "cancelled"
-          : status >= 200 && status < 300 && !errorCode
-            ? "complete"
-            : status < 500 && status !== 429
-              ? "rejected"
-              : "failed";
+      const outcome = clientCancelled
+        ? "cancelled"
+        : status >= 200 && status < 300 && !errorCode
+          ? "complete"
+          : status < 500 && status !== 429
+            ? "rejected"
+            : "failed";
       if (outcome === "cancelled" && this.routingAttempt) this.routingAttempt.outcome = outcome;
       this.deps.metrics.routing.observeDelivery(
         this.routingModel,
@@ -466,40 +666,76 @@ export class InferenceTelemetry {
       const attempts = this.requestTrace?.completedAttempts.attempts ?? [];
       const lastAttempt = attempts.at(-1);
       const channel = this.logChannel ?? lastAttempt?.channel ?? null;
-      record({
-        request_id: this.requestId,
-        billing_request_id: this.logBillingRequestId,
-        billing_account_id: this.logBillingAccountId,
-        api_key_id: this.logApiKeyId,
-        enterprise_member_id: this.logEnterpriseMemberId,
-        started_at: new Date(performance.timeOrigin + this.requestStart).toISOString(),
-        duration_ms: Math.round(durationMs),
-        operation: this.operation,
-        model: this.logModel,
-        channel,
-        channel_id: this.logChannelId,
-        failure_kind: this.logFailureKind ?? classifyRequestFailureKind(errorCode, status),
-        status,
-        error_code: logErrorCode(errorCode),
-        error_message:
-          status >= 400 || errorCode
-            ? (errorMessage ??
-              (lastAttempt?.channel === channel
-                ? (lastAttempt?.providerError?.summary ?? null)
-                : null))
-            : null,
-        attempts: attempts.map((attempt) => ({
-          id: attempt.id,
-          channel: attempt.channel,
-          status: attempt.status ?? null,
-          error_code: logErrorCode(attempt.providerError?.code ?? attempt.error ?? null),
-          error_message: attempt.providerError?.summary ?? null,
-        })),
-        response_id: this.logResponseId,
-        app_referer: this.logAppReferer,
-        app_title: this.logAppTitle,
-        tags: this.logTags,
+      const active = this.activeAttemptId ? this.attempts.get(this.activeAttemptId) : undefined;
+      const isFailure = status >= 400 || Boolean(errorCode);
+      const terminalErrorCode =
+        this.clientTerminalError ?? (this.clientSse ? undefined : logErrorCode(errorCode));
+      const snapshots = [...this.attempts.keys()].flatMap((id) => {
+        const attempt = this.attemptSnapshot(id);
+        return attempt ? [attempt] : [];
       });
+      record(
+        {
+          request_id: this.requestId,
+          billing_request_id: this.logBillingRequestId,
+          billing_account_id: this.logBillingAccountId,
+          api_key_id: this.logApiKeyId,
+          enterprise_member_id: this.logEnterpriseMemberId,
+          started_at: new Date(performance.timeOrigin + this.requestStart).toISOString(),
+          duration_ms: Math.round(durationMs),
+          operation: this.operation,
+          model: this.logModel,
+          channel,
+          channel_id: this.logChannelId,
+          failure_kind: isFailure
+            ? (this.logFailureKind ?? classifyRequestFailureKind(errorCode, status))
+            : null,
+          status,
+          error_code: logErrorCode(errorCode),
+          error_message:
+            status >= 400 || errorCode
+              ? (errorMessage ??
+                active?.gateway_error?.message ??
+                (lastAttempt?.channel === channel
+                  ? (lastAttempt?.providerError?.summary ?? null)
+                  : null))
+              : null,
+          attempts: attempts.map((attempt) => ({
+            id: attempt.id,
+            channel: attempt.channel,
+            status: attempt.status ?? null,
+            error_code: logErrorCode(attempt.providerError?.code ?? attempt.error ?? null),
+            error_message: attempt.providerError?.summary ?? null,
+          })),
+          response_id: this.logResponseId,
+          ...(this.logResponseIdDigest && { response_id_digest: this.logResponseIdDigest }),
+          app_referer: this.logAppReferer,
+          app_title: this.logAppTitle,
+          tags: this.logTags,
+          diagnostics: {
+            outcome: clientCancelled
+              ? "cancelled"
+              : isFailure
+                ? "failed"
+                : (active?.adapted_finish_reasons ?? active?.finish_reasons)?.some(
+                      ({ category }) => category === "length",
+                    )
+                  ? "truncated"
+                  : "succeeded",
+            client_http_status:
+              clientCancelled && this.clientSse !== "relayed"
+                ? null
+                : this.clientSse
+                  ? 200
+                  : status,
+            client_transport: this.clientSse ? "sse" : "http",
+            ...(this.videoTask && { video_task: this.videoTask }),
+            ...(terminalErrorCode &&
+              !clientCancelled && { terminal_error_code: terminalErrorCode }),
+          },
+        },
+        snapshots,
+      );
     }
     this.finishRoutingAttempt();
     if (!this.deps.metrics.isAccessLogEnabled) {
@@ -537,7 +773,7 @@ export class InferenceTelemetry {
 }
 
 export function createInferenceTelemetry(
-  deps: ProxyDependencies,
+  deps: InferenceTelemetryDependencies,
   operation: Operation,
   requestId: string,
   trace: TraceContext,

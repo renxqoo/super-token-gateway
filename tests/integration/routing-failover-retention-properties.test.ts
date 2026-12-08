@@ -50,6 +50,20 @@ test.each([
         maxAttempts: limit,
         supplierPrices: supplierFees.map(fee),
       });
+      const configured = await internalCall(runtime.internalApp, "PUT", "/internal/v1/models", {
+        name: fixture.model,
+        operations: ["chat"],
+        routing_strategy: "ROUND_ROBIN",
+        max_output_tokens: 64,
+        adaptive_routing: {
+          operations: ["chat"],
+          mode: "observe",
+          execution_policy: "route",
+          first_content_target_ms: 1500,
+          fallback_margin_policy: { default_mode: "availability_first" },
+        },
+      });
+      expect(configured.status, JSON.stringify(configured.data)).toBe(200);
       const dispatches: { index: number; row: Dispatch | undefined }[] = [];
       const channelIds = fixture.channels.map(({ id }) => String(id));
       const customerPriceIds: string[] = [];

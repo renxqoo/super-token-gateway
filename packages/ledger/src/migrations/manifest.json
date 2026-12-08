@@ -364,8 +364,44 @@
       "version": 2026120701,
       "files": [
         {
-          "path": "./migrations/0040_intelligent_routing_channel_health.sql",
-          "checksum": "1e8020f30ea79b570ca918c987399fb1186d792e081ce9a0943c16cd604a9f49"
+          "path": "./migrations/0040_inference_diagnostics.sql",
+          "checksum": "8aaa0bf0445676a096d46fe7d341fb76a9415ee1209a00a7a9181de3cd5f2819"
+        }
+      ]
+    },
+    {
+      "version": 2026120702,
+      "files": [
+        {
+          "path": "./migrations/0041_generation_response_id_digest.sql",
+          "checksum": "2dca85842c8f80af3dffaa431a119cf75238ff28a16e75b38f7d007a1913e24d"
+        }
+      ]
+    },
+    {
+      "version": 2026120801,
+      "files": [
+        {
+          "path": "./migrations/0042_intelligent_routing_channel_health.sql",
+          "checksum": "80aed789e830e25f6d5cf45d50f0d444bb8bac8d8d739a05afb082df32ecc18c"
+        }
+      ]
+    },
+    {
+      "version": 2026120802,
+      "files": [
+        {
+          "path": "./migrations/0043_channel_probe_claims.sql",
+          "checksum": "77436858455795ad12a7e7312c55344b5f633734fb850f317b4aba3f1354ca41"
+        }
+      ]
+    },
+    {
+      "version": 2026120803,
+      "files": [
+        {
+          "path": "./migrations/0044_channel_probe_recovery_version.sql",
+          "checksum": "4b669212b9d989370bfc7f929f4179f71e976e0f5b98df711d55db9144258987"
         }
       ]
     }

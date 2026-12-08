@@ -23,6 +23,9 @@ const channelId = 'aaaaaaaa-4444-4444-8444-444444444444'
 
 it('symptom: a business-rejected receipt closes as if it were accepted', async () => {
   const endpoint = 'POST /finance/reconciliation/receipts'
+  adminServer.on('GET /currencies', () => ({
+    body: { items: [{ code: 'USD', name: '美元', symbol: '$' }] },
+  }))
   adminServer.on(endpoint, ({ body }) => {
     const evidence = (body as { receipts: { evidence_ref: string }[] })
       .receipts[0]?.evidence_ref
@@ -51,6 +54,8 @@ it('symptom: a business-rejected receipt closes as if it were accepted', async (
   await userEvent.fill(screen.getByLabelText('上游调用 ID'), attemptId)
   await userEvent.fill(screen.getByLabelText('上游账户 ID'), accountId)
   await userEvent.fill(screen.getByLabelText('渠道 ID'), channelId)
+  await userEvent.click(screen.getByLabelText('上游币种'))
+  await userEvent.click(screen.getByRole('option', { name: 'USD · 美元' }))
   await userEvent.fill(screen.getByLabelText('上游请求 ID'), 'provider-1')
   await userEvent.fill(screen.getByLabelText('凭证编号'), 'conflicting-receipt')
   await userEvent.fill(screen.getByLabelText('上游成本金额'), '2')

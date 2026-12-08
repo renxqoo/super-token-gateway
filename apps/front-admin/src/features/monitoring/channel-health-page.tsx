@@ -283,13 +283,12 @@ export function ChannelHealthPage() {
               onSelect: () => resetMutation.mutate(row.original),
             },
             {
-              label: '查看失败请求日志',
+              label: '查看渠道失败尝试',
               onSelect: () =>
                 void rootNavigate({
                   to: '/request-logs',
                   search: {
-                    channel_id: row.original.channel_id,
-                    outcome: 'failed',
+                    failed_channel_id: row.original.channel_id,
                   },
                 }),
             },
@@ -531,6 +530,7 @@ export function ChannelHealthPage() {
       <ChannelHealthDrawer
         channel={selectedChannel}
         window={activeWindow}
+        model={search.model}
         nodes={summaryQuery.data?.nodes ?? []}
         probePending={probeMutation.isPending}
         resetPending={resetMutation.isPending}
