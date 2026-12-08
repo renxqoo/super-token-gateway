@@ -4,7 +4,7 @@ import { Link } from '@tanstack/react-router'
 import { marketplaceApi } from '@/api'
 import { ArrowRight, Search, Sparkles, Terminal } from 'lucide-react'
 import { type MarketplaceModel } from '@/api/marketplace'
-import { atomsToDecimal } from '@/lib/money'
+import { atomsToDecimal, billingUnitLabel } from '@/lib/money'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -44,7 +44,7 @@ function perMillionPrice(
 function formatPerMillion(value: number | null, currency?: string) {
   if (value === null) return '—'
   const num = value >= 1 ? value.toFixed(2) : value.toPrecision(3)
-  return `${num} ${currency ?? ''}/1M`.trim()
+  return `${num} ${currency ? billingUnitLabel(currency) : ''}/1M`.trim()
 }
 
 export function ModelsPage() {

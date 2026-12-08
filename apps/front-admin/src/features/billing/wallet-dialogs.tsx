@@ -1,7 +1,13 @@
 import { z } from 'zod'
 import { financeApi } from '@/api'
+import { SERVICE_POINTS } from '@gateway/kernel'
 import { type Wallet } from '@/api/finance'
-import { atomsToDecimal, formatAtoms, isValidAmount } from '@/lib/money'
+import {
+  atomsToDecimal,
+  billingUnitLabel,
+  formatAtoms,
+  isValidAmount,
+} from '@/lib/money'
 import {
   amount,
   integer,
@@ -136,7 +142,7 @@ export function TopUpDialog({ accountId, wallet, onClose }: WalletDialogProps) {
             control={control}
             name='amount_decimal'
             label='金额'
-            suffix={wallet.currency}
+            suffix={billingUnitLabel(wallet.currency)}
           />
           <TextField
             control={control}
@@ -192,7 +198,7 @@ export function GrantDialog({ accountId, wallet, onClose }: WalletDialogProps) {
             control={control}
             name='amount_decimal'
             label='金额'
-            suffix={wallet.currency}
+            suffix={billingUnitLabel(wallet.currency)}
           />
           <TextField
             control={control}
@@ -242,11 +248,19 @@ export function WalletAdjustDialog({
   wallet,
   onClose,
 }: WalletDialogProps) {
+  const points = wallet.currency === SERVICE_POINTS
   return (
     <FormDialog
       title='钱包调账'
-      description='正数增加余额，负数扣减余额。操作会写入账本，无法删除。'
-      schema={adjustmentSchema}
+      description={
+        points
+          ? '积分钱包只支持调减。补偿客户请发放赠送积分。'
+          : '正数增加余额，负数扣减余额。操作会写入账本，无法删除。'
+      }
+      schema={adjustmentSchema.refine(
+        ({ delta_decimal }) => !points || delta_decimal.trim().startsWith('-'),
+        { path: ['delta_decimal'], message: '积分钱包调账金额必须为负数' }
+      )}
       defaultValues={{
         delta_decimal: '',
         external_ref: createReference('adjust'),
@@ -272,7 +286,7 @@ export function WalletAdjustDialog({
             control={control}
             name='delta_decimal'
             label='调整金额'
-            suffix={wallet.currency}
+            suffix={billingUnitLabel(wallet.currency)}
           />
           <TextField
             control={control}
@@ -286,12 +300,14 @@ export function WalletAdjustDialog({
             label='额度类型'
             options={lotKindOptions}
           />
-          <SwitchField
-            control={control}
-            name='force_debt'
-            label='允许产生欠款'
-            description='提交 force_debt，余额不足时可能形成欠款。'
-          />
+          {!points && (
+            <SwitchField
+              control={control}
+              name='force_debt'
+              label='允许产生欠款'
+              description='提交 force_debt，余额不足时可能形成欠款。'
+            />
+          )}
           <div className='full'>
             <TextareaField control={control} name='reason' label='原因' />
           </div>
@@ -392,7 +408,7 @@ export function CreditDialog({
                 control={control}
                 name='credit_limit_decimal'
                 label='个人信用额度'
-                suffix={wallet.currency}
+                suffix={billingUnitLabel(wallet.currency)}
                 description='可填写 0 表示显式禁用该账户授信，即使平台调高默认额度也不会覆盖。'
               />
             )}

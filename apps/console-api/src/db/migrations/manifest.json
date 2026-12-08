@@ -99,6 +99,41 @@
       "version": 2026120701,
       "path": "./migrations/0019_currencies.sql",
       "checksum": "33e17646af09507beb5d2c5f4d88319c84a8a9dd46215f994ca02932e519c2e7"
+    },
+    {
+      "version": 2026120702,
+      "path": "./migrations/0020_reserve_service_points.sql",
+      "checksum": "f30a8178a4d97066fa50120efccce38dae65f437ea729e0d4da45b2717dd4d0e"
+    },
+    {
+      "version": 2026120703,
+      "path": "./migrations/0021_point_purchases.sql",
+      "checksum": "a300ce608ed7d815ca46e6cbba99b430758e36ca1b778e1b88e5e141e544aff0"
+    },
+    {
+      "version": 2026120801,
+      "path": "./migrations/0022_point_order_amount_mode.sql",
+      "checksum": "d112065659b5676d1bf568371ec389e6075bc6f41c4d0d4185b1a81569b019b7"
+    },
+    {
+      "version": 2026120802,
+      "path": "./migrations/0023_point_refund_capacity.sql",
+      "checksum": "d6da53b7686e66528218ff38ef29920a4db93d3e979ac7b1691e9f6070420b3d"
+    },
+    {
+      "version": 2026120803,
+      "path": "./migrations/0024_point_payment_evidence.sql",
+      "checksum": "7f8a1a3c2a0d393ae7bc86a471066c3c82244a5c5b74f95ce3785892f3a03ea8"
+    },
+    {
+      "version": 2026120804,
+      "path": "./migrations/0025_point_refund_rounding.sql",
+      "checksum": "9a3d3f698bee6cfc451496cefb30e5f65283ce576df3062572f6843dd78376f7"
+    },
+    {
+      "version": 2026120805,
+      "path": "./migrations/0026_point_bonus_credit_recovery.sql",
+      "checksum": "ff22476c7416b44aecc90b4161dec9923e4d60c7da76594b14b4d1858d7595cf"
     }
   ]
 }

@@ -1,5 +1,5 @@
 import type { SQL } from "bun";
-import { canonical, hasCompleteSnapshotUsage, type Pricing } from "@gateway/kernel";
+import { canonical, hasCompleteSnapshotUsage, SERVICE_POINTS, type Pricing } from "@gateway/kernel";
 import type { Usage } from "@gateway/ai/values";
 import type {
   CommitTerminalInput,
@@ -182,7 +182,11 @@ async function settleAuthorizedCustomer(
   };
   try {
     const { customerAtoms } = priceSettlement(item);
-    if (!hold.enterprise_member_id && customerAtoms > BigInt(hold.held_atoms))
+    if (
+      !hold.enterprise_member_id &&
+      item.billing_pricing.currency !== SERVICE_POINTS &&
+      customerAtoms > BigInt(hold.held_atoms)
+    )
       return "customer_authorization_exceeded";
   } catch {
     return "invalid_customer_usage";

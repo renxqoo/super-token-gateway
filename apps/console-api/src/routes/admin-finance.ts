@@ -2,9 +2,10 @@ import { Hono, type Context } from "hono";
 import { eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { assertKnownQueryParameters, GatewayError } from "@gateway/contracts";
-import { AMOUNT_DECIMALS } from "@gateway/kernel";
+import { AMOUNT_DECIMALS, SERVICE_POINTS } from "@gateway/kernel";
 import { recordAuditLog } from "../auth.ts";
 import { billingAccounts } from "../db/schema.ts";
+import { isReservedPointsReference } from "../point-billing-policy.ts";
 import {
   currencySchema,
   enrichAdminChargeDecimals,
@@ -228,6 +229,13 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
     const actor = c.get("user");
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
     const body = await parseJsonBody(c, topupSchema);
+    if (isReservedPointsReference(body.external_ref)) {
+      throw new GatewayError(
+        400,
+        "validation_error",
+        "Points references are reserved for points orders",
+      );
+    }
     const amountAtoms = resolveAtomsAmount(body.amount_atoms, body.amount_decimal, {
       field: "amount",
       allowNegative: false,
@@ -235,6 +243,13 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
     });
     const billingAccount = await deps.sync.admission.ensureBillingAccountSynced(billingAccountId);
     const currency = resolveBillingAccountCurrency(body.currency, billingAccount.currency);
+    if (currency === SERVICE_POINTS) {
+      throw new GatewayError(
+        409,
+        "points_manual_credit_unsupported",
+        "Issue a points grant for compensation",
+      );
+    }
     const res = await deps.gateway.creditWallet(billingAccount.gatewayBillingAccountId, {
       currency,
       external_ref: body.external_ref,
@@ -261,6 +276,13 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
     const actor = c.get("user");
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
     const body = await parseJsonBody(c, grantSchema);
+    if (isReservedPointsReference(body.external_ref)) {
+      throw new GatewayError(
+        400,
+        "validation_error",
+        "Points references are reserved for points orders",
+      );
+    }
     const amountAtoms = resolveAtomsAmount(body.amount_atoms, body.amount_decimal, {
       field: "amount",
       allowNegative: false,
@@ -300,6 +322,13 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
     const actor = c.get("user");
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
     const body = await parseJsonBody(c, walletAdjustmentSchema);
+    if (isReservedPointsReference(body.external_ref)) {
+      throw new GatewayError(
+        400,
+        "validation_error",
+        "Points references are reserved for points orders",
+      );
+    }
     const deltaAtoms = resolveAtomsAmount(body.delta_atoms, body.delta_decimal, {
       field: "delta",
       allowNegative: true,
@@ -307,6 +336,13 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
     });
     const billingAccount = await deps.sync.admission.ensureBillingAccountSynced(billingAccountId);
     const currency = resolveBillingAccountCurrency(body.currency, billingAccount.currency);
+    if (currency === SERVICE_POINTS && BigInt(deltaAtoms) > 0n) {
+      throw new GatewayError(
+        409,
+        "points_manual_credit_unsupported",
+        "Issue a points grant for compensation",
+      );
+    }
     const res = await deps.gateway.adjustWallet(billingAccount.gatewayBillingAccountId, {
       currency,
       external_ref: body.external_ref,

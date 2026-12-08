@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { z } from 'zod'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
-import { billingApi, orgsApi } from '@/api'
+import { authApi, billingApi, orgsApi } from '@/api'
+import { SERVICE_POINTS } from '@gateway/kernel'
 import { Download } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -27,6 +28,7 @@ import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { DataGrid } from '@/components/resource-table'
+import { PointPurchases } from './point-purchases'
 
 const accountSettingsSchema = z.object({
   name: requiredText('账户名称', 120),
@@ -78,6 +80,30 @@ export function BillingPage() {
   const canEditAccountName = ['OWNER', 'ADMIN'].includes(orgRole)
   const [reqFilter, setReqFilter] = useState('')
   const [exporting, setExporting] = useState(false)
+  const queryClient = useQueryClient()
+  const meta = useQuery({
+    queryKey: ['portal-meta'],
+    queryFn: authApi.getMeta,
+    retry: false,
+  })
+  const canOpenPoints =
+    meta.data?.self_service_billing_unit === SERVICE_POINTS &&
+    workspace.org?.kind === 'PERSONAL' &&
+    orgRole === 'OWNER' &&
+    !workspace.billingAccounts.some(
+      ({ currency }) => currency === SERVICE_POINTS
+    )
+  const openAccount = useMutation({
+    mutationFn: () => orgsApi.openBillingAccount(orgId!, SERVICE_POINTS),
+    onSuccess: async ({ data }) => {
+      await queryClient.invalidateQueries({
+        queryKey: ['client-billing-accounts', orgId],
+      })
+      workspace.setBillingAccount(data.id)
+      toast.success('积分账户已开通')
+    },
+    onError: (error) => toast.error(describeError(error).message),
+  })
 
   const accountQuery = useQuery({
     queryKey: ['client-billing-account', accountId],
@@ -151,6 +177,20 @@ export function BillingPage() {
         />
       ),
     },
+    ...(walletQuery.data?.currency === SERVICE_POINTS
+      ? [
+          {
+            accessorKey: 'adjusted_atoms',
+            header: '调减',
+            cell: ({ row }) => (
+              <Amount
+                atoms={row.original.adjusted_atoms}
+                currency={SERVICE_POINTS}
+              />
+            ),
+          } satisfies ColumnDef<WalletLot>,
+        ]
+      : []),
     {
       accessorKey: 'expires_at',
       header: '过期时间',
@@ -250,6 +290,15 @@ export function BillingPage() {
       description='查看钱包余额、赠金批次与到期时间、消费与充值流水，支持 CSV 账单导出及开票资料维护。'
       actions={
         <div className='flex gap-2'>
+          {canOpenPoints && (
+            <Button
+              size='sm'
+              disabled={openAccount.isPending || workspace.loading}
+              onClick={() => openAccount.mutate()}
+            >
+              开通积分账户
+            </Button>
+          )}
           <Button
             size='sm'
             variant='outline'
@@ -271,6 +320,14 @@ export function BillingPage() {
         </div>
       }
     >
+      {accountId &&
+        workspace.billingAccount?.currency === SERVICE_POINTS &&
+        ['OWNER', 'FINANCE'].includes(orgRole) && (
+          <PointPurchases
+            accountId={accountId}
+            purchasable={workspace.billingAccount.enabled}
+          />
+        )}
       <QueryContent query={walletQuery}>
         {(wallet) => (
           <>

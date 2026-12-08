@@ -92,6 +92,7 @@ describe("Console API regressions and parity", () => {
       protocols: ["chat", "responses", "messages", "gemini"],
       registration_enabled: false,
       mail_enabled: false,
+      self_service_billing_unit: "USD",
     });
   });
 

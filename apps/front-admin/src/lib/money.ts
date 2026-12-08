@@ -1,4 +1,26 @@
-import { formatAtomsToDecimal, parseDecimalToAtoms } from '@gateway/kernel'
+import {
+  formatAtomsToDecimal,
+  parseDecimalToAtoms,
+  SERVICE_POINTS,
+} from '@gateway/kernel'
+
+export function billingUnitLabel(unit: string) {
+  return unit === SERVICE_POINTS ? '积分' : unit
+}
+
+export function formatMinorPrice(
+  minor: string,
+  currency: string,
+  digits: number | null
+) {
+  if (digits === null) return `${minor} ${currency}（最小货币单位）`
+  const negative = minor.startsWith('-')
+  const padded = (negative ? minor.slice(1) : minor).padStart(digits + 1, '0')
+  const decimal = digits
+    ? `${padded.slice(0, -digits)}.${padded.slice(-digits)}`
+    : padded
+  return `${currency} ${groupThousands(`${negative ? '-' : ''}${decimal}`)}`
+}
 
 type AmountRule = { allowZero?: boolean; allowNegative?: boolean }
 

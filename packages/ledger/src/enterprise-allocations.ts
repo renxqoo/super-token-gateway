@@ -1,5 +1,5 @@
 import type { SQL } from "bun";
-import { DomainError } from "@gateway/kernel";
+import { DomainError, SERVICE_POINTS } from "@gateway/kernel";
 import { insertJournalLines, parseAtoms, type JournalLine, type LotRow } from "./funds.ts";
 
 type EnterpriseWallet = { id: string; currency: string };
@@ -173,10 +173,13 @@ export function createEnterpriseAllocationOperations(db: SQL) {
     async enableEnterpriseAllocations(billingAccountId: string) {
       return db.begin(async (tx) => {
         const [account] = await tx`
-          SELECT id FROM public.billing_accounts WHERE id = ${billingAccountId}
+          SELECT currency FROM public.billing_accounts WHERE id = ${billingAccountId}
             AND external_ref LIKE 'console:org:%' FOR NO KEY UPDATE
         `;
         if (!account) throw new DomainError("not_found", "Console billing account does not exist");
+        if (account.currency === SERVICE_POINTS) {
+          throw new DomainError("invalid_billing_unit", "Enterprise accounts require a currency");
+        }
         await tx`
           SELECT id FROM public.wallets WHERE billing_account_id = ${billingAccountId}
           ORDER BY id FOR NO KEY UPDATE

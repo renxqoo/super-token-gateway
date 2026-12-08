@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink } from "node:fs/promises";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDatabase } from "@gateway/ledger";
@@ -81,8 +82,23 @@ test.each([1, 8, 13])(
         }
       } finally {
         await run("stop");
-        for (const port of ports) listeners.push(listen(port));
         safeToRemove = true;
+      }
+      for (const port of ports) {
+        const connection = new Promise<void>((resolve, reject) => {
+          const socket = createConnection({ host: "127.0.0.1", port });
+          socket.once("connect", () => {
+            socket.destroy();
+            resolve();
+          });
+          socket.once("error", reject);
+        });
+        await expect(
+          connection,
+          `TCP port ${port} should refuse connections`,
+        ).rejects.toMatchObject({
+          code: "ECONNREFUSED",
+        });
       }
       expect(await hasSharedMemorySegment(sharedKey, sharedId)).toBe(false);
       expect(await run("status")).toEqual({ postgres: "stopped", "admission-redis": "stopped" });

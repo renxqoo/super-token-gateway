@@ -232,7 +232,10 @@ export function createInternalApi(deps: InternalApiDeps) {
         500,
       );
     }
-    if (err instanceof DomainError && ["not_found", "wallet_not_found"].includes(err.code)) {
+    if (
+      err instanceof DomainError &&
+      ["not_found", "wallet_not_found", "credit_receipt_not_found"].includes(err.code)
+    ) {
       return c.json({ error: { code: err.code, message: err.message } }, 404);
     }
     if (
@@ -244,6 +247,7 @@ export function createInternalApi(deps: InternalApiDeps) {
         "model_onboarding_conflict",
         "stale_revision",
         "console_billing_account_binding_conflict",
+        "billing_unit_conflict",
         "api_key_scope_conflict",
         "price_version_conflict",
         "fx_rate_version_conflict",
@@ -256,6 +260,9 @@ export function createInternalApi(deps: InternalApiDeps) {
         "adjustment_conflict",
         "refund_external_ref_conflict",
         "credit_external_ref_conflict",
+        "points_manual_credit_unsupported",
+        "point_purchase_already_credited",
+        "point_purchase_credit_blocked",
         "active_wallet_leases",
         "allocation_insufficient_funds",
         "enterprise_charge_limit",
@@ -284,6 +291,8 @@ export function createInternalApi(deps: InternalApiDeps) {
           "invalid_channel_secret",
           "invalid_price",
           "invalid_amount",
+          "invalid_billing_unit",
+          "invalid_lot_adjustment",
           "invalid_expiry",
           "invalid_price_override",
           "invalid_pricing_modifier",

@@ -129,3 +129,32 @@ describe('credit policy mode and conflict reconciliation', () => {
       .toEqual({ resolution: 'ADOPT_GATEWAY_AS_CUSTOM' })
   })
 })
+
+describe('wallet actions', () => {
+  beforeEach(() => {
+    adminServer.reset()
+    useAuthStore.getState().setSession(testSession)
+  })
+
+  it.each([
+    ['a USD wallet', 'USD', 1],
+    ['a prepaid points wallet', 'POINTS', 0],
+  ])(
+    'offers credit policy for %s only when it can take credit',
+    async (_, currency, buttons) => {
+      adminServer.on(
+        `GET /finance/billing-accounts/${accountId}/wallet`,
+        () => ({
+          body: { ...wallet, currency },
+        })
+      )
+      const { screen } = await renderApp(`/billing-accounts/${accountId}`)
+      await expect
+        .element(screen.getByRole('button', { name: '冻结或解冻' }))
+        .toBeVisible()
+      expect(
+        screen.getByRole('button', { name: '信用策略' }).all()
+      ).toHaveLength(buttons)
+    }
+  )
+})

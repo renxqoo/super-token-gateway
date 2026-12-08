@@ -402,6 +402,8 @@ $$\text{expected\_loss} = \max(0,\ \text{estimated\_supplier\_atoms} - \text{est
 }
 ```
 
+指定 `fallback_margin_policy.currency` 时，收入和成本各自优先直接折算到该预算币种。供应商成本缺少直达预算币种的汇率时，可以经客户计费单位折算。积分客户使用法币预算时，供应商已有直达该法币的汇率即可参与毛利比较。
+
 ### 7.2 Gateway 库持久化表（独立异步连接池，支持可选 `HEALTH_DATABASE_URL` 分库）
 
 1. **`public.channel_health_minute_rollups`**（Gateway 内存聚合每 15–30s 批量 `UPSERT`，主键 `(bucket_minute, node_id, channel_id, model, subsidy_currency)`）：

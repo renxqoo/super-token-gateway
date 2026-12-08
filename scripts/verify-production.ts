@@ -4,6 +4,7 @@ import {
   consoleRequest,
   bootstrapConsoleEnrollment,
   verifyRestrictedInferenceDiagnostics,
+  verifyRestrictedPoints,
 } from "./verify-production-checks.ts";
 import { generateKeyPairSync } from "node:crypto";
 import { createServer, connect, type Socket } from "node:net";
@@ -341,6 +342,8 @@ synchronous_commit = on
     CONSOLE_REGISTRATION_SIGNING_SECRET: Buffer.from(
       crypto.getRandomValues(new Uint8Array(32)),
     ).toString("hex"),
+    CONSOLE_POINTS_CHECKOUT_URL: "https://checkout.example.test/points",
+    CONSOLE_POINTS_PAYMENT_TOKEN: crypto.randomUUID() + crypto.randomUUID(),
   });
   consoleRuntime = createConsoleRuntime({
     config: consoleConfig,
@@ -370,6 +373,7 @@ synchronous_commit = on
     default_org_id: string;
     default_billing_account_id: string;
   };
+  await verifyRestrictedPoints(consoleRuntime, consoleAdminToken, consoleUser, consoleConfig);
   const consoleKeyResult = await consoleRuntime.fetchClient(
     consoleRequest(
       `/api/v1/billing-accounts/${consoleUser.default_billing_account_id}/api-keys`,
@@ -450,7 +454,8 @@ synchronous_commit = on
   );
   await credit("initial-wallet", "100000");
   const [auditRow] = await owner`SELECT actor, target FROM public.admin_audit_events
-    WHERE phase = 'COMPLETED' AND action = 'POST /internal/v1/wallets/:billingAccountId/credits' AND status = 200`;
+    WHERE phase = 'COMPLETED' AND action = 'POST /internal/v1/wallets/:billingAccountId/credits'
+      AND target = ${`/internal/v1/${creditPath}`} AND status = 200`;
   verify(auditRow?.actor === "drill-finance", "Audit actor is not the credential identity");
   verify(
     auditRow?.target === `/internal/v1/${creditPath}`,
@@ -502,6 +507,8 @@ synchronous_commit = on
       limitedWorker`UPDATE public.billing_charges SET customer_atoms = 3`,
       data`UPDATE public.wallets SET credit_limit_atoms = 99`,
       data`SELECT public.prepare_ledger_month(date_trunc('month', now())::date)`,
+      data`SELECT 1 FROM public.point_refund_capacity LIMIT 1`,
+      limitedWorker`SELECT 1 FROM public.point_refund_capacity LIMIT 1`,
       data`UPDATE public.console_organization_admission SET suspended = false`,
       consoleDb`UPDATE public.console_schema_migrations SET checksum = checksum`,
       consoleDb`DELETE FROM public.console_audit_logs`,

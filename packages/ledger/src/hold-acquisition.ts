@@ -1,4 +1,5 @@
 import type { SQL } from "bun";
+import { SERVICE_POINTS } from "@gateway/kernel";
 import type { AcquireHoldInput, AcquireHoldResult } from "./types.ts";
 import type { LeaseManager, FastHoldRequest } from "./lease-manager.ts";
 import { MicroBatchQueue } from "./micro-batch.ts";
@@ -341,6 +342,7 @@ export function createHoldAcquirer(
     },
     acquireHold(input: AcquireHoldInput): Promise<AcquireHoldResult> {
       if (
+        input.currency !== SERVICE_POINTS &&
         leases.canAcquire() &&
         input.idempotency_key === null &&
         input.customer_pricing_snapshot === undefined &&

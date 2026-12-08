@@ -1,12 +1,13 @@
 import { z } from "zod";
-import { pricingAttributesSchema, pricingSchema, quantityStringSchema } from "@gateway/contracts";
-import { dimensions } from "@gateway/ai/values";
 import {
   currencySchema,
-  nonNegativeAtomsSchema,
-  operationEnum,
-  positiveAtomsSchema,
-} from "./internal-request.ts";
+  fiatCurrencySchema,
+  pricingAttributesSchema,
+  pricingSchema,
+  quantityStringSchema,
+} from "@gateway/contracts";
+import { dimensions } from "@gateway/ai/values";
+import { nonNegativeAtomsSchema, operationEnum, positiveAtomsSchema } from "./internal-request.ts";
 
 const dimensionEnum = z.enum(dimensions);
 const rationalSchema = z
@@ -103,6 +104,7 @@ const modifierMatchSchema = z
     execution_mode: z.enum(["SYNC", "BATCH"]).optional(),
     service_tier: z.string().min(1).max(64).optional(),
     region: z.string().min(1).max(64).optional(),
+    currency: currencySchema.optional(),
     billing_account_id: z.uuid().optional(),
     customer_group_id: z.string().min(1).max(120).optional(),
     channel_id: z.uuid().optional(),
@@ -175,7 +177,7 @@ export const upsertPricingModifierSchema = z
 export const createFxRateSchema = z
   .object({
     id: z.uuid().optional(),
-    base_currency: currencySchema,
+    base_currency: fiatCurrencySchema,
     quote_currency: currencySchema,
     rate_numerator: positiveAtomsSchema,
     rate_denominator: positiveAtomsSchema,

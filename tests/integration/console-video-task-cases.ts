@@ -208,14 +208,21 @@ export function registerVideoTaskCases() {
     });
   });
 
-  test.each(["application/json", "application/vnd.fixture+json"])(
-    "symptom: %s video replies lose large task IDs or fail registration",
-    async (contentType) => {
-      const suffix = contentType === "application/json" ? "json" : "vendor-json";
-      const accountId = await createTeamBillingAccount(
-        "Exact Video Identifier",
-        `exact-video-id-${suffix}`,
-      );
+  const exactVideoIds = [
+    { label: "maximum safe integer", wire: "9007199254740991", expected: "9007199254740991" },
+    { label: "first unsafe odd integer", wire: "9007199254740993", expected: "9007199254740993" },
+    { label: "next unsafe odd integer", wire: "9007199254740995", expected: "9007199254740995" },
+    { label: "scientific integer", wire: "1.0000000000000001e16", expected: "10000000000000001" },
+    { label: "integer at 10^21", wire: "1e21", expected: "1000000000000000000000" },
+  ];
+  test.each(
+    ["application/json", "application/vnd.fixture+json"].flatMap((contentType, type) =>
+      exactVideoIds.map((id, i) => [contentType, id.label, `${type}-${i}`, id] as const),
+    ),
+  )(
+    "symptom: %s video replies lose %s task IDs during registration or polling",
+    async (contentType, _label, suffix, id) => {
+      const accountId = await createTeamBillingAccount("Video ID", `exact-id-${suffix}`);
       const topup = await h.adminApi(
         "POST",
         `/admin/v1/finance/billing-accounts/${accountId}/topups`,
@@ -234,7 +241,7 @@ export function registerVideoTaskCases() {
         authorization: `Bearer ${key.data.key}`,
         "content-type": "application/json",
       };
-      h.setNextVideoCreateBody('{"task_id":9007199254740993}', contentType);
+      h.setNextVideoCreateBody(`{"task_id":${id.wire}}`, contentType);
       const submitted = await fetch(`${h.gatewayPublicUrl}/v1/videos`, {
         method: "POST",
         headers,
@@ -242,19 +249,19 @@ export function registerVideoTaskCases() {
       });
       expect(submitted.status).toBe(200);
       const wire = await submitted.text();
-      expect(wire).toContain('"task_id":9007199254740993');
+      expect(wire).toContain(`"task_id":${id.wire}`);
       const { gateway_task_id: taskId } = JSON.parse(wire) as { gateway_task_id: string };
-      h.videoStates.set("9007199254740993", { body: { status: "Success", file_id: "exact-file" } });
+      h.videoStates.set(id.expected, { body: { status: "Success", file_id: "exact-file" } });
       try {
         const polled = await fetch(`${h.gatewayPublicUrl}/v1/videos/${taskId}`, { headers });
         expect(polled.status).toBe(200);
         expect(await polled.json()).toMatchObject({
-          upstream_task_id: "9007199254740993",
+          upstream_task_id: id.expected,
           status: "SUCCEEDED",
           result: { file_id: "exact-file" },
         });
       } finally {
-        h.videoStates.delete("9007199254740993");
+        h.videoStates.delete(id.expected);
       }
     },
   );

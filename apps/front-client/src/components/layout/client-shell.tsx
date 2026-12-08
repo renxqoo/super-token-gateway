@@ -5,6 +5,7 @@ import { authApi, billingApi } from '@/api'
 import { Command, LogOut, Menu, Shield, Wallet } from 'lucide-react'
 import { useAuthStore } from '@/stores/auth-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
+import { billingUnitLabel } from '@/lib/money'
 import { cn } from '@/lib/utils'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Badge } from '@/components/ui/badge'
@@ -101,7 +102,7 @@ function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
             <SelectContent>
               {workspace.billingAccounts.map((account) => (
                 <SelectItem key={account.id} value={account.id}>
-                  {account.name} ({account.currency})
+                  {account.name} ({billingUnitLabel(account.currency)})
                 </SelectItem>
               ))}
             </SelectContent>

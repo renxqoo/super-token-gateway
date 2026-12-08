@@ -3,6 +3,133 @@ import { expect, spyOn, test } from "bun:test";
 import { createLedgerEngine, type CommitTerminalInput } from "@gateway/ledger";
 import { withLedgerDb, seedFixture } from "./ledger-fixture.ts";
 
+test.each(["wallet", "supplier", "periodic"] as const)(
+  "symptom: lease release reports completion before a competing %s closure commits",
+  (overlap) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      await f.ledger.creditWallet({
+        billing_account_id: f.billingAccount.id,
+        currency: "PTS",
+        external_ref: "overlapping-lease-release-fund",
+        amount_atoms: "100000",
+        kind: "CASH",
+      });
+      const scheduleInterval = globalThis.setInterval;
+      let periodicMaintenance: (() => void) | undefined;
+      const captureInterval = (run: () => void) => {
+        periodicMaintenance = run;
+        return scheduleInterval(() => {}, 60_000);
+      };
+      const scheduling = spyOn(globalThis, "setInterval").mockImplementation(
+        captureInterval as typeof globalThis.setInterval,
+      );
+      const ledger = (() => {
+        try {
+          return createLedgerEngine(db, { leaseTtlMs: 30_000, leaseIdleReleaseMs: 30_000 });
+        } finally {
+          scheduling.mockRestore();
+        }
+      })();
+      let first: Promise<void> | undefined;
+      let second: Promise<void> | undefined;
+      async function lockLease(gate: SQL, side: "wallet" | "supplier"): Promise<number> {
+        const table = side === "wallet" ? gate`public.wallet_leases` : gate`public.supplier_leases`;
+        const locked = await gate<{ pid: number }[]>`SELECT pg_backend_pid() AS pid FROM ${table}
+          WHERE state = 'ACTIVE' FOR KEY SHARE`;
+        expect(locked).toHaveLength(1);
+        return locked[0]!.pid;
+      }
+      async function observe(check: () => Promise<boolean>, timeoutMs: number): Promise<boolean> {
+        const deadline = performance.now() + timeoutMs;
+        while (performance.now() < deadline) {
+          if (await check()) return true;
+          await Bun.sleep(5);
+        }
+        return false;
+      }
+      async function hasWaiter(pid: number): Promise<boolean> {
+        const [activity] = await db`SELECT EXISTS (
+          SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+            AND ${pid}::int = ANY(pg_blocking_pids(pid))
+        ) AS waiting`;
+        return activity?.waiting === true;
+      }
+      async function walletLeaseClosed(): Promise<boolean> {
+        const [lease] = await db`SELECT state FROM public.wallet_leases`;
+        return lease?.state === "CLOSED";
+      }
+      function completesWhileLocked(release: Promise<void>): Promise<boolean> {
+        return Promise.race([release.then(() => true), Bun.sleep(500).then(() => false)]);
+      }
+      try {
+        const holds = await Promise.all(
+          Array.from({ length: 8 }, () =>
+            ledger.acquireHold({
+              request_id: crypto.randomUUID(),
+              attempt_id: crypto.randomUUID(),
+              billing_account_id: f.billingAccount.id,
+              currency: "PTS",
+              operation: "chat",
+              model: "gpt-4o",
+              idempotency_key: null,
+              fingerprint: "",
+              customer_atoms: "200",
+              supplier_account_id: f.accountA.id,
+              supplier_channel_id: f.channelA.id,
+              supplier_currency: "USD",
+              supplier_atoms: "100",
+              expires_at: new Date(Date.now() + 30_000).toISOString(),
+            }),
+          ),
+        );
+        for (const hold of holds) {
+          if (!hold.ok) throw new Error(hold.message);
+          expect(await ledger.releaseHold(hold.request_id)).toBe(true);
+        }
+
+        const completedBeforeUnlock =
+          overlap === "periodic"
+            ? await db.begin(async (supplierGate) => {
+                const supplierPid = await lockLease(supplierGate, "supplier");
+                await db.begin(async (walletGate) => {
+                  const walletPid = await lockLease(walletGate, "wallet");
+                  first = ledger.releaseIdleLeases();
+                  expect(await observe(() => hasWaiter(walletPid), 2_000)).toBe(true);
+                  expect(periodicMaintenance).toBeFunction();
+                  periodicMaintenance!();
+                  await observe(() => hasWaiter(supplierPid), 500);
+                });
+                expect(await observe(walletLeaseClosed, 2_000)).toBe(true);
+                return completesWhileLocked(first!);
+              })
+            : await db.begin(async (gate) => {
+                const pid = await lockLease(gate, overlap);
+                first = ledger.releaseIdleLeases();
+                expect(await observe(() => hasWaiter(pid), 2_000)).toBe(true);
+                second = ledger.releaseIdleLeases();
+                return completesWhileLocked(second);
+              });
+        expect(completedBeforeUnlock).toBe(false);
+        await (second ?? first);
+        expect(await ledger.getWallet(f.billingAccount.id, "PTS")).toMatchObject({
+          available_atoms: "100000",
+          reserved_atoms: "0",
+          spent_atoms: "0",
+        });
+        expect(await ledger.getSupplierBalance(f.accountA.id, "USD")).toEqual({
+          balance_atoms: "1000000",
+          reserved_atoms: "0",
+          spent_atoms: "0",
+        });
+        expect((await ledger.auditConservation()).ok).toBe(true);
+      } finally {
+        await Promise.allSettled([first, second]);
+        await ledger.drain();
+      }
+    }),
+);
+
 test.each([
   ["wallet", "forced"],
   ["supplier", "forced"],

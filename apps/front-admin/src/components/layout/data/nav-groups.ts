@@ -3,6 +3,7 @@ import {
   Building2,
   Cable,
   CircleDollarSign,
+  Coins,
   CreditCard,
   FileClock,
   HeartPulse,
@@ -94,6 +95,7 @@ export const navGroups: NavGroup[] = [
     title: '财务',
     items: [
       { title: '费用明细', url: '/charges', icon: CircleDollarSign },
+      { title: '积分运营', url: '/points', icon: Coins },
       { title: '资金流水', url: '/transactions', icon: Landmark },
       { title: '账本分录', url: '/ledger-entries', icon: ScrollText },
       {

@@ -190,49 +190,34 @@ export function createFallbackMarginEvaluator(
         : quote;
     const customerCurrency = candBilling.customerSnapshot?.currency ?? candBilling.price.currency;
     const supplierCurrency = candBilling.supplierSnapshot?.currency ?? cand.costPrice.currency;
+    const budgetCurrency = marginRule.currency ?? customerCurrency;
+    const customerInBudget = convertAtomsBySnapshotFx(
+      request.snap,
+      BigInt(marginQuote.customerAtoms),
+      customerCurrency,
+      budgetCurrency,
+    );
     const supplierAtoms = BigInt(marginQuote.supplierAtoms);
-    const supplierInCustomerCurrency =
+    let supplierInBudget =
       supplierAtoms === 0n
         ? 0n
-        : convertAtomsBySnapshotFx(request.snap, supplierAtoms, supplierCurrency, customerCurrency);
-    if (supplierInCustomerCurrency === null) {
-      if (marginRule.mode === "availability_first") {
-        return {
-          allowed: true,
-          subsidyLossAtoms: 0n,
-          budgetCurrency: null,
-          maxLossPerHourAtoms: null,
-          mode: marginRule.mode,
-        };
+        : convertAtomsBySnapshotFx(request.snap, supplierAtoms, supplierCurrency, budgetCurrency);
+    if (supplierInBudget === null && budgetCurrency !== customerCurrency) {
+      const supplierInCustomerCurrency = convertAtomsBySnapshotFx(
+        request.snap,
+        supplierAtoms,
+        supplierCurrency,
+        customerCurrency,
+      );
+      if (supplierInCustomerCurrency !== null) {
+        supplierInBudget = convertAtomsBySnapshotFx(
+          request.snap,
+          supplierInCustomerCurrency,
+          customerCurrency,
+          budgetCurrency,
+        );
       }
-      return blockMargin("Missing FX rate to verify fallback margin policy");
     }
-
-    const budgetCurrency = marginRule.currency ?? customerCurrency;
-    const customerInBudget =
-      budgetCurrency === customerCurrency
-        ? BigInt(marginQuote.customerAtoms)
-        : convertAtomsBySnapshotFx(
-            request.snap,
-            BigInt(marginQuote.customerAtoms),
-            customerCurrency,
-            budgetCurrency,
-          );
-    const supplierInBudget =
-      budgetCurrency === customerCurrency
-        ? supplierInCustomerCurrency
-        : (convertAtomsBySnapshotFx(
-            request.snap,
-            BigInt(marginQuote.supplierAtoms),
-            supplierCurrency,
-            budgetCurrency,
-          ) ??
-          convertAtomsBySnapshotFx(
-            request.snap,
-            supplierInCustomerCurrency,
-            customerCurrency,
-            budgetCurrency,
-          ));
     if (customerInBudget === null || supplierInBudget === null) {
       if (marginRule.mode === "availability_first") {
         return {

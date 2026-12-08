@@ -1,4 +1,5 @@
 import { dimensions, operations, type Dimension } from "@gateway/ai/values";
+import { SERVICE_POINTS } from "../money.ts";
 import {
   isDecimalString,
   isNonNegIntString,
@@ -209,6 +210,9 @@ export function validateRateCard(card: RateCard, options?: { requireCeilings?: b
     throw new TypeError("Invalid RateCard side");
   }
   validateCurrency(card.currency, "currency");
+  if (card.side === "SUPPLIER" && card.currency === SERVICE_POINTS) {
+    throw new TypeError("Supplier prices require a currency");
+  }
   if (
     card.basis !== "PROVIDER_USAGE" &&
     card.basis !== "INPUT_CHARACTERS" &&
@@ -379,6 +383,9 @@ export function validatePriceModifier(
   if (modifier.match.attrs) {
     validateAttrMap(modifier.match.attrs, "modifier.match.attrs");
   }
+  if (modifier.match.currency !== undefined) {
+    validateCurrency(modifier.match.currency, "modifier match.currency");
+  }
   if (modifier.kind === "MULTIPLIER") {
     if (!modifier.multiplier) throw new TypeError("MULTIPLIER modifier requires multiplier");
     const parsed = parseRational(modifier.multiplier);
@@ -401,6 +408,9 @@ export function validateFxRateVersion(fx: FxRateVersion): void {
   if (!fx.id || typeof fx.id !== "string") throw new TypeError("FxRateVersion requires id");
   validateCurrency(fx.base_currency, "base_currency");
   validateCurrency(fx.quote_currency, "quote_currency");
+  if (fx.base_currency === SERVICE_POINTS) {
+    throw new TypeError("Points can only be the quote unit of an anchor rate");
+  }
   if (fx.base_currency === fx.quote_currency) {
     throw new TypeError("FX base_currency and quote_currency must differ");
   }

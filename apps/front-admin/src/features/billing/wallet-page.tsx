@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link, getRouteApi } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { financeApi } from '@/api'
+import { SERVICE_POINTS } from '@gateway/kernel'
 import { type Wallet, type WalletLot } from '@/api/finance'
 import { formatDateTime } from '@/lib/datetime'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -73,6 +74,15 @@ function lotColumns(currency: string): ColumnDef<WalletLot>[] {
       header: '已用',
       cell: ({ row }) => <Amount atoms={row.original.spent_atoms} />,
     },
+    ...(currency === SERVICE_POINTS
+      ? [
+          {
+            accessorKey: 'adjusted_atoms',
+            header: '调减',
+            cell: ({ row }) => <Amount atoms={row.original.adjusted_atoms} />,
+          } satisfies ColumnDef<WalletLot>,
+        ]
+      : []),
     { accessorKey: 'priority', header: '优先级' },
     {
       accessorKey: 'models',
@@ -104,19 +114,27 @@ function lotColumns(currency: string): ColumnDef<WalletLot>[] {
   ]
 }
 
-function WalletActions({ onOpen }: { onOpen: (name: DialogName) => void }) {
+function WalletActions({
+  onOpen,
+  prepaid,
+}: {
+  onOpen: (name: DialogName) => void
+  prepaid: boolean
+}) {
   return (
     <div className='flex flex-wrap gap-2'>
-      <Button onClick={() => onOpen('topup')}>充值</Button>
+      {!prepaid && <Button onClick={() => onOpen('topup')}>充值</Button>}
       <Button variant='outline' onClick={() => onOpen('grant')}>
-        发放赠金
+        {prepaid ? '发放赠送积分' : '发放赠金'}
       </Button>
       <Button variant='outline' onClick={() => onOpen('adjust')}>
         调账
       </Button>
-      <Button variant='outline' onClick={() => onOpen('credit')}>
-        信用策略
-      </Button>
+      {!prepaid && (
+        <Button variant='outline' onClick={() => onOpen('credit')}>
+          信用策略
+        </Button>
+      )}
       <Button variant='outline' onClick={() => onOpen('freeze')}>
         冻结或解冻
       </Button>
@@ -152,7 +170,10 @@ function WalletContent({
 
   return (
     <>
-      <WalletActions onOpen={setActive} />
+      <WalletActions
+        onOpen={setActive}
+        prepaid={wallet.currency === SERVICE_POINTS}
+      />
       {!wallet.synced && (
         <Alert>
           <AlertTitle>该账户尚未同步到网关</AlertTitle>

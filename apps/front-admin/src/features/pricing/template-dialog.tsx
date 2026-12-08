@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { catalogApi } from '@/api'
+import { SERVICE_POINTS } from '@gateway/kernel'
 import { type PricingTemplate } from '@/api/catalog'
 import { type JsonObject } from '@/api/shared'
 import {
@@ -40,15 +41,23 @@ const optionalPricingSpec = z.string().transform((raw, ctx) => {
   }
 })
 
-const schema = z.object({
-  name: requiredText('模板名称', 120),
-  side: z.enum(['CUSTOMER', 'SUPPLIER']),
-  currency: currencySchema,
-  basis: z.enum(['PROVIDER_USAGE', 'REQUEST_COMPLETION', 'INPUT_CHARACTERS']),
-  rates: rateRowsSchema,
-  ceilings: ceilingRowsSchema,
-  pricing_spec: optionalPricingSpec,
-})
+const schema = z
+  .object({
+    name: requiredText('模板名称', 120),
+    side: z.enum(['CUSTOMER', 'SUPPLIER']),
+    currency: currencySchema,
+    basis: z.enum(['PROVIDER_USAGE', 'REQUEST_COMPLETION', 'INPUT_CHARACTERS']),
+    rates: rateRowsSchema,
+    ceilings: ceilingRowsSchema,
+    pricing_spec: optionalPricingSpec,
+  })
+  .refine(
+    (value) => value.side === 'CUSTOMER' || value.currency !== SERVICE_POINTS,
+    {
+      path: ['currency'],
+      error: '供应商价格须使用币种',
+    }
+  )
 
 function MissingCeilings({ dimensions }: { dimensions: string[] }) {
   if (dimensions.length === 0) return null
@@ -127,7 +136,8 @@ export function TemplateDialog({ template, onClose }: TemplateDialogProps) {
           <CurrencyField
             control={control}
             name='currency'
-            label='币种'
+            label='计价单位'
+            includePoints={watch('side') === 'CUSTOMER'}
             disabled={!!template}
           />
           <SelectField

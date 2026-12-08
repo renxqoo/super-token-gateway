@@ -19,7 +19,9 @@ import type {
   SpendLimitWindow,
 } from "./provider-types.ts";
 import type { ProviderPluginConfig } from "@gateway/ai";
+import type { LotKind } from "./wallet-adjustment-types.ts";
 export type * from "./provider-types.ts";
+export type * from "./wallet-adjustment-types.ts";
 export type * from "./types-health.ts";
 export type * from "./supplier-funds-types.ts";
 import type { SupplierFundingHint, SupplierFundingObservation } from "./supplier-funds-types.ts";
@@ -28,8 +30,6 @@ import type { ChannelRuntimeOverrideRecord, RouteRetryPolicy } from "./types-hea
 export type RoutingStrategy = "WEIGHTED" | "ROUND_ROBIN" | "LEAST_LATENCY";
 
 export type WalletPolicy = "GIFT_FIRST" | "CASH_FIRST" | "EARLIEST_EXPIRY";
-
-export type LotKind = "CASH" | "GRANT";
 
 export type PriceSide = "CUSTOMER" | "SUPPLIER";
 
@@ -584,31 +584,6 @@ export type AdjustChargeInput = {
   reason: string;
 };
 
-export type AdjustWalletInput = {
-  billing_account_id: string;
-  currency: string;
-  external_ref: string;
-  delta_atoms: string;
-  lot_kind?: LotKind;
-  force_debt?: boolean;
-  reason: string;
-  actor?: string;
-};
-
-export type AdjustWalletResult = {
-  operation_id: string;
-  wallet_id: string;
-  replayed: boolean;
-  delta_atoms: string;
-  lot_id: string | null;
-  funded_atoms: string;
-  debt_delta_atoms: string;
-  available_atoms: string;
-  debt_atoms: string;
-  freeze_reason: string | null;
-  debt_collected_charges: number;
-};
-
 export type SetWalletFreezeInput = {
   billing_account_id: string;
   currency: string;
@@ -686,6 +661,7 @@ export type WalletLotSnapshot = {
   reserved_atoms: string;
   spent_atoms: string;
   expired_atoms: string;
+  adjusted_atoms: string;
   created_at: string;
 };
 

@@ -137,7 +137,7 @@ export async function auditConservation(db: SQL): Promise<ConservationAudit> {
             GROUP BY journal_id HAVING count(*) < 2 OR sum(atoms) <> 0
           ) bad) AS unbalanced_journals,
           (SELECT count(*) FROM public.wallet_lots
-            WHERE issued_atoms <> available_atoms + reserved_atoms + spent_atoms + expired_atoms) +
+            WHERE issued_atoms <> available_atoms + reserved_atoms + spent_atoms + expired_atoms + adjusted_atoms) +
           (SELECT count(*) FROM wallet_allocations WHERE lot_id IS NULL OR reserved IS NULL) +
           (SELECT count(*) FROM public.wallet_leases l
             LEFT JOIN wallet_allocation_totals t ON t.lease_id = l.id

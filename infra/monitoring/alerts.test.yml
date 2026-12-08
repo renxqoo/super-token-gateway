@@ -196,3 +196,39 @@ tests:
       - eval_time: 2m30s
         alertname: STGInstanceScrapeFailed
         exp_alerts: []
+  - name: Points refund alerts follow actual backlog age and clear when the queue drains
+    interval: 15s
+    input_series:
+      - series: 'stg_console_points_refund_oldest_timestamp_seconds{job="stg-console",stg_cluster="ledger",instance="a",state="READY"}'
+        values: "60+0x79 0+0x200"
+      - series: 'stg_console_points_refund_oldest_timestamp_seconds{job="stg-console",stg_cluster="ledger",instance="b",state="READY"}'
+        values: "0+0x280"
+      - series: 'stg_console_points_refunds_overdue{job="stg-console",stg_cluster="ledger",instance="a",state="DEBITING"}'
+        values: "0+0x247 1+0x19 0+0x13"
+      - series: 'stg_console_points_refunds_overdue{job="stg-console",stg_cluster="ledger",instance="b",state="DEBITING"}'
+        values: "0+0x280"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: STGPointsRefundBacklog
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: STGPointsRefundBacklog
+        exp_alerts:
+          - exp_labels: { stg_cluster: ledger, state: READY, severity: warning }
+            exp_annotations:
+              summary: A points refund has been pending more than 15 minutes (READY)
+      - eval_time: 21m
+        alertname: STGPointsRefundBacklog
+        exp_alerts: []
+      - eval_time: 1h
+        alertname: STGPointsRefundOverdue
+        exp_alerts: []
+      - eval_time: 1h4m
+        alertname: STGPointsRefundOverdue
+        exp_alerts:
+          - exp_labels: { stg_cluster: ledger, state: DEBITING, severity: critical }
+            exp_annotations:
+              summary: A points refund has been pending more than one hour (DEBITING)
+      - eval_time: 1h9m
+        alertname: STGPointsRefundOverdue
+        exp_alerts: []

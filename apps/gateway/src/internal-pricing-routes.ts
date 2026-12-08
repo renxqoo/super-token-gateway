@@ -4,6 +4,7 @@ import {
   simulatePricingSchema,
 } from "@gateway/contracts";
 import type { ModifierLayer, ModifierMatch, TimeWindow } from "@gateway/kernel";
+import { z } from "zod";
 import type { Operation, Usage } from "@gateway/ai/values";
 import { simulatePricing } from "./pricing-simulate.ts";
 import {
@@ -13,6 +14,8 @@ import {
 } from "./internal-pricing-schemas.ts";
 import { currencySchema, parseUuid } from "./internal-request.ts";
 import type { InternalApiDeps, InternalJsonRoute, InternalRoute } from "./internal-route-types.ts";
+import { currentSnapshot } from "./inference/auth.ts";
+import { pointQuotes } from "./point-quotes.ts";
 
 export function registerInternalPricingRoutes({
   jsonRoute,
@@ -25,6 +28,24 @@ export function registerInternalPricingRoutes({
   deps: InternalApiDeps;
   onConfigUpdated: (epoch: number) => Promise<void>;
 }) {
+  jsonRoute(
+    "POST",
+    "/internal/v1/pricing/point-quotes",
+    "auditor",
+    z.strictObject({
+      models: z.array(z.string().min(1).max(150)).min(1).max(200),
+      billing_account_id: z.uuid().optional(),
+    }),
+    (c, body) =>
+      c.json({
+        items: pointQuotes(
+          currentSnapshot(deps.snapshot),
+          deps.snapshot,
+          body.models,
+          body.billing_account_id,
+        ),
+      }),
+  );
   jsonRoute(
     "PUT",
     "/internal/v1/pricing-modifiers",

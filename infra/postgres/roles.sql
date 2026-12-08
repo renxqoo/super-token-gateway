@@ -53,6 +53,9 @@ GRANT DELETE ON public.gateway_config_nodes TO stg_worker;
 GRANT INSERT ON public.config_release_acks TO stg_data;
 GRANT INSERT ON public.plugin_revocations TO stg_control;
 GRANT SELECT ON public.funding_operations, public.billing_resolutions, public.config_releases TO stg_control;
+GRANT SELECT, INSERT ON public.point_purchase_credit_blocks TO stg_control;
+REVOKE SELECT ON public.point_refund_capacity FROM stg_data, stg_worker;
+GRANT SELECT, INSERT, DELETE ON public.point_refund_capacity TO stg_control;
 GRANT SELECT ON public.billing_charges, public.ledger_entries, public.admin_audit_events,
   public.price_versions, public.pricing_modifiers, public.fx_rate_versions TO stg_audit;
 
@@ -61,6 +64,7 @@ GRANT UPDATE (available_atoms, reserved_atoms, spent_atoms, expired_atoms, debt_
   credit_reserved_atoms, evidence_disputed, freeze_reason) ON public.wallets TO stg_data, stg_worker;
 GRANT UPDATE (available_atoms, reserved_atoms, spent_atoms, expired_atoms)
   ON public.wallet_lots TO stg_data, stg_worker;
+GRANT UPDATE (adjusted_atoms) ON public.wallet_lots TO stg_worker;
 GRANT UPDATE (issued_atoms) ON public.wallet_lots TO stg_data, stg_worker;
 GRANT SELECT ON public.enterprise_accounts, public.enterprise_members, public.enterprise_allocations
   TO stg_data, stg_control, stg_worker;

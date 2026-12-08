@@ -3,6 +3,7 @@ import { http } from './client'
 type CurrencyDetails = {
   name: string
   symbol: string | null
+  minor_digits: number
 }
 
 export type Currency = CurrencyDetails & { code: string }

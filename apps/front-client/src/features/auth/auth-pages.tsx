@@ -8,12 +8,7 @@ import { toSession } from '@/api/http'
 import { useAuthStore } from '@/stores/auth-store'
 import { describeError } from '@/lib/api-error'
 import { safeRedirect } from '@/lib/safe-redirect'
-import {
-  currencySchema,
-  emailSchema,
-  newPasswordSchema,
-  requiredText,
-} from '@/lib/validation'
+import { emailSchema, newPasswordSchema, requiredText } from '@/lib/validation'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -123,7 +118,6 @@ const registerSchema = z
   .object({
     email: emailSchema,
     display_name: requiredText('显示名称', 120),
-    billing_currency: currencySchema,
     password: newPasswordSchema,
     confirmation: z.string(),
     registration_token: z.string().trim().max(128),
@@ -147,7 +141,6 @@ export function RegisterPage() {
         defaultValues={{
           email: '',
           display_name: '',
-          billing_currency: 'USD',
           password: '',
           confirmation: '',
           registration_token: '',
@@ -180,12 +173,6 @@ export function RegisterPage() {
               />
             </div>
             <TextField control={control} name='display_name' label='显示名称' />
-            <TextField
-              control={control}
-              name='billing_currency'
-              label='默认币种'
-              placeholder='USD'
-            />
             <PasswordField
               control={control}
               name='password'
@@ -222,7 +209,6 @@ const activateSchema = z.object({
   invitation_token: z.string().trim().min(24, '请填写有效的邀请令牌').max(128),
   email: emailSchema,
   display_name: requiredText('显示名称', 120),
-  billing_currency: currencySchema,
   password: newPasswordSchema,
 })
 
@@ -283,8 +269,6 @@ export function ActivatePage({ initialToken }: { initialToken?: string }) {
           invitation_token: initialToken ?? '',
           email: preview?.email ?? '',
           display_name: preview?.display_name ?? '',
-          billing_currency:
-            preview?.enterprise_opening?.billing_currency ?? 'USD',
           password: '',
         }}
         submitText='激活并登录'
@@ -332,11 +316,6 @@ export function ActivatePage({ initialToken }: { initialToken?: string }) {
               />
             </div>
             <TextField control={control} name='display_name' label='显示名称' />
-            <TextField
-              control={control}
-              name='billing_currency'
-              label='个人币种'
-            />
             <div className='full'>
               <PasswordField
                 control={control}

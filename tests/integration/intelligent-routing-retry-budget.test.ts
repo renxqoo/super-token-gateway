@@ -605,3 +605,68 @@ test.each([false, true])(
     }
   },
 );
+
+const pointsMarginAnchorId = crypto.randomUUID();
+test.each([
+  { eurCost: 45, status: 200 },
+  { eurCost: 55, status: 503 },
+])(
+  "symptom: the USD margin guard misclassifies a points fallback costing $eurCost EUR atoms",
+  async ({ eurCost, status }) => {
+    const primary = startMockUpstream("points-margin-primary", () =>
+      Response.json({ error: { message: "unavailable" } }, { status: 503 }),
+    );
+    const backup = startMockUpstream("points-margin-backup");
+    const runtime = createGatewayRuntime({
+      config: fx.makeConfig(),
+      db: fx.db,
+      wasmExecutor: null,
+    });
+    try {
+      await runtime.start();
+      for (const rate of [
+        { id: fallbackFxRateId, base_currency: "EUR", quote_currency: "USD", rate_numerator: "2" },
+        {
+          id: pointsMarginAnchorId,
+          base_currency: "USD",
+          quote_currency: "POINTS",
+          rate_numerator: "720",
+        },
+      ]) {
+        const created = await internalCall(runtime.internalApp, "POST", "/internal/v1/fx-rates", {
+          ...rate,
+          rate_denominator: "1",
+          effective_from: "2026-01-01T00:00:00.000Z",
+        });
+        expect([200, 201]).toContain(created.status);
+      }
+      const fixture = await seedRoutingProperty(
+        runtime,
+        [
+          { upstream: primary, cost: 10, retryPolicy: {} },
+          { upstream: backup, cost: eurCost, supplierCurrency: "EUR", retryPolicy: {} },
+        ],
+        {
+          operations: ["chat"],
+          mode: "active",
+          execution_policy: "route",
+          first_content_target_ms: 1_000,
+          fallback_margin_policy: { default_mode: "no_loss", currency: "USD" },
+        },
+        "WEIGHTED",
+        "POINTS",
+      );
+      const response = await fixture.request({}, {});
+      const body = await response.text();
+      expect(response.status, body).toBe(status);
+      expect(primary.calls()).toBe(1);
+      expect(backup.calls()).toBe(status === 200 ? 1 : 0);
+      if (status === 200) expect(body).toContain("points-margin-backup");
+      else expect(JSON.parse(body)).toMatchObject({ error: { code: "margin_guard_blocked" } });
+      expect((await runtime.ledger.auditConservation()).ok).toBe(true);
+    } finally {
+      await runtime.close();
+      await Promise.all([primary.stop(), backup.stop()]);
+    }
+  },
+);

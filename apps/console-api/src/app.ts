@@ -37,6 +37,13 @@ import { createClientParityRoutes } from "./routes/client-parity.ts";
 import { createClientPlaygroundRoutes } from "./routes/client-playground.ts";
 import { createOrgAndBillingAccountRoutes } from "./routes/orgs.ts";
 import {
+  createClientPointPurchaseRoutes,
+  createPointPaymentIntegrationRoutes,
+} from "./routes/point-purchases.ts";
+import { reconcilePointOrders } from "./point-purchases.ts";
+import { reconcilePointRefunds } from "./point-refunds.ts";
+import { pointMetrics } from "./point-metrics.ts";
+import {
   extractPgErrno,
   parseJsonBody,
   type ConsoleDeps,
@@ -195,6 +202,7 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
   clientApp.route("/api/v1/auth", createClientAuthRoutes(deps));
   clientApp.route("/api/v1/enterprise-applications", createEnterpriseApplicationRoutes(deps));
   clientApp.route("/api/v1", createOrgAndBillingAccountRoutes(deps));
+  clientApp.route("/api/v1", createClientPointPurchaseRoutes(deps));
   clientApp.route("/api/v1", createApiKeyRoutes(deps));
   clientApp.route("/api/v1", createEnterpriseAllocationRoutes(deps));
   clientApp.route("/api/v1", createEnterpriseReportingRoutes(deps));
@@ -217,12 +225,17 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
   attachCommonHandlers(adminApp, db, peerIpMap);
   attachConsolePortal(adminApp, "admin");
 
-  adminApp.get("/metrics", (c) =>
-    c.text(usageMonitor?.metrics() ?? "stg_console_usage_monitor_enabled 0\n", 200, {
+  adminApp.get("/metrics", async (c) => {
+    const usage = usageMonitor?.metrics() ?? "stg_console_usage_monitor_enabled 0\n";
+    const points = await pointMetrics(db).catch((error: unknown) => {
+      logStructuredError("points_metrics_failed", error);
+      return "# TYPE stg_console_points_metrics_ready gauge\nstg_console_points_metrics_ready 0\n";
+    });
+    return c.text(`${usage}${points}`, 200, {
       "content-type": "text/plain; version=0.0.4; charset=utf-8",
       "cache-control": "no-store",
-    }),
-  );
+    });
+  });
 
   adminApp.post("/internal/outbox/events", async (c) => {
     const token = extractBearerToken(c.req.header("authorization"));
@@ -239,6 +252,7 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
     createAdminAuthRoutes({ ...deps, loginLimiter: new LoginRateLimiter({ maxPasswordWork: 2 }) }),
   );
   adminApp.route("/admin/v1", createAdminRoutes(deps));
+  adminApp.route("/internal", createPointPaymentIntegrationRoutes(deps));
   adminApp.route("/admin/v1", createAdminEnterpriseApplicationRoutes(deps));
   adminApp.route("/admin/v1", createAdminUserInvitationRoutes(deps));
   adminApp.route("/admin/v1", createEnterpriseMigrationRoutes(deps));
@@ -324,6 +338,12 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
         );
       schedule(config.reconcileIntervalMs, "reconcile_failed", () =>
         sync.reconcilePending(stopController.signal),
+      );
+      schedule(config.reconcileIntervalMs, "point_orders_reconcile_failed", () =>
+        reconcilePointOrders(deps, stopController.signal),
+      );
+      schedule(config.reconcileIntervalMs, "point_refunds_reconcile_failed", () =>
+        reconcilePointRefunds(deps, stopController.signal),
       );
       schedule(config.reconcileIntervalMs, "enterprise_members_reconcile_failed", () =>
         reconcileEnterpriseMembers(deps, config.reconcileIntervalMs, stopController.signal),

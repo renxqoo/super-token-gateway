@@ -51,26 +51,44 @@ export function registerInternalFinanceRoutes({
   route: InternalRoute;
   onConfigUpdated: (epoch: number) => Promise<void>;
 }) {
+  for (const receiptOnly of [false, true]) {
+    jsonRoute(
+      "POST",
+      `/internal/v1/wallets/:billingAccountId/credits${receiptOnly ? "/receipt" : ""}`,
+      "finance",
+      creditWalletSchema,
+      async (c, body) => {
+        const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
+        const res = await deps.ledger.creditWallet(
+          {
+            billing_account_id: billingAccountId,
+            currency: body.currency,
+            external_ref: body.external_ref,
+            amount_atoms: body.amount_atoms,
+            kind: body.kind as LotKind,
+            ...(body.priority !== undefined ? { priority: body.priority } : {}),
+            expires_at: body.expires_at ?? null,
+            ...(body.models ? { models: body.models } : {}),
+            ...(body.operations ? { operations: body.operations } : {}),
+            ...(body.reason ? { reason: body.reason } : {}),
+          },
+          receiptOnly,
+        );
+        return c.json(res);
+      },
+    );
+  }
+
   jsonRoute(
     "POST",
-    "/internal/v1/wallets/:billingAccountId/credits",
+    "/internal/v1/wallets/:billingAccountId/point-purchases/:orderId/credit-block",
     "finance",
-    creditWalletSchema,
-    async (c, body) => {
-      const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-      const res = await deps.ledger.creditWallet({
-        billing_account_id: billingAccountId,
-        currency: body.currency,
-        external_ref: body.external_ref,
-        amount_atoms: body.amount_atoms,
-        kind: body.kind as LotKind,
-        ...(body.priority !== undefined ? { priority: body.priority } : {}),
-        expires_at: body.expires_at ?? null,
-        ...(body.models ? { models: body.models } : {}),
-        ...(body.operations ? { operations: body.operations } : {}),
-        ...(body.reason ? { reason: body.reason } : {}),
-      });
-      return c.json(res);
+    z.strictObject({}),
+    async (c) => {
+      const accountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
+      const orderId = parseUuid(c.req.param("orderId"), "orderId");
+      await deps.ledger.blockPointPurchaseCredit(accountId, orderId);
+      return c.json({ blocked: true });
     },
   );
 
@@ -94,6 +112,19 @@ export function registerInternalFinanceRoutes({
 
   jsonRoute(
     "POST",
+    "/internal/v1/wallets/:billingAccountId/point-refunds/:refundId/finalize",
+    "finance",
+    z.strictObject({}),
+    async (c) => {
+      const accountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
+      const refundId = parseUuid(c.req.param("refundId"), "refundId");
+      await deps.ledger.finalizePointRefund(accountId, refundId);
+      return c.json({ finalized: true });
+    },
+  );
+
+  jsonRoute(
+    "POST",
     "/internal/v1/wallets/:billingAccountId/adjustments",
     "finance",
     adjustWalletSchema,
@@ -106,6 +137,11 @@ export function registerInternalFinanceRoutes({
         delta_atoms: body.delta_atoms,
         ...(body.lot_kind ? { lot_kind: body.lot_kind as LotKind } : {}),
         ...(body.force_debt !== undefined ? { force_debt: body.force_debt } : {}),
+        ...(body.target_lot_id ? { target_lot_id: body.target_lot_id } : {}),
+        ...(body.reverse_adjustment_ref
+          ? { reverse_adjustment_ref: body.reverse_adjustment_ref }
+          : {}),
+        ...(body.point_refund_debit ? { point_refund_debit: true } : {}),
         reason: body.reason,
         actor: c.get("principal").id,
       });
@@ -129,6 +165,14 @@ export function registerInternalFinanceRoutes({
       });
       return c.json(res);
     },
+  );
+
+  jsonRoute(
+    "POST",
+    "/internal/v1/wallet-lots/query",
+    "auditor",
+    z.strictObject({ lot_ids: z.array(z.uuid()).min(1).max(500) }),
+    async (c, body) => c.json({ items: await deps.ledger.getLots(body.lot_ids) }),
   );
 
   route("GET", "/internal/v1/wallets/:billingAccountId", "auditor", async (c) => {

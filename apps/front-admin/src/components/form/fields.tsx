@@ -242,6 +242,7 @@ export function SwitchField<In extends FieldValues, Out>({
           <div className='space-y-1'>
             <FormLabel>{label}</FormLabel>
             {description && <FormDescription>{description}</FormDescription>}
+            <FormMessage />
           </div>
           <FormControl>
             <Switch

@@ -504,6 +504,7 @@ export async function seedRoutingProperty(
   }[],
   adaptiveRouting?: Record<string, unknown>,
   routingStrategy = "WEIGHTED",
+  customerCurrency: "USD" | "POINTS" = "USD",
 ) {
   const model = "retry-budget-" + crypto.randomUUID();
   const admin = async (path: string, body: unknown, method = "PUT") => {
@@ -511,12 +512,12 @@ export async function seedRoutingProperty(
     expect(result.status, JSON.stringify(result.data)).toBe(path === "/prices" ? 201 : 200);
     return result.data;
   };
-  const customer = await admin("/billing-accounts", { name: model, currency: "USD" });
+  const customer = await admin("/billing-accounts", { name: model, currency: customerCurrency });
   await admin(
     "/wallets/" + customer.id + "/credits",
     {
-      currency: "USD",
-      external_ref: model,
+      currency: customerCurrency,
+      external_ref: customerCurrency === "POINTS" ? `points-order:${crypto.randomUUID()}` : model,
       amount_atoms: "1000000000",
       kind: "CASH",
     },

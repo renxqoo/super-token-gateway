@@ -84,6 +84,7 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
       protocols: ["chat", "responses", "messages", "gemini"],
       registration_enabled: Boolean(deps.config.registrationSigningSecret),
       mail_enabled: Boolean(deps.config.mail),
+      self_service_billing_unit: deps.config.selfServiceBillingUnit,
     }),
   );
 

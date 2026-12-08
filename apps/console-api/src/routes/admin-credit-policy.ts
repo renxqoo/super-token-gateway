@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray, isNull, or, sql, type SQL as DrizzleSQL } from "drizzle-orm";
 import { Hono } from "hono";
-import { GatewayError } from "@gateway/contracts";
-import { AMOUNT_DECIMALS } from "@gateway/kernel";
+import { fiatCurrencySchema, GatewayError } from "@gateway/contracts";
+import { AMOUNT_DECIMALS, SERVICE_POINTS } from "@gateway/kernel";
 import { recordAuditLog } from "../auth.ts";
 import {
   findStaleCreditPolicyAccountIds,
@@ -26,7 +26,6 @@ import {
   reconcileCreditPolicySchema,
 } from "./admin-wallet-policy-schemas.ts";
 import {
-  currencySchema,
   enrichWalletDecimals,
   parseJsonBody,
   parseUuid,
@@ -58,9 +57,9 @@ function formatDefaultSummary(item: PlatformDefaultSummary) {
 }
 
 function parseCurrencyParam(raw: string): string {
-  const parsed = currencySchema.safeParse(raw.trim().toUpperCase());
+  const parsed = fiatCurrencySchema.safeParse(raw.trim().toUpperCase());
   if (!parsed.success) {
-    throw new GatewayError(400, "validation_error", "Invalid currency code");
+    throw new GatewayError(400, "validation_error", "Credit policies require a fiat currency");
   }
   return parsed.data;
 }
@@ -530,7 +529,7 @@ export function registerAdminCreditPolicyRoutes({
     let failedCount = 0;
 
     for (const { account: target, policyRow: existingRow } of targetRows) {
-      if (target.enterpriseManaged) {
+      if (target.enterpriseManaged || target.currency === SERVICE_POINTS) {
         skippedCount++;
         items.push({
           billing_account_id: target.id,
@@ -539,7 +538,7 @@ export function registerAdminCreditPolicyRoutes({
           currency: target.currency,
           ok: true,
           skipped: true,
-          skipped_reason: "enterprise_managed",
+          skipped_reason: target.enterpriseManaged ? "enterprise_managed" : "points_prepaid",
         });
         continue;
       }

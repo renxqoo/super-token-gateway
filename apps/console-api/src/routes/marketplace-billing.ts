@@ -37,6 +37,7 @@ import {
 import {
   buildSdkSnippets,
   resolveMarketplacePricing,
+  readPointQuotes,
   readMarketplaceAccountPricing,
 } from "../marketplace.ts";
 import {
@@ -113,12 +114,13 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
     const search = c.req.query("search")?.trim().toLowerCase();
     const billingAccountIdParam = parseBillingAccountFilter(c, "category", "operation", "search");
 
-    const { overrides, exactPrices, accountCurrency } = await readMarketplaceAccountPricing(
-      deps.orm,
-      deps.gateway,
-      c.req.header("authorization"),
-      billingAccountIdParam ? parseUuid(billingAccountIdParam, "billing_account_id") : undefined,
-    );
+    const { overrides, exactPrices, accountCurrency, pointsAccountId } =
+      await readMarketplaceAccountPricing(
+        deps.orm,
+        deps.gateway,
+        c.req.header("authorization"),
+        billingAccountIdParam ? parseUuid(billingAccountIdParam, "billing_account_id") : undefined,
+      );
 
     const rows = await deps.orm
       .select()
@@ -147,6 +149,12 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
       return true;
     });
 
+    const pointQuotes = await readPointQuotes(
+      deps.gateway,
+      filtered.map((m) => m.name),
+      accountCurrency,
+      pointsAccountId,
+    );
     const items = filtered.map((m) => {
       const primaryOp = operation ?? m.operations[0] ?? "chat";
       const pricing = resolveMarketplacePricing({
@@ -157,6 +165,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         listRates: m.listRates,
         overrides,
         exactPricesById: exactPrices,
+        pointQuote: pointQuotes.get(`${m.name}\0${primaryOp}`),
       });
       return {
         name: m.name,
@@ -197,11 +206,18 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
       .limit(1);
     if (!m || !m.isPublic) throw new GatewayError(404, "not_found", "Model not found");
 
-    const { overrides, exactPrices, accountCurrency } = await readMarketplaceAccountPricing(
-      deps.orm,
+    const { overrides, exactPrices, accountCurrency, pointsAccountId } =
+      await readMarketplaceAccountPricing(
+        deps.orm,
+        deps.gateway,
+        c.req.header("authorization"),
+        billingAccountIdParam ? parseUuid(billingAccountIdParam, "billing_account_id") : undefined,
+      );
+    const pointQuotes = await readPointQuotes(
       deps.gateway,
-      c.req.header("authorization"),
-      billingAccountIdParam ? parseUuid(billingAccountIdParam, "billing_account_id") : undefined,
+      [m.name],
+      accountCurrency,
+      pointsAccountId,
     );
     const pricingByOperation: Record<string, ReturnType<typeof resolveMarketplacePricing>> = {};
     for (const op of m.operations) {
@@ -213,6 +229,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         listRates: m.listRates,
         overrides,
         exactPricesById: exactPrices,
+        pointQuote: pointQuotes.get(`${m.name}\0${op}`),
       });
     }
 

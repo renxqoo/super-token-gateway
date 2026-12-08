@@ -402,70 +402,116 @@ test("G1.6 Drizzle schema declarations match migrated PostgreSQL tables and colu
     }
   }));
 
-test("a settlement constraint error does not roll back another request in the same microbatch", () =>
-  withLedgerDb(async (db) => {
-    const f = await seedFixture(db);
-    const badRequest = "00000000-0000-4000-8000-000000000012";
-    await db`ALTER TABLE public.billing_charges
-      ADD CONSTRAINT test_bad_charge CHECK (request_id <> '00000000-0000-4000-8000-000000000012')`;
-    await f.ledger.creditWallet({
-      billing_account_id: f.billingAccount.id,
-      currency: "PTS",
-      external_ref: "batch-isolation-fund",
-      amount_atoms: "500",
-      kind: "CASH",
-    });
-    const items = [badRequest, crypto.randomUUID()].map((request_id) => ({
-      request_id,
-      attempt_id: crypto.randomUUID(),
-    }));
-    for (const item of items) {
-      const hold = await f.ledger.acquireHold({
-        ...item,
-        billing_account_id: f.billingAccount.id,
-        currency: "PTS",
-        operation: "chat",
-        model: "gpt-4o",
-        idempotency_key: null,
-        fingerprint: "",
-        customer_atoms: "100",
-        supplier_account_id: f.accountA.id,
-        supplier_channel_id: f.channelA.id,
-        supplier_currency: "USD",
-        supplier_atoms: "50",
-        expires_at: new Date(Date.now() + 1000).toISOString(),
+test.each([0, 1, 3])(
+  "a settlement constraint failure at batch position %i preserves every healthy settlement and allows repair",
+  (failedIndex) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      const badRequest = "00000000-0000-4000-8000-000000000012";
+      await db`ALTER TABLE public.billing_charges ADD CONSTRAINT test_bad_charge
+      CHECK (request_id <> '00000000-0000-4000-8000-000000000012')`;
+      const account = { billing_account_id: f.billingAccount.id, currency: "PTS" };
+      await f.ledger.creditWallet({
+        ...account,
+        external_ref: "batch-isolation-fund",
+        amount_atoms: "500",
+        kind: "CASH",
       });
-      expect(hold.ok).toBe(true);
-    }
-    const [bad, good] = await Promise.allSettled(
-      items.map((item) =>
+      const items = [37, 64, 81, 96].map((atoms, index) => ({
+        request_id: index === failedIndex ? badRequest : crypto.randomUUID(),
+        attempt_id: crypto.randomUUID(),
+        atoms,
+      }));
+      for (const { request_id, attempt_id } of items) {
+        expect(
+          await f.ledger.acquireHold({
+            ...account,
+            request_id,
+            attempt_id,
+            operation: "chat",
+            model: "gpt-4o",
+            idempotency_key: null,
+            fingerprint: "batch-isolation",
+            customer_atoms: "100",
+            supplier_account_id: f.accountA.id,
+            supplier_channel_id: f.channelA.id,
+            supplier_currency: "USD",
+            supplier_atoms: "50",
+            expires_at: new Date(Date.now() + 30_000).toISOString(),
+          }),
+        ).toMatchObject({ ok: true, held_atoms: "100" });
+      }
+      const settle = ({ request_id, attempt_id, atoms }: (typeof items)[number]) =>
         f.ledger.commitTerminal({
-          request_id: item.request_id,
-          selected_attempt_id: item.attempt_id,
+          request_id,
+          selected_attempt_id: attempt_id,
           channel_id: f.channelA.id,
           billing_price_id: f.flatBillingPrice.id,
           cost_version_id: f.costPrice.id,
-          usage: { input_tokens: "60", output_tokens: "20" },
+          usage: { input_tokens: String(atoms), output_tokens: "0" },
           billing_pricing: { currency: "PTS", rates: f.flatBillingPrice.rates },
           billing_basis: "PROVIDER_USAGE",
           supplier_pricing: { currency: "USD", rates: f.costPrice.rates },
           supplier_currency: "USD",
-        }),
-      ),
-    );
-    expect(bad).toMatchObject({ status: "rejected" });
-    expect(good).toMatchObject({
-      status: "fulfilled",
-      value: { ok: true, customer_atoms: "80", supplier_cost_atoms: "40" },
-    });
-    expect(await f.ledger.releaseHold(badRequest)).toBe(true);
-    expect(await f.ledger.getWallet(f.billingAccount.id, "PTS")).toMatchObject({
-      available_atoms: "420",
-      reserved_atoms: "0",
-      spent_atoms: "80",
-    });
-    await f.ledger.drain();
-  }));
+        });
+      const healthy = items.filter(({ request_id }) => request_id !== badRequest);
+      const results = await Promise.allSettled(items.map(settle));
+      for (const [index, entry] of results.entries()) {
+        expect(entry).toMatchObject(
+          index === failedIndex
+            ? { status: "rejected" }
+            : {
+                status: "fulfilled",
+                value: { ok: true, customer_atoms: String(items[index]!.atoms) },
+              },
+        );
+      }
+      const observable = async (settled: typeof items) => {
+        const charges = await db`
+        SELECT request_id::text, customer_atoms::text, supplier_cost_atoms::text
+        FROM public.billing_charges WHERE billing_account_id = ${f.billingAccount.id}
+        ORDER BY request_id
+      `;
+        const expected = settled
+          .map(({ request_id, atoms }) => ({
+            request_id,
+            customer_atoms: String(atoms),
+            supplier_cost_atoms: String(Math.ceil(atoms / 2)),
+          }))
+          .sort((a, b) => a.request_id.localeCompare(b.request_id));
+        expect(charges).toEqual(expected);
+        const events = await db<{ request_id: string }[]>`
+        SELECT request_id::text FROM public.outbox_events
+        WHERE billing_account_id = ${f.billingAccount.id} AND kind = 'billing.settled' ORDER BY request_id
+      `;
+        expect(events.map(({ request_id }) => request_id)).toEqual(
+          expected.map(({ request_id }) => request_id),
+        );
+        expect((await f.ledger.auditConservation()).ok).toBe(true);
+      };
+      await observable(healthy);
+      expect(
+        await db`SELECT state FROM public.billing_holds WHERE request_id = ${badRequest}`,
+      ).toEqual([{ state: "HELD" }]);
+      expect(
+        await db`SELECT 1 FROM public.ledger_entries WHERE request_id = ${badRequest} AND kind IN ('SETTLE', 'SUPPLIER_COST')`,
+      ).toHaveLength(0);
+      await db`ALTER TABLE public.billing_charges DROP CONSTRAINT test_bad_charge`;
+      for (const replayed of [false, true]) {
+        expect(await settle(items[failedIndex]!)).toMatchObject({
+          ok: true,
+          replayed,
+          customer_atoms: String(items[failedIndex]!.atoms),
+        });
+      }
+      await observable(items);
+      expect(await f.ledger.getWallet(f.billingAccount.id, "PTS")).toMatchObject({
+        available_atoms: "222",
+        reserved_atoms: "0",
+        spent_atoms: "278",
+      });
+    }),
+);
 
 test.each([1, 2, 5])(
   "symptom: direct settlement trusts an obsolete attempt or channel after %i switches",

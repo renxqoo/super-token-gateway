@@ -2,6 +2,8 @@ import { Hono } from "hono";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
+import { SERVICE_POINTS } from "@gateway/kernel";
+import { openPersonalPointsAccount } from "../personal-billing-accounts.ts";
 import { syncEnterpriseMember } from "../enterprise-members.ts";
 import { cancelInvitationMail, queueInvitationMail, requireMail } from "../mail.ts";
 import {
@@ -690,6 +692,21 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
       .limit(limit)
       .offset(offset);
     return c.json({ items: items.map(sanitizeBillingAccountForClient), limit, offset });
+  });
+
+  app.post("/orgs/:orgId/billing-accounts", async (c) => {
+    const actor = c.get("user");
+    const orgId = parseUuid(c.req.param("orgId"), "orgId");
+    const { orgKind } = await requireOrgMember(deps.orm, actor.id, orgId);
+    if (orgKind !== "PERSONAL") {
+      throw new GatewayError(404, "not_found", "Personal workspace not found");
+    }
+    await parseJsonBody(c, z.strictObject({ currency: z.literal(SERVICE_POINTS) }));
+    if (deps.config.selfServiceBillingUnit !== SERVICE_POINTS) {
+      throw new GatewayError(409, "points_unavailable", "Points accounts are not open for sign-up");
+    }
+    const result = await openPersonalPointsAccount(deps.orm, actor, orgId);
+    return c.json(sanitizeBillingAccountForClient(result.account), result.created ? 201 : 200);
   });
 
   app.get("/billing-accounts/:billingAccountId", async (c) => {

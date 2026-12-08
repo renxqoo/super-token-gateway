@@ -12,6 +12,7 @@ import {
   numeric,
   pgTable,
   primaryKey,
+  smallint,
   text,
   timestamp,
   unique,
@@ -607,6 +608,7 @@ export const currencies = pgTable("currencies", {
   code: text("code").primaryKey(),
   name: text("name").notNull(),
   symbol: text("symbol"),
+  minorDigits: smallint("minor_digits").notNull(),
 });
 
 export const consoleSchema = {

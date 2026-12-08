@@ -413,11 +413,12 @@ export class GatewayClient {
       operations?: string[];
       reason?: string;
     },
+    receiptOnly = false,
   ) {
     return this.request<Record<string, unknown>>(
       "finance",
       "POST",
-      `/internal/v1/wallets/${billingAccountId}/credits`,
+      `/internal/v1/wallets/${billingAccountId}/credits${receiptOnly ? "/receipt" : ""}`,
       input,
     );
   }
@@ -447,6 +448,9 @@ export class GatewayClient {
       delta_atoms: string;
       lot_kind?: "CASH" | "GRANT";
       force_debt?: boolean;
+      target_lot_id?: string;
+      reverse_adjustment_ref?: string;
+      point_refund_debit?: true;
       reason: string;
     },
   ) {

@@ -36,6 +36,7 @@ import { Route as AuthenticatedModelsRouteImport } from './routes/_authenticated
 import { Route as AuthenticatedPlaygroundRouteImport } from './routes/_authenticated/playground'
 import { Route as AuthenticatedPluginCenterRouteImport } from './routes/_authenticated/plugin-center'
 import { Route as AuthenticatedPluginReleasesRouteImport } from './routes/_authenticated/plugin-releases'
+import { Route as AuthenticatedPointsRouteImport } from './routes/_authenticated/points'
 import { Route as AuthenticatedPricingModifiersRouteImport } from './routes/_authenticated/pricing-modifiers'
 import { Route as AuthenticatedPricingOverridesRouteImport } from './routes/_authenticated/pricing-overrides'
 import { Route as AuthenticatedPricingTemplatesRouteImport } from './routes/_authenticated/pricing-templates'
@@ -199,6 +200,11 @@ const AuthenticatedPluginReleasesRoute =
     path: '/plugin-releases',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedPointsRoute = AuthenticatedPointsRouteImport.update({
+  id: '/points',
+  path: '/points',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedPricingModifiersRoute =
   AuthenticatedPricingModifiersRouteImport.update({
     id: '/pricing-modifiers',
@@ -321,6 +327,7 @@ export interface FileRoutesByFullPath {
   '/playground': typeof AuthenticatedPlaygroundRoute
   '/plugin-center': typeof AuthenticatedPluginCenterRoute
   '/plugin-releases': typeof AuthenticatedPluginReleasesRoute
+  '/points': typeof AuthenticatedPointsRoute
   '/pricing-modifiers': typeof AuthenticatedPricingModifiersRoute
   '/pricing-overrides': typeof AuthenticatedPricingOverridesRoute
   '/pricing-templates': typeof AuthenticatedPricingTemplatesRoute
@@ -364,6 +371,7 @@ export interface FileRoutesByTo {
   '/playground': typeof AuthenticatedPlaygroundRoute
   '/plugin-center': typeof AuthenticatedPluginCenterRoute
   '/plugin-releases': typeof AuthenticatedPluginReleasesRoute
+  '/points': typeof AuthenticatedPointsRoute
   '/pricing-modifiers': typeof AuthenticatedPricingModifiersRoute
   '/pricing-overrides': typeof AuthenticatedPricingOverridesRoute
   '/pricing-templates': typeof AuthenticatedPricingTemplatesRoute
@@ -410,6 +418,7 @@ export interface FileRoutesById {
   '/_authenticated/playground': typeof AuthenticatedPlaygroundRoute
   '/_authenticated/plugin-center': typeof AuthenticatedPluginCenterRoute
   '/_authenticated/plugin-releases': typeof AuthenticatedPluginReleasesRoute
+  '/_authenticated/points': typeof AuthenticatedPointsRoute
   '/_authenticated/pricing-modifiers': typeof AuthenticatedPricingModifiersRoute
   '/_authenticated/pricing-overrides': typeof AuthenticatedPricingOverridesRoute
   '/_authenticated/pricing-templates': typeof AuthenticatedPricingTemplatesRoute
@@ -457,6 +466,7 @@ export interface FileRouteTypes {
     | '/playground'
     | '/plugin-center'
     | '/plugin-releases'
+    | '/points'
     | '/pricing-modifiers'
     | '/pricing-overrides'
     | '/pricing-templates'
@@ -500,6 +510,7 @@ export interface FileRouteTypes {
     | '/playground'
     | '/plugin-center'
     | '/plugin-releases'
+    | '/points'
     | '/pricing-modifiers'
     | '/pricing-overrides'
     | '/pricing-templates'
@@ -545,6 +556,7 @@ export interface FileRouteTypes {
     | '/_authenticated/playground'
     | '/_authenticated/plugin-center'
     | '/_authenticated/plugin-releases'
+    | '/_authenticated/points'
     | '/_authenticated/pricing-modifiers'
     | '/_authenticated/pricing-overrides'
     | '/_authenticated/pricing-templates'
@@ -761,6 +773,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedPluginReleasesRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/points': {
+      id: '/_authenticated/points'
+      path: '/points'
+      fullPath: '/points'
+      preLoaderRoute: typeof AuthenticatedPointsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/pricing-modifiers': {
       id: '/_authenticated/pricing-modifiers'
       path: '/pricing-modifiers'
@@ -900,6 +919,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedPlaygroundRoute: typeof AuthenticatedPlaygroundRoute
   AuthenticatedPluginCenterRoute: typeof AuthenticatedPluginCenterRoute
   AuthenticatedPluginReleasesRoute: typeof AuthenticatedPluginReleasesRoute
+  AuthenticatedPointsRoute: typeof AuthenticatedPointsRoute
   AuthenticatedPricingModifiersRoute: typeof AuthenticatedPricingModifiersRoute
   AuthenticatedPricingOverridesRoute: typeof AuthenticatedPricingOverridesRoute
   AuthenticatedPricingTemplatesRoute: typeof AuthenticatedPricingTemplatesRoute
@@ -945,6 +965,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedPlaygroundRoute: AuthenticatedPlaygroundRoute,
   AuthenticatedPluginCenterRoute: AuthenticatedPluginCenterRoute,
   AuthenticatedPluginReleasesRoute: AuthenticatedPluginReleasesRoute,
+  AuthenticatedPointsRoute: AuthenticatedPointsRoute,
   AuthenticatedPricingModifiersRoute: AuthenticatedPricingModifiersRoute,
   AuthenticatedPricingOverridesRoute: AuthenticatedPricingOverridesRoute,
   AuthenticatedPricingTemplatesRoute: AuthenticatedPricingTemplatesRoute,
