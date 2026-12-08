@@ -81,6 +81,7 @@ export async function routeInference(
     selected,
     singleProviderAttempt,
     bypassedPreferredRoute,
+    ensureProbeFor,
     releaseProbeFor,
     releaseUnusedProbes,
     releaseAllPendingProbes,
@@ -135,7 +136,7 @@ export async function routeInference(
     for (let idx = 0; idx < selected.length; idx++) {
       const entry = selected[idx]!;
       const cand = entry.route;
-      if (!deps.router.peekAvailable(cand.channel.id, entry.probe)) {
+      if (!ensureProbeFor(idx)) {
         loop1ChannelFailed = true;
         releaseProbeFor(cand.channel.id);
         continue;
@@ -218,7 +219,7 @@ export async function routeInference(
         releaseProbeFor(cand.channel.id);
         continue;
       }
-      if (!deps.router.peekAvailable(cand.channel.id, entry.probe)) {
+      if (!ensureProbeFor(idx)) {
         loop1ChannelFailed = true;
         releaseDispatch();
         releaseProbeFor(cand.channel.id);
@@ -373,7 +374,7 @@ export async function routeInference(
       if (cursor !== activeIndex) releaseDispatch();
       const entry = selected[cursor]!;
       const cand = entry.route;
-      if (!deps.router.peekAvailable(cand.channel.id, entry.probe)) {
+      if (!ensureProbeFor(cursor)) {
         releaseProbeFor(cand.channel.id);
         if (cursor === activeIndex && !pendingSwitchFrom) {
           pendingSwitchFrom = { attemptId: activeAttemptId, outcome: "FAILED" };
@@ -484,7 +485,7 @@ export async function routeInference(
           releaseProbeFor(cand.channel.id);
           continue;
         }
-        if (!deps.router.peekAvailable(cand.channel.id, entry.probe)) {
+        if (!ensureProbeFor(cursor)) {
           releaseDispatch();
           releaseProbeFor(cand.channel.id);
           continue;

@@ -1,12 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
   adaptiveHeaderGraceMs,
+  canonicalAdaptiveRoutingPresetId,
   capacityHeadroomFactor,
   computeFallbackExpectedLoss,
   computeSampleQuantile,
   emptyTtftBuckets,
   estimateTtftQuantileMs,
   evaluateFallbackMargin,
+  expandAdaptiveRoutingPreset,
   hashStringHex16,
   mergeTtftBuckets,
   resolveFallbackMarginRule,
@@ -174,5 +176,33 @@ describe("routing kernel math", () => {
       expect(factor).toBeLessThan(1);
       prev = factor;
     }
+  });
+
+  test("expandAdaptiveRoutingPreset resolves aliases canonically with explicit overrides", () => {
+    expect(canonicalAdaptiveRoutingPresetId("balanced")).toBe("agent_cache_shield");
+    expect(canonicalAdaptiveRoutingPresetId("profit_first")).toBe("strict_margin");
+    expect(canonicalAdaptiveRoutingPresetId("sla_first")).toBe("vip_availability");
+    expect(expandAdaptiveRoutingPreset("balanced")).toEqual(
+      expandAdaptiveRoutingPreset("agent_cache_shield"),
+    );
+    expect(expandAdaptiveRoutingPreset("profit_first")).toEqual(
+      expandAdaptiveRoutingPreset("strict_margin"),
+    );
+    expect(expandAdaptiveRoutingPreset("sla_first")).toEqual(
+      expandAdaptiveRoutingPreset("vip_availability"),
+    );
+    const customized = expandAdaptiveRoutingPreset("balanced", {
+      first_content_target_ms: 900,
+      context_window_fallbacks: ["gpt-4o-long"],
+    });
+    expect(customized).toMatchObject({
+      mode: "active",
+      execution_policy: "protected",
+      profile: "balanced",
+      first_content_target_ms: 900,
+      cache_affinity_min_tokens: 4096,
+      context_window_fallbacks: ["gpt-4o-long"],
+      fallback_margin_policy: { default_mode: "budgeted_subsidy" },
+    });
   });
 });

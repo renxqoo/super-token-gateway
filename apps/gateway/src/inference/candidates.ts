@@ -350,6 +350,7 @@ export function selectInferenceRoutes(
       allowAllOpenFailOpen: !request.fallbackModels?.length,
       nowEpochMs,
       firstCandidateOnly: singleProviderAttempt && !request.providerPrefs?.maxPrice,
+      deferBackupProbes: true,
       channelLoad: (channelId) => {
         const ch = snap.channels.get(channelId);
         return ch ? channelLoadPressure(request, ch) : 0;
@@ -411,12 +412,28 @@ export function selectInferenceRoutes(
       }
     }
   };
+  const ensureProbeFor = (index: number): boolean => {
+    const entry = selected[index];
+    if (!entry) return false;
+    const channelId = entry.route.channel_id;
+    if (entry.probe) {
+      return deps.router.peekAvailable(channelId, entry.probe);
+    }
+    const claimed = deps.router.claimProbeIfNeeded(channelId);
+    if (!claimed.available) return false;
+    if (claimed.probe) {
+      entry.probe = claimed.probe;
+      (acquiredProbes ??= new Map()).set(channelId, claimed.probe);
+    }
+    return true;
+  };
   return {
     selected,
     singleProviderAttempt,
     bypassedPreferredRoute,
     adaptive,
     stickyPrimaryChannelId: stickyChannelId,
+    ensureProbeFor,
     releaseAllPendingProbes,
     releaseProbeFor,
     markProbeCompleted,

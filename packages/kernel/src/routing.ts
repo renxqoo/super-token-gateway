@@ -1,4 +1,13 @@
-import type { AdaptiveRoutingProfile, FallbackMarginMode, FallbackMarginPolicy } from "./values.ts";
+import { parseDecimalToAtoms } from "./money.ts";
+import type {
+  AdaptiveRoutingOperation,
+  AdaptiveRoutingPolicy,
+  AdaptiveRoutingPresetAlias,
+  AdaptiveRoutingPresetId,
+  AdaptiveRoutingProfile,
+  FallbackMarginMode,
+  FallbackMarginPolicy,
+} from "./values.ts";
 
 export const CHANNEL_FAILURE_KINDS = [
   "connect_error",
@@ -283,4 +292,121 @@ export function capacityHeadroomFactor(utilization: number): number {
   if (utilization >= 1) return 0;
   const excess = (utilization - 0.5) / 0.5;
   return Math.max(0.05, (1 - excess) ** 1.5);
+}
+
+const DEFAULT_ADAPTIVE_OPERATIONS: [AdaptiveRoutingOperation, ...AdaptiveRoutingOperation[]] = [
+  "chat",
+  "responses",
+  "messages",
+  "gemini",
+];
+
+const PRESET_ALIAS_MAP: Record<AdaptiveRoutingPresetAlias, AdaptiveRoutingPresetId> = {
+  agent_cache_shield: "agent_cache_shield",
+  balanced: "agent_cache_shield",
+  strict_margin: "strict_margin",
+  profit_first: "strict_margin",
+  vip_availability: "vip_availability",
+  sla_first: "vip_availability",
+  observe_pilot: "observe_pilot",
+};
+
+export const ADAPTIVE_ROUTING_PRESET_POLICIES: Record<
+  AdaptiveRoutingPresetId,
+  Omit<AdaptiveRoutingPolicy, "operations">
+> = {
+  agent_cache_shield: {
+    mode: "active",
+    execution_policy: "protected",
+    profile: "balanced",
+    first_content_target_ms: 2000,
+    cache_affinity_min_tokens: 4096,
+    fallback_margin_policy: {
+      default_mode: "budgeted_subsidy",
+      max_loss_per_request_atoms: parseDecimalToAtoms("0.05"),
+      max_loss_per_hour_atoms: parseDecimalToAtoms("20"),
+    },
+  },
+  strict_margin: {
+    mode: "active",
+    execution_policy: "protected",
+    profile: "cost_first",
+    first_content_target_ms: 1500,
+    fallback_margin_policy: {
+      default_mode: "no_loss",
+    },
+  },
+  vip_availability: {
+    mode: "active",
+    execution_policy: "protected",
+    profile: "availability_first",
+    first_content_target_ms: 1500,
+    cache_affinity_min_tokens: 4096,
+    fallback_margin_policy: {
+      default_mode: "availability_first",
+    },
+  },
+  observe_pilot: {
+    mode: "observe",
+    execution_policy: "protected",
+    profile: "balanced",
+    first_content_target_ms: 1500,
+  },
+};
+
+export function canonicalAdaptiveRoutingPresetId(
+  preset: AdaptiveRoutingPresetAlias,
+): AdaptiveRoutingPresetId {
+  return PRESET_ALIAS_MAP[preset];
+}
+
+export type AdaptiveRoutingPresetOverrides = {
+  [K in keyof AdaptiveRoutingPolicy]?: AdaptiveRoutingPolicy[K] | undefined;
+};
+
+export function expandAdaptiveRoutingPreset(
+  preset: AdaptiveRoutingPresetAlias,
+  overrides: AdaptiveRoutingPresetOverrides = {},
+): AdaptiveRoutingPolicy {
+  const base = ADAPTIVE_ROUTING_PRESET_POLICIES[PRESET_ALIAS_MAP[preset]];
+  const fallbackMarginPolicy =
+    overrides.fallback_margin_policy !== undefined
+      ? overrides.fallback_margin_policy
+      : base.fallback_margin_policy
+        ? { ...base.fallback_margin_policy }
+        : undefined;
+  const cacheAffinity =
+    overrides.cache_affinity_min_tokens !== undefined
+      ? overrides.cache_affinity_min_tokens
+      : base.cache_affinity_min_tokens;
+  const profile = overrides.profile ?? base.profile;
+  return {
+    operations: overrides.operations
+      ? ([...overrides.operations] as [AdaptiveRoutingOperation, ...AdaptiveRoutingOperation[]])
+      : ([...DEFAULT_ADAPTIVE_OPERATIONS] as [
+          AdaptiveRoutingOperation,
+          ...AdaptiveRoutingOperation[],
+        ]),
+    mode: overrides.mode ?? base.mode,
+    execution_policy: overrides.execution_policy ?? base.execution_policy,
+    first_content_target_ms: overrides.first_content_target_ms ?? base.first_content_target_ms,
+    ...(profile !== undefined ? { profile } : {}),
+    ...(overrides.exploration_rate !== undefined
+      ? { exploration_rate: overrides.exploration_rate }
+      : {}),
+    ...(overrides.slow_start_window_ms !== undefined
+      ? { slow_start_window_ms: overrides.slow_start_window_ms }
+      : {}),
+    ...(cacheAffinity !== undefined ? { cache_affinity_min_tokens: cacheAffinity } : {}),
+    ...(overrides.supplier_reserve_limit !== undefined
+      ? { supplier_reserve_limit: overrides.supplier_reserve_limit }
+      : {}),
+    ...(fallbackMarginPolicy !== undefined ? { fallback_margin_policy: fallbackMarginPolicy } : {}),
+    ...(overrides.context_window_fallbacks !== undefined
+      ? { context_window_fallbacks: overrides.context_window_fallbacks }
+      : {}),
+    ...(overrides.content_policy_fallbacks !== undefined
+      ? { content_policy_fallbacks: overrides.content_policy_fallbacks }
+      : {}),
+  };
 }

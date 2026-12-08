@@ -334,3 +334,56 @@ test("symptom: resetting locally lowers the clearance and replays an older quota
   });
   expect(router.peekAvailable("ch")).toBe(true);
 });
+
+test("symptom: eager backup probe claim starves recovering backup while primary is healthy — deferBackupProbes claims backup probe on demand", () => {
+  let clock = 10_000;
+  const router = new SmartRouter({
+    now: () => clock,
+    failureThreshold: 1,
+    baseOpenMs: 5_000,
+    probeTimeoutMs: 10_000,
+  });
+  const primary = makeCandidate("r-primary", "ch-primary", 20, 100);
+  const backup = makeCandidate("r-backup", "ch-backup", 10, 100);
+
+  router.recordFailure("ch-backup", "retryable");
+  expect(router.snapshotChannelById("ch-backup")?.state).toBe("OPEN");
+
+  clock += 5_001;
+  for (let i = 0; i < 20; i++) {
+    const selected = router.selectCandidates(
+      "m",
+      [primary, backup],
+      "WEIGHTED",
+      "chat",
+      undefined,
+      {
+        deferBackupProbes: true,
+      },
+    );
+    expect(selected.map((item) => item.route.id)).toEqual(["r-primary", "r-backup"]);
+    expect(selected[0]!.probe).toBeUndefined();
+    expect(selected[1]!.probe).toBeUndefined();
+    expect(router.snapshotChannelById("ch-backup")?.state).toBe("OPEN");
+  }
+
+  const soloSelect = router.selectCandidates("m", [backup], "WEIGHTED", "chat", undefined, {
+    deferBackupProbes: true,
+  });
+  expect(soloSelect.length).toBe(1);
+  expect(soloSelect[0]!.probe).toBeDefined();
+  expect(router.snapshotChannelById("ch-backup")?.state).toBe("HALF_OPEN");
+  expect(router.claimProbeIfNeeded("ch-backup")).toEqual({ available: false });
+  router.releaseProbe("ch-backup", soloSelect[0]!.probe!);
+
+  const claimed = router.claimProbeIfNeeded("ch-backup");
+  expect(claimed.available).toBe(true);
+  expect(claimed.probe).toBeDefined();
+  expect(router.snapshotChannelById("ch-backup")?.state).toBe("HALF_OPEN");
+  expect(router.claimProbeIfNeeded("ch-backup")).toEqual({ available: false });
+  router.releaseProbe("ch-backup", claimed.probe!);
+
+  const reclaimed = router.claimProbeIfNeeded("ch-backup");
+  expect(reclaimed.available).toBe(true);
+  expect(reclaimed.probe).toBeDefined();
+});

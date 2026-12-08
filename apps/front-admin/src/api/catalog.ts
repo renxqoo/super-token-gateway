@@ -49,6 +49,8 @@ export type AdaptiveRouting =
         customer_group_overrides?: JsonObject
       }
       supplier_reserve_limit?: { currency: string; atoms: string }
+      context_window_fallbacks?: string[]
+      content_policy_fallbacks?: string[]
     }
 
 export type RoutePriceVersion = Pick<

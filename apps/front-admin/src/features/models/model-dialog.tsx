@@ -2,6 +2,7 @@ import { catalogApi } from '@/api'
 import { type CatalogModel } from '@/api/catalog'
 import { atomsToDecimal } from '@/lib/money'
 import { ratesToRows } from '@/lib/pricing'
+import { Button } from '@/components/ui/button'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
 import {
@@ -16,7 +17,14 @@ import {
 import { CurrencyField } from '@/features/shared/currency-select'
 import { usePricingTemplates } from '@/features/shared/entity-options'
 import { ModelFields } from './model-fields'
-import { modelFormDefaults, modelFormSchema, toModelInput } from './model-form'
+import {
+  ROUTING_PRESETS,
+  matchRoutingPreset,
+  modelFormDefaults,
+  modelFormSchema,
+  toModelInput,
+  type RoutingPreset,
+} from './model-form'
 
 const priceModes = [
   { value: 'KEEP', label: '保持不变' },
@@ -160,6 +168,30 @@ function SavedAdaptiveRouting({ model }: { model: CatalogModel }) {
               label: '首字延迟目标',
               value: `${adaptive.first_content_target_ms} ms`,
             },
+            ...(adaptive.cache_affinity_min_tokens !== undefined
+              ? [
+                  {
+                    label: '缓存亲和阈值',
+                    value: `${adaptive.cache_affinity_min_tokens} tokens`,
+                  },
+                ]
+              : []),
+            ...(adaptive.context_window_fallbacks?.length
+              ? [
+                  {
+                    label: '超长上下文回退模型',
+                    value: adaptive.context_window_fallbacks.join(' → '),
+                  },
+                ]
+              : []),
+            ...(adaptive.content_policy_fallbacks?.length
+              ? [
+                  {
+                    label: '内容策略回退模型',
+                    value: adaptive.content_policy_fallbacks.join(' → '),
+                  },
+                ]
+              : []),
             ...(adaptive.supplier_reserve_limit
               ? [
                   {
@@ -200,10 +232,50 @@ export function ModelDialog({ model, onClose }: ModelDialogProps) {
       onSubmit={(values) => catalogApi.saveModel(toModelInput(values, model))}
       onClose={onClose}
     >
-      {({ control, watch }) => {
+      {({ control, watch, setValue }) => {
         const priceMode = watch('price_mode')
         const adaptiveMode = watch('adaptive_mode')
         const fallbackMarginMode = watch('fallback_margin_mode')
+        const activePreset = matchRoutingPreset({
+          adaptive_mode: adaptiveMode,
+          execution_policy: watch('execution_policy'),
+          routing_profile: watch('routing_profile'),
+          fallback_margin_mode: fallbackMarginMode,
+          max_loss_per_request: watch('max_loss_per_request'),
+          max_loss_per_hour: watch('max_loss_per_hour'),
+          cache_affinity_min_tokens: watch('cache_affinity_min_tokens'),
+          first_content_target_ms: watch('first_content_target_ms') as number,
+        })
+        const activePresetMeta = activePreset
+          ? ROUTING_PRESETS.find((preset) => preset.id === activePreset)
+          : undefined
+        const applyPreset = (preset: RoutingPreset) => {
+          const opts = { shouldDirty: true, shouldValidate: true }
+          setValue('adaptive_mode', preset.patch.adaptive_mode, opts)
+          setValue('execution_policy', preset.patch.execution_policy, opts)
+          setValue('routing_profile', preset.patch.routing_profile, opts)
+          setValue(
+            'fallback_margin_mode',
+            preset.patch.fallback_margin_mode,
+            opts
+          )
+          setValue(
+            'max_loss_per_request',
+            preset.patch.max_loss_per_request,
+            opts
+          )
+          setValue('max_loss_per_hour', preset.patch.max_loss_per_hour, opts)
+          setValue(
+            'cache_affinity_min_tokens',
+            preset.patch.cache_affinity_min_tokens,
+            opts
+          )
+          setValue(
+            'first_content_target_ms',
+            preset.patch.first_content_target_ms,
+            opts
+          )
+        }
         return (
           <>
             <ModelFields control={control} nameDisabled={!!model} />
@@ -255,6 +327,36 @@ export function ModelDialog({ model, onClose }: ModelDialogProps) {
               description='支持 chat、responses、messages、gemini 多协议自适应与智能切流。'
               options={adaptiveModes}
             />
+            <section
+              aria-label='路由场景预设'
+              className='full space-y-2 rounded-md border bg-muted/20 p-3'
+            >
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <span className='text-xs font-medium text-muted-foreground'>
+                  一键应用场景预设
+                </span>
+                <div className='flex flex-wrap gap-1.5'>
+                  {ROUTING_PRESETS.map((preset) => (
+                    <Button
+                      key={preset.id}
+                      type='button'
+                      size='sm'
+                      variant={
+                        activePreset === preset.id ? 'default' : 'outline'
+                      }
+                      onClick={() => applyPreset(preset)}
+                    >
+                      {preset.label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+              <p className='text-xs text-muted-foreground'>
+                {activePresetMeta
+                  ? activePresetMeta.description
+                  : '选择预设可一键填充推荐的路由、缓存亲和与毛利护栏参数，并支持下方微调。'}
+              </p>
+            </section>
             {model && adaptiveMode === 'KEEP' && (
               <SavedAdaptiveRouting model={model} />
             )}
@@ -296,6 +398,11 @@ export function ModelDialog({ model, onClose }: ModelDialogProps) {
                   control={control}
                   name='first_content_target_ms'
                   label='首字延迟目标（毫秒）'
+                />
+                <TextField
+                  control={control}
+                  name='cache_affinity_min_tokens'
+                  label='缓存亲和阈值（tokens，留空不启用）'
                 />
                 <CurrencyField
                   control={control}

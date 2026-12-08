@@ -352,3 +352,37 @@ export function isPeerRelativeAnomaly(
       : peerFailRates[mid]!;
   return selfFailRate - median > delta;
 }
+
+export function createChannelState(): InternalChannelState {
+  return {
+    state: "CLOSED",
+    consecutiveFailures: 0,
+    window: [],
+    windowCursor: 0,
+    ewmaLatencyMs: 100,
+    ewmaTokensPerSec: 0,
+    latencySamples: [],
+    latencyCursor: 0,
+    tpsSamples: [],
+    tpsCursor: 0,
+    openUntilMs: 0,
+    cooldownUntilMs: 0,
+    tracks: {},
+    trackObservations: {},
+    trackClearedAt: {},
+    circuitClearedAt: 0,
+    manualResetAt: 0,
+    slowStartStartedAtMs: 0,
+    slowStartUntilMs: 0,
+    slowStartWindowMs: 0,
+    probe: undefined,
+    generation: 0,
+    circuitId: null,
+    circuitAt: 0,
+    dialFailures: 0,
+    dialUntilMs: 0,
+    probeStartedAtMs: 0,
+    probeAllowsSoftCooldown: false,
+    backoffLevel: 0,
+  };
+}

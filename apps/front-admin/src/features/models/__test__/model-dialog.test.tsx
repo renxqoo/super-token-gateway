@@ -118,4 +118,60 @@ describe('saved market display price', () => {
     await expect.element(summary.getByText('手动填写')).toBeVisible()
     await expect.element(summary.getByText('0.25 CNY / 1000')).toBeVisible()
   })
+
+  it('applies a routing scenario preset and preserves semantic fallbacks on submit', async () => {
+    let submittedBody: unknown
+    const withFallbacks: CatalogModel = {
+      ...model,
+      adaptiveRouting: {
+        operations: ['chat'],
+        mode: 'active',
+        execution_policy: 'protected',
+        first_content_target_ms: 1500,
+        context_window_fallbacks: ['gpt-4o-long'],
+        content_policy_fallbacks: ['claude-sonnet-4-6'],
+      },
+    }
+    adminServer.on('POST /models', ({ body }) => {
+      submittedBody = body
+      return { body: withFallbacks }
+    })
+    adminServer.on('GET /models', () => ({ body: { items: [withFallbacks] } }))
+    adminServer.on('GET /pricing-templates', () => ({ body: { items: [] } }))
+    const { screen } = await renderApp('/models')
+    await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: '编辑' }))
+
+    const presetRegion = screen.getByRole('region', { name: '路由场景预设' })
+    await userEvent.click(
+      presetRegion.getByRole('button', { name: 'Agent 缓存护航' })
+    )
+    await expect
+      .element(
+        presetRegion.getByText(
+          '保护长上下文 Prompt Cache 命中，并允许有界补贴容灾。'
+        )
+      )
+      .toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await vi.waitFor(() => {
+      expect(submittedBody).toMatchObject({
+        adaptive_routing: {
+          mode: 'active',
+          execution_policy: 'protected',
+          profile: 'balanced',
+          cache_affinity_min_tokens: 4096,
+          first_content_target_ms: 2000,
+          fallback_margin_policy: {
+            default_mode: 'budgeted_subsidy',
+            max_loss_per_request_atoms: '50000000000000000',
+            max_loss_per_hour_atoms: '20000000000000000000',
+          },
+          context_window_fallbacks: ['gpt-4o-long'],
+          content_policy_fallbacks: ['claude-sonnet-4-6'],
+        },
+      })
+    })
+  })
 })

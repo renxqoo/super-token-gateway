@@ -3,6 +3,7 @@ import { slowStartWeightFactor } from "@gateway/kernel";
 import {
   applyRemoteCircuitEvent,
   clearCooldownObservation,
+  createChannelState,
   effectiveChannelLatencyMs,
   observeCooldown,
   probeRecoveryVersion,
@@ -95,37 +96,7 @@ export class SmartRouter {
   private getOrCreate(channelId: string): InternalChannelState {
     let st = this.channels.get(channelId);
     if (!st) {
-      st = {
-        state: "CLOSED",
-        consecutiveFailures: 0,
-        window: [],
-        windowCursor: 0,
-        ewmaLatencyMs: 100,
-        ewmaTokensPerSec: 0,
-        latencySamples: [],
-        latencyCursor: 0,
-        tpsSamples: [],
-        tpsCursor: 0,
-        openUntilMs: 0,
-        cooldownUntilMs: 0,
-        tracks: {},
-        trackObservations: {},
-        trackClearedAt: {},
-        circuitClearedAt: 0,
-        manualResetAt: 0,
-        slowStartStartedAtMs: 0,
-        slowStartUntilMs: 0,
-        slowStartWindowMs: 0,
-        probe: undefined,
-        generation: 0,
-        circuitId: null,
-        circuitAt: 0,
-        dialFailures: 0,
-        dialUntilMs: 0,
-        probeStartedAtMs: 0,
-        probeAllowsSoftCooldown: false,
-        backoffLevel: 0,
-      };
+      st = createChannelState();
       this.channels.set(channelId, st);
     }
     return st;
@@ -205,6 +176,10 @@ export class SmartRouter {
     if (!this.isChannelAvailable(st, now)) return { available: false };
     if (st.state === "CLOSED" || st.state === "SLOW_START") return { available: true };
     return { available: true, probe: this.claimProbe(st, now) };
+  }
+
+  claimProbeIfNeeded(channelId: string): { available: boolean; probe?: symbol } {
+    return this.isAvailable(channelId);
   }
 
   peekAvailable(channelId: string, probe?: symbol): boolean {
@@ -546,6 +521,8 @@ export class SmartRouter {
       unblockAt: number;
     }[] = [];
 
+    const deferBackupProbes = options?.deferBackupProbes === true;
+    let seenRecovering: Set<string> | undefined;
     let firstPriority: number | undefined;
     let samePriority = true;
     let hasSameProto = false;
@@ -559,6 +536,7 @@ export class SmartRouter {
       if (activeOverride?.mode === "DRAINED") continue;
 
       const st = this.channels.get(c.channel_id);
+      const isRecovering = Boolean(st && (st.state === "OPEN" || st.state === "HALF_OPEN"));
       if (st && !this.isChannelAvailable(st, now)) {
         if (
           options?.allowAllOpenFailOpen &&
@@ -569,6 +547,11 @@ export class SmartRouter {
         }
         continue;
       }
+      if (deferBackupProbes && isRecovering) {
+        seenRecovering ??= new Set();
+        if (seenRecovering.has(c.channel_id)) continue;
+        seenRecovering.add(c.channel_id);
+      }
       if (firstPriority === undefined) firstPriority = c.priority;
       else if (c.priority !== firstPriority) samePriority = false;
       if (c.same_protocol === true) hasSameProto = true;
@@ -578,10 +561,7 @@ export class SmartRouter {
       if (activeOverride?.mode === "DEWEIGHTED" && activeOverride.weight_factor > 0) {
         weightMultiplier *= activeOverride.weight_factor;
       }
-      const probe =
-        st && (st.state === "OPEN" || st.state === "HALF_OPEN")
-          ? this.claimProbe(st, now)
-          : undefined;
+      const probe = !deferBackupProbes && st && isRecovering ? this.claimProbe(st, now) : undefined;
       eligible.push({ route: c, probe, st, weightMultiplier });
     }
     if (eligible.length === 0) {
@@ -590,19 +570,35 @@ export class SmartRouter {
           (a, b) => a.unblockAt - b.unblockAt || b.route.priority - a.route.priority,
         );
         const earliest = softBlocked[0]!;
-        const probe = this.claimProbe(earliest.st, now, true);
-        return [{ route: earliest.route, probe }];
+        return [{ route: earliest.route, probe: this.claimProbe(earliest.st, now, true) }];
       }
       return [];
     }
     if (eligible.length === 1) {
-      return [{ route: eligible[0]!.route, probe: eligible[0]!.probe }];
+      const only = eligible[0]!;
+      const probe =
+        only.probe ??
+        (deferBackupProbes && only.st && (only.st.state === "OPEN" || only.st.state === "HALF_OPEN")
+          ? this.claimProbe(only.st, now)
+          : undefined);
+      return [{ route: only.route, probe }];
     }
 
     const ordered: { route: T; probe?: symbol | undefined }[] = [];
     const firstOnly = options?.firstCandidateOnly === true;
     const firstWeightedOnly = firstOnly && strategy === "WEIGHTED";
     const finishOrdering = () => {
+      if (deferBackupProbes && ordered.length > 0) {
+        const first = ordered[0]!;
+        const st = this.channels.get(first.route.channel_id);
+        if (
+          st &&
+          (st.state === "OPEN" || st.state === "HALF_OPEN") &&
+          this.isChannelAvailable(st, now)
+        ) {
+          first.probe = this.claimProbe(st, now);
+        }
+      }
       if (!firstOnly) return ordered;
       const first = ordered[0]!;
       for (const item of eligible) {

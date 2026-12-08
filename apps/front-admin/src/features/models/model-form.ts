@@ -1,4 +1,8 @@
 import { z } from 'zod'
+import {
+  ADAPTIVE_ROUTING_PRESET_POLICIES,
+  type AdaptiveRoutingPresetId,
+} from '@gateway/kernel'
 import { type CatalogModel, type ModelInput } from '@/api/catalog'
 import { atomsToDecimal, decimalToAtoms } from '@/lib/money'
 import { rateRowsSchema, ratesToRows, rowsToRates } from '@/lib/pricing'
@@ -34,6 +38,7 @@ export const modelFormSchema = z
     ]),
     max_loss_per_request: z.string().trim(),
     max_loss_per_hour: z.string().trim(),
+    cache_affinity_min_tokens: z.string().trim(),
     first_content_target_ms: integer('首字延迟目标', 1, 300_000),
     reserve_currency: z.string().trim(),
     reserve_limit: z.string().trim(),
@@ -70,6 +75,19 @@ export const modelFormSchema = z
         value.reserve_limit
       )
     }
+    if (custom && value.cache_affinity_min_tokens) {
+      check(
+        'cache_affinity_min_tokens',
+        z
+          .string()
+          .regex(/^\d+$/, '缓存亲和阈值须为非负整数')
+          .refine(
+            (raw) => Number(raw) <= 1_000_000,
+            '缓存亲和阈值不能超过 1000000'
+          ),
+        value.cache_affinity_min_tokens
+      )
+    }
     if (custom && value.fallback_margin_mode === 'budgeted_subsidy') {
       check(
         'max_loss_per_request',
@@ -85,6 +103,103 @@ export const modelFormSchema = z
   })
 
 export type ModelFormValues = z.output<typeof modelFormSchema>
+
+export type RoutingPresetId = AdaptiveRoutingPresetId
+
+export type RoutingPresetPatch = Pick<
+  ModelFormValues,
+  | 'adaptive_mode'
+  | 'execution_policy'
+  | 'routing_profile'
+  | 'fallback_margin_mode'
+  | 'max_loss_per_request'
+  | 'max_loss_per_hour'
+  | 'cache_affinity_min_tokens'
+  | 'first_content_target_ms'
+>
+
+export type RoutingPreset = {
+  id: RoutingPresetId
+  label: string
+  description: string
+  patch: RoutingPresetPatch
+}
+
+function presetPatchFromPolicy(id: RoutingPresetId): RoutingPresetPatch {
+  const policy = ADAPTIVE_ROUTING_PRESET_POLICIES[id]
+  const margin = policy.fallback_margin_policy
+  return {
+    adaptive_mode: policy.mode,
+    execution_policy: policy.execution_policy,
+    routing_profile: policy.profile ?? 'balanced',
+    fallback_margin_mode: margin?.default_mode ?? 'no_loss',
+    max_loss_per_request: margin?.max_loss_per_request_atoms
+      ? atomsToDecimal(margin.max_loss_per_request_atoms)
+      : '',
+    max_loss_per_hour: margin?.max_loss_per_hour_atoms
+      ? atomsToDecimal(margin.max_loss_per_hour_atoms)
+      : '',
+    cache_affinity_min_tokens:
+      policy.cache_affinity_min_tokens !== undefined
+        ? String(policy.cache_affinity_min_tokens)
+        : '',
+    first_content_target_ms: policy.first_content_target_ms,
+  }
+}
+
+export const ROUTING_PRESETS: readonly RoutingPreset[] = [
+  {
+    id: 'agent_cache_shield',
+    label: 'Agent 缓存护航',
+    description: '保护长上下文 Prompt Cache 命中，并允许有界补贴容灾。',
+    patch: presetPatchFromPolicy('agent_cache_shield'),
+  },
+  {
+    id: 'strict_margin',
+    label: '严格毛利优先',
+    description: '启用 no_loss 毛利护栏，拒绝任何预计成本倒挂的切流。',
+    patch: presetPatchFromPolicy('strict_margin'),
+  },
+  {
+    id: 'vip_availability',
+    label: 'VIP 高可用优先',
+    description: '极端故障时优先保障可用性，仅记录实际补贴损耗不拦截。',
+    patch: presetPatchFromPolicy('vip_availability'),
+  },
+  {
+    id: 'observe_pilot',
+    label: '灰度观察',
+    description: '仅采集自适应排序对照指标，不改变线上主路由权重。',
+    patch: presetPatchFromPolicy('observe_pilot'),
+  },
+] as const
+
+function routingPresetPatch(id: RoutingPresetId): RoutingPresetPatch {
+  return ROUTING_PRESETS.find((preset) => preset.id === id)!.patch
+}
+
+export function applyRoutingPreset(
+  values: ModelFormValues,
+  id: RoutingPresetId
+): ModelFormValues {
+  return { ...values, ...routingPresetPatch(id) }
+}
+
+export function matchRoutingPreset(
+  values: RoutingPresetPatch
+): RoutingPresetId | undefined {
+  return ROUTING_PRESETS.find(
+    ({ patch }) =>
+      values.adaptive_mode === patch.adaptive_mode &&
+      values.execution_policy === patch.execution_policy &&
+      values.routing_profile === patch.routing_profile &&
+      values.fallback_margin_mode === patch.fallback_margin_mode &&
+      values.max_loss_per_request === patch.max_loss_per_request &&
+      values.max_loss_per_hour === patch.max_loss_per_hour &&
+      values.cache_affinity_min_tokens === patch.cache_affinity_min_tokens &&
+      Number(values.first_content_target_ms) === patch.first_content_target_ms
+  )?.id
+}
 
 export function modelFormDefaults(model?: CatalogModel): ModelFormValues {
   const adaptive = model?.adaptiveRouting || null
@@ -128,6 +243,10 @@ export function modelFormDefaults(model?: CatalogModel): ModelFormValues {
     max_loss_per_hour: marginPolicy?.max_loss_per_hour_atoms
       ? atomsToDecimal(marginPolicy.max_loss_per_hour_atoms)
       : '',
+    cache_affinity_min_tokens:
+      adaptive?.cache_affinity_min_tokens !== undefined
+        ? String(adaptive.cache_affinity_min_tokens)
+        : '',
     first_content_target_ms: adaptive?.first_content_target_ms ?? 1500,
     reserve_currency: reserve?.currency ?? '',
     reserve_limit: reserve ? atomsToDecimal(reserve.atoms) : '',
@@ -218,8 +337,12 @@ function adaptiveInput(
           ...(prev?.slow_start_window_ms !== undefined
             ? { slow_start_window_ms: prev.slow_start_window_ms }
             : {}),
-          ...(prev?.cache_affinity_min_tokens !== undefined
-            ? { cache_affinity_min_tokens: prev.cache_affinity_min_tokens }
+          ...(values.cache_affinity_min_tokens
+            ? {
+                cache_affinity_min_tokens: Number(
+                  values.cache_affinity_min_tokens
+                ),
+              }
             : {}),
           fallback_margin_policy: marginPolicy,
           first_content_target_ms: values.first_content_target_ms,
@@ -232,6 +355,12 @@ function adaptiveInput(
                   }),
                 },
               }
+            : {}),
+          ...(prev?.context_window_fallbacks?.length
+            ? { context_window_fallbacks: prev.context_window_fallbacks }
+            : {}),
+          ...(prev?.content_policy_fallbacks?.length
+            ? { content_policy_fallbacks: prev.content_policy_fallbacks }
             : {}),
         },
       }

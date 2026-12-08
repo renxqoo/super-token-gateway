@@ -1,6 +1,10 @@
 import type { Dimension } from "@gateway/ai/values";
 
 export type AdaptiveRoutingOperation = "chat" | "responses" | "messages" | "gemini";
+export type AdaptiveRoutingPresetId =
+  "agent_cache_shield" | "strict_margin" | "vip_availability" | "observe_pilot";
+export type AdaptiveRoutingPresetAlias =
+  AdaptiveRoutingPresetId | "balanced" | "profit_first" | "sla_first";
 export type AdaptiveRoutingProfile =
   "balanced" | "cost_first" | "experience_first" | "availability_first";
 export type FallbackMarginMode = "no_loss" | "budgeted_subsidy" | "availability_first";

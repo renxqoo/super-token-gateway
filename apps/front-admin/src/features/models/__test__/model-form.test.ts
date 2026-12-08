@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  ROUTING_PRESETS,
+  applyRoutingPreset,
+  matchRoutingPreset,
   modelFormDefaults,
   modelFormSchema,
   toModelInput,
@@ -108,6 +111,8 @@ describe('model form', () => {
           max_loss_per_hour_atoms: '5000000000000000000',
           customer_group_overrides: { vip: { mode: 'availability_first' } },
         },
+        context_window_fallbacks: ['gpt-4o-long'],
+        content_policy_fallbacks: ['claude-sonnet-4-6'],
       },
       tags: [],
       listPriceVersionId: null,
@@ -142,8 +147,26 @@ describe('model form', () => {
         max_loss_per_hour_atoms: '5000000000000000000',
         customer_group_overrides: { vip: { mode: 'availability_first' } },
       },
+      context_window_fallbacks: ['gpt-4o-long'],
+      content_policy_fallbacks: ['claude-sonnet-4-6'],
     })
   })
+
+  it.each(ROUTING_PRESETS.map((preset) => preset.id))(
+    'applies routing preset %s as valid form state matching matchRoutingPreset',
+    (presetId) => {
+      const applied = applyRoutingPreset(valid, presetId)
+      const parsed = modelFormSchema.parse(applied)
+      expect(matchRoutingPreset(parsed)).toBe(presetId)
+      const payload = toModelInput(parsed)
+      expect(payload.adaptive_routing).toMatchObject({
+        mode: parsed.adaptive_mode,
+        execution_policy: parsed.execution_policy,
+        profile: parsed.routing_profile,
+        first_content_target_ms: parsed.first_content_target_ms,
+      })
+    }
+  )
 
   it('requires a template only when a template sets the price', () => {
     const parse = (values: Partial<ModelFormValues>) =>

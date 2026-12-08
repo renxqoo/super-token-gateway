@@ -148,3 +148,19 @@ test.each([
   expect(result.success).toBe(accepted);
   if (result.success) expect(result.data.weight_factor).toBe(weight_factor);
 });
+
+test("adaptiveRoutingSchema expands preset aliases with optional semantic fallback overrides", () => {
+  const parsed = adaptiveRoutingSchema.parse({
+    preset: "balanced",
+    context_window_fallbacks: ["gpt-4o-long"],
+  });
+  expect(parsed).toMatchObject({
+    mode: "active",
+    execution_policy: "protected",
+    profile: "balanced",
+    first_content_target_ms: 2000,
+    cache_affinity_min_tokens: 4096,
+    context_window_fallbacks: ["gpt-4o-long"],
+    fallback_margin_policy: { default_mode: "budgeted_subsidy" },
+  });
+});

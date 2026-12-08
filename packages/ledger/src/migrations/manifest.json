@@ -467,6 +467,15 @@
           "checksum": "67ac01d3a05b5cb4bd2213c88d2f3ec38cdff5ce0a45c8b85259b059f44dc932"
         }
       ]
+    },
+    {
+      "version": 2026120811,
+      "files": [
+        {
+          "path": "./migrations/0052_leased_admission_lock_order.sql",
+          "checksum": "6e2cba070e1502ef9bbe3ea22be22986b5c116da0b8bae66940c8b9330a9fb9d"
+        }
+      ]
     }
   ]
 }

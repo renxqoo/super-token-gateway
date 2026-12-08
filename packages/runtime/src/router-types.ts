@@ -72,6 +72,7 @@ export type SelectCandidatesOptions = {
   allowAllOpenFailOpen?: boolean | undefined;
   nowEpochMs?: number | undefined;
   firstCandidateOnly?: boolean | undefined;
+  deferBackupProbes?: boolean | undefined;
   channelLoad?: ((channelId: string) => number) | undefined;
 };
 
