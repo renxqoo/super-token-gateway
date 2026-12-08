@@ -8,6 +8,9 @@ export type PlatformUser = {
   display_name: string
   is_platform_admin: boolean
   status: 'ACTIVE' | 'SUSPENDED' | 'PENDING_ACTIVATION'
+  org_count?: number
+  billing_account_count?: number
+  last_login_at?: string | null
   created_at: string
 }
 
@@ -27,8 +30,13 @@ export type UserInvitation = {
 type NewUser = { id: string; email: string; display_name: string }
 
 export const usersApi = {
-  list: (query: PageQuery) =>
-    http.get<OffsetPage<PlatformUser>>('/users', query),
+  list: (
+    query: PageQuery & {
+      search?: string
+      status?: string
+      is_platform_admin?: string
+    }
+  ) => http.get<OffsetPage<PlatformUser>>('/users', query),
   create: (body: NewUser) => http.post<PlatformUser>('/users', body),
   update: (
     id: string,

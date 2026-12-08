@@ -607,6 +607,55 @@ export function createWalletAdministration({
       `;
     },
 
+    async listWalletSummaries(billingAccountIds: readonly string[]): Promise<WalletSnapshot[]> {
+      if (billingAccountIds.length === 0) return [];
+      const rows = await db<
+        {
+          id: string;
+          billing_account_id: string;
+          currency: string;
+          policy: WalletSnapshot["policy"];
+          available_atoms: string;
+          reserved_atoms: string;
+          spent_atoms: string;
+          expired_atoms: string;
+          debt_atoms: string;
+          credit_limit_atoms: string;
+          credit_reserved_atoms: string;
+          credit_policy_version: string;
+          manual_frozen: boolean;
+          evidence_disputed: boolean;
+          freeze_reason: string | null;
+        }[]
+      >`
+        SELECT
+          w.id::text AS id,
+          w.billing_account_id::text AS billing_account_id,
+          w.currency,
+          w.policy,
+          w.available_atoms::text AS available_atoms,
+          (w.reserved_atoms - coalesce(d.spent, 0))::text AS reserved_atoms,
+          (w.spent_atoms + coalesce(d.spent, 0))::text AS spent_atoms,
+          w.expired_atoms::text AS expired_atoms,
+          w.debt_atoms::text AS debt_atoms,
+          w.credit_limit_atoms::text AS credit_limit_atoms,
+          w.credit_reserved_atoms::text AS credit_reserved_atoms,
+          w.credit_policy_version::text AS credit_policy_version,
+          w.manual_frozen,
+          w.evidence_disputed,
+          w.freeze_reason
+        FROM public.wallets w
+        LEFT JOIN LATERAL (
+          SELECT sum(spent_atoms) AS spent
+          FROM public.wallet_leases
+          WHERE wallet_id = w.id AND state = 'ACTIVE' AND spent_atoms > 0
+        ) d ON true
+        WHERE w.billing_account_id = ANY(${[...billingAccountIds]}::uuid[])
+        ORDER BY w.billing_account_id ASC, w.currency ASC
+      `;
+      return rows;
+    },
+
     async getWalletWithLots(
       billingAccountId: string,
       currency: string,

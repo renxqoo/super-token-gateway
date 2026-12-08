@@ -123,18 +123,35 @@ export function getFinanceSummary(
       order: SQL.Query<unknown>,
     ) =>
       db<DimensionRow[]>`
+        WITH grouped AS (
+          SELECT
+            ${key} AS key,
+            currency,
+            sum(charge_count)::int AS charge_count,
+            coalesce(sum(customer_atoms), 0) AS customer_billed_atoms,
+            coalesce(sum(refunded_atoms), 0) AS customer_refunded_atoms,
+            ${supplierCost} AS supplier_cost_atoms,
+            ${unconvertedCurrencies} AS unconverted_supplier_currencies
+          ${charges}
+          GROUP BY ${group}, currency
+        ),
+        ranked AS (
+          SELECT
+            *,
+            row_number() OVER (PARTITION BY currency ORDER BY ${order}) AS currency_rank
+          FROM grouped
+        )
         SELECT
-          ${key} AS key,
+          key,
           currency,
-          sum(charge_count)::int AS charge_count,
-          coalesce(sum(customer_atoms), 0)::text AS customer_billed_atoms,
-          coalesce(sum(refunded_atoms), 0)::text AS customer_refunded_atoms,
-          ${supplierCost}::text AS supplier_cost_atoms,
-          ${unconvertedCurrencies} AS unconverted_supplier_currencies
-        ${charges}
-        GROUP BY ${group}, currency
-        ORDER BY ${order}
-        LIMIT 50
+          charge_count,
+          customer_billed_atoms::text AS customer_billed_atoms,
+          customer_refunded_atoms::text AS customer_refunded_atoms,
+          supplier_cost_atoms::text AS supplier_cost_atoms,
+          unconverted_supplier_currencies
+        FROM ranked
+        WHERE currency_rank <= 50
+        ORDER BY ${order}, currency ASC
       `;
 
     const [chargeByCurr, fundingByCurr, modelRows, billingAccountRows, channelRows] =
@@ -212,16 +229,16 @@ export function getFinanceSummary(
         GROUP BY f.currency
         ORDER BY f.currency ASC
       `,
-        dimension(db`model`, db`model`, db`sum(customer_atoms) DESC, model ASC`),
+        dimension(db`model`, db`model`, db`customer_billed_atoms DESC, key ASC`),
         dimension(
           db`billing_account_id::text`,
           db`billing_account_id`,
-          db`sum(customer_atoms) DESC, billing_account_id ASC`,
+          db`customer_billed_atoms DESC, key ASC`,
         ),
         dimension(
           db`coalesce(channel_id::text, 'unknown')`,
           db`channel_id`,
-          db`${supplierCost} DESC NULLS LAST, key ASC`,
+          db`supplier_cost_atoms DESC NULLS LAST, key ASC`,
         ),
       ]);
 

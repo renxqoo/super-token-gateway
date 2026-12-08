@@ -11,9 +11,24 @@ export type CreditSyncStatus = 'SYNCED' | 'PENDING' | 'CONFLICT' | 'FAILED'
 export type CreditReconcileResolution =
   'ADOPT_GATEWAY_AS_CUSTOM' | 'FORCE_INHERIT_DEFAULT'
 
+export type BillingAccountWalletSummary = {
+  available_atoms: string
+  reserved_atoms: string
+  spent_atoms: string
+  debt_atoms: string
+  credit_limit_atoms: string
+  manual_frozen: boolean
+  evidence_disputed: boolean
+  freeze_reason: string | null
+}
+
 export type BillingAccount = SyncedRow & {
   id: string
   orgId: string
+  org_name?: string
+  org_kind?: 'PERSONAL' | 'ENTERPRISE'
+  active_key_count?: number
+  wallet?: BillingAccountWalletSummary | null
   gatewayBillingAccountId: string
   name: string
   currency: string
@@ -251,6 +266,11 @@ export type Charge = {
   refunded_atoms: string
   net_revenue_atoms: string
   supplier_cost_atoms: string
+  converted_supplier_cost_atoms?: string | null
+  converted_supplier_cost_decimal?: string | null
+  converted_gross_margin_atoms?: string | null
+  converted_gross_margin_decimal?: string | null
+  conversion_currency?: string | null
   gross_margin_atoms: string | null
   outcome: string
   created_at: string
@@ -480,6 +500,33 @@ export type ReconciliationCase = {
   }[]
 }
 
+export type ReconciliationBudget = {
+  currency: string
+  limit_atoms: string
+  limit_decimal?: string
+  used_atoms: string
+  used_decimal?: string
+}
+
+export type ReconciliationPolicy = {
+  id: string
+  billing_account_id: string | null
+  billing_account_name?: string | null
+  channel_id: string
+  channel_name?: string | null
+  supplier_currency: string
+  enabled: boolean
+  include_historical: boolean
+  eligible_since: string | null
+  age_seconds: number
+  max_customer_atoms: string
+  max_customer_decimal?: string
+  limit_atoms: string
+  limit_decimal?: string
+  used_atoms: string
+  used_decimal?: string
+}
+
 export type ReconciliationPolicyInput = {
   billing_account_id: string | null
   channel_id: string
@@ -562,8 +609,18 @@ function readConservation(status: number | undefined, data: unknown) {
 }
 
 export const financeApi = {
-  listBillingAccounts: (query: PageQuery) =>
-    http.get<OffsetPage<BillingAccount>>('/billing-accounts', query),
+  listBillingAccounts: (
+    query: PageQuery & {
+      search?: string
+      currency?: string
+      enabled?: string
+      frozen?: string
+      has_debt?: string
+    }
+  ) =>
+    http.get<
+      OffsetPage<BillingAccount> & { wallet_summary_available?: boolean }
+    >('/billing-accounts', query),
   updateBillingAccount: (id: string, body: Partial<BillingAccountInput>) =>
     http.patch<BillingAccount>(`/billing-accounts/${segment(id)}`, body),
   getWallet: (id: string) => http.get<Wallet>(`${accountPath(id)}/wallet`),
@@ -632,6 +689,14 @@ export const financeApi = {
     ),
   listAsyncTasks: (query: PageQuery & Filters) =>
     http.get<OffsetPage<AsyncTask>>('/finance/async-tasks', query),
+  listReconciliationBudgets: () =>
+    http.get<{ scale: number; items: ReconciliationBudget[] }>(
+      '/finance/reconciliation/budgets'
+    ),
+  listReconciliationPolicies: () =>
+    http.get<{ scale: number; items: ReconciliationPolicy[] }>(
+      '/finance/reconciliation/policies'
+    ),
   saveReconciliationBudget: (
     currency: string,
     body: { limit_decimal: string }

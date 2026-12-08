@@ -88,6 +88,7 @@ const queryParameters: Record<string, string[]> = {
   ],
   "/internal/v1/plugins": ["capability"],
   "/internal/v1/plugins/builtins": ["capability"],
+  "/internal/v1/releases": ["kind", "model_name", "limit", "offset"],
   "/internal/v1/pricing-overrides": ["billing_account_id"],
   "/internal/v1/wallets/:billingAccountId": ["currency"],
   "/internal/v1/upstream-accounts/:accountId/balance": ["currency"],

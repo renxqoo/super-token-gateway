@@ -16,6 +16,8 @@ import { z } from "zod";
 import { channelRuntimeOverrideInputSchema, GatewayError } from "@gateway/contracts";
 import { SERVICE_POINTS } from "@gateway/kernel";
 import { recordAuditLog } from "../auth.ts";
+import { listPendingSyncItems } from "../pending-sync.ts";
+import { readPointAttention } from "../point-reports.ts";
 import {
   apiKeyRecords,
   billingAccounts,
@@ -82,6 +84,52 @@ const adminPlaygroundSchema = playgroundInputSchema.extend({ api_key: playground
 
 export function createAdminParityRoutes(deps: ConsoleDeps) {
   const app = new Hono<ConsoleEnv>();
+
+  app.get("/overview/action-items", async (c) => {
+    const [pendingAppsRows, pointAttention, reconciliationCases, pendingSync, usageLatestRows] =
+      await Promise.all([
+        deps.db<{ count: number }[]>`
+          SELECT count(*)::int AS count FROM public.enterprise_applications WHERE status = 'PENDING'
+        `,
+        readPointAttention(deps.db, true),
+        deps.gateway.listReconciliationCases({ limit: "500", min_age_days: "0" }).catch(() => null),
+        listPendingSyncItems(deps.orm),
+        deps.db<{ latest: string | null }[]>`
+          SELECT to_char(max(occurred_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS latest
+          FROM public.usage_events
+        `,
+      ]);
+    const cases = reconciliationCases?.data ?? [];
+    const supplierOverrunsPending = cases.filter((item) => {
+      const holds = item.supplier_holds;
+      return (
+        Array.isArray(holds) &&
+        holds.some((hold) => {
+          const overrun =
+            hold && typeof hold === "object"
+              ? (hold as { overrun?: { state?: string } }).overrun
+              : undefined;
+          return overrun?.state === "PENDING";
+        })
+      );
+    }).length;
+    const pointOrdersAttention =
+      pointAttention.awaiting_credit +
+      pointAttention.payment_review +
+      pointAttention.bonus_failures +
+      pointAttention.payment_exceptions +
+      pointAttention.refunds_in_progress;
+    return c.json({
+      pending_enterprise_apps: Number(pendingAppsRows[0]?.count ?? 0),
+      point_orders_attention: pointOrdersAttention,
+      point_attention: pointAttention,
+      reconciliation_pending: reconciliationCases ? cases.length : null,
+      supplier_overruns_pending: reconciliationCases ? supplierOverrunsPending : null,
+      sync_failures: pendingSync.failed_count,
+      sync_pending: pendingSync.pending_count,
+      usage_projection_latest_at: usageLatestRows[0]?.latest ?? null,
+    });
+  });
 
   app.get("/gateway/health", async (c) => {
     const [health, channelHealth] = await Promise.all([
@@ -228,27 +276,34 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
     if (status === "ACTIVE" || status === "SUSPENDED") {
       conds.push(eq(organizations.status, status));
     }
-    const rows = await deps.orm
-      .select({
-        id: organizations.id,
-        slug: organizations.slug,
-        name: organizations.name,
-        kind: organizations.kind,
-        status: organizations.status,
-        owner_user_id: organizations.ownerUserId,
-        inference_sync_pending: sql<boolean>`${organizations.inferenceSyncedRevision} < ${organizations.inferenceRevision}`,
-        member_count: sql<number>`(SELECT count(*)::int FROM public.org_members om WHERE om.org_id = "organizations"."id")`,
-        billing_account_count: sql<number>`(SELECT count(*)::int FROM public.billing_accounts ba WHERE ba.org_id = "organizations"."id")`,
-        enterprise_managed: sql<boolean>`EXISTS (SELECT 1 FROM public.billing_accounts ba WHERE ba.org_id = "organizations"."id" AND ba.enterprise_managed)`,
-        created_at: organizations.createdAt,
-        updated_at: organizations.updatedAt,
-      })
-      .from(organizations)
-      .where(conds.length > 0 ? and(...conds) : undefined)
-      .orderBy(desc(organizations.createdAt))
-      .limit(limit)
-      .offset(offset);
-    return c.json({ items: rows, limit, offset });
+    const where = conds.length > 0 ? and(...conds) : undefined;
+    const [rows, countRows] = await Promise.all([
+      deps.orm
+        .select({
+          id: organizations.id,
+          slug: organizations.slug,
+          name: organizations.name,
+          kind: organizations.kind,
+          status: organizations.status,
+          owner_user_id: organizations.ownerUserId,
+          inference_sync_pending: sql<boolean>`${organizations.inferenceSyncedRevision} < ${organizations.inferenceRevision}`,
+          member_count: sql<number>`(SELECT count(*)::int FROM public.org_members om WHERE om.org_id = "organizations"."id")`,
+          billing_account_count: sql<number>`(SELECT count(*)::int FROM public.billing_accounts ba WHERE ba.org_id = "organizations"."id")`,
+          enterprise_managed: sql<boolean>`EXISTS (SELECT 1 FROM public.billing_accounts ba WHERE ba.org_id = "organizations"."id" AND ba.enterprise_managed)`,
+          created_at: organizations.createdAt,
+          updated_at: organizations.updatedAt,
+        })
+        .from(organizations)
+        .where(where)
+        .orderBy(desc(organizations.createdAt))
+        .limit(limit)
+        .offset(offset),
+      deps.orm
+        .select({ total: sql<number>`count(*)::int` })
+        .from(organizations)
+        .where(where),
+    ]);
+    return c.json({ items: rows, total: Number(countRows[0]?.total ?? 0), limit, offset });
   });
 
   app.get("/orgs/:orgId", async (c) => {
@@ -335,36 +390,47 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
         )!,
       );
     }
-    const rows = await deps.orm
-      .select({
-        id: apiKeyRecords.id,
-        billing_account_id: apiKeyRecords.billingAccountId,
-        billing_account_name: billingAccounts.name,
-        currency: billingAccounts.currency,
-        org_id: billingAccounts.orgId,
-        name: apiKeyRecords.name,
-        key_prefix: apiKeyRecords.keyPrefix,
-        role: apiKeyRecords.role,
-        models: apiKeyRecords.models,
-        operations: apiKeyRecords.operations,
-        rpm: apiKeyRecords.rpm,
-        tpm: apiKeyRecords.tpm,
-        tags: apiKeyRecords.tags,
-        enabled: apiKeyRecords.enabled,
-        expires_at: apiKeyRecords.expiresAt,
-        revoked_at: apiKeyRecords.revokedAt,
-        spend_limit_atoms: apiKeyRecords.spendLimitAtoms,
-        spend_limit_window: apiKeyRecords.spendLimitWindow,
-        sync_status: apiKeyRecords.syncStatus,
-        created_at: apiKeyRecords.createdAt,
-      })
-      .from(apiKeyRecords)
-      .innerJoin(billingAccounts, eq(billingAccounts.id, apiKeyRecords.billingAccountId))
-      .where(conds.length > 0 ? and(...conds) : undefined)
-      .orderBy(desc(apiKeyRecords.createdAt))
-      .limit(limit)
-      .offset(offset);
-    return c.json({ items: rows, limit, offset });
+    const where = conds.length > 0 ? and(...conds) : undefined;
+    const [rows, countRows] = await Promise.all([
+      deps.orm
+        .select({
+          id: apiKeyRecords.id,
+          billing_account_id: apiKeyRecords.billingAccountId,
+          billing_account_name: billingAccounts.name,
+          currency: billingAccounts.currency,
+          org_id: billingAccounts.orgId,
+          org_name: organizations.name,
+          name: apiKeyRecords.name,
+          key_prefix: apiKeyRecords.keyPrefix,
+          role: apiKeyRecords.role,
+          models: apiKeyRecords.models,
+          operations: apiKeyRecords.operations,
+          rpm: apiKeyRecords.rpm,
+          tpm: apiKeyRecords.tpm,
+          tags: apiKeyRecords.tags,
+          enabled: apiKeyRecords.enabled,
+          expires_at: apiKeyRecords.expiresAt,
+          revoked_at: apiKeyRecords.revokedAt,
+          spend_limit_atoms: apiKeyRecords.spendLimitAtoms,
+          spend_limit_window: apiKeyRecords.spendLimitWindow,
+          sync_status: apiKeyRecords.syncStatus,
+          created_at: apiKeyRecords.createdAt,
+        })
+        .from(apiKeyRecords)
+        .innerJoin(billingAccounts, eq(billingAccounts.id, apiKeyRecords.billingAccountId))
+        .innerJoin(organizations, eq(organizations.id, billingAccounts.orgId))
+        .where(where)
+        .orderBy(desc(apiKeyRecords.createdAt))
+        .limit(limit)
+        .offset(offset),
+      deps.orm
+        .select({ total: sql<number>`count(*)::int` })
+        .from(apiKeyRecords)
+        .innerJoin(billingAccounts, eq(billingAccounts.id, apiKeyRecords.billingAccountId))
+        .innerJoin(organizations, eq(organizations.id, billingAccounts.orgId))
+        .where(where),
+    ]);
+    return c.json({ items: rows, total: Number(countRows[0]?.total ?? 0), limit, offset });
   });
 
   app.patch("/api-keys/:keyId", async (c) => {

@@ -7,12 +7,32 @@ import {
 } from "@gateway/contracts";
 import { eq } from "drizzle-orm";
 import { billingAccounts } from "../db/schema.ts";
-import { parseJsonBody, parseUuid, type ConsoleDeps, type ConsoleEnv } from "./shared.ts";
+import {
+  parseJsonBody,
+  parseLimitOffset,
+  parseUuid,
+  type ConsoleDeps,
+  type ConsoleEnv,
+} from "./shared.ts";
 
 export function createAdminRouteReleaseRoutes(deps: ConsoleDeps) {
   const app = new Hono<ConsoleEnv>();
   const model = "/models/:model";
   const releases = model + "/route-releases";
+
+  app.get("/releases", async (c) => {
+    const { limit, offset } = parseLimitOffset(c, 50, 200);
+    const kind = c.req.query("kind")?.trim().toUpperCase();
+    const modelName = c.req.query("model_name")?.trim();
+    return c.json(
+      await deps.gateway.ext.listConfigReleases({
+        ...(kind ? { kind } : {}),
+        ...(modelName ? { model_name: modelName } : {}),
+        limit: String(limit),
+        offset: String(offset),
+      }),
+    );
+  });
 
   const onboardingPath = "/models/onboarding";
   const onboarding = deps.sync.routeReleases.onboarding;

@@ -154,3 +154,132 @@ export function createConfigReleaseStore<Change>(
     },
   };
 }
+
+export type ConfigReleaseKind = "PLUGIN" | "ROUTE" | "MODEL";
+
+export type ConfigReleaseHistoryItem = {
+  id: string;
+  kind: ConfigReleaseKind;
+  model_name: string | null;
+  actor: string;
+  config_epoch: number;
+  expected_nodes: string[];
+  changes: unknown[];
+  rollback_of: string | null;
+  created_at: string;
+  ack_summary: {
+    expected_count: number;
+    applied_count: number;
+    superseded_count: number;
+    pending_count: number;
+    offline_count: number;
+  };
+};
+
+export async function listConfigReleases(
+  db: SQL,
+  input: {
+    kind?: ConfigReleaseKind | undefined;
+    model_name?: string | undefined;
+    limit?: number | undefined;
+    offset?: number | undefined;
+  } = {},
+): Promise<{ items: ConfigReleaseHistoryItem[]; total: number; limit: number; offset: number }> {
+  const limit = Math.min(200, Math.max(1, input.limit ?? 50));
+  const offset = Math.max(0, input.offset ?? 0);
+  const kind = input.kind ?? null;
+  const modelName = input.model_name ?? null;
+
+  const [rows, countRows] = await Promise.all([
+    db<
+      {
+        id: string;
+        kind: ConfigReleaseKind;
+        model_name: string | null;
+        actor: string;
+        config_epoch: string | number;
+        expected_nodes: string[] | null;
+        changes: unknown[] | null;
+        rollback_of: string | null;
+        created_at: string;
+        applied_count: number;
+        superseded_count: number;
+        pending_count: number;
+        offline_count: number;
+      }[]
+    >`
+      SELECT
+        r.id::text AS id,
+        r.kind,
+        r.model_name,
+        r.actor,
+        r.config_epoch::float8 AS config_epoch,
+        r.expected_nodes::text[] AS expected_nodes,
+        r.changes,
+        r.rollback_of::text AS rollback_of,
+        to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
+        coalesce(acks.applied_count, 0)::int AS applied_count,
+        coalesce(acks.superseded_count, 0)::int AS superseded_count,
+        coalesce(acks.pending_count, 0)::int AS pending_count,
+        coalesce(acks.offline_count, 0)::int AS offline_count
+      FROM public.config_releases r
+      LEFT JOIN LATERAL (
+        SELECT
+          count(*) FILTER (WHERE a.applied_at IS NOT NULL)::int AS applied_count,
+          count(*) FILTER (WHERE a.applied_at IS NULL AND n.applied_epoch > r.config_epoch)::int AS superseded_count,
+          count(*) FILTER (
+            WHERE a.applied_at IS NULL
+              AND (n.applied_epoch IS NULL OR n.applied_epoch <= r.config_epoch)
+              AND (n.id IS NULL OR n.stopped_at IS NOT NULL OR n.last_seen_at < clock_timestamp() - ${nodeAckExpirySeconds} * interval '1 second')
+          )::int AS offline_count,
+          count(*) FILTER (
+            WHERE a.applied_at IS NULL
+              AND n.id IS NOT NULL
+              AND n.applied_epoch <= r.config_epoch
+              AND n.stopped_at IS NULL
+              AND n.last_seen_at >= clock_timestamp() - ${nodeAckExpirySeconds} * interval '1 second'
+          )::int AS pending_count
+        FROM unnest(r.expected_nodes) AS expected_node_id
+        LEFT JOIN public.gateway_config_nodes n ON n.id = expected_node_id
+        LEFT JOIN public.config_release_acks a ON a.node_id = expected_node_id AND a.config_epoch = r.config_epoch
+      ) acks ON true
+      WHERE (${kind}::text IS NULL OR r.kind = ${kind}::text)
+        AND (${modelName}::text IS NULL OR r.model_name = ${modelName}::text)
+      ORDER BY r.config_epoch DESC, r.created_at DESC, r.id DESC
+      LIMIT ${limit} OFFSET ${offset}
+    `,
+    db<{ total: number }[]>`
+      SELECT count(*)::int AS total
+      FROM public.config_releases r
+      WHERE (${kind}::text IS NULL OR r.kind = ${kind}::text)
+        AND (${modelName}::text IS NULL OR r.model_name = ${modelName}::text)
+    `,
+  ]);
+
+  return {
+    items: rows.map((row) => {
+      const expectedNodes = Array.isArray(row.expected_nodes) ? row.expected_nodes : [];
+      return {
+        id: row.id,
+        kind: row.kind,
+        model_name: row.model_name,
+        actor: row.actor,
+        config_epoch: Number(row.config_epoch),
+        expected_nodes: expectedNodes,
+        changes: Array.isArray(row.changes) ? row.changes : [],
+        rollback_of: row.rollback_of,
+        created_at: row.created_at,
+        ack_summary: {
+          expected_count: expectedNodes.length,
+          applied_count: Number(row.applied_count),
+          superseded_count: Number(row.superseded_count),
+          pending_count: Number(row.pending_count),
+          offline_count: Number(row.offline_count),
+        },
+      };
+    }),
+    total: Number(countRows[0]?.total ?? 0),
+    limit,
+    offset,
+  };
+}

@@ -18,6 +18,7 @@ export type PricingTemplate = SyncedRow & {
   currentPriceVersionId: string | null
   pendingPriceVersionId: string | null
   pendingPriceRevision: number | null
+  boundRouteCount?: number
 }
 
 type PricingTemplateInput = Pick<
@@ -72,6 +73,7 @@ export type CatalogModel = SyncedRow & {
   adaptiveRouting: AdaptiveRouting
   tags: string[]
   listPriceVersionId: string | null
+  listPriceTemplateName?: string | null
   listRates: Rates | null
   currency: string
   isPublic: boolean
@@ -102,12 +104,19 @@ export type ModelRoute = SyncedRow & {
   id: string
   modelName: string
   channelId: string
+  channelName?: string | null
   upstreamModel: string
   operations: string[]
   priority: number
   weight: number
   billingPriceId: string
+  billingTemplateName?: string | null
+  billingCurrency?: string | null
+  billingRates?: Rates | null
   costVersionId: string
+  costTemplateName?: string | null
+  costCurrency?: string | null
+  costRates?: Rates | null
   requestPolicy: JsonObject
   adapterOverrides: JsonObject
   retryPolicy: JsonObject
@@ -158,18 +167,31 @@ export type PricingOverrideInput = {
 export const catalogApi = {
   getPriceVersion: (id: string) =>
     http.get<RoutePriceVersion>(`/pricing-templates/versions/${segment(id)}`),
-  listPricingTemplates: (query: PageQuery) =>
-    http.get<OffsetPage<PricingTemplate>>('/pricing-templates', query),
+  listPricingTemplates: (
+    query: PageQuery & { search?: string; side?: string; currency?: string }
+  ) => http.get<OffsetPage<PricingTemplate>>('/pricing-templates', query),
   createPricingTemplate: (
     body: PricingTemplateInput & { side: PricingSide; currency: string }
   ) => http.post<PricingTemplate>('/pricing-templates', body),
   updatePricingTemplate: (id: string, body: PricingTemplateInput) =>
     http.patch<PricingTemplate>(`/pricing-templates/${segment(id)}`, body),
-  listModels: (query: PageQuery) =>
-    http.get<OffsetPage<CatalogModel>>('/models', query),
+  listModels: (
+    query: PageQuery & {
+      search?: string
+      brand?: string
+      is_public?: string
+      enabled?: string
+    }
+  ) => http.get<OffsetPage<CatalogModel>>('/models', query),
   saveModel: (body: ModelInput) => http.post<CatalogModel>('/models', body),
-  listRoutes: (query: PageQuery) =>
-    http.get<OffsetPage<ModelRoute>>('/routes', query),
+  listRoutes: (
+    query: PageQuery & {
+      search?: string
+      model_name?: string
+      channel_id?: string
+      enabled?: string
+    }
+  ) => http.get<OffsetPage<ModelRoute>>('/routes', query),
   createRoute: (body: RouteInput & { model_name: string }) =>
     http.post<ModelRoute>('/routes', body),
   updateRoute: (

@@ -24,6 +24,34 @@ export type UsageFinding = {
 
 export type FindingCursor = { before_window: string; before_id: string }
 
+export type PendingSyncEntityType =
+  | 'organization'
+  | 'billing_account'
+  | 'upstream_account'
+  | 'channel'
+  | 'model'
+  | 'route'
+  | 'pricing_template'
+  | 'pricing_override'
+  | 'api_key'
+  | 'credit_policy'
+
+export type PendingSyncItem = {
+  entity_type: PendingSyncEntityType
+  entity_id: string
+  name: string
+  sync_status: 'PENDING' | 'FAILED' | 'CONFLICT'
+  last_sync_error: string | null
+  updated_at: string
+}
+
+export type PendingSyncResponse = {
+  items: PendingSyncItem[]
+  total: number
+  failed_count: number
+  pending_count: number
+}
+
 export type AuditLog = {
   id: string
   actorUserId: string | null
@@ -118,6 +146,15 @@ export const monitoringApi = {
     ),
   replay: (body: { policy_version: string; from: string; to: string }) =>
     http.post<{ scheduled: number }>('/usage-monitor/replay', body),
-  listAuditLogs: (query: PageQuery) =>
-    http.get<OffsetPage<AuditLog>>('/audit-logs', query),
+  listAuditLogs: (
+    query: PageQuery & {
+      actor?: string
+      action?: string
+      target_type?: string
+      target_id?: string
+      from?: string
+      to?: string
+    }
+  ) => http.get<OffsetPage<AuditLog>>('/audit-logs', query),
+  getPendingSync: () => http.get<PendingSyncResponse>('/sync/pending'),
 }

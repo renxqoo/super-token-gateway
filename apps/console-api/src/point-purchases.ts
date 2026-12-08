@@ -135,6 +135,38 @@ export async function describePointOrders(
   const lots = refundableLots.length
     ? await deps.gateway.ext.queryWalletLots(refundableLots)
     : new Map();
+  const accountMeta = new Map<
+    string,
+    { billing_account_name: string; org_name: string; owner_email: string | null }
+  >();
+  if (options.audit && orders.length > 0) {
+    const accountIds = Array.from(new Set(orders.map((order) => order.billing_account_id)));
+    const metaRows = await deps.db<
+      {
+        id: string;
+        billing_account_name: string;
+        org_name: string;
+        owner_email: string | null;
+      }[]
+    >`
+      SELECT
+        ba.id::text AS id,
+        ba.name AS billing_account_name,
+        o.name AS org_name,
+        u.email AS owner_email
+      FROM public.billing_accounts ba
+      JOIN public.organizations o ON o.id = ba.org_id
+      LEFT JOIN public.users u ON u.id = o.owner_user_id
+      WHERE ba.id = ANY(${accountIds}::uuid[])
+    `;
+    for (const row of metaRows) {
+      accountMeta.set(row.id, {
+        billing_account_name: row.billing_account_name,
+        org_name: row.org_name,
+        owner_email: row.owner_email,
+      });
+    }
+  }
   return orders.map((order) => {
     const state = pointOrderState(order, now);
     const totals = order.refund_totals;
@@ -179,8 +211,12 @@ export async function describePointOrders(
       checkout_url: checkout?.href ?? null,
     };
     if (!options.audit) return view;
+    const meta = accountMeta.get(order.billing_account_id);
     return {
       ...view,
+      billing_account_name: meta?.billing_account_name ?? null,
+      org_name: meta?.org_name ?? null,
+      owner_email: meta?.owner_email ?? null,
       anchor: {
         fx_rate_id: order.anchor_fx_id,
         points_numerator: order.anchor_numerator,

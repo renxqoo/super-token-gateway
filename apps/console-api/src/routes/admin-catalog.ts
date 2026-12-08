@@ -1,6 +1,15 @@
 import { configuredRouteCount } from "../model-availability.ts";
 import { Hono } from "hono";
-import { desc, eq, getTableColumns, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  getTableColumns,
+  ilike,
+  or,
+  sql,
+  type SQL as DrizzleSQL,
+} from "drizzle-orm";
 import { z } from "zod";
 import {
   adaptiveRoutingSchema,
@@ -261,13 +270,51 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
 
   app.get("/pricing-templates", async (c) => {
     const { limit, offset } = parseLimitOffset(c, 100, 200);
-    const items = await deps.orm
-      .select()
-      .from(pricingTemplates)
-      .orderBy(desc(pricingTemplates.createdAt))
-      .limit(limit)
-      .offset(offset);
-    return c.json({ items, limit, offset });
+    const search = c.req.query("search")?.trim();
+    const side = c.req.query("side")?.trim();
+    const currency = c.req.query("currency")?.trim().toUpperCase();
+    const conds: DrizzleSQL[] = [];
+    if (search) conds.push(ilike(pricingTemplates.name, `%${search}%`));
+    if (side === "CUSTOMER" || side === "SUPPLIER") conds.push(eq(pricingTemplates.side, side));
+    if (currency) conds.push(eq(pricingTemplates.currency, currency));
+    const where = conds.length > 0 ? and(...conds) : undefined;
+    const [items, countRows] = await Promise.all([
+      deps.orm
+        .select({
+          ...getTableColumns(pricingTemplates),
+          boundRouteCount: sql<number>`(
+            SELECT count(DISTINCT r.id)::int
+            FROM public.routes r
+            WHERE (
+              "pricing_templates"."side" = 'CUSTOMER' AND (
+                r.billing_price_id = "pricing_templates"."current_price_version_id"
+                OR EXISTS (
+                  SELECT 1 FROM public.price_version_snapshots pvs
+                  WHERE pvs.id = r.billing_price_id AND pvs.template_id = "pricing_templates"."id"
+                )
+              )
+            ) OR (
+              "pricing_templates"."side" = 'SUPPLIER' AND (
+                r.cost_version_id = "pricing_templates"."current_price_version_id"
+                OR EXISTS (
+                  SELECT 1 FROM public.price_version_snapshots pvs
+                  WHERE pvs.id = r.cost_version_id AND pvs.template_id = "pricing_templates"."id"
+                )
+              )
+            )
+          )`,
+        })
+        .from(pricingTemplates)
+        .where(where)
+        .orderBy(desc(pricingTemplates.createdAt), pricingTemplates.id)
+        .limit(limit)
+        .offset(offset),
+      deps.orm
+        .select({ total: sql<number>`count(*)::int` })
+        .from(pricingTemplates)
+        .where(where),
+    ]);
+    return c.json({ items, total: Number(countRows[0]?.total ?? 0), limit, offset });
   });
 
   app.post("/pricing-templates", async (c) => {
@@ -368,13 +415,58 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
 
   app.get("/models", async (c) => {
     const { limit, offset } = parseLimitOffset(c, 100, 200);
-    const items = await deps.orm
-      .select({ ...getTableColumns(modelCatalog), enabledRouteCount: configuredRouteCount() })
-      .from(modelCatalog)
-      .orderBy(desc(modelCatalog.createdAt), modelCatalog.name)
-      .limit(limit)
-      .offset(offset);
-    return c.json({ items, limit, offset, catalogStale: c.get("catalogStale") });
+    const search = c.req.query("search")?.trim();
+    const brand = c.req.query("brand")?.trim();
+    const isPublic = c.req.query("is_public")?.trim();
+    const enabled = c.req.query("enabled")?.trim();
+    const conds: DrizzleSQL[] = [];
+    if (search) {
+      conds.push(
+        or(
+          ilike(modelCatalog.name, `%${search}%`),
+          ilike(modelCatalog.displayName, `%${search}%`),
+          ilike(modelCatalog.providerBrand, `%${search}%`),
+        )!,
+      );
+    }
+    if (brand) conds.push(eq(modelCatalog.providerBrand, brand));
+    if (isPublic === "true" || isPublic === "false") {
+      conds.push(eq(modelCatalog.isPublic, isPublic === "true"));
+    }
+    if (enabled === "true" || enabled === "false") {
+      conds.push(eq(modelCatalog.enabled, enabled === "true"));
+    }
+    const where = conds.length > 0 ? and(...conds) : undefined;
+    const [items, countRows] = await Promise.all([
+      deps.orm
+        .select({
+          ...getTableColumns(modelCatalog),
+          enabledRouteCount: configuredRouteCount(),
+          listPriceTemplateName: sql<string | null>`(
+            SELECT pt.name
+            FROM public.price_version_snapshots pvs
+            JOIN public.pricing_templates pt ON pt.id = pvs.template_id
+            WHERE pvs.id = "model_catalog"."list_price_version_id"
+            LIMIT 1
+          )`,
+        })
+        .from(modelCatalog)
+        .where(where)
+        .orderBy(desc(modelCatalog.createdAt), modelCatalog.name)
+        .limit(limit)
+        .offset(offset),
+      deps.orm
+        .select({ total: sql<number>`count(*)::int` })
+        .from(modelCatalog)
+        .where(where),
+    ]);
+    return c.json({
+      items,
+      total: Number(countRows[0]?.total ?? 0),
+      limit,
+      offset,
+      catalogStale: c.get("catalogStale"),
+    });
   });
 
   app.post("/models", async (c) => {
@@ -424,16 +516,73 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
 
   app.get("/routes", async (c) => {
     const { limit, offset } = parseLimitOffset(c, 100, 200);
-    const [items, total] = await Promise.all([
+    const search = c.req.query("search")?.trim();
+    const modelName = c.req.query("model_name")?.trim();
+    const channelId = c.req.query("channel_id")?.trim();
+    const enabled = c.req.query("enabled")?.trim();
+    const conds: DrizzleSQL[] = [];
+    if (search) {
+      conds.push(
+        or(ilike(routes.modelName, `%${search}%`), ilike(routes.upstreamModel, `%${search}%`))!,
+      );
+    }
+    if (modelName) conds.push(eq(routes.modelName, modelName));
+    if (channelId) conds.push(eq(routes.channelId, parseUuid(channelId, "channel_id")));
+    if (enabled === "true" || enabled === "false") {
+      conds.push(eq(routes.enabled, enabled === "true"));
+    }
+    const where = conds.length > 0 ? and(...conds) : undefined;
+    const [items, countRows] = await Promise.all([
       deps.orm
-        .select()
+        .select({
+          ...getTableColumns(routes),
+          channelName: sql<
+            string | null
+          >`(SELECT ch.name FROM public.channels ch WHERE ch.id = "routes"."channel_id")`,
+          billingTemplateName: sql<string | null>`(
+            SELECT pt.name
+            FROM public.price_version_snapshots pvs
+            JOIN public.pricing_templates pt ON pt.id = pvs.template_id
+            WHERE pvs.id = "routes"."billing_price_id"
+            LIMIT 1
+          )`,
+          costTemplateName: sql<string | null>`(
+            SELECT pt.name
+            FROM public.price_version_snapshots pvs
+            JOIN public.pricing_templates pt ON pt.id = pvs.template_id
+            WHERE pvs.id = "routes"."cost_version_id"
+            LIMIT 1
+          )`,
+          billingCurrency: sql<
+            string | null
+          >`(SELECT pvs.currency FROM public.price_version_snapshots pvs WHERE pvs.id = "routes"."billing_price_id" LIMIT 1)`,
+          billingRates: sql<
+            Pricing["rates"] | null
+          >`(SELECT pvs.rates FROM public.price_version_snapshots pvs WHERE pvs.id = "routes"."billing_price_id" LIMIT 1)`,
+          costCurrency: sql<
+            string | null
+          >`(SELECT pvs.currency FROM public.price_version_snapshots pvs WHERE pvs.id = "routes"."cost_version_id" LIMIT 1)`,
+          costRates: sql<
+            Pricing["rates"] | null
+          >`(SELECT pvs.rates FROM public.price_version_snapshots pvs WHERE pvs.id = "routes"."cost_version_id" LIMIT 1)`,
+        })
         .from(routes)
+        .where(where)
         .orderBy(desc(routes.createdAt), routes.id)
         .limit(limit)
         .offset(offset),
-      deps.orm.$count(routes),
+      deps.orm
+        .select({ total: sql<number>`count(*)::int` })
+        .from(routes)
+        .where(where),
     ]);
-    return c.json({ items, total, limit, offset, catalogStale: c.get("catalogStale") });
+    return c.json({
+      items,
+      total: Number(countRows[0]?.total ?? 0),
+      limit,
+      offset,
+      catalogStale: c.get("catalogStale"),
+    });
   });
 
   app.post("/routes", async (c) => {

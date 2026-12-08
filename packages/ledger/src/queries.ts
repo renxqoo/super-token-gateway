@@ -42,6 +42,45 @@ function nextLedgerCursor(
   return { before_created_at: tail.cursor_created_at, before_id: tail.id };
 }
 
+function convertedSupplierCostExpression(includeHoldFallback: boolean) {
+  const fallbackRatedAt = includeHoldFallback
+    ? sql`coalesce(${billingHolds.createdAt}, ${billingCharges.createdAt})`
+    : sql`${billingCharges.createdAt}`;
+  const ratedAt = sql`coalesce(
+    (${billingCharges.pricingSnapshot}->'supplier'->>'rated_at')::timestamptz,
+    (${billingCharges.pricingSnapshot}->'customer'->>'rated_at')::timestamptz,
+    ${fallbackRatedAt}
+  )`;
+  return sql<string | null>`CASE
+    WHEN ${billingCharges.supplierCostAtoms} = 0
+      OR ${billingCharges.supplierCurrency} IS NULL
+      OR ${billingCharges.supplierCurrency} = ${billingCharges.currency}
+    THEN ${billingCharges.supplierCostAtoms}::text
+    WHEN ${billingCharges.pricingSnapshot}->'customer'->>'base_currency' = ${billingCharges.supplierCurrency}
+      AND (${billingCharges.pricingSnapshot}->'customer'->'fx_rate'->>'numerator') ~ '^[1-9][0-9]*$'
+      AND (${billingCharges.pricingSnapshot}->'customer'->'fx_rate'->>'denominator') ~ '^[1-9][0-9]*$'
+    THEN div(
+      ${billingCharges.supplierCostAtoms} * (${billingCharges.pricingSnapshot}->'customer'->'fx_rate'->>'numerator')::numeric
+        + (${billingCharges.pricingSnapshot}->'customer'->'fx_rate'->>'denominator')::numeric - 1,
+      (${billingCharges.pricingSnapshot}->'customer'->'fx_rate'->>'denominator')::numeric
+    )::text
+    ELSE (
+      SELECT div(
+        ${billingCharges.supplierCostAtoms} * fx.rate_numerator + fx.rate_denominator - 1,
+        fx.rate_denominator
+      )::text
+      FROM public.fx_rate_versions fx
+      WHERE fx.base_currency = ${billingCharges.supplierCurrency}
+        AND fx.quote_currency = ${billingCharges.currency}
+        AND fx.cancelled_at IS NULL
+        AND fx.effective_from <= ${ratedAt}
+        AND (fx.effective_to IS NULL OR ${ratedAt} < fx.effective_to)
+      ORDER BY fx.effective_from DESC
+      LIMIT 1
+    )
+  END`;
+}
+
 export function createLedgerQueries(db: SQL) {
   const orm = createDrizzle(db);
 
@@ -165,6 +204,7 @@ export function createLedgerQueries(db: SQL) {
           .select({
             ...getTableColumns(billingCharges),
             memberId: billingHolds.enterpriseMemberId,
+            convertedSupplierCostAtoms: convertedSupplierCostExpression(true),
             ...(paginate
               ? {
                   cursor_created_at: sql<string>`to_char(${billingCharges.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
@@ -400,7 +440,14 @@ export function createLedgerQueries(db: SQL) {
           .from(billingHolds)
           .innerJoin(wallets, eq(wallets.id, billingHolds.walletId))
           .where(eq(billingHolds.requestId, requestId)),
-        orm.select().from(billingCharges).where(eq(billingCharges.requestId, requestId)),
+        orm
+          .select({
+            ...getTableColumns(billingCharges),
+            convertedSupplierCostAtoms: convertedSupplierCostExpression(true),
+          })
+          .from(billingCharges)
+          .leftJoin(billingHolds, eq(billingHolds.requestId, billingCharges.requestId))
+          .where(eq(billingCharges.requestId, requestId)),
       ]);
       const ch = charges[0] ?? null;
       const jids: string[] = [];

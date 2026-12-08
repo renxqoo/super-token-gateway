@@ -5,7 +5,12 @@ export * from "./database.ts";
 export * from "./catalog.ts";
 export { hasPricingSpec, rateCardFromPriceVersion } from "./catalog-pricing.ts";
 export * from "./plugin-releases.ts";
-export { createGatewayConfigNodeRepository } from "./config-releases.ts";
+export {
+  createGatewayConfigNodeRepository,
+  listConfigReleases,
+  type ConfigReleaseHistoryItem,
+  type ConfigReleaseKind,
+} from "./config-releases.ts";
 export { createModelOnboardingRepository } from "./model-onboarding.ts";
 export { createRouteReleaseRepository } from "./route-releases.ts";
 export * from "./queries.ts";

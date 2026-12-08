@@ -85,6 +85,9 @@ type PointOrderState =
 export type PointOrder = {
   id: string
   billing_account_id: string
+  billing_account_name?: string | null
+  org_name?: string | null
+  owner_email?: string | null
   package_id: string
   package_name: string
   payment_currency: string
@@ -130,6 +133,7 @@ export type PointOrderDetails = PointOrder & {
 
 export type PointOrderQueue = {
   items: PointOrder[]
+  total?: number
   attention: {
     awaiting_credit: number
     payment_review: number

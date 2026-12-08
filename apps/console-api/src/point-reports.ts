@@ -80,24 +80,57 @@ export async function listPointOrderQueue(
   query: {
     state?: PointOrderQueueFilter | undefined;
     billingAccountId?: string | undefined;
+    search?: string | undefined;
+    from?: string | undefined;
+    to?: string | undefined;
     limit: number;
     offset: number;
   },
 ) {
   const sql = deps.db;
   const account = query.billingAccountId
-    ? sql`billing_account_id = ${query.billingAccountId}`
+    ? sql`point_orders.billing_account_id = ${query.billingAccountId}`
     : sql`true`;
-  const [rows, attention] = await Promise.all([
+  const trimmedSearch = query.search?.trim();
+  const searchPattern = trimmedSearch ? `%${trimmedSearch}%` : null;
+  const searchCond = searchPattern
+    ? sql`(
+        point_orders.id::text ILIKE ${searchPattern}
+        OR coalesce(point_orders.payment_ref, '') ILIKE ${searchPattern}
+        OR point_orders.package_name ILIKE ${searchPattern}
+        OR EXISTS (
+          SELECT 1
+          FROM public.billing_accounts ba
+          JOIN public.organizations o ON o.id = ba.org_id
+          LEFT JOIN public.users u ON u.id = o.owner_user_id
+          WHERE ba.id = point_orders.billing_account_id
+            AND (
+              ba.name ILIKE ${searchPattern}
+              OR o.name ILIKE ${searchPattern}
+              OR coalesce(u.email, '') ILIKE ${searchPattern}
+            )
+        )
+      )`
+    : sql`true`;
+  const fromCond = query.from
+    ? sql`point_orders.created_at >= ${query.from}::timestamptz`
+    : sql`true`;
+  const toCond = query.to ? sql`point_orders.created_at < ${query.to}::timestamptz` : sql`true`;
+  const [rows, countRows, attention] = await Promise.all([
     sql<PointOrderWithRefunds[]>`
       SELECT ${orderWithRefundsColumns(sql)} FROM public.point_orders
-      WHERE ${stateCondition(sql, query.state)} AND ${account}
+      WHERE ${stateCondition(sql, query.state)} AND ${account} AND ${searchCond} AND ${fromCond} AND ${toCond}
       ORDER BY created_at DESC, id LIMIT ${query.limit} OFFSET ${query.offset}
+    `,
+    sql<{ total: number }[]>`
+      SELECT count(*)::int AS total FROM public.point_orders
+      WHERE ${stateCondition(sql, query.state)} AND ${account} AND ${searchCond} AND ${fromCond} AND ${toCond}
     `,
     readPointAttention(sql, true),
   ]);
   return {
     items: await describePointOrders(deps, rows, { audit: true }),
+    total: Number(countRows[0]?.total ?? 0),
     attention,
     limit: query.limit,
     offset: query.offset,

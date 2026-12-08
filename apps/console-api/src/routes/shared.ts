@@ -163,10 +163,15 @@ export function enrichAdminChargeDecimals(raw: Record<string, unknown>) {
   const supplierCostAtoms = String(raw.supplierCostAtoms ?? "0");
   const netRevenue = BigInt(amounts.net_customer_atoms);
   const supplierCurrency = raw.supplierCurrency ?? null;
+  const sameCurrency = supplierCurrency === null || supplierCurrency === raw.currency;
+  const convertedSupplierCostAtoms =
+    typeof raw.convertedSupplierCostAtoms === "string"
+      ? raw.convertedSupplierCostAtoms
+      : sameCurrency
+        ? supplierCostAtoms
+        : null;
   const grossMargin =
-    supplierCurrency === null || supplierCurrency === raw.currency
-      ? netRevenue - BigInt(supplierCostAtoms)
-      : null;
+    convertedSupplierCostAtoms !== null ? netRevenue - BigInt(convertedSupplierCostAtoms) : null;
   return {
     id: raw.id,
     request_id: raw.requestId,
@@ -187,6 +192,13 @@ export function enrichAdminChargeDecimals(raw: Record<string, unknown>) {
     net_revenue_decimal: safeFormatAtoms(netRevenue),
     supplier_cost_atoms: supplierCostAtoms,
     supplier_cost_decimal: safeFormatAtoms(supplierCostAtoms),
+    converted_supplier_cost_atoms: convertedSupplierCostAtoms,
+    converted_supplier_cost_decimal:
+      convertedSupplierCostAtoms === null ? null : safeFormatAtoms(convertedSupplierCostAtoms),
+    converted_gross_margin_atoms: grossMargin?.toString() ?? null,
+    converted_gross_margin_decimal: grossMargin === null ? null : safeFormatAtoms(grossMargin),
+    conversion_currency:
+      convertedSupplierCostAtoms !== null && typeof raw.currency === "string" ? raw.currency : null,
     gross_margin_atoms: grossMargin?.toString() ?? null,
     gross_margin_decimal: grossMargin === null ? null : safeFormatAtoms(grossMargin),
     outcome: raw.outcome,

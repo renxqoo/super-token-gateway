@@ -14,7 +14,16 @@ import {
   type ConsoleEnv,
 } from "./shared.ts";
 import { upstreamAccounts, channels } from "../db/schema.ts";
-import { desc, eq } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  getTableColumns,
+  ilike,
+  or,
+  sql,
+  type SQL as DrizzleSQL,
+} from "drizzle-orm";
 import { recordAuditLog, maskSecret } from "../auth.ts";
 import {
   channelRoutingPolicySchema,
@@ -114,15 +123,43 @@ export function registerAdminUpstreamRoutes({
 }) {
   app.get("/upstream-accounts", async (c) => {
     const { limit, offset } = parseLimitOffset(c, 100, SUPPLIER_BALANCE_QUERY_LIMIT);
-    const localItems = await deps.orm
-      .select()
-      .from(upstreamAccounts)
-      .orderBy(desc(upstreamAccounts.createdAt))
-      .limit(limit)
-      .offset(offset);
+    const search = c.req.query("search")?.trim();
+    const state = c.req.query("state")?.trim();
+    const conds: DrizzleSQL[] = [];
+    if (search) conds.push(ilike(upstreamAccounts.name, `%${search}%`));
+    const where = conds.length > 0 ? and(...conds) : undefined;
+    const filterByState =
+      state === "ACTIVE" || state === "DISABLED" || state === "RECONCILE_REQUIRED";
+    const selectCols = {
+      ...getTableColumns(upstreamAccounts),
+      channel_count: sql<number>`(SELECT count(*)::int FROM public.channels ch WHERE ch.account_id = "upstream_accounts"."id")`,
+    };
+    const [localItems, countRows] = filterByState
+      ? [
+          await deps.orm
+            .select(selectCols)
+            .from(upstreamAccounts)
+            .where(where)
+            .orderBy(desc(upstreamAccounts.createdAt), upstreamAccounts.id),
+          [],
+        ]
+      : await Promise.all([
+          deps.orm
+            .select(selectCols)
+            .from(upstreamAccounts)
+            .where(where)
+            .orderBy(desc(upstreamAccounts.createdAt), upstreamAccounts.id)
+            .limit(limit)
+            .offset(offset),
+          deps.orm
+            .select({ total: sql<number>`count(*)::int` })
+            .from(upstreamAccounts)
+            .where(where),
+        ]);
     if (localItems.length === 0) {
       return c.json({
         items: [],
+        total: 0,
         limit,
         offset,
         gateway_state_available: true,
@@ -130,11 +167,28 @@ export function registerAdminUpstreamRoutes({
       });
     }
     const requestedIds = localItems.map(({ id }) => id);
-    const balancePage = await deps.gateway.listSupplierBalances(requestedIds).catch(() => null);
-    const directory = balancePage
+    const balancesById = new Map<
+      string,
+      {
+        account_id: string;
+        state: "ACTIVE" | "DISABLED" | "RECONCILE_REQUIRED";
+        balances: SupplierCurrencyBalanceView[];
+      }
+    >();
+    let balanceFetchOk = true;
+    for (let i = 0; i < requestedIds.length; i += SUPPLIER_BALANCE_QUERY_LIMIT) {
+      const page = await deps.gateway
+        .listSupplierBalances(requestedIds.slice(i, i + SUPPLIER_BALANCE_QUERY_LIMIT))
+        .catch(() => null);
+      if (!page) {
+        balanceFetchOk = false;
+        break;
+      }
+      for (const item of page.items) balancesById.set(item.account_id, item);
+    }
+    const directory = balanceFetchOk
       ? null
       : await deps.gateway.listUpstreamAccounts().catch(() => null);
-    const balancesById = new Map(balancePage?.items.map((item) => [item.account_id, item]));
     const statesById = new Map(directory?.items.map((item) => [item.id, item.state]));
     const items = localItems.map(
       ({ pendingState: _pendingState, expectedState: _expectedState, ...item }) => {
@@ -148,12 +202,15 @@ export function registerAdminUpstreamRoutes({
         };
       },
     );
+    const filtered = filterByState ? items.filter((item) => item.state === state) : items;
+    const paged = filterByState ? filtered.slice(offset, offset + limit) : filtered;
     return c.json({
-      items,
+      items: paged,
+      total: filterByState ? filtered.length : Number(countRows[0]?.total ?? 0),
       limit,
       offset,
       catalogStale: c.get("catalogStale"),
-      gateway_state_available: balancePage !== null || directory !== null,
+      gateway_state_available: balanceFetchOk || directory !== null,
     });
   });
 
@@ -300,22 +357,58 @@ export function registerAdminUpstreamRoutes({
 
   app.get("/channels", async (c) => {
     const { limit, offset } = parseLimitOffset(c, 100, 200);
+    const search = c.req.query("search")?.trim();
+    const accountId = c.req.query("account_id")?.trim();
+    const kind = c.req.query("kind")?.trim();
+    const enabled = c.req.query("enabled")?.trim();
+    const conds: DrizzleSQL[] = [];
+    if (search) {
+      conds.push(
+        or(
+          ilike(channels.name, `%${search}%`),
+          ilike(channels.baseUrl, `%${search}%`),
+          ilike(channels.kind, `%${search}%`),
+        )!,
+      );
+    }
+    if (accountId) conds.push(eq(channels.accountId, parseUuid(accountId, "account_id")));
+    if (kind) conds.push(eq(channels.kind, kind));
+    if (enabled === "true" || enabled === "false") {
+      conds.push(eq(channels.enabled, enabled === "true"));
+    }
+    const where = conds.length > 0 ? and(...conds) : undefined;
     if (deps.config.outboxPullIntervalMs === 0) {
       await deps.gateway
         .readChannelBindingSnapshot()
         .then((snapshot) => deps.sync.refreshChannelBindings(snapshot?.items))
         .catch(() => undefined);
     }
-    const [items, total] = await Promise.all([
+    const [items, countRows] = await Promise.all([
       deps.orm
-        .select()
+        .select({
+          ...getTableColumns(channels),
+          account_name: sql<
+            string | null
+          >`(SELECT ua.name FROM public.upstream_accounts ua WHERE ua.id = "channels"."account_id")`,
+          route_count: sql<number>`(SELECT count(*)::int FROM public.routes r WHERE r.channel_id = "channels"."id")`,
+        })
         .from(channels)
+        .where(where)
         .orderBy(desc(channels.createdAt), channels.id)
         .limit(limit)
         .offset(offset),
-      deps.orm.$count(channels),
+      deps.orm
+        .select({ total: sql<number>`count(*)::int` })
+        .from(channels)
+        .where(where),
     ]);
-    return c.json({ items, total, limit, offset, catalogStale: c.get("catalogStale") });
+    return c.json({
+      items,
+      total: Number(countRows[0]?.total ?? 0),
+      limit,
+      offset,
+      catalogStale: c.get("catalogStale"),
+    });
   });
 
   app.get("/channels/health", async (c) => {

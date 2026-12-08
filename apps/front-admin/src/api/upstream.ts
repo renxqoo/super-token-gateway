@@ -17,12 +17,15 @@ export type UpstreamAccount = SyncedRow & {
   state: UpstreamState
   console_state?: UpstreamState
   gateway_state?: UpstreamState
+  channel_count?: number
   balances?: UpstreamBalance[]
 }
 
 export type Channel = SyncedRow & {
   id: string
   accountId: string
+  account_name?: string | null
+  route_count?: number
   name: string
   kind: string
   providerPluginId: string | null
@@ -101,7 +104,7 @@ export type ChannelInput = {
 }
 
 export const upstreamApi = {
-  listAccounts: (query: PageQuery) =>
+  listAccounts: (query: PageQuery & { search?: string; state?: string }) =>
     http.get<
       OffsetPage<UpstreamAccount> & { gateway_state_available: boolean }
     >('/upstream-accounts', query),
@@ -147,8 +150,14 @@ export const upstreamApi = {
     http.get<{ items: UpstreamBalance[] }>(
       `/upstream-accounts/${segment(id)}/balances`
     ),
-  listChannels: (query: PageQuery) =>
-    http.get<OffsetPage<Channel>>('/channels', query),
+  listChannels: (
+    query: PageQuery & {
+      search?: string
+      account_id?: string
+      kind?: string
+      enabled?: string
+    }
+  ) => http.get<OffsetPage<Channel>>('/channels', query),
   getChannelHealth: () =>
     http.get<{ channels: ChannelHealth[]; total_channels?: number }>(
       '/channels/health'

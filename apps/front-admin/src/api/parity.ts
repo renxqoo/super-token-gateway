@@ -41,6 +41,7 @@ export type AdminApiKeyItem = {
   billing_account_name: string
   currency: string
   org_id: string
+  org_name?: string
   name: string
   key_prefix: string
   role: string
@@ -292,7 +293,26 @@ export type AdminChannelTestResult = {
   preview: JsonObject
 }
 
+export type OverviewActionItems = {
+  pending_enterprise_apps: number
+  point_orders_attention: number
+  point_attention: {
+    awaiting_credit: number
+    payment_review: number
+    bonus_failures: number
+    payment_exceptions: number
+    refunds_in_progress: number
+  }
+  reconciliation_pending: number | null
+  supplier_overruns_pending: number | null
+  sync_failures: number
+  sync_pending: number
+  usage_projection_latest_at: string | null
+}
+
 export const parityApi = {
+  getOverviewActionItems: () =>
+    http.get<OverviewActionItems>('/overview/action-items'),
   getGatewayHealth: () => http.get<AdminGatewayHealth>('/gateway/health'),
   listPricingModifiers: (query?: { layer?: string; enabled?: string }) =>
     http.get<{ items: JsonObject[] }>('/pricing-modifiers', query),

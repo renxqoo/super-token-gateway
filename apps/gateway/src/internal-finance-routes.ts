@@ -175,6 +175,15 @@ export function registerInternalFinanceRoutes({
     async (c, body) => c.json({ items: await deps.ledger.getLots(body.lot_ids) }),
   );
 
+  jsonRoute(
+    "POST",
+    "/internal/v1/wallets/query",
+    "auditor",
+    z.strictObject({ billing_account_ids: z.array(z.uuid()).min(1).max(200) }),
+    async (c, body) =>
+      c.json({ items: await deps.ledger.listWalletSummaries(body.billing_account_ids) }),
+  );
+
   route("GET", "/internal/v1/wallets/:billingAccountId", "auditor", async (c) => {
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
     const currency = parseBody(currencySchema, c.req.query("currency") ?? "USD");
@@ -438,6 +447,16 @@ export function registerInternalFinanceRoutes({
           );
     },
   );
+
+  route("GET", "/internal/v1/reconciliation/budgets", "auditor", async (c) => {
+    assertKnownQueryParameters(c.req.query(), []);
+    return c.json({ items: await deps.ledger.listReconciliationBudgets() });
+  });
+
+  route("GET", "/internal/v1/reconciliation/policies", "auditor", async (c) => {
+    assertKnownQueryParameters(c.req.query(), []);
+    return c.json({ items: await deps.ledger.listReconciliationPolicies() });
+  });
 
   route("GET", "/internal/v1/reconciliation/cases", "auditor", async (c) => {
     const limit = parseBody(z.coerce.number().int().min(1).max(500), c.req.query("limit") ?? "100");

@@ -1,7 +1,20 @@
-import { GatewayError, routeReleaseSchema, routeRollbackSchema } from "@gateway/contracts";
-import { createRouteReleaseRepository } from "@gateway/ledger";
-import { parseUuid } from "./internal-request.ts";
+import {
+  assertKnownQueryParameters,
+  GatewayError,
+  routeReleaseSchema,
+  routeRollbackSchema,
+} from "@gateway/contracts";
+import { createRouteReleaseRepository, listConfigReleases } from "@gateway/ledger";
+import { z } from "zod";
+import { parseBody, parseUuid } from "./internal-request.ts";
 import type { InternalApiDeps, InternalJsonRoute, InternalRoute } from "./internal-route-types.ts";
+
+const listReleasesQuerySchema = z.strictObject({
+  kind: z.enum(["PLUGIN", "ROUTE", "MODEL"]).optional(),
+  model_name: z.string().trim().min(1).max(150).optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+});
 
 export function registerInternalRouteReleases(
   deps: InternalApiDeps,
@@ -25,6 +38,21 @@ export function registerInternalRouteReleases(
       nodes: await repo.confirmations(release),
     };
   }
+
+  route("GET", "/internal/v1/releases", "catalog", async (c) => {
+    assertKnownQueryParameters(c.req.query(), ["kind", "model_name", "limit", "offset"]);
+    const query = parseBody(listReleasesQuerySchema, {
+      ...(c.req.query("kind") ? { kind: c.req.query("kind") } : {}),
+      ...(c.req.query("model_name") ? { model_name: c.req.query("model_name") } : {}),
+      ...(c.req.query("limit") ? { limit: c.req.query("limit") } : {}),
+      ...(c.req.query("offset") ? { offset: c.req.query("offset") } : {}),
+    });
+    const page = await listConfigReleases(deps.db, query);
+    return c.json({
+      ...page,
+      local_applied_epoch: deps.snapshot.get().epoch,
+    });
+  });
 
   route("GET", modelPath + "/routing", "catalog", async (c) =>
     c.json(await repository(c.req.param("model")!).view()),

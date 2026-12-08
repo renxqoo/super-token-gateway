@@ -1,6 +1,28 @@
 import { type RoutingStrategy } from './catalog'
 import { http } from './client'
+import { type OffsetPage, type PageQuery } from './pagination'
 import { segment, type ConfigNode, type JsonObject } from './shared'
+
+export type ConfigReleaseKind = 'PLUGIN' | 'ROUTE' | 'MODEL'
+
+export type ConfigReleaseHistoryItem = {
+  id: string
+  kind: ConfigReleaseKind
+  model_name: string | null
+  actor: string
+  config_epoch: number
+  expected_nodes: string[]
+  changes: JsonObject[]
+  rollback_of: string | null
+  created_at: string
+  ack_summary: {
+    expected_count: number
+    applied_count: number
+    superseded_count: number
+    pending_count: number
+    offline_count: number
+  }
+}
 
 export type OnboardingRelease = {
   id: string
@@ -133,6 +155,12 @@ export type RouteReleaseResult = {
 const modelPath = (model: string) => `/models/${segment(model)}`
 
 export const releasesApi = {
+  listReleases: (
+    query?: PageQuery & { kind?: ConfigReleaseKind; model_name?: string }
+  ) =>
+    http.get<
+      OffsetPage<ConfigReleaseHistoryItem> & { local_applied_epoch?: number }
+    >('/releases', query),
   getEpoch: () => http.get<{ config_epoch: number }>('/models/onboarding'),
   validateOnboarding: (body: OnboardingRelease) =>
     http.post<{ config_epoch: number; customer_price_id: string }>(

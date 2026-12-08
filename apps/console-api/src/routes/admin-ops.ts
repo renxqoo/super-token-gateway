@@ -1,8 +1,23 @@
 import { Hono } from "hono";
-import { and, count, desc, eq, isNull, lt, sql } from "drizzle-orm";
+import {
+  and,
+  count,
+  desc,
+  eq,
+  getTableColumns,
+  gte,
+  ilike,
+  isNull,
+  lt,
+  lte,
+  or,
+  sql,
+  type SQL as DrizzleSQL,
+} from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
 import { recordAuditLog } from "../auth.ts";
+import { listPendingSyncItems } from "../pending-sync.ts";
 import { identifyRequestLogUsers, type GatewayRequestLogPage } from "../request-log-users.ts";
 import { syncEnterpriseMember } from "../enterprise-members.ts";
 import {
@@ -16,6 +31,7 @@ import {
 } from "../db/schema.ts";
 import {
   nonNegativeAtomsSchema,
+  parseIsoDatetimeParam,
   parseJsonBody,
   parseLimitOffset,
   parseOptionalJsonObject,
@@ -169,31 +185,88 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
 
   app.get("/audit-logs", async (c) => {
     const { limit, offset } = parseLimitOffset(c, 50, 200);
-    const items = await deps.orm
-      .select()
-      .from(consoleAuditLogs)
-      .orderBy(desc(consoleAuditLogs.createdAt))
-      .limit(limit)
-      .offset(offset);
-    return c.json({ items, limit, offset });
+    const actor = c.req.query("actor")?.trim();
+    const action = c.req.query("action")?.trim();
+    const targetType = c.req.query("target_type")?.trim();
+    const targetId = c.req.query("target_id")?.trim();
+    const from = parseIsoDatetimeParam(c.req.query("from"), "from");
+    const to = parseIsoDatetimeParam(c.req.query("to"), "to");
+    const conds: DrizzleSQL[] = [];
+    if (actor) {
+      const parsedUuid = z.uuid().safeParse(actor);
+      conds.push(
+        parsedUuid.success
+          ? or(
+              eq(consoleAuditLogs.actorUserId, parsedUuid.data.toLowerCase()),
+              ilike(consoleAuditLogs.actorEmail, `%${actor}%`),
+            )!
+          : ilike(consoleAuditLogs.actorEmail, `%${actor}%`),
+      );
+    }
+    if (action) conds.push(ilike(consoleAuditLogs.action, `%${action}%`));
+    if (targetType) conds.push(eq(consoleAuditLogs.targetType, targetType));
+    if (targetId) conds.push(ilike(consoleAuditLogs.targetId, `%${targetId}%`));
+    if (from) conds.push(gte(consoleAuditLogs.createdAt, from));
+    if (to) conds.push(lte(consoleAuditLogs.createdAt, to));
+    const where = conds.length > 0 ? and(...conds) : undefined;
+    const [items, countRows] = await Promise.all([
+      deps.orm
+        .select()
+        .from(consoleAuditLogs)
+        .where(where)
+        .orderBy(desc(consoleAuditLogs.createdAt), desc(consoleAuditLogs.id))
+        .limit(limit)
+        .offset(offset),
+      deps.orm
+        .select({ total: sql<number>`count(*)::int` })
+        .from(consoleAuditLogs)
+        .where(where),
+    ]);
+    return c.json({ items, total: Number(countRows[0]?.total ?? 0), limit, offset });
   });
 
   app.get("/users", async (c) => {
     const { limit, offset } = parseLimitOffset(c, 50, 200);
-    const items = await deps.orm
-      .select({
-        id: users.id,
-        email: users.email,
-        display_name: users.displayName,
-        is_platform_admin: users.isPlatformAdmin,
-        status: users.status,
-        created_at: users.createdAt,
-      })
-      .from(users)
-      .orderBy(desc(users.createdAt))
-      .limit(limit)
-      .offset(offset);
-    return c.json({ items, limit, offset });
+    const search = c.req.query("search")?.trim();
+    const status = c.req.query("status")?.trim();
+    const isAdmin = c.req.query("is_platform_admin")?.trim();
+    const conds: DrizzleSQL[] = [];
+    if (search) {
+      conds.push(or(ilike(users.email, `%${search}%`), ilike(users.displayName, `%${search}%`))!);
+    }
+    if (status === "ACTIVE" || status === "SUSPENDED" || status === "PENDING_ACTIVATION") {
+      conds.push(eq(users.status, status));
+    }
+    if (isAdmin === "true" || isAdmin === "false") {
+      conds.push(eq(users.isPlatformAdmin, isAdmin === "true"));
+    }
+    const where = conds.length > 0 ? and(...conds) : undefined;
+    const [items, countRows] = await Promise.all([
+      deps.orm
+        .select({
+          id: users.id,
+          email: users.email,
+          display_name: users.displayName,
+          is_platform_admin: users.isPlatformAdmin,
+          status: users.status,
+          org_count: sql<number>`(SELECT count(*)::int FROM public.org_members om WHERE om.user_id = "users"."id")`,
+          billing_account_count: sql<number>`(SELECT count(DISTINCT ba.id)::int FROM public.org_members om JOIN public.billing_accounts ba ON ba.org_id = om.org_id WHERE om.user_id = "users"."id")`,
+          last_login_at: sql<
+            string | null
+          >`(SELECT to_char(max(s.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') FROM public.sessions s WHERE s.user_id = "users"."id")`,
+          created_at: users.createdAt,
+        })
+        .from(users)
+        .where(where)
+        .orderBy(desc(users.createdAt), users.id)
+        .limit(limit)
+        .offset(offset),
+      deps.orm
+        .select({ total: sql<number>`count(*)::int` })
+        .from(users)
+        .where(where),
+    ]);
+    return c.json({ items, total: Number(countRows[0]?.total ?? 0), limit, offset });
   });
 
   app.patch("/users/:userId", async (c) => {
@@ -364,15 +437,126 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
     });
   });
 
+  app.get("/sync/pending", async (c) => {
+    return c.json(await listPendingSyncItems(deps.orm));
+  });
+
   app.get("/billing-accounts", async (c) => {
     const { limit, offset } = parseLimitOffset(c, 50, 200);
-    const items = await deps.orm
-      .select()
-      .from(billingAccounts)
-      .orderBy(desc(billingAccounts.createdAt))
-      .limit(limit)
-      .offset(offset);
-    return c.json({ items, limit, offset });
+    const search = c.req.query("search")?.trim();
+    const currency = c.req.query("currency")?.trim().toUpperCase();
+    const enabled = c.req.query("enabled")?.trim();
+    const frozen = c.req.query("frozen")?.trim();
+    const hasDebt = c.req.query("has_debt")?.trim();
+    const conds: DrizzleSQL[] = [];
+    if (search) {
+      conds.push(
+        or(
+          ilike(billingAccounts.name, `%${search}%`),
+          ilike(organizations.name, `%${search}%`),
+          sql`${billingAccounts.id}::text ILIKE ${`%${search}%`}`,
+        )!,
+      );
+    }
+    if (currency) conds.push(eq(billingAccounts.currency, currency));
+    if (enabled === "true" || enabled === "false") {
+      conds.push(eq(billingAccounts.enabled, enabled === "true"));
+    }
+    const where = conds.length > 0 ? and(...conds) : undefined;
+    const needsWalletFilter =
+      frozen === "true" || frozen === "false" || hasDebt === "true" || hasDebt === "false";
+
+    const baseSelect = {
+      ...getTableColumns(billingAccounts),
+      org_name: organizations.name,
+      org_kind: organizations.kind,
+      active_key_count: sql<number>`(SELECT count(*)::int FROM public.api_key_records ak WHERE ak.billing_account_id = "billing_accounts"."id" AND ak.revoked_at IS NULL AND ak.enabled = true)`,
+    };
+
+    const [rows, countRows] = needsWalletFilter
+      ? [
+          await deps.orm
+            .select(baseSelect)
+            .from(billingAccounts)
+            .innerJoin(organizations, eq(organizations.id, billingAccounts.orgId))
+            .where(where)
+            .orderBy(desc(billingAccounts.createdAt), billingAccounts.id),
+          [],
+        ]
+      : await Promise.all([
+          deps.orm
+            .select(baseSelect)
+            .from(billingAccounts)
+            .innerJoin(organizations, eq(organizations.id, billingAccounts.orgId))
+            .where(where)
+            .orderBy(desc(billingAccounts.createdAt), billingAccounts.id)
+            .limit(limit)
+            .offset(offset),
+          deps.orm
+            .select({ total: sql<number>`count(*)::int` })
+            .from(billingAccounts)
+            .innerJoin(organizations, eq(organizations.id, billingAccounts.orgId))
+            .where(where),
+        ]);
+
+    const gatewayIds = rows.map((row) => row.gatewayBillingAccountId);
+    const walletsByKey =
+      gatewayIds.length > 0
+        ? await deps.gateway.ext.queryWallets(gatewayIds).catch(() => null)
+        : new Map();
+    if (needsWalletFilter && walletsByKey === null) {
+      throw new GatewayError(
+        503,
+        "wallet_summary_unavailable",
+        "Wallet filter requires live gateway wallet summaries",
+      );
+    }
+
+    const enriched = rows.map((row) => {
+      const wallet = walletsByKey?.get(`${row.gatewayBillingAccountId}:${row.currency}`) ?? null;
+      return {
+        ...row,
+        wallet: wallet
+          ? {
+              available_atoms: wallet.available_atoms,
+              reserved_atoms: wallet.reserved_atoms,
+              spent_atoms: wallet.spent_atoms,
+              debt_atoms: wallet.debt_atoms,
+              credit_limit_atoms: wallet.credit_limit_atoms,
+              manual_frozen: wallet.manual_frozen,
+              evidence_disputed: wallet.evidence_disputed,
+              freeze_reason: wallet.freeze_reason,
+            }
+          : null,
+      };
+    });
+
+    if (!needsWalletFilter) {
+      return c.json({
+        items: enriched,
+        total: Number(countRows[0]?.total ?? 0),
+        limit,
+        offset,
+        wallet_summary_available: walletsByKey !== null,
+      });
+    }
+
+    const filtered = enriched.filter((row) => {
+      const isFrozen = Boolean(row.wallet?.manual_frozen || row.wallet?.freeze_reason);
+      const isIndebted = Boolean(row.wallet && BigInt(row.wallet.debt_atoms) > 0n);
+      if (frozen === "true" && !isFrozen) return false;
+      if (frozen === "false" && isFrozen) return false;
+      if (hasDebt === "true" && !isIndebted) return false;
+      if (hasDebt === "false" && isIndebted) return false;
+      return true;
+    });
+    return c.json({
+      items: filtered.slice(offset, offset + limit),
+      total: filtered.length,
+      limit,
+      offset,
+      wallet_summary_available: true,
+    });
   });
 
   app.patch("/billing-accounts/:billingAccountId", async (c) => {

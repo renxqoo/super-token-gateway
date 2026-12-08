@@ -17,6 +17,24 @@ type WalletLotBalance = {
   expired: boolean;
 };
 
+type WalletSummary = {
+  id: string;
+  billing_account_id: string;
+  currency: string;
+  policy: string;
+  available_atoms: string;
+  reserved_atoms: string;
+  spent_atoms: string;
+  expired_atoms: string;
+  debt_atoms: string;
+  credit_limit_atoms: string;
+  credit_reserved_atoms: string;
+  credit_policy_version: string;
+  manual_frozen: boolean;
+  evidence_disputed: boolean;
+  freeze_reason: string | null;
+};
+
 function buildQuery(query?: Record<string, string | undefined>): string {
   if (!query) return "";
   const sp = new URLSearchParams();
@@ -40,6 +58,34 @@ export function createGatewayExtensionsClient(gateway: GatewayClient) {
         items.push(...page.items);
       }
       return new Map(items.map((lot) => [lot.id, lot]));
+    },
+    async queryWallets(billingAccountIds: readonly string[]) {
+      const uniqueIds = Array.from(new Set(billingAccountIds));
+      const items: WalletSummary[] = [];
+      for (let offset = 0; offset < uniqueIds.length; offset += 200) {
+        const page = await gateway.request<{ items: WalletSummary[] }>(
+          "auditor",
+          "POST",
+          "/internal/v1/wallets/query",
+          { billing_account_ids: uniqueIds.slice(offset, offset + 200) },
+        );
+        items.push(...page.items);
+      }
+      return new Map(
+        items.map((wallet) => [`${wallet.billing_account_id}:${wallet.currency}`, wallet]),
+      );
+    },
+    listConfigReleases(query?: {
+      kind?: string | undefined;
+      model_name?: string | undefined;
+      limit?: string | undefined;
+      offset?: string | undefined;
+    }) {
+      return gateway.request<Record<string, unknown>>(
+        "catalog",
+        "GET",
+        `/internal/v1/releases${buildQuery(query)}`,
+      );
     },
     blockPointPurchaseCredit(billingAccountId: string, orderId: string) {
       return gateway.request<{ blocked: true }>(
@@ -122,6 +168,20 @@ export function createGatewayExtensionsClient(gateway: GatewayClient) {
         "POST",
         "/internal/v1/reconciliation/receipts",
         body,
+      );
+    },
+    listReconciliationBudgets() {
+      return gateway.request<{ items: Record<string, unknown>[] }>(
+        "auditor",
+        "GET",
+        "/internal/v1/reconciliation/budgets",
+      );
+    },
+    listReconciliationPolicies() {
+      return gateway.request<{ items: Record<string, unknown>[] }>(
+        "auditor",
+        "GET",
+        "/internal/v1/reconciliation/policies",
       );
     },
     reviewReconciliationReceipt(attemptId: string, body: Record<string, unknown>) {

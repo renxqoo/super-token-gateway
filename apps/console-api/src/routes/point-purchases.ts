@@ -163,6 +163,9 @@ const queueSchema = z.strictObject({
     ])
     .optional(),
   billing_account_id: z.uuid().optional(),
+  search: z.string().trim().max(200).optional(),
+  from: z.iso.datetime({ offset: true }).optional(),
+  to: z.iso.datetime({ offset: true }).optional(),
   limit: z.string().optional(),
   offset: z.string().optional(),
 });
@@ -335,6 +338,9 @@ export function createAdminPointPurchaseRoutes(deps: ConsoleDeps) {
       await listPointOrderQueue(deps, {
         state: query.state,
         billingAccountId: query.billing_account_id,
+        search: query.search,
+        from: query.from,
+        to: query.to,
         limit,
         offset,
       }),

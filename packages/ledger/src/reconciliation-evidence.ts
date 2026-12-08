@@ -634,6 +634,39 @@ export function createEvidenceReconciliation(
       return result ?? null;
     },
 
+    async listReconciliationBudgets() {
+      return db<{ currency: string; limit_atoms: string; used_atoms: string }[]>`
+        SELECT currency, limit_atoms::text, used_atoms::text
+        FROM public.billing_reconciliation_budgets
+        ORDER BY currency ASC
+      `;
+    },
+
+    async listReconciliationPolicies() {
+      return db<
+        {
+          id: string;
+          billing_account_id: string | null;
+          channel_id: string;
+          supplier_currency: string;
+          enabled: boolean;
+          include_historical: boolean;
+          eligible_since: string | null;
+          age_seconds: number;
+          max_customer_atoms: string;
+          limit_atoms: string;
+          used_atoms: string;
+        }[]
+      >`
+        SELECT id::text, billing_account_id::text, channel_id::text, supplier_currency,
+          enabled, include_historical,
+          to_char(eligible_since AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS eligible_since,
+          age_seconds, max_customer_atoms::text, limit_atoms::text, used_atoms::text
+        FROM public.billing_reconciliation_policies
+        ORDER BY enabled DESC, supplier_currency ASC, channel_id ASC, billing_account_id ASC NULLS FIRST
+      `;
+    },
+
     listReconciliationCases(limit: number, days: number) {
       return db<
         {
