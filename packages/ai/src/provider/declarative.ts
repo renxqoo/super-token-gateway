@@ -118,6 +118,51 @@ export function matchesMediaStreamTerminal(
     : getAtPath(body, terminal.parts) === terminal.equals;
 }
 
+const DEFAULT_DIALECT_429_RULES: Readonly<
+  Partial<Record<DeclarativeProviderConfig["base_dialect"], readonly ErrorMatchRule[]>>
+> = {
+  openai_chat: [
+    {
+      when_http_status: [429],
+      path: "error.code",
+      equals: "rate_limit_exceeded",
+      retry_kind: "rate_limit",
+      execution: "NOT_EXECUTED",
+      message_path: "error.message",
+    },
+  ],
+  openai_responses: [
+    {
+      when_http_status: [429],
+      path: "error.code",
+      equals: "rate_limit_exceeded",
+      retry_kind: "rate_limit",
+      execution: "NOT_EXECUTED",
+      message_path: "error.message",
+    },
+  ],
+  anthropic_messages: [
+    {
+      when_http_status: [429],
+      path: "error.type",
+      equals: "rate_limit_error",
+      retry_kind: "rate_limit",
+      execution: "NOT_EXECUTED",
+      message_path: "error.message",
+    },
+  ],
+  gemini: [
+    {
+      when_http_status: [429],
+      path: "error.status",
+      equals: "RESOURCE_EXHAUSTED",
+      retry_kind: "rate_limit",
+      execution: "NOT_EXECUTED",
+      message_path: "error.message",
+    },
+  ],
+};
+
 export function mergeAdapterOverrides(
   base: DeclarativeProviderConfig,
   channelConfig?: ProviderAdapterOverrides,
@@ -173,6 +218,7 @@ export function mergeAdapterOverrides(
     ...(base.error_rules ?? []),
     ...(channelConfig?.error_rules ?? []),
     ...(routeOverrides?.error_rules ?? []),
+    ...(DEFAULT_DIALECT_429_RULES[base.base_dialect] ?? []),
   ];
   const errorDiagnostics =
     routeOverrides?.error_diagnostics ?? channelConfig?.error_diagnostics ?? base.error_diagnostics;

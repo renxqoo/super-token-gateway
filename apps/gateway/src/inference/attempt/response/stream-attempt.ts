@@ -78,6 +78,7 @@ function streamLifecycle(
   context: AttemptContext,
   control: StreamControl,
   relayed = false,
+  firstContentAt?: number,
 ): StreamAttempt {
   const {
     request: { deps, operation, requestId },
@@ -89,7 +90,7 @@ function streamLifecycle(
   } = context;
   const channel = context.holdChannel();
   let usageMissing = false;
-  let firstContentAt: number | undefined;
+  if (firstContentAt !== undefined) context.pinStickyChannel?.();
   const releaseRequest = resources.handToStream();
   deps.metrics.activeStreams++;
   const succeed = () => channel.succeed(context.latencyMs);
@@ -119,6 +120,7 @@ function streamLifecycle(
     },
     observeFirstContent() {
       firstContentAt ??= performance.now();
+      context.pinStickyChannel?.();
       telemetry.observeRoutingContent();
     },
     emitTerminal,
@@ -162,6 +164,7 @@ function streamLifecycle(
         cacheWriteTokens,
       });
       context.request.state?.adaptiveRouting?.observeChannel(candidate.channel.id, true);
+      context.pinStickyChannel?.();
       succeed();
     },
     async failMissingUsage(writer, evidence) {
@@ -352,15 +355,19 @@ function openStreamControl(context: AttemptContext) {
   };
 }
 
-export function openBufferedStreamAttempt(context: AttemptContext) {
+export function openBufferedStreamAttempt(context: AttemptContext, firstContentAt?: number) {
   context.attempt.finishExchange();
   const control = openStreamControl(context);
-  return { ...streamLifecycle(context, control), durationTimeout: control.durationTimeout };
+  return {
+    ...streamLifecycle(context, control, false, firstContentAt),
+    durationTimeout: control.durationTimeout,
+  };
 }
 
 export function openRelayedStreamAttempt(
   context: AttemptContext,
   tracedUpstreamProtocol: Protocol | null,
+  firstContentAt?: number,
 ): RelayedStreamAttempt {
   const {
     request: { c },
@@ -371,7 +378,7 @@ export function openRelayedStreamAttempt(
   context.attempt.cancelTimeout();
   const control = openStreamControl(context);
   const { signal, clientCancelled } = control;
-  const lifecycle = streamLifecycle(context, control, true);
+  const lifecycle = streamLifecycle(context, control, true, firstContentAt);
   return {
     ...lifecycle,
     tracedUpstreamProtocol,

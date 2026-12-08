@@ -22,6 +22,13 @@ export {
   type InferenceRequestDiagnostic,
 } from "./inference-request-logs.ts";
 export {
+  buildEmptyStatusTimeline,
+  classifyHealthSlotStatus,
+  type ChannelHealthStatusSlot,
+  type ChannelHealthStatusSlotState,
+  type RouteHealthRollupTimeline,
+} from "./channel-health-timeline.ts";
+export {
   createChannelHealthStore,
   createChannelRuntimeOverrideRepository,
   type ChannelHealthStore,

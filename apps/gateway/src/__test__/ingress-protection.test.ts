@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "../app.ts";
 import { loadConfigFromEnv } from "../config.ts";
 import { readRequestBytesBounded } from "../inference/body.ts";
+import { resolveAttemptTimeouts } from "../inference/failover-policy.ts";
 import { DeadlineWheel } from "../proxy-state.ts";
 import { createBodyBufferBudget, createPublicIngress } from "../public-ingress.ts";
 import { createCgroupPressureSampler, createPressureMonitor } from "../resource-pressure.ts";
@@ -81,6 +82,36 @@ test("Gateway defaults to 30 minutes for upstream attempts, client first byte an
     firstByteTimeoutMs: 1_800_000,
     streamMaxDurationMs: 1_800_000,
   });
+});
+
+test("symptom: an unconfigured streaming route aborted first content after 60s instead of the 30 minute gateway attempt timeout", () => {
+  const config = loadConfigFromEnv(baseEnv, []);
+  expect(config.connectTimeoutMs).toBeUndefined();
+  expect(config.defaultFirstContentTimeoutMs).toBeUndefined();
+  for (const isStream of [true, false]) {
+    expect(resolveAttemptTimeouts({}, undefined, config, isStream)).toEqual({
+      connectTimeoutMs: undefined,
+      attemptTimeoutMs: 1_800_000,
+      streamIdleTimeoutMs: 1_800_000,
+      routeFirstContentBudgetMs: undefined,
+      relaxFinalAttempt: true,
+      firstContentDeadlineRequired: false,
+    });
+  }
+});
+
+test("first-content timeout precedence is route, then channel, then DEFAULT_FIRST_CONTENT_TIMEOUT_MS, and route timeouts disable final-attempt relaxation", () => {
+  const config = loadConfigFromEnv({ ...baseEnv, DEFAULT_FIRST_CONTENT_TIMEOUT_MS: "45000" }, []);
+  const channelPolicy = { timeouts: { first_content_timeout_ms: 20_000 } };
+  expect(resolveAttemptTimeouts({}, undefined, config, true).attemptTimeoutMs).toBe(45_000);
+  expect(resolveAttemptTimeouts({}, channelPolicy, config, true)).toMatchObject({
+    attemptTimeoutMs: 20_000,
+    relaxFinalAttempt: true,
+  });
+  expect(
+    resolveAttemptTimeouts({ first_content_timeout_ms: 7_000 }, channelPolicy, config, true),
+  ).toMatchObject({ attemptTimeoutMs: 7_000, relaxFinalAttempt: false });
+  expect(resolveAttemptTimeouts({}, channelPolicy, config, false).attemptTimeoutMs).toBe(1_800_000);
 });
 
 test("video concurrency reads the billing account environment setting", () => {

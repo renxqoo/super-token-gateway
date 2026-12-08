@@ -39,7 +39,7 @@ class AttemptLifetime {
   private watchingReqSignal = false;
   private unsubPlugin: (() => void) | undefined;
   private postDispatchGraceMs = 0;
-  private readonly attemptDeadlineMs: number;
+  readonly deadlineMs: number;
   private readonly cancelTimeoutFn: () => void;
   private cancelGraceTimeoutFn: (() => void) | undefined;
 
@@ -51,7 +51,7 @@ class AttemptLifetime {
     watchPlugin: boolean,
     private readonly state: ProxyRuntimeState,
   ) {
-    this.attemptDeadlineMs = performance.now() + attemptTimeoutMs;
+    this.deadlineMs = performance.now() + attemptTimeoutMs;
     if (owner.isDraining()) {
       this.abort(new Error("Gateway shutting down"));
     } else if (owner.quotaLost(true)) {
@@ -83,7 +83,7 @@ class AttemptLifetime {
 
   private readonly onReqAbort = (): void => {
     if (this.postDispatchGraceMs > 0) {
-      const remainingMs = this.attemptDeadlineMs - performance.now();
+      const remainingMs = this.deadlineMs - performance.now();
       if (this.postDispatchGraceMs < remainingMs && !this.cancelGraceTimeoutFn) {
         this.cancelGraceTimeoutFn = this.state.deadlines.schedule(this.postDispatchGraceMs, () =>
           this.abort(new GatewayError(499, "client_aborted", "Client disconnected")),

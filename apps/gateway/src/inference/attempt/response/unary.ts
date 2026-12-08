@@ -20,7 +20,7 @@ import {
 } from "@gateway/ai";
 import { GatewayError } from "@gateway/contracts";
 import { object, optionalObject, type Usage, ModelError } from "@gateway/ai/values";
-import { formatAtomsToDecimal } from "@gateway/kernel";
+import { formatAtomsToDecimal, type RequestFailureKind } from "@gateway/kernel";
 import {
   channelJsonHeaders,
   channelResponseHeaders,
@@ -201,6 +201,15 @@ export async function handleUnaryResponse(
         allowAfterClientAbort: allowClientAbortGrace,
       });
       pluginSignal.throwIfAborted();
+      deps.healthCollector?.recordAttemptOutcome({
+        channelId: cand.channel.id,
+        model: model.name,
+        success: true,
+        ttftMs: latencyMs,
+        generationMs: latencyMs,
+      });
+      context.request.state?.adaptiveRouting?.observeChannel(cand.channel.id, true);
+      context.pinStickyChannel?.();
       channel.succeed(latencyMs);
       if (c.req.raw.signal.aborted) return respondClientAborted(telemetry);
       telemetry.emitAccessLog(200, null);
@@ -299,6 +308,14 @@ export async function handleUnaryResponse(
         });
         telemetry.observeGatewayError(err.code, undefined, "usage");
       }
+      telemetry.setFailureKind?.("logical_stream_error");
+      deps.healthCollector?.recordAttemptOutcome({
+        channelId: cand.channel.id,
+        model: model.name,
+        success: false,
+        failureKind: "logical_stream_error",
+      });
+      context.request.state?.adaptiveRouting?.observeChannel(cand.channel.id, false);
       await accounting.finalizeHold("unknown");
       channel.fail("retryable", undefined, latencyMs);
       throw err;
@@ -364,6 +381,14 @@ export async function handleUnaryResponse(
           : "Upstream omitted usage metadata",
         "usage",
       );
+      telemetry.setFailureKind?.("logical_stream_error");
+      deps.healthCollector?.recordAttemptOutcome({
+        channelId: cand.channel.id,
+        model: model.name,
+        success: false,
+        failureKind: "logical_stream_error",
+      });
+      context.request.state?.adaptiveRouting?.observeChannel(cand.channel.id, false);
       await accounting.finalizeHold("unknown");
       channel.fail("retryable", undefined, latencyMs);
       throw new GatewayError(502, "invalid_upstream_usage", "Upstream omitted usage metadata");
@@ -548,6 +573,7 @@ export async function handleUnaryResponse(
     context.request.state?.adaptiveRouting?.observeChannel(cand.channel.id, true);
 
     pluginSignal.throwIfAborted();
+    context.pinStickyChannel?.();
     channel.succeed(latencyMs);
     if (c.req.raw.signal.aborted) return respondClientAborted(telemetry);
     if (block) {
@@ -585,7 +611,16 @@ export async function handleUnaryResponse(
 
   async function rejectUnclassifiedProviderFailure(body: Record<string, unknown>): Promise<never> {
     const error = upstreamRejection("retryable");
+    telemetry.setFailureKind?.("logical_stream_error");
     telemetry.recordAttemptFailure(error.code, "protocol", describeFailure?.(body));
+    deps.healthCollector?.recordAttemptOutcome({
+      channelId: cand.channel.id,
+      model: model.name,
+      success: false,
+      failureKind: "logical_stream_error",
+    });
+    context.request.state?.adaptiveRouting?.observeChannel(cand.channel.id, false);
+    channel.fail("retryable", undefined, latencyMs);
     await accounting.finalizeHold("unknown");
     throw error;
   }
@@ -600,7 +635,22 @@ export async function handleUnaryResponse(
       resources.setVideoAdmissionRetained(false);
     }
     const rejection = upstreamRejection(retry_kind);
+    const healthFailureKind: RequestFailureKind =
+      retry_kind === "rate_limit"
+        ? "rate_limited_429"
+        : retry_kind === "auth_error"
+          ? "auth_error"
+          : retry_kind === "client_error"
+            ? "client_error"
+            : "logical_stream_error";
+    telemetry.setFailureKind?.(healthFailureKind);
     telemetry.recordAttemptFailure(rejection.code, retry_kind, describeFailure?.(body));
+    deps.healthCollector?.recordAttemptOutcome({
+      channelId: cand.channel.id,
+      model: model.name,
+      success: false,
+      failureKind: healthFailureKind,
+    });
     const outcome = rejectedOutcome(execution === "NOT_EXECUTED");
     if (retry_kind === "client_error") {
       channel.release();
@@ -622,7 +672,8 @@ export async function handleUnaryResponse(
     }
 
     deps.metrics.recordUpstreamError(cand.channel.name, `logical_${retry_kind}`);
+    context.request.state?.adaptiveRouting?.observeChannel(cand.channel.id, false);
     channel.fail(retry_kind, retry_after_ms, latencyMs);
-    return { outcome, error: rejection };
+    return { outcome, error: rejection, failureKind: healthFailureKind };
   }
 }

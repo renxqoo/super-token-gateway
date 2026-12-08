@@ -324,12 +324,16 @@ export function convertAtomsBySnapshotFx(
   fromCurrency: string,
   toCurrency: string,
   nowMs = Date.now(),
+  rounding: "ceil" | "floor" = "ceil",
 ): bigint | null {
+  if (atoms < 0n) return null;
   if (fromCurrency === toCurrency) return atoms;
   const list = snap.fxRateVersions;
   if (!list || list.length === 0) return null;
   let direct: (typeof list)[number] | undefined;
+  let directFromMs = -Infinity;
   let inverse: (typeof list)[number] | undefined;
+  let inverseFromMs = -Infinity;
   for (const fx of list) {
     const fromMs = Date.parse(fx.effective_from);
     if (!Number.isFinite(fromMs) || fromMs > nowMs) continue;
@@ -338,26 +342,26 @@ export function convertAtomsBySnapshotFx(
       if (!Number.isFinite(toMs) || toMs <= nowMs) continue;
     }
     if (fx.base_currency === fromCurrency && fx.quote_currency === toCurrency) {
-      if (!direct || Date.parse(fx.effective_from) >= Date.parse(direct.effective_from)) {
+      if (!direct || fromMs > directFromMs || (fromMs === directFromMs && fx.id > direct.id)) {
         direct = fx;
+        directFromMs = fromMs;
       }
     } else if (fx.base_currency === toCurrency && fx.quote_currency === fromCurrency) {
-      if (!inverse || Date.parse(fx.effective_from) >= Date.parse(inverse.effective_from)) {
+      if (!inverse || fromMs > inverseFromMs || (fromMs === inverseFromMs && fx.id > inverse.id)) {
         inverse = fx;
+        inverseFromMs = fromMs;
       }
     }
   }
+  const scale = (num: bigint, den: bigint): bigint | null => {
+    if (num <= 0n || den <= 0n) return null;
+    return rounding === "floor" ? (atoms * num) / den : (atoms * num + den - 1n) / den;
+  };
   if (direct) {
-    const num = BigInt(direct.rate_numerator);
-    const den = BigInt(direct.rate_denominator);
-    if (den <= 0n) return null;
-    return (atoms * num + den - 1n) / den;
+    return scale(BigInt(direct.rate_numerator), BigInt(direct.rate_denominator));
   }
   if (inverse) {
-    const num = BigInt(inverse.rate_denominator);
-    const den = BigInt(inverse.rate_numerator);
-    if (den <= 0n) return null;
-    return (atoms * num + den - 1n) / den;
+    return scale(BigInt(inverse.rate_denominator), BigInt(inverse.rate_numerator));
   }
   return null;
 }

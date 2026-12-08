@@ -12,18 +12,35 @@ import {
 const fx = createIntelligentRoutingFixture("irch_props", true);
 
 test.each([
-  [402, "billing_required"],
-  [429, "rate_limit_exceeded"],
-  [400, "insufficient_quota"],
-  [200, null],
+  { probe: undefined, quarantine: "quota", probeStatus: 200, probes: 0, recovered: false },
+  { probe: "models", quarantine: "quota", probeStatus: 200, probes: 0, recovered: false },
+  { probe: "models", quarantine: "auth", probeStatus: 200, probes: 1, recovered: true },
+  { probe: "chat_minimal", quarantine: "quota", probeStatus: 402, probes: 1, recovered: false },
+  { probe: "chat_minimal", quarantine: "quota", probeStatus: 429, probes: 1, recovered: false },
+  { probe: "chat_minimal", quarantine: "quota", probeStatus: 400, probes: 1, recovered: false },
+  { probe: "chat_minimal", quarantine: "quota", probeStatus: 200, probes: 1, recovered: true },
 ] as const)(
-  "inline automatic probe preserves isolation on HTTP %i unless recovery is proven",
-  async (status, code) => {
-    const upstream = startMockUpstream("probe", (request) => {
-      if (request.method === "GET") {
-        return Response.json(code ? { error: { code } } : { data: [{ id: "m" }] }, { status });
+  "background probe mode=$probe after a $quarantine quarantine with probe HTTP $probeStatus recovers=$recovered",
+  async ({ probe, quarantine, probeStatus, probes, recovered }) => {
+    const upstream = startMockUpstream("probe", (_request, call) => {
+      if (call === 1) {
+        return quarantine === "auth"
+          ? Response.json({ error: { code: "invalid_api_key" } }, { status: 401 })
+          : Response.json({ error: { code: "insufficient_quota" } }, { status: 402 });
       }
-      return Response.json({ error: { code: "insufficient_quota" } }, { status: 402 });
+      if (probeStatus !== 200) {
+        return Response.json({ error: { code: "insufficient_quota" } }, { status: probeStatus });
+      }
+      return probe === "models"
+        ? Response.json({ object: "list", data: [{ id: "m" }] })
+        : Response.json({
+            id: "probe",
+            model: "m",
+            choices: [
+              { index: 0, message: { role: "assistant", content: "." }, finish_reason: "stop" },
+            ],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          });
     });
     const runtime = createGatewayRuntime({
       config: fx.makeConfig({ mode: "all-in-one" }),
@@ -32,19 +49,24 @@ test.each([
     });
     try {
       await runtime.start();
-      const { channels, request } = await seedRoutingProperty(runtime, [{ upstream, cost: 2 }]);
+      const { channels, request } = await seedRoutingProperty(runtime, [
+        {
+          upstream,
+          cost: 2,
+          ...(probe ? { routingPolicy: { health_probe: { enabled: true, mode: probe } } } : {}),
+        },
+      ]);
       const [channel] = channels;
+      const track = quarantine === "auth" ? "auth_quarantine" : "quota_quarantine";
       const response = await request();
       expect(response.ok).toBe(false);
       await response.text();
-      expect(runtime.router.snapshotChannelById(channel!)?.cooldown_reason).toBe(
-        "quota_quarantine",
-      );
+      expect(runtime.router.snapshotChannelById(channel!)?.cooldown_reason).toBe(track);
       expect((await runtime.worker!.runOnce(false)).is_leader).toBe(true);
-      expect(upstream.calls()).toBe(2);
+      expect(upstream.calls()).toBe(1 + probes);
       const health = runtime.router.snapshotChannelById(channel!)!;
-      expect(health.cooldown_reason).toBe(status === 200 ? null : "quota_quarantine");
-      if (status === 200) expect(health.state).toBe("SLOW_START");
+      expect(health.cooldown_reason).toBe(recovered ? null : track);
+      if (recovered) expect(health.state).toBe("SLOW_START");
     } finally {
       await runtime.close();
       await upstream.stop();

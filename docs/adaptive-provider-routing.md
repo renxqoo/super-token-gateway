@@ -42,6 +42,8 @@ Console 的业务事件用于运营投影。渠道故障及迟到的供应商成
 | `gateway_routing_observation_overflow_total`          | 指标维度达到进程内上限后的丢样计数。比较窗口时确认该值没有增加。                                                                                                                                                               |
 | `gateway_adaptive_routing_decisions_total`            | 按模型和模式统计决策。观察模式比较同组首选的 `same` 与 `different`，启用模式记录 `applied`。未使用自适应权重时记录 `insufficient`、`incomparable` 或 `incompatible`。                                                          |
 
+对于只需选择一个渠道的请求，自适应决策指标只统计实际参与选路的候选组。
+
 按原请求归集 Gateway 账本确认的进货成本，涵盖按用量和供应商价计算的结算金额及已录入的供应商对账金额。下面的 `DATABASE_URL` 使用有读权限的 Gateway 账本连接。窗口左闭右开，最长一小时，语句超时五秒。报告按请求 UUIDv7 的时间范围使用主键索引，按供应商币种返回费用和待对账预留。金额为整数 atoms 的字符串。用近期账本窗口，已移出在线账本的归档分录需在归档分析中核对。
 
 ```bash

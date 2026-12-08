@@ -1,16 +1,19 @@
 import type { Operation } from "@gateway/ai/values";
+import { DEFAULT_AUTH_QUARANTINE_MS, DEFAULT_QUOTA_QUARANTINE_MS } from "@gateway/contracts";
 import { slowStartWeightFactor } from "@gateway/kernel";
 import {
   applyRemoteCircuitEvent,
   buildChannelHealthSnapshot,
-  isPeerRelativeAnomaly,
+  createInitialChannelState,
+  effectiveChannelLatencyMs,
+  pushLatencySample,
+  pushThroughputSample,
   resetChannelState,
   setCooldownTrack,
   clearCooldownTrack,
 } from "./router-sync.ts";
 import {
   isOverrideActive,
-  pickWeighted,
   type AdaptiveOrdering,
   type ChannelActiveTrack,
   type ChannelHealthSnapshot,
@@ -20,13 +23,21 @@ import {
   type CircuitTransition,
   type CooldownTrack,
   type InternalChannelState,
+  type ProbeRecoveryScope,
   type RoutableCandidate,
   type RoutingAttempt,
   type SelectCandidatesOptions,
   type SmartRouterOptions,
 } from "./router-types.ts";
+import {
+  appendWeightedCandidates,
+  candidateLoadWeightFactor,
+  partitionByCapacityLoad,
+  pickWeighted,
+} from "./weighted-candidate-order.ts";
 
-export { LocalRateLimiter } from "./local-rate-limiter.ts";
+export { LocalRateLimiter, type ChannelLoadSnapshot } from "./local-rate-limiter.ts";
+export { isOverrideActive } from "./router-types.ts";
 export type {
   ChannelActiveTrack,
   ChannelHealthSnapshot,
@@ -35,6 +46,7 @@ export type {
   CircuitState,
   CircuitTransition,
   CooldownTrack,
+  ProbeRecoveryScope,
   RoutableCandidate,
   SelectCandidatesOptions,
   SmartRouterOptions,
@@ -54,8 +66,6 @@ export class SmartRouter {
   private readonly slowStartWindowMs: number;
   private readonly authQuarantineMs: number;
   private readonly quotaQuarantineMs: number;
-  private readonly peerRelativeMinSamples: number;
-  private readonly peerRelativeDelta: number;
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly onStateChange: SmartRouterOptions["onStateChange"];
@@ -70,10 +80,8 @@ export class SmartRouter {
     this.maxCooldownMs = options.maxCooldownMs ?? 60_000;
     this.probeTimeoutMs = options.probeTimeoutMs ?? 30_000;
     this.slowStartWindowMs = options.slowStartWindowMs ?? 0;
-    this.authQuarantineMs = options.authQuarantineMs ?? 300_000;
-    this.quotaQuarantineMs = options.quotaQuarantineMs ?? 300_000;
-    this.peerRelativeMinSamples = options.peerRelativeMinSamples ?? 12;
-    this.peerRelativeDelta = options.peerRelativeDelta ?? 0.15;
+    this.authQuarantineMs = options.authQuarantineMs ?? DEFAULT_AUTH_QUARANTINE_MS;
+    this.quotaQuarantineMs = options.quotaQuarantineMs ?? DEFAULT_QUOTA_QUARANTINE_MS;
     this.now = options.now ?? (() => performance.now());
     this.random = options.random ?? Math.random;
     this.onStateChange = options.onStateChange;
@@ -82,31 +90,7 @@ export class SmartRouter {
   private getOrCreate(channelId: string): InternalChannelState {
     let st = this.channels.get(channelId);
     if (!st) {
-      st = {
-        state: "CLOSED",
-        consecutiveFailures: 0,
-        window: [],
-        windowCursor: 0,
-        ewmaLatencyMs: 100,
-        ewmaTokensPerSec: 0,
-        openUntilMs: 0,
-        cooldownUntilMs: 0,
-        tracks: {},
-        cooldownUpdatedAt: {},
-        cooldownClearedAt: {},
-        slowStartStartedAtMs: 0,
-        slowStartUntilMs: 0,
-        slowStartWindowMs: 0,
-        probe: undefined,
-        generation: 0,
-        probeRevision: 0,
-        circuitId: null,
-        circuitAt: 0,
-        dialFailures: 0,
-        dialUntilMs: 0,
-        probeStartedAtMs: 0,
-        backoffLevel: 0,
-      };
+      st = createInitialChannelState();
       this.channels.set(channelId, st);
     }
     return st;
@@ -159,10 +143,12 @@ export class SmartRouter {
     return slowStartWeightFactor(now - st.slowStartStartedAtMs, st.slowStartWindowMs);
   }
 
-  private probeIsCurrent(st: InternalChannelState, probe: symbol | undefined): boolean {
-    return Boolean(
-      probe && st.probe === probe && this.now() - st.probeStartedAtMs < this.probeTimeoutMs,
-    );
+  private probeIsCurrent(
+    st: InternalChannelState,
+    probe: symbol | undefined,
+    now = this.now(),
+  ): boolean {
+    return Boolean(probe && st.probe === probe && now - st.probeStartedAtMs < this.probeTimeoutMs);
   }
 
   private claimProbe(st: InternalChannelState, now: number): symbol {
@@ -177,17 +163,22 @@ export class SmartRouter {
     const st = this.channels.get(channelId);
     if (!st) return { available: true };
     const now = this.now();
-    this.normalizeSlowStart(st, now);
-    if (!this.peekAvailable(channelId)) return { available: false };
+    if (!this.isChannelAvailable(st, now)) return { available: false };
     if (st.state === "CLOSED" || st.state === "SLOW_START") return { available: true };
     return { available: true, probe: this.claimProbe(st, now) };
   }
 
+  claimProbeIfNeeded(channelId: string): { available: boolean; probe?: symbol } {
+    return this.isAvailable(channelId);
+  }
+
   peekAvailable(channelId: string, probe?: symbol): boolean {
     const st = this.channels.get(channelId);
-    if (!st) return true;
-    const t = this.now();
-    this.normalizeSlowStart(st, t);
+    return !st || this.isChannelAvailable(st, this.now(), probe);
+  }
+
+  private isChannelAvailable(st: InternalChannelState, now: number, probe?: symbol): boolean {
+    this.normalizeSlowStart(st, now);
     if (
       (st.state === "CLOSED" || st.state === "SLOW_START") &&
       st.cooldownUntilMs === 0 &&
@@ -195,10 +186,10 @@ export class SmartRouter {
     ) {
       return !probe;
     }
-    if (st.cooldownUntilMs > t || st.dialUntilMs > t) return false;
-    if (probe) return st.state === "HALF_OPEN" && this.probeIsCurrent(st, probe);
+    if (st.cooldownUntilMs > now || st.dialUntilMs > now) return false;
+    if (probe) return st.state === "HALF_OPEN" && this.probeIsCurrent(st, probe, now);
     if (st.state === "CLOSED" || st.state === "SLOW_START") return true;
-    return st.openUntilMs <= t && !this.probeIsCurrent(st, st.probe);
+    return st.openUntilMs <= now && !this.probeIsCurrent(st, st.probe, now);
   }
 
   releaseProbe(channelId: string, probe: symbol): void {
@@ -223,6 +214,7 @@ export class SmartRouter {
     st.consecutiveFailures = 0;
     st.backoffLevel = 0;
     st.probe = undefined;
+    st.circuitTrack = null;
     st.window.length = 0;
     st.windowCursor = 0;
     if (slowStartWindowMs > 0) {
@@ -244,6 +236,12 @@ export class SmartRouter {
     if (closed.size > 16) closed.delete(closed.values().next().value!);
   }
 
+  private nextEventTimestamp(st: InternalChannelState, epochNow = Date.now()): number {
+    const next = Math.max(epochNow, st.lastEventAt + 1, st.circuitAt + 1);
+    st.lastEventAt = next;
+    return next;
+  }
+
   private openCircuit(
     channelId: string,
     st: InternalChannelState,
@@ -252,7 +250,7 @@ export class SmartRouter {
     reason?: string,
   ): void {
     const now = this.now();
-    const epochNow = Date.now();
+    const epochNow = this.nextEventTimestamp(st);
     st.generation++;
     st.state = "OPEN";
     st.openUntilMs = now + duration;
@@ -262,6 +260,7 @@ export class SmartRouter {
     st.probe = undefined;
     st.circuitId = crypto.randomUUID();
     st.circuitAt = epochNow;
+    st.circuitTrack = track === "auth_quarantine" ? "auth_quarantine" : "circuit";
     if (track === "auth_quarantine") {
       setCooldownTrack(st, track, now + duration, epochNow);
       this.recomputeCooldownUntil(st);
@@ -286,9 +285,10 @@ export class SmartRouter {
     if (st.state === "HALF_OPEN") {
       const slowStartMs = this.slowStartWindowMs;
       const closedCircuitId = st.circuitId;
+      const epochNow = this.nextEventTimestamp(st);
+      st.circuitAt = epochNow;
       this.closeCircuit(st, slowStartMs, now);
       if (closedCircuitId) this.rememberClosed(st, closedCircuitId);
-      const epochNow = Date.now();
       this.onStateChange?.({
         channel_id: channelId,
         state: "CLOSED",
@@ -305,6 +305,7 @@ export class SmartRouter {
     st.consecutiveFailures = 0;
     st.dialFailures = 0;
     st.ewmaLatencyMs = st.ewmaLatencyMs * 0.8 + Math.max(1, latencyMs) * 0.2;
+    pushLatencySample(st, latencyMs);
     this.pushWindow(st, true);
     return true;
   }
@@ -335,7 +336,7 @@ export class SmartRouter {
       track === "rate_limit"
         ? Math.min(this.maxCooldownMs, Math.max(1_000, durationMs))
         : Math.max(250, durationMs);
-    const epochNow = Date.now();
+    const epochNow = this.nextEventTimestamp(st);
     setCooldownTrack(st, track, now + clamped, epochNow);
     this.recomputeCooldownUntil(st);
     if (track === "dial_backoff") return;
@@ -355,18 +356,18 @@ export class SmartRouter {
   clearCooldown(channelId: string, track: CooldownTrack): boolean {
     const st = this.channels.get(channelId);
     if (!st || st.tracks[track] === undefined) return false;
-    clearCooldownTrack(st, track, Date.now());
+    clearCooldownTrack(st, track, this.nextEventTimestamp(st));
     this.recomputeCooldownUntil(st);
     return true;
   }
 
   clearFundingCooldownForChannels(channelIds: readonly string[]): string[] {
     const cleared: string[] = [];
-    const epochNow = Date.now();
     for (const channelId of channelIds) {
       if (!this.clearCooldown(channelId, "funding_depleted")) continue;
       cleared.push(channelId);
       const st = this.channels.get(channelId);
+      const epochNow = st ? st.lastEventAt : Date.now();
       this.onStateChange?.({
         channel_id: channelId,
         state: st?.state ?? "CLOSED",
@@ -387,25 +388,33 @@ export class SmartRouter {
     return () => state.generation === generation && state.probeRevision === probeRevision;
   }
 
-  markProbeRecovered(channelId: string, slowStartWindowMs = 60_000): ChannelHealthSnapshot {
+  markProbeRecovered(channelId: string, scope: ProbeRecoveryScope): ChannelHealthSnapshot {
     const st = this.getOrCreate(channelId);
     const now = this.now();
-    const epochNow = Date.now();
-    const prevCircuitId = st.circuitId;
+    const epochNow = this.nextEventTimestamp(st);
+    this.normalizeSlowStart(st, now);
+    const circuitActive = st.state === "OPEN" || st.state === "HALF_OPEN";
+    const authActive = (st.tracks.auth_quarantine ?? 0) > now;
+    const closesCircuit =
+      scope === "inference" || (circuitActive ? st.circuitTrack === "auth_quarantine" : authActive);
+    const prevCircuitId = closesCircuit && circuitActive ? st.circuitId : null;
     clearCooldownTrack(st, "auth_quarantine", epochNow);
-    clearCooldownTrack(st, "quota_quarantine", epochNow);
+    if (scope === "inference") clearCooldownTrack(st, "quota_quarantine", epochNow);
     this.recomputeCooldownUntil(st);
-    st.circuitAt = epochNow;
-    this.closeCircuit(st, Math.max(0, slowStartWindowMs), now);
-    if (prevCircuitId) this.rememberClosed(st, prevCircuitId);
+    const slowStartWindowMs = closesCircuit ? this.slowStartWindowMs : 0;
+    if (closesCircuit) {
+      st.circuitAt = epochNow;
+      this.closeCircuit(st, slowStartWindowMs, now);
+      if (prevCircuitId) this.rememberClosed(st, prevCircuitId);
+    }
     this.onStateChange?.({
       channel_id: channelId,
-      state: "CLOSED",
+      state: closesCircuit ? "CLOSED" : st.state,
       circuit_id: prevCircuitId,
       issued_at_ms: epochNow,
       open_duration_ms: 0,
       cooldown_duration_ms: 0,
-      track: "probe_recovered",
+      track: scope === "inference" ? "probe_recovered" : "auth_recovered",
       ...(slowStartWindowMs > 0
         ? {
             slow_start_window_ms: slowStartWindowMs,
@@ -429,6 +438,7 @@ export class SmartRouter {
     st.probe = undefined;
     if (latencyMs !== undefined && latencyMs > 0) {
       st.ewmaLatencyMs = st.ewmaLatencyMs * 0.8 + latencyMs * 0.2;
+      pushLatencySample(st, latencyMs);
     }
     if (kind === "rate_limit") {
       this.recordCooldown(
@@ -472,29 +482,6 @@ export class SmartRouter {
     }
   }
 
-  checkPeerRelativeBreaker(channelId: string, peerChannelIds: readonly string[]): boolean {
-    const st = this.channels.get(channelId);
-    if (!st) return false;
-    this.normalizeSlowStart(st, this.now());
-    if (
-      !isPeerRelativeAnomaly(
-        channelId,
-        st,
-        peerChannelIds,
-        this.channels,
-        this.peerRelativeMinSamples,
-        this.peerRelativeDelta,
-        (state) => this.windowSuccessRate(state),
-      )
-    ) {
-      return false;
-    }
-    const duration = Math.min(this.maxOpenMs, this.baseOpenMs * 2 ** st.backoffLevel);
-    st.backoffLevel = Math.min(st.backoffLevel + 1, 5);
-    this.openCircuit(channelId, st, duration, "circuit", "peer_relative_anomaly");
-    return true;
-  }
-
   applyRemoteEvent(event: CircuitTransition): void {
     applyRemoteCircuitEvent(this.getOrCreate(event.channel_id), event, this.now(), Date.now(), {
       rememberClosed: (st, circuitId) => this.rememberClosed(st, circuitId),
@@ -528,6 +515,8 @@ export class SmartRouter {
     }[] = [];
     let earlyProbe: { route: T; state: InternalChannelState } | undefined;
 
+    const deferBackupProbes = options?.deferBackupProbes === true;
+    let seenRecovering: Set<string> | undefined;
     let firstPriority: number | undefined;
     let samePriority = true;
     let hasSameProto = false;
@@ -540,16 +529,15 @@ export class SmartRouter {
       const activeOverride = isOverrideActive(override, nowEpochMs) ? override : undefined;
       if (activeOverride?.mode === "DRAINED") continue;
 
-      const avail = this.isAvailable(c.channel_id);
-      if (!avail.available) {
-        const st = this.channels.get(c.channel_id);
+      const st = this.channels.get(c.channel_id);
+      const isRecovering = Boolean(st && (st.state === "OPEN" || st.state === "HALF_OPEN"));
+      if (st && !this.isChannelAvailable(st, now)) {
         if (
           options?.allowAllOpenFailOpen &&
-          st &&
-          (st.state === "OPEN" || st.state === "HALF_OPEN") &&
+          isRecovering &&
           st.cooldownUntilMs <= now &&
           st.dialUntilMs <= now &&
-          !this.probeIsCurrent(st, st.probe) &&
+          !this.probeIsCurrent(st, st.probe, now) &&
           (!earlyProbe ||
             st.openUntilMs < earlyProbe.state.openUntilMs ||
             (st.openUntilMs === earlyProbe.state.openUntilMs &&
@@ -559,17 +547,22 @@ export class SmartRouter {
         }
         continue;
       }
+      if (deferBackupProbes && isRecovering) {
+        seenRecovering ??= new Set();
+        if (seenRecovering.has(c.channel_id)) continue;
+        seenRecovering.add(c.channel_id);
+      }
       if (firstPriority === undefined) firstPriority = c.priority;
       else if (c.priority !== firstPriority) samePriority = false;
       if (c.same_protocol === true) hasSameProto = true;
       else hasCrossProto = true;
-      const st = this.channels.get(c.channel_id);
       let weightMultiplier = 1;
       if (st) weightMultiplier *= this.slowStartFactor(st, now);
       if (activeOverride?.mode === "DEWEIGHTED" && activeOverride.weight_factor > 0) {
         weightMultiplier *= activeOverride.weight_factor;
       }
-      eligible.push({ route: c, probe: avail.probe, st, weightMultiplier });
+      const probe = !deferBackupProbes && st && isRecovering ? this.claimProbe(st, now) : undefined;
+      eligible.push({ route: c, probe, st, weightMultiplier });
     }
     if (eligible.length === 0) {
       return earlyProbe
@@ -577,86 +570,112 @@ export class SmartRouter {
         : [];
     }
     if (eligible.length === 1) {
-      return [{ route: eligible[0]!.route, probe: eligible[0]!.probe }];
+      const only = eligible[0]!;
+      const probe =
+        only.probe ??
+        (deferBackupProbes && only.st && (only.st.state === "OPEN" || only.st.state === "HALF_OPEN")
+          ? this.claimProbe(only.st, now)
+          : undefined);
+      return [{ route: only.route, probe }];
     }
 
     const ordered: { route: T; probe?: symbol | undefined }[] = [];
-    const explorationRate = Math.max(0, Math.min(0.25, options?.explorationRate ?? 0));
+    const firstOnly = options?.firstCandidateOnly === true;
+    const firstWeightedOnly = firstOnly && strategy === "WEIGHTED";
+    const finishOrdering = () => {
+      if (deferBackupProbes && ordered.length > 0) {
+        const first = ordered[0]!;
+        const st = this.channels.get(first.route.channel_id);
+        if (
+          st &&
+          (st.state === "OPEN" || st.state === "HALF_OPEN") &&
+          this.isChannelAvailable(st, now)
+        ) {
+          first.probe = this.claimProbe(st, now);
+        }
+      }
+      if (!firstOnly) return ordered;
+      const first = ordered[0]!;
+      for (const item of eligible) {
+        if (item.probe && item.probe !== first.probe) {
+          this.releaseProbe(item.route.channel_id, item.probe);
+        }
+      }
+      return [first];
+    };
 
+    const channelLoad = options?.channelLoad;
     const orderSubgroup = (
       p: number,
       suffix: string,
-      group: {
+      rawGroup: {
         route: T;
         probe?: symbol | undefined;
         st: InternalChannelState | undefined;
         weightMultiplier: number;
       }[],
     ) => {
-      if (group.length === 0) return;
-      if (group.length === 1) {
-        ordered.push({ route: group[0]!.route, probe: group[0]!.probe });
+      if (rawGroup.length === 0 || (firstWeightedOnly && ordered.length > 0)) return;
+      if (rawGroup.length === 1) {
+        ordered.push({ route: rawGroup[0]!.route, probe: rawGroup[0]!.probe });
         return;
       }
-      if (strategy === "LEAST_LATENCY") {
-        group.sort((a, b) => (a.st?.ewmaLatencyMs ?? 100) - (b.st?.ewmaLatencyMs ?? 100));
-        for (let i = 0; i < group.length; i++) {
-          const item = group[i]!;
-          ordered.push({ route: item.route, probe: item.probe });
+      const batches = partitionByCapacityLoad(rawGroup, channelLoad);
+      for (const group of batches) {
+        if (firstWeightedOnly && ordered.length > 0) return;
+        if (group.length === 1) {
+          ordered.push({ route: group[0]!.route, probe: group[0]!.probe });
+          continue;
         }
-      } else if (strategy === "ROUND_ROBIN") {
-        const cursorKey = `${modelKey}:${p}${suffix}`;
-        const cursor = this.rrCursors.get(cursorKey) ?? 0;
-        this.rrCursors.set(cursorKey, (cursor + 1) % group.length);
-        for (let i = 0; i < group.length; i++) {
-          const item = group[(cursor + i) % group.length]!;
-          ordered.push({ route: item.route, probe: item.probe });
-        }
-      } else {
-        const remaining = [...group];
-        const factors = adaptive?.factors(group.map((item) => item.route));
-        const scoredWeights =
-          factors &&
-          group.map(
-            (item) => item.route.weight * item.weightMultiplier * (factors.get(item.route.id) ?? 0),
-          );
-        const adaptiveWeights = scoredWeights?.every(
-          (weight) => Number.isFinite(weight) && weight > 0,
-        )
-          ? scoredWeights
-          : undefined;
-        let activeWeights = adaptive?.mode === "active" ? adaptiveWeights : undefined;
-        if (activeWeights && explorationRate > 0 && activeWeights.length > 1) {
-          const total = activeWeights.reduce((sum, weight) => sum + weight, 0);
-          const floor = (total * explorationRate) / activeWeights.length;
-          activeWeights = activeWeights.map((weight) => weight * (1 - explorationRate) + floor);
-        }
-        while (remaining.length > 0) {
-          let totalWeight = 0;
-          const weights =
-            activeWeights ??
-            remaining.map((item) => {
-              const w =
+        if (strategy === "LEAST_LATENCY") {
+          group.sort((a, b) => effectiveChannelLatencyMs(a.st) - effectiveChannelLatencyMs(b.st));
+          for (const item of group) ordered.push({ route: item.route, probe: item.probe });
+        } else if (strategy === "ROUND_ROBIN") {
+          const cursorKey = `${modelKey}:${p}${suffix}`;
+          const cursor = this.rrCursors.get(cursorKey) ?? 0;
+          this.rrCursors.set(cursorKey, (cursor + 1) % group.length);
+          for (let i = 0; i < group.length; i++) {
+            const item = group[(cursor + i) % group.length]!;
+            ordered.push({ route: item.route, probe: item.probe });
+          }
+        } else {
+          const factors = adaptive?.factors(group.map((item) => item.route));
+          const scoredWeights =
+            factors &&
+            group.map(
+              (item) =>
                 item.route.weight *
                 item.weightMultiplier *
-                (item.st ? this.healthFactor(item.st) : 1);
-              totalWeight += w;
-              return w;
-            });
-          if (activeWeights) totalWeight = activeWeights.reduce((sum, weight) => sum + weight, 0);
-          const draw = this.random();
-          const chosenIdx = pickWeighted(weights, totalWeight, draw);
-          if (
-            adaptive?.mode === "observe" &&
-            adaptiveWeights &&
-            remaining.length === group.length
-          ) {
-            const adaptiveTotal = adaptiveWeights.reduce((sum, weight) => sum + weight, 0);
-            adaptive.compare(chosenIdx !== pickWeighted(adaptiveWeights, adaptiveTotal, draw));
-          }
-          activeWeights?.splice(chosenIdx, 1);
-          const [chosen] = remaining.splice(chosenIdx, 1);
-          ordered.push({ route: chosen!.route, probe: chosen!.probe });
+                candidateLoadWeightFactor(channelLoad, item.route.channel_id) *
+                (factors.get(item.route.id) ?? 0),
+            );
+          const adaptiveWeights = scoredWeights?.every(
+            (weight) => Number.isFinite(weight) && weight > 0,
+          )
+            ? scoredWeights
+            : undefined;
+          const weights =
+            (adaptive?.mode === "active" ? adaptiveWeights : undefined) ??
+            group.map(
+              (item) =>
+                item.route.weight *
+                item.weightMultiplier *
+                candidateLoadWeightFactor(channelLoad, item.route.channel_id) *
+                (item.st ? this.healthFactor(item.st) : 1),
+            );
+          const compareFirst =
+            adaptive?.mode === "observe" && adaptiveWeights
+              ? (index: number, draw: number) =>
+                  adaptive.compare(index !== pickWeighted(adaptiveWeights, draw))
+              : undefined;
+          appendWeightedCandidates(
+            group,
+            weights,
+            this.random,
+            ordered,
+            compareFirst,
+            firstWeightedOnly,
+          );
         }
       }
     };
@@ -675,7 +694,7 @@ export class SmartRouter {
       } else {
         orderSubgroup(firstPriority!, "", eligible);
       }
-      return ordered;
+      return finishOrdering();
     }
 
     const byPriority = new Map<number, typeof eligible>();
@@ -697,7 +716,7 @@ export class SmartRouter {
         orderSubgroup(p, "", group);
       }
     }
-    return ordered;
+    return finishOrdering();
   }
 
   recordThroughput(channelId: string, outputTokens: number, durationMs: number): void {
@@ -706,12 +725,13 @@ export class SmartRouter {
     const st = this.getOrCreate(channelId);
     const tps = outputTokens / (durationMs / 1000);
     st.ewmaTokensPerSec = st.ewmaTokensPerSec <= 0 ? tps : st.ewmaTokensPerSec * 0.7 + tps * 0.3;
+    pushThroughputSample(st, tps);
   }
 
   resetChannel(channelId: string): ChannelHealthSnapshot {
     const st = this.getOrCreate(channelId);
     const now = this.now();
-    const epochNow = Date.now();
+    const epochNow = this.nextEventTimestamp(st);
     const prevCircuitId = resetChannelState(st, epochNow, (state, id) =>
       this.rememberClosed(state, id),
     );

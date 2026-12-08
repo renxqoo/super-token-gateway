@@ -1,5 +1,5 @@
 import { channelHealthProbeConfigSchema } from "@gateway/contracts";
-import type { ChannelHealthSnapshot } from "@gateway/runtime";
+import type { ChannelHealthSnapshot, ProbeRecoveryScope } from "@gateway/runtime";
 import type { Operation } from "@gateway/ai/values";
 import {
   classifyUpstreamErrorSubcode,
@@ -32,13 +32,17 @@ export function channelHealthProbePolicy(routingPolicy: Record<string, unknown> 
   return config.success ? config.data : undefined;
 }
 
-export function needsChannelRecovery(health: ChannelHealthSnapshot): boolean {
+export function needsChannelRecovery(
+  health: ChannelHealthSnapshot,
+  scope: ProbeRecoveryScope,
+): boolean {
+  const authQuarantined = health.active_tracks.some(({ track }) => track === "auth_quarantine");
+  if (scope === "credentials") return authQuarantined;
   return (
+    authQuarantined ||
     health.state === "OPEN" ||
     health.state === "HALF_OPEN" ||
-    health.active_tracks.some(
-      ({ track }) => track === "auth_quarantine" || track === "quota_quarantine",
-    )
+    health.active_tracks.some(({ track }) => track === "quota_quarantine")
   );
 }
 
@@ -125,13 +129,20 @@ export async function probeChannelConnectivity(
   if (effectiveMode === "chat_minimal") {
     effectiveUpstreamModel ??= policyProbe?.upstream_model;
     if (!effectiveUpstreamModel) {
+      const targetOp = effectiveOperation ?? "chat";
+      let fallbackModel: string | undefined;
       for (const routeList of snap.routesByModel.values()) {
-        const match = routeList.find((r) => r.channel_id === channelId && r.enabled);
-        if (match) {
-          effectiveUpstreamModel = match.upstream_model;
-          break;
+        for (const r of routeList) {
+          if (r.channel_id !== channelId || !r.enabled) continue;
+          if (r.operations.includes(targetOp)) {
+            effectiveUpstreamModel = r.upstream_model;
+            break;
+          }
+          fallbackModel ??= r.upstream_model;
         }
+        if (effectiveUpstreamModel) break;
       }
+      effectiveUpstreamModel ??= fallbackModel;
     }
   }
   const recoveryIsCurrent =
@@ -191,16 +202,23 @@ export async function probeChannelConnectivity(
       }
     }
     const probeSubcode = classifyUpstreamErrorSubcode(resp.status, parsedProbeBody);
-    const recoverable = resp.ok && probeSubcode === null;
+    const hasLogicalError =
+      parsedProbeBody !== null &&
+      typeof parsedProbeBody === "object" &&
+      !Array.isArray(parsedProbeBody) &&
+      (Boolean((parsedProbeBody as Record<string, unknown>).error) ||
+        (parsedProbeBody as Record<string, unknown>).type === "error");
+    const recoverable = resp.ok && probeSubcode === null && !hasLogicalError;
+    const scope: ProbeRecoveryScope = payload ? "inference" : "credentials";
     let recovered = false;
     if (recoverable && deps.router && recoveryIsCurrent?.()) {
       const current = deps.router.snapshotChannelById(channelId);
       if (
         current &&
-        needsChannelRecovery(current) &&
+        needsChannelRecovery(current, scope) &&
         (options ? options.onRecoverable() : body.recover_on_success)
       ) {
-        deps.router.markProbeRecovered(channelId);
+        deps.router.markProbeRecovered(channelId, scope);
         recovered = true;
       }
     }
@@ -208,7 +226,9 @@ export async function probeChannelConnectivity(
       channel_id: channelId,
       event_type: recoverable ? "PROBE_SUCCEEDED" : "PROBE_FAILED",
       severity: recoverable ? "info" : "warn",
-      reason: recoverable ? "probe_reachable" : (probeSubcode ?? `probe_http_${resp.status}`),
+      reason: recoverable
+        ? "probe_reachable"
+        : (probeSubcode ?? (hasLogicalError ? "probe_logical_error" : `probe_http_${resp.status}`)),
       detail: {
         http_status: resp.status,
         latency_ms: latencyMs,
@@ -220,7 +240,7 @@ export async function probeChannelConnectivity(
     return {
       status: 200 as const,
       body: {
-        ok: resp.ok,
+        ok: recoverable,
         reachable,
         recovered,
         http_status: resp.status,

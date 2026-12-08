@@ -6,7 +6,14 @@ export type CooldownTrack =
   "rate_limit" | "funding_depleted" | "auth_quarantine" | "quota_quarantine" | "dial_backoff";
 
 export type CircuitEventTrack =
-  "circuit" | CooldownTrack | "probe_recovered" | "funding_cleared" | "manual_reset";
+  | "circuit"
+  | CooldownTrack
+  | "probe_recovered"
+  | "auth_recovered"
+  | "funding_cleared"
+  | "manual_reset";
+
+export type ProbeRecoveryScope = "credentials" | "inference";
 
 export type ChannelActiveTrack = {
   track: CooldownTrack;
@@ -26,6 +33,15 @@ export type ChannelHealthSnapshot = {
   consecutive_failures: number;
   ewma_latency_ms: number;
   ewma_tokens_per_sec: number;
+  latency_p50_ms: number | null;
+  latency_p75_ms: number | null;
+  latency_p90_ms: number | null;
+  latency_p95_ms: number | null;
+  latency_p99_ms: number | null;
+  tps_p50: number | null;
+  tps_p75: number | null;
+  tps_p90: number | null;
+  tps_p99: number | null;
   open_until_ms: number;
   cooldown_until_ms: number;
   open_remaining_ms: number;
@@ -61,9 +77,11 @@ export type AdaptiveOrdering<T extends RoutableCandidate> = {
 
 export type SelectCandidatesOptions = {
   runtimeOverrides?: ReadonlyMap<string, ChannelRuntimeOverride> | undefined;
-  explorationRate?: number | undefined;
   allowAllOpenFailOpen?: boolean | undefined;
   nowEpochMs?: number | undefined;
+  firstCandidateOnly?: boolean | undefined;
+  deferBackupProbes?: boolean | undefined;
+  channelLoad?: ((channelId: string) => number) | undefined;
 };
 
 export type SmartRouterOptions = {
@@ -78,8 +96,6 @@ export type SmartRouterOptions = {
   slowStartWindowMs?: number;
   authQuarantineMs?: number;
   quotaQuarantineMs?: number;
-  peerRelativeMinSamples?: number;
-  peerRelativeDelta?: number;
   now?: () => number;
   random?: () => number;
   onStateChange?: (event: CircuitTransition) => void;
@@ -115,6 +131,10 @@ export type InternalChannelState = {
   windowCursor: number;
   ewmaLatencyMs: number;
   ewmaTokensPerSec: number;
+  latencySamples: number[];
+  latencyCursor: number;
+  tpsSamples: number[];
+  tpsCursor: number;
   openUntilMs: number;
   cooldownUntilMs: number;
   tracks: Partial<Record<CooldownTrack, number>>;
@@ -128,21 +148,14 @@ export type InternalChannelState = {
   probeRevision: number;
   circuitId: string | null;
   circuitAt: number;
+  lastEventAt: number;
+  circuitTrack: "circuit" | "auth_quarantine" | null;
   closedCircuits?: Set<string>;
   dialFailures: number;
   dialUntilMs: number;
   probeStartedAtMs: number;
   backoffLevel: number;
 };
-
-export function pickWeighted(weights: readonly number[], total: number, draw: number): number {
-  let pick = draw * total;
-  for (let i = 0; i < weights.length; i++) {
-    pick -= weights[i]!;
-    if (pick <= 0) return i;
-  }
-  return weights.length - 1;
-}
 
 export function isOverrideActive(
   override: ChannelRuntimeOverride | undefined,

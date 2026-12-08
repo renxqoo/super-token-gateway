@@ -25,9 +25,6 @@ type PricingTemplateInput = Pick<
   'name' | 'basis' | 'rates' | 'ceilings'
 > & { pricing_spec?: JsonObject | null }
 
-type AdaptiveRoutingProfile =
-  'balanced' | 'cost_first' | 'experience_first' | 'availability_first'
-
 export type AdaptiveRouting =
   | false
   | null
@@ -35,12 +32,9 @@ export type AdaptiveRouting =
       operations: string[]
       mode: 'observe' | 'active'
       execution_policy: 'route' | 'protected'
-      profile?: AdaptiveRoutingProfile
       first_content_target_ms: number
-      exploration_rate?: number
-      slow_start_window_ms?: number
       cache_affinity_min_tokens?: number
-      fallback_margin_policy?: {
+      margin_guard?: {
         default_mode: 'no_loss' | 'budgeted_subsidy' | 'availability_first'
         currency?: string
         max_loss_bps?: number
@@ -49,6 +43,8 @@ export type AdaptiveRouting =
         customer_group_overrides?: JsonObject
       }
       supplier_reserve_limit?: { currency: string; atoms: string }
+      context_window_fallbacks?: string[]
+      content_policy_fallbacks?: string[]
     }
 
 export type CatalogModel = SyncedRow & {

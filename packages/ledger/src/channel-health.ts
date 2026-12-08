@@ -7,6 +7,10 @@ import {
   TTFT_BUCKET_COUNT,
 } from "@gateway/kernel";
 import { fastUuid } from "./funds.ts";
+import {
+  buildEmptyStatusTimeline,
+  queryChannelStatusTimelines,
+} from "./channel-health-timeline.ts";
 import type { ChannelRuntimeOverrideMode, ChannelRuntimeOverrideRecord } from "./types.ts";
 
 export type ChannelHealthMinuteRollupDelta = {
@@ -256,7 +260,8 @@ function finalizeMetrics(acc: AggregateAccumulator) {
     acc.generation_ms_total > 0 && acc.output_tokens_total > 0
       ? Number(((acc.output_tokens_total * 1000) / acc.generation_ms_total).toFixed(2))
       : null;
-  const totalInputDenominator = acc.input_tokens_total + acc.cached_input_tokens_total;
+  const totalInputDenominator =
+    acc.input_tokens_total + acc.cached_input_tokens_total + acc.cache_write_tokens_total;
   const cacheHitRate =
     totalInputDenominator > 0 ? acc.cached_input_tokens_total / totalInputDenominator : null;
   return {
@@ -521,16 +526,33 @@ export function createChannelHealthStore(db: SQL) {
       model?: string | undefined;
       node_id?: string | undefined;
     }) {
-      const since = new Date(Date.now() - WINDOW_MS[query.window]).toISOString();
-      const rows = await queryRollups(query, since, null, "channel");
+      const nowMs = Date.now();
+      const since = new Date(nowMs - WINDOW_MS[query.window]).toISOString();
+      const [rows, timelineData] = await Promise.all([
+        queryRollups(query, since, null, "channel"),
+        queryChannelStatusTimelines(db, query, nowMs),
+      ]);
       const overall = newAccumulator();
       const channels = rows.map((row) => {
         addRowToAccumulator(overall, row);
         const acc = newAccumulator();
         addRowToAccumulator(acc, row);
-        return { channel_id: row.channel_id!, ...finalizeMetrics(acc) };
+        return {
+          channel_id: row.channel_id!,
+          ...finalizeMetrics(acc),
+          timeline:
+            timelineData.byChannel.get(row.channel_id!) ??
+            buildEmptyStatusTimeline(query.window, nowMs),
+        };
       });
-      return { window: query.window, since, overall: finalizeMetrics(overall), channels };
+      return {
+        window: query.window,
+        since,
+        timeline_now_ms: nowMs,
+        overall: finalizeMetrics(overall),
+        channels,
+        routes: [...timelineData.byRoute.values()],
+      };
     },
 
     async queryTimeseries(query: {

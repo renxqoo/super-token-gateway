@@ -1,6 +1,6 @@
 import { GatewayError } from "@gateway/contracts";
 import { optionalObject, normalizedNumber, type Operation } from "@gateway/ai/values";
-import { hashStringHex16, type Rational } from "@gateway/kernel";
+import { hashStringHex, type Rational } from "@gateway/kernel";
 import {
   copyExact,
   defaultReasoningFields,
@@ -9,15 +9,22 @@ import {
   stringifyExact,
 } from "@gateway/ai";
 import type { BillingAccountRoutingPreferences, ConfigSnapshot } from "@gateway/ledger";
-import type { SmartRouter } from "@gateway/runtime";
+import type { ChannelHealthSnapshot, SmartRouter } from "@gateway/runtime";
 import type { HydratedCandidate } from "../proxy-state.ts";
 
 export type StickyAffinityContext = {
   key: string;
-  explicit: boolean;
+  fingerprint: boolean;
   hasExplicitCacheControl: boolean;
   extendedCacheTtl: boolean;
   estimatedInputTokens: number;
+};
+
+export type PercentilePreference = {
+  p50?: number | undefined;
+  p75?: number | undefined;
+  p90?: number | undefined;
+  p99?: number | undefined;
 };
 
 export type ProviderRoutingPreferences = {
@@ -31,8 +38,8 @@ export type ProviderRoutingPreferences = {
   dataCollection?: "allow" | "deny";
   quantizations?: string[];
   maxPrice?: Partial<Record<"prompt" | "completion" | "request" | "image", Rational>>;
-  preferredMinThroughput?: number;
-  preferredMaxLatency?: number;
+  preferredMinThroughput?: PercentilePreference;
+  preferredMaxLatency?: PercentilePreference;
 };
 
 export type ParsedModelRouting = {
@@ -51,6 +58,8 @@ const OPENROUTER_EXTENSION_KEYS = [
   "cache",
   "tags",
   "plugins",
+  "context_window_fallbacks",
+  "content_policy_fallbacks",
 ] as const;
 
 export function parseOpenRouterModelSuffix(
@@ -106,7 +115,13 @@ function stringList(value: unknown): string[] | undefined {
 }
 
 function providerSort(value: unknown): ProviderRoutingPreferences["sort"] {
-  const normalized = typeof value === "string" ? value.trim().toLowerCase() : undefined;
+  const raw =
+    typeof value === "string"
+      ? value
+      : value && typeof value === "object" && !Array.isArray(value)
+        ? (value as Record<string, unknown>).by
+        : undefined;
+  const normalized = typeof raw === "string" ? raw.trim().toLowerCase() : undefined;
   return normalized === "price" || normalized === "latency" || normalized === "throughput"
     ? normalized
     : undefined;
@@ -119,6 +134,21 @@ function finiteNonNeg(value: unknown): number | undefined {
     if (Number.isFinite(parsed) && parsed >= 0) return parsed;
   }
   return undefined;
+}
+
+const PERCENTILE_KEYS = ["p50", "p75", "p90", "p99"] as const;
+
+function parsePercentilePreference(value: unknown): PercentilePreference | undefined {
+  const scalar = finiteNonNeg(value);
+  if (scalar !== undefined) return { p50: scalar };
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const obj = value as Record<string, unknown>;
+  let out: PercentilePreference | undefined;
+  for (const key of PERCENTILE_KEYS) {
+    const parsed = finiteNonNeg(obj[key]);
+    if (parsed !== undefined) (out ??= {})[key] = parsed;
+  }
+  return out;
 }
 
 function parseMaximumPrice(raw: Record<string, unknown>, field: string): Rational | undefined {
@@ -178,8 +208,12 @@ export function parseProviderPreferences(
       if (limit) (maxPrice ??= {})[field] = limit;
     }
   }
-  const preferredMinThroughput = raw ? finiteNonNeg(raw.preferred_min_throughput) : undefined;
-  const preferredMaxLatency = raw ? finiteNonNeg(raw.preferred_max_latency) : undefined;
+  const preferredMinThroughput = raw
+    ? parsePercentilePreference(raw.preferred_min_throughput)
+    : undefined;
+  const preferredMaxLatency = raw
+    ? parsePercentilePreference(raw.preferred_max_latency)
+    : undefined;
 
   if (
     !order &&
@@ -237,6 +271,34 @@ export function mergeAccountRoutingPreferences(
   };
 }
 
+export function extractSemanticFallbackModels(
+  field: "context_window_fallbacks" | "content_policy_fallbacks",
+  clientBody: Record<string, unknown>,
+  primaryModel: string,
+  modelFallbacks?: readonly string[],
+  accountMap?: Readonly<Record<string, readonly string[]>>,
+): string[] {
+  const fromRequest = stringList(clientBody[field]);
+  const fromModel = modelFallbacks?.length ? modelFallbacks : undefined;
+  const fromAccount = accountMap?.[primaryModel]?.length
+    ? accountMap[primaryModel]
+    : accountMap?.["*"]?.length
+      ? accountMap["*"]
+      : undefined;
+  const raw = fromRequest ?? fromModel ?? fromAccount;
+  if (!raw?.length) return [];
+  const seen = new Set<string>([primaryModel]);
+  const out: string[] = [];
+  for (const entry of raw) {
+    const trimmed = entry.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
 export function extractFallbackModels(
   clientBody: Record<string, unknown>,
   primaryModel: string,
@@ -256,73 +318,59 @@ export function extractFallbackModels(
   return out;
 }
 
+function explicitAffinityKey(clientBody: Record<string, unknown>, headers: Headers) {
+  const metadata = optionalObject(clientBody.metadata);
+  return (
+    (typeof clientBody.prompt_cache_key === "string" && clientBody.prompt_cache_key.trim()) ||
+    (typeof clientBody.session_id === "string" && clientBody.session_id.trim()) ||
+    (typeof clientBody.user === "string" && clientBody.user.trim()) ||
+    (typeof metadata.user_id === "string" && metadata.user_id.trim()) ||
+    headers.get("x-session-id")?.trim() ||
+    headers.get("x-affinity-key")?.trim() ||
+    headers.get("x-prompt-cache-key")?.trim() ||
+    undefined
+  );
+}
+
 export function extractStickyAffinityContext(
   billingAccountId: string,
   modelName: string,
   operation: Operation,
   clientBody: Record<string, unknown>,
   headers: Headers,
-  initialChars?: number,
+  initialChars: number | undefined,
+  fingerprintMinTokens: number | undefined,
 ): StickyAffinityContext | undefined {
+  const explicitKey = explicitAffinityKey(clientBody, headers);
+  if (!explicitKey && fingerprintMinTokens === undefined) return undefined;
   const signal = extractConversationPrefixSignal(operation, clientBody, initialChars);
-  const metadata = optionalObject(clientBody.metadata);
-  const explicitRaw =
-    (typeof clientBody.session_id === "string" && clientBody.session_id.trim()) ||
-    headers.get("x-session-id")?.trim() ||
-    headers.get("x-session-affinity")?.trim() ||
-    headers.get("x-affinity-key")?.trim() ||
-    (typeof clientBody.prompt_cache_key === "string" && clientBody.prompt_cache_key.trim()) ||
-    headers.get("x-prompt-cache-key")?.trim() ||
-    headers.get("x-claude-code-session-id")?.trim() ||
-    (typeof clientBody.user === "string" && clientBody.user.trim()) ||
-    (typeof metadata.user_id === "string" && metadata.user_id.trim()) ||
-    (signal.previousResponseId ? `resp:${signal.previousResponseId}` : undefined) ||
-    undefined;
-
   const estimatedInputTokens =
     initialChars !== undefined && Number.isFinite(initialChars) && initialChars > 0
       ? Math.max(1, Math.ceil(initialChars / 4))
       : 0;
-
-  if (explicitRaw) {
+  const context = {
+    hasExplicitCacheControl: signal.hasExplicitCacheControl,
+    extendedCacheTtl: signal.extendedCacheTtl,
+    estimatedInputTokens,
+  };
+  if (explicitKey) {
     return {
-      key: `${billingAccountId}:${modelName}:${explicitRaw.slice(0, 128)}`,
-      explicit: true,
-      hasExplicitCacheControl: signal.hasExplicitCacheControl,
-      extendedCacheTtl: signal.extendedCacheTtl,
-      estimatedInputTokens,
+      key: `${billingAccountId}:${modelName}:${explicitKey.slice(0, 128)}`,
+      fingerprint: false,
+      ...context,
     };
   }
-
-  if (signal.fingerprintSource) {
-    const fp = hashStringHex16(signal.fingerprintSource);
-    return {
-      key: `${billingAccountId}:${modelName}:fp:${fp}`,
-      explicit: false,
-      hasExplicitCacheControl: signal.hasExplicitCacheControl,
-      extendedCacheTtl: signal.extendedCacheTtl,
-      estimatedInputTokens,
-    };
+  if (
+    !signal.fingerprintSource ||
+    (!signal.hasExplicitCacheControl && estimatedInputTokens < fingerprintMinTokens!)
+  ) {
+    return undefined;
   }
-  return undefined;
-}
-
-export function extractStickyAffinityKey(
-  billingAccountId: string,
-  modelName: string,
-  clientBody: Record<string, unknown>,
-  headers: Headers,
-  operation: Operation = "chat",
-  initialChars?: number,
-): string | undefined {
-  return extractStickyAffinityContext(
-    billingAccountId,
-    modelName,
-    operation,
-    clientBody,
-    headers,
-    initialChars,
-  )?.key;
+  return {
+    key: `${billingAccountId}:${modelName}:fp:${hashStringHex(signal.fingerprintSource)}`,
+    fingerprint: true,
+    ...context,
+  };
 }
 
 export function extractRequestTags(
@@ -428,6 +476,44 @@ function matchesProviderToken(candidate: HydratedCandidate, token: string): bool
   );
 }
 
+export function filterCandidatesByPreferences(
+  candidates: readonly HydratedCandidate[],
+  prefs: ProviderRoutingPreferences | undefined,
+): HydratedCandidate[] {
+  let list = [...candidates];
+  if (!prefs) return list;
+  for (const only of [
+    prefs.accountOnly,
+    prefs.only,
+    prefs.allowFallbacks === false ? prefs.order : undefined,
+  ]) {
+    if (only?.length)
+      list = list.filter((cand) => only.some((token) => matchesProviderToken(cand, token)));
+  }
+  if (prefs.ignore?.length) {
+    const ignore = prefs.ignore;
+    list = list.filter((cand) => !ignore.some((token) => matchesProviderToken(cand, token)));
+  }
+  if (prefs.zdr === true) {
+    list = list.filter((cand) => cand.channel.routing_policy?.zdr === true);
+  }
+  if (prefs.dataCollection === "deny") {
+    list = list.filter(
+      (cand) =>
+        cand.channel.routing_policy?.zdr === true ||
+        cand.channel.routing_policy?.data_collection === "deny",
+    );
+  }
+  if (prefs.quantizations?.length) {
+    const allowedQ = new Set(prefs.quantizations.map((q) => q.toLowerCase()));
+    list = list.filter((cand) => {
+      const q = cand.channel.routing_policy?.quantization;
+      return typeof q === "string" && allowedQ.has(q.toLowerCase());
+    });
+  }
+  return list;
+}
+
 export function applyRoutingExtensions(
   candidates: readonly HydratedCandidate[],
   prefs: ProviderRoutingPreferences | undefined,
@@ -438,36 +524,7 @@ export function applyRoutingExtensions(
     throughput?: (channelId: string) => number | undefined;
   } = {},
 ): HydratedCandidate[] {
-  let list = [...candidates];
-  for (const only of [
-    prefs?.accountOnly,
-    prefs?.only,
-    prefs?.allowFallbacks === false ? prefs.order : undefined,
-  ]) {
-    if (only?.length)
-      list = list.filter((cand) => only.some((token) => matchesProviderToken(cand, token)));
-  }
-  if (prefs?.ignore?.length) {
-    const ignore = prefs.ignore;
-    list = list.filter((cand) => !ignore.some((token) => matchesProviderToken(cand, token)));
-  }
-  if (prefs?.zdr === true) {
-    list = list.filter((cand) => cand.channel.routing_policy?.zdr === true);
-  }
-  if (prefs?.dataCollection === "deny") {
-    list = list.filter(
-      (cand) =>
-        cand.channel.routing_policy?.zdr === true ||
-        cand.channel.routing_policy?.data_collection === "deny",
-    );
-  }
-  if (prefs?.quantizations?.length) {
-    const allowedQ = new Set(prefs.quantizations.map((q) => q.toLowerCase()));
-    list = list.filter((cand) => {
-      const q = cand.channel.routing_policy?.quantization;
-      return typeof q === "string" && allowedQ.has(q.toLowerCase());
-    });
-  }
+  const list = filterCandidatesByPreferences(candidates, prefs);
   if (list.length <= 1) return list;
 
   const healthByChannel =
@@ -487,20 +544,73 @@ export function applyRoutingExtensions(
     measuredThroughput.get(candidate.channel_id) ??
     healthByChannel?.get(candidate.channel_id)?.ewma_tokens_per_sec ??
     0;
+  const latencyScore = (health: ChannelHealthSnapshot | undefined): number => {
+    if (!health) return 100;
+    if (
+      health.latency_p50_ms !== null &&
+      health.latency_p95_ms !== null &&
+      health.latency_p95_ms > health.latency_p50_ms * 2
+    ) {
+      return Math.max(
+        health.ewma_latency_ms,
+        0.5 * health.latency_p50_ms + 0.5 * health.latency_p95_ms,
+      );
+    }
+    return health.ewma_latency_ms;
+  };
+  const latencyAt = (
+    health: ChannelHealthSnapshot | undefined,
+    pct: (typeof PERCENTILE_KEYS)[number],
+  ): number => {
+    const fallback = health?.ewma_latency_ms ?? 100;
+    if (!health) return fallback;
+    switch (pct) {
+      case "p50":
+        return health.latency_p50_ms ?? fallback;
+      case "p75":
+        return health.latency_p75_ms ?? fallback;
+      case "p90":
+        return health.latency_p90_ms ?? fallback;
+      case "p99":
+        return health.latency_p99_ms ?? fallback;
+    }
+  };
+  const throughputAt = (
+    candidate: HydratedCandidate,
+    health: ChannelHealthSnapshot | undefined,
+    pct: (typeof PERCENTILE_KEYS)[number],
+  ): number => {
+    const fallback = throughput(candidate);
+    if (!health) return fallback;
+    switch (pct) {
+      case "p50":
+        return health.tps_p50 ?? fallback;
+      case "p75":
+        return health.tps_p75 ?? fallback;
+      case "p90":
+        return health.tps_p90 ?? fallback;
+      case "p99":
+        return health.tps_p99 ?? fallback;
+    }
+  };
   const penalty = (candidate: HydratedCandidate): number => {
     const health = healthByChannel?.get(candidate.channel_id);
-    const latency = health?.ewma_latency_ms ?? 100;
-    const tokensPerSecond = throughput(candidate);
-    return (
-      Number(
-        prefs?.preferredMaxLatency !== undefined && latency > prefs.preferredMaxLatency * 1000,
-      ) +
-      Number(
-        prefs?.preferredMinThroughput !== undefined &&
-          tokensPerSecond > 0 &&
-          tokensPerSecond < prefs.preferredMinThroughput,
-      )
-    );
+    let score = 0;
+    if (prefs?.preferredMaxLatency) {
+      for (const pct of PERCENTILE_KEYS) {
+        const limitSec = prefs.preferredMaxLatency[pct];
+        if (limitSec !== undefined && latencyAt(health, pct) > limitSec * 1000) score++;
+      }
+    }
+    if (prefs?.preferredMinThroughput) {
+      for (const pct of PERCENTILE_KEYS) {
+        const minTps = prefs.preferredMinThroughput[pct];
+        if (minTps === undefined) continue;
+        const observed = throughputAt(candidate, health, pct);
+        if (observed > 0 && observed < minTps) score++;
+      }
+    }
+    return score;
   };
   const thresholdOrder = (a: HydratedCandidate, b: HydratedCandidate) => penalty(a) - penalty(b);
   if (prefs?.order?.length) {
@@ -533,7 +643,7 @@ export function applyRoutingExtensions(
       const order = thresholdOrder(a, b);
       if (order !== 0) return order;
       if (tpsA !== tpsB && (tpsA > 0 || tpsB > 0)) return tpsB - tpsA;
-      return (ha?.ewma_latency_ms ?? 100) - (hb?.ewma_latency_ms ?? 100);
+      return latencyScore(ha) - latencyScore(hb);
     });
     return list.map((cand, idx) => ({ ...cand, priority: 1_000_000 - idx }));
   }
@@ -542,8 +652,8 @@ export function applyRoutingExtensions(
     list.sort(
       (a, b) =>
         thresholdOrder(a, b) ||
-        (healthByChannel.get(a.channel_id)?.ewma_latency_ms ?? 100) -
-          (healthByChannel.get(b.channel_id)?.ewma_latency_ms ?? 100),
+        latencyScore(healthByChannel.get(a.channel_id)) -
+          latencyScore(healthByChannel.get(b.channel_id)),
     );
     return list.map((cand, idx) => ({ ...cand, priority: 1_000_000 - idx }));
   }

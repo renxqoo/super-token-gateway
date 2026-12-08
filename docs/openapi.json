@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Super Token Gateway",
-    "version": "2026120703",
+    "version": "2026120704",
     "description": "Public and internal routes use separate listeners. Inference payloads and success responses depend on the endpoint protocol and provider adapter."
   },
   "paths": {
@@ -3392,6 +3392,42 @@
                           "maxLength": 150
                         }
                       },
+                      "context_window_fallbacks": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 150
+                        },
+                        "additionalProperties": {
+                          "minItems": 1,
+                          "maxItems": 10,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 150
+                          }
+                        }
+                      },
+                      "content_policy_fallbacks": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 150
+                        },
+                        "additionalProperties": {
+                          "minItems": 1,
+                          "maxItems": 10,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 150
+                          }
+                        }
+                      },
                       "zdr_only": {
                         "type": "boolean"
                       }
@@ -4170,6 +4206,11 @@
                           "minLength": 1,
                           "maxLength": 64
                         }
+                      },
+                      "tpm_limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
                       },
                       "timeouts": {
                         "type": "object",
@@ -5503,6 +5544,26 @@
                             },
                             "required": ["default_mode"],
                             "additionalProperties": false
+                          },
+                          "context_window_fallbacks": {
+                            "minItems": 1,
+                            "maxItems": 10,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 150
+                            }
+                          },
+                          "content_policy_fallbacks": {
+                            "minItems": 1,
+                            "maxItems": 10,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 150
+                            }
                           }
                         },
                         "required": [
@@ -5511,6 +5572,147 @@
                           "execution_policy",
                           "first_content_target_ms"
                         ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "preset": {
+                            "type": "string",
+                            "enum": [
+                              "agent_cache_shield",
+                              "strict_margin",
+                              "vip_availability",
+                              "observe_pilot",
+                              "balanced",
+                              "profit_first",
+                              "sla_first"
+                            ]
+                          },
+                          "operations": {
+                            "minItems": 1,
+                            "maxItems": 4,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "enum": ["chat", "responses", "messages", "gemini"]
+                            }
+                          },
+                          "mode": {
+                            "type": "string",
+                            "enum": ["observe", "active"]
+                          },
+                          "execution_policy": {
+                            "type": "string",
+                            "enum": ["route", "protected"]
+                          },
+                          "first_content_target_ms": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 300000
+                          },
+                          "cache_affinity_min_tokens": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 1000000
+                          },
+                          "supplier_reserve_limit": {
+                            "type": "object",
+                            "properties": {
+                              "currency": {
+                                "type": "string",
+                                "pattern": "^[A-Z]{3,8}$"
+                              },
+                              "atoms": {
+                                "type": "string",
+                                "pattern": "^(0|[1-9][0-9]{0,37})$"
+                              }
+                            },
+                            "required": ["currency", "atoms"],
+                            "additionalProperties": false
+                          },
+                          "margin_guard": {
+                            "type": "object",
+                            "properties": {
+                              "default_mode": {
+                                "type": "string",
+                                "enum": ["no_loss", "budgeted_subsidy", "availability_first"]
+                              },
+                              "currency": {
+                                "type": "string",
+                                "pattern": "^[A-Z]{3,8}$"
+                              },
+                              "max_loss_bps": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 100000
+                              },
+                              "max_loss_per_request_atoms": {
+                                "type": "string",
+                                "pattern": "^(0|[1-9][0-9]{0,37})$"
+                              },
+                              "max_loss_per_hour_atoms": {
+                                "type": "string",
+                                "pattern": "^(0|[1-9][0-9]{0,37})$"
+                              },
+                              "customer_group_overrides": {
+                                "type": "object",
+                                "propertyNames": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 120
+                                },
+                                "additionalProperties": {
+                                  "type": "object",
+                                  "properties": {
+                                    "mode": {
+                                      "type": "string",
+                                      "enum": ["no_loss", "budgeted_subsidy", "availability_first"]
+                                    },
+                                    "max_loss_bps": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 100000
+                                    },
+                                    "max_loss_per_request_atoms": {
+                                      "type": "string",
+                                      "pattern": "^(0|[1-9][0-9]{0,37})$"
+                                    },
+                                    "max_loss_per_hour_atoms": {
+                                      "type": "string",
+                                      "pattern": "^(0|[1-9][0-9]{0,37})$"
+                                    }
+                                  },
+                                  "required": ["mode"],
+                                  "additionalProperties": false
+                                }
+                              }
+                            },
+                            "required": ["default_mode"],
+                            "additionalProperties": false
+                          },
+                          "context_window_fallbacks": {
+                            "minItems": 1,
+                            "maxItems": 10,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 150
+                            }
+                          },
+                          "content_policy_fallbacks": {
+                            "minItems": 1,
+                            "maxItems": 10,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 150
+                            }
+                          }
+                        },
+                        "required": ["preset"],
                         "additionalProperties": false
                       },
                       {

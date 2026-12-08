@@ -1,3 +1,4 @@
+import { computeSampleQuantile } from "@gateway/kernel";
 import {
   TRACK_ORDER,
   type ChannelActiveTrack,
@@ -6,6 +7,69 @@ import {
   type CooldownTrack,
   type InternalChannelState,
 } from "./router-types.ts";
+
+const SAMPLE_RING_CAPACITY = 64;
+
+export function pushLatencySample(st: InternalChannelState, latencyMs: number): void {
+  const sample = Math.max(1, latencyMs);
+  if (st.latencySamples.length < SAMPLE_RING_CAPACITY) {
+    st.latencySamples.push(sample);
+  } else {
+    st.latencySamples[st.latencyCursor] = sample;
+    st.latencyCursor = (st.latencyCursor + 1) % SAMPLE_RING_CAPACITY;
+  }
+}
+
+export function pushThroughputSample(st: InternalChannelState, tps: number): void {
+  if (st.tpsSamples.length < SAMPLE_RING_CAPACITY) {
+    st.tpsSamples.push(tps);
+  } else {
+    st.tpsSamples[st.tpsCursor] = tps;
+    st.tpsCursor = (st.tpsCursor + 1) % SAMPLE_RING_CAPACITY;
+  }
+}
+
+export function effectiveChannelLatencyMs(st: InternalChannelState | undefined): number {
+  if (!st) return 100;
+  if (st.latencySamples.length < 8) return st.ewmaLatencyMs;
+  const p50 = computeSampleQuantile(st.latencySamples, 0.5)!;
+  const p95 = computeSampleQuantile(st.latencySamples, 0.95)!;
+  return p95 > p50 * 2 ? Math.max(st.ewmaLatencyMs, 0.5 * p50 + 0.5 * p95) : st.ewmaLatencyMs;
+}
+
+export function createInitialChannelState(): InternalChannelState {
+  return {
+    state: "CLOSED",
+    consecutiveFailures: 0,
+    window: [],
+    windowCursor: 0,
+    ewmaLatencyMs: 100,
+    ewmaTokensPerSec: 0,
+    latencySamples: [],
+    latencyCursor: 0,
+    tpsSamples: [],
+    tpsCursor: 0,
+    openUntilMs: 0,
+    cooldownUntilMs: 0,
+    tracks: {},
+    cooldownUpdatedAt: {},
+    cooldownClearedAt: {},
+    slowStartStartedAtMs: 0,
+    slowStartUntilMs: 0,
+    slowStartWindowMs: 0,
+    probe: undefined,
+    generation: 0,
+    probeRevision: 0,
+    circuitId: null,
+    circuitAt: 0,
+    lastEventAt: 0,
+    circuitTrack: null,
+    dialFailures: 0,
+    dialUntilMs: 0,
+    probeStartedAtMs: 0,
+    backoffLevel: 0,
+  };
+}
 
 export function setCooldownTrack(
   st: InternalChannelState,
@@ -38,6 +102,10 @@ export function resetChannelState(
   st.consecutiveFailures = 0;
   st.window = [];
   st.windowCursor = 0;
+  st.latencySamples = [];
+  st.latencyCursor = 0;
+  st.tpsSamples = [];
+  st.tpsCursor = 0;
   st.openUntilMs = 0;
   st.circuitAt = issuedAt;
   for (const track of TRACK_ORDER) clearCooldownTrack(st, track, issuedAt);
@@ -54,6 +122,7 @@ export function resetChannelState(
     rememberClosed(st, prevCircuitId);
     st.circuitId = null;
   }
+  st.circuitTrack = null;
   return prevCircuitId;
 }
 
@@ -89,17 +158,23 @@ export function applyRemoteCircuitEvent(
     return;
   }
 
-  if (event.track === "probe_recovered") {
+  if (event.track === "probe_recovered" || event.track === "auth_recovered") {
+    const inference = event.track === "probe_recovered";
+    const circuitActive = st.state === "OPEN" || st.state === "HALF_OPEN";
+    const authActive = (st.tracks.auth_quarantine ?? 0) > now;
+    const closesCircuit =
+      inference || (circuitActive ? st.circuitTrack === "auth_quarantine" : authActive);
     clearCooldownTrack(st, "auth_quarantine", issuedAt);
-    clearCooldownTrack(st, "quota_quarantine", issuedAt);
+    if (inference) clearCooldownTrack(st, "quota_quarantine", issuedAt);
     helpers.recomputeCooldownUntil(st);
+    if (event.circuit_id) helpers.rememberClosed(st, event.circuit_id);
     if (
+      closesCircuit &&
       issuedAt >= st.circuitAt &&
       (st.cooldownUpdatedAt.auth_quarantine ?? 0) <= issuedAt &&
-      (st.cooldownUpdatedAt.quota_quarantine ?? 0) <= issuedAt
+      (!inference || (st.cooldownUpdatedAt.quota_quarantine ?? 0) <= issuedAt)
     ) {
       if (st.circuitId) helpers.rememberClosed(st, st.circuitId);
-      if (event.circuit_id) helpers.rememberClosed(st, event.circuit_id);
       st.circuitAt = issuedAt;
       helpers.closeCircuit(st, Math.max(0, (event.slow_start_window_ms ?? 0) - elapsed), now);
     }
@@ -146,6 +221,7 @@ export function applyRemoteCircuitEvent(
     } else {
       st.generation++;
       st.state = "OPEN";
+      st.circuitTrack = event.track === "auth_quarantine" ? "auth_quarantine" : "circuit";
       st.openUntilMs = now + event.open_duration_ms - elapsed;
       st.slowStartStartedAtMs = 0;
       st.slowStartUntilMs = 0;
@@ -190,6 +266,15 @@ export function buildChannelHealthSnapshot(
     consecutive_failures: st.consecutiveFailures,
     ewma_latency_ms: st.ewmaLatencyMs,
     ewma_tokens_per_sec: st.ewmaTokensPerSec,
+    latency_p50_ms: computeSampleQuantile(st.latencySamples, 0.5),
+    latency_p75_ms: computeSampleQuantile(st.latencySamples, 0.75),
+    latency_p90_ms: computeSampleQuantile(st.latencySamples, 0.9),
+    latency_p95_ms: computeSampleQuantile(st.latencySamples, 0.95),
+    latency_p99_ms: computeSampleQuantile(st.latencySamples, 0.99),
+    tps_p50: computeSampleQuantile(st.tpsSamples, 0.5),
+    tps_p75: computeSampleQuantile(st.tpsSamples, 0.25),
+    tps_p90: computeSampleQuantile(st.tpsSamples, 0.1),
+    tps_p99: computeSampleQuantile(st.tpsSamples, 0.01),
     open_until_ms: st.openUntilMs,
     cooldown_until_ms: st.cooldownUntilMs,
     open_remaining_ms: openRemaining,
@@ -203,36 +288,4 @@ export function buildChannelHealthSnapshot(
     probe_in_flight: helpers.probeIsCurrent(st, st.probe),
     backoff_level: st.backoffLevel,
   };
-}
-
-export function isPeerRelativeAnomaly(
-  channelId: string,
-  st: InternalChannelState,
-  peerChannelIds: readonly string[],
-  channels: ReadonlyMap<string, InternalChannelState>,
-  minSamples: number,
-  delta: number,
-  windowSuccessRate: (state: InternalChannelState) => number | null,
-): boolean {
-  if (st.state !== "CLOSED" && st.state !== "SLOW_START") return false;
-  if (st.window.length < minSamples) return false;
-  const selfRate = windowSuccessRate(st);
-  if (selfRate === null) return false;
-  const selfFailRate = 1 - selfRate;
-  const peerFailRates: number[] = [];
-  for (const peerId of peerChannelIds) {
-    if (peerId === channelId) continue;
-    const peer = channels.get(peerId);
-    if (!peer || peer.window.length < minSamples) continue;
-    const rate = windowSuccessRate(peer);
-    if (rate !== null) peerFailRates.push(1 - rate);
-  }
-  if (peerFailRates.length < 2) return false;
-  peerFailRates.sort((a, b) => a - b);
-  const mid = Math.floor(peerFailRates.length / 2);
-  const median =
-    peerFailRates.length % 2 === 0
-      ? (peerFailRates[mid - 1]! + peerFailRates[mid]!) / 2
-      : peerFailRates[mid]!;
-  return selfFailRate - median > delta;
 }

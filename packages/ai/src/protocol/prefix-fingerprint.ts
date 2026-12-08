@@ -10,7 +10,6 @@ const MEDIA_EDGE = 256;
 const AUTO_MIN_CHARS = 3000;
 
 export type ConversationPrefixSignal = {
-  previousResponseId?: string | undefined;
   hasExplicitCacheControl: boolean;
   extendedCacheTtl: boolean;
   fingerprintSource?: string | undefined;
@@ -128,6 +127,8 @@ function extractContentText(
     pieces.push(piece);
     length += piece.length;
     if (length > budget * 2 && i < content.length - 1) {
+      const scanLimit = Math.min(content.length - 1, i + 64);
+      for (let j = i + 1; j < scanLimit; j++) inspectCacheMarkers(content[j], flags, 0);
       const tail = extractPartText(content[content.length - 1], flags);
       if (tail) pieces.push(tail);
       break;
@@ -204,7 +205,6 @@ export function extractConversationPrefixSignal(
     };
   }
 
-  let previousResponseId: string | undefined;
   let systemRaw = "";
   let firstTurnRaw = "";
 
@@ -218,6 +218,8 @@ export function extractConversationPrefixSignal(
         if (!firstTurnRaw) {
           const txt = extractContentText(msg.content, flags, SYSTEM_LIMIT);
           if (txt) sysChunks.push(txt);
+        } else {
+          inspectCacheMarkers(msg, flags, 0);
         }
       } else if (!firstTurnRaw) {
         const txt = extractContentText(msg.content, flags, TURN_LIMIT);
@@ -240,9 +242,6 @@ export function extractConversationPrefixSignal(
       }
     }
   } else if (operation === "responses") {
-    if (typeof body.previous_response_id === "string" && body.previous_response_id.trim()) {
-      previousResponseId = body.previous_response_id.trim().slice(0, 128);
-    }
     const sysChunks: string[] = [];
     if (typeof body.instructions === "string" && body.instructions) {
       sysChunks.push(body.instructions);
@@ -258,6 +257,8 @@ export function extractConversationPrefixSignal(
           if (!firstTurnRaw) {
             const txt = extractContentText(item.content, flags, SYSTEM_LIMIT);
             if (txt) sysChunks.push(txt);
+          } else {
+            inspectCacheMarkers(item, flags, 0);
           }
         } else if (!firstTurnRaw) {
           const txt = extractContentText(item.content ?? item.text ?? raw, flags, TURN_LIMIT);
@@ -286,10 +287,7 @@ export function extractConversationPrefixSignal(
   const toolsSig = extractToolsSignature(body.tools, flags);
 
   const shortWithoutCache =
-    !flags.explicit &&
-    !previousResponseId &&
-    initialChars !== undefined &&
-    initialChars < AUTO_MIN_CHARS;
+    !flags.explicit && initialChars !== undefined && initialChars < AUTO_MIN_CHARS;
   if (shortWithoutCache) {
     return {
       hasExplicitCacheControl: false,
@@ -301,7 +299,6 @@ export function extractConversationPrefixSignal(
   const firstTurnPart = clipTurn(firstTurnRaw);
   const hasAnchor = Boolean(systemPart || firstTurnPart || toolsSig);
   return {
-    ...(previousResponseId ? { previousResponseId } : {}),
     hasExplicitCacheControl: flags.explicit,
     extendedCacheTtl: flags.extended,
     ...(hasAnchor ? { fingerprintSource: `${systemPart}\0${firstTurnPart}\0${toolsSig}` } : {}),

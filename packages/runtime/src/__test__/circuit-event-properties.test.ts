@@ -135,3 +135,160 @@ test("symptom: a later short 429 reopens a channel before an earlier longer cool
   }
   expect(failures).toEqual([]);
 });
+
+test("symptom: credentials probe recovery after an expired auth_quarantine closes a later 5xx inference circuit", () => {
+  for (const authMs of [5_000, 30_000, 60_000]) {
+    let clock = 1_000;
+    const emitted: CircuitTransition[] = [];
+    const local = new SmartRouter({
+      failureThreshold: 2,
+      baseOpenMs: 60_000,
+      authQuarantineMs: authMs,
+      slowStartWindowMs: 30_000,
+      now: () => clock,
+      onStateChange: (event) => emitted.push(event),
+    });
+    const remote = new SmartRouter({
+      failureThreshold: 2,
+      baseOpenMs: 60_000,
+      authQuarantineMs: authMs,
+      slowStartWindowMs: 30_000,
+      now: () => clock,
+    });
+    local.recordFailure("channel", "auth_error", authMs);
+    for (const event of emitted.splice(0)) remote.applyRemoteEvent(event);
+    expect(local.snapshotChannelById("channel")?.state).toBe("OPEN");
+
+    clock += authMs + 1_000;
+    const probe = local.isAvailable("channel");
+    expect(probe.available).toBe(true);
+    const attempt = local.beginAttempt("channel", probe.probe);
+    local.recordSuccess("channel", 50, attempt);
+    for (const event of emitted.splice(0)) remote.applyRemoteEvent(event);
+
+    clock += 35_000;
+    local.recordFailure("channel", "retryable");
+    local.recordFailure("channel", "retryable");
+    for (const event of emitted.splice(0)) remote.applyRemoteEvent(event);
+    expect(local.snapshotChannelById("channel")?.state).toBe("OPEN");
+    expect(remote.snapshotChannelById("channel")?.state).toBe("OPEN");
+
+    local.markProbeRecovered("channel", "credentials");
+    const recoveryEvents = emitted.splice(0);
+    for (const event of recoveryEvents) remote.applyRemoteEvent(event);
+
+    expect(local.snapshotChannelById("channel")?.state).toBe("OPEN");
+    expect(remote.snapshotChannelById("channel")?.state).toBe("OPEN");
+    expect(recoveryEvents.every((event) => event.circuit_id === null)).toBe(true);
+  }
+});
+
+test("property: every arrival permutation of auth quarantine, credentials recovery, and 5xx inference circuit preserves circuit isolation", () => {
+  const base = Date.now();
+  const events: CircuitTransition[] = [
+    {
+      channel_id: "channel",
+      state: "OPEN",
+      circuit_id: "c-auth",
+      issued_at_ms: base,
+      open_duration_ms: 60_000,
+      cooldown_duration_ms: 0,
+      track: "auth_quarantine",
+    },
+    {
+      channel_id: "channel",
+      state: "CLOSED",
+      circuit_id: "c-auth",
+      issued_at_ms: base + 10,
+      open_duration_ms: 0,
+      cooldown_duration_ms: 0,
+      track: "auth_recovered",
+    },
+    {
+      channel_id: "channel",
+      state: "OPEN",
+      circuit_id: "c-5xx",
+      issued_at_ms: base + 20,
+      open_duration_ms: 60_000,
+      cooldown_duration_ms: 0,
+      track: "circuit",
+    },
+  ];
+  for (const order of permutations(events)) {
+    const router = new SmartRouter();
+    for (const event of order) router.applyRemoteEvent(event);
+    const snap = router.snapshotChannelById("channel")!;
+    expect(snap.state, order.map((e) => `${e.track}:${e.circuit_id}`).join(" -> ")).toBe("OPEN");
+    expect(snap.cooldown_reason).toBeNull();
+  }
+
+  const authPair = events.slice(0, 2);
+  for (const order of permutations(authPair)) {
+    const router = new SmartRouter();
+    for (const event of order) router.applyRemoteEvent(event);
+    const snap = router.snapshotChannelById("channel")!;
+    expect(snap.state, order.map((e) => `${e.track}:${e.circuit_id}`).join(" -> ")).toBe("CLOSED");
+    expect(snap.cooldown_reason).toBeNull();
+  }
+
+  const withQuota: CircuitTransition[] = [
+    ...events,
+    {
+      channel_id: "channel",
+      state: "HALF_OPEN",
+      circuit_id: null,
+      issued_at_ms: base + 15,
+      open_duration_ms: 0,
+      cooldown_duration_ms: 60_000,
+      track: "quota_quarantine",
+    },
+  ];
+  for (const order of permutations(withQuota)) {
+    const router = new SmartRouter();
+    for (const event of order) router.applyRemoteEvent(event);
+    const snap = router.snapshotChannelById("channel")!;
+    expect(snap.state, order.map((e) => `${e.track}:${e.circuit_id}`).join(" -> ")).toBe("OPEN");
+    expect(snap.cooldown_reason).toBe("quota_quarantine");
+  }
+});
+
+test("property: rapid same-millisecond local circuit open/close/reopen cycles stay causally consistent on remote peers", () => {
+  let clock = 1_000;
+  const emitted: CircuitTransition[] = [];
+  const local = new SmartRouter({
+    failureThreshold: 1,
+    baseOpenMs: 5_000,
+    slowStartWindowMs: 5_000,
+    now: () => clock,
+    onStateChange: (event) => emitted.push(event),
+  });
+  const remote = new SmartRouter({
+    failureThreshold: 1,
+    baseOpenMs: 5_000,
+    slowStartWindowMs: 5_000,
+    now: () => clock,
+  });
+
+  for (let cycle = 0; cycle < 100; cycle++) {
+    local.recordFailure("channel", cycle % 2 === 0 ? "auth_error" : "retryable", 5_000);
+    for (const event of emitted.splice(0)) remote.applyRemoteEvent(event);
+    expect(local.snapshotChannelById("channel")?.state, `open cycle=${cycle}`).toBe("OPEN");
+    expect(remote.snapshotChannelById("channel")?.state, `remote open cycle=${cycle}`).toBe("OPEN");
+
+    if (cycle % 3 === 0) {
+      local.resetChannel("channel");
+    } else if (cycle % 3 === 1) {
+      local.markProbeRecovered("channel", "inference");
+    } else {
+      clock += 6_000;
+      const probe = local.isAvailable("channel");
+      const attempt = local.beginAttempt("channel", probe.probe);
+      local.recordSuccess("channel", 20, attempt);
+    }
+    for (const event of emitted.splice(0)) remote.applyRemoteEvent(event);
+    expect(remote.snapshotChannelById("channel")?.state, `close cycle=${cycle}`).toBe(
+      local.snapshotChannelById("channel")?.state,
+    );
+    clock += 6_000;
+  }
+});

@@ -10,6 +10,7 @@ import {
   observedOutputLimit,
   resolveOutputReservationBounds,
   validateMeteredRequest,
+  type UpstreamSemanticErrorKind,
 } from "@gateway/ai";
 import { DEFAULT_INFERENCE_TIMEOUT_MS, DEFAULT_OMITTED_MAX_OUTPUT_TOKENS } from "../config.ts";
 import { declaredRequestSize } from "../public-ingress.ts";
@@ -33,6 +34,7 @@ import {
   bodyForModel,
   extractFallbackModels,
   extractRequestTags,
+  extractSemanticFallbackModels,
   extractStickyAffinityContext,
   mergeAccountRoutingPreferences,
   parseOpenRouterModelSuffix,
@@ -94,14 +96,26 @@ function validateInferenceMetering(
   });
 }
 
-function* fallbackRequests(request: InferenceRequest): Iterable<InferenceRequest> {
-  if (!request.fallbackModels?.length) return;
+export type AdmittedInferencePlan = {
+  primary: InferenceRequest;
+  genericFallbacks: InferenceRequest[];
+  contextWindowFallbacks: InferenceRequest[];
+  contentPolicyFallbacks: InferenceRequest[];
+};
+
+function buildFallbackRequests(
+  request: InferenceRequest,
+  names: readonly string[] | undefined,
+  fallbackReason?: UpstreamSemanticErrorKind,
+): InferenceRequest[] {
+  if (!names?.length) return [];
   const { snap, operation, billingAccount, explicitProviderPrefs } = request;
   const seen = new Set([request.model.name]);
   const baseBody = request.identityBody
     ? stripRoutingExtensionFields(applyMiddleOutTransform(operation, request.identityBody))
     : request.clientBody;
-  for (const name of request.fallbackModels) {
+  const out: InferenceRequest[] = [];
+  for (const name of names) {
     const parsed = parseOpenRouterModelSuffix(name, snap);
     if (seen.has(parsed.modelName)) continue;
     seen.add(parsed.modelName);
@@ -119,7 +133,7 @@ function* fallbackRequests(request: InferenceRequest): Iterable<InferenceRequest
       request.initialChars,
       routing.ordering?.cacheAffinityMinTokens,
     );
-    yield {
+    out.push({
       ...request,
       model,
       clientBody,
@@ -135,9 +149,13 @@ function* fallbackRequests(request: InferenceRequest): Iterable<InferenceRequest
         billingAccount.routing_preferences,
       ),
       stickyAffinity,
+      hasContextWindowFallback: undefined,
+      hasContentPolicyFallback: undefined,
+      ...(fallbackReason ? { fallbackReason } : {}),
       routedFromFallback: true,
-    };
+    });
   }
+  return out;
 }
 
 export async function admitInferenceRequest(
@@ -153,7 +171,7 @@ export async function admitInferenceRequest(
   pathOverride?: { model: string; stream: boolean },
   peerAddress?: string | (() => string | undefined),
   handoff?: InferenceFastHandoff,
-): Promise<[InferenceRequest, ...InferenceRequest[]]> {
+): Promise<AdmittedInferencePlan> {
   const deferredIngress = handoff?.deferredIngress;
   let ingressChecked = !deferredIngress;
   try {
@@ -410,6 +428,28 @@ export async function admitInferenceRequest(
       deps.config.firstByteTimeoutMs !== undefined
         ? requestStart + deps.config.firstByteTimeoutMs
         : null;
+    const modelAdaptive =
+      model.adaptive_routing && typeof model.adaptive_routing === "object"
+        ? model.adaptive_routing
+        : undefined;
+    const contextWindowFallbacks = isMultipartOp
+      ? []
+      : extractSemanticFallbackModels(
+          "context_window_fallbacks",
+          stickyBody,
+          model.name,
+          modelAdaptive?.context_window_fallbacks,
+          billingAccount.routing_preferences?.context_window_fallbacks,
+        );
+    const contentPolicyFallbacks = isMultipartOp
+      ? []
+      : extractSemanticFallbackModels(
+          "content_policy_fallbacks",
+          stickyBody,
+          model.name,
+          modelAdaptive?.content_policy_fallbacks,
+          billingAccount.routing_preferences?.content_policy_fallbacks,
+        );
     const request: InferenceRequest = {
       c,
       deps,
@@ -437,6 +477,8 @@ export async function admitInferenceRequest(
       ...(explicitProviderPrefs ? { explicitProviderPrefs } : {}),
       ...(stickyAffinity ? { stickyAffinity } : {}),
       ...(fallbackModels.length > 0 ? { fallbackModels } : {}),
+      ...(contextWindowFallbacks.length > 0 ? { contextWindowFallbacks } : {}),
+      ...(contentPolicyFallbacks.length > 0 ? { contentPolicyFallbacks } : {}),
       ...(routedFromFallback ? { routedFromFallback: true } : {}),
       ...(includeUsageCost ? { includeUsageCost: true } : {}),
       ...(identityBody ? { identityBody, identityModel: selectedInputModel || null } : {}),
@@ -444,14 +486,27 @@ export async function admitInferenceRequest(
       ...(appTitle ? { appTitle } : {}),
       ...(requestTags.length > 0 ? { requestTags } : {}),
     };
-    const candidates: [InferenceRequest, ...InferenceRequest[]] = [
+    const genericFallbacks = buildFallbackRequests(request, request.fallbackModels);
+    const contextWindowCandidates = buildFallbackRequests(
       request,
-      ...fallbackRequests(request),
+      request.contextWindowFallbacks,
+      "context_window_exceeded",
+    );
+    const contentPolicyCandidates = buildFallbackRequests(
+      request,
+      request.contentPolicyFallbacks,
+      "content_policy_violation",
+    );
+    const allCandidates = [
+      request,
+      ...genericFallbacks,
+      ...contextWindowCandidates,
+      ...contentPolicyCandidates,
     ];
     const routedBounds =
-      candidates.length === 1
+      allCandidates.length === 1
         ? []
-        : candidates.flatMap(({ model, outputBound }) =>
+        : allCandidates.flatMap(({ model, outputBound }) =>
             snap.routesByModel
               .get(model.name)
               ?.some((route) => route.enabled && route.operations.includes(operation))
@@ -575,7 +630,12 @@ export async function admitInferenceRequest(
       }
       resources.setVideoAdmission(() => asyncTasks.releaseTaskSlot(requestId, billingAccount.id));
     }
-    return candidates;
+    return {
+      primary: request,
+      genericFallbacks,
+      contextWindowFallbacks: contextWindowCandidates,
+      contentPolicyFallbacks: contentPolicyCandidates,
+    };
   } catch (err) {
     if (deferredIngress && !ingressChecked) {
       ingressChecked = true;

@@ -5,6 +5,7 @@ import {
   type CircuitTransition,
   type RoutableCandidate,
 } from "../router.ts";
+import { ChannelLoadTracker } from "../local-rate-limiter.ts";
 
 function makeCandidate(
   id: string,
@@ -243,6 +244,63 @@ test("shadow first-choice metrics use the live draw instead of an unrelated rand
   } finally {
     random.mockRestore();
   }
+});
+
+test("single-candidate selection keeps the chosen half-open probe and releases the unused probes", () => {
+  let clock = 0;
+  let draws = 0;
+  const router = new SmartRouter({
+    failureThreshold: 1,
+    baseOpenMs: 1000,
+    now: () => clock,
+    random: () => {
+      draws++;
+      return 0;
+    },
+  });
+  const candidates = [
+    makeCandidate("lower", "lower", 1, 100),
+    makeCandidate("top-a", "top-a", 2),
+    makeCandidate("top-b", "top-b", 2),
+  ];
+  for (const candidate of candidates) router.recordFailure(candidate.channel_id, "retryable");
+  clock = 1001;
+  const selected = router.selectCandidates("m", candidates, "WEIGHTED", "chat", undefined, {
+    firstCandidateOnly: true,
+  });
+  expect(selected.map(({ route }) => route.id)).toEqual(["top-a"]);
+  expect(draws).toBe(1);
+  expect(router.snapshotChannelById("top-a")?.probe_in_flight).toBe(true);
+  expect(router.peekAvailable("top-a", selected[0]?.probe)).toBe(true);
+  expect(router.peekAvailable("top-b")).toBe(true);
+  expect(router.peekAvailable("lower")).toBe(true);
+});
+
+test("a fractional weight boundary keeps the same first choice in preview and single-candidate selection", () => {
+  const router = new SmartRouter({ random: () => 0.5 });
+  const candidates = [
+    makeCandidate("a", "a", 1, 0.1),
+    makeCandidate("b", "b", 1, 0.2),
+    makeCandidate("c", "c", 1, 0.3),
+  ];
+  const comparisons: boolean[] = [];
+  const adaptive = {
+    mode: "observe" as const,
+    factors: () =>
+      new Map([
+        ["a", 1],
+        ["b", 1],
+        ["c", 1],
+      ]),
+    compare: (changed: boolean) => comparisons.push(changed),
+  };
+  const full = router.selectCandidates("m", candidates, "WEIGHTED", "chat", adaptive);
+  const single = router.selectCandidates("m", candidates, "WEIGHTED", "chat", adaptive, {
+    firstCandidateOnly: true,
+  });
+  expect(full[0]?.route.id).toBe("c");
+  expect(single.map(({ route }) => route.id)).toEqual(["c"]);
+  expect(comparisons).toEqual([false, false]);
 });
 
 test.each([1, 37, 10_000])(
@@ -495,4 +553,93 @@ test("local admission retains active permits across a window rollover and releas
   zero.release();
   next.release();
   expect(acquire(0)).toEqual({ ok: false, reason: "rpm" });
+});
+
+test("SmartRouter tracks rolling latency and OpenRouter-direction throughput quantiles and penalizes P95 tail spikes in LEAST_LATENCY", () => {
+  const router = new SmartRouter();
+  for (let i = 1; i <= 10; i++) {
+    router.recordThroughput("ch-a", i * 10, 1000);
+  }
+  const snapA = router.snapshotChannelById("ch-a")!;
+  expect(snapA.tps_p50).toBe(55);
+  expect(snapA.tps_p75).toBeCloseTo(32.5, 5);
+  expect(snapA.tps_p90).toBeCloseTo(19, 5);
+  expect(snapA.tps_p99).toBeCloseTo(10.9, 5);
+  expect(snapA.tps_p50!).toBeGreaterThanOrEqual(snapA.tps_p75!);
+  expect(snapA.tps_p75!).toBeGreaterThanOrEqual(snapA.tps_p90!);
+  expect(snapA.tps_p90!).toBeGreaterThanOrEqual(snapA.tps_p99!);
+
+  for (let i = 0; i < 18; i++) router.recordSuccess("ch-spiky", 20);
+  router.recordSuccess("ch-spiky", 2400);
+  router.recordSuccess("ch-spiky", 2600);
+  for (let i = 0; i < 20; i++) router.recordSuccess("ch-steady", 80);
+
+  const spikySnap = router.snapshotChannelById("ch-spiky")!;
+  expect(spikySnap.latency_p50_ms).toBe(20);
+  expect(spikySnap.latency_p95_ms!).toBeGreaterThan(2000);
+  expect(spikySnap.latency_p99_ms!).toBeGreaterThanOrEqual(spikySnap.latency_p95_ms!);
+
+  const selected = router.selectCandidates(
+    "m-tail",
+    [makeCandidate("r-spiky", "ch-spiky", 10, 1), makeCandidate("r-steady", "ch-steady", 10, 1)],
+    "LEAST_LATENCY",
+    "chat",
+  );
+  expect(selected.map((s) => s.route.channel_id)).toEqual(["ch-steady", "ch-spiky"]);
+});
+
+test("SmartRouter proactively sheds load from busy channels and demotes saturated peers before channel_saturated", () => {
+  let draw = 0;
+  const router = new SmartRouter({ random: () => draw });
+  const cA = makeCandidate("r-a", "ch-a", 10, 10);
+  const cB = makeCandidate("r-b", "ch-b", 10, 10);
+
+  for (const strategy of ["WEIGHTED", "LEAST_LATENCY", "ROUND_ROBIN"] as const) {
+    router.recordSuccess("ch-a", 10);
+    router.recordSuccess("ch-b", 50);
+    const ordered = router.selectCandidates("m-sat", [cA, cB], strategy, "chat", undefined, {
+      channelLoad: (id) => (id === "ch-a" ? 1 : 0.2),
+    });
+    expect(
+      ordered.map((x) => x.route.channel_id),
+      strategy,
+    ).toEqual(["ch-b", "ch-a"]);
+  }
+
+  let picksB = 0;
+  for (let i = 0; i < 100; i++) {
+    draw = (i + 0.5) / 100;
+    const picked = router.selectCandidates("m-shed", [cA, cB], "WEIGHTED", "chat", undefined, {
+      channelLoad: (id) => (id === "ch-a" ? 0.9 : 0.1),
+    });
+    if (picked[0]?.route.channel_id === "ch-b") picksB++;
+  }
+  expect(picksB).toBeGreaterThanOrEqual(85);
+});
+
+test("LocalRateLimiter.getLoad and ChannelLoadTracker reflect concurrency, RPM, TPM, and saturation hints", () => {
+  let now = 1_000;
+  const limiter = new LocalRateLimiter(() => now);
+  const limits = { rpm: 10, tpm: 1_000, concurrency: 2 };
+  const p1 = limiter.acquire("ch:1", limits, 600);
+  if (!p1.ok) throw new Error("expected permit");
+  const load1 = limiter.getLoad("ch:1", limits);
+  expect(load1.active).toBe(1);
+  expect(load1.concurrencyUtilization).toBe(0.5);
+  expect(load1.rpmUtilization).toBe(0.1);
+  expect(load1.tpmUtilization).toBe(0.6);
+  expect(load1.pressure).toBe(0.6);
+  p1.release();
+  expect(limiter.getLoad("ch:1", limits).concurrencyUtilization).toBe(0);
+  now += 60_001;
+  expect(limiter.getLoad("ch:1", limits).pressure).toBe(0);
+
+  const tracker = new ChannelLoadTracker(() => now);
+  tracker.onPermitRegistered("ch:r");
+  tracker.onGranted("ch:r", 800);
+  expect(tracker.getLoad("ch:r", { rpm: 10, tpm: 1000, concurrency: 4 }).pressure).toBe(0.8);
+  tracker.onDenied("ch:r", "concurrency");
+  expect(tracker.getLoad("ch:r", { rpm: 10, tpm: 1000, concurrency: 4 }).pressure).toBe(1);
+  tracker.onRelease("ch:r");
+  expect(tracker.getLoad("ch:r", { rpm: 10, tpm: 1000, concurrency: 4 }).pressure).toBe(0.8);
 });

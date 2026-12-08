@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { extractConversationPrefixSignal } from "../prefix-fingerprint.ts";
-import { classifyUpstreamErrorSubcode, hasSseSubstantiveContent } from "../sse.ts";
+import { classifyUpstreamErrorSubcode, classifyUpstreamSemanticError } from "../sse.ts";
 
 describe("prefix fingerprint and SSE substantive detection", () => {
   test("chat fingerprint stays stable across turns and across reordered tools without mutating body", () => {
@@ -75,7 +75,7 @@ describe("prefix fingerprint and SSE substantive detection", () => {
     expect(imgSig.fingerprintSource!.length).toBeLessThan(2000);
   });
 
-  test("messages, responses, and gemini protocols detect cache_control, extended TTL, and previous_response_id", () => {
+  test("messages and gemini protocols detect cache_control and extended TTL", () => {
     const msgSig = extractConversationPrefixSignal(
       "messages",
       {
@@ -90,17 +90,6 @@ describe("prefix fingerprint and SSE substantive detection", () => {
     expect(msgSig.extendedCacheTtl).toBe(true);
     expect(msgSig.fingerprintSource).toBeDefined();
 
-    const respSig = extractConversationPrefixSignal(
-      "responses",
-      {
-        previous_response_id: "resp_123",
-        instructions: "Be concise",
-        input: "Next step",
-      },
-      50,
-    );
-    expect(respSig.previousResponseId).toBe("resp_123");
-
     const gemSig = extractConversationPrefixSignal(
       "gemini",
       {
@@ -110,34 +99,6 @@ describe("prefix fingerprint and SSE substantive detection", () => {
       3600,
     );
     expect(gemSig.fingerprintSource).toContain("Question 1");
-  });
-
-  test("hasSseSubstantiveContent ignores pings and metadata but matches text, thinking, and tool deltas", () => {
-    const ping = { event: "ping", data: '{"type":"ping"}', id: "", wire: "" };
-    const start = { event: "message_start", data: '{"type":"message_start"}', id: "", wire: "" };
-    const think = {
-      event: "content_block_delta",
-      data: '{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"step 1"}}',
-      id: "",
-      wire: "",
-    };
-    const chatReason = {
-      event: "",
-      data: '{"choices":[{"delta":{"reasoning_content":"hmm"}}]}',
-      id: "",
-      wire: "",
-    };
-    const respTool = {
-      event: "response.output_item.added",
-      data: '{"type":"response.output_item.added","item":{"type":"function_call"}}',
-      id: "",
-      wire: "",
-    };
-    expect(hasSseSubstantiveContent(ping, "messages")).toBe(false);
-    expect(hasSseSubstantiveContent(start, "messages")).toBe(false);
-    expect(hasSseSubstantiveContent(think, "messages")).toBe(true);
-    expect(hasSseSubstantiveContent(chatReason, "chat")).toBe(true);
-    expect(hasSseSubstantiveContent(respTool, "responses")).toBe(true);
   });
 
   test("classifyUpstreamErrorSubcode separates quota depletion on 400/402/429 from normal 429 and auth errors", () => {
@@ -164,5 +125,82 @@ describe("prefix fingerprint and SSE substantive detection", () => {
       "auth_error",
     );
     expect(classifyUpstreamErrorSubcode(400, { error: { message: "bad parameter" } })).toBeNull();
+  });
+
+  test("Gemini per-minute 429 whose message says 'exceeded your current quota' stays a rate limit, not quota depletion", () => {
+    expect(
+      classifyUpstreamErrorSubcode(429, {
+        error: {
+          code: 429,
+          status: "RESOURCE_EXHAUSTED",
+          message:
+            "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://ai.google.dev/gemini-api/docs/rate-limits.",
+        },
+      }),
+    ).toBe("rate_limited_429");
+    expect(
+      classifyUpstreamErrorSubcode(429, {
+        error: {
+          type: "insufficient_quota",
+          message: "You exceeded your current quota, please check your plan and billing details.",
+        },
+      }),
+    ).toBe("upstream_quota_depleted");
+  });
+
+  test("classifyUpstreamSemanticError identifies context-window and content-policy rejections across providers without false positives", () => {
+    expect(
+      classifyUpstreamSemanticError(400, {
+        error: {
+          code: "context_length_exceeded",
+          message: "This model's maximum context length is 128000 tokens.",
+        },
+      }),
+    ).toBe("context_window_exceeded");
+    expect(
+      classifyUpstreamSemanticError(400, {
+        error: {
+          type: "invalid_request_error",
+          message: "prompt is too long: 210000 tokens > 200000 maximum",
+        },
+      }),
+    ).toBe("context_window_exceeded");
+    expect(
+      classifyUpstreamSemanticError(413, {
+        error: { type: "request_too_large", message: "Request exceeds limit" },
+      }),
+    ).toBe("context_window_exceeded");
+    expect(
+      classifyUpstreamSemanticError(400, {
+        error: {
+          code: "content_policy_violation",
+          message: "Your request was rejected as a result of our safety system.",
+        },
+      }),
+    ).toBe("content_policy_violation");
+    expect(
+      classifyUpstreamSemanticError(400, {
+        error: {
+          code: "content_filter",
+          message:
+            "The response was filtered due to the prompt triggering Azure OpenAI's content management policy.",
+        },
+      }),
+    ).toBe("content_policy_violation");
+    expect(
+      classifyUpstreamSemanticError(400, {
+        error: { type: "invalid_request_error", message: "temperature must be <= 2" },
+      }),
+    ).toBeNull();
+    expect(
+      classifyUpstreamSemanticError(429, {
+        error: { code: "context_length_exceeded", message: "context length exceeded" },
+      }),
+    ).toBeNull();
+    expect(
+      classifyUpstreamSemanticError(500, {
+        error: { code: "content_policy_violation", message: "content policy" },
+      }),
+    ).toBeNull();
   });
 });

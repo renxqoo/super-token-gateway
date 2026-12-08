@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import {
+  CACHE_429_NOT_EXECUTED_FIXTURE,
   createIntelligentRoutingFixture,
-  flatFee,
   internalCall,
   seedRoutingProperty,
   startMockUpstream,
@@ -12,381 +12,442 @@ import {
 
 const fx = createIntelligentRoutingFixture("irfg", false);
 
-test("streaming ping-only stall failover, UNKNOWN dual-threshold gating, margin guard with subsidy budget alerts, and high-cache short-429 in-place retry", async () => {
-  const stalledPingUp = startMockUpstream("stalled-ping", () => {
-    const enc = new TextEncoder();
+type Runtime = ReturnType<typeof createGatewayRuntime>;
+
+function completion(content: string) {
+  return Response.json({
+    id: content,
+    model: "m",
+    choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],
+    usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 },
+  });
+}
+
+async function setAdaptiveRouting(
+  runtime: Runtime,
+  model: string,
+  adaptive: Record<string, unknown>,
+) {
+  expect(
+    await internalCall(runtime.internalApp, "PUT", "/internal/v1/models", {
+      name: model,
+      operations: ["chat"],
+      routing_strategy: "WEIGHTED",
+      max_output_tokens: 16,
+      adaptive_routing: {
+        operations: ["chat"],
+        mode: "active",
+        execution_policy: "route",
+        first_content_target_ms: 2_000,
+        ...adaptive,
+      },
+    }),
+  ).toMatchObject({ status: 200 });
+}
+
+async function resetCircuit(runtime: Runtime, channelId: string) {
+  expect(
+    await internalCall(
+      runtime.internalApp,
+      "POST",
+      `/internal/v1/channels/${channelId}/circuit/reset`,
+      {},
+    ),
+  ).toMatchObject({ status: 200 });
+}
+
+test("a streaming primary that only sends pings fails over once its channel first-content timeout passes", async () => {
+  const stalled = startMockUpstream("stalled-ping", () => {
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(enc.encode("event: ping\ndata: {}\n\n"));
+        controller.enqueue(new TextEncoder().encode("event: ping\ndata: {}\n\n"));
       },
     });
     return new Response(body, { headers: { "content-type": "text/event-stream" } });
   });
-  const backupStreamUp = startMockUpstream("backup-stream");
-  const hangUp = startMockUpstream("hang-up", async () => {
-    await Bun.sleep(600);
-    return Response.json({
-      id: "late",
-      object: "chat.completion",
-      model: "m",
-      choices: [
-        { index: 0, message: { role: "assistant", content: "too-late" }, finish_reason: "stop" },
-      ],
-      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
-    });
-  });
-  const fail503Up = startMockUpstream("fail-503", () =>
-    Response.json({ error: { message: "down" } }, { status: 503 }),
-  );
-  const expensiveBackupUp = startMockUpstream("expensive-backup");
-  const short429Up = startMockUpstream("short-429", (_req, callNum) => {
-    if (callNum === 1) {
-      return Response.json(
-        { error: { message: "rate limited" } },
-        { status: 429, headers: { "retry-after": "1" } },
-      );
-    }
-    return Response.json({
-      id: "x",
-      object: "chat.completion",
-      model: "m",
-      choices: [
-        {
-          index: 0,
-          message: { role: "assistant", content: "in-place-cache-ok" },
-          finish_reason: "stop",
-        },
-      ],
-      usage: {
-        prompt_tokens: 20,
-        completion_tokens: 5,
-        total_tokens: 25,
-        prompt_tokens_details: { cached_tokens: 15 },
+  const backup = startMockUpstream("backup-stream");
+  const runtime = createGatewayRuntime({ config: fx.makeConfig(), db: fx.db, wasmExecutor: null });
+  try {
+    await runtime.start();
+    const { request } = await seedRoutingProperty(runtime, [
+      {
+        upstream: stalled,
+        cost: 5,
+        routingPolicy: { timeouts: { first_content_timeout_ms: 1_000 } },
+        retryPolicy: { retry_on_ambiguous: true },
       },
-    });
-  });
+      { upstream: backup, cost: 5 },
+    ]);
+    const response = await request({ stream: true });
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(text).toContain("backup-stream");
+    expect(text).toContain("[DONE]");
+    expect(stalled.calls()).toBe(1);
+    expect(backup.calls()).toBe(1);
+  } finally {
+    await runtime.close();
+    await Promise.all([stalled.stop(), backup.stop()]);
+  }
+});
 
+test("symptom: a single streaming route with only a channel first-content timeout returned 504 instead of waiting for the remaining request budget", async () => {
+  const slow = startMockUpstream("slow-first-content", async () => {
+    await Bun.sleep(1_400);
+    return new Response(
+      [
+        'data: {"id":"s","model":"m","choices":[{"index":0,"delta":{"content":"late but fine"},"finish_reason":null}]}\n\n',
+        'data: {"id":"s","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}\n\n',
+        "data: [DONE]\n\n",
+      ].join(""),
+      { headers: { "content-type": "text/event-stream" } },
+    );
+  });
   const runtime = createGatewayRuntime({
-    config: fx.makeConfig({ attemptTimeoutMs: 3000, defaultFirstContentTimeoutMs: 3000 }),
+    config: fx.makeConfig({ firstByteTimeoutMs: 10_000 }),
     db: fx.db,
     wasmExecutor: null,
   });
-
   try {
     await runtime.start();
-    const call = async (m: string, p: string, b?: unknown) => {
-      const r = await internalCall(runtime.internalApp, m, p, b);
-      expect(r.status, JSON.stringify(r.data)).toBe(p === "/internal/v1/prices" ? 201 : 200);
-      return r.data;
-    };
-    const tag = crypto.randomUUID().slice(0, 6);
-    const ba = await call("PUT", "/internal/v1/billing-accounts", {
-      name: `adv-${tag}`,
-      currency: "USD",
-    });
-    await call("POST", `/internal/v1/wallets/${ba.id}/credits`, {
-      currency: "USD",
-      external_ref: `c-${tag}`,
-      amount_atoms: "1000000000",
-      kind: "CASH",
-    });
-    const key = await call("PUT", "/internal/v1/api-keys", {
-      billing_account_id: ba.id,
-      name: "k",
-    });
-    const sup = await call("PUT", "/internal/v1/upstream-accounts", { name: `sup-${tag}` });
-    await call("POST", `/internal/v1/upstream-accounts/${sup.id}/recharges`, {
-      currency: "USD",
-      external_ref: `r-${tag}`,
-      amount_atoms: "1000000000",
-    });
-
-    const mkChannel = (name: string, url: string, routing_policy?: Record<string, unknown>) =>
-      call("PUT", "/internal/v1/channels", {
-        account_id: sup.id,
-        kind: "openai",
-        name: `${name}-${tag}`,
-        base_url: `${url}/openai`,
-        api_key: "k",
-        rpm: 1000,
-        concurrency: 100,
-        ...(routing_policy ? { routing_policy } : {}),
-      });
-
-    const chPing = await mkChannel("ping", stalledPingUp.url, {
-      timeouts: { first_content_timeout_ms: 1000 },
-    });
-    const chBackup = await mkChannel("backup", backupStreamUp.url);
-    const chHang = await mkChannel("hang", hangUp.url);
-    const chFail503 = await mkChannel("fail503", fail503Up.url);
-    const chExpensive = await mkChannel("expensive", expensiveBackupUp.url);
-    const chShort429 = await mkChannel("short429", short429Up.url);
-
-    const custFlat10 = await call("POST", "/internal/v1/prices", {
-      side: "CUSTOMER",
-      currency: "USD",
-      ...flatFee("10"),
-    });
-    const supFlat5 = await call("POST", "/internal/v1/prices", {
-      side: "SUPPLIER",
-      currency: "USD",
-      ...flatFee("5"),
-    });
-    const supFlat20 = await call("POST", "/internal/v1/prices", {
-      side: "SUPPLIER",
-      currency: "USD",
-      ...flatFee("20"),
-    });
-    const custTok = await call("POST", "/internal/v1/prices", {
-      side: "CUSTOMER",
-      currency: "USD",
-      ...tokenPrice("2", "2", "1"),
-    });
-    const supTok = await call("POST", "/internal/v1/prices", {
-      side: "SUPPLIER",
-      currency: "USD",
-      ...tokenPrice("1", "1", "1"),
-    });
-
-    const postChat = (model: string, body: Record<string, unknown>) =>
-      runtime.publicApp.fetch(
-        new Request("http://gateway.local/v1/chat/completions", {
-          method: "POST",
-          headers: { authorization: `Bearer ${key.key}`, "content-type": "application/json" },
-          body: JSON.stringify({ model, ...body }),
-        }),
-      );
-
-    const streamModel = `stream-ping-${tag}`;
-    await call("PUT", "/internal/v1/models", {
-      name: streamModel,
-      operations: ["chat"],
-      routing_strategy: "ROUND_ROBIN",
-      max_output_tokens: 64,
-    });
-    await call("PUT", "/internal/v1/routes", {
-      model_name: streamModel,
-      channel_id: chPing.id,
-      upstream_model: "m",
-      operations: ["chat"],
-      billing_price_id: custFlat10.id,
-      cost_version_id: supFlat5.id,
-      priority: 10,
-      retry_policy: { first_content_timeout_ms: 1000, retry_on_ambiguous: true },
-    });
-    await call("PUT", "/internal/v1/routes", {
-      model_name: streamModel,
-      channel_id: chBackup.id,
-      upstream_model: "m",
-      operations: ["chat"],
-      billing_price_id: custFlat10.id,
-      cost_version_id: supFlat5.id,
-      priority: 5,
-    });
-
-    const streamRes = await postChat(streamModel, {
-      stream: true,
-      messages: [{ role: "user", content: "ping test" }],
-    });
-    expect(streamRes.status).toBe(200);
-    const sseText = await streamRes.text();
-    expect(sseText).toContain("backup-stream");
-    expect(sseText).toContain("[DONE]");
-
-    const ambModel = `amb-${tag}`;
-    await call("PUT", "/internal/v1/models", {
-      name: ambModel,
-      operations: ["chat"],
-      routing_strategy: "ROUND_ROBIN",
-      max_output_tokens: 64,
-    });
-    await call("PUT", "/internal/v1/routes", {
-      model_name: ambModel,
-      channel_id: chHang.id,
-      upstream_model: "m",
-      operations: ["chat"],
-      billing_price_id: custTok.id,
-      cost_version_id: supTok.id,
-      priority: 10,
-      retry_policy: {
-        attempt_timeout_ms: 150,
-        retry_on_ambiguous: true,
-        ambiguous_retry_max_input_tokens: 40,
+    const { request } = await seedRoutingProperty(runtime, [
+      {
+        upstream: slow,
+        cost: 5,
+        routingPolicy: { timeouts: { first_content_timeout_ms: 1_000 } },
       },
-    });
-    await call("PUT", "/internal/v1/routes", {
-      model_name: ambModel,
-      channel_id: chBackup.id,
-      upstream_model: "m",
-      operations: ["chat"],
-      billing_price_id: custTok.id,
-      cost_version_id: supTok.id,
-      priority: 5,
-    });
-
-    const backupBeforeAmb = backupStreamUp.calls();
-    expect(
-      (await postChat(ambModel, { messages: [{ role: "user", content: "short" }] })).status,
-    ).toBe(200);
-    expect(backupStreamUp.calls()).toBe(backupBeforeAmb + 1);
-
-    const backupBeforeBigAmb = backupStreamUp.calls();
-    expect(
-      (await postChat(ambModel, { messages: [{ role: "user", content: "word ".repeat(300) }] }))
-        .status,
-    ).toBe(504);
-    expect(backupStreamUp.calls()).toBe(backupBeforeBigAmb);
-
-    const marginModel = `margin-${tag}`;
-    await call("PUT", "/internal/v1/models", {
-      name: marginModel,
-      operations: ["chat"],
-      routing_strategy: "WEIGHTED",
-      max_output_tokens: 64,
-      adaptive_routing: {
-        operations: ["chat"],
-        mode: "active",
-        execution_policy: "route",
-        first_content_target_ms: 2000,
-        fallback_margin_policy: { default_mode: "no_loss" },
-      },
-    });
-    await call("PUT", "/internal/v1/routes", {
-      model_name: marginModel,
-      channel_id: chFail503.id,
-      upstream_model: "m",
-      operations: ["chat"],
-      billing_price_id: custFlat10.id,
-      cost_version_id: supFlat5.id,
-      priority: 10,
-    });
-    await call("PUT", "/internal/v1/routes", {
-      model_name: marginModel,
-      channel_id: chExpensive.id,
-      upstream_model: "m",
-      operations: ["chat"],
-      billing_price_id: custFlat10.id,
-      cost_version_id: supFlat20.id,
-      priority: 5,
-    });
-
-    expect(
-      (await postChat(marginModel, { messages: [{ role: "user", content: "check no loss" }] }))
-        .status,
-    ).toBe(503);
-    expect(expensiveBackupUp.calls()).toBe(0);
-
-    await call("PUT", "/internal/v1/models", {
-      name: marginModel,
-      operations: ["chat"],
-      routing_strategy: "WEIGHTED",
-      max_output_tokens: 64,
-      adaptive_routing: {
-        operations: ["chat"],
-        mode: "active",
-        execution_policy: "route",
-        first_content_target_ms: 2000,
-        fallback_margin_policy: {
-          default_mode: "budgeted_subsidy",
-          max_loss_per_request_atoms: "15",
-          max_loss_per_hour_atoms: "20",
-        },
-      },
-    });
-    await call("POST", `/internal/v1/channels/${chFail503.id}/circuit/reset`, {});
-
-    expect(
-      (await postChat(marginModel, { messages: [{ role: "user", content: "s1" }] })).status,
-    ).toBe(200);
-    await call("POST", `/internal/v1/channels/${chFail503.id}/circuit/reset`, {});
-    expect(
-      (await postChat(marginModel, { messages: [{ role: "user", content: "s2" }] })).status,
-    ).toBe(200);
-    await call("POST", `/internal/v1/channels/${chFail503.id}/circuit/reset`, {});
-    expect(
-      (await postChat(marginModel, { messages: [{ role: "user", content: "s3" }] })).status,
-    ).toBe(503);
-    expect(expensiveBackupUp.calls()).toBe(2);
-
-    await runtime.healthCollector.flush();
-    const marginEvents = await call(
-      "GET",
-      `/internal/v1/health/channels/events?channel_id=${chExpensive.id}`,
-    );
-    const marginEventTypes = (marginEvents.items as { event_type: string }[]).map(
-      (e) => e.event_type,
-    );
-    expect(marginEventTypes).toContain("SUBSIDY_BUDGET_WARN");
-    expect(marginEventTypes).toContain("SUBSIDY_BUDGET_EXHAUSTED");
-
-    const cacheModel = `cache429-${tag}`;
-    await call("PUT", "/internal/v1/models", {
-      name: cacheModel,
-      operations: ["chat"],
-      routing_strategy: "WEIGHTED",
-      max_output_tokens: 64,
-    });
-    await call("PUT", "/internal/v1/routes", {
-      model_name: cacheModel,
-      channel_id: chShort429.id,
-      upstream_model: "m",
-      operations: ["chat"],
-      billing_price_id: custTok.id,
-      cost_version_id: supTok.id,
-      priority: 10,
-      retry_policy: { total_first_content_budget_ms: 10_000 },
-    });
-    await call("PUT", "/internal/v1/routes", {
-      model_name: cacheModel,
-      channel_id: chBackup.id,
-      upstream_model: "m",
-      operations: ["chat"],
-      billing_price_id: custTok.id,
-      cost_version_id: supTok.id,
-      priority: 5,
-    });
-
-    const backupBeforeCache429 = backupStreamUp.calls();
-    const cacheRes = await postChat(cacheModel, {
-      messages: [
-        {
-          role: "system",
-          content: [
-            {
-              type: "text",
-              text: "You are a helpful coding assistant.",
-              cache_control: { type: "ephemeral" },
-            },
-          ],
-        },
-        { role: "user", content: "hello" },
-      ],
-    });
-    expect(cacheRes.status).toBe(200);
-    expect(
-      ((await cacheRes.json()) as { choices: { message: { content: string } }[] }).choices[0]!
-        .message.content,
-    ).toBe("in-place-cache-ok");
-    expect(short429Up.calls()).toBe(2);
-    expect(backupStreamUp.calls()).toBe(backupBeforeCache429);
-
-    await runtime.healthCollector.flush();
-    const cacheSummary = await call(
-      "GET",
-      `/internal/v1/health/channels/summary?window=1h&channel_id=${chShort429.id}`,
-    );
-    const cacheRow = (cacheSummary.channels as Record<string, unknown>[])[0]!;
-    expect(cacheRow.in_place_cache_retries).toBeGreaterThanOrEqual(1);
+    ]);
+    const response = await request({ stream: true });
+    const text = await response.text();
+    expect(response.status, text).toBe(200);
+    expect(text).toContain("late but fine");
+    expect(slow.calls()).toBe(1);
   } finally {
     await runtime.close();
-    await Promise.all([
-      stalledPingUp.stop(),
-      backupStreamUp.stop(),
-      hangUp.stop(),
-      fail503Up.stop(),
-      expensiveBackupUp.stop(),
-      short429Up.stop(),
+    await slow.stop();
+  }
+});
+
+test.each([
+  { label: "short", content: "short", status: 200, backupCalls: 1 },
+  {
+    label: "above the 40 token ceiling",
+    content: "word ".repeat(300),
+    status: 504,
+    backupCalls: 0,
+  },
+])(
+  "an ambiguous timeout retries on the backup only when the request is $label",
+  async ({ content, status, backupCalls }) => {
+    const hang = startMockUpstream("hang", async () => {
+      await Bun.sleep(600);
+      return completion("too-late");
+    });
+    const backup = startMockUpstream("backup");
+    const runtime = createGatewayRuntime({
+      config: fx.makeConfig(),
+      db: fx.db,
+      wasmExecutor: null,
+    });
+    try {
+      await runtime.start();
+      const { request } = await seedRoutingProperty(runtime, [
+        {
+          upstream: hang,
+          cost: 5,
+          retryPolicy: {
+            attempt_timeout_ms: 150,
+            retry_on_ambiguous: true,
+            ambiguous_retry_max_input_tokens: 40,
+          },
+        },
+        { upstream: backup, cost: 5 },
+      ]);
+      const response = await request({ messages: [{ role: "user", content }] });
+      expect(response.status).toBe(status);
+      await response.text();
+      expect(backup.calls()).toBe(backupCalls);
+    } finally {
+      await runtime.close();
+      await Promise.all([hang.stop(), backup.stop()]);
+    }
+  },
+);
+
+test("without a margin_guard a loss-making failover still serves the request", async () => {
+  const failing = startMockUpstream("failing", () =>
+    Response.json({ error: { message: "down" } }, { status: 503 }),
+  );
+  const expensive = startMockUpstream("expensive");
+  const runtime = createGatewayRuntime({ config: fx.makeConfig(), db: fx.db, wasmExecutor: null });
+  try {
+    await runtime.start();
+    const { request } = await seedRoutingProperty(runtime, [
+      { upstream: failing, cost: 50 },
+      { upstream: expensive, cost: 200 },
     ]);
+    const response = await request();
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("expensive");
+    expect(expensive.calls()).toBe(1);
+  } finally {
+    await runtime.close();
+    await Promise.all([failing.stop(), expensive.stop()]);
+  }
+});
+
+test("symptom: a no_loss margin guard only checked failovers, so a loss-making first-choice route was still dispatched", async () => {
+  const expensive = startMockUpstream("expensive");
+  const cheap = startMockUpstream("cheap");
+  const runtime = createGatewayRuntime({ config: fx.makeConfig(), db: fx.db, wasmExecutor: null });
+  try {
+    await runtime.start();
+    const { model, request } = await seedRoutingProperty(runtime, [
+      { upstream: expensive, cost: 200 },
+      { upstream: cheap, cost: 50 },
+    ]);
+    await setAdaptiveRouting(runtime, model, { margin_guard: { default_mode: "no_loss" } });
+    const response = await request();
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("cheap");
+    expect(expensive.calls()).toBe(0);
+    expect(cheap.calls()).toBe(1);
+  } finally {
+    await runtime.close();
+    await Promise.all([expensive.stop(), cheap.stop()]);
+  }
+});
+
+test("a no_loss margin guard rejects a request whose only route loses money with margin_guard_blocked", async () => {
+  const expensive = startMockUpstream("expensive");
+  const runtime = createGatewayRuntime({ config: fx.makeConfig(), db: fx.db, wasmExecutor: null });
+  try {
+    await runtime.start();
+    const { model, request } = await seedRoutingProperty(runtime, [
+      { upstream: expensive, cost: 200 },
+    ]);
+    await setAdaptiveRouting(runtime, model, { margin_guard: { default_mode: "no_loss" } });
+    const response = await request();
+    expect(response.status).toBe(503);
+    expect(((await response.json()) as { error: { code: string } }).error.code).toBe(
+      "margin_guard_blocked",
+    );
+    expect(expensive.calls()).toBe(0);
+  } finally {
+    await runtime.close();
+    await expensive.stop();
+  }
+});
+
+test("budgeted subsidy admits loss-making failovers until the hourly budget is spent and records warn and exhausted events", async () => {
+  const failing = startMockUpstream("failing", () =>
+    Response.json({ error: { message: "down" } }, { status: 503 }),
+  );
+  const expensive = startMockUpstream("expensive");
+  const runtime = createGatewayRuntime({ config: fx.makeConfig(), db: fx.db, wasmExecutor: null });
+  try {
+    await runtime.start();
+    const { model, channels, request } = await seedRoutingProperty(runtime, [
+      { upstream: failing, cost: 50 },
+      { upstream: expensive, cost: 110 },
+    ]);
+    await setAdaptiveRouting(runtime, model, {
+      margin_guard: {
+        default_mode: "budgeted_subsidy",
+        max_loss_per_request_atoms: "15",
+        max_loss_per_hour_atoms: "20",
+      },
+    });
+    const statuses: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      await resetCircuit(runtime, channels[0]!);
+      const response = await request();
+      statuses.push(response.status);
+      await response.text();
+    }
+    expect(statuses).toEqual([200, 200, 503]);
+    expect(expensive.calls()).toBe(2);
+
+    await runtime.healthCollector.flush();
+    const events = await internalCall(
+      runtime.internalApp,
+      "GET",
+      `/internal/v1/health/channels/events?channel_id=${channels[1]}`,
+    );
+    const types = (events.data.items as { event_type: string }[]).map((e) => e.event_type);
+    expect(types).toContain("SUBSIDY_BUDGET_WARN");
+    expect(types).toContain("SUBSIDY_BUDGET_EXHAUSTED");
+  } finally {
+    await runtime.close();
+    await Promise.all([failing.stop(), expensive.stop()]);
+  }
+});
+
+test.each([
+  { enabled: false, primaryCalls: 1, backupCalls: 1, content: "backup" },
+  { enabled: true, primaryCalls: 2, backupCalls: 0, content: "in-place-cache-ok" },
+])(
+  "a cache-bearing short 429 on the sticky primary with in-place retry enabled=$enabled",
+  async ({ enabled, primaryCalls, backupCalls, content }) => {
+    const short429 = startMockUpstream("short-429", (_req, call) =>
+      call === 1
+        ? Response.json(
+            { error: { code: CACHE_429_NOT_EXECUTED_FIXTURE.equals, message: "rate limited" } },
+            { status: 429, headers: { "retry-after": "1" } },
+          )
+        : completion("in-place-cache-ok"),
+    );
+    const backup = startMockUpstream("backup");
+    const runtime = createGatewayRuntime({
+      config: fx.makeConfig(),
+      db: fx.db,
+      wasmExecutor: null,
+    });
+    try {
+      await runtime.start();
+      const { channels, request } = await seedRoutingProperty(runtime, [
+        {
+          upstream: short429,
+          cost: 5,
+          supplierPricing: tokenPrice("1", "1", "1"),
+          adapterOverrides: { error_rules: [CACHE_429_NOT_EXECUTED_FIXTURE] },
+          retryPolicy: {
+            total_first_content_budget_ms: 10_000,
+            ...(enabled ? { cache_429_in_place_retry: { enabled: true } } : {}),
+          },
+        },
+        { upstream: backup, cost: 5 },
+      ]);
+      const response = await request(
+        {
+          messages: [
+            {
+              role: "system",
+              content: [
+                {
+                  type: "text",
+                  text: "You are a helpful coding assistant.",
+                  cache_control: { type: "ephemeral" },
+                },
+              ],
+            },
+            { role: "user", content: "hello" },
+          ],
+        },
+        { "x-session-id": "cache-session" },
+      );
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain(content);
+      expect(short429.calls()).toBe(primaryCalls);
+      expect(backup.calls()).toBe(backupCalls);
+      if (enabled) {
+        await runtime.healthCollector.flush();
+        const summary = await internalCall(
+          runtime.internalApp,
+          "GET",
+          `/internal/v1/health/channels/summary?window=1h&channel_id=${channels[0]}`,
+        );
+        expect(
+          (summary.data.channels as Record<string, unknown>[])[0]!.in_place_cache_retries,
+        ).toBe(1);
+      }
+    } finally {
+      await runtime.close();
+      await Promise.all([short429.stop(), backup.stop()]);
+    }
+  },
+);
+
+test("symptom: an in-place 429 retry loses one dispatch's diagnostic and provider request id", async () => {
+  const short429 = startMockUpstream("short-429-id", (_req, call) =>
+    call === 1
+      ? Response.json(
+          { error: { code: CACHE_429_NOT_EXECUTED_FIXTURE.equals, message: "rate limited" } },
+          { status: 429, headers: { "retry-after": "1", "x-vendor-request-id": "vendor-429" } },
+        )
+      : Response.json(
+          {
+            id: "ok",
+            object: "chat.completion",
+            model: "m",
+            choices: [
+              { index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" },
+            ],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          },
+          { headers: { "x-vendor-request-id": "vendor-ok" } },
+        ),
+  );
+  const runtime = createGatewayRuntime({ config: fx.makeConfig(), db: fx.db, wasmExecutor: null });
+  try {
+    await runtime.start();
+    const { request } = await seedRoutingProperty(runtime, [
+      {
+        upstream: short429,
+        cost: 5,
+        retryPolicy: {
+          total_first_content_budget_ms: 10_000,
+          cache_429_in_place_retry: { enabled: true, min_input_tokens: 1 },
+        },
+        supplierPricing: tokenPrice("1", "1", "1"),
+        adapterOverrides: {
+          reconciliation_response_id_header: "x-vendor-request-id",
+          error_rules: [CACHE_429_NOT_EXECUTED_FIXTURE],
+        },
+      },
+    ]);
+    const response = await request(
+      {
+        messages: [
+          {
+            role: "system",
+            content: [{ type: "text", text: "cached", cache_control: { type: "ephemeral" } }],
+          },
+          { role: "user", content: "hello" },
+        ],
+      },
+      { "x-session-id": "cache-id-session" },
+    );
+    expect(response.status).toBe(200);
+    await response.text();
+    expect(short429.calls()).toBe(2);
+    const requestId = response.headers.get("x-request-id")!;
+    const [hold] = await fx.db<
+      {
+        state: string;
+        supplier_holds: { attempt_id: string; state: string; provider_request_id?: string }[];
+      }[]
+    >`
+      SELECT state, supplier_holds FROM public.billing_holds WHERE request_id = ${requestId}::uuid
+    `;
+    expect(hold?.state).toBe("SETTLED");
+    const attempts = hold!.supplier_holds;
+    expect(
+      attempts.map(({ state, provider_request_id }) => ({ state, provider_request_id })),
+    ).toEqual([
+      { state: "RELEASED", provider_request_id: "vendor-429" },
+      { state: "SETTLED", provider_request_id: "vendor-ok" },
+    ]);
+    expect(attempts[0]!.attempt_id).not.toBe(attempts[1]!.attempt_id);
+    const [diagnostics, charge] = await Promise.all([
+      fx.db<{ attempt_id: string; status: number }[]>`
+        SELECT attempt_id, (details->>'upstream_status')::int AS status
+        FROM public.inference_attempt_diagnostics WHERE request_id = ${requestId}::uuid
+      `,
+      fx.db<
+        { n: number }[]
+      >`SELECT count(*)::int AS n FROM public.billing_charges WHERE request_id = ${requestId}::uuid`,
+    ]);
+    expect(new Map(diagnostics.map(({ attempt_id, status }) => [attempt_id, status]))).toEqual(
+      new Map([
+        [attempts[0]!.attempt_id, 429],
+        [attempts[1]!.attempt_id, 200],
+      ]),
+    );
+    expect(charge[0]?.n).toBe(1);
+  } finally {
+    await runtime.close();
+    await short429.stop();
   }
 });
 
@@ -558,7 +619,7 @@ test.each([200, 400])(
 );
 
 test.each([1000, 1800])(
-  "the configured %i ms total first content budget applies under the legacy outer deadline",
+  "a route total_first_content_budget_ms of %i ms bounds the request under a longer gateway deadline",
   async (budget) => {
     const source = startMockUpstream("slow-response", async () => {
       await Bun.sleep(1300);
@@ -571,16 +632,15 @@ test.each([1000, 1800])(
       });
     });
     const runtime = createGatewayRuntime({
-      config: fx.makeConfig({
-        defaultTotalFirstContentBudgetMs: budget,
-        firstByteTimeoutMs: 1_800_000,
-      }),
+      config: fx.makeConfig({ firstByteTimeoutMs: 1_800_000 }),
       db: fx.db,
       wasmExecutor: null,
     });
     try {
       await runtime.start();
-      const { request } = await seedRoutingProperty(runtime, [{ upstream: source, cost: 2 }]);
+      const { request } = await seedRoutingProperty(runtime, [
+        { upstream: source, cost: 2, retryPolicy: { total_first_content_budget_ms: budget } },
+      ]);
       const result = await request();
       expect(result.status).toBe(budget < 1300 ? 504 : 200);
       await result.text();
@@ -593,7 +653,7 @@ test.each([1000, 1800])(
 );
 
 test("a subsidized backup completing after a short 429 does not become the sticky primary", async () => {
-  const completion = (content: string) =>
+  const billedCompletion = (content: string) =>
     Response.json({
       id: content,
       model: "m",
@@ -603,18 +663,18 @@ test("a subsidized backup completing after a short 429 does not become the stick
   const primary = startMockUpstream("primary", (_request, calls) =>
     calls === 1
       ? Response.json({ error: { message: "not authorized" } }, { status: 401 })
-      : completion("primary recovered"),
+      : billedCompletion("primary recovered"),
   );
   const backup = startMockUpstream("backup", (_request, calls) =>
     calls === 1
       ? Response.json(
-          { error: { message: "rate limited" } },
+          { error: { code: CACHE_429_NOT_EXECUTED_FIXTURE.equals, message: "rate limited" } },
           {
             status: 429,
             headers: { "retry-after": "1" },
           },
         )
-      : completion("subsidized backup"),
+      : billedCompletion("subsidized backup"),
   );
   const runtime = createGatewayRuntime({ config: fx.makeConfig(), db: fx.db, wasmExecutor: null });
   try {
@@ -625,7 +685,8 @@ test("a subsidized backup completing after a short 429 does not become the stick
         upstream: backup,
         cost: 2,
         supplierPricing: tokenPrice("4", "4", "2"),
-        retryPolicy: { cache_429_in_place_retry: { min_input_tokens: 0 } },
+        adapterOverrides: { error_rules: [CACHE_429_NOT_EXECUTED_FIXTURE] },
+        retryPolicy: { cache_429_in_place_retry: { enabled: true, min_input_tokens: 0 } },
       },
     ]);
     expect(
@@ -638,7 +699,7 @@ test("a subsidized backup completing after a short 429 does not become the stick
           mode: "active",
           execution_policy: "route",
           first_content_target_ms: 2_000,
-          fallback_margin_policy: {
+          margin_guard: {
             default_mode: "budgeted_subsidy",
             max_loss_per_request_atoms: "1000000",
             max_loss_per_hour_atoms: "1000000",

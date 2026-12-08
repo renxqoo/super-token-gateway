@@ -4,10 +4,12 @@ import {
   channelHealthTimeseriesQuerySchema,
 } from "@gateway/contracts";
 import {
+  buildEmptyStatusTimeline,
   createChannelHealthStore,
   createChannelRuntimeOverrideRepository,
   type ChannelRuntimeOverrideRecord,
 } from "@gateway/ledger";
+import { isOverrideActive } from "@gateway/runtime";
 import { probeChannelConnectivity } from "./channel-probe.ts";
 import {
   channelRuntimeOverrideInputSchema,
@@ -22,10 +24,7 @@ function activeOverrideFor(
   override: ChannelRuntimeOverrideRecord | undefined,
   nowMs: number,
 ): ChannelRuntimeOverrideRecord | null {
-  if (!override || override.mode === "NORMAL") return null;
-  if (!override.expires_at) return override;
-  const exp = Date.parse(override.expires_at);
-  return Number.isFinite(exp) && exp > nowMs ? override : null;
+  return isOverrideActive(override, nowMs) ? override : null;
 }
 
 function defaultHealthState(channelId: string) {
@@ -35,6 +34,15 @@ function defaultHealthState(channelId: string) {
     consecutive_failures: 0,
     ewma_latency_ms: 100,
     ewma_tokens_per_sec: 0,
+    latency_p50_ms: null,
+    latency_p75_ms: null,
+    latency_p90_ms: null,
+    latency_p95_ms: null,
+    latency_p99_ms: null,
+    tps_p50: null,
+    tps_p75: null,
+    tps_p90: null,
+    tps_p99: null,
     open_until_ms: 0,
     cooldown_until_ms: 0,
     open_remaining_ms: 0,
@@ -99,8 +107,21 @@ export function registerInternalHealthRoutes({
       const base = observedById.get(id) ?? defaultHealthState(id);
       const rate60s = deps.state?.adaptiveRouting.channelCompleteRate60s(id);
       const override = activeOverrideFor(snap.channelRuntimeOverrides?.get(id), nowMs);
+      const ch = snap.channels.get(id);
+      const load = ch
+        ? deps.cluster?.getChannelLoad(`channel:${ch.id}`, {
+            rpm: ch.rpm,
+            tpm:
+              typeof ch.routing_policy?.tpm_limit === "number"
+                ? ch.routing_policy.tpm_limit
+                : undefined,
+            concurrency: ch.concurrency,
+          })
+        : undefined;
       return {
         ...base,
+        in_flight: load?.active ?? 0,
+        concurrency_utilization: load?.concurrencyUtilization ?? 0,
         complete_rate_60s: rate60s ? rate60s.rate : null,
         runtime_override: override,
       };
@@ -191,8 +212,18 @@ export function registerInternalHealthRoutes({
         effectiveStatus = "HEALTHY";
         summaryCounts.healthy++;
       }
+      const load = deps.cluster?.getChannelLoad(`channel:${ch.id}`, {
+        rpm: ch.rpm,
+        tpm:
+          typeof ch.routing_policy?.tpm_limit === "number"
+            ? ch.routing_policy.tpm_limit
+            : undefined,
+        concurrency: ch.concurrency,
+      });
       return {
         ...live,
+        in_flight: load?.active ?? 0,
+        concurrency_utilization: load?.concurrencyUtilization ?? 0,
         channel_name: ch.name,
         account_id: ch.account_id,
         kind: ch.kind,
@@ -237,7 +268,74 @@ export function registerInternalHealthRoutes({
           client_error: 0,
           client_aborted: 0,
         },
+        timeline:
+          rollup?.timeline ?? buildEmptyStatusTimeline(query.window, summaryRes.timeline_now_ms),
       };
+    });
+
+    const channelSummaryById = new Map(channels.map((item) => [item.channel_id, item]));
+    const routeRollupByKey = new Map(
+      summaryRes.routes.map((item) => [`${item.channel_id}\0${item.model}`, item]),
+    );
+    const seenRouteKeys = new Set<string>();
+    const routes: Array<Record<string, unknown>> = [];
+
+    for (const [modelName, modelRoutes] of snap.routesByModel) {
+      if (query.model && modelName !== query.model) continue;
+      for (const route of modelRoutes) {
+        if (query.channel_id && route.channel_id !== query.channel_id) continue;
+        const ch = channelSummaryById.get(route.channel_id);
+        if (!ch) continue;
+        const key = `${route.channel_id}\0${modelName}`;
+        if (seenRouteKeys.has(key)) continue;
+        seenRouteKeys.add(key);
+        const routeRollup = routeRollupByKey.get(key);
+        const accountName = snap.accounts.get(ch.account_id)?.name ?? ch.account_id;
+        routes.push({
+          route_id: route.id,
+          model: modelName,
+          upstream_model: route.upstream_model,
+          channel_id: route.channel_id,
+          channel_name: ch.channel_name,
+          account_id: ch.account_id,
+          account_name: accountName,
+          kind: ch.kind,
+          priority: route.priority,
+          weight: route.weight,
+          enabled: route.enabled && ch.enabled,
+          effective_status: route.enabled ? ch.effective_status : "DISABLED",
+          state: ch.state,
+          open_remaining_ms: ch.open_remaining_ms,
+          cooldown_remaining_ms: ch.cooldown_remaining_ms,
+          cooldown_reason: ch.cooldown_reason,
+          slow_start_ratio: ch.slow_start_ratio,
+          slow_start_remaining_ms: ch.slow_start_remaining_ms,
+          probe_in_flight: ch.probe_in_flight,
+          runtime_override: ch.runtime_override,
+          in_flight: ch.in_flight,
+          concurrency_utilization: ch.concurrency_utilization,
+          latency_p99_ms: ch.latency_p99_ms,
+          tps_p90: ch.tps_p90,
+          attempts_total: routeRollup?.attempts_total ?? 0,
+          complete_deliveries: routeRollup?.complete_deliveries ?? 0,
+          channel_failures_total: routeRollup?.channel_failures_total ?? 0,
+          rate_limited_429: routeRollup?.rate_limited_429 ?? 0,
+          complete_rate: routeRollup?.complete_rate ?? null,
+          failover_out_total: routeRollup?.failover_out_total ?? 0,
+          subsidy_loss_atoms: routeRollup?.subsidy_loss_atoms ?? "0",
+          timeline:
+            routeRollup?.timeline ??
+            buildEmptyStatusTimeline(query.window, summaryRes.timeline_now_ms),
+        });
+      }
+    }
+
+    routes.sort((a, b) => {
+      const aAttempts = Number(a.attempts_total ?? 0);
+      const bAttempts = Number(b.attempts_total ?? 0);
+      if (bAttempts !== aAttempts) return bAttempts - aAttempts;
+      if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+      return String(a.model).localeCompare(String(b.model));
     });
 
     return c.json({
@@ -247,6 +345,7 @@ export function registerInternalHealthRoutes({
       overall: summaryRes.overall,
       summary_counts: summaryCounts,
       channels,
+      routes,
       nodes,
     });
   });
@@ -325,6 +424,9 @@ export function registerInternalHealthRoutes({
     resetApiKeySpendSchema,
     (c) => {
       const channelId = parseUuid(c.req.param("id"), "id");
+      if (!deps.snapshot.get().channels.has(channelId)) {
+        return c.json({ error: { code: "not_found", message: "Channel not found" } }, 404);
+      }
       return c.json({ ok: true, channel: deps.router.resetChannel(channelId) });
     },
   );

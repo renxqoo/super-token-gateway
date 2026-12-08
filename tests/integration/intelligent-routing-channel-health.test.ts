@@ -177,8 +177,15 @@ test("health rollups, timeseries, runtime overrides, probe recovery and retentio
     );
 
     primaryFail = false;
-    const probeRes = await call("POST", `/internal/v1/channels/${chPrimary.id}/probe`, {
+    const modelsProbe = await call("POST", `/internal/v1/channels/${chPrimary.id}/probe`, {
       mode: "models",
+      recover_on_success: true,
+    });
+    expect(modelsProbe.ok).toBe(true);
+    expect(modelsProbe.recovered).toBe(false);
+    expect(runtime.router.snapshotChannelById(String(chPrimary.id))?.state).toBe("OPEN");
+    const probeRes = await call("POST", `/internal/v1/channels/${chPrimary.id}/probe`, {
+      mode: "chat_minimal",
       recover_on_success: true,
     });
     expect(probeRes.ok).toBe(true);
@@ -391,7 +398,8 @@ test("quota depletion quarantine and funding cooldown with recharge recovery", a
     ).toBe("backup-ok");
     const quotaSnap = runtime.router.snapshotChannelById(String(chQuota.id));
     expect(quotaSnap?.cooldown_reason).toBe("quota_quarantine");
-    expect(quotaSnap?.cooldown_remaining_ms).toBeGreaterThan(60_000);
+    expect(quotaSnap?.cooldown_remaining_ms).toBeGreaterThan(55_000);
+    expect(quotaSnap?.cooldown_remaining_ms).toBeLessThanOrEqual(60_000);
 
     const quotaCallsAfterFirst = quotaUp.calls();
     expect((await send(quotaModel)).status).toBe(200);
@@ -625,5 +633,95 @@ test("multi-node Redis health Pub/Sub, cold-start active anomaly replay, and clu
   } finally {
     await Promise.all([nodeA.close(), nodeB.close(), nodeC?.close()]);
     await Promise.all([failingUp.stop(), okUp.stop()]);
+  }
+});
+
+test("Redis subsidy adjustment preserves TTL across refunds and overruns, and Redis TIME rebases clock-skewed health events", async () => {
+  const ns = `irch_skew_${crypto.randomUUID().slice(0, 8)}`;
+  const nodeA = createGatewayRuntime({
+    config: fx.makeConfig({ redisUrl: fx.redisUrl, redisNamespace: ns }),
+    db: fx.db,
+    wasmExecutor: null,
+    routerOptions: { failureThreshold: 1, baseOpenMs: 60_000 },
+  });
+  const nodeB = createGatewayRuntime({
+    config: fx.makeConfig({ redisUrl: fx.redisUrl, redisNamespace: ns }),
+    db: fx.db,
+    wasmExecutor: null,
+    routerOptions: { failureThreshold: 1, baseOpenMs: 60_000 },
+  });
+  const redis = new RedisClient(fx.redisUrl, { autoReconnect: false });
+  try {
+    await Promise.all([nodeA.start(), nodeB.start()]);
+    await waitUntil(() => nodeA.cluster.isRedisConnected() && nodeB.cluster.isRedisConnected());
+
+    const bucketNowMs = Date.now();
+    const d = new Date(bucketNowMs);
+    const hourBucket = `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, "0")}${String(d.getUTCDate()).padStart(2, "0")}${String(d.getUTCHours()).padStart(2, "0")}`;
+    const scope = "skew-sub:USD";
+    const limit = 100_000_000_000_000_000_000n;
+    const step = 40_000_000_000_000_000_001n;
+    const consumed = await nodeA.cluster.consumeHourlySubsidyBudget(
+      scope,
+      step,
+      limit,
+      bucketNowMs,
+    );
+    expect(consumed.allowed).toBe(true);
+    expect(consumed.used_atoms).toBe(step);
+
+    const redisKey = `${ns}:subsidy:${scope}:${hourBucket}`;
+    const ttlBefore = Number(await redis.send("PTTL", [redisKey]));
+    expect(ttlBefore).toBeGreaterThan(0);
+
+    const afterOverrun = await nodeB.cluster.adjustHourlySubsidyBudget(
+      scope,
+      30_000_000_000_000_000_002n,
+      bucketNowMs,
+    );
+    expect(afterOverrun).toBe(70_000_000_000_000_000_003n);
+    const ttlAfterOverrun = Number(await redis.send("PTTL", [redisKey]));
+    expect(ttlAfterOverrun).toBeGreaterThan(0);
+    expect(ttlAfterOverrun).toBeLessThanOrEqual(ttlBefore);
+
+    const afterClampedRefund = await nodeA.cluster.adjustHourlySubsidyBudget(
+      scope,
+      -99_000_000_000_000_000_000n,
+      bucketNowMs,
+    );
+    expect(afterClampedRefund).toBe(0n);
+    expect(Number(await redis.send("PTTL", [redisKey]))).toBeGreaterThan(0);
+
+    const skewedChannelId = crypto.randomUUID();
+    const futureSkewMs = Date.now() + 3_600_000;
+    nodeA.cluster.publishCircuitEvent({
+      channel_id: skewedChannelId,
+      state: "OPEN",
+      circuit_id: crypto.randomUUID(),
+      issued_at_ms: futureSkewMs,
+      open_duration_ms: 60_000,
+      cooldown_duration_ms: 0,
+      track: "circuit",
+      expires_at_epoch_ms: futureSkewMs + 60_000,
+    });
+    await waitUntil(() => nodeB.router.snapshotChannelById(skewedChannelId)?.state === "OPEN");
+
+    const activeRaw = await redis.send("HGET", [
+      `${ns}:channel_health:active`,
+      `${skewedChannelId}:circuit`,
+    ]);
+    const stored = JSON.parse(String(activeRaw)) as {
+      issued_at_ms: number;
+      expires_at_epoch_ms: number;
+    };
+    expect(Math.abs(stored.issued_at_ms - Date.now())).toBeLessThan(10_000);
+    expect(stored.expires_at_epoch_ms - stored.issued_at_ms).toBe(60_000);
+
+    nodeB.router.resetChannel(skewedChannelId);
+    await waitUntil(() => nodeB.router.snapshotChannelById(skewedChannelId)?.state === "CLOSED");
+    await waitUntil(() => nodeA.router.snapshotChannelById(skewedChannelId)?.state === "CLOSED");
+  } finally {
+    redis.close();
+    await Promise.all([nodeA.close(), nodeB.close()]);
   }
 });

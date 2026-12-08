@@ -123,84 +123,79 @@ export function hasSseText(event: SSEEvent, protocol: Protocol): boolean {
   );
 }
 
-export function hasSseSubstantiveContent(event: SSEEvent, protocol: Protocol): boolean {
-  if (!event.data || event.data === "[DONE]" || event.event === "error" || event.event === "ping") {
-    return false;
-  }
-  let body: Record<string, unknown>;
-  try {
-    body = optionalObject(JSON.parse(event.data));
-  } catch {
-    return false;
-  }
-  if (body.error || body.type === "error" || body.type === "response.failed") return false;
-  const type = body.type ?? event.event;
-  if (type === "ping") return false;
-  if (protocol === "chat") {
-    return (
-      Array.isArray(body.choices) &&
-      body.choices.some((choice) => {
-        const delta = optionalObject(optionalObject(choice).delta);
-        return (
-          hasChatTextDelta(delta) ||
-          hasChatToolDelta(delta) ||
-          nonempty(delta.reasoning_content) ||
-          nonempty(delta.reasoning)
-        );
-      })
-    );
-  }
-  if (protocol === "messages") {
-    const delta = optionalObject(body.delta);
-    const block = optionalObject(body.content_block);
-    return (
-      (type === "content_block_delta" &&
-        ((delta.type === "text_delta" && nonempty(delta.text)) ||
-          (delta.type === "thinking_delta" && nonempty(delta.thinking)) ||
-          (delta.type === "input_json_delta" && nonempty(delta.partial_json)))) ||
-      (type === "content_block_start" &&
-        ((block.type === "text" && nonempty(block.text)) ||
-          (block.type === "thinking" && nonempty(block.thinking)) ||
-          block.type === "tool_use"))
-    );
-  }
-  if (protocol === "responses") {
-    if (
-      (type === "response.output_text.delta" ||
-        type === "response.refusal.delta" ||
-        type === "response.reasoning_summary_text.delta" ||
-        type === "response.reasoning_text.delta" ||
-        type === "response.function_call_arguments.delta") &&
-      nonempty(body.delta)
-    ) {
-      return true;
-    }
-    if (type === "response.output_item.added") {
-      const item = optionalObject(body.item);
-      return item.type === "function_call" || item.type === "reasoning";
-    }
-    return false;
-  }
-  return (
-    Array.isArray(body.candidates) &&
-    body.candidates.some((candidate) => {
-      const parts = optionalObject(optionalObject(candidate).content).parts;
-      return (
-        Array.isArray(parts) &&
-        parts.some((item) => {
-          const part = optionalObject(item);
-          return nonempty(part.text) || Boolean(part.functionCall || part.function_call);
-        })
-      );
-    })
+const FUNDING_ERROR_CODES = new Set([
+  "insufficient_quota",
+  "billing_hard_limit",
+  "billing_hard_limit_reached",
+  "credit_balance",
+  "insufficient_balance",
+]);
+const FUNDING_ERROR_MESSAGE =
+  /\b(?:credit balance is too low|exceeded your current quota|spending limit|insufficient balance)\b/i;
+const CREDENTIAL_ERROR_CODES = new Set([
+  "invalid_api_key",
+  "authentication_error",
+  "invalid_x_api_key",
+  "api_key_invalid",
+  "expired_api_key",
+]);
+const CREDENTIAL_ERROR_MESSAGE = /^(?:invalid|incorrect|expired) (?:x-)?api[- ]key\b/i;
+
+const CONTEXT_WINDOW_ERROR_CODES = new Set([
+  "context_length_exceeded",
+  "string_above_max_length",
+  "max_tokens_exceeded",
+  "prompt_too_long",
+  "input_too_long",
+  "request_too_large",
+]);
+const CONTEXT_WINDOW_ERROR_MESSAGE =
+  /\b(?:maximum context length|context length exceeded|prompt is too long|exceeds the maximum number of tokens|input is too long|token count exceeds|too many tokens|context window)\b/i;
+const CONTENT_POLICY_ERROR_CODES = new Set([
+  "content_policy_violation",
+  "content_filter",
+  "content_filtered",
+  "prohibited_content",
+  "safety",
+  "moderation_blocked",
+]);
+const CONTENT_POLICY_ERROR_MESSAGE =
+  /\b(?:content policy|content management policy|safety policy|violates?[^.\n]{0,40}safety|flagged by[^.\n]{0,40}moderation|blocked by[^.\n]{0,40}safety)\b/i;
+
+export type UpstreamSemanticErrorKind = "context_window_exceeded" | "content_policy_violation";
+
+export function classifyUpstreamSemanticError(
+  status: number,
+  body: unknown,
+): UpstreamSemanticErrorKind | null {
+  if (status !== 400 && status !== 403 && status !== 413 && status !== 422) return null;
+  const root = optionalObject(body);
+  const errObj = optionalObject(root.error ?? root);
+  const codes = [errObj.code, errObj.type, errObj.status, root.code, root.type].flatMap((value) =>
+    typeof value === "string" ? [value.toLowerCase()] : [],
   );
+  const message =
+    typeof errObj.message === "string"
+      ? errObj.message
+      : typeof root.message === "string"
+        ? root.message
+        : "";
+  if (
+    status !== 403 &&
+    (codes.some((code) => CONTEXT_WINDOW_ERROR_CODES.has(code)) ||
+      CONTEXT_WINDOW_ERROR_MESSAGE.test(message))
+  ) {
+    return "context_window_exceeded";
+  }
+  if (
+    status !== 413 &&
+    (codes.some((code) => CONTENT_POLICY_ERROR_CODES.has(code)) ||
+      CONTENT_POLICY_ERROR_MESSAGE.test(message))
+  ) {
+    return "content_policy_violation";
+  }
+  return null;
 }
-
-const QUOTA_DEPLETED_PATTERN =
-  /\b(?:insufficient_quota|quota_exceeded|billing_hard_limit|credit_balance|credit balance is too low|exceeded your current quota|spending limit|insufficient balance|account balance)\b/i;
-
-const AUTH_FAILURE_PATTERN =
-  /\b(?:invalid_api_key|authentication_error|invalid_x_api_key|api_key_invalid|expired_api_key|unauthorized|permission_error)\b/i;
 
 export function classifyUpstreamErrorSubcode(
   status: number,
@@ -209,19 +204,30 @@ export function classifyUpstreamErrorSubcode(
   if (status === 402) return "upstream_quota_depleted";
   const root = optionalObject(body);
   const errObj = optionalObject(root.error ?? root);
-  const combined = [
-    typeof errObj.code === "string" ? errObj.code : "",
-    typeof errObj.type === "string" ? errObj.type : "",
-    typeof errObj.status === "string" ? errObj.status : "",
-    typeof errObj.message === "string" ? errObj.message : "",
-    typeof root.message === "string" ? root.message : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
-  if (combined && QUOTA_DEPLETED_PATTERN.test(combined)) {
+  const codes = [errObj.code, errObj.type, errObj.status].flatMap((value) =>
+    typeof value === "string" ? [value.toLowerCase()] : [],
+  );
+  const message =
+    typeof errObj.message === "string"
+      ? errObj.message
+      : typeof root.message === "string"
+        ? root.message
+        : "";
+  if (
+    codes.some((code) => FUNDING_ERROR_CODES.has(code)) ||
+    (status === 400 && FUNDING_ERROR_MESSAGE.test(message))
+  ) {
     return "upstream_quota_depleted";
   }
-  if (status === 401 || (status === 403 && (!combined || AUTH_FAILURE_PATTERN.test(combined)))) {
+  if (
+    status === 401 ||
+    (status === 403 &&
+      (codes.some((code) => CREDENTIAL_ERROR_CODES.has(code)) ||
+        (codes.every(
+          (code) => code === "" || code === "permission_error" || code === "forbidden",
+        ) &&
+          CREDENTIAL_ERROR_MESSAGE.test(message.trimStart()))))
+  ) {
     return "auth_error";
   }
   if (status === 429) return "rate_limited_429";

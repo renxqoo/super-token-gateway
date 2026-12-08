@@ -5,6 +5,14 @@ type BucketState = {
   active: number;
 };
 
+export type ChannelLoadSnapshot = {
+  active: number;
+  concurrencyUtilization: number;
+  rpmUtilization: number;
+  tpmUtilization: number;
+  pressure: number;
+};
+
 export class LocalRateLimiter {
   private readonly buckets = new Map<string, BucketState>();
   private readonly now: () => number;
@@ -18,6 +26,52 @@ export class LocalRateLimiter {
     const b = this.buckets.get(key);
     if (!b || b.active <= 0) return 0;
     return Math.min(1, b.active / maxConcurrency);
+  }
+
+  getLoad(
+    key: string,
+    limits: { rpm: number; tpm?: number | undefined; concurrency: number },
+    estimatedTokens = 0,
+  ): ChannelLoadSnapshot {
+    const b = this.buckets.get(key);
+    const hasTpm =
+      limits.tpm !== undefined &&
+      Number.isFinite(limits.tpm) &&
+      limits.tpm > 0 &&
+      limits.tpm < Number.MAX_SAFE_INTEGER;
+    if (!b) {
+      const tpmUtilization =
+        hasTpm && estimatedTokens > 0 ? Math.min(1, estimatedTokens / limits.tpm!) : 0;
+      return {
+        active: 0,
+        concurrencyUtilization: 0,
+        rpmUtilization: 0,
+        tpmUtilization,
+        pressure: tpmUtilization,
+      };
+    }
+    const t = this.now();
+    const expired = t - b.windowStartMs >= 60_000;
+    const reqCount = expired ? 0 : b.reqCount;
+    const tokenCount = expired ? 0 : b.tokenCount;
+    const concurrencyUtilization =
+      Number.isFinite(limits.concurrency) && limits.concurrency > 0 && b.active > 0
+        ? Math.min(1, b.active / limits.concurrency)
+        : 0;
+    const rpmUtilization =
+      Number.isFinite(limits.rpm) && limits.rpm > 0 && reqCount > 0
+        ? Math.min(1, reqCount / limits.rpm)
+        : 0;
+    const projectedTokens = tokenCount + Math.max(0, estimatedTokens);
+    const tpmUtilization =
+      hasTpm && projectedTokens > 0 ? Math.min(1, projectedTokens / limits.tpm!) : 0;
+    return {
+      active: b.active,
+      concurrencyUtilization,
+      rpmUtilization,
+      tpmUtilization,
+      pressure: Math.min(1, Math.max(concurrencyUtilization, rpmUtilization, tpmUtilization)),
+    };
   }
 
   acquire(
@@ -50,6 +104,90 @@ export class LocalRateLimiter {
         released = true;
         if (b.active > 0) b.active--;
       },
+    };
+  }
+}
+
+type ShadowRateWindow = { windowStartMs: number; reqCount: number; tokenCount: number };
+type SaturationHint = { untilMs: number; reason: "rpm" | "tpm" | "concurrency" };
+
+export class ChannelLoadTracker {
+  private readonly activeCounts = new Map<string, number>();
+  private readonly windows = new Map<string, ShadowRateWindow>();
+  private readonly hints = new Map<string, SaturationHint>();
+
+  constructor(private readonly now: () => number = () => performance.now()) {}
+
+  onPermitRegistered(key: string): void {
+    this.activeCounts.set(key, (this.activeCounts.get(key) ?? 0) + 1);
+  }
+
+  onGranted(key: string, estimatedTokens: number): void {
+    const t = this.now();
+    this.hints.delete(key);
+    let w = this.windows.get(key);
+    if (!w || t - w.windowStartMs >= 60_000) {
+      w = { windowStartMs: t, reqCount: 0, tokenCount: 0 };
+      this.windows.set(key, w);
+    }
+    w.reqCount++;
+    if (Number.isFinite(estimatedTokens) && estimatedTokens > 0) {
+      w.tokenCount += estimatedTokens;
+    }
+  }
+
+  onDenied(key: string, reason: string): void {
+    if (reason !== "rpm" && reason !== "tpm" && reason !== "concurrency") return;
+    const ttlMs = reason === "concurrency" ? 1_000 : 2_000;
+    this.hints.set(key, { untilMs: this.now() + ttlMs, reason });
+  }
+
+  onRelease(key: string): void {
+    const cur = (this.activeCounts.get(key) ?? 0) - 1;
+    if (cur > 0) this.activeCounts.set(key, cur);
+    else this.activeCounts.delete(key);
+    if (this.hints.get(key)?.reason === "concurrency") this.hints.delete(key);
+  }
+
+  getLoad(
+    key: string,
+    limits: { rpm: number; tpm?: number | undefined; concurrency: number },
+    estimatedTokens = 0,
+  ): ChannelLoadSnapshot {
+    const active = this.activeCounts.get(key) ?? 0;
+    const t = this.now();
+    const w = this.windows.get(key);
+    const expired = !w || t - w.windowStartMs >= 60_000;
+    const reqCount = expired ? 0 : w.reqCount;
+    const tokenCount = expired ? 0 : w.tokenCount;
+    const hint = this.hints.get(key);
+    const saturatedHint = hint && hint.untilMs > t ? 1 : 0;
+    if (hint && hint.untilMs <= t) this.hints.delete(key);
+    const concurrencyUtilization =
+      Number.isFinite(limits.concurrency) && limits.concurrency > 0 && active > 0
+        ? Math.min(1, active / limits.concurrency)
+        : 0;
+    const rpmUtilization =
+      Number.isFinite(limits.rpm) && limits.rpm > 0 && reqCount > 0
+        ? Math.min(1, reqCount / limits.rpm)
+        : 0;
+    const hasTpm =
+      limits.tpm !== undefined &&
+      Number.isFinite(limits.tpm) &&
+      limits.tpm > 0 &&
+      limits.tpm < Number.MAX_SAFE_INTEGER;
+    const projectedTokens = tokenCount + Math.max(0, estimatedTokens);
+    const tpmUtilization =
+      hasTpm && projectedTokens > 0 ? Math.min(1, projectedTokens / limits.tpm!) : 0;
+    return {
+      active,
+      concurrencyUtilization,
+      rpmUtilization,
+      tpmUtilization,
+      pressure: Math.min(
+        1,
+        Math.max(concurrencyUtilization, rpmUtilization, tpmUtilization, saturatedHint),
+      ),
     };
   }
 }

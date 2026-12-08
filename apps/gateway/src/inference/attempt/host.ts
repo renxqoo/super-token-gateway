@@ -21,6 +21,7 @@ import type {
   PlaintextStats,
   SSEEvent,
   PreparedUpstreamRequest,
+  UpstreamSemanticErrorKind,
 } from "@gateway/ai";
 import type { ChannelHealthCollector } from "../../channel-health-collector.ts";
 import type {
@@ -40,6 +41,7 @@ export type RetryAttempt = {
   retryAfterMs?: number | undefined;
   failureKind?: RequestFailureKind | undefined;
   deferredRateLimitCooldown?: boolean | undefined;
+  semanticFallback?: UpstreamSemanticErrorKind | undefined;
 };
 export type HoldDisposition = "release" | "release_customer" | "unknown";
 
@@ -97,6 +99,8 @@ export type AttemptRequest = {
   readonly isStream: boolean;
   readonly includeChatUsage: boolean;
   readonly includeUsageCost?: boolean | undefined;
+  readonly hasContextWindowFallback?: boolean | undefined;
+  readonly hasContentPolicyFallback?: boolean | undefined;
   readonly maxStreamDurationMs: number;
 };
 
@@ -120,6 +124,7 @@ export type AttemptAdmission = {
 };
 
 export type AttemptSignals = {
+  readonly deadlineMs: number;
   readonly aborted: boolean;
   readonly reason: unknown;
   readonly hasPostDispatchGrace: boolean;
@@ -259,6 +264,7 @@ export type HeldChannelOutcome = ChannelOutcome & {
 export type AttemptRouting = {
   rejectedOutcome(notExecuted?: boolean, requireEvidence?: boolean): AttemptOutcome;
   releaseBackups(): void;
+  pinStickyChannel?: (() => void) | undefined;
   readonly channel: ChannelOutcome;
   holdChannel(): HeldChannelOutcome;
 };

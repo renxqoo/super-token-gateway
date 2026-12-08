@@ -18,13 +18,16 @@ import { QueryContent } from '@/components/page/query-content'
 import { ChannelHealthTimeseriesCharts } from './channel-health-charts'
 import {
   cooldownTrackLabel,
-  describeChannelRuntimeState,
+  describeChannelRuntimeDetail,
+  formatConcurrencyLoad,
   formatDurationMs,
   formatLatencyMs,
   formatPercent,
+  formatSubsidyLoss,
   formatTps,
   healthEventTypeLabel,
 } from './channel-health-format'
+import { ChannelHealthBarcodeStrip } from './channel-health-status-board'
 
 type ChannelHealthDrawerProps = {
   channel: ChannelHealthSummaryItem | null
@@ -157,7 +160,14 @@ export function ChannelHealthDrawer({
               },
               {
                 label: '实时状态说明',
-                value: describeChannelRuntimeState(channel) || '正常服务中',
+                value: describeChannelRuntimeDetail(channel),
+              },
+              {
+                label: '实时并发负载',
+                value: formatConcurrencyLoad(
+                  channel.in_flight,
+                  channel.concurrency_utilization
+                ),
               },
               {
                 label: '窗口完成率 / 60s',
@@ -168,8 +178,16 @@ export function ChannelHealthDrawer({
                 value: `${formatLatencyMs(channel.p50_ttft_ms)} / ${formatLatencyMs(channel.p95_ttft_ms)}`,
               },
               {
+                label: '实时滚动延迟（P50 / P95 / P99）',
+                value: `${formatLatencyMs(channel.latency_p50_ms)} / ${formatLatencyMs(channel.latency_p95_ms)} / ${formatLatencyMs(channel.latency_p99_ms)}`,
+              },
+              {
                 label: '输出速率 / 缓存命中',
                 value: `${formatTps(channel.avg_tps ?? channel.ewma_tokens_per_sec)} / ${formatPercent(channel.cache_hit_rate)}`,
+              },
+              {
+                label: '实时吞吐下界（P50 / P90）',
+                value: `${formatTps(channel.tps_p50)} / ${formatTps(channel.tps_p90)}`,
               },
               {
                 label: '连续失败 / 退避级别',
@@ -191,8 +209,30 @@ export function ChannelHealthDrawer({
                 label: '毛利保护拦截',
                 value: channel.margin_guard_blocked,
               },
+              {
+                label: '累计补贴亏损',
+                value: formatSubsidyLoss(channel.subsidy_loss_atoms),
+              },
             ]}
           />
+
+          {channel.timeline && channel.timeline.length > 0 && (
+            <div className='space-y-1.5 rounded-lg border bg-card p-3'>
+              <div className='flex items-center justify-between text-xs'>
+                <span className='font-medium text-foreground'>
+                  窗口红绿健康时间条
+                </span>
+                <span className='text-[11px] text-muted-foreground'>
+                  悬停细条查看该时间片明细
+                </span>
+              </div>
+              <ChannelHealthBarcodeStrip
+                slots={channel.timeline}
+                window={window}
+                tall
+              />
+            </div>
+          )}
 
           <Tabs defaultValue='trends'>
             <TabsList>
@@ -310,8 +350,10 @@ export function ChannelHealthDrawer({
                           </span>
                         )}
                         <span className='font-mono text-muted-foreground'>
-                          EWMA {formatLatencyMs(health?.ewma_latency_ms)} ·{' '}
-                          {formatTps(health?.ewma_tokens_per_sec)}
+                          EWMA {formatLatencyMs(health?.ewma_latency_ms)} · P99{' '}
+                          {formatLatencyMs(health?.latency_p99_ms)} ·{' '}
+                          {formatTps(health?.ewma_tokens_per_sec)} (P90{' '}
+                          {formatTps(health?.tps_p90)})
                         </span>
                       </div>
                     </div>

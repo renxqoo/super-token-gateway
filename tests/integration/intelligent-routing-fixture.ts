@@ -141,7 +141,6 @@ export function createIntelligentRoutingFixture(prefix: string, withRedis = fals
         maxBodyBytes: 2 * 1024 * 1024,
         holdTtlMs: 30_000,
         attemptTimeoutMs: 4000,
-        defaultFirstContentTimeoutMs: 4000,
         snapshotPollMs: 0,
         microBatchWindowMs: 2,
         microBatchMaxSize: 32,
@@ -233,6 +232,14 @@ export function flatFee(atoms: string) {
     ceilings: { requests: "1" },
   };
 }
+
+export const CACHE_429_NOT_EXECUTED_FIXTURE = {
+  path: "error.code",
+  equals: "rejected_before_generation",
+  when_http_status: [429],
+  execution: "NOT_EXECUTED",
+  retry_kind: "rate_limit",
+};
 
 export function tokenPrice(inputAtoms = "1", outputAtoms = "1", cachedAtoms?: string) {
   return {
@@ -489,6 +496,7 @@ export async function seedRoutingProperty(
     funded?: boolean;
     routingPolicy?: Record<string, unknown>;
     retryPolicy?: Record<string, unknown>;
+    adapterOverrides?: Record<string, unknown>;
   }[],
 ) {
   const tag = crypto.randomUUID().slice(0, 8);
@@ -560,16 +568,18 @@ export async function seedRoutingProperty(
       cost_version_id: cost.id,
       priority: routes.length - index,
       retry_policy: route.retryPolicy,
+      ...(route.adapterOverrides ? { adapter_overrides: route.adapterOverrides } : {}),
     });
     channels.push(String(channel.id));
   }
   return {
     model,
     channels,
-    request: (fields = {}, headers: Record<string, string> = {}) =>
+    request: (fields = {}, headers: Record<string, string> = {}, signal?: AbortSignal) =>
       runtime.publicApp.fetch(
         new Request("http://gateway.local/v1/chat/completions", {
           method: "POST",
+          signal: signal ?? null,
           headers: {
             authorization: `Bearer ${key.key}`,
             "content-type": "application/json",

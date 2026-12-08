@@ -3,6 +3,7 @@ import { createGatewayRuntime } from "@gateway/gateway";
 import type { Scenario } from "../../apps/mock-providers/src/app.ts";
 import {
   AGENT_TOOLS,
+  CACHE_429_NOT_EXECUTED_FIXTURE,
   consumeChatStream,
   createIntelligentRoutingFixture,
   fetchChargeRow,
@@ -73,7 +74,7 @@ test("complex 6-turn long-context streaming agent failover with mock-providers a
       concurrency: 100,
       routing_policy: {
         timeouts: { first_content_timeout_ms: 1_200, stream_idle_timeout_ms: 5_000 },
-        cache_affinity: { cache_ttl_ms: 900_000, min_cache_tokens: 1024 },
+        cache_affinity: { cache_ttl_ms: 900_000 },
         health_probe: { enabled: true, mode: "models", interval_ms: 30_000 },
       },
     });
@@ -87,7 +88,7 @@ test("complex 6-turn long-context streaming agent failover with mock-providers a
       concurrency: 100,
       routing_policy: {
         timeouts: { first_content_timeout_ms: 5_000, stream_idle_timeout_ms: 5_000 },
-        cache_affinity: { cache_ttl_ms: 900_000, min_cache_tokens: 1024 },
+        cache_affinity: { cache_ttl_ms: 900_000 },
       },
     });
 
@@ -108,6 +109,7 @@ test("complex 6-turn long-context streaming agent failover with mock-providers a
     );
 
     const model = `agent-frontier-${tag}`;
+    const unavailableCode = "supplier_temporarily_unavailable";
     const upstreamModel = `upstream-agent-${tag}`;
     await call("PUT", "/internal/v1/models", {
       name: model,
@@ -118,10 +120,9 @@ test("complex 6-turn long-context streaming agent failover with mock-providers a
         operations: ["chat"],
         mode: "active",
         execution_policy: "route",
-        profile: "balanced",
         first_content_target_ms: 1500,
         cache_affinity_min_tokens: 1024,
-        fallback_margin_policy: { default_mode: "no_loss" },
+        margin_guard: { default_mode: "no_loss" },
       },
     });
     await call("PUT", "/internal/v1/routes", {
@@ -133,6 +134,18 @@ test("complex 6-turn long-context streaming agent failover with mock-providers a
       cost_version_id: primarySupPrice.id,
       priority: 10,
       weight: 100,
+      adapter_overrides: {
+        error_rules: [
+          CACHE_429_NOT_EXECUTED_FIXTURE,
+          {
+            when_http_status: [503],
+            path: "error.code",
+            equals: unavailableCode,
+            execution: "NOT_EXECUTED",
+            retry_kind: "retryable",
+          },
+        ],
+      },
       retry_policy: {
         max_attempts: 2,
         first_content_timeout_ms: 1_200,
@@ -257,7 +270,10 @@ test("complex 6-turn long-context streaming agent failover with mock-providers a
 
     await mockPrimary.setScenario(upstreamModel, {
       ...baseScenario("primary-A", 48_000),
-      failSequence: [{ status: 429, retryAfterSeconds: 0.2 }, "ok"],
+      failSequence: [
+        { status: 429, retryAfterSeconds: 0.2, errorCode: CACHE_429_NOT_EXECUTED_FIXTURE.equals },
+        "ok",
+      ],
     });
     const backupReqsBeforeT3 = mockBackup.stats.requests;
     const t3 = await runAgentTurn();
@@ -284,7 +300,7 @@ test("complex 6-turn long-context streaming agent failover with mock-providers a
     expect(t4.done).toBe(true);
     expect(t4.channel).toBe(String(chBackup.name));
     expect(t4.toolCall?.name).toBe("run_verification_suite");
-    expect(runtime.router.snapshotChannelById(String(chPrimary.id))?.state).toBe("OPEN");
+    expect(runtime.router.snapshotChannelById(String(chPrimary.id))?.state).toBe("CLOSED");
     const c4 = await fetchChargeRow(fx.db, t4.requestId);
     expect(c4.channel_id).toBe(String(chBackup.id));
     expect(c4.usage).toMatchObject({
@@ -311,11 +327,16 @@ test("complex 6-turn long-context streaming agent failover with mock-providers a
     });
     appendToolTurn(t4.toolCall!, "step4");
 
+    await mockPrimary.setScenario(upstreamModel, {
+      ...baseScenario("primary-A", 64_000),
+      failSequence: [{ status: 503, errorCode: unavailableCode }],
+    });
     await mockBackup.setScenario(upstreamModel, baseScenario("backup-B", 64_000));
     const t5 = await runAgentTurn();
     expect(t5.done).toBe(true);
     expect(t5.channel).toBe(String(chBackup.name));
     expect(t5.toolCall?.name).toBe("generate_cost_report");
+    expect(runtime.router.snapshotChannelById(String(chPrimary.id))?.state).toBe("OPEN");
     const c5 = await fetchChargeRow(fx.db, t5.requestId);
     expect(c5.usage).toMatchObject({
       input_tokens: "8000",
@@ -329,7 +350,7 @@ test("complex 6-turn long-context streaming agent failover with mock-providers a
     await mockPrimary.setProbeStatus(200);
     await mockPrimary.setScenario(upstreamModel, baseScenario("primary-A", 72_000));
     const probeRes = await call("POST", `/internal/v1/channels/${chPrimary.id}/probe`, {
-      mode: "models",
+      mode: "chat_minimal",
       recover_on_success: true,
     });
     expect(probeRes.ok).toBe(true);
@@ -383,9 +404,9 @@ test("complex 6-turn long-context streaming agent failover with mock-providers a
     const pHealth = chRows.find((r) => r.channel_id === chPrimary.id)!;
     const bHealth = chRows.find((r) => r.channel_id === chBackup.id)!;
     expect(pHealth.in_place_cache_retries).toBe(1);
-    expect(pHealth.failover_out_total).toBe(1);
+    expect(pHealth.failover_out_total).toBe(2);
     expect((pHealth.failures as Record<string, number>).first_content_timeout).toBe(1);
-    expect(bHealth.failover_in_success_total).toBe(1);
+    expect(bHealth.failover_in_success_total).toBe(2);
     expect(bHealth.complete_deliveries).toBe(3);
 
     const audit = await call("GET", "/internal/v1/audit/conservation");
@@ -499,7 +520,7 @@ test("long-context failover margin guard (no_loss vs budgeted_subsidy vs VIP ava
 
     const model = `margin-agent-${tag}`;
     const upstreamModel = `upstream-margin-${tag}`;
-    const configureModel = (fallbackMarginPolicy: Record<string, unknown>) =>
+    const configureModel = (marginGuard: Record<string, unknown>) =>
       call("PUT", "/internal/v1/models", {
         name: model,
         operations: ["chat"],
@@ -509,9 +530,8 @@ test("long-context failover margin guard (no_loss vs budgeted_subsidy vs VIP ava
           operations: ["chat"],
           mode: "active",
           execution_policy: "route",
-          profile: "balanced",
           first_content_target_ms: 1500,
-          fallback_margin_policy: fallbackMarginPolicy,
+          margin_guard: marginGuard,
         },
       });
 

@@ -1,12 +1,18 @@
 import { type Protocol, isConversationalOperation } from "@gateway/ai/values";
-import { SSEParser, type ProviderStream, type SSEEvent } from "@gateway/ai";
+import {
+  SSEParser,
+  type ProviderStream,
+  type ProviderStreamFrame,
+  type SSEEvent,
+  type StreamFrames,
+} from "@gateway/ai";
 import { GatewayError } from "@gateway/contracts";
 import { createStreamChunkReader, createStreamRelay } from "../stream-relay.ts";
 import { describeStreamFailure, openProviderStream } from "./provider-stream.ts";
 import { channelResponseHeaders } from "./http.ts";
 import type { AttemptContext } from "../host.ts";
 import { respondClientAborted } from "../outcome.ts";
-import type { WasmPrelude } from "./stream-prelude.ts";
+import type { ConversationOpening } from "./conversation-opening.ts";
 import { resolveStreamUsage, settleInterruptedStream } from "./stream-settlement.ts";
 import { openBufferedStreamAttempt, openRelayedStreamAttempt } from "./stream-attempt.ts";
 import { relayMediaStream } from "./media-stream.ts";
@@ -38,6 +44,7 @@ async function respondToFastBufferedSse(
   context: AttemptContext,
   fastSseBody: Uint8Array,
   headers: Record<string, string>,
+  opening?: ConversationOpening,
 ): Promise<Response> {
   const {
     request: { operation },
@@ -48,7 +55,7 @@ async function respondToFastBufferedSse(
     preRequestAudit,
     describeFailure,
   } = context;
-  const stream = openBufferedStreamAttempt(context);
+  const stream = openBufferedStreamAttempt(context, opening?.firstContentAt);
   telemetry.noteClientSse("buffered");
   const interrupted = () =>
     stream.durationTimeout() !== undefined ||
@@ -77,29 +84,46 @@ async function respondToFastBufferedSse(
       await accounting.finalizeHold("unknown");
       return stop();
     }
-    const parser = new SSEParser();
-    const translator = (providerStream = openProviderStream(context, operation as Protocol, false));
-    const { events, error: framingError } = parser.read(fastSseBody, true);
+    const parser = opening?.decoder ?? new SSEParser();
+    const translator = (providerStream =
+      opening?.provider ?? openProviderStream(context, operation as Protocol, false));
     const terminalChunks: Uint8Array[] = [];
-    for (let i = 0; i < events.length; i++) {
-      const event = events[i]!;
-      if (describeFailure) translating = event;
-      const translated = translator.consume(event, stream.waitingForFirstContent);
-      translating = undefined;
+    const emit = (translated: ProviderStreamFrame, held: boolean) => {
       if (translated.hasSourceText) telemetry.requestTrace?.markUpstreamFirstText();
-      if (translated.hasSourceContent) stream.observeFirstContent();
+      if (translated.hasSourceContent || translated.hasDeliverableContent)
+        stream.observeFirstContent();
       if (translated.hasTargetText) sawFirstText = true;
-      if (translated.chunks.length && event.event !== "error") stream.confirmProbe();
-      const isTerminal = translated.terminal || translator.holdTerminal;
-      for (let j = 0; j < translated.chunks.length; j++) {
-        const chunk = translated.chunks[j]!;
+      if (translated.chunks.length) stream.confirmProbe();
+      const isTerminal = translated.terminal || held;
+      for (const chunk of translated.chunks) {
         if (isTerminal) terminalChunks.push(chunk);
         else out.enqueue(chunk);
       }
-    }
-    if (framingError) {
-      invalidTrailingFrame = translator.terminal;
-      throw framingError;
+    };
+    const emitBatch = ({ events, error }: StreamFrames, start = 0) => {
+      for (let i = start; i < events.length; i++) {
+        const event = events[i]!;
+        if (describeFailure) translating = event;
+        const frame = translator.consume(event, stream.waitingForFirstContent);
+        translating = undefined;
+        emit(frame, translator.holdTerminal);
+      }
+      if (error) {
+        invalidTrailingFrame = translator.terminal;
+        throw error;
+      }
+    };
+    if (opening) {
+      if (opening.deferredError) {
+        translating = opening.deferredError.event;
+        throw opening.deferredError.error;
+      }
+      for (const part of opening.frames) emit(part.frame, part.held);
+      const batch = opening.batch;
+      emitBatch(batch, batch.next);
+      if (batch.remainder) emitBatch(parser.read(batch.remainder, true));
+    } else {
+      emitBatch(parser.read(fastSseBody, true));
     }
     if (parser.incomplete) {
       invalidTrailingFrame = translator.terminal;
@@ -164,7 +188,7 @@ export function respondToStream(
   context: AttemptContext,
   upstreamBody: ReadableStream<Uint8Array> | null,
   tracedUpstreamProtocol: Protocol | null,
-  wasmPrelude: WasmPrelude | undefined,
+  opening: ConversationOpening | undefined,
   isWasmStreamProvider: boolean,
   baseAttemptTimeoutMs: number,
   fastSseBody?: Uint8Array,
@@ -189,6 +213,7 @@ export function respondToStream(
     });
   } catch (error) {
     attempt.abort(error);
+    void opening?.dispose(error);
     void upstreamBody?.cancel(error).catch(() => undefined);
     throw error;
   }
@@ -200,15 +225,16 @@ export function respondToStream(
     !isWasmStreamProvider &&
     !prepared.streamFraming.binary
   ) {
-    return respondToFastBufferedSse(context, fastSseBody, headers);
+    return respondToFastBufferedSse(context, fastSseBody, headers, opening);
   }
   const resolvedUpstreamBody =
-    upstreamBody ?? (fastSseBody !== undefined ? new Response(fastSseBody as BodyInit).body : null);
-  const stream = openRelayedStreamAttempt(context, tracedUpstreamProtocol);
+    upstreamBody ??
+    (!opening && fastSseBody !== undefined ? new Response(fastSseBody as BodyInit).body : null);
+  const stream = openRelayedStreamAttempt(context, tracedUpstreamProtocol, opening?.firstContentAt);
   telemetry.noteClientSse("relayed");
   const body = createStreamRelay(
     async (writer) => {
-      const reader = resolvedUpstreamBody?.getReader();
+      const reader = opening?.reader ?? resolvedUpstreamBody?.getReader();
       const chunkReader = reader
         ? createStreamChunkReader(
             reader,
@@ -225,20 +251,14 @@ export function respondToStream(
         : null;
       try {
         if (isConversation) {
-          await relayConversationStream(
-            stream,
-            writer,
-            chunkReader,
-            reader,
-            operation,
-            wasmPrelude,
-          );
+          await relayConversationStream(stream, writer, chunkReader, reader, operation, opening);
         } else {
           await relayMediaStream(stream, writer, chunkReader);
         }
       } finally {
         chunkReader?.dispose();
-        if (reader) {
+        if (opening) await opening.dispose();
+        else if (reader) {
           await reader.cancel().catch(() => undefined);
           reader.releaseLock();
         }

@@ -5,41 +5,53 @@ import {
   MeteredRequestError,
   type MeteredValidationOptions,
   type UpstreamRequestPlan,
+  type UpstreamSemanticErrorKind,
 } from "@gateway/ai";
 import type { AttemptOutcome } from "./attempt/host.ts";
 import type { EffectiveCustomerPrice } from "../pricing.ts";
 import { fastUuid, type HydratedCandidate } from "../proxy-state.ts";
 import type { InferenceRequest } from "./types.ts";
 import { createRouteAttemptQuoter, routeOutputReservation } from "./output-clamping.ts";
-import { createRouteInput, createRouteOutputAdmission, type RouteInput } from "./policy.ts";
+import { createRouteInput, createRouteOutputAdmission } from "./policy.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { InferenceResources } from "./resources.ts";
 import { mapHoldError, type InferenceAccounting } from "./accounting.ts";
-import { selectInferenceRoutes } from "./candidates.ts";
+import { channelTpmLimit, selectInferenceRoutes } from "./candidates.ts";
 import { createUpstreamPreparation, createDispatchReservation } from "./upstream-attempt.ts";
 import { dispatchInferenceAttempt } from "./dispatch.ts";
 import { attemptLimit } from "./failover-policy.ts";
 import {
   canContinueFallbackAfterAttempt,
-  commitFallbackSubsidyBudget,
   customerBudgetRejections,
-  evaluateFallbackMarginPreSwitch,
-  clampedOutputResponse,
+  decorateGatewayResponse,
   isFallbackError,
   recordAmbiguousRetryBlocked,
+  recordChannelSaturated,
   recordSupplierFundingFailure,
+  planAttemptWindow,
   resolveAttemptBudgetTimeout,
   resolveEffectivePricingMeta,
   resolveInPlaceCacheRetryConfig,
   runInPlaceCacheRetry,
-  settleDeferredRateLimitCooldown,
   toGatewayPrepError,
 } from "./failover-guards.ts";
+import {
+  checkMarginGuard,
+  commitSubsidyBudget,
+  findViolatedAmbiguousCostCeiling,
+  refundSubsidyBudgetOnNotExecuted,
+  type AmbiguousRetryCostCeiling,
+  type CommittedSubsidyBudget,
+} from "./margin-guard.ts";
 import { findReplayResponse, replayResponse, type RequestIdentity } from "./request-identity.ts";
 
 type AttemptSwitch = { attemptId: string; outcome: AttemptOutcome };
 
-export type ModelRetry = { error: GatewayError; previous: AttemptSwitch | null };
+export type ModelRetry = {
+  error: GatewayError;
+  previous: AttemptSwitch | null;
+  semanticFallback?: UpstreamSemanticErrorKind | undefined;
+};
 
 export async function routeInference(
   request: InferenceRequest,
@@ -58,18 +70,19 @@ export async function routeInference(
 ): Promise<Response | ModelRetry> {
   const { c, deps, operation, firstByteDeadlineMs, routing } = request;
   const { failover } = routing;
-  let pendingPrevious: AttemptSwitch | null = previous;
+  let pendingSwitchFrom: AttemptSwitch | null = previous;
   let routes;
   try {
     routes = selectInferenceRoutes(request, accounting);
   } catch (error) {
-    if (hasFallback && isFallbackError(error)) return { error, previous: pendingPrevious };
+    if (hasFallback && isFallbackError(error)) return { error, previous: pendingSwitchFrom };
     throw error;
   }
   telemetry.adaptiveFeedback = routes.adaptive?.feedback;
   const {
     selected,
     singleProviderAttempt,
+    ensureProbeFor,
     releaseProbeFor,
     releaseUnusedProbes,
     releaseAllPendingProbes,
@@ -90,6 +103,7 @@ export async function routeInference(
     minClampedOutputTokens,
   );
   let activePluginSignal: AbortSignal | undefined;
+  let activeCommittedSubsidy: CommittedSubsidyBudget | null = null;
   const prepareRouteInput = (candidate: HydratedCandidate) => {
     const signal = deps.snapshot.pluginSignal(candidate.route, candidate.channel);
     activePluginSignal = signal;
@@ -99,116 +113,158 @@ export async function routeInference(
     const input = prepareRouteInput(selected[0]!.route);
     const firstInput = input instanceof Promise ? await input : input;
     if (firstInput instanceof Response) {
-      if (pendingPrevious) await accounting.finishFailedRequest();
+      if (pendingSwitchFrom) await accounting.finishFailedRequest();
       return firstInput;
     }
-    let firstReservation:
-      | {
-          index: number;
-          attemptId: string;
-          input: RouteInput;
-          prepared: UpstreamRequestPlan | null;
-          customer: EffectiveCustomerPrice;
-          outputBound: number;
-          output: ReturnType<typeof routeOutputReservation>;
-          subsidyLossAtoms: bigint;
-          previousFailedChannelId: string | undefined;
-        }
-      | undefined;
-    let lastHoldErr: GatewayError | null = null;
-    let loop1FailedChannelId: string | undefined;
-    let loop1ChannelFailed = false;
 
-    for (let idx = 0; idx < selected.length; idx++) {
-      const entry = selected[idx]!;
+    let holdAcquired = false;
+    let activeAttemptId = "";
+    let activeOutputBound: number | undefined;
+    let maxAttempts: number | undefined;
+    let attemptsMade = 0;
+    let lastError: GatewayError | undefined;
+    let quotaRejection: GatewayError | undefined;
+    let permitsModelRetry = hasFallback;
+    let semanticFallback: UpstreamSemanticErrorKind | undefined;
+    let lastFailedChannelId: string | undefined;
+    let inPlaceRetried = false;
+    const ambiguousRetryCeilings: AmbiguousRetryCostCeiling[] = [];
+
+    for (
+      let cursor = 0;
+      cursor < selected.length && (maxAttempts === undefined || attemptsMade < maxAttempts);
+      cursor++
+    ) {
+      if (cursor > 0) releaseDispatch();
+      const entry = selected[cursor]!;
       const cand = entry.route;
-      if (!deps.router.peekAvailable(cand.channel.id, entry.probe)) {
-        loop1ChannelFailed = true;
+      if (!ensureProbeFor(cursor)) {
         releaseProbeFor(cand.channel.id);
+        if (
+          holdAcquired &&
+          attemptsMade === 0 &&
+          (!lastError || lastError.code === "upstream_failed")
+        ) {
+          lastError = new GatewayError(
+            503,
+            "no_route",
+            "No healthy channel available for this model",
+          );
+        }
         continue;
       }
       if (firstByteDeadlineMs !== null && performance.now() >= firstByteDeadlineMs) {
-        releaseUnusedProbes(idx);
-        throw new GatewayError(
-          504,
-          "upstream_timeout",
-          "Request exceeded first-byte timeout budget",
-        );
+        releaseUnusedProbes(cursor);
+        if (!holdAcquired) {
+          throw new GatewayError(
+            504,
+            "upstream_timeout",
+            "Request exceeded first-byte timeout budget",
+          );
+        }
+        if (attemptsMade === 0) {
+          lastError = new GatewayError(
+            504,
+            "upstream_timeout",
+            "Request exceeded first-byte timeout budget",
+          );
+        }
+        break;
       }
-      const preparedInput = idx === 0 ? firstInput : await prepareRouteInput(cand);
-      if (preparedInput instanceof Response) {
-        if (pendingPrevious) await accounting.finishFailedRequest();
-        return preparedInput;
+      if (holdAcquired) {
+        telemetry.setChannel(cand.channel.name, cand.channel.id);
+        accounting.setDispatched(false);
+      }
+      const attemptInput = cursor === 0 ? firstInput : await prepareRouteInput(cand);
+      if (attemptInput instanceof Response) {
+        releaseAllPendingProbes();
+        if (holdAcquired || pendingSwitchFrom) await accounting.finishFailedRequest();
+        return attemptInput;
       }
       const unavailablePolicy = admitOutputPolicy(cand);
       if (unavailablePolicy) {
-        if (idempotency && !pendingPrevious) {
+        if (!holdAcquired && idempotency && !pendingSwitchFrom) {
           const prior = await findReplayResponse(request, telemetry, idempotency);
           if (prior) return prior;
         }
         return await rejectOutputPolicy(unavailablePolicy);
       }
-      let customer: EffectiveCustomerPrice;
-      let prepared: UpstreamRequestPlan | null;
-      let attemptQuote: ReturnType<typeof quoteAttempt>;
+      const { body: attemptBody, measurement: inputMeasurement, pluginSignal } = attemptInput;
+      pluginSignal.throwIfAborted();
+
+      let routeOutput: ReturnType<typeof routeOutputReservation>;
+      let candBilling: EffectiveCustomerPrice;
+      let preparedAttempt: UpstreamRequestPlan | null;
       let effectiveCustomerPrice: typeof cand.billingPrice;
       let effectiveSupplierPrice: typeof cand.costPrice;
       let meteredValidation: MeteredValidationOptions | undefined;
       let quoteMeasurement: ReservationMeasurement;
-      let routeOutput: ReturnType<typeof routeOutputReservation>;
+      let attemptQuote: ReturnType<typeof quoteAttempt>;
       let canClamp: boolean;
       try {
-        routeOutput = routeOutputReservation(request, cand, preparedInput.body);
+        routeOutput = routeOutputReservation(request, cand, attemptBody, activeOutputBound);
         canClamp = minClampedOutputTokens > 0 && routeOutput.enforcesBound;
-        customer = accounting.customerPrice(cand, preparedInput.body);
+        candBilling = accounting.customerPrice(cand, attemptBody);
         ({ effectiveCustomerPrice, effectiveSupplierPrice, meteredValidation } =
-          resolveEffectivePricingMeta(request, cand, customer));
-        prepared = prepareForReservation(
+          resolveEffectivePricingMeta(request, cand, candBilling));
+        preparedAttempt = prepareForReservation(
           cand,
-          preparedInput.body,
+          attemptBody,
           effectiveCustomerPrice,
           effectiveSupplierPrice,
-          selected.length === 1 && !hasFallback && !request.isMultipartOp && !canClamp,
+          !holdAcquired &&
+            selected.length === 1 &&
+            !hasFallback &&
+            !request.isMultipartOp &&
+            !canClamp,
           meteredValidation,
           routeOutput.bound,
         );
         quoteMeasurement = {
-          ...preparedInput.measurement,
-          estimatedInputTokens: prepared?.estimatedInputTokens,
+          ...inputMeasurement,
+          estimatedInputTokens: preparedAttempt?.estimatedInputTokens,
         };
-        attemptQuote = quoteAttempt(
-          cand,
-          preparedInput.body,
-          customer,
-          quoteMeasurement,
-          routeOutput,
-        );
+        attemptQuote = quoteAttempt(cand, attemptBody, candBilling, quoteMeasurement, routeOutput);
       } catch (err) {
-        lastHoldErr = toGatewayPrepError(err, "Quote error");
+        lastError =
+          err instanceof MeteredRequestError
+            ? err
+            : toGatewayPrepError(err, holdAcquired ? "Fallback quote error" : "Quote error");
         releaseProbeFor(cand.channel.id);
         continue;
       }
-      preparedInput.pluginSignal.throwIfAborted();
+
+      const { quote, bound } = attemptQuote;
+      const violatedCeiling = findViolatedAmbiguousCostCeiling(
+        request,
+        ambiguousRetryCeilings,
+        BigInt(quote.supplierAtoms),
+        effectiveSupplierPrice.currency,
+      );
+      if (violatedCeiling) {
+        releaseProbeFor(cand.channel.id);
+        recordAmbiguousRetryBlocked(request, violatedCeiling.channelId);
+        continue;
+      }
+      pluginSignal.throwIfAborted();
       if (resources.interrupted()) {
         throw resources.admissionError(resources.quotaLost());
       }
       try {
-        if (!idempotency || pendingPrevious) {
-          const pending = reserveDispatch(cand, prepared, preparedInput.pluginSignal);
+        if (holdAcquired || !idempotency || pendingSwitchFrom) {
+          const pending = reserveDispatch(cand, preparedAttempt, pluginSignal);
           if (pending) await pending;
         }
       } catch (error) {
         releaseDispatch();
-        preparedInput.pluginSignal.throwIfAborted();
+        pluginSignal.throwIfAborted();
         if (!(error instanceof UpstreamPreDispatchError)) throw error;
-        loop1ChannelFailed = true;
-        loop1FailedChannelId = cand.channel.id;
-        lastHoldErr = preDispatchGatewayError(error);
+        lastFailedChannelId = cand.channel.id;
+        lastError = preDispatchGatewayError(error);
         releaseProbeFor(cand.channel.id);
         continue;
       }
-      if (!deps.router.peekAvailable(cand.channel.id, entry.probe)) {
-        loop1ChannelFailed = true;
+      if (!ensureProbeFor(cursor)) {
         releaseDispatch();
         releaseProbeFor(cand.channel.id);
         continue;
@@ -216,163 +272,132 @@ export async function routeInference(
       if (resources.interrupted()) {
         throw resources.admissionError(resources.quotaLost());
       }
-      const attemptId = fastUuid();
-      const { quote, bound } = attemptQuote;
-      const loop1MarginEval =
-        loop1ChannelFailed || pendingPrevious !== null
-          ? evaluateFallbackMarginPreSwitch({
-              request,
-              accounting,
-              cand,
-              candBilling: customer,
-              switchMeasurement: quoteMeasurement,
-              quote,
-              bound,
-            })
-          : null;
-      if (loop1MarginEval && !loop1MarginEval.allowed) {
+
+      const marginEval = checkMarginGuard({
+        request,
+        accounting,
+        cand,
+        candBilling,
+        switchMeasurement: quoteMeasurement,
+        quote,
+        bound,
+      });
+      if (!marginEval.allowed) {
         releaseDispatch();
         releaseProbeFor(cand.channel.id);
-        lastHoldErr = loop1MarginEval.error;
+        lastError = marginEval.error;
         continue;
       }
-      const clampToBudget = canClamp
-        ? buildClamper(
-            cand,
-            preparedInput.body,
-            customer,
-            quoteMeasurement,
-            { ...routeOutput, bound },
-            BigInt(quote.supplierAtoms),
+
+      const attemptId = fastUuid();
+      const clampToBudget = buildClamper(
+        cand,
+        attemptBody,
+        candBilling,
+        quoteMeasurement,
+        { ...routeOutput, bound },
+        BigInt(quote.supplierAtoms),
+      );
+      const window = planAttemptWindow(request, cand, hasFallback);
+      const holdRes = pendingSwitchFrom
+        ? await accounting.switchSupplier(
+            pendingSwitchFrom,
+            attemptId,
+            quote,
+            window.executionDeadlineMs,
+            clampToBudget,
           )
-        : undefined;
-      const holdRes = pendingPrevious
-        ? await accounting.switchSupplier(pendingPrevious, attemptId, quote, clampToBudget)
-        : await accounting.acquire(attemptId, quote, idempotency, clampToBudget);
-      if (holdRes.ok) {
-        if ("replayed" in holdRes && holdRes.replayed) {
-          releaseUnusedProbes(idx);
-          return replayResponse(request, telemetry, holdRes.request_id, holdRes.existing_state);
-        }
-        let loop1SubsidyLoss = 0n;
-        if (loop1MarginEval?.allowed) {
-          const budgetCommit = await commitFallbackSubsidyBudget({
+        : await accounting.acquire(
+            attemptId,
+            quote,
+            idempotency,
+            window.executionDeadlineMs,
+            clampToBudget,
+          );
+      if (!holdRes.ok) {
+        const lackedSupplierFunding =
+          holdRes.code === "supplier_unavailable" ||
+          holdRes.code === "supplier_insufficient_balance";
+        if (lackedSupplierFunding) {
+          lastFailedChannelId = cand.channel.id;
+          recordSupplierFundingFailure(
             request,
+            telemetry,
+            reservation,
             cand,
-            evaluation: loop1MarginEval,
-          });
-          if (!budgetCommit.allowed) {
-            releaseDispatch();
-            releaseProbeFor(cand.channel.id);
-            lastHoldErr = budgetCommit.error;
-            pendingPrevious = { attemptId, outcome: "FAILED" };
-            continue;
-          }
-          loop1SubsidyLoss = budgetCommit.subsidyLossAtoms;
+            holdRes.code,
+            attemptId,
+          );
         }
-        const resolvedOutputBound = Math.min(bound, holdRes.effective_output_bound ?? bound);
-        if (resolvedOutputBound < routeOutput.bound) {
-          try {
-            prepared = prepareForReservation(
-              cand,
-              preparedInput.body,
-              effectiveCustomerPrice,
-              effectiveSupplierPrice,
-              false,
-              meteredValidation,
-              resolvedOutputBound,
-              true,
-            );
-          } catch (err) {
-            releaseDispatch();
-            releaseProbeFor(cand.channel.id);
-            lastHoldErr = toGatewayPrepError(err, "Clamped request preparation failed");
-            pendingPrevious = { attemptId, outcome: "FAILED" };
-            continue;
-          }
-          deps.metrics.reservationOutputClampsTotal++;
-        }
-        firstReservation = {
-          index: idx,
-          attemptId,
-          input: preparedInput,
-          prepared,
-          customer,
-          outputBound: resolvedOutputBound,
-          output: routeOutput,
-          subsidyLossAtoms: loop1SubsidyLoss,
-          previousFailedChannelId: loop1FailedChannelId,
-        };
-        if (pendingPrevious) telemetry.failover();
-        break;
-      }
-      const lackedSupplierFunding =
-        holdRes.code === "supplier_unavailable" || holdRes.code === "supplier_insufficient_balance";
-      if (lackedSupplierFunding) {
-        loop1ChannelFailed = true;
-        loop1FailedChannelId = cand.channel.id;
-        recordSupplierFundingFailure(
-          request,
-          telemetry,
-          reservation,
-          cand,
-          holdRes.code,
-          attemptId,
-        );
-      }
-      releaseDispatch();
-      releaseProbeFor(cand.channel.id);
-      const rejection = mapHoldError(holdRes.code, holdRes.message);
-      if (
-        lackedSupplierFunding ||
-        (!singleProviderAttempt && customerBudgetRejections.has(holdRes.code))
-      ) {
-        lastHoldErr = rejection;
-        continue;
-      }
-      releaseUnusedProbes(idx + 1);
-      throw rejection;
-    }
-    if (!firstReservation) {
-      if (idempotency && !pendingPrevious) {
-        const prior = await findReplayResponse(request, telemetry, idempotency);
-        if (prior) return prior;
-      }
-      const error = lastHoldErr ?? new GatewayError(503, "no_route", "No funded route available");
-      if (hasFallback && isFallbackError(error)) return { error, previous: pendingPrevious };
-      throw error;
-    }
-    const activeIndex = firstReservation.index;
-    let activeAttemptId = firstReservation.attemptId;
-    let activeOutputBound = firstReservation.outputBound;
-    const maxAttempts = singleProviderAttempt
-      ? 1
-      : attemptLimit(
-          failover,
-          selected[activeIndex]!.route.route.retry_policy,
-          selected.length - activeIndex,
-        );
-    let attemptsMade = 0;
-    let lastError: GatewayError | undefined;
-    let pendingSwitchFrom: AttemptSwitch | null = null;
-    let permitsModelRetry = hasFallback;
-    let lastFailedChannelId: string | undefined = firstReservation.previousFailedChannelId;
-    let pendingSubsidyLossAtoms = firstReservation.subsidyLossAtoms;
-    let inPlaceRetried = false;
-    let ambiguousRetryCost: { limit: bigint; channelId: string } | undefined;
-    for (
-      let cursor = activeIndex;
-      cursor < selected.length && attemptsMade < maxAttempts;
-      cursor++
-    ) {
-      if (cursor !== activeIndex) releaseDispatch();
-      const entry = selected[cursor]!;
-      const cand = entry.route;
-      if (!deps.router.peekAvailable(cand.channel.id, entry.probe)) {
+        releaseDispatch();
         releaseProbeFor(cand.channel.id);
-        if (cursor === activeIndex && !pendingSwitchFrom) {
-          pendingSwitchFrom = { attemptId: activeAttemptId, outcome: "FAILED" };
+        const rejection = mapHoldError(holdRes.code, holdRes.message);
+        if (
+          lackedSupplierFunding ||
+          (!singleProviderAttempt &&
+            (customerBudgetRejections.has(holdRes.code) ||
+              (holdAcquired && holdRes.code === "wallet_frozen")))
+        ) {
+          if (!lackedSupplierFunding || !holdAcquired) {
+            lastError = rejection;
+          }
+          continue;
         }
+        releaseUnusedProbes(cursor + 1);
+        if (holdAcquired) await accounting.finishFailedRequest();
+        throw rejection;
+      }
+      if ("replayed" in holdRes && holdRes.replayed) {
+        releaseUnusedProbes(cursor);
+        return replayResponse(request, telemetry, holdRes.request_id, holdRes.existing_state);
+      }
+
+      const resolvedOutputBound = Math.min(bound, holdRes.effective_output_bound ?? bound);
+      if (resolvedOutputBound < routeOutput.bound) {
+        try {
+          preparedAttempt = prepareForReservation(
+            cand,
+            attemptBody,
+            effectiveCustomerPrice,
+            effectiveSupplierPrice,
+            false,
+            meteredValidation,
+            resolvedOutputBound,
+            true,
+          );
+        } catch (err) {
+          releaseDispatch();
+          releaseProbeFor(cand.channel.id);
+          lastError = toGatewayPrepError(
+            err,
+            holdAcquired
+              ? "Clamped fallback preparation failed"
+              : "Clamped request preparation failed",
+          );
+          activeAttemptId = attemptId;
+          pendingSwitchFrom = { attemptId, outcome: "FAILED" };
+          continue;
+        }
+        deps.metrics.reservationOutputClampsTotal++;
+      }
+
+      if (pendingSwitchFrom) telemetry.failover();
+      if (!holdAcquired) {
+        holdAcquired = true;
+        maxAttempts = singleProviderAttempt
+          ? 1
+          : attemptLimit(failover, cand.route.retry_policy, selected.length - cursor);
+        telemetry.setChannel(cand.channel.name, cand.channel.id);
+        accounting.setDispatched(false);
+      }
+      activeOutputBound = resolvedOutputBound;
+      activeAttemptId = attemptId;
+      pendingSwitchFrom = null;
+
+      if (!deps.router.peekAvailable(cand.channel.id, entry.probe)) {
+        releaseDispatch();
+        releaseProbeFor(cand.channel.id);
+        pendingSwitchFrom = { attemptId: activeAttemptId, outcome: "FAILED" };
         if (attemptsMade === 0 && (!lastError || lastError.code === "upstream_failed")) {
           lastError = new GatewayError(
             503,
@@ -393,220 +418,24 @@ export async function routeInference(
         }
         break;
       }
-      const firstAttempt = cursor === activeIndex ? firstReservation : undefined;
-      telemetry.setChannel(cand.channel.name, cand.channel.id);
-      accounting.setDispatched(false);
-      const attemptInput = firstAttempt?.input ?? (await prepareRouteInput(cand));
-      if (attemptInput instanceof Response) {
-        releaseAllPendingProbes();
-        await accounting.finishFailedRequest();
-        return attemptInput;
-      }
-      if (cursor !== activeIndex) {
-        const unavailablePolicy = admitOutputPolicy(cand);
-        if (unavailablePolicy) return await rejectOutputPolicy(unavailablePolicy);
-      }
-      const { body: attemptBody, measurement: inputMeasurement, pluginSignal } = attemptInput;
-      pluginSignal.throwIfAborted();
-      let routeOutput: ReturnType<typeof routeOutputReservation>;
-      let attemptOutputBound: number;
-      let candBilling: EffectiveCustomerPrice;
-      let preparedAttempt: UpstreamRequestPlan | null;
-      let effectiveCustomerPrice: typeof cand.billingPrice;
-      let effectiveSupplierPrice: typeof cand.costPrice;
-      let meteredValidation: MeteredValidationOptions | undefined;
-      try {
-        routeOutput =
-          firstAttempt?.output ??
-          routeOutputReservation(request, cand, attemptBody, activeOutputBound);
-        attemptOutputBound = firstAttempt?.outputBound ?? routeOutput.bound;
-        candBilling = firstAttempt?.customer ?? accounting.customerPrice(cand, attemptBody);
-        ({ effectiveCustomerPrice, effectiveSupplierPrice, meteredValidation } =
-          resolveEffectivePricingMeta(request, cand, candBilling));
-        preparedAttempt = firstAttempt
-          ? firstAttempt.prepared
-          : prepareForReservation(
-              cand,
-              attemptBody,
-              effectiveCustomerPrice,
-              effectiveSupplierPrice,
-              false,
-              meteredValidation,
-              attemptOutputBound,
-            );
-      } catch (error) {
-        if (error instanceof MeteredRequestError) {
-          lastError = error;
-          releaseProbeFor(cand.channel.id);
-          continue;
-        }
-        if (!firstAttempt) {
-          lastError = toGatewayPrepError(error, "Fallback pricing error");
-          releaseProbeFor(cand.channel.id);
-          continue;
-        }
-        throw error;
-      }
-      if (pendingSwitchFrom) {
-        let attemptQuote: ReturnType<typeof quoteAttempt>;
-        const switchMeasurement: ReservationMeasurement = {
-          ...inputMeasurement,
-          estimatedInputTokens: preparedAttempt?.estimatedInputTokens,
-        };
-        try {
-          attemptQuote = quoteAttempt(
-            cand,
-            attemptBody,
-            candBilling,
-            switchMeasurement,
-            routeOutput,
-          );
-        } catch (err) {
-          releaseProbeFor(cand.channel.id);
-          lastError = toGatewayPrepError(err, "Fallback quote error");
-          continue;
-        }
-        const { quote, bound } = attemptQuote;
-        if (ambiguousRetryCost && BigInt(quote.supplierAtoms) > ambiguousRetryCost.limit) {
-          releaseProbeFor(cand.channel.id);
-          recordAmbiguousRetryBlocked(request, ambiguousRetryCost.channelId);
-          continue;
-        }
-        try {
-          await reserveDispatch(cand, preparedAttempt, pluginSignal);
-        } catch (error) {
-          releaseDispatch();
-          pluginSignal.throwIfAborted();
-          if (!(error instanceof UpstreamPreDispatchError)) throw error;
-          const rejection = preDispatchGatewayError(error);
-          lastError = rejection;
-          releaseProbeFor(cand.channel.id);
-          continue;
-        }
-        if (!deps.router.peekAvailable(cand.channel.id, entry.probe)) {
-          releaseDispatch();
-          releaseProbeFor(cand.channel.id);
-          continue;
-        }
 
-        const nextAttemptId = fastUuid();
-        const marginEval = evaluateFallbackMarginPreSwitch({
-          request,
-          accounting,
-          cand,
-          candBilling,
-          switchMeasurement,
-          quote,
-          bound,
-        });
-        if (!marginEval.allowed) {
-          releaseDispatch();
-          releaseProbeFor(cand.channel.id);
-          lastError = marginEval.error;
-          continue;
-        }
-        const switchClamp = buildClamper(
-          cand,
-          attemptBody,
-          candBilling,
-          switchMeasurement,
-          { ...routeOutput, bound },
-          BigInt(quote.supplierAtoms),
-        );
-        const sw = await accounting.switchSupplier(
-          pendingSwitchFrom,
-          nextAttemptId,
-          quote,
-          switchClamp,
-        );
-        if (!sw.ok) {
-          releaseProbeFor(cand.channel.id);
-          if (sw.code === "supplier_unavailable" || sw.code === "supplier_insufficient_balance") {
-            recordSupplierFundingFailure(
-              request,
-              telemetry,
-              reservation,
-              cand,
-              sw.code,
-              nextAttemptId,
-            );
-            continue;
-          }
-          const rejection = mapHoldError(sw.code, sw.message);
-          if (
-            !singleProviderAttempt &&
-            (sw.code === "wallet_frozen" || customerBudgetRejections.has(sw.code))
-          ) {
-            lastError = rejection;
-            continue;
-          }
-          releaseUnusedProbes(cursor + 1);
-          await accounting.finishFailedRequest();
-          throw rejection;
-        }
-        const budgetCommit = await commitFallbackSubsidyBudget({
-          request,
-          cand,
-          evaluation: marginEval,
-        });
-        if (!budgetCommit.allowed) {
-          releaseDispatch();
-          releaseProbeFor(cand.channel.id);
-          activeAttemptId = nextAttemptId;
-          pendingSwitchFrom = { attemptId: nextAttemptId, outcome: "FAILED" };
-          lastError = budgetCommit.error;
-          continue;
-        }
-        pendingSubsidyLossAtoms = budgetCommit.subsidyLossAtoms;
-        const nextOutputBound = Math.min(bound, sw.effective_output_bound ?? bound);
-        if (nextOutputBound < attemptOutputBound) {
-          try {
-            preparedAttempt = prepareForReservation(
-              cand,
-              attemptBody,
-              effectiveCustomerPrice,
-              effectiveSupplierPrice,
-              false,
-              meteredValidation,
-              nextOutputBound,
-              true,
-            );
-          } catch (err) {
-            releaseDispatch();
-            releaseProbeFor(cand.channel.id);
-            activeAttemptId = nextAttemptId;
-            pendingSwitchFrom = { attemptId: nextAttemptId, outcome: "FAILED" };
-            lastError = toGatewayPrepError(err, "Clamped fallback preparation failed");
-            continue;
-          }
-          deps.metrics.reservationOutputClampsTotal++;
-        }
-        activeOutputBound = nextOutputBound;
-        activeAttemptId = nextAttemptId;
-        pendingSwitchFrom = null;
-        telemetry.failover();
-      }
-
-      if (firstByteDeadlineMs !== null && performance.now() >= firstByteDeadlineMs) {
-        releaseUnusedProbes(cursor);
-        if (attemptsMade === 0) {
-          lastError = new GatewayError(
-            504,
-            "upstream_timeout",
-            "Request exceeded first-byte timeout budget",
-          );
-        }
-        break;
-      }
       resources.resetChannelPermit();
+      const chTpmLimit = channelTpmLimit(cand.channel);
+      const chEstimatedTokens =
+        chTpmLimit !== undefined
+          ? Math.max(
+              1,
+              Math.ceil((request.initialChars ?? 200) / 4) + Math.min(resolvedOutputBound, 4096),
+            )
+          : 1;
       const chLimit = await deps.cluster.acquireRateLimit(
         `channel:${cand.channel.id}`,
         {
           rpm: cand.channel.rpm,
-          tpm: Number.MAX_SAFE_INTEGER,
+          tpm: chTpmLimit ?? Number.MAX_SAFE_INTEGER,
           concurrency: cand.channel.concurrency,
         },
-        1,
+        chEstimatedTokens,
         deps.config.holdTtlMs,
         resources.revokeChannelPermit,
       );
@@ -619,33 +448,23 @@ export async function routeInference(
             "Shared channel quota is unavailable",
           );
         }
-        telemetry.recordPreDispatchFailure(
-          cand.channel.name,
-          "channel_saturated",
-          "capacity",
-          reservation.timing,
-          activeAttemptId,
-        );
+        lastError = recordChannelSaturated(request, telemetry, reservation, cand, activeAttemptId);
+        lastFailedChannelId = cand.channel.id;
         releaseProbeFor(cand.channel.id);
         pendingSwitchFrom = { attemptId: activeAttemptId, outcome: "FAILED" };
-        lastError = new GatewayError(
-          429,
-          "channel_saturated",
-          "Upstream channel concurrency or RPM limit reached",
-        );
         continue;
       }
       if (chLimit.release) resources.setChannelLimit(chLimit.release);
-      const budget = resolveAttemptBudgetTimeout({
+
+      const attemptTimeoutMs = resolveAttemptBudgetTimeout({
         request,
         routes,
-        cand,
+        window,
         cursor,
         attemptsMade,
-        maxAttempts,
-        hasFallback,
+        maxAttempts: maxAttempts!,
       });
-      if (budget.exhausted) {
+      if (attemptTimeoutMs <= 0) {
         resources.clearChannelLimit();
         releaseUnusedProbes(cursor);
         if (attemptsMade === 0) {
@@ -657,8 +476,24 @@ export async function routeInference(
         }
         break;
       }
-      const { timeouts, effectiveDeadlineMs, attemptTimeoutMs } = budget;
-      const baseAttemptTimeoutMs = timeouts.firstContentTimeoutMs;
+
+      const budgetCommit = await commitSubsidyBudget({
+        request,
+        cand,
+        evaluation: marginEval,
+      });
+      if (!budgetCommit.allowed) {
+        resources.clearChannelLimit();
+        releaseDispatch();
+        releaseProbeFor(cand.channel.id);
+        pendingSwitchFrom = { attemptId: activeAttemptId, outcome: "FAILED" };
+        lastError = budgetCommit.error;
+        continue;
+      }
+      activeCommittedSubsidy = budgetCommit.committed;
+
+      const { timeouts } = window;
+      const baseAttemptTimeoutMs = timeouts.attemptTimeoutMs;
       const cacheRetry = resolveInPlaceCacheRetryConfig(
         cand,
         request,
@@ -681,69 +516,80 @@ export async function routeInference(
           attemptId: activeAttemptId,
           attemptNumber: telemetry.nextAttemptNumber(),
           hasModelFallback: hasFallback,
-          hasNextAttempt: attemptsMade < maxAttempts && cursor + 1 < selected.length,
+          hasNextAttempt: attemptsMade < maxAttempts! && cursor + 1 < selected.length,
           connectTimeoutMs: timeouts.connectTimeoutMs,
+          firstContentDeadlineRequired: timeouts.firstContentDeadlineRequired,
           attemptTimeoutMs,
           baseAttemptTimeoutMs,
           streamIdleTimeoutMs: timeouts.streamIdleTimeoutMs,
-          deferRateLimitCooldown: cacheRetry.eligible,
+          cacheRetry: cacheRetry.eligible ? "initial" : undefined,
           previousFailedChannelId: lastFailedChannelId,
-          subsidyLossAtoms: pendingSubsidyLossAtoms,
+          subsidyLossAtoms: budgetCommit.committed.estimatedLossAtoms,
+          committedSubsidy: budgetCommit.committed,
           preparedAttempt,
           attemptInput,
           candBilling,
           outputBound: activeOutputBound,
         },
       );
-      if (
-        !(result instanceof Response) &&
-        cacheRetry.eligible &&
-        result.statusCode === 429 &&
-        result.failureKind === "rate_limited_429"
-      ) {
-        if (result.outcome === "FAILED") {
-          const retryOutcome = await runInPlaceCacheRetry({
-            request,
-            resources,
-            telemetry,
-            accounting,
-            routes,
-            reservation,
-            preparation,
-            output,
-            cand,
-            cursor,
-            activeAttemptId,
-            attemptsMade,
-            maxAttempts,
-            hasFallback,
-            timeouts,
-            attemptTimeoutMs,
-            effectiveDeadlineMs,
-            lastFailedChannelId,
-            subsidyLossAtoms: pendingSubsidyLossAtoms,
-            preparedAttempt,
-            attemptInput,
-            candBilling,
-            activeOutputBound,
-            maxWaitMs: cacheRetry.maxWaitMs,
-            initialResult: result,
-          });
-          if (retryOutcome.retried) inPlaceRetried = true;
-          result = retryOutcome.result;
-        } else {
-          settleDeferredRateLimitCooldown(request, routes, cand.channel.id, result.retryAfterMs);
-        }
+      if (!(result instanceof Response) && result.deferredRateLimitCooldown) {
+        const retryOutcome = await runInPlaceCacheRetry({
+          request,
+          resources,
+          telemetry,
+          accounting,
+          routes,
+          reservation,
+          preparation,
+          output,
+          cand,
+          cursor,
+          activeAttemptId,
+          attemptsMade,
+          maxAttempts: maxAttempts!,
+          hasFallback,
+          timeouts,
+          attemptTimeoutMs,
+          window,
+          lastFailedChannelId,
+          subsidyLossAtoms: budgetCommit.committed.estimatedLossAtoms,
+          committedSubsidy: budgetCommit.committed,
+          preparedAttempt,
+          attemptInput,
+          candBilling,
+          activeOutputBound,
+          maxWaitMs: cacheRetry.maxWaitMs,
+          initialResult: result,
+        });
+        if (retryOutcome.retried) inPlaceRetried = true;
+        activeAttemptId = retryOutcome.attemptId;
+        result = retryOutcome.result;
       }
       if (result instanceof Response) {
-        return clampedOutputResponse(result, routeOutput.nominal, activeOutputBound);
+        activeCommittedSubsidy = null;
+        const didFailover =
+          telemetry.didFailover ||
+          request.routedFromFallback === true ||
+          (lastFailedChannelId !== undefined && lastFailedChannelId !== cand.channel.id);
+        return decorateGatewayResponse(result, routeOutput.nominal, activeOutputBound, didFailover);
       }
+      if (result.outcome === "FAILED" && activeCommittedSubsidy) {
+        await refundSubsidyBudgetOnNotExecuted(request, activeCommittedSubsidy);
+      }
+      activeCommittedSubsidy = null;
       if (c.req.raw.signal.aborted) {
         permitsModelRetry = false;
         lastError = new GatewayError(499, "client_aborted", "Client disconnected");
         break;
       }
       lastError = result.error;
+      if (result.semanticFallback) {
+        semanticFallback = result.semanticFallback;
+        permitsModelRetry = true;
+        pendingSwitchFrom = { attemptId: activeAttemptId, outcome: result.outcome };
+        break;
+      }
+      if (result.failureKind === "upstream_quota_depleted") quotaRejection = result.error;
       lastFailedChannelId = cand.channel.id;
       const fallbackAllowed = canContinueFallbackAfterAttempt({
         request,
@@ -757,12 +603,23 @@ export async function routeInference(
       }
       const configuredCost = cand.route.retry_policy.ambiguous_retry_max_cost_atoms;
       if (result.outcome === "UNKNOWN" && configuredCost !== undefined) {
-        const limit = BigInt(configuredCost);
-        if (!ambiguousRetryCost || limit < ambiguousRetryCost.limit) {
-          ambiguousRetryCost = { limit, channelId: cand.channel.id };
-        }
+        ambiguousRetryCeilings.push({
+          limit: BigInt(configuredCost),
+          currency: effectiveSupplierPrice.currency,
+          channelId: cand.channel.id,
+        });
       }
       pendingSwitchFrom = { attemptId: activeAttemptId, outcome: result.outcome };
+    }
+
+    if (!holdAcquired) {
+      if (idempotency && !pendingSwitchFrom) {
+        const prior = await findReplayResponse(request, telemetry, idempotency);
+        if (prior) return prior;
+      }
+      const error = lastError ?? new GatewayError(503, "no_route", "No funded route available");
+      if (hasFallback && isFallbackError(error)) return { error, previous: pendingSwitchFrom };
+      throw error;
     }
     const error =
       lastError ?? new GatewayError(502, "upstream_failed", "All upstream channels failed");
@@ -770,15 +627,28 @@ export async function routeInference(
       permitsModelRetry &&
       pendingSwitchFrom?.outcome === "FAILED" &&
       !accounting.unknownAttempt &&
-      isFallbackError(error)
+      (semanticFallback !== undefined || isFallbackError(error) || error === quotaRejection)
     ) {
       accounting.setDispatched(false);
-      return { error, previous: pendingSwitchFrom };
+      return {
+        error,
+        previous: pendingSwitchFrom,
+        ...(semanticFallback ? { semanticFallback } : {}),
+      };
     }
     await accounting.finishFailedRequest();
     throw error;
   } catch (error) {
     releaseAllPendingProbes();
+    if (
+      activeCommittedSubsidy &&
+      !accounting.isSettled &&
+      !resources.streamOwnsRequest &&
+      !accounting.hasUnconfirmedDispatch
+    ) {
+      await refundSubsidyBudgetOnNotExecuted(request, activeCommittedSubsidy);
+    }
+    activeCommittedSubsidy = null;
     const failure = activePluginSignal?.aborted ? activePluginSignal.reason : error;
     if (!resources.streamOwnsRequest) await accounting.rejectOutstandingHold();
     throw failure;

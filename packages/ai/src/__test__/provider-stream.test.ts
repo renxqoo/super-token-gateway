@@ -406,3 +406,79 @@ test.each(["chat", "messages", "responses", "gemini"] as const)(
     }
   },
 );
+
+test("symptom: a fully rendered tool did not qualify as first content on the source block close", () => {
+  const stream = open("messages", { target: "gemini", usageDialect: "anthropic" });
+  stream.consume(frame({ type: "message_start", message: { usage: { input_tokens: 1 } } }), true);
+  const start = stream.consume(
+    frame({
+      type: "content_block_start",
+      index: 0,
+      content_block: { type: "tool_use", id: "call_1", name: "search", input: {} },
+    }),
+    true,
+  );
+  expect(start.hasDeliverableContent).toBeUndefined();
+  const argumentsFrame = stream.consume(
+    frame({
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "input_json_delta", partial_json: "{}" },
+    }),
+    true,
+  );
+  expect(argumentsFrame.hasDeliverableContent).toBeUndefined();
+  const closed = stream.consume(frame({ type: "content_block_stop", index: 0 }), true);
+  expect(text(closed.chunks)).toContain('"functionCall"');
+  expect(closed.hasDeliverableContent).toBe(true);
+});
+
+test.each([false, true])(
+  "symptom: Responses metadata commits a deferred Chat tool before it can be delivered (role frame=%p)",
+  (roleFirst) => {
+    const stream = open("chat", { target: "responses" });
+    if (roleFirst)
+      stream.consume(frame({ choices: [{ index: 0, delta: { role: "assistant" } }] }), true);
+    const deferred = stream.consume(
+      frame({
+        choices: [
+          {
+            index: 0,
+            delta: {
+              tool_calls: [
+                { index: 0, id: "call_1", function: { name: "search", arguments: "{}" } },
+              ],
+            },
+          },
+        ],
+      }),
+      true,
+    );
+    expect(text(deferred.chunks)).not.toContain('"function_call"');
+    expect(deferred.hasDeliverableContent).toBeUndefined();
+  },
+);
+
+test.each([
+  ["chat", { choices: [{ index: 0, delta: { reasoning_content: "visible" } }] }],
+  [
+    "messages",
+    {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "thinking_delta", thinking: "visible" },
+    },
+  ],
+  [
+    "responses",
+    {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: { type: "function_call", call_id: "call_1", name: "search" },
+    },
+  ],
+  ["gemini", { candidates: [{ index: 0, content: { parts: [{ text: "visible" }] } }] }],
+] as const)("a deliverable native %s frame qualifies as first content", (protocol, payload) => {
+  const stream = open(protocol);
+  expect(stream.consume(frame(payload), true).hasDeliverableContent).toBe(true);
+});

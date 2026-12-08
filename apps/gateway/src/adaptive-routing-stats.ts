@@ -1,3 +1,10 @@
+import {
+  emptyTtftBuckets,
+  estimateTtftQuantileMs,
+  mergeTtftBuckets,
+  ttftBucketIndex,
+} from "@gateway/kernel";
+
 const bucketMs = 10_000;
 const bucketCount = 6;
 const minAttempts = 12;
@@ -9,6 +16,7 @@ type Bucket = {
   onTime: number;
   outputs: number;
   outputTokens: number;
+  ttftBuckets?: number[];
 };
 
 type Summary = Bucket & { latestEpoch: number };
@@ -16,6 +24,7 @@ type Summary = Bucket & { latestEpoch: number };
 type Series = {
   buckets: Map<number, Bucket>;
   summary?: Summary;
+  targetMs?: number;
   healthTier?: number;
   latencyTier?: number;
 };
@@ -49,6 +58,7 @@ function refreshSeries(series: Series, epoch: number) {
     outputs: 0,
     outputTokens: 0,
   };
+  let mergedTtft: number[] | undefined;
   for (const [start, bucket] of series.buckets) {
     if (start <= epoch - bucketCount) {
       series.buckets.delete(start);
@@ -61,7 +71,11 @@ function refreshSeries(series: Series, epoch: number) {
     summary.onTime += bucket.onTime;
     summary.outputs += bucket.outputs;
     summary.outputTokens += bucket.outputTokens;
+    if (bucket.ttftBuckets) {
+      mergedTtft = mergeTtftBuckets(mergedTtft ?? emptyTtftBuckets(), bucket.ttftBuckets);
+    }
   }
+  if (mergedTtft) summary.ttftBuckets = mergedTtft;
   series.summary = summary;
   if (summary.attempts < minAttempts) {
     delete series.healthTier;
@@ -70,14 +84,24 @@ function refreshSeries(series: Series, epoch: number) {
   }
   const completeRate = summary.complete / summary.attempts;
   const onTimeRate = summary.timed >= 4 ? summary.onTime / summary.timed : 1;
+  let targetLatencyTier = onTimeRate >= 0.95 ? 0 : onTimeRate >= 0.8 ? 1 : 2;
+  if (mergedTtft && summary.timed >= 8 && series.targetMs !== undefined && series.targetMs > 0) {
+    const p95 = estimateTtftQuantileMs(mergedTtft, 0.95);
+    const p99 = estimateTtftQuantileMs(mergedTtft, 0.99);
+    if (p95 !== null && p95 > series.targetMs * 4) {
+      targetLatencyTier = Math.max(targetLatencyTier, 2);
+    } else if (
+      (p95 !== null && p95 > series.targetMs * 2) ||
+      (p99 !== null && p99 > series.targetMs * 8)
+    ) {
+      targetLatencyTier = Math.max(targetLatencyTier, 1);
+    }
+  }
   series.healthTier = advanceTier(
     series.healthTier,
     completeRate >= 0.98 ? 0 : completeRate >= 0.9 ? 1 : completeRate >= 0.75 ? 2 : 3,
   );
-  series.latencyTier = advanceTier(
-    series.latencyTier,
-    onTimeRate >= 0.95 ? 0 : onTimeRate >= 0.8 ? 1 : 2,
-  );
+  series.latencyTier = advanceTier(series.latencyTier, targetLatencyTier);
 }
 
 function writableBucket(
@@ -150,20 +174,29 @@ export class AdaptiveRoutingStats {
     modelKey: string;
     complete: boolean;
     onTime?: boolean;
+    latencyMs?: number;
+    targetMs?: number;
     outputTokens?: number;
   }) {
     if (this.closed) return;
     const epoch = this.epoch();
     const { series, bucket } = writableBucket(this.routes, input.routeKey, epoch, 256);
+    if (input.targetMs !== undefined && input.targetMs > 0) series.targetMs = input.targetMs;
     bucket.attempts++;
     if (input.complete) bucket.complete++;
     if (input.onTime !== undefined) {
       bucket.timed++;
       if (input.onTime) bucket.onTime++;
     }
+    if (input.latencyMs !== undefined && Number.isFinite(input.latencyMs) && input.latencyMs > 0) {
+      bucket.ttftBuckets ??= emptyTtftBuckets();
+      const idx = ttftBucketIndex(input.latencyMs);
+      bucket.ttftBuckets[idx] = (bucket.ttftBuckets[idx] ?? 0) + 1;
+    }
     if (
-      series.healthTier === undefined &&
-      (bucket.attempts >= minAttempts || series.buckets.size > 1)
+      (series.healthTier === undefined &&
+        (bucket.attempts >= minAttempts || series.buckets.size > 1)) ||
+      (series.summary !== undefined && series.summary.latestEpoch < epoch)
     )
       refreshSeries(series, epoch);
 
@@ -180,13 +213,6 @@ export class AdaptiveRoutingStats {
   }
 
   quality(routeKey: string): number | undefined {
-    const breakdown = this.qualityBreakdown(routeKey);
-    return breakdown ? breakdown.health * breakdown.latency : undefined;
-  }
-
-  qualityBreakdown(
-    routeKey: string,
-  ): { health: number; latency: number; completeRate: number; attempts: number } | undefined {
     const series = this.routes.get(routeKey);
     if (
       !series?.summary ||
@@ -197,12 +223,7 @@ export class AdaptiveRoutingStats {
     ) {
       return undefined;
     }
-    return {
-      health: healthWeights[series.healthTier]!,
-      latency: latencyWeights[series.latencyTier]!,
-      completeRate: series.summary.complete / series.summary.attempts,
-      attempts: series.summary.attempts,
-    };
+    return healthWeights[series.healthTier]! * latencyWeights[series.latencyTier]!;
   }
 
   outputEstimate(modelKey: string, bound: number): number | undefined {

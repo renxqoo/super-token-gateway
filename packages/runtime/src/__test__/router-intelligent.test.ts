@@ -81,7 +81,7 @@ test("SmartRouter isolates upstream quota_depleted quarantine and supports backg
   expect(router.snapshotChannelById("ch-cb")?.state).toBe("OPEN");
   expect(peer.snapshotChannelById("ch-cb")?.state).toBe("OPEN");
 
-  const recovered = router.markProbeRecovered("ch-cb", 60_000);
+  const recovered = router.markProbeRecovered("ch-cb", "inference");
   expect(recovered.state).toBe("SLOW_START");
   expect(recovered.slow_start_ratio).toBeCloseTo(0.1, 3);
   expect(router.isAvailable("ch-cb")).toEqual({ available: true });
@@ -95,35 +95,46 @@ test("SmartRouter isolates upstream quota_depleted quarantine and supports backg
   expect(router.snapshotChannelById("ch-cb")?.slow_start_ratio).toBe(1);
 });
 
-test("SmartRouter peer-relative breaker trips a channel whose failure rate exceeds peer median by > 15%", () => {
-  let clock = 1_000;
+test("credentials-scoped probe recovery clears only the auth quarantine and its circuit, locally and on peers", () => {
+  const clock = 20_000;
+  const peer = new SmartRouter({ now: () => clock, failureThreshold: 1 });
   const router = new SmartRouter({
     now: () => clock,
-    windowSize: 20,
-    failureThreshold: 10,
-    errorRateThreshold: 0.9,
-    peerRelativeMinSamples: 12,
-    peerRelativeDelta: 0.15,
+    failureThreshold: 1,
+    baseOpenMs: 60_000,
+    slowStartWindowMs: 60_000,
+    onStateChange: (ev) => peer.applyRemoteEvent(ev),
   });
-
-  for (let i = 0; i < 12; i++) {
-    router.recordSuccess("ch-good-1", 50);
-    router.recordSuccess("ch-good-2", 60);
+  router.recordFailure("ch-auth", "auth_error");
+  router.recordFailure("ch-quota", "quota_depleted");
+  router.recordFailure("ch-5xx", "retryable");
+  for (const id of ["ch-auth", "ch-quota", "ch-5xx"]) {
+    expect(router.peekAvailable(id)).toBe(false);
+    expect(peer.peekAvailable(id)).toBe(false);
   }
-  for (let i = 0; i < 9; i++) router.recordSuccess("ch-degraded", 80);
-  for (let i = 0; i < 3; i++) router.recordFailure("ch-degraded", "retryable");
 
-  expect(router.snapshotChannelById("ch-degraded")?.state).toBe("CLOSED");
-  const tripped = router.checkPeerRelativeBreaker("ch-degraded", [
-    "ch-good-1",
-    "ch-good-2",
-    "ch-degraded",
-  ]);
-  expect(tripped).toBe(true);
-  expect(router.snapshotChannelById("ch-degraded")?.state).toBe("OPEN");
+  router.markProbeRecovered("ch-auth", "credentials");
+  router.markProbeRecovered("ch-quota", "credentials");
+  router.markProbeRecovered("ch-5xx", "credentials");
+
+  for (const node of [router, peer]) {
+    expect(node.peekAvailable("ch-auth")).toBe(true);
+    expect(node.snapshotChannelById("ch-auth")?.active_tracks).toEqual([]);
+    expect(node.peekAvailable("ch-quota")).toBe(false);
+    expect(node.snapshotChannelById("ch-quota")?.cooldown_reason).toBe("quota_quarantine");
+    expect(node.snapshotChannelById("ch-5xx")?.state).toBe("OPEN");
+  }
+  expect(router.snapshotChannelById("ch-auth")?.state).toBe("SLOW_START");
+
+  router.markProbeRecovered("ch-quota", "inference");
+  router.markProbeRecovered("ch-5xx", "inference");
+  for (const node of [router, peer]) {
+    expect(node.peekAvailable("ch-quota")).toBe(true);
+    expect(node.peekAvailable("ch-5xx")).toBe(true);
+  }
 });
 
-test("SmartRouter enforces runtime overrides (DRAINED/DEWEIGHTED), exploration floor, and All-Open fail-open", () => {
+test("SmartRouter enforces runtime overrides (DRAINED/DEWEIGHTED) and All-Open fail-open", () => {
   let clock = 10_000;
   const router = new SmartRouter({
     now: () => clock,
@@ -145,24 +156,6 @@ test("SmartRouter enforces runtime overrides (DRAINED/DEWEIGHTED), exploration f
     nowEpochMs: Date.now(),
   });
   expect(filtered.map((x) => x.route.channel_id).sort()).toEqual(["ch-2", "ch-3"]);
-
-  const explored = router.selectCandidates(
-    "m1",
-    [c2, c3],
-    "WEIGHTED",
-    "chat",
-    {
-      mode: "active",
-      compare: () => {},
-      factors: () =>
-        new Map([
-          ["r2", 0.0001],
-          ["r3", 1],
-        ]),
-    },
-    { explorationRate: 0.02 },
-  );
-  expect(explored[0]?.route.id).toBe("r2");
 
   router.recordFailure("ch-2", "retryable");
   clock += 5_000;
@@ -236,9 +229,20 @@ test("ClusterCoordinator fails closed on hourly subsidy budget when Redis is con
   expect(res.limit_atoms).toBe(1000n);
 });
 
-test("SmartRouter keeps 300s default auth quarantine unclamped and applies remote probe_recovered across differing circuit IDs", () => {
+test("SmartRouter defaults auth and quota quarantine to main's 60s, keeps a configured longer quarantine unclamped, and applies remote probe_recovered across differing circuit IDs", () => {
   let clock = 10_000;
-  const router = new SmartRouter({ now: () => clock, maxOpenMs: 60_000, failureThreshold: 1 });
+  const defaults = new SmartRouter({ now: () => clock, failureThreshold: 1 });
+  defaults.recordFailure("ch-auth", "auth_error");
+  defaults.recordFailure("ch-quota", "quota_depleted");
+  expect(defaults.snapshotChannelById("ch-auth")?.cooldown_remaining_ms).toBe(60_000);
+  expect(defaults.snapshotChannelById("ch-quota")?.cooldown_remaining_ms).toBe(60_000);
+
+  const router = new SmartRouter({
+    now: () => clock,
+    maxOpenMs: 60_000,
+    failureThreshold: 1,
+    authQuarantineMs: 300_000,
+  });
   router.recordFailure("ch-auth", "auth_error");
   const authSnap = router.snapshotChannelById("ch-auth")!;
   expect(authSnap.cooldown_reason).toBe("auth_quarantine");
@@ -254,11 +258,12 @@ test("SmartRouter keeps 300s default auth quarantine unclamped and applies remot
   let recoveredEv: CircuitTransition | undefined;
   const notifier = new SmartRouter({
     now: () => clock,
+    slowStartWindowMs: 60_000,
     onStateChange: (ev) => {
       recoveredEv = ev;
     },
   });
-  notifier.markProbeRecovered("ch-split", 60_000);
+  notifier.markProbeRecovered("ch-split", "inference");
   expect(recoveredEv).toBeDefined();
   peerB.applyRemoteEvent(recoveredEv!);
   expect(peerB.snapshotChannelById("ch-split")?.state).toBe("SLOW_START");
@@ -304,7 +309,7 @@ test.each(["auth_quarantine", "quota_quarantine"] as const)(
         quarantined = event;
       },
     });
-    original.markProbeRecovered("ch");
+    original.markProbeRecovered("ch", "inference");
     recovered.issued_at_ms -= 1_000;
     moreRecent.recordCooldown("ch", track, 300_000);
     for (const events of [
@@ -318,3 +323,103 @@ test.each(["auth_quarantine", "quota_quarantine"] as const)(
     }
   },
 );
+
+test("symptom: eager backup probe claim starves recovering backup while primary is healthy — deferBackupProbes claims backup probe on demand", () => {
+  let clock = 10_000;
+  const router = new SmartRouter({
+    now: () => clock,
+    failureThreshold: 1,
+    baseOpenMs: 5_000,
+    probeTimeoutMs: 10_000,
+  });
+  const primary = makeCandidate("r-primary", "ch-primary", 20, 100);
+  const backup = makeCandidate("r-backup", "ch-backup", 10, 100);
+
+  router.recordFailure("ch-backup", "retryable");
+  expect(router.snapshotChannelById("ch-backup")?.state).toBe("OPEN");
+
+  clock += 5_001;
+  for (let i = 0; i < 20; i++) {
+    const selected = router.selectCandidates(
+      "m",
+      [primary, backup],
+      "WEIGHTED",
+      "chat",
+      undefined,
+      {
+        deferBackupProbes: true,
+      },
+    );
+    expect(selected.map((item) => item.route.id)).toEqual(["r-primary", "r-backup"]);
+    expect(selected[0]!.probe).toBeUndefined();
+    expect(selected[1]!.probe).toBeUndefined();
+    expect(router.snapshotChannelById("ch-backup")?.state).toBe("OPEN");
+  }
+
+  const soloSelect = router.selectCandidates("m", [backup], "WEIGHTED", "chat", undefined, {
+    deferBackupProbes: true,
+  });
+  expect(soloSelect.length).toBe(1);
+  expect(soloSelect[0]!.probe).toBeDefined();
+  expect(router.snapshotChannelById("ch-backup")?.state).toBe("HALF_OPEN");
+  expect(router.claimProbeIfNeeded("ch-backup")).toEqual({ available: false });
+  router.releaseProbe("ch-backup", soloSelect[0]!.probe!);
+
+  const claimed = router.claimProbeIfNeeded("ch-backup");
+  expect(claimed.available).toBe(true);
+  expect(claimed.probe).toBeDefined();
+  expect(router.snapshotChannelById("ch-backup")?.state).toBe("HALF_OPEN");
+  expect(router.claimProbeIfNeeded("ch-backup")).toEqual({ available: false });
+  router.releaseProbe("ch-backup", claimed.probe!);
+
+  const reclaimed = router.claimProbeIfNeeded("ch-backup");
+  expect(reclaimed.available).toBe(true);
+  expect(reclaimed.probe).toBeDefined();
+});
+
+test("property: hourly subsidy budget consume, NOT_EXECUTED refund, and settlement adjustment preserve exact net usage and non-negativity", async () => {
+  const cluster = new ClusterCoordinator();
+  let seed = 0x51a7c3d1;
+  const nextRand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed;
+  };
+  const scopes = ["group:g1:USD", "model:m1:USD", "group:g2:CNY"];
+  const limit = 10_000n;
+  const shadow = new Map<string, bigint>();
+  const nowMs = 1_750_000_000_000;
+
+  for (let step = 0; step < 200; step++) {
+    const scope = scopes[nextRand() % scopes.length]!;
+    const current = shadow.get(scope) ?? 0n;
+    const action = nextRand() % 3;
+    if (action === 0) {
+      const est = BigInt((nextRand() % 3500) + 1);
+      const res = await cluster.consumeHourlySubsidyBudget(scope, est, limit, nowMs);
+      const shouldAllow = current + est <= limit;
+      expect(res.allowed).toBe(shouldAllow);
+      const expected = shouldAllow ? current + est : current;
+      shadow.set(scope, expected);
+      expect(res.used_atoms).toBe(expected);
+      expect(res.used_atoms >= 0n).toBe(true);
+    } else if (action === 1) {
+      const est = BigInt((nextRand() % 2000) + 1);
+      const consumed = await cluster.consumeHourlySubsidyBudget(scope, est, limit, nowMs);
+      if (consumed.allowed) {
+        const afterRefund = await cluster.adjustHourlySubsidyBudget(scope, -est, nowMs);
+        expect(afterRefund).toBe(current);
+      } else {
+        expect(consumed.used_atoms).toBe(current);
+      }
+    } else {
+      const delta = BigInt((nextRand() % 4000) - 2000);
+      const updated = await cluster.adjustHourlySubsidyBudget(scope, delta, nowMs);
+      const raw = current + delta;
+      const expected = raw > 0n ? raw : 0n;
+      shadow.set(scope, expected);
+      expect(updated).toBe(expected);
+      expect(updated >= 0n).toBe(true);
+    }
+  }
+  await cluster.close();
+});

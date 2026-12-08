@@ -84,7 +84,7 @@ function adaptiveFixture(first: string, second: string) {
           isStream,
           outputBound: 32,
           clientBody: {},
-          defaultAttemptTimeoutMs: 1000,
+          timeoutConfig: { attemptTimeoutMs: 1000 },
           stats,
           observe: (result) => observations.push(result),
         },
@@ -216,3 +216,40 @@ test.each([1, 6, 11])(
     }
   },
 );
+
+test("AdaptiveRoutingStats degrades route quality on severe P95 tail latency spikes even when 95% of samples are on time", () => {
+  let now = 0;
+  const stats = new AdaptiveRoutingStats(() => now);
+  try {
+    for (let i = 0; i < 19; i++) {
+      stats.observe({
+        routeKey: "tail-route",
+        modelKey: "tail-model",
+        complete: true,
+        onTime: true,
+        latencyMs: 50,
+        targetMs: 200,
+      });
+    }
+    stats.observe({
+      routeKey: "tail-route",
+      modelKey: "tail-model",
+      complete: true,
+      onTime: false,
+      latencyMs: 8000,
+      targetMs: 200,
+    });
+    now += 10_000;
+    stats.observe({
+      routeKey: "tail-route",
+      modelKey: "tail-model",
+      complete: true,
+      onTime: true,
+      latencyMs: 50,
+      targetMs: 200,
+    });
+    expect(stats.quality("tail-route")).toBeLessThan(1);
+  } finally {
+    stats.close();
+  }
+});

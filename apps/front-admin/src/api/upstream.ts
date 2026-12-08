@@ -60,6 +60,17 @@ export type ChannelHealth = {
   consecutive_failures: number
   ewma_latency_ms: number | null
   ewma_tokens_per_sec?: number | null
+  latency_p50_ms?: number | null
+  latency_p75_ms?: number | null
+  latency_p90_ms?: number | null
+  latency_p95_ms?: number | null
+  latency_p99_ms?: number | null
+  tps_p50?: number | null
+  tps_p75?: number | null
+  tps_p90?: number | null
+  tps_p99?: number | null
+  in_flight?: number
+  concurrency_utilization?: number
   open_until_ms?: number
   cooldown_until_ms?: number
   open_remaining_ms?: number

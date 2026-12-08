@@ -24,3 +24,9 @@ export function observedPromptCacheTokens(usage: Usage | undefined): bigint | un
     BigInt(cache_write_1h_tokens ?? "0")
   );
 }
+
+export function cacheWriteTokenCount(usage: Usage): number {
+  return usage.cache_write_tokens === undefined
+    ? Number(usage.cache_write_5m_tokens ?? 0) + Number(usage.cache_write_1h_tokens ?? 0)
+    : Number(usage.cache_write_tokens);
+}

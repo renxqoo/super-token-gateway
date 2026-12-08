@@ -12,13 +12,9 @@ if (!databaseUrl) {
   throw new Error("DATABASE_URL is required");
 }
 
-const healthDatabaseUrl = process.env.HEALTH_DATABASE_URL;
 const production = process.env.NODE_ENV === "production";
 if (production) {
   assertProductionPostgresTransport(databaseUrl, process.env.NODE_TLS_REJECT_UNAUTHORIZED);
-  if (healthDatabaseUrl) {
-    assertProductionPostgresTransport(healthDatabaseUrl, process.env.NODE_TLS_REJECT_UNAUTHORIZED);
-  }
 }
 
 const dbPoolSize = Number(process.env.WORKER_DB_MAX ?? 8);
@@ -28,11 +24,6 @@ if (!Number.isSafeInteger(dbPoolSize) || dbPoolSize < 2) {
 const db = createDatabase(databaseUrl, dbPoolSize);
 const currentVersion = await assertSchemaVersion(db);
 if (production) await assertServiceRole(db, "stg_worker");
-const healthDb =
-  healthDatabaseUrl && healthDatabaseUrl !== databaseUrl
-    ? createDatabase(healthDatabaseUrl, 1)
-    : db;
-if (healthDb !== db) await assertSchemaVersion(healthDb);
 
 const gatewayInternalUrl = process.env.GATEWAY_INTERNAL_URL?.replace(/\/+$/, "");
 const gatewayOpsToken = process.env.GATEWAY_OPS_TOKEN;
@@ -72,7 +63,7 @@ const worker = createWorkerRunner({
   maintenanceIntervalMs: Number(process.env.WORKER_MAINTENANCE_MS ?? 15_000),
   outboxIntervalMs: Number(process.env.WORKER_OUTBOX_MS ?? 1000),
   monitorIntervalMs: Number(process.env.WORKER_MONITOR_MS ?? 15_000),
-  channelHealthStore: createChannelHealthStore(healthDb),
+  channelHealthStore: createChannelHealthStore(db),
   channelHealthRetentionDays: Number(process.env.CHANNEL_HEALTH_RETENTION_DAYS ?? 30),
   ...(remoteProbeChannels ? { probeChannels: remoteProbeChannels } : {}),
   ...(process.env.BUSINESS_WEBHOOK_URL
@@ -128,7 +119,6 @@ async function shutdown(): Promise<void> {
   shuttingDown = true;
   await worker.stop();
   if (server) await server.stop();
-  if (healthDb !== db) await healthDb.close();
   await db.close();
   process.exit(0);
 }

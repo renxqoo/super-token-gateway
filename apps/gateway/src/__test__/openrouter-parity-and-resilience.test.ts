@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isRetryableStatus } from "../inference/attempt/response/http.ts";
+import { classifyUpstreamHttpRejection } from "../inference/attempt/response/http.ts";
 import type { ConfigSnapshot } from "@gateway/ledger";
 import { SmartRouter } from "@gateway/runtime";
 import { makeCandidate, makeConfig } from "./proxy-fixture.ts";
@@ -10,7 +10,7 @@ import {
   applyRoutingExtensions,
   extractFallbackModels,
   extractRequestTags,
-  extractStickyAffinityKey,
+  extractStickyAffinityContext,
   mergeAccountRoutingPreferences,
   parseOpenRouterModelSuffix,
   parseProviderPreferences,
@@ -21,14 +21,26 @@ import {
 import { ProxyRuntimeState } from "../proxy-state.ts";
 import { invokeInference, jsonBody } from "./proxy-response-harness.ts";
 
+function stickyKey(account: string, model: string, body: Record<string, unknown>) {
+  return extractStickyAffinityContext(
+    account,
+    model,
+    "chat",
+    body,
+    new Headers(),
+    undefined,
+    undefined,
+  )?.key;
+}
+
 describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
   test("symptom: upstream HTTP 402, 408, and 520-524 did not trigger failover", () => {
-    expect(isRetryableStatus(402)).toBe("auth_error");
-    expect(isRetryableStatus(408)).toBe("retryable");
-    expect(isRetryableStatus(520)).toBe("retryable");
-    expect(isRetryableStatus(522)).toBe("retryable");
-    expect(isRetryableStatus(524)).toBe("retryable");
-    expect(isRetryableStatus(400)).toBeNull();
+    expect(classifyUpstreamHttpRejection(402).channelFailure).toBe("quota_depleted");
+    expect(classifyUpstreamHttpRejection(408).channelFailure).toBe("retryable");
+    expect(classifyUpstreamHttpRejection(520).channelFailure).toBe("retryable");
+    expect(classifyUpstreamHttpRejection(522).channelFailure).toBe("retryable");
+    expect(classifyUpstreamHttpRejection(524).channelFailure).toBe("retryable");
+    expect(classifyUpstreamHttpRejection(400).channelFailure).toBeNull();
   });
 
   test("parseGeminiCountTokensModel parses encoded and plain model names", () => {
@@ -609,12 +621,7 @@ describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
   });
 
   test("sticky affinity key and TTL cache expire cleanly", () => {
-    const key = extractStickyAffinityKey(
-      "acct-1",
-      "gpt-4o",
-      { prompt_cache_key: "agent-sess-42" },
-      new Headers(),
-    );
+    const key = stickyKey("acct-1", "gpt-4o", { prompt_cache_key: "agent-sess-42" });
     expect(key).toBe("acct-1:gpt-4o:agent-sess-42");
     const state = new ProxyRuntimeState(64);
     state.setStickyChannel(key!, "ch-1", 100, 1000);
@@ -651,12 +658,10 @@ describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
     expect(boosted.find((c) => c.channel_id === "ch-a")!.priority).toBeGreaterThan(
       boosted.find((c) => c.channel_id === "ch-b")!.priority,
     );
-    expect(
-      extractStickyAffinityKey("acct-1", "agent-pro", { session_id: "sess-9" }, new Headers()),
-    ).toBe("acct-1:agent-pro:sess-9");
-    expect(extractStickyAffinityKey("acct-1", "agent-pro", { user: "user-7" }, new Headers())).toBe(
-      "acct-1:agent-pro:user-7",
+    expect(stickyKey("acct-1", "agent-pro", { session_id: "sess-9" })).toBe(
+      "acct-1:agent-pro:sess-9",
     );
+    expect(stickyKey("acct-1", "agent-pro", { user: "user-7" })).toBe("acct-1:agent-pro:user-7");
   });
 
   test("account routing preferences, ZDR, throughput sort, middle-out, usage include, and circuit reset work end-to-end", () => {

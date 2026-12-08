@@ -23,6 +23,7 @@ import type { RouteInput, RouteOutputAdmission } from "./policy.ts";
 import type { InferenceResources } from "./resources.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { InferenceRequest } from "./types.ts";
+import type { CommittedSubsidyBudget } from "./margin-guard.ts";
 import {
   isRouteCompatibilityError,
   type DispatchReservation,
@@ -64,11 +65,13 @@ export async function dispatchInferenceAttempt(
     hasNextAttempt: boolean;
     connectTimeoutMs?: number | undefined;
     attemptTimeoutMs: number;
+    firstContentDeadlineRequired: boolean;
     baseAttemptTimeoutMs: number;
     streamIdleTimeoutMs?: number | undefined;
     cacheRetry?: "initial" | "retry" | undefined;
     previousFailedChannelId?: string | undefined;
     subsidyLossAtoms?: bigint | undefined;
+    committedSubsidy?: CommittedSubsidyBudget | undefined;
     preparedAttempt: UpstreamRequestPlan | null;
     attemptInput: RouteInput;
     candBilling: EffectiveCustomerPrice;
@@ -211,6 +214,24 @@ export async function dispatchInferenceAttempt(
     ...(provider.plugin_id && { provider_plugin_id: provider.plugin_id }),
   });
 
+  let stickyPinned = false;
+  const pinStickyChannel = () => {
+    if (stickyPinned || !request.stickyAffinity) return;
+    stickyPinned = true;
+    const failedPrimary = options.previousFailedChannelId;
+    const skipStickyPin =
+      (options.subsidyLossAtoms ?? 0n) > 0n ||
+      (failedPrimary !== undefined &&
+        failedPrimary !== cand.channel.id &&
+        deps.router.peekAvailable(failedPrimary));
+    if (!skipStickyPin) {
+      request.state.setStickyChannel(
+        request.stickyAffinity.key,
+        cand.channel.id,
+        stickyPinTtlMs(cand.channel.routing_policy, request.stickyAffinity.extendedCacheTtl),
+      );
+    }
+  };
   return executeAttempt({
     request,
     resources,
@@ -222,6 +243,7 @@ export async function dispatchInferenceAttempt(
     routing: {
       rejectedOutcome,
       releaseBackups,
+      pinStickyChannel,
       channel,
       holdChannel,
       recordDialFailure,
@@ -239,6 +261,7 @@ export async function dispatchInferenceAttempt(
       chars,
       pluginSignal,
       isConversationalOperation(operation) ? startedAt : undefined,
+      options.committedSubsidy,
     ),
     startedAt,
     connectTimeoutMs: options.connectTimeoutMs,
@@ -249,6 +272,7 @@ export async function dispatchInferenceAttempt(
     unaryClientAbortGraceMs: deps.config.unaryClientAbortGraceMs ?? 600_000,
     requireExecutionEvidence,
     supplierRequiresEvidence: requiresEvidence,
+    firstContentDeadlineRequired: options.firstContentDeadlineRequired,
     retryBeforeStreamOutput:
       options.hasNextAttempt &&
       allowsFallback(
@@ -286,21 +310,6 @@ export async function dispatchInferenceAttempt(
       });
     },
     afterHeaders(status, headers) {
-      if (status < 400 && request.stickyAffinity) {
-        const failedPrimary = options.previousFailedChannelId;
-        const skipStickyPin =
-          (options.subsidyLossAtoms ?? 0n) > 0n ||
-          (failedPrimary !== undefined &&
-            failedPrimary !== cand.channel.id &&
-            deps.router.peekAvailable(failedPrimary));
-        if (!skipStickyPin) {
-          request.state.setStickyChannel(
-            request.stickyAffinity.key,
-            cand.channel.id,
-            stickyPinTtlMs(cand.channel.routing_policy, request.stickyAffinity?.extendedCacheTtl),
-          );
-        }
-      }
       const diagnostics = createResponseDiagnostics(
         deps,
         telemetry,
@@ -315,11 +324,13 @@ export async function dispatchInferenceAttempt(
         ? providerReconciliationId(getHeaderValue(headers, providerIdHeader.toLowerCase()))
         : undefined;
       if (!providerId) return diagnostics;
-      const persistenceStarted = telemetry.routingProcessingStart;
-      return accounting.rememberProviderRequestId(activeAttemptId, providerId).then(() => {
-        telemetry.excludeRoutingProcessing(persistenceStarted);
-        return diagnostics;
-      });
+      return {
+        ...diagnostics,
+        providerIdentityPersistence: accounting.rememberProviderRequestId(
+          activeAttemptId,
+          providerId,
+        ),
+      };
     },
   });
 }

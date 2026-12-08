@@ -333,6 +333,138 @@ test.each(["timeout", "unknown"] as const)(
     ),
 );
 
+const supplierFinalizations = [
+  { firstCost: "13", lastCost: "25" },
+  { firstCost: "0", lastCost: "25" },
+  { firstCost: "13", lastCost: null },
+] as const;
+
+test.each(supplierFinalizations)(
+  "symptom: applied supplier receipts ($firstCost, $lastCost) strand customer preauthorization",
+  ({ firstCost, lastCost }) =>
+    withSwitchedRequest(
+      "unknown",
+      async ({
+        request_id,
+        owner,
+        worker,
+        wallet,
+        firstBalance,
+        lastBalance,
+        getBilling,
+        firstReceipt,
+        lastReceipt,
+      }) => {
+        const first = {
+          ...firstReceipt,
+          verdict: "FINAL" as const,
+          supplier_cost_atoms: firstCost,
+        };
+        const last =
+          lastCost === null
+            ? { ...lastReceipt, verdict: "NOT_EXECUTED" as const }
+            : { ...lastReceipt, verdict: "FINAL" as const, supplier_cost_atoms: lastCost };
+        for (const receipt of [first, last]) {
+          expect(await worker.submitReconciliationReceipt(receipt)).toEqual({ status: "accepted" });
+        }
+        expect(await worker.processReconciliation(2)).toEqual({ receipts: 2, waivers: 0 });
+        expect(await wallet()).toMatchObject({ reserved_atoms: "100", spent_atoms: "0" });
+        const supplierBefore = [await firstBalance(), await lastBalance()];
+        expect(supplierBefore).toMatchObject([
+          { reserved_atoms: "0", spent_atoms: firstCost },
+          { reserved_atoms: "0", spent_atoms: lastCost ?? "0" },
+        ]);
+        const release = {
+          request_id,
+          action: "RELEASE" as const,
+          reason: "Verified delivery failure without a customer charge",
+          actor: "finance",
+        };
+        expect(await owner.resolveRequest(release)).toEqual({ replayed: false, state: "RELEASED" });
+        expect(await worker.resolveRequest(release)).toEqual({ replayed: true, state: "RELEASED" });
+        expect(await wallet()).toMatchObject({
+          available_atoms: "1000",
+          reserved_atoms: "0",
+          spent_atoms: "0",
+        });
+        expect((await getBilling()).charge).toBeNull();
+        expect([await firstBalance(), await lastBalance()]).toEqual(supplierBefore);
+        for (const receipt of [first, last]) {
+          expect(await worker.submitReconciliationReceipt(receipt)).toEqual({
+            status: "replayed",
+            state: "APPLIED",
+          });
+        }
+        expect(await worker.auditConservation()).toMatchObject({
+          ok: true,
+          open_holds: 0,
+          unknown_holds: 0,
+        });
+      },
+    ),
+);
+
+test("an applied supplier receipt cannot release a sibling with an unknown outcome", () =>
+  withSwitchedRequest(
+    "unknown",
+    async ({ request_id, owner, worker, wallet, lastBalance, firstReceipt }) => {
+      expect(
+        await worker.submitReconciliationReceipt({
+          ...firstReceipt,
+          verdict: "FINAL",
+          supplier_cost_atoms: "13",
+        }),
+      ).toEqual({ status: "accepted" });
+      expect(await worker.processReconciliation(1)).toEqual({ receipts: 1, waivers: 0 });
+      await expect(
+        owner.resolveRequest({
+          request_id,
+          action: "RELEASE",
+          reason: "Customer delivery failed",
+          actor: "finance",
+        }),
+      ).rejects.toThrow("Request already has a reconciliation receipt");
+      expect(await wallet()).toMatchObject({ reserved_atoms: "100", spent_atoms: "0" });
+      expect(await lastBalance()).toMatchObject({ reserved_atoms: "40", spent_atoms: "0" });
+    },
+  ));
+
+test.each(["PENDING", "REVIEW"] as const)(
+  "customer release remains blocked by %s usage evidence after supplier settlement",
+  (receiptState) =>
+    withSwitchedRequest(
+      "unknown",
+      async ({ request_id, owner, worker, wallet, firstReceipt, lastReceipt }) => {
+        const last = { ...lastReceipt, verdict: "FINAL" as const, supplier_cost_atoms: "25" };
+        for (const receipt of [
+          { ...firstReceipt, verdict: "FINAL" as const, supplier_cost_atoms: "13" },
+          last,
+        ]) {
+          expect(await worker.submitReconciliationReceipt(receipt)).toEqual({ status: "accepted" });
+        }
+        expect(await worker.processReconciliation(2)).toEqual({ receipts: 2, waivers: 0 });
+        const withUsage = { ...last, customer_usage: { input_tokens: "101", output_tokens: "8" } };
+        expect(await worker.submitReconciliationReceipt(withUsage)).toEqual({ status: "accepted" });
+        if (receiptState === "REVIEW") {
+          expect(await worker.processReconciliation(1)).toEqual({ receipts: 1, waivers: 0 });
+        }
+        expect(await worker.submitReconciliationReceipt(withUsage)).toEqual({
+          status: "replayed",
+          state: receiptState,
+        });
+        await expect(
+          owner.resolveRequest({
+            request_id,
+            action: "RELEASE",
+            reason: "Customer delivery failed",
+            actor: "finance",
+          }),
+        ).rejects.toThrow("Request already has a reconciliation receipt");
+        expect(await wallet()).toMatchObject({ reserved_atoms: "100", spent_atoms: "0" });
+      },
+    ),
+);
+
 test.each(["latest-first", "earlier-first"] as const)(
   "symptom: independently queued supplier receipts strand customer settlement in %s order",
   (order) =>

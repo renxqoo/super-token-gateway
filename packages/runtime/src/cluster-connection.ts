@@ -6,11 +6,13 @@ import {
   BATCH_INGRESS_WINDOW_LUA,
   BATCH_RELEASE_LUA,
   SUBSIDY_BUDGET_LUA,
+  SUBSIDY_BUDGET_ADJUST_LUA,
   evalPermitPrepared,
   batchIngressWindowSha,
   withRedisDeadline,
 } from "./cluster-redis.ts";
 import {
+  adjustRedisHourlySubsidyBudget,
   consumeRedisHourlySubsidyBudget,
   publishRedisCircuitEvent,
   readRedisClusterChannelHealth,
@@ -316,6 +318,7 @@ export class RedisClusterConnection {
           connecting.send("SCRIPT", ["LOAD", BATCH_INGRESS_WINDOW_LUA]),
           connecting.send("SCRIPT", ["LOAD", BATCH_RELEASE_LUA]),
           connecting.send("SCRIPT", ["LOAD", SUBSIDY_BUDGET_LUA]),
+          connecting.send("SCRIPT", ["LOAD", SUBSIDY_BUDGET_ADJUST_LUA]),
         ]),
         2000,
       );
@@ -652,6 +655,19 @@ export class RedisClusterConnection {
       this.subsidyBudgetKey(scopeKey, hourBucket),
       lossAtoms,
       limitAtoms,
+    );
+  }
+
+  async adjustRedisSubsidyBudget(
+    scopeKey: string,
+    hourBucket: string,
+    deltaAtoms: bigint,
+  ): Promise<bigint | null> {
+    if (!this.client || !this.connected || this.closed) return null;
+    return adjustRedisHourlySubsidyBudget(
+      this.client,
+      this.subsidyBudgetKey(scopeKey, hourBucket),
+      deltaAtoms,
     );
   }
 

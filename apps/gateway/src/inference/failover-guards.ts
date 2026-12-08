@@ -1,14 +1,14 @@
 import { ModelError } from "@gateway/ai/values";
-import { GatewayError } from "@gateway/contracts";
 import {
-  DomainError,
-  evaluateFallbackMargin,
-  resolveFallbackMarginRule,
-  type ReservationMeasurement,
-} from "@gateway/kernel";
+  DEFAULT_CACHE_RETRY_MAX_WAIT_MS,
+  DEFAULT_CACHE_RETRY_MIN_INPUT_TOKENS,
+  DEFAULT_FUNDING_COOLDOWN_MS,
+  GatewayError,
+} from "@gateway/contracts";
+import { DomainError } from "@gateway/kernel";
 import type { MeteredValidationOptions, UpstreamRequestPlan } from "@gateway/ai";
-import { convertAtomsBySnapshotFx, type EffectiveCustomerPrice } from "../pricing.ts";
-import type { HydratedCandidate } from "../proxy-state.ts";
+import type { EffectiveCustomerPrice } from "../pricing.ts";
+import { fastUuid, type HydratedCandidate } from "../proxy-state.ts";
 import type { InferenceAccounting } from "./accounting.ts";
 import type { RetryAttempt } from "./attempt/host.ts";
 import type { InferenceRoutes } from "./candidates.ts";
@@ -17,12 +17,14 @@ import {
   allowsFallback,
   ambiguousRetryInputTokens,
   attemptTimeoutWithinBudget,
-  resolveChannelTimeouts,
+  resolveAttemptTimeouts,
+  type AttemptTimeouts,
 } from "./failover-policy.ts";
 import type { RouteInput, RouteOutputAdmission } from "./policy.ts";
 import type { InferenceResources } from "./resources.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { InferenceRequest } from "./types.ts";
+import type { CommittedSubsidyBudget } from "./margin-guard.ts";
 import type { DispatchReservation, UpstreamPreparation } from "./upstream-attempt.ts";
 
 export function resolveEffectivePricingMeta(
@@ -83,14 +85,14 @@ export function recordSupplierFundingFailure(
   );
 }
 
-export function fundingCooldownMsFor(channelPolicy: Record<string, unknown> | undefined): number {
+function fundingCooldownMsFor(channelPolicy: Record<string, unknown> | undefined): number {
   const q =
     channelPolicy?.quarantine && typeof channelPolicy.quarantine === "object"
       ? (channelPolicy.quarantine as Record<string, unknown>)
       : undefined;
   return typeof q?.funding_cooldown_ms === "number" && q.funding_cooldown_ms > 0
     ? q.funding_cooldown_ms
-    : 30_000;
+    : DEFAULT_FUNDING_COOLDOWN_MS;
 }
 
 export function sleepAbortable(ms: number, signal: AbortSignal): Promise<boolean> {
@@ -125,7 +127,6 @@ const FALLBACK_RETRYABLE_CODES = new Set([
   "upstream_failed",
   "invalid_upstream",
   "upstream_rate_limited",
-  "upstream_quota_depleted",
   "upstream_auth_error",
   "upstream_timeout",
   "upstream_capacity",
@@ -155,214 +156,6 @@ export function toGatewayPrepError(err: unknown, fallbackMessage: string): Gatew
         );
 }
 
-export type FallbackMarginEvaluation =
-  | {
-      allowed: true;
-      subsidyLossAtoms: bigint;
-      budgetCurrency: string | null;
-      maxLossPerHourAtoms: bigint | null;
-      mode: "no_loss" | "budgeted_subsidy" | "availability_first" | null;
-    }
-  | { allowed: false; error: GatewayError };
-
-export function evaluateFallbackMarginPreSwitch(input: {
-  request: InferenceRequest;
-  accounting: InferenceAccounting;
-  cand: HydratedCandidate;
-  candBilling: EffectiveCustomerPrice;
-  switchMeasurement: ReservationMeasurement;
-  quote: { customerAtoms: string; supplierAtoms: string };
-  bound: number;
-}): FallbackMarginEvaluation {
-  const { request, accounting, cand, candBilling, switchMeasurement, quote, bound } = input;
-  const { deps, operation, routing } = request;
-  const policy = routing.failover.fallbackMarginPolicy;
-  if (!policy) {
-    return {
-      allowed: true,
-      subsidyLossAtoms: 0n,
-      budgetCurrency: null,
-      maxLossPerHourAtoms: null,
-      mode: null,
-    };
-  }
-
-  const marginRule = resolveFallbackMarginRule(
-    policy,
-    request.billingAccount.customer_group_id ?? undefined,
-  );
-  const blockMargin = (message: string): FallbackMarginEvaluation => {
-    deps.healthCollector?.recordAttemptOutcome({
-      channelId: cand.channel.id,
-      model: request.model.name,
-      success: false,
-      marginGuardBlocked: true,
-    });
-    return {
-      allowed: false,
-      error: new GatewayError(503, "margin_guard_blocked", message),
-    };
-  };
-  const expectedOutputForMargin =
-    request.state.adaptiveRouting.outputEstimate(
-      `${request.model.name}\0${operation}\0${request.isStream}`,
-      bound,
-    ) ?? Math.min(bound, 512);
-  const marginQuote =
-    cand.costPrice.basis === "PROVIDER_USAGE" && expectedOutputForMargin < bound
-      ? accounting.quote(cand, candBilling, switchMeasurement, expectedOutputForMargin)
-      : quote;
-  const customerCurrency = candBilling.customerSnapshot?.currency ?? candBilling.price.currency;
-  const supplierCurrency = candBilling.supplierSnapshot?.currency ?? cand.costPrice.currency;
-  const supplierInCustomerCurrency = convertAtomsBySnapshotFx(
-    request.snap,
-    BigInt(marginQuote.supplierAtoms),
-    supplierCurrency,
-    customerCurrency,
-  );
-  if (supplierInCustomerCurrency === null) {
-    if (
-      marginRule.mode === "availability_first" ||
-      !routing.failover.fallbackMarginPolicyExplicit
-    ) {
-      return {
-        allowed: true,
-        subsidyLossAtoms: 0n,
-        budgetCurrency: null,
-        maxLossPerHourAtoms: null,
-        mode: marginRule.mode,
-      };
-    }
-    return blockMargin("Missing FX rate to verify fallback margin policy");
-  }
-
-  const budgetCurrency = marginRule.currency ?? customerCurrency;
-  const customerInBudget =
-    budgetCurrency === customerCurrency
-      ? BigInt(marginQuote.customerAtoms)
-      : convertAtomsBySnapshotFx(
-          request.snap,
-          BigInt(marginQuote.customerAtoms),
-          customerCurrency,
-          budgetCurrency,
-        );
-  const supplierInBudget =
-    budgetCurrency === customerCurrency
-      ? supplierInCustomerCurrency
-      : (convertAtomsBySnapshotFx(
-          request.snap,
-          BigInt(marginQuote.supplierAtoms),
-          supplierCurrency,
-          budgetCurrency,
-        ) ??
-        convertAtomsBySnapshotFx(
-          request.snap,
-          supplierInCustomerCurrency,
-          customerCurrency,
-          budgetCurrency,
-        ));
-  if (customerInBudget === null || supplierInBudget === null) {
-    if (
-      marginRule.mode === "availability_first" ||
-      !routing.failover.fallbackMarginPolicyExplicit
-    ) {
-      return {
-        allowed: true,
-        subsidyLossAtoms: 0n,
-        budgetCurrency: null,
-        maxLossPerHourAtoms: null,
-        mode: marginRule.mode,
-      };
-    }
-    return blockMargin("Missing FX rate to evaluate fallback margin currency");
-  }
-
-  const evalRes = evaluateFallbackMargin({
-    rule: marginRule,
-    estimatedCustomerAtoms: customerInBudget,
-    estimatedSupplierAtoms: supplierInBudget,
-  });
-  if (!evalRes.allowed) {
-    return blockMargin("Fallback channel exceeds configured margin loss threshold");
-  }
-  return {
-    allowed: true,
-    subsidyLossAtoms: evalRes.expectedLossAtoms,
-    budgetCurrency,
-    maxLossPerHourAtoms: marginRule.maxLossPerHourAtoms,
-    mode: marginRule.mode,
-  };
-}
-
-export async function commitFallbackSubsidyBudget(input: {
-  request: InferenceRequest;
-  cand: HydratedCandidate;
-  evaluation: Extract<FallbackMarginEvaluation, { allowed: true }>;
-}): Promise<{ allowed: true; subsidyLossAtoms: bigint } | { allowed: false; error: GatewayError }> {
-  const { request, cand, evaluation } = input;
-  const { deps } = request;
-  if (
-    evaluation.subsidyLossAtoms > 0n &&
-    evaluation.mode === "budgeted_subsidy" &&
-    evaluation.maxLossPerHourAtoms !== null &&
-    evaluation.budgetCurrency !== null
-  ) {
-    const baseScope = request.billingAccount.customer_group_id
-      ? `group:${request.billingAccount.customer_group_id}`
-      : `model:${request.model.name}`;
-    const scopeKey = `${baseScope}:${evaluation.budgetCurrency}`;
-    const budgetRes = await deps.cluster.consumeHourlySubsidyBudget(
-      scopeKey,
-      evaluation.subsidyLossAtoms,
-      evaluation.maxLossPerHourAtoms,
-    );
-    if (!budgetRes.allowed) {
-      deps.healthCollector?.recordEvent({
-        channel_id: cand.channel.id,
-        model: request.model.name,
-        event_type: "SUBSIDY_BUDGET_EXHAUSTED",
-        severity: "critical",
-        reason: "hourly_subsidy_budget_exhausted",
-        detail: {
-          scope: scopeKey,
-          used_atoms: budgetRes.used_atoms.toString(),
-          limit_atoms: budgetRes.limit_atoms.toString(),
-        },
-      });
-      deps.healthCollector?.recordAttemptOutcome({
-        channelId: cand.channel.id,
-        model: request.model.name,
-        success: false,
-        marginGuardBlocked: true,
-      });
-      return {
-        allowed: false,
-        error: new GatewayError(
-          503,
-          "margin_guard_blocked",
-          "Hourly fallback subsidy budget exhausted",
-        ),
-      };
-    }
-    if (budgetRes.previous_ratio < 0.8 && budgetRes.ratio >= 0.8) {
-      deps.healthCollector?.recordEvent({
-        channel_id: cand.channel.id,
-        model: request.model.name,
-        event_type: "SUBSIDY_BUDGET_WARN",
-        severity: "warn",
-        reason: "hourly_subsidy_budget_80pct",
-        detail: {
-          scope: scopeKey,
-          used_atoms: budgetRes.used_atoms.toString(),
-          limit_atoms: budgetRes.limit_atoms.toString(),
-          ratio: budgetRes.ratio,
-        },
-      });
-    }
-  }
-  return { allowed: true, subsidyLossAtoms: evaluation.subsidyLossAtoms };
-}
-
 export function resolveInPlaceCacheRetryConfig(
   cand: HydratedCandidate,
   request: InferenceRequest,
@@ -371,9 +164,9 @@ export function resolveInPlaceCacheRetryConfig(
   hasProbe: boolean,
 ): { eligible: boolean; maxWaitMs: number } {
   const cfg = cand.route.retry_policy.cache_429_in_place_retry;
-  const enabled = cfg?.enabled !== false;
-  const minInputTokens = cfg?.min_input_tokens ?? 16_000;
-  const maxWaitMs = cfg?.max_wait_ms ?? 2_000;
+  const enabled = cfg?.enabled === true;
+  const minInputTokens = cfg?.min_input_tokens ?? DEFAULT_CACHE_RETRY_MIN_INPUT_TOKENS;
+  const maxWaitMs = cfg?.max_wait_ms ?? DEFAULT_CACHE_RETRY_MAX_WAIT_MS;
   const eligible =
     enabled &&
     !inPlaceRetried &&
@@ -386,7 +179,7 @@ export function resolveInPlaceCacheRetryConfig(
   return { eligible, maxWaitMs };
 }
 
-export function settleDeferredRateLimitCooldown(
+function settleDeferredRateLimitCooldown(
   request: InferenceRequest,
   routes: InferenceRoutes,
   channelId: string,
@@ -401,61 +194,87 @@ export function settleDeferredRateLimitCooldown(
   );
 }
 
+const ATTEMPT_ADMISSION_ALLOWANCE_MS = 30_000;
+
+export function planAttemptWindow(
+  request: InferenceRequest,
+  cand: HydratedCandidate,
+  hasFallback: boolean,
+) {
+  const retry = cand.route.retry_policy;
+  const timeouts = resolveAttemptTimeouts(
+    retry,
+    cand.channel.routing_policy,
+    request.deps.config,
+    request.isStream,
+  );
+  const requestDeadlineMs = Math.min(
+    request.firstByteDeadlineMs ?? Infinity,
+    timeouts.routeFirstContentBudgetMs === undefined
+      ? Infinity
+      : request.requestStart + timeouts.routeFirstContentBudgetMs,
+  );
+  const canRelax = !hasFallback && timeouts.relaxFinalAttempt;
+  const relax = Number.isFinite(requestDeadlineMs) && canRelax;
+  const admissionAllowanceMs = canRelax ? 0 : ATTEMPT_ADMISSION_ALLOWANCE_MS;
+  const cacheRetry = retry.cache_429_in_place_retry;
+  const extraRetryMs =
+    cacheRetry?.enabled === true
+      ? timeouts.attemptTimeoutMs + (cacheRetry.max_wait_ms ?? DEFAULT_CACHE_RETRY_MAX_WAIT_MS)
+      : 0;
+  const executionDeadlineMs = relax
+    ? requestDeadlineMs
+    : Math.min(
+        requestDeadlineMs,
+        performance.now() + admissionAllowanceMs + timeouts.attemptTimeoutMs + extraRetryMs,
+      );
+  return { timeouts, requestDeadlineMs, executionDeadlineMs, relax };
+}
+
 export function resolveAttemptBudgetTimeout(input: {
   request: InferenceRequest;
   routes: InferenceRoutes;
-  cand: HydratedCandidate;
+  window: ReturnType<typeof planAttemptWindow>;
   cursor: number;
   attemptsMade: number;
   maxAttempts: number;
-  hasFallback: boolean;
-}):
-  | {
-      exhausted: true;
-      timeouts: ReturnType<typeof resolveChannelTimeouts>;
-      effectiveDeadlineMs: number;
-    }
-  | {
-      exhausted: false;
-      timeouts: ReturnType<typeof resolveChannelTimeouts>;
-      effectiveDeadlineMs: number;
-      attemptTimeoutMs: number;
-    } {
-  const { request, routes, cand, cursor, attemptsMade, maxAttempts, hasFallback } = input;
-  const { deps, firstByteDeadlineMs } = request;
-  const { selected } = routes;
-  const timeouts = resolveChannelTimeouts(
-    cand.route.retry_policy,
-    cand.channel.routing_policy,
-    deps.config,
-  );
-  const baseAttemptTimeoutMs = timeouts.firstContentTimeoutMs;
-  const effectiveDeadlineMs = Math.min(
-    firstByteDeadlineMs ?? Infinity,
-    request.requestStart + timeouts.totalFirstContentBudgetMs,
-  );
-  const remainingTotalMs = Math.floor(effectiveDeadlineMs - performance.now());
-  if (remainingTotalMs <= 0) {
-    return { exhausted: true, timeouts, effectiveDeadlineMs };
-  }
-  let healthyBackupsLeft = 0;
+}): number {
+  const { request, routes, window, cursor, attemptsMade, maxAttempts } = input;
+  const { timeouts, requestDeadlineMs, executionDeadlineMs, relax } = window;
+  const now = performance.now();
+  const executionRemainingMs = Math.floor(executionDeadlineMs - now);
+  if (executionRemainingMs <= 0) return 0;
+  if (requestDeadlineMs === Infinity)
+    return Math.min(timeouts.attemptTimeoutMs, executionRemainingMs);
+  const remainingTotalMs = Math.floor(requestDeadlineMs - now);
   const maxFutureAttempts = maxAttempts - attemptsMade - 1;
-  for (let j = cursor + 1; j < selected.length && healthyBackupsLeft < maxFutureAttempts; j++) {
-    const nextEntry = selected[j]!;
-    if (deps.router.peekAvailable(nextEntry.route.channel.id, nextEntry.probe)) {
-      healthyBackupsLeft++;
-    }
-  }
-  const attemptTimeoutMs =
-    healthyBackupsLeft === 0 &&
-    !hasFallback &&
-    timeouts.allowFinalAttemptNoAbort &&
-    !timeouts.explicitAttemptTimeout &&
-    selected.length > 1 &&
-    remainingTotalMs > baseAttemptTimeoutMs
+  const healthyBackupsLeft = countReadyBackups(request, routes, cursor, maxFutureAttempts);
+  return Math.min(
+    executionRemainingMs,
+    healthyBackupsLeft === 0 && relax
       ? remainingTotalMs
-      : attemptTimeoutWithinBudget(baseAttemptTimeoutMs, remainingTotalMs, healthyBackupsLeft);
-  return { exhausted: false, timeouts, effectiveDeadlineMs, attemptTimeoutMs };
+      : attemptTimeoutWithinBudget(timeouts.attemptTimeoutMs, remainingTotalMs, healthyBackupsLeft),
+  );
+}
+
+function countReadyBackups(
+  request: InferenceRequest,
+  routes: InferenceRoutes,
+  cursor: number,
+  limit: number,
+  excludedChannelId?: string,
+): number {
+  let count = 0;
+  for (let index = cursor + 1; index < routes.selected.length && count < limit; index++) {
+    const entry = routes.selected[index]!;
+    const channelId = entry.route.channel.id;
+    if (
+      channelId !== excludedChannelId &&
+      request.deps.router.peekAvailable(channelId, entry.probe)
+    )
+      count++;
+  }
+  return count;
 }
 
 export async function runInPlaceCacheRetry(input: {
@@ -473,18 +292,19 @@ export async function runInPlaceCacheRetry(input: {
   attemptsMade: number;
   maxAttempts: number;
   hasFallback: boolean;
-  timeouts: ReturnType<typeof resolveChannelTimeouts>;
+  timeouts: AttemptTimeouts;
   attemptTimeoutMs: number;
-  effectiveDeadlineMs: number;
+  window: ReturnType<typeof planAttemptWindow>;
   lastFailedChannelId: string | undefined;
   subsidyLossAtoms: bigint;
+  committedSubsidy?: CommittedSubsidyBudget | undefined;
   preparedAttempt: UpstreamRequestPlan | null;
   attemptInput: RouteInput;
   candBilling: EffectiveCustomerPrice;
   activeOutputBound: number;
   maxWaitMs: number;
   initialResult: RetryAttempt;
-}): Promise<{ retried: boolean; result: Response | RetryAttempt }> {
+}): Promise<{ attemptId: string; retried: boolean; result: Response | RetryAttempt }> {
   const {
     request,
     resources,
@@ -502,9 +322,10 @@ export async function runInPlaceCacheRetry(input: {
     hasFallback,
     timeouts,
     attemptTimeoutMs,
-    effectiveDeadlineMs,
+    window,
     lastFailedChannelId,
     subsidyLossAtoms,
+    committedSubsidy,
     preparedAttempt,
     attemptInput,
     candBilling,
@@ -514,115 +335,200 @@ export async function runInPlaceCacheRetry(input: {
   } = input;
   const { c, deps } = request;
   const retryWaitMs = initialResult.retryAfterMs;
-  const budgetLeft = effectiveDeadlineMs - performance.now();
-  if (
-    retryWaitMs === undefined ||
-    retryWaitMs <= 0 ||
-    retryWaitMs > maxWaitMs ||
-    budgetLeft <= retryWaitMs + 1_000 ||
-    c.req.raw.signal.aborted
-  ) {
-    settleDeferredRateLimitCooldown(request, routes, cand.channel.id, retryWaitMs);
-    return { retried: false, result: initialResult };
-  }
-  const waited = await sleepAbortable(retryWaitMs, c.req.raw.signal);
-  if (!waited || resources.interrupted()) {
-    settleDeferredRateLimitCooldown(request, routes, cand.channel.id, retryWaitMs);
-    return { retried: true, result: initialResult };
-  }
-  deps.healthCollector?.recordAttemptOutcome({
-    channelId: cand.channel.id,
-    model: request.model.name,
-    success: false,
-    inPlaceCacheRetry: true,
-  });
-  resources.resetChannelPermit();
-  const retryChLimit = await deps.cluster.acquireRateLimit(
-    `channel:${cand.channel.id}`,
-    {
-      rpm: cand.channel.rpm,
-      tpm: Number.MAX_SAFE_INTEGER,
-      concurrency: cand.channel.concurrency,
-    },
-    1,
-    deps.config.holdTtlMs,
-    resources.revokeChannelPermit,
-  );
-  if (!retryChLimit.ok) {
-    if (retryChLimit.reason === "unavailable") {
-      routes.releaseProbeFor(cand.channel.id);
-      await accounting.finishFailedRequest();
-      throw new GatewayError(503, "rate_limit_unavailable", "Shared channel quota is unavailable");
-    }
-    settleDeferredRateLimitCooldown(request, routes, cand.channel.id, retryWaitMs);
-    return { retried: true, result: initialResult };
-  }
-  if (retryChLimit.release) resources.setChannelLimit(retryChLimit.release);
-  reservation.releaseDispatch();
+  let retryStarted = false;
+  let attemptId = activeAttemptId;
   try {
-    const retryReserved = reservation.reserveDispatch(
-      cand,
-      preparedAttempt,
-      attemptInput.pluginSignal,
+    const now = performance.now();
+    const budgetLeft = window.executionDeadlineMs - now;
+    if (
+      retryWaitMs === undefined ||
+      retryWaitMs <= 0 ||
+      retryWaitMs > maxWaitMs ||
+      budgetLeft <= retryWaitMs ||
+      c.req.raw.signal.aborted
+    ) {
+      return { attemptId, retried: false, result: initialResult };
+    }
+    let effectiveDeadlineMs = window.executionDeadlineMs;
+    if (Number.isFinite(window.requestDeadlineMs)) {
+      const backups = countReadyBackups(
+        request,
+        routes,
+        cursor,
+        maxAttempts - attemptsMade,
+        cand.channel.id,
+      );
+      if (backups > 0) {
+        const shareMs = Math.floor((window.requestDeadlineMs - now) / (backups + 1));
+        effectiveDeadlineMs = Math.min(effectiveDeadlineMs, now + shareMs);
+        if (effectiveDeadlineMs - now <= retryWaitMs) {
+          return { attemptId, retried: false, result: initialResult };
+        }
+      }
+    }
+    const waited = await sleepAbortable(retryWaitMs, c.req.raw.signal);
+    if (!waited || resources.interrupted() || performance.now() >= effectiveDeadlineMs) {
+      return { attemptId, retried: true, result: initialResult };
+    }
+    resources.resetChannelPermit();
+    const retryChLimit = await deps.cluster.acquireRateLimit(
+      `channel:${cand.channel.id}`,
+      {
+        rpm: cand.channel.rpm,
+        tpm: Number.MAX_SAFE_INTEGER,
+        concurrency: cand.channel.concurrency,
+      },
+      1,
+      deps.config.holdTtlMs,
+      resources.revokeChannelPermit,
     );
-    if (retryReserved) await retryReserved;
-  } catch {
+    if (!retryChLimit.ok) {
+      if (retryChLimit.reason === "unavailable") {
+        throw new GatewayError(
+          503,
+          "rate_limit_unavailable",
+          "Shared channel quota is unavailable",
+        );
+      }
+      return { attemptId, retried: true, result: initialResult };
+    }
+    if (retryChLimit.release) resources.setChannelLimit(retryChLimit.release);
     reservation.releaseDispatch();
-    resources.clearChannelLimit();
-    settleDeferredRateLimitCooldown(request, routes, cand.channel.id, retryWaitMs);
-    return { retried: true, result: initialResult };
+    try {
+      const retryReserved = reservation.reserveDispatch(
+        cand,
+        preparedAttempt,
+        attemptInput.pluginSignal,
+        effectiveDeadlineMs,
+      );
+      if (retryReserved) await retryReserved;
+    } catch {
+      reservation.releaseDispatch();
+      resources.clearChannelLimit();
+      return { attemptId, retried: true, result: initialResult };
+    }
+    if (resources.interrupted(true) || performance.now() >= effectiveDeadlineMs) {
+      reservation.releaseDispatch();
+      resources.clearChannelLimit();
+      return { attemptId, retried: true, result: initialResult };
+    }
+    const nextAttemptId = fastUuid();
+    const { customerAtoms, supplierAtoms } = accounting.heldLimits;
+    const switched = await accounting.switchSupplier(
+      { attemptId: activeAttemptId, outcome: "FAILED" },
+      nextAttemptId,
+      {
+        candidate: cand,
+        customer: candBilling,
+        customerAtoms: customerAtoms.toString(),
+        supplierAtoms: supplierAtoms.toString(),
+      },
+      effectiveDeadlineMs,
+    );
+    if (!switched.ok) {
+      reservation.releaseDispatch();
+      resources.clearChannelLimit();
+      return { attemptId, retried: true, result: initialResult };
+    }
+    attemptId = nextAttemptId;
+    const retryTimeoutMs = Math.min(
+      attemptTimeoutMs,
+      Math.floor(effectiveDeadlineMs - performance.now()),
+    );
+    if (retryTimeoutMs <= 0) {
+      reservation.releaseDispatch();
+      resources.clearChannelLimit();
+      return { attemptId, retried: true, result: initialResult };
+    }
+    deps.healthCollector?.recordAttemptOutcome({
+      channelId: cand.channel.id,
+      model: request.model.name,
+      success: false,
+      inPlaceCacheRetry: true,
+    });
+    retryStarted = true;
+    const retryResult = await dispatchInferenceAttempt(
+      request,
+      resources,
+      telemetry,
+      accounting,
+      routes,
+      reservation,
+      preparation,
+      output,
+      {
+        cursor,
+        attemptId,
+        attemptNumber: telemetry.nextAttemptNumber(),
+        hasModelFallback: hasFallback,
+        hasNextAttempt: attemptsMade < maxAttempts && cursor + 1 < routes.selected.length,
+        connectTimeoutMs: timeouts.connectTimeoutMs,
+        firstContentDeadlineRequired:
+          timeouts.firstContentDeadlineRequired || effectiveDeadlineMs < window.executionDeadlineMs,
+        attemptTimeoutMs: retryTimeoutMs,
+        baseAttemptTimeoutMs: timeouts.attemptTimeoutMs,
+        streamIdleTimeoutMs: timeouts.streamIdleTimeoutMs,
+        cacheRetry: "retry",
+        previousFailedChannelId: lastFailedChannelId,
+        subsidyLossAtoms,
+        committedSubsidy,
+        preparedAttempt,
+        attemptInput,
+        candBilling,
+        outputBound: activeOutputBound,
+      },
+    );
+    return { attemptId, retried: true, result: retryResult };
+  } finally {
+    if (!retryStarted) {
+      settleDeferredRateLimitCooldown(request, routes, cand.channel.id, retryWaitMs);
+    }
   }
-  const retryResult = await dispatchInferenceAttempt(
-    request,
-    resources,
-    telemetry,
-    accounting,
-    routes,
-    reservation,
-    preparation,
-    output,
-    {
-      cursor,
-      attemptId: activeAttemptId,
-      attemptNumber: telemetry.nextAttemptNumber(),
-      hasModelFallback: hasFallback,
-      hasNextAttempt: attemptsMade < maxAttempts && cursor + 1 < routes.selected.length,
-      connectTimeoutMs: timeouts.connectTimeoutMs,
-      attemptTimeoutMs: Math.max(
-        500,
-        effectiveDeadlineMs === null
-          ? attemptTimeoutMs
-          : Math.min(attemptTimeoutMs, Math.floor(effectiveDeadlineMs - performance.now())),
-      ),
-      baseAttemptTimeoutMs: timeouts.firstContentTimeoutMs,
-      streamIdleTimeoutMs: timeouts.streamIdleTimeoutMs,
-      deferRateLimitCooldown: false,
-      previousFailedChannelId: lastFailedChannelId,
-      subsidyLossAtoms,
-      preparedAttempt,
-      attemptInput,
-      candBilling,
-      outputBound: activeOutputBound,
-    },
-  );
-  return { retried: true, result: retryResult };
 }
 
-export function clampedOutputResponse(
+export function decorateGatewayResponse(
   result: Response,
   nominalOutput: number | undefined,
   activeOutputBound: number,
+  didFailover: boolean,
 ): Response {
-  if (nominalOutput !== undefined && activeOutputBound < nominalOutput) {
-    const headers = new Headers(result.headers);
-    headers.set("x-gateway-clamped-max-tokens", String(activeOutputBound));
-    return new Response(result.body, {
-      status: result.status,
-      statusText: result.statusText,
-      headers,
-    });
-  }
-  return result;
+  const clamped = nominalOutput !== undefined && activeOutputBound < nominalOutput;
+  if (!clamped && !didFailover) return result;
+  const headers = new Headers(result.headers);
+  if (clamped) headers.set("x-gateway-clamped-max-tokens", String(activeOutputBound));
+  if (didFailover) headers.set("x-gateway-failover", "true");
+  return new Response(result.body, {
+    status: result.status,
+    statusText: result.statusText,
+    headers,
+  });
+}
+
+export function recordChannelSaturated(
+  request: InferenceRequest,
+  telemetry: InferenceTelemetry,
+  reservation: DispatchReservation,
+  cand: HydratedCandidate,
+  attemptId: string,
+): GatewayError {
+  telemetry.recordPreDispatchFailure(
+    cand.channel.name,
+    "channel_saturated",
+    "capacity",
+    reservation.timing,
+    attemptId,
+  );
+  request.deps.healthCollector?.recordAttemptOutcome({
+    channelId: cand.channel.id,
+    model: request.model.name,
+    success: false,
+    failureKind: "channel_saturated",
+  });
+  return new GatewayError(
+    429,
+    "channel_saturated",
+    "Upstream channel concurrency or RPM limit reached",
+  );
 }
 
 export function recordAmbiguousRetryBlocked(request: InferenceRequest, channelId: string): void {

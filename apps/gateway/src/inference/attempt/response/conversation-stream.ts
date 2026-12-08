@@ -1,25 +1,17 @@
 import { GatewayError } from "@gateway/contracts";
 import type { Protocol } from "@gateway/ai/values";
 import type { PluginAuditEntry } from "@gateway/ledger";
-import {
-  requireWasmHooks,
-  createTerminalBuffer,
-  evaluateErrorRules,
-  isNamedStreamFailure,
-  parseProviderJson,
-  type ProviderStreamFrame,
-  type SSEEvent,
-  UpstreamStreamError,
-  wasmProviderError,
-} from "@gateway/ai";
-import { createStreamChunkReader, type StreamWriter } from "../stream-relay.ts";
-import { describeStreamFailure, openProviderStream } from "./provider-stream.ts";
+import { createTerminalBuffer, type ProviderStreamFrame, type SSEEvent } from "@gateway/ai";
+import type { createStreamChunkReader, StreamWriter } from "../stream-relay.ts";
+import { describeStreamFailure } from "./provider-stream.ts";
+import { openConversationFrames } from "./conversation-frames.ts";
+import type { ConversationOpening } from "./conversation-opening.ts";
 import { openStreamReview, settleBlockedStream } from "./stream-review.ts";
 import { resolveStreamUsage, settleInterruptedStream } from "./stream-settlement.ts";
-import type { WasmPrelude } from "./stream-prelude.ts";
 import type { RelayedStreamAttempt } from "./stream-attempt.ts";
 
 const EMPTY_BYTES = new Uint8Array(0);
+const ENQUEUED = Promise.resolve();
 
 export async function relayConversationStream(
   stream: RelayedStreamAttempt,
@@ -27,28 +19,16 @@ export async function relayConversationStream(
   chunkReader: ReturnType<typeof createStreamChunkReader> | null,
   reader: ReadableStreamDefaultReader<Uint8Array> | undefined,
   clientProtocol: Protocol,
-  wasmPrelude: WasmPrelude | undefined,
+  opening: ConversationOpening | undefined,
 ) {
+  const { context, signal: streamSignal } = stream;
+  const { telemetry, prepared, preRequestAudit, describeFailure } = context;
   const {
-    context: {
-      request: { operation, billingAccount },
-      telemetry,
-      candidate: cand,
-      prepared,
-      preRequestAudit,
-      upstreamStatus,
-      describeFailure,
-      observeResponse,
-    },
-    signal: streamSignal,
-  } = stream;
-  const provider = prepared.resolvedProvider;
-  const wasmStream =
-    provider.kind === "WASM" && provider.config.hooks.includes("adapt_stream_event");
-  const providerStream = openProviderStream(stream.context, clientProtocol, wasmStream);
-  const decoder = prepared.streamFraming.createDecoder();
+    provider: providerStream,
+    decoder,
+    adapt,
+  } = opening ?? openConversationFrames(context, clientProtocol);
   let translating: SSEEvent | undefined;
-  let wasmState = "";
   const moderation = openStreamReview(stream, clientProtocol);
   const holdResponsesTerminal = moderation?.holdTerminal;
   const heldTerminalChunks = createTerminalBuffer();
@@ -60,7 +40,7 @@ export async function relayConversationStream(
   let batchBytes = 0;
   let batchHasText: boolean | undefined = false;
 
-  async function flushBatchOut() {
+  function flushBatchOut() {
     if (!batchOut || batchOut.length === 0) return;
     const out = batchOut.length === 1 ? batchOut[0]! : Buffer.concat(batchOut, batchBytes);
     const hasText = batchHasText;
@@ -70,9 +50,9 @@ export async function relayConversationStream(
     const pending = controller.enqueue(out, hasText);
     if (pending) {
       const gatewayStarted = telemetry.routingProcessingStart;
-      await pending;
-      telemetry.excludeRoutingProcessing(gatewayStarted);
+      return pending.then(() => telemetry.excludeRoutingProcessing(gatewayStarted));
     }
+    return ENQUEUED;
   }
 
   async function handleStreamChunk(chunk: Uint8Array, isTerminal: boolean) {
@@ -90,108 +70,86 @@ export async function relayConversationStream(
     else await controller.enqueue(chunk);
   }
 
-  async function emit(
-    frame: ProviderStreamFrame,
-    held: boolean,
-    event: SSEEvent,
-    finalStep: boolean,
-  ) {
+  function emit(frame: ProviderStreamFrame, held: boolean, finalStep: boolean) {
     if (frame.hasSourceText) telemetry.requestTrace?.markUpstreamFirstText();
-    if (frame.hasSourceContent) stream.observeFirstContent();
-    if (!finalStep && frame.chunks.length && event.event !== "error") stream.confirmProbe();
-    const isTerminal = finalStep || frame.terminal || held;
-    const knownHasText = frame.hasTargetText
-      ? frame.chunks.length === 1
-        ? true
-        : undefined
-      : false;
+    if (frame.hasSourceContent || frame.hasDeliverableContent) stream.observeFirstContent();
+    if (!finalStep && frame.chunks.length) stream.confirmProbe();
+    const terminal = finalStep || frame.terminal || held;
+    if (moderation) return reviewFrame(frame, terminal);
+    if (terminal) {
+      for (const chunk of frame.chunks) heldTerminalChunks.push(chunk);
+      return;
+    }
+    if (frame.chunks.length === 0) return;
+    if (frame.hasTargetText) {
+      if (frame.chunks.length === 1) batchHasText = true;
+      else if (batchHasText === false) batchHasText = undefined;
+    }
+    const output = (batchOut ??= []);
     for (const chunk of frame.chunks) {
-      if (!moderation) {
-        if (isTerminal) heldTerminalChunks.push(chunk);
-        else {
-          if (knownHasText === true || (knownHasText === undefined && batchHasText === false))
-            batchHasText = knownHasText;
-          (batchOut ??= []).push(chunk);
-          batchBytes += chunk.byteLength;
-          if (batchOut.length >= 3 || batchBytes >= 1024) await flushBatchOut();
-        }
-      } else {
-        const gatewayStarted = telemetry.routingProcessingStart;
-        await handleStreamChunk(chunk, isTerminal);
-        telemetry.excludeRoutingProcessing(gatewayStarted);
-        if (blockedEarly) break;
-      }
+      output.push(chunk);
+      batchBytes += chunk.byteLength;
+    }
+    if (output.length >= 3 || batchBytes >= 1024) return flushBatchOut();
+  }
+
+  async function reviewFrame(frame: ProviderStreamFrame, terminal: boolean) {
+    for (const chunk of frame.chunks) {
+      const gatewayStarted = telemetry.routingProcessingStart;
+      await handleStreamChunk(chunk, terminal);
+      telemetry.excludeRoutingProcessing(gatewayStarted);
+      if (blockedEarly) break;
     }
   }
 
-  async function processWasmEvent(ev: SSEEvent, finalStep: boolean) {
-    let rawBody: Record<string, unknown> | undefined;
-    if (ev.data.trimStart().startsWith("{")) {
+  async function emitBatch(
+    { events, error }: ReturnType<typeof decoder.read>,
+    start: number,
+    finalStep: boolean,
+  ) {
+    for (let i = start; i < events.length; i++) {
+      const event = events[i]!;
       try {
-        rawBody = parseProviderJson(ev.data) as Record<string, unknown>;
-      } catch {
-        rawBody = undefined;
+        if (describeFailure) translating = event;
+        if (adapt) {
+          for (const part of await adapt(event, stream.waitingForFirstContent, streamSignal)) {
+            const pending = emit(part.frame, part.held, finalStep);
+            if (pending) {
+              await pending;
+              streamSignal.throwIfAborted();
+            }
+            if (blockedEarly) break;
+          }
+        } else {
+          const frame = providerStream.consume(event, stream.waitingForFirstContent);
+          const pending = emit(frame, providerStream.holdTerminal, finalStep);
+          if (pending) {
+            await pending;
+            streamSignal.throwIfAborted();
+          }
+        }
+        translating = undefined;
+      } catch (err) {
+        if (!streamSignal.aborted) await flushBatchOut()?.catch(() => undefined);
+        throw err;
       }
-    }
-    const event = ev.data === "[DONE]" && !isNamedStreamFailure(ev.event) ? "[DONE]" : ev.event;
-    observeResponse(rawBody, event);
-    const namedError = isNamedStreamFailure(ev.event)
-      ? new GatewayError(502, "provider_stream_error", "Provider reported a stream error")
-      : undefined;
-    if (namedError && (!ev.data || providerStream.pluginDone)) throw namedError;
-    if (!ev.data) return;
-    if (providerStream.pluginDone)
-      throw new GatewayError(
-        502,
-        "unexpected_trailing_event",
-        "Provider plugin sent data after terminal completion",
-      );
-    const ruleMatch = evaluateErrorRules(
-      upstreamStatus,
-      rawBody,
-      prepared.mergedOverrides.error_rules,
-    );
-    if (ruleMatch) {
-      observeResponse(rawBody, event, ruleMatch);
-      throw new UpstreamStreamError(ruleMatch, "Upstream stream reported error");
-    }
-    const cached =
-      wasmPrelude?.event === ev.event && wasmPrelude.data === ev.data
-        ? wasmPrelude.result
-        : undefined;
-    wasmPrelude = undefined;
-    const adaptationStarted = cached ? undefined : telemetry.routingProcessingStart;
-    const out =
-      cached ??
-      (await requireWasmHooks(prepared.wasmHooks).adaptStreamEvent(
-        {
-          operation,
-          upstream_model: cand.route.upstream_model,
-          client_protocol: clientProtocol,
-          event: ev.event,
-          data: ev.data,
-          state: wasmState,
-        },
-        { tenantId: billingAccount.id, signal: streamSignal },
-      ));
-    telemetry.excludeRoutingProcessing(adaptationStarted);
-    if (out.state !== undefined) wasmState = out.state;
-    const providerError = wasmProviderError(out);
-    if (providerError) {
-      observeResponse(rawBody, event, providerError);
-      throw new UpstreamStreamError(providerError, "Upstream stream reported error");
-    }
-    if (namedError) throw namedError;
-    const frames = (out.chunks ?? []).map((chunk) => {
-      const frame = providerStream.consumePluginChunk(chunk, stream.waitingForFirstContent);
-      return { frame, held: providerStream.holdTerminal };
-    });
-    const closing = providerStream.reportPluginUsage(out.usage, out.done === true);
-    if (closing) frames.push({ frame: closing, held: true });
-    for (const { frame, held } of frames) {
-      await emit(frame, held, ev, finalStep);
       if (blockedEarly) return;
     }
+    const pending = flushBatchOut();
+    if (pending) {
+      await pending;
+      streamSignal.throwIfAborted();
+    }
+    if (error) {
+      invalidTrailingFrame = providerStream.terminal;
+      throw error;
+    }
+  }
+
+  function decodeBatch(bytes: Uint8Array, final: boolean) {
+    const batch = decoder.read(bytes, final);
+    if (adapt) telemetry.requestTrace?.observeUpstream(batch.events, prepared.upstreamProtocol);
+    return batch;
   }
 
   function trySettleObservedStream(): Promise<boolean> | false {
@@ -204,49 +162,44 @@ export async function relayConversationStream(
   }
 
   try {
-    if (!reader || !chunkReader) {
-      throw new GatewayError(502, "empty_stream", "Upstream returned empty body");
-    }
-    while (true) {
-      const step = await stream.read(chunkReader, () => moderation?.isBlocked() === true);
-      if (!step) {
-        blockedEarly = true;
-        break;
+    if (opening) {
+      const finalStep = Boolean(opening.reader && opening.batch.final);
+      if (opening.deferredError) {
+        translating = opening.deferredError.event;
+        throw opening.deferredError.error;
       }
-      if (step.done && stream.clientCancelled()) break;
-      const { events, error: framingError } = decoder.read(
-        step.done ? EMPTY_BYTES : step.value,
-        step.done,
-      );
-      if (wasmStream) {
-        telemetry.requestTrace?.observeUpstream(events, prepared.upstreamProtocol);
-      }
-      for (const event of events) {
-        try {
-          if (describeFailure) translating = event;
-          if (wasmStream) await processWasmEvent(event, step.done);
-          else {
-            const frame = providerStream.consume(event, stream.waitingForFirstContent);
-            await emit(frame, providerStream.holdTerminal, event, step.done);
-          }
-          translating = undefined;
-        } catch (error) {
-          await flushBatchOut().catch(() => undefined);
-          throw error;
+      for (const part of opening.frames) {
+        const pending = emit(part.frame, part.held, finalStep);
+        if (pending) {
+          await pending;
+          streamSignal.throwIfAborted();
         }
         if (blockedEarly) break;
       }
-      if (!blockedEarly) await flushBatchOut();
-      if (blockedEarly) {
-        await reader.cancel().catch(() => undefined);
-        break;
-      }
-      if (framingError) {
-        invalidTrailingFrame = providerStream.terminal;
-        throw framingError;
-      }
-      if (step.done) break;
+      opening.frames.length = 0;
+      const batch = opening.batch;
+      if (!blockedEarly) await emitBatch(batch, batch.next, finalStep);
+      batch.events.length = 0;
+      const remainder = batch.remainder;
+      delete batch.remainder;
+      if (!blockedEarly && remainder)
+        await emitBatch(decodeBatch(remainder, batch.final), 0, finalStep);
+    } else if (!chunkReader) {
+      throw new GatewayError(502, "empty_stream", "Upstream returned empty body");
     }
+    if (chunkReader && !opening?.batch.final) {
+      while (!blockedEarly) {
+        const step = await stream.read(chunkReader, () => moderation?.isBlocked() === true);
+        if (!step) {
+          blockedEarly = true;
+          break;
+        }
+        if (step.done && stream.clientCancelled()) break;
+        await emitBatch(decodeBatch(step.done ? EMPTY_BYTES : step.value, step.done), 0, step.done);
+        if (step.done) break;
+      }
+    }
+    if (blockedEarly) await reader?.cancel().catch(() => undefined);
     if (stream.clientCancelled()) {
       await moderation?.cancelPending();
       await stream.concludeCancelled(trySettleObservedStream);
@@ -262,7 +215,7 @@ export async function relayConversationStream(
         );
       }
       if (providerStream.protocolComplete)
-        telemetry.confirmUpstreamTerminal(wasmStream ? "wasm_complete" : "protocol_complete");
+        telemetry.confirmUpstreamTerminal(adapt ? "wasm_complete" : "protocol_complete");
       providerStream.assertComplete();
     }
     const billingEvidence = providerStream.billingEvidence();

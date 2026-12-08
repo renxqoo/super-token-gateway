@@ -2,7 +2,7 @@ import { ModelError } from "../values/errors.ts";
 import type { Protocol } from "../values/vocabulary.ts";
 import { encodeSSE } from "./sse.ts";
 import { citationBytes, type chatCitation, type UrlCitation } from "./response-citations.ts";
-import { OrderedStreamOutput } from "./stream-ordered-output.ts";
+import { OrderedStreamOutput, type RenderedContent } from "./stream-ordered-output.ts";
 import { newCallId, type Completion } from "./response.ts";
 import type { StreamUsage } from "./stream-usage.ts";
 import {
@@ -74,17 +74,17 @@ export class StreamConverter {
     deltas: readonly StreamDelta[] | undefined,
     truncatedTools: readonly number[] | undefined,
     closedBlock: ClosedStreamBlock | undefined,
-  ): boolean {
-    let hasText = false;
+  ): RenderedContent {
+    let content: RenderedContent;
     if (!this.started) chunks.push(...this.start());
     if (deltas)
       for (const delta of deltas) {
         const rendered = this.delta(delta);
         chunks.push(...rendered);
-        hasText ||=
-          rendered.length > 0 &&
-          (delta.type === "text" || delta.type === "refusal") &&
-          delta.text.length > 0;
+        if (rendered.length) {
+          if ((delta.type === "text" || delta.type === "refusal") && delta.text) content = "text";
+          else content ??= "other";
+        }
       }
     if (truncatedTools)
       for (const index of truncatedTools)
@@ -96,9 +96,10 @@ export class StreamConverter {
         closedBlock.untracked,
       );
       chunks.push(...ready.chunks);
-      hasText ||= ready.hasText;
+      if (ready.content === "text") content = "text";
+      else content ??= ready.content;
     }
-    return hasText;
+    return content;
   }
 
   complete(

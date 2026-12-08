@@ -423,6 +423,75 @@ export const subsidyBudgetSha = new Bun.CryptoHasher("sha1")
   .update(SUBSIDY_BUDGET_LUA)
   .digest("hex");
 
+export const SUBSIDY_BUDGET_ADJUST_LUA = `
+local function strip(s)
+  s = tostring(s or '0'):gsub('^0+', '')
+  return s == '' and '0' or s
+end
+local function cmp(a, b)
+  if #a ~= #b then return #a < #b and -1 or 1 end
+  if a == b then return 0 end
+  return a < b and -1 or 1
+end
+local function add(a, b)
+  local i, j, carry, out, k = #a, #b, 0, {}, 0
+  while i > 0 or j > 0 or carry > 0 do
+    local da = i > 0 and (string.byte(a, i) - 48) or 0
+    local db = j > 0 and (string.byte(b, j) - 48) or 0
+    local s = da + db + carry
+    k = k + 1
+    out[k] = string.char(48 + (s % 10))
+    carry = math.floor(s / 10)
+    i = i - 1
+    j = j - 1
+  end
+  local rev = {}
+  for m = 1, k do rev[m] = out[k - m + 1] end
+  return strip(table.concat(rev))
+end
+local function sub(a, b)
+  if cmp(a, b) <= 0 then return '0' end
+  local i, j, borrow, out, k = #a, #b, 0, {}, 0
+  while i > 0 or j > 0 do
+    local da = i > 0 and (string.byte(a, i) - 48) or 0
+    local db = j > 0 and (string.byte(b, j) - 48) or 0
+    local d = da - db - borrow
+    if d < 0 then
+      d = d + 10
+      borrow = 1
+    else
+      borrow = 0
+    end
+    k = k + 1
+    out[k] = string.char(48 + d)
+    i = i - 1
+    j = j - 1
+  end
+  local rev = {}
+  for m = 1, k do rev[m] = out[k - m + 1] end
+  return strip(table.concat(rev))
+end
+local key = KEYS[1]
+local rawDelta = tostring(ARGV[1] or '0')
+local ttlSec = tonumber(ARGV[2])
+local cur = strip(redis.call('GET', key) or '0')
+local nextVal = cur
+if string.sub(rawDelta, 1, 1) == '-' then
+  nextVal = sub(cur, strip(string.sub(rawDelta, 2)))
+else
+  nextVal = add(cur, strip(rawDelta))
+end
+if redis.call('TTL', key) < 0 then
+  redis.call('SET', key, nextVal, 'EX', ttlSec)
+else
+  redis.call('SET', key, nextVal, 'KEEPTTL')
+end
+return nextVal
+`;
+export const subsidyBudgetAdjustSha = new Bun.CryptoHasher("sha1")
+  .update(SUBSIDY_BUDGET_ADJUST_LUA)
+  .digest("hex");
+
 const SMALL_INTS = Array.from({ length: 257 }, (_, i) => String(i));
 
 function smallIntStr(v: number): string {

@@ -2,6 +2,7 @@ import { catalogApi } from '@/api'
 import { type CatalogModel } from '@/api/catalog'
 import { atomsToDecimal } from '@/lib/money'
 import { ratesToRows } from '@/lib/pricing'
+import { Button } from '@/components/ui/button'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
 import {
@@ -15,7 +16,14 @@ import {
 } from '@/components/form'
 import { usePricingTemplates } from '@/features/shared/entity-options'
 import { ModelFields } from './model-fields'
-import { modelFormDefaults, modelFormSchema, toModelInput } from './model-form'
+import {
+  ROUTING_PRESETS,
+  matchRoutingPreset,
+  modelFormDefaults,
+  modelFormSchema,
+  toModelInput,
+  type RoutingPreset,
+} from './model-form'
 
 const priceModes = [
   { value: 'KEEP', label: '保持不变' },
@@ -37,17 +45,11 @@ const executionPolicies = [
   { value: 'protected', label: '严格切换保护（protected）' },
 ]
 
-const routingProfiles = [
-  { value: 'balanced', label: '均衡模式（balanced）' },
-  { value: 'cost_first', label: '成本优先（cost_first）' },
-  { value: 'experience_first', label: '体验优先（experience_first）' },
-  { value: 'availability_first', label: '高可用优先（availability_first）' },
-]
-
-const fallbackMarginModes = [
-  { value: 'no_loss', label: '不亏损底线（no_loss，默认）' },
+const marginGuardModes = [
+  { value: 'OFF', label: '不启用（默认）' },
+  { value: 'no_loss', label: '不亏损（no_loss）' },
   { value: 'budgeted_subsidy', label: '有界补贴（budgeted_subsidy）' },
-  { value: 'availability_first', label: '保活兜底（availability_first）' },
+  { value: 'availability_first', label: '仅记录亏损（availability_first）' },
 ]
 
 type ModelDialogProps = { model?: CatalogModel; onClose: () => void }
@@ -121,40 +123,40 @@ function SavedAdaptiveRouting({ model }: { model: CatalogModel }) {
                   : '严格切换保护（protected）',
             },
             {
-              label: '路由目标',
+              label: '毛利护栏',
               value:
-                routingProfiles.find((p) => p.value === adaptive.profile)
-                  ?.label ?? '均衡模式（balanced）',
-            },
-            {
-              label: '切流毛利保护',
-              value:
-                fallbackMarginModes.find(
+                marginGuardModes.find(
                   (m) =>
-                    m.value ===
-                    (adaptive.fallback_margin_policy?.default_mode ?? 'no_loss')
-                )?.label ?? '不亏损底线（no_loss，默认）',
+                    m.value === (adaptive.margin_guard?.default_mode ?? 'OFF')
+                )?.label ?? '不启用（默认）',
             },
-            ...(adaptive.fallback_margin_policy?.max_loss_per_request_atoms
+            ...(adaptive.margin_guard?.max_loss_per_request_atoms
               ? [
                   {
                     label: '单次补贴上限',
                     value: atomsToDecimal(
-                      adaptive.fallback_margin_policy.max_loss_per_request_atoms
+                      adaptive.margin_guard.max_loss_per_request_atoms
                     ),
                   },
                 ]
               : []),
-            ...(adaptive.fallback_margin_policy?.max_loss_per_hour_atoms
+            ...(adaptive.margin_guard?.max_loss_per_hour_atoms
               ? [
                   {
                     label: '每小时补贴上限',
                     value: atomsToDecimal(
-                      adaptive.fallback_margin_policy.max_loss_per_hour_atoms
+                      adaptive.margin_guard.max_loss_per_hour_atoms
                     ),
                   },
                 ]
               : []),
+            {
+              label: '缓存亲和阈值',
+              value:
+                adaptive.cache_affinity_min_tokens !== undefined
+                  ? `${adaptive.cache_affinity_min_tokens} tokens`
+                  : '不启用',
+            },
             {
               label: '首字延迟目标',
               value: `${adaptive.first_content_target_ms} ms`,
@@ -198,10 +200,44 @@ export function ModelDialog({ model, onClose }: ModelDialogProps) {
       onSubmit={(values) => catalogApi.saveModel(toModelInput(values, model))}
       onClose={onClose}
     >
-      {({ control, watch }) => {
+      {({ control, watch, setValue }) => {
         const priceMode = watch('price_mode')
         const adaptiveMode = watch('adaptive_mode')
-        const fallbackMarginMode = watch('fallback_margin_mode')
+        const marginGuardMode = watch('margin_guard_mode')
+        const activePreset = matchRoutingPreset({
+          adaptive_mode: adaptiveMode,
+          execution_policy: watch('execution_policy'),
+          margin_guard_mode: marginGuardMode,
+          max_loss_per_request: watch('max_loss_per_request'),
+          max_loss_per_hour: watch('max_loss_per_hour'),
+          cache_affinity_min_tokens: watch('cache_affinity_min_tokens'),
+          first_content_target_ms: watch('first_content_target_ms') as number,
+        })
+        const applyPreset = (preset: RoutingPreset) => {
+          const opts = { shouldDirty: true, shouldValidate: true }
+          setValue('adaptive_mode', preset.patch.adaptive_mode, opts)
+          setValue('execution_policy', preset.patch.execution_policy, opts)
+          setValue('margin_guard_mode', preset.patch.margin_guard_mode, opts)
+          setValue(
+            'max_loss_per_request',
+            preset.patch.max_loss_per_request,
+            opts
+          )
+          setValue('max_loss_per_hour', preset.patch.max_loss_per_hour, opts)
+          setValue(
+            'cache_affinity_min_tokens',
+            preset.patch.cache_affinity_min_tokens,
+            opts
+          )
+          setValue(
+            'first_content_target_ms',
+            preset.patch.first_content_target_ms,
+            opts
+          )
+        }
+        const activePresetMeta = activePreset
+          ? ROUTING_PRESETS.find((preset) => preset.id === activePreset)
+          : undefined
         return (
           <>
             <ModelFields control={control} nameDisabled={!!model} />
@@ -249,9 +285,38 @@ export function ModelDialog({ model, onClose }: ModelDialogProps) {
               control={control}
               name='adaptive_mode'
               label='自适应路由'
-              description='支持 chat、responses、messages、gemini 多协议自适应与智能切流。'
               options={adaptiveModes}
             />
+            <section
+              aria-label='路由场景预设'
+              className='full space-y-2 rounded-md border bg-muted/20 p-3'
+            >
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <span className='text-xs font-medium text-muted-foreground'>
+                  一键应用场景预设
+                </span>
+                <div className='flex flex-wrap gap-1.5'>
+                  {ROUTING_PRESETS.map((preset) => (
+                    <Button
+                      key={preset.id}
+                      type='button'
+                      size='sm'
+                      variant={
+                        activePreset === preset.id ? 'default' : 'outline'
+                      }
+                      onClick={() => applyPreset(preset)}
+                    >
+                      {preset.label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+              <p className='text-xs text-muted-foreground'>
+                {activePresetMeta
+                  ? activePresetMeta.description
+                  : '选择预设可一键填充推荐的路由、缓存亲和与毛利护栏参数，并支持下方微调。'}
+              </p>
+            </section>
             {model && adaptiveMode === 'KEEP' && (
               <SavedAdaptiveRouting model={model} />
             )}
@@ -265,17 +330,12 @@ export function ModelDialog({ model, onClose }: ModelDialogProps) {
                 />
                 <SelectField
                   control={control}
-                  name='routing_profile'
-                  label='智能路由目标'
-                  options={routingProfiles}
+                  name='margin_guard_mode'
+                  label='毛利护栏'
+                  description='对每次尝试生效，包括首选路由。'
+                  options={marginGuardModes}
                 />
-                <SelectField
-                  control={control}
-                  name='fallback_margin_mode'
-                  label='切流毛利保护'
-                  options={fallbackMarginModes}
-                />
-                {fallbackMarginMode === 'budgeted_subsidy' && (
+                {marginGuardMode === 'budgeted_subsidy' && (
                   <>
                     <TextField
                       control={control}
@@ -293,6 +353,11 @@ export function ModelDialog({ model, onClose }: ModelDialogProps) {
                   control={control}
                   name='first_content_target_ms'
                   label='首字延迟目标（毫秒）'
+                />
+                <TextField
+                  control={control}
+                  name='cache_affinity_min_tokens'
+                  label='缓存亲和阈值（tokens，留空不启用）'
                 />
                 <TextField
                   control={control}

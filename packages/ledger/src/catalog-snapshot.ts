@@ -351,9 +351,9 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
           mode: r.mode,
           weight_factor: Number(r.weightFactor),
           reason: r.reason ?? null,
-          expires_at: r.expiresAt ?? null,
+          expires_at: r.expiresAt ? r.expiresAt.toISOString() : null,
           updated_by: r.updatedBy ?? null,
-          updated_at: r.updatedAt,
+          updated_at: r.updatedAt.toISOString(),
         });
       }
 

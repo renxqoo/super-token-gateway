@@ -108,8 +108,14 @@ test("symptom: round robin ignores sticky affinity when the remembered channel i
     const initial = selectInferenceRoutes(request);
     expect(initial.selected[0]?.route.channel_id).toBe(first.channel_id);
     initial.releaseAllPendingProbes();
-    request.stickyKey = "fixture-session";
-    request.state.setStickyChannel(request.stickyKey, first.channel_id);
+    request.stickyAffinity = {
+      key: "fixture-session",
+      fingerprint: false,
+      hasExplicitCacheControl: false,
+      extendedCacheTtl: false,
+      estimatedInputTokens: 0,
+    };
+    request.state.setStickyChannel(request.stickyAffinity.key, first.channel_id);
     const overAgain = selectInferenceRoutes(request);
     expect(overAgain.selected[0]?.route.channel_id).toBe(first.channel_id);
     overAgain.releaseAllPendingProbes();

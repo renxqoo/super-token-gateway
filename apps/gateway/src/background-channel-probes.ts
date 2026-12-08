@@ -17,9 +17,11 @@ export function createBackgroundChannelProbes(deps: ChannelProbeDeps & { router:
     const snap = deps.snapshot.get();
     return deps.router.snapshot().flatMap((health) => {
       const channel = snap.channels.get(health.channel_id);
-      if (!channel?.enabled || !needsChannelRecovery(health)) return [];
+      if (!channel?.enabled) return [];
       const policy = channelHealthProbePolicy(channel.routing_policy);
-      if (policy?.enabled === false) return [];
+      if (policy?.enabled !== true) return [];
+      const scope = policy.mode === "chat_minimal" ? "inference" : "credentials";
+      if (!needsChannelRecovery(health, scope)) return [];
       return [{ channelId: channel.id, policy, probing: health.probe_in_flight }];
     });
   }
@@ -37,7 +39,7 @@ export function createBackgroundChannelProbes(deps: ChannelProbeDeps & { router:
     let probed = 0;
     for (const { channelId, policy, probing } of pending) {
       if (signal.aborted) break;
-      if (probing || !due(channelId, policy?.interval_ms)) continue;
+      if (probing || !due(channelId, policy.interval_ms)) continue;
       const state = scheduled.get(channelId) ?? { lastAttemptAt: 0, successes: 0 };
       const now = Date.now();
       state.lastAttemptAt = now;
@@ -46,17 +48,17 @@ export function createBackgroundChannelProbes(deps: ChannelProbeDeps & { router:
       await probeChannelConnectivity(
         deps,
         channelId,
-        { mode: policy?.mode ?? "models", timeout_ms: policy?.timeout_ms ?? 5_000 },
+        { mode: policy.mode ?? "models", timeout_ms: policy.timeout_ms ?? 5_000 },
         {
           signal,
           onRecoverable: () => {
             recoverable = true;
-            return ++state.successes >= (policy?.success_threshold ?? 1);
+            return ++state.successes >= (policy.success_threshold ?? 1);
           },
         },
       );
       if (!recoverable) state.successes = 0;
-      if (state.successes >= (policy?.success_threshold ?? 1)) scheduled.delete(channelId);
+      if (state.successes >= (policy.success_threshold ?? 1)) scheduled.delete(channelId);
       probed++;
     }
     return probed;
@@ -66,7 +68,7 @@ export function createBackgroundChannelProbes(deps: ChannelProbeDeps & { router:
     due: () =>
       !active &&
       pendingRecoveries().some(
-        ({ channelId, policy, probing }) => !probing && due(channelId, policy?.interval_ms),
+        ({ channelId, policy, probing }) => !probing && due(channelId, policy.interval_ms),
       ),
     run: (signal: AbortSignal) =>
       (active ??= run(AbortSignal.any([signal, shutdown.signal])).finally(() => {

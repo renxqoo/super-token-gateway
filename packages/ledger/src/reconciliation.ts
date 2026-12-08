@@ -37,7 +37,10 @@ import {
   withPgConcurrencyRetry,
 } from "./funds.ts";
 import { notifyHoldRelease, releaseHoldInTx } from "./hold-transitions.ts";
-import { hasBlockingReconciliationReceipt } from "./settlement-direct-state.ts";
+import {
+  hasBlockingReconciliationReceipt,
+  hasBlockingSupplierAttemptReceipt,
+} from "./settlement-direct-state.ts";
 import { applyDirectSettlements } from "./settlement-direct.ts";
 import type { LeaseManager } from "./lease-manager.ts";
 
@@ -178,11 +181,16 @@ export function createReconciliation(
         if (input.action === "CONFIRM_OVERRUN") return confirmSupplierOverrun(tx, input);
         await tx`SELECT request_id FROM public.billing_holds
           WHERE request_id=${input.request_id} FOR NO KEY UPDATE`;
-        const [pending] = await tx`SELECT 1 FROM public.billing_reconciliation_receipts
-          WHERE request_id=${input.request_id} AND attempt_id=${input.attempt_id}
-            AND state<>'DISMISSED'
-            AND (state<>'APPLIED' OR (verdict='FINAL' AND ${input.action}='RELEASE'))`;
-        if (pending) return { ok: false, code: "supplier_attempt_conflict" };
+        if (
+          await hasBlockingSupplierAttemptReceipt(
+            tx,
+            input.request_id,
+            input.attempt_id,
+            input.action,
+          )
+        ) {
+          return { ok: false, code: "supplier_attempt_conflict" };
+        }
         return resolveSupplierAttemptInTx(tx, input);
       });
     },

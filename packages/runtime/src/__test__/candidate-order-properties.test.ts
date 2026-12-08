@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { SmartRouter, type RoutableCandidate } from "../router.ts";
+import { appendWeightedCandidates, pickWeighted } from "../weighted-candidate-order.ts";
 
 const SEED = 20261207;
 const ROUNDS = 2000;
@@ -14,6 +15,53 @@ function makeRng(seed: number) {
     return state / 0x100000000;
   };
 }
+
+test.each(["configured", "adaptive"] as const)(
+  `property: %s weighted draws select the remaining candidate at the sampled cumulative weight (seed ${SEED})`,
+  (mode) => {
+    const sample = makeRng(SEED);
+    for (const size of [3, 7, 32, 129]) {
+      for (let round = 0; round < 25; round++) {
+        const candidates = Array.from({ length: size }, (_, i): RoutableCandidate => ({
+          id: String(i),
+          channel_id: String(i),
+          account_id: "account",
+          priority: 1,
+          weight: 1 + Math.floor(sample() * 100),
+          operations: ["chat"],
+          enabled: true,
+          channel_enabled: true,
+          account_active: true,
+        }));
+        const factors = new Map(
+          candidates.map((route) => [route.id, 1 + Math.floor(sample() * 4)]),
+        );
+        const draw = Array.from({ length: size }, (_, index) => (index % 5 === 0 ? 0 : sample()));
+        const remaining = [...candidates];
+        const expected = draw.map((fraction) => {
+          const ends = remaining.map(
+            ({ id, weight }) => weight * (mode === "adaptive" ? factors.get(id)! : 1),
+          );
+          for (let i = 1; i < ends.length; i++) ends[i] = ends[i]! + ends[i - 1]!;
+          const index = ends.findIndex((end) => end >= fraction * ends.at(-1)!);
+          return remaining.splice(index, 1)[0]!.id;
+        });
+        let draws = 0;
+        const router = new SmartRouter({ random: () => draw[draws++]! });
+        const adaptive =
+          mode === "adaptive"
+            ? { mode: "active" as const, factors: () => factors, compare: () => {} }
+            : undefined;
+        const selected = router.selectCandidates("m", candidates, "WEIGHTED", "chat", adaptive);
+        expect(
+          selected.map(({ route }) => route.id),
+          `size ${size}, round ${round}`,
+        ).toEqual(expected);
+        expect(draws).toBe(size);
+      }
+    }
+  },
+);
 
 test.each(strategies)(
   `property: %s orders every eligible route once by priority and protocol (seed ${SEED})`,
@@ -187,3 +235,51 @@ test.each([
     expect(Bun.deepEquals(orders[0], orders[1])).toBe(sameOrder);
   },
 );
+
+test("symptom: zero-weight candidates are picked on draw=0 in pickWeighted and appendWeightedCandidates", () => {
+  expect(pickWeighted([0, 20], 0)).toBe(1);
+  expect(pickWeighted([0, 0, 5, 10], 0)).toBe(2);
+
+  const sample = makeRng(SEED + 1);
+  for (let round = 0; round < 100; round++) {
+    const size = 2 + (round % 9);
+    const weights = Array.from({ length: size }, (_, i) =>
+      i % 2 === 0 ? 0 : 1 + Math.floor(sample() * 50),
+    );
+    const group = weights.map((_, i): { route: RoutableCandidate } => ({
+      route: {
+        id: `r-${i}`,
+        channel_id: `c-${i}`,
+        account_id: "acct",
+        priority: 1,
+        weight: weights[i]!,
+        operations: ["chat"],
+        enabled: true,
+        channel_enabled: true,
+        account_active: true,
+      },
+    }));
+    const draws = Array.from({ length: size }, (_, i) => (i % 2 === 0 ? 0 : sample()));
+    let drawIdx = 0;
+    const ordered: { route: RoutableCandidate; probe?: symbol | undefined }[] = [];
+    appendWeightedCandidates(group, weights, () => draws[drawIdx++]!, ordered, undefined, false);
+
+    const remaining = group.map((entry, idx) => ({ id: entry.route.id, weight: weights[idx]! }));
+    const expected: string[] = [];
+    for (const draw of draws) {
+      const idx = pickWeighted(
+        remaining.map((r) => r.weight),
+        draw,
+      );
+      expected.push(remaining.splice(idx, 1)[0]!.id);
+    }
+
+    const positiveCount = weights.filter((w) => w > 0).length;
+    const positivePrefix = ordered.slice(0, positiveCount).map((e) => e.route.weight);
+    expect(
+      positivePrefix.every((w) => w > 0),
+      `round ${round} weights=${weights.join(",")}`,
+    ).toBe(true);
+    expect(ordered.map((e) => e.route.id)).toEqual(expected);
+  }
+});

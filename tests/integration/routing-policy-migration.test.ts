@@ -7,7 +7,7 @@ import {
 } from "@gateway/console-api";
 import gatewayManifest from "../../packages/ledger/src/migrations/manifest.json";
 import consoleManifest from "../../apps/console-api/src/db/migrations/manifest.json";
-import { withLedgerDb } from "./ledger-fixture.ts";
+import { migrateGatewayThrough, withLedgerDb } from "./ledger-fixture.ts";
 
 const policy = {
   operations: ["chat"],
@@ -141,4 +141,49 @@ test("Console migrates an outstanding model sync to the same explicit contract",
       }
     },
     async () => {},
+  ));
+
+test("channel health migration upgrades a main database and preserves its request diagnostics", () =>
+  withLedgerDb(
+    async (db) => {
+      const requestId = crypto.randomUUID();
+      const attemptId = crypto.randomUUID();
+      const details = { upstream_status: 429 };
+      await db`
+      INSERT INTO public.inference_request_logs
+        (request_id, started_at, duration_ms, operation, status, attempts, response_id_digest, diagnostics)
+      VALUES (${requestId}, now(), 8, 'chat', 429, '[]', 'stored-digest', '{"outcome":"failed"}')
+    `;
+      await db`
+      INSERT INTO public.inference_attempt_diagnostics (attempt_id, request_id, write_version, details)
+      VALUES (${attemptId}, ${requestId}, 1, ${details}::jsonb)
+    `;
+      await db.unsafe(`DO $$
+        BEGIN
+          IF to_regrole('stg_data') IS NULL THEN CREATE ROLE stg_data NOLOGIN; END IF;
+        END $$`);
+      const canReadReceipt = () => db<{ allowed: boolean }[]>`
+        SELECT has_column_privilege('stg_data', 'public.billing_reconciliation_receipts', 'state', 'SELECT') AS allowed
+      `;
+      expect((await canReadReceipt())[0]?.allowed).toBe(false);
+      await migrate(db);
+      expect((await canReadReceipt())[0]?.allowed).toBe(true);
+      expect(await assertSchemaVersion(db)).toBe(2026120704);
+      const [row] = await db`
+      SELECT channel_id, failure_kind, response_id_digest, diagnostics FROM public.inference_request_logs
+      WHERE request_id = ${requestId}
+    `;
+      expect(row).toEqual({
+        channel_id: null,
+        failure_kind: null,
+        response_id_digest: "stored-digest",
+        diagnostics: { outcome: "failed" },
+      });
+      const [attempt] = await db`
+      SELECT details FROM public.inference_attempt_diagnostics WHERE attempt_id = ${attemptId}
+    `;
+      expect(attempt?.details).toEqual(details);
+      await expect(db`SELECT * FROM public.channel_health_minute_rollups`).resolves.toHaveLength(0);
+    },
+    (db) => migrateGatewayThrough(db, 2026120702),
   ));

@@ -1,9 +1,4 @@
-import {
-  emptyTtftBuckets,
-  estimateTtftQuantileMs,
-  ttftBucketIndex,
-  type RequestFailureKind,
-} from "@gateway/kernel";
+import { emptyTtftBuckets, ttftBucketIndex, type RequestFailureKind } from "@gateway/kernel";
 import type {
   ChannelHealthEventInput,
   ChannelHealthMinuteRollupDelta,
@@ -35,21 +30,12 @@ type MutableRollup = Omit<ChannelHealthMinuteRollupDelta, "subsidy_loss_atoms"> 
   subsidy_loss_atoms_bigint: bigint;
 };
 
-type RollingChannelBucket = {
-  bucketMinuteMs: number;
-  ttftBuckets: number[];
-  inputTokens: number;
-  cachedInputTokens: number;
-};
-
-const ROLLING_WINDOW_MS = 30 * 60_000;
 const MAX_ROLLUP_KEYS = 4096;
 const MAX_PENDING_EVENTS = 1024;
-const MAX_ROLLING_CHANNELS = 1024;
 
-function truncateMinuteIso(nowMs: number): { iso: string; minuteMs: number } {
+function truncateMinuteIso(nowMs: number): string {
   const minuteMs = Math.floor(nowMs / 60_000) * 60_000;
-  return { iso: new Date(minuteMs).toISOString(), minuteMs };
+  return new Date(minuteMs).toISOString();
 }
 
 function emptyRollup(
@@ -147,7 +133,6 @@ export function createChannelHealthCollector(options: {
   const flushIntervalMs = options.flushIntervalMs ?? 15_000;
   const rollups = new Map<string, MutableRollup>();
   let pendingEvents: ChannelHealthEventInput[] = [];
-  const rolling = new Map<string, RollingChannelBucket[]>();
   let timer: ReturnType<typeof setInterval> | undefined;
   let flushing: Promise<void> | undefined;
   let closed = false;
@@ -155,52 +140,10 @@ export function createChannelHealthCollector(options: {
   let droppedEvents = 0;
   let flushFailures = 0;
 
-  function pruneRollingBuckets(list: RollingChannelBucket[], nowMs: number): void {
-    const cutoff = nowMs - ROLLING_WINDOW_MS;
-    while (list.length > 0 && list[0]!.bucketMinuteMs < cutoff) {
-      list.shift();
-    }
-  }
-
-  function recordRolling(
-    channelId: string,
-    minuteMs: number,
-    ttftMs: number | null | undefined,
-    inputTokens: number,
-    cachedInputTokens: number,
-  ): void {
-    let list = rolling.get(channelId);
-    if (!list) {
-      if (rolling.size >= MAX_ROLLING_CHANNELS) {
-        const oldest = rolling.keys().next().value;
-        if (oldest !== undefined) rolling.delete(oldest);
-      }
-      list = [];
-      rolling.set(channelId, list);
-    }
-    pruneRollingBuckets(list, minuteMs);
-    let bucket = list.at(-1);
-    if (!bucket || bucket.bucketMinuteMs !== minuteMs) {
-      bucket = {
-        bucketMinuteMs: minuteMs,
-        ttftBuckets: emptyTtftBuckets(),
-        inputTokens: 0,
-        cachedInputTokens: 0,
-      };
-      list.push(bucket);
-    }
-    if (ttftMs !== null && ttftMs !== undefined && Number.isFinite(ttftMs) && ttftMs >= 0) {
-      const idx = ttftBucketIndex(ttftMs);
-      bucket.ttftBuckets[idx] = (bucket.ttftBuckets[idx] ?? 0) + 1;
-    }
-    if (inputTokens > 0) bucket.inputTokens += inputTokens;
-    if (cachedInputTokens > 0) bucket.cachedInputTokens += cachedInputTokens;
-  }
-
   function recordAttemptOutcome(obs: ChannelAttemptHealthObservation): void {
     if (closed) return;
     const nowMs = obs.nowMs ?? Date.now();
-    const { iso, minuteMs } = truncateMinuteIso(nowMs);
+    const iso = truncateMinuteIso(nowMs);
     const key = `${iso}\0${obs.channelId}\0${obs.model}`;
     let row = rollups.get(key);
     if (!row) {
@@ -272,58 +215,54 @@ export function createChannelHealthCollector(options: {
     if (inputTokens > 0) row.input_tokens_total += inputTokens;
     if (cachedInputTokens > 0) row.cached_input_tokens_total += cachedInputTokens;
     if (cacheWriteTokens > 0) row.cache_write_tokens_total += cacheWriteTokens;
+  }
 
-    if (
-      (obs.ttftMs !== null && obs.ttftMs !== undefined) ||
-      inputTokens > 0 ||
-      cachedInputTokens > 0
-    ) {
-      recordRolling(obs.channelId, minuteMs, obs.ttftMs, inputTokens, cachedInputTokens);
-    }
+  function recordDelivery(
+    model: string,
+    delivery: {
+      channelId: string;
+      previousChannelId: string | undefined;
+      subsidyLossAtoms: bigint;
+    },
+  ): void {
+    const { channelId, previousChannelId, subsidyLossAtoms } = delivery;
+    const failover = previousChannelId !== undefined && previousChannelId !== channelId;
+    if (failover)
+      recordAttemptOutcome({
+        channelId: previousChannelId,
+        model,
+        success: false,
+        failoverOut: true,
+      });
+    if (failover || subsidyLossAtoms > 0n)
+      recordAttemptOutcome({
+        channelId,
+        model,
+        success: false,
+        failoverIn: failover,
+        subsidyLossAtoms,
+      });
   }
 
   function recordEvent(event: Omit<ChannelHealthEventInput, "node_id">): void {
     if (closed) return;
     if (pendingEvents.length >= MAX_PENDING_EVENTS) {
-      pendingEvents.shift();
+      const evict = pendingEvents.findIndex((pending) => pending.severity !== "critical");
+      if (evict === -1) {
+        if (event.severity !== "critical") {
+          droppedEvents++;
+          return;
+        }
+        pendingEvents.shift();
+      } else {
+        pendingEvents.splice(evict, 1);
+      }
       droppedEvents++;
     }
     pendingEvents.push({
       ...event,
       node_id: nodeId,
     });
-  }
-
-  function getP90TtftMs(channelId: string, nowMs = Date.now()): number | undefined {
-    const list = rolling.get(channelId);
-    if (!list || list.length === 0) return undefined;
-    pruneRollingBuckets(list, nowMs);
-    if (list.length === 0) return undefined;
-    const combined = emptyTtftBuckets();
-    let total = 0;
-    for (const bucket of list) {
-      for (let i = 0; i < combined.length; i++) {
-        const count = bucket.ttftBuckets[i] ?? 0;
-        combined[i] = (combined[i] ?? 0) + count;
-        total += count;
-      }
-    }
-    if (total < 3) return undefined;
-    return estimateTtftQuantileMs(combined, 0.9) ?? undefined;
-  }
-
-  function getEffectiveCacheHitRatio(channelId: string, nowMs = Date.now()): number | undefined {
-    const list = rolling.get(channelId);
-    if (!list || list.length === 0) return undefined;
-    pruneRollingBuckets(list, nowMs);
-    let input = 0;
-    let cached = 0;
-    for (const bucket of list) {
-      input += bucket.inputTokens;
-      cached += bucket.cachedInputTokens;
-    }
-    if (input + cached < 4_000) return undefined;
-    return Math.max(0, Math.min(1, cached / (input + cached)));
   }
 
   async function doFlush(): Promise<void> {
@@ -400,9 +339,8 @@ export function createChannelHealthCollector(options: {
 
   return {
     recordAttemptOutcome,
+    recordDelivery,
     recordEvent,
-    getP90TtftMs,
-    getEffectiveCacheHitRatio,
     flush,
     start,
     drain,

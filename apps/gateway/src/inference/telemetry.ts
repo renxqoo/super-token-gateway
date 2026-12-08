@@ -89,6 +89,7 @@ export class InferenceTelemetry {
         firstContent?: boolean;
         processingMs?: number;
         onTime?: boolean;
+        latencyMs?: number;
         outputTokens?: number;
       }
     | undefined;
@@ -443,7 +444,10 @@ export class InferenceTelemetry {
     if (!attempt || target === undefined || attempt.writtenAt === undefined) return;
     const headersMs = (attempt.headersAt ?? attempt.writtenAt) - attempt.writtenAt;
     const onTime = routingLatencySample(elapsedMs, attempt.processingMs ?? 0, headersMs, target);
-    if (onTime !== undefined) attempt.onTime = onTime;
+    if (onTime !== undefined) {
+      attempt.onTime = onTime;
+      attempt.latencyMs = Math.max(1, Math.max(headersMs, elapsedMs - (attempt.processingMs ?? 0)));
+    }
   }
 
   observeRoutingSettledUsage(outputTokens: string | undefined): void {
@@ -451,15 +455,12 @@ export class InferenceTelemetry {
     const output = Number(outputTokens);
     if (Number.isSafeInteger(output) && output >= 0) this.routingAttempt.outputTokens = output;
   }
-
   noteRoutingOutcome(outcome: RoutingOutcome): void {
     if (this.routingAttempt) this.routingAttempt.outcome ??= outcome;
   }
-
   noteRoutingInvalidUsage(): void {
     if (this.routingAttempt) this.routingAttempt.outcome = "failed";
   }
-
   private finishRoutingAttempt(): void {
     const attempt = this.routingAttempt;
     if (!this.routingModel || !attempt) return;
@@ -473,6 +474,7 @@ export class InferenceTelemetry {
         attempt.outcome === "complete",
         attempt.onTime,
         attempt.outputTokens,
+        attempt.latencyMs,
       );
     }
     this.deps.metrics.routing.observeAttempt(
@@ -483,10 +485,19 @@ export class InferenceTelemetry {
       attempt.outcome ?? "local",
     );
   }
-
   failover(): void {
     this.logFailover = true;
     this.deps.metrics.failoversTotal++;
+  }
+
+  get didFailover(): boolean {
+    return this.logFailover;
+  }
+
+  setRealizedSubsidyLoss(atoms: bigint): void {
+    if (this.channelDelivery) {
+      this.channelDelivery.subsidyLossAtoms = atoms > 0n ? atoms : 0n;
+    }
   }
 
   moderationBlocked(): void {

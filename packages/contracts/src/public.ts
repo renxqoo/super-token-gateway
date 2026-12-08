@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { validateUsage, type AdaptiveRoutingSetting } from "@gateway/kernel";
+import {
+  expandAdaptiveRoutingPreset,
+  validateUsage,
+  type AdaptiveRoutingOperation,
+  type AdaptiveRoutingSetting,
+} from "@gateway/kernel";
 import type { RequestPolicy } from "@gateway/ai";
 import { dimensions } from "@gateway/ai/values";
 import { atomsSchema, currencySchema, quantityStringSchema } from "./billing.ts";
@@ -9,24 +14,24 @@ export const ADMIN_PLAYGROUND_SCOPE = "admin";
 
 const positiveInteger = z.string().regex(/^[1-9][0-9]{0,37}$/);
 const adaptiveRoutingOperationEnum = z.enum(["chat", "responses", "messages", "gemini"]);
-const fallbackMarginModeEnum = z.enum(["no_loss", "budgeted_subsidy", "availability_first"]);
-const fallbackMarginGroupOverrideSchema = z
+const marginGuardModeEnum = z.enum(["no_loss", "budgeted_subsidy", "availability_first"]);
+const marginGuardGroupOverrideSchema = z
   .object({
-    mode: fallbackMarginModeEnum,
+    mode: marginGuardModeEnum,
     max_loss_bps: z.number().int().min(0).max(100_000).optional(),
     max_loss_per_request_atoms: atomsSchema.optional(),
     max_loss_per_hour_atoms: atomsSchema.optional(),
   })
   .strict();
-export const fallbackMarginPolicySchema = z
+const marginGuardSchema = z
   .object({
-    default_mode: fallbackMarginModeEnum,
+    default_mode: marginGuardModeEnum,
     currency: currencySchema.optional(),
     max_loss_bps: z.number().int().min(0).max(100_000).optional(),
     max_loss_per_request_atoms: atomsSchema.optional(),
     max_loss_per_hour_atoms: atomsSchema.optional(),
     customer_group_overrides: z
-      .record(z.string().min(1).max(120), fallbackMarginGroupOverrideSchema)
+      .record(z.string().min(1).max(120), marginGuardGroupOverrideSchema)
       .refine((v) => Object.keys(v).length <= 64, "Too many customer group overrides")
       .optional(),
   })
@@ -56,41 +61,68 @@ export const fallbackMarginPolicySchema = z
       }
     }
   });
+const adaptiveRoutingPresetEnum = z.enum([
+  "agent_cache_shield",
+  "strict_margin",
+  "vip_availability",
+  "observe_pilot",
+  "balanced",
+  "profit_first",
+  "sla_first",
+]);
+const semanticFallbackListSchema = z
+  .array(z.string().trim().min(1).max(150))
+  .min(1)
+  .max(10)
+  .optional();
+const adaptiveRoutingOperationsSchema = z
+  .array(adaptiveRoutingOperationEnum)
+  .min(1)
+  .max(4)
+  .refine(
+    (ops) => new Set(ops).size === ops.length,
+    "Adaptive routing operations must be unique",
+  ) as unknown as z.ZodType<[AdaptiveRoutingOperation, ...AdaptiveRoutingOperation[]]>;
+const adaptiveRoutingExplicitSchema = z
+  .object({
+    operations: adaptiveRoutingOperationsSchema,
+    mode: z.enum(["observe", "active"]),
+    execution_policy: z.enum(["route", "protected"]),
+    first_content_target_ms: z.number().int().min(1).max(300_000),
+    cache_affinity_min_tokens: z.number().int().min(0).max(1_000_000).optional(),
+    supplier_reserve_limit: z
+      .object({ currency: currencySchema, atoms: atomsSchema })
+      .strict()
+      .optional(),
+    margin_guard: marginGuardSchema.optional(),
+    context_window_fallbacks: semanticFallbackListSchema,
+    content_policy_fallbacks: semanticFallbackListSchema,
+  })
+  .strict();
+const adaptiveRoutingPresetInputSchema = z
+  .object({
+    preset: adaptiveRoutingPresetEnum,
+    operations: adaptiveRoutingOperationsSchema.optional(),
+    mode: z.enum(["observe", "active"]).optional(),
+    execution_policy: z.enum(["route", "protected"]).optional(),
+    first_content_target_ms: z.number().int().min(1).max(300_000).optional(),
+    cache_affinity_min_tokens: z.number().int().min(0).max(1_000_000).optional(),
+    supplier_reserve_limit: z
+      .object({ currency: currencySchema, atoms: atomsSchema })
+      .strict()
+      .optional(),
+    margin_guard: marginGuardSchema.optional(),
+    context_window_fallbacks: semanticFallbackListSchema,
+    content_policy_fallbacks: semanticFallbackListSchema,
+  })
+  .strict()
+  .transform(({ preset, ...overrides }) => expandAdaptiveRoutingPreset(preset, overrides));
 export const adaptiveRoutingSchema = z.union([
-  z
-    .object({
-      operations: z
-        .array(adaptiveRoutingOperationEnum)
-        .min(1)
-        .max(4)
-        .refine(
-          (ops) => new Set(ops).size === ops.length,
-          "Adaptive routing operations must be unique",
-        ) as unknown as z.ZodType<
-        [
-          z.infer<typeof adaptiveRoutingOperationEnum>,
-          ...z.infer<typeof adaptiveRoutingOperationEnum>[],
-        ]
-      >,
-      mode: z.enum(["observe", "active"]),
-      execution_policy: z.enum(["route", "protected"]),
-      first_content_target_ms: z.number().int().min(1).max(300_000),
-      profile: z
-        .enum(["balanced", "cost_first", "experience_first", "availability_first"])
-        .optional(),
-      exploration_rate: z.number().min(0).max(0.2).optional(),
-      slow_start_window_ms: z.number().int().min(0).max(600_000).optional(),
-      cache_affinity_min_tokens: z.number().int().min(0).max(1_000_000).optional(),
-      supplier_reserve_limit: z
-        .object({ currency: currencySchema, atoms: atomsSchema })
-        .strict()
-        .optional(),
-      fallback_margin_policy: fallbackMarginPolicySchema.optional(),
-    })
-    .strict(),
+  adaptiveRoutingExplicitSchema,
+  adaptiveRoutingPresetInputSchema,
   z.literal(false),
   z.null(),
-]) satisfies z.ZodType<AdaptiveRoutingSetting>;
+]) satisfies z.ZodType<AdaptiveRoutingSetting, unknown>;
 const rateSchema = z.object({ numerator: atomsSchema, denominator: positiveInteger }).strict();
 export const pricingSchema = z
   .object({

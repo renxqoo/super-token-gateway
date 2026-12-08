@@ -555,3 +555,68 @@ test.each(["reserved", "available"] as const)(
       });
     }),
 );
+
+test.each([
+  { sameSupplier: true, outcome: "FAILED", storedId: undefined },
+  { sameSupplier: false, outcome: "FAILED", storedId: undefined },
+  { sameSupplier: false, outcome: "UNKNOWN", storedId: "recorded-id" },
+] as const)(
+  "supplier switch preserves the previous provider ID for $outcome with same supplier=$sameSupplier",
+  ({ sameSupplier, outcome, storedId }) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      await f.ledger.creditWallet({
+        billing_account_id: f.billingAccount.id,
+        currency: "PTS",
+        external_ref: "fallback-provider-id",
+        amount_atoms: "1000",
+        kind: "CASH",
+      });
+      const requestId = crypto.randomUUID();
+      const first = crypto.randomUUID();
+      const next = crypto.randomUUID();
+      expect(
+        await f.ledger.acquireHold({
+          request_id: requestId,
+          attempt_id: first,
+          billing_account_id: f.billingAccount.id,
+          currency: "PTS",
+          operation: "chat",
+          model: "gpt-4o",
+          idempotency_key: null,
+          fingerprint: "",
+          customer_atoms: "100",
+          supplier_account_id: f.accountA.id,
+          supplier_channel_id: f.channelA.id,
+          supplier_currency: "USD",
+          supplier_atoms: "30",
+          expires_at: new Date(Date.now() + 30_000).toISOString(),
+        }),
+      ).toMatchObject({ ok: true });
+      if (storedId) await f.ledger.rememberProviderRequestId(requestId, first, storedId);
+      expect(
+        await f.ledger.switchSupplierAttempt({
+          request_id: requestId,
+          failed_attempt_id: first,
+          failed_outcome: outcome,
+          failed_provider_request_id: "switch-id",
+          next_attempt_id: next,
+          next_account_id: sameSupplier ? f.accountA.id : f.accountB.id,
+          next_channel_id: sameSupplier ? f.channelA.id : f.channelB.id,
+          next_currency: "USD",
+          next_supplier_atoms: "30",
+        }),
+      ).toMatchObject({ ok: true });
+      const [row] = await db<{ supplier_holds: SupplierHoldEntry[] }[]>`
+        SELECT supplier_holds FROM public.billing_holds WHERE request_id = ${requestId}
+      `;
+      expect(row?.supplier_holds).toMatchObject([
+        {
+          attempt_id: first,
+          state: outcome === "FAILED" ? "RELEASED" : "UNKNOWN",
+          provider_request_id: storedId ?? "switch-id",
+        },
+        { attempt_id: next, state: "HELD" },
+      ]);
+    }),
+);

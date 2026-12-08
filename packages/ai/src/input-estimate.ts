@@ -22,6 +22,7 @@ const textChatFields = new Set([
   "reasoning_effort",
   "response_format",
   "user",
+  "prompt_cache_key",
 ]);
 
 const textMessageFields = new Set([

@@ -18,6 +18,11 @@ import type { InferenceRequest } from "./types.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { RequestIdentity } from "./request-identity.ts";
 import type { ProviderRoutingPreferences } from "./routing-extensions.ts";
+import {
+  computeRealizedSubsidyLoss,
+  reconcileSettledSubsidyBudget,
+  type CommittedSubsidyBudget,
+} from "./margin-guard.ts";
 
 export function mapHoldError(code: string, message: string): GatewayError {
   if (
@@ -391,6 +396,7 @@ export class InferenceAccounting {
       ...(trackedClamp ? { clamp_to_budget: trackedClamp } : {}),
     });
     if (result.ok) {
+      this.dispatched = false;
       this.heldModel = model.name;
       this.heldAttemptId = nextAttemptId;
       this.heldAttemptDisposition = "not_sent";
@@ -410,6 +416,7 @@ export class InferenceAccounting {
   }
 
   noteRejectedAttempt(): void {
+    this.dispatched = false;
     this.heldAttemptDisposition = "rejected";
   }
 
@@ -422,6 +429,10 @@ export class InferenceAccounting {
 
   get unknownAttempt(): boolean {
     return this._unknownAttempt;
+  }
+
+  get hasUnconfirmedDispatch(): boolean {
+    return this.dispatched || this._unknownAttempt;
   }
 
   async rememberProviderRequestId(attemptId: string, id: string): Promise<void> {
@@ -448,6 +459,7 @@ export class InferenceAccounting {
     chars: number | undefined,
     pluginSignal: AbortSignal,
     conversationalStartedAt?: number,
+    committedSubsidy?: CommittedSubsidyBudget,
   ) {
     return async (details: SettlementDetails): Promise<SettlementReceipt> => {
       const { c, deps, state, requestId, billingAccount, key } = this.request;
@@ -537,6 +549,31 @@ export class InferenceAccounting {
       }
       this.telemetry.observeRoutingSettledUsage(details.usage.output_tokens);
       this.telemetry.requestTrace?.recordSettlement(attemptId);
+      if (
+        !result.replayed &&
+        typeof result.customer_atoms === "string" &&
+        typeof result.supplier_cost_atoms === "string"
+      ) {
+        const customerCurrency = billingAccount.currency;
+        const supplierCurrency = input.supplier_currency;
+        const budgetCurrency = committedSubsidy?.budgetCurrency ?? customerCurrency;
+        const realizedLossAtoms = computeRealizedSubsidyLoss({
+          request: this.request,
+          customerAtoms: BigInt(result.customer_atoms),
+          customerCurrency,
+          supplierCostAtoms: BigInt(result.supplier_cost_atoms),
+          supplierCurrency,
+          budgetCurrency,
+          fallbackLossAtoms: committedSubsidy?.estimatedLossAtoms ?? 0n,
+        });
+        this.telemetry.setRealizedSubsidyLoss(realizedLossAtoms);
+        await reconcileSettledSubsidyBudget({
+          request: this.request,
+          cand: candidate,
+          committed: committedSubsidy,
+          realizedLossAtoms,
+        });
+      }
       return result;
     };
   }

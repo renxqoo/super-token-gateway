@@ -40,6 +40,21 @@ export type DetachedHold = {
   supAtoms: bigint;
 };
 
+export async function hasBlockingSupplierAttemptReceipt(
+  tx: SQL,
+  requestId: string,
+  attemptId: string,
+  action: "SETTLE" | "RELEASE",
+): Promise<boolean> {
+  const [pending] = await tx`
+    SELECT 1 FROM public.billing_reconciliation_receipts
+    WHERE request_id=${requestId} AND attempt_id=${attemptId}
+      AND state<>'DISMISSED'
+      AND (state<>'APPLIED' OR (verdict='FINAL' AND ${action}='RELEASE'))
+  `;
+  return pending !== undefined;
+}
+
 export async function hasBlockingReconciliationReceipt(
   tx: SQL,
   requestId: string,
@@ -55,13 +70,26 @@ export async function hasBlockingReconciliationReceipt(
         UUID_PATTERN.test(attempt.attempt_id),
     )
     .map((attempt) => attempt.attempt_id);
+  const settledForCustomerRelease =
+    action === "RELEASE" &&
+    attempts.every((attempt) => attempt?.state === "SETTLED" || attempt?.state === "RELEASED")
+      ? attempts
+          .filter(
+            (attempt) =>
+              attempt.state === "SETTLED" &&
+              typeof attempt.attempt_id === "string" &&
+              UUID_PATTERN.test(attempt.attempt_id),
+          )
+          .map((attempt) => attempt.attempt_id)
+      : [];
   const [blocked] = await tx`SELECT 1 FROM public.billing_reconciliation_receipts
     WHERE request_id=${requestId} AND state<>'DISMISSED'
       AND NOT (state='PENDING' AND ${applyingAuthorizedReceipt})
       AND NOT (state='APPLIED' AND verdict='NOT_EXECUTED'
         AND attempt_id=ANY(${closedWithoutExecution}::uuid[]))
-      AND NOT (${action}='SETTLE' AND state='APPLIED' AND verdict='FINAL'
-        AND result IS NOT DISTINCT FROM 'supplier_settled')
+      AND NOT (state='APPLIED' AND verdict='FINAL'
+        AND result IS NOT DISTINCT FROM 'supplier_settled'
+        AND (${action}='SETTLE' OR attempt_id=ANY(${settledForCustomerRelease}::uuid[])))
     LIMIT 1`;
   return blocked !== undefined;
 }

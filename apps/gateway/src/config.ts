@@ -15,7 +15,6 @@ export type GatewayConfig = {
   internalHost: string;
   internalPort: number;
   databaseUrl: string;
-  healthDatabaseUrl?: string;
   dbMaxConnections: number;
   snapshotDbMaxConnections?: number;
   redisUrl?: string;
@@ -68,7 +67,6 @@ export type GatewayConfig = {
   attemptTimeoutMs: number;
   connectTimeoutMs?: number;
   defaultFirstContentTimeoutMs?: number;
-  defaultTotalFirstContentBudgetMs?: number;
   firstByteTimeoutMs?: number;
   channelHealthFlushMs?: number;
   channelHealthRetentionDays?: number;
@@ -279,9 +277,6 @@ export function loadConfigFromEnv(
         env.NODE_TLS_REJECT_UNAUTHORIZED,
       );
     }
-    if (env.HEALTH_DATABASE_URL) {
-      assertProductionPostgresTransport(env.HEALTH_DATABASE_URL, env.NODE_TLS_REJECT_UNAUTHORIZED);
-    }
   }
   const signingKeyPem = env.PLUGIN_SIGNING_PUBLIC_KEY_PEM?.trim();
   if (production && !signingKeyPem) {
@@ -348,7 +343,6 @@ export function loadConfigFromEnv(
     internalHost: env.INTERNAL_HOST ?? "127.0.0.1",
     internalPort: intFromEnv(env, "INTERNAL_PORT", 8081, 0, 65535),
     databaseUrl,
-    ...(env.HEALTH_DATABASE_URL ? { healthDatabaseUrl: env.HEALTH_DATABASE_URL } : {}),
     dbMaxConnections: intFromEnv(env, "DB_MAX_CONNECTIONS", 32, mode === "all-in-one" ? 2 : 1),
     snapshotDbMaxConnections: intFromEnv(env, "SNAPSHOT_DB_MAX_CONNECTIONS", 2, 1, 16),
     ...(env.REDIS_URL ? { redisUrl: env.REDIS_URL } : {}),
@@ -408,21 +402,20 @@ export function loadConfigFromEnv(
       0,
     ),
     attemptTimeoutMs,
-    connectTimeoutMs: intFromEnv(env, "CONNECT_TIMEOUT_MS", 5_000, 100, 120_000),
-    defaultFirstContentTimeoutMs: intFromEnv(
-      env,
-      "DEFAULT_FIRST_CONTENT_TIMEOUT_MS",
-      60_000,
-      500,
-      DEFAULT_INFERENCE_TIMEOUT_MS,
-    ),
-    defaultTotalFirstContentBudgetMs: intFromEnv(
-      env,
-      "DEFAULT_TOTAL_FIRST_CONTENT_BUDGET_MS",
-      120_000,
-      1_000,
-      DEFAULT_INFERENCE_TIMEOUT_MS,
-    ),
+    ...(env.CONNECT_TIMEOUT_MS !== undefined
+      ? { connectTimeoutMs: intFromEnv(env, "CONNECT_TIMEOUT_MS", 0, 100, 120_000) }
+      : {}),
+    ...(env.DEFAULT_FIRST_CONTENT_TIMEOUT_MS !== undefined
+      ? {
+          defaultFirstContentTimeoutMs: intFromEnv(
+            env,
+            "DEFAULT_FIRST_CONTENT_TIMEOUT_MS",
+            0,
+            500,
+            DEFAULT_INFERENCE_TIMEOUT_MS,
+          ),
+        }
+      : {}),
     firstByteTimeoutMs: intFromEnv(env, "FIRST_BYTE_TIMEOUT_MS", DEFAULT_INFERENCE_TIMEOUT_MS),
     channelHealthFlushMs: intFromEnv(env, "CHANNEL_HEALTH_FLUSH_MS", 15_000, 0, 300_000),
     channelHealthRetentionDays: intFromEnv(env, "CHANNEL_HEALTH_RETENTION_DAYS", 30, 1, 365),

@@ -152,6 +152,7 @@ export class StreamTranslator {
     terminal: boolean;
     hasSourceText?: boolean;
     hasSourceContent?: boolean;
+    hasDeliverableContent?: true;
     hasTargetText?: boolean;
     hasNewOutput?: true;
     nonTextOutput?: StreamNonTextOutput;
@@ -260,13 +261,16 @@ export class StreamTranslator {
     });
     if (this.terminalChatUsageError) return { chunks: [], terminal: decoded.terminal };
     let hasTargetText = decoded.hasSourceText;
+    let renderedContent = false;
     if (this.converter) {
-      hasTargetText = this.converter.render(
+      const rendered = this.converter.render(
         chunks,
         deltas,
         decoded.truncatedTools,
         decoded.closedBlock,
       );
+      hasTargetText = rendered === "text";
+      renderedContent = rendered !== undefined;
     } else {
       if (this.nativeChatUsageTail?.observe(event, body, metering?.finalOutputUsageFrame === true))
         return { chunks, terminal: decoded.terminal, ...metering };
@@ -280,6 +284,12 @@ export class StreamTranslator {
       if (encoded) chunks.push(encoded);
     }
     this.terminal = decoded.terminal;
+    const hasTool =
+      trackSourceContent &&
+      (decoded.hasChatTool ||
+        deltas?.some(
+          (delta) => delta.type === "tool" && Boolean(delta.text || delta.id || delta.name),
+        ));
     return {
       chunks,
       terminal: decoded.terminal,
@@ -287,13 +297,18 @@ export class StreamTranslator {
       hasTargetText,
       ...(hasNewOutput ? { hasNewOutput: true } : {}),
       ...(nonTextOutput && { nonTextOutput }),
-      ...(trackSourceContent &&
-      (decoded.hasSourceText ||
-        decoded.hasChatTool ||
-        deltas?.some(
-          (delta) => delta.type === "tool" && Boolean(delta.text || delta.id || delta.name),
-        ))
+      ...(trackSourceContent && (decoded.hasSourceText || hasTool)
         ? { hasSourceContent: true }
+        : {}),
+      ...(trackSourceContent &&
+      chunks.length > 0 &&
+      (this.converter
+        ? renderedContent
+        : hasTargetText ||
+          hasTool ||
+          nonTextOutput ||
+          (!omitReasoning && (decoded.addsThought || decoded.hasNativeReasoning)))
+        ? { hasDeliverableContent: true }
         : {}),
       ...(replaceOutputUsage ? { outputUsageBoundary: "replace" } : {}),
       ...(decoded.ignoreOutputUsage ? { outputUsageBoundary: "ignore" } : {}),

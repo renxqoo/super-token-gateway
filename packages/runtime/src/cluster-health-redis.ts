@@ -1,7 +1,9 @@
 import type { RedisClient } from "bun";
 import {
+  SUBSIDY_BUDGET_ADJUST_LUA,
   SUBSIDY_BUDGET_LUA,
   evalPermitPrepared,
+  subsidyBudgetAdjustSha,
   subsidyBudgetSha,
   withRedisDeadline,
 } from "./cluster-redis.ts";
@@ -35,16 +37,28 @@ const MAX_HEALTH_EVENT_AGE_MS = 86_400_000;
 const publishHealthLua = `
 local changes = cjson.decode(ARGV[2])
 local event = cjson.decode(ARGV[1])
+local t = redis.call('TIME')
+local nowMs = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local drift = (event.issued_at_ms or nowMs) - nowMs
+if drift > 2000 or drift < -2000 then
+  local origIssued = event.issued_at_ms or nowMs
+  event.issued_at_ms = nowMs
+  if event.expires_at_epoch_ms then
+    event.expires_at_epoch_ms = nowMs + math.max(0, event.expires_at_epoch_ms - origIssued)
+  end
+end
+local encoded = cjson.encode(event)
 for _, change in ipairs(changes) do
   local previous = redis.call('HGET', KEYS[1], change.field)
   local old = previous and cjson.decode(previous) or nil
   if not old or (old.issued_at_ms <= event.issued_at_ms and
       (not change.matchCircuit or old.circuit_id == event.circuit_id or old.state ~= 'OPEN')) then
-    redis.call('HSET', KEYS[1], change.field, ARGV[1])
-    redis.call('HPEXPIREAT', KEYS[1], change.expiresAt, 'FIELDS', 1, change.field)
+    redis.call('HSET', KEYS[1], change.field, encoded)
+    local expireAt = nowMs + math.max(1000, tonumber(change.ttlMs) or 1000)
+    redis.call('HPEXPIREAT', KEYS[1], expireAt, 'FIELDS', 1, change.field)
   end
 end
-redis.call('PUBLISH', ARGV[3], ARGV[1])
+redis.call('PUBLISH', ARGV[3], encoded)
 return 1
 `;
 
@@ -74,6 +88,7 @@ export async function replayRedisActiveHealth(
           event.track === "manual_reset" ||
           event.track === "funding_cleared" ||
           event.track === "probe_recovered" ||
+          event.track === "auth_recovered" ||
           event.state === "CLOSED";
         if (isClear || expiry > now) active.push(event);
       } catch {
@@ -97,11 +112,12 @@ export function publishRedisCircuitEvent(
   event: Omit<ClusterCircuitEvent, "node_id">,
 ): void {
   const payload: ClusterCircuitEvent = { node_id: nodeId, ...event };
-  const changes: { field: string; expiresAt: number; matchCircuit?: true }[] = [];
+  const changes: { field: string; ttlMs: number; matchCircuit?: true }[] = [];
   const expiresAt =
     event.expires_at_epoch_ms ??
     event.issued_at_ms + Math.max(event.open_duration_ms, event.cooldown_duration_ms);
-  const tombstoneExpiry = event.issued_at_ms + MAX_HEALTH_EVENT_AGE_MS;
+  const activeTtlMs = Math.max(1_000, expiresAt - event.issued_at_ms);
+  const tombstoneTtlMs = MAX_HEALTH_EVENT_AGE_MS;
   const field = (track: string) => `${event.channel_id}:${track}`;
   if (event.track === "manual_reset") {
     for (const track of [
@@ -111,13 +127,18 @@ export function publishRedisCircuitEvent(
       "auth_quarantine",
       "quota_quarantine",
     ]) {
-      changes.push({ field: field(track), expiresAt: tombstoneExpiry });
+      changes.push({ field: field(track), ttlMs: tombstoneTtlMs });
     }
   } else if (event.track === "funding_cleared") {
-    changes.push({ field: field("funding_depleted"), expiresAt: tombstoneExpiry });
+    changes.push({ field: field("funding_depleted"), ttlMs: tombstoneTtlMs });
   } else if (event.track === "probe_recovered") {
     for (const track of ["circuit", "auth_quarantine", "quota_quarantine"]) {
-      changes.push({ field: field(track), expiresAt: tombstoneExpiry });
+      changes.push({ field: field(track), ttlMs: tombstoneTtlMs });
+    }
+  } else if (event.track === "auth_recovered") {
+    changes.push({ field: field("auth_quarantine"), ttlMs: tombstoneTtlMs });
+    if (event.circuit_id) {
+      changes.push({ field: field("circuit"), ttlMs: tombstoneTtlMs, matchCircuit: true });
     }
   } else {
     if (
@@ -126,12 +147,12 @@ export function publishRedisCircuitEvent(
       event.track === "quota_quarantine" ||
       event.track === "rate_limit"
     ) {
-      changes.push({ field: field(event.track), expiresAt });
+      changes.push({ field: field(event.track), ttlMs: activeTtlMs });
     }
     if (event.circuit_id && event.state === "OPEN" && event.open_duration_ms > 0) {
-      changes.push({ field: field("circuit"), expiresAt });
+      changes.push({ field: field("circuit"), ttlMs: activeTtlMs });
     } else if (event.circuit_id && event.state === "CLOSED") {
-      changes.push({ field: field("circuit"), expiresAt: tombstoneExpiry, matchCircuit: true });
+      changes.push({ field: field("circuit"), ttlMs: tombstoneTtlMs, matchCircuit: true });
     }
   }
   void redis
@@ -222,6 +243,29 @@ export async function consumeRedisHourlySubsidyBudget(
       allowed: Number(raw[0]) === 1,
       used: BigInt(String(raw[1])),
     };
+  } catch {
+    return null;
+  }
+}
+
+export async function adjustRedisHourlySubsidyBudget(
+  redis: RedisClient,
+  key: string,
+  deltaAtoms: bigint,
+): Promise<bigint | null> {
+  try {
+    const raw = await withRedisDeadline(
+      evalPermitPrepared(redis, SUBSIDY_BUDGET_ADJUST_LUA, [
+        subsidyBudgetAdjustSha,
+        "1",
+        key,
+        deltaAtoms.toString(),
+        "7200",
+      ]),
+      500,
+    );
+    if (raw === null || raw === undefined) return null;
+    return BigInt(String(raw));
   } catch {
     return null;
   }

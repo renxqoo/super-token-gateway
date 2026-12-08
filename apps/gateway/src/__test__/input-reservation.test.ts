@@ -42,6 +42,16 @@ test("symptom: Chat text estimation accepts a payload with the MiniMax reasoning
   }
 });
 
+test("symptom: Chat Completions with prompt_cache_key falls back to full ceiling reservation instead of tight input estimate", () => {
+  const base = { model: "gpt-5", messages: [{ role: "user", content: "hello world" }] };
+  const withCacheKey = { ...base, prompt_cache_key: "agent-session-01" };
+  const baseEst = estimateTextChatInput(base);
+  const cacheEst = estimateTextChatInput(withCacheKey);
+  expect(baseEst).toBeGreaterThan(0);
+  expect(cacheEst).toBeGreaterThan(baseEst!);
+  expect(cacheEst).toBe(Buffer.byteLength(JSON.stringify(withCacheKey)) + 160);
+});
+
 test("estimateTextResponsesInput bounds text, tools, and function call outputs while rejecting multimodal or stateful fields", () => {
   expect(estimateTextResponsesInput({ model: "m", input: "ab" })).toBe(186);
   expect(estimateTextResponsesInput({ model: "m", input: "你好" })).toBe(190);

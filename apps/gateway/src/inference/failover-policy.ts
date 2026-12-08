@@ -1,11 +1,5 @@
-import {
-  DEFAULT_CONNECT_TIMEOUT_MS,
-  DEFAULT_FIRST_CONTENT_TIMEOUT_MS,
-  DEFAULT_STREAM_IDLE_TIMEOUT_MS,
-  DEFAULT_TOTAL_FIRST_CONTENT_BUDGET_MS,
-  GatewayError,
-} from "@gateway/contracts";
-import type { AdaptiveRoutingPolicy, FallbackMarginPolicy } from "@gateway/kernel";
+import { GatewayError } from "@gateway/contracts";
+import type { AdaptiveRoutingPolicy, MarginGuardPolicy } from "@gateway/kernel";
 import type { Operation } from "@gateway/ai/values";
 import type { RouteRetryPolicy } from "@gateway/ledger";
 import type { GatewayConfig } from "../config.ts";
@@ -15,106 +9,71 @@ import type { HydratedCandidate } from "../proxy-state.ts";
 export type FailoverPolicy = {
   requireExecutionEvidence: boolean;
   supplierReserveLimit?: NonNullable<AdaptiveRoutingPolicy["supplier_reserve_limit"]>;
-  fallbackMarginPolicy?: FallbackMarginPolicy | undefined;
-  fallbackMarginPolicyExplicit?: boolean | undefined;
+  marginGuard?: MarginGuardPolicy | undefined;
 };
 
-export type ResolvedChannelTimeouts = {
-  connectTimeoutMs: number;
-  firstContentTimeoutMs: number;
+export type AttemptTimeouts = {
+  connectTimeoutMs: number | undefined;
+  attemptTimeoutMs: number;
   streamIdleTimeoutMs: number;
-  totalFirstContentBudgetMs: number;
-  allowFinalAttemptNoAbort: boolean;
-  explicitAttemptTimeout: boolean;
+  routeFirstContentBudgetMs: number | undefined;
+  relaxFinalAttempt: boolean;
+  firstContentDeadlineRequired: boolean;
 };
+
+export type AttemptTimeoutConfig = Pick<
+  GatewayConfig,
+  "attemptTimeoutMs" | "connectTimeoutMs" | "defaultFirstContentTimeoutMs" | "streamIdleTimeoutMs"
+>;
 
 export const defaultRouteAttempts = 3;
 
-function readPositiveNumber(
-  record: Record<string, unknown> | undefined,
-  key: string,
+function channelTimeout(
+  channelRoutingPolicy: Record<string, unknown> | undefined,
+  key: "connect_timeout_ms" | "first_content_timeout_ms" | "stream_idle_timeout_ms",
 ): number | undefined {
-  const val = record?.[key];
-  return typeof val === "number" && Number.isFinite(val) && val > 0 ? Math.floor(val) : undefined;
+  const timeouts = channelRoutingPolicy?.timeouts;
+  if (!timeouts || typeof timeouts !== "object" || Array.isArray(timeouts)) return undefined;
+  const value = (timeouts as Record<string, unknown>)[key];
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : undefined;
 }
 
-export function resolveChannelTimeouts(
+export function resolveAttemptTimeouts(
   retry: RouteRetryPolicy,
   channelRoutingPolicy: Record<string, unknown> | undefined,
-  config: Pick<
-    GatewayConfig,
-    | "attemptTimeoutMs"
-    | "connectTimeoutMs"
-    | "defaultFirstContentTimeoutMs"
-    | "defaultTotalFirstContentBudgetMs"
-    | "streamIdleTimeoutMs"
-  >,
-): ResolvedChannelTimeouts {
-  const channelTimeouts =
-    channelRoutingPolicy?.timeouts &&
-    typeof channelRoutingPolicy.timeouts === "object" &&
-    !Array.isArray(channelRoutingPolicy.timeouts)
-      ? (channelRoutingPolicy.timeouts as Record<string, unknown>)
-      : undefined;
-
-  const connectTimeoutMs =
-    retry.connect_timeout_ms ??
-    readPositiveNumber(channelTimeouts, "connect_timeout_ms") ??
-    config.connectTimeoutMs ??
-    DEFAULT_CONNECT_TIMEOUT_MS;
-
-  const explicitAttemptTimeout =
-    retry.first_content_timeout_ms !== undefined || retry.attempt_timeout_ms !== undefined;
-
-  const globalFirstContentDefault =
-    config.defaultFirstContentTimeoutMs !== undefined
-      ? Math.min(config.attemptTimeoutMs, config.defaultFirstContentTimeoutMs)
-      : Math.min(config.attemptTimeoutMs, DEFAULT_FIRST_CONTENT_TIMEOUT_MS);
-
-  const firstContentTimeoutMs =
-    retry.first_content_timeout_ms ??
-    retry.attempt_timeout_ms ??
-    readPositiveNumber(channelTimeouts, "first_content_timeout_ms") ??
-    globalFirstContentDefault;
-
-  const streamIdleTimeoutMs =
-    retry.stream_idle_timeout_ms ??
-    readPositiveNumber(channelTimeouts, "stream_idle_timeout_ms") ??
-    config.streamIdleTimeoutMs ??
-    Math.min(config.attemptTimeoutMs, DEFAULT_STREAM_IDLE_TIMEOUT_MS);
-
-  const totalFirstContentBudgetMs =
-    retry.total_first_content_budget_ms ??
-    config.defaultTotalFirstContentBudgetMs ??
-    DEFAULT_TOTAL_FIRST_CONTENT_BUDGET_MS;
-
+  config: AttemptTimeoutConfig,
+  isStream: boolean,
+): AttemptTimeouts {
+  const routeAttemptMs = isStream
+    ? (retry.first_content_timeout_ms ?? retry.attempt_timeout_ms)
+    : retry.attempt_timeout_ms;
+  const attemptTimeoutMs =
+    routeAttemptMs ??
+    (isStream
+      ? (channelTimeout(channelRoutingPolicy, "first_content_timeout_ms") ??
+        config.defaultFirstContentTimeoutMs)
+      : undefined) ??
+    config.attemptTimeoutMs;
+  const relaxFinalAttempt =
+    routeAttemptMs === undefined && retry.allow_final_attempt_no_abort !== false;
   return {
-    connectTimeoutMs,
-    firstContentTimeoutMs,
-    streamIdleTimeoutMs,
-    totalFirstContentBudgetMs,
-    allowFinalAttemptNoAbort: retry.allow_final_attempt_no_abort !== false,
-    explicitAttemptTimeout,
+    connectTimeoutMs:
+      retry.connect_timeout_ms ??
+      channelTimeout(channelRoutingPolicy, "connect_timeout_ms") ??
+      config.connectTimeoutMs,
+    attemptTimeoutMs,
+    streamIdleTimeoutMs:
+      retry.stream_idle_timeout_ms ??
+      channelTimeout(channelRoutingPolicy, "stream_idle_timeout_ms") ??
+      config.streamIdleTimeoutMs ??
+      attemptTimeoutMs,
+    routeFirstContentBudgetMs: retry.total_first_content_budget_ms,
+    relaxFinalAttempt,
+    firstContentDeadlineRequired:
+      isStream && (!relaxFinalAttempt || retry.total_first_content_budget_ms !== undefined),
   };
-}
-
-export function routeAttemptTimeoutMs(
-  retry: RouteRetryPolicy,
-  defaultTimeoutMs: number,
-  channelRoutingPolicy?: Record<string, unknown>,
-): number {
-  const channelTimeouts =
-    channelRoutingPolicy?.timeouts &&
-    typeof channelRoutingPolicy.timeouts === "object" &&
-    !Array.isArray(channelRoutingPolicy.timeouts)
-      ? (channelRoutingPolicy.timeouts as Record<string, unknown>)
-      : undefined;
-  return (
-    retry.first_content_timeout_ms ??
-    retry.attempt_timeout_ms ??
-    readPositiveNumber(channelTimeouts, "first_content_timeout_ms") ??
-    defaultTimeoutMs
-  );
 }
 
 export function attemptLimit(

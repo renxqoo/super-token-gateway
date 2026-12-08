@@ -2,24 +2,13 @@ import { z } from "zod";
 import { CHANNEL_FAILURE_KINDS, NON_CHANNEL_FAILURE_KINDS } from "@gateway/kernel";
 import { atomsSchema } from "./billing.ts";
 
-export const DEFAULT_CONNECT_TIMEOUT_MS = 5_000;
-export const DEFAULT_FIRST_CONTENT_TIMEOUT_MS = 60_000;
-export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 60_000;
-export const DEFAULT_TOTAL_FIRST_CONTENT_BUDGET_MS = 120_000;
-export const DEFAULT_CACHE_TTL_MS = 15 * 60_000;
-export const DEFAULT_EXTENDED_CACHE_TTL_MS = 59 * 60_000 + 45_000;
-export const DEFAULT_MIN_CACHE_TOKENS = 1_024;
-export const DEFAULT_CACHE_AFFINITY_MIN_TOKENS = 4_096;
+export const DEFAULT_EXTENDED_CACHE_STICKY_TTL_MS = 59 * 60_000 + 45_000;
 export const DEFAULT_CACHE_RETRY_MIN_INPUT_TOKENS = 16_000;
 export const DEFAULT_CACHE_RETRY_MAX_WAIT_MS = 2_000;
-export const DEFAULT_AMBIGUOUS_RETRY_MAX_INPUT_TOKENS = 32_000;
-export const DEFAULT_AUTH_QUARANTINE_MS = 5 * 60_000;
-export const DEFAULT_QUOTA_QUARANTINE_MS = 5 * 60_000;
+export const DEFAULT_AUTH_QUARANTINE_MS = 60_000;
+export const DEFAULT_QUOTA_QUARANTINE_MS = 60_000;
 export const DEFAULT_FUNDING_COOLDOWN_MS = 30_000;
 export const DEFAULT_PROBE_INTERVAL_MS = 30_000;
-export const DEFAULT_SLOW_START_WINDOW_MS = 60_000;
-export const DEFAULT_EXPLORATION_RATE = 0.02;
-export const DEFAULT_CHANNEL_HEALTH_RETENTION_DAYS = 30;
 
 export const channelTimeoutsSchema = z
   .object({
@@ -33,7 +22,6 @@ export const channelCacheAffinitySchema = z
   .object({
     cache_ttl_ms: z.number().int().min(10_000).max(86_400_000).optional(),
     extended_cache_ttl_ms: z.number().int().min(10_000).max(86_400_000).optional(),
-    min_cache_tokens: z.number().int().min(0).max(1_000_000).optional(),
   })
   .strict();
 
@@ -62,6 +50,7 @@ export const channelRoutingPolicySchema = z
     data_collection: z.enum(["allow", "deny"]).optional(),
     quantization: z.string().trim().min(1).max(64).optional(),
     tags: z.array(z.string().trim().min(1).max(64)).max(32).optional(),
+    tpm_limit: z.number().int().min(1).max(9_007_199_254_740_991).optional(),
     timeouts: channelTimeoutsSchema.optional(),
     cache_affinity: channelCacheAffinitySchema.optional(),
     health_probe: channelHealthProbeConfigSchema.optional(),

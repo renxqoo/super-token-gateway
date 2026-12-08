@@ -118,4 +118,46 @@ describe('saved market display price', () => {
     await expect.element(summary.getByText('手动填写')).toBeVisible()
     await expect.element(summary.getByText('0.25 CNY / 1000')).toBeVisible()
   })
+
+  it('applies a routing scenario preset and submits the populated adaptive routing config', async () => {
+    let submittedBody: unknown
+    adminServer.on('POST /models', ({ body }) => {
+      submittedBody = body
+      return { body: model }
+    })
+    adminServer.on('GET /models', () => ({ body: { items: [model] } }))
+    adminServer.on('GET /pricing-templates', () => ({ body: { items: [] } }))
+    const { screen } = await renderApp('/models')
+    await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: '编辑' }))
+
+    const presetRegion = screen.getByRole('region', { name: '路由场景预设' })
+    await userEvent.click(
+      presetRegion.getByRole('button', { name: 'Agent 缓存护航' })
+    )
+    await expect
+      .element(
+        presetRegion.getByText(
+          '保护长上下文 Prompt Cache 命中，并允许有界补贴容灾。'
+        )
+      )
+      .toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await vi.waitFor(() => {
+      expect(submittedBody).toMatchObject({
+        adaptive_routing: {
+          mode: 'active',
+          execution_policy: 'protected',
+          cache_affinity_min_tokens: 4096,
+          first_content_target_ms: 2000,
+          margin_guard: {
+            default_mode: 'budgeted_subsidy',
+            max_loss_per_request_atoms: '50000000000000000',
+            max_loss_per_hour_atoms: '20000000000000000000',
+          },
+        },
+      })
+    })
+  })
 })

@@ -15,21 +15,31 @@ export function currentUtcHourBucket(nowMs = Date.now()): string {
   return `${y}${m}${day}${h}`;
 }
 
+export type SubsidyBudgetBackend = {
+  readonly redisUrl: string | undefined;
+  consumeRedisSubsidyBudget(
+    scopeKey: string,
+    bucket: string,
+    lossAtoms: bigint,
+    limitAtoms: bigint,
+  ): Promise<{ allowed: boolean; used: bigint } | null>;
+  adjustRedisSubsidyBudget(
+    scopeKey: string,
+    bucket: string,
+    deltaAtoms: bigint,
+  ): Promise<bigint | null>;
+};
+
 export class LocalSubsidyBudgetTracker {
   private readonly buckets = new Map<string, { bucket: string; used: bigint }>();
+
+  constructor(private readonly backend?: SubsidyBudgetBackend) {}
 
   async consume(
     scopeKey: string,
     lossAtoms: bigint,
     limitAtoms: bigint,
-    consumeRedis: (
-      scopeKey: string,
-      bucket: string,
-      lossAtoms: bigint,
-      limitAtoms: bigint,
-    ) => Promise<{ allowed: boolean; used: bigint } | null>,
     nowMs = Date.now(),
-    redisConfigured = false,
   ): Promise<SubsidyBudgetCheckResult> {
     if (lossAtoms <= 0n) {
       return {
@@ -50,7 +60,9 @@ export class LocalSubsidyBudgetTracker {
       };
     }
     const bucket = currentUtcHourBucket(nowMs);
-    const redisRes = await consumeRedis(scopeKey, bucket, lossAtoms, limitAtoms);
+    const redisRes = this.backend
+      ? await this.backend.consumeRedisSubsidyBudget(scopeKey, bucket, lossAtoms, limitAtoms)
+      : null;
     if (redisRes) {
       const prevUsed = redisRes.allowed ? redisRes.used - lossAtoms : redisRes.used;
       const denom = Number(limitAtoms);
@@ -62,7 +74,7 @@ export class LocalSubsidyBudgetTracker {
         previous_ratio: denom > 0 ? Number(prevUsed) / denom : 1,
       };
     }
-    if (redisConfigured) {
+    if (this.backend?.redisUrl) {
       return {
         allowed: false,
         used_atoms: limitAtoms,
@@ -101,5 +113,28 @@ export class LocalSubsidyBudgetTracker {
       ratio: denom > 0 ? Number(entry.used) / denom : 1,
       previous_ratio: previousRatio,
     };
+  }
+
+  async adjust(scopeKey: string, deltaAtoms: bigint, nowMs = Date.now()): Promise<bigint> {
+    if (deltaAtoms === 0n) return 0n;
+    const bucket = currentUtcHourBucket(nowMs);
+    const redisRes = this.backend
+      ? await this.backend.adjustRedisSubsidyBudget(scopeKey, bucket, deltaAtoms)
+      : null;
+    if (redisRes !== null) return redisRes;
+    if (this.backend?.redisUrl) return 0n;
+    let entry = this.buckets.get(scopeKey);
+    if (!entry || entry.bucket !== bucket) {
+      entry = { bucket, used: 0n };
+      this.buckets.set(scopeKey, entry);
+      if (this.buckets.size > 1024) {
+        for (const [k, v] of this.buckets) {
+          if (v.bucket !== bucket) this.buckets.delete(k);
+        }
+      }
+    }
+    const next = entry.used + deltaAtoms;
+    entry.used = next > 0n ? next : 0n;
+    return entry.used;
   }
 }

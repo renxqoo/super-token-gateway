@@ -8,6 +8,7 @@ import {
   type UpstreamTimingObserver,
 } from "@gateway/contracts";
 import {
+  classifyUpstreamSemanticError,
   formatProtocolError,
   inspectProviderUnaryResponse,
   isReviewedOperation,
@@ -53,6 +54,7 @@ export type ResponseDiagnostics = AttemptDiagnostics & {
   bodyLimit: number;
   codePathDiagnostics: boolean;
   logDiagnostics: boolean;
+  providerIdentityPersistence?: Promise<void>;
 };
 
 export type AttemptExecutionRouting = AttemptRouting & {
@@ -85,13 +87,11 @@ export type AttemptExecution = {
   requireExecutionEvidence: boolean;
   supplierRequiresEvidence: boolean;
   retryBeforeStreamOutput?: boolean;
+  firstContentDeadlineRequired?: boolean;
   dispatch: DispatchLease | undefined;
   transport: ModelTransport;
   admitDispatch(): Promise<Response> | undefined;
-  afterHeaders(
-    status: number,
-    headers: Headers | Record<string, string>,
-  ): ResponseDiagnostics | Promise<ResponseDiagnostics>;
+  afterHeaders(status: number, headers: Headers | Record<string, string>): ResponseDiagnostics;
 };
 
 export async function executeAttempt(input: AttemptExecution): Promise<Response | RetryAttempt> {
@@ -244,7 +244,19 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
       undefined,
       isPreDispatch ? "pre_dispatch" : "transport",
     );
-    request.state?.adaptiveRouting?.observeChannel(candidate.channel.id, false);
+    deps.healthCollector?.recordAttemptOutcome({
+      channelId: candidate.channel.id,
+      model: request.model.name,
+      success: false,
+      failureKind: healthFailureKind,
+    });
+    const routeDeadlineExpired =
+      input.firstContentDeadlineRequired &&
+      !isPreDispatch &&
+      attempt.aborted &&
+      healthFailureKind === "first_content_timeout";
+    if (!routeDeadlineExpired)
+      request.state?.adaptiveRouting?.observeChannel(candidate.channel.id, false);
     if (isPreDispatch && preDispatchErr) {
       const kind = preDispatchErr.code;
       deps.metrics.recordUpstreamError(candidate.channel.name, kind);
@@ -254,7 +266,8 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
       routing.channel.release();
     } else {
       deps.metrics.recordUpstreamError(candidate.channel.name, failure.metricKind);
-      routing.channel.fail("retryable", undefined, performance.now() - startedAt);
+      if (routeDeadlineExpired) routing.channel.release();
+      else routing.channel.fail("retryable", undefined, performance.now() - startedAt);
     }
     const outcome = isPreDispatch ? "FAILED" : "UNKNOWN";
     if (outcome === "UNKNOWN") accounting.noteUnknownAttempt();
@@ -269,8 +282,16 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
     (upstreamStatus < 400 || upstreamStatus === 408 || upstreamStatus >= 500);
   if (videoMayHaveStarted) resources.setVideoAdmissionRetained(true);
   const upstreamHeaders = fastResult.fast ? fastResult.headers : fastResult.response.headers;
-  const observed = input.afterHeaders(upstreamStatus, upstreamHeaders);
-  const diagnostics = observed instanceof Promise ? await observed : observed;
+  const diagnostics = input.afterHeaders(upstreamStatus, upstreamHeaders);
+  const identityPersistence = diagnostics.providerIdentityPersistence;
+  const waitDuringPrelude =
+    identityPersistence !== undefined &&
+    upstreamStatus >= 200 &&
+    upstreamStatus < 300 &&
+    isStream &&
+    isConversationalOperation(operation);
+  if (identityPersistence && !waitDuringPrelude)
+    await awaitProviderIdentity(identityPersistence, telemetry);
 
   const latencyMs = performance.now() - startedAt;
   telemetry.setLatency(latencyMs);
@@ -289,6 +310,7 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
   if (pluginSignal.aborted) {
     attempt.dispose();
     void upstreamResp?.body?.cancel(pluginSignal.reason).catch(() => undefined);
+    if (waitDuringPrelude) await awaitProviderIdentity(identityPersistence, telemetry);
     throw pluginSignal.reason;
   }
   const upstreamContentType =
@@ -337,6 +359,7 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
     settle: input.settle,
     rejectedOutcome: routing.rejectedOutcome,
     releaseBackups: routing.releaseBackups,
+    pinStickyChannel: routing.pinStickyChannel,
     channel: routing.channel,
     holdChannel: routing.holdChannel,
     describeFailure: diagnostics.describeFailure,
@@ -344,6 +367,7 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
     observeResponse: diagnostics.observeResponse,
   };
   if (operation === "videos" || (!isStream && !isUpstreamSse) || isFakeJsonOnStream) {
+    if (waitDuringPrelude) await awaitProviderIdentity(identityPersistence, telemetry);
     return handleUnaryResponse(context);
   }
 
@@ -354,24 +378,49 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
   const tracedUpstreamProtocol =
     prepared.upstreamProtocol ??
     (!isWasmStreamProvider && isConversationalOperation(operation) ? operation : null);
-  const prelude = await inspectStreamPrelude(
-    context,
-    isWasmStreamProvider,
-    tracedUpstreamProtocol,
-    input.retryBeforeStreamOutput,
-  );
+  let prelude: Awaited<ReturnType<typeof inspectStreamPrelude>>;
+  try {
+    prelude = await inspectStreamPrelude(
+      context,
+      isWasmStreamProvider,
+      tracedUpstreamProtocol,
+      input.retryBeforeStreamOutput,
+      input.firstContentDeadlineRequired,
+    );
+  } finally {
+    if (waitDuringPrelude) await awaitProviderIdentity(identityPersistence, telemetry);
+  }
   if ("outcome" in prelude) return prelude;
+  if (waitDuringPrelude && (pluginSignal.aborted || resources.interrupted(true))) {
+    const reason = pluginSignal.aborted
+      ? pluginSignal.reason
+      : resources.admissionError(resources.quotaLost(true));
+    attempt.abort(reason);
+    attempt.finishExchange();
+    routing.channel.release();
+    routing.releaseBackups();
+    if (prelude.opening) await prelude.opening.dispose(reason);
+    else await prelude.upstreamBody?.cancel(reason).catch(() => undefined);
+    await accounting.finalizeHold("unknown");
+    throw reason;
+  }
 
   routing.releaseBackups();
   return respondToStream(
     context,
     prelude.upstreamBody,
     tracedUpstreamProtocol,
-    prelude.wasmPrelude,
+    prelude.opening,
     isWasmStreamProvider,
     input.streamIdleTimeoutMs ?? input.baseAttemptTimeoutMs,
     prelude.fastSseBody,
   );
+}
+
+async function awaitProviderIdentity(persistence: Promise<void>, telemetry: AttemptTelemetry) {
+  const started = telemetry.routingProcessingStart;
+  await persistence;
+  telemetry.excludeRoutingProcessing(started);
 }
 
 function graceTimingObserver(
@@ -433,6 +482,8 @@ async function rejectUpstreamStatus(
     upstreamStatus === 401 ||
     upstreamStatus === 402 ||
     upstreamStatus === 403 ||
+    upstreamStatus === 413 ||
+    upstreamStatus === 422 ||
     upstreamStatus === 429;
   const subcodeLimit = Math.min(deps.config.maxBodyBytes, 4096);
   const needsDiagnostic =
@@ -490,6 +541,14 @@ async function rejectUpstreamStatus(
   }
   const { kind, channelFailure, failureKind, healthFailureKind, retryRoute } =
     classifyUpstreamHttpRejection(upstreamStatus, matched?.retry_kind, subcodeBody);
+  const semanticError = !channelFailure
+    ? classifyUpstreamSemanticError(upstreamStatus, subcodeBody)
+    : null;
+  const canSemanticFallback =
+    !retryRoute &&
+    ((semanticError === "context_window_exceeded" && request.hasContextWindowFallback === true) ||
+      (semanticError === "content_policy_violation" && request.hasContentPolicyFallback === true));
+  if (canSemanticFallback) confirmedNotExecuted = true;
   const retryAfterMs =
     matched?.retry_after_ms ?? parseRetryAfterMs(getHeaderValue(upstreamHeaders, "retry-after"));
   const deferCooldown =
@@ -507,7 +566,16 @@ async function rejectUpstreamStatus(
     kind === "client_error" && operation === "messages" && upstreamStatus === 400
       ? publicAdaptiveThinkingMessage(detail, candidate.route.upstream_model)
       : undefined;
-  const rejection = upstreamRejection(kind, adaptiveThinkingMessage);
+  const baseRejection = upstreamRejection(kind, adaptiveThinkingMessage);
+  const rejection = canSemanticFallback
+    ? new GatewayError(
+        upstreamStatus === 413 ? 413 : 400,
+        semanticError === "context_window_exceeded"
+          ? "context_length_exceeded"
+          : "content_policy_violation",
+        typeof detail === "string" ? detail : baseRejection.message,
+      )
+    : baseRejection;
   telemetry.setFailureKind?.(healthFailureKind);
   telemetry.recordAttemptFailure(rejection.code, failureKind, detail);
   const outcome = routing.rejectedOutcome(confirmedNotExecuted, cacheRetryCandidate);
@@ -550,6 +618,14 @@ async function rejectUpstreamStatus(
       retryAfterMs,
       failureKind: healthFailureKind,
       error: rejection,
+    };
+  }
+  if (canSemanticFallback && semanticError) {
+    return {
+      outcome,
+      failureKind: healthFailureKind,
+      error: rejection,
+      semanticFallback: semanticError,
     };
   }
   routing.releaseBackups();

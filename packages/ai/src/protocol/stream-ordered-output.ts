@@ -13,7 +13,8 @@ import {
 } from "./stream-encode.ts";
 
 type PendingDelta = { delta: StreamDelta; bytes: number };
-type OrderedFrames = { chunks: Uint8Array[]; hasText: boolean };
+export type RenderedContent = "text" | "other" | undefined;
+type OrderedFrames = { chunks: Uint8Array[]; content: RenderedContent };
 
 export class OrderedStreamOutput {
   private incoming: PendingDelta[] = [];
@@ -68,7 +69,7 @@ export class OrderedStreamOutput {
     missingItemStatus: boolean,
   ): OrderedFrames {
     if (index === undefined || this.incompleteTools.get(index) !== "streaming")
-      return { chunks: [], hasText: false };
+      return { chunks: [], content: undefined };
     const tool = tools?.get(index);
     if (
       missingItemStatus &&
@@ -76,12 +77,12 @@ export class OrderedStreamOutput {
       tool &&
       !this.eagerInputTools?.has(tool.name)
     ) {
-      if (!tool.args.trim()) return { chunks: [], hasText: false };
+      if (!tool.args.trim()) return { chunks: [], content: undefined };
       try {
         readMessagesStreamToolArguments(tool);
       } catch (error) {
         if (!(error instanceof ModelError)) throw error;
-        return { chunks: [], hasText: false };
+        return { chunks: [], content: undefined };
       }
     }
     this.incompleteTools.delete(index);
@@ -100,7 +101,7 @@ export class OrderedStreamOutput {
     terminal?: { maxTokens: boolean },
   ): OrderedFrames {
     const chunks: Uint8Array[] = [];
-    let hasText = false;
+    let content: RenderedContent;
     let consumed = 0;
     for (const entry of this.incoming) {
       const { delta, bytes } = entry;
@@ -111,6 +112,7 @@ export class OrderedStreamOutput {
         if (this.messageOpen !== delta.index) {
           this.closeMessageBlock(chunks);
           chunks.push(encodeMessagesToolStart(delta.index, tool));
+          content ??= "other";
           if (tool.args) chunks.push(encodeMessagesToolArguments(delta.index, tool.args));
           this.messageOpen = delta.index;
         }
@@ -118,14 +120,18 @@ export class OrderedStreamOutput {
         this.closeMessageBlock(chunks);
       } else {
         if (pending && !terminal) break;
-        chunks.push(...this.render(delta, tools, truncated));
+        const rendered = this.render(delta, tools, truncated);
+        chunks.push(...rendered);
+        if (rendered.length) {
+          if ((delta.type === "text" || delta.type === "refusal") && delta.text) content = "text";
+          else content ??= "other";
+        }
       }
-      hasText ||= delta.type === "text" && delta.text.length > 0;
       this.bufferedBytes -= bytes;
       consumed++;
     }
     if (consumed > 0) this.incoming = this.incoming.slice(consumed);
-    return { chunks, hasText };
+    return { chunks, content };
   }
 
   private closeMessageBlock(chunks: Uint8Array[]): void {

@@ -21,6 +21,7 @@ export function createChatStreamDecoder({
     decode(_event, body, _rawType, trackSourceContent, pushDelta) {
       let hasSourceText = false;
       let hasChatTool = false;
+      let hasNativeReasoning = false;
       let nonTextOutput: StreamNonTextOutput | undefined;
       let addsThought = false;
       let finish: Completion["finish"] | undefined;
@@ -42,6 +43,8 @@ export function createChatStreamDecoder({
           }
           if (trackSourceContent && !hasChatTool) hasChatTool = hasChatToolDelta(d);
           reasoningDelta = readChatReasoning(d, reasoningPath, convert);
+          if (trackSourceContent && !convert && !hasNativeReasoning && !reasoningDelta)
+            hasNativeReasoning = Boolean(text(d.reasoning_content) || text(d.reasoning));
           if (reasoningDelta) {
             addsThought = true;
             observePlaintext(observed, reasoningDelta, "reasoning", index);
@@ -110,6 +113,7 @@ export function createChatStreamDecoder({
         terminal: false,
         hasSourceText,
         hasChatTool,
+        hasNativeReasoning,
         ...(nonTextOutput && { nonTextOutput }),
         addsThought,
         finish,
