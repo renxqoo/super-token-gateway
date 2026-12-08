@@ -50,6 +50,7 @@ const multipartPaths = new Set([
   "/v1/files",
 ]);
 const queryParameters: Record<string, string[]> = {
+  "/internal/v1/catalog/inventory": ["known_stamp", "stamp_only"],
   "/v1/generation": ["id"],
   "/v1/videos": ["status", "limit", "offset"],
   "/internal/v1/request-logs": [

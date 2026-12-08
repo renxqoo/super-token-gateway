@@ -1,3 +1,4 @@
+import { joinBase } from "./endpoint-url.ts";
 import { ModelError } from "../values/errors.ts";
 import type { Protocol, Usage, UsageCachePartition } from "../values/vocabulary.ts";
 import { compareExactNumber } from "../protocol/policy.ts";
@@ -374,8 +375,7 @@ export function renderEndpointUrl(options: {
     throw new Error(`Provider missing endpoint template for operation ${options.operation}`);
   }
   assertSafeRelativePath(renderedPath);
-  const base = options.baseUrl.endsWith("/") ? options.baseUrl.slice(0, -1) : options.baseUrl;
-  const url = new URL(`${base}${renderedPath}`);
+  const url = joinBase(options.baseUrl, renderedPath);
   for (const [k, v] of Object.entries(tpl?.query ?? {})) {
     url.searchParams.set(k, v);
   }

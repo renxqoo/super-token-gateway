@@ -122,6 +122,7 @@ export function ChannelDialog({ channel, onClose }: ChannelDialogProps) {
               name='base_url'
               label='上游地址'
               placeholder='https://'
+              description='填写服务根地址。OpenAI 的 /v1 前缀只拼接一次；保存后可用上游模型测试最终请求地址。'
             />
           </div>
           <div className='full'>

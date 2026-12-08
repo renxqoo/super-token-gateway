@@ -1,5 +1,6 @@
+import { configuredRouteCount } from "../model-availability.ts";
 import { Hono } from "hono";
-import { desc, eq, sql } from "drizzle-orm";
+import { desc, eq, getTableColumns, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   adaptiveRoutingSchema,
@@ -121,6 +122,7 @@ const createRouteSchema = z
 
 const updateRouteSchema = z
   .object({
+    expected_revision: z.number().int().nonnegative().optional(),
     channel_id: z.uuid().optional(),
     upstream_model: z.string().min(1).max(200).optional(),
     operations: z.array(operationEnum).min(1).optional(),
@@ -351,15 +353,28 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
     return c.json(synced);
   });
 
+  app.get("/pricing-templates/versions/:id", async (c) => {
+    const id = parseUuid(c.req.param("id"), "id");
+    const [price, [template]] = await Promise.all([
+      deps.gateway.getPriceVersion(id),
+      deps.orm
+        .select({ name: pricingTemplates.name })
+        .from(priceVersionSnapshots)
+        .innerJoin(pricingTemplates, eq(pricingTemplates.id, priceVersionSnapshots.templateId))
+        .where(eq(priceVersionSnapshots.id, id)),
+    ]);
+    return c.json({ ...price, templateName: template?.name ?? null });
+  });
+
   app.get("/models", async (c) => {
     const { limit, offset } = parseLimitOffset(c, 100, 200);
     const items = await deps.orm
-      .select()
+      .select({ ...getTableColumns(modelCatalog), enabledRouteCount: configuredRouteCount() })
       .from(modelCatalog)
-      .orderBy(desc(modelCatalog.createdAt))
+      .orderBy(desc(modelCatalog.createdAt), modelCatalog.name)
       .limit(limit)
       .offset(offset);
-    return c.json({ items, limit, offset });
+    return c.json({ items, limit, offset, catalogStale: c.get("catalogStale") });
   });
 
   app.post("/models", async (c) => {
@@ -409,13 +424,16 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
 
   app.get("/routes", async (c) => {
     const { limit, offset } = parseLimitOffset(c, 100, 200);
-    const items = await deps.orm
-      .select()
-      .from(routes)
-      .orderBy(desc(routes.createdAt))
-      .limit(limit)
-      .offset(offset);
-    return c.json({ items, limit, offset });
+    const [items, total] = await Promise.all([
+      deps.orm
+        .select()
+        .from(routes)
+        .orderBy(desc(routes.createdAt), routes.id)
+        .limit(limit)
+        .offset(offset),
+      deps.orm.$count(routes),
+    ]);
+    return c.json({ items, total, limit, offset, catalogStale: c.get("catalogStale") });
   });
 
   app.post("/routes", async (c) => {
@@ -481,6 +499,8 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
     const actor = c.get("user");
     const id = parseUuid(c.req.param("id"), "id");
     const body = await parseJsonBody(c, updateRouteSchema);
+    const [known] = await deps.orm.select({ id: routes.id }).from(routes).where(eq(routes.id, id));
+    if (!known || body.expected_revision !== undefined) await deps.sync.refreshInventory();
     const templates = await prepareRoutePriceTemplates(body);
     const synced = await deps.sync.catalog.updateRoute(
       id,
@@ -500,6 +520,7 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
         ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
       },
       templates,
+      body.expected_revision,
     );
     await recordAuditLog(deps.orm, {
       actor,

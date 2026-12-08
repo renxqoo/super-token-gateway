@@ -27,6 +27,7 @@ function serveRequest(
         billing_account_id: '88888888-8888-4888-8888-888888888888',
         operation: 'chat',
         model: 'demo',
+        currency: 'EUR',
         heldAtoms: '0',
         creditAtoms: '0',
         supplierLeaseId,
@@ -257,4 +258,15 @@ describe('resolving an upstream attempt', () => {
       },
     ])
   })
+})
+
+it('shows the customer wallet currency on an unsettled hold with a USD supplier', async () => {
+  adminServer.reset()
+  useAuthStore.getState().setSession(testSession)
+  serveRequest('HELD', 'HELD')
+  const { screen } = await renderApp('/requests/' + requestId)
+  await expect
+    .element(screen.getByText('EUR', { exact: true }).first())
+    .toBeVisible()
+  expect(screen.getByText('EUR', { exact: true }).all()).toHaveLength(2)
 })

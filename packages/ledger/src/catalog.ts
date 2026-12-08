@@ -34,6 +34,7 @@ import { createCatalogAdmissionOperations } from "./catalog-admission.ts";
 
 import { createCatalogPricingOperations } from "./catalog-pricing.ts";
 
+import { readCatalogInventory } from "./catalog-inventory.ts";
 import { bumpEpoch } from "./catalog-epoch.ts";
 import {
   channelRecord,
@@ -69,6 +70,8 @@ export function createCatalogRepository(db: SQL) {
   const orm = createDrizzle(db);
 
   return {
+    readInventory: (knownStamp?: string) => readCatalogInventory(db, knownStamp),
+
     async getEpoch(): Promise<number> {
       const rows = await orm
         .select({ version: configEpoch.version })
@@ -492,17 +495,6 @@ export function createCatalogRepository(db: SQL) {
       const sourceRev = input.source_revision;
       return retryCatalogCreate(orm, async (tx) => {
         const [existing] = await tx.select().from(routes).where(eq(routes.id, id)).for("update");
-        if (
-          existing &&
-          !existing.managedByRelease &&
-          sourceRev !== undefined &&
-          existing.sourceRevision > sourceRev
-        ) {
-          throw new DomainError(
-            "stale_revision",
-            "Incoming route revision is older than current Gateway revision",
-          );
-        }
         const pluginPipeline = input.plugin_pipeline ?? existing?.pluginPipeline ?? [];
         const configuration = {
           channelId: input.channel_id,
@@ -517,32 +509,40 @@ export function createCatalogRepository(db: SQL) {
           retryPolicy,
           enabled,
         };
-        if (existing?.managedByRelease) {
+        let revision = sourceRev;
+        if (existing) {
           const proposed = { ...configuration, pluginPipeline, modelName: input.model_name };
           const previous = Object.fromEntries(
             Object.keys(proposed).map((key) => [key, existing[key as keyof typeof proposed]]),
           );
-          if (
-            sourceRev === existing.sourceRevision &&
-            canonical(proposed) === canonical(previous)
+          const unchanged = canonical(proposed) === canonical(previous);
+          if (existing.managedByRelease || input.expected_source_revision !== undefined) {
+            if (sourceRev === existing.sourceRevision && unchanged) {
+              const [epoch] = await tx
+                .select({ version: configEpoch.version })
+                .from(configEpoch)
+                .where(eq(configEpoch.id, 1));
+              return routeResult(existing, epoch!.version);
+            }
+            if (
+              input.expected_source_revision !== existing.sourceRevision ||
+              sourceRev === undefined ||
+              sourceRev <= existing.sourceRevision ||
+              existing.modelName !== input.model_name
+            ) {
+              throw new DomainError(
+                "route_release_conflict",
+                "Route requires its current accepted version",
+              );
+            }
+          } else if (
+            sourceRev !== undefined &&
+            (sourceRev < existing.sourceRevision ||
+              (sourceRev === existing.sourceRevision && !unchanged))
           ) {
-            const [epoch] = await tx
-              .select({ version: configEpoch.version })
-              .from(configEpoch)
-              .where(eq(configEpoch.id, 1));
-            return routeResult(existing, epoch!.version);
+            throw new DomainError("stale_revision", "Route revision is already in use");
           }
-          if (
-            input.expected_source_revision !== existing.sourceRevision ||
-            sourceRev === undefined ||
-            sourceRev <= existing.sourceRevision ||
-            existing.modelName !== input.model_name
-          ) {
-            throw new DomainError(
-              "route_release_conflict",
-              "Route requires its current accepted version",
-            );
-          }
+          revision ??= unchanged ? existing.sourceRevision : existing.sourceRevision + 1;
         }
         if (enabled && (pluginPipeline.length || adapterOverrides.tokenizer)) {
           const contentIds = new Set(
@@ -594,7 +594,7 @@ export function createCatalogRepository(db: SQL) {
             }
           }
         }
-        const source = sourceRev === undefined ? {} : { sourceRevision: sourceRev };
+        const source = revision === undefined ? {} : { sourceRevision: revision };
         const pipelineMatch =
           input.plugin_pipeline === undefined
             ? undefined

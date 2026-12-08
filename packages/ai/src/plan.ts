@@ -1,3 +1,4 @@
+import { joinBase } from "./provider/endpoint-url.ts";
 import { isConversationalOperation } from "./values/vocabulary.ts";
 import { ModelError } from "./values/errors.ts";
 import type { Operation, Protocol } from "./values/vocabulary.ts";
@@ -39,7 +40,6 @@ import { annotateProviderParameterError } from "./parameter-diagnostics.ts";
 import {
   encodeMultipartWithModel,
   isMultipartOperation,
-  joinBase,
   type PreparedUpstreamRequest,
 } from "./payload.ts";
 import type { RequestSigner } from "./signer.ts";

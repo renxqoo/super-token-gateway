@@ -5,7 +5,15 @@ import { GatewayError } from "@gateway/contracts";
 import { recordAuditLog } from "../auth.ts";
 import { identifyRequestLogUsers, type GatewayRequestLogPage } from "../request-log-users.ts";
 import { syncEnterpriseMember } from "../enterprise-members.ts";
-import { consoleAuditLogs, organizations, billingAccounts, sessions, users } from "../db/schema.ts";
+import {
+  consoleAuditLogs,
+  organizations,
+  billingAccounts,
+  sessions,
+  users,
+  channels,
+  routes,
+} from "../db/schema.ts";
 import {
   nonNegativeAtomsSchema,
   parseJsonBody,
@@ -342,6 +350,18 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
       .from(organizations)
       .where(lt(organizations.inferenceSyncedRevision, organizations.inferenceRevision));
     return c.json({ pending: row?.pending ?? 0 });
+  });
+
+  app.get("/sync/catalog", async (c) => {
+    const catalog = await deps.sync.refreshInventory(true);
+    const [localChannels, localRoutes] = await Promise.all([
+      deps.orm.$count(channels),
+      deps.orm.$count(routes),
+    ]);
+    return c.json({
+      ...catalog,
+      local: { channels: localChannels, routes: localRoutes },
+    });
   });
 
   app.get("/billing-accounts", async (c) => {

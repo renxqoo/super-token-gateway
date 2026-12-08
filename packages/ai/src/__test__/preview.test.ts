@@ -263,3 +263,21 @@ test("symptom: a connectivity probe sends a transformed request that serving rej
     code: "billing_ceiling",
   });
 });
+
+test("a versioned OpenAI base sends chat to one v1 path", () => {
+  const planned = planDeclarativeRequest({
+    binding: compileProviderBinding(provider, {
+      baseUrl: baseUrl + "/proxy/v1/",
+      upstreamModel,
+      channelAdapterConfig: {},
+      routeAdapterOverrides: {},
+      requestPolicy: undefined,
+    }),
+    signer,
+    operation: "chat",
+    clientBody,
+    isStream: false,
+  });
+  if (!planned || "authorize" in planned) throw new Error("Expected bearer request plan");
+  expect(planned.url.pathname).toBe("/proxy/v1/chat/completions");
+});

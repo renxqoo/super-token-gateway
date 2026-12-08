@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { Link } from '@tanstack/react-router'
 import { parityApi } from '@/api'
 import { playgroundLabels, runPlayground } from '@gateway/ai/playground'
 import {
@@ -23,6 +24,7 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { CopyableText } from '@/components/display/copyable-text'
 import { JsonView } from '@/components/display/json-view'
 import { PageLayout } from '@/components/page/page-layout'
 import { SectionCard } from '@/components/page/section-card'
@@ -269,9 +271,25 @@ export function AdminPlaygroundPage() {
               )}
               {meta.cost && <Badge variant='outline'>费用 {meta.cost}</Badge>}
               {meta.requestId && (
-                <Badge variant='outline' className='font-mono'>
-                  {meta.requestId.slice(0, 12)}
-                </Badge>
+                <>
+                  <CopyableText value={meta.requestId} className='max-w-none' />
+                  <Button asChild size='sm' variant='link'>
+                    <Link
+                      to='/request-logs'
+                      search={{ request_id: meta.requestId }}
+                    >
+                      本次请求日志
+                    </Link>
+                  </Button>
+                  <Button asChild size='sm' variant='link'>
+                    <Link
+                      to='/requests/$requestId'
+                      params={{ requestId: meta.requestId }}
+                    >
+                      本次请求账务
+                    </Link>
+                  </Button>
+                </>
               )}
             </div>
             {error && (

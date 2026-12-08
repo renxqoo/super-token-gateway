@@ -29,6 +29,7 @@ export type ConsoleEnv = {
   Variables: {
     user: AuthUser;
     peerIp?: string;
+    catalogStale?: boolean;
   };
 };
 

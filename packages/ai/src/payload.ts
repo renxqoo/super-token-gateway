@@ -31,11 +31,6 @@ export function declaresProviderOperation(
   );
 }
 
-export function joinBase(baseUrl: string, path: string): URL {
-  const base = baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl;
-  return new URL(`${base}${path}`);
-}
-
 export type PreparedUpstreamRequest = {
   url: URL;
   headers: Headers | Record<string, string>;

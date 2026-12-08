@@ -66,6 +66,9 @@ export function ResourceTable<Row>({
 
   return (
     <div className='space-y-4'>
+      {query.data?.catalogStale && (
+        <p role='alert'>网关目录暂不可用，显示本地已保存的配置。</p>
+      )}
       {query.isError && (
         <ErrorAlert error={query.error} onRetry={() => void query.refetch()} />
       )}

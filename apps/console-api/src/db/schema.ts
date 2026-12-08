@@ -191,6 +191,7 @@ export const apiKeyRecords = pgTable("api_key_records", {
 export const upstreamAccounts = pgTable("upstream_accounts", {
   id: uuid("id").primaryKey(),
   name: text("name").notNull().unique(),
+  gatewayName: text("gateway_name"),
   state: text("state")
     .$type<"ACTIVE" | "DISABLED" | "RECONCILE_REQUIRED">()
     .notNull()

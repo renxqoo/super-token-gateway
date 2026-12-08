@@ -134,6 +134,11 @@
       "version": 2026120805,
       "path": "./migrations/0026_point_bonus_credit_recovery.sql",
       "checksum": "ff22476c7416b44aecc90b4161dec9923e4d60c7da76594b14b4d1858d7595cf"
+    },
+    {
+      "version": 2026120806,
+      "path": "./migrations/0027_upstream_gateway_name.sql",
+      "checksum": "a8bb6db034fbb568e541d91bf1123b1ec67e0b178816bbc53e20767f48f737bb"
     }
   ]
 }

@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
 import { releasesApi } from '@/api'
 import { type OnboardingRelease } from '@/api/releases'
+import { describeError } from '@/lib/api-error'
 import { Button } from '@/components/ui/button'
 import { ApiForm, ComboboxField, ConfirmAction } from '@/components/form'
 import { PageLayout } from '@/components/page/page-layout'
@@ -29,8 +30,12 @@ function OnboardingStatus({ model, id }: { model: string; id: string }) {
     queryKey: ['onboarding', model, id],
     queryFn: () => releasesApi.getOnboarding(model, id),
     refetchInterval: ({ state }) =>
-      releasePollInterval(state.data?.data, state.dataUpdateCount),
+      describeError(state.error).code === 'not_found'
+        ? false
+        : releasePollInterval(state.data?.data, state.dataUpdateCount),
   })
+  if (query.isError && describeError(query.error).code === 'not_found')
+    return <p role='status'>未找到该模型的发布记录，请核对模型和发布 ID。</p>
   return (
     <QueryContent query={query}>
       {({ data }) => (
@@ -119,7 +124,7 @@ export function ModelOnboardingPage() {
       )}
       <SectionCard
         title='发布状态'
-        description='尚未完成或不存在的发布 ID 都会显示为“处理中”。自动刷新约 5 分钟后停止。'
+        description='使用模型与发布 ID 查询结果。已受理的发布会自动刷新约 5 分钟。'
       >
         <ReleaseLookup
           model={search.model}

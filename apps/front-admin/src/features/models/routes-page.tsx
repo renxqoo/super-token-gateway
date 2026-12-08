@@ -1,8 +1,10 @@
 import { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { catalogApi } from '@/api'
 import { Plus } from 'lucide-react'
 import { type ModelRoute } from '@/api/catalog'
+import { ratesToRows } from '@/lib/pricing'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { CopyableText } from '@/components/display/copyable-text'
@@ -13,9 +15,42 @@ import { StatusBadge } from '@/components/display/status-badge'
 import { SyncBadge } from '@/components/display/sync-badge'
 import { TagList } from '@/components/display/tag-list'
 import { PageLayout } from '@/components/page/page-layout'
+import { QueryContent } from '@/components/page/query-content'
 import { ResourceTable, RowActions } from '@/components/resource-table'
 import { ChannelName } from '@/features/shared/entity-name'
 import { RouteDialog } from './route-dialog'
+
+function RoutePrice({ id }: { id: string }) {
+  const query = useQuery({
+    queryKey: ['price-version', id],
+    queryFn: () => catalogApi.getPriceVersion(id),
+  })
+  return (
+    <div className='space-y-1'>
+      <CopyableText value={id} />
+      <QueryContent query={query}>
+        {(price) => (
+          <>
+            <div>
+              {price.templateName ?? '网关价格版本'} · {price.currency}
+            </div>
+            {ratesToRows(price.rates).map((row) => (
+              <div key={row.dimension}>
+                {row.price} {price.currency} / {row.per} {row.dimension}
+              </div>
+            ))}
+            {price.pricing_spec && (
+              <details>
+                <summary>计费规则</summary>
+                <JsonView value={price.pricing_spec} />
+              </details>
+            )}
+          </>
+        )}
+      </QueryContent>
+    </div>
+  )
+}
 
 function RouteDetails({ route }: { route: ModelRoute }) {
   return (
@@ -26,11 +61,11 @@ function RouteDetails({ route }: { route: ModelRoute }) {
           { label: '渠道', value: <ChannelName id={route.channelId} /> },
           {
             label: '客户价格版本',
-            value: <CopyableText value={route.billingPriceId} />,
+            value: <RoutePrice id={route.billingPriceId} />,
           },
           {
             label: '上游成本版本',
-            value: <CopyableText value={route.costVersionId} />,
+            value: <RoutePrice id={route.costVersionId} />,
           },
           {
             label: '进行中的发布',

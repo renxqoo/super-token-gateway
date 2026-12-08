@@ -224,6 +224,7 @@ test.each([null, "0", "2"] as const)(
         });
       }
       await legacy.h.conDb.begin(async (tx) => {
+        await tx`ALTER TABLE public.upstream_accounts DROP COLUMN gateway_name`;
         await tx`ALTER TABLE public.point_orders DROP COLUMN bonus_credit_attempt_ids`;
         await tx`ALTER TABLE public.point_refunds DROP COLUMN bonus_debit_limit_atoms`;
         await tx`DELETE FROM public.console_schema_migrations WHERE version >= 2026120804`;

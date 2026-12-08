@@ -51,7 +51,13 @@ export type AdaptiveRouting =
       supplier_reserve_limit?: { currency: string; atoms: string }
     }
 
+export type RoutePriceVersion = Pick<
+  PricingTemplate,
+  'id' | 'currency' | 'rates' | 'basis'
+> & { templateName: string | null; pricing_spec?: JsonObject | null }
+
 export type CatalogModel = SyncedRow & {
+  enabledRouteCount?: number
   name: string
   displayName: string
   providerBrand: string
@@ -148,6 +154,8 @@ export type PricingOverrideInput = {
 }
 
 export const catalogApi = {
+  getPriceVersion: (id: string) =>
+    http.get<RoutePriceVersion>(`/pricing-templates/versions/${segment(id)}`),
   listPricingTemplates: (query: PageQuery) =>
     http.get<OffsetPage<PricingTemplate>>('/pricing-templates', query),
   createPricingTemplate: (
@@ -162,8 +170,10 @@ export const catalogApi = {
     http.get<OffsetPage<ModelRoute>>('/routes', query),
   createRoute: (body: RouteInput & { model_name: string }) =>
     http.post<ModelRoute>('/routes', body),
-  updateRoute: (id: string, body: Partial<RouteInput>) =>
-    http.patch<ModelRoute>(`/routes/${segment(id)}`, body),
+  updateRoute: (
+    id: string,
+    body: Partial<RouteInput> & { expected_revision?: number }
+  ) => http.patch<ModelRoute>(`/routes/${segment(id)}`, body),
   listPricingOverrides: (query: PageQuery & { billing_account_id?: string }) =>
     http.get<OffsetPage<PricingOverride>>('/pricing-overrides', query),
   savePricingOverride: (body: PricingOverrideInput) =>

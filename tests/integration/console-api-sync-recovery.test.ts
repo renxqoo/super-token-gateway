@@ -8,8 +8,17 @@ import {
   createConsoleRuntime,
   migrateConsoleDb,
 } from "@gateway/console-api";
-import { h, billingAccountId, customerAccess, adminAccess } from "./console-sync-fixture.ts";
+import {
+  h,
+  billingAccountId,
+  customerAccess,
+  adminAccess,
+  channelId,
+  customerPriceId,
+  supplierPriceId,
+} from "./console-sync-fixture.ts";
 import { registerSyncFixture } from "./console-sync-fixture.ts";
+import { registerCatalogInventoryCases } from "./console-catalog-inventory-cases.ts";
 import { registerChannelBindingCases } from "./console-channel-binding-cases.ts";
 import { registerCatalogRecoveryCases } from "./console-catalog-recovery-cases.ts";
 import { registerPricingTemplatePropagationCases } from "./console-pricing-template-propagation-cases.ts";
@@ -222,6 +231,15 @@ test.each([
 );
 
 test("Console SIGTERM finishes even while a slow Gateway request is in flight", async () => {
+  const configured = await h.adminApi("POST", "/admin/v1/routes", adminAccess, {
+    model_name: "sync-gpt",
+    upstream_model: "shutdown",
+    channel_id: channelId,
+    operations: ["chat"],
+    billing_price_id: customerPriceId,
+    cost_version_id: supplierPriceId,
+  });
+  expect(configured.status).toBe(201);
   const started = Promise.withResolvers<void>();
   const releaseGateway = Promise.withResolvers<Response>();
   const upstream = Bun.serve({
@@ -448,6 +466,7 @@ test("a rejected key update preserves a concurrent revocation for reconciliation
 registerCatalogRecoveryCases();
 registerPricingTemplatePropagationCases();
 registerChannelBindingCases();
+registerCatalogInventoryCases();
 
 test("symptom: upgrading rounded history leaves the complete hourly and daily usage buckets wrong", () =>
   withLedgerDb(

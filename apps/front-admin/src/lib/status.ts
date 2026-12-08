@@ -48,7 +48,7 @@ const statuses = {
     RECONCILE_REQUIRED: { label: '需要对账', tone: 'danger' },
   },
   channelHealth: {
-    CLOSED: { label: '正常', tone: 'success' },
+    CLOSED: { label: '未熔断', tone: 'neutral' },
     HEALTHY: { label: '健康', tone: 'success' },
     SLOW_START: { label: '慢启动恢复', tone: 'info' },
     DEGRADED: { label: '降级', tone: 'warning' },

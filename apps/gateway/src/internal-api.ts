@@ -409,6 +409,14 @@ export function createInternalApi(deps: InternalApiDeps) {
     },
   );
 
+  route("GET", "/internal/v1/catalog/inventory", "auditor", async (c) => {
+    if (c.req.query("stamp_only") === "true") {
+      const epoch = await deps.catalog.getEpochStamp();
+      return c.json({ stamp: epoch.lineageToken + ":" + epoch.version });
+    }
+    return c.json(await deps.catalog.readInventory(c.req.query("known_stamp")));
+  });
+
   route("GET", "/internal/v1/upstream-accounts", "auditor", async (c) => {
     const items = await deps.catalog.listUpstreamAccounts();
     return c.json({ items });

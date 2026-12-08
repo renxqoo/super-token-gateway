@@ -476,6 +476,84 @@ test("a stale route edit cannot claim success or block adoption of two direct re
   ]);
 });
 
+test("an open route editor cannot overwrite a newer revision after the catalog refreshes", async () => {
+  const route = await createRoute(0, 30);
+  const path = "/admin/v1/routes/" + route.id;
+  const readRevision = async () => {
+    const list = await h.adminApi<{ items: { id: string; desiredRevision: number }[] }>(
+      "GET",
+      "/admin/v1/routes",
+      adminAccess,
+    );
+    return list.data.items.find((item) => item.id === route.id)!.desiredRevision;
+  };
+  const revision = await readRevision();
+  expect(
+    (await h.adminApi("PATCH", path, adminAccess, { weight: 37, expected_revision: revision }))
+      .status,
+  ).toBe(200);
+  expect(await readRevision()).toBe(revision + 1);
+  const stale = await h.adminApi("PATCH", path, adminAccess, {
+    weight: 40,
+    expected_revision: revision,
+  });
+  expect(stale.status).toBe(409);
+  expect(stale.data.error).toMatchObject({ code: "route_release_conflict" });
+  const [stored] = await h.gwDb`select weight from routes where id=${route.id}::uuid`;
+  expect(stored?.weight).toBe(37);
+});
+
+test.each(["before refresh", "during save"] as const)(
+  "a historical Gateway edit %s cannot be overwritten by an open route editor",
+  async (when) => {
+    const route = {
+      id: crypto.randomUUID(),
+      model_name: model,
+      channel_id: channelId,
+      upstream_model: "historical",
+      operations: ["chat"],
+      billing_price_id: customerPriceId,
+      cost_version_id: supplierPriceId,
+      weight: 1,
+    };
+    const path = "/internal/v1/routes";
+    expect((await h.gatewayInternalApi("PUT", path, route)).status).toBe(200);
+    const list = await h.adminApi<{ items: { id: string; desiredRevision: number }[] }>(
+      "GET",
+      "/admin/v1/routes",
+      adminAccess,
+    );
+    const revision = list.data.items.find((item) => item.id === route.id)!.desiredRevision;
+    const updateGateway = () => h.gatewayInternalApi("PUT", path, { ...route, weight: 9 });
+    if (when === "before refresh") {
+      expect((await updateGateway()).status).toBe(200);
+    } else {
+      h.setGatewayInterceptor(async (url, init, forward) => {
+        if (new URL(url).pathname === path && init?.method === "PUT") {
+          expect((await updateGateway()).status).toBe(200);
+        }
+        return forward();
+      });
+    }
+    try {
+      const saved = await h.adminApi("PATCH", "/admin/v1/routes/" + route.id, adminAccess, {
+        priority: 2,
+        weight: 1,
+        expected_revision: revision,
+      });
+      expect(saved.status).toBe(409);
+      expect(saved.data.error).toMatchObject({ code: "route_release_conflict" });
+    } finally {
+      h.setGatewayInterceptor(null);
+    }
+    const applied = await updateGateway();
+    expect(applied.data).toMatchObject({ weight: 9, source_revision: revision + 1 });
+    const [stored] = await h.gwDb`select weight, priority from routes where id=${route.id}::uuid`;
+    expect(stored?.weight).toBe(9);
+    expect(stored?.priority).toBe(0);
+  },
+);
+
 test("a second route edit can sync after the first edit commits but loses its reply", async () => {
   const first = await createRoute(10, 70);
   const second = await createRoute(0, 30);

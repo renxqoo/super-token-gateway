@@ -4,6 +4,7 @@ import { getRouteApi } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { releasesApi } from '@/api'
 import { type RoutingDeployment } from '@/api/releases'
+import { describeError } from '@/lib/api-error'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { StatusBadge } from '@/components/display/status-badge'
@@ -166,8 +167,12 @@ function ReleaseStatus({ model, release, onRollback }: ReleaseStatusProps) {
     queryKey: ['route-release', model, release],
     queryFn: () => releasesApi.getRouteRelease(model, release),
     refetchInterval: ({ state }) =>
-      releasePollInterval(state.data?.data, state.dataUpdateCount),
+      describeError(state.error).code === 'not_found'
+        ? false
+        : releasePollInterval(state.data?.data, state.dataUpdateCount),
   })
+  if (query.isError && describeError(query.error).code === 'not_found')
+    return <p role='status'>未找到该模型的发布记录，请核对模型和发布 ID。</p>
   return (
     <QueryContent query={query}>
       {({ data }) => (
@@ -225,7 +230,7 @@ export function RouteReleasesPage() {
       </SectionCard>
       <SectionCard
         title='发布状态'
-        description='尚未完成或不存在的发布 ID 都会显示为“处理中”。自动刷新约 5 分钟后停止。'
+        description='使用模型与发布 ID 查询结果。已受理的发布会自动刷新约 5 分钟。'
       >
         <ReleaseLookup model={model} release={release} onLookup={track} />
         {model && release && (

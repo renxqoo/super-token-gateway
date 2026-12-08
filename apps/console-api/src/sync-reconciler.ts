@@ -94,7 +94,7 @@ export function createConsoleReconciler(
         .from(channels)
         .where(
           and(
-            gt(channels.syncedRevision, 0),
+            or(gt(channels.syncedRevision, 0), gt(channels.providerBindingRevision, 0)),
             eq(channels.secretSyncPending, false),
             or(
               inArray(channels.syncStatus, states),

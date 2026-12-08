@@ -85,7 +85,8 @@ export function createConsoleCatalogSync(
       const [existing] = await orm.select().from(channels).where(eq(channels.id, channelId));
       if (!existing) throw new GatewayError(404, "not_found", "Channel not found");
       if (
-        (existing.secretSyncPending || existing.syncedRevision === 0) &&
+        (existing.secretSyncPending ||
+          (existing.syncedRevision === 0 && existing.providerBindingRevision === 0)) &&
         plainApiKey === undefined
       ) {
         throw new GatewayError(
@@ -140,7 +141,7 @@ export function createConsoleCatalogSync(
       );
     }
     const targetRev = ch.desiredRevision;
-    const isCreate = ch.syncedRevision === 0;
+    const isCreate = ch.syncedRevision === 0 && ch.providerBindingRevision === 0;
     try {
       const gwCh = await gateway.upsertChannel({
         id: ch.id,
@@ -361,6 +362,7 @@ export function createConsoleCatalogSync(
       >
     >,
     templates: RoutePriceTemplates,
+    expectedRevision?: number,
   ) {
     return withEntityLock(LOCK_NS.route, routeId.toLowerCase(), async (orm, lock) => {
       const [binding] = await orm
@@ -390,6 +392,8 @@ export function createConsoleCatalogSync(
       }
       let [existing] = await orm.select().from(routes).where(eq(routes.id, routeId));
       if (!existing) throw new GatewayError(404, "not_found", "Route not found");
+      if (expectedRevision !== undefined && existing.desiredRevision !== expectedRevision)
+        throw new GatewayError(409, "route_release_conflict", "Route changed since it was read");
       if (existing.pendingReleaseId)
         throw new GatewayError(409, "route_release_conflict", "Route has a pending release");
       if (existing.syncedRevision < existing.desiredRevision) {

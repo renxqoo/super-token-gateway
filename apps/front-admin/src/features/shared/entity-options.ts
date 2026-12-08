@@ -32,17 +32,18 @@ function useEntityList<Row>(
 }
 
 function loadAll<Row>(
-  fetchPage: (query: PageQuery) => Promise<OffsetPage<Row>>
+  fetchPage: (query: PageQuery) => Promise<OffsetPage<Row>>,
+  maxItems?: number
 ) {
-  return () => fetchAll(fetchPage)
+  return () => fetchAll(fetchPage, maxItems)
 }
 
 const loadAccounts = loadAll(financeApi.listBillingAccounts)
-const loadChannels = loadAll(upstreamApi.listChannels)
+const loadChannels = loadAll(upstreamApi.listChannels, Infinity)
 const loadUpstreams = loadAll(upstreamApi.listAccounts)
-const loadModels = loadAll(catalogApi.listModels)
+const loadModels = loadAll(catalogApi.listModels, Infinity)
 const loadTemplates = loadAll(catalogApi.listPricingTemplates)
-const loadRoutes = loadAll(catalogApi.listRoutes)
+const loadRoutes = loadAll(catalogApi.listRoutes, Infinity)
 const loadUsers = loadAll(usersApi.list)
 
 type Rows<Load extends () => Promise<unknown[]>> = Awaited<
