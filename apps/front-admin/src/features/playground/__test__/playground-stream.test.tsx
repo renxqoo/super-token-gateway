@@ -111,7 +111,7 @@ it('opens logs and billing for the complete inference request ID', async () => {
     await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
     await expect
       .element(screen.getByRole('link', { name: '本次请求日志' }))
-      .toHaveAttribute('href', '/request-logs?request_id=' + id)
+      .toHaveAttribute('href', '/ops/requests?request_id=' + id)
     await expect
       .element(screen.getByRole('link', { name: '本次请求账务' }))
       .toHaveAttribute('href', '/requests/' + id)

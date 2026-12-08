@@ -1,8 +1,12 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { listSearch } from '@/lib/list-search'
-import { ReconciliationPage } from '@/features/reconciliation/reconciliation-page'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/reconciliation')({
-  validateSearch: listSearch('limit', 'min_age_days'),
-  component: ReconciliationPage,
+  validateSearch: (search: Record<string, unknown>) => search,
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: '/finance/reconciliation',
+      search: search as never,
+      replace: true,
+    })
+  },
 })

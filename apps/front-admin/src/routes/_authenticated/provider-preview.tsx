@@ -1,6 +1,12 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { ProviderPreviewPage } from '@/features/plugin-center/provider-preview-page'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/provider-preview')({
-  component: ProviderPreviewPage,
+  validateSearch: (search: Record<string, unknown>) => search,
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: '/ops/requests',
+      search: { ...search, tab: 'provider-preview' } as never,
+      replace: true,
+    })
+  },
 })

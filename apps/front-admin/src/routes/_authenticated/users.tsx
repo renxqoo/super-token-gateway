@@ -1,8 +1,8 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { listSearch } from '@/lib/list-search'
-import { UsersPage } from '@/features/users/users-page'
+import { UsersHubPage } from '@/features/users/users-hub-page'
 
 export const Route = createFileRoute('/_authenticated/users')({
-  validateSearch: listSearch(),
-  component: UsersPage,
+  validateSearch: listSearch('tab', 'search', 'is_platform_admin', 'status'),
+  component: UsersHubPage,
 })

@@ -1,8 +1,12 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { listSearch } from '@/lib/list-search'
-import { InvitationsPage } from '@/features/users/invitations-page'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/invitations')({
-  validateSearch: listSearch(),
-  component: InvitationsPage,
+  validateSearch: (search: Record<string, unknown>) => search,
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: '/users',
+      search: { ...search, tab: 'invitations' } as never,
+      replace: true,
+    })
+  },
 })

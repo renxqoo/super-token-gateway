@@ -15,28 +15,36 @@ export function PointOrderPage() {
         <Button variant='outline' asChild>
           {search.source === 'sales' ? (
             <Link
-              to='/points/sales'
-              search={{
-                from: search.from,
-                to: search.to,
-                metric: search.metric,
-                currency: search.currency,
-                digits: search.digits,
-                page: search.page,
-                pageSize: search.pageSize,
-              }}
+              to='/finance/points'
+              search={
+                {
+                  tab: 'sales',
+                  from: search.from,
+                  to: search.to,
+                  metric: search.metric,
+                  currency: search.currency,
+                  digits: search.digits,
+                  page: search.page,
+                  pageSize: search.pageSize,
+                } as never
+              }
             >
               返回销售明细
             </Link>
           ) : (
             <Link
-              to='/points/orders'
-              search={{
-                state: search.state,
-                billing_account_id: search.billing_account_id,
-                page: search.page,
-                pageSize: search.pageSize,
-              }}
+              to='/finance/points'
+              search={
+                {
+                  state: search.state,
+                  billing_account_id: search.billing_account_id,
+                  search: search.search,
+                  from: search.from,
+                  to: search.to,
+                  page: search.page,
+                  pageSize: search.pageSize,
+                } as never
+              }
             >
               返回订单列表
             </Link>

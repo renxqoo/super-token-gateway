@@ -42,8 +42,8 @@ function AttentionCards({ activeState }: { activeState?: string }) {
             return (
               <Link
                 key={key}
-                to='/points/orders'
-                search={{ state }}
+                to='/finance/points'
+                search={{ state } as never}
                 className={cn(
                   'rounded-xl transition-shadow hover:ring-1 hover:ring-primary focus-visible:ring-2',
                   active && 'ring-2 ring-primary'
@@ -64,7 +64,15 @@ function AttentionCards({ activeState }: { activeState?: string }) {
 }
 
 export function PointOrdersPage() {
-  const search = useSearch({ from: '/_authenticated/points/orders/' })
+  const search = useSearch({ strict: false }) as {
+    state?: string
+    billing_account_id?: string
+    search?: string
+    from?: string
+    to?: string
+    page?: number
+    pageSize?: number
+  }
   const columns: ColumnDef<PointOrder>[] = [
     {
       accessorKey: 'id',
@@ -73,7 +81,17 @@ export function PointOrdersPage() {
         <Link
           to='/points/orders/$orderId'
           params={{ orderId: row.original.id }}
-          search={search}
+          search={
+            {
+              state: search.state,
+              billing_account_id: search.billing_account_id,
+              search: search.search,
+              from: search.from,
+              to: search.to,
+              page: search.page,
+              pageSize: search.pageSize,
+            } as never
+          }
           className='font-mono text-xs text-primary underline-offset-4 hover:underline'
         >
           {row.original.id}

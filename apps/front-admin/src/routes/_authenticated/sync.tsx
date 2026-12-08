@@ -1,6 +1,12 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { SyncPage } from '@/features/monitoring/sync-page'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/sync')({
-  component: SyncPage,
+  validateSearch: (search: Record<string, unknown>) => search,
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: '/ops/health',
+      search: { ...search, tab: 'sync' } as never,
+      replace: true,
+    })
+  },
 })

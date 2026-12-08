@@ -136,8 +136,8 @@ export function ModelsPage() {
           '模型已停用'
         ) : row.original.enabledRouteCount === 0 ? (
           <Link
-            to='/model-routes'
-            search={{ model_name: row.original.name }}
+            to='/models'
+            search={{ tab: 'routes', model_name: row.original.name } as never}
             className='underline'
           >
             待接入 · 配置路由
@@ -146,8 +146,8 @@ export function ModelsPage() {
           '—'
         ) : (
           <Link
-            to='/model-routes'
-            search={{ model_name: row.original.name }}
+            to='/models'
+            search={{ tab: 'routes', model_name: row.original.name } as never}
             className='text-primary underline-offset-4 hover:underline'
           >
             {row.original.enabledRouteCount} 条启用路由
@@ -192,8 +192,8 @@ export function ModelsPage() {
                 label: '调整流量',
                 onSelect: () =>
                   void navigate({
-                    to: '/route-releases',
-                    search: { model: model.name },
+                    to: '/models',
+                    search: { tab: 'releases', model: model.name } as never,
                   }),
               },
             ]}
@@ -210,7 +210,7 @@ export function ModelsPage() {
       actions={
         <>
           <Button variant='outline' asChild>
-            <Link to='/model-onboarding'>模型接入</Link>
+            <Link to='/models/onboarding'>模型接入</Link>
           </Button>
           <Button onClick={() => setCreating(true)}>
             <Plus /> 新建模型

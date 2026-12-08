@@ -1,10 +1,14 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { listSearch } from '@/lib/list-search'
-import { ApplicationsPage } from '@/features/enterprise/applications-page'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/enterprise-applications')(
   {
-    validateSearch: listSearch('status'),
-    component: ApplicationsPage,
+    validateSearch: (search: Record<string, unknown>) => search,
+    beforeLoad: ({ search }) => {
+      throw redirect({
+        to: '/organizations',
+        search: { ...search, tab: 'applications' } as never,
+        replace: true,
+      })
+    },
   }
 )

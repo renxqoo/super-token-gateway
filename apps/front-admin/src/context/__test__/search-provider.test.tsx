@@ -106,7 +106,7 @@ describe('SearchProvider and CommandMenu', () => {
     await openCommandPalette(screen)
 
     await userEvent.click(
-      screen.getByRole('option', { name: '渠道', exact: true })
+      screen.getByRole('option', { name: '渠道管理', exact: true })
     )
 
     expect(mocks.navigate).toHaveBeenCalledWith({ to: '/channels' })
@@ -115,20 +115,22 @@ describe('SearchProvider and CommandMenu', () => {
       .not.toBeInTheDocument()
   })
 
-  it('navigates to a nested route and closes the palette when its item is selected', async () => {
+  it('navigates to a pricing domain route and closes the palette when its item is selected', async () => {
     const screen = await renderWithSearchProvider()
 
     await openCommandPalette(screen)
 
-    await userEvent.click(screen.getByRole('option', { name: '定价 价格模板' }))
+    await userEvent.click(
+      screen.getByRole('option', { name: '价格模板', exact: true })
+    )
 
-    expect(mocks.navigate).toHaveBeenCalledWith({ to: '/pricing-templates' })
+    expect(mocks.navigate).toHaveBeenCalledWith({ to: '/pricing/templates' })
     await expect
       .element(screen.getByPlaceholder(COMMAND_MENU_PLACEHOLDER))
       .not.toBeInTheDocument()
   })
 
-  it('finds a nested page by its Chinese title instead of showing no results', async () => {
+  it('finds a domain page by its Chinese title instead of showing no results', async () => {
     const screen = await renderWithSearchProvider()
 
     await openCommandPalette(screen)
@@ -138,7 +140,7 @@ describe('SearchProvider and CommandMenu', () => {
     )
 
     await expect
-      .element(screen.getByRole('option', { name: '定价 价格模板' }))
+      .element(screen.getByRole('option', { name: '价格模板', exact: true }))
       .toBeInTheDocument()
   })
 

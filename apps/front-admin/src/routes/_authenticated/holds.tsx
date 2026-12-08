@@ -1,8 +1,12 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { listSearch } from '@/lib/list-search'
-import { HoldsPage } from '@/features/ledger/holds-page'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/holds')({
-  validateSearch: listSearch('state', 'billing_account_id'),
-  component: HoldsPage,
+  validateSearch: (search: Record<string, unknown>) => search,
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: '/finance/ledger',
+      search: search as never,
+      replace: true,
+    })
+  },
 })

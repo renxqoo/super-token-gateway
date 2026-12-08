@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { getRouteApi } from '@tanstack/react-router'
+import { useNavigate, useSearch } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { releasesApi } from '@/api'
 import { type RoutingDeployment } from '@/api/releases'
@@ -23,8 +23,6 @@ import { createRollbackRequest } from './rollback-request'
 import { RouteChanges } from './route-changes'
 import { RouteReleaseForm } from './route-release-form'
 import { submitRelease } from './submit-release'
-
-const route = getRouteApi('/_authenticated/route-releases')
 
 type RoutingProps = { model: string; onPublish: (releaseId: string) => void }
 
@@ -205,11 +203,24 @@ function ReleaseStatus({ model, release, onRollback }: ReleaseStatusProps) {
 }
 
 export function RouteReleasesPage() {
-  const { model, release } = route.useSearch()
-  const navigate = route.useNavigate()
+  const search = useSearch({ strict: false }) as {
+    model?: string
+    release?: string
+  }
+  const navigate = useNavigate()
+  const model = typeof search.model === 'string' ? search.model : undefined
+  const release =
+    typeof search.release === 'string' ? search.release : undefined
   const [rollback, setRollback] = useState<ReleaseTarget | null>(null)
   const track = (nextModel: string, nextRelease: string) =>
-    void navigate({ search: { model: nextModel, release: nextRelease } })
+    void navigate({
+      to: '.',
+      search: ((prev: Record<string, unknown>) => ({
+        ...prev,
+        model: nextModel,
+        release: nextRelease,
+      })) as never,
+    })
 
   return (
     <PageLayout
@@ -219,7 +230,16 @@ export function RouteReleasesPage() {
       <SectionCard title='调整流量'>
         <ModelPicker
           value={model}
-          onChange={(next) => void navigate({ search: { model: next } })}
+          onChange={(next) =>
+            void navigate({
+              to: '.',
+              search: ((prev: Record<string, unknown>) => ({
+                ...prev,
+                model: next,
+                release: undefined,
+              })) as never,
+            })
+          }
         />
         {model && (
           <Routing

@@ -542,7 +542,9 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
     }
 
     const filtered = enriched.filter((row) => {
-      const isFrozen = Boolean(row.wallet?.manual_frozen || row.wallet?.freeze_reason);
+      const isFrozen = Boolean(
+        row.wallet?.manual_frozen || row.wallet?.evidence_disputed || row.wallet?.freeze_reason,
+      );
       const isIndebted = Boolean(row.wallet && BigInt(row.wallet.debt_atoms) > 0n);
       if (frozen === "true" && !isFrozen) return false;
       if (frozen === "false" && isFrozen) return false;

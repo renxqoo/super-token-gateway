@@ -132,7 +132,7 @@ describe('points operations', () => {
         new URLSearchParams(router.state.location.searchStr).get('state')
       )
       .toBe('REFUND_IN_PROGRESS')
-    expect(router.state.location.pathname).toBe('/points/orders')
+    expect(router.state.location.pathname).toBe('/finance/points')
   })
   it('includes the original receipt for an uncredited payment returned to the channel in the timeline', async () => {
     const { screen } = await openOrder({
@@ -162,8 +162,9 @@ describe('points operations', () => {
     await userEvent.click(screen.getByRole('link', { name: '返回销售明细' }))
     await expect
       .poll(() => router.state.location.pathname)
-      .toBe('/points/sales')
+      .toBe('/finance/points')
     expect(router.state.location.search).toMatchObject({
+      tab: 'sales',
       metric: 'refunded_minor',
       currency: 'CNY',
       digits: '2',

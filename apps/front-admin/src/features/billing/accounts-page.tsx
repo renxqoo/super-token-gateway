@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useNavigate } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { financeApi } from '@/api'
 import { type BillingAccount } from '@/api/finance'
@@ -18,6 +18,7 @@ import {
 } from '@/components/resource-table'
 import { BillingUnitFilter } from '@/features/shared/currency-select'
 import { AccountEditDialog } from './account-edit-dialog'
+import { walletRestrictions } from './freeze-reason'
 
 const filters: FilterField[] = [
   { key: 'search', label: '关键词（账户/组织/ID）' },
@@ -77,7 +78,13 @@ export function BillingAccountsPage() {
       cell: ({ row }) =>
         row.original.org_name ? (
           <div className='flex flex-wrap items-center gap-1.5'>
-            <span>{row.original.org_name}</span>
+            <Link
+              to='/organizations/$orgId'
+              params={{ orgId: row.original.orgId }}
+              className='text-primary underline-offset-4 hover:underline'
+            >
+              {row.original.org_name}
+            </Link>
             {row.original.org_kind && (
               <Badge variant='outline' className='text-[11px]'>
                 {row.original.org_kind === 'ENTERPRISE' ? '企业' : '个人'}
@@ -114,8 +121,8 @@ export function BillingAccountsPage() {
         const wallet = row.original.wallet
         if (!wallet) return <span className='text-muted-foreground'>—</span>
         const hasDebt = BigInt(wallet.debt_atoms) > 0n
-        const frozen = Boolean(wallet.manual_frozen || wallet.freeze_reason)
-        if (!hasDebt && !frozen)
+        const restrictions = walletRestrictions(wallet)
+        if (!hasDebt && restrictions.length === 0)
           return <span className='text-xs text-muted-foreground'>正常</span>
         return (
           <div className='flex flex-wrap items-center gap-1.5'>
@@ -130,12 +137,11 @@ export function BillingAccountsPage() {
                 />
               </Badge>
             )}
-            {frozen && (
-              <Badge variant='destructive'>
-                已冻结
-                {wallet.freeze_reason ? ` (${wallet.freeze_reason})` : ''}
+            {restrictions.map((reason) => (
+              <Badge key={reason} variant='destructive'>
+                {reason}
               </Badge>
-            )}
+            ))}
           </div>
         )
       },
@@ -184,8 +190,8 @@ export function BillingAccountsPage() {
               label: '查看费用',
               onSelect: () =>
                 void navigate({
-                  to: '/charges',
-                  search: { billing_account_id: row.original.id },
+                  to: '/finance/flows',
+                  search: { billing_account_id: row.original.id } as never,
                 }),
             },
           ]}

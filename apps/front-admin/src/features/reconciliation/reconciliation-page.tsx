@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { financeApi } from '@/api'
 import { type Conservation, type ReconciliationCase } from '@/api/finance'
@@ -13,7 +13,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Amount } from '@/components/display/amount'
 import { StatCard } from '@/components/display/stat-card'
 import { StatusBadge } from '@/components/display/status-badge'
-import { PageLayout } from '@/components/page/page-layout'
+import { EmbeddedPageProvider, PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import {
   DataGrid,
@@ -21,6 +21,7 @@ import {
   RowActions,
   type FilterField,
 } from '@/components/resource-table'
+import { CreditPolicyPage } from '@/features/billing/credit-policy-page'
 import { BillingAccountName } from '@/features/shared/entity-name'
 import { BudgetForm, PolicyForm } from './policy-forms'
 import { ReviewReceiptDialog, SubmitReceiptDialog } from './receipt-dialogs'
@@ -254,13 +255,14 @@ function Cases() {
 const checks: {
   key: keyof Omit<Conservation, 'ok'>
   label: string
-  to: '/holds' | '/ledger-entries' | '/billing-accounts'
+  to: '/finance/ledger' | '/billing-accounts'
   search?: Record<string, string>
 }[] = [
   {
     key: 'unbalanced_journals',
     label: '借贷不平的凭证',
-    to: '/ledger-entries',
+    to: '/finance/ledger',
+    search: { tab: 'entries' },
   },
   { key: 'broken_lots', label: '异常额度批次', to: '/billing-accounts' },
   {
@@ -268,29 +270,33 @@ const checks: {
     label: '钱包余额不一致',
     to: '/billing-accounts',
   },
-  { key: 'reservation_mismatches', label: '预占金额不一致', to: '/holds' },
+  {
+    key: 'reservation_mismatches',
+    label: '预占金额不一致',
+    to: '/finance/ledger',
+  },
   {
     key: 'customer_ledger_mismatches',
     label: '客户账本不一致',
-    to: '/ledger-entries',
-    search: { side: 'CUSTOMER' },
+    to: '/finance/ledger',
+    search: { tab: 'entries', side: 'CUSTOMER' },
   },
   {
     key: 'supplier_ledger_mismatches',
     label: '上游账本不一致',
-    to: '/ledger-entries',
-    search: { side: 'SUPPLIER' },
+    to: '/finance/ledger',
+    search: { tab: 'entries', side: 'SUPPLIER' },
   },
   {
     key: 'open_holds',
     label: '未结算预扣',
-    to: '/holds',
+    to: '/finance/ledger',
     search: { state: 'HELD' },
   },
   {
     key: 'unknown_holds',
     label: '结果未知的预扣',
-    to: '/holds',
+    to: '/finance/ledger',
     search: { state: 'UNKNOWN' },
   },
 ]
@@ -350,17 +356,41 @@ function ConservationAudit() {
   )
 }
 
+const reconciliationTabs = [
+  'cases',
+  'conservation',
+  'policies',
+  'credit-policy',
+]
+
 export function ReconciliationPage() {
+  const search = useSearch({ strict: false }) as { tab?: string }
+  const navigate = useNavigate()
+  const activeTab =
+    typeof search.tab === 'string' && reconciliationTabs.includes(search.tab)
+      ? search.tab
+      : 'cases'
+
   return (
     <PageLayout
-      title='对账'
-      description='处理待对账请求、检查账务一致性，并设置预算和策略。'
+      title='对账与风控策略'
+      description='处理待对账请求、检查账务一致性，并维护对账预算、风控策略与按法币信用默认策略。'
     >
-      <Tabs defaultValue='cases' className='gap-4'>
-        <TabsList>
+      <Tabs
+        value={activeTab}
+        onValueChange={(next) =>
+          void navigate({
+            to: '.',
+            search: (next === 'cases' ? {} : { tab: next }) as never,
+          })
+        }
+        className='gap-4'
+      >
+        <TabsList aria-label='对账与风控策略视图' className='flex-wrap'>
           <TabsTrigger value='cases'>待对账请求</TabsTrigger>
-          <TabsTrigger value='conservation'>账务检查</TabsTrigger>
+          <TabsTrigger value='conservation'>账务一致检查</TabsTrigger>
           <TabsTrigger value='policies'>预算与策略</TabsTrigger>
+          <TabsTrigger value='credit-policy'>信用默认策略</TabsTrigger>
         </TabsList>
         <TabsContent value='cases'>
           <Cases />
@@ -373,6 +403,11 @@ export function ReconciliationPage() {
             <BudgetForm />
             <PolicyForm />
           </div>
+        </TabsContent>
+        <TabsContent value='credit-policy'>
+          <EmbeddedPageProvider>
+            <CreditPolicyPage />
+          </EmbeddedPageProvider>
         </TabsContent>
       </Tabs>
     </PageLayout>

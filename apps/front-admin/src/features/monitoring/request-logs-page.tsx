@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useInfiniteQuery } from '@tanstack/react-query'
-import { Link, getRouteApi } from '@tanstack/react-router'
+import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { monitoringApi } from '@/api'
 import {
@@ -24,8 +24,6 @@ import {
   type FilterField,
 } from '@/components/resource-table'
 import { ChannelFilter, ModelFilter } from '@/features/shared/entity-filter'
-
-const route = getRouteApi('/_authenticated/request-logs')
 
 const filters: FilterField[] = [
   { key: 'request_id', label: '请求 ID' },
@@ -218,10 +216,19 @@ function RequestLogDetails({ record }: { record: RequestLog }) {
 }
 
 export function RequestLogsPage() {
-  const search = route.useSearch()
-  const navigate = route.useNavigate()
+  const rawSearch = useSearch({ strict: false }) as Record<string, unknown>
+  const navigate = useNavigate()
   const [detail, setDetail] = useState<RequestLog | null>(null)
-  const {
+  const str = (key: string) =>
+    typeof rawSearch[key] === 'string' ? (rawSearch[key] as string) : undefined
+  const request_id = str('request_id')
+  const model = str('model')
+  const channel = str('channel')
+  const channel_id = str('channel_id')
+  const failure_kind = str('failure_kind')
+  const failed_channel_id = str('failed_channel_id')
+  const outcome = str('outcome')
+  const search = {
     request_id,
     model,
     channel,
@@ -229,7 +236,7 @@ export function RequestLogsPage() {
     failure_kind,
     failed_channel_id,
     outcome,
-  } = search
+  }
   const query = useInfiniteQuery({
     queryKey: [
       'request-logs',
@@ -328,7 +335,13 @@ export function RequestLogsPage() {
         fields={filters}
         value={search}
         onApply={(patch) =>
-          void navigate({ search: (previous) => ({ ...previous, ...patch }) })
+          void navigate({
+            to: '.',
+            search: ((previous: Record<string, unknown>) => ({
+              ...previous,
+              ...patch,
+            })) as never,
+          })
         }
       />
       {query.isError && (

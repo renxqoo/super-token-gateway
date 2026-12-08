@@ -350,8 +350,8 @@ export function AdminPlaygroundPage() {
                   <CopyableText value={meta.requestId} className='max-w-none' />
                   <Button asChild size='sm' variant='link'>
                     <Link
-                      to='/request-logs'
-                      search={{ request_id: meta.requestId }}
+                      to='/ops/requests'
+                      search={{ request_id: meta.requestId } as never}
                     >
                       本次请求日志
                     </Link>

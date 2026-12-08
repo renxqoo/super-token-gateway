@@ -68,12 +68,16 @@ function downloadChargesCsv(rows: Charge[]) {
     'refunded_amount',
     'supplier_currency',
     'supplier_cost',
+    'conversion_currency',
+    'converted_supplier_cost',
     'gross_margin',
   ]
   const lines = [
     header.join(','),
-    ...rows.map((row) =>
-      [
+    ...rows.map((row) => {
+      const convertedMargin =
+        row.converted_gross_margin_atoms ?? row.gross_margin_atoms
+      return [
         row.created_at,
         row.request_id,
         row.billing_account_id,
@@ -85,11 +89,15 @@ function downloadChargesCsv(rows: Charge[]) {
         atomsToDecimal(row.refunded_atoms),
         row.supplier_currency ?? '',
         atomsToDecimal(row.supplier_cost_atoms),
-        row.gross_margin_atoms ? atomsToDecimal(row.gross_margin_atoms) : '',
+        row.conversion_currency ?? row.currency,
+        row.converted_supplier_cost_atoms
+          ? atomsToDecimal(row.converted_supplier_cost_atoms)
+          : '',
+        convertedMargin ? atomsToDecimal(convertedMargin) : '',
       ]
         .map(escapeCsvCell)
         .join(',')
-    ),
+    }),
   ]
   const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' })
   const url = URL.createObjectURL(blob)
@@ -201,7 +209,6 @@ export function ChargeDetails({ charge }: { charge: Charge }) {
 
 export function ChargesPage() {
   const [action, setAction] = useState<ChargeAction | null>(null)
-  const [latestRows, setLatestRows] = useState<Charge[]>([])
   const close = () => setAction(null)
 
   const columns: ColumnDef<Charge>[] = [
@@ -330,25 +337,22 @@ export function ChargesPage() {
     <PageLayout
       title='费用明细'
       description='查看每次请求的客户费用、上游成本与折算毛利，并处理退款和调账。'
-      actions={
-        <Button
-          variant='outline'
-          disabled={latestRows.length === 0}
-          onClick={() => downloadChargesCsv(latestRows)}
-        >
-          <Download /> 导出当前页 CSV
-        </Button>
-      }
     >
       <ResourceTable
         resource='charges'
-        fetchPage={async (query) => {
-          const page = await financeApi.listCharges(query)
-          setLatestRows(page.items)
-          return page
-        }}
+        fetchPage={financeApi.listCharges}
         columns={columns}
         filters={filters}
+        toolbarActions={(rows) => (
+          <Button
+            size='sm'
+            variant='outline'
+            disabled={rows.length === 0}
+            onClick={() => downloadChargesCsv(rows)}
+          >
+            <Download /> 导出当前页 CSV
+          </Button>
+        )}
         getRowId={(charge) => charge.id}
       />
       <DetailSheet

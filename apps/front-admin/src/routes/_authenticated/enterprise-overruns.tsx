@@ -1,8 +1,12 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { listSearch } from '@/lib/list-search'
-import { EnterpriseOverrunsPage } from '@/features/enterprise/overruns-page'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/enterprise-overruns')({
-  validateSearch: listSearch('billing_account_id'),
-  component: EnterpriseOverrunsPage,
+  validateSearch: (search: Record<string, unknown>) => search,
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: '/organizations',
+      search: { ...search, tab: 'overruns' } as never,
+      replace: true,
+    })
+  },
 })

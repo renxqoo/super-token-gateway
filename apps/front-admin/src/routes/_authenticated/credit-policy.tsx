@@ -1,6 +1,12 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { CreditPolicyPage } from '@/features/billing/credit-policy-page'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/credit-policy')({
-  component: CreditPolicyPage,
+  validateSearch: (search: Record<string, unknown>) => search,
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: '/finance/reconciliation',
+      search: { ...search, tab: 'credit-policy' } as never,
+      replace: true,
+    })
+  },
 })

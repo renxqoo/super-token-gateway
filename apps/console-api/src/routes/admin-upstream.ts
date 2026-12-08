@@ -159,7 +159,7 @@ export function registerAdminUpstreamRoutes({
     if (localItems.length === 0) {
       return c.json({
         items: [],
-        total: 0,
+        total: filterByState ? 0 : Number(countRows[0]?.total ?? 0),
         limit,
         offset,
         gateway_state_available: true,
@@ -189,6 +189,13 @@ export function registerAdminUpstreamRoutes({
     const directory = balanceFetchOk
       ? null
       : await deps.gateway.listUpstreamAccounts().catch(() => null);
+    if (filterByState && !balanceFetchOk && directory === null) {
+      throw new GatewayError(
+        503,
+        "upstream_state_unavailable",
+        "State filter requires live gateway upstream account state",
+      );
+    }
     const statesById = new Map(directory?.items.map((item) => [item.id, item.state]));
     const items = localItems.map(
       ({ pendingState: _pendingState, expectedState: _expectedState, ...item }) => {

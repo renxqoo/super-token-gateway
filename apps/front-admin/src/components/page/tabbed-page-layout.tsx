@@ -1,0 +1,70 @@
+import { type ReactNode } from 'react'
+import { useNavigate, useSearch } from '@tanstack/react-router'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { EmbeddedPageProvider, PageLayout } from './page-layout'
+
+type PageTab = {
+  value: string
+  label: string
+  badge?: ReactNode
+  content: ReactNode
+}
+
+type TabbedPageLayoutProps = {
+  title: string
+  description?: string
+  actions?: ReactNode
+  ariaLabel?: string
+  defaultTab: string
+  tabs: readonly PageTab[]
+}
+
+export function TabbedPageLayout({
+  title,
+  description,
+  actions,
+  ariaLabel,
+  defaultTab,
+  tabs,
+}: TabbedPageLayoutProps) {
+  const search = useSearch({ strict: false }) as Record<string, unknown>
+  const navigate = useNavigate()
+  const rawTab = typeof search.tab === 'string' ? search.tab : undefined
+  const activeTab =
+    rawTab && tabs.some((item) => item.value === rawTab) ? rawTab : defaultTab
+
+  const current = tabs.find((item) => item.value === activeTab) ?? tabs[0]
+
+  return (
+    <PageLayout title={title} description={description} actions={actions}>
+      <Tabs
+        value={activeTab}
+        onValueChange={(next) => {
+          void navigate({
+            to: '.',
+            search: (next === defaultTab ? {} : { tab: next }) as never,
+          })
+        }}
+        className='gap-5'
+      >
+        <TabsList aria-label={ariaLabel ?? title} className='flex-wrap'>
+          {tabs.map((item) => (
+            <TabsTrigger
+              key={item.value}
+              value={item.value}
+              className='gap-1.5'
+            >
+              <span>{item.label}</span>
+              {item.badge}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        {current && (
+          <TabsContent key={current.value} value={current.value}>
+            <EmbeddedPageProvider>{current.content}</EmbeddedPageProvider>
+          </TabsContent>
+        )}
+      </Tabs>
+    </PageLayout>
+  )
+}

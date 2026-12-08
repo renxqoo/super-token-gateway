@@ -1,12 +1,12 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { listSearch } from '@/lib/list-search'
-import { AsyncTasksPage } from '@/features/ledger/async-tasks-page'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/async-tasks')({
-  validateSearch: listSearch(
-    'billing_account_id',
-    'status',
-    'refund_eligibility'
-  ),
-  component: AsyncTasksPage,
+  validateSearch: (search: Record<string, unknown>) => search,
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: '/finance/ledger',
+      search: { ...search, tab: 'async-tasks' } as never,
+      replace: true,
+    })
+  },
 })

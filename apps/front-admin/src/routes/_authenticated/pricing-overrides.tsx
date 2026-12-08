@@ -1,8 +1,12 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { listSearch } from '@/lib/list-search'
-import { PricingOverridesPage } from '@/features/pricing/overrides-page'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/pricing-overrides')({
-  validateSearch: listSearch('billing_account_id'),
-  component: PricingOverridesPage,
+  validateSearch: (search: Record<string, unknown>) => search,
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: '/pricing/rules',
+      search: { ...search, tab: 'overrides' } as never,
+      replace: true,
+    })
+  },
 })

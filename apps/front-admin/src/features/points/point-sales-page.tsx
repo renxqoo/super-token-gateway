@@ -51,14 +51,17 @@ function SummaryCurrency({
           return (
             <Link
               key={key}
-              to='/points/sales'
-              search={(prev) => ({
-                ...prev,
-                metric: key,
-                currency: item.payment_currency,
-                digits: String(item.payment_minor_digits),
-                page: undefined,
-              })}
+              to='/finance/points'
+              search={
+                ((prev: Record<string, unknown>) => ({
+                  ...prev,
+                  tab: 'sales',
+                  metric: key,
+                  currency: item.payment_currency,
+                  digits: String(item.payment_minor_digits),
+                  page: undefined,
+                })) as never
+              }
               className={cn(
                 'rounded-xl transition-shadow hover:ring-1 hover:ring-primary focus-visible:ring-2',
                 selected && 'ring-2 ring-primary'
@@ -105,11 +108,19 @@ function SummaryCurrency({
 }
 
 export function PointSalesPage() {
-  const search = useSearch({ from: '/_authenticated/points/sales' })
-  const navigate = useNavigate({ from: '/points/sales' })
+  const search = useSearch({ strict: false }) as {
+    from?: string
+    to?: string
+    metric?: string
+    currency?: string
+    digits?: string
+    page?: number
+    pageSize?: number
+  }
+  const navigate = useNavigate()
   const { from, to, currency, digits } = search
-  const page = search.page ?? 1
-  const pageSize = search.pageSize ?? 20
+  const page = typeof search.page === 'number' ? search.page : 1
+  const pageSize = typeof search.pageSize === 'number' ? search.pageSize : 20
   const metric =
     search.metric && Object.hasOwn(metrics, search.metric)
       ? (search.metric as SalesMetric)
@@ -134,7 +145,10 @@ export function PointSalesPage() {
   })
   const applyPreset = (preset: '7d' | '30d' | 'month' | 'all') => {
     if (preset === 'all') {
-      void navigate({ search: { from: undefined, to: undefined } })
+      void navigate({
+        to: '.',
+        search: { tab: 'sales', from: undefined, to: undefined } as never,
+      })
       return
     }
     const now = new Date()
@@ -145,10 +159,12 @@ export function PointSalesPage() {
             now.getTime() - (preset === '7d' ? 7 : 30) * 24 * 60 * 60 * 1000
           )
     void navigate({
+      to: '.',
       search: {
+        tab: 'sales',
         from: start.toISOString(),
         to: now.toISOString(),
-      },
+      } as never,
     })
   }
   return (
@@ -189,11 +205,13 @@ export function PointSalesPage() {
           event.preventDefault()
           const values = new FormData(event.currentTarget)
           void navigate({
+            to: '.',
             search: {
+              tab: 'sales',
               from:
                 localInputToIso(String(values.get('from') ?? '')) ?? undefined,
               to: localInputToIso(String(values.get('to') ?? '')) ?? undefined,
-            },
+            } as never,
           })
         }}
       >
@@ -250,7 +268,7 @@ export function PointSalesPage() {
                 <Link
                   to='/points/orders/$orderId'
                   params={{ orderId: row.order_id }}
-                  search={{ ...search, source: 'sales' }}
+                  search={{ ...search, source: 'sales' } as never}
                   className='font-mono text-primary underline'
                 >
                   {row.order_id}
@@ -270,7 +288,14 @@ export function PointSalesPage() {
             total={query.data.breakdown.total}
             hasNext={page * pageSize < query.data.breakdown.total}
             onChange={(patch) =>
-              void navigate({ search: (prev) => ({ ...prev, ...patch }) })
+              void navigate({
+                to: '.',
+                search: ((prev: Record<string, unknown>) => ({
+                  ...prev,
+                  tab: 'sales',
+                  ...patch,
+                })) as never,
+              })
             }
           />
         </SectionCard>

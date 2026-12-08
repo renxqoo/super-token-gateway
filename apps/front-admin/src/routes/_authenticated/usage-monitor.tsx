@@ -1,8 +1,12 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { listSearch } from '@/lib/list-search'
-import { UsageMonitorPage } from '@/features/monitoring/usage-monitor-page'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/usage-monitor')({
-  validateSearch: listSearch('disposition', 'channel_id'),
-  component: UsageMonitorPage,
+  validateSearch: (search: Record<string, unknown>) => search,
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: '/ops/health',
+      search: { ...search, tab: 'usage-monitor' } as never,
+      replace: true,
+    })
+  },
 })

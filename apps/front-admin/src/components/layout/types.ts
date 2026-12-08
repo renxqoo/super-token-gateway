@@ -7,6 +7,7 @@ type BaseNavItem = {
 
 type NavLink = BaseNavItem & {
   url: LinkProps['to']
+  activePrefixes?: readonly string[]
   items?: never
 }
 

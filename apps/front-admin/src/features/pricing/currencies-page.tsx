@@ -155,11 +155,11 @@ export function CurrenciesPage() {
           </p>
         </div>
         <Link
-          to='/points/products'
-          search={{ tab: 'anchors' }}
+          to='/pricing/points'
+          search={{ tab: 'anchors' } as never}
           className='text-sm font-medium underline'
         >
-          在商品与定价维护兑换价
+          在积分商品与锚定价维护兑换价
         </Link>
       </section>
       <QueryContent query={query}>

@@ -1,6 +1,12 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { FxRatesPage } from '@/features/pricing/fx-rates-page'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/fx-rates')({
-  component: FxRatesPage,
+  validateSearch: (search: Record<string, unknown>) => search,
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: '/pricing/fx',
+      search: search as never,
+      replace: true,
+    })
+  },
 })

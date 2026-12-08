@@ -1,18 +1,29 @@
-import { useSearch, useNavigate } from '@tanstack/react-router'
-import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
+import { Link, useNavigate, useSearch } from '@tanstack/react-router'
+import { Button } from '@/components/ui/button'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PageLayout } from '@/components/page/page-layout'
 import { PointAnchorsSection, PointPackagesSection } from './point-offers'
 
 export function PointProductsPage() {
-  const { tab } = useSearch({ from: '/_authenticated/points/products' })
-  const navigate = useNavigate({ from: '/points/products' })
+  const search = useSearch({ strict: false }) as { tab?: string }
+  const navigate = useNavigate()
+  const tab = search.tab === 'anchors' ? 'anchors' : 'products'
   return (
-    <PageLayout title='商品与定价'>
+    <PageLayout
+      title='积分商品与锚定价'
+      description='管理积分固定套餐与自定义金额充值规则，以及法币兑换积分的锚定价版本。'
+      actions={
+        <Button variant='outline' asChild>
+          <Link to='/pricing/fx'>核对法币汇率</Link>
+        </Button>
+      }
+    >
       <Tabs
-        value={tab ?? 'products'}
+        value={tab}
         onValueChange={(v) =>
           void navigate({
-            search: { tab: v === 'anchors' ? 'anchors' : undefined },
+            to: '.',
+            search: (v === 'anchors' ? { tab: 'anchors' } : {}) as never,
           })
         }
       >

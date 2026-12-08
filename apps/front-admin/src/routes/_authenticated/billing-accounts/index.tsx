@@ -3,6 +3,12 @@ import { listSearch } from '@/lib/list-search'
 import { BillingAccountsPage } from '@/features/billing/accounts-page'
 
 export const Route = createFileRoute('/_authenticated/billing-accounts/')({
-  validateSearch: listSearch(),
+  validateSearch: listSearch(
+    'search',
+    'currency',
+    'enabled',
+    'frozen',
+    'has_debt'
+  ),
   component: BillingAccountsPage,
 })

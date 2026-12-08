@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { getRouteApi } from '@tanstack/react-router'
+import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { enterpriseApi, parityApi } from '@/api'
 import { type AdminOrgSummary } from '@/api/parity'
@@ -21,8 +21,6 @@ import { DataGrid } from '@/components/resource-table'
 import { IdLookup } from '@/features/shared/id-lookup'
 import { useIntentId } from '@/features/shared/use-intent-id'
 
-const route = getRouteApi('/_authenticated/enterprise-operations')
-
 type OrganizationStatus = 'ACTIVE' | 'SUSPENDED'
 
 function orgKindLabel(kind: string) {
@@ -31,7 +29,13 @@ function orgKindLabel(kind: string) {
   return kind
 }
 
-function OrganizationCard({ orgId }: { orgId: string }) {
+export function OrganizationCard({
+  orgId,
+  showDetailLink = false,
+}: {
+  orgId: string
+  showDetailLink?: boolean
+}) {
   const [target, setTarget] = useState<OrganizationStatus | null>(null)
   const [result, setResult] = useState<unknown>(null)
   const detailQuery = useQuery({
@@ -44,6 +48,15 @@ function OrganizationCard({ orgId }: { orgId: string }) {
     <SectionCard
       title='组织详情与状态'
       description='查看组织实时状态、成员与计费账户，并执行停用或恢复操作。'
+      actions={
+        showDetailLink ? (
+          <Button size='sm' variant='outline' asChild>
+            <Link to='/organizations/$orgId' params={{ orgId }}>
+              进入完整详情
+            </Link>
+          </Button>
+        ) : undefined
+      }
     >
       <QueryContent query={detailQuery}>
         {(org) => (
@@ -135,7 +148,7 @@ async function findMigration(orgId: string) {
   }
 }
 
-function MigrationCard({ orgId }: { orgId: string }) {
+export function MigrationCard({ orgId }: { orgId: string }) {
   const ids = useIntentId()
   const [starting, setStarting] = useState(false)
   const orgQuery = useQuery({
@@ -311,6 +324,19 @@ function OrganizationDirectory({
       header: '创建时间',
       cell: ({ row }) => formatDateTime(row.original.created_at),
     },
+    {
+      id: 'detail',
+      header: '详情',
+      cell: ({ row }) => (
+        <Link
+          to='/organizations/$orgId'
+          params={{ orgId: row.original.id }}
+          className='text-xs text-primary underline underline-offset-4'
+        >
+          完整详情
+        </Link>
+      ),
+    },
   ]
 
   return (
@@ -341,20 +367,27 @@ function OrganizationDirectory({
 }
 
 export function EnterpriseOperationsPage() {
-  const { orgId } = route.useSearch()
-  const navigate = route.useNavigate()
+  const search = useSearch({ strict: false }) as { orgId?: string }
+  const navigate = useNavigate()
+  const orgId = typeof search.orgId === 'string' ? search.orgId : undefined
   const selectOrg = (next: string) =>
-    void navigate({ search: { orgId: next || undefined } })
+    void navigate({
+      to: '.',
+      search: ((prev: Record<string, unknown>) => ({
+        ...prev,
+        orgId: next || undefined,
+      })) as never,
+    })
 
   return (
     <PageLayout
       title='企业状态与迁移'
-      description='浏览全部组织，或直接输入组织 ID 管理组织状态与企业迁移。'
+      description='浏览全部组织，点击名称快速预览或进入独立详情页管理成员、计费账户与企业迁移。'
     >
       <IdLookup label='组织 ID' value={orgId} onLookup={selectOrg} />
       {orgId && (
         <div key={orgId} className='grid items-start gap-6 xl:grid-cols-2'>
-          <OrganizationCard orgId={orgId} />
+          <OrganizationCard orgId={orgId} showDetailLink />
           <MigrationCard orgId={orgId} />
         </div>
       )}

@@ -1,9 +1,12 @@
-import { z } from 'zod'
-import { createFileRoute } from '@tanstack/react-router'
-import { textFilter } from '@/lib/list-search'
-import { EnterpriseOperationsPage } from '@/features/enterprise/operations-page'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/enterprise-operations')({
-  validateSearch: z.object({ orgId: textFilter }),
-  component: EnterpriseOperationsPage,
+  validateSearch: (search: Record<string, unknown>) => search,
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: '/organizations',
+      search: search as never,
+      replace: true,
+    })
+  },
 })

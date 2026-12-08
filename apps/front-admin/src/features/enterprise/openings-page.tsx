@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { z } from 'zod'
 import { useQuery } from '@tanstack/react-query'
-import { getRouteApi } from '@tanstack/react-router'
+import { useNavigate, useSearch } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { enterpriseApi, parityApi } from '@/api'
 import { type AdminEnterpriseOpeningItem } from '@/api/parity'
@@ -25,8 +25,6 @@ import { CurrencyField } from '@/features/shared/currency-select'
 import { useUsers } from '@/features/shared/entity-options'
 import { IdLookup } from '@/features/shared/id-lookup'
 import { useIntentId } from '@/features/shared/use-intent-id'
-
-const route = getRouteApi('/_authenticated/enterprise-openings')
 
 const schema = z
   .object({
@@ -67,7 +65,11 @@ const ownerModes = [
   { value: 'EMAIL', label: '通过邮箱邀请' },
 ]
 
-function OpeningForm({ onCreated }: { onCreated: (id: string) => void }) {
+export function OpeningForm({
+  onCreated,
+}: {
+  onCreated: (id: string) => void
+}) {
   const ids = useIntentId()
   const users = useUsers()
   const eligible = new Set(
@@ -249,15 +251,22 @@ function OpeningsList({ onSelect }: { onSelect: (id: string) => void }) {
 }
 
 export function OpeningsPage() {
-  const { id } = route.useSearch()
-  const navigate = route.useNavigate()
+  const search = useSearch({ strict: false }) as { id?: string }
+  const navigate = useNavigate()
+  const id = typeof search.id === 'string' ? search.id : undefined
   const open = (next: string) =>
-    void navigate({ search: { id: next || undefined } })
+    void navigate({
+      to: '.',
+      search: ((prev: Record<string, unknown>) => ({
+        ...prev,
+        id: next || undefined,
+      })) as never,
+    })
 
   return (
     <PageLayout
       title='平台开通企业'
-      description='由平台直接开通企业。如果所有者尚未注册，系统会先发送邀请。'
+      description='查看平台直开企业的历史记录与进度，也可随时点击右上角发起新企业开通。'
     >
       <div className='grid items-start gap-6 xl:grid-cols-2'>
         <SectionCard title='新建企业'>

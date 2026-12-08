@@ -1,3 +1,4 @@
+import { type ReactNode } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { RefreshCw } from 'lucide-react'
@@ -27,6 +28,7 @@ type ResourceTableProps<Row> = {
   columns: ColumnDef<Row>[]
   getRowId: (row: Row) => string
   filters?: RowFilterField<Row>[]
+  toolbarActions?: (rows: Row[]) => ReactNode
   emptyText?: string
 }
 
@@ -50,6 +52,7 @@ export function ResourceTable<Row>({
   columns,
   getRowId,
   filters = noFilters,
+  toolbarActions,
   emptyText,
 }: ResourceTableProps<Row>) {
   const { search, updateSearch } = useListState()
@@ -102,6 +105,7 @@ export function ResourceTable<Row>({
               <RefreshCw className={query.isFetching ? 'animate-spin' : ''} />
               刷新
             </Button>
+            {toolbarActions?.(view.rows)}
           </div>
         }
       />

@@ -58,22 +58,6 @@ export function CurrencySelect({
   return <SearchSelect {...props} {...options} />
 }
 
-export function CurrencyFilter({
-  knownValues,
-  ...props
-}: Pick<CurrencySelectProps, 'id' | 'value' | 'onValueChange'> & {
-  knownValues?: readonly string[]
-}) {
-  return (
-    <CurrencySelect
-      {...props}
-      existingCodes={knownValues}
-      emptyLabel='全部币种'
-      className='h-8 w-48'
-    />
-  )
-}
-
 export function BillingUnitFilter({
   knownValues,
   ...props

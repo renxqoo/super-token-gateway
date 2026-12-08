@@ -37,7 +37,10 @@ it('opens currency management and creates, edits and confirms deletion of a curr
 
   const { screen } = await renderApp('/currencies')
   await expect
-    .element(screen.getByRole('heading', { name: '币种管理' }))
+    .element(screen.getByRole('heading', { name: '币种与汇率' }))
+    .toBeVisible()
+  await expect
+    .element(screen.getByRole('tab', { name: '币种管理', selected: true }))
     .toBeVisible()
   await expect.element(screen.getByText('暂无币种')).toBeVisible()
   await userEvent.click(screen.getByRole('button', { name: '新增币种' }))

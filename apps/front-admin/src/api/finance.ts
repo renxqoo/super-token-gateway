@@ -11,7 +11,7 @@ export type CreditSyncStatus = 'SYNCED' | 'PENDING' | 'CONFLICT' | 'FAILED'
 export type CreditReconcileResolution =
   'ADOPT_GATEWAY_AS_CUSTOM' | 'FORCE_INHERIT_DEFAULT'
 
-export type BillingAccountWalletSummary = {
+type BillingAccountWalletSummary = {
   available_atoms: string
   reserved_atoms: string
   spent_atoms: string

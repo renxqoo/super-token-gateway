@@ -134,8 +134,8 @@ export function ChannelHealthDrawer({
             </Button>
             <Button size='sm' variant='outline' asChild>
               <Link
-                to='/request-logs'
-                search={{ failed_channel_id: channel.channel_id }}
+                to='/ops/requests'
+                search={{ failed_channel_id: channel.channel_id } as never}
               >
                 查看渠道失败尝试
               </Link>

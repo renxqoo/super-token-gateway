@@ -42,10 +42,8 @@ function nextLedgerCursor(
   return { before_created_at: tail.cursor_created_at, before_id: tail.id };
 }
 
-function convertedSupplierCostExpression(includeHoldFallback: boolean) {
-  const fallbackRatedAt = includeHoldFallback
-    ? sql`coalesce(${billingHolds.createdAt}, ${billingCharges.createdAt})`
-    : sql`${billingCharges.createdAt}`;
+function convertedSupplierCostExpression() {
+  const fallbackRatedAt = sql`coalesce(${billingHolds.createdAt}, ${billingCharges.createdAt})`;
   const ratedAt = sql`coalesce(
     (${billingCharges.pricingSnapshot}->'supplier'->>'rated_at')::timestamptz,
     (${billingCharges.pricingSnapshot}->'customer'->>'rated_at')::timestamptz,
@@ -204,7 +202,7 @@ export function createLedgerQueries(db: SQL) {
           .select({
             ...getTableColumns(billingCharges),
             memberId: billingHolds.enterpriseMemberId,
-            convertedSupplierCostAtoms: convertedSupplierCostExpression(true),
+            convertedSupplierCostAtoms: convertedSupplierCostExpression(),
             ...(paginate
               ? {
                   cursor_created_at: sql<string>`to_char(${billingCharges.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
@@ -443,7 +441,7 @@ export function createLedgerQueries(db: SQL) {
         orm
           .select({
             ...getTableColumns(billingCharges),
-            convertedSupplierCostAtoms: convertedSupplierCostExpression(true),
+            convertedSupplierCostAtoms: convertedSupplierCostExpression(),
           })
           .from(billingCharges)
           .leftJoin(billingHolds, eq(billingHolds.requestId, billingCharges.requestId))

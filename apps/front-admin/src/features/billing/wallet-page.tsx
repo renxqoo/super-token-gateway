@@ -1,6 +1,11 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Link, getRouteApi } from '@tanstack/react-router'
+import {
+  Link,
+  getRouteApi,
+  useNavigate,
+  useSearch,
+} from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { financeApi } from '@/api'
 import { SERVICE_POINTS } from '@gateway/kernel'
@@ -10,6 +15,7 @@ import { lotKindLabel } from '@/lib/money'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
@@ -21,6 +27,12 @@ import { SectionCard } from '@/components/page/section-card'
 import { DataGrid } from '@/components/resource-table'
 import { useBillingAccounts } from '@/features/shared/entity-options'
 import { optionLabel, walletPolicyOptions } from '@/features/shared/options'
+import {
+  AccountApiKeysTab,
+  AccountCreditTab,
+  AccountFlowsTab,
+  AccountOverridesTab,
+} from './account-detail-tabs'
 import { walletRestrictions } from './freeze-reason'
 import {
   CreditDialog,
@@ -300,8 +312,16 @@ function WalletContent({
   )
 }
 
+const accountTabs = ['wallet', 'flows', 'api-keys', 'overrides', 'credit']
+
 export function WalletPage() {
   const { accountId } = route.useParams()
+  const search = useSearch({ strict: false }) as { tab?: string }
+  const navigate = useNavigate()
+  const activeTab =
+    typeof search.tab === 'string' && accountTabs.includes(search.tab)
+      ? search.tab
+      : 'wallet'
   const account = useBillingAccounts().rows.find(({ id }) => id === accountId)
   const query = useQuery({
     queryKey: ['wallet', accountId],
@@ -311,14 +331,19 @@ export function WalletPage() {
   return (
     <PageLayout
       title={account ? `${account.name} 的钱包` : '钱包详情'}
-      description='查看余额和额度批次，并处理充值、赠金、调账、冻结和信用策略。'
+      description='查看余额和额度批次，并在同一上下文中查阅消费流水、API Key、专属定价与信用策略。'
       actions={
         <>
           <Button variant='outline' asChild>
             <Link to='/billing-accounts'>返回账户列表</Link>
           </Button>
           <Button variant='outline' asChild>
-            <Link to='/transactions' search={{ billing_account_id: accountId }}>
+            <Link
+              to='/finance/flows'
+              search={
+                { tab: 'transactions', billing_account_id: accountId } as never
+              }
+            >
               资金流水
             </Link>
           </Button>
@@ -327,11 +352,43 @@ export function WalletPage() {
     >
       <QueryContent query={query}>
         {(wallet) => (
-          <WalletContent
-            key={accountId}
-            accountId={accountId}
-            wallet={wallet}
-          />
+          <Tabs
+            value={activeTab}
+            onValueChange={(next) =>
+              void navigate({
+                to: '.',
+                search: (next === 'wallet' ? {} : { tab: next }) as never,
+              })
+            }
+            className='gap-5'
+          >
+            <TabsList aria-label='计费账户详情视图' className='flex-wrap'>
+              <TabsTrigger value='wallet'>钱包与额度批次</TabsTrigger>
+              <TabsTrigger value='flows'>消费与资金流水</TabsTrigger>
+              <TabsTrigger value='api-keys'>API Key</TabsTrigger>
+              <TabsTrigger value='overrides'>专属定价</TabsTrigger>
+              <TabsTrigger value='credit'>信用策略</TabsTrigger>
+            </TabsList>
+            <TabsContent value='wallet' className='space-y-6'>
+              <WalletContent
+                key={accountId}
+                accountId={accountId}
+                wallet={wallet}
+              />
+            </TabsContent>
+            <TabsContent value='flows'>
+              <AccountFlowsTab accountId={accountId} />
+            </TabsContent>
+            <TabsContent value='api-keys'>
+              <AccountApiKeysTab accountId={accountId} />
+            </TabsContent>
+            <TabsContent value='overrides'>
+              <AccountOverridesTab accountId={accountId} />
+            </TabsContent>
+            <TabsContent value='credit'>
+              <AccountCreditTab accountId={accountId} wallet={wallet} />
+            </TabsContent>
+          </Tabs>
         )}
       </QueryContent>
     </PageLayout>

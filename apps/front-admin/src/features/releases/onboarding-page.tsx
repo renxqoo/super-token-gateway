@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { getRouteApi } from '@tanstack/react-router'
+import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { releasesApi } from '@/api'
 import { type OnboardingRelease } from '@/api/releases'
 import { describeError } from '@/lib/api-error'
@@ -11,6 +11,7 @@ import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { ModelFields } from '@/features/models/model-fields'
 import { usePricingTemplates } from '@/features/shared/entity-options'
+import { ReleaseHistoryCard } from '@/features/shared/release-history-card'
 import { DeploymentsField } from './deployments-field'
 import {
   onboardingDefaults,
@@ -22,8 +23,6 @@ import { ReleaseLookup } from './release-lookup'
 import { releasePollInterval } from './release-progress'
 import { ReleaseSummary } from './release-summary'
 import { submitRelease } from './submit-release'
-
-const route = getRouteApi('/_authenticated/model-onboarding')
 
 function OnboardingStatus({ model, id }: { model: string; id: string }) {
   const query = useQuery({
@@ -63,20 +62,36 @@ function OnboardingStatus({ model, id }: { model: string; id: string }) {
 }
 
 export function ModelOnboardingPage() {
-  const search = route.useSearch()
-  const navigate = route.useNavigate()
+  const rawSearch = useSearch({ strict: false }) as {
+    model?: string
+    release?: string
+  }
+  const search = {
+    model: typeof rawSearch.model === 'string' ? rawSearch.model : undefined,
+    release:
+      typeof rawSearch.release === 'string' ? rawSearch.release : undefined,
+  }
+  const navigate = useNavigate()
   const prices = usePricingTemplates('CUSTOMER')
   const [defaults] = useState(onboardingDefaults)
   const [draft, setDraft] = useState<OnboardingRelease | null>(null)
   const [publishing, setPublishing] = useState(false)
   const clearDraft = useCallback(() => setDraft(null), [])
   const track = (model: string, release: string) =>
-    void navigate({ search: { model, release } })
+    void navigate({
+      to: '.',
+      search: { model, release } as never,
+    })
 
   return (
     <PageLayout
-      title='模型接入'
+      title='模型一站式接入向导'
       description='一次性创建模型和上游部署。发布前需要先校验，也可以试算费用。'
+      actions={
+        <Button variant='outline' asChild>
+          <Link to='/models'>返回模型与路由</Link>
+        </Button>
+      }
     >
       <SectionCard title='1. 填写并校验配置'>
         <ApiForm
@@ -122,6 +137,15 @@ export function ModelOnboardingPage() {
           <OnboardingPreview key={draft.id} release={draft} />
         </SectionCard>
       )}
+      <ReleaseHistoryCard
+        kind='MODEL'
+        modelName={search.model}
+        title='模型接入发布历史'
+        description='展示近期模型一站式接入发布记录，点击“查看状态”即可定位节点生效结果。'
+        onInspect={(item) => {
+          if (item.model_name) track(item.model_name, item.id)
+        }}
+      />
       <SectionCard
         title='发布状态'
         description='使用模型与发布 ID 查询结果。已受理的发布会自动刷新约 5 分钟。'

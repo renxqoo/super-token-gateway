@@ -228,7 +228,7 @@ export function RequestPage() {
       description={`请求 ID：${requestId}`}
       actions={
         <Button variant='outline' asChild>
-          <Link to='/requests'>查询其他请求</Link>
+          <Link to='/ops/requests'>返回请求日志</Link>
         </Button>
       }
     >

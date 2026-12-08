@@ -1,6 +1,12 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { CurrenciesPage } from '@/features/pricing/currencies-page'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/currencies')({
-  component: CurrenciesPage,
+  validateSearch: (search: Record<string, unknown>) => search,
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: '/pricing/fx',
+      search: { ...search, tab: 'currencies' } as never,
+      replace: true,
+    })
+  },
 })

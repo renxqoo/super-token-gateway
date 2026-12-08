@@ -64,32 +64,32 @@ function ActionItemsBar() {
     {
       label: '待审批企业',
       count: data.pending_enterprise_apps,
-      to: '/enterprise-applications' as const,
-      search: undefined,
+      to: '/organizations' as const,
+      search: { tab: 'applications' },
     },
     {
       label: '异常积分订单',
       count: data.point_orders_attention,
-      to: '/points/orders' as const,
+      to: '/finance/points' as const,
       search: { state: 'ATTENTION' },
     },
     {
       label: '待对账请求',
       count: data.reconciliation_pending ?? 0,
-      to: '/reconciliation' as const,
+      to: '/finance/reconciliation' as const,
       search: undefined,
     },
     {
       label: '超预扣待复核',
       count: data.supplier_overruns_pending ?? 0,
-      to: '/reconciliation' as const,
+      to: '/finance/reconciliation' as const,
       search: undefined,
     },
     {
       label: '配置同步异常',
       count: data.sync_failures + data.sync_pending,
-      to: '/sync' as const,
-      search: undefined,
+      to: '/ops/health' as const,
+      search: { tab: 'sync' },
     },
   ]
   return (
@@ -173,10 +173,7 @@ function SystemStatus() {
               label='未正常运行的渠道'
               value={unhealthy}
               hint={
-                <Link
-                  to='/channel-health'
-                  className='underline underline-offset-4'
-                >
+                <Link to='/ops/health' className='underline underline-offset-4'>
                   {breakdown.length > 0 ? `${breakdown.join(' · ')} · ` : ''}
                   {`共 ${totalChannels} 个渠道，查看详情`}
                 </Link>
@@ -191,7 +188,11 @@ function SystemStatus() {
             label='待同步到网关的组织'
             value={pending}
             hint={
-              <Link to='/sync' className='underline underline-offset-4'>
+              <Link
+                to='/ops/health'
+                search={{ tab: 'sync' } as never}
+                className='underline underline-offset-4'
+              >
                 查看同步状态
               </Link>
             }

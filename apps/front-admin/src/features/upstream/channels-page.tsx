@@ -231,8 +231,8 @@ export function ChannelsPage() {
         if (count === undefined) return '—'
         return (
           <Link
-            to='/model-routes'
-            search={{ channel_id: row.original.id }}
+            to='/models'
+            search={{ tab: 'routes', channel_id: row.original.id } as never}
             className='text-sm text-primary underline-offset-4 hover:underline'
           >
             {count} 条
@@ -325,16 +325,18 @@ export function ChannelsPage() {
               label: '查看 SLA 详情',
               onSelect: () =>
                 void navigate({
-                  to: '/channel-health',
-                  search: { channel_id: row.original.id },
+                  to: '/ops/health',
+                  search: { channel_id: row.original.id } as never,
                 }),
             },
             {
               label: '查看失败日志',
               onSelect: () =>
                 void navigate({
-                  to: '/request-logs',
-                  search: { channel_id: row.original.id, outcome: 'failed' },
+                  to: '/ops/requests',
+                  search: {
+                    failed_channel_id: row.original.id,
+                  } as never,
                 }),
             },
             { label: '编辑', onSelect: () => setEditing(row.original) },
@@ -351,7 +353,7 @@ export function ChannelsPage() {
       actions={
         <div className='flex items-center gap-2'>
           <Button variant='outline' asChild>
-            <Link to='/channel-health'>
+            <Link to='/ops/health'>
               <HeartPulse /> 渠道健康监控
             </Link>
           </Button>

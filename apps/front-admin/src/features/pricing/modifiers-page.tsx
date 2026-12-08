@@ -339,7 +339,7 @@ function ModifierDialog({
   )
 }
 
-function PricingSimulator() {
+export function PricingSimulator() {
   const models = useModels()
   const accounts = useBillingAccounts()
   const channels = useChannels()
@@ -546,7 +546,11 @@ function summarizeMatch(match: JsonObject): string {
   return parts.length > 0 ? parts.join(' · ') : '全部命中'
 }
 
-export function PricingModifiersPage() {
+export function PricingModifiersPage({
+  hideSimulator = false,
+}: {
+  hideSimulator?: boolean
+} = {}) {
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<ModifierRow | null>(null)
   const [layerFilter, setLayerFilter] = useState<string>('')
@@ -628,6 +632,51 @@ export function PricingModifiersPage() {
     },
   ]
 
+  const modifiersContent = (
+    <div className='space-y-3'>
+      <div className='flex flex-wrap gap-2'>
+        {[
+          { value: '', label: '全部层级' },
+          { value: 'PRODUCT', label: '产品层' },
+          { value: 'COMMERCIAL', label: '商务层' },
+        ].map((opt) => (
+          <Button
+            key={opt.value || 'all-layer'}
+            size='sm'
+            variant={layerFilter === opt.value ? 'secondary' : 'outline'}
+            onClick={() => setLayerFilter(opt.value)}
+          >
+            {opt.label}
+          </Button>
+        ))}
+        {[
+          { value: '', label: '全部状态' },
+          { value: 'true', label: '仅启用' },
+          { value: 'false', label: '仅停用' },
+        ].map((opt) => (
+          <Button
+            key={opt.value || 'all-status'}
+            size='sm'
+            variant={enabledFilter === opt.value ? 'secondary' : 'outline'}
+            onClick={() => setEnabledFilter(opt.value)}
+          >
+            {opt.label}
+          </Button>
+        ))}
+      </div>
+      <QueryContent query={query}>
+        {({ items }) => (
+          <DataGrid
+            rows={items.map(asModifier)}
+            columns={columns}
+            getRowId={(row) => row.id}
+            emptyText='暂无调价规则'
+          />
+        )}
+      </QueryContent>
+    </div>
+  )
+
   return (
     <PageLayout
       title='调价规则与试算'
@@ -638,57 +687,20 @@ export function PricingModifiersPage() {
         </Button>
       }
     >
-      <Tabs defaultValue='modifiers' className='gap-4'>
-        <TabsList>
-          <TabsTrigger value='modifiers'>调价规则</TabsTrigger>
-          <TabsTrigger value='simulator'>价格试算器</TabsTrigger>
-        </TabsList>
-        <TabsContent value='modifiers' className='space-y-3'>
-          <div className='flex flex-wrap gap-2'>
-            {[
-              { value: '', label: '全部层级' },
-              { value: 'PRODUCT', label: '产品层' },
-              { value: 'COMMERCIAL', label: '商务层' },
-            ].map((opt) => (
-              <Button
-                key={opt.value || 'all-layer'}
-                size='sm'
-                variant={layerFilter === opt.value ? 'secondary' : 'outline'}
-                onClick={() => setLayerFilter(opt.value)}
-              >
-                {opt.label}
-              </Button>
-            ))}
-            {[
-              { value: '', label: '全部状态' },
-              { value: 'true', label: '仅启用' },
-              { value: 'false', label: '仅停用' },
-            ].map((opt) => (
-              <Button
-                key={opt.value || 'all-status'}
-                size='sm'
-                variant={enabledFilter === opt.value ? 'secondary' : 'outline'}
-                onClick={() => setEnabledFilter(opt.value)}
-              >
-                {opt.label}
-              </Button>
-            ))}
-          </div>
-          <QueryContent query={query}>
-            {({ items }) => (
-              <DataGrid
-                rows={items.map(asModifier)}
-                columns={columns}
-                getRowId={(row) => row.id}
-                emptyText='暂无调价规则'
-              />
-            )}
-          </QueryContent>
-        </TabsContent>
-        <TabsContent value='simulator'>
-          <PricingSimulator />
-        </TabsContent>
-      </Tabs>
+      {hideSimulator ? (
+        modifiersContent
+      ) : (
+        <Tabs defaultValue='modifiers' className='gap-4'>
+          <TabsList>
+            <TabsTrigger value='modifiers'>调价规则</TabsTrigger>
+            <TabsTrigger value='simulator'>价格试算器</TabsTrigger>
+          </TabsList>
+          <TabsContent value='modifiers'>{modifiersContent}</TabsContent>
+          <TabsContent value='simulator'>
+            <PricingSimulator />
+          </TabsContent>
+        </Tabs>
+      )}
       {creating && <ModifierDialog onClose={() => setCreating(false)} />}
       {editing && (
         <ModifierDialog modifier={editing} onClose={() => setEditing(null)} />

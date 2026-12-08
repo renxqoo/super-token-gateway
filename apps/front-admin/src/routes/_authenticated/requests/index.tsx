@@ -1,6 +1,12 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { RequestsPage } from '@/features/ledger/requests-page'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/requests/')({
-  component: RequestsPage,
+  validateSearch: (search: Record<string, unknown>) => search,
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: '/ops/requests',
+      search: search as never,
+      replace: true,
+    })
+  },
 })

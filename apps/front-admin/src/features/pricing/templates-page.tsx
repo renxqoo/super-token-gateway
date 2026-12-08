@@ -50,7 +50,8 @@ export function PricingTemplatesPage() {
         if (count === undefined) return '—'
         return count > 0 ? (
           <Link
-            to='/model-routes'
+            to='/models'
+            search={{ tab: 'routes' } as never}
             className='text-sm text-primary underline-offset-4 hover:underline'
           >
             {count} 条路由

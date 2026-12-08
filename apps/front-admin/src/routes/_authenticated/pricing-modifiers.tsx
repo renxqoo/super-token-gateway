@@ -1,6 +1,12 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { PricingModifiersPage } from '@/features/pricing/modifiers-page'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/pricing-modifiers')({
-  component: PricingModifiersPage,
+  validateSearch: (search: Record<string, unknown>) => search,
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: '/pricing/rules',
+      search: search as never,
+      replace: true,
+    })
+  },
 })

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { getRouteApi, useNavigate } from '@tanstack/react-router'
+import { useNavigate, useSearch } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { parityApi } from '@/api'
 import { toast } from 'sonner'
@@ -35,8 +35,6 @@ import {
 } from './channel-health-format'
 import { ChannelSlaCardGrid } from './channel-health-status-board'
 import { RuntimeOverrideDialog } from './runtime-override-dialog'
-
-const route = getRouteApi('/_authenticated/channel-health')
 
 const windows: { value: ChannelHealthWindow; label: string }[] = [
   { value: '15m', label: '近 15 分钟' },
@@ -88,9 +86,21 @@ function normalizeWindow(raw: string | undefined): ChannelHealthWindow {
 }
 
 export function ChannelHealthPage() {
-  const search = route.useSearch()
-  const navigate = route.useNavigate()
-  const rootNavigate = useNavigate()
+  const rawSearch = useSearch({ strict: false }) as {
+    window?: string
+    model?: string
+    channel_id?: string
+  }
+  const search = {
+    window: typeof rawSearch.window === 'string' ? rawSearch.window : undefined,
+    model: typeof rawSearch.model === 'string' ? rawSearch.model : undefined,
+    channel_id:
+      typeof rawSearch.channel_id === 'string'
+        ? rawSearch.channel_id
+        : undefined,
+  }
+  const navigate = useNavigate()
+  const rootNavigate = navigate
   const queryClient = useQueryClient()
   const activeWindow = normalizeWindow(search.window)
   const [refreshMs, setRefreshMs] = useState<number | false>(30_000)
@@ -379,10 +389,10 @@ export function ChannelHealthPage() {
               label: '查看渠道失败尝试',
               onSelect: () =>
                 void rootNavigate({
-                  to: '/request-logs',
+                  to: '/ops/requests',
                   search: {
                     failed_channel_id: row.original.channel_id,
-                  },
+                  } as never,
                 }),
             },
           ]}
@@ -754,10 +764,11 @@ export function ChannelHealthPage() {
                     onChange={(e) => {
                       const next = e.target.value
                       void navigate({
-                        search: (prev) => ({
+                        to: '.',
+                        search: ((prev: Record<string, unknown>) => ({
                           ...prev,
                           model: next === 'ALL' ? undefined : next,
-                        }),
+                        })) as never,
                       })
                     }}
                     className={selectClass}
@@ -822,10 +833,11 @@ export function ChannelHealthPage() {
                     value={activeWindow}
                     onChange={(e) =>
                       void navigate({
-                        search: (prev) => ({
+                        to: '.',
+                        search: ((prev: Record<string, unknown>) => ({
                           ...prev,
                           window: e.target.value as ChannelHealthWindow,
-                        }),
+                        })) as never,
                       })
                     }
                     className={selectClass}

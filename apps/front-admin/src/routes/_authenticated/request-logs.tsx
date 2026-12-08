@@ -1,16 +1,12 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { listSearch } from '@/lib/list-search'
-import { RequestLogsPage } from '@/features/monitoring/request-logs-page'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/request-logs')({
-  validateSearch: listSearch(
-    'request_id',
-    'model',
-    'channel',
-    'channel_id',
-    'failure_kind',
-    'failed_channel_id',
-    'outcome'
-  ),
-  component: RequestLogsPage,
+  validateSearch: (search: Record<string, unknown>) => search,
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: '/ops/requests',
+      search: search as never,
+      replace: true,
+    })
+  },
 })

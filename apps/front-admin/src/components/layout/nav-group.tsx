@@ -163,8 +163,12 @@ function checkIsActive(href: string, item: NavItem, mainNav = false) {
   const matches = (url: string | undefined) =>
     url !== undefined &&
     (path === url || (url !== '/' && path.startsWith(`${url}/`)))
+  const matchesPrefix =
+    'activePrefixes' in item &&
+    !!item.activePrefixes?.some((prefix) => matches(prefix))
   return (
     matches(item.url) ||
+    matchesPrefix ||
     (mainNav && !!item.items?.some(({ url }) => matches(url)))
   )
 }

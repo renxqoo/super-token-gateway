@@ -35,7 +35,7 @@ describe('signing in', () => {
     const { screen, router } = await submitCredentials()
 
     await expect
-      .element(screen.getByRole('heading', { name: '用户', exact: true }))
+      .element(screen.getByRole('heading', { name: '用户与邀请', exact: true }))
       .toBeInTheDocument()
     expect(router.state.location.pathname).toBe('/users')
     expect(router.state.location.search).toMatchObject({ page: 2 })

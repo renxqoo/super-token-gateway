@@ -1,6 +1,12 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { PluginReleasesPage } from '@/features/plugin-center/plugin-releases-page'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/plugin-releases')({
-  component: PluginReleasesPage,
+  validateSearch: (search: Record<string, unknown>) => search,
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: '/plugins',
+      search: { ...search, tab: 'releases' } as never,
+      replace: true,
+    })
+  },
 })
