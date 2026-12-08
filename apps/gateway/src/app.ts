@@ -3,8 +3,11 @@ import type { SQL } from "bun";
 import {
   assertSchemaVersion,
   assertServiceRole,
+  claimBackgroundChannelProbe,
+  completeBackgroundChannelProbe,
   createAsyncTasksRepository,
   createCatalogRepository,
+  createChannelHealthStore,
   createDatabase,
   createGatewayConfigNodeRepository,
   createInferenceRequestLogWriter,
@@ -29,6 +32,8 @@ import {
   VertexTokens,
 } from "@gateway/runtime";
 import { createWorkerRunner } from "@gateway/worker";
+import { createChannelHealthCollector } from "./channel-health-collector.ts";
+import { probeChannelConnectivity } from "./channel-probe.ts";
 import type { GatewayConfig } from "./config.ts";
 import { createConsoleAdmissionCheck } from "./console-admission.ts";
 import type { AsyncTaskHandlerDeps } from "./async-tasks.ts";
@@ -75,7 +80,19 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
   const queries = createLedgerQueries(db);
   const requestLogDb = createDatabase(config.databaseUrl, 1);
   const requestLogs = createInferenceRequestLogWriter(requestLogDb);
+  const healthDb = config.healthDatabaseUrl
+    ? createDatabase(config.healthDatabaseUrl, 1)
+    : ownsDb
+      ? createDatabase(config.databaseUrl, 1)
+      : db;
+  const ownsHealthDb = healthDb !== db;
+  const healthStore = createChannelHealthStore(healthDb);
   const nodeId = crypto.randomUUID();
+  const healthCollector = createChannelHealthCollector({
+    store: healthStore,
+    nodeId,
+    flushIntervalMs: config.channelHealthFlushMs,
+  });
   const metrics = new GatewayMetrics(config.accessLog ?? false);
   const traceQueue = config.traceExport
     ? createTraceQueue(config.traceExport, config.keyPepper)
@@ -195,10 +212,12 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
   let clusterRef: ClusterCoordinator | null = null;
   const externalOnStateChange = options.routerOptions?.onStateChange;
   const router = new SmartRouter({
+    slowStartWindowMs: 60_000,
     ...options.routerOptions,
     onStateChange(event) {
       externalOnStateChange?.(event);
       clusterRef?.publishCircuitEvent(event);
+      healthCollector.recordCircuitTransition(event);
     },
   });
 
@@ -209,6 +228,10 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     ...(config.redisSentinel ? { sentinel: config.redisSentinel } : {}),
     onCircuitEvent(event) {
       router.applyRemoteEvent(event);
+    },
+    onSupplierFundingEvent: healthCollector.recordSupplierFunding,
+    onActiveHealthReplay(events) {
+      router.applyActiveAnomalySnapshot(events);
     },
     onConfigEpoch(event) {
       void snapshot.refreshTo(event.epoch).catch(() => {
@@ -359,6 +382,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     getTokenizerExecutor,
     lifecycle,
     metrics,
+    healthCollector,
     recordInferenceRequest: requestLogs.record,
     state: proxyState,
     ...(traceQueue ? { traceQueue } : {}),
@@ -474,6 +498,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
       ...(bodyBufferBudget?.metrics() ?? []),
       ...(traceQueue?.metrics() ?? []),
       ...requestLogs.metrics(),
+      ...healthCollector.metrics(),
     ];
     return new Response(`${text.trimEnd()}\n${ingressMetrics.join("\n")}\n`, {
       headers: { "content-type": "text/plain; version=0.0.4; charset=utf-8" },
@@ -513,7 +538,126 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     wasmExecutor: providerWasmExecutor,
     transport,
     vertexTokens,
+    healthStore,
+    healthCollector,
+    runBackgroundChannelProbes,
+    state: proxyState,
   });
+
+  let nodeHealthTimer: ReturnType<typeof setInterval> | undefined;
+  const probeLastAttemptAt = new Map<string, number>();
+  const probeConsecutiveSuccesses = new Map<string, { version: string; count: number }>();
+
+  async function runBackgroundChannelProbes(signal: AbortSignal): Promise<number> {
+    if (!snapshot.isLoaded()) return 0;
+    const snap = snapshot.get();
+    const nowMs = Date.now();
+    let probed = 0;
+    const dueOrder = router
+      .snapshot()
+      .sort(
+        (left, right) =>
+          (probeLastAttemptAt.get(left.channel_id) ?? 0) -
+          (probeLastAttemptAt.get(right.channel_id) ?? 0),
+      );
+    for (const live of dueOrder) {
+      if (signal.aborted) break;
+      const recoveryVersion = router.probeRecoveryVersion(live.channel_id);
+      if (recoveryVersion === undefined) {
+        probeConsecutiveSuccesses.delete(live.channel_id);
+        continue;
+      }
+      const ch = snap.channels.get(live.channel_id);
+      if (!ch?.enabled || snap.accounts.get(ch.account_id)?.state !== "ACTIVE") {
+        probeLastAttemptAt.delete(live.channel_id);
+        probeConsecutiveSuccesses.delete(live.channel_id);
+        continue;
+      }
+      const override = snap.channelRuntimeOverrides?.get(ch.id);
+      if (
+        override?.mode === "DRAINED" &&
+        (!override.expires_at || Date.parse(override.expires_at) > nowMs)
+      ) {
+        probeConsecutiveSuccesses.delete(ch.id);
+        continue;
+      }
+      const probeCfg =
+        ch.routing_policy?.health_probe &&
+        typeof ch.routing_policy.health_probe === "object" &&
+        !Array.isArray(ch.routing_policy.health_probe)
+          ? (ch.routing_policy.health_probe as Record<string, unknown>)
+          : undefined;
+      if (probeCfg?.enabled === false) {
+        probeConsecutiveSuccesses.delete(ch.id);
+        continue;
+      }
+      const intervalMs =
+        typeof probeCfg?.interval_ms === "number" && probeCfg.interval_ms >= 5_000
+          ? probeCfg.interval_ms
+          : 30_000;
+      const timeoutMs =
+        typeof probeCfg?.timeout_ms === "number" && probeCfg.timeout_ms >= 500
+          ? probeCfg.timeout_ms
+          : 5_000;
+      const successThreshold =
+        typeof probeCfg?.success_threshold === "number" && probeCfg.success_threshold >= 1
+          ? Math.floor(probeCfg.success_threshold)
+          : 1;
+      const mode =
+        probeCfg?.mode === "chat_minimal" || probeCfg?.mode === "models" ? probeCfg.mode : "models";
+      const leaseMs = Math.max(intervalMs, timeoutMs);
+      const dueCheckStartedAt = performance.now();
+      const version = `${ch.config_revision}:${recoveryVersion}`;
+      const currentRecovery = () =>
+        router.probeRecoveryVersion(ch.id) === recoveryVersion &&
+        snapshot.get().channels.get(ch.id)?.config_revision === ch.config_revision;
+      const claim =
+        mode === "chat_minimal"
+          ? await claimBackgroundChannelProbe(db, ch.id, leaseMs, version)
+          : undefined;
+      if ((mode === "chat_minimal" && !claim) || signal.aborted) continue;
+      if (!claim && Date.now() - (probeLastAttemptAt.get(ch.id) ?? 0) < intervalMs) continue;
+      const budgetMs = claim
+        ? Math.floor(leaseMs - (performance.now() - dueCheckStartedAt))
+        : timeoutMs;
+      if (budgetMs <= 0 || !currentRecovery()) continue;
+      probeLastAttemptAt.set(ch.id, Date.now());
+      const res = await probeChannelConnectivity(
+        { config, snapshot, transport, vertexTokens, router, healthCollector },
+        ch.id,
+        { mode, timeout_ms: Math.min(timeoutMs, budgetMs), recover_on_success: false },
+        signal,
+      );
+      const success = !signal.aborted && currentRecovery() && res.status === 200 && res.recoverable;
+      if (claim) {
+        const recovered = await completeBackgroundChannelProbe(
+          db,
+          ch.id,
+          claim,
+          success,
+          successThreshold,
+        );
+        if (recovered && !signal.aborted && currentRecovery())
+          router.markProbeRecovered(ch.id, 60_000);
+      }
+      if (signal.aborted) continue;
+      probed++;
+      if (claim) continue;
+      if (success) {
+        const previous = probeConsecutiveSuccesses.get(ch.id);
+        const nextCount = (previous?.version === version ? previous.count : 0) + 1;
+        if (nextCount >= successThreshold) {
+          probeConsecutiveSuccesses.delete(ch.id);
+          router.markProbeRecovered(ch.id, 60_000);
+        } else {
+          probeConsecutiveSuccesses.set(ch.id, { version, count: nextCount });
+        }
+      } else {
+        probeConsecutiveSuccesses.delete(ch.id);
+      }
+    }
+    return probed;
+  }
 
   const worker =
     config.mode === "all-in-one"
@@ -523,6 +667,9 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
           ...(config.businessWebhookToken
             ? { businessWebhookToken: config.businessWebhookToken }
             : {}),
+          probeChannels: runBackgroundChannelProbes,
+          healthDb,
+          channelHealthRetentionDays: config.channelHealthRetentionDays ?? 30,
         })
       : null;
 
@@ -536,6 +683,8 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     cluster,
     lifecycle,
     metrics,
+    healthStore,
+    healthCollector,
     metricsResponse,
     publicApp,
     fetchPublic: fetchInference,
@@ -557,6 +706,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
       if (checks.length > 0) await Promise.all(checks);
       await assertSchemaVersion(db);
       if (controlDb !== db) await assertSchemaVersion(controlDb);
+      if (healthDb !== db) await assertSchemaVersion(healthDb);
       if (config.requireDbRoles) {
         await Promise.all([
           assertServiceRole(db, "stg_data"),
@@ -566,17 +716,33 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
       await snapshot.load();
       await cluster.start();
       await snapshot.start();
+      healthCollector.start();
+      const reportMs = config.nodeHealthReportMs ?? 5_000;
+      if (reportMs > 0) {
+        nodeHealthTimer = setInterval(() => {
+          if (cluster.isRedisConnected()) {
+            void cluster.reportNodeChannelHealth(router.snapshot());
+          }
+        }, reportMs);
+        nodeHealthTimer.unref();
+      }
       if (worker) await worker.start();
       pressure?.start();
     },
 
     async close(drainMs = 5000): Promise<void> {
       pressure?.stop();
+      if (nodeHealthTimer) {
+        clearInterval(nodeHealthTimer);
+        nodeHealthTimer = undefined;
+      }
       const draining = lifecycle.drain(drainMs);
       await draining;
       await traceQueue?.close();
+      await healthCollector.drain(drainMs);
       await requestLogs.drain(drainMs);
       await requestLogDb.close();
+      if (ownsHealthDb) await healthDb.close();
       proxyState.close();
       await snapshot.stop();
       await ledger.drain();

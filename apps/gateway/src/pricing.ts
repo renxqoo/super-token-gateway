@@ -319,6 +319,50 @@ function hasAnyFxPair(snap: ConfigSnapshot, baseCurrency: string, quoteCurrency:
   );
 }
 
+export function convertAtomsBySnapshotFx(
+  snap: ConfigSnapshot,
+  atoms: bigint,
+  fromCurrency: string,
+  toCurrency: string,
+  nowMs = Date.now(),
+): bigint | null {
+  if (fromCurrency === toCurrency) return atoms;
+  const list = snap.fxRateVersions;
+  if (!list || list.length === 0) return null;
+  let direct: (typeof list)[number] | undefined;
+  let inverse: (typeof list)[number] | undefined;
+  for (const fx of list) {
+    const fromMs = Date.parse(fx.effective_from);
+    if (!Number.isFinite(fromMs) || fromMs > nowMs) continue;
+    if (fx.effective_to !== null) {
+      const toMs = Date.parse(fx.effective_to);
+      if (!Number.isFinite(toMs) || toMs <= nowMs) continue;
+    }
+    if (fx.base_currency === fromCurrency && fx.quote_currency === toCurrency) {
+      if (!direct || Date.parse(fx.effective_from) >= Date.parse(direct.effective_from)) {
+        direct = fx;
+      }
+    } else if (fx.base_currency === toCurrency && fx.quote_currency === fromCurrency) {
+      if (!inverse || Date.parse(fx.effective_from) >= Date.parse(inverse.effective_from)) {
+        inverse = fx;
+      }
+    }
+  }
+  if (direct) {
+    const num = BigInt(direct.rate_numerator);
+    const den = BigInt(direct.rate_denominator);
+    if (den <= 0n) return null;
+    return (atoms * num + den - 1n) / den;
+  }
+  if (inverse) {
+    const num = BigInt(inverse.rate_denominator);
+    const den = BigInt(inverse.rate_numerator);
+    if (den <= 0n) return null;
+    return (atoms * num + den - 1n) / den;
+  }
+  return null;
+}
+
 export function canRouteMatchCurrency(
   snap: ConfigSnapshot,
   billingPrice: PriceVersionRecord,

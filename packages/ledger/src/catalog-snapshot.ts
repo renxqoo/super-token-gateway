@@ -9,6 +9,7 @@ import type {
   ApiKeyRecord,
   UpstreamAccountRecord,
   ChannelRecord,
+  ChannelRuntimeOverrideRecord,
   ModelRecord,
   PriceVersionRecord,
   PricingModifierRecord,
@@ -26,6 +27,7 @@ import {
   apiKeys,
   upstreamAccounts,
   channels,
+  channelRuntimeOverrides,
   models,
   priceVersions,
   pricingModifiers,
@@ -228,6 +230,7 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
         pluginMetaRows,
         wasmBytesById,
         revokedRows,
+        runtimeOverrideRows,
       } = await orm.transaction(
         async (tx) => {
           const [
@@ -244,6 +247,7 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
             routeRows,
             pluginMetaRows,
             revokedRows,
+            runtimeOverrideRows,
           ] = await Promise.all([
             tx
               .select({ version: configEpoch.version, lineageToken: configEpoch.lineageToken })
@@ -283,6 +287,7 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
               .where(eq(plugins.enabled, true))
               .orderBy(desc(plugins.createdAt), asc(plugins.id)),
             tx.select({ id: pluginRevocations.pluginId }).from(pluginRevocations),
+            tx.select().from(channelRuntimeOverrides),
           ]);
           const missingWasmIds: string[] = [];
           for (const row of pluginMetaRows) {
@@ -317,6 +322,7 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
             pluginMetaRows,
             wasmBytesById,
             revokedRows,
+            runtimeOverrideRows,
           };
         },
         { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -337,6 +343,19 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
 
       const channelMap = new Map<string, ChannelRecord>();
       for (const r of channelRows) channelMap.set(r.id, channelRecord(r));
+
+      const channelRuntimeOverrideMap = new Map<string, ChannelRuntimeOverrideRecord>();
+      for (const r of runtimeOverrideRows) {
+        channelRuntimeOverrideMap.set(r.channelId, {
+          channel_id: r.channelId,
+          mode: r.mode,
+          weight_factor: Number(r.weightFactor),
+          reason: r.reason ?? null,
+          expires_at: r.expiresAt ?? null,
+          updated_by: r.updatedBy ?? null,
+          updated_at: r.updatedAt,
+        });
+      }
 
       const modelMap = new Map<string, ModelRecord>();
       for (const r of modelRows) {
@@ -427,6 +446,7 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
         keysByVerifier,
         accounts: accountMap,
         channels: channelMap,
+        channelRuntimeOverrides: channelRuntimeOverrideMap,
         models: modelMap,
         prices: priceMap,
         pricingOverridesByBillingAccount,

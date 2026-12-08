@@ -146,7 +146,7 @@ export function ChannelDialog({ channel, onClose }: ChannelDialogProps) {
             control={control}
             name='routing_policy'
             label='路由策略（JSON）'
-            description='支持 zdr (boolean)、data_collection ("allow"|"deny")、quantization (如 "fp8")、tags (string[])。'
+            description='支持 zdr、data_collection、quantization、tags，以及 timeouts (connect_timeout_ms / first_content_timeout_ms / stream_idle_timeout_ms)、health_probe (enabled / mode / interval_ms / upstream_model)、quarantine、cache_affinity。'
             rows={6}
             code
           />

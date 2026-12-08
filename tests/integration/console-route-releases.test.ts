@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
+import type { RouteReleaseInput, RouteReleaseResult } from "@gateway/contracts";
 import { createGatewayRuntime } from "@gateway/gateway";
-import { waitFor } from "./adversarial-billing-fixture.ts";
 import {
   accountId,
   adminAccess,
@@ -11,6 +11,7 @@ import {
   h,
   registerSyncFixture,
   supplierPriceId,
+  withBlockedConfigReport,
 } from "./console-sync-fixture.ts";
 
 registerSyncFixture();
@@ -44,7 +45,7 @@ async function createRoute(priority: number, weight: number, channel = channelId
   return { ...input, id: result.data.id };
 }
 
-async function releaseInput(first: string, second: string) {
+async function releaseInput(first: string, second: string): Promise<RouteReleaseInput> {
   const view = await h.adminApi<RoutingView>("GET", routing, adminAccess);
   expect(view.status).toBe(200);
   const revisions = new Map(view.data.routes.map((route) => [route.id, route.source_revision]));
@@ -63,6 +64,73 @@ async function liveRoutes(first: string, second: string) {
   expect(view.status).toBe(200);
   const current = new Map(view.data.routes.map((route) => [route.id, route]));
   return [current.get(first), current.get(second)];
+}
+
+async function waitForConfirmations(releaseId: string, epoch: number, nodeIds: string[]) {
+  const expectedNodes = [...nodeIds].sort();
+  const deadline = performance.now() + 5_000;
+  for (;;) {
+    const observed = await h.adminApi<RouteReleaseResult>(
+      "GET",
+      releases + "/" + releaseId,
+      adminAccess,
+    );
+    expect(observed.status, JSON.stringify(observed.data)).toBe(200);
+    expect(observed.data).toMatchObject({ id: releaseId, config_epoch: epoch });
+    expect([...observed.data.expected_nodes].sort()).toEqual(expectedNodes);
+    const { nodes } = observed.data;
+    expect(nodes.map(({ node_id }) => node_id).sort()).toEqual(expectedNodes);
+    if (nodes.every(({ status }) => status === "APPLIED") || performance.now() >= deadline) {
+      for (const node of nodes) {
+        expect(node).toMatchObject({
+          status: "APPLIED",
+          applied_epoch: epoch,
+          applied_at: expect.any(String),
+        });
+      }
+      return;
+    }
+    await Bun.sleep(20);
+  }
+}
+
+async function publishWithCompetingReservation(
+  winner: RouteReleaseInput,
+  loser: RouteReleaseInput,
+) {
+  const reserved = Promise.withResolvers<void>();
+  const forwardWinner = Promise.withResolvers<void>();
+  let winnerReserved = false;
+  h.setGatewayInterceptor(async (url, init, forward) => {
+    if (
+      !winnerReserved &&
+      init?.method === "POST" &&
+      new URL(url).pathname === "/internal/v1/models/sync-gpt/route-releases"
+    ) {
+      winnerReserved = true;
+      reserved.resolve();
+      await forwardWinner.promise;
+    }
+    return forward();
+  });
+  const publish = h.adminApi("POST", releases, adminAccess, winner);
+  try {
+    await Promise.race([
+      reserved.promise,
+      publish.then(({ status }) => {
+        throw new Error(`Publishing returned ${status} before reserving the routes`);
+      }),
+    ]);
+    const rejected = await h.adminApi("POST", releases, adminAccess, loser);
+    expect(rejected.status).toBe(409);
+    expect(rejected.data.error).toMatchObject({ code: "route_release_conflict" });
+  } finally {
+    forwardWinner.resolve();
+    await publish.catch(() => undefined);
+    h.setGatewayInterceptor(null);
+  }
+  const accepted = await publish;
+  expect(accepted.status).toBe(200);
 }
 
 test("a two-route release survives a lost response, confirms node application, and reverses as one change", async () => {
@@ -138,9 +206,7 @@ test("a two-route release survives a lost response, confirms node application, a
     id: input.id,
     config_epoch: input.expected_epoch + 1,
   });
-  const nodes = committed.data.nodes as { status: string }[];
-  expect(nodes.length).toBeGreaterThan(0);
-  expect(nodes.some((node) => node.status === "APPLIED")).toBe(true);
+  await waitForConfirmations(input.id, input.expected_epoch + 1, [h.gateway.cluster.nodeId]);
   expect(await liveRoutes(first.id, second.id)).toMatchObject([
     { priority: 0, weight: 30, source_revision: 2 },
     { priority: 10, weight: 70, source_revision: 2 },
@@ -219,51 +285,51 @@ test("a stale member blocks the entire release and leaves both deployed values i
   ]);
 });
 
-test("parallel publishes leave one committed pair and replicas confirm the exact epoch", async () => {
-  const first = await createRoute(10, 70);
-  const second = await createRoute(0, 30);
-  const peer = createGatewayRuntime({ config: h.gatewayConfig, db: h.gwDb, wasmExecutor: null });
-  try {
-    await peer.start();
-    const input = await releaseInput(first.id, second.id);
-    const competing = {
-      ...input,
-      id: crypto.randomUUID(),
-      targets: [
-        { ...input.targets[0]!, weight: 20 },
-        { ...input.targets[1]!, weight: 80 },
-      ],
-    };
-    const results = await Promise.all([
-      h.adminApi("POST", releases, adminAccess, input),
-      h.adminApi("POST", releases, adminAccess, competing),
-    ]);
-    expect(results.map((result) => result.status).sort()).toEqual([200, 409]);
-    const winner = results[0]!.status === 200 ? input : competing;
-    const epoch = input.expected_epoch + 1;
-    await peer.snapshot.refreshTo(epoch);
-    const routes = peer.snapshot.get().routesByModel.get(model) ?? [];
-    expect(
-      winner.targets.map((target) => routes.find((route) => route.id === target.route_id)),
-    ).toMatchObject(winner.targets.map(({ priority, weight }) => ({ priority, weight })));
-    await waitFor(async () => {
-      const observed = await h.adminApi<{
-        config_epoch: number;
-        nodes: { status: string; applied_epoch: number }[];
-      }>("GET", releases + "/" + winner.id, adminAccess);
-      expect(observed.status).toBe(200);
-      expect(observed.data.config_epoch).toBe(epoch);
-      expect(observed.data.nodes).toHaveLength(2);
-      return observed.data.nodes.every(
-        (node) => node.status === "APPLIED" && node.applied_epoch === epoch,
-      );
-    });
-    const loser = results[0]!.status === 409 ? input : competing;
-    expect((await h.adminApi("GET", releases + "/" + loser.id, adminAccess)).status).toBe(404);
-  } finally {
-    await peer.close();
-  }
-});
+test.each([20, 30])(
+  "symptom: parallel publish treats a replica's loaded snapshot as a durable confirmation (winner weight %i)",
+  async (weight) => {
+    const first = await createRoute(10, 70);
+    const second = await createRoute(0, 30);
+    const peer = createGatewayRuntime({ config: h.gatewayConfig, db: h.gwDb, wasmExecutor: null });
+    try {
+      await peer.start();
+      const winner = await releaseInput(first.id, second.id);
+      winner.targets[0].weight = weight;
+      winner.targets[1].weight = 100 - weight;
+      const loser = await releaseInput(first.id, second.id);
+      loser.targets[0].weight = 50 - weight;
+      loser.targets[1].weight = 50 + weight;
+      const epoch = winner.expected_epoch + 1;
+      await withBlockedConfigReport(peer.cluster.nodeId, async () => {
+        await publishWithCompetingReservation(winner, loser);
+        await peer.snapshot.refreshTo(epoch);
+        const snapshot = peer.snapshot.get();
+        expect(snapshot.epoch).toBe(epoch);
+        const routes = snapshot.routesByModel.get(model) ?? [];
+        expect(
+          winner.targets.map((target) => routes.find((route) => route.id === target.route_id)),
+        ).toMatchObject(winner.targets.map(({ priority, weight }) => ({ priority, weight })));
+        const observed = await h.adminApi<RouteReleaseResult>(
+          "GET",
+          releases + "/" + winner.id,
+          adminAccess,
+        );
+        expect(observed.status).toBe(200);
+        expect(observed.data.config_epoch).toBe(epoch);
+        expect(
+          observed.data.nodes.find(({ node_id }) => node_id === peer.cluster.nodeId),
+        ).toMatchObject({
+          status: "PENDING",
+          applied_at: null,
+        });
+      });
+      await waitForConfirmations(winner.id, epoch, [h.gateway.cluster.nodeId, peer.cluster.nodeId]);
+      expect((await h.adminApi("GET", releases + "/" + loser.id, adminAccess)).status).toBe(404);
+    } finally {
+      await peer.close();
+    }
+  },
+);
 
 test("an unavailable Gateway leaves a pending intent that the Console reconciler submits", async () => {
   const first = await createRoute(10, 70);

@@ -5,11 +5,36 @@ import {
   BATCH_RENEW_LUA,
   BATCH_INGRESS_WINDOW_LUA,
   BATCH_RELEASE_LUA,
+  SUBSIDY_BUDGET_LUA,
   evalPermitPrepared,
   batchIngressWindowSha,
   withRedisDeadline,
 } from "./cluster-redis.ts";
-import type { CircuitTransition } from "./router.ts";
+import {
+  isChannelHealthEvent,
+  isFundingEnvelope,
+  publishRedisCircuitEvent,
+  publishRedisSupplierFunding,
+  readRedisClusterChannelHealth,
+  replayRedisActiveHealth,
+  writeRedisNodeChannelHealth,
+  type ClusterCircuitEvent,
+  type NodeChannelHealthReport,
+} from "./cluster-health-redis.ts";
+import {
+  createSupplierFundingCooldowns,
+  type SupplierFundingEvent,
+} from "./supplier-funding-cooldowns.ts";
+import type { ChannelHealthSnapshot } from "./router.ts";
+
+import { LocalSubsidyBudgetTracker, type SubsidyBudgetCheckResult } from "./subsidy-budget.ts";
+import {
+  RedisSubsidyReleases,
+  subsidyReceiptKey,
+  updateRedisHourlySubsidyBudget,
+} from "./subsidy-budget-redis.ts";
+
+export type { ClusterCircuitEvent, NodeChannelHealthReport };
 
 type PendingIngressCheck = {
   ip: string;
@@ -23,8 +48,6 @@ const INGRESS_BATCH_MAX = 256;
 const MAX_INGRESS_IN_FLIGHT = 8;
 const INGRESS_KEY_CACHE_MAX = 4096;
 
-export type ClusterCircuitEvent = CircuitTransition & { node_id: string };
-
 export type ClusterEpochEvent = {
   node_id: string;
   epoch: number;
@@ -36,6 +59,8 @@ export type ClusterCoordinatorOptions = {
   namespace?: string;
   nodeId?: string;
   onCircuitEvent?: (event: ClusterCircuitEvent) => void;
+  onActiveHealthReplay?: (events: ClusterCircuitEvent[]) => void;
+  onSupplierFundingEvent?: (event: SupplierFundingEvent) => void;
   onConfigEpoch?: (event: ClusterEpochEvent) => void;
 };
 
@@ -52,7 +77,11 @@ export class RedisClusterConnection {
   readonly nodeId: string;
   readonly namespace: string;
   readonly redisUrl: string | undefined;
+  readonly supplierFunding: ReturnType<typeof createSupplierFundingCooldowns>;
+  private readonly subsidyBudget = new LocalSubsidyBudgetTracker();
+  private readonly subsidyReleases = new RedisSubsidyReleases();
   private readonly onCircuitEvent: ClusterCoordinatorOptions["onCircuitEvent"];
+  private readonly onActiveHealthReplay: ClusterCoordinatorOptions["onActiveHealthReplay"];
   private readonly onConfigEpoch: ClusterCoordinatorOptions["onConfigEpoch"];
   private client: RedisClient | null = null;
   private maintClient: RedisClient | null = null;
@@ -82,7 +111,20 @@ export class RedisClusterConnection {
     this.namespace = options.namespace ?? "stg";
     this.nodeId = options.nodeId ?? crypto.randomUUID();
     this.onCircuitEvent = options.onCircuitEvent;
+    this.onActiveHealthReplay = options.onActiveHealthReplay;
     this.onConfigEpoch = options.onConfigEpoch;
+    this.supplierFunding = createSupplierFundingCooldowns((event) => {
+      options.onSupplierFundingEvent?.(event);
+      if (this.client && this.connected) {
+        publishRedisSupplierFunding(
+          this.client,
+          this.circuitTopic(),
+          this.activeHealthKey(),
+          this.nodeId,
+          event,
+        );
+      }
+    });
   }
 
   get commandClient() {
@@ -125,6 +167,18 @@ export class RedisClusterConnection {
 
   private epochTopic(): string {
     return `${this.namespace}:epoch`;
+  }
+
+  private activeHealthKey(): string {
+    return `${this.namespace}:channel_health:active`;
+  }
+
+  private nodeHealthKey(): string {
+    return `${this.namespace}:channel_health:nodes`;
+  }
+
+  private subsidyBudgetKey(scopeKey: string, hourBucket: string): string {
+    return `${this.namespace}:subsidy:${scopeKey}:${hourBucket}`;
   }
 
   async start(): Promise<void> {
@@ -290,6 +344,7 @@ export class RedisClusterConnection {
           connecting.send("SCRIPT", ["LOAD", BATCH_RENEW_LUA]),
           connecting.send("SCRIPT", ["LOAD", BATCH_INGRESS_WINDOW_LUA]),
           connecting.send("SCRIPT", ["LOAD", BATCH_RELEASE_LUA]),
+          connecting.send("SCRIPT", ["LOAD", SUBSIDY_BUDGET_LUA]),
         ]),
         2000,
       );
@@ -298,8 +353,15 @@ export class RedisClusterConnection {
       await withRedisDeadline(
         sub.subscribe(this.circuitTopic(), (message) => {
           try {
-            const parsed = JSON.parse(message) as ClusterCircuitEvent;
-            if (parsed.node_id && parsed.node_id !== this.nodeId) {
+            const parsed = JSON.parse(message);
+            if (isFundingEnvelope(parsed)) {
+              if (parsed.funding_node_id !== this.nodeId)
+                this.supplierFunding.apply(parsed.supplier_funding);
+            } else if (
+              isChannelHealthEvent(parsed) &&
+              parsed.node_id &&
+              parsed.node_id !== this.nodeId
+            ) {
               this.onCircuitEvent?.(parsed);
             }
           } catch {
@@ -328,6 +390,8 @@ export class RedisClusterConnection {
         return;
       }
       await this.lifecycle.beforeReady(maint);
+      await this.replayActiveHealth(maint);
+      await this.subsidyReleases.flush(maint);
       if (this.closed) {
         sub.close();
         maint.close();
@@ -587,10 +651,86 @@ export class RedisClusterConnection {
     });
   }
 
+  private async replayActiveHealth(redis: RedisClient): Promise<void> {
+    await replayRedisActiveHealth(
+      redis,
+      this.activeHealthKey(),
+      this.onActiveHealthReplay,
+      (event) => this.supplierFunding.apply(event),
+    );
+  }
+
   publishCircuitEvent(event: Omit<ClusterCircuitEvent, "node_id">): void {
     if (!this.client || !this.connected) return;
-    const payload: ClusterCircuitEvent = { node_id: this.nodeId, ...event };
-    void this.client.publish(this.circuitTopic(), JSON.stringify(payload)).catch(() => undefined);
+    publishRedisCircuitEvent(
+      this.client,
+      this.circuitTopic(),
+      this.activeHealthKey(),
+      this.nodeId,
+      event,
+    );
+  }
+
+  async reportNodeChannelHealth(channels: ChannelHealthSnapshot[]): Promise<void> {
+    if (!this.client || !this.connected || this.closed) return;
+    await writeRedisNodeChannelHealth(this.client, this.nodeHealthKey(), this.nodeId, channels);
+  }
+
+  async readClusterChannelHealth(staleAfterMs = 30_000): Promise<NodeChannelHealthReport[]> {
+    if (!this.client || !this.connected || this.closed) return [];
+    return readRedisClusterChannelHealth(this.client, this.nodeHealthKey(), staleAfterMs);
+  }
+
+  consumeHourlySubsidyBudget(
+    scopeKey: string,
+    lossAtoms: bigint,
+    limitAtoms: bigint,
+    nowMs = Date.now(),
+    reservationId?: string,
+  ): Promise<SubsidyBudgetCheckResult> {
+    return this.subsidyBudget.consume(
+      scopeKey,
+      lossAtoms,
+      limitAtoms,
+      (k, bucket, loss, limit) =>
+        this.updateRedisSubsidyBudget(k, bucket, loss, limit, reservationId),
+      nowMs,
+      Boolean(this.redisUrl),
+      reservationId
+        ? (bucket) =>
+            this.subsidyReleases.release(
+              this.client,
+              this.subsidyBudgetKey(scopeKey, bucket),
+              reservationId,
+            )
+        : undefined,
+      reservationId
+        ? (bucket) => {
+            const key = subsidyReceiptKey(this.subsidyBudgetKey(scopeKey, bucket), reservationId);
+            void this.client?.send("EXPIRE", [key, "120", "LT"]).catch(() => undefined);
+          }
+        : undefined,
+    );
+  }
+
+  private async updateRedisSubsidyBudget(
+    scopeKey: string,
+    hourBucket: string,
+    lossAtoms: bigint,
+    limitAtoms: bigint,
+    reservationId?: string,
+  ): Promise<{ allowed: boolean; used: bigint } | null> {
+    const redis = this.client;
+    if (!redis || !this.connected || this.closed) return null;
+    const recovery = this.subsidyReleases.flush(redis);
+    if (recovery) await recovery;
+    return updateRedisHourlySubsidyBudget(
+      redis,
+      this.subsidyBudgetKey(scopeKey, hourBucket),
+      lossAtoms,
+      limitAtoms,
+      reservationId,
+    );
   }
 
   publishConfigEpoch(epoch: number): void {

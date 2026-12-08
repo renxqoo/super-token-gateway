@@ -17,6 +17,7 @@ import { upstreamAccounts, channels } from "../db/schema.ts";
 import { desc, eq } from "drizzle-orm";
 import { recordAuditLog, maskSecret } from "../auth.ts";
 import {
+  channelRoutingPolicySchema,
   GatewayError,
   SUPPLIER_BALANCE_QUERY_LIMIT,
   type SupplierCurrencyBalanceView,
@@ -71,7 +72,7 @@ const createChannelSchema = z
     rpm: z.number().int().min(1).max(10_000_000).default(1_000_000),
     concurrency: z.number().int().min(1).max(100_000).default(1000),
     enabled: z.boolean().default(true),
-    routing_policy: z.record(z.string(), z.unknown()).default({}),
+    routing_policy: channelRoutingPolicySchema.default({}),
     adapter_config: z.record(z.string(), z.unknown()).default({}),
   })
   .strict();
@@ -89,7 +90,7 @@ const updateChannelSchema = z
     rpm: z.number().int().min(1).max(10_000_000).optional(),
     concurrency: z.number().int().min(1).max(100_000).optional(),
     enabled: z.boolean().optional(),
-    routing_policy: z.record(z.string(), z.unknown()).optional(),
+    routing_policy: channelRoutingPolicySchema.optional(),
     adapter_config: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();

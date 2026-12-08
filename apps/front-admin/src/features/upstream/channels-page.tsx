@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { parityApi, upstreamApi } from '@/api'
-import { Plus } from 'lucide-react'
+import { HeartPulse, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import { type AdminChannelTestResult } from '@/api/parity'
 import { type Channel, type ChannelHealth } from '@/api/upstream'
@@ -21,6 +22,12 @@ import { StatusBadge } from '@/components/display/status-badge'
 import { SyncBadge } from '@/components/display/sync-badge'
 import { PageLayout } from '@/components/page/page-layout'
 import { ResourceTable, RowActions } from '@/components/resource-table'
+import {
+  cooldownTrackLabel,
+  formatDurationMs,
+  formatTps,
+} from '@/features/monitoring/channel-health-format'
+import { RuntimeOverrideDialog } from '@/features/monitoring/runtime-override-dialog'
 import { UpstreamAccountName } from '@/features/shared/entity-name'
 import { ChannelDialog } from './channel-dialog'
 
@@ -49,6 +56,25 @@ function ChannelDetails({ channel, health }: ChannelDetailsProps) {
                 ? '—'
                 : `${Math.round(health.ewma_latency_ms)} ms`,
           },
+          {
+            label: '输出速率（EWMA）',
+            value: formatTps(health?.ewma_tokens_per_sec),
+          },
+          {
+            label: '冷却状态',
+            value:
+              health && (health.cooldown_remaining_ms ?? 0) > 0
+                ? `${cooldownTrackLabel(health.cooldown_reason)}（剩余 ${formatDurationMs(health.cooldown_remaining_ms)}）`
+                : '无',
+          },
+          {
+            label: '人工运行时覆盖',
+            value:
+              health?.runtime_override &&
+              health.runtime_override.mode !== 'NORMAL'
+                ? `${health.runtime_override.mode === 'DRAINED' ? '已排空' : `降权 ×${health.runtime_override.weight_factor}`}${health.runtime_override.reason ? ` · ${health.runtime_override.reason}` : ''}`
+                : '正常',
+          },
           { label: '熔断退避级别', value: health?.backoff_level },
           {
             label: '正在探测',
@@ -73,6 +99,7 @@ export function ChannelsPage() {
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<Channel | null>(null)
   const [detail, setDetail] = useState<Channel | null>(null)
+  const [overriding, setOverriding] = useState<Channel | null>(null)
   const [testing, setTesting] = useState<Channel | null>(null)
   const [probeModel, setProbeModel] = useState('')
   const [testResult, setTestResult] = useState<AdminChannelTestResult | null>(
@@ -163,12 +190,33 @@ export function ChannelsPage() {
     {
       id: 'health',
       header: '健康状态',
-      cell: ({ row }) => (
-        <StatusBadge
-          domain='channelHealth'
-          value={healthById.get(row.original.id)?.state}
-        />
-      ),
+      cell: ({ row }) => {
+        const health = healthById.get(row.original.id)
+        const overrideMode = health?.runtime_override?.mode
+        const badgeValue =
+          overrideMode && overrideMode !== 'NORMAL'
+            ? overrideMode
+            : (health?.cooldown_remaining_ms ?? 0) > 0 &&
+                health?.state === 'CLOSED'
+              ? 'COOLDOWN'
+              : health?.state
+        return (
+          <div className='space-y-0.5'>
+            <StatusBadge domain='channelHealth' value={badgeValue} />
+            {health && (health.open_remaining_ms ?? 0) > 0 && (
+              <div className='text-xs text-muted-foreground'>
+                熔断 {formatDurationMs(health.open_remaining_ms)}
+              </div>
+            )}
+            {health && (health.cooldown_remaining_ms ?? 0) > 0 && (
+              <div className='text-xs text-muted-foreground'>
+                {cooldownTrackLabel(health.cooldown_reason)}{' '}
+                {formatDurationMs(health.cooldown_remaining_ms)}
+              </div>
+            )}
+          </div>
+        )
+      },
     },
     {
       accessorKey: 'syncStatus',
@@ -209,6 +257,10 @@ export function ChannelsPage() {
               label: '重置熔断器',
               onSelect: () => resetCircuitMutation.mutate(row.original.id),
             },
+            {
+              label: '人工排空 / 降权',
+              onSelect: () => setOverriding(row.original),
+            },
             { label: '编辑', onSelect: () => setEditing(row.original) },
           ]}
         />
@@ -221,9 +273,16 @@ export function ChannelsPage() {
       title='渠道'
       description='管理上游连接、凭据和限流。健康状态每 30 秒刷新一次。'
       actions={
-        <Button onClick={() => setCreating(true)}>
-          <Plus /> 新建渠道
-        </Button>
+        <div className='flex items-center gap-2'>
+          <Button variant='outline' asChild>
+            <Link to='/channel-health'>
+              <HeartPulse /> 渠道健康监控
+            </Link>
+          </Button>
+          <Button onClick={() => setCreating(true)}>
+            <Plus /> 新建渠道
+          </Button>
+        </div>
       }
     >
       {healthQuery.isError && (
@@ -241,6 +300,14 @@ export function ChannelsPage() {
       {creating && <ChannelDialog onClose={() => setCreating(false)} />}
       {editing && (
         <ChannelDialog channel={editing} onClose={() => setEditing(null)} />
+      )}
+      {overriding && (
+        <RuntimeOverrideDialog
+          channelId={overriding.id}
+          channelName={overriding.name}
+          currentOverride={healthById.get(overriding.id)?.runtime_override}
+          onClose={() => setOverriding(null)}
+        />
       )}
       <DetailSheet
         open={!!detail}

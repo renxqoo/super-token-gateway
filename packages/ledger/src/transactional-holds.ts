@@ -34,8 +34,9 @@ import {
   lotExpired,
 } from "./funds.ts";
 
-import { lockTransactionalHoldState } from "./transactional-hold-state.ts";
+import { lockFundedSupplierCell, lockTransactionalHoldState } from "./transactional-hold-state.ts";
 import { readEnterpriseFunding } from "./enterprise-allocations.ts";
+import { readSupplierFundingRevision, validateSupplierFundingHint } from "./supplier-funds.ts";
 import { allocateOrClampCustomerHold } from "./hold-clamping.ts";
 
 const DEMAND_WINDOW_MS = 2000;
@@ -131,7 +132,6 @@ export function createTransactionalHoldBatch(
         cellOffsets,
         items,
         retryContended,
-        parsed,
         idempotencyKeys,
       });
 
@@ -297,13 +297,32 @@ export function createTransactionalHoldBatch(
           return undefined;
         };
         let chosenCell = pickCell(acctCells.filter(sameLane)) ?? pickCell(acctCells);
+        const hint = item.supplier_funding_hint;
+        const funding =
+          hint &&
+          (await validateSupplierFundingHint(
+            tx,
+            item.supplier_account_id,
+            item.supplier_currency,
+            supplierAtoms,
+            hint,
+          ));
+        if (!chosenCell && funding && !funding.funded && funding.revision === hint?.revision) {
+          results[i] = {
+            ok: false,
+            code: "supplier_insufficient_balance",
+            message: "Supplier funding cells lack sufficient balance",
+          };
+          continue;
+        }
         const priorUnfundedQuote = smallestUnfundedQuote.get(acctCurKey);
         if (
           !chosenCell &&
-          !retryContended &&
-          (priorUnfundedQuote === undefined || supplierAtoms < priorUnfundedQuote)
+          (retryContended || priorUnfundedQuote === undefined || supplierAtoms < priorUnfundedQuote)
         ) {
-          const [extra] = await tx`
+          const [extra] = retryContended
+            ? await lockFundedSupplierCell(tx, item, supplierAtoms)
+            : await tx`
             SELECT account_id, currency, cell, balance_atoms::text, reserved_atoms::text, spent_atoms::text, revision::text
             FROM public.supplier_cells
             WHERE account_id = ${item.supplier_account_id} AND currency = ${item.supplier_currency}
@@ -322,11 +341,22 @@ export function createTransactionalHoldBatch(
           }
         }
         if (!chosenCell) {
-          if (!retryContended && acctCells.length < CELL_COUNT) retry.push(i);
+          const defer = !retryContended && acctCells.length < CELL_COUNT;
+          if (defer) retry.push(i);
           results[i] = {
             ok: false,
             code: "supplier_insufficient_balance",
             message: "Supplier funding cells lack sufficient balance",
+            ...(!defer && {
+              funding: {
+                revision: await readSupplierFundingRevision(
+                  tx,
+                  item.supplier_account_id,
+                  item.supplier_currency,
+                ),
+                rejected_atoms: supplierAtoms.toString(),
+              },
+            }),
           };
           continue;
         }
@@ -471,6 +501,7 @@ export function createTransactionalHoldBatch(
           held_atoms: customerAtoms.toString(),
           credit_atoms: creditPart.toString(),
           supplier_cell: chosenCell.cell,
+          ...(funding && { funding_revision: funding.revision }),
           ...(effectiveOutputBound !== undefined
             ? { effective_output_bound: effectiveOutputBound }
             : {}),

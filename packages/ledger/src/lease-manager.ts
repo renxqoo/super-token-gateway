@@ -370,16 +370,23 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
       );
     }
 
+    async function closeOwnedLease(leaseId: string, close: (leaseId: string) => Promise<boolean>) {
+      if (forceReleaseAll) {
+        let pending = releasingLeases.get(leaseId);
+        while (pending) {
+          await pending.catch(() => undefined);
+          pending = releasingLeases.get(leaseId);
+        }
+      }
+      await close(leaseId).catch(() => undefined);
+    }
+
     await closeIdleWalletLeases(wlToClose);
     await closeInParallel(
       wlToClose.filter((wl) => closingWalletLeases.has(wl)),
-      async (wl) => {
-        await closeWalletLeaseInPg(wl.leaseId).catch(() => undefined);
-      },
+      (wl) => closeOwnedLease(wl.leaseId, closeWalletLeaseInPg),
     );
-    await closeInParallel(slToClose, async (sl) => {
-      await closeSupplierLeaseInPg(sl.leaseId).catch(() => undefined);
-    });
+    await closeInParallel(slToClose, (sl) => closeOwnedLease(sl.leaseId, closeSupplierLeaseInPg));
   }
 
   let maintenance: Promise<void> | undefined;

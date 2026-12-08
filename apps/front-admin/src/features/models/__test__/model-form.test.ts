@@ -42,16 +42,106 @@ describe('model form', () => {
     expect(submit({ adaptive_mode }).adaptive_routing).toBe(expected)
   })
 
-  it('sends the supplier reserve limit in exact atoms', () => {
+  it('sends the supplier reserve limit and subsidy caps in exact atoms', () => {
     expect(
       submit({
         adaptive_mode: 'active',
+        routing_profile: 'experience_first',
+        fallback_margin_mode: 'budgeted_subsidy',
+        max_loss_per_request: '0.05',
+        max_loss_per_hour: '20',
         reserve_currency: 'USD',
         reserve_limit: '1.000000000000000001',
       }).adaptive_routing
     ).toMatchObject({
       mode: 'active',
+      profile: 'experience_first',
+      fallback_margin_policy: {
+        default_mode: 'budgeted_subsidy',
+        max_loss_per_request_atoms: '50000000000000000',
+        max_loss_per_hour_atoms: '20000000000000000000',
+      },
       supplier_reserve_limit: { currency: 'USD', atoms: '1000000000000000001' },
+    })
+  })
+
+  it('requires both subsidy caps for budgeted_subsidy and preserves advanced adaptive fields', () => {
+    for (const limits of [
+      {},
+      { max_loss_per_request: '1' },
+      { max_loss_per_hour: '1' },
+    ]) {
+      expect(
+        modelFormSchema.safeParse({
+          ...valid,
+          adaptive_mode: 'active',
+          fallback_margin_mode: 'budgeted_subsidy',
+          ...limits,
+        }).success
+      ).toBe(false)
+    }
+
+    const existing = {
+      name: 'demo',
+      displayName: 'Demo',
+      providerBrand: 'Brand',
+      description: '',
+      category: 'chat',
+      contextLength: 128000,
+      maxOutputTokens: 8192,
+      operations: ['chat'],
+      routingStrategy: 'WEIGHTED' as const,
+      adaptiveRouting: {
+        operations: ['chat', 'messages'],
+        mode: 'active' as const,
+        execution_policy: 'protected' as const,
+        profile: 'balanced' as const,
+        first_content_target_ms: 1500,
+        exploration_rate: 0.05,
+        slow_start_window_ms: 45_000,
+        cache_affinity_min_tokens: 4096,
+        fallback_margin_policy: {
+          default_mode: 'budgeted_subsidy' as const,
+          currency: 'USD',
+          max_loss_bps: 100,
+          max_loss_per_request_atoms: '1000000000000000000',
+          max_loss_per_hour_atoms: '5000000000000000000',
+          customer_group_overrides: { vip: { mode: 'availability_first' } },
+        },
+      },
+      tags: [],
+      listPriceVersionId: null,
+      listRates: null,
+      currency: 'USD',
+      isPublic: true,
+      enabled: true,
+      pendingReleaseId: null,
+      desiredRevision: 1,
+      syncedRevision: 1,
+      syncStatus: 'SYNCED' as const,
+      lastSyncError: null,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    }
+    const parsed = modelFormSchema.parse({
+      ...modelFormDefaults(existing),
+      adaptive_mode: 'active',
+      routing_profile: 'cost_first',
+    })
+    expect(toModelInput(parsed, existing).adaptive_routing).toMatchObject({
+      operations: ['chat', 'messages'],
+      profile: 'cost_first',
+      exploration_rate: 0.05,
+      slow_start_window_ms: 45_000,
+      cache_affinity_min_tokens: 4096,
+      fallback_margin_policy: {
+        default_mode: 'budgeted_subsidy',
+        currency: 'USD',
+        max_loss_bps: 100,
+        max_loss_per_request_atoms: '1000000000000000000',
+        max_loss_per_hour_atoms: '5000000000000000000',
+        customer_group_overrides: { vip: { mode: 'availability_first' } },
+      },
     })
   })
 

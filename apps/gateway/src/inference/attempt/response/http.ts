@@ -1,4 +1,5 @@
 import { ModelError, sanitizeHttpErrorStatus } from "@gateway/ai/values";
+import type { RequestFailureKind } from "@gateway/kernel";
 import { providerErrorStatus, type ProviderRetryKind } from "@gateway/ai";
 import { GatewayError } from "@gateway/contracts";
 import type { ChannelRecord } from "@gateway/ledger";
@@ -59,7 +60,10 @@ export function isRetryableStatus(
   return null;
 }
 
-export function classifyUpstreamHttpRejection(status: number, matched?: ProviderRetryKind) {
+export function classifyUpstreamHttpRejection(
+  status: number,
+  matched?: ProviderRetryKind | "quota_depleted",
+) {
   const retryKind = matched ?? isRetryableStatus(status);
   const kind =
     !matched && (status === 408 || status === 504)
@@ -68,7 +72,9 @@ export function classifyUpstreamHttpRejection(status: number, matched?: Provider
   const failureKind =
     kind === "timeout"
       ? "timeout"
-      : (retryKind ?? (status >= 400 && status < 500 ? "client_error" : "other"));
+      : retryKind === "quota_depleted"
+        ? "auth_error"
+        : (retryKind ?? (status >= 400 && status < 500 ? "client_error" : "other"));
   return { kind, retryKind, failureKind } as const;
 }
 
@@ -143,13 +149,78 @@ const providerRejection = {
   retryable: ["upstream_error", "Upstream request failed"],
 } as const satisfies Record<ProviderRetryKind, readonly [string, string]>;
 
+export function classifyRequestFailureKind(
+  code: string | null,
+  status?: number,
+): RequestFailureKind | null {
+  if (!code) return null;
+  switch (code) {
+    case "upstream_connect":
+    case "upstream_dns":
+    case "upstream_tls":
+    case "upstream_unreachable":
+      return "connect_error";
+    case "upstream_timeout":
+    case "upstream_not_dispatched":
+      return "first_content_timeout";
+    case "upstream_stream_idle_timeout":
+    case "stream_interrupted":
+    case "transport_interrupted":
+    case "stream_truncated":
+    case "empty_stream":
+      return "stream_interrupted";
+    case "upstream_rate_limited":
+      return "rate_limited_429";
+    case "channel_saturated":
+      return "channel_saturated";
+    case "upstream_quota_depleted":
+      return "upstream_quota_depleted";
+    case "upstream_auth_error":
+      return "auth_error";
+    case "supplier_insufficient_balance":
+    case "supplier_unavailable":
+      return "supplier_funding_failed";
+    case "invalid_upstream":
+    case "invalid_upstream_json":
+    case "invalid_upstream_usage":
+    case "usage_alias_conflict":
+    case "unexpected_trailing_event":
+    case "provider_stream_error":
+    case "upstream_stream_error":
+      return "logical_stream_error";
+    case "client_aborted":
+      return "client_aborted";
+    case "content_blocked":
+      return "moderation_blocked";
+    case "insufficient_balance":
+    case "key_spend_limit_exceeded":
+    case "member_allocation_insufficient":
+      return "customer_budget_rejected";
+    case "upstream_client_error":
+      return "client_error";
+    case "upstream_error":
+    case "upstream_failed":
+    case "upstream_capacity":
+    case "provider_plugin_unavailable":
+    case "provider_adapter_failed":
+      return "upstream_5xx";
+    default:
+      if (status === 499) return "client_aborted";
+      if (status !== undefined && status >= 400 && status < 500 && status !== 429)
+        return "client_error";
+      return null;
+  }
+}
+
 export function upstreamRejection(
-  kind: ProviderRetryKind | "timeout",
+  kind: ProviderRetryKind | "timeout" | "quota_depleted",
   message?: string,
 ): GatewayError {
   if (kind === "timeout") {
     return new GatewayError(504, "upstream_timeout", message ?? "Upstream request timed out");
   }
+  if (kind === "quota_depleted")
+    return new GatewayError(502, "upstream_quota_depleted", message ?? "Upstream quota depleted");
   const [code, fallback] = providerRejection[kind];
   return new GatewayError(providerErrorStatus(kind), code, message ?? fallback);
 }

@@ -106,11 +106,44 @@ function writableBucket(
 
 export class AdaptiveRoutingStats {
   private readonly routes = new Map<string, Series>();
+  private readonly channels = new Map<string, Series>();
   private readonly models = new Map<string, Series>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private closed = false;
 
   constructor(private readonly now = () => performance.now()) {}
+
+  observeChannel(channelId: string, complete: boolean): void {
+    if (this.closed) return;
+    const epoch = this.epoch();
+    const { series, bucket } = writableBucket(this.channels, channelId, epoch, 512);
+    bucket.attempts++;
+    if (complete) bucket.complete++;
+    if (series.summary === undefined || bucket.attempts >= minAttempts || series.buckets.size > 1) {
+      refreshSeries(series, epoch);
+    }
+    if (!this.timer) {
+      this.timer = setInterval(() => this.refresh(), 1000);
+      this.timer.unref();
+    }
+  }
+
+  channelCompleteRate60s(channelId: string): { rate: number; attempts: number } | undefined {
+    const series = this.channels.get(channelId);
+    if (!series) return undefined;
+    const epoch = this.epoch();
+    if (!series.summary || series.summary.latestEpoch <= epoch - bucketCount) {
+      refreshSeries(series, epoch);
+    }
+    const summary = series.summary;
+    if (!summary || summary.attempts === 0 || summary.latestEpoch <= epoch - bucketCount) {
+      return undefined;
+    }
+    return {
+      rate: summary.complete / summary.attempts,
+      attempts: summary.attempts,
+    };
+  }
 
   observe(input: {
     routeKey: string;
@@ -147,6 +180,13 @@ export class AdaptiveRoutingStats {
   }
 
   quality(routeKey: string): number | undefined {
+    const breakdown = this.qualityBreakdown(routeKey);
+    return breakdown ? breakdown.health * breakdown.latency : undefined;
+  }
+
+  qualityBreakdown(
+    routeKey: string,
+  ): { health: number; latency: number; completeRate: number; attempts: number } | undefined {
     const series = this.routes.get(routeKey);
     if (
       !series?.summary ||
@@ -157,7 +197,12 @@ export class AdaptiveRoutingStats {
     ) {
       return undefined;
     }
-    return healthWeights[series.healthTier]! * latencyWeights[series.latencyTier]!;
+    return {
+      health: healthWeights[series.healthTier]!,
+      latency: latencyWeights[series.latencyTier]!,
+      completeRate: series.summary.complete / series.summary.attempts,
+      attempts: series.summary.attempts,
+    };
   }
 
   outputEstimate(modelKey: string, bound: number): number | undefined {
@@ -171,6 +216,7 @@ export class AdaptiveRoutingStats {
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
     this.routes.clear();
+    this.channels.clear();
     this.models.clear();
   }
 
@@ -180,13 +226,13 @@ export class AdaptiveRoutingStats {
 
   private refresh(): void {
     const epoch = this.epoch();
-    for (const map of [this.routes, this.models]) {
+    for (const map of [this.routes, this.channels, this.models]) {
       for (const [key, series] of map) {
         refreshSeries(series, epoch);
         if (!series.buckets.size) map.delete(key);
       }
     }
-    if (!this.routes.size && !this.models.size && this.timer) {
+    if (!this.routes.size && !this.channels.size && !this.models.size && this.timer) {
       clearInterval(this.timer);
       this.timer = undefined;
     }

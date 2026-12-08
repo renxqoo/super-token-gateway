@@ -28,6 +28,7 @@ import {
   upstreamFailure,
   upstreamRejection,
 } from "./http.ts";
+import { observeLogicalRejection } from "./logical-rejection.ts";
 import { readResponseBytesFast } from "./body.ts";
 import { utf8FatalDecoder } from "../../body.ts";
 import type { AttemptAdmission, AttemptContext, RetryAttempt } from "../host.ts";
@@ -148,8 +149,16 @@ export async function handleUnaryResponse(
         );
       }
       const failure = upstreamFailure(error, attempt.aborted);
+      telemetry.setFailureKind?.(attempt.aborted ? "first_content_timeout" : "stream_interrupted");
       telemetry.recordAttemptFailure(failure.diagnosticCode);
       deps.metrics.recordUpstreamError(cand.channel.name, failure.metricKind);
+      deps.healthCollector?.recordAttemptOutcome({
+        channelId: cand.channel.id,
+        model: model.name,
+        success: false,
+        failureKind: attempt.aborted ? "first_content_timeout" : "stream_interrupted",
+      });
+      context.request.state?.adaptiveRouting?.observeChannel(cand.channel.id, false);
       channel.fail("retryable", undefined, latencyMs);
       throw failure.error;
     }
@@ -524,6 +533,23 @@ export async function handleUnaryResponse(
     if (outTokens > 0 && latencyMs > 0) {
       deps.router.recordThroughput(cand.channel.id, outTokens, latencyMs);
     }
+    const cacheWriteTokens =
+      usage.cache_write_tokens !== undefined
+        ? Number(usage.cache_write_tokens)
+        : Number(usage.cache_write_5m_tokens ?? 0) + Number(usage.cache_write_1h_tokens ?? 0);
+    deps.healthCollector?.recordAttemptOutcome({
+      channelId: cand.channel.id,
+      model: model.name,
+      success: true,
+      failoverIn: context.isFailover,
+      ttftMs: latencyMs,
+      generationMs: latencyMs,
+      outputTokens: outTokens,
+      inputTokens: Number(usage.input_tokens ?? 0),
+      cachedInputTokens: Number(usage.cached_input_tokens ?? 0),
+      cacheWriteTokens,
+    });
+    context.request.state?.adaptiveRouting?.observeChannel(cand.channel.id, true);
 
     pluginSignal.throwIfAborted();
     channel.succeed(latencyMs);
@@ -579,6 +605,7 @@ export async function handleUnaryResponse(
     }
     const rejection = upstreamRejection(retry_kind);
     telemetry.recordAttemptFailure(rejection.code, retry_kind, describeFailure?.(body));
+    const failureKind = observeLogicalRejection(context, logical, rejection.code);
     const outcome = rejectedOutcome(execution === "NOT_EXECUTED");
     if (retry_kind === "client_error") {
       channel.release();
@@ -599,8 +626,6 @@ export async function handleUnaryResponse(
       );
     }
 
-    deps.metrics.recordUpstreamError(cand.channel.name, `logical_${retry_kind}`);
-    channel.fail(retry_kind, retry_after_ms, latencyMs);
-    return { outcome, error: rejection };
+    return { outcome, error: rejection, failureKind, retryAfterMs: retry_after_ms };
   }
 }

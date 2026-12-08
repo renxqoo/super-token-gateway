@@ -105,7 +105,9 @@ describe('SearchProvider and CommandMenu', () => {
 
     await openCommandPalette(screen)
 
-    await userEvent.click(screen.getByRole('option', { name: '渠道' }))
+    await userEvent.click(
+      screen.getByRole('option', { name: '渠道', exact: true })
+    )
 
     expect(mocks.navigate).toHaveBeenCalledWith({ to: '/channels' })
     await expect

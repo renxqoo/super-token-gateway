@@ -110,7 +110,14 @@ Console 创建和轮换计费账户的 API Key 时，Gateway 签发 `sk_` 加 43
 
 渠道列表读取 Console 已提交的绑定和对应渠道版本。正常发布响应即时更新投影，发布响应丢失及存量迁移通过 Outbox 投影补齐。关闭周期拉取时，管理列表仍可获取 Gateway 当前绑定，通过同一版本投影写入后读取。
 
-`GET /admin/v1/channels/health` 返回 Gateway 当前生效目录的配置渠道总数 `total_channels` 和路由器已观测的熔断状态 `channels`。Gateway 刚启动时，已配置的渠道计入总数，有运行观测后才出现在熔断状态列表中。
+`GET /admin/v1/channels/health` 返回 Gateway 当前生效目录的配置渠道总数 `total_channels`、路由器观测的熔断/多轨冷却/慢启动/人工覆盖状态 `channels`，以及多节点 Redis 活跃时的节点健康报告 `nodes`。管理侧另提供：
+
+- `GET /admin/v1/channels/health/summary`：按时间窗口（`15m | 1h | 6h | 24h | 7d`）左连接全部配置渠道，汇总实时状态、完成率、10 类渠道异常、P50/P95 首字延迟、吞吐速率、KV 缓存命中率、自动切流统计及集群节点视图。供应商账户的资金冷却在 `supplier_funding_cooldowns` 中按币种展示拒绝下限（原子金额）与过期时间。渠道事件视图包含其当前供应商账户的资金拒绝及充值清除。
+- `GET /admin/v1/channels/health/timeseries`：按分钟或小时粒度返回渠道健康时序分桶。
+- `GET /admin/v1/channels/health/events`：返回熔断、多轨冷却、主动探测、人工覆盖及补贴预算告警等状态事件流。
+- `PUT /admin/v1/channels/:id/runtime-override`：设置渠道运行时覆盖（`NORMAL` / `DRAINED` / `DEWEIGHTED`、`weight_factor`、`expires_at`、`reason`），不改动静态 `channels.enabled`，经配置纪元广播全节点即时生效。
+- `POST /admin/v1/channels/:id/test` 支持可选 `probe_mode`（`models` / `chat_minimal`）与 `recover_on_success`（探测成功时将 `OPEN` / 隔离渠道平滑切入慢启动恢复）。
+- `GET /admin/v1/request-logs` 新增按 `channel_id` 与 `failure_kind` 筛选，便于从渠道健康监控面板一键钻取失败请求。
 
 Outbox 推送成功时返回 `ok`、`received` 和 `ingested`，告警结果随后写入告警记录。`CONSOLE_ALERT_EVALUATION_INTERVAL_MS` 控制评估周期，`CONSOLE_ALERT_DELIVERY_INTERVAL_MS` 控制 Webhook 投递周期。关闭 Webhook 投递时，后台仍默认每 5 秒评估一次。
 

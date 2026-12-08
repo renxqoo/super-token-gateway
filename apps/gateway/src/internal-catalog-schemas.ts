@@ -1,9 +1,12 @@
 import { z } from "zod";
 import {
   adaptiveRoutingSchema,
+  channelRoutingPolicySchema,
+  channelRuntimeOverrideInputSchema,
   pricingSchema,
   quantityStringSchema,
   requestPolicySchema,
+  routeRetryPolicySchema,
 } from "@gateway/contracts";
 import { BILLING_ACCOUNT_API_KEY_LENGTH, BILLING_ACCOUNT_API_KEY_PATTERN } from "@gateway/runtime";
 import {
@@ -83,11 +86,15 @@ export const upsertApiKeySchema = z
 
 export const probeChannelSchema = z
   .object({
+    mode: z.enum(["models", "chat_minimal"]).optional(),
     upstream_model: z.string().trim().min(1).max(200).optional(),
     operation: operationEnum.optional(),
     timeout_ms: z.number().int().min(500).max(20_000).default(8_000),
+    recover_on_success: z.boolean().optional(),
   })
   .strict();
+
+export { channelRuntimeOverrideInputSchema };
 
 export const resetApiKeySpendSchema = z
   .object({
@@ -156,7 +163,7 @@ export const upsertChannelSchema = z
     rpm: z.number().int().min(1).max(10_000_000).default(1_000_000),
     concurrency: z.number().int().min(1).max(100_000).default(1000),
     enabled: z.boolean().default(true),
-    routing_policy: z.record(z.string(), z.unknown()).default({}),
+    routing_policy: channelRoutingPolicySchema.default({}),
     adapter_config: adapterOverridesSchema.default({}),
     source_revision: sourceRevisionSchema,
   })
@@ -198,14 +205,6 @@ export const pluginStepSchema = z
   })
   .strict();
 
-const retryPolicySchema = z
-  .object({
-    max_attempts: z.number().int().min(1).max(10).optional(),
-    retry_on_ambiguous: z.boolean().optional(),
-    attempt_timeout_ms: z.number().int().min(100).max(1_800_000).optional(),
-  })
-  .strict();
-
 export const upsertRouteSchema = z
   .object({
     id: z.uuid().optional(),
@@ -220,7 +219,7 @@ export const upsertRouteSchema = z
     request_policy: requestPolicySchema.default({}),
     adapter_overrides: routeAdapterOverridesSchema.default({}),
     plugin_pipeline: z.array(pluginStepSchema).max(20).optional(),
-    retry_policy: retryPolicySchema.default({}),
+    retry_policy: routeRetryPolicySchema.default({}),
     enabled: z.boolean().default(true),
     expected_source_revision: z.number().int().min(0).max(2_147_483_647).optional(),
     source_revision: sourceRevisionSchema,

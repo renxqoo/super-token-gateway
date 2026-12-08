@@ -170,7 +170,7 @@ export function respondToStream(
   fastSseBody?: Uint8Array,
 ): Response | Promise<Response> {
   const {
-    request: { deps, requestId, trace, operation },
+    request: { requestId, trace, operation },
     telemetry,
     accounting,
     attempt,
@@ -204,7 +204,7 @@ export function respondToStream(
   }
   const resolvedUpstreamBody =
     upstreamBody ?? (fastSseBody !== undefined ? new Response(fastSseBody as BodyInit).body : null);
-  const stream = openRelayedStreamAttempt(context, tracedUpstreamProtocol);
+  const stream = openRelayedStreamAttempt(context, tracedUpstreamProtocol, isConversation);
   telemetry.noteClientSse("relayed");
   const body = createStreamRelay(
     async (writer) => {
@@ -212,10 +212,12 @@ export function respondToStream(
       const chunkReader = reader
         ? createStreamChunkReader(
             reader,
-            deps.config.streamIdleTimeoutMs ?? baseAttemptTimeoutMs,
+            baseAttemptTimeoutMs,
             () => {
-              if (!stream.signal.aborted)
+              if (!stream.signal.aborted) {
+                telemetry.setFailureKind?.("stream_interrupted");
                 telemetry.recordAttemptFailure("upstream_stream_idle_timeout", "timeout");
+              }
               attempt.abort(new Error("Upstream stream exceeded its idle timeout"));
             },
             stream.signal,

@@ -1,7 +1,66 @@
 import { expect, test } from "bun:test";
 import { canonical } from "@gateway/kernel";
-import { createCatalogRepository, createLedgerEngine, migrate } from "@gateway/ledger";
+import {
+  createCatalogRepository,
+  createChannelRuntimeOverrideRepository,
+  createLedgerEngine,
+  migrate,
+} from "@gateway/ledger";
 import { migrateGatewayThrough, seedFixture, withLedgerDb } from "./ledger-fixture.ts";
+
+test("the points migrations upgrade the published routing database without losing routing state or existing funds", () =>
+  withLedgerDb(
+    async (db) => {
+      const f = await seedFixture(db);
+      const routing = createChannelRuntimeOverrideRepository(db);
+      await routing.upsert({ channel_id: f.channelA.id, mode: "DEWEIGHTED", weight_factor: 0.25 });
+      const wallet = { billing_account_id: f.billingAccount.id, currency: "PTS" };
+      await f.ledger.creditWallet({
+        ...wallet,
+        external_ref: "before-points",
+        amount_atoms: "375",
+        kind: "CASH",
+      });
+      const legacyMigrations =
+        await db`SELECT version, checksum FROM public.schema_migrations ORDER BY version`;
+      expect(legacyMigrations.at(-1)?.version).toBe(2026120803);
+
+      await migrate(db);
+      const upgradedMigrations =
+        await db`SELECT version, checksum FROM public.schema_migrations ORDER BY version`;
+      expect(upgradedMigrations.slice(0, legacyMigrations.length)).toEqual(legacyMigrations);
+      expect(await routing.list()).toMatchObject([
+        { channel_id: f.channelA.id, mode: "DEWEIGHTED", weight_factor: 0.25 },
+      ]);
+      expect(await f.ledger.getWallet(wallet.billing_account_id, wallet.currency)).toMatchObject({
+        available_atoms: "375",
+        reserved_atoms: "0",
+        spent_atoms: "0",
+      });
+
+      const pointsAccount = await f.catalog.upsertBillingAccount({
+        name: "Points after routing upgrade",
+        currency: "POINTS",
+        rpm: 100,
+        tpm: 1000,
+        concurrency: 5,
+      });
+      await f.ledger.creditWallet({
+        billing_account_id: pointsAccount.id,
+        currency: "POINTS",
+        external_ref: `points-order:${crypto.randomUUID()}`,
+        amount_atoms: "11",
+        kind: "CASH",
+      });
+      expect(await f.ledger.getWallet(pointsAccount.id, "POINTS")).toMatchObject({
+        available_atoms: "11",
+        reserved_atoms: "0",
+        spent_atoms: "0",
+      });
+      expect((await f.ledger.auditConservation()).ok).toBe(true);
+    },
+    (db) => migrateGatewayThrough(db, 2026120803),
+  ));
 
 test.each([
   [80, "20", "80"],
@@ -312,12 +371,12 @@ test.each([
     }),
 );
 
-test("0043 separates historical adjustments from usage and preserves a pending refund cancellation", async () => {
+test("0046 separates historical adjustments from usage and preserves a pending refund cancellation", async () => {
   await withLedgerDb(
     async (db) => {
       const catalog = createCatalogRepository(db);
       const account = await catalog.upsertBillingAccount({
-        name: "Pre-0043 Points",
+        name: "Pre-0046 Points",
         currency: "POINTS",
         rpm: 1000,
         tpm: 1000000,
@@ -405,7 +464,7 @@ test("0043 separates historical adjustments from usage and preserves a pending r
         await ledger.drain();
       }
     },
-    (db) => migrateGatewayThrough(db, 2026120703),
+    (db) => migrateGatewayThrough(db, 2026120804),
   );
 });
 
@@ -466,6 +525,6 @@ test.each([0, 19, 30])(
           await ledger.drain();
         }
       },
-      (db) => migrateGatewayThrough(db, 2026120803),
+      (db) => migrateGatewayThrough(db, 2026120807),
     ),
 );

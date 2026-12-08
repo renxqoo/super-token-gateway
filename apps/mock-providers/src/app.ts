@@ -17,6 +17,7 @@ export function createMockApp(controlToken: string): {
   app: Hono;
   stats: MockStats;
   scenarios: Map<string, Scenario>;
+  kvCache: Map<string, number>;
 } {
   const app = new Hono();
   app.all("/v1/*", (c) => {
@@ -30,6 +31,8 @@ export function createMockApp(controlToken: string): {
   const scenarios = new Map<string, Scenario>();
   const attempts = new Map<string, number>();
   const resources = new Map<string, FixtureResource>();
+  const kvCache = new Map<string, number>();
+  let probeStatus = 200;
   const stats = { requests: 0, active: 0, cancellations: 0, bytes: 0 };
   app.get("/healthz", (c) => c.json({ status: "ready" }));
   app.use("/__control/*", async (c, next) => {
@@ -70,20 +73,43 @@ export function createMockApp(controlToken: string): {
         })
       : c.json({ action: "PASS" });
   });
+  app.post("/__control/probe", async (c) => {
+    const body = obj(await c.req.json());
+    if (typeof body.status === "number" && Number.isInteger(body.status)) {
+      probeStatus = body.status;
+    }
+    return c.json({ probe_status: probeStatus });
+  });
   app.post("/__control/reset", (c) => {
     scenarios.clear();
     attempts.clear();
     resources.clear();
+    kvCache.clear();
+    probeStatus = 200;
     stats.requests = 0;
     stats.cancellations = 0;
     stats.bytes = 0;
     return c.json({ reset: true });
   });
   app.get("/__control/stats", (c) =>
-    c.json({ ...stats, attempts: Object.fromEntries(attempts), resources: resources.size }),
+    c.json({
+      ...stats,
+      attempts: Object.fromEntries(attempts),
+      resources: resources.size,
+      kv_cache_entries: kvCache.size,
+      probe_status: probeStatus,
+    }),
   );
 
-  const generate = createConversationFixture(scenarios, attempts, resources, stats);
+  const generate = createConversationFixture(scenarios, attempts, resources, stats, kvCache);
+
+  for (const modelsPath of ["/openai/v1/models", "/anthropic/v1/models"]) {
+    app.get(modelsPath, (c) =>
+      probeStatus >= 200 && probeStatus < 300
+        ? c.json({ object: "list", data: [{ id: "mock-model" }] })
+        : c.json({ error: { message: "mock probe failure" } }, probeStatus as 503),
+    );
+  }
 
   registerCompatibleChat(app, (request, variant) =>
     generate(request, "openai", undefined, variant),
@@ -478,5 +504,5 @@ export function createMockApp(controlToken: string): {
     "/mock-video-content",
     () => new Response("mock-video-output-content", { headers: { "content-type": "video/mp4" } }),
   );
-  return { app, scenarios, stats };
+  return { app, scenarios, stats, kvCache };
 }

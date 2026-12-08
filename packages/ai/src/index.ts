@@ -157,12 +157,15 @@ export {
   trackExactChild,
 } from "./protocol/json.ts";
 export {
+  classifyUpstreamErrorSubcode,
   createTerminalBuffer,
   encodeSSE,
+  hasSseSubstantiveContent,
   hasSseText,
   type SSEEvent,
   SSEParser,
 } from "./protocol/sse.ts";
+export { extractConversationPrefixSignal } from "./protocol/prefix-fingerprint.ts";
 export {
   estimateUncachedInput,
   extractUsage,

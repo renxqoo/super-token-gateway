@@ -226,14 +226,22 @@ export function registerInternalFinanceRoutes({
     "finance",
     rechargeSupplierSchema,
     async (c, body) => {
-      const accountId = parseUuid(c.req.param("accountId"), "accountId");
-      const res = await deps.ledger.rechargeSupplier({
+      const accountId = parseUuid(c.req.param("accountId"), "accountId").toLowerCase();
+      const { funding_revision, ...res } = await deps.ledger.rechargeSupplier({
         account_id: accountId,
         currency: body.currency,
         external_ref: body.external_ref,
         amount_atoms: body.amount_atoms,
         ...(body.reason ? { reason: body.reason } : {}),
       });
+      if (funding_revision !== undefined) {
+        deps.cluster.supplierFunding.record({
+          kind: "recharged",
+          account_id: accountId,
+          currency: body.currency,
+          revision: funding_revision,
+        });
+      }
       return c.json(res);
     },
   );

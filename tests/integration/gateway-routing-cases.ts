@@ -116,6 +116,14 @@ export function registerGatewayRoutingCases() {
         },
       );
       const billingAccountId = String(billingAccount.id);
+      const fx = await internalCall(runtime.internalApp, "POST", "/internal/v1/fx-rates", {
+        base_currency: "USD",
+        quote_currency: "PTS",
+        rate_numerator: "1",
+        rate_denominator: "1",
+        effective_from: "2026-01-01T00:00:00.000Z",
+      });
+      expect(fx.status, JSON.stringify(fx.data)).toBe(201);
       const { data: keyRes } = await internalCall(
         runtime.internalApp,
         "PUT",

@@ -2,7 +2,7 @@
 
 2026-11-27 · 实现与灰度手册
 
-**保留现有自动切换作为故障兜底，改进首次选路。** `WEIGHTED` 文本模型的 `chat` 请求默认按成本、首段内容延迟和完整率分流。首次评估可选一个有代表性的模型。实现复用现有配置发布、限流、供应商预留、结算和对账，排序只读取 Gateway 本地数据。
+**保留现有自动切换作为故障兜底，并升级为全链路智能路由与渠道健康治理。** `WEIGHTED` 模型的 `chat`、`responses`、`messages`、`gemini` 四协议请求均支持多目标动态评分（`balanced` / `cost_first` / `experience_first` / `availability_first`）、KV-Cache 前缀亲和（带双阈值回落与软热点溢出）、多轨熔断与慢启动恢复、三级可配超时（路由 > 渠道 > 全局，默认首字 60s）、自适应流式响应头延迟与 SSE 心跳保活、毛利保护与有界补贴预算，以及单机/多节点渐进式 Redis 同步与独立健康时序存储。实现复用现有配置发布、限流、供应商预留、结算和对账。
 
 ## 1. 账务与运行证据
 
@@ -41,6 +41,8 @@ Console 的业务事件用于运营投影。渠道故障及迟到的供应商成
 | `gateway_routing_completed_delivery_duration_seconds` | 完整交付从入口至结束的耗时。可用期限所在的直方图桶作分子，将 `complete` 和 `failed` 计数之和作分母。                                                                                                                           |
 | `gateway_routing_observation_overflow_total`          | 指标维度达到进程内上限后的丢样计数。比较窗口时确认该值没有增加。                                                                                                                                                               |
 | `gateway_adaptive_routing_decisions_total`            | 按模型和模式统计决策。观察模式比较同组首选的 `same` 与 `different`，启用模式记录 `applied`。未使用自适应权重时记录 `insufficient`、`incomparable` 或 `incompatible`。                                                          |
+
+同组按有效权重依次抽取候选。分组内的权重汇总树把完整排名的复杂度从 O(n²) 降到 O(n log n)。请求只需选择一个渠道时，加权选择只抽取首选，自适应指标只统计实际参与选路的候选组。
 
 按原请求归集 Gateway 账本确认的进货成本，涵盖按用量和供应商价计算的结算金额及已录入的供应商对账金额。下面的 `DATABASE_URL` 使用有读权限的 Gateway 账本连接。窗口左闭右开，最长一小时，语句超时五秒。报告按请求 UUIDv7 的时间范围使用主键索引，按供应商币种返回费用和待对账预留。金额为整数 atoms 的字符串。用近期账本窗口，已移出在线账本的归档分录需在归档分析中核对。
 

@@ -5,6 +5,7 @@ import type {
   UpstreamTimingObserver,
 } from "@gateway/contracts";
 import type { Operation, Protocol, Usage } from "@gateway/ai/values";
+import type { RequestFailureKind } from "@gateway/kernel";
 import type {
   ChannelRecord,
   CommitTerminalInput,
@@ -21,6 +22,7 @@ import type {
   SSEEvent,
   PreparedUpstreamRequest,
 } from "@gateway/ai";
+import type { ChannelHealthCollector } from "../../channel-health-collector.ts";
 import type {
   ChannelFailureKind,
   ChannelFailureStage,
@@ -32,7 +34,13 @@ import type {
 import type { TraceHeaders } from "./response/http.ts";
 
 export type AttemptOutcome = "FAILED" | "UNKNOWN";
-export type RetryAttempt = { outcome: AttemptOutcome; error: GatewayError };
+export type RetryAttempt = {
+  outcome: AttemptOutcome;
+  error: GatewayError;
+  estimatedInputTokens?: number | undefined;
+  retryAfterMs?: number | undefined;
+  failureKind?: RequestFailureKind | undefined;
+};
 export type HoldDisposition = "release" | "release_customer" | "unknown";
 
 export type DeadlineScheduler = {
@@ -56,6 +64,7 @@ export type AttemptServices = {
   readonly router: {
     recordThroughput(channelId: string, outputTokens: number, durationMs: number): void;
   };
+  readonly healthCollector?: ChannelHealthCollector | undefined;
   readonly snapshot: { pluginRevisionSignal(id: string): AbortSignal };
   readonly transport: { bufferedBody(response: Response): Uint8Array | undefined };
   readonly pluginEngine: Pick<
@@ -74,7 +83,10 @@ export type AttemptRequest = {
   };
   readonly deps: AttemptServices;
   readonly snap: Pick<ConfigSnapshot, "plugins" | "revokedPlugins">;
-  readonly state: { readonly deadlines: DeadlineScheduler };
+  readonly state: {
+    readonly deadlines: DeadlineScheduler;
+    readonly adaptiveRouting?: { observeChannel(channelId: string, complete: boolean): void };
+  };
   readonly requestId: string;
   readonly operation: Operation;
   readonly trace: TraceHeaders;
@@ -162,10 +174,12 @@ export type AttemptTelemetry = {
   setStage(stage: ChannelFailureStage): void;
   setLatency(latency: number): void;
   setResponseId(id: string | null): void;
+  setFailureKind?(kind: RequestFailureKind | null): void;
   excludeRoutingProcessing(startedAt: number | undefined): void;
   noteRoutingOutcome(outcome: RoutingOutcome): void;
   noteRoutingDispatch(dispatch: RoutingDispatch): void;
   observeRoutingContent(): void;
+  readonly firstContentMs?: number | undefined;
   observeRoutingUnaryBody(): void;
   noteEstimatedUsage(): void;
   noteObservedPartialUsage(): void;
@@ -211,7 +225,9 @@ export type AttemptPricing = {
 };
 
 export type AttemptCandidate = {
-  readonly channel: Pick<ChannelRecord, "id" | "name">;
+  readonly channel: Pick<ChannelRecord, "id" | "name"> & {
+    readonly routing_policy?: Record<string, unknown> | undefined;
+  };
   readonly route: Pick<RouteRecord, "upstream_model" | "adapter_overrides" | "plugin_pipeline">;
 };
 
@@ -227,7 +243,8 @@ export type SettlementReceipt = Extract<CommitTerminalResult, { ok: true }>;
 
 export type AttemptSettle = (details: SettlementDetails) => Promise<SettlementReceipt>;
 
-export type ChannelVerdictKind = "retryable" | "rate_limit" | "auth_error";
+export type ChannelVerdictKind =
+  "retryable" | "rate_limit" | "auth_error" | "quota_depleted" | "stream_interrupted";
 
 export type ChannelOutcome = {
   succeed(latencyMs: number): void;
@@ -272,6 +289,8 @@ export type AttemptContext = AttemptRouting &
     upstreamResp: Response | null;
     fastResult: FastUpstreamResult;
     upstreamStatus: number;
+    deferRateLimitCooldown?: boolean | undefined;
+    isFailover?: boolean | undefined;
     upstreamContentType: string;
     isUpstreamSse: boolean;
     isUpstreamJson: boolean;

@@ -123,6 +123,111 @@ export function hasSseText(event: SSEEvent, protocol: Protocol): boolean {
   );
 }
 
+export function hasSseSubstantiveContent(event: SSEEvent, protocol: Protocol): boolean {
+  if (!event.data || event.data === "[DONE]" || event.event === "error" || event.event === "ping") {
+    return false;
+  }
+  let body: Record<string, unknown>;
+  try {
+    body = optionalObject(JSON.parse(event.data));
+  } catch {
+    return false;
+  }
+  if (body.error || body.type === "error" || body.type === "response.failed") return false;
+  const type = body.type ?? event.event;
+  if (type === "ping") return false;
+  if (protocol === "chat") {
+    return (
+      Array.isArray(body.choices) &&
+      body.choices.some((choice) => {
+        const delta = optionalObject(optionalObject(choice).delta);
+        return (
+          hasChatTextDelta(delta) ||
+          hasChatToolDelta(delta) ||
+          nonempty(delta.reasoning_content) ||
+          nonempty(delta.reasoning)
+        );
+      })
+    );
+  }
+  if (protocol === "messages") {
+    const delta = optionalObject(body.delta);
+    const block = optionalObject(body.content_block);
+    return (
+      (type === "content_block_delta" &&
+        ((delta.type === "text_delta" && nonempty(delta.text)) ||
+          (delta.type === "thinking_delta" && nonempty(delta.thinking)) ||
+          (delta.type === "input_json_delta" && nonempty(delta.partial_json)))) ||
+      (type === "content_block_start" &&
+        ((block.type === "text" && nonempty(block.text)) ||
+          (block.type === "thinking" && nonempty(block.thinking)) ||
+          block.type === "tool_use"))
+    );
+  }
+  if (protocol === "responses") {
+    if (
+      (type === "response.output_text.delta" ||
+        type === "response.refusal.delta" ||
+        type === "response.reasoning_summary_text.delta" ||
+        type === "response.reasoning_text.delta" ||
+        type === "response.function_call_arguments.delta") &&
+      nonempty(body.delta)
+    ) {
+      return true;
+    }
+    if (type === "response.output_item.added") {
+      const item = optionalObject(body.item);
+      return item.type === "function_call" || item.type === "reasoning";
+    }
+    return false;
+  }
+  return (
+    Array.isArray(body.candidates) &&
+    body.candidates.some((candidate) => {
+      const parts = optionalObject(optionalObject(candidate).content).parts;
+      return (
+        Array.isArray(parts) &&
+        parts.some((item) => {
+          const part = optionalObject(item);
+          return nonempty(part.text) || Boolean(part.functionCall || part.function_call);
+        })
+      );
+    })
+  );
+}
+
+const QUOTA_DEPLETED_PATTERN =
+  /\b(?:insufficient_quota|quota_exceeded|billing_hard_limit|credit_balance|credit balance is too low|exceeded your current quota|spending limit|insufficient balance|account balance)\b/i;
+
+const AUTH_FAILURE_PATTERN =
+  /\b(?:invalid_api_key|authentication_error|invalid_x_api_key|api_key_invalid|expired_api_key|unauthorized|permission_error)\b/i;
+
+export function classifyUpstreamErrorSubcode(
+  status: number,
+  body: unknown,
+): "upstream_quota_depleted" | "auth_error" | "rate_limited_429" | null {
+  if (status === 402) return "upstream_quota_depleted";
+  const root = optionalObject(body);
+  const errObj = optionalObject(root.error ?? root);
+  const combined = [
+    typeof errObj.code === "string" ? errObj.code : "",
+    typeof errObj.type === "string" ? errObj.type : "",
+    typeof errObj.status === "string" ? errObj.status : "",
+    typeof errObj.message === "string" ? errObj.message : "",
+    typeof root.message === "string" ? root.message : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  if (combined && QUOTA_DEPLETED_PATTERN.test(combined)) {
+    return "upstream_quota_depleted";
+  }
+  if (status === 401 || (status === 403 && (!combined || AUTH_FAILURE_PATTERN.test(combined)))) {
+    return "auth_error";
+  }
+  if (status === 429) return "rate_limited_429";
+  return null;
+}
+
 export class SSEParser {
   private utf8Tail: Uint8Array | undefined;
   private error: ModelError | undefined;

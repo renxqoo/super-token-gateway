@@ -386,7 +386,7 @@ export function createHoldTransitions(
       if (nextSup === null) {
         return Promise.resolve({
           ok: false,
-          code: "supplier_insufficient_balance",
+          code: "invalid_amount",
           message: "Invalid supplier atoms",
         });
       }

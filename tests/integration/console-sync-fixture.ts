@@ -17,6 +17,37 @@ export let customerPriceId = "";
 
 export let supplierPriceId = "";
 
+export async function withBlockedConfigReport<T>(nodeId: string, work: () => Promise<T>) {
+  await h.gwDb.begin(async (tx) => {
+    await tx`CREATE FUNCTION public.test_keep_node_online() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        NEW.last_seen_at = GREATEST(NEW.last_seen_at, OLD.last_seen_at);
+        RETURN NEW;
+      END
+    $$`;
+    await tx`CREATE TRIGGER test_keep_node_online
+      BEFORE UPDATE OF last_seen_at ON public.gateway_config_nodes
+      FOR EACH ROW EXECUTE FUNCTION public.test_keep_node_online()`;
+    await tx`UPDATE public.gateway_config_nodes
+      SET last_seen_at = clock_timestamp() + interval '1 minute' WHERE id = ${nodeId}`;
+  });
+  try {
+    return await h.gwDb.begin(async (tx) => {
+      const nodes =
+        await tx`SELECT id FROM public.gateway_config_nodes WHERE id = ${nodeId} FOR UPDATE`;
+      expect(nodes).toEqual([{ id: nodeId }]);
+      return work();
+    });
+  } finally {
+    await h.gwDb.begin(async (tx) => {
+      await tx`DROP TRIGGER test_keep_node_online ON public.gateway_config_nodes`;
+      await tx`DROP FUNCTION public.test_keep_node_online()`;
+      await tx`UPDATE public.gateway_config_nodes
+        SET last_seen_at = LEAST(last_seen_at, clock_timestamp()) WHERE id = ${nodeId}`;
+    });
+  }
+}
+
 export function registerSyncFixture() {
   beforeAll(async () => {
     h = await createConsoleTestHarness({ enableWorker: false });

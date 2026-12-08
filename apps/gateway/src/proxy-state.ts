@@ -165,9 +165,10 @@ export class ProxyRuntimeState {
   >(4096);
   private readonly verifiedKeyCache: LruMap<string, ApiKeyRecord>;
   private readonly quoteCache: LruMap<string, string>;
-  private readonly stickyRoutes = new LruMap<string, { channelId: string; expiresAt: number }>(
-    10_000,
-  );
+  private readonly stickyRoutes = new LruMap<
+    string,
+    { channelId: string; expiresAt: number; faultMigrated?: boolean }
+  >(10_000);
   private authCacheEpoch = -1;
   private authCachePepper = "";
   private quoteCacheEpoch = -1;
@@ -311,8 +312,27 @@ export class ProxyRuntimeState {
     return hit.channelId;
   }
 
-  setStickyChannel(key: string, channelId: string, ttlMs = 5 * 60_000, now = Date.now()): void {
-    this.stickyRoutes.set(key, { channelId, expiresAt: now + ttlMs });
+  getStickyEntry(
+    key: string,
+    now = Date.now(),
+  ): { channelId: string; expiresAt: number; faultMigrated: boolean } | undefined {
+    const hit = this.stickyRoutes.get(key);
+    if (!hit || hit.expiresAt <= now) return undefined;
+    return {
+      channelId: hit.channelId,
+      expiresAt: hit.expiresAt,
+      faultMigrated: hit.faultMigrated === true,
+    };
+  }
+
+  setStickyChannel(
+    key: string,
+    channelId: string,
+    ttlMs = 15 * 60_000,
+    now = Date.now(),
+    faultMigrated = false,
+  ): void {
+    this.stickyRoutes.set(key, { channelId, expiresAt: now + ttlMs, faultMigrated });
   }
 
   providerThroughput(

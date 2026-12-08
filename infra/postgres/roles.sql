@@ -162,6 +162,15 @@ GRANT SELECT (request_id, billing_request_id, billing_account_id, channel, durat
   response_id_digest, app_referer, app_title, tags, enterprise_member_id, status, started_at)
   ON public.inference_request_logs TO stg_data;
 GRANT SELECT ON public.inference_request_logs TO stg_control;
+GRANT SELECT, INSERT, UPDATE ON public.channel_health_minute_rollups TO stg_data;
+GRANT SELECT ON public.channel_health_minute_rollups TO stg_control, stg_audit;
+GRANT SELECT, DELETE ON public.channel_health_minute_rollups TO stg_worker;
+GRANT SELECT, INSERT ON public.channel_health_events TO stg_data, stg_control, stg_worker;
+GRANT DELETE ON public.channel_health_events TO stg_worker;
+GRANT SELECT ON public.channel_health_events TO stg_audit;
+GRANT SELECT ON public.channel_runtime_overrides TO stg_data, stg_control, stg_worker, stg_audit;
+GRANT INSERT, UPDATE, DELETE ON public.channel_runtime_overrides TO stg_control;
+GRANT SELECT, INSERT, UPDATE ON public.channel_probe_claims TO stg_data;
 GRANT INSERT ON public.inference_attempt_diagnostics TO stg_data;
 GRANT SELECT (attempt_id, request_id, write_version, details), UPDATE (write_version, details)
   ON public.inference_attempt_diagnostics TO stg_data;
