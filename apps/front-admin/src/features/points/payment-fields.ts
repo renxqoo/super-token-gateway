@@ -1,12 +1,71 @@
+import { useMemo } from 'react'
 import { z } from 'zod'
+import { useQuery } from '@tanstack/react-query'
+import { currenciesApi } from '@/api'
 import { localInputToIso } from '@/lib/datetime'
 import { requiredText } from '@/lib/validation'
 
-export const minorAmount = z
-  .string()
-  .trim()
-  .regex(/^[1-9][0-9]{0,12}$/, '请填写以最小货币单位计的正整数')
-  .refine((value) => Number(value) <= 1e12, '金额超过上限')
+export const SETTLEMENT_MAX_MINOR = 999_999_999_999_999n
+
+export type CurrencyMinorDigitsState = {
+  map: ReadonlyMap<string, number>
+  isPending: boolean
+  isError: boolean
+}
+
+export type MinorDigitsResolution =
+  | { status: 'ready'; digits: number | null }
+  | { status: 'loading' }
+  | { status: 'error' }
+
+export function useCurrencyMinorDigitsMap(): CurrencyMinorDigitsState {
+  const query = useQuery({
+    queryKey: ['currencies'],
+    queryFn: currenciesApi.list,
+  })
+  const items = query.data?.items
+  const map = useMemo(() => {
+    const next = new Map<string, number>()
+    for (const item of items ?? []) {
+      next.set(item.code, item.minor_digits)
+    }
+    return next
+  }, [items])
+  return useMemo(
+    () => ({ map, isPending: query.isPending, isError: query.isError }),
+    [map, query.isPending, query.isError]
+  )
+}
+
+export function resolveMinorDigitsState(
+  currency: string,
+  state: CurrencyMinorDigitsState,
+  fallback?: { currency: string; digits: number | null }
+): MinorDigitsResolution {
+  if (fallback && currency === fallback.currency) {
+    return { status: 'ready', digits: fallback.digits }
+  }
+  if (state.isError) return { status: 'error' }
+  if (state.isPending) return { status: 'loading' }
+  return { status: 'ready', digits: state.map.get(currency) ?? null }
+}
+
+export function minorDigitsResolutionError(
+  resolution: MinorDigitsResolution
+): string | null {
+  if (resolution.status === 'loading') return '正在加载币种精度，请稍候再试'
+  if (resolution.status === 'error') return '无法加载币种精度，请刷新后重试'
+  return null
+}
+
+export function moneyInputSuffix(
+  currency: string,
+  resolution: MinorDigitsResolution
+) {
+  if (!currency) return undefined
+  if (resolution.status !== 'ready') return currency
+  return resolution.digits === null ? `${currency} 最小货币单位` : currency
+}
 
 export const currencyCode = (label: string) =>
   z.string().regex(/^[A-Z]{3,8}$/, `请选择${label}`)

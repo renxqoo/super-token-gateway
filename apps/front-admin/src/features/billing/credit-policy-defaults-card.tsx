@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { useQuery } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { financeApi } from '@/api'
+import { SERVICE_POINTS } from '@gateway/kernel'
 import {
   type CreditDefaultDebtPolicy,
   type DefaultCreditPolicyPreviewItem,
@@ -46,8 +47,11 @@ const debtPolicyOptions = [
   },
 ]
 
+const isFiatCurrency = (currency: string) =>
+  currency.trim().toUpperCase() !== SERVICE_POINTS
+
 const defaultFormSchema = z.object({
-  currency: currencySchema,
+  currency: currencySchema.refine(isFiatCurrency, '积分账户不支持信用授信'),
   default_credit_limit_decimal: amount('默认信用额度', { allowZero: true }),
   default_wallet_policy: policySchema,
   debt_policy: debtPolicySchema,
@@ -301,7 +305,9 @@ export function DefaultCreditPoliciesCard() {
   const clearPreview = useCallback(() => setPreview(null), [])
 
   const activePolicy = useMemo<PlatformCreditDefault | undefined>(() => {
-    const rows = query.data?.items ?? []
+    const rows = (query.data?.items ?? []).filter((item) =>
+      isFiatCurrency(item.currency)
+    )
     return rows.find((item) => item.currency === selectedCurrency) ?? rows[0]
   }, [query.data?.items, selectedCurrency])
   const effectiveCurrency = activePolicy?.currency ?? selectedCurrency
@@ -362,24 +368,31 @@ export function DefaultCreditPoliciesCard() {
       {
         id: 'actions',
         header: '操作',
-        cell: ({ row }) => (
-          <Button
-            type='button'
-            size='sm'
-            variant={
-              row.original.currency === effectiveCurrency
-                ? 'default'
-                : 'outline'
-            }
-            onClick={() => {
-              setSelectedCurrency(row.original.currency)
-              setPreview(null)
-              setApplied(null)
-            }}
-          >
-            {row.original.currency === effectiveCurrency ? '正在编辑' : '编辑'}
-          </Button>
-        ),
+        cell: ({ row }) =>
+          isFiatCurrency(row.original.currency) ? (
+            <Button
+              type='button'
+              size='sm'
+              variant={
+                row.original.currency === effectiveCurrency
+                  ? 'default'
+                  : 'outline'
+              }
+              onClick={() => {
+                setSelectedCurrency(row.original.currency)
+                setPreview(null)
+                setApplied(null)
+              }}
+            >
+              {row.original.currency === effectiveCurrency
+                ? '正在编辑'
+                : '编辑'}
+            </Button>
+          ) : (
+            <span className='text-xs text-muted-foreground'>
+              积分不支持授信
+            </span>
+          ),
       },
     ],
     [effectiveCurrency]
@@ -392,9 +405,12 @@ export function DefaultCreditPoliciesCard() {
     >
       <QueryContent query={query}>
         {(data) => {
+          const fiatItems = data.items.filter((item) =>
+            isFiatCurrency(item.currency)
+          )
           const current =
-            data.items.find((item) => item.currency === selectedCurrency) ??
-            data.items[0]
+            fiatItems.find((item) => item.currency === selectedCurrency) ??
+            fiatItems[0]
           const currentCurrency = current?.currency ?? ''
           const currentLimitAtoms = current?.default_credit_limit_atoms ?? '0'
           const currentRevision = current?.revision ?? 0
@@ -497,7 +513,7 @@ export function DefaultCreditPoliciesCard() {
                         control={control}
                         name='currency'
                         label='币种代码'
-                        existingCodes={data.items.map((item) => item.currency)}
+                        existingCodes={fiatItems.map((item) => item.currency)}
                       />
                       <TextField
                         control={control}

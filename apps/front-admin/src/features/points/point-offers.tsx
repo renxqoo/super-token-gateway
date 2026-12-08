@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { z } from 'zod'
 import { type Control, type UseFormReturn, useWatch } from 'react-hook-form'
 import { useQuery } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
-import { currenciesApi, parityApi, pointPurchasesApi } from '@/api'
+import { parityApi, pointPurchasesApi } from '@/api'
 import { AMOUNT_DECIMALS, SERVICE_POINTS } from '@gateway/kernel'
 import { Plus } from 'lucide-react'
 import type {
@@ -12,7 +12,14 @@ import type {
   PointPackageInput,
 } from '@/api/point-purchases'
 import { formatDateTime } from '@/lib/datetime'
-import { atomsToDecimal, decimalToAtoms, formatMinorPrice } from '@/lib/money'
+import {
+  atomsToDecimal,
+  decimalToAtoms,
+  formatMinorPrice,
+  formatMoneyInputPreview,
+  minorToMajorDecimal,
+  parseMajorToMinor,
+} from '@/lib/money'
 import { formatFxRate, fxRateSchema } from '@/lib/ratio'
 import { amount, optionalDateTime, requiredText } from '@/lib/validation'
 import { Button } from '@/components/ui/button'
@@ -31,7 +38,14 @@ import { CurrencyField } from '@/features/shared/currency-select'
 import { RateVersionTable } from '@/features/shared/rate-version-table'
 import { useRateClock } from '@/features/shared/rate-versions'
 import { useIntentId } from '@/features/shared/use-intent-id'
-import { currencyCode, minorAmount } from './payment-fields'
+import {
+  type CurrencyMinorDigitsState,
+  currencyCode,
+  minorDigitsResolutionError,
+  moneyInputSuffix,
+  resolveMinorDigitsState,
+  useCurrencyMinorDigitsMap,
+} from './payment-fields'
 import {
   defaultCnyAnchorPoints,
   effectiveRate,
@@ -59,65 +73,107 @@ const bonusValidDays = z
   .regex(/^$|^[1-9][0-9]{0,3}$/, '请填写 1 至 3650 的整数天数')
   .refine((value) => !value || Number(value) <= 3650, '有效期不能超过 3650 天')
 
-const packageForm = z
-  .object({
-    name: requiredText('商品名称', 120),
-    payment_currency: currencyCode('付款币种'),
-    amount_mode: z.enum(['FIXED', 'CUSTOM']),
-    payment_minor: z.string().trim(),
-    min_payment_minor: z.string().trim(),
-    max_payment_minor: z.string().trim(),
-    bonus_points: z.string().trim(),
-    bonus_valid_days: z.string().trim(),
-    enabled: z.boolean(),
-  })
-  .superRefine((value, ctx) => {
-    const valid = (
-      path: keyof typeof value,
-      schema: z.ZodType<string, string>
-    ) => {
-      const result = schema.safeParse(value[path])
-      if (!result.success)
+function buildPackageForm(
+  digitsState: CurrencyMinorDigitsState,
+  fallback?: { currency: string; digits: number | null }
+) {
+  return z
+    .object({
+      name: requiredText('商品名称', 120),
+      payment_currency: currencyCode('付款币种'),
+      amount_mode: z.enum(['FIXED', 'CUSTOM']),
+      payment_amount: z.string().trim(),
+      min_payment_amount: z.string().trim(),
+      max_payment_amount: z.string().trim(),
+      bonus_points: z.string().trim(),
+      bonus_valid_days: z.string().trim(),
+      enabled: z.boolean(),
+    })
+    .superRefine((value, ctx) => {
+      const resolution = resolveMinorDigitsState(
+        value.payment_currency,
+        digitsState,
+        fallback
+      )
+      const resolutionError = minorDigitsResolutionError(resolution)
+      if (resolutionError) {
         ctx.addIssue({
           code: 'custom',
-          path: [path],
-          message: result.error.issues[0]?.message ?? '格式不正确',
+          path: [
+            value.amount_mode === 'CUSTOM'
+              ? 'min_payment_amount'
+              : 'payment_amount',
+          ],
+          message: resolutionError,
         })
-      return result.success
-    }
-    if (value.amount_mode === 'CUSTOM') {
-      const min = valid('min_payment_minor', minorAmount)
-      const max = valid('max_payment_minor', minorAmount)
+        return
+      }
+      const digits = resolution.status === 'ready' ? resolution.digits : null
+      const valid = (
+        path: keyof typeof value,
+        schema: z.ZodType<string, string>
+      ) => {
+        const result = schema.safeParse(value[path])
+        if (!result.success)
+          ctx.addIssue({
+            code: 'custom',
+            path: [path],
+            message: result.error.issues[0]?.message ?? '格式不正确',
+          })
+        return result.success
+      }
+      if (value.amount_mode === 'CUSTOM') {
+        const min = parseMajorToMinor(value.min_payment_amount, digits)
+        const max = parseMajorToMinor(value.max_payment_amount, digits)
+        if (!min.ok) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['min_payment_amount'],
+            message: min.message,
+          })
+        }
+        if (!max.ok) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['max_payment_amount'],
+            message: max.message,
+          })
+        }
+        if (min.ok && max.ok && BigInt(min.minor) > BigInt(max.minor))
+          ctx.addIssue({
+            code: 'custom',
+            path: ['max_payment_amount'],
+            message: '最高金额不能低于最低金额',
+          })
+        return
+      }
+      const fixed = parseMajorToMinor(value.payment_amount, digits)
+      if (!fixed.ok) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['payment_amount'],
+          message: fixed.message,
+        })
+      }
+      const bonus = valid('bonus_points', bonusPoints)
+      const days = valid('bonus_valid_days', bonusValidDays)
       if (
-        min &&
-        max &&
-        BigInt(value.min_payment_minor) > BigInt(value.max_payment_minor)
+        bonus &&
+        days &&
+        value.bonus_valid_days &&
+        decimalToAtoms(value.bonus_points, { allowZero: true }) === '0'
       )
         ctx.addIssue({
           code: 'custom',
-          path: ['max_payment_minor'],
-          message: '最高金额不能低于最低金额',
+          path: ['bonus_valid_days'],
+          message: '赠送积分为 0 时不能设置有效期',
         })
-      return
-    }
-    valid('payment_minor', minorAmount)
-    const bonus = valid('bonus_points', bonusPoints)
-    const days = valid('bonus_valid_days', bonusValidDays)
-    if (
-      bonus &&
-      days &&
-      value.bonus_valid_days &&
-      decimalToAtoms(value.bonus_points, { allowZero: true }) === '0'
-    )
-      ctx.addIssue({
-        code: 'custom',
-        path: ['bonus_valid_days'],
-        message: '赠送积分为 0 时不能设置有效期',
-      })
-  })
+    })
+}
 
-type PackageFormInput = z.input<typeof packageForm>
-type PackageFormOutput = z.output<typeof packageForm>
+type PackageFormSchema = ReturnType<typeof buildPackageForm>
+type PackageFormInput = z.input<PackageFormSchema>
+type PackageFormOutput = z.output<PackageFormSchema>
 
 const anchorColumns: ColumnDef<PointAnchor>[] = [
   {
@@ -315,6 +371,7 @@ export function PointAnchorsSection() {
 
 function packageInput(
   values: PackageFormOutput,
+  digits: number | null,
   id: (fields: object) => string
 ): PointPackageInput {
   const base = {
@@ -323,18 +380,21 @@ function packageInput(
     enabled: values.enabled,
   }
   if (values.amount_mode === 'CUSTOM') {
+    const min = parseMajorToMinor(values.min_payment_amount, digits)
+    const max = parseMajorToMinor(values.max_payment_amount, digits)
     const fields = {
       ...base,
       amount_mode: 'CUSTOM' as const,
-      min_payment_minor: values.min_payment_minor,
-      max_payment_minor: values.max_payment_minor,
+      min_payment_minor: min.ok ? min.minor : '0',
+      max_payment_minor: max.ok ? max.minor : '0',
     }
     return { ...fields, id: id(fields) }
   }
+  const fixed = parseMajorToMinor(values.payment_amount, digits)
   const fields = {
     ...base,
     amount_mode: 'FIXED' as const,
-    payment_minor: values.payment_minor,
+    payment_minor: fixed.ok ? fixed.minor : '0',
     bonus_points_atoms: decimalToAtoms(values.bonus_points, {
       allowZero: true,
     }),
@@ -347,17 +407,21 @@ function packageInput(
 
 function PackageQuote({
   control,
+  digitsState,
+  fallback,
 }: {
   control: Control<PackageFormInput, unknown, PackageFormOutput>
+  digitsState: CurrencyMinorDigitsState
+  fallback?: { currency: string; digits: number | null }
 }) {
   const [currency, mode, fixed, minimum, maximum, bonus] = useWatch({
     control,
     name: [
       'payment_currency',
       'amount_mode',
-      'payment_minor',
-      'min_payment_minor',
-      'max_payment_minor',
+      'payment_amount',
+      'min_payment_amount',
+      'max_payment_amount',
       'bonus_points',
     ],
   })
@@ -365,32 +429,29 @@ function PackageQuote({
     queryKey: [anchorsKey],
     queryFn: pointPurchasesApi.anchors,
   })
-  const currencies = useQuery({
-    queryKey: ['currencies'],
-    queryFn: currenciesApi.list,
-  })
   const items = anchors.data?.items ?? []
   const rate = effectiveRate(
     items.filter((a) => a.base_currency === currency),
     useRateClock(items)
   )
-  const digits = currencies.data?.items.find(
-    (c) => c.code === currency
-  )?.minor_digits
-  const quote = (minor: string) =>
-    rate && digits !== undefined && /^\d{1,13}$/.test(minor)
-      ? atomsToDecimal(
-          (
-            (BigInt(minor) *
-              10n ** BigInt(AMOUNT_DECIMALS - digits) *
-              BigInt(rate.rate_numerator)) /
-            BigInt(rate.rate_denominator)
-          ).toString()
-        )
-      : '—'
-  if (anchors.isError || currencies.isError)
+  const resolution = resolveMinorDigitsState(currency, digitsState, fallback)
+  const digits = resolution.status === 'ready' ? resolution.digits : null
+  const quote = (major: string) => {
+    if (!rate || resolution.status !== 'ready' || digits === null) return '—'
+    const parsed = parseMajorToMinor(major, digits)
+    if (!parsed.ok) return '—'
+    return atomsToDecimal(
+      (
+        (BigInt(parsed.minor) *
+          10n ** BigInt(AMOUNT_DECIMALS - digits) *
+          BigInt(rate.rate_numerator)) /
+        BigInt(rate.rate_denominator)
+      ).toString()
+    )
+  }
+  if (anchors.isError || digitsState.isError)
     return <p role='alert'>暂时无法读取商品报价</p>
-  if (anchors.isPending || currencies.isPending)
+  if (anchors.isPending || digitsState.isPending)
     return <p>正在读取兑换锚定价</p>
   return (
     <div className='rounded-md bg-muted p-3 text-sm' aria-live='polite'>
@@ -417,10 +478,36 @@ function PackageQuote({
 
 function PackageFields({
   control,
+  digitsState,
+  fallback,
 }: {
   control: Control<PackageFormInput, unknown, PackageFormOutput>
+  digitsState: CurrencyMinorDigitsState
+  fallback?: { currency: string; digits: number | null }
 }) {
-  const mode = useWatch({ control, name: 'amount_mode' })
+  const [currency, mode, fixed, minimum, maximum] = useWatch({
+    control,
+    name: [
+      'payment_currency',
+      'amount_mode',
+      'payment_amount',
+      'min_payment_amount',
+      'max_payment_amount',
+    ],
+  })
+  const resolution = resolveMinorDigitsState(currency, digitsState, fallback)
+  const digits = resolution.status === 'ready' ? resolution.digits : null
+  const resolutionError = minorDigitsResolutionError(resolution)
+  const suffix = moneyInputSuffix(currency, resolution)
+  const inputMode =
+    resolution.status === 'ready' && (digits === 0 || digits === null)
+      ? 'numeric'
+      : 'decimal'
+  const preview = (val: string) =>
+    resolutionError ??
+    (resolution.status === 'ready'
+      ? formatMoneyInputPreview(val, currency, digits)
+      : undefined)
   return (
     <>
       <TextField control={control} name='name' label='商品名称' />
@@ -439,24 +526,30 @@ function PackageFields({
         <>
           <TextField
             control={control}
-            name='min_payment_minor'
-            label='单笔最低金额（最小货币单位）'
-            inputMode='numeric'
+            name='min_payment_amount'
+            label='单笔最低金额'
+            inputMode={inputMode}
+            suffix={suffix}
+            description={preview(minimum)}
           />
           <TextField
             control={control}
-            name='max_payment_minor'
-            label='单笔最高金额（最小货币单位）'
-            inputMode='numeric'
+            name='max_payment_amount'
+            label='单笔最高金额'
+            inputMode={inputMode}
+            suffix={suffix}
+            description={preview(maximum)}
           />
         </>
       ) : (
         <>
           <TextField
             control={control}
-            name='payment_minor'
-            label='实付金额（最小货币单位）'
-            inputMode='numeric'
+            name='payment_amount'
+            label='实付金额'
+            inputMode={inputMode}
+            suffix={suffix}
+            description={preview(fixed)}
           />
           <TextField
             control={control}
@@ -472,7 +565,11 @@ function PackageFields({
           />
         </>
       )}
-      <PackageQuote control={control} />
+      <PackageQuote
+        control={control}
+        digitsState={digitsState}
+        fallback={fallback}
+      />
       <SwitchField control={control} name='enabled' label='开放购买' />
     </>
   )
@@ -486,32 +583,73 @@ function PackageDialog({
   onClose: () => void
 }) {
   const intent = useIntentId()
+  const digitsState = useCurrencyMinorDigitsMap()
+  const fallbackCurrency = item?.payment_currency
+  const fallbackDigits = item?.payment_minor_digits ?? null
+  const fallback = useMemo(
+    () =>
+      fallbackCurrency
+        ? { currency: fallbackCurrency, digits: fallbackDigits }
+        : undefined,
+    [fallbackCurrency, fallbackDigits]
+  )
+  const schema = useMemo(
+    () => buildPackageForm(digitsState, fallback),
+    [digitsState, fallback]
+  )
+  const itemDigits = item?.payment_minor_digits ?? null
   return (
     <FormDialog
       title={item ? '编辑积分商品' : '新建积分商品'}
       description='固定金额商品按售价折算付费积分，可附带赠送积分，赠送积分从付款时间起计算有效期，留空表示长期有效。自定义金额商品由客户在单笔区间内填写金额，按锚定价折算付费积分，不含赠送积分，每种币种只能开放一个。调整只影响之后的新订单。'
-      schema={packageForm}
+      schema={schema}
       defaultValues={{
         name: item?.name ?? '',
         payment_currency: item?.payment_currency ?? 'CNY',
         amount_mode: item?.amount_mode ?? 'FIXED',
-        payment_minor: item?.payment_minor ?? '',
-        min_payment_minor: item?.min_payment_minor ?? '',
-        max_payment_minor: item?.max_payment_minor ?? '',
+        payment_amount: minorToMajorDecimal(item?.payment_minor, itemDigits),
+        min_payment_amount: minorToMajorDecimal(
+          item?.min_payment_minor,
+          itemDigits
+        ),
+        max_payment_amount: minorToMajorDecimal(
+          item?.max_payment_minor,
+          itemDigits
+        ),
         bonus_points: item ? atomsToDecimal(item.bonus_points_atoms) : '0',
         bonus_valid_days: item?.bonus_valid_days?.toString() ?? '',
         enabled: item?.enabled ?? true,
       }}
       refresh={[packagesKey]}
       successText='积分商品已保存'
-      onSubmit={(values) =>
-        pointPurchasesApi.savePackage(
-          packageInput(values, (fields) => item?.id ?? intent.idFor(fields))
+      onSubmit={(values) => {
+        const resolution = resolveMinorDigitsState(
+          values.payment_currency,
+          digitsState,
+          fallback
         )
-      }
+        if (resolution.status !== 'ready') {
+          throw new Error(
+            minorDigitsResolutionError(resolution) ?? '币种精度未就绪'
+          )
+        }
+        return pointPurchasesApi.savePackage(
+          packageInput(
+            values,
+            resolution.digits,
+            (fields) => item?.id ?? intent.idFor(fields)
+          )
+        )
+      }}
       onClose={onClose}
     >
-      {({ control }) => <PackageFields control={control} />}
+      {({ control }) => (
+        <PackageFields
+          control={control}
+          digitsState={digitsState}
+          fallback={fallback}
+        />
+      )}
     </FormDialog>
   )
 }

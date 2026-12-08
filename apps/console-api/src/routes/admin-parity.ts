@@ -237,9 +237,9 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
         status: organizations.status,
         owner_user_id: organizations.ownerUserId,
         inference_sync_pending: sql<boolean>`${organizations.inferenceSyncedRevision} < ${organizations.inferenceRevision}`,
-        member_count: sql<number>`(SELECT count(*)::int FROM public.org_members WHERE org_id = ${organizations.id})`,
-        billing_account_count: sql<number>`(SELECT count(*)::int FROM public.billing_accounts WHERE org_id = ${organizations.id})`,
-        enterprise_managed: sql<boolean>`EXISTS (SELECT 1 FROM public.billing_accounts WHERE org_id = ${organizations.id} AND enterprise_managed)`,
+        member_count: sql<number>`(SELECT count(*)::int FROM public.org_members om WHERE om.org_id = "organizations"."id")`,
+        billing_account_count: sql<number>`(SELECT count(*)::int FROM public.billing_accounts ba WHERE ba.org_id = "organizations"."id")`,
+        enterprise_managed: sql<boolean>`EXISTS (SELECT 1 FROM public.billing_accounts ba WHERE ba.org_id = "organizations"."id" AND ba.enterprise_managed)`,
         created_at: organizations.createdAt,
         updated_at: organizations.updatedAt,
       })

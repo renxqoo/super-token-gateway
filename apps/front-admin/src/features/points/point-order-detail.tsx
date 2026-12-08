@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { z } from 'zod'
 import { type UseFormReturn } from 'react-hook-form'
 import { useQuery } from '@tanstack/react-query'
@@ -7,7 +7,12 @@ import { SERVICE_POINTS } from '@gateway/kernel'
 import { type WriteResult } from '@/api/http'
 import type { PointOrderDetails, RefundReceipt } from '@/api/point-purchases'
 import { formatDateTime, localInputToIso } from '@/lib/datetime'
-import { formatMinorPrice } from '@/lib/money'
+import {
+  formatMinorPrice,
+  formatMoneyInputPreview,
+  minorToMajorDecimal,
+  parseMajorToMinor,
+} from '@/lib/money'
 import { formatFxRate } from '@/lib/ratio'
 import { requiredText } from '@/lib/validation'
 import { Button } from '@/components/ui/button'
@@ -25,10 +30,15 @@ import { QueryContent } from '@/components/page/query-content'
 import { CurrencyField } from '@/features/shared/currency-select'
 import { useIntentId } from '@/features/shared/use-intent-id'
 import {
+  type CurrencyMinorDigitsState,
+  SETTLEMENT_MAX_MINOR,
   channelReference,
   currencyCode,
-  minorAmount,
+  minorDigitsResolutionError,
+  moneyInputSuffix,
   requiredTime,
+  resolveMinorDigitsState,
+  useCurrencyMinorDigitsMap,
 } from './payment-fields'
 import { paymentDeviation, paymentDeviationLabels } from './point-rules'
 
@@ -58,34 +68,116 @@ const exceptionReasons: Record<string, string> = {
   payment_duplicate: '订单已有付款，本笔为重复付款',
 }
 
-const receiptForm = z.object({
-  payment_ref: channelReference('支付交易号'),
-  payment_currency: currencyCode('实付币种'),
-  payment_minor: minorAmount,
-  paid_at: requiredTime,
-})
-const settlementForm = z.object({
-  reference: requiredText('渠道结算凭证号', 200),
-  currency: z.string().regex(/^[A-Z]{3,8}$/, '请选择到账币种'),
-  net_minor: z.string().regex(/^(0|[1-9][0-9]{0,14})$/, '请填写非负整数'),
-  fee_minor: z.string().regex(/^(0|[1-9][0-9]{0,14})$/, '请填写非负整数'),
-  settled_at: requiredTime,
-})
-const refundForm = z.object({ refund_minor: minorAmount })
-const refundOutcomeForm = z.object({
-  provider_ref: channelReference('渠道处理凭证'),
-  refund_minor: minorAmount,
-  payment_currency: currencyCode('实际退款币种'),
-  refunded_at: requiredTime,
-})
+function buildSettlementForm(
+  digitsState: CurrencyMinorDigitsState,
+  fallback: { currency: string; digits: number | null }
+) {
+  return z
+    .object({
+      reference: requiredText('渠道结算凭证号', 200),
+      currency: z.string().regex(/^[A-Z]{3,8}$/, '请选择到账币种'),
+      net_amount: z.string().trim(),
+      fee_amount: z.string().trim(),
+      settled_at: requiredTime,
+    })
+    .superRefine((values, ctx) => {
+      const resolution = resolveMinorDigitsState(
+        values.currency,
+        digitsState,
+        fallback
+      )
+      const resolutionError = minorDigitsResolutionError(resolution)
+      if (resolutionError) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['net_amount'],
+          message: resolutionError,
+        })
+        return
+      }
+      const digits = resolution.status === 'ready' ? resolution.digits : null
+      const net = parseMajorToMinor(values.net_amount, digits, {
+        allowZero: true,
+        maxMinor: SETTLEMENT_MAX_MINOR,
+      })
+      if (!net.ok)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['net_amount'],
+          message: net.message,
+        })
+      const fee = parseMajorToMinor(values.fee_amount, digits, {
+        allowZero: true,
+        maxMinor: SETTLEMENT_MAX_MINOR,
+      })
+      if (!fee.ok)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['fee_amount'],
+          message: fee.message,
+        })
+    })
+}
 
-const cancelForm = refundOutcomeForm.pick({ provider_ref: true })
+function buildRefundForm(digits: number | null) {
+  return z
+    .object({ refund_amount: z.string().trim() })
+    .superRefine((values, ctx) => {
+      const parsed = parseMajorToMinor(values.refund_amount, digits)
+      if (!parsed.ok)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['refund_amount'],
+          message: parsed.message,
+        })
+    })
+}
+
+function buildRefundOutcomeForm(
+  digitsState: CurrencyMinorDigitsState,
+  fallback?: { currency: string; digits: number | null }
+) {
+  return z
+    .object({
+      provider_ref: channelReference('渠道处理凭证'),
+      refund_amount: z.string().trim(),
+      payment_currency: currencyCode('实际退款币种'),
+      refunded_at: requiredTime,
+    })
+    .superRefine((values, ctx) => {
+      const resolution = resolveMinorDigitsState(
+        values.payment_currency,
+        digitsState,
+        fallback
+      )
+      const resolutionError = minorDigitsResolutionError(resolution)
+      if (resolutionError) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['refund_amount'],
+          message: resolutionError,
+        })
+        return
+      }
+      const digits = resolution.status === 'ready' ? resolution.digits : null
+      const parsed = parseMajorToMinor(values.refund_amount, digits)
+      if (!parsed.ok)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['refund_amount'],
+          message: parsed.message,
+        })
+    })
+}
+
+const cancelForm = z.object({ provider_ref: channelReference('渠道处理凭证') })
 
 function RefundReceiptDialog({
   title,
   description,
   currency,
   minor,
+  minorDigits,
   successText,
   onSubmit,
   onClose,
@@ -94,53 +186,106 @@ function RefundReceiptDialog({
   description: string
   currency: string
   minor: string
+  minorDigits: number | null
   successText: string
   onSubmit: (receipt: RefundReceipt) => Promise<WriteResult<unknown>>
   onClose: () => void
 }) {
+  const digitsState = useCurrencyMinorDigitsMap()
+  const fallback = useMemo(
+    () => ({ currency, digits: minorDigits }),
+    [currency, minorDigits]
+  )
+  const schema = useMemo(
+    () => buildRefundOutcomeForm(digitsState, fallback),
+    [digitsState, fallback]
+  )
   return (
     <FormDialog
       title={title}
       description={description}
-      schema={refundOutcomeForm}
+      schema={schema}
       defaultValues={{
         provider_ref: '',
         payment_currency: currency,
-        refund_minor: minor,
+        refund_amount: minorToMajorDecimal(minor, minorDigits),
         refunded_at: '',
       }}
       refresh={refreshKeys}
       successText={successText}
-      onSubmit={onSubmit}
+      onSubmit={({ refund_amount, ...rest }) => {
+        const resolution = resolveMinorDigitsState(
+          rest.payment_currency,
+          digitsState,
+          fallback
+        )
+        if (resolution.status !== 'ready') {
+          throw new Error(
+            minorDigitsResolutionError(resolution) ?? '币种精度未就绪'
+          )
+        }
+        const parsed = parseMajorToMinor(refund_amount, resolution.digits)
+        return onSubmit({
+          ...rest,
+          refund_minor: parsed.ok ? parsed.minor : '0',
+        })
+      }}
       onClose={onClose}
     >
-      {({ control }) => (
-        <>
-          <TextField
-            control={control}
-            name='provider_ref'
-            label='渠道处理凭证'
-          />
-          <CurrencyField
-            control={control}
-            name='payment_currency'
-            label='实际退款币种'
-            existingCodes={[currency]}
-          />
-          <TextField
-            control={control}
-            name='refund_minor'
-            label='实际退款金额（最小货币单位）'
-            inputMode='numeric'
-          />
-          <TextField
-            control={control}
-            name='refunded_at'
-            label='渠道退款时间'
-            type='datetime-local'
-          />
-        </>
-      )}
+      {({ control, watch }) => {
+        const selectedCurrency = watch('payment_currency')
+        const refundAmount = watch('refund_amount')
+        const resolution = resolveMinorDigitsState(
+          selectedCurrency,
+          digitsState,
+          fallback
+        )
+        const digits = resolution.status === 'ready' ? resolution.digits : null
+        const resolutionError = minorDigitsResolutionError(resolution)
+        return (
+          <>
+            <TextField
+              control={control}
+              name='provider_ref'
+              label='渠道处理凭证'
+            />
+            <CurrencyField
+              control={control}
+              name='payment_currency'
+              label='实际退款币种'
+              existingCodes={[currency]}
+            />
+            <TextField
+              control={control}
+              name='refund_amount'
+              label='实际退款金额'
+              inputMode={
+                resolution.status === 'ready' &&
+                (digits === 0 || digits === null)
+                  ? 'numeric'
+                  : 'decimal'
+              }
+              suffix={moneyInputSuffix(selectedCurrency, resolution)}
+              description={
+                resolutionError ??
+                (resolution.status === 'ready'
+                  ? formatMoneyInputPreview(
+                      refundAmount,
+                      selectedCurrency,
+                      digits
+                    )
+                  : undefined)
+              }
+            />
+            <TextField
+              control={control}
+              name='refunded_at'
+              label='渠道退款时间'
+              type='datetime-local'
+            />
+          </>
+        )
+      }}
     </FormDialog>
   )
 }
@@ -243,15 +388,25 @@ function RefundsPanel({ order }: { order: PointOrderDetails }) {
         <FormDialog
           title='发起积分订单退款'
           description='按未使用的付费积分计算可退金额。确认后锁定对应的付费积分，并按比例收回本订单未使用的赠送积分。'
-          schema={refundForm}
-          defaultValues={{ refund_minor: order.refundable_minor }}
+          schema={buildRefundForm(order.payment_minor_digits)}
+          defaultValues={{
+            refund_amount: minorToMajorDecimal(
+              order.refundable_minor,
+              order.payment_minor_digits
+            ),
+          }}
           refresh={refreshKeys}
           successText='退款已锁定积分，等待渠道退款'
           pendingText='正在锁定积分'
           onSubmit={async (fields) => {
+            const parsed = parseMajorToMinor(
+              fields.refund_amount,
+              order.payment_minor_digits
+            )
+            const body = { refund_minor: parsed.ok ? parsed.minor : '0' }
             const result = await pointPurchasesApi.beginRefund(order.id, {
-              id: ids.idFor(fields),
-              ...fields,
+              id: ids.idFor(body),
+              ...body,
             })
             if (result.data.state === 'REJECTED')
               throw new Error(
@@ -261,14 +416,29 @@ function RefundsPanel({ order }: { order: PointOrderDetails }) {
           }}
           onClose={() => setCreating(false)}
         >
-          {({ control }) => (
-            <TextField
-              control={control}
-              name='refund_minor'
-              label='原币退款金额（最小货币单位）'
-              inputMode='numeric'
-            />
-          )}
+          {({ control, watch }) => {
+            const refundAmount = watch('refund_amount')
+            const digits = order.payment_minor_digits
+            return (
+              <TextField
+                control={control}
+                name='refund_amount'
+                label='原币退款金额'
+                inputMode={
+                  digits === 0 || digits === null ? 'numeric' : 'decimal'
+                }
+                suffix={moneyInputSuffix(order.payment_currency, {
+                  status: 'ready',
+                  digits,
+                })}
+                description={formatMoneyInputPreview(
+                  refundAmount,
+                  order.payment_currency,
+                  digits
+                )}
+              />
+            )
+          }}
         </FormDialog>
       )}
       {resolving?.action === 'REFUND' && (
@@ -277,6 +447,7 @@ function RefundsPanel({ order }: { order: PointOrderDetails }) {
           description='录入渠道已完成退款的凭证、金额和时间。'
           currency={order.payment_currency}
           minor={resolving.minor}
+          minorDigits={order.payment_minor_digits}
           successText='渠道退款已确认'
           onSubmit={(receipt) =>
             pointPurchasesApi.resolveRefund(order.id, resolving.refundId, {
@@ -322,7 +493,12 @@ function PaymentReviewList({
   onRefund,
 }: {
   order: PointOrderDetails
-  onRefund: (target: { ref: string; currency: string; minor: string }) => void
+  onRefund: (target: {
+    ref: string
+    currency: string
+    minor: string
+    minorDigits: number | null
+  }) => void
 }) {
   const [preparing, setPreparing] = useState(false)
   const prepared = order.credit_hold_reason === 'uncredited_refund_prepared'
@@ -351,6 +527,7 @@ function PaymentReviewList({
                       ref: order.payment_ref!,
                       currency: order.payment_currency,
                       minor: order.payment_minor,
+                      minorDigits: order.payment_minor_digits,
                     })
                   : setPreparing(true)
               }
@@ -400,6 +577,7 @@ function PaymentReviewList({
                   ref: item.payment_ref,
                   currency: item.receipt.payment_currency,
                   minor: item.receipt.payment_minor,
+                  minorDigits: item.minor_digits,
                 })
               }
             >
@@ -414,11 +592,52 @@ function PaymentReviewList({
 
 const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
 
-function paymentSchema(order: PointOrderDetails) {
-  return receiptForm
-    .extend({ accept_exception: z.boolean() })
+function paymentSchema(
+  order: PointOrderDetails,
+  digitsState: CurrencyMinorDigitsState
+) {
+  const fallback = {
+    currency: order.payment_currency,
+    digits: order.payment_minor_digits,
+  }
+  return z
+    .object({
+      payment_ref: channelReference('支付交易号'),
+      payment_currency: currencyCode('实付币种'),
+      payment_amount: z.string().trim(),
+      paid_at: requiredTime,
+      accept_exception: z.boolean(),
+    })
     .superRefine((values, ctx) => {
-      const deviation = paymentDeviation(order, values)
+      const resolution = resolveMinorDigitsState(
+        values.payment_currency,
+        digitsState,
+        fallback
+      )
+      const resolutionError = minorDigitsResolutionError(resolution)
+      if (resolutionError) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['payment_amount'],
+          message: resolutionError,
+        })
+        return
+      }
+      const digits = resolution.status === 'ready' ? resolution.digits : null
+      const parsed = parseMajorToMinor(values.payment_amount, digits)
+      if (!parsed.ok) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['payment_amount'],
+          message: parsed.message,
+        })
+        return
+      }
+      const deviation = paymentDeviation(order, {
+        payment_currency: values.payment_currency,
+        payment_minor: parsed.minor,
+        paid_at: values.paid_at,
+      })
       if (deviation && !values.accept_exception)
         ctx.addIssue({
           code: 'custom',
@@ -433,20 +652,32 @@ type PaymentSchema = ReturnType<typeof paymentSchema>
 function PaymentFields({
   form,
   order,
+  digitsState,
 }: {
   form: UseFormReturn<z.input<PaymentSchema>, unknown, z.output<PaymentSchema>>
   order: PointOrderDetails
+  digitsState: CurrencyMinorDigitsState
 }) {
-  const [currency, minor, paidAt] = form.watch([
+  const [currency, amount, paidAt] = form.watch([
     'payment_currency',
-    'payment_minor',
+    'payment_amount',
     'paid_at',
   ])
-  const deviation = paymentDeviation(order, {
-    payment_currency: currency,
-    payment_minor: minor.trim(),
-    paid_at: localInputToIso(paidAt) ?? order.created_at,
+  const resolution = resolveMinorDigitsState(currency, digitsState, {
+    currency: order.payment_currency,
+    digits: order.payment_minor_digits,
   })
+  const digits = resolution.status === 'ready' ? resolution.digits : null
+  const resolutionError = minorDigitsResolutionError(resolution)
+  const parsed =
+    resolution.status === 'ready' ? parseMajorToMinor(amount, digits) : null
+  const deviation = parsed?.ok
+    ? paymentDeviation(order, {
+        payment_currency: currency,
+        payment_minor: parsed.minor,
+        paid_at: localInputToIso(paidAt) ?? order.created_at,
+      })
+    : null
   return (
     <>
       <TextField
@@ -463,9 +694,20 @@ function PaymentFields({
       />
       <TextField
         control={form.control}
-        name='payment_minor'
-        label='实付金额（最小货币单位）'
-        inputMode='numeric'
+        name='payment_amount'
+        label='实付金额'
+        inputMode={
+          resolution.status === 'ready' && (digits === 0 || digits === null)
+            ? 'numeric'
+            : 'decimal'
+        }
+        suffix={moneyInputSuffix(currency, resolution)}
+        description={
+          resolutionError ??
+          (resolution.status === 'ready'
+            ? formatMoneyInputPreview(amount, currency, digits)
+            : undefined)
+        }
       />
       <TextField
         control={form.control}
@@ -497,7 +739,11 @@ function PaymentDialog({
   order: PointOrderDetails
   onClose: () => void
 }) {
-  const schema = paymentSchema(order)
+  const digitsState = useCurrencyMinorDigitsMap()
+  const schema = useMemo(
+    () => paymentSchema(order, digitsState),
+    [order, digitsState]
+  )
   return (
     <FormDialog
       title={order.paid_at ? '登记重复付款' : '登记积分订单实付'}
@@ -506,19 +752,41 @@ function PaymentDialog({
       defaultValues={{
         payment_ref: '',
         payment_currency: order.payment_currency,
-        payment_minor: order.payment_minor,
+        payment_amount: minorToMajorDecimal(
+          order.payment_minor,
+          order.payment_minor_digits
+        ),
         paid_at: '',
         accept_exception: false,
       }}
       refresh={refreshKeys}
       successText='积分已入账'
       pendingText='付款已保存，入账结果以订单状态为准'
-      onSubmit={({ accept_exception: _accepted, ...body }) =>
-        pointPurchasesApi.confirm(order.id, body)
-      }
+      onSubmit={({ accept_exception: _accepted, payment_amount, ...body }) => {
+        const resolution = resolveMinorDigitsState(
+          body.payment_currency,
+          digitsState,
+          {
+            currency: order.payment_currency,
+            digits: order.payment_minor_digits,
+          }
+        )
+        if (resolution.status !== 'ready') {
+          throw new Error(
+            minorDigitsResolutionError(resolution) ?? '币种精度未就绪'
+          )
+        }
+        const parsed = parseMajorToMinor(payment_amount, resolution.digits)
+        return pointPurchasesApi.confirm(order.id, {
+          ...body,
+          payment_minor: parsed.ok ? parsed.minor : '0',
+        })
+      }}
       onClose={onClose}
     >
-      {(form) => <PaymentFields form={form} order={order} />}
+      {(form) => (
+        <PaymentFields form={form} order={order} digitsState={digitsState} />
+      )}
     </FormDialog>
   )
 }
@@ -647,12 +915,146 @@ function OrderTimeline({ order }: { order: PointOrderDetails }) {
   )
 }
 
+function SettlementDialog({
+  order,
+  onClose,
+}: {
+  order: PointOrderDetails
+  onClose: () => void
+}) {
+  const digitsState = useCurrencyMinorDigitsMap()
+  const fallback = useMemo(
+    () => ({
+      currency: order.payment_currency,
+      digits: order.payment_minor_digits,
+    }),
+    [order.payment_currency, order.payment_minor_digits]
+  )
+  const schema = useMemo(
+    () => buildSettlementForm(digitsState, fallback),
+    [digitsState, fallback]
+  )
+  return (
+    <FormDialog
+      title='登记积分订单渠道结算'
+      description='按渠道回执登记到账币种、净额和手续费。'
+      schema={schema}
+      defaultValues={{
+        reference: '',
+        currency: order.payment_currency,
+        net_amount: '',
+        fee_amount: '',
+        settled_at: '',
+      }}
+      refresh={refreshKeys}
+      successText='渠道结算已登记'
+      onSubmit={({ net_amount, fee_amount, ...rest }) => {
+        const resolution = resolveMinorDigitsState(
+          rest.currency,
+          digitsState,
+          fallback
+        )
+        if (resolution.status !== 'ready') {
+          throw new Error(
+            minorDigitsResolutionError(resolution) ?? '币种精度未就绪'
+          )
+        }
+        const net = parseMajorToMinor(net_amount, resolution.digits, {
+          allowZero: true,
+          maxMinor: SETTLEMENT_MAX_MINOR,
+        })
+        const fee = parseMajorToMinor(fee_amount, resolution.digits, {
+          allowZero: true,
+          maxMinor: SETTLEMENT_MAX_MINOR,
+        })
+        return pointPurchasesApi.settle(order.id, {
+          ...rest,
+          net_minor: net.ok ? net.minor : '0',
+          fee_minor: fee.ok ? fee.minor : '0',
+        })
+      }}
+      onClose={onClose}
+    >
+      {({ control, watch }) => {
+        const selectedCurrency = watch('currency')
+        const netAmount = watch('net_amount')
+        const feeAmount = watch('fee_amount')
+        const resolution = resolveMinorDigitsState(
+          selectedCurrency,
+          digitsState,
+          fallback
+        )
+        const digits = resolution.status === 'ready' ? resolution.digits : null
+        const resolutionError = minorDigitsResolutionError(resolution)
+        const suffix = moneyInputSuffix(selectedCurrency, resolution)
+        const inputMode =
+          resolution.status === 'ready' && (digits === 0 || digits === null)
+            ? 'numeric'
+            : 'decimal'
+        return (
+          <>
+            <TextField
+              control={control}
+              name='reference'
+              label='渠道结算凭证号'
+            />
+            <CurrencyField control={control} name='currency' label='到账币种' />
+            <TextField
+              control={control}
+              name='net_amount'
+              label='净到账'
+              inputMode={inputMode}
+              suffix={suffix}
+              description={
+                resolutionError ??
+                (resolution.status === 'ready'
+                  ? formatMoneyInputPreview(
+                      netAmount,
+                      selectedCurrency,
+                      digits,
+                      { allowZero: true, maxMinor: SETTLEMENT_MAX_MINOR }
+                    )
+                  : undefined)
+              }
+            />
+            <TextField
+              control={control}
+              name='fee_amount'
+              label='手续费'
+              inputMode={inputMode}
+              suffix={suffix}
+              description={
+                resolutionError ??
+                (resolution.status === 'ready'
+                  ? formatMoneyInputPreview(
+                      feeAmount,
+                      selectedCurrency,
+                      digits,
+                      { allowZero: true, maxMinor: SETTLEMENT_MAX_MINOR }
+                    )
+                  : undefined)
+              }
+            />
+            <TextField
+              control={control}
+              name='settled_at'
+              label='渠道结算时间'
+              type='datetime-local'
+            />
+          </>
+        )
+      }}
+    </FormDialog>
+  )
+}
+
 export function PointOrderDetail({ orderId }: { orderId: string }) {
   const [action, setAction] = useState<'payment' | 'settlement' | null>(null)
   const [review, setReview] = useState<{
     ref: string
     currency: string
     minor: string
+    minorDigits: number | null
   } | null>(null)
   const query = useQuery({
     queryKey: [pointOrderKey, orderId],
@@ -770,6 +1172,7 @@ export function PointOrderDetail({ orderId }: { orderId: string }) {
               description='核对渠道已退回的全部原币金额。'
               currency={review.currency}
               minor={review.minor}
+              minorDigits={review.minorDigits}
               successText='原路退款已登记'
               onSubmit={(receipt) =>
                 pointPurchasesApi.refundUncredited(order.id, {
@@ -784,55 +1187,7 @@ export function PointOrderDetail({ orderId }: { orderId: string }) {
             <PaymentDialog order={order} onClose={() => setAction(null)} />
           )}
           {action === 'settlement' && (
-            <FormDialog
-              title='登记积分订单渠道结算'
-              description='按渠道回执登记到账币种、净额和手续费。'
-              schema={settlementForm}
-              defaultValues={{
-                reference: '',
-                currency: order.payment_currency,
-                net_minor: '',
-                fee_minor: '',
-                settled_at: '',
-              }}
-              refresh={refreshKeys}
-              successText='渠道结算已登记'
-              onSubmit={(body) => pointPurchasesApi.settle(order.id, body)}
-              onClose={() => setAction(null)}
-            >
-              {({ control }) => (
-                <>
-                  <TextField
-                    control={control}
-                    name='reference'
-                    label='渠道结算凭证号'
-                  />
-                  <CurrencyField
-                    control={control}
-                    name='currency'
-                    label='到账币种'
-                  />
-                  <TextField
-                    control={control}
-                    name='net_minor'
-                    label='净到账（最小货币单位）'
-                    inputMode='numeric'
-                  />
-                  <TextField
-                    control={control}
-                    name='fee_minor'
-                    label='手续费（最小货币单位）'
-                    inputMode='numeric'
-                  />
-                  <TextField
-                    control={control}
-                    name='settled_at'
-                    label='渠道结算时间'
-                    type='datetime-local'
-                  />
-                </>
-              )}
-            </FormDialog>
+            <SettlementDialog order={order} onClose={() => setAction(null)} />
           )}
         </>
       )}

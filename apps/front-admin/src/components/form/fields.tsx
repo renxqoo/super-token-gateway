@@ -1,5 +1,7 @@
 import { type ComponentProps, type ReactNode } from 'react'
 import { type Control, type FieldPath, type FieldValues } from 'react-hook-form'
+import { nowLocalInput } from '@/lib/datetime'
+import { Button } from '@/components/ui/button'
 import {
   FormControl,
   FormDescription,
@@ -63,7 +65,13 @@ export function TextField<In extends FieldValues, Out>({
               <Input
                 {...field}
                 type={type}
-                step={type === 'datetime-local' ? 1 : undefined}
+                step={
+                  type === 'datetime-local' &&
+                  typeof field.value === 'string' &&
+                  field.value.length > 16
+                    ? 1
+                    : undefined
+                }
                 value={field.value ?? ''}
                 disabled={disabled}
                 placeholder={placeholder}
@@ -71,8 +79,20 @@ export function TextField<In extends FieldValues, Out>({
                 inputMode={inputMode}
               />
             </FormControl>
+            {type === 'datetime-local' && !disabled && (
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                onClick={() => field.onChange(nowLocalInput())}
+              >
+                此刻
+              </Button>
+            )}
             {suffix && (
-              <span className='text-sm text-muted-foreground'>{suffix}</span>
+              <span className='shrink-0 text-sm text-muted-foreground'>
+                {suffix}
+              </span>
             )}
           </div>
           {description && <FormDescription>{description}</FormDescription>}

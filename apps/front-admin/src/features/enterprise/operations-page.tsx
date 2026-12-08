@@ -25,6 +25,12 @@ const route = getRouteApi('/_authenticated/enterprise-operations')
 
 type OrganizationStatus = 'ACTIVE' | 'SUSPENDED'
 
+function orgKindLabel(kind: string) {
+  if (kind === 'PERSONAL') return '个人'
+  if (kind === 'ENTERPRISE') return '企业'
+  return kind
+}
+
 function OrganizationCard({ orgId }: { orgId: string }) {
   const [target, setTarget] = useState<OrganizationStatus | null>(null)
   const [result, setResult] = useState<unknown>(null)
@@ -47,7 +53,7 @@ function OrganizationCard({ orgId }: { orgId: string }) {
                 { label: '组织名称', value: org.name },
                 { label: '组织标识', value: org.slug },
                 { label: '组织 ID', value: <CopyableText value={org.id} /> },
-                { label: '类型', value: org.kind },
+                { label: '类型', value: orgKindLabel(org.kind) },
                 {
                   label: '当前状态',
                   value: (
@@ -69,11 +75,16 @@ function OrganizationCard({ orgId }: { orgId: string }) {
               ]}
             />
             <div className='flex gap-2'>
-              <Button variant='outline' onClick={() => setTarget('ACTIVE')}>
+              <Button
+                variant='outline'
+                disabled={org.status === 'ACTIVE'}
+                onClick={() => setTarget('ACTIVE')}
+              >
                 恢复组织
               </Button>
               <Button
                 variant='destructive'
+                disabled={org.status === 'SUSPENDED'}
                 onClick={() => setTarget('SUSPENDED')}
               >
                 停用组织
@@ -127,12 +138,38 @@ async function findMigration(orgId: string) {
 function MigrationCard({ orgId }: { orgId: string }) {
   const ids = useIntentId()
   const [starting, setStarting] = useState(false)
+  const orgQuery = useQuery({
+    queryKey: ['admin-org', orgId],
+    queryFn: () => parityApi.getOrg(orgId),
+  })
   const query = useQuery({
     queryKey: ['enterprise-migration', orgId],
     queryFn: () => findMigration(orgId),
     refetchInterval: ({ state }) =>
       state.data?.status === 'SYNCING' ? 5000 : false,
   })
+  const org = orgQuery.data
+  const isEnterprise = !org || org.kind === 'ENTERPRISE'
+  const hasSingleLegacyAccount =
+    Boolean(org) &&
+    org!.billing_accounts.length === 1 &&
+    org!.billing_accounts[0]?.enterpriseManaged !== true &&
+    org!.billing_accounts[0]?.enterprise_managed !== true
+  const canStartMigration =
+    Boolean(org) &&
+    org?.kind === 'ENTERPRISE' &&
+    org.status === 'SUSPENDED' &&
+    !org.inference_sync_pending &&
+    hasSingleLegacyAccount
+
+  const migrationHint = (() => {
+    if (!org || canStartMigration) return null
+    if (org.status !== 'SUSPENDED')
+      return '请先停用该企业，待网关同步确认后再发起迁移。'
+    if (org.inference_sync_pending)
+      return '组织停用状态尚在同步到网关，请等待同步完成后再发起迁移。'
+    return '该企业已是企业托管模式或旧版计费账户数不为 1，无法发起迁移。'
+  })()
 
   return (
     <SectionCard
@@ -163,12 +200,23 @@ function MigrationCard({ orgId }: { orgId: string }) {
                 },
               ]}
             />
+          ) : !isEnterprise ? (
+            <p className='text-sm text-muted-foreground'>
+              仅企业组织支持企业迁移（当前为个人工作空间）。
+            </p>
           ) : (
             <div className='space-y-3'>
               <p className='text-sm text-muted-foreground'>
                 该组织没有迁移记录。
               </p>
-              <Button variant='destructive' onClick={() => setStarting(true)}>
+              {migrationHint && (
+                <p className='text-xs text-muted-foreground'>{migrationHint}</p>
+              )}
+              <Button
+                variant='destructive'
+                disabled={!canStartMigration}
+                onClick={() => setStarting(true)}
+              >
                 开始迁移
               </Button>
             </div>
@@ -233,7 +281,11 @@ function OrganizationDirectory({
         </Button>
       ),
     },
-    { accessorKey: 'kind', header: '类型' },
+    {
+      accessorKey: 'kind',
+      header: '类型',
+      cell: ({ row }) => orgKindLabel(row.original.kind),
+    },
     {
       accessorKey: 'status',
       header: '状态',

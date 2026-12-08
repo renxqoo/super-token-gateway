@@ -212,6 +212,7 @@ describe('points operations', () => {
       pendingOrder,
       '登记实付',
       '登记积分订单实付',
+      '99.99',
       '9999',
     ],
     [
@@ -219,11 +220,12 @@ describe('points operations', () => {
       creditedOrder,
       '登记重复付款',
       '登记重复付款',
+      '100.00',
       '10000',
     ],
   ])(
     'archives %s as a payment exception only after the operator confirms it',
-    async (_, order, action, title, minor) => {
+    async (_, order, action, title, major, minor) => {
       const { screen, sheet } = await openOrder(order)
       adminServer.on(`POST /finance/point-orders/${orderId}/payment`, () =>
         errorReply(409, 'payment_amount_mismatch')
@@ -234,10 +236,7 @@ describe('points operations', () => {
         dialog.getByLabelText('支付交易号'),
         'wechat:pay-extra'
       )
-      await userEvent.fill(
-        dialog.getByLabelText('实付金额（最小货币单位）'),
-        minor
-      )
+      await userEvent.fill(dialog.getByLabelText('实付金额'), major)
       await userEvent.fill(
         dialog.getByLabelText('渠道付款时间'),
         '2026-12-08T09:30'
@@ -600,8 +599,11 @@ describe('points operations', () => {
     await userEvent.click(sheet.getByRole('button', { name: '发起退款' }))
     const dialog = screen.getByRole('dialog', { name: '发起积分订单退款' })
     await expect
-      .element(dialog.getByLabelText('原币退款金额（最小货币单位）'))
-      .toHaveValue('9000')
+      .element(dialog.getByLabelText('原币退款金额'))
+      .toHaveValue('90.00')
+    await expect
+      .element(dialog.getByText('确认金额：CNY 90.00（最小货币单位 9000）'))
+      .toBeVisible()
     await userEvent.click(dialog.getByRole('button', { name: '保存' }))
     await expect
       .poll(() =>
@@ -772,10 +774,10 @@ describe('points operations', () => {
     await userEvent.click(screen.getByRole('button', { name: '新建积分商品' }))
     const dialog = screen.getByRole('dialog', { name: '新建积分商品' })
     await userEvent.fill(dialog.getByLabelText('商品名称'), '入门包')
-    await userEvent.fill(
-      dialog.getByLabelText('实付金额（最小货币单位）'),
-      '10000'
-    )
+    await userEvent.fill(dialog.getByLabelText('实付金额'), '100')
+    await expect
+      .element(dialog.getByText('确认金额：CNY 100.00（最小货币单位 10000）'))
+      .toBeVisible()
     await userEvent.fill(dialog.getByLabelText('赠送积分有效天数'), '30')
     await userEvent.click(dialog.getByRole('button', { name: '保存' }))
     await expect
@@ -804,6 +806,46 @@ describe('points operations', () => {
             bonus_valid_days: 30,
             enabled: true,
           },
+        }),
+      ])
+  })
+
+  it('symptom: payment and settlement dialogs force minor-unit mental math and lack a quick current-time action', async () => {
+    const { screen, sheet } = await openOrder(creditedOrder)
+    adminServer.on(`PUT /finance/point-orders/${orderId}/settlement`, () => ({
+      body: creditedOrder,
+    }))
+    await userEvent.click(sheet.getByRole('button', { name: '登记渠道结算' }))
+    const dialog = screen.getByRole('dialog', { name: '登记积分订单渠道结算' })
+    await userEvent.fill(
+      dialog.getByLabelText('渠道结算凭证号'),
+      'wechat:settle-99'
+    )
+    await userEvent.fill(dialog.getByLabelText('净到账'), '99.40')
+    await userEvent.fill(dialog.getByLabelText('手续费'), '0.60')
+    await expect
+      .element(dialog.getByText('确认金额：CNY 99.40（最小货币单位 9940）'))
+      .toBeVisible()
+    await expect
+      .element(dialog.getByText('确认金额：CNY 0.60（最小货币单位 60）'))
+      .toBeVisible()
+    await userEvent.click(dialog.getByRole('button', { name: '此刻' }))
+    await userEvent.click(dialog.getByRole('button', { name: '保存' }))
+    await expect
+      .poll(() =>
+        adminServer.requestsTo(
+          `PUT /finance/point-orders/${orderId}/settlement`
+        )
+      )
+      .toEqual([
+        expect.objectContaining({
+          body: expect.objectContaining({
+            reference: 'wechat:settle-99',
+            currency: 'CNY',
+            net_minor: '9940',
+            fee_minor: '60',
+            settled_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+          }),
         }),
       ])
   })

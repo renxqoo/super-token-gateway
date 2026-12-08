@@ -22,6 +22,93 @@ export function formatMinorPrice(
   return `${currency} ${groupThousands(`${negative ? '-' : ''}${decimal}`)}`
 }
 
+export function minorToMajorDecimal(
+  minor: string | null | undefined,
+  digits: number | null
+) {
+  if (!minor) return ''
+  if (digits === null || digits <= 0) return minor
+  const negative = minor.startsWith('-')
+  const raw = negative ? minor.slice(1) : minor
+  if (!/^\d+$/.test(raw)) return minor
+  const padded = raw.padStart(digits + 1, '0')
+  return `${negative ? '-' : ''}${padded.slice(0, -digits)}.${padded.slice(-digits)}`
+}
+
+type MinorParseOptions = {
+  allowZero?: boolean
+  maxMinor?: bigint
+}
+
+export type MinorParseResult =
+  { ok: true; minor: string } | { ok: false; message: string }
+
+const DEFAULT_MAX_MINOR = 1_000_000_000_000n
+
+export function parseMajorToMinor(
+  value: string,
+  digits: number | null,
+  options: MinorParseOptions = {}
+): MinorParseResult {
+  const trimmed = value.trim()
+  const allowZero = options.allowZero ?? false
+  const maxMinor = options.maxMinor ?? DEFAULT_MAX_MINOR
+  if (!trimmed) return { ok: false, message: '请填写金额' }
+  if (digits === null) {
+    if (!/^\d+$/.test(trimmed)) {
+      return {
+        ok: false,
+        message: allowZero
+          ? '请填写以最小货币单位计的非负整数'
+          : '请填写以最小货币单位计的正整数',
+      }
+    }
+    const parsed = BigInt(trimmed)
+    if (!allowZero && parsed <= 0n)
+      return { ok: false, message: '金额必须大于 0' }
+    if (parsed > maxMinor) return { ok: false, message: '金额超过上限' }
+    return { ok: true, minor: parsed.toString() }
+  }
+  if (digits === 0) {
+    if (!/^\d+$/.test(trimmed)) {
+      return { ok: false, message: '该币种不支持小数，请填写非负整数' }
+    }
+    const parsed = BigInt(trimmed)
+    if (!allowZero && parsed <= 0n)
+      return { ok: false, message: '金额必须大于 0' }
+    if (parsed > maxMinor) return { ok: false, message: '金额超过上限' }
+    return { ok: true, minor: parsed.toString() }
+  }
+  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    return { ok: false, message: '请填写有效的非负金额' }
+  }
+  const [whole, fraction = ''] = trimmed.split('.')
+  if (fraction.length > digits) {
+    return { ok: false, message: `该币种最多支持 ${digits} 位小数` }
+  }
+  const parsed = BigInt(`${whole}${fraction.padEnd(digits, '0')}`)
+  if (!allowZero && parsed <= 0n)
+    return { ok: false, message: '金额必须大于 0' }
+  if (parsed > maxMinor) return { ok: false, message: '金额超过上限' }
+  return { ok: true, minor: parsed.toString() }
+}
+
+export function formatMoneyInputPreview(
+  value: string,
+  currency: string,
+  digits: number | null,
+  options: MinorParseOptions = {}
+) {
+  if (!value.trim() || !currency) return undefined
+  const result = parseMajorToMinor(value, digits, options)
+  if (!result.ok) return undefined
+  if (digits === null)
+    return `确认金额：${result.minor} ${currency}（最小货币单位）`
+  if (digits === 0)
+    return `确认金额：${formatMinorPrice(result.minor, currency, 0)}`
+  return `确认金额：${formatMinorPrice(result.minor, currency, digits)}（最小货币单位 ${result.minor}）`
+}
+
 type AmountRule = { allowZero?: boolean; allowNegative?: boolean }
 
 const atomsPattern = /^-?(0|[1-9][0-9]*)$/

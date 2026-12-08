@@ -522,3 +522,52 @@ test("symptom: enterprise members see no request logs when the Gateway uses memb
     );
   }
 });
+
+test("symptom: admin org list reports zero billing accounts and false enterprise_managed for orgs with billing accounts", async () => {
+  const personalOwner = await h.registerUser("org-list-personal@example.test");
+  const enterpriseOwner = await h.registerUser("org-list-enterprise@example.test");
+  const personalOrg = await h.seedLegacyOrganization(personalOwner.accessToken, {
+    name: "Org Count Personal",
+    slug: "org-count-personal",
+  });
+  const enterpriseOrg = await h.seedLegacyOrganization(enterpriseOwner.accessToken, {
+    name: "Org Count Enterprise",
+    slug: "org-count-enterprise",
+  });
+  await h.conDb`
+    UPDATE public.billing_accounts
+    SET enterprise_managed = true
+    WHERE id = ${enterpriseOrg.data.default_billing_account_id}
+  `;
+
+  const listed = await h.adminApi<{
+    items: {
+      id: string;
+      member_count: number;
+      billing_account_count: number;
+      enterprise_managed: boolean;
+    }[];
+  }>("GET", "/admin/v1/orgs?limit=200", adminAccess);
+  expect(listed.status).toBe(200);
+
+  const personalRow = listed.data.items.find((item) => item.id === personalOrg.data.id);
+  const enterpriseRow = listed.data.items.find((item) => item.id === enterpriseOrg.data.id);
+  expect(personalRow).toMatchObject({
+    member_count: 1,
+    billing_account_count: 1,
+    enterprise_managed: false,
+  });
+  expect(enterpriseRow).toMatchObject({
+    member_count: 1,
+    billing_account_count: 1,
+    enterprise_managed: true,
+  });
+
+  const detail = await h.adminApi<{ billing_accounts: unknown[] }>(
+    "GET",
+    `/admin/v1/orgs/${enterpriseOrg.data.id}`,
+    adminAccess,
+  );
+  expect(detail.status).toBe(200);
+  expect(enterpriseRow?.billing_account_count).toBe(detail.data.billing_accounts.length);
+});

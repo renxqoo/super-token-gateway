@@ -67,6 +67,22 @@ export function pgJsonb<T>(name: string) {
   })(name);
 }
 
+export function pgTimestamptz(name: string) {
+  return customType<{ data: string; driverData: Date | string }>({
+    dataType() {
+      return "timestamp with time zone";
+    },
+    toDriver(value: string): string {
+      return value;
+    },
+    fromDriver(value: Date | string): string {
+      if (value instanceof Date) return value.toISOString();
+      const parsed = new Date(value);
+      return Number.isNaN(parsed.getTime()) ? value : parsed.toISOString();
+    },
+  })(name);
+}
+
 const bytea = customType<{ data: Uint8Array; driverData: Uint8Array }>({
   dataType() {
     return "bytea";
@@ -87,7 +103,9 @@ export const schemaMigrations = pgTable("schema_migrations", {
   version: integer("version").primaryKey(),
   checksum: text("checksum").notNull(),
   manifest: pgJsonb<Record<string, unknown>>("manifest").notNull(),
-  appliedAt: timestamp("applied_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  appliedAt: pgTimestamptz("applied_at")
+    .notNull()
+    .default(sql`now()`),
 });
 
 export const configEpoch = pgTable("config_epoch", {
@@ -96,7 +114,9 @@ export const configEpoch = pgTable("config_epoch", {
   lineageToken: uuid("lineage_token")
     .notNull()
     .default(sql`gen_random_uuid()`),
-  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  updatedAt: pgTimestamptz("updated_at")
+    .notNull()
+    .default(sql`now()`),
 });
 
 export const billingAccounts = pgTable("billing_accounts", {
@@ -113,8 +133,12 @@ export const billingAccounts = pgTable("billing_accounts", {
   concurrency: integer("concurrency").notNull(),
   enabled: boolean("enabled").notNull().default(true),
   sourceRevision: integer("source_revision").notNull().default(0),
-  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
-  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  createdAt: pgTimestamptz("created_at")
+    .notNull()
+    .default(sql`now()`),
+  updatedAt: pgTimestamptz("updated_at")
+    .notNull()
+    .default(sql`now()`),
 });
 
 export const consoleOrganizationAdmission = pgTable("console_organization_admission", {
@@ -127,7 +151,9 @@ export const enterpriseAccounts = pgTable("enterprise_accounts", {
   billingAccountId: uuid("billing_account_id")
     .primaryKey()
     .references(() => billingAccounts.id),
-  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  createdAt: pgTimestamptz("created_at")
+    .notNull()
+    .default(sql`now()`),
 });
 
 export const enterpriseMembers = pgTable(
@@ -140,7 +166,7 @@ export const enterpriseMembers = pgTable(
     userId: uuid("user_id").notNull(),
     suspended: boolean("suspended").notNull().default(false),
     sourceRevision: integer("source_revision").notNull().default(1),
-    revokedAt: timestamp("revoked_at", { withTimezone: true, mode: "string" }),
+    revokedAt: pgTimestamptz("revoked_at"),
   },
   (t) => [
     unique().on(t.billingAccountId, t.id),
@@ -192,33 +218,30 @@ export const apiKeys = pgTable(
       .$type<"LIFETIME" | "DAILY" | "MONTHLY">()
       .notNull()
       .default("LIFETIME"),
-    spendWindowStart: timestamp("spend_window_start", { withTimezone: true, mode: "string" })
+    spendWindowStart: pgTimestamptz("spend_window_start")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
     spentAtoms: numeric("spent_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
-    spendWindowChangedAt: timestamp("spend_window_changed_at", {
-      withTimezone: true,
-      mode: "string",
-    })
+    spendWindowChangedAt: pgTimestamptz("spend_window_changed_at")
       .notNull()
-      .defaultNow(),
-    monthlyWindowStart: timestamp("monthly_window_start", { withTimezone: true, mode: "string" })
+      .default(sql`now()`),
+    monthlyWindowStart: pgTimestamptz("monthly_window_start")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
     monthlySpentAtoms: numeric("monthly_spent_atoms", { precision: 38, scale: 0 })
       .notNull()
       .default("0"),
-    lifetimeWindowStart: timestamp("lifetime_window_start", { withTimezone: true, mode: "string" })
+    lifetimeWindowStart: pgTimestamptz("lifetime_window_start")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
     lifetimeSpentAtoms: numeric("lifetime_spent_atoms", { precision: 38, scale: 0 })
       .notNull()
       .default("0"),
     reservedAtoms: numeric("reserved_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
     sourceRevision: integer("source_revision").notNull().default(0),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+    createdAt: pgTimestamptz("created_at")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
   },
   (t) => [
     index("api_keys_billing_account_idx").on(t.billingAccountId),
@@ -239,8 +262,12 @@ export const upstreamAccounts = pgTable("upstream_accounts", {
     .default("ACTIVE"),
   revision: numeric("revision", { precision: 38, scale: 0 }).notNull().default("0"),
   sourceRevision: integer("source_revision").notNull().default(0),
-  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
-  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  createdAt: pgTimestamptz("created_at")
+    .notNull()
+    .default(sql`now()`),
+  updatedAt: pgTimestamptz("updated_at")
+    .notNull()
+    .default(sql`now()`),
 });
 
 export const plugins = pgTable(
@@ -262,9 +289,9 @@ export const plugins = pgTable(
       .default(sql`'{}'::jsonb`),
     enabled: boolean("enabled").notNull().default(false),
     builtin: boolean("builtin").notNull().default(false),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+    createdAt: pgTimestamptz("created_at")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
   },
   (t) => [unique("plugins_name_version_key").on(t.name, t.version)],
 );
@@ -294,7 +321,9 @@ export const configReleases = pgTable("config_releases", {
   modelName: text("model_name"),
   changes: pgJsonb<unknown[]>("changes").notNull(),
   rollbackOf: uuid("rollback_of").references((): AnyPgColumn => configReleases.id),
-  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  createdAt: pgTimestamptz("created_at")
+    .notNull()
+    .default(sql`now()`),
 });
 
 export const pluginRevocations = pgTable("plugin_revocations", {
@@ -302,16 +331,18 @@ export const pluginRevocations = pgTable("plugin_revocations", {
   actor: text("actor").notNull(),
   reason: text("reason").notNull(),
   configEpoch: bigint("config_epoch", { mode: "number" }).notNull(),
-  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  createdAt: pgTimestamptz("created_at")
+    .notNull()
+    .default(sql`now()`),
 });
 
 export const gatewayConfigNodes = pgTable("gateway_config_nodes", {
   id: uuid("id").primaryKey(),
   appliedEpoch: bigint("applied_epoch", { mode: "number" }).notNull(),
-  lastSeenAt: timestamp("last_seen_at", { withTimezone: true, mode: "string" })
+  lastSeenAt: pgTimestamptz("last_seen_at")
     .notNull()
     .default(sql`clock_timestamp()`),
-  stoppedAt: timestamp("stopped_at", { withTimezone: true, mode: "string" }),
+  stoppedAt: pgTimestamptz("stopped_at"),
 });
 
 export const configReleaseAcks = pgTable(
@@ -323,7 +354,7 @@ export const configReleaseAcks = pgTable(
     nodeId: uuid("node_id")
       .notNull()
       .references(() => gatewayConfigNodes.id),
-    appliedAt: timestamp("applied_at", { withTimezone: true, mode: "string" })
+    appliedAt: pgTimestamptz("applied_at")
       .notNull()
       .default(sql`clock_timestamp()`),
   },
@@ -353,12 +384,12 @@ export const channels = pgTable(
       .default(sql`'{}'::jsonb`),
     configRevision: bigint("config_revision", { mode: "number" }).notNull().default(1),
     sourceRevision: integer("source_revision").notNull().default(0),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+    createdAt: pgTimestamptz("created_at")
       .notNull()
-      .defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .default(sql`now()`),
+    updatedAt: pgTimestamptz("updated_at")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
   },
   (t) => [index("channels_account_idx").on(t.accountId)],
 );
@@ -372,7 +403,9 @@ export const models = pgTable("models", {
   enabled: boolean("enabled").notNull().default(true),
   managedByRelease: boolean("managed_by_release").notNull().default(false),
   sourceRevision: integer("source_revision").notNull().default(0),
-  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  createdAt: pgTimestamptz("created_at")
+    .notNull()
+    .default(sql`now()`),
 });
 
 export const priceVersions = pgTable("price_versions", {
@@ -386,7 +419,9 @@ export const priceVersions = pgTable("price_versions", {
     .default(sql`'{}'::jsonb`),
   pricingSpec: pgJsonb<PricingSpec | null>("pricing_spec"),
   sourceDigest: text("source_digest").notNull(),
-  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  createdAt: pgTimestamptz("created_at")
+    .notNull()
+    .default(sql`now()`),
 });
 
 export const pricingModifiers = pgTable(
@@ -408,12 +443,12 @@ export const pricingModifiers = pgTable(
     multiplierDenominator: numeric("multiplier_denominator", { precision: 38, scale: 0 }),
     rateCardPriceVersionId: uuid("rate_card_price_version_id").references(() => priceVersions.id),
     sourceRevision: integer("source_revision").notNull().default(0),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+    createdAt: pgTimestamptz("created_at")
       .notNull()
-      .defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .default(sql`now()`),
+    updatedAt: pgTimestamptz("updated_at")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
   },
   (t) => [
     index("pricing_modifiers_enabled_idx")
@@ -436,9 +471,9 @@ export const fxRateVersions = pgTable(
     effectiveFrom: timestamp("effective_from", { withTimezone: true, mode: "date" }).notNull(),
     effectiveTo: timestamp("effective_to", { withTimezone: true, mode: "date" }),
     sourceDigest: text("source_digest").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+    createdAt: pgTimestamptz("created_at")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
   },
   (t) => [
     uniqueIndex("fx_rate_versions_pair_effective_uniq")
@@ -488,9 +523,9 @@ export const routes = pgTable(
     enabled: boolean("enabled").notNull().default(true),
     managedByRelease: boolean("managed_by_release").notNull().default(false),
     sourceRevision: integer("source_revision").notNull().default(0),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+    createdAt: pgTimestamptz("created_at")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
   },
   (t) => [
     index("routes_model_lookup_idx")

@@ -38,6 +38,7 @@ import {
   billingAccounts,
   upstreamAccounts,
   pgJsonb,
+  pgTimestamptz,
   priceVersions,
   pricingModifiers,
   fxRateVersions,
@@ -142,18 +143,15 @@ export const walletLeases = pgTable(
     remainingAtoms: numeric("remaining_atoms", { precision: 38, scale: 0 }).notNull(),
     spentAtoms: numeric("spent_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
     spentLotId: uuid("spent_lot_id"),
-    earliestLotExpiresAt: timestamp("earliest_lot_expires_at", {
-      withTimezone: true,
-      mode: "string",
-    }),
+    earliestLotExpiresAt: pgTimestamptz("earliest_lot_expires_at"),
     state: text("state").$type<"ACTIVE" | "CLOSED">().notNull().default("ACTIVE"),
-    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }).notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+    expiresAt: pgTimestamptz("expires_at").notNull(),
+    createdAt: pgTimestamptz("created_at")
       .notNull()
-      .defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .default(sql`now()`),
+    updatedAt: pgTimestamptz("updated_at")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
   },
   (t) => [
     index("wallet_leases_active_idx").on(t.expiresAt),
@@ -174,13 +172,13 @@ export const supplierLeases = pgTable(
     remainingAtoms: numeric("remaining_atoms", { precision: 38, scale: 0 }).notNull(),
     spentAtoms: numeric("spent_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
     state: text("state").$type<"ACTIVE" | "CLOSED">().notNull().default("ACTIVE"),
-    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }).notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+    expiresAt: pgTimestamptz("expires_at").notNull(),
+    createdAt: pgTimestamptz("created_at")
       .notNull()
-      .defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .default(sql`now()`),
+    updatedAt: pgTimestamptz("updated_at")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
   },
   (t) => [
     index("supplier_leases_active_idx").on(t.expiresAt),
@@ -220,11 +218,11 @@ export const billingHolds = pgTable(
       .$type<"HELD" | "SETTLED" | "RELEASED" | "UNKNOWN" | "CONFLICT">()
       .notNull()
       .default("HELD"),
-    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }).notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+    expiresAt: pgTimestamptz("expires_at").notNull(),
+    createdAt: pgTimestamptz("created_at")
       .notNull()
-      .defaultNow(),
-    closedAt: timestamp("closed_at", { withTimezone: true, mode: "string" }),
+      .default(sql`now()`),
+    closedAt: pgTimestamptz("closed_at"),
     reconciliationStartedAt: timestamp("reconciliation_started_at", {
       withTimezone: true,
       mode: "date",
@@ -296,9 +294,9 @@ export const billingCharges = pgTable(
       .notNull(),
     customerJournalId: uuid("customer_journal_id"),
     supplierJournalId: uuid("supplier_journal_id"),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+    createdAt: pgTimestamptz("created_at")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
   },
   (t) => [
     index("billing_charges_billing_account_created_idx").on(t.billingAccountId, t.createdAt),
@@ -312,7 +310,7 @@ export const inferenceRequestLogs = pgTable(
     requestId: uuid("request_id").primaryKey(),
     billingRequestId: uuid("billing_request_id"),
     billingAccountId: uuid("billing_account_id"),
-    startedAt: timestamp("started_at", { withTimezone: true, mode: "string" }).notNull(),
+    startedAt: pgTimestamptz("started_at").notNull(),
     durationMs: integer("duration_ms").notNull(),
     operation: text("operation").notNull(),
     model: text("model"),
@@ -380,7 +378,9 @@ export const billingResolutions = pgTable("billing_resolutions", {
     .default(sql`'{}'::jsonb`),
   reason: text("reason").notNull(),
   actor: text("actor").notNull(),
-  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
+  createdAt: pgTimestamptz("created_at")
+    .notNull()
+    .default(sql`now()`),
 });
 
 export const outboxEvents = pgTable(
@@ -393,9 +393,9 @@ export const outboxEvents = pgTable(
     billingAccountId: uuid("billing_account_id"),
     shard: smallint("shard").notNull().default(0),
     payload: pgJsonb<Record<string, unknown>>("payload").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+    createdAt: pgTimestamptz("created_at")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
   },
   (t) => [index("outbox_events_shard_seq_idx").on(t.shard, t.seq)],
 );
@@ -414,10 +414,10 @@ export const outboxConsumerShards = pgTable(
       .default(sql`0`),
     leaseToken: uuid("lease_token"),
     leasedThroughSeq: bigint("leased_through_seq", { mode: "bigint" }),
-    leasedUntil: timestamp("leased_until", { withTimezone: true, mode: "string" }),
-    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+    leasedUntil: pgTimestamptz("leased_until"),
+    updatedAt: pgTimestamptz("updated_at")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
   },
   (t) => [primaryKey({ columns: [t.name, t.shard] })],
 );
@@ -464,12 +464,12 @@ export const billingAccountPricingOverrides = pgTable(
     multiplierDenominator: numeric("multiplier_denominator", { precision: 38, scale: 0 }),
     enabled: boolean("enabled").notNull().default(true),
     sourceRevision: integer("source_revision").notNull().default(0),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+    createdAt: pgTimestamptz("created_at")
       .notNull()
-      .defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .default(sql`now()`),
+    updatedAt: pgTimestamptz("updated_at")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
   },
   (t) => [
     uniqueIndex("billing_account_pricing_overrides_scope_uniq").on(
@@ -488,7 +488,7 @@ export const asyncTaskAdmissions = pgTable(
     billingAccountId: uuid("billing_account_id")
       .notNull()
       .references(() => billingAccounts.id),
-    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }).notNull(),
+    expiresAt: pgTimestamptz("expires_at").notNull(),
   },
   (t) => [
     index("async_task_admissions_account_expiry_idx").on(t.billingAccountId, t.expiresAt),
@@ -545,13 +545,13 @@ export const asyncTasks = pgTable(
     resultJson: pgJsonb<Record<string, unknown>>("result_json")
       .notNull()
       .default(sql`'{}'::jsonb`),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+    createdAt: pgTimestamptz("created_at")
       .notNull()
-      .defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .default(sql`now()`),
+    updatedAt: pgTimestamptz("updated_at")
       .notNull()
-      .defaultNow(),
-    completedAt: timestamp("completed_at", { withTimezone: true, mode: "string" }),
+      .default(sql`now()`),
+    completedAt: pgTimestamptz("completed_at"),
   },
   (t) => [
     check(

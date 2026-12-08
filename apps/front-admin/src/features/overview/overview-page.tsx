@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link, getRouteApi } from '@tanstack/react-router'
-import { enterpriseApi, financeApi, parityApi, upstreamApi } from '@/api'
+import { enterpriseApi, financeApi, parityApi } from '@/api'
 import { type SummaryCurrency } from '@/api/finance'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -49,8 +49,8 @@ function SystemStatus() {
     refetchInterval: 30_000,
   })
   const health = useQuery({
-    queryKey: ['channel-health'],
-    queryFn: upstreamApi.getChannelHealth,
+    queryKey: ['channel-health-summary', '1h'],
+    queryFn: () => parityApi.getChannelHealthSummary({ window: '1h' }),
     refetchInterval: 30_000,
   })
   const sync = useQuery({
@@ -69,31 +69,41 @@ function SystemStatus() {
         )}
       </QueryContent>
       <QueryContent query={health}>
-        {({ channels, total_channels }) => (
-          <StatCard
-            label='未正常运行的渠道'
-            value={
-              channels.filter(
-                (channel) =>
-                  channel.state !== 'CLOSED' ||
-                  (channel.cooldown_remaining_ms ?? 0) > 0 ||
-                  (channel.runtime_override !== null &&
-                    channel.runtime_override !== undefined &&
-                    channel.runtime_override.mode !== 'NORMAL')
-              ).length
-            }
-            hint={
-              <Link
-                to='/channel-health'
-                className='underline underline-offset-4'
-              >
-                {total_channels === undefined
-                  ? '查看渠道详情'
-                  : `共 ${total_channels} 个渠道，查看详情`}
-              </Link>
-            }
-          />
-        )}
+        {(summary) => {
+          const counts = summary.summary_counts
+          const unhealthy =
+            counts.open +
+            counts.cooldown +
+            counts.slow_start +
+            counts.degraded +
+            counts.drained +
+            counts.deweighted
+          const breakdown = [
+            counts.open > 0 ? `熔断 ${counts.open}` : '',
+            counts.cooldown > 0 ? `冷却 ${counts.cooldown}` : '',
+            counts.slow_start > 0 ? `慢启动 ${counts.slow_start}` : '',
+            counts.degraded > 0 ? `降级 ${counts.degraded}` : '',
+            counts.drained > 0 ? `排空 ${counts.drained}` : '',
+            counts.deweighted > 0 ? `降权 ${counts.deweighted}` : '',
+          ].filter(Boolean)
+          const totalChannels =
+            summary.total_channels ?? summary.channels.length
+          return (
+            <StatCard
+              label='未正常运行的渠道'
+              value={unhealthy}
+              hint={
+                <Link
+                  to='/channel-health'
+                  className='underline underline-offset-4'
+                >
+                  {breakdown.length > 0 ? `${breakdown.join(' · ')} · ` : ''}
+                  {`共 ${totalChannels} 个渠道，查看详情`}
+                </Link>
+              }
+            />
+          )
+        }}
       </QueryContent>
       <QueryContent query={sync}>
         {({ pending }) => (

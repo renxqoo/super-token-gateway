@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react'
 import { z } from 'zod'
 import { type ColumnDef } from '@tanstack/react-table'
 import { financeApi } from '@/api'
+import { SERVICE_POINTS } from '@gateway/kernel'
 import {
   type CreditBatchInput,
   type CreditBatchItem,
@@ -82,6 +83,12 @@ const batchSchema = z
         code: 'custom',
         path: ['currency'],
         message: '币种应为 3–8 位大写字母',
+      })
+    } else if (value.currency.toUpperCase() === SERVICE_POINTS) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['currency'],
+        message: '积分账户不支持信用授信',
       })
     }
     if (value.mode === 'CUSTOM') {
@@ -313,7 +320,9 @@ function BatchPolicyCard() {
                 name='currency'
                 label='按币种筛选（选填）'
                 emptyLabel='全部币种'
-                existingCodes={accounts.rows.map((account) => account.currency)}
+                existingCodes={accounts.rows
+                  .map((account) => account.currency)
+                  .filter((code) => code !== SERVICE_POINTS)}
               />
               {scope === 'ORGANIZATION' && (
                 <TextField control={control} name='org_id' label='组织 ID' />

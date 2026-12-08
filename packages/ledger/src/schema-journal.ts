@@ -6,20 +6,19 @@ import {
   primaryKey,
   smallint,
   text,
-  timestamp,
   unique,
   uuid,
 } from "drizzle-orm/pg-core";
-import { pgJsonb } from "./schema-catalog.ts";
+import { pgJsonb, pgTimestamptz } from "./schema-catalog.ts";
 
 export const ledgerEntries = pgTable(
   "ledger_entries",
   {
     journalId: uuid("journal_id").notNull(),
     ordinal: smallint("ordinal").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+    createdAt: pgTimestamptz("created_at")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
     side: text("side").$type<"CUSTOMER" | "SUPPLIER">().notNull(),
     entityId: uuid("entity_id").notNull(),
     requestId: uuid("request_id"),
@@ -54,9 +53,9 @@ export const fundingOperations = pgTable(
     receipt: pgJsonb<Record<string, unknown>>("receipt")
       .notNull()
       .default(sql`'{}'::jsonb`),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+    createdAt: pgTimestamptz("created_at")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
   },
   (t) => [
     unique("funding_operations_side_entity_id_kind_external_ref_key").on(

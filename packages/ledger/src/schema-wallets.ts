@@ -10,11 +10,15 @@ import {
   pgTable,
   primaryKey,
   text,
-  timestamp,
   unique,
   uuid,
 } from "drizzle-orm/pg-core";
-import { billingAccounts, enterpriseAccounts, enterpriseMembers } from "./schema-catalog.ts";
+import {
+  billingAccounts,
+  enterpriseAccounts,
+  enterpriseMembers,
+  pgTimestamptz,
+} from "./schema-catalog.ts";
 import type { LotKind, WalletPolicy } from "./types.ts";
 
 export const wallets = pgTable(
@@ -43,9 +47,9 @@ export const wallets = pgTable(
     manualFrozen: boolean("manual_frozen").notNull().default(false),
     evidenceDisputed: boolean("evidence_disputed").notNull().default(false),
     freezeReason: text("freeze_reason"),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+    createdAt: pgTimestamptz("created_at")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
   },
   (t) => [
     unique("wallets_billing_account_id_currency_key").on(t.billingAccountId, t.currency),
@@ -64,9 +68,9 @@ export const pointPurchaseCreditBlocks = pgTable(
       .notNull()
       .references(() => wallets.id),
     externalRef: text("external_ref").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+    createdAt: pgTimestamptz("created_at")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
   },
   (t) => [primaryKey({ columns: [t.walletId, t.externalRef] })],
 );
@@ -97,13 +101,13 @@ export const enterpriseAllocations = pgTable(
       .notNull()
       .references(() => wallets.id),
     amountAtoms: numeric("amount_atoms", { precision: 38, scale: 0 }).notNull(),
-    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }),
+    expiresAt: pgTimestamptz("expires_at"),
     reason: text("reason").notNull(),
     issuedOrder: bigint("issued_order", { mode: "bigint" }).generatedAlwaysAsIdentity(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+    createdAt: pgTimestamptz("created_at")
       .notNull()
       .default(sql`clock_timestamp()`),
-    revokedAt: timestamp("revoked_at", { withTimezone: true, mode: "string" }),
+    revokedAt: pgTimestamptz("revoked_at"),
     revocationId: uuid("revocation_id").unique(),
     revokedBy: uuid("revoked_by"),
     revocationReason: text("revocation_reason"),
@@ -143,7 +147,7 @@ export const walletLots = pgTable(
       .array()
       .notNull()
       .default(sql`'{}'::text[]`),
-    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }),
+    expiresAt: pgTimestamptz("expires_at"),
     enterpriseAllocationId: uuid("enterprise_allocation_id").references(
       () => enterpriseAllocations.id,
     ),
@@ -154,9 +158,9 @@ export const walletLots = pgTable(
     spentAtoms: numeric("spent_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
     adjustedAtoms: numeric("adjusted_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
     expiredAtoms: numeric("expired_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+    createdAt: pgTimestamptz("created_at")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
   },
   (t) => [
     unique("wallet_lots_wallet_id_external_ref_key").on(t.walletId, t.externalRef),
@@ -194,9 +198,9 @@ export const enterpriseSettlementOverruns = pgTable(
     currency: text("currency").notNull(),
     authorizedAtoms: numeric("authorized_atoms", { precision: 38, scale: 0 }).notNull(),
     actualAtoms: numeric("actual_atoms", { precision: 38, scale: 0 }).notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+    createdAt: pgTimestamptz("created_at")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
   },
   (t) => [
     check("enterprise_settlement_overruns_authorized_atoms_check", sql`${t.authorizedAtoms} >= 0`),

@@ -252,4 +252,81 @@ describe('credit policy page per-currency defaults', () => {
       await expect.poll(() => requests[1]?.debt_policy).toBe(rule)
     }
   )
+
+  it('symptom: credit policy defaults allows editing POINTS and sends a failing fiat-only request', async () => {
+    adminServer.on('GET /currencies', () => ({
+      body: {
+        items: [{ code: 'USD', name: '美元', symbol: '$', minor_digits: 2 }],
+      },
+    }))
+    adminServer.on('GET /billing-accounts', () => ({
+      body: {
+        items: [
+          {
+            id: '50000000-0000-4000-8000-000000000022',
+            name: 'Points Account',
+            currency: 'POINTS',
+          },
+        ],
+        total: 1,
+        limit: 200,
+        offset: 0,
+      },
+    }))
+    adminServer.on('GET /finance/credit-policy/defaults', () => ({
+      body: {
+        scale: 18,
+        items: [
+          {
+            currency: 'POINTS',
+            default_credit_limit_atoms: '0',
+            default_credit_limit_decimal: '0',
+            default_wallet_policy: 'GIFT_FIRST',
+            debt_policy: 'APPLY_AND_FREEZE',
+            revision: 0,
+            inherit_account_count: 1,
+            custom_account_count: 0,
+            enterprise_account_count: 0,
+            pending_sync_count: 0,
+            conflict_count: 0,
+            updated_by: null,
+            updated_at: null,
+          },
+          {
+            currency: 'USD',
+            default_credit_limit_atoms: '0',
+            default_credit_limit_decimal: '0',
+            default_wallet_policy: 'GIFT_FIRST',
+            debt_policy: 'APPLY_AND_FREEZE',
+            revision: 1,
+            inherit_account_count: 0,
+            custom_account_count: 0,
+            enterprise_account_count: 0,
+            pending_sync_count: 0,
+            conflict_count: 0,
+            updated_by: null,
+            updated_at: '2026-12-08T00:00:00.000Z',
+          },
+        ],
+      },
+    }))
+
+    const { screen } = await renderApp('/credit-policy')
+    const pointsRow = screen.getByRole('row', { name: /POINTS/ })
+    await expect.element(pointsRow.getByText('积分不支持授信')).toBeVisible()
+    expect(pointsRow.getByRole('button', { name: '编辑' }).query()).toBeNull()
+
+    await userEvent.click(screen.getByLabelText('币种代码', { exact: true }))
+    expect(
+      screen.getByRole('option', { name: /积分|POINTS/ }).query()
+    ).toBeNull()
+    await userEvent.keyboard('{Escape}')
+
+    await userEvent.click(
+      screen.getByLabelText('按币种筛选（选填）', { exact: true })
+    )
+    expect(
+      screen.getByRole('option', { name: /积分|POINTS/ }).query()
+    ).toBeNull()
+  })
 })

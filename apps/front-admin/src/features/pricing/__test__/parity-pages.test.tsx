@@ -300,6 +300,168 @@ describe('front-admin parity pages', () => {
     await expect.element(screen.getByText('acme-corp')).toBeVisible()
   })
 
+  it('symptom: enterprise operations enables redundant status toggles and destructive migration on active personal orgs', async () => {
+    const personalId = '55555555-5555-4555-8555-555555555501'
+    const activeEntId = '55555555-5555-4555-8555-555555555502'
+    const syncingEntId = '55555555-5555-4555-8555-555555555503'
+    const managedEntId = '55555555-5555-4555-8555-555555555504'
+    const suspendedEntId = '55555555-5555-4555-8555-555555555505'
+    const orgs = [
+      {
+        id: personalId,
+        slug: 'alice-personal',
+        name: 'Alice Workspace',
+        kind: 'PERSONAL',
+        status: 'ACTIVE',
+        owner_user_id: '66666666-6666-4666-8666-666666666601',
+        inference_sync_pending: false,
+        member_count: 1,
+        billing_account_count: 1,
+        enterprise_managed: false,
+        created_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+      },
+      {
+        id: activeEntId,
+        slug: 'active-ent',
+        name: 'Active Ent',
+        kind: 'ENTERPRISE',
+        status: 'ACTIVE',
+        owner_user_id: '66666666-6666-4666-8666-666666666602',
+        inference_sync_pending: false,
+        member_count: 2,
+        billing_account_count: 1,
+        enterprise_managed: false,
+        created_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+      },
+      {
+        id: syncingEntId,
+        slug: 'syncing-ent',
+        name: 'Syncing Ent',
+        kind: 'ENTERPRISE',
+        status: 'SUSPENDED',
+        owner_user_id: '66666666-6666-4666-8666-666666666603',
+        inference_sync_pending: true,
+        member_count: 2,
+        billing_account_count: 1,
+        enterprise_managed: false,
+        created_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+      },
+      {
+        id: managedEntId,
+        slug: 'managed-ent',
+        name: 'Managed Ent',
+        kind: 'ENTERPRISE',
+        status: 'SUSPENDED',
+        owner_user_id: '66666666-6666-4666-8666-666666666604',
+        inference_sync_pending: false,
+        member_count: 2,
+        billing_account_count: 1,
+        enterprise_managed: true,
+        created_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+      },
+      {
+        id: suspendedEntId,
+        slug: 'suspended-ent',
+        name: 'Suspended Ent',
+        kind: 'ENTERPRISE',
+        status: 'SUSPENDED',
+        owner_user_id: '66666666-6666-4666-8666-666666666605',
+        inference_sync_pending: false,
+        member_count: 2,
+        billing_account_count: 1,
+        enterprise_managed: false,
+        created_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+      },
+    ]
+    adminServer.on('GET /orgs', () => ({
+      body: { items: orgs, limit: 50, offset: 0 },
+    }))
+    for (const org of orgs) {
+      adminServer.on(`GET /orgs/${org.id}`, () => ({
+        body: {
+          ...org,
+          members: [],
+          billing_accounts: [
+            { id: 'ba-1', enterpriseManaged: org.enterprise_managed },
+          ],
+        },
+      }))
+      adminServer.on(`GET /enterprise-migrations/${org.id}`, () => ({
+        status: 404,
+        body: { error: { code: 'not_found', message: 'No migration' } },
+      }))
+    }
+
+    const { screen } = await renderApp('/enterprise-operations')
+    await expect
+      .element(
+        screen.getByRole('row', { name: /Alice Workspace/ }).getByText('个人')
+      )
+      .toBeVisible()
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Alice Workspace' })
+    )
+    await expect
+      .element(screen.getByRole('button', { name: '恢复组织' }))
+      .toBeDisabled()
+    await expect
+      .element(screen.getByRole('button', { name: '停用组织' }))
+      .toBeEnabled()
+    expect(screen.getByRole('button', { name: '开始迁移' }).query()).toBeNull()
+    await expect
+      .element(screen.getByText(/仅企业组织支持企业迁移/))
+      .toBeVisible()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Active Ent' }))
+    await expect
+      .element(screen.getByText('请先停用该企业，待网关同步确认后再发起迁移。'))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('button', { name: '开始迁移' }))
+      .toBeDisabled()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Syncing Ent' }))
+    await expect
+      .element(
+        screen.getByText(
+          '组织停用状态尚在同步到网关，请等待同步完成后再发起迁移。'
+        )
+      )
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('button', { name: '开始迁移' }))
+      .toBeDisabled()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Managed Ent' }))
+    await expect
+      .element(
+        screen.getByText(
+          '该企业已是企业托管模式或旧版计费账户数不为 1，无法发起迁移。'
+        )
+      )
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('button', { name: '开始迁移' }))
+      .toBeDisabled()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Suspended Ent' }))
+    await expect
+      .element(screen.getByRole('button', { name: '停用组织' }))
+      .toBeDisabled()
+    await expect
+      .element(screen.getByRole('button', { name: '恢复组织' }))
+      .toBeEnabled()
+    await expect
+      .element(screen.getByRole('button', { name: '开始迁移' }))
+      .toBeEnabled()
+  })
+
   it('runs a non-streaming completion on /playground', async () => {
     adminServer.on('GET /models', () => ({
       body: { items: [{ name: 'gpt-4o', displayName: 'GPT-4o' }] },

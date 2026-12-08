@@ -4,7 +4,10 @@ import {
   compareAtoms,
   decimalToAtoms,
   formatAtoms,
+  formatMoneyInputPreview,
   isValidAmount,
+  minorToMajorDecimal,
+  parseMajorToMinor,
 } from '../money'
 
 describe('money', () => {
@@ -51,5 +54,56 @@ describe('money', () => {
     expect(atomsShare('0', '10')).toBe(0)
     expect(atomsShare('-5', '10')).toBe(0)
     expect(atomsShare('-5', '-5')).toBe(0)
+  })
+
+  it('converts between minor and major currency amounts exactly', () => {
+    expect(minorToMajorDecimal('5000', 2)).toBe('50.00')
+    expect(minorToMajorDecimal('99', 2)).toBe('0.99')
+    expect(minorToMajorDecimal('1000', 0)).toBe('1000')
+    expect(minorToMajorDecimal('12345', null)).toBe('12345')
+
+    expect(parseMajorToMinor('50', 2)).toEqual({ ok: true, minor: '5000' })
+    expect(parseMajorToMinor('99.99', 2)).toEqual({ ok: true, minor: '9999' })
+    expect(parseMajorToMinor('0.01', 2)).toEqual({ ok: true, minor: '1' })
+    expect(parseMajorToMinor('1000', 0)).toEqual({ ok: true, minor: '1000' })
+    expect(parseMajorToMinor('0', 2, { allowZero: true })).toEqual({
+      ok: true,
+      minor: '0',
+    })
+    expect(parseMajorToMinor('12345', null)).toEqual({
+      ok: true,
+      minor: '12345',
+    })
+
+    expect(parseMajorToMinor('10.001', 2)).toEqual({
+      ok: false,
+      message: '该币种最多支持 2 位小数',
+    })
+    expect(parseMajorToMinor('10.5', 0)).toEqual({
+      ok: false,
+      message: '该币种不支持小数，请填写非负整数',
+    })
+    expect(parseMajorToMinor('0', 2)).toEqual({
+      ok: false,
+      message: '金额必须大于 0',
+    })
+    expect(parseMajorToMinor('1000000000000000', 0)).toEqual({
+      ok: false,
+      message: '金额超过上限',
+    })
+    expect(parseMajorToMinor('1000000000000000', null)).toEqual({
+      ok: false,
+      message: '金额超过上限',
+    })
+
+    expect(formatMoneyInputPreview('50', 'CNY', 2)).toBe(
+      '确认金额：CNY 50.00（最小货币单位 5000）'
+    )
+    expect(formatMoneyInputPreview('1000', 'JPY', 0)).toBe(
+      '确认金额：JPY 1,000'
+    )
+    expect(formatMoneyInputPreview('12345', 'USDT', null)).toBe(
+      '确认金额：12345 USDT（最小货币单位）'
+    )
   })
 })

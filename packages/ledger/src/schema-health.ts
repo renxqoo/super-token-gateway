@@ -6,17 +6,16 @@ import {
   pgTable,
   primaryKey,
   text,
-  timestamp,
   uuid,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
-import { channels, pgJsonb } from "./schema-catalog.ts";
+import { channels, pgJsonb, pgTimestamptz } from "./schema-catalog.ts";
 
 export const channelProbeClaims = pgTable("channel_probe_claims", {
   channelId: uuid("channel_id")
     .primaryKey()
     .references(() => channels.id, { onDelete: "cascade" }),
-  nextProbeAt: timestamp("next_probe_at", { withTimezone: true, mode: "string" }).notNull(),
+  nextProbeAt: pgTimestamptz("next_probe_at").notNull(),
   claimId: uuid("claim_id"),
   recoveryVersion: text("recovery_version"),
   consecutiveSuccesses: integer("consecutive_successes").notNull().default(0),
@@ -25,7 +24,7 @@ export const channelProbeClaims = pgTable("channel_probe_claims", {
 export const channelHealthMinuteRollups = pgTable(
   "channel_health_minute_rollups",
   {
-    bucketMinute: timestamp("bucket_minute", { withTimezone: true, mode: "string" }).notNull(),
+    bucketMinute: pgTimestamptz("bucket_minute").notNull(),
     nodeId: text("node_id").notNull(),
     channelId: uuid("channel_id").notNull(),
     model: text("model").notNull().default(""),
@@ -76,9 +75,9 @@ export const channelHealthMinuteRollups = pgTable(
     cacheWriteTokensTotal: bigint("cache_write_tokens_total", { mode: "number" })
       .notNull()
       .default(0),
-    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+    updatedAt: pgTimestamptz("updated_at")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
   },
   (t) => [
     primaryKey({ columns: [t.bucketMinute, t.nodeId, t.channelId, t.model, t.subsidyCurrency] }),
@@ -91,9 +90,9 @@ export const channelHealthEvents = pgTable(
   "channel_health_events",
   {
     id: uuid("id").primaryKey(),
-    occurredAt: timestamp("occurred_at", { withTimezone: true, mode: "string" })
+    occurredAt: pgTimestamptz("occurred_at")
       .notNull()
-      .defaultNow(),
+      .default(sql`now()`),
     nodeId: text("node_id").notNull(),
     channelId: uuid("channel_id"),
     accountId: uuid("account_id"),
