@@ -1,6 +1,13 @@
 import { useState } from 'react'
 import { z } from 'zod'
+import { useQuery } from '@tanstack/react-query'
+import { type ColumnDef } from '@tanstack/react-table'
 import { financeApi } from '@/api'
+import {
+  type ReconciliationBudget,
+  type ReconciliationPolicy,
+} from '@/api/finance'
+import { atomsToDecimal } from '@/lib/money'
 import {
   amount,
   currencySchema,
@@ -8,8 +15,11 @@ import {
   optionalUuid,
   uuidSchema,
 } from '@/lib/validation'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Amount } from '@/components/display/amount'
 import { DetailList } from '@/components/display/detail-list'
+import { StatusBadge } from '@/components/display/status-badge'
 import {
   ApiForm,
   ComboboxField,
@@ -17,7 +27,9 @@ import {
   SwitchField,
   TextField,
 } from '@/components/form'
+import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
+import { DataGrid } from '@/components/resource-table'
 import { CurrencyField } from '@/features/shared/currency-select'
 import {
   useBillingAccounts,
@@ -61,16 +73,76 @@ function SavedResult({ value }: { value: SavedLimit }) {
 
 export function BudgetForm() {
   const [saved, setSaved] = useState<SavedLimit | null>(null)
+  const [editing, setEditing] = useState<ReconciliationBudget | null>(null)
+  const query = useQuery({
+    queryKey: ['reconciliation-budgets'],
+    queryFn: financeApi.listReconciliationBudgets,
+    retry: false,
+  })
+  const columns: ColumnDef<ReconciliationBudget>[] = [
+    { accessorKey: 'currency', header: '币种' },
+    {
+      accessorKey: 'limit_atoms',
+      header: '预算上限',
+      cell: ({ row }) => (
+        <Amount
+          atoms={row.original.limit_atoms}
+          currency={row.original.currency}
+          compact
+        />
+      ),
+    },
+    {
+      accessorKey: 'used_atoms',
+      header: '已使用',
+      cell: ({ row }) => (
+        <Amount
+          atoms={row.original.used_atoms}
+          currency={row.original.currency}
+          compact
+        />
+      ),
+    },
+    {
+      id: 'actions',
+      cell: ({ row }) => (
+        <Button
+          size='sm'
+          variant='outline'
+          onClick={() => setEditing(row.original)}
+        >
+          编辑
+        </Button>
+      ),
+    },
+  ]
   return (
     <SectionCard
       title='对账预算'
-      description='按币种设置预算。后端没有查询接口，这里无法显示现有预算，保存会直接覆盖。'
+      description='按币种查看当前对账预算与已使用额度，点击编辑或直接新增配置。'
     >
+      {query.data && (
+        <QueryContent query={query}>
+          {({ items }) => (
+            <DataGrid
+              rows={items}
+              columns={columns}
+              getRowId={(item) => item.currency}
+              emptyText='暂未配置对账预算'
+            />
+          )}
+        </QueryContent>
+      )}
       <ApiForm
+        key={editing ? `${editing.currency}:${editing.limit_atoms}` : 'new'}
         schema={budgetSchema}
-        defaultValues={{ currency: '', limit_decimal: '' }}
+        defaultValues={{
+          currency: editing?.currency ?? '',
+          limit_decimal: editing ? atomsToDecimal(editing.limit_atoms) : '',
+        }}
         submitText='保存预算'
         successText='对账预算已保存'
+        refresh={['reconciliation-budgets']}
         onSubmit={async ({ currency, limit_decimal }) => {
           const { data, pending } = await financeApi.saveReconciliationBudget(
             currency,
@@ -78,7 +150,10 @@ export function BudgetForm() {
           )
           return { pending, data: { ...data, currency } }
         }}
-        onDone={({ data }) => setSaved(data)}
+        onDone={({ data }) => {
+          setSaved(data)
+          setEditing(null)
+        }}
       >
         {({ control }) => (
           <>
@@ -101,26 +176,116 @@ export function PolicyForm() {
   const accounts = useBillingAccounts()
   const channels = useChannels()
   const [saved, setSaved] = useState<SavedLimit | null>(null)
+  const [editing, setEditing] = useState<ReconciliationPolicy | null>(null)
+  const query = useQuery({
+    queryKey: ['reconciliation-policies'],
+    queryFn: financeApi.listReconciliationPolicies,
+    retry: false,
+  })
+  const columns: ColumnDef<ReconciliationPolicy>[] = [
+    {
+      id: 'scope',
+      header: '适用范围',
+      cell: ({ row }) => (
+        <div className='space-y-0.5 text-xs'>
+          <div className='font-medium'>
+            {row.original.channel_name ?? row.original.channel_id.slice(0, 8)}
+          </div>
+          <div className='text-muted-foreground'>
+            {row.original.billing_account_id
+              ? (row.original.billing_account_name ??
+                row.original.billing_account_id.slice(0, 8))
+              : '全部账户'}{' '}
+            · {row.original.supplier_currency}
+          </div>
+        </div>
+      ),
+    },
+    {
+      accessorKey: 'enabled',
+      header: '状态',
+      cell: ({ row }) => (
+        <div className='flex flex-wrap gap-1'>
+          <StatusBadge domain='enabled' value={row.original.enabled} />
+          {row.original.include_historical && (
+            <Badge variant='outline' className='text-[11px]'>
+              含历史
+            </Badge>
+          )}
+        </div>
+      ),
+    },
+    {
+      id: 'usage',
+      header: '已用 / 上限',
+      cell: ({ row }) => (
+        <span className='text-xs tabular-nums'>
+          <Amount
+            atoms={row.original.used_atoms}
+            currency={row.original.supplier_currency}
+            compact
+          />{' '}
+          /{' '}
+          <Amount
+            atoms={row.original.limit_atoms}
+            currency={row.original.supplier_currency}
+            compact
+          />
+        </span>
+      ),
+    },
+    {
+      id: 'actions',
+      cell: ({ row }) => (
+        <Button
+          size='sm'
+          variant='outline'
+          onClick={() => setEditing(row.original)}
+        >
+          编辑
+        </Button>
+      ),
+    },
+  ]
   return (
     <SectionCard
       title='对账策略'
-      description='按计费账户、渠道和上游币种设置策略。后端没有查询接口，保存会直接覆盖相同组合的现有策略。'
+      description='按计费账户、渠道和上游币种查看并维护自动对账策略。'
     >
+      {query.data && (
+        <QueryContent query={query}>
+          {({ items }) => (
+            <DataGrid
+              rows={items}
+              columns={columns}
+              getRowId={(item) => item.id}
+              emptyText='暂未配置对账策略'
+            />
+          )}
+        </QueryContent>
+      )}
       <ApiForm
+        key={
+          editing
+            ? `${editing.id}:${editing.limit_atoms}:${editing.enabled}`
+            : 'new'
+        }
         schema={policySchema}
         defaultValues={{
-          billing_account_id: '',
-          channel_id: '',
-          supplier_currency: '',
-          age_seconds: 86_400,
-          max_customer_decimal: '',
-          limit_decimal: '',
-          include_historical: false,
-          enabled: false,
+          billing_account_id: editing?.billing_account_id ?? '',
+          channel_id: editing?.channel_id ?? '',
+          supplier_currency: editing?.supplier_currency ?? '',
+          age_seconds: editing?.age_seconds ?? 86_400,
+          max_customer_decimal: editing
+            ? atomsToDecimal(editing.max_customer_atoms)
+            : '',
+          limit_decimal: editing ? atomsToDecimal(editing.limit_atoms) : '',
+          include_historical: editing?.include_historical ?? false,
+          enabled: editing?.enabled ?? false,
         }}
         submitText='保存策略'
         successText='对账策略已保存'
-        refresh={['reconciliation-cases']}
+        refresh={['reconciliation-cases', 'reconciliation-policies']}
         onSubmit={async ({ billing_account_id, ...values }) => {
           const { data, pending } = await financeApi.saveReconciliationPolicy({
             ...values,
@@ -131,7 +296,10 @@ export function PolicyForm() {
             data: { ...data, currency: values.supplier_currency },
           }
         }}
-        onDone={({ data }) => setSaved(data)}
+        onDone={({ data }) => {
+          setSaved(data)
+          setEditing(null)
+        }}
       >
         {({ control }) => (
           <>

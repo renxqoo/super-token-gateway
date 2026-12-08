@@ -35,7 +35,11 @@ describe('ResourceTable', () => {
 
   it('returns to the first page when a filter changes', async () => {
     const { screen, router } = await renderApp('/charges?page=3&pageSize=20')
-    await userEvent.fill(screen.getByLabelText('计费账户 ID'), accountId)
+    await userEvent.click(screen.getByLabelText('计费账户'))
+    await userEvent.fill(screen.getByPlaceholder('搜索或直接输入'), accountId)
+    await userEvent.click(
+      screen.getByRole('option', { name: `使用“${accountId}”` })
+    )
     await userEvent.click(screen.getByRole('button', { name: '查询' }))
 
     await expect

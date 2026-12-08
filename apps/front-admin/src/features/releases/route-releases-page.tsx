@@ -14,6 +14,7 @@ import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { DataGrid } from '@/components/resource-table'
 import { ChannelName } from '@/features/shared/entity-name'
+import { ReleaseHistoryCard } from '@/features/shared/release-history-card'
 import { ModelPicker } from './model-picker'
 import { ReleaseLookup } from './release-lookup'
 import { releasePollInterval } from './release-progress'
@@ -228,6 +229,19 @@ export function RouteReleasesPage() {
           />
         )}
       </SectionCard>
+      <ReleaseHistoryCard
+        kind='ROUTE'
+        modelName={model || undefined}
+        title='路由发布历史'
+        description='展示近期路由流量切换与回滚单，点击“查看状态”可直接加载节点确认详情。'
+        onInspect={(item) => {
+          if (item.model_name) track(item.model_name, item.id)
+        }}
+        onRollback={(item) => {
+          if (item.model_name)
+            setRollback({ model: item.model_name, release: item.id })
+        }}
+      />
       <SectionCard
         title='发布状态'
         description='使用模型与发布 ID 查询结果。已受理的发布会自动刷新约 5 分钟。'

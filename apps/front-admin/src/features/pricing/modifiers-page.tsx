@@ -492,11 +492,58 @@ function PricingSimulator() {
               },
             ]}
           />
-          <JsonView value={result} />
+          <details>
+            <summary className='cursor-pointer text-sm text-muted-foreground'>
+              查看完整试算 JSON
+            </summary>
+            <JsonView className='mt-2' value={result} />
+          </details>
         </div>
       )}
     </SectionCard>
   )
+}
+
+const layerLabels: Record<ModifierRow['layer'], string> = {
+  PRODUCT: '产品层',
+  COMMERCIAL: '商务层',
+}
+
+const kindLabels: Record<ModifierRow['kind'], string> = {
+  MULTIPLIER: '倍率折扣/加价',
+  EXACT_RATE_CARD: '指定价目表',
+}
+
+const stackingLabels: Record<ModifierRow['stacking'], string> = {
+  MULTIPLY: '连乘叠加',
+  BEST_FOR_CUSTOMER: '取客户最优',
+  EXCLUSIVE: '互斥独占',
+}
+
+function summarizeMatch(match: JsonObject): string {
+  const parts: string[] = []
+  if (typeof match.side === 'string') {
+    parts.push(
+      match.side === 'CUSTOMER'
+        ? '客户侧'
+        : match.side === 'SUPPLIER'
+          ? '上游侧'
+          : match.side
+    )
+  }
+  if (typeof match.model === 'string') parts.push(`模型:${match.model}`)
+  if (Array.isArray(match.models) && match.models.length > 0) {
+    parts.push(
+      `模型:${match.models.slice(0, 2).join(',')}${match.models.length > 2 ? '…' : ''}`
+    )
+  }
+  if (typeof match.customer_group_id === 'string')
+    parts.push(`客户组:${match.customer_group_id}`)
+  if (typeof match.operation === 'string') parts.push(`操作:${match.operation}`)
+  if (typeof match.service_tier === 'string')
+    parts.push(`等级:${match.service_tier}`)
+  if (typeof match.region === 'string') parts.push(`区域:${match.region}`)
+  return parts.length > 0 ? parts.join(' · ') : '全部命中'
 }
 
 export function PricingModifiersPage() {
@@ -519,9 +566,30 @@ export function PricingModifiersPage() {
       header: '规则 ID',
       cell: ({ row }) => <CopyableText value={row.original.id} />,
     },
-    { accessorKey: 'layer', header: '层级' },
-    { accessorKey: 'kind', header: '类型' },
-    { accessorKey: 'stacking', header: '叠加策略' },
+    {
+      accessorKey: 'layer',
+      header: '层级',
+      cell: ({ row }) => layerLabels[row.original.layer],
+    },
+    {
+      accessorKey: 'kind',
+      header: '类型',
+      cell: ({ row }) => kindLabels[row.original.kind],
+    },
+    {
+      accessorKey: 'stacking',
+      header: '叠加策略',
+      cell: ({ row }) => stackingLabels[row.original.stacking],
+    },
+    {
+      id: 'matchSummary',
+      header: '适用范围',
+      cell: ({ row }) => (
+        <span className='text-xs text-muted-foreground'>
+          {summarizeMatch(row.original.match)}
+        </span>
+      ),
+    },
     { accessorKey: 'priority', header: '优先级' },
     {
       id: 'effect',

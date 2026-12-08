@@ -7,6 +7,7 @@ import type { PointOrder } from '@/api/point-purchases'
 import { formatDateTime } from '@/lib/datetime'
 import { formatMinorPrice } from '@/lib/money'
 import { statusOptions } from '@/lib/status'
+import { cn } from '@/lib/utils'
 import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
 import { StatCard } from '@/components/display/stat-card'
@@ -14,6 +15,7 @@ import { StatusBadge } from '@/components/display/status-badge'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { ResourceTable } from '@/components/resource-table'
+import { BillingAccountFilter } from '@/features/shared/entity-filter'
 import { pointQueueKey } from './point-order-detail'
 
 const attentionLabels = [
@@ -24,7 +26,7 @@ const attentionLabels = [
   ['refunds_in_progress', 'REFUND_IN_PROGRESS', '退款处理中'],
 ] as const
 
-function AttentionCards() {
+function AttentionCards({ activeState }: { activeState?: string }) {
   const query = useQuery({
     queryKey: ['admin-point-attention'],
     queryFn: () =>
@@ -34,16 +36,27 @@ function AttentionCards() {
     <QueryContent query={query}>
       {(data) => (
         <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-5'>
-          {attentionLabels.map(([key, state, label]) => (
-            <Link
-              key={key}
-              to='/points/orders'
-              search={{ state }}
-              className='rounded-xl hover:ring-1 hover:ring-primary focus-visible:ring-2'
-            >
-              <StatCard label={label} value={data.attention[key]} />
-            </Link>
-          ))}
+          {attentionLabels.map(([key, state, label]) => {
+            const count = data.attention[key]
+            const active = activeState === state
+            return (
+              <Link
+                key={key}
+                to='/points/orders'
+                search={{ state }}
+                className={cn(
+                  'rounded-xl transition-shadow hover:ring-1 hover:ring-primary focus-visible:ring-2',
+                  active && 'ring-2 ring-primary'
+                )}
+              >
+                <StatCard
+                  label={label}
+                  value={count}
+                  hint={count > 0 ? '点击筛选处理 →' : '暂无异常'}
+                />
+              </Link>
+            )
+          })}
         </div>
       )}
     </QueryContent>
@@ -69,12 +82,37 @@ export function PointOrdersPage() {
     },
     {
       accessorKey: 'billing_account_id',
-      header: '计费账户',
-      cell: ({ row }) => (
-        <CopyableText value={row.original.billing_account_id} />
-      ),
+      header: '客户 / 账户',
+      cell: ({ row }) => {
+        const order = row.original
+        if (order.billing_account_name || order.owner_email) {
+          return (
+            <div className='space-y-0.5'>
+              <div className='text-sm font-medium'>
+                {order.billing_account_name ?? order.org_name ?? '—'}
+              </div>
+              {order.owner_email && (
+                <div className='text-xs text-muted-foreground'>
+                  {order.owner_email}
+                </div>
+              )}
+            </div>
+          )
+        }
+        return <CopyableText value={order.billing_account_id} />
+      },
     },
     { accessorKey: 'package_name', header: '商品' },
+    {
+      accessorKey: 'payment_ref',
+      header: '支付交易号',
+      cell: ({ row }) =>
+        row.original.payment_ref ? (
+          <CopyableText value={row.original.payment_ref} />
+        ) : (
+          '—'
+        ),
+    },
     {
       accessorKey: 'state',
       header: '入账状态',
@@ -116,6 +154,18 @@ export function PointOrdersPage() {
         ),
     },
     {
+      id: 'refundable',
+      header: '可退金额',
+      cell: ({ row }) =>
+        BigInt(row.original.refundable_minor) > 0n
+          ? formatMinorPrice(
+              row.original.refundable_minor,
+              row.original.payment_currency,
+              row.original.payment_minor_digits
+            )
+          : '—',
+    },
+    {
       id: 'points',
       header: '付费积分',
       cell: ({ row }) => (
@@ -133,7 +183,7 @@ export function PointOrdersPage() {
       title='积分订单'
       description='查看订单，处理付款入账、异常付款和退款。'
     >
-      <AttentionCards />
+      <AttentionCards activeState={search.state} />
       <section aria-label='订单列表'>
         <ResourceTable
           resource={pointQueueKey}
@@ -141,6 +191,7 @@ export function PointOrdersPage() {
           columns={columns}
           getRowId={(row) => row.id}
           filters={[
+            { key: 'search', label: '搜索（单号/交易号/客户/邮箱）' },
             {
               key: 'state',
               label: '状态',
@@ -160,7 +211,13 @@ export function PointOrdersPage() {
                   .map(([, value, label]) => ({ value, label })),
               ],
             },
-            { key: 'billing_account_id', label: '计费账户 ID' },
+            {
+              key: 'billing_account_id',
+              label: '计费账户',
+              control: BillingAccountFilter,
+            },
+            { key: 'from', label: '下单时间起', type: 'datetime' },
+            { key: 'to', label: '下单时间止', type: 'datetime' },
           ]}
           emptyText='暂无积分订单'
         />

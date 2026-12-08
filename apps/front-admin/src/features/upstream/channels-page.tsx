@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { parityApi, upstreamApi } from '@/api'
 import { HeartPulse, Plus } from 'lucide-react'
@@ -21,7 +21,11 @@ import { JsonView } from '@/components/display/json-view'
 import { StatusBadge } from '@/components/display/status-badge'
 import { SyncBadge } from '@/components/display/sync-badge'
 import { PageLayout } from '@/components/page/page-layout'
-import { ResourceTable, RowActions } from '@/components/resource-table'
+import {
+  ResourceTable,
+  RowActions,
+  type FilterField,
+} from '@/components/resource-table'
 import {
   cooldownTrackLabel,
   formatConcurrencyLoad,
@@ -30,8 +34,26 @@ import {
   formatTps,
 } from '@/features/monitoring/channel-health-format'
 import { RuntimeOverrideDialog } from '@/features/monitoring/runtime-override-dialog'
+import { UpstreamAccountFilter } from '@/features/shared/entity-filter'
 import { UpstreamAccountName } from '@/features/shared/entity-name'
 import { ChannelDialog } from './channel-dialog'
+
+const filters: FilterField[] = [
+  { key: 'search', label: '关键词' },
+  {
+    key: 'account_id',
+    label: '归属上游',
+    control: UpstreamAccountFilter,
+  },
+  {
+    key: 'enabled',
+    label: '启用状态',
+    options: [
+      { value: 'true', label: '启用' },
+      { value: 'false', label: '停用' },
+    ],
+  },
+]
 
 type ChannelDetailsProps = { channel: Channel; health?: ChannelHealth }
 
@@ -112,6 +134,7 @@ function ChannelDetails({ channel, health }: ChannelDetailsProps) {
 }
 
 export function ChannelsPage() {
+  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<Channel | null>(null)
@@ -195,7 +218,27 @@ export function ChannelsPage() {
     {
       accessorKey: 'accountId',
       header: '上游账户',
-      cell: ({ row }) => <UpstreamAccountName id={row.original.accountId} />,
+      cell: ({ row }) =>
+        row.original.account_name ?? (
+          <UpstreamAccountName id={row.original.accountId} />
+        ),
+    },
+    {
+      accessorKey: 'route_count',
+      header: '绑定路由',
+      cell: ({ row }) => {
+        const count = row.original.route_count
+        if (count === undefined) return '—'
+        return (
+          <Link
+            to='/model-routes'
+            search={{ channel_id: row.original.id }}
+            className='text-sm text-primary underline-offset-4 hover:underline'
+          >
+            {count} 条
+          </Link>
+        )
+      },
     },
     {
       accessorKey: 'enabled',
@@ -278,6 +321,22 @@ export function ChannelsPage() {
               label: '人工排空 / 降权',
               onSelect: () => setOverriding(row.original),
             },
+            {
+              label: '查看 SLA 详情',
+              onSelect: () =>
+                void navigate({
+                  to: '/channel-health',
+                  search: { channel_id: row.original.id },
+                }),
+            },
+            {
+              label: '查看失败日志',
+              onSelect: () =>
+                void navigate({
+                  to: '/request-logs',
+                  search: { channel_id: row.original.id, outcome: 'failed' },
+                }),
+            },
             { label: '编辑', onSelect: () => setEditing(row.original) },
           ]}
         />
@@ -312,6 +371,7 @@ export function ChannelsPage() {
         resource='channels'
         fetchPage={upstreamApi.listChannels}
         columns={columns}
+        filters={filters}
         getRowId={(channel) => channel.id}
       />
       {creating && <ChannelDialog onClose={() => setCreating(false)} />}

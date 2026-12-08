@@ -9,6 +9,8 @@ import {
   isoToLocalInput,
 } from '@/lib/datetime'
 import { formatMinorPrice } from '@/lib/money'
+import { cn } from '@/lib/utils'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -28,8 +30,12 @@ const metrics: Record<SalesMetric, string> = {
 }
 function SummaryCurrency({
   item,
+  activeMetric,
+  activeCurrency,
 }: {
   item: PointSalesSummary['items'][number]
+  activeMetric?: SalesMetric
+  activeCurrency?: string
 }) {
   const money = (minor: string) =>
     formatMinorPrice(minor, item.payment_currency, item.payment_minor_digits)
@@ -39,22 +45,33 @@ function SummaryCurrency({
         {item.payment_currency} · {item.order_count} 笔已入账订单
       </h3>
       <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-5'>
-        {Object.entries(metrics).map(([key, label]) => (
-          <Link
-            key={key}
-            to='/points/sales'
-            search={(prev) => ({
-              ...prev,
-              metric: key,
-              currency: item.payment_currency,
-              digits: String(item.payment_minor_digits),
-              page: undefined,
-            })}
-            className='rounded-xl hover:ring-1 hover:ring-primary focus-visible:ring-2'
-          >
-            <StatCard label={label} value={money(item[key as SalesMetric])} />
-          </Link>
-        ))}
+        {Object.entries(metrics).map(([key, label]) => {
+          const selected =
+            activeMetric === key && activeCurrency === item.payment_currency
+          return (
+            <Link
+              key={key}
+              to='/points/sales'
+              search={(prev) => ({
+                ...prev,
+                metric: key,
+                currency: item.payment_currency,
+                digits: String(item.payment_minor_digits),
+                page: undefined,
+              })}
+              className={cn(
+                'rounded-xl transition-shadow hover:ring-1 hover:ring-primary focus-visible:ring-2',
+                selected && 'ring-2 ring-primary'
+              )}
+            >
+              <StatCard
+                label={label}
+                value={money(item[key as SalesMetric])}
+                hint={selected ? '当前明细视图' : '点击查看明细 →'}
+              />
+            </Link>
+          )
+        })}
       </div>
       <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-3'>
         {(
@@ -115,11 +132,56 @@ export function PointSalesPage() {
     queryKey: ['admin-points-summary', params],
     queryFn: () => pointPurchasesApi.summary(params),
   })
+  const applyPreset = (preset: '7d' | '30d' | 'month' | 'all') => {
+    if (preset === 'all') {
+      void navigate({ search: { from: undefined, to: undefined } })
+      return
+    }
+    const now = new Date()
+    const start =
+      preset === 'month'
+        ? new Date(now.getFullYear(), now.getMonth(), 1)
+        : new Date(
+            now.getTime() - (preset === '7d' ? 7 : 30) * 24 * 60 * 60 * 1000
+          )
+    void navigate({
+      search: {
+        from: start.toISOString(),
+        to: now.toISOString(),
+      },
+    })
+  }
   return (
     <PageLayout
       title='销售与预收'
       description='按付款币种统计所选付款时间内已入账的订单。预收按订单剩余付费积分折算，赠送积分不计收入。'
     >
+      <div className='flex flex-wrap items-center gap-2'>
+        <span className='text-xs text-muted-foreground'>快捷时间：</span>
+        {(
+          [
+            ['7d', '近 7 天'],
+            ['30d', '近 30 天'],
+            ['month', '本月'],
+            ['all', '全部历史'],
+          ] as const
+        ).map(([preset, label]) => (
+          <Button
+            key={preset}
+            type='button'
+            size='sm'
+            variant={preset === 'all' && !from && !to ? 'secondary' : 'outline'}
+            onClick={() => applyPreset(preset)}
+          >
+            {label}
+          </Button>
+        ))}
+        <Badge variant='outline' className='text-xs font-normal'>
+          {from || to
+            ? `${from ? formatDateTime(from) : '起始不限'} 至 ${to ? formatDateTime(to) : '至今'}`
+            : '当前统计范围：全部历史'}
+        </Badge>
+      </div>
       <form
         key={JSON.stringify([from, to])}
         className='flex flex-wrap items-end gap-3'
@@ -166,7 +228,12 @@ export function PointSalesPage() {
           ) : (
             <div className='space-y-6'>
               {data.items.map((item) => (
-                <SummaryCurrency key={item.payment_currency} item={item} />
+                <SummaryCurrency
+                  key={item.payment_currency}
+                  item={item}
+                  activeMetric={metric}
+                  activeCurrency={currency}
+                />
               ))}
             </div>
           )

@@ -31,18 +31,13 @@ export function UpstreamBalancesCell({
           <Badge variant='outline' className='font-mono text-[11px]'>
             {item.currency}
           </Badge>
-          <Amount
-            atoms={item.balance_atoms}
-            currency={item.currency}
-            className='font-medium'
-          />
+          <Amount atoms={item.balance_atoms} compact className='font-medium' />
           <span className='text-xs text-muted-foreground'>
-            已用 <Amount atoms={item.spent_atoms} currency={item.currency} />
+            已用 <Amount atoms={item.spent_atoms} compact />
           </span>
           {item.reserved_atoms !== '0' && (
             <span className='text-xs text-muted-foreground'>
-              预占{' '}
-              <Amount atoms={item.reserved_atoms} currency={item.currency} />
+              预占 <Amount atoms={item.reserved_atoms} compact />
             </span>
           )}
         </span>

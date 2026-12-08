@@ -10,6 +10,47 @@ export function ledgerEntryId(entry: LedgerEntry) {
   return `${entry.journal_id}:${entry.ordinal}`
 }
 
+const entryKindLabels: Record<string, string> = {
+  SETTLE: '请求结算',
+  SUPPLIER_COST: '上游成本',
+  CREDIT: '钱包入账',
+  REFUND: '费用退款',
+  ADJUST: '账务调账',
+  HOLD: '资金预扣',
+  RELEASE: '预扣释放',
+  EXPIRE: '额度过期',
+  DEBT_COLLECT: '欠款抵扣',
+  SUPPLIER_RECHARGE: '上游充值',
+  SUPPLIER_ADJUST: '上游调账',
+}
+
+function formatLedgerAccount(account: string): string {
+  if (account === 'system:revenue') return '平台收入'
+  if (account === 'system:receivable') return '客户应收/欠款'
+  if (account === 'system:grant') return '平台赠金支出'
+  if (account === 'system:cash') return '客户现金资金池'
+  if (account === 'system:adjustment') return '账务调账科目'
+  if (account === 'system:expired') return '过期额度核销'
+  if (account === 'upstream:expense') return '上游成本支出'
+  if (account === 'upstream:balance') return '上游可用余额'
+  if (account === 'upstream:reserved') return '上游预占余额'
+  if (account === 'upstream:funding') return '上游充值资金池'
+  if (account === 'wallet:available') return '钱包可用余额'
+  if (account === 'wallet:reserved') return '钱包预占余额'
+  const lotMatch = /^lot:([^:]+):(.+)$/.exec(account)
+  if (lotMatch) {
+    const [, lotId, bucket] = lotMatch
+    const bucketLabels: Record<string, string> = {
+      available: '批次可用额度',
+      reserved: '批次预占额度',
+      spent: '批次已用额度',
+      expired: '批次过期额度',
+    }
+    return `${bucketLabels[bucket] ?? bucket}（${lotId.slice(0, 8)}）`
+  }
+  return account
+}
+
 export const ledgerEntryColumns: ColumnDef<LedgerEntry>[] = [
   {
     accessorKey: 'created_at',
@@ -27,8 +68,24 @@ export const ledgerEntryColumns: ColumnDef<LedgerEntry>[] = [
     header: '账务方',
     cell: ({ row }) => <StatusBadge domain='side' value={row.original.side} />,
   },
-  { accessorKey: 'kind', header: '类型' },
-  { accessorKey: 'account', header: '科目' },
+  {
+    accessorKey: 'kind',
+    header: '类型',
+    cell: ({ row }) => (
+      <span title={row.original.kind}>
+        {entryKindLabels[row.original.kind] ?? row.original.kind}
+      </span>
+    ),
+  },
+  {
+    accessorKey: 'account',
+    header: '科目',
+    cell: ({ row }) => (
+      <span title={row.original.account}>
+        {formatLedgerAccount(row.original.account)}
+      </span>
+    ),
+  },
   {
     accessorKey: 'atoms',
     header: '金额',

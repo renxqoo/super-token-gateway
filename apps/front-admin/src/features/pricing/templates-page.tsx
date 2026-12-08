@@ -1,17 +1,30 @@
 import { useState } from 'react'
+import { Link } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { catalogApi } from '@/api'
 import { Plus } from 'lucide-react'
 import { type PricingTemplate } from '@/api/catalog'
+import { billingUnitLabel } from '@/lib/money'
 import { ratesToRows } from '@/lib/pricing'
 import { Button } from '@/components/ui/button'
 import { CopyableText } from '@/components/display/copyable-text'
 import { SyncBadge } from '@/components/display/sync-badge'
 import { PageLayout } from '@/components/page/page-layout'
-import { ResourceTable, RowActions } from '@/components/resource-table'
+import {
+  ResourceTable,
+  RowActions,
+  type FilterField,
+} from '@/components/resource-table'
+import { BillingUnitFilter } from '@/features/shared/currency-select'
 import { optionLabel } from '@/features/shared/options'
 import { pricingBasisOptions, pricingSideOptions } from './pricing-options'
 import { TemplateDialog } from './template-dialog'
+
+const filters: FilterField[] = [
+  { key: 'search', label: '关键词' },
+  { key: 'side', label: '筛选用途', options: pricingSideOptions },
+  { key: 'currency', label: '筛选单位', control: BillingUnitFilter },
+]
 
 export function PricingTemplatesPage() {
   const [creating, setCreating] = useState(false)
@@ -24,7 +37,29 @@ export function PricingTemplatesPage() {
       header: '用途',
       cell: ({ row }) => optionLabel(pricingSideOptions, row.original.side),
     },
-    { accessorKey: 'currency', header: '币种' },
+    {
+      accessorKey: 'currency',
+      header: '计费单位',
+      cell: ({ row }) => billingUnitLabel(row.original.currency),
+    },
+    {
+      accessorKey: 'boundRouteCount',
+      header: '已绑定路由',
+      cell: ({ row }) => {
+        const count = row.original.boundRouteCount
+        if (count === undefined) return '—'
+        return count > 0 ? (
+          <Link
+            to='/model-routes'
+            className='text-sm text-primary underline-offset-4 hover:underline'
+          >
+            {count} 条路由
+          </Link>
+        ) : (
+          <span className='text-xs text-muted-foreground'>未绑定</span>
+        )
+      },
+    },
     {
       accessorKey: 'basis',
       header: '计费依据',
@@ -81,6 +116,7 @@ export function PricingTemplatesPage() {
         resource='pricing-templates'
         fetchPage={catalogApi.listPricingTemplates}
         columns={columns}
+        filters={filters}
         getRowId={(template) => template.id}
       />
       {creating && <TemplateDialog onClose={() => setCreating(false)} />}

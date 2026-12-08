@@ -1,18 +1,43 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { catalogApi, enterpriseApi } from '@/api'
+import { type ColumnDef } from '@tanstack/react-table'
+import { catalogApi, enterpriseApi, monitoringApi } from '@/api'
 import { RefreshCw } from 'lucide-react'
+import {
+  type PendingSyncEntityType,
+  type PendingSyncItem,
+} from '@/api/monitoring'
+import { formatDateTime } from '@/lib/datetime'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { CopyableText } from '@/components/display/copyable-text'
 import { StatCard } from '@/components/display/stat-card'
+import { StatusBadge } from '@/components/display/status-badge'
 import { ConfirmAction } from '@/components/form'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
+import { SectionCard } from '@/components/page/section-card'
+import { DataGrid } from '@/components/resource-table'
 
 type ReconcileResult = { synced: number; failed: number }
 
+const entityTypeLabels: Record<PendingSyncEntityType, string> = {
+  organization: '组织',
+  billing_account: '计费账户',
+  upstream_account: '上游账户',
+  channel: '渠道',
+  model: '模型',
+  route: '模型路由',
+  pricing_template: '价格模板',
+  pricing_override: '客户专属价',
+  api_key: 'API Key',
+  credit_policy: '信用策略',
+}
+
 const refresh = [
   'organization-sync',
+  'pending-sync-items',
+  'overview-action-items',
   'billing-accounts',
   'upstream-accounts',
   'channels',
@@ -20,6 +45,45 @@ const refresh = [
   'routes',
   'pricing-templates',
   'pricing-overrides',
+]
+
+const pendingColumns: ColumnDef<PendingSyncItem>[] = [
+  {
+    accessorKey: 'entity_type',
+    header: '对象类型',
+    cell: ({ row }) =>
+      entityTypeLabels[row.original.entity_type] ?? row.original.entity_type,
+  },
+  { accessorKey: 'name', header: '对象名称' },
+  {
+    accessorKey: 'entity_id',
+    header: '对象 ID',
+    cell: ({ row }) => <CopyableText value={row.original.entity_id} />,
+  },
+  {
+    accessorKey: 'sync_status',
+    header: '同步状态',
+    cell: ({ row }) => (
+      <StatusBadge domain='sync' value={row.original.sync_status} />
+    ),
+  },
+  {
+    accessorKey: 'last_sync_error',
+    header: '失败原因',
+    cell: ({ row }) =>
+      row.original.last_sync_error ? (
+        <span className='block max-w-80 text-xs break-words whitespace-normal text-destructive'>
+          {row.original.last_sync_error}
+        </span>
+      ) : (
+        '—'
+      ),
+  },
+  {
+    accessorKey: 'updated_at',
+    header: '最后更新时间',
+    cell: ({ row }) => formatDateTime(row.original.updated_at),
+  },
 ]
 
 export function SyncPage() {
@@ -36,10 +100,15 @@ export function SyncPage() {
     },
     refetchInterval: 15_000,
   })
+  const pendingQuery = useQuery({
+    queryKey: ['pending-sync-items'],
+    queryFn: monitoringApi.getPendingSync,
+    refetchInterval: 15_000,
+  })
   return (
     <PageLayout
       title='配置同步'
-      description='查看待同步的组织，并重新同步 Console 与网关的配置。各项配置的同步状态和错误，请在对应列表中查看。'
+      description='对比 Console 与网关目录数量，查看所有待同步或同步失败的对象明细，并一键重试同步。'
       actions={
         <Button onClick={() => setConfirming(true)}>
           <RefreshCw /> 重新同步
@@ -82,6 +151,27 @@ export function SyncPage() {
           </AlertDescription>
         </Alert>
       )}
+      <SectionCard
+        title='待同步与失败对象明细'
+        description='按失败优先展示当前尚未与网关达成一致的组织、账户、渠道、模型、路由、定价与密钥。'
+      >
+        <QueryContent query={pendingQuery}>
+          {({ items, failed_count, pending_count }) => (
+            <div className='space-y-3'>
+              <p className='text-xs text-muted-foreground'>
+                共 {items.length} 项（失败/冲突 {failed_count} 项 · 待同步{' '}
+                {pending_count} 项）
+              </p>
+              <DataGrid
+                rows={items}
+                columns={pendingColumns}
+                getRowId={(item) => `${item.entity_type}:${item.entity_id}`}
+                emptyText='所有配置均已与网关同步一致'
+              />
+            </div>
+          )}
+        </QueryContent>
+      </SectionCard>
       {confirming && (
         <ConfirmAction
           title='重新同步配置'

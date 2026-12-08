@@ -33,7 +33,11 @@ function RankedBar({
           className='group grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1 rounded-sm py-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ring'
         >
           <span className='truncate text-sm'>{label}</span>
-          <Amount atoms={row.net_customer_revenue_atoms} className='text-sm' />
+          <Amount
+            atoms={row.net_customer_revenue_atoms}
+            compact
+            className='text-sm'
+          />
           <span className='col-span-2 block h-2'>
             <span
               className='block h-full rounded-e-[4px] bg-chart-1 group-hover:opacity-80'

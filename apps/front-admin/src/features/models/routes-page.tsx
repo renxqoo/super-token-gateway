@@ -16,9 +16,28 @@ import { SyncBadge } from '@/components/display/sync-badge'
 import { TagList } from '@/components/display/tag-list'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
-import { ResourceTable, RowActions } from '@/components/resource-table'
+import {
+  ResourceTable,
+  RowActions,
+  type FilterField,
+} from '@/components/resource-table'
+import { ChannelFilter, ModelFilter } from '@/features/shared/entity-filter'
 import { ChannelName } from '@/features/shared/entity-name'
 import { RouteDialog } from './route-dialog'
+
+const filters: FilterField[] = [
+  { key: 'search', label: '关键词' },
+  { key: 'model_name', label: '筛选模型', control: ModelFilter },
+  { key: 'channel_id', label: '筛选渠道', control: ChannelFilter },
+  {
+    key: 'enabled',
+    label: '启用状态',
+    options: [
+      { value: 'true', label: '启用' },
+      { value: 'false', label: '停用' },
+    ],
+  },
+]
 
 function RoutePrice({ id }: { id: string }) {
   const query = useQuery({
@@ -97,9 +116,34 @@ export function ModelRoutesPage() {
     {
       accessorKey: 'channelId',
       header: '渠道',
-      cell: ({ row }) => <ChannelName id={row.original.channelId} />,
+      cell: ({ row }) =>
+        row.original.channelName ?? <ChannelName id={row.original.channelId} />,
     },
     { accessorKey: 'upstreamModel', header: '上游模型' },
+    {
+      id: 'pricingTemplates',
+      header: '售价 / 成本模板',
+      cell: ({ row }) => (
+        <div className='space-y-0.5 text-xs'>
+          <div>
+            售价：
+            {row.original.billingTemplateName ?? (
+              <span className='font-mono text-muted-foreground'>
+                {row.original.billingPriceId.slice(0, 8)}
+              </span>
+            )}
+          </div>
+          <div className='text-muted-foreground'>
+            成本：
+            {row.original.costTemplateName ?? (
+              <span className='font-mono'>
+                {row.original.costVersionId.slice(0, 8)}
+              </span>
+            )}
+          </div>
+        </div>
+      ),
+    },
     {
       accessorKey: 'operations',
       header: '操作类型',
@@ -157,6 +201,7 @@ export function ModelRoutesPage() {
         resource='routes'
         fetchPage={catalogApi.listRoutes}
         columns={columns}
+        filters={filters}
         getRowId={(route) => route.id}
       />
       {creating && <RouteDialog onClose={() => setCreating(false)} />}

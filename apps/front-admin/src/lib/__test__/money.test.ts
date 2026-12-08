@@ -4,8 +4,10 @@ import {
   compareAtoms,
   decimalToAtoms,
   formatAtoms,
+  formatCompactAtoms,
   formatMoneyInputPreview,
   isValidAmount,
+  lotKindLabel,
   minorToMajorDecimal,
   parseMajorToMinor,
 } from '../money'
@@ -105,5 +107,20 @@ describe('money', () => {
     expect(formatMoneyInputPreview('12345', 'USDT', null)).toBe(
       '确认金额：12345 USDT（最小货币单位）'
     )
+  })
+
+  it('compacts long fractional atoms while keeping tiny non-zero values visible', () => {
+    expect(formatCompactAtoms('491762401900000000000')).toBe('491.7624')
+    expect(formatCompactAtoms('50000000000000000000')).toBe('50.00')
+    expect(formatCompactAtoms('1230000000000')).toBe('0.0000012')
+    expect(formatCompactAtoms('-1234567890000000000000')).toBe('-1,234.5678')
+    expect(formatCompactAtoms(null)).toBe('—')
+  })
+
+  it('distinguishes points lot labels from fiat lot labels', () => {
+    expect(lotKindLabel('CASH', 'POINTS')).toBe('付费积分')
+    expect(lotKindLabel('GRANT', 'POINTS')).toBe('赠送积分')
+    expect(lotKindLabel('CASH', 'CNY')).toBe('现金')
+    expect(lotKindLabel('GRANT', 'USD')).toBe('赠金')
   })
 })

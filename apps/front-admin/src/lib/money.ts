@@ -8,6 +8,16 @@ export function billingUnitLabel(unit: string) {
   return unit === SERVICE_POINTS ? '积分' : unit
 }
 
+export function lotKindLabel(kind: string, currency?: string | null) {
+  if (currency === SERVICE_POINTS) {
+    if (kind === 'CASH') return '付费积分'
+    if (kind === 'GRANT') return '赠送积分'
+  }
+  if (kind === 'CASH') return '现金'
+  if (kind === 'GRANT') return '赠金'
+  return kind
+}
+
 export function formatMinorPrice(
   minor: string,
   currency: string,
@@ -129,6 +139,38 @@ export function formatAtoms(atoms: string | null | undefined) {
     return '—'
   return groupThousands(
     formatAtomsToDecimal(atoms, { trimTrailingZeros: true, minDecimals: 2 })
+  )
+}
+
+export function formatCompactAtoms(
+  atoms: string | null | undefined,
+  maxDecimals = 4
+) {
+  if (atoms === null || atoms === undefined || !atomsPattern.test(atoms))
+    return '—'
+  const full = formatAtomsToDecimal(atoms, {
+    trimTrailingZeros: true,
+    minDecimals: 2,
+  })
+  const negative = full.startsWith('-')
+  const unsigned = negative ? full.slice(1) : full
+  const [integer, fraction = ''] = unsigned.split('.')
+  if (fraction.length <= maxDecimals) return groupThousands(full)
+  if (integer === '0') {
+    const firstNonZero = fraction.search(/[1-9]/)
+    if (firstNonZero >= 0) {
+      const keep = Math.min(
+        fraction.length,
+        Math.max(maxDecimals, firstNonZero + 2)
+      )
+      const trimmed = fraction.slice(0, keep).replace(/0+$/, '')
+      return `${negative ? '-' : ''}0.${trimmed.padEnd(2, '0')}`
+    }
+  }
+  const rounded = fraction.slice(0, maxDecimals).replace(/0+$/, '')
+  const normalizedFraction = rounded.padEnd(2, '0')
+  return groupThousands(
+    `${negative ? '-' : ''}${integer}.${normalizedFraction}`
   )
 }
 

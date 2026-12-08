@@ -4,6 +4,8 @@ import { type ColumnDef } from '@tanstack/react-table'
 import { catalogApi } from '@/api'
 import { Plus } from 'lucide-react'
 import { type AdaptiveRouting, type CatalogModel } from '@/api/catalog'
+import { billingUnitLabel } from '@/lib/money'
+import { ratesToRows } from '@/lib/pricing'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { CopyableText } from '@/components/display/copyable-text'
@@ -11,9 +13,40 @@ import { StatusBadge } from '@/components/display/status-badge'
 import { SyncBadge } from '@/components/display/sync-badge'
 import { TagList } from '@/components/display/tag-list'
 import { PageLayout } from '@/components/page/page-layout'
-import { ResourceTable, RowActions } from '@/components/resource-table'
+import {
+  ResourceTable,
+  RowActions,
+  type FilterField,
+} from '@/components/resource-table'
 import { optionLabel, routingStrategyOptions } from '@/features/shared/options'
 import { ModelDialog } from './model-dialog'
+
+const filters: FilterField[] = [
+  { key: 'search', label: '关键词（名称/模型/品牌）' },
+  {
+    key: 'is_public',
+    label: '市场公开',
+    options: [
+      { value: 'true', label: '公开' },
+      { value: 'false', label: '隐藏' },
+    ],
+  },
+  {
+    key: 'enabled',
+    label: '启用状态',
+    options: [
+      { value: 'true', label: '启用' },
+      { value: 'false', label: '停用' },
+    ],
+  },
+]
+
+function formatTokenBound(value: number) {
+  if (value >= 1_000_000)
+    return `${(value / 1_000_000).toFixed(value % 1_000_000 === 0 ? 0 : 1)}M`
+  if (value >= 1_000) return `${Math.round(value / 1_000)}K`
+  return String(value)
+}
 
 function adaptiveLabel(value: AdaptiveRouting) {
   if (value === false) return '已关闭'
@@ -36,6 +69,42 @@ export function ModelsPage() {
       ),
     },
     { accessorKey: 'providerBrand', header: '品牌' },
+    {
+      id: 'specs',
+      header: '上下文 / 输出',
+      cell: ({ row }) =>
+        `${formatTokenBound(row.original.contextLength)} / ${formatTokenBound(row.original.maxOutputTokens)}`,
+    },
+    {
+      id: 'listPrice',
+      header: '市场展示价',
+      cell: ({ row }) => {
+        const rows = row.original.listRates
+          ? ratesToRows(row.original.listRates)
+          : []
+        const unit = billingUnitLabel(row.original.currency)
+        if (rows.length === 0)
+          return (
+            <span className='text-xs text-muted-foreground'>
+              {row.original.listPriceTemplateName ?? '—'}
+            </span>
+          )
+        return (
+          <div className='space-y-0.5 text-xs tabular-nums'>
+            {row.original.listPriceTemplateName && (
+              <div className='font-medium'>
+                {row.original.listPriceTemplateName}
+              </div>
+            )}
+            {rows.slice(0, 2).map((item) => (
+              <div key={item.dimension} className='text-muted-foreground'>
+                {item.dimension}：{item.price} {unit} / {item.per}
+              </div>
+            ))}
+          </div>
+        )
+      },
+    },
     {
       accessorKey: 'operations',
       header: '操作类型',
@@ -66,13 +135,23 @@ export function ModelsPage() {
         !row.original.enabled ? (
           '模型已停用'
         ) : row.original.enabledRouteCount === 0 ? (
-          <Link to='/model-routes' className='underline'>
+          <Link
+            to='/model-routes'
+            search={{ model_name: row.original.name }}
+            className='underline'
+          >
             待接入 · 配置路由
           </Link>
         ) : row.original.enabledRouteCount === undefined ? (
           '—'
         ) : (
-          `${row.original.enabledRouteCount} 条启用路由`
+          <Link
+            to='/model-routes'
+            search={{ model_name: row.original.name }}
+            className='text-primary underline-offset-4 hover:underline'
+          >
+            {row.original.enabledRouteCount} 条启用路由
+          </Link>
         ),
     },
     {
@@ -143,6 +222,7 @@ export function ModelsPage() {
         resource='models'
         fetchPage={catalogApi.listModels}
         columns={columns}
+        filters={filters}
         getRowId={(model) => model.name}
       />
       {creating && <ModelDialog onClose={() => setCreating(false)} />}

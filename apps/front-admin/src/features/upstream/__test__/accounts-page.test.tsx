@@ -121,12 +121,15 @@ describe('upstream accounts multi-currency balances', () => {
   it('symptom: upstream accounts page hides CNY balances and defaults the balance sheet strictly to USD', async () => {
     const { screen } = await renderApp('/upstream-accounts')
     await expect.element(screen.getByText('MiniMax-Live')).toBeVisible()
-    await expect.element(screen.getByText('491.7624019')).toBeVisible()
-    await expect.element(screen.getByText('8.2375981')).toBeVisible()
+    await expect.element(screen.getByText('491.7624')).toBeVisible()
+    await expect
+      .element(screen.getByText('491.7624'))
+      .toHaveAttribute('title', '491.7624019')
+    await expect.element(screen.getByText('8.2375')).toBeVisible()
     await expect.element(screen.getByText('50.00')).toBeVisible()
     await expect.element(screen.getByText('暂无余额')).toBeVisible()
 
-    await userEvent.click(screen.getByText('491.7624019'))
+    await userEvent.click(screen.getByText('491.7624'))
 
     await vi.waitFor(() =>
       expect(
@@ -146,7 +149,7 @@ describe('upstream accounts multi-currency balances', () => {
     await userEvent.fill(screen.getByPlaceholder('搜索'), 'eur')
     await userEvent.click(screen.getByRole('option', { name: 'EUR · 欧元' }))
     await userEvent.click(
-      screen.getByRole('button', { name: '查询', exact: true })
+      sheet.getByRole('button', { name: '查询', exact: true })
     )
 
     await vi.waitFor(() =>
@@ -171,7 +174,7 @@ describe('upstream accounts multi-currency balances', () => {
 
   it('offers currencies from the balance detail even if the account list and directory omit them', async () => {
     const { screen } = await renderApp('/upstream-accounts')
-    await userEvent.click(screen.getByText('491.7624019'))
+    await userEvent.click(screen.getByText('491.7624'))
     const sheet = screen.getByRole('dialog', { name: '上游账户余额' })
     await expect
       .element(sheet.getByText('GBP', { exact: true }).first())

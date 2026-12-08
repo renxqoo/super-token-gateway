@@ -16,10 +16,15 @@ import {
   RowActions,
   type FilterField,
 } from '@/components/resource-table'
+import { BillingAccountFilter } from '@/features/shared/entity-filter'
 import { BillingAccountName, ChannelName } from '@/features/shared/entity-name'
 
 const filters: FilterField[] = [
-  { key: 'billing_account_id', label: '计费账户 ID' },
+  {
+    key: 'billing_account_id',
+    label: '计费账户',
+    control: BillingAccountFilter,
+  },
   { key: 'status', label: '任务状态', options: statusOptions('task') },
   {
     key: 'refund_eligibility',

@@ -2,8 +2,12 @@ import { useMemo } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link, getRouteApi } from '@tanstack/react-router'
 import { enterpriseApi, financeApi, parityApi } from '@/api'
+import { SERVICE_POINTS } from '@gateway/kernel'
 import { type SummaryCurrency } from '@/api/finance'
+import { formatDateTime } from '@/lib/datetime'
+import { billingUnitLabel } from '@/lib/money'
 import { cn } from '@/lib/utils'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Amount } from '@/components/display/amount'
 import { DetailList } from '@/components/display/detail-list'
@@ -12,7 +16,8 @@ import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { FilterBar, type FilterField } from '@/components/resource-table'
-import { CurrencyFilter } from '@/features/shared/currency-select'
+import { BillingUnitFilter } from '@/features/shared/currency-select'
+import { BillingAccountFilter } from '@/features/shared/entity-filter'
 import {
   useBillingAccounts,
   useChannels,
@@ -38,9 +43,84 @@ const rangeLabels: Record<SummaryRange, string> = {
 const filters: FilterField[] = [
   { key: 'from', label: '开始时间', type: 'datetime' },
   { key: 'to', label: '结束时间', type: 'datetime' },
-  { key: 'billing_account_id', label: '计费账户 ID' },
-  { key: 'currency', label: '币种', control: CurrencyFilter },
+  {
+    key: 'billing_account_id',
+    label: '计费账户',
+    control: BillingAccountFilter,
+  },
+  { key: 'currency', label: '计费单位', control: BillingUnitFilter },
 ]
+
+function ActionItemsBar() {
+  const query = useQuery({
+    queryKey: ['overview-action-items'],
+    queryFn: parityApi.getOverviewActionItems,
+    refetchInterval: 30_000,
+    retry: false,
+  })
+  const data = query.data
+  if (!data) return null
+  const items = [
+    {
+      label: '待审批企业',
+      count: data.pending_enterprise_apps,
+      to: '/enterprise-applications' as const,
+      search: undefined,
+    },
+    {
+      label: '异常积分订单',
+      count: data.point_orders_attention,
+      to: '/points/orders' as const,
+      search: { state: 'ATTENTION' },
+    },
+    {
+      label: '待对账请求',
+      count: data.reconciliation_pending ?? 0,
+      to: '/reconciliation' as const,
+      search: undefined,
+    },
+    {
+      label: '超预扣待复核',
+      count: data.supplier_overruns_pending ?? 0,
+      to: '/reconciliation' as const,
+      search: undefined,
+    },
+    {
+      label: '配置同步异常',
+      count: data.sync_failures + data.sync_pending,
+      to: '/sync' as const,
+      search: undefined,
+    },
+  ]
+  return (
+    <div className='flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3'>
+      <div className='flex flex-wrap items-center gap-2'>
+        <span className='text-sm font-medium'>待办与风险提醒</span>
+        {items.map((item) => (
+          <Link
+            key={item.label}
+            to={item.to}
+            search={item.search}
+            className='inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors hover:bg-accent'
+          >
+            <span>{item.label}</span>
+            <Badge
+              variant={item.count > 0 ? 'destructive' : 'secondary'}
+              className='px-1.5 py-0 text-[11px] tabular-nums'
+            >
+              {item.count}
+            </Badge>
+          </Link>
+        ))}
+      </div>
+      {data.usage_projection_latest_at && (
+        <span className='text-xs text-muted-foreground'>
+          用量趋势最近同步：{formatDateTime(data.usage_projection_latest_at)}
+        </span>
+      )}
+    </div>
+  )
+}
 
 function SystemStatus() {
   const gatewayHealth = useQuery({
@@ -124,8 +204,14 @@ function SystemStatus() {
 
 function CurrencySummary({ summary }: { summary: SummaryCurrency }) {
   const { currency } = summary
+  const isPoints = currency === SERVICE_POINTS
   const amountOf = (atoms: string | null) => (
-    <Amount atoms={atoms} currency={currency} className='whitespace-normal' />
+    <Amount
+      atoms={atoms}
+      currency={currency}
+      compact
+      className='whitespace-normal'
+    />
   )
   return (
     <>
@@ -178,10 +264,16 @@ function CurrencySummary({ summary }: { summary: SummaryCurrency }) {
               value: amountOf(summary.customer_funded_atoms),
             },
             { label: '客户欠款', value: amountOf(summary.customer_debt_atoms) },
-            { label: '现金充值', value: amountOf(summary.cash_topup_atoms) },
-            { label: '发放赠金', value: amountOf(summary.grant_issued_atoms) },
             {
-              label: '客户调账净额',
+              label: isPoints ? '付费积分入账' : '现金充值',
+              value: amountOf(summary.cash_topup_atoms),
+            },
+            {
+              label: isPoints ? '发放赠送积分' : '发放赠金',
+              value: amountOf(summary.grant_issued_atoms),
+            },
+            {
+              label: isPoints ? '积分调账净额' : '客户调账净额',
               value: amountOf(summary.customer_adjustment_net_atoms),
             },
             {
@@ -269,6 +361,7 @@ export function OverviewPage() {
           }
         />
       </div>
+      <ActionItemsBar />
       <SystemStatus />
       <OverviewTimeseries
         currency={search.currency}
@@ -288,7 +381,9 @@ export function OverviewPage() {
             )}
             {summary.by_currency.map((item) => (
               <section key={item.currency} className='space-y-4'>
-                <h2 className='text-lg font-semibold'>{item.currency}</h2>
+                <h2 className='text-lg font-semibold'>
+                  {billingUnitLabel(item.currency)}
+                </h2>
                 <CurrencySummary summary={item} />
                 <div className='grid items-start gap-4 xl:grid-cols-3'>
                   <RevenueBreakdown

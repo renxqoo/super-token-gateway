@@ -23,10 +23,28 @@ import {
   RowActions,
   type FilterField,
 } from '@/components/resource-table'
+import { BillingAccountFilter } from '@/features/shared/entity-filter'
+
+const roleLabels: Record<string, string> = {
+  ADMIN: '管理员',
+  BILLING: '计费',
+  INVOKER: '推理调用',
+  VIEWER: '只读',
+}
+
+const windowLabels: Record<string, string> = {
+  LIFETIME: '终身',
+  DAILY: '每日',
+  MONTHLY: '每月',
+}
 
 const filters: FilterField[] = [
   { key: 'search', label: '关键词（名称/前缀）' },
-  { key: 'billing_account_id', label: '计费账户 ID' },
+  {
+    key: 'billing_account_id',
+    label: '计费账户',
+    control: BillingAccountFilter,
+  },
   {
     key: 'include_revoked',
     label: '吊销状态',
@@ -68,6 +86,12 @@ export function AdminApiKeysPage() {
       ),
     },
     {
+      accessorKey: 'org_name',
+      header: '所属组织',
+      cell: ({ row }) =>
+        row.original.org_name ?? <CopyableText value={row.original.org_id} />,
+    },
+    {
       accessorKey: 'billing_account_name',
       header: '计费账户',
       cell: ({ row }) => (
@@ -77,7 +101,11 @@ export function AdminApiKeysPage() {
         />
       ),
     },
-    { accessorKey: 'role', header: '角色' },
+    {
+      accessorKey: 'role',
+      header: '角色',
+      cell: ({ row }) => roleLabels[row.original.role] ?? row.original.role,
+    },
     {
       id: 'rate_limits',
       header: 'RPM / TPM',
@@ -111,8 +139,11 @@ export function AdminApiKeysPage() {
             <Amount
               atoms={row.original.spend_limit_atoms}
               currency={row.original.currency}
+              compact
             />{' '}
-            / {row.original.spend_limit_window}
+            /{' '}
+            {windowLabels[row.original.spend_limit_window] ??
+              row.original.spend_limit_window}
           </span>
         ) : (
           '不限'
@@ -132,13 +163,7 @@ export function AdminApiKeysPage() {
       accessorKey: 'sync_status',
       header: '同步',
       cell: ({ row }) => (
-        <Badge
-          variant={
-            row.original.sync_status === 'SYNCED' ? 'secondary' : 'destructive'
-          }
-        >
-          {row.original.sync_status}
-        </Badge>
+        <StatusBadge domain='sync' value={row.original.sync_status} />
       ),
     },
     {

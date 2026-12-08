@@ -1,16 +1,22 @@
 import { useState } from 'react'
+import { Link } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { upstreamApi } from '@/api'
 import { Plus } from 'lucide-react'
 import { type UpstreamAccount } from '@/api/upstream'
 import { formatDateTime } from '@/lib/datetime'
+import { statusOptions } from '@/lib/status'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { CopyableText } from '@/components/display/copyable-text'
 import { StatusBadge } from '@/components/display/status-badge'
 import { SyncBadge } from '@/components/display/sync-badge'
 import { PageLayout } from '@/components/page/page-layout'
-import { ResourceTable, RowActions } from '@/components/resource-table'
+import {
+  ResourceTable,
+  RowActions,
+  type FilterField,
+} from '@/components/resource-table'
 import {
   UpstreamAccountDialog,
   UpstreamAdjustDialog,
@@ -18,6 +24,11 @@ import {
   UpstreamRechargeDialog,
 } from './account-dialogs'
 import { UpstreamBalancesCell } from './upstream-balances-cell'
+
+const filters: FilterField[] = [
+  { key: 'search', label: '关键词（账户名称）' },
+  { key: 'state', label: '状态', options: statusOptions('upstream') },
+]
 
 const dialogs = {
   edit: UpstreamAccountDialog,
@@ -44,6 +55,23 @@ export function UpstreamAccountsPage() {
           onSelect={() => setActive({ name: 'balance', account: row.original })}
         />
       ),
+    },
+    {
+      accessorKey: 'channel_count',
+      header: '绑定渠道',
+      cell: ({ row }) => {
+        const count = row.original.channel_count
+        if (count === undefined) return '—'
+        return (
+          <Link
+            to='/channels'
+            search={{ account_id: row.original.id }}
+            className='text-sm text-primary underline-offset-4 hover:underline'
+          >
+            {count} 个渠道
+          </Link>
+        )
+      },
     },
     {
       accessorKey: 'state',
@@ -119,6 +147,7 @@ export function UpstreamAccountsPage() {
         resource='upstream-accounts'
         fetchPage={upstreamApi.listAccounts}
         columns={columns}
+        filters={filters}
         getRowId={(account) => account.id}
       />
       {creating && <UpstreamAccountDialog onClose={() => setCreating(false)} />}

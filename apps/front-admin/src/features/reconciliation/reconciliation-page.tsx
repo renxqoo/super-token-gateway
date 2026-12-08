@@ -251,15 +251,48 @@ function Cases() {
   )
 }
 
-const checks: { key: keyof Omit<Conservation, 'ok'>; label: string }[] = [
-  { key: 'unbalanced_journals', label: '借贷不平的凭证' },
-  { key: 'broken_lots', label: '异常额度批次' },
-  { key: 'wallet_mismatches', label: '钱包余额不一致' },
-  { key: 'reservation_mismatches', label: '预占金额不一致' },
-  { key: 'customer_ledger_mismatches', label: '客户账本不一致' },
-  { key: 'supplier_ledger_mismatches', label: '上游账本不一致' },
-  { key: 'open_holds', label: '未结算预扣' },
-  { key: 'unknown_holds', label: '结果未知的预扣' },
+const checks: {
+  key: keyof Omit<Conservation, 'ok'>
+  label: string
+  to: '/holds' | '/ledger-entries' | '/billing-accounts'
+  search?: Record<string, string>
+}[] = [
+  {
+    key: 'unbalanced_journals',
+    label: '借贷不平的凭证',
+    to: '/ledger-entries',
+  },
+  { key: 'broken_lots', label: '异常额度批次', to: '/billing-accounts' },
+  {
+    key: 'wallet_mismatches',
+    label: '钱包余额不一致',
+    to: '/billing-accounts',
+  },
+  { key: 'reservation_mismatches', label: '预占金额不一致', to: '/holds' },
+  {
+    key: 'customer_ledger_mismatches',
+    label: '客户账本不一致',
+    to: '/ledger-entries',
+    search: { side: 'CUSTOMER' },
+  },
+  {
+    key: 'supplier_ledger_mismatches',
+    label: '上游账本不一致',
+    to: '/ledger-entries',
+    search: { side: 'SUPPLIER' },
+  },
+  {
+    key: 'open_holds',
+    label: '未结算预扣',
+    to: '/holds',
+    search: { state: 'HELD' },
+  },
+  {
+    key: 'unknown_holds',
+    label: '结果未知的预扣',
+    to: '/holds',
+    search: { state: 'UNKNOWN' },
+  },
 ]
 
 function ConservationAudit() {
@@ -285,14 +318,30 @@ function ConservationAudit() {
               </AlertTitle>
               <AlertDescription>
                 {audit.ok
-                  ? '未发现账务不一致。未结算的预扣不一定是异常。'
-                  : '发现账务不一致，请先排查，再进行人工调账。'}
+                  ? '未发现账务不一致。未结算的预扣不一定是异常。点击任意非零卡片可直接下钻排查。'
+                  : '发现账务不一致，请先点击下方异常项排查明细，再进行人工调账。'}
               </AlertDescription>
             </Alert>
             <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
-              {checks.map(({ key, label }) => (
-                <StatCard key={key} label={label} value={audit[key]} />
-              ))}
+              {checks.map(({ key, label, to, search }) => {
+                const count = audit[key]
+                return count > 0 ? (
+                  <Link
+                    key={key}
+                    to={to}
+                    search={search}
+                    className='rounded-xl transition-shadow hover:ring-1 hover:ring-primary focus-visible:ring-2'
+                  >
+                    <StatCard
+                      label={label}
+                      value={count}
+                      hint='点击下钻查看明细 →'
+                    />
+                  </Link>
+                ) : (
+                  <StatCard key={key} label={label} value={count} />
+                )
+              })}
             </div>
           </div>
         )}

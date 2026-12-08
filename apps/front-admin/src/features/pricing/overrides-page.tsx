@@ -14,13 +14,18 @@ import {
   RowActions,
   type FilterField,
 } from '@/components/resource-table'
+import { BillingAccountFilter } from '@/features/shared/entity-filter'
 import { BillingAccountName } from '@/features/shared/entity-name'
 import { optionLabel } from '@/features/shared/options'
 import { OverrideDialog } from './override-dialog'
 import { overrideKindOptions } from './pricing-options'
 
 const filters: FilterField[] = [
-  { key: 'billing_account_id', label: '计费账户 ID' },
+  {
+    key: 'billing_account_id',
+    label: '计费账户',
+    control: BillingAccountFilter,
+  },
 ]
 
 export function PricingOverridesPage() {

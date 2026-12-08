@@ -5,14 +5,32 @@ import { UserPlus } from 'lucide-react'
 import { type PlatformUser } from '@/api/users'
 import { useAuthStore } from '@/stores/auth-store'
 import { formatDateTime } from '@/lib/datetime'
+import { statusOptions } from '@/lib/status'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { CopyableText } from '@/components/display/copyable-text'
 import { StatusBadge } from '@/components/display/status-badge'
 import { ConfirmAction } from '@/components/form'
 import { PageLayout } from '@/components/page/page-layout'
-import { ResourceTable, RowActions } from '@/components/resource-table'
+import {
+  ResourceTable,
+  RowActions,
+  type FilterField,
+} from '@/components/resource-table'
 import { UserFormDialog } from './user-form-dialog'
+
+const filters: FilterField[] = [
+  { key: 'search', label: '关键词（姓名/邮箱）' },
+  {
+    key: 'is_platform_admin',
+    label: '角色',
+    options: [
+      { value: 'true', label: '平台管理员' },
+      { value: 'false', label: '客户' },
+    ],
+  },
+  { key: 'status', label: '状态', options: statusOptions('user') },
+]
 
 type UserChange = {
   user: PlatformUser
@@ -77,6 +95,24 @@ export function UsersPage() {
       ),
     },
     {
+      accessorKey: 'org_count',
+      header: '组织数',
+      cell: ({ row }) => row.original.org_count ?? '—',
+    },
+    {
+      accessorKey: 'billing_account_count',
+      header: '计费账户数',
+      cell: ({ row }) => row.original.billing_account_count ?? '—',
+    },
+    {
+      accessorKey: 'last_login_at',
+      header: '最近登录',
+      cell: ({ row }) =>
+        row.original.last_login_at
+          ? formatDateTime(row.original.last_login_at)
+          : '从未登录',
+    },
+    {
       accessorKey: 'id',
       header: '用户 ID',
       cell: ({ row }) => <CopyableText value={row.original.id} />,
@@ -127,6 +163,7 @@ export function UsersPage() {
         resource='users'
         fetchPage={usersApi.list}
         columns={columns}
+        filters={filters}
         getRowId={(user) => user.id}
       />
       {creating && (

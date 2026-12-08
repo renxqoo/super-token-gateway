@@ -47,13 +47,14 @@ type CurrencySelectProps = Pick<
   ComponentProps<typeof SearchSelect>,
   'id' | 'aria-label' | 'className' | 'value' | 'onValueChange'
 > &
-  Omit<CurrencyOptions, 'includePoints'>
+  CurrencyOptions
 
 export function CurrencySelect({
   existingCodes,
+  includePoints,
   ...props
 }: CurrencySelectProps) {
-  const options = useCurrencyOptions(existingCodes)
+  const options = useCurrencyOptions(existingCodes, includePoints)
   return <SearchSelect {...props} {...options} />
 }
 
@@ -68,6 +69,23 @@ export function CurrencyFilter({
       {...props}
       existingCodes={knownValues}
       emptyLabel='全部币种'
+      className='h-8 w-48'
+    />
+  )
+}
+
+export function BillingUnitFilter({
+  knownValues,
+  ...props
+}: Pick<CurrencySelectProps, 'id' | 'value' | 'onValueChange'> & {
+  knownValues?: readonly string[]
+}) {
+  return (
+    <CurrencySelect
+      {...props}
+      existingCodes={knownValues}
+      includePoints
+      emptyLabel='全部计费单位'
       className='h-8 w-48'
     />
   )

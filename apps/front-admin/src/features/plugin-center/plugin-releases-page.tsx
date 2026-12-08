@@ -23,6 +23,7 @@ import { SectionCard } from '@/components/page/section-card'
 import { ReleaseSummary } from '@/features/releases/release-summary'
 import { createRollbackRequest } from '@/features/releases/rollback-request'
 import { IdLookup } from '@/features/shared/id-lookup'
+import { ReleaseHistoryCard } from '@/features/shared/release-history-card'
 import {
   emptyTarget,
   pluginReleaseSchema,
@@ -117,8 +118,13 @@ function PublishCard({ onResult }: ResultProps) {
   )
 }
 
-function ReleaseLookupCard() {
-  const [releaseId, setReleaseId] = useState('')
+function ReleaseLookupCard({
+  releaseId,
+  onChange,
+}: {
+  releaseId: string
+  onChange: (value: string) => void
+}) {
   const query = useQuery({
     queryKey: ['plugin-release', releaseId],
     queryFn: () => parityApi.getPluginRelease(releaseId),
@@ -129,7 +135,7 @@ function ReleaseLookupCard() {
       title='查询发布记录'
       description='按发布 ID 查询插件发布详情与各节点生效状态。'
     >
-      <IdLookup label='发布 ID' value={releaseId} onLookup={setReleaseId} />
+      <IdLookup label='发布 ID' value={releaseId} onLookup={onChange} />
       {releaseId && (
         <QueryContent query={query}>
           {(data) => <JsonView value={data} />}
@@ -139,16 +145,20 @@ function ReleaseLookupCard() {
   )
 }
 
-function RollbackCard({ onResult }: ResultProps) {
+function RollbackCard({
+  initialReleaseId,
+  onResult,
+}: ResultProps & { initialReleaseId: string }) {
   const [request] = useState(() => createRollbackRequest(releasesApi.getEpoch))
   return (
     <SectionCard
       title='回滚发布'
-      description='填写要回滚的插件发布 ID 并执行预检回滚。可在上方查询发布记录或在审计日志中检索 ID。'
+      description='可点击上方发布历史中的“回滚”自动填入发布 ID，或手动输入后执行预检回滚。'
     >
       <ApiForm
+        key={initialReleaseId}
         schema={rollbackSchema}
-        defaultValues={{ release_id: '', samples: '{}' }}
+        defaultValues={{ release_id: initialReleaseId, samples: '{}' }}
         submitText='预检并回滚'
         destructive
         successText='插件发布已回滚'
@@ -189,15 +199,17 @@ function RollbackCard({ onResult }: ResultProps) {
 
 export function PluginReleasesPage() {
   const [result, setResult] = useState<PluginReleaseResult | null>(null)
+  const [selectedReleaseId, setSelectedReleaseId] = useState('')
+  const [rollbackReleaseId, setRollbackReleaseId] = useState('')
   return (
     <PageLayout
       title='插件发布'
-      description='启用插件版本、更换渠道插件或设置路由的内容插件。'
+      description='启用插件版本、更换渠道插件或设置路由的内容插件，并可查看完整发布历史与回滚。'
     >
       {result && (
         <SectionCard
           title='最近一次操作结果'
-          description='节点状态是操作完成时的结果，不会自动刷新。离开此页后无法再次查看。'
+          description='节点状态是操作完成时的结果，可通过下方发布历史随时再次查看。'
         >
           <ReleaseSummary release={result} status='COMMITTED' />
           <details>
@@ -212,9 +224,19 @@ export function PluginReleasesPage() {
           </details>
         </SectionCard>
       )}
+      <ReleaseHistoryCard
+        kind='PLUGIN'
+        title='插件发布历史'
+        description='按配置纪元倒序展示插件发布与回滚记录，支持一键查看节点状态或填入回滚表单。'
+        onInspect={(item) => setSelectedReleaseId(item.id)}
+        onRollback={(item) => setRollbackReleaseId(item.id)}
+      />
       <PublishCard onResult={setResult} />
-      <ReleaseLookupCard />
-      <RollbackCard onResult={setResult} />
+      <ReleaseLookupCard
+        releaseId={selectedReleaseId}
+        onChange={setSelectedReleaseId}
+      />
+      <RollbackCard initialReleaseId={rollbackReleaseId} onResult={setResult} />
     </PageLayout>
   )
 }

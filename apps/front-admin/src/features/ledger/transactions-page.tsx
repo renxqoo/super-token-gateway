@@ -16,7 +16,11 @@ import {
   RowActions,
   type RowFilterField,
 } from '@/components/resource-table'
-import { CurrencyFilter } from '@/features/shared/currency-select'
+import { BillingUnitFilter } from '@/features/shared/currency-select'
+import {
+  BillingAccountFilter,
+  UpstreamAccountFilter,
+} from '@/features/shared/entity-filter'
 import {
   BillingAccountName,
   UpstreamAccountName,
@@ -25,13 +29,21 @@ import {
 const filters: RowFilterField<Transaction>[] = [
   { key: 'side', label: '账务方', options: statusOptions('side') },
   { key: 'kind', label: '类型', options: statusOptions('transaction') },
-  { key: 'billing_account_id', label: '计费账户 ID' },
-  { key: 'account_id', label: '上游账户 ID' },
+  {
+    key: 'billing_account_id',
+    label: '计费账户',
+    control: BillingAccountFilter,
+  },
+  {
+    key: 'account_id',
+    label: '上游账户',
+    control: UpstreamAccountFilter,
+  },
   { key: 'entity_id', label: '业务对象 ID' },
   {
     key: 'currency',
     label: '币种',
-    control: CurrencyFilter,
+    control: BillingUnitFilter,
     knownValuesFromRows: (rows) => rows.map((row) => row.currency),
   },
   { key: 'from', label: '开始时间', type: 'datetime' },
@@ -82,9 +94,18 @@ const baseColumns: ColumnDef<Transaction>[] = [
   {
     accessorKey: 'kind',
     header: '类型',
-    cell: ({ row }) => (
-      <StatusBadge domain='transaction' value={row.original.kind} />
-    ),
+    cell: ({ row }) => {
+      const { kind, external_ref } = row.original
+      if (
+        kind === 'ADJUST' &&
+        (external_ref.startsWith('point_refund:') ||
+          external_ref.startsWith('point_bonus_refund:') ||
+          external_ref.startsWith('restore:point_'))
+      ) {
+        return <StatusBadge domain='transaction' value='REFUND' />
+      }
+      return <StatusBadge domain='transaction' value={kind} />
+    },
   },
   {
     id: 'account',

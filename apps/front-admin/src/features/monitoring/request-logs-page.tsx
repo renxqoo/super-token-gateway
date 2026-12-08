@@ -23,17 +23,18 @@ import {
   FilterBar,
   type FilterField,
 } from '@/components/resource-table'
+import { ChannelFilter, ModelFilter } from '@/features/shared/entity-filter'
 
 const route = getRouteApi('/_authenticated/request-logs')
 
 const filters: FilterField[] = [
   { key: 'request_id', label: '请求 ID' },
-  { key: 'model', label: '模型' },
-  { key: 'channel', label: '渠道' },
-  { key: 'channel_id', label: '渠道 ID' },
+  { key: 'model', label: '模型', control: ModelFilter },
+  { key: 'channel_id', label: '命中渠道', control: ChannelFilter },
   {
     key: 'failed_channel_id',
-    label: '失败尝试的渠道 ID',
+    label: '失败尝试渠道',
+    control: ChannelFilter,
   },
   {
     key: 'failure_kind',

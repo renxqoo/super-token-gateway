@@ -23,6 +23,7 @@ import {
   RowActions,
   type FilterField,
 } from '@/components/resource-table'
+import { ChannelFilter } from '@/features/shared/entity-filter'
 import { ChannelName } from '@/features/shared/entity-name'
 import { optionLabel } from '@/features/shared/options'
 import { replayDefaults, replaySchema } from './replay-form'
@@ -31,7 +32,7 @@ const pageSize = 50
 
 const filters: FilterField[] = [
   { key: 'disposition', label: '处理状态', options: statusOptions('finding') },
-  { key: 'channel_id', label: '渠道 ID' },
+  { key: 'channel_id', label: '渠道', control: ChannelFilter },
 ]
 
 const ruleOptions = [

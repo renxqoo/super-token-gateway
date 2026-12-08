@@ -164,3 +164,46 @@ it('symptom: the overview reports zero unhealthy channels while channel health s
   await expect.poll(() => card.textContent).toContain('降级 1')
   await expect.poll(() => card.textContent).toContain('共 14 个渠道，查看详情')
 })
+
+it('renders overview action items bar with live pending counts and usage projection timestamp', async () => {
+  adminServer.reset()
+  useAuthStore.getState().setSession(testSession)
+  adminServer.on('GET /overview/action-items', () => ({
+    body: {
+      pending_enterprise_apps: 3,
+      point_orders_attention: 2,
+      reconciliation_pending: 4,
+      supplier_overruns_pending: 1,
+      sync_failures: 2,
+      sync_pending: 1,
+      usage_projection_latest_at: '2026-12-08T12:30:00.000Z',
+    },
+  }))
+  adminServer.on('GET /channels/health/summary', () => ({
+    body: emptyHealthSummary(5, 0),
+  }))
+  adminServer.on('GET /gateway/health', () => ({ body: { ok: true } }))
+  adminServer.on('GET /sync/organizations', () => ({ body: { pending: 0 } }))
+  adminServer.on('GET /analytics/timeseries', () => ({ body: { items: [] } }))
+  adminServer.on('GET /finance/summary', () => ({ body: { by_currency: [] } }))
+  adminServer.on('GET /billing-accounts', () => ({ body: { items: [] } }))
+  adminServer.on('GET /channels', () => ({ body: { items: [] } }))
+
+  const { screen } = await renderApp('/')
+  await expect
+    .element(screen.getByText('待办与风险提醒'), { timeout: 2500 })
+    .toBeVisible()
+  await expect
+    .element(screen.getByRole('link', { name: /待审批企业\s*3/ }))
+    .toBeVisible()
+  await expect
+    .element(screen.getByRole('link', { name: /异常积分订单\s*2/ }))
+    .toBeVisible()
+  await expect
+    .element(screen.getByRole('link', { name: /待对账请求\s*4/ }))
+    .toBeVisible()
+  await expect
+    .element(screen.getByRole('link', { name: /配置同步异常\s*3/ }))
+    .toBeVisible()
+  await expect.element(screen.getByText(/用量趋势最近同步/)).toBeVisible()
+})

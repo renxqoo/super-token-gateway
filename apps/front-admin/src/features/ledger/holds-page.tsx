@@ -13,11 +13,16 @@ import {
   RowActions,
   type FilterField,
 } from '@/components/resource-table'
+import { BillingAccountFilter } from '@/features/shared/entity-filter'
 import { BillingAccountName } from '@/features/shared/entity-name'
 
 const filters: FilterField[] = [
   { key: 'state', label: '状态', options: statusOptions('hold') },
-  { key: 'billing_account_id', label: '计费账户 ID' },
+  {
+    key: 'billing_account_id',
+    label: '计费账户',
+    control: BillingAccountFilter,
+  },
 ]
 
 export function HoldsPage() {

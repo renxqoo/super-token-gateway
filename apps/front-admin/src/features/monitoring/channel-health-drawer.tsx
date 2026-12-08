@@ -140,6 +140,11 @@ export function ChannelHealthDrawer({
                 查看渠道失败尝试
               </Link>
             </Button>
+            <Button size='sm' variant='outline' asChild>
+              <Link to='/channels' search={{ search: channel.channel_name }}>
+                查看渠道配置
+              </Link>
+            </Button>
           </div>
 
           <DetailList

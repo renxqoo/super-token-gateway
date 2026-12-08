@@ -6,6 +6,7 @@ import { financeApi } from '@/api'
 import { SERVICE_POINTS } from '@gateway/kernel'
 import { type Wallet, type WalletLot } from '@/api/finance'
 import { formatDateTime } from '@/lib/datetime'
+import { lotKindLabel } from '@/lib/money'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -48,9 +49,7 @@ function lotColumns(currency: string): ColumnDef<WalletLot>[] {
     {
       accessorKey: 'kind',
       header: '类型',
-      cell: ({ row }) =>
-        ({ CASH: '现金', GRANT: '赠金' })[row.original.kind] ??
-        row.original.kind,
+      cell: ({ row }) => lotKindLabel(row.original.kind, currency),
     },
     {
       accessorKey: 'available_atoms',

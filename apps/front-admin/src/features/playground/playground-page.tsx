@@ -8,7 +8,8 @@ import {
   type PlaygroundOperation,
 } from '@gateway/ai/values'
 import { publicInferenceDisplayPath } from '@gateway/contracts/public-inference'
-import { Play, Square } from 'lucide-react'
+import { Copy, Eye, EyeOff, Play, Square } from 'lucide-react'
+import { toast } from 'sonner'
 import { describeError } from '@/lib/api-error'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -26,6 +27,7 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { CopyableText } from '@/components/display/copyable-text'
 import { JsonView } from '@/components/display/json-view'
+import { SearchSelect } from '@/components/form/search-select'
 import { PageLayout } from '@/components/page/page-layout'
 import { SectionCard } from '@/components/page/section-card'
 import { useModels } from '@/features/shared/entity-options'
@@ -35,6 +37,7 @@ export function AdminPlaygroundPage() {
   const [protocol, setProtocol] = useState<PlaygroundOperation>('chat')
   const [model, setModel] = useState('')
   const [apiKey, setApiKey] = useState('')
+  const [showKey, setShowKey] = useState(false)
   const [systemPrompt, setSystemPrompt] = useState(
     'You are a helpful AI assistant.'
   )
@@ -65,6 +68,31 @@ export function AdminPlaygroundPage() {
   }, [audioUrl])
 
   const canStream = isConversationalOperation(protocol)
+
+  function copyCurl() {
+    const chosenModel = model.trim() || models.options[0]?.value || 'gpt-4o'
+    const path = publicInferenceDisplayPath(protocol)
+    const payload = canStream
+      ? {
+          model: chosenModel,
+          stream,
+          messages: [
+            ...(systemPrompt.trim()
+              ? [{ role: 'system', content: systemPrompt }]
+              : []),
+            { role: 'user', content: userPrompt },
+          ],
+        }
+      : { model: chosenModel, input: userPrompt }
+    const curl = [
+      `curl -X POST "${window.location.origin}${path}"`,
+      `  -H "Authorization: Bearer ${apiKey.trim() ? 'YOUR_API_KEY' : 'sk_...'}"`,
+      `  -H "Content-Type: application/json"`,
+      `  -d '${JSON.stringify(payload).replaceAll("'", "'\\''")}'`,
+    ].join(' \\\n')
+    void navigator.clipboard.writeText(curl)
+    toast.success('cURL 命令已复制（已自动脱敏密钥）')
+  }
 
   async function run() {
     if (abortRef.current) return
@@ -158,28 +186,72 @@ export function AdminPlaygroundPage() {
               <Label htmlFor='pg-model'>
                 模型名称（支持 :floor / :nitro / :thinking）
               </Label>
-              <Input
-                id='pg-model'
-                list='pg-model-list'
-                value={model}
-                placeholder={models.options[0]?.value ?? '例如 gpt-4o'}
-                onChange={(event) => setModel(event.target.value)}
-              />
-              <datalist id='pg-model-list'>
-                {models.options.map((option) => (
-                  <option key={option.value} value={option.value} />
+              <div className='grid gap-2 sm:grid-cols-[minmax(0,1fr)_14rem]'>
+                <Input
+                  id='pg-model'
+                  value={model}
+                  placeholder={models.options[0]?.value ?? '例如 gpt-4o'}
+                  onChange={(event) => setModel(event.target.value)}
+                />
+                <SearchSelect
+                  aria-label='从模型目录快速选择'
+                  value={
+                    models.options.some((o) => o.value === model) ? model : ''
+                  }
+                  onValueChange={(next) => {
+                    if (next) setModel(next)
+                  }}
+                  options={models.options}
+                  loading={models.loading}
+                  emptyLabel='从目录选择模型'
+                />
+              </div>
+              <div className='flex flex-wrap gap-1.5'>
+                {[':floor', ':nitro', ':thinking'].map((suffix) => (
+                  <Button
+                    key={suffix}
+                    type='button'
+                    size='sm'
+                    variant='outline'
+                    className='h-6 px-2 font-mono text-[11px]'
+                    onClick={() => {
+                      const base = (
+                        model.trim() ||
+                        models.options[0]?.value ||
+                        ''
+                      ).replace(/:(floor|nitro|thinking)$/, '')
+                      if (base) setModel(`${base}${suffix}`)
+                    }}
+                  >
+                    {suffix}
+                  </Button>
                 ))}
-              </datalist>
+              </div>
             </div>
             <div className='grid gap-1.5'>
               <Label htmlFor='pg-apikey'>推理 API Key</Label>
-              <Input
-                id='pg-apikey'
-                type='password'
-                value={apiKey}
-                placeholder='sk_...'
-                onChange={(event) => setApiKey(event.target.value)}
-              />
+              <div className='flex gap-2'>
+                <Input
+                  id='pg-apikey'
+                  type={showKey ? 'text' : 'password'}
+                  value={apiKey}
+                  placeholder='sk_...'
+                  onChange={(event) => setApiKey(event.target.value)}
+                />
+                <Button
+                  type='button'
+                  variant='outline'
+                  size='icon'
+                  aria-label={showKey ? '隐藏 API Key' : '显示 API Key'}
+                  onClick={() => setShowKey((prev) => !prev)}
+                >
+                  {showKey ? (
+                    <EyeOff className='size-4' />
+                  ) : (
+                    <Eye className='size-4' />
+                  )}
+                </Button>
+              </div>
             </div>
             {canStream && (
               <>
@@ -237,9 +309,12 @@ export function AdminPlaygroundPage() {
                 onChange={(event) => setUserPrompt(event.target.value)}
               />
             </div>
-            <div className='flex gap-2'>
+            <div className='flex flex-wrap gap-2'>
               <Button disabled={running} onClick={() => void run()}>
                 <Play /> {running ? '请求中…' : '发送请求'}
+              </Button>
+              <Button type='button' variant='outline' onClick={copyCurl}>
+                <Copy /> 复制 cURL
               </Button>
               {running && (
                 <Button
