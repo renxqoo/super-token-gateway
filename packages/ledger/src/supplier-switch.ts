@@ -50,6 +50,7 @@ import {
   readWalletLotReservations,
 } from "./funds.ts";
 import type { SQL } from "bun";
+import { SERVICE_POINTS } from "@gateway/kernel";
 import { readEnterpriseFunding } from "./enterprise-allocations.ts";
 import { readSupplierFundingRevision } from "./supplier-funds.ts";
 import { allocateOrClampSwitchCustomerHold } from "./hold-clamping.ts";
@@ -459,7 +460,7 @@ export function createSupplierSwitch({
               creditAtoms = 0n;
             }
             const fundingLots = await readEnterpriseFunding(tx, allLots);
-            const scopedLots = fundingLots(allLots, memberId);
+            const scopedLots = fundingLots(allLots, memberId, wallet.currency === SERVICE_POINTS);
             const lots = memberId ? scopedLots : sortLots(scopedLots, wallet.policy);
             expireLotsInMemory(wallet, switchingModel ? allLots : lots, journals);
             const admissionError = walletAdmissionError(wallet);

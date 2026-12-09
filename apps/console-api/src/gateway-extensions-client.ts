@@ -9,6 +9,8 @@ type WalletLotBalance = {
   issued_atoms: string;
   available_atoms: string;
   reserved_atoms: string;
+  allocated_available_atoms?: string;
+  allocated_reserved_atoms?: string;
   spent_atoms: string;
   expired_atoms: string;
   adjusted_atoms: string;

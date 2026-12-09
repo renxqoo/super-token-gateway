@@ -6,6 +6,7 @@ import { type ColumnDef } from '@tanstack/react-table'
 import { enterpriseApi, parityApi, usersApi } from '@/api'
 import { type AdminEnterpriseOpeningItem } from '@/api/parity'
 import { formatDateTime } from '@/lib/datetime'
+import { billingUnitLabel } from '@/lib/money'
 import { currencySchema, requiredText } from '@/lib/validation'
 import { Button } from '@/components/ui/button'
 import { CopyableText } from '@/components/display/copyable-text'
@@ -147,7 +148,9 @@ export function OpeningForm({
           <CurrencyField
             control={control}
             name='billing_currency'
-            label='计费币种'
+            label='计费单位'
+            description='支持法币或积分（POINTS），开通后不可变更。'
+            includePoints
           />
           <div className='full'>
             <TextareaField control={control} name='purpose' label='用途' />
@@ -255,7 +258,10 @@ function OpeningStatus({ id }: { id: string }) {
                   value: <CopyableText value={opening.id} />,
                 },
                 { label: '企业名称', value: name },
-                { label: '计费币种', value: currency },
+                {
+                  label: '计费单位',
+                  value: currency === '—' ? '—' : billingUnitLabel(currency),
+                },
                 ...(opening.owner_email
                   ? [{ label: '所有者邮箱', value: opening.owner_email }]
                   : []),
@@ -293,7 +299,11 @@ function OpeningsList({ onSelect }: { onSelect: (id: string) => void }) {
       ),
     },
     { accessorKey: 'email', header: '所有者邮箱' },
-    { accessorKey: 'currency', header: '币种' },
+    {
+      accessorKey: 'currency',
+      header: '计费单位',
+      cell: ({ row }) => billingUnitLabel(row.original.currency),
+    },
     {
       accessorKey: 'status',
       header: '状态',

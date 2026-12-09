@@ -306,7 +306,8 @@ function WalletContent({
                 </span>
               ),
             },
-            ...(wallet.platform_default_credit_limit_atoms !== undefined
+            ...(currency !== SERVICE_POINTS &&
+            wallet.platform_default_credit_limit_atoms !== undefined
               ? [
                   {
                     label: `${currency} 平台默认额度`,
@@ -344,11 +345,17 @@ function WalletContent({
       </SectionCard>
       <SectionCard
         title={
-          wallet.enterprise_managed ? '企业资金批次（充值与赠金）' : '额度批次'
+          wallet.enterprise_managed
+            ? currency === SERVICE_POINTS
+              ? '企业积分批次（付费积分与赠送积分）'
+              : '企业资金批次（充值与赠金）'
+            : '额度批次'
         }
         description={
           wallet.enterprise_managed
-            ? '仅展示企业主资金池的现金充值与赠金批次；成员子额度请切换至「成员额度分配」标签页查阅。'
+            ? currency === SERVICE_POINTS
+              ? '仅展示企业主资金池的付费积分与赠送积分批次；成员子额度请切换至「成员额度分配」标签页查阅。'
+              : '仅展示企业主资金池的现金充值与赠金批次；成员子额度请切换至「成员额度分配」标签页查阅。'
             : undefined
         }
       >

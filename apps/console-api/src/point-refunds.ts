@@ -130,15 +130,45 @@ async function debitRefundPoints(
     if (!order.bonus_lot_id || refund.bonus_debit_limit_atoms === "0") {
       return { state: "READY", bonusAtoms: "0" };
     }
-    const bonus = await deps.gateway.adjustWallet(gatewayAccountId, {
-      currency: SERVICE_POINTS,
-      external_ref: pointBonusRefundReference + refund.id,
-      delta_atoms: `-${refund.bonus_debit_limit_atoms}`,
-      lot_kind: "GRANT",
-      target_lot_id: order.bonus_lot_id,
-      point_refund_debit: true,
-      reason: "Claw back purchase bonus for refund",
-    });
+    let bonus: Record<string, unknown> | undefined;
+    try {
+      bonus = await deps.gateway.adjustWallet(gatewayAccountId, {
+        currency: SERVICE_POINTS,
+        external_ref: pointBonusRefundReference + refund.id,
+        delta_atoms: `-${refund.bonus_debit_limit_atoms}`,
+        lot_kind: "GRANT",
+        target_lot_id: order.bonus_lot_id,
+        point_refund_debit: true,
+        reason: "Claw back purchase bonus for refund",
+      });
+    } catch (error) {
+      if (error instanceof GatewayError && error.code === "enterprise_bonus_allocated") {
+        if (refund.points_atoms !== "0") {
+          const ref = pointRefundReference + refund.id;
+          const restored = await deps.gateway.adjustWallet(gatewayAccountId, {
+            currency: SERVICE_POINTS,
+            external_ref: `restore:${ref}`,
+            delta_atoms: refund.points_atoms,
+            lot_kind: "CASH",
+            target_lot_id: order.lot_id!,
+            reverse_adjustment_ref: ref,
+            reason: "Restore points after bonus allocation conflict",
+          });
+          if (
+            restored?.funded_atoms !== refund.points_atoms ||
+            restored.delta_atoms !== refund.points_atoms
+          ) {
+            throw new GatewayError(
+              502,
+              "gateway_invalid_response",
+              "Missing points restoration receipt",
+            );
+          }
+        }
+        return { state: "REJECTED", bonusAtoms: null };
+      }
+      throw error;
+    }
     if (
       typeof bonus?.funded_atoms !== "string" ||
       !/^(0|[1-9][0-9]{0,37})$/.test(bonus.funded_atoms) ||
@@ -289,7 +319,9 @@ export async function beginPointRefund(
         paidPointsAtoms: BigInt(order.points_atoms),
         debitedAtoms: BigInt(totals!.refunded_points_atoms),
       };
-      const lot = (await deps.gateway.ext.queryWalletLots([order.lot_id])).get(order.lot_id);
+      const lotIds = order.bonus_lot_id ? [order.lot_id, order.bonus_lot_id] : [order.lot_id];
+      const queriedLots = await deps.gateway.ext.queryWalletLots(lotIds);
+      const lot = queriedLots.get(order.lot_id);
       if (
         !lot ||
         lot.expired ||
@@ -320,6 +352,25 @@ export async function beginPointRefund(
         refundMinor,
         debitedAtoms: priorBonusTarget > priorBonusDebit ? priorBonusTarget : priorBonusDebit,
       });
+      if (order.bonus_lot_id && bonusLimit > 0n) {
+        const bonusLot = queriedLots.get(order.bonus_lot_id);
+        const allocatedBonus = bonusLot
+          ? BigInt(bonusLot.allocated_available_atoms ?? "0") +
+            BigInt(bonusLot.allocated_reserved_atoms ?? "0")
+          : 0n;
+        if (
+          bonusLot &&
+          !bonusLot.expired &&
+          allocatedBonus > 0n &&
+          bonusLimit > BigInt(bonusLot.available_atoms)
+        ) {
+          throw new GatewayError(
+            409,
+            "enterprise_bonus_allocated",
+            "Revoke unspent allocated bonus points from enterprise members before refunding",
+          );
+        }
+      }
       const [created] = await tx<PointRefundRecord[]>`
         INSERT INTO public.point_refunds (id, order_id, refund_minor, points_atoms,
           bonus_debit_limit_atoms, state, next_retry_at)

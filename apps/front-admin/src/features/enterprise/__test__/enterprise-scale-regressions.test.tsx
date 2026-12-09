@@ -256,4 +256,133 @@ describe('front-admin enterprise scale regressions', () => {
       )
       .toBe(true)
   })
+
+  it('allows platform admins to directly open a points enterprise', async () => {
+    const ownerUserId = '30000000-0000-4000-8000-000000000077'
+    const pointsAcctId = '20000000-0000-4000-8000-000000000277'
+    adminServer.on('GET /orgs', () => ({ body: { items: [], total: 0 } }))
+    adminServer.on('GET /currencies', () => ({
+      body: {
+        items: [
+          { code: 'USD', name: '美元', minor_digits: 2 },
+          { code: 'CNY', name: '人民币', minor_digits: 2 },
+        ],
+      },
+    }))
+    adminServer.on('GET /users', () => ({
+      body: {
+        items: [
+          {
+            id: ownerUserId,
+            email: 'points-owner@acme.test',
+            display_name: '积分企业主',
+            status: 'ACTIVE',
+            is_platform_admin: false,
+          },
+        ],
+        total: 1,
+      },
+    }))
+    adminServer.on('POST /enterprise-openings', ({ body }) => ({
+      status: 201,
+      body: {
+        ...(body as object),
+        status: 'OPEN',
+        organization_id: orgId,
+        billing_account_id: pointsAcctId,
+        created_at: '2026-12-08T00:00:00.000Z',
+        decided_at: '2026-12-08T00:00:01.000Z',
+      },
+    }))
+    adminServer.on('GET /enterprise-openings', () => ({
+      body: { items: [] },
+    }))
+
+    const { screen } = await renderApp('/organizations')
+    await userEvent.click(screen.getByRole('button', { name: '平台开通企业' }))
+    const sheet = screen.getByRole('dialog', { name: '平台开通企业' })
+    await userEvent.fill(sheet.getByLabelText('企业名称'), '积分企业测试')
+    await userEvent.click(sheet.getByLabelText('计费单位'))
+    await userEvent.click(screen.getByText('积分', { exact: true }))
+    await userEvent.fill(sheet.getByLabelText('用途'), '企业积分预付测试')
+    await userEvent.click(sheet.getByLabelText('用户'))
+    await userEvent.click(
+      screen.getByText('积分企业主（points-owner@acme.test）')
+    )
+    await userEvent.click(sheet.getByRole('button', { name: '开通企业' }))
+    await expect
+      .poll(() => adminServer.requestsTo('POST /enterprise-openings'))
+      .toEqual([
+        expect.objectContaining({
+          body: expect.objectContaining({
+            name: '积分企业测试',
+            billing_currency: 'POINTS',
+            owner_user_id: ownerUserId,
+          }),
+        }),
+      ])
+  })
+
+  it('renders enterprise points wallet with prepaid controls and points batch labels', async () => {
+    const pointsAcctId = '20000000-0000-4000-8000-000000000277'
+    adminServer.on(
+      `GET /finance/billing-accounts/${pointsAcctId}/wallet`,
+      () => ({
+        body: {
+          billing_account_id: pointsAcctId,
+          synced: true,
+          currency: 'POINTS',
+          policy: 'GIFT_FIRST',
+          credit_policy_version: '0',
+          manual_frozen: false,
+          evidence_disputed: false,
+          freeze_reason: null,
+          enterprise_managed: true,
+          enterprise_total_available_atoms: '12000000000000000000000',
+          assignable_atoms: '10000000000000000000000',
+          member_available_atoms: '2000000000000000000000',
+          member_reserved_atoms: '0',
+          member_spent_atoms: '500000000000000000000',
+          available_atoms: '10000000000000000000000',
+          reserved_atoms: '0',
+          spent_atoms: '500000000000000000000',
+          expired_atoms: '0',
+          debt_atoms: '0',
+          credit_limit_atoms: '0',
+          credit_reserved_atoms: '0',
+          lots: [],
+        },
+      })
+    )
+    adminServer.on('GET /billing-accounts', () => ({
+      body: {
+        items: [
+          {
+            id: pointsAcctId,
+            orgId,
+            name: '积分企业测试',
+            currency: 'POINTS',
+            enterpriseManaged: true,
+            enabled: true,
+          },
+        ],
+        total: 1,
+      },
+    }))
+
+    const { screen } = await renderApp(`/billing-accounts/${pointsAcctId}`)
+    await expect.element(screen.getByText(/12,000\.00\s*积分/)).toBeVisible()
+    await expect
+      .element(screen.getByText('企业积分批次（付费积分与赠送积分）'))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('button', { name: '发放赠送积分' }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('button', { name: '充值' }))
+      .not.toBeInTheDocument()
+    await expect
+      .element(screen.getByRole('button', { name: '信用策略' }))
+      .not.toBeInTheDocument()
+  })
 })

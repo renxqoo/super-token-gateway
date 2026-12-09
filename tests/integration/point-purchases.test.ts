@@ -16,7 +16,7 @@ afterAll(async () => {
   await f?.h.close();
 });
 
-test("sign-up opens prepaid points accounts that reject credit and enterprise use", async () => {
+test("sign-up opens prepaid points accounts that reject credit and allow points enterprise applications", async () => {
   expect(await f.h.clientApi("GET", "/api/v1/meta")).toMatchObject({
     status: 200,
     data: { self_service_billing_unit: "POINTS" },
@@ -50,7 +50,10 @@ test("sign-up opens prepaid points accounts that reject credit and enterprise us
       billing_currency: "POINTS",
       purpose: "Contracted usage",
     }),
-  ).toMatchObject({ status: 400, data: { error: { code: "validation_error" } } });
+  ).toMatchObject({
+    status: 201,
+    data: { billing_currency: "POINTS", status: "PENDING" },
+  });
 });
 
 test("a workspace opened in fiat adds exactly one points account under concurrent requests", async () => {

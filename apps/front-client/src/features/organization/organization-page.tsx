@@ -20,7 +20,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
 import { createIntentSubmitter } from '@/lib/intent-id'
-import { decimalToAtoms } from '@/lib/money'
+import { billingUnitLabel, decimalToAtoms } from '@/lib/money'
 import { statusLabel } from '@/lib/status'
 import {
   amount,
@@ -73,10 +73,7 @@ const inviteSchema = z.object({
 
 const applicationSchema = z.object({
   name: requiredText('企业名称', 120),
-  billing_currency: currencySchema.refine(
-    (code) => code !== SERVICE_POINTS,
-    '企业账户只能使用法币计费'
-  ),
+  billing_currency: currencySchema,
   purpose: requiredText('申请用途', 500),
 })
 
@@ -87,10 +84,11 @@ const grantSchema = z.object({
   reason: reasonSchema,
 })
 
-const fiatCurrencyOptions = [
+const billingUnitOptions = [
   { value: 'USD', label: '美元（USD）' },
   { value: 'CNY', label: '人民币（CNY）' },
   { value: 'EUR', label: '欧元（EUR）' },
+  { value: SERVICE_POINTS, label: '积分（POINTS · 预付制）' },
 ]
 
 function roundIsoToMinute(iso?: string) {
@@ -589,7 +587,11 @@ function OrganizationContent() {
         </Button>
       ),
     },
-    { accessorKey: 'billing_currency', header: '币种' },
+    {
+      accessorKey: 'billing_currency',
+      header: '计费单位',
+      cell: ({ row }) => billingUnitLabel(row.original.billing_currency),
+    },
     {
       accessorKey: 'status',
       header: '状态',
@@ -992,7 +994,10 @@ function OrganizationContent() {
                         value: <CopyableText value={app.id} />,
                       },
                       { label: '企业名称', value: app.name },
-                      { label: '币种', value: app.billing_currency },
+                      {
+                        label: '计费单位',
+                        value: billingUnitLabel(app.billing_currency),
+                      },
                       {
                         label: '状态',
                         value: (
@@ -1112,7 +1117,7 @@ function OrganizationContent() {
       {applying && (
         <FormDialog
           title='申请开通企业工作空间'
-          description='提交企业名称、结算币种和业务用途，等待平台管理员审批开通。'
+          description='提交企业名称、计费单位（法币或积分，开通后不可变更）和业务用途，等待平台管理员审批开通。'
           schema={applicationSchema}
           defaultValues={{ name: '', billing_currency: 'USD', purpose: '' }}
           submitText='提交申请'
@@ -1131,8 +1136,8 @@ function OrganizationContent() {
               <SelectField
                 control={control}
                 name='billing_currency'
-                label='计费币种'
-                options={fiatCurrencyOptions}
+                label='计费单位'
+                options={billingUnitOptions}
               />
               <div className='full'>
                 <TextareaField
@@ -1197,6 +1202,9 @@ function OrganizationContent() {
                 control={control}
                 name='amount_decimal'
                 label='分配金额'
+                suffix={
+                  allocCurrency ? billingUnitLabel(allocCurrency) : undefined
+                }
               />
               <div className='full'>
                 <TextField

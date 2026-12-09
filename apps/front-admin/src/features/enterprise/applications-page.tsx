@@ -4,6 +4,7 @@ import { type ColumnDef } from '@tanstack/react-table'
 import { enterpriseApi } from '@/api'
 import { type EnterpriseApplication } from '@/api/enterprise'
 import { formatDateTime } from '@/lib/datetime'
+import { billingUnitLabel } from '@/lib/money'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
 import { DetailSheet } from '@/components/display/detail-sheet'
@@ -44,7 +45,10 @@ function ApplicationDetails({ value }: { value: EnterpriseApplication }) {
           label: '状态',
           value: <StatusBadge domain='application' value={value.status} />,
         },
-        { label: '计费币种', value: value.billing_currency },
+        {
+          label: '计费单位',
+          value: billingUnitLabel(value.billing_currency),
+        },
         {
           label: '来源',
           value: value.origin === 'CLIENT' ? '客户申请' : '平台开通',
@@ -120,7 +124,11 @@ export function ApplicationsPage() {
         <StatusBadge domain='application' value={row.original.status} />
       ),
     },
-    { accessorKey: 'billing_currency', header: '币种' },
+    {
+      accessorKey: 'billing_currency',
+      header: '计费单位',
+      cell: ({ row }) => billingUnitLabel(row.original.billing_currency),
+    },
     {
       id: 'applicant',
       header: '申请人',

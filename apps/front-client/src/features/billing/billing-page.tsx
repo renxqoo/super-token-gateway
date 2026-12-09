@@ -187,7 +187,14 @@ function BillingContent() {
       accessorKey: 'kind',
       header: '类型',
       cell: ({ row }) => (
-        <StatusBadge domain='lotKind' value={row.original.kind} />
+        <StatusBadge
+          domain={
+            walletQuery.data?.currency === SERVICE_POINTS
+              ? 'pointsLotKind'
+              : 'lotKind'
+          }
+          value={row.original.kind}
+        />
       ),
     },
     {
@@ -365,6 +372,7 @@ function BillingContent() {
           <PointPurchases
             accountId={accountId}
             purchasable={workspace.billingAccount.enabled}
+            enterprise={isEnterprise}
           />
         )}
       <QueryContent query={walletQuery}>
@@ -468,7 +476,13 @@ function BillingContent() {
                 />
               </div>
             ) : (
-              <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
+              <div
+                className={
+                  wallet.currency === SERVICE_POINTS
+                    ? 'grid gap-4 sm:grid-cols-3'
+                    : 'grid gap-4 sm:grid-cols-2 xl:grid-cols-4'
+                }
+              >
                 <StatCard
                   label='可用余额'
                   value={
@@ -496,24 +510,30 @@ function BillingContent() {
                     />
                   }
                 />
-                <StatCard
-                  label='信用额度'
-                  value={
-                    <Amount
-                      atoms={wallet.credit_limit_atoms ?? '0'}
-                      currency={wallet.currency}
-                    />
-                  }
-                />
+                {wallet.currency !== SERVICE_POINTS && (
+                  <StatCard
+                    label='信用额度'
+                    value={
+                      <Amount
+                        atoms={wallet.credit_limit_atoms ?? '0'}
+                        currency={wallet.currency}
+                      />
+                    }
+                  />
+                )}
               </div>
             )}
 
             {wallet.lots && wallet.lots.length > 0 && (
               <SectionCard
                 title={
-                  wallet.enterprise_managed
-                    ? '企业资金与赠金批次'
-                    : '资金与赠金批次'
+                  wallet.currency === SERVICE_POINTS
+                    ? wallet.enterprise_managed
+                      ? '企业积分批次（付费积分与赠送积分）'
+                      : '积分批次（付费积分与赠送积分）'
+                    : wallet.enterprise_managed
+                      ? '企业资金与赠金批次'
+                      : '资金与赠金批次'
                 }
               >
                 <DataGrid

@@ -81,9 +81,11 @@ function OrderRefundLines({ order }: { order: PointOrder }) {
 export function PointPurchases({
   accountId,
   purchasable,
+  enterprise = false,
 }: {
   accountId: string
   purchasable: boolean
+  enterprise?: boolean
 }) {
   const client = useQueryClient()
   const [intent] = useState(() => createIntentSubmitter(window.sessionStorage))
@@ -147,7 +149,11 @@ export function PointPurchases({
   return (
     <SectionCard
       title='购买积分'
-      description='付费积分长期有效，付款后 7 天内可按未使用的付费积分申请原路退款。'
+      description={
+        enterprise
+          ? '购买的积分与赠分将进入企业可分配池；付款后 7 天内可按企业池中未分配的付费积分申请原路退款（已分配给成员的额度需先收回至企业池）。'
+          : '付费积分长期有效，付款后 7 天内可按未使用的付费积分申请原路退款。'
+      }
     >
       {!purchasable ? (
         <p className='text-sm text-muted-foreground'>

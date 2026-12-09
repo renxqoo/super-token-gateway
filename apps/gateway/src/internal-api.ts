@@ -265,6 +265,7 @@ export function createInternalApi(deps: InternalApiDeps) {
         "point_purchase_already_credited",
         "point_purchase_credit_blocked",
         "active_wallet_leases",
+        "enterprise_bonus_allocated",
         "allocation_insufficient_funds",
         "enterprise_charge_limit",
         "idempotency_conflict",

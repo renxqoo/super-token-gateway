@@ -4,6 +4,7 @@ import { Link } from '@tanstack/react-router'
 import { billingApi } from '@/api'
 import { totalUsageTokens } from '@gateway/kernel'
 import { ArrowRight, KeyRound, Sparkles, Terminal } from 'lucide-react'
+import { billingUnitLabel } from '@/lib/money'
 import { cn } from '@/lib/utils'
 import { resolvePersonalWalletAtoms } from '@/lib/wallet-display'
 import { useWorkspace } from '@/hooks/use-workspace'
@@ -72,7 +73,7 @@ export function OverviewPage() {
       title='开发者概览'
       description={
         workspace.billingAccount
-          ? `当前账户：${workspace.billingAccount.name}（${workspace.billingAccount.currency}）`
+          ? `当前账户：${workspace.billingAccount.name}（${billingUnitLabel(workspace.billingAccount.currency)}）`
           : '统一多协议模型网关控制台，快速查看额度、消费与调用趋势。'
       }
       actions={

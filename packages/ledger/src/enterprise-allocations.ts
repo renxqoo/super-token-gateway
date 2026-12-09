@@ -95,7 +95,7 @@ export async function readEnterpriseFunding(tx: SQL, candidates: readonly LotRow
       `
     : [];
   const allocations = new Map(rows.map((row, rank) => [row.id, { ...row, rank }]));
-  return (lots: readonly LotRow[], memberId: string | null) => {
+  return (lots: readonly LotRow[], memberId: string | null, pointsFirst = false) => {
     if (!memberId) return lots.filter((lot) => lot.enterprise_allocation_id === null);
     return lots
       .flatMap((lot) => {
@@ -109,7 +109,14 @@ export async function readEnterpriseFunding(tx: SQL, candidates: readonly LotRow
         );
         return [{ lot, expiry, rank: allocation.rank }];
       })
-      .sort((a, b) => a.expiry - b.expiry || a.rank - b.rank || a.lot.priority - b.lot.priority)
+      .sort((a, b) =>
+        pointsFirst
+          ? (a.lot.kind === "GRANT" ? 0 : 1) - (b.lot.kind === "GRANT" ? 0 : 1) ||
+            a.lot.priority - b.lot.priority ||
+            a.expiry - b.expiry ||
+            a.rank - b.rank
+          : a.expiry - b.expiry || a.rank - b.rank || a.lot.priority - b.lot.priority,
+      )
       .map(({ lot }) => lot);
   };
 }
@@ -173,13 +180,10 @@ export function createEnterpriseAllocationOperations(db: SQL) {
     async enableEnterpriseAllocations(billingAccountId: string) {
       return db.begin(async (tx) => {
         const [account] = await tx`
-          SELECT currency FROM public.billing_accounts WHERE id = ${billingAccountId}
+          SELECT 1 FROM public.billing_accounts WHERE id = ${billingAccountId}
             AND external_ref LIKE 'console:org:%' FOR NO KEY UPDATE
         `;
         if (!account) throw new DomainError("not_found", "Console billing account does not exist");
-        if (account.currency === SERVICE_POINTS) {
-          throw new DomainError("invalid_billing_unit", "Enterprise accounts require a currency");
-        }
         await tx`
           SELECT id FROM public.wallets WHERE billing_account_id = ${billingAccountId}
           ORDER BY id FOR NO KEY UPDATE
@@ -296,7 +300,9 @@ export function createEnterpriseAllocationOperations(db: SQL) {
           WHERE wallet_id = ${wallet.id}
             AND (expires_at IS NULL OR expires_at > statement_timestamp())
             AND enterprise_allocation_id IS NULL AND available_atoms > 0
-          ORDER BY created_at, id FOR NO KEY UPDATE
+          ORDER BY
+            ${wallet.currency === SERVICE_POINTS ? tx`CASE WHEN kind = 'GRANT' THEN 0 ELSE 1 END, priority ASC, expires_at ASC NULLS LAST,` : tx``}
+            created_at, id FOR NO KEY UPDATE
         `;
         let remaining = amount;
         const segments: { source: string; id: string; atoms: bigint }[] = [];

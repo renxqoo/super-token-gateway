@@ -218,7 +218,7 @@ test("manual credits and positive adjustments cannot fund a points wallet but gr
 });
 
 test.each(["POINTS", "USD"] as const)(
-  "Gateway enterprise enablement accepts contract accounts and rejects self-service %s points units",
+  "Gateway enterprise enablement idempotently accepts %s billing accounts",
   async (unit) => {
     const catalog = createCatalogRepository(f.h.gwDb);
     const account = await catalog.upsertBillingAccount({
@@ -236,15 +236,11 @@ test.each(["POINTS", "USD"] as const)(
         {},
       );
     for (let attempt = 0; attempt < 2; attempt++) {
-      expect(await enable()).toMatchObject(
-        unit === "POINTS"
-          ? { status: 400, data: { error: { code: "invalid_billing_unit" } } }
-          : { status: 200, data: { enabled: true } },
-      );
+      expect(await enable()).toMatchObject({ status: 200, data: { enabled: true } });
     }
     const accounts = await f.h
       .gwDb`SELECT 1 FROM public.enterprise_accounts WHERE billing_account_id = ${account.id}`;
-    expect(accounts).toHaveLength(unit === "POINTS" ? 0 : 1);
+    expect(accounts).toHaveLength(1);
   },
 );
 

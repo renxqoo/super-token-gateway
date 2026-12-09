@@ -3,9 +3,6 @@ import type {
   AdjustWalletResult,
   SetWalletFreezeInput,
   WalletSnapshot,
-  WalletWithLotsSnapshot,
-  WalletLotSnapshot,
-  WalletLotBalance,
 } from "./types.ts";
 import {
   parseSignedAtoms,
@@ -37,8 +34,8 @@ import {
   lockActiveWalletLeaseSpendTx,
   type PendingLeaseSpend,
 } from "./leases.ts";
-import { createDrizzle, wallets, walletLots, type LedgerDrizzle } from "./schema.ts";
-import { and, eq, desc, getTableColumns, isNotNull, isNull, sql } from "drizzle-orm";
+import { createWalletQueryOperations } from "./wallet-queries.ts";
+import { type LedgerDrizzle } from "./schema.ts";
 import type { SQL } from "bun";
 
 export async function assertWalletBillingUnit(tx: SQL, accountId: string, unit: string) {
@@ -53,6 +50,11 @@ export async function assertWalletBillingUnit(tx: SQL, accountId: string, unit: 
     );
   }
 }
+
+type AdjustmentReceipt = Omit<
+  AdjustWalletResult,
+  "operation_id" | "replayed" | "debt_collected_charges"
+> & { rejection_code?: "enterprise_bonus_allocated" };
 
 export function createWalletAdministration({
   invalidateWallet,
@@ -119,7 +121,7 @@ export function createWalletAdministration({
       const refundIntent = refundDebit ? { point_refund_debit: true } : {};
       const fingerprint = sha256Hex({ ...intent, ...refundIntent });
 
-      return db.begin(async (tx) => {
+      const result = await db.begin<AdjustWalletResult & AdjustmentReceipt>(async (tx) => {
         await assertWalletBillingUnit(tx, input.billing_account_id, input.currency);
         await tx`
           INSERT INTO public.wallets (id, billing_account_id, currency)
@@ -168,15 +170,7 @@ export function createWalletAdministration({
             !original.scoped_lots &&
             lotKind === null &&
             saved === sha256Hex({ ...intent, lot_kind: "CASH" });
-          const rec = original.receipt as {
-            lot_id: string | null;
-            delta_atoms: string;
-            funded_atoms: string;
-            debt_delta_atoms: string;
-            available_atoms: string;
-            debt_atoms: string;
-            freeze_reason: string | null;
-          };
+          const rec = original.receipt as AdjustmentReceipt;
           const legacyRefund =
             refundDebit &&
             typeof rec.funded_atoms === "string" &&
@@ -188,26 +182,42 @@ export function createWalletAdministration({
           if (!matches && !legacyUnspecified && !legacyRefund) {
             throw new DomainError("adjustment_conflict", "Wallet adjustment external_ref conflict");
           }
+          if (refundDebit && lotKind === "CASH") {
+            const [restored] = await tx`
+              SELECT 1 FROM public.funding_operations
+              WHERE side = 'CUSTOMER' AND entity_id = ${wallet.id}::uuid AND kind = 'ADJUST'
+                AND external_ref = ${`restore:${input.external_ref}`}
+            `;
+            if (restored) {
+              return {
+                operation_id: String(original.id),
+                wallet_id: wallet.id,
+                replayed: true,
+                delta_atoms: "0",
+                lot_id: rec.lot_id,
+                funded_atoms: "0",
+                debt_delta_atoms: "0",
+                available_atoms: rec.available_atoms,
+                debt_atoms: rec.debt_atoms,
+                freeze_reason: rec.freeze_reason,
+                debt_collected_charges: 0,
+              };
+            }
+          }
           return {
+            ...rec,
             operation_id: String(original.id),
             wallet_id: wallet.id,
             replayed: true,
-            delta_atoms: rec.delta_atoms,
-            lot_id: rec.lot_id,
-            funded_atoms: rec.funded_atoms,
-            debt_delta_atoms: rec.debt_delta_atoms,
-            available_atoms: rec.available_atoms,
-            debt_atoms: rec.debt_atoms,
-            freeze_reason: rec.freeze_reason,
             debt_collected_charges: 0,
           };
         }
 
         const opId = crypto.randomUUID();
         const recordAdjustment = async (
-          receipt: Omit<AdjustWalletResult, "operation_id" | "replayed" | "debt_collected_charges">,
+          receipt: AdjustmentReceipt,
           debtCollectedCharges: number,
-        ): Promise<AdjustWalletResult> => {
+        ): Promise<AdjustWalletResult & AdjustmentReceipt> => {
           const payload = {
             actor: input.actor ?? null,
             billing_account_id: input.billing_account_id,
@@ -355,12 +365,13 @@ export function createWalletAdministration({
         `;
         if (enterprise) await returnClosedEnterpriseAllocations(tx, [wallet.id]);
         let amount = -delta;
+        let rejectionCode: AdjustmentReceipt["rejection_code"];
         const lots = sortLots(
           await lockLots(
             tx,
             tx`wallet_id = ${wallet.id}::uuid AND available_atoms > 0 AND enterprise_allocation_id IS NULL
               ${targetLotId ? tx`AND id = ${targetLotId}::uuid` : tx``}
-              ${enterprise ? tx`AND kind = 'CASH' AND expires_at IS NULL AND cardinality(models) = 0 AND cardinality(operations) = 0` : tx``}`,
+              ${enterprise && !refundDebit && !points ? tx`AND kind = 'CASH' AND expires_at IS NULL AND cardinality(models) = 0 AND cardinality(operations) = 0` : tx``}`,
           ),
           wallet.policy,
         );
@@ -384,7 +395,33 @@ export function createWalletAdministration({
                 "Original purchase points are still reserved",
               );
             }
-            amount = lotKind === "CASH" ? 0n : available;
+            if (enterprise && lotKind === "GRANT") {
+              const [childState] = await tx<{ has_reserved: boolean; has_allocated: boolean }[]>`
+                SELECT
+                  coalesce(bool_or(c.reserved_atoms > 0), false) AS has_reserved,
+                  coalesce(bool_or(
+                    c.available_atoms > 0
+                    AND a.revoked_at IS NULL AND m.revoked_at IS NULL
+                    AND (a.expires_at IS NULL OR a.expires_at > statement_timestamp())
+                  ), false) AS has_allocated
+                FROM public.wallet_lots c
+                JOIN public.enterprise_allocations a ON a.id = c.enterprise_allocation_id
+                JOIN public.enterprise_members m ON m.id = a.member_id
+                WHERE c.wallet_id = ${wallet.id}::uuid
+                  AND c.enterprise_source_lot_id = ${targetLotId!}::uuid
+                  AND (c.expires_at IS NULL OR c.expires_at > statement_timestamp())
+              `;
+              if (childState?.has_reserved) {
+                throw new DomainError(
+                  "active_wallet_leases",
+                  "Original purchase bonus points are still reserved",
+                );
+              }
+              if (childState?.has_allocated) {
+                rejectionCode = "enterprise_bonus_allocated";
+              }
+            }
+            amount = lotKind === "CASH" || rejectionCode ? 0n : available;
           }
         }
 
@@ -502,9 +539,17 @@ export function createWalletAdministration({
           available_atoms: wallet.available_atoms.toString(),
           debt_atoms: wallet.debt_atoms.toString(),
           freeze_reason: wallet.freeze_reason,
+          ...(rejectionCode && { rejection_code: rejectionCode }),
         };
         return recordAdjustment(receipt, 0);
       });
+      if (result.rejection_code) {
+        throw new DomainError(
+          result.rejection_code,
+          "Original purchase bonus points are still allocated to enterprise members",
+        );
+      }
+      return result;
     },
 
     async setWalletFreeze(input: SetWalletFreezeInput): Promise<WalletSnapshot> {
@@ -530,220 +575,6 @@ export function createWalletAdministration({
       });
     },
 
-    async getWallet(billingAccountId: string, currency: string): Promise<WalletSnapshot | null> {
-      const rows = await orm
-        .select({
-          id: wallets.id,
-          billingAccountId: wallets.billingAccountId,
-          currency: wallets.currency,
-          policy: wallets.policy,
-          availableAtoms: wallets.availableAtoms,
-          reservedAtoms: wallets.reservedAtoms,
-          spentAtoms: wallets.spentAtoms,
-          expiredAtoms: wallets.expiredAtoms,
-          debtAtoms: wallets.debtAtoms,
-          creditLimitAtoms: wallets.creditLimitAtoms,
-          creditReservedAtoms: wallets.creditReservedAtoms,
-          creditPolicyVersion: wallets.creditPolicyVersion,
-          manualFrozen: wallets.manualFrozen,
-          evidenceDisputed: wallets.evidenceDisputed,
-          freezeReason: wallets.freezeReason,
-          deferredSpent: sql<string>`coalesce((
-            SELECT sum(wl.spent_atoms)
-            FROM public.wallet_leases wl
-            WHERE wl.wallet_id = "wallets"."id" AND wl.state = 'ACTIVE'
-          ), 0)::text`,
-        })
-        .from(wallets)
-        .where(and(eq(wallets.billingAccountId, billingAccountId), eq(wallets.currency, currency)));
-      const w = rows[0];
-      if (!w) return null;
-      const deferredSpent = BigInt(w.deferredSpent);
-      return {
-        id: w.id,
-        billing_account_id: w.billingAccountId,
-        currency: w.currency,
-        policy: w.policy,
-        available_atoms: w.availableAtoms,
-        reserved_atoms: (BigInt(w.reservedAtoms) - deferredSpent).toString(),
-        spent_atoms: (BigInt(w.spentAtoms) + deferredSpent).toString(),
-        expired_atoms: w.expiredAtoms,
-        debt_atoms: w.debtAtoms,
-        credit_limit_atoms: w.creditLimitAtoms,
-        credit_reserved_atoms: w.creditReservedAtoms,
-        credit_policy_version: w.creditPolicyVersion,
-        manual_frozen: w.manualFrozen,
-        evidence_disputed: w.evidenceDisputed,
-        freeze_reason: w.freezeReason,
-      };
-    },
-
-    async getLots(lotIds: readonly string[]): Promise<WalletLotBalance[]> {
-      if (lotIds.length === 0) return [];
-      return db<WalletLotBalance[]>`
-        SELECT l.id::text, w.billing_account_id::text, w.currency, l.kind,
-          l.issued_atoms::text, l.available_atoms::text,
-          (l.reserved_atoms - coalesce(d.spent, 0))::text AS reserved_atoms,
-          (l.spent_atoms + coalesce(d.spent, 0))::text AS spent_atoms,
-          l.expired_atoms::text, l.adjusted_atoms::text,
-          coalesce(r.atoms, 0)::text AS refund_adjusted_atoms, l.expires_at,
-          (l.expires_at IS NOT NULL AND l.expires_at <= clock_timestamp()) AS expired
-        FROM public.wallet_lots l
-        JOIN public.wallets w ON w.id = l.wallet_id
-        LEFT JOIN LATERAL (
-          SELECT sum(spent_atoms) AS spent FROM public.wallet_leases
-          WHERE wallet_id = l.wallet_id AND spent_lot_id = l.id AND state = 'ACTIVE' AND spent_atoms > 0
-        ) d ON true
-        LEFT JOIN LATERAL (
-          SELECT -sum(f.amount_atoms) AS atoms FROM public.funding_operations f
-          WHERE w.currency = ${SERVICE_POINTS} AND l.kind = 'GRANT'
-            AND f.side = 'CUSTOMER' AND f.kind = 'ADJUST' AND f.entity_id = l.wallet_id
-            AND f.payload ? 'target_lot_id' AND lower(f.payload->>'target_lot_id') = l.id::text
-            AND (f.external_ref LIKE ${`${POINTS_BONUS_REFUND_REFERENCE_PREFIX}%`}
-              OR f.external_ref LIKE ${`restore:${POINTS_BONUS_REFUND_REFERENCE_PREFIX}%`})
-        ) r ON true
-        WHERE l.id = ANY(${[...lotIds]}::uuid[])
-        ORDER BY l.id
-      `;
-    },
-
-    async listWalletSummaries(billingAccountIds: readonly string[]): Promise<WalletSnapshot[]> {
-      if (billingAccountIds.length === 0) return [];
-      const rows = await db<
-        {
-          id: string;
-          billing_account_id: string;
-          currency: string;
-          policy: WalletSnapshot["policy"];
-          available_atoms: string;
-          reserved_atoms: string;
-          spent_atoms: string;
-          expired_atoms: string;
-          debt_atoms: string;
-          credit_limit_atoms: string;
-          credit_reserved_atoms: string;
-          credit_policy_version: string;
-          manual_frozen: boolean;
-          evidence_disputed: boolean;
-          freeze_reason: string | null;
-        }[]
-      >`
-        SELECT
-          w.id::text AS id,
-          w.billing_account_id::text AS billing_account_id,
-          w.currency,
-          w.policy,
-          w.available_atoms::text AS available_atoms,
-          (w.reserved_atoms - coalesce(d.spent, 0))::text AS reserved_atoms,
-          (w.spent_atoms + coalesce(d.spent, 0))::text AS spent_atoms,
-          w.expired_atoms::text AS expired_atoms,
-          w.debt_atoms::text AS debt_atoms,
-          w.credit_limit_atoms::text AS credit_limit_atoms,
-          w.credit_reserved_atoms::text AS credit_reserved_atoms,
-          w.credit_policy_version::text AS credit_policy_version,
-          w.manual_frozen,
-          w.evidence_disputed,
-          w.freeze_reason
-        FROM public.wallets w
-        LEFT JOIN LATERAL (
-          SELECT sum(spent_atoms) AS spent
-          FROM public.wallet_leases
-          WHERE wallet_id = w.id AND state = 'ACTIVE' AND spent_atoms > 0
-        ) d ON true
-        WHERE w.billing_account_id = ANY(${[...billingAccountIds]}::uuid[])
-        ORDER BY w.billing_account_id ASC, w.currency ASC
-      `;
-      return rows;
-    },
-
-    async getWalletWithLots(
-      billingAccountId: string,
-      currency: string,
-      lotScope: "all" | "pool" | "member" = "all",
-    ): Promise<WalletWithLotsSnapshot | null> {
-      return db.begin("isolation level repeatable read read only", async (tx) => {
-        const txOrm = createDrizzle(tx);
-        const rows = await txOrm
-          .select()
-          .from(wallets)
-          .where(
-            and(eq(wallets.billingAccountId, billingAccountId), eq(wallets.currency, currency)),
-          );
-        const w = rows[0];
-        if (!w) return null;
-        const lotTimestamp = 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"';
-        const lotWhere =
-          lotScope === "pool"
-            ? and(eq(walletLots.walletId, w.id), isNull(walletLots.enterpriseAllocationId))
-            : lotScope === "member"
-              ? and(eq(walletLots.walletId, w.id), isNotNull(walletLots.enterpriseAllocationId))
-              : eq(walletLots.walletId, w.id);
-        const lotRows = await txOrm
-          .select({
-            ...getTableColumns(walletLots),
-            expiresAt: sql<
-              string | null
-            >`to_char(${walletLots.expiresAt} AT TIME ZONE 'UTC', ${lotTimestamp})`,
-            createdAt: sql<string>`to_char(${walletLots.createdAt} AT TIME ZONE 'UTC', ${lotTimestamp})`,
-          })
-          .from(walletLots)
-          .where(lotWhere)
-          .orderBy(desc(walletLots.createdAt), desc(walletLots.id))
-          .limit(200);
-        const leaseSpends = await tx<{ spent_lot_id: string | null; spent: string }[]>`
-          SELECT spent_lot_id::text AS spent_lot_id, coalesce(sum(spent_atoms), 0)::text AS spent
-          FROM public.wallet_leases
-          WHERE wallet_id = ${w.id}::uuid AND state = 'ACTIVE' AND spent_atoms > 0
-          GROUP BY spent_lot_id
-        `;
-        const spentByLot = new Map<string, bigint>();
-        let totalDeferredSpent = 0n;
-        for (const row of leaseSpends) {
-          const spent = BigInt(row.spent);
-          totalDeferredSpent += spent;
-          if (row.spent_lot_id) {
-            spentByLot.set(row.spent_lot_id, (spentByLot.get(row.spent_lot_id) ?? 0n) + spent);
-          }
-        }
-        const lots: WalletLotSnapshot[] = lotRows.map((l) => {
-          const lotSpent = spentByLot.get(l.id) ?? 0n;
-          return {
-            id: l.id,
-            wallet_id: l.walletId,
-            external_ref: l.externalRef,
-            kind: l.kind,
-            priority: l.priority,
-            models: l.models,
-            operations: l.operations,
-            expires_at: l.expiresAt,
-            issued_atoms: l.issuedAtoms,
-            available_atoms: l.availableAtoms,
-            reserved_atoms: (BigInt(l.reservedAtoms) - lotSpent).toString(),
-            spent_atoms: (BigInt(l.spentAtoms) + lotSpent).toString(),
-            expired_atoms: l.expiredAtoms,
-            adjusted_atoms: l.adjustedAtoms,
-            created_at: l.createdAt,
-          };
-        });
-        return {
-          id: w.id,
-          billing_account_id: w.billingAccountId,
-          currency: w.currency,
-          policy: w.policy,
-          available_atoms: w.availableAtoms,
-          reserved_atoms: (BigInt(w.reservedAtoms) - totalDeferredSpent).toString(),
-          spent_atoms: (BigInt(w.spentAtoms) + totalDeferredSpent).toString(),
-          expired_atoms: w.expiredAtoms,
-          debt_atoms: w.debtAtoms,
-          credit_limit_atoms: w.creditLimitAtoms,
-          credit_reserved_atoms: w.creditReservedAtoms,
-          credit_policy_version: w.creditPolicyVersion,
-          manual_frozen: w.manualFrozen,
-          evidence_disputed: w.evidenceDisputed,
-          freeze_reason: w.freezeReason,
-          lots,
-        };
-      });
-    },
+    ...createWalletQueryOperations(db, orm),
   };
 }

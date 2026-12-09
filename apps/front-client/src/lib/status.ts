@@ -57,6 +57,11 @@ const statuses = {
     GRANT: { label: '赠金', tone: 'info' },
     MEMBER_ALLOCATION: { label: '成员额度', tone: 'info' },
   },
+  pointsLotKind: {
+    CASH: { label: '付费积分', tone: 'success' },
+    GRANT: { label: '赠送积分', tone: 'info' },
+    MEMBER_ALLOCATION: { label: '成员额度', tone: 'info' },
+  },
   keyRole: {
     INVOKER: { label: '推理调用', tone: 'info' },
     VIEWER: { label: '只读元数据', tone: 'neutral' },

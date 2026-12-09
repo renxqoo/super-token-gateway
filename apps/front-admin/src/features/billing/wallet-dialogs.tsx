@@ -165,9 +165,10 @@ export function TopUpDialog({ accountId, wallet, onClose }: WalletDialogProps) {
 
 export function GrantDialog({ accountId, wallet, onClose }: WalletDialogProps) {
   const models = useModels()
+  const points = wallet.currency === SERVICE_POINTS
   return (
     <FormDialog
-      title='发放赠金'
+      title={points ? '发放赠送积分' : '发放赠金'}
       description='可以设置有效期，并限制可用的模型和操作类型。'
       wide
       schema={grantSchema}
@@ -181,7 +182,7 @@ export function GrantDialog({ accountId, wallet, onClose }: WalletDialogProps) {
         operations: [],
       }}
       submitText='确认发放'
-      successText='赠金已发放'
+      successText={points ? '赠送积分已发放' : '赠金已发放'}
       refresh={walletRefresh}
       onSubmit={({ models: allowed, operations, ...values }) =>
         financeApi.grant(accountId, {
@@ -298,7 +299,15 @@ export function WalletAdjustDialog({
             control={control}
             name='lot_kind'
             label='额度类型'
-            options={lotKindOptions}
+            options={
+              points
+                ? [
+                    { value: 'AUTO', label: '不指定' },
+                    { value: 'CASH', label: '付费积分' },
+                    { value: 'GRANT', label: '赠送积分' },
+                  ]
+                : lotKindOptions
+            }
           />
           {!points && (
             <SwitchField

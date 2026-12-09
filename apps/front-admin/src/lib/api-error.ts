@@ -42,6 +42,8 @@ const codeMessages: Record<string, string> = {
   credit_retry_unavailable:
     '订单当前没有可重试的入账，请刷新后按订单状态处理；同号发放冲突需人工核对账本',
   bonus_credit_pending: '赠送积分尚未发放，请先重试发放赠送积分再发起退款',
+  enterprise_bonus_allocated:
+    '该订单仍有未消费的赠送积分分配在企业成员名下，请先收回成员额度后再发起退款',
   wallet_balance_limit_exceeded: '钱包超出余额上限，请调高上限后重试',
   uncredited_refund_conflict: '该付款不能登记原路退款或已登记过不同的退款',
   settlement_conflict: '订单已登记不同的渠道结算，或尚未确认付款',

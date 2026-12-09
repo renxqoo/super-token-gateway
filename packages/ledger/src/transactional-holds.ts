@@ -259,7 +259,11 @@ export function createTransactionalHoldBatch(
           continue;
         }
 
-        const walletLots = fundingLots(lotsByWallet.get(wallet.id) ?? [], memberId);
+        const walletLots = fundingLots(
+          lotsByWallet.get(wallet.id) ?? [],
+          memberId,
+          wallet.currency === SERVICE_POINTS,
+        );
         const allocated = allocateOrClampCustomerHold({
           wallet,
           lots: walletLots,

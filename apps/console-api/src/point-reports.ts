@@ -283,7 +283,11 @@ export async function summarizePointSales(
       }
     }
     if (!bonus) continue;
-    const unspent = BigInt(bonus.available_atoms) + BigInt(bonus.reserved_atoms);
+    const unspent =
+      BigInt(bonus.available_atoms) +
+      BigInt(bonus.reserved_atoms) +
+      BigInt(bonus.allocated_available_atoms ?? "0") +
+      BigInt(bonus.allocated_reserved_atoms ?? "0");
     const remaining = bonus.expired ? 0n : unspent;
     const expired = BigInt(bonus.expired_atoms) + (bonus.expired ? unspent : 0n);
     const adjusted = BigInt(bonus.adjusted_atoms);

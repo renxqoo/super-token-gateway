@@ -106,6 +106,110 @@ describe('points accounts on the billing page', () => {
     await expect.element(screen.getByText('购买积分')).toBeVisible()
   })
 
+  it('hides credit limit and uses points lot labels on personal points billing', async () => {
+    const sampleLots = [
+      {
+        id: 'lot-cash',
+        kind: 'CASH',
+        issued_atoms: (1200n * POINT).toString(),
+        available_atoms: (1200n * POINT).toString(),
+        reserved_atoms: '0',
+        spent_atoms: '0',
+        adjusted_atoms: '0',
+        expires_at: null,
+        external_ref: 'points-order:1',
+      },
+      {
+        id: 'lot-grant',
+        kind: 'GRANT',
+        issued_atoms: (60n * POINT).toString(),
+        available_atoms: (60n * POINT).toString(),
+        reserved_atoms: '0',
+        spent_atoms: '0',
+        adjusted_atoms: '0',
+        expires_at: null,
+        external_ref: 'points-bonus:1',
+      },
+    ]
+
+    seed('POINTS', [account(pointsId, 'POINTS')])
+    clientServer.on('GET /point-packages', () => ({ body: { items: [] } }))
+    clientServer.on(`GET /billing-accounts/${pointsId}/point-orders`, () => ({
+      body: { items: [] },
+    }))
+    clientServer.on(`GET /billing-accounts/${pointsId}/wallet`, () => ({
+      body: {
+        billing_account_id: pointsId,
+        currency: 'POINTS',
+        available_atoms: (1260n * POINT).toString(),
+        reserved_atoms: '0',
+        spent_atoms: '0',
+        credit_limit_atoms: '0',
+        lots: sampleLots,
+      },
+    }))
+
+    const { screen } = await renderApp('/billing')
+    const main = screen.getByRole('main')
+    await expect
+      .element(main.getByText('积分批次（付费积分与赠送积分）'))
+      .toBeVisible()
+    await expect
+      .element(main.getByText('付费积分', { exact: true }))
+      .toBeVisible()
+    await expect
+      .element(main.getByText('赠送积分', { exact: true }))
+      .toBeVisible()
+    expect(main.getByText('信用额度').query()).toBeNull()
+    expect(main.getByText('现金充值').query()).toBeNull()
+    expect(main.getByText('赠金', { exact: true }).query()).toBeNull()
+  })
+
+  it('keeps credit limit and fiat lot labels on personal fiat billing', async () => {
+    const sampleLots = [
+      {
+        id: 'lot-cash',
+        kind: 'CASH',
+        issued_atoms: (12n * POINT).toString(),
+        available_atoms: (12n * POINT).toString(),
+        reserved_atoms: '0',
+        spent_atoms: '0',
+        expires_at: null,
+        external_ref: 'topup:1',
+      },
+      {
+        id: 'lot-grant',
+        kind: 'GRANT',
+        issued_atoms: (3n * POINT).toString(),
+        available_atoms: (3n * POINT).toString(),
+        reserved_atoms: '0',
+        spent_atoms: '0',
+        expires_at: null,
+        external_ref: 'grant:1',
+      },
+    ]
+
+    seed('USD', [account(usdId, 'USD')])
+    clientServer.on(`GET /billing-accounts/${usdId}/wallet`, () => ({
+      body: {
+        billing_account_id: usdId,
+        currency: 'USD',
+        available_atoms: (15n * POINT).toString(),
+        reserved_atoms: '0',
+        spent_atoms: '0',
+        credit_limit_atoms: (5n * POINT).toString(),
+        lots: sampleLots,
+      },
+    }))
+
+    const { screen } = await renderApp('/billing')
+    const main = screen.getByRole('main')
+    await expect.element(main.getByText('信用额度')).toBeVisible()
+    await expect.element(main.getByText('资金与赠金批次')).toBeVisible()
+    await expect.element(main.getByText('现金充值')).toBeVisible()
+    await expect.element(main.getByText('赠金', { exact: true })).toBeVisible()
+  })
+
   it('does not offer a points account when sign-up uses fiat', async () => {
     seed('USD', [account(usdId, 'USD')])
     const { screen, queryClient } = await renderApp('/billing')
@@ -295,7 +399,7 @@ describe('points wallet after a purchase', () => {
 })
 
 describe('enterprise applications', () => {
-  it('refuses points as the billing currency of an enterprise application', async () => {
+  it('allows selecting points as the billing unit of an enterprise application', async () => {
     seed('POINTS', [account(usdId, 'USD')])
     clientServer.on('GET /enterprise-applications', () => ({
       body: { items: [] },
@@ -314,21 +418,176 @@ describe('enterprise applications', () => {
       screen.getByRole('button', { name: '申请开通企业版' })
     )
     const dialog = screen.getByRole('dialog', { name: '申请开通企业工作空间' })
-    await userEvent.fill(dialog.getByLabelText('企业名称'), 'Acme')
-    await userEvent.click(dialog.getByRole('combobox', { name: '计费币种' }))
-    await expect
-      .element(screen.getByRole('option', { name: /POINTS|积分/ }))
-      .not.toBeInTheDocument()
-    await userEvent.click(screen.getByRole('option', { name: '人民币（CNY）' }))
-    await userEvent.fill(dialog.getByLabelText('使用场景与说明'), '团队调用')
+    await userEvent.fill(dialog.getByLabelText('企业名称'), 'Acme Points')
+    await userEvent.click(dialog.getByRole('combobox', { name: '计费单位' }))
+    await userEvent.click(
+      screen.getByRole('option', { name: '积分（POINTS · 预付制）' })
+    )
+    await userEvent.fill(
+      dialog.getByLabelText('使用场景与说明'),
+      '团队积分采购'
+    )
     await userEvent.click(dialog.getByRole('button', { name: '提交申请' }))
     await expect
       .poll(() => clientServer.requestsTo('POST /enterprise-applications'))
       .toEqual([
         expect.objectContaining({
-          body: expect.objectContaining({ billing_currency: 'CNY' }),
+          body: expect.objectContaining({ billing_currency: 'POINTS' }),
         }),
       ])
+  })
+
+  it('shows point purchases and enterprise breakdown for enterprise points OWNER', async () => {
+    const entOrgId = '20000000-0000-4000-8000-000000000099'
+    const entPtsId = '30000000-0000-4000-8000-000000000099'
+    useAuthStore.getState().setSession(testSession)
+    useWorkspaceStore.getState().setOrg(entOrgId, entPtsId)
+    clientServer.on('GET /meta', () => ({
+      body: {
+        gateway_public_url: 'https://api.stg.test',
+        protocols: ['chat'],
+        registration_enabled: true,
+        mail_enabled: false,
+        self_service_billing_unit: 'POINTS',
+      },
+    }))
+    clientServer.on('GET /orgs', () => ({
+      body: {
+        items: [
+          {
+            id: entOrgId,
+            slug: 'ent-points',
+            name: '积分企业测试',
+            kind: 'ENTERPRISE',
+            status: 'ACTIVE',
+            role: 'OWNER',
+            default_billing_account_id: entPtsId,
+            created_at: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+      },
+    }))
+    clientServer.on(`GET /orgs/${entOrgId}/billing-accounts`, () => ({
+      body: {
+        items: [
+          {
+            ...account(entPtsId, 'POINTS'),
+            orgId: entOrgId,
+            name: '积分企业主账户',
+            enterpriseManaged: true,
+          },
+        ],
+      },
+    }))
+    clientServer.on('GET /point-packages', () => ({
+      body: {
+        items: [
+          {
+            id: '50000000-0000-4000-8000-000000000012',
+            name: '百元积分包',
+            payment_currency: 'CNY',
+            payment_minor_digits: 2,
+            amount_mode: 'FIXED',
+            payment_minor: '10000',
+            points_atoms: (10_000n * POINT).toString(),
+            bonus_points_atoms: '0',
+            bonus_valid_days: null,
+            anchor: { points_numerator: '100', points_denominator: '1' },
+          },
+        ],
+      },
+    }))
+    clientServer.on(`GET /billing-accounts/${entPtsId}/point-orders`, () => ({
+      body: { items: [], limit: 30, offset: 0 },
+    }))
+    clientServer.on(`GET /billing-accounts/${entPtsId}/wallet`, () => ({
+      body: {
+        billing_account_id: entPtsId,
+        currency: 'POINTS',
+        enterprise_managed: true,
+        enterprise_total_available_atoms: (12_000n * POINT).toString(),
+        assignable_atoms: (9_000n * POINT).toString(),
+        member_available_atoms: (3_000n * POINT).toString(),
+        member_reserved_atoms: '0',
+        self_member_available_atoms: (1_000n * POINT).toString(),
+        self_member_reserved_atoms: '0',
+        self_member_spent_atoms: '0',
+        available_atoms: (9_000n * POINT).toString(),
+        reserved_atoms: '0',
+        spent_atoms: '0',
+        credit_limit_atoms: '0',
+      },
+    }))
+
+    const { screen } = await renderApp('/billing')
+    await expect.element(screen.getByText('购买积分')).toBeVisible()
+    await expect
+      .element(screen.getByText(/购买的积分与赠分将进入企业可分配池/))
+      .toBeVisible()
+    await expect.element(screen.getByText('企业总可用余额')).toBeVisible()
+    await expect.element(screen.getByText(/12,000\.00\s*积分/)).toBeVisible()
+  })
+
+  it('hides point purchases for an enterprise points DEVELOPER', async () => {
+    const entOrgId = '20000000-0000-4000-8000-000000000099'
+    const entPtsId = '30000000-0000-4000-8000-000000000099'
+    useAuthStore.getState().setSession(testSession)
+    useWorkspaceStore.getState().setOrg(entOrgId, entPtsId)
+    clientServer.on('GET /meta', () => ({
+      body: {
+        gateway_public_url: 'https://api.stg.test',
+        protocols: ['chat'],
+        registration_enabled: true,
+        mail_enabled: false,
+        self_service_billing_unit: 'POINTS',
+      },
+    }))
+    clientServer.on('GET /orgs', () => ({
+      body: {
+        items: [
+          {
+            id: entOrgId,
+            slug: 'ent-points',
+            name: '积分企业测试',
+            kind: 'ENTERPRISE',
+            status: 'ACTIVE',
+            role: 'DEVELOPER',
+            default_billing_account_id: entPtsId,
+            created_at: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+      },
+    }))
+    clientServer.on(`GET /orgs/${entOrgId}/billing-accounts`, () => ({
+      body: {
+        items: [
+          {
+            ...account(entPtsId, 'POINTS'),
+            orgId: entOrgId,
+            name: '积分企业主账户',
+            enterpriseManaged: true,
+          },
+        ],
+      },
+    }))
+    clientServer.on(`GET /billing-accounts/${entPtsId}/wallet`, () => ({
+      body: {
+        billing_account_id: entPtsId,
+        currency: 'POINTS',
+        enterprise_managed: true,
+        member_available_atoms: (1_000n * POINT).toString(),
+        member_reserved_atoms: '0',
+        member_spent_atoms: '0',
+        available_atoms: (1_000n * POINT).toString(),
+        reserved_atoms: '0',
+        spent_atoms: '0',
+        credit_limit_atoms: '0',
+      },
+    }))
+
+    const { screen } = await renderApp('/billing')
+    await expect.element(screen.getByText('我的可用额度')).toBeVisible()
+    await expect.element(screen.getByText('购买积分')).not.toBeInTheDocument()
   })
 })
 
