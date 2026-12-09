@@ -173,7 +173,11 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
     ...(options.gatewayFetch ? { fetchImpl: options.gatewayFetch } : {}),
   });
   const sync = createConsoleSync(db, orm, gateway, config.gatewayTokens.security);
-  const loginLimiter = new LoginRateLimiter({ maxPasswordWork: 2 });
+  const loginLimiter = new LoginRateLimiter({
+    maxPasswordWork: 4,
+    maxQueuedPasswordWork: 64,
+    passwordQueueTimeoutMs: 5_000,
+  });
   const peerIpMap = new WeakMap<Request, string>();
 
   const deps: ConsoleDeps = {
@@ -249,7 +253,14 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
 
   adminApp.route(
     "/admin/v1/auth",
-    createAdminAuthRoutes({ ...deps, loginLimiter: new LoginRateLimiter({ maxPasswordWork: 2 }) }),
+    createAdminAuthRoutes({
+      ...deps,
+      loginLimiter: new LoginRateLimiter({
+        maxPasswordWork: 4,
+        maxQueuedPasswordWork: 32,
+        passwordQueueTimeoutMs: 5_000,
+      }),
+    }),
   );
   adminApp.route("/admin/v1", createAdminRoutes(deps));
   adminApp.route("/internal", createPointPaymentIntegrationRoutes(deps));

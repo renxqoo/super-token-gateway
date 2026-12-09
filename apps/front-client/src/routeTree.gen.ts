@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/route'
 import { Route as authActivateRouteImport } from './routes/(auth)/activate'
 import { Route as authJoinRouteImport } from './routes/(auth)/join'
+import { Route as authLoginRouteImport } from './routes/(auth)/login'
 import { Route as authRegisterRouteImport } from './routes/(auth)/register'
 import { Route as authSignInRouteImport } from './routes/(auth)/sign-in'
 import { Route as AuthenticatedIndexRouteImport } from './routes/_authenticated/index'
@@ -40,6 +41,11 @@ const authActivateRoute = authActivateRouteImport.update({
 const authJoinRoute = authJoinRouteImport.update({
   id: '/(auth)/join',
   path: '/join',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const authLoginRoute = authLoginRouteImport.update({
+  id: '/(auth)/login',
+  path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
 const authRegisterRoute = authRegisterRouteImport.update({
@@ -126,6 +132,7 @@ export interface FileRoutesByFullPath {
   '/': typeof AuthenticatedIndexRoute
   '/activate': typeof authActivateRoute
   '/join': typeof authJoinRoute
+  '/login': typeof authLoginRoute
   '/register': typeof authRegisterRoute
   '/sign-in': typeof authSignInRoute
   '/account': typeof AuthenticatedAccountRoute
@@ -144,6 +151,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/activate': typeof authActivateRoute
   '/join': typeof authJoinRoute
+  '/login': typeof authLoginRoute
   '/register': typeof authRegisterRoute
   '/sign-in': typeof authSignInRoute
   '/account': typeof AuthenticatedAccountRoute
@@ -165,6 +173,7 @@ export interface FileRoutesById {
   '/_authenticated': typeof AuthenticatedRouteRouteWithChildren
   '/(auth)/activate': typeof authActivateRoute
   '/(auth)/join': typeof authJoinRoute
+  '/(auth)/login': typeof authLoginRoute
   '/(auth)/register': typeof authRegisterRoute
   '/(auth)/sign-in': typeof authSignInRoute
   '/_authenticated/account': typeof AuthenticatedAccountRoute
@@ -187,6 +196,7 @@ export interface FileRouteTypes {
     | '/'
     | '/activate'
     | '/join'
+    | '/login'
     | '/register'
     | '/sign-in'
     | '/account'
@@ -205,6 +215,7 @@ export interface FileRouteTypes {
   to:
     | '/activate'
     | '/join'
+    | '/login'
     | '/register'
     | '/sign-in'
     | '/account'
@@ -225,6 +236,7 @@ export interface FileRouteTypes {
     | '/_authenticated'
     | '/(auth)/activate'
     | '/(auth)/join'
+    | '/(auth)/login'
     | '/(auth)/register'
     | '/(auth)/sign-in'
     | '/_authenticated/account'
@@ -246,6 +258,7 @@ export interface RootRouteChildren {
   AuthenticatedRouteRoute: typeof AuthenticatedRouteRouteWithChildren
   authActivateRoute: typeof authActivateRoute
   authJoinRoute: typeof authJoinRoute
+  authLoginRoute: typeof authLoginRoute
   authRegisterRoute: typeof authRegisterRoute
   authSignInRoute: typeof authSignInRoute
 }
@@ -271,6 +284,13 @@ declare module '@tanstack/react-router' {
       path: '/join'
       fullPath: '/join'
       preLoaderRoute: typeof authJoinRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/(auth)/login': {
+      id: '/(auth)/login'
+      path: '/login'
+      fullPath: '/login'
+      preLoaderRoute: typeof authLoginRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/(auth)/register': {
@@ -420,6 +440,7 @@ const rootRouteChildren: RootRouteChildren = {
   AuthenticatedRouteRoute: AuthenticatedRouteRouteWithChildren,
   authActivateRoute: authActivateRoute,
   authJoinRoute: authJoinRoute,
+  authLoginRoute: authLoginRoute,
   authRegisterRoute: authRegisterRoute,
   authSignInRoute: authSignInRoute,
 }

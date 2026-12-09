@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { billingApi } from '@/api'
@@ -9,6 +9,7 @@ import {
 } from '@/api/billing'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Amount } from '@/components/display/amount'
 import { StatCard } from '@/components/display/stat-card'
@@ -16,7 +17,7 @@ import { UsageChart } from '@/components/display/usage-chart'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
-import { DataGrid } from '@/components/resource-table'
+import { DataGrid, Pager } from '@/components/resource-table'
 
 const ranges = [
   { key: '7d', label: '近 7 天', days: 7 },
@@ -28,10 +29,46 @@ const fmt = (n: number | string | bigint) => BigInt(n).toLocaleString('zh-CN')
 
 export function UsagePage() {
   const workspace = useWorkspace()
+  return (
+    <UsageContent
+      key={`${workspace.orgId ?? ''}:${workspace.billingAccountId ?? ''}`}
+    />
+  )
+}
+
+function UsageContent() {
+  const workspace = useWorkspace()
   const accountId = workspace.billingAccountId
   const [rangeDays, setRangeDays] = useState<number>(30)
   const [granularity, setGranularity] = useState<'day' | 'hour'>('day')
   const [anchorMs] = useState(() => Date.now())
+  const [keySearch, setKeySearch] = useState('')
+  const [debouncedKeySearch, setDebouncedKeySearch] = useState('')
+  const [keyPage, setKeyPage] = useState(1)
+  const [keyPageSize, setKeyPageSize] = useState(20)
+  const [memberSearch, setMemberSearch] = useState('')
+  const [debouncedMemberSearch, setDebouncedMemberSearch] = useState('')
+  const [memberGroupBy, setMemberGroupBy] = useState<'member' | 'detail'>(
+    'member'
+  )
+  const [memberPage, setMemberPage] = useState(1)
+  const [memberPageSize, setMemberPageSize] = useState(20)
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedKeySearch(keySearch.trim())
+      setKeyPage(1)
+    }, 200)
+    return () => window.clearTimeout(timer)
+  }, [keySearch])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedMemberSearch(memberSearch.trim())
+      setMemberPage(1)
+    }, 200)
+    return () => window.clearTimeout(timer)
+  }, [memberSearch])
 
   const fromDate = useMemo(() => {
     const dt = new Date(anchorMs - rangeDays * 86_400_000)
@@ -67,18 +104,44 @@ export function UsagePage() {
     enabled: Boolean(accountId),
   })
   const byKeyQuery = useQuery({
-    queryKey: ['usage-by-key', accountId, dayFrom],
+    queryKey: [
+      'usage-by-key',
+      accountId,
+      dayFrom,
+      debouncedKeySearch,
+      keyPage,
+      keyPageSize,
+    ],
     queryFn: () =>
-      billingApi.getUsageByKey(accountId!, { from: dayFrom, limit: 100 }),
+      billingApi.getUsageByKey(accountId!, {
+        from: dayFrom,
+        limit: keyPageSize,
+        offset: (keyPage - 1) * keyPageSize,
+        ...(debouncedKeySearch ? { search: debouncedKeySearch } : {}),
+      }),
     enabled: Boolean(accountId),
   })
   const canReadByMember =
     Boolean(workspace.billingAccount?.enterpriseManaged) &&
     ['OWNER', 'FINANCE'].includes(workspace.org?.role ?? '')
   const byMemberQuery = useQuery({
-    queryKey: ['usage-by-member', accountId, dayFrom],
+    queryKey: [
+      'usage-by-member',
+      accountId,
+      dayFrom,
+      debouncedMemberSearch,
+      memberGroupBy,
+      memberPage,
+      memberPageSize,
+    ],
     queryFn: () =>
-      billingApi.getUsageByMember(accountId!, { from: dayFrom, limit: 100 }),
+      billingApi.getUsageByMember(accountId!, {
+        from: dayFrom,
+        group_by: memberGroupBy,
+        limit: memberPageSize,
+        offset: (memberPage - 1) * memberPageSize,
+        ...(debouncedMemberSearch ? { search: debouncedMemberSearch } : {}),
+      }),
     enabled: Boolean(accountId && canReadByMember),
   })
 
@@ -165,17 +228,44 @@ export function UsagePage() {
     {
       accessorKey: 'display_name',
       header: '成员',
-      cell: ({ row }) =>
-        row.original.display_name ||
-        row.original.email ||
-        row.original.user_id.slice(0, 8),
+      cell: ({ row }) => (
+        <div className='min-w-0'>
+          <div className='truncate font-medium'>
+            {row.original.display_name ||
+              row.original.email ||
+              row.original.user_id.slice(0, 8)}
+          </div>
+          {row.original.display_name && row.original.email && (
+            <div className='truncate text-xs text-muted-foreground'>
+              {row.original.email}
+            </div>
+          )}
+        </div>
+      ),
     },
-    { accessorKey: 'model', header: '模型' },
-    {
-      accessorKey: 'bucket_day',
-      header: '日期',
-      cell: ({ row }) => String(row.original.bucket_day).slice(0, 10),
-    },
+    ...(memberGroupBy === 'member'
+      ? [
+          {
+            accessorKey: 'model_count',
+            header: '使用模型数',
+            cell: ({ row }) => fmt(row.original.model_count ?? 0),
+          } satisfies ColumnDef<UsageByMemberRow>,
+        ]
+      : [
+          {
+            accessorKey: 'model',
+            header: '模型',
+            cell: ({ row }) => row.original.model ?? '—',
+          } satisfies ColumnDef<UsageByMemberRow>,
+          {
+            accessorKey: 'bucket_day',
+            header: '日期 (UTC)',
+            cell: ({ row }) =>
+              row.original.bucket_day
+                ? String(row.original.bucket_day).slice(0, 10)
+                : '—',
+          } satisfies ColumnDef<UsageByMemberRow>,
+        ]),
     {
       accessorKey: 'request_count',
       header: '请求数',
@@ -221,7 +311,11 @@ export function UsagePage() {
               key={item.key}
               size='sm'
               variant={rangeDays === item.days ? 'secondary' : 'outline'}
-              onClick={() => setRangeDays(item.days)}
+              onClick={() => {
+                setRangeDays(item.days)
+                setKeyPage(1)
+                setMemberPage(1)
+              }}
             >
               {item.label}
             </Button>
@@ -309,28 +403,110 @@ export function UsagePage() {
             )}
           </QueryContent>
         </TabsContent>
-        <TabsContent value='keys'>
+        <TabsContent value='keys' className='space-y-3'>
+          <Input
+            placeholder='搜索密钥名称或前缀…'
+            value={keySearch}
+            onChange={(event) => setKeySearch(event.target.value)}
+            className='max-w-xs'
+          />
           <QueryContent query={byKeyQuery}>
-            {({ items }) => (
-              <DataGrid
-                rows={items}
-                columns={keyCols}
-                getRowId={(r) => r.api_key_id ?? 'anon'}
-                emptyText='暂无按 Key 统计数据'
-              />
+            {({ items, total }) => (
+              <div className='space-y-3'>
+                <DataGrid
+                  rows={items}
+                  columns={keyCols}
+                  getRowId={(r) => r.api_key_id ?? 'anon'}
+                  emptyText='暂无按 Key 统计数据'
+                />
+                <Pager
+                  page={keyPage}
+                  pageSize={keyPageSize}
+                  hasNext={
+                    total !== undefined
+                      ? keyPage * keyPageSize < total
+                      : items.length >= keyPageSize
+                  }
+                  total={total}
+                  onChange={(patch) => {
+                    if (patch.pageSize !== undefined) {
+                      setKeyPageSize(Number(patch.pageSize))
+                      setKeyPage(1)
+                    } else {
+                      setKeyPage(
+                        patch.page !== undefined ? Number(patch.page) : 1
+                      )
+                    }
+                  }}
+                />
+              </div>
             )}
           </QueryContent>
         </TabsContent>
         {canReadByMember && (
-          <TabsContent value='members'>
+          <TabsContent value='members' className='space-y-3'>
+            <div className='flex flex-wrap items-center justify-between gap-2'>
+              <Input
+                placeholder='搜索成员名称或邮箱…'
+                value={memberSearch}
+                onChange={(event) => setMemberSearch(event.target.value)}
+                className='max-w-xs'
+              />
+              <div className='flex gap-1'>
+                {(
+                  [
+                    ['member', '按成员汇总'],
+                    ['detail', '按日模型明细'],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <Button
+                    key={mode}
+                    size='sm'
+                    variant={memberGroupBy === mode ? 'secondary' : 'outline'}
+                    onClick={() => {
+                      setMemberGroupBy(mode)
+                      setMemberPage(1)
+                    }}
+                  >
+                    {label}
+                  </Button>
+                ))}
+              </div>
+            </div>
             <QueryContent query={byMemberQuery}>
-              {({ items }) => (
-                <DataGrid
-                  rows={items}
-                  columns={memberCols}
-                  getRowId={(r) => `${r.user_id}:${r.model}:${r.bucket_day}`}
-                  emptyText='暂无按成员统计数据'
-                />
+              {({ items, total }) => (
+                <div className='space-y-3'>
+                  <DataGrid
+                    rows={items}
+                    columns={memberCols}
+                    getRowId={(r) =>
+                      memberGroupBy === 'member'
+                        ? r.user_id
+                        : `${r.user_id}:${r.model ?? ''}:${r.bucket_day ?? ''}`
+                    }
+                    emptyText='暂无按成员统计数据'
+                  />
+                  <Pager
+                    page={memberPage}
+                    pageSize={memberPageSize}
+                    hasNext={
+                      total !== undefined
+                        ? memberPage * memberPageSize < total
+                        : items.length >= memberPageSize
+                    }
+                    total={total}
+                    onChange={(patch) => {
+                      if (patch.pageSize !== undefined) {
+                        setMemberPageSize(Number(patch.pageSize))
+                        setMemberPage(1)
+                      } else {
+                        setMemberPage(
+                          patch.page !== undefined ? Number(patch.page) : 1
+                        )
+                      }
+                    }}
+                  />
+                </div>
               )}
             </QueryContent>
           </TabsContent>

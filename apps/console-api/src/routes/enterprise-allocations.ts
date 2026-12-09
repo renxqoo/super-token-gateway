@@ -3,6 +3,10 @@ import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
 import { canReadEnterpriseFinance, requireBillingAccountAccess } from "../auth.ts";
 import {
+  resolveEnterpriseMemberDirectory,
+  searchOrgMemberIds,
+} from "../enterprise-member-lookup.ts";
+import {
   parseJsonBody,
   parseLimitOffset,
   parseUuid,
@@ -55,6 +59,7 @@ export function createEnterpriseAllocationRoutes(deps: ConsoleDeps) {
     const { billingAccount, role, enterpriseMemberId } = await scope(id, c.get("user").id);
     const { limit, offset } = parseLimitOffset(c, 50, 200);
     const requested = c.req.query("member_id");
+    const search = c.req.query("search")?.trim();
     const requestedMemberId = requested ? parseUuid(requested, "member_id") : undefined;
     if (
       !canReadEnterpriseFinance(role) &&
@@ -64,15 +69,133 @@ export function createEnterpriseAllocationRoutes(deps: ConsoleDeps) {
       throw new GatewayError(404, "not_found", "Member not found");
     }
     const memberId = canReadEnterpriseFinance(role) ? requestedMemberId : enterpriseMemberId;
+    let memberIds: string[] | undefined;
+    if (canReadEnterpriseFinance(role) && !memberId && search) {
+      memberIds = await searchOrgMemberIds(deps.db, billingAccount.orgId, search);
+      if (memberIds.length === 0) {
+        return c.json({
+          items: [],
+          total: 0,
+          limit,
+          offset,
+          currency: billingAccount.currency,
+        });
+      }
+    }
     const allocations = await deps.gateway.enterprise.getEnterpriseAllocations(
       billingAccount.gatewayBillingAccountId,
       {
         limit,
         offset,
         ...(memberId ? { member_id: memberId } : {}),
+        ...(memberIds ? { member_ids: memberIds } : {}),
       },
     );
-    return c.json({ ...allocations, currency: billingAccount.currency });
+    const memberById = await resolveEnterpriseMemberDirectory(
+      deps.db,
+      allocations.items.map((item) => (typeof item.member_id === "string" ? item.member_id : null)),
+    );
+    return c.json({
+      ...allocations,
+      items: allocations.items.map((item) => {
+        const info =
+          typeof item.member_id === "string" ? memberById.get(item.member_id) : undefined;
+        return {
+          ...item,
+          ...(info
+            ? {
+                member_display_name: info.display_name,
+                member_email: info.email,
+                member_role: info.role,
+              }
+            : {}),
+        };
+      }),
+      currency: billingAccount.currency,
+    });
+  });
+
+  app.post(path + "/batch", auth, async (c) => {
+    const user = c.get("user");
+    const id = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
+    const { billingAccount, role, enterpriseMemberId } = await scope(id, user.id);
+    if (!canReadEnterpriseFinance(role)) {
+      throw new GatewayError(403, "forbidden", "Requires enterprise financial permission");
+    }
+    const body = await parseJsonBody(
+      c,
+      z.strictObject({
+        items: z.array(grantSchema).min(1).max(200),
+      }),
+    );
+    const succeeded: Array<Record<string, unknown>> = [];
+    const failed: Array<{
+      member_id: string;
+      operation_id: string;
+      code: string;
+      message: string;
+    }> = [];
+    for (const item of body.items) {
+      const memberId = item.member_id.toLowerCase();
+      const opId = item.operation_id.toLowerCase();
+      if (role === "FINANCE" && memberId === enterpriseMemberId) {
+        failed.push({
+          member_id: memberId,
+          operation_id: opId,
+          code: "forbidden",
+          message: "Only owners can allocate to a finance user acting for themselves",
+        });
+        continue;
+      }
+      const [target] = await deps.db`
+        SELECT m.enterprise_synced, m.enterprise_removal_pending, u.status, u.is_platform_admin
+        FROM public.org_members m JOIN public.users u ON u.id = m.user_id
+        WHERE m.org_id = ${billingAccount.orgId} AND m.scope_id = ${memberId}
+      `;
+      const targetActive =
+        target?.enterprise_synced &&
+        !target.enterprise_removal_pending &&
+        target.status === "ACTIVE" &&
+        !target.is_platform_admin;
+      try {
+        const receipt = await submitAllocation(opId, async () => {
+          try {
+            return await deps.gateway.enterprise.grantEnterpriseAllocation(
+              billingAccount.gatewayBillingAccountId,
+              { ...item, member_id: memberId, actor_id: user.id, replay_only: !targetActive },
+            );
+          } catch (error) {
+            if (!targetActive && error instanceof GatewayError && error.code === "not_found") {
+              if (!target) throw new GatewayError(404, "not_found", "Member not found");
+              throw new GatewayError(
+                409,
+                "member_not_active",
+                "Enterprise membership has not activated",
+              );
+            }
+            throw error;
+          }
+        });
+        succeeded.push(receipt);
+      } catch (err) {
+        if (err instanceof GatewayError) {
+          failed.push({
+            member_id: memberId,
+            operation_id: opId,
+            code: err.code,
+            message: err.message,
+          });
+        } else {
+          failed.push({
+            member_id: memberId,
+            operation_id: opId,
+            code: "allocation_failed",
+            message: "Allocation could not be applied",
+          });
+        }
+      }
+    }
+    return c.json({ succeeded, failed }, succeeded.length > 0 ? 201 : 200);
   });
 
   app.get(lookup, auth, async (c) => {

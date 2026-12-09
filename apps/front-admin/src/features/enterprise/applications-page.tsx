@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { enterpriseApi } from '@/api'
 import { type EnterpriseApplication } from '@/api/enterprise'
@@ -51,16 +52,52 @@ function ApplicationDetails({ value }: { value: EnterpriseApplication }) {
         { label: '用途', value: value.purpose },
         { label: '审批意见', value: value.decision_reason },
         {
+          label: '申请人',
+          value:
+            value.applicant_display_name || value.applicant_email ? (
+              <div className='space-y-0.5'>
+                <div>{value.applicant_display_name ?? '—'}</div>
+                {value.applicant_email && (
+                  <div className='text-xs text-muted-foreground'>
+                    {value.applicant_email}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <CopyableText value={value.applicant_id} />
+            ),
+        },
+        {
           label: '申请人 ID',
           value: <CopyableText value={value.applicant_id} />,
         },
         {
-          label: '组织 ID',
-          value: <CopyableText value={value.organization_id} />,
+          label: '组织',
+          value: value.organization_id ? (
+            <Link
+              to='/organizations/$orgId'
+              params={{ orgId: value.organization_id }}
+              className='font-mono text-xs text-primary underline underline-offset-4'
+            >
+              {value.organization_id}
+            </Link>
+          ) : (
+            '—'
+          ),
         },
         {
-          label: '计费账户 ID',
-          value: <CopyableText value={value.billing_account_id} />,
+          label: '计费账户',
+          value: value.billing_account_id ? (
+            <Link
+              to='/billing-accounts/$accountId'
+              params={{ accountId: value.billing_account_id }}
+              className='font-mono text-xs text-primary underline underline-offset-4'
+            >
+              {value.billing_account_id}
+            </Link>
+          ) : (
+            '—'
+          ),
         },
         { label: '审批时间', value: formatDateTime(value.decided_at) },
       ]}
@@ -85,6 +122,25 @@ export function ApplicationsPage() {
     },
     { accessorKey: 'billing_currency', header: '币种' },
     {
+      id: 'applicant',
+      header: '申请人',
+      cell: ({ row }) =>
+        row.original.applicant_display_name || row.original.applicant_email ? (
+          <div className='min-w-0'>
+            <div className='truncate font-medium'>
+              {row.original.applicant_display_name ?? '—'}
+            </div>
+            {row.original.applicant_email && (
+              <div className='truncate text-xs text-muted-foreground'>
+                {row.original.applicant_email}
+              </div>
+            )}
+          </div>
+        ) : (
+          <CopyableText value={row.original.applicant_id} />
+        ),
+    },
+    {
       accessorKey: 'origin',
       header: '来源',
       cell: ({ row }) =>
@@ -92,8 +148,19 @@ export function ApplicationsPage() {
     },
     {
       accessorKey: 'organization_id',
-      header: '组织 ID',
-      cell: ({ row }) => <CopyableText value={row.original.organization_id} />,
+      header: '组织',
+      cell: ({ row }) =>
+        row.original.organization_id ? (
+          <Link
+            to='/organizations/$orgId'
+            params={{ orgId: row.original.organization_id }}
+            className='font-mono text-xs text-primary underline underline-offset-4'
+          >
+            {row.original.organization_id.slice(0, 8)}
+          </Link>
+        ) : (
+          '—'
+        ),
     },
     {
       accessorKey: 'created_at',
@@ -154,7 +221,12 @@ export function ApplicationsPage() {
           destructive={!approving}
           successText={approving ? '申请已批准' : '申请已拒绝'}
           pendingText='申请已批准，企业正在开通'
-          refresh={['enterprise-applications', 'billing-accounts']}
+          refresh={[
+            'enterprise-applications',
+            'billing-accounts',
+            'overview-action-items',
+            'admin-orgs',
+          ]}
           onSubmit={(reason) => {
             const intent = { decision: decision.decision, reason }
             return enterpriseApi.decideApplication(decision.application.id, {

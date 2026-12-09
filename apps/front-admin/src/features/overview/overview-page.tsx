@@ -18,10 +18,7 @@ import { SectionCard } from '@/components/page/section-card'
 import { FilterBar, type FilterField } from '@/components/resource-table'
 import { BillingUnitFilter } from '@/features/shared/currency-select'
 import { BillingAccountFilter } from '@/features/shared/entity-filter'
-import {
-  useBillingAccounts,
-  useChannels,
-} from '@/features/shared/entity-options'
+import { useChannels } from '@/features/shared/entity-options'
 import { RevenueBreakdown } from './revenue-breakdown'
 import {
   activeRange,
@@ -295,7 +292,6 @@ function CurrencySummary({ summary }: { summary: SummaryCurrency }) {
 export function OverviewPage() {
   const search = route.useSearch()
   const navigate = route.useNavigate()
-  const accounts = useBillingAccounts()
   const channels = useChannels()
   const range = activeRange(search)
   const summaryParams = useMemo(
@@ -397,7 +393,16 @@ export function OverviewPage() {
                     title='计费账户'
                     rows={summary.by_billing_account}
                     currency={item.currency}
-                    labelOf={labelFrom(accounts.options)}
+                    labelOf={(key) => {
+                      const matched = summary.by_billing_account.find(
+                        (row) =>
+                          row.key === key && row.currency === item.currency
+                      )
+                      if (matched?.billing_account_name) {
+                        return `${matched.billing_account_name}（${matched.currency}）`
+                      }
+                      return key
+                    }}
                   />
                   <RevenueBreakdown
                     title='渠道'

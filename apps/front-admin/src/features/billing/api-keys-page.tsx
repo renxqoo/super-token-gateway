@@ -102,6 +102,25 @@ export function AdminApiKeysPage() {
       ),
     },
     {
+      id: 'member',
+      header: '归属成员',
+      cell: ({ row }) =>
+        row.original.member_display_name || row.original.member_email ? (
+          <div className='min-w-0'>
+            <div className='truncate font-medium'>
+              {row.original.member_display_name ?? '—'}
+            </div>
+            {row.original.member_email && (
+              <div className='truncate text-xs text-muted-foreground'>
+                {row.original.member_email}
+              </div>
+            )}
+          </div>
+        ) : (
+          '—'
+        ),
+    },
+    {
       accessorKey: 'role',
       header: '角色',
       cell: ({ row }) => roleLabels[row.original.role] ?? row.original.role,

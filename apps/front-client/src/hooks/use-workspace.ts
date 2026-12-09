@@ -27,10 +27,10 @@ export function useWorkspace() {
   }, [orgs, orgId])
 
   useEffect(() => {
-    if (activeOrg && activeOrg.id !== orgId) {
+    if (!orgsQuery.isFetching && activeOrg && activeOrg.id !== orgId) {
       setOrg(activeOrg.id, activeOrg.default_billing_account_id)
     }
-  }, [activeOrg, orgId, setOrg])
+  }, [orgsQuery.isFetching, activeOrg, orgId, setOrg])
 
   const accountsQuery = useQuery({
     queryKey: ['client-billing-accounts', activeOrg?.id],

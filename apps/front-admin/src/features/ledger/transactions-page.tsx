@@ -112,7 +112,11 @@ const baseColumns: ColumnDef<Transaction>[] = [
     header: '账户',
     cell: ({ row: { original } }) =>
       original.side === 'CUSTOMER' ? (
-        <BillingAccountName id={original.billing_account_id} />
+        <BillingAccountName
+          id={original.billing_account_id}
+          name={original.billing_account_name}
+          currency={original.currency}
+        />
       ) : (
         <UpstreamAccountName id={original.account_id} />
       ),

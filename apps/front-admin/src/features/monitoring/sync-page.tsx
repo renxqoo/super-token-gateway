@@ -10,6 +10,13 @@ import {
 import { formatDateTime } from '@/lib/datetime'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { CopyableText } from '@/components/display/copyable-text'
 import { StatCard } from '@/components/display/stat-card'
 import { StatusBadge } from '@/components/display/status-badge'
@@ -17,7 +24,7 @@ import { ConfirmAction } from '@/components/form'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
-import { DataGrid } from '@/components/resource-table'
+import { DataGrid, Pager } from '@/components/resource-table'
 
 type ReconcileResult = { synced: number; failed: number }
 
@@ -89,6 +96,10 @@ const pendingColumns: ColumnDef<PendingSyncItem>[] = [
 export function SyncPage() {
   const [confirming, setConfirming] = useState(false)
   const [result, setResult] = useState<ReconcileResult | null>(null)
+  const [entityType, setEntityType] = useState('ALL')
+  const [syncStatus, setSyncStatus] = useState('ALL')
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(20)
   const query = useQuery({
     queryKey: ['organization-sync', 'catalog'],
     queryFn: async () => {
@@ -101,8 +112,14 @@ export function SyncPage() {
     refetchInterval: 15_000,
   })
   const pendingQuery = useQuery({
-    queryKey: ['pending-sync-items'],
-    queryFn: monitoringApi.getPendingSync,
+    queryKey: ['pending-sync-items', entityType, syncStatus, page, pageSize],
+    queryFn: () =>
+      monitoringApi.getPendingSync({
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
+        ...(entityType !== 'ALL' ? { entity_type: entityType } : {}),
+        ...(syncStatus !== 'ALL' ? { sync_status: syncStatus } : {}),
+      }),
     refetchInterval: 15_000,
   })
   return (
@@ -153,13 +170,61 @@ export function SyncPage() {
       )}
       <SectionCard
         title='待同步与失败对象明细'
-        description='按失败优先展示当前尚未与网关达成一致的组织、账户、渠道、模型、路由、定价与密钥。'
+        description='按失败优先展示当前尚未与网关达成一致的组织、账户、渠道、模型、路由、定价与密钥；未激活的个人懒同步账户不计入异常。'
+        actions={
+          <div className='flex flex-wrap items-center gap-2'>
+            <Select
+              value={entityType}
+              onValueChange={(next) => {
+                setEntityType(next)
+                setPage(1)
+              }}
+            >
+              <SelectTrigger
+                size='sm'
+                className='h-8 w-36'
+                aria-label='对象类型'
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value='ALL'>全部类型</SelectItem>
+                {Object.entries(entityTypeLabels).map(([key, label]) => (
+                  <SelectItem key={key} value={key}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select
+              value={syncStatus}
+              onValueChange={(next) => {
+                setSyncStatus(next)
+                setPage(1)
+              }}
+            >
+              <SelectTrigger
+                size='sm'
+                className='h-8 w-32'
+                aria-label='同步状态'
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value='ALL'>全部状态</SelectItem>
+                <SelectItem value='FAILED'>同步失败</SelectItem>
+                <SelectItem value='CONFLICT'>同步冲突</SelectItem>
+                <SelectItem value='PENDING'>待同步</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        }
       >
         <QueryContent query={pendingQuery}>
-          {({ items, failed_count, pending_count }) => (
-            <div className='space-y-3'>
+          {({ items, total, failed_count, pending_count }) => (
+            <div className='space-y-4'>
               <p className='text-xs text-muted-foreground'>
-                共 {items.length} 项（失败/冲突 {failed_count} 项 · 待同步{' '}
+                筛选命中 {total} 项（全局失败/冲突 {failed_count} 项 · 待同步{' '}
                 {pending_count} 项）
               </p>
               <DataGrid
@@ -168,6 +233,22 @@ export function SyncPage() {
                 getRowId={(item) => `${item.entity_type}:${item.entity_id}`}
                 emptyText='所有配置均已与网关同步一致'
               />
+              {total > 0 && (
+                <Pager
+                  page={page}
+                  pageSize={pageSize}
+                  hasNext={page * pageSize < total}
+                  total={total}
+                  onChange={(patch) => {
+                    if (patch.pageSize !== undefined) {
+                      setPageSize(patch.pageSize)
+                      setPage(1)
+                      return
+                    }
+                    setPage(patch.page ?? 1)
+                  }}
+                />
+              )}
             </div>
           )}
         </QueryContent>

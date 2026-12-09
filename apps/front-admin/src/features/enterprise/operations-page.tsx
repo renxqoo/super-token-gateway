@@ -9,6 +9,13 @@ import { formatDateTime } from '@/lib/datetime'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
 import { JsonView } from '@/components/display/json-view'
@@ -17,7 +24,7 @@ import { ConfirmAction, ReasonDialog } from '@/components/form'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
-import { DataGrid } from '@/components/resource-table'
+import { DataGrid, Pager } from '@/components/resource-table'
 import { IdLookup } from '@/features/shared/id-lookup'
 import { useIntentId } from '@/features/shared/use-intent-id'
 
@@ -83,7 +90,10 @@ export function OrganizationCard({
                   label: '网关同步',
                   value: org.inference_sync_pending ? '待同步' : '已同步',
                 },
-                { label: '成员数', value: org.members.length },
+                {
+                  label: '成员数',
+                  value: org.member_count ?? org.members.length,
+                },
                 { label: '计费账户数', value: org.billing_accounts.length },
               ]}
             />
@@ -270,13 +280,21 @@ function OrganizationDirectory({
   onSelect: (orgId: string) => void
 }) {
   const [search, setSearch] = useState('')
+  const [kind, setKind] = useState<'ENTERPRISE' | 'ALL' | 'PERSONAL'>(
+    'ENTERPRISE'
+  )
+  const [status, setStatus] = useState<'ALL' | 'ACTIVE' | 'SUSPENDED'>('ALL')
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(20)
   const query = useQuery({
-    queryKey: ['admin-orgs', search],
+    queryKey: ['admin-orgs', search, kind, status, page, pageSize],
     queryFn: () =>
       parityApi.listOrgs({
-        limit: 50,
-        offset: 0,
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
         ...(search.trim() ? { search: search.trim() } : {}),
+        ...(kind !== 'ALL' ? { kind } : {}),
+        ...(status !== 'ALL' ? { status } : {}),
       }),
   })
   const columns: ColumnDef<AdminOrgSummary>[] = [
@@ -342,25 +360,93 @@ function OrganizationDirectory({
   return (
     <SectionCard
       title='组织目录'
-      description='点击组织名称即可查看详情、切换状态或发起迁移。'
+      description='默认优先展示企业组织，可切换查看全部或个人工作区，支持分页与关键词检索。'
       actions={
-        <Input
-          placeholder='按名称或标识检索…'
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          className='h-8 w-56'
-        />
+        <div className='flex flex-wrap items-center gap-2'>
+          <div
+            className='inline-flex rounded-md border p-0.5'
+            role='group'
+            aria-label='组织类型筛选'
+          >
+            {(
+              [
+                ['ENTERPRISE', '企业组织'],
+                ['ALL', '全部组织'],
+                ['PERSONAL', '个人工作区'],
+              ] as const
+            ).map(([value, label]) => (
+              <Button
+                key={value}
+                type='button'
+                size='sm'
+                variant={kind === value ? 'secondary' : 'ghost'}
+                className='h-7 px-2.5 text-xs'
+                onClick={() => {
+                  setKind(value)
+                  setPage(1)
+                }}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+          <Select
+            value={status}
+            onValueChange={(next) => {
+              setStatus(next as 'ALL' | 'ACTIVE' | 'SUSPENDED')
+              setPage(1)
+            }}
+          >
+            <SelectTrigger size='sm' className='h-8 w-28' aria-label='组织状态'>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value='ALL'>全部状态</SelectItem>
+              <SelectItem value='ACTIVE'>正常</SelectItem>
+              <SelectItem value='SUSPENDED'>已停用</SelectItem>
+            </SelectContent>
+          </Select>
+          <Input
+            placeholder='按名称、标识或 ID 检索…'
+            value={search}
+            onChange={(event) => {
+              setSearch(event.target.value)
+              setPage(1)
+            }}
+            className='h-8 w-56'
+          />
+        </div>
       }
     >
       <QueryContent query={query}>
-        {({ items }) => (
-          <DataGrid
-            rows={items}
-            columns={columns}
-            getRowId={(item) => item.id}
-            emptyText='暂无组织'
-          />
-        )}
+        {({ items, total }) => {
+          const totalCount = total ?? items.length
+          const hasNext = page * pageSize < totalCount
+          return (
+            <div className='space-y-4'>
+              <DataGrid
+                rows={items}
+                columns={columns}
+                getRowId={(item) => item.id}
+                emptyText='暂无符合条件的组织'
+              />
+              <Pager
+                page={page}
+                pageSize={pageSize}
+                hasNext={hasNext}
+                total={totalCount}
+                onChange={(patch) => {
+                  if (patch.pageSize !== undefined) {
+                    setPageSize(patch.pageSize)
+                    setPage(1)
+                    return
+                  }
+                  setPage(patch.page ?? 1)
+                }}
+              />
+            </div>
+          )
+        }}
       </QueryContent>
     </SectionCard>
   )

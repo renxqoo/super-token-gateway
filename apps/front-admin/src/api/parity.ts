@@ -23,15 +23,17 @@ export type AdminOrgSummary = {
   updated_at: string
 }
 
+export type AdminOrgMember = {
+  user_id: string
+  member_id: string
+  email: string
+  display_name: string
+  role: string
+  joined_at: string
+}
+
 export type AdminOrgDetail = AdminOrgSummary & {
-  members: {
-    user_id: string
-    member_id: string
-    email: string
-    display_name: string
-    role: string
-    joined_at: string
-  }[]
+  members: AdminOrgMember[]
   billing_accounts: JsonObject[]
 }
 
@@ -42,6 +44,9 @@ export type AdminApiKeyItem = {
   currency: string
   org_id: string
   org_name?: string
+  enterprise_member_id?: string | null
+  member_display_name?: string | null
+  member_email?: string | null
   name: string
   key_prefix: string
   role: string
@@ -344,6 +349,14 @@ export const parityApi = {
   ) => http.get<OffsetPage<AdminOrgSummary>>('/orgs', query),
   getOrg: (orgId: string) =>
     http.get<AdminOrgDetail>(`/orgs/${segment(orgId)}`),
+  listOrgMembers: (
+    orgId: string,
+    query: PageQuery & { search?: string; role?: string }
+  ) =>
+    http.get<OffsetPage<AdminOrgMember>>(
+      `/orgs/${segment(orgId)}/members`,
+      query
+    ),
   listEnterpriseOpenings: (query: PageQuery) =>
     http.get<OffsetPage<AdminEnterpriseOpeningItem>>(
       '/enterprise-openings',

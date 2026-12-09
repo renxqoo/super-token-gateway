@@ -4,7 +4,7 @@ import { z } from "zod";
 import { assertKnownQueryParameters, GatewayError } from "@gateway/contracts";
 import { AMOUNT_DECIMALS, SERVICE_POINTS } from "@gateway/kernel";
 import { recordAuditLog } from "../auth.ts";
-import { billingAccounts } from "../db/schema.ts";
+import { billingAccounts, organizations } from "../db/schema.ts";
 import { isReservedPointsReference } from "../point-billing-policy.ts";
 import {
   currencySchema,
@@ -29,6 +29,10 @@ import {
   type ConsoleEnv,
 } from "./shared.ts";
 import { registerAdminCreditPolicyRoutes } from "./admin-credit-policy.ts";
+import {
+  enrichAdminEnterpriseBalanceFields,
+  registerAdminEnterpriseFinanceRoutes,
+} from "./admin-enterprise-finance.ts";
 import { registerAdminReconciliationRoutes } from "./admin-reconciliation.ts";
 
 const topupSchema = z
@@ -124,34 +128,60 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
     return account?.id ?? id;
   }
 
-  async function billingAccountIdsFor(gatewayIds: unknown[]) {
+  async function billingAccountInfoFor(gatewayIds: unknown[]) {
     const ids = Array.from(
       new Set(gatewayIds.filter((id): id is string => typeof id === "string")),
     );
-    if (ids.length === 0) return new Map<string, string>();
+    if (ids.length === 0) {
+      return {
+        idMap: new Map<string, string>(),
+        nameMap: new Map<string, { name: string; orgName: string }>(),
+      };
+    }
     const rows = await deps.orm
-      .select({ id: billingAccounts.id, gatewayId: billingAccounts.gatewayBillingAccountId })
+      .select({
+        id: billingAccounts.id,
+        gatewayId: billingAccounts.gatewayBillingAccountId,
+        name: billingAccounts.name,
+        orgName: organizations.name,
+      })
       .from(billingAccounts)
+      .innerJoin(organizations, eq(organizations.id, billingAccounts.orgId))
       .where(inArray(billingAccounts.gatewayBillingAccountId, ids));
-    return new Map(rows.map((row) => [row.gatewayId, row.id]));
+    const idMap = new Map<string, string>();
+    const nameMap = new Map<string, { name: string; orgName: string }>();
+    for (const row of rows) {
+      idMap.set(row.gatewayId, row.id);
+      nameMap.set(row.id, { name: row.name, orgName: row.orgName });
+    }
+    return { idMap, nameMap };
   }
 
   async function mapBillingAccounts(items: Record<string, unknown>[]) {
-    const accountIds = await billingAccountIdsFor(
+    const { idMap, nameMap } = await billingAccountInfoFor(
       items.map((item) => item.billing_account_id ?? item.billingAccountId),
     );
     return items.map((item) => {
-      const id = item.billing_account_id ?? item.billingAccountId;
-      return toBillingAccountScope(item, typeof id === "string" ? accountIds.get(id) : undefined);
+      const gwId = item.billing_account_id ?? item.billingAccountId;
+      const mappedId = typeof gwId === "string" ? idMap.get(gwId) : undefined;
+      const scoped = toBillingAccountScope(item, mappedId);
+      const info = mappedId ? nameMap.get(mappedId) : undefined;
+      return info ? { ...scoped, billing_account_name: info.name, org_name: info.orgName } : scoped;
     });
   }
 
   app.get("/finance/billing-accounts/:billingAccountId/wallet", async (c) => {
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
     const includeLots = c.req.query("include_lots") !== "false";
+    const rawLotScope = c.req.query("lot_scope");
+    const lotScope =
+      rawLotScope === "all" || rawLotScope === "pool" || rawLotScope === "member"
+        ? rawLotScope
+        : undefined;
     const { billingAccount, wallet, meta } = await deps.sync.creditPolicy.inspectAccountWallet(
       billingAccountId,
       includeLots,
+      lotScope,
     );
     if (!wallet) {
       return c.json(
@@ -185,11 +215,17 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
         }),
       );
     }
+    const enterpriseBalance = billingAccount.enterpriseManaged
+      ? await deps.gateway.enterprise
+          .getEnterpriseBalance(billingAccount.gatewayBillingAccountId)
+          .catch(() => null)
+      : null;
     return c.json(
       enrichWalletDecimals({
         ...toBillingAccountScope(wallet, billingAccountId),
         synced: billingAccount.gatewaySynced,
         enterprise_managed: billingAccount.enterpriseManaged,
+        ...enrichAdminEnterpriseBalanceFields(enterpriseBalance),
         credit_limit_mode: meta.creditLimitMode,
         wallet_policy_mode: meta.walletPolicyMode,
         platform_default_credit_limit_atoms: meta.effective.platformDefaultCreditLimitAtoms,
@@ -202,6 +238,8 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
       }),
     );
   });
+
+  registerAdminEnterpriseFinanceRoutes(app, deps);
 
   app.post("/finance/billing-accounts/:billingAccountId/topups", async (c) => {
     const actor = c.get("user");
@@ -557,11 +595,11 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
       currency: c.req.query("currency"),
     });
     const byAccount = Array.isArray(report.by_billing_account) ? report.by_billing_account : [];
-    const ids = await billingAccountIdsFor([
+    const { idMap, nameMap } = await billingAccountInfoFor([
       report.billing_account_id,
       ...byAccount.map((row) => row.key),
     ]);
-    return c.json(enrichFinanceSummaryDecimals(report, ids));
+    return c.json(enrichFinanceSummaryDecimals(report, idMap, nameMap));
   });
 
   app.get("/finance/holds", async (c) => {

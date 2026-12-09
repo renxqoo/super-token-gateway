@@ -173,3 +173,59 @@ test("password work honors its caller's capacity and frees it after completion",
   }
   expect(await limiter.runPasswordWork(async () => "available")).toBe("available");
 });
+
+test("symptom: concurrent password operations over maxPasswordWork failed immediately with 429 instead of queuing in FIFO order", async () => {
+  const limiter = new LoginRateLimiter({
+    maxPasswordWork: 1,
+    maxQueuedPasswordWork: 2,
+    passwordQueueTimeoutMs: 2_000,
+  });
+  const first = Promise.withResolvers<string>();
+  const second = Promise.withResolvers<string>();
+  const order: string[] = [];
+
+  const p1 = limiter.runPasswordWork(async () => {
+    order.push("start-1");
+    return await first.promise;
+  });
+  const p2 = limiter.runPasswordWork(async () => {
+    order.push("start-2");
+    return await second.promise;
+  });
+  const p3 = limiter.runPasswordWork(async () => {
+    order.push("start-3");
+    return "third";
+  });
+
+  await expect(limiter.runPasswordWork(async () => "overflow")).rejects.toMatchObject({
+    status: 429,
+    code: "too_many_attempts",
+  });
+
+  first.resolve("first");
+  expect(await p1).toBe("first");
+  second.resolve("second");
+  expect(await p2).toBe("second");
+  expect(await p3).toBe("third");
+  expect(order).toEqual(["start-1", "start-2", "start-3"]);
+});
+
+test("symptom: timed-out queued password work must reject cleanly with 429 without leaking worker slots", async () => {
+  const limiter = new LoginRateLimiter({
+    maxPasswordWork: 1,
+    maxQueuedPasswordWork: 1,
+    passwordQueueTimeoutMs: 25,
+  });
+  const blocker = Promise.withResolvers<string>();
+  const running = limiter.runPasswordWork(() => blocker.promise);
+  try {
+    await expect(limiter.runPasswordWork(async () => "late")).rejects.toMatchObject({
+      status: 429,
+      code: "too_many_attempts",
+    });
+  } finally {
+    blocker.resolve("done");
+    await running;
+  }
+  expect(await limiter.runPasswordWork(async () => "recovered")).toBe("recovered");
+});

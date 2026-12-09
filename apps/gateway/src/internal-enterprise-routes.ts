@@ -26,6 +26,7 @@ const grantSchema = z.strictObject({
 const revokeSchema = z.strictObject({ ...operation, excluded_member_id: z.uuid().optional() });
 const querySchema = z.strictObject({
   member_id: z.uuid().optional(),
+  member_ids: z.string().max(8000).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
   offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
 });
@@ -87,12 +88,22 @@ export function registerInternalEnterpriseRoutes({
   );
   route("GET", allocationPath, "auditor", async (c) => {
     const query = querySchema.parse(c.req.query());
+    const memberIds =
+      query.member_ids !== undefined
+        ? query.member_ids
+            .split(",")
+            .map((v) => v.trim())
+            .filter(Boolean)
+            .slice(0, 1000)
+            .map((v) => parseUuid(v, "member_ids"))
+        : undefined;
     return c.json(
       await ledger.getEnterpriseAllocations({
         billing_account_id: parseUuid(c.req.param("billingAccountId"), "billingAccountId"),
         limit: query.limit,
         offset: query.offset,
         ...(query.member_id ? { member_id: query.member_id.toLowerCase() } : {}),
+        ...(memberIds !== undefined ? { member_ids: memberIds } : {}),
       }),
     );
   });
@@ -101,6 +112,9 @@ export function registerInternalEnterpriseRoutes({
       await ledger.getEnterpriseBalance(
         parseUuid(c.req.param("billingAccountId"), "billingAccountId"),
         c.req.query("member_id") ? parseUuid(c.req.query("member_id"), "member_id") : undefined,
+        c.req.query("self_member_id")
+          ? parseUuid(c.req.query("self_member_id"), "self_member_id")
+          : undefined,
       ),
     ),
   );

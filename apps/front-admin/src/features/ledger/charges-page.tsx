@@ -122,7 +122,13 @@ export function ChargeDetails({ charge }: { charge: Charge }) {
           },
           {
             label: '计费账户',
-            value: <BillingAccountName id={charge.billing_account_id} />,
+            value: (
+              <BillingAccountName
+                id={charge.billing_account_id}
+                name={charge.billing_account_name}
+                currency={charge.currency}
+              />
+            ),
           },
           { label: '渠道', value: <ChannelName id={charge.channel_id} /> },
           { label: '模型', value: charge.model },
@@ -234,7 +240,11 @@ export function ChargesPage() {
       accessorKey: 'billing_account_id',
       header: '计费账户',
       cell: ({ row }) => (
-        <BillingAccountName id={row.original.billing_account_id} />
+        <BillingAccountName
+          id={row.original.billing_account_id}
+          name={row.original.billing_account_name}
+          currency={row.original.currency}
+        />
       ),
     },
     { accessorKey: 'model', header: '模型' },

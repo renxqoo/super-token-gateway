@@ -14,6 +14,12 @@ type OptionListProps = {
   options: readonly { value: string; label: string }[]
   selected: readonly string[]
   allowCustom?: boolean
+  isValidCustom?: (value: string) => boolean
+  search?: string
+  onSearchChange?: (value: string) => void
+  shouldFilter?: boolean
+  loading?: boolean
+  searchPlaceholder?: string
   onSelect: (value: string) => void
 }
 
@@ -21,24 +27,39 @@ export function OptionList({
   options,
   selected,
   allowCustom = false,
+  isValidCustom,
+  search,
+  onSearchChange,
+  shouldFilter = true,
+  loading = false,
+  searchPlaceholder,
   onSelect,
 }: OptionListProps) {
-  const [text, setText] = useState('')
+  const [internalText, setInternalText] = useState('')
+  const controlled = search !== undefined
+  const text = controlled ? search : internalText
+  const setText = (next: string) => {
+    if (!controlled) setInternalText(next)
+    onSearchChange?.(next)
+  }
   const custom = text.trim()
   const showCustom =
     allowCustom &&
     custom !== '' &&
+    (isValidCustom ? isValidCustom(custom) : true) &&
     !options.some(({ value }) => value === custom)
 
   return (
-    <Command>
+    <Command shouldFilter={shouldFilter}>
       <CommandInput
         value={text}
         onValueChange={setText}
-        placeholder={allowCustom ? '搜索或直接输入' : '搜索'}
+        placeholder={
+          searchPlaceholder ?? (allowCustom ? '搜索或直接输入' : '搜索')
+        }
       />
       <CommandList>
-        <CommandEmpty>没有匹配项</CommandEmpty>
+        <CommandEmpty>{loading ? '搜索中…' : '没有匹配项'}</CommandEmpty>
         <CommandGroup>
           {options.map(({ value, label }) => (
             <CommandItem

@@ -19,6 +19,7 @@ const statuses = {
   },
   invitation: {
     ACTIVE: { label: '已激活', tone: 'success' },
+    ACCEPTED: { label: '已接受', tone: 'success' },
     PENDING: { label: '待接受', tone: 'warning' },
     REVOKED: { label: '已撤销', tone: 'neutral' },
     EXPIRED: { label: '已过期', tone: 'danger' },
@@ -26,7 +27,46 @@ const statuses = {
   delivery: {
     SENT: { label: '已发送', tone: 'success' },
     PENDING: { label: '待发送', tone: 'warning' },
+    CANCELLED: { label: '已取消', tone: 'neutral' },
     FAILED: { label: '发送失败', tone: 'danger' },
+  },
+  allocation: {
+    ACTIVE: { label: '已生效', tone: 'success' },
+    EXHAUSTED: { label: '已用尽', tone: 'neutral' },
+    REVOKED: { label: '已收回', tone: 'neutral' },
+    EXPIRED: { label: '已过期', tone: 'danger' },
+  },
+  orgKind: {
+    PERSONAL: { label: '个人工作空间', tone: 'neutral' },
+    TEAM: { label: '团队组织', tone: 'info' },
+    ENTERPRISE: { label: '企业组织', tone: 'info' },
+  },
+  orgStatus: {
+    ACTIVE: { label: '正常', tone: 'success' },
+    SUSPENDED: { label: '已停用', tone: 'danger' },
+  },
+  orgRole: {
+    OWNER: { label: '所有者', tone: 'info' },
+    ADMIN: { label: '管理员', tone: 'info' },
+    FINANCE: { label: '财务', tone: 'warning' },
+    DEVELOPER: { label: '开发者', tone: 'neutral' },
+    VIEWER: { label: '只读成员', tone: 'neutral' },
+  },
+  lotKind: {
+    CASH: { label: '现金充值', tone: 'success' },
+    GRANT: { label: '赠金', tone: 'info' },
+    MEMBER_ALLOCATION: { label: '成员额度', tone: 'info' },
+  },
+  keyRole: {
+    INVOKER: { label: '推理调用', tone: 'info' },
+    VIEWER: { label: '只读元数据', tone: 'neutral' },
+    BILLING: { label: '账务查询', tone: 'warning' },
+    ADMIN: { label: '管理权限', tone: 'danger' },
+  },
+  spendWindow: {
+    MONTHLY: { label: '按月', tone: 'neutral' },
+    DAILY: { label: '按天', tone: 'neutral' },
+    LIFETIME: { label: '总计', tone: 'neutral' },
   },
   application: {
     PENDING: { label: '待审批', tone: 'warning' },
@@ -123,6 +163,10 @@ export function statusMeta(domain: StatusDomain, value: string): StatusMeta {
   return Object.hasOwn(entries, value)
     ? entries[value]
     : { label: value, tone: 'neutral' }
+}
+
+export function statusLabel(domain: StatusDomain, value: string): string {
+  return statusMeta(domain, value).label
 }
 
 export function statusOptions(domain: StatusDomain, values?: string[]) {

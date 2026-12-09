@@ -1,0 +1,259 @@
+import { adminServer, testSession } from '@/test-utils/admin-server'
+import { renderApp } from '@/test-utils/render-app'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
+import { useAuthStore } from '@/stores/auth-store'
+
+vi.mock('@/api/client', async () => {
+  const { http } = await import('@/test-utils/admin-server')
+  return { http }
+})
+
+const orgId = '10000000-0000-4000-8000-000000000101'
+const acctId = '20000000-0000-4000-8000-000000000201'
+
+describe('front-admin enterprise scale regressions', () => {
+  beforeEach(() => {
+    adminServer.reset()
+    useAuthStore.getState().setSession(testSession)
+  })
+
+  it('symptom: OrganizationDirectory hid enterprises behind personal workspaces and lacked pagination', async () => {
+    adminServer.on('GET /orgs', ({ params }) => {
+      const offset = Number(params.offset ?? 0)
+      if (params.kind === 'ENTERPRISE') {
+        return {
+          body: {
+            items: [
+              {
+                id:
+                  offset === 0 ? orgId : '10000000-0000-4000-8000-000000000102',
+                slug: offset === 0 ? 'ent-page-1' : 'ent-page-2',
+                name: offset === 0 ? '云帆数据企业01' : '云帆数据企业21',
+                kind: 'ENTERPRISE',
+                status: 'ACTIVE',
+                enterpriseManaged: true,
+                ownerUserId: '30000000-0000-4000-8000-000000000001',
+                defaultBillingAccountId: acctId,
+                memberCount: 200,
+                createdAt: '2026-12-01T00:00:00.000Z',
+                updatedAt: '2026-12-01T00:00:00.000Z',
+              },
+            ],
+            total: 25,
+          },
+        }
+      }
+      return {
+        body: {
+          items: [
+            {
+              id: '10000000-0000-4000-8000-000000000199',
+              slug: 'personal-1',
+              name: '个人工作区01',
+              kind: 'PERSONAL',
+              status: 'ACTIVE',
+              enterpriseManaged: false,
+              ownerUserId: '30000000-0000-4000-8000-000000000099',
+              defaultBillingAccountId: null,
+              memberCount: 1,
+              createdAt: '2026-12-01T00:00:00.000Z',
+              updatedAt: '2026-12-01T00:00:00.000Z',
+            },
+          ],
+          total: 1,
+        },
+      }
+    })
+
+    const { screen } = await renderApp('/organizations')
+    await expect.element(screen.getByText('云帆数据企业01')).toBeVisible()
+    await expect.element(screen.getByText('共 25 条')).toBeVisible()
+    expect(adminServer.requestsTo('GET /orgs')[0]?.params).toMatchObject({
+      kind: 'ENTERPRISE',
+      limit: 20,
+      offset: 0,
+    })
+
+    await userEvent.click(screen.getByRole('button', { name: '下一页' }))
+    await expect.element(screen.getByText('云帆数据企业21')).toBeVisible()
+    expect(adminServer.requestsTo('GET /orgs').at(-1)?.params).toMatchObject({
+      kind: 'ENTERPRISE',
+      offset: 20,
+    })
+  })
+
+  it('symptom: BillingAccountFilter sent invalid non-UUID text and missed accounts beyond top 100', async () => {
+    adminServer.on('GET /billing-accounts', ({ params }) => ({
+      body: {
+        items:
+          params.search === '云帆'
+            ? [
+                {
+                  id: acctId,
+                  orgId,
+                  name: '云帆数据企业02 CNY',
+                  currency: 'CNY',
+                  enterpriseManaged: true,
+                  enabled: true,
+                },
+              ]
+            : [],
+        total: params.search === '云帆' ? 1 : 0,
+      },
+    }))
+    adminServer.on('GET /finance/charges', () => ({
+      body: { items: [], total: 0 },
+    }))
+    adminServer.on('GET /finance/transactions', () => ({
+      body: { items: [], total: 0 },
+    }))
+
+    const { screen } = await renderApp('/finance/flows')
+    await userEvent.click(screen.getByRole('button', { name: /计费账户/ }))
+    const searchInput = screen.getByPlaceholder('搜索或直接输入')
+    await userEvent.fill(searchInput, '云帆')
+    await expect
+      .element(screen.getByText('云帆数据企业02 CNY（CNY · 企业）'))
+      .toBeVisible()
+    await expect.element(screen.getByText('使用“云帆”')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByText('云帆数据企业02 CNY（CNY · 企业）'))
+    await userEvent.click(screen.getByRole('button', { name: '查询' }))
+    await expect
+      .poll(() =>
+        adminServer
+          .requestsTo('GET /finance/charges')
+          .some((req) => req.params.billing_account_id === acctId)
+      )
+      .toBe(true)
+  })
+
+  it('symptom: enterprise wallet hid pool breakdown and dedicated paginated member allocations tab', async () => {
+    adminServer.on(`GET /finance/billing-accounts/${acctId}/wallet`, () => ({
+      body: {
+        billing_account_id: acctId,
+        synced: true,
+        currency: 'CNY',
+        policy: 'GIFT_FIRST',
+        credit_policy_version: '1',
+        manual_frozen: false,
+        evidence_disputed: false,
+        freeze_reason: null,
+        enterprise_managed: true,
+        enterprise_total_available_atoms: '38500000000000000000000',
+        assignable_atoms: '18500000000000000000000',
+        member_available_atoms: '20000000000000000000000',
+        member_reserved_atoms: '0',
+        available_atoms: '18500000000000000000000',
+        reserved_atoms: '0',
+        spent_atoms: '1500000000000000000000',
+        expired_atoms: '0',
+        debt_atoms: '0',
+        credit_limit_atoms: '0',
+        credit_reserved_atoms: '0',
+        lots: [
+          {
+            id: 'lot-cash-1',
+            external_ref: 'cash-topup-1',
+            kind: 'CASH',
+            priority: 100,
+            issued_atoms: '35000000000000000000000',
+            available_atoms: '15000000000000000000000',
+            reserved_atoms: '0',
+            spent_atoms: '1500000000000000000000',
+            expired_atoms: '0',
+            adjusted_atoms: '0',
+            expires_at: null,
+          },
+        ],
+      },
+    }))
+    adminServer.on('GET /billing-accounts', () => ({
+      body: {
+        items: [
+          {
+            id: acctId,
+            orgId,
+            name: '云帆数据企业02',
+            currency: 'CNY',
+            enterpriseManaged: true,
+            enabled: true,
+          },
+        ],
+        total: 1,
+      },
+    }))
+    adminServer.on(
+      `GET /finance/billing-accounts/${acctId}/member-allocations`,
+      () => ({
+        body: {
+          currency: 'CNY',
+          items: [
+            {
+              id: 'alloc-1',
+              member_id: '40000000-0000-4000-8000-000000000001',
+              member_display_name: '研发成员001',
+              member_email: 'dev001@yunfan.test',
+              amount_atoms: '100000000000000000000',
+              available_atoms: '85000000000000000000',
+              spent_atoms: '15000000000000000000',
+              status: 'ACTIVE',
+              expires_at: null,
+              created_at: '2026-12-01T00:00:00.000Z',
+            },
+          ],
+          total: 200,
+        },
+      })
+    )
+
+    const { screen } = await renderApp(`/billing-accounts/${acctId}`)
+    await expect.element(screen.getByText('企业总可用余额')).toBeVisible()
+    await expect.element(screen.getByText(/38,500\.00\s*CNY/)).toBeVisible()
+    await expect.element(screen.getByText('企业未分配池')).toBeVisible()
+    await expect.element(screen.getByText('成员已分配可用')).toBeVisible()
+    await expect
+      .element(screen.getByText('企业资金批次（充值与赠金）'))
+      .toBeVisible()
+    expect(
+      adminServer
+        .requestsTo('GET /billing-accounts')
+        .every((req) => req.params.search === acctId)
+    ).toBe(true)
+
+    await userEvent.click(screen.getByRole('tab', { name: '成员额度分配' }))
+    await expect.element(screen.getByText('研发成员001')).toBeVisible()
+    await expect.element(screen.getByText('共 200 条')).toBeVisible()
+  })
+
+  it('symptom: pending sync table lacked entity filter and pagination', async () => {
+    adminServer.on('GET /sync/pending', ({ params }) => ({
+      body: {
+        items: [
+          {
+            entity_type: params.entity_type ?? 'api_key',
+            entity_id: '50000000-0000-4000-8000-000000000001',
+            sync_status: 'FAILED',
+            desired_revision: 3,
+            applied_revision: 2,
+            last_sync_error: 'gateway timeout',
+            updated_at: '2026-12-08T00:00:00.000Z',
+          },
+        ],
+        total: 42,
+      },
+    }))
+
+    const { screen } = await renderApp('/ops/health?tab=sync')
+    await expect.element(screen.getByText('gateway timeout')).toBeVisible()
+    await expect.element(screen.getByText('共 42 条')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '下一页' }))
+    await expect
+      .poll(() =>
+        adminServer
+          .requestsTo('GET /sync/pending')
+          .some((req) => req.params.offset === 20)
+      )
+      .toBe(true)
+  })
+})

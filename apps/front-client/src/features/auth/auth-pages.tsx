@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import { z } from 'zod'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useRouter } from '@tanstack/react-router'
 import { authApi, orgsApi } from '@/api'
 import { type ActivationPreview } from '@/api/auth'
 import { toSession } from '@/api/http'
 import { useAuthStore } from '@/stores/auth-store'
+import { useWorkspaceStore } from '@/stores/workspace-store'
 import { describeError } from '@/lib/api-error'
 import { safeRedirect } from '@/lib/safe-redirect'
 import { emailSchema, newPasswordSchema, requiredText } from '@/lib/validation'
@@ -352,13 +353,19 @@ export function ActivatePage({ initialToken }: { initialToken?: string }) {
 
 export function JoinOrgPage({ initialToken }: { initialToken?: string }) {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const session = useAuthStore((state) => state.session)
+  const setOrg = useWorkspaceStore((state) => state.setOrg)
   const [token, setToken] = useState(initialToken ?? '')
   const [done, setDone] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const mutation = useMutation({
     mutationFn: (value: string) => orgsApi.acceptInvitation(value),
-    onSuccess: () => {
+    onSuccess: ({ data }) => {
+      if (typeof data.org_id === 'string' && data.org_id) {
+        setOrg(data.org_id, null)
+      }
+      queryClient.removeQueries({ queryKey: ['client-orgs'] })
       setDone(true)
       setError(null)
     },

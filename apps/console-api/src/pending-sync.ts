@@ -1,4 +1,4 @@
-import { lt, ne } from "drizzle-orm";
+import { and, eq, gt, isNotNull, lt, ne, or } from "drizzle-orm";
 import {
   apiKeyRecords,
   billingAccountCreditPolicies,
@@ -40,7 +40,15 @@ const statusRank: Record<PendingSyncItem["sync_status"], number> = {
   PENDING: 2,
 };
 
-export async function listPendingSyncItems(orm: ConsoleDrizzle): Promise<{
+export async function listPendingSyncItems(
+  orm: ConsoleDrizzle,
+  options?: {
+    entityType?: PendingSyncEntityType;
+    syncStatus?: "PENDING" | "FAILED" | "CONFLICT";
+    limit?: number;
+    offset?: number;
+  },
+): Promise<{
   items: PendingSyncItem[];
   total: number;
   failed_count: number;
@@ -75,7 +83,18 @@ export async function listPendingSyncItems(orm: ConsoleDrizzle): Promise<{
         updatedAt: billingAccounts.updatedAt,
       })
       .from(billingAccounts)
-      .where(ne(billingAccounts.syncStatus, "SYNCED")),
+      .where(
+        and(
+          ne(billingAccounts.syncStatus, "SYNCED"),
+          or(
+            ne(billingAccounts.syncStatus, "PENDING"),
+            eq(billingAccounts.gatewaySynced, true),
+            eq(billingAccounts.enterpriseManaged, true),
+            gt(billingAccounts.desiredRevision, 1),
+            isNotNull(billingAccounts.lastSyncError),
+          ),
+        ),
+      ),
     orm
       .select({
         id: upstreamAccounts.id,
@@ -251,10 +270,20 @@ export async function listPendingSyncItems(orm: ConsoleDrizzle): Promise<{
   const failedCount = items.filter(
     (item) => item.sync_status === "FAILED" || item.sync_status === "CONFLICT",
   ).length;
+  const pendingCount = items.length - failedCount;
+  const filtered = items.filter((item) => {
+    if (options?.entityType && item.entity_type !== options.entityType) return false;
+    if (options?.syncStatus && item.sync_status !== options.syncStatus) return false;
+    return true;
+  });
+  const sliced =
+    options?.limit !== undefined
+      ? filtered.slice(options.offset ?? 0, (options.offset ?? 0) + options.limit)
+      : filtered;
   return {
-    items,
-    total: items.length,
+    items: sliced,
+    total: filtered.length,
     failed_count: failedCount,
-    pending_count: items.length - failedCount,
+    pending_count: pendingCount,
   };
 }

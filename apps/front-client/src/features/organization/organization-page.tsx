@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { z } from 'zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { enterpriseApi, orgsApi } from '@/api'
 import { SERVICE_POINTS } from '@gateway/kernel'
-import { Plus } from 'lucide-react'
+import { Plus, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   type EnterpriseApplication,
@@ -21,6 +21,7 @@ import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
 import { createIntentSubmitter } from '@/lib/intent-id'
 import { decimalToAtoms } from '@/lib/money'
+import { statusLabel } from '@/lib/status'
 import {
   amount,
   currencySchema,
@@ -34,10 +35,19 @@ import { useWorkspace } from '@/hooks/use-workspace'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
+import { StatusBadge } from '@/components/display/status-badge'
 import {
   ApiForm,
   ConfirmAction,
@@ -50,7 +60,9 @@ import {
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
-import { DataGrid, RowActions } from '@/components/resource-table'
+import { DataGrid, Pager, RowActions } from '@/components/resource-table'
+import { MemberSelectField } from './member-select'
+import { BatchAllocationDialog, BatchInviteDialog } from './org-batch-dialogs'
 
 const renameSchema = z.object({ name: requiredText('组织名称', 120) })
 
@@ -75,6 +87,12 @@ const grantSchema = z.object({
   reason: reasonSchema,
 })
 
+const fiatCurrencyOptions = [
+  { value: 'USD', label: '美元（USD）' },
+  { value: 'CNY', label: '人民币（CNY）' },
+  { value: 'EUR', label: '欧元（EUR）' },
+]
+
 function roundIsoToMinute(iso?: string) {
   if (!iso) return null
   const date = new Date(iso)
@@ -82,22 +100,108 @@ function roundIsoToMinute(iso?: string) {
   return date.toISOString().replace('.000Z', 'Z')
 }
 
+function assignableRolesFor(callerRole: OrgRole): Exclude<OrgRole, 'OWNER'>[] {
+  if (callerRole === 'OWNER') {
+    return ['DEVELOPER', 'FINANCE', 'ADMIN', 'VIEWER']
+  }
+  if (callerRole === 'ADMIN') {
+    return ['DEVELOPER', 'VIEWER']
+  }
+  return []
+}
+
+function canManageMemberRow(
+  callerRole: OrgRole,
+  target: OrgMember,
+  currentUserId?: string
+) {
+  if (currentUserId && target.user_id === currentUserId) return false
+  if (callerRole === 'OWNER') return target.role !== 'OWNER'
+  if (callerRole === 'ADMIN') {
+    return target.role === 'DEVELOPER' || target.role === 'VIEWER'
+  }
+  return false
+}
+
 export function OrganizationPage() {
+  const workspace = useWorkspace()
+  return (
+    <OrganizationContent
+      key={`${workspace.orgId ?? ''}:${workspace.billingAccountId ?? ''}`}
+    />
+  )
+}
+
+function OrganizationContent() {
   const workspace = useWorkspace()
   const orgId = workspace.orgId
   const accountId = workspace.billingAccountId
   const userId = useAuthStore((state) => state.session?.user.id)
+  const userEmail = useAuthStore((state) => state.session?.user.email)
   const queryClient = useQueryClient()
-  const isAdmin = ['OWNER', 'ADMIN'].includes(workspace.org?.role ?? '')
-  const canReadAudit = ['OWNER', 'ADMIN', 'FINANCE'].includes(
-    workspace.org?.role ?? ''
-  )
-  const canManageAllocations = ['OWNER', 'FINANCE'].includes(
-    workspace.org?.role ?? ''
-  )
+  const callerRole: OrgRole = workspace.org?.role ?? 'VIEWER'
+  const isAdmin = callerRole === 'OWNER' || callerRole === 'ADMIN'
+  const canReadAudit = ['OWNER', 'ADMIN', 'FINANCE'].includes(callerRole)
+  const canManageAllocations = ['OWNER', 'FINANCE'].includes(callerRole)
   const isEnterprise = workspace.org?.kind === 'ENTERPRISE'
+  const allowedRoles = assignableRolesFor(callerRole)
+
+  const [memberSearch, setMemberSearch] = useState('')
+  const [debouncedMemberSearch, setDebouncedMemberSearch] = useState('')
+  const [memberRoleFilter, setMemberRoleFilter] = useState('ALL')
+  const [memberPage, setMemberPage] = useState(1)
+  const [memberPageSize, setMemberPageSize] = useState(20)
+
+  const [inviteSearch, setInviteSearch] = useState('')
+  const [debouncedInviteSearch, setDebouncedInviteSearch] = useState('')
+  const [inviteStatusFilter, setInviteStatusFilter] = useState('PENDING')
+  const [invitePage, setInvitePage] = useState(1)
+  const [invitePageSize, setInvitePageSize] = useState(20)
+
+  const [allocSearch, setAllocSearch] = useState('')
+  const [debouncedAllocSearch, setDebouncedAllocSearch] = useState('')
+  const [allocPage, setAllocPage] = useState(1)
+  const [allocPageSize, setAllocPageSize] = useState(20)
+
+  const [auditAction, setAuditAction] = useState('')
+  const [debouncedAuditAction, setDebouncedAuditAction] = useState('')
+  const [auditPage, setAuditPage] = useState(1)
+  const [auditPageSize, setAuditPageSize] = useState(20)
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedMemberSearch(memberSearch.trim())
+      setMemberPage(1)
+    }, 200)
+    return () => window.clearTimeout(timer)
+  }, [memberSearch])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedInviteSearch(inviteSearch.trim())
+      setInvitePage(1)
+    }, 200)
+    return () => window.clearTimeout(timer)
+  }, [inviteSearch])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedAllocSearch(allocSearch.trim())
+      setAllocPage(1)
+    }, 200)
+    return () => window.clearTimeout(timer)
+  }, [allocSearch])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedAuditAction(auditAction.trim())
+      setAuditPage(1)
+    }, 200)
+    return () => window.clearTimeout(timer)
+  }, [auditAction])
 
   const [inviting, setInviting] = useState(false)
+  const [batchInviting, setBatchInviting] = useState(false)
   const [inviteSecret, setInviteSecret] = useState<string | null>(null)
   const [removingMember, setRemovingMember] = useState<OrgMember | null>(null)
   const [revokingInvite, setRevokingInvite] = useState<OrgInvitation | null>(
@@ -109,6 +213,7 @@ export function OrganizationPage() {
     null
   )
   const [granting, setGranting] = useState(false)
+  const [batchGranting, setBatchGranting] = useState(false)
   const [revokingAlloc, setRevokingAlloc] = useState<MemberAllocation | null>(
     null
   )
@@ -123,13 +228,39 @@ export function OrganizationPage() {
     enabled: Boolean(orgId),
   })
   const membersQuery = useQuery({
-    queryKey: ['client-org-members', orgId],
-    queryFn: () => orgsApi.listMembers(orgId!),
+    queryKey: [
+      'client-org-members',
+      orgId,
+      debouncedMemberSearch,
+      memberRoleFilter,
+      memberPage,
+      memberPageSize,
+    ],
+    queryFn: () =>
+      orgsApi.listMembers(orgId!, {
+        limit: memberPageSize,
+        offset: (memberPage - 1) * memberPageSize,
+        ...(debouncedMemberSearch ? { search: debouncedMemberSearch } : {}),
+        ...(memberRoleFilter !== 'ALL' ? { role: memberRoleFilter } : {}),
+      }),
     enabled: Boolean(orgId),
   })
   const invitesQuery = useQuery({
-    queryKey: ['client-org-invites', orgId],
-    queryFn: () => orgsApi.listInvitations(orgId!),
+    queryKey: [
+      'client-org-invites',
+      orgId,
+      debouncedInviteSearch,
+      inviteStatusFilter,
+      invitePage,
+      invitePageSize,
+    ],
+    queryFn: () =>
+      orgsApi.listInvitations(orgId!, {
+        limit: invitePageSize,
+        offset: (invitePage - 1) * invitePageSize,
+        ...(debouncedInviteSearch ? { search: debouncedInviteSearch } : {}),
+        ...(inviteStatusFilter !== 'ALL' ? { status: inviteStatusFilter } : {}),
+      }),
     enabled: Boolean(orgId && isAdmin),
   })
   const appsQuery = useQuery({
@@ -142,9 +273,19 @@ export function OrganizationPage() {
     enabled: Boolean(selectedAppId),
   })
   const allocsQuery = useQuery({
-    queryKey: ['client-allocations', accountId],
+    queryKey: [
+      'client-allocations',
+      accountId,
+      debouncedAllocSearch,
+      allocPage,
+      allocPageSize,
+    ],
     queryFn: () =>
-      enterpriseApi.listAllocations(accountId!, { limit: 100, offset: 0 }),
+      enterpriseApi.listAllocations(accountId!, {
+        limit: allocPageSize,
+        offset: (allocPage - 1) * allocPageSize,
+        ...(debouncedAllocSearch ? { search: debouncedAllocSearch } : {}),
+      }),
     enabled: Boolean(accountId && workspace.billingAccount?.enterpriseManaged),
   })
   const pendingOpQuery = useQuery({
@@ -169,8 +310,19 @@ export function OrganizationPage() {
     },
   })
   const auditQuery = useQuery({
-    queryKey: ['client-org-audit', orgId],
-    queryFn: () => orgsApi.listAuditLogs(orgId!, { limit: 50, offset: 0 }),
+    queryKey: [
+      'client-org-audit',
+      orgId,
+      debouncedAuditAction,
+      auditPage,
+      auditPageSize,
+    ],
+    queryFn: () =>
+      orgsApi.listAuditLogs(orgId!, {
+        limit: auditPageSize,
+        offset: (auditPage - 1) * auditPageSize,
+        ...(debouncedAuditAction ? { action: debouncedAuditAction } : {}),
+      }),
     enabled: Boolean(orgId && canReadAudit),
   })
 
@@ -202,7 +354,9 @@ export function OrganizationPage() {
     {
       accessorKey: 'role',
       header: '角色',
-      cell: ({ row }) => <Badge variant='outline'>{row.original.role}</Badge>,
+      cell: ({ row }) => (
+        <StatusBadge domain='orgRole' value={row.original.role} />
+      ),
     },
     {
       accessorKey: 'membership_active',
@@ -222,42 +376,22 @@ export function OrganizationPage() {
     },
     {
       id: 'actions',
-      cell: ({ row: { original } }) =>
-        isAdmin ? (
+      cell: ({ row: { original } }) => {
+        if (!canManageMemberRow(callerRole, original, userId)) return null
+        const roleActions = allowedRoles
+          .filter((role) => role !== original.role)
+          .map((role) => ({
+            label: `设为${statusLabel('orgRole', role)}`,
+            onSelect: () =>
+              roleMutation.mutate({
+                memberId: original.member_id,
+                role,
+              }),
+          }))
+        return (
           <RowActions
             actions={[
-              {
-                label: '设为 DEVELOPER',
-                onSelect: () =>
-                  roleMutation.mutate({
-                    memberId: original.member_id,
-                    role: 'DEVELOPER',
-                  }),
-              },
-              {
-                label: '设为 FINANCE',
-                onSelect: () =>
-                  roleMutation.mutate({
-                    memberId: original.member_id,
-                    role: 'FINANCE',
-                  }),
-              },
-              {
-                label: '设为 ADMIN',
-                onSelect: () =>
-                  roleMutation.mutate({
-                    memberId: original.member_id,
-                    role: 'ADMIN',
-                  }),
-              },
-              {
-                label: '设为 VIEWER',
-                onSelect: () =>
-                  roleMutation.mutate({
-                    memberId: original.member_id,
-                    role: 'VIEWER',
-                  }),
-              },
+              ...roleActions,
               {
                 label: '移除成员',
                 destructive: true,
@@ -265,18 +399,33 @@ export function OrganizationPage() {
               },
             ]}
           />
-        ) : null,
+        )
+      },
     },
   ]
 
   const inviteCols: ColumnDef<OrgInvitation>[] = [
     { accessorKey: 'email', header: '受邀邮箱' },
-    { accessorKey: 'role', header: '角色' },
-    { accessorKey: 'status', header: '状态' },
+    {
+      accessorKey: 'role',
+      header: '角色',
+      cell: ({ row }) => (
+        <StatusBadge domain='orgRole' value={row.original.role} />
+      ),
+    },
+    {
+      accessorKey: 'status',
+      header: '状态',
+      cell: ({ row }) => (
+        <StatusBadge domain='invitation' value={row.original.status} />
+      ),
+    },
     {
       accessorKey: 'delivery_status',
       header: '邮件投递',
-      cell: ({ row }) => row.original.delivery_status ?? '—',
+      cell: ({ row }) => (
+        <StatusBadge domain='delivery' value={row.original.delivery_status} />
+      ),
     },
     {
       accessorKey: 'expires_at',
@@ -285,8 +434,17 @@ export function OrganizationPage() {
     },
     {
       id: 'actions',
-      cell: ({ row: { original } }) =>
-        original.status === 'PENDING' || original.status === 'EXPIRED' ? (
+      cell: ({ row: { original } }) => {
+        const canActOnRole =
+          callerRole === 'OWNER' ||
+          (original.role !== 'ADMIN' && original.role !== 'FINANCE')
+        if (
+          !canActOnRole ||
+          (original.status !== 'PENDING' && original.status !== 'EXPIRED')
+        ) {
+          return null
+        }
+        return (
           <RowActions
             actions={[
               {
@@ -304,7 +462,8 @@ export function OrganizationPage() {
                 : []),
             ]}
           />
-        ) : null,
+        )
+      },
     },
   ]
 
@@ -322,6 +481,21 @@ export function OrganizationPage() {
       accessorKey: 'member_id',
       header: '成员',
       cell: ({ row }) => {
+        if (row.original.member_display_name || row.original.member_email) {
+          return (
+            <div className='min-w-0'>
+              <div className='truncate font-medium'>
+                {row.original.member_display_name ?? row.original.member_email}
+              </div>
+              {row.original.member_display_name &&
+                row.original.member_email && (
+                  <div className='truncate text-xs text-muted-foreground'>
+                    {row.original.member_email}
+                  </div>
+                )}
+            </div>
+          )
+        }
         const label = memberNameMap.get(row.original.member_id)
         return label ? (
           <span>{label}</span>
@@ -364,9 +538,10 @@ export function OrganizationPage() {
       id: 'status',
       header: '状态',
       cell: ({ row }) => (
-        <Badge variant='outline'>
-          {row.original.status ?? row.original.state ?? 'ACTIVE'}
-        </Badge>
+        <StatusBadge
+          domain='allocation'
+          value={row.original.status ?? row.original.state ?? 'ACTIVE'}
+        />
       ),
     },
     {
@@ -378,8 +553,13 @@ export function OrganizationPage() {
       id: 'actions',
       cell: ({ row: { original } }) => {
         const st = original.status ?? original.state ?? 'ACTIVE'
+        const isFinanceSelf =
+          callerRole === 'FINANCE' &&
+          Boolean(userEmail) &&
+          original.member_email?.toLowerCase() === userEmail?.toLowerCase()
         const canRevoke =
           canManageAllocations &&
+          !isFinanceSelf &&
           st === 'ACTIVE' &&
           original.available_atoms !== '0'
         return canRevoke ? (
@@ -413,7 +593,9 @@ export function OrganizationPage() {
     {
       accessorKey: 'status',
       header: '状态',
-      cell: ({ row }) => <Badge variant='outline'>{row.original.status}</Badge>,
+      cell: ({ row }) => (
+        <StatusBadge domain='application' value={row.original.status} />
+      ),
     },
     {
       accessorKey: 'created_at',
@@ -455,6 +637,11 @@ export function OrganizationPage() {
     },
   ]
 
+  const defaultGrantMemberId =
+    (membersQuery.data?.items ?? []).find(
+      (member) => !(callerRole === 'FINANCE' && member.user_id === userId)
+    )?.member_id ?? ''
+
   return (
     <PageLayout
       title='组织与企业管理'
@@ -467,9 +654,17 @@ export function OrganizationPage() {
               <DetailList
                 items={[
                   { label: '组织名称', value: org.name },
-                  { label: '类型', value: org.kind },
-                  { label: '状态', value: org.status },
-                  { label: '我的角色', value: org.role },
+                  { label: '类型', value: statusLabel('orgKind', org.kind) },
+                  {
+                    label: '状态',
+                    value: (
+                      <StatusBadge domain='orgStatus' value={org.status} />
+                    ),
+                  },
+                  {
+                    label: '我的角色',
+                    value: <StatusBadge domain='orgRole' value={org.role} />,
+                  },
                 ]}
               />
               {isAdmin && (
@@ -503,7 +698,7 @@ export function OrganizationPage() {
           <AlertTitle>成员邀请链接已生成</AlertTitle>
           <AlertDescription className='flex flex-wrap items-center justify-between gap-2'>
             <CopyableText
-              value={`${window.location.origin}/join?token=${encodeURIComponent(inviteSecret)}`}
+              value={`${window.location.origin}/join#invitation=${encodeURIComponent(inviteSecret)}`}
               className='max-w-full font-mono'
             />
             <Button
@@ -555,36 +750,146 @@ export function OrganizationPage() {
             title='组织成员'
             actions={
               isAdmin && isEnterprise ? (
-                <Button size='sm' onClick={() => setInviting(true)}>
-                  <Plus /> 邀请成员
-                </Button>
+                <div className='flex flex-wrap gap-2'>
+                  <Button
+                    size='sm'
+                    variant='outline'
+                    onClick={() => setBatchInviting(true)}
+                  >
+                    <Users /> 批量邀请
+                  </Button>
+                  <Button size='sm' onClick={() => setInviting(true)}>
+                    <Plus /> 邀请成员
+                  </Button>
+                </div>
               ) : undefined
             }
           >
-            <QueryContent query={membersQuery}>
-              {({ items }) => (
-                <DataGrid
-                  rows={items}
-                  columns={memberCols}
-                  getRowId={(m) => m.member_id}
-                  emptyText='暂无成员'
+            <div className='space-y-3'>
+              <div className='flex flex-wrap items-center gap-2'>
+                <Input
+                  placeholder='搜索成员名称或邮箱…'
+                  value={memberSearch}
+                  onChange={(event) => setMemberSearch(event.target.value)}
+                  className='max-w-xs'
                 />
-              )}
-            </QueryContent>
+                <Select
+                  value={memberRoleFilter}
+                  onValueChange={(value) => {
+                    setMemberRoleFilter(value)
+                    setMemberPage(1)
+                  }}
+                >
+                  <SelectTrigger className='w-36'>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value='ALL'>全部角色</SelectItem>
+                    <SelectItem value='OWNER'>所有者</SelectItem>
+                    <SelectItem value='ADMIN'>管理员</SelectItem>
+                    <SelectItem value='FINANCE'>财务</SelectItem>
+                    <SelectItem value='DEVELOPER'>开发者</SelectItem>
+                    <SelectItem value='VIEWER'>只读成员</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <QueryContent query={membersQuery}>
+                {({ items, total }) => (
+                  <div className='space-y-3'>
+                    <DataGrid
+                      rows={items}
+                      columns={memberCols}
+                      getRowId={(m) => m.member_id}
+                      emptyText='暂无成员'
+                    />
+                    <Pager
+                      page={memberPage}
+                      pageSize={memberPageSize}
+                      hasNext={
+                        total !== undefined
+                          ? memberPage * memberPageSize < total
+                          : items.length >= memberPageSize
+                      }
+                      total={total}
+                      onChange={(patch) => {
+                        if (patch.pageSize !== undefined) {
+                          setMemberPageSize(Number(patch.pageSize))
+                          setMemberPage(1)
+                        } else {
+                          setMemberPage(
+                            patch.page !== undefined ? Number(patch.page) : 1
+                          )
+                        }
+                      }}
+                    />
+                  </div>
+                )}
+              </QueryContent>
+            </div>
           </SectionCard>
 
           {isAdmin && (
-            <SectionCard title='待处理邀请'>
-              <QueryContent query={invitesQuery}>
-                {({ items }) => (
-                  <DataGrid
-                    rows={items}
-                    columns={inviteCols}
-                    getRowId={(i) => i.id}
-                    emptyText='暂无邀请记录'
+            <SectionCard title='成员邀请记录'>
+              <div className='space-y-3'>
+                <div className='flex flex-wrap items-center gap-2'>
+                  <Input
+                    placeholder='搜索受邀邮箱…'
+                    value={inviteSearch}
+                    onChange={(event) => setInviteSearch(event.target.value)}
+                    className='max-w-xs'
                   />
-                )}
-              </QueryContent>
+                  <Select
+                    value={inviteStatusFilter}
+                    onValueChange={(value) => {
+                      setInviteStatusFilter(value)
+                      setInvitePage(1)
+                    }}
+                  >
+                    <SelectTrigger className='w-36'>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value='PENDING'>待接受</SelectItem>
+                      <SelectItem value='ALL'>全部状态</SelectItem>
+                      <SelectItem value='ACCEPTED'>已接受</SelectItem>
+                      <SelectItem value='REVOKED'>已撤销</SelectItem>
+                      <SelectItem value='EXPIRED'>已过期</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <QueryContent query={invitesQuery}>
+                  {({ items, total }) => (
+                    <div className='space-y-3'>
+                      <DataGrid
+                        rows={items}
+                        columns={inviteCols}
+                        getRowId={(i) => i.id}
+                        emptyText='暂无邀请记录'
+                      />
+                      <Pager
+                        page={invitePage}
+                        pageSize={invitePageSize}
+                        hasNext={
+                          total !== undefined
+                            ? invitePage * invitePageSize < total
+                            : items.length >= invitePageSize
+                        }
+                        total={total}
+                        onChange={(patch) => {
+                          if (patch.pageSize !== undefined) {
+                            setInvitePageSize(Number(patch.pageSize))
+                            setInvitePage(1)
+                          } else {
+                            setInvitePage(
+                              patch.page !== undefined ? Number(patch.page) : 1
+                            )
+                          }
+                        }}
+                      />
+                    </div>
+                  )}
+                </QueryContent>
+              </div>
             </SectionCard>
           )}
         </TabsContent>
@@ -595,22 +900,63 @@ export function OrganizationPage() {
               title='企业成员额度分配'
               actions={
                 canManageAllocations ? (
-                  <Button size='sm' onClick={() => setGranting(true)}>
-                    <Plus /> 分配额度
-                  </Button>
+                  <div className='flex flex-wrap gap-2'>
+                    <Button
+                      size='sm'
+                      variant='outline'
+                      onClick={() => setBatchGranting(true)}
+                    >
+                      <Users /> 批量分配
+                    </Button>
+                    <Button size='sm' onClick={() => setGranting(true)}>
+                      <Plus /> 分配额度
+                    </Button>
+                  </div>
                 ) : undefined
               }
             >
-              <QueryContent query={allocsQuery}>
-                {({ items }) => (
-                  <DataGrid
-                    rows={items}
-                    columns={allocCols}
-                    getRowId={(a) => a.id}
-                    emptyText='暂无成员额度记录'
+              <div className='space-y-3'>
+                {canManageAllocations && (
+                  <Input
+                    placeholder='搜索成员名称或邮箱…'
+                    value={allocSearch}
+                    onChange={(event) => setAllocSearch(event.target.value)}
+                    className='max-w-xs'
                   />
                 )}
-              </QueryContent>
+                <QueryContent query={allocsQuery}>
+                  {({ items, total }) => (
+                    <div className='space-y-3'>
+                      <DataGrid
+                        rows={items}
+                        columns={allocCols}
+                        getRowId={(a) => a.id}
+                        emptyText='暂无成员额度记录'
+                      />
+                      <Pager
+                        page={allocPage}
+                        pageSize={allocPageSize}
+                        hasNext={
+                          total !== undefined
+                            ? allocPage * allocPageSize < total
+                            : items.length >= allocPageSize
+                        }
+                        total={total}
+                        onChange={(patch) => {
+                          if (patch.pageSize !== undefined) {
+                            setAllocPageSize(Number(patch.pageSize))
+                            setAllocPage(1)
+                          } else {
+                            setAllocPage(
+                              patch.page !== undefined ? Number(patch.page) : 1
+                            )
+                          }
+                        }}
+                      />
+                    </div>
+                  )}
+                </QueryContent>
+              </div>
             </SectionCard>
           </TabsContent>
         )}
@@ -647,7 +993,15 @@ export function OrganizationPage() {
                       },
                       { label: '企业名称', value: app.name },
                       { label: '币种', value: app.billing_currency },
-                      { label: '状态', value: app.status },
+                      {
+                        label: '状态',
+                        value: (
+                          <StatusBadge
+                            domain='application'
+                            value={app.status}
+                          />
+                        ),
+                      },
                       { label: '申请用途', value: app.purpose },
                       {
                         label: '审核意见',
@@ -664,16 +1018,46 @@ export function OrganizationPage() {
         {canReadAudit && (
           <TabsContent value='audit'>
             <SectionCard title='组织审计日志'>
-              <QueryContent query={auditQuery}>
-                {({ items }) => (
-                  <DataGrid
-                    rows={items}
-                    columns={auditCols}
-                    getRowId={(a) => a.id}
-                    emptyText='暂无审计日志'
-                  />
-                )}
-              </QueryContent>
+              <div className='space-y-3'>
+                <Input
+                  placeholder='按动作过滤（如 org.invitation_create）…'
+                  value={auditAction}
+                  onChange={(event) => setAuditAction(event.target.value)}
+                  className='max-w-xs'
+                />
+                <QueryContent query={auditQuery}>
+                  {({ items, total }) => (
+                    <div className='space-y-3'>
+                      <DataGrid
+                        rows={items}
+                        columns={auditCols}
+                        getRowId={(a) => a.id}
+                        emptyText='暂无审计日志'
+                      />
+                      <Pager
+                        page={auditPage}
+                        pageSize={auditPageSize}
+                        hasNext={
+                          total !== undefined
+                            ? auditPage * auditPageSize < total
+                            : items.length >= auditPageSize
+                        }
+                        total={total}
+                        onChange={(patch) => {
+                          if (patch.pageSize !== undefined) {
+                            setAuditPageSize(Number(patch.pageSize))
+                            setAuditPage(1)
+                          } else {
+                            setAuditPage(
+                              patch.page !== undefined ? Number(patch.page) : 1
+                            )
+                          }
+                        }}
+                      />
+                    </div>
+                  )}
+                </QueryContent>
+              </div>
             </SectionCard>
           </TabsContent>
         )}
@@ -682,7 +1066,7 @@ export function OrganizationPage() {
       {inviting && orgId && (
         <FormDialog
           title='邀请企业成员'
-          description='输入受邀成员邮箱与角色，创建后会返回可分享的邀请链接。'
+          description='输入受邀成员邮箱与角色，创建后会发送邀请邮件或返回邀请链接。'
           schema={inviteSchema}
           defaultValues={{ email: '', role: 'DEVELOPER' }}
           submitText='发送邀请'
@@ -707,16 +1091,22 @@ export function OrganizationPage() {
                 control={control}
                 name='role'
                 label='角色'
-                options={[
-                  { value: 'DEVELOPER', label: 'DEVELOPER' },
-                  { value: 'FINANCE', label: 'FINANCE' },
-                  { value: 'ADMIN', label: 'ADMIN' },
-                  { value: 'VIEWER', label: 'VIEWER' },
-                ]}
+                options={allowedRoles.map((role) => ({
+                  value: role,
+                  label: `${statusLabel('orgRole', role)}（${role}）`,
+                }))}
               />
             </>
           )}
         </FormDialog>
+      )}
+
+      {batchInviting && orgId && (
+        <BatchInviteDialog
+          orgId={orgId}
+          callerRole={callerRole}
+          onClose={() => setBatchInviting(false)}
+        />
       )}
 
       {applying && (
@@ -738,10 +1128,11 @@ export function OrganizationPage() {
           {({ control }) => (
             <>
               <TextField control={control} name='name' label='企业名称' />
-              <TextField
+              <SelectField
                 control={control}
                 name='billing_currency'
                 label='计费币种'
+                options={fiatCurrencyOptions}
               />
               <div className='full'>
                 <TextareaField
@@ -755,13 +1146,13 @@ export function OrganizationPage() {
         </FormDialog>
       )}
 
-      {granting && accountId && (
+      {granting && accountId && orgId && (
         <FormDialog
           title='向成员分配企业额度'
           description='从企业可分配余额中划拨指定额度给团队成员，支持设置分钟级到期时间。'
           schema={grantSchema}
           defaultValues={{
-            member_id: membersQuery.data?.items[0]?.member_id ?? '',
+            member_id: defaultGrantMemberId,
             amount_decimal: '10',
             expires_at: '',
             reason: '',
@@ -795,14 +1186,12 @@ export function OrganizationPage() {
         >
           {({ control }) => (
             <>
-              <SelectField
+              <MemberSelectField
                 control={control}
                 name='member_id'
                 label='目标成员'
-                options={(membersQuery.data?.items ?? []).map((m) => ({
-                  value: m.member_id,
-                  label: `${m.display_name} (${m.email})`,
-                }))}
+                orgId={orgId}
+                excludeUserId={callerRole === 'FINANCE' ? userId : undefined}
               />
               <TextField
                 control={control}
@@ -823,6 +1212,17 @@ export function OrganizationPage() {
             </>
           )}
         </FormDialog>
+      )}
+
+      {batchGranting && accountId && orgId && (
+        <BatchAllocationDialog
+          orgId={orgId}
+          accountId={accountId}
+          currency={allocCurrency}
+          callerRole={callerRole}
+          currentUserId={userId}
+          onClose={() => setBatchGranting(false)}
+        />
       )}
 
       {revokingAlloc && accountId && (

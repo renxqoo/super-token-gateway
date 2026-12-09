@@ -14,7 +14,13 @@ type ComboboxFieldProps<In extends FieldValues, Out> = FieldProps<In, Out> & {
   options: readonly Option[]
   loading?: boolean
   allowCustom?: boolean
+  isValidCustom?: (value: string) => boolean
   emptyLabel?: string
+  selectedLabel?: string
+  searchValue?: string
+  onSearchChange?: (value: string) => void
+  shouldFilter?: boolean
+  searchPlaceholder?: string
 }
 
 export function ComboboxField<In extends FieldValues, Out>({
@@ -26,7 +32,13 @@ export function ComboboxField<In extends FieldValues, Out>({
   options,
   loading = false,
   allowCustom = true,
+  isValidCustom,
   emptyLabel,
+  selectedLabel,
+  searchValue,
+  onSearchChange,
+  shouldFilter = true,
+  searchPlaceholder,
 }: ComboboxFieldProps<In, Out>) {
   return (
     <FormField
@@ -45,7 +57,13 @@ export function ComboboxField<In extends FieldValues, Out>({
               options={options}
               loading={loading}
               allowCustom={allowCustom}
+              isValidCustom={isValidCustom}
               emptyLabel={emptyLabel}
+              selectedLabel={selectedLabel}
+              searchValue={searchValue}
+              onSearchChange={onSearchChange}
+              shouldFilter={shouldFilter}
+              searchPlaceholder={searchPlaceholder}
             />
           </FormControl>
           {description && <FormDescription>{description}</FormDescription>}

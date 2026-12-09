@@ -15,19 +15,24 @@ import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
 import { atomsToDecimal, decimalToAtoms, isValidAmount } from '@/lib/money'
 import { requiredText } from '@/lib/validation'
+import {
+  resolvePersonalReservedAtoms,
+  resolvePersonalSpentAtoms,
+  resolvePersonalWalletAtoms,
+} from '@/lib/wallet-display'
 import { useWorkspace } from '@/hooks/use-workspace'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
 import { StatCard } from '@/components/display/stat-card'
+import { StatusBadge } from '@/components/display/status-badge'
 import { ApiForm, TextField } from '@/components/form'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
-import { DataGrid } from '@/components/resource-table'
+import { DataGrid, Pager } from '@/components/resource-table'
 import { PointPurchases } from './point-purchases'
 
 const accountSettingsSchema = z.object({
@@ -71,6 +76,15 @@ function triggerDownload(filename: string, content: string) {
 
 export function BillingPage() {
   const workspace = useWorkspace()
+  return (
+    <BillingContent
+      key={`${workspace.orgId ?? ''}:${workspace.billingAccountId ?? ''}`}
+    />
+  )
+}
+
+function BillingContent() {
+  const workspace = useWorkspace()
   const accountId = workspace.billingAccountId
   const orgId = workspace.orgId
   const orgRole = workspace.org?.role ?? 'VIEWER'
@@ -79,6 +93,10 @@ export function BillingPage() {
   const canEditSettings = ['OWNER', 'ADMIN', 'FINANCE'].includes(orgRole)
   const canEditAccountName = ['OWNER', 'ADMIN'].includes(orgRole)
   const [reqFilter, setReqFilter] = useState('')
+  const [chargesPage, setChargesPage] = useState(1)
+  const [chargesPageSize, setChargesPageSize] = useState(20)
+  const [txPage, setTxPage] = useState(1)
+  const [txPageSize, setTxPageSize] = useState(20)
   const [exporting, setExporting] = useState(false)
   const queryClient = useQueryClient()
   const meta = useQuery({
@@ -116,19 +134,28 @@ export function BillingPage() {
     enabled: Boolean(accountId),
   })
   const chargesQuery = useQuery({
-    queryKey: ['client-charges', accountId, reqFilter],
+    queryKey: [
+      'client-charges',
+      accountId,
+      reqFilter,
+      chargesPage,
+      chargesPageSize,
+    ],
     queryFn: () =>
       billingApi.listCharges(accountId!, {
-        limit: 100,
-        offset: 0,
+        limit: chargesPageSize,
+        offset: (chargesPage - 1) * chargesPageSize,
         ...(reqFilter.trim() ? { request_id: reqFilter.trim() } : {}),
       }),
     enabled: Boolean(accountId),
   })
   const txQuery = useQuery({
-    queryKey: ['client-transactions', accountId],
+    queryKey: ['client-transactions', accountId, txPage, txPageSize],
     queryFn: () =>
-      billingApi.listTransactions(accountId!, { limit: 100, offset: 0 }),
+      billingApi.listTransactions(accountId!, {
+        limit: txPageSize,
+        offset: (txPage - 1) * txPageSize,
+      }),
     enabled: Boolean(accountId && canReadFinance),
   })
   const profileQuery = useQuery({
@@ -156,7 +183,13 @@ export function BillingPage() {
   }
 
   const lotCols: ColumnDef<WalletLot>[] = [
-    { accessorKey: 'kind', header: '类型' },
+    {
+      accessorKey: 'kind',
+      header: '类型',
+      cell: ({ row }) => (
+        <StatusBadge domain='lotKind' value={row.original.kind} />
+      ),
+    },
     {
       accessorKey: 'available_atoms',
       header: '可用',
@@ -220,7 +253,7 @@ export function BillingPage() {
       accessorKey: 'outcome',
       header: '状态',
       cell: ({ row }) => (
-        <Badge variant='outline'>{row.original.outcome}</Badge>
+        <StatusBadge domain='charge' value={row.original.outcome} />
       ),
     },
     {
@@ -261,7 +294,13 @@ export function BillingPage() {
       header: '时间',
       cell: ({ row }) => formatDateTime(row.original.created_at),
     },
-    { accessorKey: 'kind', header: '类型' },
+    {
+      accessorKey: 'kind',
+      header: '类型',
+      cell: ({ row }) => (
+        <StatusBadge domain='transaction' value={row.original.kind} />
+      ),
+    },
     {
       accessorKey: 'amount_atoms',
       header: '金额',
@@ -331,63 +370,152 @@ export function BillingPage() {
       <QueryContent query={walletQuery}>
         {(wallet) => (
           <>
-            <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
-              <StatCard
-                label='可用余额'
-                value={
-                  <Amount
-                    atoms={
-                      wallet.enterprise_managed &&
-                      wallet.member_available_atoms !== undefined
-                        ? wallet.member_available_atoms
-                        : wallet.available_atoms
-                    }
-                    currency={wallet.currency}
-                  />
-                }
-              />
-              <StatCard
-                label='预扣中'
-                value={
-                  <Amount
-                    atoms={
-                      wallet.enterprise_managed &&
-                      wallet.member_reserved_atoms !== undefined
-                        ? wallet.member_reserved_atoms
-                        : wallet.reserved_atoms
-                    }
-                    currency={wallet.currency}
-                  />
-                }
-              />
-              <StatCard
-                label='累计已消费'
-                value={
-                  <Amount
-                    atoms={wallet.spent_atoms}
-                    currency={wallet.currency}
-                  />
-                }
-              />
-              <StatCard
-                label={
-                  wallet.enterprise_managed ? '企业可分配余额' : '信用额度'
-                }
-                value={
-                  <Amount
-                    atoms={
-                      wallet.enterprise_managed
-                        ? (wallet.assignable_atoms ?? '0')
-                        : (wallet.credit_limit_atoms ?? '0')
-                    }
-                    currency={wallet.currency}
-                  />
-                }
-              />
-            </div>
+            {wallet.enterprise_managed && canReadFinance ? (
+              <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
+                <StatCard
+                  label='企业总可用余额'
+                  value={
+                    <Amount
+                      atoms={
+                        wallet.enterprise_total_available_atoms ??
+                        wallet.available_atoms
+                      }
+                      currency={wallet.currency}
+                    />
+                  }
+                  hint='可分配池与成员已分配可用之和'
+                />
+                <StatCard
+                  label='企业可分配池'
+                  value={
+                    <Amount
+                      atoms={wallet.assignable_atoms ?? '0'}
+                      currency={wallet.currency}
+                    />
+                  }
+                  hint='企业池待分配余额'
+                />
+                <StatCard
+                  label='全员已分配剩余'
+                  value={
+                    <Amount
+                      atoms={wallet.member_available_atoms ?? '0'}
+                      currency={wallet.currency}
+                    />
+                  }
+                  hint={
+                    <>
+                      预扣中{' '}
+                      <Amount
+                        atoms={wallet.member_reserved_atoms ?? '0'}
+                        currency={wallet.currency}
+                      />
+                    </>
+                  }
+                />
+                <StatCard
+                  label='我的个人额度'
+                  value={
+                    <Amount
+                      atoms={resolvePersonalWalletAtoms(wallet)}
+                      currency={wallet.currency}
+                    />
+                  }
+                  hint={
+                    <>
+                      我的已用{' '}
+                      <Amount
+                        atoms={resolvePersonalSpentAtoms(wallet)}
+                        currency={wallet.currency}
+                      />{' '}
+                      · 企业累计消费{' '}
+                      <Amount
+                        atoms={wallet.spent_atoms}
+                        currency={wallet.currency}
+                      />
+                    </>
+                  }
+                />
+              </div>
+            ) : wallet.enterprise_managed ? (
+              <div className='grid gap-4 sm:grid-cols-3'>
+                <StatCard
+                  label='我的可用额度'
+                  value={
+                    <Amount
+                      atoms={resolvePersonalWalletAtoms(wallet)}
+                      currency={wallet.currency}
+                    />
+                  }
+                />
+                <StatCard
+                  label='预扣中'
+                  value={
+                    <Amount
+                      atoms={resolvePersonalReservedAtoms(wallet)}
+                      currency={wallet.currency}
+                    />
+                  }
+                />
+                <StatCard
+                  label='累计已消费'
+                  value={
+                    <Amount
+                      atoms={resolvePersonalSpentAtoms(wallet)}
+                      currency={wallet.currency}
+                    />
+                  }
+                />
+              </div>
+            ) : (
+              <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
+                <StatCard
+                  label='可用余额'
+                  value={
+                    <Amount
+                      atoms={wallet.available_atoms}
+                      currency={wallet.currency}
+                    />
+                  }
+                />
+                <StatCard
+                  label='预扣中'
+                  value={
+                    <Amount
+                      atoms={wallet.reserved_atoms}
+                      currency={wallet.currency}
+                    />
+                  }
+                />
+                <StatCard
+                  label='累计已消费'
+                  value={
+                    <Amount
+                      atoms={wallet.spent_atoms}
+                      currency={wallet.currency}
+                    />
+                  }
+                />
+                <StatCard
+                  label='信用额度'
+                  value={
+                    <Amount
+                      atoms={wallet.credit_limit_atoms ?? '0'}
+                      currency={wallet.currency}
+                    />
+                  }
+                />
+              </div>
+            )}
 
             {wallet.lots && wallet.lots.length > 0 && (
-              <SectionCard title='资金与赠金批次'>
+              <SectionCard
+                title={
+                  wallet.enterprise_managed
+                    ? '企业资金与赠金批次'
+                    : '资金与赠金批次'
+                }
+              >
                 <DataGrid
                   rows={wallet.lots}
                   columns={lotCols}
@@ -403,52 +531,101 @@ export function BillingPage() {
       <Tabs defaultValue='charges' className='gap-4'>
         <TabsList>
           <TabsTrigger value='charges'>消费明细</TabsTrigger>
-          <TabsTrigger value='transactions'>充值与流水</TabsTrigger>
-          <TabsTrigger value='settings'>账户配额设置</TabsTrigger>
-          <TabsTrigger value='profile'>发票与账单资料</TabsTrigger>
+          {canReadFinance && (
+            <TabsTrigger value='transactions'>充值与流水</TabsTrigger>
+          )}
+          {canEditSettings && (
+            <TabsTrigger value='settings'>账户配额设置</TabsTrigger>
+          )}
+          {canEditSettings && (
+            <TabsTrigger value='profile'>发票与账单资料</TabsTrigger>
+          )}
         </TabsList>
 
         <TabsContent value='charges' className='space-y-3'>
           <Input
             placeholder='按请求 ID 精准过滤…'
             value={reqFilter}
-            onChange={(event) => setReqFilter(event.target.value)}
+            onChange={(event) => {
+              setReqFilter(event.target.value)
+              setChargesPage(1)
+            }}
             className='max-w-sm'
           />
           <QueryContent query={chargesQuery}>
-            {({ items }) => (
-              <DataGrid
-                rows={items}
-                columns={chargeCols}
-                getRowId={(row) => row.id}
-                emptyText='暂无消费记录'
-              />
+            {({ items, total }) => (
+              <div className='space-y-3'>
+                <DataGrid
+                  rows={items}
+                  columns={chargeCols}
+                  getRowId={(row) => row.id}
+                  emptyText='暂无消费记录'
+                />
+                <Pager
+                  page={chargesPage}
+                  pageSize={chargesPageSize}
+                  hasNext={
+                    total !== undefined
+                      ? chargesPage * chargesPageSize < total
+                      : items.length >= chargesPageSize
+                  }
+                  total={total}
+                  onChange={(patch) => {
+                    if (patch.pageSize !== undefined) {
+                      setChargesPageSize(Number(patch.pageSize))
+                      setChargesPage(1)
+                    } else {
+                      setChargesPage(
+                        patch.page !== undefined ? Number(patch.page) : 1
+                      )
+                    }
+                  }}
+                />
+              </div>
             )}
           </QueryContent>
         </TabsContent>
 
-        <TabsContent value='transactions'>
-          {canReadFinance ? (
+        {canReadFinance && (
+          <TabsContent value='transactions'>
             <QueryContent query={txQuery}>
-              {({ items }) => (
-                <DataGrid
-                  rows={items}
-                  columns={txCols}
-                  getRowId={(row) => row.id}
-                  emptyText='暂无资金流水'
-                />
+              {({ items, total }) => (
+                <div className='space-y-3'>
+                  <DataGrid
+                    rows={items}
+                    columns={txCols}
+                    getRowId={(row) => row.id}
+                    emptyText='暂无资金流水'
+                  />
+                  <Pager
+                    page={txPage}
+                    pageSize={txPageSize}
+                    hasNext={
+                      total !== undefined
+                        ? txPage * txPageSize < total
+                        : items.length >= txPageSize
+                    }
+                    total={total}
+                    onChange={(patch) => {
+                      if (patch.pageSize !== undefined) {
+                        setTxPageSize(Number(patch.pageSize))
+                        setTxPage(1)
+                      } else {
+                        setTxPage(
+                          patch.page !== undefined ? Number(patch.page) : 1
+                        )
+                      }
+                    }}
+                  />
+                </div>
               )}
             </QueryContent>
-          ) : (
-            <p className='text-sm text-muted-foreground'>
-              仅企业 OWNER / FINANCE 角色可查看企业资金充值流水。
-            </p>
-          )}
-        </TabsContent>
+          </TabsContent>
+        )}
 
-        <TabsContent value='settings'>
-          <SectionCard title='计费账户与开发者密钥策略'>
-            {canEditSettings ? (
+        {canEditSettings && (
+          <TabsContent value='settings'>
+            <SectionCard title='计费账户与开发者密钥策略'>
               <QueryContent query={accountQuery}>
                 {(acct) => (
                   <ApiForm
@@ -511,19 +688,13 @@ export function BillingPage() {
                   </ApiForm>
                 )}
               </QueryContent>
-            ) : (
-              <p className='text-sm text-muted-foreground'>
-                仅 OWNER / ADMIN / FINANCE 角色可修改计费账户策略。
-              </p>
-            )}
-          </SectionCard>
-        </TabsContent>
+            </SectionCard>
+          </TabsContent>
+        )}
 
-        <TabsContent value='profile'>
-          <SectionCard title='组织开票与账单联系资料'>
-            {['OWNER', 'ADMIN', 'FINANCE'].includes(
-              workspace.org?.role ?? ''
-            ) ? (
+        {canEditSettings && (
+          <TabsContent value='profile'>
+            <SectionCard title='组织开票与账单联系资料'>
               <QueryContent query={profileQuery}>
                 {(profile) => (
                   <ApiForm
@@ -577,13 +748,9 @@ export function BillingPage() {
                   </ApiForm>
                 )}
               </QueryContent>
-            ) : (
-              <p className='text-sm text-muted-foreground'>
-                仅 OWNER / ADMIN / FINANCE 角色可维护组织开票资料。
-              </p>
-            )}
-          </SectionCard>
-        </TabsContent>
+            </SectionCard>
+          </TabsContent>
+        )}
       </Tabs>
     </PageLayout>
   )

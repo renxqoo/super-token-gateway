@@ -339,7 +339,14 @@ export class LoginRateLimiter {
   private readonly windowMs: number;
   private readonly maxKeys: number;
   private readonly maxPasswordWork: number;
+  private readonly maxQueuedPasswordWork: number;
+  private readonly passwordQueueTimeoutMs: number;
   private activePasswordWork = 0;
+  private readonly passwordWaiters: Array<{
+    resolve: () => void;
+    reject: (err: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }> = [];
 
   constructor(
     options: {
@@ -347,12 +354,16 @@ export class LoginRateLimiter {
       windowMs?: number;
       maxKeys?: number;
       maxPasswordWork?: number;
+      maxQueuedPasswordWork?: number;
+      passwordQueueTimeoutMs?: number;
     } = {},
   ) {
     this.maxAttempts = options.maxAttempts ?? 10;
     this.windowMs = options.windowMs ?? 15 * 60_000;
     this.maxKeys = options.maxKeys ?? 10_000;
     this.maxPasswordWork = options.maxPasswordWork ?? 4;
+    this.maxQueuedPasswordWork = options.maxQueuedPasswordWork ?? 0;
+    this.passwordQueueTimeoutMs = options.passwordQueueTimeoutMs ?? 5_000;
   }
 
   private prune(key: string, now: number): number[] {
@@ -414,13 +425,34 @@ export class LoginRateLimiter {
 
   async runPasswordWork<T>(work: () => Promise<T>): Promise<T> {
     if (this.activePasswordWork >= this.maxPasswordWork) {
-      throw new GatewayError(429, "too_many_attempts", "Authentication is busy");
+      if (this.passwordWaiters.length >= this.maxQueuedPasswordWork) {
+        throw new GatewayError(429, "too_many_attempts", "Authentication is busy");
+      }
+      await new Promise<void>((resolve, reject) => {
+        const entry = {
+          resolve,
+          reject,
+          timer: setTimeout(() => {
+            const idx = this.passwordWaiters.indexOf(entry);
+            if (idx >= 0) this.passwordWaiters.splice(idx, 1);
+            reject(new GatewayError(429, "too_many_attempts", "Authentication is busy"));
+          }, this.passwordQueueTimeoutMs),
+        };
+        this.passwordWaiters.push(entry);
+      });
+    } else {
+      this.activePasswordWork++;
     }
-    this.activePasswordWork++;
     try {
       return await work();
     } finally {
-      this.activePasswordWork--;
+      const next = this.passwordWaiters.shift();
+      if (next) {
+        clearTimeout(next.timer);
+        next.resolve();
+      } else {
+        this.activePasswordWork--;
+      }
     }
   }
 

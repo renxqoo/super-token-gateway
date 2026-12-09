@@ -1,14 +1,14 @@
 import { Hono } from "hono";
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, or, sql, type SQL as DrizzleSQL } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
 import { SERVICE_POINTS } from "@gateway/kernel";
 import { openPersonalPointsAccount } from "../personal-billing-accounts.ts";
 import { syncEnterpriseMember } from "../enterprise-members.ts";
-import { cancelInvitationMail, queueInvitationMail, requireMail } from "../mail.ts";
+import { orgRoleOrderSql } from "../enterprise-member-lookup.ts";
+import { registerOrgInvitationRoutes } from "./org-invitations.ts";
 import {
   defaultBillingAccountId,
-  generateOpaqueToken,
   recordAuditLog,
   requireOrgMember,
   requireBillingAccountAccess,
@@ -20,7 +20,6 @@ import {
   orgMembers,
   billingAccounts,
   users,
-  createConsoleDrizzle,
   type ConsoleDrizzle,
   type OrgRole,
 } from "../db/schema.ts";
@@ -38,17 +37,6 @@ import {
 const updateOrgSchema = z
   .object({
     name: z.string().trim().min(1).max(120).optional(),
-  })
-  .strict();
-
-function inviteDetails(name: string, role: string) {
-  return `Enterprise: ${name.replace(/\s+/gu, " ").replace(/\p{Cc}/gu, "")}\nRole: ${role}`;
-}
-
-const inviteMemberSchema = z
-  .object({
-    email: z.email().max(200),
-    role: z.enum(["ADMIN", "FINANCE", "DEVELOPER", "VIEWER"]),
   })
   .strict();
 
@@ -195,236 +183,52 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
     const user = c.get("user");
     const orgId = parseUuid(c.req.param("orgId"), "orgId");
     const membership = await requireOrgMember(deps.orm, user.id, orgId);
-    const rows = await deps.orm
-      .select({
-        user_id: users.id,
-        member_id: orgMembers.scopeId,
-        email: users.email,
-        display_name: users.displayName,
-        role: orgMembers.role,
-        joined_at: orgMembers.createdAt,
-        membership_active: sql<boolean>`${users.status} = 'ACTIVE' AND NOT ${users.isPlatformAdmin} AND (
-          ${!membership.enterpriseManaged} OR (${orgMembers.enterpriseSynced} AND NOT ${orgMembers.enterpriseRemovalPending})
-        )`,
-      })
-      .from(orgMembers)
-      .innerJoin(users, eq(users.id, orgMembers.userId))
-      .where(eq(orgMembers.orgId, orgId));
-    return c.json({ items: rows });
-  });
-
-  app.get("/orgs/:orgId/invitations", async (c) => {
-    const user = c.get("user");
-    const orgId = parseUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.orm, user.id, orgId, ["OWNER", "ADMIN"]);
-    const items = await deps.orm
-      .select({
-        id: orgInvitations.id,
-        org_id: orgInvitations.orgId,
-        email: orgInvitations.email,
-        role: orgInvitations.role,
-        status: sql<string>`CASE WHEN ${orgInvitations.status} = 'PENDING' AND ${orgInvitations.expiresAt} <= clock_timestamp()
-          THEN 'EXPIRED' ELSE ${orgInvitations.status} END`,
-        delivery_status: sql<string | null>`(
-          SELECT CASE WHEN j.sent_at IS NOT NULL THEN 'SENT' WHEN j.ciphertext IS NOT NULL
-            THEN 'PENDING' ELSE 'FAILED' END
-          FROM public.console_mail_jobs j WHERE j.kind = 'MEMBER_INVITATION' AND j.resource_id = ${orgInvitations.id}
-          ORDER BY j.created_at DESC LIMIT 1
-        )`,
-        expires_at: orgInvitations.expiresAt,
-        created_at: orgInvitations.createdAt,
-      })
-      .from(orgInvitations)
-      .where(eq(orgInvitations.orgId, orgId))
-      .orderBy(desc(orgInvitations.createdAt));
-    return c.json({ items });
-  });
-
-  app.post("/orgs/:orgId/invitations", async (c) => {
-    const user = c.get("user");
-    const orgId = parseUuid(c.req.param("orgId"), "orgId");
-    const {
-      role: callerRole,
-      orgKind,
-      enterpriseManaged,
-    } = await requireOrgMember(deps.orm, user.id, orgId, ["OWNER", "ADMIN"]);
-    if (orgKind !== "ENTERPRISE") {
-      throw new GatewayError(
-        400,
-        "invalid_org_kind",
-        "Only enterprise organizations support members",
-      );
+    const search = c.req.query("search")?.trim();
+    const roleFilter = c.req.query("role")?.trim();
+    const hasPaging = c.req.query("limit") !== undefined || c.req.query("offset") !== undefined;
+    const { limit, offset } = hasPaging ? parseLimitOffset(c, 50, 200) : { limit: 1000, offset: 0 };
+    const conds: DrizzleSQL[] = [eq(orgMembers.orgId, orgId)];
+    if (search) {
+      conds.push(or(ilike(users.displayName, `%${search}%`), ilike(users.email, `%${search}%`))!);
     }
-    const body = await parseJsonBody(c, inviteMemberSchema);
-    const email = body.email.trim().toLowerCase();
-    if (
-      callerRole === "ADMIN" &&
-      (body.role === "ADMIN" || (enterpriseManaged && body.role === "FINANCE"))
-    ) {
-      throw new GatewayError(403, "forbidden", "Only an OWNER can invite members to this role");
+    if (roleFilter && ["OWNER", "ADMIN", "FINANCE", "DEVELOPER", "VIEWER"].includes(roleFilter)) {
+      conds.push(eq(orgMembers.role, roleFilter as OrgRole));
     }
-    const existingMember = await deps.orm
-      .select({ userId: orgMembers.userId })
-      .from(orgMembers)
-      .innerJoin(users, eq(users.id, orgMembers.userId))
-      .where(and(eq(orgMembers.orgId, orgId), eq(users.email, email)))
-      .limit(1);
-    if (existingMember.length > 0) {
-      throw new GatewayError(
-        409,
-        "already_member",
-        "User is already a member of this organization",
-      );
-    }
-    const rawToken = generateOpaqueToken("stg_inv_");
-    const inviteId = crypto.randomUUID();
-    const mail = enterpriseManaged ? requireMail(deps.config) : undefined;
-    const expiresAt = await deps.db.begin(async (connection) => {
-      const tx = createConsoleDrizzle(connection);
-      await tx
-        .update(orgInvitations)
-        .set({ status: "EXPIRED" })
-        .where(
-          and(
-            eq(orgInvitations.orgId, orgId),
-            sql`lower(${orgInvitations.email}) = ${email}`,
-            eq(orgInvitations.status, "PENDING"),
-            sql`${orgInvitations.expiresAt} <= now()`,
-          ),
-        );
-      const [invitation] = await tx
-        .insert(orgInvitations)
-        .values({
-          id: inviteId,
-          orgId,
-          email,
-          role: body.role,
-          tokenHash: sha256Hex(rawToken),
-          invitedBy: user.id,
-          status: "PENDING",
-          expiresAt: sql`clock_timestamp() + interval '7 days'`,
+    const where = and(...conds);
+    const roleOrder = orgRoleOrderSql(orgMembers.role);
+    const [rows, countRows] = await Promise.all([
+      deps.orm
+        .select({
+          user_id: users.id,
+          member_id: orgMembers.scopeId,
+          email: users.email,
+          display_name: users.displayName,
+          role: orgMembers.role,
+          joined_at: orgMembers.createdAt,
+          membership_active: sql<boolean>`${users.status} = 'ACTIVE' AND NOT ${users.isPlatformAdmin} AND (
+            ${!membership.enterpriseManaged} OR (${orgMembers.enterpriseSynced} AND NOT ${orgMembers.enterpriseRemovalPending})
+          )`,
         })
-        .returning({ expiresAt: orgInvitations.expiresAt });
-      const expiresAt = invitation!.expiresAt;
-      if (mail) {
-        const [organization] = await tx
-          .select({ name: organizations.name })
-          .from(organizations)
-          .where(eq(organizations.id, orgId));
-        await queueInvitationMail(connection, mail, {
-          kind: "MEMBER_INVITATION",
-          id: inviteId,
-          email,
-          expiresAt,
-          token: rawToken,
-          details: inviteDetails(organization?.name ?? "", body.role),
-          enterpriseId: orgId,
-        });
-      }
-      await recordAuditLog(tx, {
-        actor: user,
-        orgId,
-        action: "org.invite",
-        targetType: "invitation",
-        targetId: inviteId,
-        metadata: { email, role: body.role },
-      });
-      return expiresAt;
-    });
-    return c.json(
-      {
-        id: inviteId,
-        org_id: orgId,
-        email,
-        role: body.role,
-        ...(mail
-          ? { delivery_status: "PENDING" }
-          : { token: rawToken, invitation_token: rawToken }),
-        expires_at: expiresAt.toISOString(),
-      },
-      201,
-    );
-  });
-
-  app.delete("/orgs/:orgId/invitations/:invitationId", async (c) => {
-    const user = c.get("user");
-    const orgId = parseUuid(c.req.param("orgId"), "orgId");
-    const invitationId = parseUuid(c.req.param("invitationId"), "invitationId");
-    await requireOrgMember(deps.orm, user.id, orgId, ["OWNER", "ADMIN"]);
-    await deps.db.begin(async (tx) => {
-      const [updated] = await tx`
-        UPDATE public.org_invitations SET status = 'REVOKED'
-        WHERE id = ${invitationId} AND org_id = ${orgId} AND status = 'PENDING' RETURNING id
-      `;
-      if (!updated) throw new GatewayError(404, "not_found", "Pending invitation not found");
-      await cancelInvitationMail(tx, invitationId, "MEMBER_INVITATION");
-      await recordAuditLog(createConsoleDrizzle(tx), {
-        actor: user,
-        orgId,
-        action: "org.invitation_revoke",
-        targetType: "invitation",
-        targetId: invitationId,
-      });
-    });
-    return c.json({ ok: true, id: invitationId });
-  });
-
-  app.post("/orgs/:orgId/invitations/:invitationId/resend", async (c) => {
-    const actor = c.get("user");
-    const orgId = parseUuid(c.req.param("orgId"), "orgId");
-    const id = parseUuid(c.req.param("invitationId"), "invitationId");
-    const { role, enterpriseManaged } = await requireOrgMember(deps.orm, actor.id, orgId, [
-      "OWNER",
-      "ADMIN",
+        .from(orgMembers)
+        .innerJoin(users, eq(users.id, orgMembers.userId))
+        .where(where)
+        .orderBy(asc(roleOrder), asc(orgMembers.createdAt), asc(orgMembers.scopeId))
+        .limit(limit)
+        .offset(offset),
+      deps.orm
+        .select({ total: sql<number>`count(*)::int` })
+        .from(orgMembers)
+        .innerJoin(users, eq(users.id, orgMembers.userId))
+        .where(where),
     ]);
-    const mail = enterpriseManaged ? requireMail(deps.config) : deps.config.mail;
-    const token = generateOpaqueToken("stg_inv_");
-    const result = await deps.db.begin(async (tx) => {
-      const [invitation] = await tx<
-        { email: string; role: string; expires_at: Date; name: string }[]
-      >`
-        UPDATE public.org_invitations AS i SET status = 'PENDING', token_hash = ${sha256Hex(token)},
-          expires_at = clock_timestamp() + interval '7 days'
-        FROM public.organizations o
-        WHERE i.id = ${id} AND i.org_id = ${orgId} AND o.id = i.org_id
-          AND i.status IN ('PENDING', 'EXPIRED')
-          AND (${role} = 'OWNER' OR (i.role <> 'ADMIN' AND (NOT ${enterpriseManaged} OR i.role <> 'FINANCE')))
-          AND NOT EXISTS (
-            SELECT 1 FROM public.org_members m JOIN public.users u ON u.id = m.user_id
-            WHERE m.org_id = i.org_id AND u.email = i.email
-          )
-        RETURNING i.email, i.role, i.expires_at, o.name
-      `;
-      if (!invitation) throw new GatewayError(404, "not_found", "Pending invitation not found");
-      await cancelInvitationMail(tx, id, "MEMBER_INVITATION");
-      if (mail) {
-        await queueInvitationMail(tx, mail, {
-          kind: "MEMBER_INVITATION",
-          id,
-          email: invitation.email,
-          expiresAt: invitation.expires_at,
-          token,
-          details: inviteDetails(invitation.name, invitation.role),
-          enterpriseId: orgId,
-        });
-      }
-      await recordAuditLog(createConsoleDrizzle(tx), {
-        actor,
-        orgId,
-        action: "org.invitation_resend",
-        targetType: "invitation",
-        targetId: id,
-      });
-      return invitation;
-    });
     return c.json({
-      id,
-      email: result.email,
-      role: result.role,
-      expires_at: result.expires_at,
-      ...(mail ? { delivery_status: "PENDING" } : { token, invitation_token: token }),
+      items: rows,
+      total: Number(countRows[0]?.total ?? 0),
+      ...(hasPaging ? { limit, offset } : {}),
     });
   });
+
+  registerOrgInvitationRoutes(app, deps);
 
   app.post("/invitations/:token/accept", async (c) => {
     const user = c.get("user");

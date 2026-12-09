@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { z } from 'zod'
 import { useQuery } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
-import { keysApi, orgsApi } from '@/api'
+import { keysApi } from '@/api'
 import { Plus } from 'lucide-react'
 import { type ApiKeyRecord, type ApiKeyWithSecret } from '@/api/keys'
 import {
@@ -11,11 +11,13 @@ import {
   localInputToIso,
 } from '@/lib/datetime'
 import { atomsToDecimal, decimalToAtoms, isValidAmount } from '@/lib/money'
+import { statusLabel } from '@/lib/status'
 import { optionalDateTime, requiredText } from '@/lib/validation'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
@@ -31,7 +33,11 @@ import {
 } from '@/components/form'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
-import { DataGrid, RowActions } from '@/components/resource-table'
+import { DataGrid, Pager, RowActions } from '@/components/resource-table'
+import {
+  MemberFilterPicker,
+  MemberSelectField,
+} from '@/features/organization/member-select'
 
 const optionalPosInt = z
   .string()
@@ -74,16 +80,18 @@ function splitCsv(raw: string) {
 
 function KeyDialog({
   accountId,
+  orgId,
+  enterpriseManaged,
   existing,
   orgRole,
-  members,
   onCreated,
   onClose,
 }: {
   accountId: string
+  orgId: string | null
+  enterpriseManaged: boolean
   existing?: ApiKeyRecord
   orgRole: string
-  members: { member_id: string; display_name: string; email: string }[]
   onCreated?: (created: ApiKeyWithSecret) => void
   onClose: () => void
 }) {
@@ -92,7 +100,8 @@ function KeyDialog({
   const expiryInput = isoToLocalInput(existing?.expiresAt ?? undefined)
   const canAssignMember =
     !existing &&
-    members.length > 0 &&
+    enterpriseManaged &&
+    Boolean(orgId) &&
     (orgRole === 'OWNER' || orgRole === 'ADMIN')
 
   return (
@@ -215,19 +224,14 @@ function KeyDialog({
                   ]
             }
           />
-          {canAssignMember && (
+          {canAssignMember && orgId && (
             <div className='full'>
-              <SelectField
+              <MemberSelectField
                 control={control}
                 name='member_id'
                 label='归属企业成员（选填，留空归属本人）'
-                options={[
-                  { value: '', label: '归属当前登录成员' },
-                  ...members.map((m) => ({
-                    value: m.member_id,
-                    label: `${m.display_name} (${m.email})`,
-                  })),
-                ]}
+                orgId={orgId}
+                emptyLabel='归属当前登录成员'
               />
             </div>
           )}
@@ -336,7 +340,10 @@ function KeySpendSheet({
             <DetailList
               items={[
                 { label: '密钥前缀', value: item.keyPrefix },
-                { label: '限额周期', value: spend.spend_limit_window },
+                {
+                  label: '限额周期',
+                  value: statusLabel('spendWindow', spend.spend_limit_window),
+                },
                 {
                   label: '当前周期已用',
                   value: <Amount atoms={spend.spent_atoms} currency={cur} />,
@@ -382,6 +389,15 @@ function KeySpendSheet({
 
 export function ApiKeysPage() {
   const workspace = useWorkspace()
+  return (
+    <ApiKeysContent
+      key={`${workspace.orgId ?? ''}:${workspace.billingAccountId ?? ''}`}
+    />
+  )
+}
+
+function ApiKeysContent() {
+  const workspace = useWorkspace()
   const accountId = workspace.billingAccountId
   const orgId = workspace.orgId
   const orgRole = workspace.org?.role ?? 'VIEWER'
@@ -389,6 +405,23 @@ export function ApiKeysPage() {
   const canEdit = ['OWNER', 'ADMIN', 'FINANCE', 'DEVELOPER'].includes(orgRole)
   const canResetSpend = ['OWNER', 'ADMIN', 'FINANCE'].includes(orgRole)
   const canManageLifecycle = ['OWNER', 'ADMIN', 'DEVELOPER'].includes(orgRole)
+  const isEnterprise = Boolean(workspace.billingAccount?.enterpriseManaged)
+  const canFilterMember =
+    isEnterprise && Boolean(orgId) && ['OWNER', 'ADMIN'].includes(orgRole)
+
+  const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const [memberFilter, setMemberFilter] = useState('')
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(20)
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search.trim())
+      setPage(1)
+    }, 200)
+    return () => window.clearTimeout(timer)
+  }, [search])
 
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<ApiKeyRecord | null>(null)
@@ -403,18 +436,22 @@ export function ApiKeysPage() {
   } | null>(null)
 
   const query = useQuery({
-    queryKey: ['client-api-keys', accountId],
-    queryFn: () => keysApi.list(accountId!, { limit: 100, offset: 0 }),
+    queryKey: [
+      'client-api-keys',
+      accountId,
+      debouncedSearch,
+      memberFilter,
+      page,
+      pageSize,
+    ],
+    queryFn: () =>
+      keysApi.list(accountId!, {
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
+        ...(debouncedSearch ? { search: debouncedSearch } : {}),
+        ...(memberFilter ? { member_id: memberFilter } : {}),
+      }),
     enabled: Boolean(accountId),
-  })
-  const membersQuery = useQuery({
-    queryKey: ['client-org-members', orgId],
-    queryFn: () => orgsApi.listMembers(orgId!),
-    enabled: Boolean(
-      orgId &&
-      workspace.billingAccount?.enterpriseManaged &&
-      (orgRole === 'OWNER' || orgRole === 'ADMIN')
-    ),
   })
 
   const columns: ColumnDef<ApiKeyRecord>[] = [
@@ -426,7 +463,40 @@ export function ApiKeysPage() {
         <CopyableText value={row.original.keyPrefix} className='font-mono' />
       ),
     },
-    { accessorKey: 'role', header: '角色' },
+    ...(isEnterprise
+      ? [
+          {
+            id: 'member',
+            header: '归属成员',
+            cell: ({ row }) => {
+              const name = row.original.member_display_name
+              const email = row.original.member_email
+              if (name || email) {
+                return (
+                  <div className='min-w-0'>
+                    <div className='truncate font-medium'>{name ?? email}</div>
+                    {name && email && (
+                      <div className='truncate text-xs text-muted-foreground'>
+                        {email}
+                      </div>
+                    )}
+                  </div>
+                )
+              }
+              const id =
+                row.original.enterpriseMemberId ?? row.original.memberId
+              return id ? <CopyableText value={id} /> : '—'
+            },
+          } satisfies ColumnDef<ApiKeyRecord>,
+        ]
+      : []),
+    {
+      accessorKey: 'role',
+      header: '角色',
+      cell: ({ row }) => (
+        <StatusBadge domain='keyRole' value={row.original.role} />
+      ),
+    },
     {
       id: 'rate_limits',
       header: 'RPM / TPM',
@@ -461,7 +531,7 @@ export function ApiKeysPage() {
               atoms={row.original.spendLimitAtoms}
               currency={workspace.billingAccount?.currency}
             />{' '}
-            / {row.original.spendLimitWindow}
+            / {statusLabel('spendWindow', row.original.spendLimitWindow)}
           </span>
         ) : (
           '不限'
@@ -563,22 +633,62 @@ export function ApiKeysPage() {
         </Alert>
       )}
 
-      <QueryContent query={query}>
-        {({ items }) => (
-          <DataGrid
-            rows={items}
-            columns={columns}
-            getRowId={(item) => item.id}
-            emptyText='暂无 API Key，点击右上角创建一个吧。'
+      <div className='flex flex-wrap items-center gap-2'>
+        <Input
+          placeholder='搜索密钥名称或前缀…'
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          className='max-w-xs'
+        />
+        {canFilterMember && orgId && (
+          <MemberFilterPicker
+            orgId={orgId}
+            value={memberFilter}
+            onChange={(next) => {
+              setMemberFilter(next)
+              setPage(1)
+            }}
           />
+        )}
+      </div>
+
+      <QueryContent query={query}>
+        {({ items, total }) => (
+          <div className='space-y-3'>
+            <DataGrid
+              rows={items}
+              columns={columns}
+              getRowId={(item) => item.id}
+              emptyText='暂无 API Key，点击右上角创建一个吧。'
+            />
+            <Pager
+              page={page}
+              pageSize={pageSize}
+              hasNext={
+                total !== undefined
+                  ? page * pageSize < total
+                  : items.length >= pageSize
+              }
+              total={total}
+              onChange={(patch) => {
+                if (patch.pageSize !== undefined) {
+                  setPageSize(Number(patch.pageSize))
+                  setPage(1)
+                } else {
+                  setPage(patch.page !== undefined ? Number(patch.page) : 1)
+                }
+              }}
+            />
+          </div>
         )}
       </QueryContent>
 
       {creating && accountId && (
         <KeyDialog
           accountId={accountId}
+          orgId={orgId}
+          enterpriseManaged={isEnterprise}
           orgRole={orgRole}
-          members={membersQuery.data?.items ?? []}
           onCreated={(created) =>
             setRevealedSecret({ name: created.name, key: created.key })
           }
@@ -588,9 +698,10 @@ export function ApiKeysPage() {
       {editing && accountId && (
         <KeyDialog
           accountId={accountId}
+          orgId={orgId}
+          enterpriseManaged={isEnterprise}
           existing={editing}
           orgRole={orgRole}
-          members={membersQuery.data?.items ?? []}
           onClose={() => setEditing(null)}
         />
       )}

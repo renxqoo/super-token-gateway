@@ -268,7 +268,11 @@ export function createCreditPolicySync(
       : (await syncBillingAccountLocked(orm, account.id)).account;
   }
   return {
-    inspectAccountWallet(billingAccountId: string, includeLots: boolean) {
+    inspectAccountWallet(
+      billingAccountId: string,
+      includeLots: boolean,
+      lotScope?: "all" | "pool" | "member",
+    ) {
       return withEntityLock(LOCK_NS.billingAccount, billingAccountId, async (orm) => {
         const [billingAccount] = await orm
           .select()
@@ -280,6 +284,7 @@ export function createCreditPolicySync(
           readAccountCreditPolicy(orm, billingAccountId),
           readPlatformDefaultCreditPolicy(orm, billingAccount.currency),
         ]);
+        const effectiveLotScope = lotScope ?? (billingAccount.enterpriseManaged ? "pool" : "all");
         const wallet =
           billingAccount.gatewaySynced ||
           accountPolicy?.syncStatus === "CONFLICT" ||
@@ -288,6 +293,7 @@ export function createCreditPolicySync(
                 billingAccount.gatewayBillingAccountId,
                 billingAccount.currency,
                 includeLots,
+                effectiveLotScope,
               )
             : null;
         const meta = resolveWalletCreditMetadata({

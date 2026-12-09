@@ -54,6 +54,8 @@ type Application = {
   created_at: Date;
   decided_at: Date | null;
   ready?: boolean;
+  applicant_email?: string | null;
+  applicant_display_name?: string | null;
 };
 
 const conflict = (message: string) =>
@@ -63,6 +65,10 @@ function present(row: Application) {
   return {
     id: row.id,
     applicant_id: row.applicant_id,
+    ...(row.applicant_email !== undefined ? { applicant_email: row.applicant_email } : {}),
+    ...(row.applicant_display_name !== undefined
+      ? { applicant_display_name: row.applicant_display_name }
+      : {}),
     name: row.name,
     billing_currency: row.currency,
     purpose: row.purpose,
@@ -78,7 +84,10 @@ function present(row: Application) {
 
 function applicationRecords(db: SQL) {
   return db`
-    SELECT e.*, e.opened_at IS NOT NULL AS ready FROM public.enterprise_applications e
+    SELECT e.*, e.opened_at IS NOT NULL AS ready,
+      u.email AS applicant_email, u.display_name AS applicant_display_name
+    FROM public.enterprise_applications e
+    LEFT JOIN public.users u ON u.id = e.applicant_id
   `;
 }
 

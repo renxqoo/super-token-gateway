@@ -188,8 +188,12 @@ export function registerInternalFinanceRoutes({
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
     const currency = parseBody(currencySchema, c.req.query("currency") ?? "USD");
     const includeLots = c.req.query("include_lots") === "true";
+    const lotScope = parseBody(
+      z.enum(["all", "pool", "member"]).default("all"),
+      c.req.query("lot_scope"),
+    );
     const wallet = includeLots
-      ? await deps.ledger.getWalletWithLots(billingAccountId, currency)
+      ? await deps.ledger.getWalletWithLots(billingAccountId, currency, lotScope)
       : await deps.ledger.getWallet(billingAccountId, currency);
     if (!wallet) return c.json({ error: { code: "not_found", message: "Wallet not found" } }, 404);
     return c.json(wallet);

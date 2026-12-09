@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { pageSizes, type SearchPatch } from '@/lib/list-search'
+import { pageSizes } from '@/lib/list-search'
 import { Button } from '@/components/ui/button'
 import {
   Select,
@@ -14,7 +14,7 @@ type PagerProps = {
   pageSize: number
   hasNext: boolean
   total?: number
-  onChange: (patch: SearchPatch) => void
+  onChange: (patch: { page?: number; pageSize?: number }) => void
 }
 
 export function Pager({

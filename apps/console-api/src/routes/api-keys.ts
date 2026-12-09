@@ -1,14 +1,28 @@
 import { Hono } from "hono";
-import { and, desc, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  ilike,
+  isNotNull,
+  isNull,
+  or,
+  sql,
+  type SQL as DrizzleSQL,
+} from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
 import {
+  createApiKeySchema,
   lockClientKeyScope,
   requireDeveloperKeyCapacity,
   requireDeveloperKeyRole,
+  updateApiKeySchema,
 } from "./api-key-capacity.ts";
 import { playgroundOperations } from "@gateway/ai/values";
 import { derivePlaygroundKey, requireUsablePlaygroundKey } from "../playground-key.ts";
+import { resolveEnterpriseMemberDirectory } from "../enterprise-member-lookup.ts";
 import { recordAuditLog, requireBillingAccountAccess, sha256Hex, type AuthUser } from "../auth.ts";
 import {
   apiKeyRecords,
@@ -18,9 +32,6 @@ import {
   type SpendLimitWindow,
 } from "../db/schema.ts";
 import {
-  cidrSchema,
-  nonNegativeAtomsSchema,
-  operationEnum,
   parseJsonBody,
   parseLimitOffset,
   parseUuid,
@@ -31,39 +42,6 @@ import {
   type ConsoleDeps,
   type ConsoleEnv,
 } from "./shared.ts";
-
-const createApiKeySchema = z
-  .object({
-    name: z.string().trim().min(1).max(120),
-    member_id: z.uuid().optional(),
-    role: z.enum(["ADMIN", "BILLING", "INVOKER", "VIEWER"]).default("INVOKER"),
-    allowed_cidrs: z.array(cidrSchema).max(100).default([]),
-    models: z.array(z.string().min(1).max(150)).max(1000).default([]),
-    operations: z.array(operationEnum).max(32).default([]),
-    rpm: z.number().int().min(1).max(10_000_000).nullable().optional(),
-    tpm: z.number().int().min(1).max(9_007_199_254_740_991).nullable().optional(),
-    tags: z.array(z.string().trim().min(1).max(64)).max(20).default([]),
-    expires_at: z.iso.datetime({ offset: true }).nullable().optional(),
-    spend_limit_atoms: nonNegativeAtomsSchema.nullable().optional(),
-    spend_limit_window: z.enum(["LIFETIME", "DAILY", "MONTHLY"]).default("LIFETIME"),
-  })
-  .strict();
-
-const updateApiKeySchema = z
-  .object({
-    name: z.string().trim().min(1).max(120).optional(),
-    allowed_cidrs: z.array(cidrSchema).max(100).optional(),
-    models: z.array(z.string().min(1).max(150)).max(1000).optional(),
-    operations: z.array(operationEnum).max(32).optional(),
-    rpm: z.number().int().min(1).max(10_000_000).nullable().optional(),
-    tpm: z.number().int().min(1).max(9_007_199_254_740_991).nullable().optional(),
-    tags: z.array(z.string().trim().min(1).max(64)).max(20).optional(),
-    enabled: z.boolean().optional(),
-    expires_at: z.iso.datetime({ offset: true }).nullable().optional(),
-    spend_limit_atoms: nonNegativeAtomsSchema.nullable().optional(),
-    spend_limit_window: z.enum(["LIFETIME", "DAILY", "MONTHLY"]).optional(),
-  })
-  .strict();
 
 export const clientApiKeyCreatorRoles = ["OWNER", "ADMIN", "DEVELOPER"] as const;
 
@@ -325,21 +303,62 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
       billingAccountId,
     );
     const { limit, offset } = parseLimitOffset(c, 50, 200);
-    const items = await deps.orm
-      .select()
-      .from(apiKeyRecords)
-      .where(
-        and(
-          eq(apiKeyRecords.billingAccountId, billingAccountId),
-          enterpriseMemberId && role !== "OWNER" && role !== "ADMIN"
-            ? eq(apiKeyRecords.enterpriseMemberId, enterpriseMemberId)
-            : undefined,
-        ),
-      )
-      .orderBy(desc(apiKeyRecords.createdAt))
-      .limit(limit)
-      .offset(offset);
-    return c.json({ items: items.map(sanitizeApiKeyForClient), limit, offset });
+    const search = c.req.query("search")?.trim();
+    const memberFilter = c.req.query("member_id")?.trim();
+    const includeRevoked = c.req.query("include_revoked") === "true";
+    const conds: DrizzleSQL[] = [eq(apiKeyRecords.billingAccountId, billingAccountId)];
+    if (enterpriseMemberId && role !== "OWNER" && role !== "ADMIN") {
+      conds.push(eq(apiKeyRecords.enterpriseMemberId, enterpriseMemberId));
+    } else if (memberFilter) {
+      conds.push(eq(apiKeyRecords.enterpriseMemberId, parseUuid(memberFilter, "member_id")));
+    }
+    if (!includeRevoked && c.req.query("include_revoked") !== undefined) {
+      conds.push(isNull(apiKeyRecords.revokedAt));
+    }
+    if (search) {
+      conds.push(
+        or(
+          ilike(apiKeyRecords.name, `%${search}%`),
+          ilike(apiKeyRecords.keyPrefix, `%${search}%`),
+        )!,
+      );
+    }
+    const where = and(...conds);
+    const [items, countRows] = await Promise.all([
+      deps.orm
+        .select()
+        .from(apiKeyRecords)
+        .where(where)
+        .orderBy(desc(apiKeyRecords.createdAt), desc(apiKeyRecords.id))
+        .limit(limit)
+        .offset(offset),
+      deps.orm
+        .select({ total: sql<number>`count(*)::int` })
+        .from(apiKeyRecords)
+        .where(where),
+    ]);
+    const memberMap = await resolveEnterpriseMemberDirectory(
+      deps.db,
+      items.map((item) => item.enterpriseMemberId),
+    );
+    return c.json({
+      items: items.map((item) => {
+        const sanitized = sanitizeApiKeyForClient(item);
+        const owner = item.enterpriseMemberId ? memberMap.get(item.enterpriseMemberId) : undefined;
+        return {
+          ...sanitized,
+          ...(owner
+            ? {
+                member_display_name: owner.display_name,
+                member_email: owner.email,
+              }
+            : {}),
+        };
+      }),
+      total: Number(countRows[0]?.total ?? 0),
+      limit,
+      offset,
+    });
   });
 
   app.post("/billing-accounts/:billingAccountId/api-keys", async (c) => {

@@ -5,6 +5,7 @@ import { billingApi } from '@/api'
 import { totalUsageTokens } from '@gateway/kernel'
 import { ArrowRight, KeyRound, Sparkles, Terminal } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { resolvePersonalWalletAtoms } from '@/lib/wallet-display'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Button } from '@/components/ui/button'
 import { Amount } from '@/components/display/amount'
@@ -99,26 +100,42 @@ export function OverviewPage() {
           {(wallet) => (
             <StatCard
               label={
-                wallet.enterprise_managed &&
-                wallet.member_available_atoms !== undefined
-                  ? '我的可用额度'
-                  : '账户可用余额'
+                wallet.enterprise_managed ? '我的可用额度' : '账户可用余额'
               }
               value={
                 <Amount
-                  atoms={
-                    wallet.enterprise_managed &&
-                    wallet.member_available_atoms !== undefined
-                      ? wallet.member_available_atoms
-                      : wallet.available_atoms
-                  }
+                  atoms={resolvePersonalWalletAtoms(wallet)}
                   currency={wallet.currency}
                 />
               }
               hint={
-                <Link to='/billing' className='underline underline-offset-4'>
-                  查看账单与批次
-                </Link>
+                wallet.enterprise_managed &&
+                wallet.enterprise_total_available_atoms !== undefined ? (
+                  <div className='space-y-0.5'>
+                    <div>
+                      企业总余额{' '}
+                      <Amount
+                        atoms={wallet.enterprise_total_available_atoms}
+                        currency={wallet.currency}
+                      />{' '}
+                      · 可分配池{' '}
+                      <Amount
+                        atoms={wallet.assignable_atoms ?? '0'}
+                        currency={wallet.currency}
+                      />
+                    </div>
+                    <Link
+                      to='/billing'
+                      className='underline underline-offset-4'
+                    >
+                      查看账单与批次
+                    </Link>
+                  </div>
+                ) : (
+                  <Link to='/billing' className='underline underline-offset-4'>
+                    查看账单与批次
+                  </Link>
+                )
               }
             />
           )}

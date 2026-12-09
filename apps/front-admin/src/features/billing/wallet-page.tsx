@@ -25,12 +25,12 @@ import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { DataGrid } from '@/components/resource-table'
-import { useBillingAccounts } from '@/features/shared/entity-options'
 import { optionLabel, walletPolicyOptions } from '@/features/shared/options'
 import {
   AccountApiKeysTab,
   AccountCreditTab,
   AccountFlowsTab,
+  AccountMemberAllocationsTab,
   AccountOverridesTab,
 } from './account-detail-tabs'
 import { walletRestrictions } from './freeze-reason'
@@ -223,26 +223,75 @@ function WalletContent({
       )}
       <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
         <StatCard
-          label='可用余额'
-          value={<Amount atoms={wallet.available_atoms} currency={currency} />}
-        />
-        <StatCard
-          label='预占金额'
-          value={<Amount atoms={wallet.reserved_atoms} currency={currency} />}
-        />
-        <StatCard
-          label='欠款'
-          value={<Amount atoms={wallet.debt_atoms} currency={currency} />}
-        />
-        <StatCard
-          label='信用额度'
+          label={wallet.enterprise_managed ? '企业总可用余额' : '可用余额'}
           value={
-            <span className='inline-flex flex-wrap items-center gap-2'>
-              <Amount atoms={wallet.credit_limit_atoms} currency={currency} />
-              {modeBadge(wallet.credit_limit_mode, wallet.enterprise_managed)}
-            </span>
+            <Amount
+              atoms={
+                wallet.enterprise_managed
+                  ? (wallet.enterprise_total_available_atoms ??
+                    wallet.available_atoms)
+                  : wallet.available_atoms
+              }
+              currency={currency}
+            />
           }
         />
+        {wallet.enterprise_managed && wallet.assignable_atoms !== undefined ? (
+          <>
+            <StatCard
+              label='企业未分配池'
+              value={
+                <Amount atoms={wallet.assignable_atoms} currency={currency} />
+              }
+            />
+            <StatCard
+              label='成员已分配可用'
+              value={
+                <Amount
+                  atoms={wallet.member_available_atoms ?? '0'}
+                  currency={currency}
+                />
+              }
+            />
+            <StatCard
+              label='成员累计已用'
+              value={
+                <Amount
+                  atoms={wallet.member_spent_atoms ?? wallet.spent_atoms}
+                  currency={currency}
+                />
+              }
+            />
+          </>
+        ) : (
+          <>
+            <StatCard
+              label='预占金额'
+              value={
+                <Amount atoms={wallet.reserved_atoms} currency={currency} />
+              }
+            />
+            <StatCard
+              label='欠款'
+              value={<Amount atoms={wallet.debt_atoms} currency={currency} />}
+            />
+            <StatCard
+              label='信用额度'
+              value={
+                <span className='inline-flex flex-wrap items-center gap-2'>
+                  <Amount
+                    atoms={wallet.credit_limit_atoms}
+                    currency={currency}
+                  />
+                  {modeBadge(
+                    wallet.credit_limit_mode,
+                    wallet.enterprise_managed
+                  )}
+                </span>
+              }
+            />
+          </>
+        )}
       </div>
       <SectionCard title='钱包信息'>
         <DetailList
@@ -293,7 +342,16 @@ function WalletContent({
           ]}
         />
       </SectionCard>
-      <SectionCard title='额度批次'>
+      <SectionCard
+        title={
+          wallet.enterprise_managed ? '企业资金批次（充值与赠金）' : '额度批次'
+        }
+        description={
+          wallet.enterprise_managed
+            ? '仅展示企业主资金池的现金充值与赠金批次；成员子额度请切换至「成员额度分配」标签页查阅。'
+            : undefined
+        }
+      >
         <DataGrid
           rows={wallet.lots ?? []}
           columns={lotColumns(currency)}
@@ -312,7 +370,14 @@ function WalletContent({
   )
 }
 
-const accountTabs = ['wallet', 'flows', 'api-keys', 'overrides', 'credit']
+const accountTabs = [
+  'wallet',
+  'allocations',
+  'flows',
+  'api-keys',
+  'overrides',
+  'credit',
+]
 
 export function WalletPage() {
   const { accountId } = route.useParams()
@@ -322,7 +387,19 @@ export function WalletPage() {
     typeof search.tab === 'string' && accountTabs.includes(search.tab)
       ? search.tab
       : 'wallet'
-  const account = useBillingAccounts().rows.find(({ id }) => id === accountId)
+  const accountLookup = useQuery({
+    queryKey: ['billing-account-lookup', accountId],
+    queryFn: async () => {
+      const res = await financeApi.listBillingAccounts({
+        limit: 5,
+        offset: 0,
+        search: accountId,
+      })
+      return res.items.find((item) => item.id === accountId) ?? null
+    },
+    staleTime: 60_000,
+  })
+  const account = accountLookup.data ?? undefined
   const query = useQuery({
     queryKey: ['wallet', accountId],
     queryFn: () => financeApi.getWallet(accountId),
@@ -364,6 +441,9 @@ export function WalletPage() {
           >
             <TabsList aria-label='计费账户详情视图' className='flex-wrap'>
               <TabsTrigger value='wallet'>钱包与额度批次</TabsTrigger>
+              {wallet.enterprise_managed && (
+                <TabsTrigger value='allocations'>成员额度分配</TabsTrigger>
+              )}
               <TabsTrigger value='flows'>消费与资金流水</TabsTrigger>
               <TabsTrigger value='api-keys'>API Key</TabsTrigger>
               <TabsTrigger value='overrides'>专属定价</TabsTrigger>
@@ -376,6 +456,11 @@ export function WalletPage() {
                 wallet={wallet}
               />
             </TabsContent>
+            {wallet.enterprise_managed && (
+              <TabsContent value='allocations'>
+                <AccountMemberAllocationsTab accountId={accountId} />
+              </TabsContent>
+            )}
             <TabsContent value='flows'>
               <AccountFlowsTab accountId={accountId} />
             </TabsContent>

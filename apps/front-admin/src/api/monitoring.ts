@@ -156,5 +156,10 @@ export const monitoringApi = {
       to?: string
     }
   ) => http.get<OffsetPage<AuditLog>>('/audit-logs', query),
-  getPendingSync: () => http.get<PendingSyncResponse>('/sync/pending'),
+  getPendingSync: (query?: {
+    entity_type?: string
+    sync_status?: string
+    limit?: number
+    offset?: number
+  }) => http.get<PendingSyncResponse>('/sync/pending', query),
 }

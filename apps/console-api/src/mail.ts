@@ -40,14 +40,16 @@ export async function queueInvitationMail(
   },
 ) {
   if (input.enterpriseId) {
+    const hourlyLimit = config.inviteHourlyLimit ?? 1000;
     await tx`SELECT pg_advisory_xact_lock(88421012, hashtext(${input.enterpriseId}))`;
     const [usage] = await tx<{ sent: number }[]>`
       SELECT count(*)::int AS sent FROM public.console_mail_jobs j
       JOIN public.org_invitations i ON i.id = j.resource_id
       WHERE i.org_id = ${input.enterpriseId} AND j.kind = 'MEMBER_INVITATION'
+        AND NOT (i.status = 'REVOKED' AND j.sent_at IS NULL)
         AND j.created_at > clock_timestamp() - interval '1 hour'
     `;
-    if ((usage?.sent ?? 0) >= 200) {
+    if ((usage?.sent ?? 0) >= hourlyLimit) {
       throw new GatewayError(429, "invitation_rate_limited", "Enterprise invitation limit reached");
     }
   }
@@ -103,12 +105,12 @@ export async function deliverConsoleMail(
     WHERE id IN (
       SELECT id FROM public.console_mail_jobs WHERE ciphertext IS NOT NULL AND due_at <= clock_timestamp()
         AND expires_at > clock_timestamp() AND attempts < 8
-      ORDER BY due_at, id LIMIT 10 FOR NO KEY UPDATE SKIP LOCKED
+      ORDER BY due_at, id LIMIT 50 FOR NO KEY UPDATE SKIP LOCKED
     )
     RETURNING id, attempts, ciphertext
   `;
-  for (const job of jobs) {
-    if (signal?.aborted) break;
+  const sendOne = async (job: { id: string; attempts: number; ciphertext: string }) => {
+    if (signal?.aborted) return;
     let delivered = false;
     try {
       const timeout = AbortSignal.timeout(4_000);
@@ -134,6 +136,17 @@ export async function deliverConsoleMail(
         due_at = clock_timestamp() + make_interval(secs => ${Math.min(1800, 2 ** job.attempts * 5)})
       WHERE id = ${job.id} AND claim = ${claim}
     `;
-  }
+  };
+  let nextIndex = 0;
+  const workerCount = Math.min(5, jobs.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < jobs.length) {
+        if (signal?.aborted) return;
+        const job = jobs[nextIndex++]!;
+        await sendOne(job);
+      }
+    }),
+  );
   return jobs.length;
 }

@@ -315,15 +315,12 @@ describe('enterprise applications', () => {
     )
     const dialog = screen.getByRole('dialog', { name: '申请开通企业工作空间' })
     await userEvent.fill(dialog.getByLabelText('企业名称'), 'Acme')
-    await userEvent.fill(dialog.getByLabelText('计费币种'), 'POINTS')
-    await userEvent.fill(dialog.getByLabelText('使用场景与说明'), '团队调用')
-    await userEvent.click(dialog.getByRole('button', { name: '提交申请' }))
+    await userEvent.click(dialog.getByRole('combobox', { name: '计费币种' }))
     await expect
-      .element(dialog.getByText('企业账户只能使用法币计费'))
-      .toBeVisible()
-    expect(clientServer.requestsTo('POST /enterprise-applications')).toEqual([])
-
-    await userEvent.fill(dialog.getByLabelText('计费币种'), 'CNY')
+      .element(screen.getByRole('option', { name: /POINTS|积分/ }))
+      .not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('option', { name: '人民币（CNY）' }))
+    await userEvent.fill(dialog.getByLabelText('使用场景与说明'), '团队调用')
     await userEvent.click(dialog.getByRole('button', { name: '提交申请' }))
     await expect
       .poll(() => clientServer.requestsTo('POST /enterprise-applications'))

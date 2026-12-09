@@ -88,6 +88,16 @@ export type Wallet = {
   credit_limit_atoms: string
   credit_reserved_atoms: string
   enterprise_managed?: boolean
+  assignable_atoms?: string
+  assignable_decimal?: string
+  member_available_atoms?: string
+  member_available_decimal?: string
+  member_reserved_atoms?: string
+  member_reserved_decimal?: string
+  member_spent_atoms?: string
+  member_spent_decimal?: string
+  enterprise_total_available_atoms?: string
+  enterprise_total_available_decimal?: string
   credit_limit_mode?: WalletPolicyMode
   wallet_policy_mode?: WalletPolicyMode
   platform_default_credit_limit_atoms?: string
@@ -246,10 +256,28 @@ export type CreditBatchResult = {
   items: CreditBatchItem[]
 }
 
+export type AdminEnterpriseAllocation = {
+  id: string
+  member_id: string
+  member_display_name?: string | null
+  member_email?: string | null
+  member_role?: string | null
+  amount_atoms: string
+  available_atoms: string
+  reserved_atoms: string
+  spent_atoms: string
+  status: 'ACTIVE' | 'REVOKED' | 'EXPIRED'
+  expires_at: string | null
+  created_at: string
+  reason: string
+}
+
 export type Charge = {
   id: string
   request_id: string
   billing_account_id: string
+  billing_account_name?: string | null
+  org_name?: string | null
   wallet_id: string
   api_key_id: string | null
   channel_id: string | null
@@ -281,6 +309,8 @@ export type Transaction = {
   side: 'CUSTOMER' | 'SUPPLIER'
   entity_id: string
   billing_account_id: string | null
+  billing_account_name?: string | null
+  org_name?: string | null
   charge_id: string | null
   account_id: string | null
   kind: string
@@ -583,7 +613,11 @@ export type SummaryCurrency = SummaryAmounts & {
   supplier_adjustment_net_atoms: string
 }
 
-export type SummaryDimension = SummaryAmounts & { key: string }
+export type SummaryDimension = SummaryAmounts & {
+  key: string
+  billing_account_name?: string | null
+  org_name?: string | null
+}
 
 type FinanceSummary = {
   by_currency: SummaryCurrency[]
@@ -616,6 +650,8 @@ export const financeApi = {
       enabled?: string
       frozen?: string
       has_debt?: string
+      kind?: string
+      enterprise_managed?: string
     }
   ) =>
     http.get<
@@ -623,7 +659,16 @@ export const financeApi = {
     >('/billing-accounts', query),
   updateBillingAccount: (id: string, body: Partial<BillingAccountInput>) =>
     http.patch<BillingAccount>(`/billing-accounts/${segment(id)}`, body),
-  getWallet: (id: string) => http.get<Wallet>(`${accountPath(id)}/wallet`),
+  getWallet: (id: string, query?: { lot_scope?: 'all' | 'pool' | 'member' }) =>
+    http.get<Wallet>(`${accountPath(id)}/wallet`, query),
+  listMemberAllocations: (
+    id: string,
+    query: PageQuery & { search?: string; member_id?: string }
+  ) =>
+    http.get<OffsetPage<AdminEnterpriseAllocation> & { currency: string }>(
+      `${accountPath(id)}/member-allocations`,
+      query
+    ),
   topUp: (id: string, body: CreditInput) =>
     http.post<JsonObject>(`${accountPath(id)}/topups`, body),
   grant: (id: string, body: GrantInput) =>

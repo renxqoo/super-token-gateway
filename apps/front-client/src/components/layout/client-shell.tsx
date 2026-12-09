@@ -6,7 +6,9 @@ import { Command, LogOut, Menu, Shield, Wallet } from 'lucide-react'
 import { useAuthStore } from '@/stores/auth-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 import { billingUnitLabel } from '@/lib/money'
+import { statusLabel } from '@/lib/status'
 import { cn } from '@/lib/utils'
+import { resolvePersonalWalletAtoms } from '@/lib/wallet-display'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -182,10 +184,7 @@ export function ClientShell() {
   }
 
   const wallet = walletQuery.data
-  const displayAtoms =
-    wallet?.enterprise_managed && wallet.member_available_atoms !== undefined
-      ? wallet.member_available_atoms
-      : wallet?.available_atoms
+  const displayAtoms = resolvePersonalWalletAtoms(wallet)
 
   return (
     <div className='flex min-h-svh w-full bg-background'>
@@ -235,7 +234,9 @@ export function ClientShell() {
                 className='inline-flex items-center gap-1.5 rounded-full border bg-muted/40 px-3 py-1 text-xs font-medium hover:bg-muted'
               >
                 <Wallet className='size-3.5 text-primary' />
-                <span>可用余额</span>
+                <span>
+                  {wallet.enterprise_managed ? '我的额度' : '可用余额'}
+                </span>
                 <Amount
                   atoms={displayAtoms}
                   currency={wallet.currency}
@@ -245,7 +246,7 @@ export function ClientShell() {
             )}
             {workspace.org && (
               <Badge variant='outline' className='hidden sm:inline-flex'>
-                {workspace.org.role}
+                {statusLabel('orgRole', workspace.org.role)}
               </Badge>
             )}
             <ThemeSwitch />

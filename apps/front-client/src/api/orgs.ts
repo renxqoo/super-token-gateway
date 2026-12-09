@@ -76,14 +76,30 @@ export type OrgBillingProfile = {
   updated_at: string | null
 }
 
+export type BatchInviteResult = {
+  succeeded: (OrgInvitation & { invitation_token?: string })[]
+  failed: { email: string; code: string; message: string }[]
+}
+
+export type AcceptInvitationResponse = {
+  ok?: boolean
+  org_id?: string
+  role?: OrgRole
+  member_id?: string
+  status?: string
+} & JsonObject
+
 export const orgsApi = {
   listOrgs: (query?: Partial<PageQuery>) =>
     http.get<OffsetPage<Organization>>('/orgs', query),
   getOrg: (orgId: string) => http.get<Organization>(`/orgs/${segment(orgId)}`),
   updateOrg: (orgId: string, body: { name?: string }) =>
     http.patch<Organization>(`/orgs/${segment(orgId)}`, body),
-  listMembers: (orgId: string) =>
-    http.get<{ items: OrgMember[] }>(`/orgs/${segment(orgId)}/members`),
+  listMembers: (
+    orgId: string,
+    query?: Partial<PageQuery> & { search?: string; role?: string }
+  ) =>
+    http.get<OffsetPage<OrgMember>>(`/orgs/${segment(orgId)}/members`, query),
   updateMemberRole: (
     orgId: string,
     memberId: string,
@@ -97,14 +113,28 @@ export const orgsApi = {
     http.delete<JsonObject>(
       `/orgs/${segment(orgId)}/members/${segment(memberId)}`
     ),
-  listInvitations: (orgId: string) =>
-    http.get<{ items: OrgInvitation[] }>(`/orgs/${segment(orgId)}/invitations`),
+  listInvitations: (
+    orgId: string,
+    query?: Partial<PageQuery> & { status?: string; search?: string }
+  ) =>
+    http.get<OffsetPage<OrgInvitation>>(
+      `/orgs/${segment(orgId)}/invitations`,
+      query
+    ),
   createInvitation: (
     orgId: string,
     body: { email: string; role: Exclude<OrgRole, 'OWNER'> }
   ) =>
     http.post<OrgInvitation & { invitation_token?: string }>(
       `/orgs/${segment(orgId)}/invitations`,
+      body
+    ),
+  batchCreateInvitations: (
+    orgId: string,
+    body: { items: { email: string; role: Exclude<OrgRole, 'OWNER'> }[] }
+  ) =>
+    http.post<BatchInviteResult>(
+      `/orgs/${segment(orgId)}/invitations/batch`,
       body
     ),
   resendInvitation: (orgId: string, invitationId: string) =>
@@ -116,7 +146,9 @@ export const orgsApi = {
       `/orgs/${segment(orgId)}/invitations/${segment(invitationId)}`
     ),
   acceptInvitation: (token: string) =>
-    http.post<JsonObject>(`/invitations/${segment(token)}/accept`),
+    http.post<AcceptInvitationResponse>(
+      `/invitations/${segment(token)}/accept`
+    ),
   listBillingAccounts: (orgId: string) =>
     http.get<{ items: BillingAccount[] }>(
       `/orgs/${segment(orgId)}/billing-accounts`
@@ -139,7 +171,10 @@ export const orgsApi = {
       `/billing-accounts/${segment(billingAccountId)}`,
       body
     ),
-  listAuditLogs: (orgId: string, query?: Partial<PageQuery>) =>
+  listAuditLogs: (
+    orgId: string,
+    query?: Partial<PageQuery> & { action?: string }
+  ) =>
     http.get<OffsetPage<OrgAuditLog>>(
       `/orgs/${segment(orgId)}/audit-logs`,
       query

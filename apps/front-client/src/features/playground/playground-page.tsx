@@ -229,15 +229,22 @@ function AccountPlayground({
         targetA
       tasks.push(runSingle(targetB, setPaneB, controller.signal))
     }
-    const [replyA] = await Promise.all(tasks)
-    if (!controller.signal.aborted && !compareMode && canStream && replyA) {
-      setHistory((prev) => [
-        ...prev,
-        { role: 'user', content: userPrompt },
-        { role: 'assistant', content: replyA },
-      ])
+    try {
+      const [replyA] = await Promise.all(tasks)
+      if (!controller.signal.aborted && !compareMode && canStream && replyA) {
+        setHistory((prev) => [
+          ...prev,
+          { role: 'user', content: userPrompt },
+          { role: 'assistant', content: replyA },
+        ])
+      }
+    } finally {
+      abortRef.current = null
+      void queryClient.invalidateQueries({ queryKey: ['client-wallet'] })
+      void queryClient.invalidateQueries({
+        queryKey: ['client-usage-summary'],
+      })
     }
-    abortRef.current = null
   }
 
   const running = paneA.running || paneB.running

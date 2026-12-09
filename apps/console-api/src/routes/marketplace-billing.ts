@@ -12,29 +12,24 @@ import {
   eq,
   gt,
   gte,
+  ilike,
   inArray,
   isNull,
   lte,
+  or,
   sql,
   type SQL as DrizzleSQL,
 } from "drizzle-orm";
-import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
 import { AMOUNT_DECIMALS } from "@gateway/kernel";
+import { canReadEnterpriseFinance, requireBillingAccountAccess } from "../auth.ts";
 import {
-  canReadEnterpriseFinance,
-  isSafePublicWebhookUrl,
-  recordAuditLog,
-  requireBillingAccountAccess,
-} from "../auth.ts";
-import {
-  alertDeliveries,
-  alertRules,
   apiKeyRecords,
   modelCatalog,
   usageDailyRollups,
   usageHourlyRollups,
 } from "../db/schema.ts";
+import { registerClientAlertRoutes } from "./client-alerts.ts";
 import {
   buildSdkSnippets,
   resolveMarketplacePricing,
@@ -48,11 +43,9 @@ import {
 } from "../credit-policy.ts";
 import {
   enrichWalletDecimals,
-  nonNegativeAtomsSchema,
   parseIsoDateParam,
   parseIsoDatetimeParam,
   parseBillingAccountFilter,
-  parseJsonBody,
   parseLimitOffset,
   parseUuid,
   requireClientAuth,
@@ -63,51 +56,9 @@ import {
   type ConsoleEnv,
 } from "./shared.ts";
 
-const visibleAlertRule = {
-  id: alertRules.id,
-  billingAccountId: alertRules.billingAccountId,
-  kind: alertRules.kind,
-  thresholdAtoms: alertRules.thresholdAtoms,
-  enabled: alertRules.enabled,
-  lastTriggeredAt: alertRules.lastTriggeredAt,
-  createdAt: alertRules.createdAt,
-  updatedAt: alertRules.updatedAt,
-  webhookConfigured: sql<boolean>`${alertRules.webhookUrl} IS NOT NULL`,
-};
-
-const visibleAlertDelivery = {
-  id: alertDeliveries.id,
-  ruleId: alertDeliveries.ruleId,
-  billingAccountId: alertDeliveries.billingAccountId,
-  status: alertDeliveries.status,
-  attempts: alertDeliveries.attempts,
-  nextAttemptAt: alertDeliveries.nextAttemptAt,
-  lastHttpStatus: alertDeliveries.lastHttpStatus,
-  deliveredAt: alertDeliveries.deliveredAt,
-  payload: alertDeliveries.payload,
-  createdAt: alertDeliveries.createdAt,
-  webhookConfigured: sql<boolean>`${alertDeliveries.webhookUrl} IS NOT NULL`,
-};
-
 export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
   const app = new Hono<ConsoleEnv>();
   const auth = requireClientAuth(deps);
-
-  const createAlertSchema = z
-    .object({
-      kind: z.enum(["LOW_BALANCE", "DAILY_SPEND"]),
-      threshold_atoms: nonNegativeAtomsSchema,
-      webhook_url: z
-        .url()
-        .max(1000)
-        .refine((v) => deps.config.allowPrivateAlertWebhooks || isSafePublicWebhookUrl(v), {
-          message: "webhook_url must be a public HTTPS URL",
-        })
-        .nullable()
-        .optional(),
-      enabled: z.boolean().default(true),
-    })
-    .strict();
 
   app.get("/models", async (c) => {
     const category = c.req.query("category")?.trim();
@@ -265,7 +216,16 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
       const balance = await deps.gateway.enterprise.getEnterpriseBalance(
         billingAccount.gatewayBillingAccountId,
         full ? undefined : enterpriseMemberId,
+        full ? enterpriseMemberId : undefined,
       );
+      const enterpriseTotalAtoms =
+        typeof balance.enterprise_total_available_atoms === "string"
+          ? balance.enterprise_total_available_atoms
+          : full &&
+              typeof balance.assignable_atoms === "string" &&
+              typeof balance.member_available_atoms === "string"
+            ? (BigInt(balance.assignable_atoms) + BigInt(balance.member_available_atoms)).toString()
+            : undefined;
       return c.json({
         ...enrichWalletDecimals({
           ...balance,
@@ -280,6 +240,22 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         member_available_decimal: safeFormatAtoms(balance.member_available_atoms),
         member_reserved_decimal: safeFormatAtoms(balance.member_reserved_atoms),
         member_spent_decimal: safeFormatAtoms(balance.member_spent_atoms),
+        ...(enterpriseTotalAtoms !== undefined
+          ? {
+              enterprise_total_available_atoms: enterpriseTotalAtoms,
+              enterprise_total_available_decimal: safeFormatAtoms(enterpriseTotalAtoms),
+            }
+          : {}),
+        ...(balance.self_member_available_atoms !== undefined
+          ? {
+              self_member_available_atoms: balance.self_member_available_atoms,
+              self_member_available_decimal: safeFormatAtoms(balance.self_member_available_atoms),
+              self_member_reserved_atoms: balance.self_member_reserved_atoms,
+              self_member_reserved_decimal: safeFormatAtoms(balance.self_member_reserved_atoms),
+              self_member_spent_atoms: balance.self_member_spent_atoms,
+              self_member_spent_decimal: safeFormatAtoms(balance.self_member_spent_atoms),
+            }
+          : {}),
       });
     }
     if (!billingAccount.gatewaySynced) {
@@ -576,24 +552,54 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
   app.get("/billing-accounts/:billingAccountId/usage/by-key", auth, async (c) => {
     const { billingAccount, billingAccountId, where } = await dailyUsageScope(c);
     const { limit, offset } = parseLimitOffset(c, 100, 500);
+    const search = c.req.query("search")?.trim();
+    let effectiveWhere = where;
+    if (search) {
+      const matchedKeys = await deps.orm
+        .select({ id: apiKeyRecords.id })
+        .from(apiKeyRecords)
+        .where(
+          and(
+            eq(apiKeyRecords.billingAccountId, billingAccountId),
+            or(
+              ilike(apiKeyRecords.name, `%${search}%`),
+              ilike(apiKeyRecords.keyPrefix, `%${search}%`),
+            )!,
+          ),
+        );
+      const matchedIds = matchedKeys.map((k) => k.id);
+      if (matchedIds.length === 0) {
+        return c.json({ currency: billingAccount.currency, items: [], total: 0, limit, offset });
+      }
+      effectiveWhere = and(where, inArray(usageDailyRollups.apiKeyId, matchedIds));
+    }
 
-    const rows = await deps.orm
-      .select({
-        api_key_id: usageDailyRollups.apiKeyId,
-        request_count: sql<string>`sum(${usageDailyRollups.requestCount})::bigint::text`,
-        customer_atoms: sql<string>`sum(${usageDailyRollups.customerAtoms})::text`,
-        input_tokens: sql<string>`sum(${usageDailyRollups.inputTokens})::text`,
-        output_tokens: sql<string>`sum(${usageDailyRollups.outputTokens})::text`,
-        cached_input_tokens: sql<string>`sum(${usageDailyRollups.cachedInputTokens})::text`,
-        cache_write_tokens: sql<string>`sum(${usageDailyRollups.cacheWriteTokens})::text`,
-        reasoning_tokens: sql<string>`sum(${usageDailyRollups.reasoningTokens})::text`,
-      })
-      .from(usageDailyRollups)
-      .where(where)
-      .groupBy(usageDailyRollups.apiKeyId)
-      .orderBy(desc(sql`sum(${usageDailyRollups.customerAtoms})`), asc(usageDailyRollups.apiKeyId))
-      .limit(limit)
-      .offset(offset);
+    const [rows, countRows] = await Promise.all([
+      deps.orm
+        .select({
+          api_key_id: usageDailyRollups.apiKeyId,
+          request_count: sql<string>`sum(${usageDailyRollups.requestCount})::bigint::text`,
+          customer_atoms: sql<string>`sum(${usageDailyRollups.customerAtoms})::text`,
+          input_tokens: sql<string>`sum(${usageDailyRollups.inputTokens})::text`,
+          output_tokens: sql<string>`sum(${usageDailyRollups.outputTokens})::text`,
+          cached_input_tokens: sql<string>`sum(${usageDailyRollups.cachedInputTokens})::text`,
+          cache_write_tokens: sql<string>`sum(${usageDailyRollups.cacheWriteTokens})::text`,
+          reasoning_tokens: sql<string>`sum(${usageDailyRollups.reasoningTokens})::text`,
+        })
+        .from(usageDailyRollups)
+        .where(effectiveWhere)
+        .groupBy(usageDailyRollups.apiKeyId)
+        .orderBy(
+          desc(sql`sum(${usageDailyRollups.customerAtoms})`),
+          asc(usageDailyRollups.apiKeyId),
+        )
+        .limit(limit)
+        .offset(offset),
+      deps.orm
+        .select({ total: sql<number>`count(DISTINCT ${usageDailyRollups.apiKeyId})::int` })
+        .from(usageDailyRollups)
+        .where(effectiveWhere),
+    ]);
     const keyIds = rows.map((r) => r.api_key_id).filter(Boolean);
     const keys =
       keyIds.length > 0
@@ -623,6 +629,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         key_name: r.api_key_id ? (keyMap.get(r.api_key_id)?.name ?? null) : null,
         key_prefix: r.api_key_id ? (keyMap.get(r.api_key_id)?.keyPrefix ?? null) : null,
       })),
+      total: Number(countRows[0]?.total ?? 0),
       limit,
       offset,
     });
@@ -669,101 +676,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
     });
   });
 
-  app.get("/billing-accounts/:billingAccountId/alerts", auth, async (c) => {
-    const user = c.get("user");
-    const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-    const { role, enterpriseMemberId } = await requireBillingAccountAccess(
-      deps.orm,
-      user.id,
-      billingAccountId,
-    );
-    if (enterpriseMemberId && !canReadEnterpriseFinance(role)) {
-      throw new GatewayError(403, "forbidden", "Requires enterprise financial permission");
-    }
-    const [rules, deliveries] = await Promise.all([
-      deps.orm
-        .select(visibleAlertRule)
-        .from(alertRules)
-        .where(eq(alertRules.billingAccountId, billingAccountId))
-        .orderBy(desc(alertRules.createdAt)),
-      deps.orm
-        .select(visibleAlertDelivery)
-        .from(alertDeliveries)
-        .where(eq(alertDeliveries.billingAccountId, billingAccountId))
-        .orderBy(desc(alertDeliveries.createdAt))
-        .limit(50),
-    ]);
-    return c.json({
-      rules,
-      recent_deliveries: deliveries.map((delivery) => ({
-        ...delivery,
-        payload: toBillingAccountScope(delivery.payload, billingAccountId),
-      })),
-    });
-  });
-
-  app.post("/billing-accounts/:billingAccountId/alerts", auth, async (c) => {
-    const user = c.get("user");
-    const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-    const { billingAccount, role, enterpriseMemberId } = await requireBillingAccountAccess(
-      deps.orm,
-      user.id,
-      billingAccountId,
-      ["OWNER", "ADMIN", "FINANCE"],
-    );
-    if (enterpriseMemberId && !canReadEnterpriseFinance(role)) {
-      throw new GatewayError(403, "forbidden", "Requires enterprise financial permission");
-    }
-    const body = await parseJsonBody(c, createAlertSchema);
-    const ruleId = crypto.randomUUID();
-    const [created] = await deps.orm
-      .insert(alertRules)
-      .values({
-        id: ruleId,
-        billingAccountId,
-        kind: body.kind,
-        thresholdAtoms: body.threshold_atoms,
-        webhookUrl: body.webhook_url ?? null,
-        enabled: body.enabled,
-      })
-      .returning(visibleAlertRule);
-    await recordAuditLog(deps.orm, {
-      actor: user,
-      orgId: billingAccount.orgId,
-      action: "alert.create",
-      targetType: "alert_rule",
-      targetId: ruleId,
-    });
-    return c.json(created, 201);
-  });
-
-  app.delete("/billing-accounts/:billingAccountId/alerts/:ruleId", auth, async (c) => {
-    const user = c.get("user");
-    const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-    const ruleId = parseUuid(c.req.param("ruleId"), "ruleId");
-    const { billingAccount, role, enterpriseMemberId } = await requireBillingAccountAccess(
-      deps.orm,
-      user.id,
-      billingAccountId,
-      ["OWNER", "ADMIN", "FINANCE"],
-    );
-    if (enterpriseMemberId && !canReadEnterpriseFinance(role)) {
-      throw new GatewayError(403, "forbidden", "Requires enterprise financial permission");
-    }
-    const deleted = await deps.orm
-      .delete(alertRules)
-      .where(and(eq(alertRules.id, ruleId), eq(alertRules.billingAccountId, billingAccountId)))
-      .returning({ id: alertRules.id });
-    if (deleted.length === 0) throw new GatewayError(404, "not_found", "Alert rule not found");
-    await recordAuditLog(deps.orm, {
-      actor: user,
-      orgId: billingAccount.orgId,
-      action: "alert.delete",
-      targetType: "alert_rule",
-      targetId: ruleId,
-    });
-    return c.json({ ok: true, id: ruleId });
-  });
+  registerClientAlertRoutes(app, deps);
 
   return app;
 }

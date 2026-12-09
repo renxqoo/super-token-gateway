@@ -1,14 +1,15 @@
 import { useState } from 'react'
 import { z } from 'zod'
-import { useQuery } from '@tanstack/react-query'
-import { useNavigate, useSearch } from '@tanstack/react-router'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
-import { enterpriseApi, parityApi } from '@/api'
+import { enterpriseApi, parityApi, usersApi } from '@/api'
 import { type AdminEnterpriseOpeningItem } from '@/api/parity'
 import { formatDateTime } from '@/lib/datetime'
 import { currencySchema, requiredText } from '@/lib/validation'
 import { Button } from '@/components/ui/button'
-import { JsonView } from '@/components/display/json-view'
+import { CopyableText } from '@/components/display/copyable-text'
+import { DetailList } from '@/components/display/detail-list'
 import { StatusBadge } from '@/components/display/status-badge'
 import {
   ApiForm,
@@ -22,7 +23,6 @@ import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { DataGrid } from '@/components/resource-table'
 import { CurrencyField } from '@/features/shared/currency-select'
-import { useUsers } from '@/features/shared/entity-options'
 import { IdLookup } from '@/features/shared/id-lookup'
 import { useIntentId } from '@/features/shared/use-intent-id'
 
@@ -71,12 +71,27 @@ export function OpeningForm({
   onCreated: (id: string) => void
 }) {
   const ids = useIntentId()
-  const users = useUsers()
-  const eligible = new Set(
-    users.rows
-      .filter((user) => user.status === 'ACTIVE' && !user.is_platform_admin)
-      .map((user) => user.id)
-  )
+  const [userSearch, setUserSearch] = useState('')
+  const trimmedSearch = userSearch.trim()
+  const usersQuery = useQuery({
+    queryKey: ['users', 'opening-owner-options', trimmedSearch],
+    queryFn: () =>
+      usersApi.list({
+        limit: 30,
+        offset: 0,
+        status: 'ACTIVE',
+        is_platform_admin: 'false',
+        ...(trimmedSearch ? { search: trimmedSearch } : {}),
+      }),
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+  })
+  const userOptions = (usersQuery.data?.items ?? [])
+    .filter((user) => user.status === 'ACTIVE' && !user.is_platform_admin)
+    .map((user) => ({
+      value: user.id,
+      label: `${user.display_name}（${user.email}）`,
+    }))
   const [openingId, setOpeningId] = useState('')
 
   return (
@@ -99,6 +114,7 @@ export function OpeningForm({
         'enterprise-openings',
         'billing-accounts',
         'invitations',
+        'admin-orgs',
       ]}
       onSubmit={async (values) => {
         const intent = {
@@ -122,6 +138,7 @@ export function OpeningForm({
         onCreated(data.id)
         ids.reset()
         setOpeningId('')
+        setUserSearch('')
       }}
     >
       {({ control, watch }) => (
@@ -146,9 +163,14 @@ export function OpeningForm({
               control={control}
               name='owner_user_id'
               label='用户'
-              description='仅列出状态正常的非管理员用户。'
-              options={users.options.filter(({ value }) => eligible.has(value))}
-              loading={users.loading}
+              description='按姓名或邮箱服务端搜索，仅列出状态正常的非管理员用户。'
+              options={userOptions}
+              loading={usersQuery.isFetching}
+              allowCustom={false}
+              searchValue={userSearch}
+              onSearchChange={setUserSearch}
+              shouldFilter={false}
+              searchPlaceholder='搜索用户名或邮箱…'
             />
           ) : (
             <>
@@ -184,12 +206,69 @@ function OpeningStatus({ id }: { id: string }) {
   })
   return (
     <QueryContent query={query}>
-      {(opening) => (
-        <div className='space-y-3'>
-          <StatusBadge domain='application' value={opening.status} />
-          <JsonView value={opening} />
-        </div>
-      )}
+      {(opening) => {
+        const orgId =
+          typeof opening.organization_id === 'string'
+            ? opening.organization_id
+            : null
+        const accountId =
+          typeof opening.billing_account_id === 'string'
+            ? opening.billing_account_id
+            : null
+        const name = typeof opening.name === 'string' ? opening.name : '—'
+        const currency =
+          typeof opening.billing_currency === 'string'
+            ? opening.billing_currency
+            : '—'
+        const purpose =
+          typeof opening.purpose === 'string' ? opening.purpose : '—'
+        const createdAt =
+          typeof opening.created_at === 'string' ? opening.created_at : null
+        const decidedAt =
+          typeof opening.decided_at === 'string' ? opening.decided_at : null
+        return (
+          <div className='space-y-4'>
+            <div className='flex flex-wrap items-center gap-2'>
+              <StatusBadge domain='application' value={opening.status} />
+              {orgId && (
+                <Button size='sm' variant='outline' asChild>
+                  <Link to='/organizations/$orgId' params={{ orgId }}>
+                    查看企业组织
+                  </Link>
+                </Button>
+              )}
+              {accountId && (
+                <Button size='sm' variant='outline' asChild>
+                  <Link
+                    to='/billing-accounts/$accountId'
+                    params={{ accountId }}
+                  >
+                    查看企业钱包
+                  </Link>
+                </Button>
+              )}
+            </div>
+            <DetailList
+              items={[
+                {
+                  label: '开通 ID',
+                  value: <CopyableText value={opening.id} />,
+                },
+                { label: '企业名称', value: name },
+                { label: '计费币种', value: currency },
+                ...(opening.owner_email
+                  ? [{ label: '所有者邮箱', value: opening.owner_email }]
+                  : []),
+                { label: '开通用途', value: purpose },
+                { label: '创建时间', value: formatDateTime(createdAt) },
+                ...(decidedAt
+                  ? [{ label: '完成时间', value: formatDateTime(decidedAt) }]
+                  : []),
+              ]}
+            />
+          </div>
+        )
+      }}
     </QueryContent>
   )
 }
@@ -265,21 +344,16 @@ export function OpeningsPage() {
 
   return (
     <PageLayout
-      title='平台开通企业'
-      description='查看平台直开企业的历史记录与进度，也可随时点击右上角发起新企业开通。'
+      title='平台开通记录'
+      description='查看平台直开企业的历史记录与进度；如需开通新企业，请点击页面右上角「平台开通企业」。'
     >
-      <div className='grid items-start gap-6 xl:grid-cols-2'>
-        <SectionCard title='新建企业'>
-          <OpeningForm onCreated={open} />
-        </SectionCard>
-        <SectionCard
-          title='查询开通进度'
-          description='邀请被接受后，请重新查询以查看最新状态。'
-        >
-          <IdLookup label='开通 ID' value={id} onLookup={open} />
-          {id && <OpeningStatus id={id} />}
-        </SectionCard>
-      </div>
+      <SectionCard
+        title='查询开通进度'
+        description='点击下方列表中的企业名称，或输入开通 ID 查看结构化开通状态与关联跳转。'
+      >
+        <IdLookup label='开通 ID' value={id} onLookup={open} />
+        {id && <OpeningStatus id={id} />}
+      </SectionCard>
       <OpeningsList onSelect={open} />
     </PageLayout>
   )

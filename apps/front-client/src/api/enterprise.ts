@@ -20,6 +20,9 @@ export type EnterpriseApplication = {
 export type MemberAllocation = {
   id: string
   member_id: string
+  member_display_name?: string
+  member_email?: string
+  member_role?: string
   currency?: string
   amount_atoms?: string
   granted_atoms?: string
@@ -39,6 +42,16 @@ export type AllocationReceipt = {
   status: 'APPLIED' | 'PENDING_CONFIRMATION'
   allocation?: MemberAllocation
 } & JsonObject
+
+export type BatchAllocationResult = {
+  succeeded: AllocationReceipt[]
+  failed: {
+    member_id: string
+    operation_id: string
+    code: string
+    message: string
+  }[]
+}
 
 export const enterpriseApi = {
   listApplications: (query?: Partial<PageQuery>) =>
@@ -60,7 +73,7 @@ export const enterpriseApi = {
     ),
   listAllocations: (
     billingAccountId: string,
-    query?: Partial<PageQuery> & { member_id?: string }
+    query?: Partial<PageQuery> & { member_id?: string; search?: string }
   ) =>
     http.get<OffsetPage<MemberAllocation> & { currency?: string }>(
       `/billing-accounts/${segment(billingAccountId)}/member-allocations`,
@@ -82,6 +95,22 @@ export const enterpriseApi = {
   ) =>
     http.post<AllocationReceipt>(
       `/billing-accounts/${segment(billingAccountId)}/member-allocations`,
+      body
+    ),
+  batchGrantAllocations: (
+    billingAccountId: string,
+    body: {
+      items: {
+        operation_id: string
+        member_id: string
+        amount_atoms: string
+        expires_at: string | null
+        reason: string
+      }[]
+    }
+  ) =>
+    http.post<BatchAllocationResult>(
+      `/billing-accounts/${segment(billingAccountId)}/member-allocations/batch`,
       body
     ),
   revokeAllocation: (

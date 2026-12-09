@@ -38,7 +38,7 @@ import {
   type PendingLeaseSpend,
 } from "./leases.ts";
 import { createDrizzle, wallets, walletLots, type LedgerDrizzle } from "./schema.ts";
-import { and, eq, desc, getTableColumns, sql } from "drizzle-orm";
+import { and, eq, desc, getTableColumns, isNotNull, isNull, sql } from "drizzle-orm";
 import type { SQL } from "bun";
 
 export async function assertWalletBillingUnit(tx: SQL, accountId: string, unit: string) {
@@ -659,6 +659,7 @@ export function createWalletAdministration({
     async getWalletWithLots(
       billingAccountId: string,
       currency: string,
+      lotScope: "all" | "pool" | "member" = "all",
     ): Promise<WalletWithLotsSnapshot | null> {
       return db.begin("isolation level repeatable read read only", async (tx) => {
         const txOrm = createDrizzle(tx);
@@ -671,6 +672,12 @@ export function createWalletAdministration({
         const w = rows[0];
         if (!w) return null;
         const lotTimestamp = 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"';
+        const lotWhere =
+          lotScope === "pool"
+            ? and(eq(walletLots.walletId, w.id), isNull(walletLots.enterpriseAllocationId))
+            : lotScope === "member"
+              ? and(eq(walletLots.walletId, w.id), isNotNull(walletLots.enterpriseAllocationId))
+              : eq(walletLots.walletId, w.id);
         const lotRows = await txOrm
           .select({
             ...getTableColumns(walletLots),
@@ -680,7 +687,7 @@ export function createWalletAdministration({
             createdAt: sql<string>`to_char(${walletLots.createdAt} AT TIME ZONE 'UTC', ${lotTimestamp})`,
           })
           .from(walletLots)
-          .where(eq(walletLots.walletId, w.id))
+          .where(lotWhere)
           .orderBy(desc(walletLots.createdAt), desc(walletLots.id))
           .limit(200);
         const leaseSpends = await tx<{ spent_lot_id: string | null; spent: string }[]>`

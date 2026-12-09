@@ -17,16 +17,16 @@ import { channelRuntimeOverrideInputSchema, GatewayError } from "@gateway/contra
 import { SERVICE_POINTS } from "@gateway/kernel";
 import { recordAuditLog } from "../auth.ts";
 import { listPendingSyncItems } from "../pending-sync.ts";
+import { resolveEnterpriseMemberDirectory } from "../enterprise-member-lookup.ts";
 import { readPointAttention } from "../point-reports.ts";
+import { registerAdminOrgRoutes } from "./admin-orgs.ts";
 import {
   apiKeyRecords,
   billingAccounts,
   channels,
   organizations,
-  orgMembers,
   usageDailyRollups,
   usageHourlyRollups,
-  users,
   type SpendLimitWindow,
 } from "../db/schema.ts";
 import {
@@ -259,114 +259,7 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
     return c.json(await deps.gateway.ext.testPlugin(pluginId, body));
   });
 
-  app.get("/orgs", async (c) => {
-    const { limit, offset } = parseLimitOffset(c, 50, 200);
-    const search = c.req.query("search")?.trim();
-    const kind = c.req.query("kind");
-    const status = c.req.query("status");
-    const conds: DrizzleSQL[] = [];
-    if (search) {
-      conds.push(
-        or(ilike(organizations.name, `%${search}%`), ilike(organizations.slug, `%${search}%`))!,
-      );
-    }
-    if (kind === "PERSONAL" || kind === "ENTERPRISE") {
-      conds.push(eq(organizations.kind, kind));
-    }
-    if (status === "ACTIVE" || status === "SUSPENDED") {
-      conds.push(eq(organizations.status, status));
-    }
-    const where = conds.length > 0 ? and(...conds) : undefined;
-    const [rows, countRows] = await Promise.all([
-      deps.orm
-        .select({
-          id: organizations.id,
-          slug: organizations.slug,
-          name: organizations.name,
-          kind: organizations.kind,
-          status: organizations.status,
-          owner_user_id: organizations.ownerUserId,
-          inference_sync_pending: sql<boolean>`${organizations.inferenceSyncedRevision} < ${organizations.inferenceRevision}`,
-          member_count: sql<number>`(SELECT count(*)::int FROM public.org_members om WHERE om.org_id = "organizations"."id")`,
-          billing_account_count: sql<number>`(SELECT count(*)::int FROM public.billing_accounts ba WHERE ba.org_id = "organizations"."id")`,
-          enterprise_managed: sql<boolean>`EXISTS (SELECT 1 FROM public.billing_accounts ba WHERE ba.org_id = "organizations"."id" AND ba.enterprise_managed)`,
-          created_at: organizations.createdAt,
-          updated_at: organizations.updatedAt,
-        })
-        .from(organizations)
-        .where(where)
-        .orderBy(desc(organizations.createdAt))
-        .limit(limit)
-        .offset(offset),
-      deps.orm
-        .select({ total: sql<number>`count(*)::int` })
-        .from(organizations)
-        .where(where),
-    ]);
-    return c.json({ items: rows, total: Number(countRows[0]?.total ?? 0), limit, offset });
-  });
-
-  app.get("/orgs/:orgId", async (c) => {
-    const orgId = parseUuid(c.req.param("orgId"), "orgId");
-    const [org] = await deps.orm
-      .select()
-      .from(organizations)
-      .where(eq(organizations.id, orgId))
-      .limit(1);
-    if (!org) throw new GatewayError(404, "not_found", "Organization not found");
-    const [members, accounts] = await Promise.all([
-      deps.orm
-        .select({
-          user_id: users.id,
-          member_id: orgMembers.scopeId,
-          email: users.email,
-          display_name: users.displayName,
-          role: orgMembers.role,
-          joined_at: orgMembers.createdAt,
-        })
-        .from(orgMembers)
-        .innerJoin(users, eq(users.id, orgMembers.userId))
-        .where(eq(orgMembers.orgId, orgId)),
-      deps.orm
-        .select()
-        .from(billingAccounts)
-        .where(eq(billingAccounts.orgId, orgId))
-        .orderBy(desc(billingAccounts.createdAt)),
-    ]);
-    return c.json({
-      id: org.id,
-      slug: org.slug,
-      name: org.name,
-      kind: org.kind,
-      status: org.status,
-      owner_user_id: org.ownerUserId,
-      inference_sync_pending: org.inferenceSyncedRevision < org.inferenceRevision,
-      created_at: org.createdAt,
-      updated_at: org.updatedAt,
-      members,
-      billing_accounts: accounts,
-    });
-  });
-
-  app.get("/enterprise-openings", async (c) => {
-    const { limit, offset } = parseLimitOffset(c, 50, 200);
-    const items = await deps.db`
-      SELECT p.id, p.name, p.currency, p.purpose, i.email, i.display_name,
-             CASE
-               WHEN p.completed_at IS NOT NULL THEN 'COMPLETED'
-               WHEN i.revoked_at IS NOT NULL THEN 'REVOKED'
-               WHEN i.expires_at <= clock_timestamp() THEN 'EXPIRED'
-               ELSE 'PENDING'
-             END AS status,
-             p.created_at, p.completed_at,
-             i.expires_at, i.revoked_at, i.used_at
-      FROM public.pending_enterprise_openings p
-      LEFT JOIN public.console_user_invitations i ON i.id = p.id
-      ORDER BY p.created_at DESC, p.id DESC
-      LIMIT ${limit} OFFSET ${offset}
-    `;
-    return c.json({ items, limit, offset });
-  });
+  registerAdminOrgRoutes(app, deps);
 
   app.get("/api-keys", async (c) => {
     const { limit, offset } = parseLimitOffset(c, 50, 200);
@@ -400,6 +293,7 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
           currency: billingAccounts.currency,
           org_id: billingAccounts.orgId,
           org_name: organizations.name,
+          enterprise_member_id: apiKeyRecords.enterpriseMemberId,
           name: apiKeyRecords.name,
           key_prefix: apiKeyRecords.keyPrefix,
           role: apiKeyRecords.role,
@@ -420,7 +314,7 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
         .innerJoin(billingAccounts, eq(billingAccounts.id, apiKeyRecords.billingAccountId))
         .innerJoin(organizations, eq(organizations.id, billingAccounts.orgId))
         .where(where)
-        .orderBy(desc(apiKeyRecords.createdAt))
+        .orderBy(desc(apiKeyRecords.createdAt), desc(apiKeyRecords.id))
         .limit(limit)
         .offset(offset),
       deps.orm
@@ -430,7 +324,25 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
         .innerJoin(organizations, eq(organizations.id, billingAccounts.orgId))
         .where(where),
     ]);
-    return c.json({ items: rows, total: Number(countRows[0]?.total ?? 0), limit, offset });
+    const memberMap = await resolveEnterpriseMemberDirectory(
+      deps.db,
+      rows.map((row) => row.enterprise_member_id),
+    );
+    return c.json({
+      items: rows.map((row) => {
+        const owner = row.enterprise_member_id
+          ? memberMap.get(row.enterprise_member_id)
+          : undefined;
+        return {
+          ...row,
+          member_display_name: owner?.display_name ?? null,
+          member_email: owner?.email ?? null,
+        };
+      }),
+      total: Number(countRows[0]?.total ?? 0),
+      limit,
+      offset,
+    });
   });
 
   app.patch("/api-keys/:keyId", async (c) => {

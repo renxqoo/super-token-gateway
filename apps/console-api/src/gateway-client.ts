@@ -490,9 +490,15 @@ export class GatewayClient {
     );
   }
 
-  getWallet(billingAccountId: string, currency = "USD", includeLots = false) {
+  getWallet(
+    billingAccountId: string,
+    currency = "USD",
+    includeLots = false,
+    lotScope?: "all" | "pool" | "member",
+  ) {
     const qs = new URLSearchParams({ currency });
     if (includeLots) qs.set("include_lots", "true");
+    if (lotScope) qs.set("lot_scope", lotScope);
     return this.request<Record<string, unknown>>(
       "auditor",
       "GET",

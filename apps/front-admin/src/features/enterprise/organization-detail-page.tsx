@@ -1,18 +1,27 @@
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { parityApi } from '@/api'
-import { type AdminOrgDetail } from '@/api/parity'
+import { type AdminOrgDetail, type AdminOrgMember } from '@/api/parity'
 import { formatDateTime } from '@/lib/datetime'
 import { billingUnitLabel } from '@/lib/money'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { CopyableText } from '@/components/display/copyable-text'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
-import { DataGrid } from '@/components/resource-table'
+import { DataGrid, Pager } from '@/components/resource-table'
 import { MigrationCard, OrganizationCard } from './operations-page'
 
 function orgKindLabel(kind: string) {
@@ -21,7 +30,6 @@ function orgKindLabel(kind: string) {
   return kind
 }
 
-type OrgMember = AdminOrgDetail['members'][number]
 type OrgAccountRow = {
   id: string
   name: string
@@ -33,11 +41,14 @@ type OrgAccountRow = {
 function memberRoleLabel(role: string) {
   if (role === 'OWNER') return '所有者'
   if (role === 'ADMIN') return '管理员'
+  if (role === 'FINANCE') return '财务'
+  if (role === 'DEVELOPER') return '开发者'
+  if (role === 'VIEWER') return '只读成员'
   if (role === 'MEMBER') return '成员'
   return role
 }
 
-const memberColumns: ColumnDef<OrgMember>[] = [
+const memberColumns: ColumnDef<AdminOrgMember>[] = [
   { accessorKey: 'display_name', header: '名称' },
   { accessorKey: 'email', header: '邮箱' },
   {
@@ -112,6 +123,91 @@ function normalizeAccounts(
   }))
 }
 
+function OrgMembersTab({ orgId }: { orgId: string }) {
+  const [search, setSearch] = useState('')
+  const [role, setRole] = useState('ALL')
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(20)
+  const query = useQuery({
+    queryKey: ['admin-org-members', orgId, search, role, page, pageSize],
+    queryFn: () =>
+      parityApi.listOrgMembers(orgId, {
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
+        ...(search.trim() ? { search: search.trim() } : {}),
+        ...(role !== 'ALL' ? { role } : {}),
+      }),
+  })
+  return (
+    <SectionCard
+      title='组织成员'
+      description='支持按成员姓名、邮箱与角色检索，按角色优先级分页展示。'
+      actions={
+        <div className='flex flex-wrap items-center gap-2'>
+          <Select
+            value={role}
+            onValueChange={(next) => {
+              setRole(next)
+              setPage(1)
+            }}
+          >
+            <SelectTrigger size='sm' className='h-8 w-32' aria-label='成员角色'>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value='ALL'>全部角色</SelectItem>
+              <SelectItem value='OWNER'>所有者</SelectItem>
+              <SelectItem value='ADMIN'>管理员</SelectItem>
+              <SelectItem value='FINANCE'>财务</SelectItem>
+              <SelectItem value='DEVELOPER'>开发者</SelectItem>
+              <SelectItem value='VIEWER'>只读成员</SelectItem>
+            </SelectContent>
+          </Select>
+          <Input
+            placeholder='搜索成员名称或邮箱…'
+            value={search}
+            onChange={(event) => {
+              setSearch(event.target.value)
+              setPage(1)
+            }}
+            className='h-8 w-56'
+          />
+        </div>
+      }
+    >
+      <QueryContent query={query}>
+        {({ items, total }) => {
+          const totalCount = total ?? items.length
+          return (
+            <div className='space-y-4'>
+              <DataGrid
+                rows={items}
+                columns={memberColumns}
+                getRowId={(row) => row.member_id || row.user_id}
+                emptyText='暂无符合条件的成员'
+              />
+              <Pager
+                page={page}
+                pageSize={pageSize}
+                hasNext={page * pageSize < totalCount}
+                total={totalCount}
+                onChange={(patch) => {
+                  if (patch.pageSize !== undefined) {
+                    setPageSize(patch.pageSize)
+                    setPage(1)
+                    return
+                  }
+                  setPage(patch.page ?? 1)
+                }}
+              />
+            </div>
+          )
+        }}
+      </QueryContent>
+    </SectionCard>
+  )
+}
+
 export function OrganizationDetailPage() {
   const { orgId } = useParams({ strict: false }) as { orgId: string }
   const search = useSearch({ strict: false }) as { tab?: string }
@@ -155,7 +251,7 @@ export function OrganizationDetailPage() {
             <TabsList aria-label='组织详情视图'>
               <TabsTrigger value='overview'>概览与状态</TabsTrigger>
               <TabsTrigger value='members'>
-                成员（{detail.members.length}）
+                成员（{detail.member_count ?? detail.members.length}）
               </TabsTrigger>
               <TabsTrigger value='accounts'>
                 计费账户（{detail.billing_accounts.length}）
@@ -168,14 +264,7 @@ export function OrganizationDetailPage() {
               <OrganizationCard orgId={orgId} />
             </TabsContent>
             <TabsContent value='members'>
-              <SectionCard title='组织成员'>
-                <DataGrid
-                  rows={detail.members}
-                  columns={memberColumns}
-                  getRowId={(row) => row.member_id || row.user_id}
-                  emptyText='暂无成员'
-                />
-              </SectionCard>
+              <OrgMembersTab orgId={orgId} />
             </TabsContent>
             <TabsContent value='accounts'>
               <SectionCard

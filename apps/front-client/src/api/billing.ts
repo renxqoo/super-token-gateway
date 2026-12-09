@@ -35,10 +35,18 @@ export type ClientWallet = {
   credit_limit_atoms?: string
   credit_reserved_atoms?: string
   enterprise_managed?: boolean
+  enterprise_total_available_atoms?: string
+  enterprise_total_available_decimal?: string
   assignable_atoms?: string
   allocated_atoms?: string
   member_available_atoms?: string
   member_reserved_atoms?: string
+  self_member_available_atoms?: string
+  self_member_available_decimal?: string
+  self_member_reserved_atoms?: string
+  self_member_reserved_decimal?: string
+  self_member_spent_atoms?: string
+  self_member_spent_decimal?: string
   lots?: WalletLot[]
 } & JsonObject
 
@@ -156,8 +164,9 @@ export type UsageByMemberRow = {
   user_id: string
   display_name?: string | null
   email?: string | null
-  model: string
-  bucket_day: string
+  model?: string
+  model_count?: string | number
+  bucket_day?: string
   request_count: string | number
   customer_atoms: string
   customer_decimal?: string
@@ -276,7 +285,7 @@ export const billingApi = {
     }>(`${acctBase(billingAccountId)}/usage/timeseries`, query),
   getUsageByKey: (
     billingAccountId: string,
-    query?: Partial<PageQuery> & { from?: string; to?: string }
+    query?: Partial<PageQuery> & { from?: string; to?: string; search?: string }
   ) =>
     http.get<OffsetPage<UsageByKeyRow> & { currency: string }>(
       `${acctBase(billingAccountId)}/usage/by-key`,
@@ -292,12 +301,16 @@ export const billingApi = {
     ),
   getUsageByMember: (
     billingAccountId: string,
-    query?: Partial<PageQuery> & { from?: string; to?: string }
+    query?: Partial<PageQuery> & {
+      from?: string
+      to?: string
+      search?: string
+      group_by?: 'member' | 'detail'
+    }
   ) =>
-    http.get<OffsetPage<UsageByMemberRow> & { currency: string }>(
-      `${acctBase(billingAccountId)}/usage/by-member`,
-      query
-    ),
+    http.get<
+      OffsetPage<UsageByMemberRow> & { currency: string; group_by?: string }
+    >(`${acctBase(billingAccountId)}/usage/by-member`, query),
   listAlerts: (billingAccountId: string) =>
     http.get<{ rules: AlertRule[]; recent_deliveries: AlertDelivery[] }>(
       `${acctBase(billingAccountId)}/alerts`

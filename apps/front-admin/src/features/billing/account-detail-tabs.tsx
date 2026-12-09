@@ -5,20 +5,26 @@ import { type ColumnDef } from '@tanstack/react-table'
 import { catalogApi, financeApi, parityApi } from '@/api'
 import { SERVICE_POINTS } from '@gateway/kernel'
 import { type PricingOverride } from '@/api/catalog'
-import { type Charge, type Transaction, type Wallet } from '@/api/finance'
+import {
+  type AdminEnterpriseAllocation,
+  type Charge,
+  type Transaction,
+  type Wallet,
+} from '@/api/finance'
 import { type AdminApiKeyItem } from '@/api/parity'
 import { formatDateTime } from '@/lib/datetime'
 import { formatRatioPercent } from '@/lib/ratio'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
 import { StatusBadge } from '@/components/display/status-badge'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
-import { DataGrid } from '@/components/resource-table'
+import { DataGrid, Pager } from '@/components/resource-table'
 import { ChannelName } from '@/features/shared/entity-name'
 import { optionLabel, walletPolicyOptions } from '@/features/shared/options'
 import { CreditDialog, ReconcileCreditDialog } from './wallet-dialogs'
@@ -71,6 +77,23 @@ const chargeColumns: ColumnDef<Charge>[] = [
     ),
   },
   {
+    id: 'gross_margin',
+    header: '折算毛利',
+    cell: ({ row }) => {
+      const margin =
+        row.original.converted_gross_margin_atoms ??
+        row.original.gross_margin_atoms
+      if (margin === null || margin === undefined) return '—'
+      return (
+        <Amount
+          atoms={margin}
+          currency={row.original.conversion_currency ?? row.original.currency}
+          compact
+        />
+      )
+    },
+  },
+  {
     accessorKey: 'created_at',
     header: '时间',
     cell: ({ row }) => formatDateTime(row.original.created_at),
@@ -78,7 +101,13 @@ const chargeColumns: ColumnDef<Charge>[] = [
 ]
 
 const transactionColumns: ColumnDef<Transaction>[] = [
-  { accessorKey: 'kind', header: '类型' },
+  {
+    accessorKey: 'kind',
+    header: '类型',
+    cell: ({ row }) => (
+      <StatusBadge domain='transaction' value={row.original.kind} />
+    ),
+  },
   {
     accessorKey: 'amount_atoms',
     header: '金额',
@@ -109,6 +138,25 @@ const keyColumns: ColumnDef<AdminApiKeyItem>[] = [
     accessorKey: 'key_prefix',
     header: '前缀',
     cell: ({ row }) => <CopyableText value={row.original.key_prefix} />,
+  },
+  {
+    id: 'member',
+    header: '归属成员',
+    cell: ({ row }) =>
+      row.original.member_display_name || row.original.member_email ? (
+        <div className='min-w-0'>
+          <div className='truncate font-medium'>
+            {row.original.member_display_name ?? '—'}
+          </div>
+          {row.original.member_email && (
+            <div className='truncate text-xs text-muted-foreground'>
+              {row.original.member_email}
+            </div>
+          )}
+        </div>
+      ) : (
+        '—'
+      ),
   },
   {
     accessorKey: 'enabled',
@@ -178,31 +226,166 @@ const overrideColumns: ColumnDef<PricingOverride>[] = [
   },
 ]
 
+function allocationStatusBadge(status: AdminEnterpriseAllocation['status']) {
+  if (status === 'ACTIVE') return <Badge variant='secondary'>生效中</Badge>
+  if (status === 'REVOKED') return <Badge variant='outline'>已收回</Badge>
+  return <Badge variant='destructive'>已过期</Badge>
+}
+
+export function AccountMemberAllocationsTab({
+  accountId,
+}: {
+  accountId: string
+}) {
+  const [search, setSearch] = useState('')
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(20)
+  const query = useQuery({
+    queryKey: ['wallet-member-allocations', accountId, search, page, pageSize],
+    queryFn: () =>
+      financeApi.listMemberAllocations(accountId, {
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
+        ...(search.trim() ? { search: search.trim() } : {}),
+      }),
+  })
+  const currency = query.data?.currency ?? 'USD'
+  const columns: ColumnDef<AdminEnterpriseAllocation>[] = [
+    {
+      id: 'member',
+      header: '成员',
+      cell: ({ row }) =>
+        row.original.member_display_name || row.original.member_email ? (
+          <div className='min-w-0'>
+            <div className='truncate font-medium'>
+              {row.original.member_display_name ?? '—'}
+            </div>
+            {row.original.member_email && (
+              <div className='truncate text-xs text-muted-foreground'>
+                {row.original.member_email}
+              </div>
+            )}
+          </div>
+        ) : (
+          <CopyableText value={row.original.member_id} />
+        ),
+    },
+    {
+      accessorKey: 'amount_atoms',
+      header: '发放额度',
+      cell: ({ row }) => (
+        <Amount atoms={row.original.amount_atoms} currency={currency} compact />
+      ),
+    },
+    {
+      accessorKey: 'available_atoms',
+      header: '剩余可用',
+      cell: ({ row }) => (
+        <Amount
+          atoms={row.original.available_atoms}
+          currency={currency}
+          compact
+        />
+      ),
+    },
+    {
+      accessorKey: 'spent_atoms',
+      header: '已消费',
+      cell: ({ row }) => (
+        <Amount atoms={row.original.spent_atoms} currency={currency} compact />
+      ),
+    },
+    {
+      accessorKey: 'status',
+      header: '状态',
+      cell: ({ row }) => allocationStatusBadge(row.original.status),
+    },
+    { accessorKey: 'reason', header: '说明' },
+    {
+      accessorKey: 'created_at',
+      header: '分配时间',
+      cell: ({ row }) => formatDateTime(row.original.created_at),
+    },
+  ]
+
+  return (
+    <SectionCard
+      title='成员额度分配'
+      description='支持按成员姓名或邮箱检索并分页查阅全部成员子额度状态。'
+      actions={
+        <Input
+          placeholder='搜索成员名称或邮箱…'
+          value={search}
+          onChange={(event) => {
+            setSearch(event.target.value)
+            setPage(1)
+          }}
+          className='h-8 w-56'
+        />
+      }
+    >
+      <QueryContent query={query}>
+        {({ items, total }) => {
+          const totalCount = total ?? items.length
+          return (
+            <div className='space-y-4'>
+              <DataGrid
+                rows={items}
+                columns={columns}
+                getRowId={(item) => item.id}
+                emptyText='暂无成员额度分配记录'
+              />
+              <Pager
+                page={page}
+                pageSize={pageSize}
+                hasNext={page * pageSize < totalCount}
+                total={totalCount}
+                onChange={(patch) => {
+                  if (patch.pageSize !== undefined) {
+                    setPageSize(patch.pageSize)
+                    setPage(1)
+                    return
+                  }
+                  setPage(patch.page ?? 1)
+                }}
+              />
+            </div>
+          )
+        }}
+      </QueryContent>
+    </SectionCard>
+  )
+}
+
 export function AccountFlowsTab({ accountId }: { accountId: string }) {
+  const [chargePage, setChargePage] = useState(1)
+  const [chargeSize, setChargeSize] = useState(20)
+  const [txPage, setTxPage] = useState(1)
+  const [txSize, setTxSize] = useState(20)
   const chargesQuery = useQuery({
-    queryKey: ['wallet-charges', accountId],
+    queryKey: ['wallet-charges', accountId, chargePage, chargeSize],
     queryFn: () =>
       financeApi.listCharges({
         billing_account_id: accountId,
-        limit: 20,
-        offset: 0,
+        limit: chargeSize,
+        offset: (chargePage - 1) * chargeSize,
       }),
   })
   const txQuery = useQuery({
-    queryKey: ['wallet-transactions', accountId],
+    queryKey: ['wallet-transactions', accountId, txPage, txSize],
     queryFn: () =>
       financeApi.listTransactions({
         billing_account_id: accountId,
-        limit: 20,
-        offset: 0,
+        limit: txSize,
+        offset: (txPage - 1) * txSize,
       }),
   })
 
   return (
     <div className='space-y-6'>
       <SectionCard
-        title='近期消费明细'
-        description='展示该账户最近 20 笔请求计费记录。'
+        title='消费明细'
+        description='分页展示该账户的请求计费、上游成本与跨币种折算毛利。'
         actions={
           <Button size='sm' variant='outline' asChild>
             <Link
@@ -215,19 +398,38 @@ export function AccountFlowsTab({ accountId }: { accountId: string }) {
         }
       >
         <QueryContent query={chargesQuery}>
-          {({ items }) => (
-            <DataGrid
-              rows={items}
-              columns={chargeColumns}
-              getRowId={(item) => item.id}
-              emptyText='暂无消费记录'
-            />
-          )}
+          {({ items, total }) => {
+            const totalCount = total ?? items.length
+            return (
+              <div className='space-y-4'>
+                <DataGrid
+                  rows={items}
+                  columns={chargeColumns}
+                  getRowId={(item) => item.id}
+                  emptyText='暂无消费记录'
+                />
+                <Pager
+                  page={chargePage}
+                  pageSize={chargeSize}
+                  hasNext={chargePage * chargeSize < totalCount}
+                  total={totalCount}
+                  onChange={(patch) => {
+                    if (patch.pageSize !== undefined) {
+                      setChargeSize(patch.pageSize)
+                      setChargePage(1)
+                      return
+                    }
+                    setChargePage(patch.page ?? 1)
+                  }}
+                />
+              </div>
+            )
+          }}
         </QueryContent>
       </SectionCard>
       <SectionCard
-        title='近期资金流水'
-        description='展示该账户最近 20 笔充值、赠金、退款与调账流水。'
+        title='资金流水'
+        description='分页展示该账户的充值、赠金、退款与调账流水。'
         actions={
           <Button size='sm' variant='outline' asChild>
             <Link
@@ -245,14 +447,33 @@ export function AccountFlowsTab({ accountId }: { accountId: string }) {
         }
       >
         <QueryContent query={txQuery}>
-          {({ items }) => (
-            <DataGrid
-              rows={items}
-              columns={transactionColumns}
-              getRowId={(item) => item.id}
-              emptyText='暂无资金流水'
-            />
-          )}
+          {({ items, total }) => {
+            const totalCount = total ?? items.length
+            return (
+              <div className='space-y-4'>
+                <DataGrid
+                  rows={items}
+                  columns={transactionColumns}
+                  getRowId={(item) => item.id}
+                  emptyText='暂无资金流水'
+                />
+                <Pager
+                  page={txPage}
+                  pageSize={txSize}
+                  hasNext={txPage * txSize < totalCount}
+                  total={totalCount}
+                  onChange={(patch) => {
+                    if (patch.pageSize !== undefined) {
+                      setTxSize(patch.pageSize)
+                      setTxPage(1)
+                      return
+                    }
+                    setTxPage(patch.page ?? 1)
+                  }}
+                />
+              </div>
+            )
+          }}
         </QueryContent>
       </SectionCard>
     </div>
@@ -260,40 +481,74 @@ export function AccountFlowsTab({ accountId }: { accountId: string }) {
 }
 
 export function AccountApiKeysTab({ accountId }: { accountId: string }) {
+  const [search, setSearch] = useState('')
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(20)
   const query = useQuery({
-    queryKey: ['wallet-api-keys', accountId],
+    queryKey: ['wallet-api-keys', accountId, search, page, pageSize],
     queryFn: () =>
       parityApi.listApiKeys({
         billing_account_id: accountId,
-        limit: 50,
-        offset: 0,
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
+        ...(search.trim() ? { search: search.trim() } : {}),
       }),
   })
 
   return (
     <SectionCard
       title='账户 API Key'
-      description='列出绑定到当前计费账户的密钥状态与同步结果。'
+      description='支持按密钥名称或前缀检索，并分页查看归属成员与网关同步状态。'
       actions={
-        <Button size='sm' variant='outline' asChild>
-          <Link
-            to='/api-keys'
-            search={{ billing_account_id: accountId } as never}
-          >
-            前往 API Key 治理
-          </Link>
-        </Button>
+        <div className='flex flex-wrap items-center gap-2'>
+          <Input
+            placeholder='搜索密钥名称或前缀…'
+            value={search}
+            onChange={(event) => {
+              setSearch(event.target.value)
+              setPage(1)
+            }}
+            className='h-8 w-52'
+          />
+          <Button size='sm' variant='outline' asChild>
+            <Link
+              to='/api-keys'
+              search={{ billing_account_id: accountId } as never}
+            >
+              前往 API Key 治理
+            </Link>
+          </Button>
+        </div>
       }
     >
       <QueryContent query={query}>
-        {({ items }) => (
-          <DataGrid
-            rows={items}
-            columns={keyColumns}
-            getRowId={(item) => item.id}
-            emptyText='该账户暂无 API Key'
-          />
-        )}
+        {({ items, total }) => {
+          const totalCount = total ?? items.length
+          return (
+            <div className='space-y-4'>
+              <DataGrid
+                rows={items}
+                columns={keyColumns}
+                getRowId={(item) => item.id}
+                emptyText='该账户暂无 API Key'
+              />
+              <Pager
+                page={page}
+                pageSize={pageSize}
+                hasNext={page * pageSize < totalCount}
+                total={totalCount}
+                onChange={(patch) => {
+                  if (patch.pageSize !== undefined) {
+                    setPageSize(patch.pageSize)
+                    setPage(1)
+                    return
+                  }
+                  setPage(patch.page ?? 1)
+                }}
+              />
+            </div>
+          )
+        }}
       </QueryContent>
     </SectionCard>
   )

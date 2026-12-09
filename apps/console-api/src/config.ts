@@ -45,6 +45,7 @@ export type ConsoleConfig = {
     from: string;
     portalUrl: string;
     encryptionKey: string;
+    inviteHourlyLimit?: number;
   };
   trustedProxyCidrs: string[];
   sessionTtlMs: number;
@@ -91,7 +92,15 @@ function parseMailConfig(env: Record<string, string | undefined>): ConsoleConfig
       "Console mail and public URLs must be HTTPS and the public URL must be an origin",
     );
   }
-  return { url: endpoint.href, token, from, portalUrl: portal.origin, encryptionKey };
+  const inviteHourlyLimit = intEnv(env, "CONSOLE_ENTERPRISE_INVITE_HOURLY_LIMIT", 1000, 1);
+  return {
+    url: endpoint.href,
+    token,
+    from,
+    portalUrl: portal.origin,
+    encryptionKey,
+    inviteHourlyLimit,
+  };
 }
 
 function intEnv(

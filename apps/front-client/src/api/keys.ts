@@ -10,6 +10,8 @@ export type ApiKeyRecord = {
   billingAccountId: string
   memberId?: string | null
   enterpriseMemberId?: string | null
+  member_display_name?: string | null
+  member_email?: string | null
   name: string
   keyPrefix: string
   role: ApiKeyRole
@@ -80,8 +82,14 @@ const keyBase = (billingAccountId: string) =>
   `/billing-accounts/${segment(billingAccountId)}/api-keys`
 
 export const keysApi = {
-  list: (billingAccountId: string, query?: Partial<PageQuery>) =>
-    http.get<OffsetPage<ApiKeyRecord>>(keyBase(billingAccountId), query),
+  list: (
+    billingAccountId: string,
+    query?: Partial<PageQuery> & {
+      search?: string
+      member_id?: string
+      include_revoked?: boolean
+    }
+  ) => http.get<OffsetPage<ApiKeyRecord>>(keyBase(billingAccountId), query),
   create: (billingAccountId: string, body: CreateApiKeyInput) =>
     http.post<ApiKeyWithSecret>(keyBase(billingAccountId), body),
   update: (billingAccountId: string, keyId: string, body: UpdateApiKeyInput) =>

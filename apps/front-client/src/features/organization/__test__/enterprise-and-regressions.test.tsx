@@ -491,7 +491,7 @@ describe('front-client enterprise and bug regressions', () => {
     await userEvent.click(screen.getByRole('tab', { name: '成员额度分配' }))
     await expect.element(screen.getByText(/80\.00\s*CNY/)).toBeVisible()
     await expect.element(screen.getByText(/60\.00\s*CNY/)).toBeVisible()
-    await expect.element(screen.getByText('REVOKED')).toBeVisible()
+    await expect.element(screen.getByText('已收回')).toBeVisible()
     await expect
       .element(screen.getByRole('button', { name: '收回额度' }))
       .toBeVisible()

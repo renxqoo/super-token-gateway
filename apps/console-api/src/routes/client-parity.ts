@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, ilike, isNull, sql, type SQL as DrizzleSQL } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
 import { createBillingExportRoutes } from "./billing-export.ts";
@@ -234,22 +234,32 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
     const orgId = parseUuid(c.req.param("orgId"), "orgId");
     await requireOrgMember(deps.orm, user.id, orgId, ["OWNER", "ADMIN", "FINANCE"]);
     const { limit, offset } = parseLimitOffset(c, 50, 200);
-    const items = await deps.orm
-      .select({
-        id: consoleAuditLogs.id,
-        actor_email: consoleAuditLogs.actorEmail,
-        action: consoleAuditLogs.action,
-        target_type: consoleAuditLogs.targetType,
-        target_id: consoleAuditLogs.targetId,
-        metadata: consoleAuditLogs.metadata,
-        created_at: consoleAuditLogs.createdAt,
-      })
-      .from(consoleAuditLogs)
-      .where(eq(consoleAuditLogs.orgId, orgId))
-      .orderBy(desc(consoleAuditLogs.createdAt))
-      .limit(limit)
-      .offset(offset);
-    return c.json({ items, limit, offset });
+    const action = c.req.query("action")?.trim();
+    const conds: DrizzleSQL[] = [eq(consoleAuditLogs.orgId, orgId)];
+    if (action) conds.push(ilike(consoleAuditLogs.action, `%${action}%`));
+    const where = and(...conds);
+    const [items, countRows] = await Promise.all([
+      deps.orm
+        .select({
+          id: consoleAuditLogs.id,
+          actor_email: consoleAuditLogs.actorEmail,
+          action: consoleAuditLogs.action,
+          target_type: consoleAuditLogs.targetType,
+          target_id: consoleAuditLogs.targetId,
+          metadata: consoleAuditLogs.metadata,
+          created_at: consoleAuditLogs.createdAt,
+        })
+        .from(consoleAuditLogs)
+        .where(where)
+        .orderBy(desc(consoleAuditLogs.createdAt), desc(consoleAuditLogs.id))
+        .limit(limit)
+        .offset(offset),
+      deps.orm
+        .select({ total: sql<number>`count(*)::int` })
+        .from(consoleAuditLogs)
+        .where(where),
+    ]);
+    return c.json({ items, total: Number(countRows[0]?.total ?? 0), limit, offset });
   });
 
   app.patch("/billing-accounts/:billingAccountId/alerts/:ruleId", auth, async (c) => {

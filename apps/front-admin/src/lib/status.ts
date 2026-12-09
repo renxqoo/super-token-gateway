@@ -7,6 +7,7 @@ const statuses = {
     PENDING: { label: '待同步', tone: 'warning' },
     SYNCED: { label: '已同步', tone: 'success' },
     FAILED: { label: '同步失败', tone: 'danger' },
+    CONFLICT: { label: '同步冲突', tone: 'danger' },
   },
   enabled: {
     true: { label: '启用', tone: 'success' },
@@ -26,12 +27,15 @@ const statuses = {
   delivery: {
     SENT: { label: '已发送', tone: 'success' },
     PENDING: { label: '待发送', tone: 'warning' },
+    CANCELLED: { label: '已取消', tone: 'neutral' },
     FAILED: { label: '发送失败', tone: 'danger' },
   },
   application: {
     PENDING: { label: '待审批', tone: 'warning' },
     OPENING: { label: '开通中', tone: 'info' },
     OPEN: { label: '已开通', tone: 'success' },
+    COMPLETED: { label: '已完成', tone: 'success' },
+    EXPIRED: { label: '已过期', tone: 'danger' },
     REJECTED: { label: '已拒绝', tone: 'danger' },
     WITHDRAWN: { label: '已撤回', tone: 'neutral' },
     WAITING_FOR_OWNER: { label: '等待所有者激活', tone: 'warning' },

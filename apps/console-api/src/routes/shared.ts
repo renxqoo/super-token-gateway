@@ -252,6 +252,7 @@ export function usageCountFields(row?: UsageCounts) {
 export function enrichFinanceSummaryDecimals(
   report: Record<string, unknown>,
   accountIds: ReadonlyMap<string, string>,
+  accountNames?: ReadonlyMap<string, { name: string; orgName: string }>,
 ) {
   const { billing_account_id, by_billing_account, ...fields } = report;
   const byCurrency = Array.isArray(report.by_currency)
@@ -274,20 +275,32 @@ export function enrichFinanceSummaryDecimals(
         supplier_adjustment_net_decimal: safeFormatAtoms(r.supplier_adjustment_net_atoms),
       }))
     : [];
-  const enrichDim = (list: unknown, ids?: ReadonlyMap<string, string>) =>
+  const enrichDim = (
+    list: unknown,
+    ids?: ReadonlyMap<string, string>,
+    names?: ReadonlyMap<string, { name: string; orgName: string }>,
+  ) =>
     Array.isArray(list)
-      ? (list as Record<string, unknown>[]).map((r) => ({
-          ...r,
-          ...(ids && typeof r.key === "string" ? { key: ids.get(r.key) ?? r.key } : {}),
-          scale: AMOUNT_DECIMALS,
-          customer_billed_decimal: safeFormatAtoms(r.customer_billed_atoms),
-          customer_refunded_decimal: safeFormatAtoms(r.customer_refunded_atoms),
-          net_customer_revenue_decimal: safeFormatAtoms(r.net_customer_revenue_atoms),
-          supplier_cost_decimal:
-            r.supplier_cost_atoms === null ? null : safeFormatAtoms(r.supplier_cost_atoms),
-          gross_margin_decimal:
-            r.gross_margin_atoms === null ? null : safeFormatAtoms(r.gross_margin_atoms),
-        }))
+      ? (list as Record<string, unknown>[]).map((r) => {
+          const mappedKey =
+            ids && typeof r.key === "string" ? (ids.get(r.key) ?? r.key) : undefined;
+          const labelInfo = mappedKey && names ? names.get(mappedKey) : undefined;
+          return {
+            ...r,
+            ...(mappedKey !== undefined ? { key: mappedKey } : {}),
+            ...(labelInfo
+              ? { billing_account_name: labelInfo.name, org_name: labelInfo.orgName }
+              : {}),
+            scale: AMOUNT_DECIMALS,
+            customer_billed_decimal: safeFormatAtoms(r.customer_billed_atoms),
+            customer_refunded_decimal: safeFormatAtoms(r.customer_refunded_atoms),
+            net_customer_revenue_decimal: safeFormatAtoms(r.net_customer_revenue_atoms),
+            supplier_cost_decimal:
+              r.supplier_cost_atoms === null ? null : safeFormatAtoms(r.supplier_cost_atoms),
+            gross_margin_decimal:
+              r.gross_margin_atoms === null ? null : safeFormatAtoms(r.gross_margin_atoms),
+          };
+        })
       : [];
   return {
     ...fields,
@@ -298,7 +311,7 @@ export function enrichFinanceSummaryDecimals(
     scale: AMOUNT_DECIMALS,
     by_currency: byCurrency,
     by_model: enrichDim(report.by_model),
-    by_billing_account: enrichDim(by_billing_account, accountIds),
+    by_billing_account: enrichDim(by_billing_account, accountIds, accountNames),
     by_channel: enrichDim(report.by_channel),
   };
 }

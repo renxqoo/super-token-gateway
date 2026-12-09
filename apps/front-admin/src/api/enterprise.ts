@@ -5,6 +5,8 @@ import { segment, type JsonObject } from './shared'
 export type EnterpriseApplication = {
   id: string
   applicant_id: string
+  applicant_email?: string | null
+  applicant_display_name?: string | null
   name: string
   billing_currency: string
   purpose: string

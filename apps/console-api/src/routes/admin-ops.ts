@@ -17,7 +17,7 @@ import {
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
 import { recordAuditLog } from "../auth.ts";
-import { listPendingSyncItems } from "../pending-sync.ts";
+import { listPendingSyncItems, type PendingSyncEntityType } from "../pending-sync.ts";
 import { identifyRequestLogUsers, type GatewayRequestLogPage } from "../request-log-users.ts";
 import { syncEnterpriseMember } from "../enterprise-members.ts";
 import {
@@ -438,7 +438,21 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
   });
 
   app.get("/sync/pending", async (c) => {
-    return c.json(await listPendingSyncItems(deps.orm));
+    const entityType = c.req.query("entity_type")?.trim() as PendingSyncEntityType | undefined;
+    const rawStatus = c.req.query("sync_status")?.trim();
+    const syncStatus =
+      rawStatus === "PENDING" || rawStatus === "FAILED" || rawStatus === "CONFLICT"
+        ? rawStatus
+        : undefined;
+    const hasPaging = c.req.query("limit") !== undefined || c.req.query("offset") !== undefined;
+    const paging = hasPaging ? parseLimitOffset(c, 50, 200) : undefined;
+    return c.json(
+      await listPendingSyncItems(deps.orm, {
+        ...(entityType ? { entityType } : {}),
+        ...(syncStatus ? { syncStatus } : {}),
+        ...(paging ? { limit: paging.limit, offset: paging.offset } : {}),
+      }),
+    );
   });
 
   app.get("/billing-accounts", async (c) => {
@@ -448,6 +462,8 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
     const enabled = c.req.query("enabled")?.trim();
     const frozen = c.req.query("frozen")?.trim();
     const hasDebt = c.req.query("has_debt")?.trim();
+    const kind = c.req.query("kind")?.trim();
+    const enterpriseManaged = c.req.query("enterprise_managed")?.trim();
     const conds: DrizzleSQL[] = [];
     if (search) {
       conds.push(
@@ -461,6 +477,12 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
     if (currency) conds.push(eq(billingAccounts.currency, currency));
     if (enabled === "true" || enabled === "false") {
       conds.push(eq(billingAccounts.enabled, enabled === "true"));
+    }
+    if (kind === "ENTERPRISE" || kind === "PERSONAL") {
+      conds.push(eq(organizations.kind, kind));
+    }
+    if (enterpriseManaged === "true" || enterpriseManaged === "false") {
+      conds.push(eq(billingAccounts.enterpriseManaged, enterpriseManaged === "true"));
     }
     const where = conds.length > 0 ? and(...conds) : undefined;
     const needsWalletFilter =
@@ -480,7 +502,11 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
             .from(billingAccounts)
             .innerJoin(organizations, eq(organizations.id, billingAccounts.orgId))
             .where(where)
-            .orderBy(desc(billingAccounts.createdAt), billingAccounts.id),
+            .orderBy(
+              desc(billingAccounts.enterpriseManaged),
+              desc(billingAccounts.createdAt),
+              billingAccounts.id,
+            ),
           [],
         ]
       : await Promise.all([
@@ -489,7 +515,11 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
             .from(billingAccounts)
             .innerJoin(organizations, eq(organizations.id, billingAccounts.orgId))
             .where(where)
-            .orderBy(desc(billingAccounts.createdAt), billingAccounts.id)
+            .orderBy(
+              desc(billingAccounts.enterpriseManaged),
+              desc(billingAccounts.createdAt),
+              billingAccounts.id,
+            )
             .limit(limit)
             .offset(offset),
           deps.orm
