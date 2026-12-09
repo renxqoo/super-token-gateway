@@ -4,7 +4,7 @@ import { extractFinalUsage } from "./usage.ts";
 import { stringifyExact, parseProviderJson, trackExactChild } from "./json.ts";
 import { finishReason, blockedPrompt, responsesIncompleteFinish } from "./finish.ts";
 import type { Part, ThinkingDisplay } from "./request.ts";
-import { readChatContent } from "./conversation-text.ts";
+import { readChatContent, readChatReasoning } from "./conversation-text.ts";
 import { signedGeminiCallId } from "./gemini-call-id.ts";
 import {
   chatCitation,
@@ -31,26 +31,6 @@ export interface Completion {
 
 export function newCallId(): string {
   return `call_${crypto.randomUUID()}`;
-}
-
-export function readChatReasoning(
-  message: Record<string, unknown>,
-  path?: readonly string[],
-  requireText = false,
-): string | undefined {
-  let configured: unknown;
-  if (path) {
-    configured = message;
-    for (const part of path) {
-      const record = optionalObject(configured);
-      configured = Object.hasOwn(record, part) ? record[part] : undefined;
-      if (configured === undefined) break;
-    }
-  }
-  if (typeof configured === "string") return configured;
-  if (requireText && configured !== undefined && configured !== null)
-    throw new ModelError(502, "conversion_loss", "Conversion cannot preserve upstream reasoning");
-  return undefined;
 }
 
 export function isGeminiThoughtMetadata(part: Record<string, unknown>): boolean {

@@ -5,6 +5,8 @@ import { billingAccounts, organizations, orgMembers, users, type OrgRole } from 
 import { orgRoleOrderSql } from "../enterprise-member-lookup.ts";
 import { parseLimitOffset, parseUuid, type ConsoleDeps, type ConsoleEnv } from "./shared.ts";
 
+const emptyMemberQuota = { available_atoms: "0", spent_atoms: "0", total_granted_atoms: "0" };
+
 export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps) {
   app.get("/orgs", async (c) => {
     const { limit, offset } = parseLimitOffset(c, 50, 200);
@@ -115,6 +117,27 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
       .where(eq(organizations.id, orgId))
       .limit(1);
     if (!org) throw new GatewayError(404, "not_found", "Organization not found");
+    const requestedAccountId = c.req.query("billing_account_id");
+    const [quotaAccount] =
+      requestedAccountId === undefined
+        ? []
+        : await deps.orm
+            .select({
+              id: billingAccounts.gatewayBillingAccountId,
+              currency: billingAccounts.currency,
+            })
+            .from(billingAccounts)
+            .where(
+              and(
+                eq(billingAccounts.id, parseUuid(requestedAccountId, "billing_account_id")),
+                eq(billingAccounts.orgId, orgId),
+                eq(billingAccounts.enterpriseManaged, true),
+              ),
+            )
+            .limit(1);
+    if (requestedAccountId !== undefined && !quotaAccount) {
+      throw new GatewayError(404, "not_found", "Enterprise billing account not found");
+    }
     const { limit, offset } = parseLimitOffset(c, 20, 200);
     const search = c.req.query("search")?.trim();
     const roleFilter = c.req.query("role")?.trim();
@@ -149,7 +172,33 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
         .innerJoin(users, eq(users.id, orgMembers.userId))
         .where(where),
     ]);
-    return c.json({ items, total: Number(countRows[0]?.total ?? 0), limit, offset });
+    const page = { items, total: Number(countRows[0]?.total ?? 0), limit, offset };
+    if (!quotaAccount) return c.json(page);
+    const quotas = items.length
+      ? await deps.gateway.enterprise
+          .getEnterpriseMemberQuotas(
+            quotaAccount.id,
+            items.map((item) => item.member_id),
+          )
+          .catch((error: unknown) => {
+            if (!(error instanceof GatewayError)) throw error;
+            return null;
+          })
+      : { currency: quotaAccount.currency, items: [] };
+    if (!quotas || quotas.currency !== quotaAccount.currency) {
+      return c.json({ ...page, quota_currency: quotaAccount.currency, quota_unavailable: true });
+    }
+    const quotaByMember = new Map(
+      quotas.items.map(({ member_id, ...quota }) => [member_id, quota]),
+    );
+    return c.json({
+      ...page,
+      quota_currency: quotaAccount.currency,
+      items: items.map((item) => ({
+        ...item,
+        quota: quotaByMember.get(item.member_id) ?? emptyMemberQuota,
+      })),
+    });
   });
 
   app.get("/enterprise-openings", async (c) => {

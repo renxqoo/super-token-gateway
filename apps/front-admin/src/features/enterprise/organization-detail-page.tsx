@@ -17,11 +17,13 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { DataGrid, Pager } from '@/components/resource-table'
+import { optionLabel, organizationRoleOptions } from '@/features/shared/options'
 import { MigrationCard, OrganizationCard } from './operations-page'
 
 function orgKindLabel(kind: string) {
@@ -38,24 +40,33 @@ type OrgAccountRow = {
   enterpriseManaged: boolean
 }
 
-function memberRoleLabel(role: string) {
-  if (role === 'OWNER') return '所有者'
-  if (role === 'ADMIN') return '管理员'
-  if (role === 'FINANCE') return '财务'
-  if (role === 'DEVELOPER') return '开发者'
-  if (role === 'VIEWER') return '只读成员'
-  if (role === 'MEMBER') return '成员'
-  return role
-}
-
-const memberColumns: ColumnDef<AdminOrgMember>[] = [
-  { accessorKey: 'display_name', header: '名称' },
+const memberColumns = (
+  orgId: string,
+  currency?: string
+): ColumnDef<AdminOrgMember>[] => [
+  {
+    accessorKey: 'display_name',
+    header: '名称',
+    cell: ({ row }) => (
+      <Link
+        to='/users/$userId'
+        params={{ userId: row.original.user_id }}
+        search={{ orgId }}
+        className='font-medium text-primary underline underline-offset-4'
+      >
+        {row.original.display_name || row.original.email}
+      </Link>
+    ),
+  },
   { accessorKey: 'email', header: '邮箱' },
+  ...(currency ? [memberQuotaColumn(currency)] : []),
   {
     accessorKey: 'role',
     header: '角色',
     cell: ({ row }) => (
-      <Badge variant='outline'>{memberRoleLabel(row.original.role)}</Badge>
+      <Badge variant='outline'>
+        {optionLabel(organizationRoleOptions, row.original.role)}
+      </Badge>
     ),
   },
   {
@@ -69,6 +80,37 @@ const memberColumns: ColumnDef<AdminOrgMember>[] = [
     cell: ({ row }) => formatDateTime(row.original.joined_at),
   },
 ]
+
+function memberQuotaColumn(currency: string): ColumnDef<AdminOrgMember> {
+  return {
+    id: 'quota',
+    header: '成员额度',
+    cell: ({ row }) => {
+      const quota = row.original.quota
+      if (!quota) return '—'
+      return (
+        <dl className='grid w-max grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs'>
+          <dt className='text-muted-foreground'>可用</dt>
+          <dd className='text-right'>
+            <Amount atoms={quota.available_atoms} currency={currency} compact />
+          </dd>
+          <dt className='text-muted-foreground'>已用</dt>
+          <dd className='text-right'>
+            <Amount atoms={quota.spent_atoms} currency={currency} compact />
+          </dd>
+          <dt className='text-muted-foreground'>总额度</dt>
+          <dd className='text-right'>
+            <Amount
+              atoms={quota.total_granted_atoms}
+              currency={currency}
+              compact
+            />
+          </dd>
+        </dl>
+      )
+    },
+  }
+}
 
 const accountColumns: ColumnDef<OrgAccountRow>[] = [
   {
@@ -123,27 +165,74 @@ function normalizeAccounts(
   }))
 }
 
-function OrgMembersTab({ orgId }: { orgId: string }) {
+function OrgMembersTab({
+  orgId,
+  quotaAccounts,
+}: {
+  orgId: string
+  quotaAccounts: OrgAccountRow[]
+}) {
   const [search, setSearch] = useState('')
   const [role, setRole] = useState('ALL')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
+  const [selectedAccountId, setSelectedAccountId] = useState<string>()
+  const quotaAccountId =
+    quotaAccounts.find((account) => account.id === selectedAccountId)?.id ??
+    quotaAccounts[0]?.id
   const query = useQuery({
-    queryKey: ['admin-org-members', orgId, search, role, page, pageSize],
+    queryKey: [
+      'admin-org-members',
+      orgId,
+      quotaAccountId,
+      search,
+      role,
+      page,
+      pageSize,
+    ],
     queryFn: () =>
       parityApi.listOrgMembers(orgId, {
         limit: pageSize,
         offset: (page - 1) * pageSize,
         ...(search.trim() ? { search: search.trim() } : {}),
         ...(role !== 'ALL' ? { role } : {}),
+        ...(quotaAccountId ? { billing_account_id: quotaAccountId } : {}),
       }),
   })
   return (
     <SectionCard
       title='组织成员'
-      description='支持按成员姓名、邮箱与角色检索，按角色优先级分页展示。'
+      description={
+        quotaAccountId
+          ? '总额度为该成员累计发放额，含已收回和已过期的额度。'
+          : '支持按成员姓名、邮箱与角色检索，按角色优先级分页展示。'
+      }
       actions={
         <div className='flex flex-wrap items-center gap-2'>
+          {quotaAccounts.length > 1 && (
+            <Select
+              value={quotaAccountId}
+              onValueChange={(id) => {
+                setSelectedAccountId(id)
+                setPage(1)
+              }}
+            >
+              <SelectTrigger
+                size='sm'
+                className='h-8'
+                aria-label='额度计费账户'
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {quotaAccounts.map((account) => (
+                  <SelectItem key={account.id} value={account.id}>
+                    {account.name}（{billingUnitLabel(account.currency)}）
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
           <Select
             value={role}
             onValueChange={(next) => {
@@ -176,13 +265,18 @@ function OrgMembersTab({ orgId }: { orgId: string }) {
       }
     >
       <QueryContent query={query}>
-        {({ items, total }) => {
+        {({ items, total, quota_currency, quota_unavailable }) => {
           const totalCount = total ?? items.length
           return (
             <div className='space-y-4'>
+              {quota_unavailable && (
+                <p role='status' className='text-sm text-muted-foreground'>
+                  额度暂不可用
+                </p>
+              )}
               <DataGrid
                 rows={items}
-                columns={memberColumns}
+                columns={memberColumns(orgId, quota_currency)}
                 getRowId={(row) => row.member_id || row.user_id}
                 emptyText='暂无符合条件的成员'
               />
@@ -264,7 +358,13 @@ export function OrganizationDetailPage() {
               <OrganizationCard orgId={orgId} />
             </TabsContent>
             <TabsContent value='members'>
-              <OrgMembersTab orgId={orgId} />
+              <OrgMembersTab
+                key={orgId}
+                orgId={orgId}
+                quotaAccounts={normalizeAccounts(
+                  detail.billing_accounts
+                ).filter((account) => account.enterpriseManaged)}
+              />
             </TabsContent>
             <TabsContent value='accounts'>
               <SectionCard

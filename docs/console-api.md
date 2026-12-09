@@ -141,6 +141,9 @@ Gateway 私网目录使用 `PUT /internal/v1/billing-accounts`。账单、Outbox
 
 - 客户用 `POST /api/v1/enterprise-applications` 提交企业名称、币种和用途。平台通过 `/admin/v1/enterprise-applications/:id/decision` 审批，通过并完成同步后开通企业。客户直接创建组织的旧路由已删除。
 - 管理员通过 `POST /admin/v1/users` 直接创建待激活客户账号，通过 `POST /admin/v1/user-invitations` 向新邮箱或待激活客户发送激活邮件。用户设置自己的密码，激活时保留已创建的账号 ID。通过 `POST /admin/v1/enterprise-openings` 可为活跃用户代开，或指定邮箱并等用户激活。
+- 管理员通过 `GET /admin/v1/users/:userId` 查询账号概览及按组织分组的计费账户和成员资格。成员离开后保留历史资格 ID，重新加入时原记录仍可查询。管理端以计费账户和 `member_id` 查询逐笔分配及该资格在账户中的累计发放额度。累计包含已收回和已过期的原始发放金额，与分页大小无关。
+- 管理员可为 `GET /admin/v1/orgs/:orgId/members` 传入该组织的托管 `billing_account_id`，按所选账户查询当前页成员的额度摘要。可用额度扣除在途预扣并排除已收回和过期金额，已用为账本已消费金额，总额度为该成员资格的累计发放金额。当前页通过一次只读 Gateway 查询取得摘要。
+  Gateway 暂不可用或计费币种与 Console 不一致时，响应保留成员列表并标记额度暂不可用。
 - 企业 `OWNER` 邀请成员。成员以受邀邮箱登录确认并完成 Gateway 同步后才进入可分配名单。成员邀请有效期 7 天，账号激活邮件 24 小时有效。过期邀请可重发，同一链接只完成一次加入或激活。企业成员接受邀请可重试，响应始终引用原成员资格。邮箱存在有效激活邀请时，从邀请链接激活。
 - 成员调整和移除使用 `PATCH/DELETE /api/v1/orgs/:orgId/members/:memberId`。参数取成员列表的 `member_id`，重新加入时产生新值。账号注册和激活分别使用 `/api/v1/auth/register` 和 `/api/v1/auth/user-invitations/accept`。新邮箱代开的激活页面展示指定企业并要求确认所有权。
 - 企业钱包由平台实付入账或发放赠额。分配后保留资金批次的模型、操作限制和有效期。企业成员通过 `/api/v1/billing-accounts/:billingAccountId/member-allocations` 查看已分配额度，`OWNER` 或有权限的财务在同一路径创建分配。截止时间使用带时区且整分钟的时间戳，未设置额外截止时间用 `null`。所有绑定到同一成员资格的 Key 共用已分配资金。

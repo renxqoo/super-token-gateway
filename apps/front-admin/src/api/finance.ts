@@ -665,10 +665,12 @@ export const financeApi = {
     id: string,
     query: PageQuery & { search?: string; member_id?: string }
   ) =>
-    http.get<OffsetPage<AdminEnterpriseAllocation> & { currency: string }>(
-      `${accountPath(id)}/member-allocations`,
-      query
-    ),
+    http.get<
+      OffsetPage<AdminEnterpriseAllocation> & {
+        currency: string
+        total_granted_atoms?: string
+      }
+    >(`${accountPath(id)}/member-allocations`, query),
   topUp: (id: string, body: CreditInput) =>
     http.post<JsonObject>(`${accountPath(id)}/topups`, body),
   grant: (id: string, body: GrantInput) =>

@@ -96,7 +96,9 @@ export function createEnterpriseAllocationRoutes(deps: ConsoleDeps) {
       allocations.items.map((item) => (typeof item.member_id === "string" ? item.member_id : null)),
     );
     return c.json({
-      ...allocations,
+      total: allocations.total,
+      limit: allocations.limit,
+      offset: allocations.offset,
       items: allocations.items.map((item) => {
         const info =
           typeof item.member_id === "string" ? memberById.get(item.member_id) : undefined;

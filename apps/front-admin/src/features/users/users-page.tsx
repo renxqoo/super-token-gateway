@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { usersApi } from '@/api'
 import { UserPlus } from 'lucide-react'
@@ -74,7 +75,19 @@ export function UsersPage() {
   const details = change && describeChange(change)
 
   const columns: ColumnDef<PlatformUser>[] = [
-    { accessorKey: 'display_name', header: '名称' },
+    {
+      accessorKey: 'display_name',
+      header: '名称',
+      cell: ({ row }) => (
+        <Link
+          to='/users/$userId'
+          params={{ userId: row.original.id }}
+          className='font-medium text-primary underline underline-offset-4'
+        >
+          {row.original.display_name || row.original.email}
+        </Link>
+      ),
+    },
     { accessorKey: 'email', header: '邮箱' },
     {
       accessorKey: 'is_platform_admin',

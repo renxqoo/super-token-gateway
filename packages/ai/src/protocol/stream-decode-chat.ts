@@ -1,9 +1,9 @@
-import { readChatContent } from "./conversation-text.ts";
+import { readChatContent, readChatReasoning } from "./conversation-text.ts";
 import { ModelError, providerObject as object, optionalObject, text } from "../values/errors.ts";
 import { hasChatToolDelta } from "./sse.ts";
 import { readChatCitations } from "./response-citations.ts";
 import { finishReason } from "./finish.ts";
-import { readChatReasoning, readUpstreamRefusal, type Completion } from "./response.ts";
+import { readUpstreamRefusal, type Completion } from "./response.ts";
 import { observeChatContent, observePlaintext, observeToolPlaintext } from "./plaintext.ts";
 import type { StreamDecoder, StreamDecoderContext, StreamNonTextOutput } from "./stream-decode.ts";
 

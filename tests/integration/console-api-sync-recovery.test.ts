@@ -1,6 +1,7 @@
 import { localConsoleTokenEnvironment } from "../../scripts/local-internal-auth.ts";
 import { SQL } from "bun";
 import { expect, test } from "bun:test";
+import { GATEWAY_CONSOLE_CONTRACT_REVISION } from "@gateway/contracts";
 import {
   CONSOLE_SCHEMA_VERSION,
   assertConsoleSchemaVersion,
@@ -134,12 +135,12 @@ test.each([
   ["missing revision", () => Response.json({}), "gateway_incompatible_api"],
   [
     "older revision",
-    () => Response.json({ console_contract_revision: 0 }),
+    () => Response.json({ console_contract_revision: GATEWAY_CONSOLE_CONTRACT_REVISION - 1 }),
     "gateway_incompatible_api",
   ],
   [
     "newer revision",
-    () => Response.json({ console_contract_revision: 2 }),
+    () => Response.json({ console_contract_revision: GATEWAY_CONSOLE_CONTRACT_REVISION + 1 }),
     "gateway_incompatible_api",
   ],
   ["unavailable", () => new Response("unavailable", { status: 503 }), "gateway_unavailable"],

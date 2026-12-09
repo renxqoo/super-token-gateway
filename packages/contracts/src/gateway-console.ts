@@ -1,11 +1,13 @@
 import { z } from "zod";
 import { GatewayError } from "./errors.ts";
 
-export const GATEWAY_CONSOLE_CONTRACT_REVISION = 1;
+export const GATEWAY_CONSOLE_CONTRACT_REVISION = 2;
 export const GATEWAY_CONSOLE_CONTRACT_PATH = "/internal/v1/console-contract";
 export const GATEWAY_INCOMPATIBLE_API = "gateway_incompatible_api";
 export const ENTERPRISE_ALLOCATION_QUERY_PATH =
   "/internal/v1/console/billing-accounts/:billingAccountId/enterprise/allocations/query";
+export const ENTERPRISE_MEMBER_QUOTA_QUERY_PATH =
+  "/internal/v1/console/billing-accounts/:billingAccountId/enterprise/member-quotas/query";
 
 export const enterpriseAllocationQuerySchema = z.strictObject({
   member_id: z.uuid().optional(),
@@ -15,6 +17,16 @@ export const enterpriseAllocationQuerySchema = z.strictObject({
 });
 
 export type EnterpriseAllocationQuery = z.output<typeof enterpriseAllocationQuerySchema>;
+
+export const enterpriseMemberQuotaQuerySchema = z.strictObject({
+  member_ids: z.array(z.uuid()).min(1).max(200),
+});
+
+export type EnterpriseMemberQuota = {
+  available_atoms: string;
+  spent_atoms: string;
+  total_granted_atoms: string;
+};
 
 export function incompatibleGatewayConsoleApi(): GatewayError {
   return new GatewayError(

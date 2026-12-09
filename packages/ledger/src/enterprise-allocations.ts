@@ -20,6 +20,29 @@ type Allocation = {
   revoked_by: string | null;
   revocation_reason: string | null;
 };
+type ListedAllocation = Pick<
+  Allocation,
+  "id" | "member_id" | "amount_atoms" | "expires_at" | "reason"
+> & {
+  created_at: Date;
+  status: "ACTIVE" | "REVOKED" | "EXPIRED";
+  available_atoms: string;
+  reserved_atoms: string;
+  spent_atoms: string;
+};
+type AllocationPageRow = (ListedAllocation | { id: null }) & {
+  total: number;
+  total_granted_atoms: string | null;
+};
+type MemberQuotaSnapshot = {
+  currency: string;
+  items: {
+    member_id: string;
+    available_atoms: string;
+    spent_atoms: string;
+    total_granted_atoms: string;
+  }[];
+};
 
 async function lockEnterpriseWallet(tx: SQL, billingAccountId: string): Promise<EnterpriseWallet> {
   const [wallet] = await tx<EnterpriseWallet[]>`
@@ -176,6 +199,9 @@ export async function returnClosedEnterpriseAllocations(
 }
 
 export function createEnterpriseAllocationOperations(db: SQL) {
+  const availableAllocationLot = () => db`a.revoked_at IS NULL AND m.revoked_at IS NULL
+    AND (a.expires_at IS NULL OR a.expires_at > statement_timestamp())
+    AND (l.expires_at IS NULL OR l.expires_at > statement_timestamp())`;
   return {
     async enableEnterpriseAllocations(billingAccountId: string) {
       return db.begin(async (tx) => {
@@ -419,9 +445,7 @@ export function createEnterpriseAllocationOperations(db: SQL) {
                 OR a.expires_at <= statement_timestamp())
           ), 0)::text AS assignable_atoms,
           coalesce(sum(l.available_atoms) FILTER (
-            WHERE a.id IS NOT NULL AND a.revoked_at IS NULL AND m.revoked_at IS NULL
-              AND (a.expires_at IS NULL OR a.expires_at > statement_timestamp())
-              AND (l.expires_at IS NULL OR l.expires_at > statement_timestamp())
+            WHERE a.id IS NOT NULL AND ${availableAllocationLot()}
               AND (${memberId ?? null}::uuid IS NULL OR a.member_id = ${memberId ?? null})
           ), 0)::text AS member_available_atoms,
           coalesce(sum(l.reserved_atoms) FILTER (
@@ -432,9 +456,7 @@ export function createEnterpriseAllocationOperations(db: SQL) {
           ), 0)::text AS member_spent_atoms,
           coalesce(sum(l.available_atoms) FILTER (
             WHERE ${selfMemberId ?? null}::uuid IS NOT NULL
-              AND a.id IS NOT NULL AND a.revoked_at IS NULL AND m.revoked_at IS NULL
-              AND (a.expires_at IS NULL OR a.expires_at > statement_timestamp())
-              AND (l.expires_at IS NULL OR l.expires_at > statement_timestamp())
+              AND a.id IS NOT NULL AND ${availableAllocationLot()}
               AND a.member_id = ${selfMemberId ?? null}::uuid
           ), 0)::text AS self_member_available_atoms,
           coalesce(sum(l.reserved_atoms) FILTER (
@@ -520,6 +542,34 @@ export function createEnterpriseAllocationOperations(db: SQL) {
       return { items, limit, offset };
     },
 
+    async getEnterpriseMemberQuotas(billingAccountId: string, memberIds: string[]) {
+      const [result] = await db<MemberQuotaSnapshot[]>`
+        SELECT b.currency, coalesce(jsonb_agg(quota) FILTER (WHERE quota.member_id IS NOT NULL), '[]') AS items
+        FROM public.billing_accounts b
+        JOIN public.enterprise_accounts e ON e.billing_account_id = b.id
+        LEFT JOIN public.wallets w ON w.billing_account_id = b.id AND w.currency = b.currency
+        LEFT JOIN LATERAL (
+          SELECT member_id, sum(available_atoms)::text AS available_atoms,
+            sum(spent_atoms)::text AS spent_atoms, sum(amount_atoms)::text AS total_granted_atoms
+          FROM (
+            SELECT a.member_id, a.amount_atoms,
+              coalesce(sum(l.available_atoms) FILTER (WHERE ${availableAllocationLot()}), 0) AS available_atoms,
+              coalesce(sum(l.spent_atoms), 0) AS spent_atoms
+            FROM public.enterprise_allocations a
+            JOIN public.enterprise_members m ON m.id = a.member_id
+            JOIN public.wallet_lots l ON l.enterprise_allocation_id = a.id
+            WHERE a.wallet_id = w.id AND a.member_id = ANY(${memberIds}::uuid[])
+            GROUP BY a.id
+          ) allocation_totals
+          GROUP BY member_id
+        ) quota ON true
+        WHERE b.id = ${billingAccountId}::uuid
+        GROUP BY b.id
+      `;
+      if (!result) throw new DomainError("not_found", "Enterprise billing account does not exist");
+      return result;
+    },
+
     async getEnterpriseAllocations(input: {
       billing_account_id: string;
       member_id?: string;
@@ -537,40 +587,45 @@ export function createEnterpriseAllocationOperations(db: SQL) {
       const effectiveExpiry = db`least(a.expires_at,
         CASE WHEN count(*) FILTER (WHERE l.expires_at IS NULL) = 0 THEN max(l.expires_at) END
       )`;
-      const [items, countRows] = await Promise.all([
-        db`
+      const scope = db`a.billing_account_id = ${input.billing_account_id}
+        AND (${input.member_id ?? null}::uuid IS NULL OR a.member_id = ${input.member_id ?? null}::uuid)
+        ${memberIdsClause}`;
+      const rows = await db<AllocationPageRow[]>`
+        SELECT page.*, counts.total, counts.total_granted_atoms
+        FROM (
+          SELECT count(*)::int AS total,
+            CASE WHEN ${input.member_id ?? null}::uuid IS NOT NULL
+              THEN coalesce(sum(a.amount_atoms), 0)::text END AS total_granted_atoms
+          FROM public.enterprise_allocations a
+          JOIN public.enterprise_members m ON m.id = a.member_id
+          WHERE ${scope}
+            AND EXISTS (SELECT 1 FROM public.wallet_lots l WHERE l.enterprise_allocation_id = a.id)
+        ) counts LEFT JOIN LATERAL (
           SELECT a.id, a.member_id, a.amount_atoms::text, ${effectiveExpiry} AS expires_at, a.created_at, a.reason,
             CASE WHEN a.revoked_at IS NOT NULL OR m.revoked_at IS NOT NULL THEN 'REVOKED'
               WHEN ${effectiveExpiry} <= ${now} THEN 'EXPIRED' ELSE 'ACTIVE' END AS status,
             coalesce(sum(l.available_atoms) FILTER (
-              WHERE a.revoked_at IS NULL AND m.revoked_at IS NULL
-                AND (a.expires_at IS NULL OR a.expires_at > ${now})
-                AND (l.expires_at IS NULL OR l.expires_at > ${now})
+              WHERE ${availableAllocationLot()}
             ), 0)::text AS available_atoms,
             coalesce(sum(l.reserved_atoms), 0)::text AS reserved_atoms,
             coalesce(sum(l.spent_atoms), 0)::text AS spent_atoms
           FROM public.enterprise_allocations a
           JOIN public.enterprise_members m ON m.id = a.member_id
           JOIN public.wallet_lots l ON l.enterprise_allocation_id = a.id
-          WHERE a.billing_account_id = ${input.billing_account_id}
-            AND (${input.member_id ?? null}::uuid IS NULL OR a.member_id = ${input.member_id ?? null}::uuid)
-            ${memberIdsClause}
+          WHERE ${scope}
           GROUP BY a.id, m.revoked_at
           ORDER BY a.created_at DESC, a.id DESC LIMIT ${input.limit} OFFSET ${input.offset}
-        `,
-        db<{ total: number }[]>`
-          SELECT count(DISTINCT a.id)::int AS total
-          FROM public.enterprise_allocations a
-          JOIN public.enterprise_members m ON m.id = a.member_id
-          JOIN public.wallet_lots l ON l.enterprise_allocation_id = a.id
-          WHERE a.billing_account_id = ${input.billing_account_id}
-            AND (${input.member_id ?? null}::uuid IS NULL OR a.member_id = ${input.member_id ?? null}::uuid)
-            ${memberIdsClause}
-        `,
-      ]);
+        ) page ON true
+        ORDER BY page.created_at DESC, page.id DESC
+      `;
       return {
-        items,
-        total: Number(countRows[0]?.total ?? 0),
+        items: rows.flatMap((row) => {
+          if (row.id === null) return [];
+          const { total: _total, total_granted_atoms: _granted, ...item } = row;
+          return [item];
+        }),
+        total: Number(rows[0]?.total ?? 0),
+        ...(input.member_id && { total_granted_atoms: rows[0]?.total_granted_atoms ?? "0" }),
         limit: input.limit,
         offset: input.offset,
       };

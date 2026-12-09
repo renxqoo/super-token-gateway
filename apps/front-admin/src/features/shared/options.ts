@@ -17,6 +17,15 @@ export const routingStrategyOptions = [
   { value: 'LEAST_LATENCY', label: '最低延迟' },
 ]
 
+export const organizationRoleOptions = [
+  { value: 'OWNER', label: '所有者' },
+  { value: 'ADMIN', label: '管理员' },
+  { value: 'FINANCE', label: '财务' },
+  { value: 'DEVELOPER', label: '开发者' },
+  { value: 'VIEWER', label: '只读成员' },
+  { value: 'MEMBER', label: '成员' },
+]
+
 export function optionLabel(
   options: readonly { value: string; label: string }[],
   value: string | null | undefined

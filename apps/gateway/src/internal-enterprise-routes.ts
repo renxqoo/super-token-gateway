@@ -1,7 +1,9 @@
 import { z } from "zod";
 import {
   ENTERPRISE_ALLOCATION_QUERY_PATH,
+  ENTERPRISE_MEMBER_QUOTA_QUERY_PATH,
   enterpriseAllocationQuerySchema,
+  enterpriseMemberQuotaQuerySchema,
 } from "@gateway/contracts";
 import { parseUuid } from "./internal-request.ts";
 import type { InternalApiDeps, InternalJsonRoute, InternalRoute } from "./internal-route-types.ts";
@@ -98,6 +100,17 @@ export function registerInternalEnterpriseRoutes({
           ...(query.member_ids ? { member_ids: query.member_ids } : {}),
         }),
       );
+    },
+    { audit: false },
+  );
+  jsonRoute(
+    "POST",
+    ENTERPRISE_MEMBER_QUOTA_QUERY_PATH,
+    "auditor",
+    enterpriseMemberQuotaQuerySchema,
+    async (c, query) => {
+      const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
+      return c.json(await ledger.getEnterpriseMemberQuotas(billingAccountId, query.member_ids));
     },
     { audit: false },
   );

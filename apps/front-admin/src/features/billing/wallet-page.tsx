@@ -30,9 +30,9 @@ import {
   AccountApiKeysTab,
   AccountCreditTab,
   AccountFlowsTab,
-  AccountMemberAllocationsTab,
   AccountOverridesTab,
 } from './account-detail-tabs'
+import { AccountMemberAllocations } from './account-member-allocations'
 import { walletRestrictions } from './freeze-reason'
 import {
   CreditDialog,
@@ -465,7 +465,7 @@ export function WalletPage() {
             </TabsContent>
             {wallet.enterprise_managed && (
               <TabsContent value='allocations'>
-                <AccountMemberAllocationsTab accountId={accountId} />
+                <AccountMemberAllocations accountId={accountId} />
               </TabsContent>
             )}
             <TabsContent value='flows'>

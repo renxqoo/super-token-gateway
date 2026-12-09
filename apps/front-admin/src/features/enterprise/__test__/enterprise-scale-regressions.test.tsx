@@ -18,6 +18,85 @@ describe('front-admin enterprise scale regressions', () => {
     useAuthStore.getState().setSession(testSession)
   })
 
+  it('shows per-member quota amounts in the organization table and switches the billing scope', async () => {
+    const alternate = '20000000-0000-4000-8000-000000000231'
+    adminServer.on(`GET /orgs/${orgId}`, () => ({
+      body: {
+        id: orgId,
+        name: '额度核对企业',
+        kind: 'ENTERPRISE',
+        members: [],
+        member_count: 1,
+        billing_accounts: [
+          {
+            id: acctId,
+            name: '积分钱包',
+            enterpriseManaged: true,
+            currency: 'POINTS',
+          },
+          {
+            id: alternate,
+            name: '美元钱包',
+            enterpriseManaged: true,
+            currency: 'USD',
+          },
+        ],
+      },
+    }))
+    adminServer.on(`GET /orgs/${orgId}/members`, ({ params }) => {
+      const isPoints = params.billing_account_id === acctId
+      const isUsd = params.billing_account_id === alternate
+      if (!isPoints && !isUsd) {
+        return { status: 400, body: { error: { message: '缺少计费账户' } } }
+      }
+      return {
+        body: {
+          quota_currency: isPoints ? 'POINTS' : 'USD',
+          total: 1,
+          items: [
+            {
+              user_id: '30000000-0000-4000-8000-000000000077',
+              member_id: '40000000-0000-4000-8000-000000000088',
+              display_name: '额度测试成员',
+              email: 'quota-member@example.test',
+              role: 'DEVELOPER',
+              joined_at: '2026-12-09T00:00:00Z',
+              quota: {
+                available_atoms: isPoints
+                  ? '37000000000000000000'
+                  : '6000000000000000000',
+                spent_atoms: isPoints
+                  ? '8000000000000000000'
+                  : '2000000000000000000',
+                total_granted_atoms: isPoints
+                  ? '60000000000000000000'
+                  : '12000000000000000000',
+              },
+            },
+          ],
+        },
+      }
+    })
+
+    const { screen } = await renderApp(`/organizations/${orgId}?tab=members`)
+    await expect
+      .element(screen.getByText('成员额度', { exact: true }))
+      .toBeInTheDocument()
+    const member = screen.getByRole('row', { name: /额度测试成员/ })
+    await expect.element(member).toHaveTextContent(/可用\s*37\.00\s*积分/)
+    await expect.element(member).toHaveTextContent(/已用\s*8\.00\s*积分/)
+    await expect.element(member).toHaveTextContent(/总额度\s*60\.00\s*积分/)
+    await userEvent.click(
+      screen.getByRole('combobox', { name: '额度计费账户' })
+    )
+    await userEvent.click(
+      screen.getByRole('option', { name: '美元钱包（USD）' })
+    )
+    await expect.element(member).toHaveTextContent(/可用\s*6\.00\s*USD/)
+    await expect.element(member).toHaveTextContent(/已用\s*2\.00\s*USD/)
+    await expect.element(member).toHaveTextContent(/总额度\s*12\.00\s*USD/)
+  })
+
   it('symptom: OrganizationDirectory hid enterprises behind personal workspaces and lacked pagination', async () => {
     adminServer.on('GET /orgs', ({ params }) => {
       const offset = Number(params.offset ?? 0)

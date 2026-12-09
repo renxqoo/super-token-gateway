@@ -1,7 +1,7 @@
 import { ModelError, optionalObject } from "../values/errors.ts";
 import { protocols, type Operation, type Protocol } from "../values/vocabulary.ts";
 import { copyExact } from "./json.ts";
-import { readChatReasoning } from "./response.ts";
+import { readChatReasoning } from "./conversation-text.ts";
 import { hasChatToolDelta } from "./sse.ts";
 
 export type ReviewedOperation = Protocol | "completions";

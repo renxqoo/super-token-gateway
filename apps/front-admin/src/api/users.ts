@@ -14,6 +14,34 @@ export type PlatformUser = {
   created_at: string
 }
 
+export type UserBillingAccount = {
+  id: string
+  name: string
+  currency: string
+  enabled: boolean
+  enterprise_managed: boolean
+}
+
+export type UserOrganization = {
+  id: string
+  slug: string
+  name: string
+  kind: 'PERSONAL' | 'TEAM' | 'ENTERPRISE'
+  status: 'ACTIVE' | 'SUSPENDED'
+  memberships: {
+    member_id: string
+    role: string | null
+    joined_at: string | null
+    status: 'ACTIVE' | 'SYNCING' | 'REMOVAL_PENDING' | 'FORMER'
+  }[]
+  billing_accounts: UserBillingAccount[]
+}
+
+export type UserDetail = {
+  user: PlatformUser
+  organizations: UserOrganization[]
+}
+
 export type UserInvitation = {
   id: string
   email: string
@@ -30,6 +58,7 @@ export type UserInvitation = {
 type NewUser = { id: string; email: string; display_name: string }
 
 export const usersApi = {
+  detail: (id: string) => http.get<UserDetail>(`/users/${segment(id)}`),
   list: (
     query: PageQuery & {
       search?: string

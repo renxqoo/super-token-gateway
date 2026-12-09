@@ -2,7 +2,7 @@ import { ModelError, optionalObject } from "../values/errors.ts";
 import type { Protocol } from "../values/vocabulary.ts";
 import { stringifyExact } from "./json.ts";
 import { hasConversationCompletion } from "./finish.ts";
-import { readChatReasoning } from "./response.ts";
+import { readChatReasoning } from "./conversation-text.ts";
 
 const encoder = new TextEncoder();
 const SHARED_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });

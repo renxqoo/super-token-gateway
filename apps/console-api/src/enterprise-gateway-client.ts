@@ -1,9 +1,11 @@
 import type { GatewayClient } from "./gateway-client.ts";
 import {
   ENTERPRISE_ALLOCATION_QUERY_PATH,
+  ENTERPRISE_MEMBER_QUOTA_QUERY_PATH,
   GatewayError,
   incompatibleGatewayConsoleApi,
   type EnterpriseAllocationQuery,
+  type EnterpriseMemberQuota,
 } from "@gateway/contracts";
 import { z } from "zod";
 
@@ -69,6 +71,7 @@ export function createEnterpriseGatewayClient(gateway: Pick<GatewayClient, "requ
         return await gateway.request<{
           items: Record<string, unknown>[];
           total: number;
+          total_granted_atoms?: string;
           limit: number;
           offset: number;
         }>(
@@ -152,6 +155,18 @@ export function createEnterpriseGatewayClient(gateway: Pick<GatewayClient, "requ
         throw invalidAllocationReceipt();
       }
       return result.data;
+    },
+
+    getEnterpriseMemberQuotas(accountId: string, memberIds: string[]) {
+      return gateway.request<{
+        currency: string;
+        items: (EnterpriseMemberQuota & { member_id: string })[];
+      }>(
+        "auditor",
+        "POST",
+        ENTERPRISE_MEMBER_QUOTA_QUERY_PATH.replace(":billingAccountId", accountId),
+        { member_ids: memberIds },
+      );
     },
 
     getEnterpriseBalance(accountId: string, memberId?: string, selfMemberId?: string) {

@@ -30,6 +30,11 @@ export type AdminOrgMember = {
   display_name: string
   role: string
   joined_at: string
+  quota?: {
+    available_atoms: string
+    spent_atoms: string
+    total_granted_atoms: string
+  }
 }
 
 export type AdminOrgDetail = AdminOrgSummary & {
@@ -351,12 +356,18 @@ export const parityApi = {
     http.get<AdminOrgDetail>(`/orgs/${segment(orgId)}`),
   listOrgMembers: (
     orgId: string,
-    query: PageQuery & { search?: string; role?: string }
+    query: PageQuery & {
+      search?: string
+      role?: string
+      billing_account_id?: string
+    }
   ) =>
-    http.get<OffsetPage<AdminOrgMember>>(
-      `/orgs/${segment(orgId)}/members`,
-      query
-    ),
+    http.get<
+      OffsetPage<AdminOrgMember> & {
+        quota_currency?: string
+        quota_unavailable?: boolean
+      }
+    >(`/orgs/${segment(orgId)}/members`, query),
   listEnterpriseOpenings: (query: PageQuery) =>
     http.get<OffsetPage<AdminEnterpriseOpeningItem>>(
       '/enterprise-openings',
