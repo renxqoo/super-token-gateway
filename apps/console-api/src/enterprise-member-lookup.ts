@@ -59,19 +59,15 @@ export async function searchOrgMemberIds(
 ): Promise<string[]> {
   const pattern = `%${search}%`;
   const matched = await db<{ id: string }[]>`
-    SELECT DISTINCT member_id AS id FROM (
-      SELECT m.scope_id AS member_id FROM public.org_members m
-      JOIN public.users u ON u.id = m.user_id
-      WHERE m.org_id = ${orgId}
-        AND (u.display_name ILIKE ${pattern} OR u.email ILIKE ${pattern})
-      UNION
-      SELECT h.id AS member_id FROM public.enterprise_membership_history h
-      JOIN public.users u ON u.id = h.user_id
-      WHERE h.org_id = ${orgId}
-        AND (u.display_name ILIKE ${pattern} OR u.email ILIKE ${pattern})
-    ) matched_members
-    ORDER BY member_id ASC
-    LIMIT 1000
+    SELECT m.scope_id AS id FROM public.org_members m
+    JOIN public.users u ON u.id = m.user_id
+    WHERE m.org_id = ${orgId}
+      AND (u.display_name ILIKE ${pattern} OR u.email ILIKE ${pattern})
+    UNION
+    SELECT h.id AS id FROM public.enterprise_membership_history h
+    JOIN public.users u ON u.id = h.user_id
+    WHERE h.org_id = ${orgId}
+      AND (u.display_name ILIKE ${pattern} OR u.email ILIKE ${pattern})
   `;
   return matched.map((row) => row.id);
 }

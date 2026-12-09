@@ -80,6 +80,7 @@ type ReplayDispatch = {
   index: number;
   usage: RecordedUsage;
   complete?: boolean;
+  signToolCalls?: boolean;
 };
 
 async function withReplay(
@@ -100,8 +101,9 @@ async function withReplay(
   const captured: { path: string; body: unknown }[] = [];
   let next: ReplayDispatch | undefined;
   let sentEvents: Record<string, unknown>[] | undefined;
-  const expectedResults: { callId: string; images: number }[] = [];
+  const expectedResults: { callId: string; images: number; result?: string }[] = [];
   const expectedSignatures: string[] = [];
+  const expectedGeminiCalls: Record<string, unknown>[] = [];
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -119,11 +121,18 @@ async function withReplay(
                 content.filter((part) => part.type === "thinking").map((part) => part.signature),
             )
           : [];
+      const geminiCalls =
+        protocol === "gemini"
+          ? (body.contents as { role: string; parts: Record<string, unknown>[] }[])
+              .filter((message) => message.role === "model")
+              .flatMap((message) => message.parts.filter((part) => part.functionCall))
+          : [];
       if (
-        JSON.stringify(signatures) !== JSON.stringify(expectedSignatures) ||
+        !Bun.deepEquals(signatures, expectedSignatures) ||
+        !Bun.deepEquals(geminiCalls, expectedGeminiCalls) ||
         !scripted ||
         received.inputImages !== selected.inputImages ||
-        JSON.stringify(received.toolResults) !== JSON.stringify(expectedResults)
+        !Bun.deepEquals(received.toolResults, expectedResults)
       ) {
         return Response.json(
           {
@@ -146,11 +155,28 @@ async function withReplay(
         }
       }
       if (scripted.complete !== false) {
+        const tools = parts.filter((part) => "callId" in part);
+        if (protocol === "gemini") {
+          for (const [index, part] of tools.entries()) {
+            if (scripted.signToolCalls && (scripted.index + index) % 2 === 0) {
+              part.signature = Buffer.from(
+                `fixture-signature-${scripted.index}-${part.id}`,
+              ).toString("base64");
+            }
+            expectedGeminiCalls.push({
+              functionCall: { id: part.callId, name: part.name, args: { item: part.id } },
+              ...(part.signature ? { thoughtSignature: part.signature } : {}),
+            });
+          }
+        }
         expectedResults.push(
-          ...parts
-            .filter((part) => "callId" in part)
+          ...tools
             .sort((a, b) => a.resultOrder - b.resultOrder)
-            .map((part) => ({ callId: part.callId, images: part.result === "image" ? 1 : 0 })),
+            .map((part) => ({
+              callId: part.callId,
+              images: part.result === "image" ? 1 : 0,
+              ...(protocol === "gemini" ? { result: `fixture result for item ${part.id}` } : {}),
+            })),
         );
       }
       sentEvents = replayEvents(
@@ -328,6 +354,61 @@ for (const selected of trajectories as ReplayConversation[]) {
     );
   });
 }
+
+test.each([
+  { widths: [1, 2], inputImages: 0 },
+  { widths: [3, 2, 1], inputImages: 1 },
+  { widths: [2, 5, 3], inputImages: 2 },
+])(
+  "Gemini replays signed tool batches $widths and settles each independent turn",
+  async ({ widths, inputImages }) => {
+    const protocol = "gemini";
+    const rounds: ReplayRound[] = widths.map((width, round) => ({
+      parts: Array.from({ length: width }, (_, index) => ({
+        kind: "tool",
+        id: (round + 1) * 100 + index,
+        resultOrder: round % 2 === 0 ? width - index - 1 : (index + 1) % width,
+        result: round === 0 && index === 0 && inputImages > 0 ? "image" : "text",
+      })),
+      stop: "tool_use",
+    }));
+    rounds.push({ parts: [{ kind: "text" }], stop: "end_turn" });
+    const selected = { model: "gemini-3-pro-preview", protocol, inputImages, rounds } as const;
+    await withReplay(
+      `agent-replay-gemini-signatures-${inputImages}`,
+      selected,
+      async ({ runtime, dispatch, accountId }) => {
+        const history = initialReplayHistory(protocol, inputImages);
+        const requests = new Set<string>();
+        for (const [index, round] of rounds.entries()) {
+          const usage = { input: 21 + 7 * index, cached: 2 + 3 * index, output: 4 + 5 * index };
+          const { response, events } = await dispatch(history, {
+            round,
+            index,
+            usage,
+            signToolCalls: true,
+          });
+          const observed = await assertChargedRound(runtime, response, protocol, events, usage);
+          const id = response.headers.get("x-request-id");
+          expect(id).toBeTruthy();
+          requests.add(id!);
+          extendReplayHistory(
+            protocol,
+            history,
+            receiveReplayParts(protocol, observed, round),
+            index,
+          );
+          if (index === 0)
+            history.push({ role: "user", parts: [{ text: "Continue with the next group." }] });
+        }
+        expect(requests.size).toBe(rounds.length);
+        const [charges] = await db`SELECT count(*)::int AS count FROM public.billing_charges
+      WHERE billing_account_id = ${accountId}::uuid`;
+        expect(charges?.count).toBe(rounds.length);
+      },
+    );
+  },
+);
 
 test("replays Gemini image work interrupted before stream completion, then settles the next user turn", async () => {
   const selected = recovery as ReplayConversation;

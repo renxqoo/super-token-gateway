@@ -205,7 +205,7 @@ export function createStreamChunkReader(
 
 export async function peekStream<T>(
   source: ReadableStream<Uint8Array>,
-  inspect: (chunk: Uint8Array) => T | undefined,
+  inspect: (chunk: Uint8Array, final: boolean) => T | undefined | Promise<T | undefined>,
   signal: AbortSignal,
 ): Promise<{ body: ReadableStream<Uint8Array>; found: T | undefined }> {
   signal.throwIfAborted();
@@ -221,12 +221,18 @@ export async function peekStream<T>(
       const step = await reader.read();
       signal.throwIfAborted();
       if (step.done) {
+        found = await inspect(new Uint8Array(0), true);
+        signal.throwIfAborted();
         done = true;
         break;
       }
       const chunk = step.value;
       const inspected = chunk.byteLength <= remaining ? chunk : chunk.subarray(0, remaining);
-      if (inspected.byteLength > 0) found = inspect(inspected);
+      if (inspected.byteLength > 0) {
+        const result = inspect(inspected, false);
+        found = result instanceof Promise ? await result : result;
+        signal.throwIfAborted();
+      }
       if (found === undefined && inspected.byteLength < chunk.byteLength) {
         throw new GatewayError(
           502,

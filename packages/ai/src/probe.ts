@@ -2,7 +2,7 @@ import { joinBase } from "./provider/endpoint-url.ts";
 import { isConversationalOperation } from "./values/vocabulary.ts";
 import type { Operation } from "./values/vocabulary.ts";
 import type { ProviderAdapterOverrides } from "./provider/config.ts";
-import { providerProbeSample } from "./provider/request.ts";
+import { providerProbeSample, type MergedProviderOverrides } from "./provider/request.ts";
 import type { ResolvedProvider } from "./provider/resolved.ts";
 import { compileProviderBinding, plannedProtocol } from "./binding.ts";
 import { prepareUpstreamRequest } from "./plan.ts";
@@ -13,6 +13,7 @@ export type PreparedProbe = {
   url: URL;
   headers: Headers;
   auth: ResolvedProvider["config"]["auth"];
+  errorRules: MergedProviderOverrides["error_rules"];
   payload?: string;
 };
 
@@ -37,6 +38,7 @@ export async function planChannelProbe(
     requestPolicy: undefined,
   });
   const auth = resolved.config.auth;
+  const errorRules = binding.overrides.error_rules;
   if (upstreamModel && resolved.kind === "DECLARATIVE") {
     const operation = requestedOperation ?? plannedProtocol(binding, "chat", false) ?? "chat";
     if (
@@ -59,16 +61,18 @@ export async function planChannelProbe(
         url,
         headers: new Headers(headers),
         auth,
+        errorRules,
         payload: typeof body === "string" ? body : new TextDecoder().decode(body),
       };
     }
   }
   const headers = new Headers(Object.fromEntries(binding.extraHeaderEntries));
-  if (modelListOverride) return { method: "GET", headers, ...modelListOverride };
+  if (modelListOverride) return { method: "GET", headers, errorRules, ...modelListOverride };
   return {
     method: "GET",
     url: joinBase(channel.base_url, "/v1/models"),
     headers,
     auth,
+    errorRules,
   };
 }

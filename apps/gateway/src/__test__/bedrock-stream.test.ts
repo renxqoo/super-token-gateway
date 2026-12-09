@@ -35,8 +35,44 @@ function encodeBedrockEventFrame(
   view.setUint32(4, headersBytes.byteLength, false);
   out.set(headersBytes, 12);
   out.set(payload, 12 + headersBytes.byteLength);
+  view.setUint32(8, Bun.hash.crc32(out.subarray(0, 8)), false);
+  view.setUint32(totalLen - 4, Bun.hash.crc32(out.subarray(0, totalLen - 4)), false);
   return out;
 }
+
+test.each(["prelude", "message"])(
+  "symptom: Bedrock accepts an otherwise valid frame with a bad %s checksum",
+  (part) => {
+    const first = { type: "content_block_delta", delta: { type: "text_delta", text: "before" } };
+    const corrupted = encodeBedrockEventFrame({ type: "message_stop" });
+    const messageCrc = corrupted.length - 4;
+    corrupted[part === "prelude" ? 8 : messageCrc]! ^= 1;
+    if (part === "prelude")
+      new DataView(corrupted.buffer).setUint32(
+        messageCrc,
+        Bun.hash.crc32(corrupted.subarray(0, messageCrc)),
+        false,
+      );
+    const clean = encodeBedrockEventFrame(first);
+    const detectAt = clean.length + (part === "prelude" ? 12 : corrupted.length);
+    const wire = Buffer.concat([
+      clean,
+      corrupted,
+      encodeBedrockEventFrame({ type: "message_stop" }),
+    ]);
+    for (let cut = 0; cut <= wire.length; cut++) {
+      const decoder = getProviderStreamFraming("bedrock_eventstream").createDecoder();
+      const before = decoder.read(wire.subarray(0, cut));
+      const after = decoder.read(wire.subarray(cut), true);
+      expect(Boolean(before.error), `cut=${cut} detectAt=${detectAt}`).toBe(cut >= detectAt);
+      expect(
+        [...before.events, ...after.events].map(({ data }) => JSON.parse(data)),
+        `cut=${cut}`,
+      ).toEqual([first]);
+      expect(before.error ?? after.error, `cut=${cut}`).toMatchObject({ code: "invalid_upstream" });
+    }
+  },
+);
 
 test("BedrockEventStreamDecoder handles split frames, incomplete tails, and malformed frames", () => {
   const frames = Buffer.concat([
@@ -235,7 +271,7 @@ test.each([false, true])(
   },
 );
 
-test("Bedrock EventStream settles final message_delta output_tokens over provisional message_start and stops reading upstream on client cancel", async () => {
+test("Bedrock rejects corrupt terminal frames without settling and cancels upstream when the reader closes", async () => {
   const billingAccount = makeBillingAccount(crypto.randomUUID(), 10);
   const key = createKey();
   const snap = makeSnapshot(1, [billingAccount], [makeApiKey(key, billingAccount.id)]);
@@ -317,7 +353,7 @@ test("Bedrock EventStream settles final message_delta output_tokens over provisi
     },
   ]);
 
-  const deps = makeFakeDeps(snap, makeConfig({ streamEstimatedSettlement: false }));
+  const deps = makeFakeDeps(snap, makeConfig({ streamEstimatedSettlement: true }));
   const awsSecret = JSON.stringify({
     accessKeyId: "AKIAEXAMPLE123",
     secretAccessKey: "secretKeyExample123",
@@ -344,6 +380,7 @@ test("Bedrock EventStream settles final message_delta output_tokens over provisi
   } as unknown as ProxyDependencies["ledger"];
 
   let mode: "complete" | "cancel" = "complete";
+  let corrupt: "prelude" | "message" | undefined;
   let upstreamCancelled = false;
   let seenAuthHeader = "";
   const fetchFast: typeof deps.transport.fetchFast = async (_url, init) => {
@@ -353,7 +390,9 @@ test("Bedrock EventStream settles final message_delta output_tokens over provisi
         : new Headers(init.headers as Record<string, string>);
     seenAuthHeader = hdrs.get("authorization") ?? "";
     if (mode === "complete") {
-      const payload = Buffer.concat([
+      const terminal = encodeBedrockEventFrame({ type: "message_stop" });
+      if (corrupt) terminal[corrupt === "prelude" ? 8 : terminal.length - 4]! ^= 1;
+      const frames = [
         encodeBedrockEventFrame({
           type: "message_start",
           message: {
@@ -381,8 +420,17 @@ test("Bedrock EventStream settles final message_delta output_tokens over provisi
           delta: { stop_reason: "end_turn" },
           usage: { output_tokens: 423 },
         }),
-        encodeBedrockEventFrame({ type: "message_stop" }),
-      ]);
+        terminal,
+      ];
+      const payload =
+        corrupt === "prelude"
+          ? new ReadableStream<Uint8Array>({
+              start(controller) {
+                for (const frame of frames) controller.enqueue(frame);
+                controller.close();
+              },
+            })
+          : Buffer.concat(frames);
       return {
         fast: false,
         response: new Response(payload, {
@@ -466,7 +514,19 @@ test("Bedrock EventStream settles final message_delta output_tokens over provisi
     expect(settledUsages).toEqual([{ input_tokens: "18", output_tokens: "423" }]);
     expect(outcomes).toEqual(["SETTLED"]);
 
+    for (corrupt of ["prelude", "message"] as const) {
+      const response = await invoke();
+      expect(response.status).toBe(200);
+      const wire = await response.text();
+      expect(wire).toContain("Hello Bedrock");
+      expect(wire).toContain("event: error");
+      expect(wire).not.toContain("event: message_stop");
+      expect(outcomes.at(-1)).toBe("UNKNOWN");
+      expect(settledUsages).toHaveLength(1);
+    }
+
     mode = "cancel";
+    deps.config.streamEstimatedSettlement = false;
     const ac = new AbortController();
     const cancelResp = await invoke(ac.signal);
     expect(cancelResp.status).toBe(200);
@@ -487,8 +547,8 @@ test("Bedrock EventStream settles final message_delta output_tokens over provisi
     const deadline = Date.now() + 1000;
     while (!upstreamCancelled && Date.now() < deadline) await Bun.sleep(5);
     expect(upstreamCancelled).toBe(true);
-    while (outcomes.length < 2 && Date.now() < deadline) await Bun.sleep(5);
-    expect(outcomes).toEqual(["SETTLED", "UNKNOWN"]);
+    while (outcomes.length < 4 && Date.now() < deadline) await Bun.sleep(5);
+    expect(outcomes).toEqual(["SETTLED", "UNKNOWN", "UNKNOWN", "UNKNOWN"]);
   } finally {
     deps.transport.close();
     deps.state?.close();

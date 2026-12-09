@@ -628,4 +628,126 @@ describe('front-client enterprise scale and RBAC regressions', () => {
     expect(seenOpIds).toHaveLength(2)
     expect(seenOpIds[0]).toBe(seenOpIds[1])
   })
+
+  it.each([
+    { unconfirmed: 'PENDING_CONFIRMATION', reopen: false, subset: false },
+    { unconfirmed: 'PENDING_CONFIRMATION', reopen: true, subset: false },
+    { unconfirmed: 'PENDING_CONFIRMATION', reopen: true, subset: true },
+    { unconfirmed: 'FAILED', reopen: false, subset: false },
+  ] as const)(
+    'property: a $unconfirmed batch keeps its identity after subset=$subset and reopen=$reopen',
+    async ({ unconfirmed, reopen, subset }) => {
+      seedEnterprise('OWNER')
+      const members = ['Alpha', 'Beta'].map((name, index) => ({
+        user_id: `70000000-0000-4000-8000-00000000010${index}`,
+        member_id: `60000000-0000-4000-8000-00000000010${index}`,
+        email: `${name.toLowerCase()}@yunfan.test`,
+        display_name: name,
+        role: 'DEVELOPER',
+        joined_at: '2026-12-01T00:00:00.000Z',
+        membership_active: true,
+      }))
+      clientServer.on(`GET /orgs/${orgId}/members`, () => ({
+        body: { items: members, total: members.length },
+      }))
+      clientServer.on(
+        `GET /billing-accounts/${acctId}/member-allocations`,
+        () => ({ body: { items: [], total: 0 } })
+      )
+      const paid = new Map<string, string>()
+      let first = true
+      clientServer.on(
+        `POST /billing-accounts/${acctId}/member-allocations/batch`,
+        ({ body }) => {
+          const { items } = body as {
+            items: { member_id: string; operation_id: string }[]
+          }
+          const incomplete = first
+            ? items.find((item) => item.member_id === members[1]!.member_id)
+            : undefined
+          first = false
+          const succeeded = items
+            .filter((item) => item !== incomplete || unconfirmed !== 'FAILED')
+            .map((item) => {
+              if (
+                item !== incomplete ||
+                unconfirmed === 'PENDING_CONFIRMATION'
+              ) {
+                paid.set(item.operation_id, item.member_id)
+              }
+              return {
+                operation_id: item.operation_id,
+                status:
+                  item === incomplete ? 'PENDING_CONFIRMATION' : 'APPLIED',
+              }
+            })
+          return {
+            status: 201,
+            body: {
+              succeeded,
+              failed:
+                incomplete && unconfirmed === 'FAILED'
+                  ? [
+                      {
+                        ...incomplete,
+                        code: 'allocation_insufficient_funds',
+                        message: '额度不足',
+                      },
+                    ]
+                  : [],
+            },
+          }
+        }
+      )
+
+      const { screen } = await renderApp('/organization')
+      await userEvent.click(screen.getByRole('tab', { name: '成员额度分配' }))
+      const openAndFill = async (reverse = false) => {
+        await userEvent.click(screen.getByRole('button', { name: '批量分配' }))
+        await expect
+          .element(screen.getByText('Beta', { exact: true }))
+          .toBeVisible()
+        if (reverse) {
+          await userEvent.click(screen.getByText('Beta', { exact: true }))
+          await userEvent.click(screen.getByText('Alpha', { exact: true }))
+        } else {
+          await userEvent.click(
+            screen.getByRole('button', { name: '勾选当前列表' })
+          )
+        }
+        await userEvent.fill(screen.getByLabelText('分配原因'), '季度发放')
+      }
+      await openAndFill()
+      const submit = screen.getByRole('button', { name: /确认向 2 位成员分配/ })
+      await userEvent.click(submit)
+      await expect.element(screen.getByText(/^提交结果：/)).toBeVisible()
+      const partial = screen.getByText(/^提交结果：/).element().textContent
+      if (subset) {
+        await userEvent.click(screen.getByText('Beta', { exact: true }))
+        await userEvent.click(
+          screen.getByRole('button', { name: /确认向 1 位成员分配/ })
+        )
+        await expect
+          .element(screen.getByText('提交结果：成功 1 位，失败 0 位'))
+          .toBeVisible()
+      }
+      const paidBeforeRetry = [...paid.values()].sort()
+      if (reopen) {
+        await userEvent.keyboard('{Escape}')
+        await openAndFill(true)
+      }
+      await userEvent.click(submit)
+      await expect
+        .element(screen.getByText('提交结果：成功 2 位，失败 0 位'))
+        .toBeVisible()
+      expect([...paid.values()].sort()).toEqual(
+        subset ? paidBeforeRetry : members.map((member) => member.member_id)
+      )
+      expect(partial).toMatch(
+        unconfirmed === 'PENDING_CONFIRMATION'
+          ? /成功 1 位，失败 0 位，待确认 1 位/
+          : /成功 1 位，失败 1 位/
+      )
+    }
+  )
 })

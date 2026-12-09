@@ -7,6 +7,36 @@ const redisUrl = Bun.env.REDIS_URL ?? "redis://127.0.0.1:6379";
 const limits = { rpm: 1000, tpm: 1000, concurrency: 1 };
 const ingress = { ip: "198.51.100.67", limit: 100, windowMs: 60_000, timeoutMs: 25 };
 
+test.each(["api_key", "billing-account", "channel"])(
+  "property: Redis enforces %s quota while only channels contribute routing load",
+  async (scope) => {
+    const coordinator = new ClusterCoordinator({
+      redisUrl,
+      namespace: `channel-load-property-${crypto.randomUUID()}`,
+    });
+    const key = `${scope}:fixture`;
+    const quotas = { rpm: 100, tpm: 100, concurrency: 1 };
+    try {
+      await coordinator.start();
+      const admitted = await coordinator.acquireRateLimit(key, quotas, 10);
+      expect(admitted.ok).toBe(true);
+      expect(await coordinator.acquireRateLimit(key, quotas, 10)).toEqual({
+        ok: false,
+        reason: "concurrency",
+      });
+      expect(coordinator.getChannelLoad(key, quotas)).toMatchObject(
+        scope === "channel"
+          ? { active: 1, pressure: 1 }
+          : { active: 0, rpmUtilization: 0, tpmUtilization: 0, pressure: 0 },
+      );
+      if (admitted.ok) admitted.release();
+      expect(coordinator.getChannelLoad(key, quotas).active).toBe(0);
+    } finally {
+      await coordinator.close();
+    }
+  },
+);
+
 test.each([false, true])(
   "property: an expired short Redis IP quota request does not time out standard admission in the same flush (short first=%s)",
   async (shortFirst) => {

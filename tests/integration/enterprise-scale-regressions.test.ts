@@ -14,6 +14,63 @@ import {
 
 registerEnterpriseFixture();
 
+test("symptom: a missing Gateway allocation query is reported as a missing enterprise", async () => {
+  const enterprise = await createEnterprise("allocation-contract-owner@test.invalid");
+  const owner = enterprise.owner.accessToken;
+  const adminPath = `/admin/v1/finance/billing-accounts/${enterprise.billing_account_id}/member-allocations`;
+  const internalPath = `/internal/v1/console/billing-accounts/${enterprise.billing_account_id}/enterprise/allocations`;
+  expect(await h.clientApi("GET", allocations(enterprise), owner)).toMatchObject({
+    status: 200,
+    data: { items: [], total: 0 },
+  });
+  h.setGatewayInterceptor(async (url, init, forward) => {
+    const path = new URL(url).pathname;
+    if (
+      (init?.method === "GET" && path === internalPath) ||
+      (init?.method === "POST" && path === `${internalPath}/query`)
+    ) {
+      return new Response("404 Not Found", { status: 404 });
+    }
+    return forward();
+  });
+  try {
+    const expected = { status: 503, data: { error: { code: "gateway_incompatible_api" } } };
+    expect(await h.clientApi("GET", allocations(enterprise), owner)).toMatchObject(expected);
+    expect(await h.adminApi("GET", adminPath, adminAccess)).toMatchObject(expected);
+  } finally {
+    h.setGatewayInterceptor(null);
+  }
+  expect(await h.adminApi("GET", adminPath, adminAccess)).toMatchObject({
+    status: 200,
+    data: { items: [], total: 0 },
+  });
+});
+
+test.each([1, 3])(
+  "symptom: reading enterprise allocations %i times writes mutation audit events",
+  async (reads) => {
+    const enterprise = await createEnterprise(`allocation-audit-${reads}@test.invalid`);
+    const internalPath = `/internal/v1/console/billing-accounts/${enterprise.billing_account_id}/enterprise/allocations`;
+    const adminPath = `/admin/v1/finance/billing-accounts/${enterprise.billing_account_id}/member-allocations`;
+    expect(await h.gatewayInternalApi("GET", internalPath)).toMatchObject({ status: 404 });
+    for (let read = 0; read < reads; read++) {
+      expect(
+        await h.clientApi("GET", allocations(enterprise), enterprise.owner.accessToken),
+      ).toMatchObject({
+        status: 200,
+        data: { items: [], total: 0 },
+      });
+      expect(await h.adminApi("GET", adminPath, adminAccess)).toMatchObject({
+        status: 200,
+        data: { items: [], total: 0 },
+      });
+    }
+    expect(
+      await h.gwDb`SELECT phase FROM public.admin_audit_events WHERE target = ${`${internalPath}/query`}`,
+    ).toEqual([]);
+  },
+);
+
 test("symptom: invitation list returned null delivery_status after mail delivery and FAILED after revoke", async () => {
   const enterprise = await createEnterprise("inv-delivery-owner@test.invalid", 500);
   const invitedEmail = "inv-delivery-member@test.invalid";
@@ -153,6 +210,58 @@ test("symptom: enterprise owner wallet returned aggregate member balance without
     member_email: "wallet-split-dev@test.invalid",
   });
 });
+
+test.each([216, 217, 1001])(
+  "property: allocation search paginates independently of the %i matching members",
+  async (matchingCount) => {
+    const prefix = `allocation-search-${matchingCount}`;
+    const ownerEmail = `search-owner-${matchingCount}@test.invalid`;
+    const enterprise = await createEnterprise(ownerEmail, 500);
+    const emails = [`${prefix}-one@test.invalid`, `${prefix}-two@test.invalid`];
+    const firstMember = await accept(await inviteMember(enterprise, emails[0]!));
+    const secondMember = await accept(await inviteMember(enterprise, emails[1]!));
+    const first = grant(firstMember, 10);
+    const second = grant(secondMember, 20);
+    for (const input of [first, second]) {
+      expect(
+        await h.clientApi("POST", allocations(enterprise), enterprise.owner.accessToken, input),
+      ).toMatchObject({ status: 201 });
+    }
+    await h.conDb`
+      WITH users AS (
+        INSERT INTO public.users (id, email, display_name, password_hash)
+        SELECT gen_random_uuid(), ${prefix} || '-extra-' || n || '@test.invalid', ${prefix},
+          (SELECT password_hash FROM public.users WHERE email = ${ownerEmail})
+        FROM generate_series(1, ${matchingCount - 2}::int) AS n
+        RETURNING id, email
+      )
+      INSERT INTO public.org_members (org_id, user_id, role, scope_id)
+      SELECT ${enterprise.organization_id}, id, 'DEVELOPER',
+        ('00000000-0000-4000-8000-' ||
+          lpad((row_number() OVER (ORDER BY email) + ${matchingCount * 1000}::int)::text, 12, '0'))::uuid
+      FROM users
+    `;
+    const search = `?search=${prefix}&limit=1`;
+    const targets = [
+      [allocations(enterprise), enterprise.owner.accessToken, h.clientApi],
+      [
+        `/admin/v1/finance/billing-accounts/${enterprise.billing_account_id}/member-allocations`,
+        adminAccess,
+        h.adminApi,
+      ],
+    ] as const;
+    for (const [path, token, api] of targets) {
+      expect(await api("GET", path + search, token)).toMatchObject({
+        status: 200,
+        data: { total: 2, items: [{ id: second.operation_id, member_email: emails[1] }] },
+      });
+      expect(await api("GET", path + search + "&offset=1", token)).toMatchObject({
+        status: 200,
+        data: { total: 2, items: [{ id: first.operation_id, member_email: emails[0] }] },
+      });
+    }
+  },
+);
 
 test("symptom: lazy unsynced personal billing accounts flooded admin pending sync queue", async () => {
   await h.registerUser("lazy-personal-user-1@test.invalid");

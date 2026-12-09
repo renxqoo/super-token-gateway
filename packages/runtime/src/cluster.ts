@@ -456,7 +456,6 @@ export class ClusterCoordinator {
       this.sweepPermits.add(entry);
       if (!this.sweepTimer) this.ensureSweepTimer();
     }
-    this.loadTracker.onPermitRegistered(concKey);
     const release = () => this.releasePermit(entry, isShort);
     return entry.revoked
       ? { ok: true, release, signal: entry.revoked.signal }
@@ -621,7 +620,7 @@ export class ClusterCoordinator {
         const it = items[i]!;
         const denied = decodeAcquireFailure(Number(raw[i]), it.ingressIp);
         if (denied) {
-          if (!denied.ok) this.loadTracker.onDenied(it.keys.concKey, denied.reason);
+          if (!denied.ok && it.trackLoad) this.loadTracker.onDenied(it.keys.concKey, denied.reason);
           it.resolve(denied);
         } else if (disconnected) {
           if (redis.connected) {
@@ -635,7 +634,7 @@ export class ClusterCoordinator {
           }
           it.resolve(failAcquire(it.ingressIp));
         } else {
-          this.loadTracker.onGranted(it.keys.concKey, Number(it.estimatedTokens) || 0);
+          if (it.trackLoad) this.loadTracker.onGranted(it.keys.concKey, Number(it.estimatedTokens));
           it.resolve(
             this.registerPermit(
               it.keys.concKey,
@@ -719,6 +718,7 @@ export class ClusterCoordinator {
       this.acquireQueue.push({
         redis,
         keys,
+        trackLoad: key.startsWith("channel:"),
         rpm: String(limits.rpm),
         tpm: String(safeTpmLimit),
         concurrency: String(limits.concurrency),

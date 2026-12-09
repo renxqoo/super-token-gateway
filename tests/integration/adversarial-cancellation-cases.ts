@@ -396,149 +396,156 @@ export function registerCancellationCases() {
     }
   });
 
-  test("symptom: a cancel storm of 100 concurrent SSE requests leaves funds exactly conserved with no negative balances and no duplicates", async () => {
-    const mock = createMockApp("adv-ctrl");
-    const mockServer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: mock.app.fetch });
-    const runtime = createGatewayRuntime({ config: makeConfig({ maxInFlight: 2000 }), db });
-    const publicServer = realServer(runtime);
-    try {
-      await runtime.start();
-      const { billingAccountId, key, channel, customer, supplier, call } = await seed(
-        runtime,
-        mockServer.url.origin,
-      );
-      const model = `adv-storm-${crypto.randomUUID().slice(0, 6)}`;
-      await call("PUT", "/internal/v1/models", {
-        name: model,
-        operations: ["chat"],
-        max_output_tokens: 50,
-      });
-      await call("PUT", "/internal/v1/routes", {
-        model_name: model,
-        channel_id: channel.id,
-        upstream_model: "adv-storm",
-        operations: ["chat"],
-        billing_price_id: customer.id,
-        cost_version_id: supplier.id,
-      });
-      mock.scenarios.set("adv-storm", { streamDurationMs: 6000, repeat: 30 });
-      const before = await wallet(runtime, billingAccountId);
-      const N = 100;
-      const results = await Promise.all(
-        Array.from({ length: N }, async (_, index) => {
-          const ac = new AbortController();
-          const cancelAfter = 1 + (index % 3);
-          const res = await fetch(`http://127.0.0.1:${publicServer.port}/v1/chat/completions`, {
-            method: "POST",
-            headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
-            body: JSON.stringify({
-              model,
-              stream: true,
-              messages: [{ role: "user", content: "attack" }],
-              max_tokens: 50,
-            }),
-            signal: ac.signal,
-          }).catch(() => null);
-          if (!res || res.status !== 200)
-            return { status: res?.status ?? 0, id: null as string | null, visible: 0, cancelAfter };
-          const id = res.headers.get("x-request-id");
-          const reader = res.body!.getReader();
-          const parser = new SSEParser();
-          let visible = 0;
-          try {
-            while (visible < cancelAfter) {
-              const chunk = await reader.read();
-              if (chunk.done) break;
-              for (const event of parser.feed(chunk.value)) {
-                if (!event.data || event.data === "[DONE]") continue;
-                if (JSON.parse(event.data).choices?.[0]?.delta?.content) visible++;
+  test.each([8, 31, 100])(
+    "symptom: cancelling %i concurrent SSE requests leaks funds or settles twice",
+    async (requestCount) => {
+      const mock = createMockApp("adv-ctrl");
+      const mockServer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: mock.app.fetch });
+      const runtime = createGatewayRuntime({ config: makeConfig({ maxInFlight: 2000 }), db });
+      const publicServer = realServer(runtime);
+      try {
+        await runtime.start();
+        const { billingAccountId, key, channel, customer, supplier, call } = await seed(
+          runtime,
+          mockServer.url.origin,
+        );
+        const model = `adv-storm-${crypto.randomUUID().slice(0, 6)}`;
+        await call("PUT", "/internal/v1/models", {
+          name: model,
+          operations: ["chat"],
+          max_output_tokens: 50,
+        });
+        await call("PUT", "/internal/v1/routes", {
+          model_name: model,
+          channel_id: channel.id,
+          upstream_model: "adv-storm",
+          operations: ["chat"],
+          billing_price_id: customer.id,
+          cost_version_id: supplier.id,
+        });
+        mock.scenarios.set("adv-storm", { streamDurationMs: 6000, repeat: 30 });
+        const before = await wallet(runtime, billingAccountId);
+        const results = await Promise.all(
+          Array.from({ length: requestCount }, async (_, index) => {
+            const ac = new AbortController();
+            const cancelAfter = 1 + (index % 3);
+            const res = await fetch(`http://127.0.0.1:${publicServer.port}/v1/chat/completions`, {
+              method: "POST",
+              headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+              body: JSON.stringify({
+                model,
+                stream: true,
+                messages: [{ role: "user", content: "attack" }],
+                max_tokens: 50,
+              }),
+              signal: ac.signal,
+            }).catch(() => null);
+            if (!res || res.status !== 200)
+              return {
+                status: res?.status ?? 0,
+                id: null as string | null,
+                visible: 0,
+                cancelAfter,
+              };
+            const id = res.headers.get("x-request-id");
+            const reader = res.body!.getReader();
+            const parser = new SSEParser();
+            let visible = 0;
+            try {
+              while (visible < cancelAfter) {
+                const chunk = await reader.read();
+                if (chunk.done) break;
+                for (const event of parser.feed(chunk.value)) {
+                  if (!event.data || event.data === "[DONE]") continue;
+                  if (JSON.parse(event.data).choices?.[0]?.delta?.content) visible++;
+                }
               }
+              return { status: 200, id, visible, cancelAfter };
+            } finally {
+              ac.abort();
+              await reader.cancel().catch(() => undefined);
             }
-            return { status: 200, id, visible, cancelAfter };
-          } finally {
-            ac.abort();
-            await reader.cancel().catch(() => undefined);
-          }
-        }),
-      );
-      expect(results.filter((r) => r.status !== 200 || !r.id || r.visible < r.cancelAfter)).toEqual(
-        [],
-      );
-      await waitFor(async () => mock.stats.active === 0);
-      expect(mock.stats.cancellations).toBe(N);
-      const ids = results.map((r) => r.id!);
-      expect(new Set(ids).size).toBe(N);
-      await waitFor(
-        async () =>
-          (await db`SELECT count(*)::int AS n FROM public.billing_holds WHERE state = 'HELD'`)[0]!
-            .n === 0,
-      );
-      expect(runtime.lifecycle.size).toBe(0);
-      const holds = await db<
-        {
-          request_id: string;
-          state: string;
-          held: string;
-          customer: string | null;
-          supplier: string | null;
-          input: string | null;
-          debt: string | null;
-          events: number;
-        }[]
-      >`
+          }),
+        );
+        expect(
+          results.filter((r) => r.status !== 200 || !r.id || r.visible < r.cancelAfter),
+        ).toEqual([]);
+        await waitFor(async () => mock.stats.active === 0);
+        expect(mock.stats.cancellations).toBe(requestCount);
+        const ids = results.map((r) => r.id!);
+        expect(new Set(ids).size).toBe(requestCount);
+        await waitFor(
+          async () =>
+            (await db`SELECT count(*)::int AS n FROM public.billing_holds WHERE state = 'HELD'`)[0]!
+              .n === 0,
+        );
+        expect(runtime.lifecycle.size).toBe(0);
+        const holds = await db<
+          {
+            request_id: string;
+            state: string;
+            held: string;
+            customer: string | null;
+            supplier: string | null;
+            input: string | null;
+            debt: string | null;
+            events: number;
+          }[]
+        >`
         SELECT h.request_id, h.state, h.held_atoms::text AS held, c.customer_atoms::text AS customer,
           c.supplier_cost_atoms::text AS supplier, c.usage->>'input_tokens' AS input, c.debt_atoms::text AS debt,
           (SELECT count(*)::int FROM public.outbox_events e WHERE e.request_id=h.request_id AND e.kind='billing.settled') AS events
         FROM public.billing_holds h LEFT JOIN public.billing_charges c USING (request_id)
         WHERE h.request_id = ANY(${ids}::uuid[])`;
-      await waitFor(async () => {
-        const w = await wallet(runtime, billingAccountId);
-        return BigInt(w.reserved_atoms) === BigInt(before.reserved_atoms);
-      }, 8000);
-      expect(holds.length).toBe(N);
-      expect(new Set(holds.map(({ request_id }) => request_id))).toEqual(new Set(ids));
-      let totalCharged = 0n;
-      for (const hold of holds) {
-        expect(hold).toMatchObject({ state: "SETTLED", events: 1, debt: "0" });
-        const charge = BigInt(hold.customer ?? "0");
-        expect(charge > 0n && charge <= BigInt(hold.held), hold.request_id).toBe(true);
-        expect(hold.customer).toBe(hold.input);
-        expect(hold.supplier).toBe(hold.input);
-        totalCharged += charge;
+        await waitFor(async () => {
+          const w = await wallet(runtime, billingAccountId);
+          return BigInt(w.reserved_atoms) === BigInt(before.reserved_atoms);
+        }, 8000);
+        expect(holds.length).toBe(requestCount);
+        expect(new Set(holds.map(({ request_id }) => request_id))).toEqual(new Set(ids));
+        let totalCharged = 0n;
+        for (const hold of holds) {
+          expect(hold).toMatchObject({ state: "SETTLED", events: 1, debt: "0" });
+          const charge = BigInt(hold.customer ?? "0");
+          expect(charge > 0n && charge <= BigInt(hold.held), hold.request_id).toBe(true);
+          expect(hold.customer).toBe(hold.input);
+          expect(hold.supplier).toBe(hold.input);
+          totalCharged += charge;
+        }
+        const routeHealth = await internalCall(
+          runtime.internalApp,
+          "GET",
+          "/internal/v1/health/channels",
+        );
+        expect(routeHealth.status).toBe(200);
+        const channelHealth = (
+          routeHealth.data.channels as {
+            channel_id: string;
+            state: string;
+            consecutive_failures: number;
+          }[]
+        ).find((health) => health.channel_id === channel.id);
+        expect(channelHealth?.state ?? "CLOSED").toBe("CLOSED");
+        expect(channelHealth?.consecutive_failures ?? 0).toBe(0);
+        const during = await wallet(runtime, billingAccountId);
+        const spentDelta = BigInt(during.spent_atoms) - BigInt(before.spent_atoms);
+        expect(BigInt(during.reserved_atoms)).toBe(BigInt(before.reserved_atoms));
+        expect(spentDelta).toBe(totalCharged);
+        expect(BigInt(during.available_atoms)).toBe(BigInt(before.available_atoms) - spentDelta);
+        expect(BigInt(during.available_atoms) >= 0n).toBe(true);
+        const audit = await internalCall(
+          runtime.internalApp,
+          "GET",
+          "/internal/v1/audit/conservation",
+        );
+        expect(audit.data.ok).toBe(true);
+        expect(audit.data.unknown_holds).toBe(0);
+        expect(audit.data.open_holds).toBe(0);
+      } finally {
+        await publicServer.stop(true);
+        await runtime.close();
+        await mockServer.stop(true);
       }
-      const routeHealth = await internalCall(
-        runtime.internalApp,
-        "GET",
-        "/internal/v1/health/channels",
-      );
-      expect(routeHealth.status).toBe(200);
-      const channelHealth = (
-        routeHealth.data.channels as {
-          channel_id: string;
-          state: string;
-          consecutive_failures: number;
-        }[]
-      ).find((health) => health.channel_id === channel.id);
-      expect(channelHealth?.state ?? "CLOSED").toBe("CLOSED");
-      expect(channelHealth?.consecutive_failures ?? 0).toBe(0);
-      const during = await wallet(runtime, billingAccountId);
-      const spentDelta = BigInt(during.spent_atoms) - BigInt(before.spent_atoms);
-      expect(BigInt(during.reserved_atoms)).toBe(BigInt(before.reserved_atoms));
-      expect(spentDelta).toBe(totalCharged);
-      expect(BigInt(during.available_atoms)).toBe(BigInt(before.available_atoms) - spentDelta);
-      expect(BigInt(during.available_atoms) >= 0n).toBe(true);
-      const audit = await internalCall(
-        runtime.internalApp,
-        "GET",
-        "/internal/v1/audit/conservation",
-      );
-      expect(audit.data.ok).toBe(true);
-      expect(audit.data.unknown_holds).toBe(0);
-      expect(audit.data.open_holds).toBe(0);
-    } finally {
-      await publicServer.stop(true);
-      await runtime.close();
-      await mockServer.stop(true);
-    }
-  });
+    },
+  );
 }

@@ -10,6 +10,7 @@ import {
   parseProviderJson,
   parseProviderSseObject,
   requireWasmHooks,
+  SSEParser,
   type SSEEvent,
   type WasmProviderStreamOutput,
   wasmProviderError,
@@ -20,6 +21,7 @@ import { observeLogicalRejection } from "./logical-rejection.ts";
 import type { AttemptContext, RetryAttempt } from "../host.ts";
 import type { ProviderErrorDetail } from "../observation.ts";
 import { localFaultError } from "../outcome.ts";
+import { hasAdaptedStreamContent, openProviderStream } from "./provider-stream.ts";
 
 export type WasmPrelude = {
   event: string;
@@ -37,7 +39,7 @@ export async function inspectStreamPrelude(
   | {
       upstreamBody: ReadableStream<Uint8Array> | null;
       fastSseBody?: Uint8Array;
-      wasmPrelude: WasmPrelude | undefined;
+      wasmPrelude: WasmPrelude[] | undefined;
     }
   | RetryAttempt
 > {
@@ -77,32 +79,136 @@ export async function inspectStreamPrelude(
   let upstreamBody: ReadableStream<Uint8Array> | null = fastResult.fast
     ? new Response(fastResult.body as BodyInit).body
     : upstreamResp!.body;
-  let wasmPrelude: WasmPrelude | undefined;
+  const wasmPrelude: WasmPrelude[] = [];
   if (needsPrelude && (upstreamBody || waitForFirstContent)) {
     telemetry.setStage("stream_prelude");
     const decoder = prepared.streamFraming.createDecoder();
-    let logicalError: MatchedProviderError | null = null;
-    let providerError: ProviderErrorDetail | undefined;
+    const clientProtocol = isConversationalOperation(operation) ? operation : null;
+    const reasoningPath = prepared.mergedOverrides.chatReasoningPath;
+    const conversion =
+      !isWasmStreamProvider &&
+      clientProtocol &&
+      tracedUpstreamProtocol &&
+      tracedUpstreamProtocol !== clientProtocol
+        ? {
+            stream: openProviderStream(context, clientProtocol, false, false),
+            output: new SSEParser(),
+          }
+        : undefined;
+    const observed: {
+      logicalError: MatchedProviderError | null;
+      providerError?: ProviderErrorDetail | undefined;
+    } = { logicalError: null };
     let first: SSEEvent | undefined;
+    let wasmState = "";
+    let remainingWasmBytes = 1024 * 1024;
+
+    function checkRule(frame: SSEEvent, tolerateNonJson: boolean): boolean {
+      if (
+        !checksProviderError ||
+        !frame.data ||
+        frame.data === "[DONE]" ||
+        (matchesMediaStreamTerminal(mediaTerminal, frame.event) &&
+          !frame.data.trimStart().startsWith("{"))
+      )
+        return false;
+      let data: Record<string, unknown> | undefined;
+      try {
+        data = parseProviderSseObject(frame);
+      } catch (error) {
+        if (!tolerateNonJson) throw error;
+      }
+      const match = evaluateErrorRules(upstreamStatus, data, errorRules);
+      if (!match) return false;
+      observed.logicalError = match;
+      observed.providerError = describeFailure?.(data);
+      observeResponse(data, frame.event, match);
+      return true;
+    }
+
+    async function inspectWasmEvents(events: SSEEvent[]): Promise<SSEEvent | undefined> {
+      const hooks = requireWasmHooks(prepared.wasmHooks);
+      for (const event of events) {
+        const namedFailure = isNamedStreamFailure(event.event);
+        if (!event.data) {
+          if (namedFailure) return event;
+          continue;
+        }
+        if (checkRule(event, true)) return event;
+        const failureBody = namedFailure ? parseProviderSseObject(event) : undefined;
+        if (namedFailure) observeResponse(failureBody, event.event);
+        const adaptationStarted = telemetry.routingProcessingStart;
+        const result = await hooks.adaptStreamEvent(
+          {
+            operation,
+            upstream_model: cand.route.upstream_model,
+            client_protocol: clientProtocol,
+            event: event.event,
+            data: event.data,
+            state: wasmState,
+          },
+          { tenantId: billingAccount.id, signal: attempt.signal() },
+        );
+        telemetry.excludeRoutingProcessing(adaptationStarted);
+        const match = wasmProviderError(result);
+        if (match) {
+          observed.logicalError = match;
+          observed.providerError = describeEventFailure?.(event.data) ?? describeFailure?.();
+          let data = failureBody;
+          if (!namedFailure && event.data.trimStart().startsWith("{")) {
+            try {
+              data = parseProviderSseObject(event);
+            } catch {
+              data = undefined;
+            }
+          }
+          observeResponse(data, event.event, match);
+          return event;
+        }
+        wasmPrelude.push({ event: event.event, data: event.data, result });
+        if (result.state !== undefined) wasmState = result.state;
+        if (
+          namedFailure ||
+          result.done ||
+          (clientProtocol &&
+            result.chunks?.some((body) =>
+              hasAdaptedStreamContent(body, clientProtocol, reasoningPath),
+            ))
+        )
+          return event;
+        remainingWasmBytes -= Buffer.byteLength(JSON.stringify(result));
+        if (remainingWasmBytes < 0) {
+          throw new GatewayError(
+            502,
+            "upstream_stream_error",
+            "Provider stream prelude exceeds limit",
+          );
+        }
+      }
+      return undefined;
+    }
+
     try {
       if (upstreamBody) {
         const peeked = await peekStream(
           upstreamBody,
-          (chunk): SSEEvent | undefined => {
-            const { events, error: framingError } = decoder.read(chunk);
+          (chunk, final): SSEEvent | undefined | Promise<SSEEvent | undefined> => {
+            const { events, error: framingError } = decoder.read(chunk, final);
             telemetry.requestTrace?.observeUpstream(events, tracedUpstreamProtocol);
+            if (isWasmStreamProvider) {
+              return inspectWasmEvents(events).then((frame) => {
+                if (!frame && framingError) throw framingError;
+                return frame;
+              });
+            }
             const frame = events.find((event) => {
               if (
                 isNamedStreamFailure(event.event) ||
                 matchesMediaStreamTerminal(mediaTerminal, event.event)
-              ) {
+              )
                 return true;
-              }
-              if (event.data === "") return false;
-              if (event.data === "[DONE]") return true;
-              if (isWasmStreamProvider || !tracedUpstreamProtocol || !waitForFirstContent) {
-                return true;
-              }
+              if (!event.data) return false;
+              if (event.data === "[DONE]" || !tracedUpstreamProtocol) return true;
               if (checksProviderError && event.data.trimStart().startsWith("{")) {
                 try {
                   const parsed = parseProviderJson(event.data);
@@ -111,7 +217,26 @@ export async function inspectStreamPrelude(
                   return true;
                 }
               }
-              return hasSseSubstantiveContent(event, tracedUpstreamProtocol);
+              if (conversion && clientProtocol) {
+                try {
+                  const frame = conversion.stream.consume(event, false);
+                  return (
+                    frame.terminal ||
+                    (!conversion.stream.holdTerminal &&
+                      frame.chunks.some((chunk) =>
+                        conversion.output
+                          .feed(chunk)
+                          .some((output) => hasSseSubstantiveContent(output, clientProtocol)),
+                      ))
+                  );
+                } catch {
+                  return true;
+                }
+              }
+              return hasSseSubstantiveContent(event, tracedUpstreamProtocol, {
+                includeCompletion: true,
+                chatReasoningPath: reasoningPath,
+              });
             });
             if (!frame && framingError) throw framingError;
             return frame;
@@ -128,66 +253,7 @@ export async function inspectStreamPrelude(
           "Upstream ended before sending a stream frame",
         );
       }
-      if (
-        checksProviderError &&
-        first?.data &&
-        first.data !== "[DONE]" &&
-        !(
-          matchesMediaStreamTerminal(mediaTerminal, first.event) &&
-          !first.data.trimStart().startsWith("{")
-        )
-      ) {
-        let data: Record<string, unknown> | undefined;
-        try {
-          data = parseProviderSseObject(first);
-        } catch (error) {
-          if (!isWasmStreamProvider) throw error;
-        }
-        logicalError = evaluateErrorRules(upstreamStatus, data, errorRules);
-        if (logicalError) {
-          providerError = describeFailure?.(data);
-          observeResponse(data, first.event, logicalError);
-        }
-      }
-      if (
-        !logicalError &&
-        first?.data &&
-        isWasmStreamProvider &&
-        prepared.resolvedProvider.kind === "WASM"
-      ) {
-        const namedFailure = isNamedStreamFailure(first.event);
-        const failureBody = namedFailure ? parseProviderSseObject(first) : undefined;
-        if (namedFailure) observeResponse(failureBody, first.event);
-        const adaptationStarted = telemetry.routingProcessingStart;
-        const result = await requireWasmHooks(prepared.wasmHooks).adaptStreamEvent(
-          {
-            operation,
-            upstream_model: cand.route.upstream_model,
-            client_protocol: isConversationalOperation(operation) ? operation : null,
-            event: first.event,
-            data: first.data,
-            state: "",
-          },
-          { tenantId: billingAccount.id, signal: attempt.signal() },
-        );
-        telemetry.excludeRoutingProcessing(adaptationStarted);
-        wasmPrelude = { event: first.event, data: first.data, result };
-        logicalError = wasmProviderError(result);
-        if (logicalError) {
-          providerError = describeEventFailure?.(first.data) ?? describeFailure?.();
-          if (namedFailure) {
-            observeResponse(failureBody, first.event, logicalError);
-          } else if (first.data.trimStart().startsWith("{")) {
-            try {
-              observeResponse(parseProviderSseObject(first), first.event, logicalError);
-            } catch {
-              observeResponse(undefined, first.event, logicalError);
-            }
-          } else {
-            observeResponse(undefined, first.event, logicalError);
-          }
-        }
-      }
+      if (!isWasmStreamProvider && first) checkRule(first, false);
     } catch (err) {
       attempt.dispose();
       await upstreamBody?.cancel().catch(() => undefined);
@@ -260,6 +326,7 @@ export async function inspectStreamPrelude(
       }
       throw failure;
     }
+    const { logicalError, providerError } = observed;
     if (logicalError) {
       const rejection = upstreamRejection(logicalError.retry_kind);
       telemetry.recordAttemptFailure(rejection.code, logicalError.retry_kind, providerError);
@@ -275,5 +342,5 @@ export async function inspectStreamPrelude(
       return { outcome, error: rejection, failureKind, retryAfterMs: logicalError.retry_after_ms };
     }
   }
-  return { upstreamBody, wasmPrelude };
+  return { upstreamBody, wasmPrelude: wasmPrelude.length ? wasmPrelude : undefined };
 }

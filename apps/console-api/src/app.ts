@@ -3,7 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import type { SQL } from "bun";
 import { z } from "zod";
-import { GatewayError } from "@gateway/contracts";
+import { GatewayError, GATEWAY_INCOMPATIBLE_API } from "@gateway/contracts";
 import { constantTimeEquals, extractBearerToken, LoginRateLimiter } from "./auth.ts";
 import type { ConsoleConfig } from "./config.ts";
 import { assertConsoleSchemaVersion, createConsoleDatabase } from "./db/migrate.ts";
@@ -97,6 +97,7 @@ function logStructuredError(event: string, err: unknown): void {
 function attachCommonHandlers(
   app: Hono<ConsoleEnv>,
   db: SQL,
+  gateway: GatewayClient,
   peerIpMap: WeakMap<Request, string>,
 ): void {
   app.use("*", async (c, next) => {
@@ -150,9 +151,18 @@ function attachCommonHandlers(
     try {
       const [row] = await db`SELECT current_setting('transaction_read_only') = 'off' AS writable`;
       if (!row?.writable) return c.json({ status: "db_unavailable" }, 503);
-      return c.json({ status: "ready" });
     } catch {
       return c.json({ status: "db_unavailable" }, 503);
+    }
+    try {
+      await gateway.ext.assertConsoleContract();
+      return c.json({ status: "ready" });
+    } catch (error) {
+      const status =
+        error instanceof GatewayError && error.code === GATEWAY_INCOMPATIBLE_API
+          ? GATEWAY_INCOMPATIBLE_API
+          : "gateway_unavailable";
+      return c.json({ status }, 503);
     }
   });
 }
@@ -201,7 +211,7 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
       }),
     );
   }
-  attachCommonHandlers(clientApp, db, peerIpMap);
+  attachCommonHandlers(clientApp, db, gateway, peerIpMap);
   attachConsolePortal(clientApp, "client");
   clientApp.route("/api/v1/auth", createClientAuthRoutes(deps));
   clientApp.route("/api/v1/enterprise-applications", createEnterpriseApplicationRoutes(deps));
@@ -226,7 +236,7 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
       }),
     );
   }
-  attachCommonHandlers(adminApp, db, peerIpMap);
+  attachCommonHandlers(adminApp, db, gateway, peerIpMap);
   attachConsolePortal(adminApp, "admin");
 
   adminApp.get("/metrics", async (c) => {
@@ -340,6 +350,12 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
     async start(): Promise<void> {
       if (running) return;
       await assertConsoleSchemaVersion(db);
+      try {
+        await gateway.ext.assertConsoleContract();
+      } catch (error) {
+        if (error instanceof GatewayError && error.code === GATEWAY_INCOMPATIBLE_API) throw error;
+        logStructuredError("gateway_startup_check_failed", error);
+      }
       stopController = new AbortController();
       running = true;
       const mail = config.mail;

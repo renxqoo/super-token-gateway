@@ -260,6 +260,85 @@ test.each([
   },
 );
 
+test.each([
+  ["1", true],
+  ["1.0", true],
+  ["10e-1", true],
+  ["0.999999999999999999", false],
+  ["1.000000000000000001", false],
+  ['"1"', false],
+] as const)(
+  "property: numeric provider error %s only authorizes a backup when exact",
+  async (code, exact) => {
+    for (const status of [200, 503]) {
+      const { fx, backupRoute } = fixture();
+      fx.snap.routesByModel.set("behavior-review", [
+        {
+          ...fx.route,
+          adapter_overrides: {
+            reconciliation_evidence_required: true,
+            error_rules: [
+              {
+                path: "error.code",
+                equals: 1,
+                when_http_status: [200, 503],
+                retry_kind: "retryable",
+                execution: "NOT_EXECUTED",
+              },
+            ],
+          },
+        },
+        backupRoute,
+      ]);
+      const deps = routingDependencies(fx.snap);
+      const ports: string[] = [];
+      const outcomes: string[] = [];
+      let settlements = 0;
+      let unknown = 0;
+      const commit = deps.ledger.commitTerminal;
+      deps.ledger.commitTerminal = async (input) => {
+        settlements++;
+        return commit(input);
+      };
+      deps.ledger.markUnknown = async () => {
+        unknown++;
+        return true;
+      };
+      deps.ledger.switchSupplierAttempt = async (input) => {
+        outcomes.push(input.failed_outcome);
+        return { ok: true, next_cell: 0, held_atoms: "150" };
+      };
+      deps.transport.fetchFast = async (url) => {
+        ports.push(url.port);
+        if (url.port === "18081") {
+          return {
+            ...json(null, status),
+            body: new TextEncoder().encode(`{"error":{"code":${code}}}`),
+          };
+        }
+        return json({
+          id: "backup",
+          model: "behavior-review",
+          choices: [{ message: { role: "assistant", content: "worked" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 1, completion_tokens: 1 },
+        });
+      };
+      const response = await postBudgetRequest(
+        deps,
+        fx.rawKey,
+        { model: "behavior-review", messages: [{ role: "user", content: "hi" }] },
+        "chat",
+      );
+      expect(response.status, `upstream status ${status}`).toBe(exact ? 200 : 502);
+      expect(ports).toEqual(exact ? ["18081", "18082"] : ["18081"]);
+      expect(outcomes).toEqual(exact ? ["FAILED"] : []);
+      expect({ settlements, unknown }).toEqual(
+        exact ? { settlements: 1, unknown: 0 } : { settlements: 0, unknown: 1 },
+      );
+    }
+  },
+);
+
 test.each([500, 1350])("backup latency %s must honor the primary 1000ms total", async (latency) => {
   const { fx, backupRoute } = fixture();
   fx.snap.routesByModel.set("behavior-review", [

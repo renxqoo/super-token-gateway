@@ -65,54 +65,61 @@ test.each(["active", "queued", "close"] as const)(
   },
 );
 
-test("WASM invocations expire while waiting behind a busy worker and reject missing native library", async () => {
+test("WASM startup rejects a missing native library", () => {
   expect(() =>
     createWasmtimeExecutor({ wasmtimeLibraryPath: "/nonexistent/libstg_plugin_wasmtime.so" }),
   ).toThrow("Native Wasmtime library not found");
-
-  const maxMemoryBytes = 4 * 1024 * 1024;
-  const executor = createWasmtimeExecutor({
-    maxMemoryBytes,
-    poolSize: 1,
-    maxPending: 1,
-    minTimeoutMs: 25,
-    maxTimeoutMs: 150,
-  });
-  executor.compile("loop", "loop", buildInfiniteLoopWasm("on_response"));
-  executor.compile("fast", "fast", buildCrossTenantProbeWasm());
-  const input = new Uint8Array();
-  try {
-    await executor.selfCheck?.();
-    await executor
-      .invoke("loop", "on_response", input, { maxMemoryBytes, fuelBudget: 10_000 })
-      .catch(() => undefined);
-    const busy = executor
-      .invoke("loop", "on_response", input, { maxMemoryBytes, fuelBudget: 250_000_000 })
-      .catch((error: unknown) => error);
-    const queued = executor.invoke("fast", "on_response", input, {
-      maxMemoryBytes,
-      fuelBudget: 250_000,
-    });
-    expect(executor.acceptsEgress?.()).toBe(false);
-    const rejected = executor.invoke("fast", "on_response", input, {
-      maxMemoryBytes,
-      fuelBudget: 250_000,
-    });
-    await Promise.all([
-      expect(rejected).rejects.toMatchObject({ code: "wasm_queue_full" }),
-      expect(queued).rejects.toThrow("WASM queue timed out"),
-    ]);
-    expect(await busy).toBeInstanceOf(Error);
-    const fastOut = await executor.invoke("fast", "on_response", input, {
-      maxMemoryBytes,
-      fuelBudget: 1_500_000,
-    });
-    expect(fastOut).toBeInstanceOf(Uint8Array);
-    expect(executor.acceptsEgress?.()).toBe(true);
-  } finally {
-    executor.close?.();
-  }
 });
+
+test.each([1, 2, 4])(
+  "WASM queue depth %i expires behind a busy worker and recovers capacity",
+  async (capacity) => {
+    const maxMemoryBytes = 4 * 1024 * 1024;
+    const executor = createWasmtimeExecutor({
+      maxMemoryBytes,
+      poolSize: 1,
+      maxPending: capacity,
+      minTimeoutMs: 25,
+      maxTimeoutMs: 150,
+    });
+    executor.compile("loop", "loop", buildInfiniteLoopWasm("on_response"));
+    executor.compile("fast", "fast", buildCrossTenantProbeWasm());
+    const input = new Uint8Array();
+    try {
+      await executor.selfCheck?.();
+      await executor
+        .invoke("loop", "on_response", input, { maxMemoryBytes, fuelBudget: 10_000 })
+        .catch(() => undefined);
+      const busy = executor
+        .invoke("loop", "on_response", input, { maxMemoryBytes, fuelBudget: 250_000_000 })
+        .catch((error: unknown) => error);
+      const invokeFast = () =>
+        executor.invoke("fast", "on_response", input, {
+          maxMemoryBytes,
+          fuelBudget: 250_000,
+          priority: "egress",
+        });
+      const queued = Promise.allSettled(Array.from({ length: capacity }, invokeFast));
+      const hadCapacity = executor.acceptsEgress?.();
+      await expect(invokeFast()).rejects.toMatchObject({ code: "wasm_queue_full" });
+      expect(hadCapacity).toBe(false);
+      for (const result of await queued)
+        expect(result).toMatchObject({
+          status: "rejected",
+          reason: { code: "wasm_queue_timeout" },
+        });
+      expect(await busy).toBeInstanceOf(Error);
+      const fastOut = await executor.invoke("fast", "on_response", input, {
+        maxMemoryBytes,
+        fuelBudget: 1_500_000,
+      });
+      expect(fastOut).toBeInstanceOf(Uint8Array);
+      expect(executor.acceptsEgress?.()).toBe(true);
+    } finally {
+      executor.close?.();
+    }
+  },
+);
 
 test("G3.1 Native Wasmtime Worker pool executes signed WASM, isolates cross-tenant memory, enforces fuel/memory/WASI limits, and preserves compiled modules after traps", async () => {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");

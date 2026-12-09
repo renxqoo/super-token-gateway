@@ -57,7 +57,9 @@ function makeGatewayHarness(options: {
     upstream_model: string;
     priority?: number;
     weight?: number;
+    customerRate?: string;
   }>;
+  router?: SmartRouter;
   keyModels?: string[];
   accountRoutingPrefs?: Record<string, unknown>;
   blockModeration?: boolean;
@@ -131,6 +133,10 @@ function makeGatewayHarness(options: {
     snap.models.set(model.name, model);
   }
   for (const r of options.routes) {
+    const billingPrice = r.customerRate
+      ? makeJsonPrice(`p-cust-${r.id}`, "CUSTOMER", r.customerRate)
+      : custPrice;
+    snap.prices.set(billingPrice.id, billingPrice);
     const route: RouteRecord = {
       id: r.id,
       model_name: r.model_name,
@@ -139,7 +145,7 @@ function makeGatewayHarness(options: {
       operations: ["chat"],
       priority: r.priority ?? 10,
       weight: r.weight ?? 10,
-      billing_price_id: custPrice.id,
+      billing_price_id: billingPrice.id,
       cost_version_id: supPrice.id,
       request_policy: {},
       adapter_overrides: {},
@@ -155,6 +161,7 @@ function makeGatewayHarness(options: {
   }
 
   const deps = makeFakeDeps(snap, makeConfig());
+  if (options.router) deps.router = options.router;
   const ledgerEvents: string[] = [];
   let openHolds = 0;
   deps.ledger = {
@@ -401,8 +408,9 @@ describe("OpenRouter percentile preferences, proactive capacity shedding, and se
     }
   });
 
-  test("content_policy_fallbacks handles upstream safety refusal but NEVER bypasses gateway moderation plugins or API key model allowlists", async () => {
+  test.each([400, 403, 422])("property: policy fallback on HTTP %i", async (status) => {
     const upstreamCalls: string[] = [];
+    let invalidKey = false;
     const harness = makeGatewayHarness({
       channels: [
         { id: "ch-1", name: "strict-provider" },
@@ -443,11 +451,11 @@ describe("OpenRouter percentile preferences, proactive capacity shedding, and se
           return new Response(
             JSON.stringify({
               error: {
-                code: "content_policy_violation",
+                code: invalidKey ? "invalid_api_key" : "content_policy_violation",
                 message: "Rejected by upstream safety policy",
               },
             }),
-            { status: 400, headers: { "content-type": "application/json" } },
+            { status, headers: { "content-type": "application/json" } },
           );
         }
         return new Response(
@@ -489,6 +497,19 @@ describe("OpenRouter percentile preferences, proactive capacity shedding, and se
       expect(forbiddenOnly.status).toBe(400);
       expect(upstreamCalls).toEqual(["m-main"]);
       expect(harness.openHolds).toBe(0);
+      if (status === 403) {
+        upstreamCalls.length = 0;
+        invalidKey = true;
+        const authFailure = await harness.callChat({
+          model: "chat-main",
+          content_policy_fallbacks: ["chat-alt"],
+          messages: [{ role: "user", content: "creative fiction" }],
+        });
+        expect(authFailure.status).toBe(502);
+        expect(await authFailure.json()).toMatchObject({ error: { code: "upstream_auth_error" } });
+        expect(upstreamCalls).toEqual(["m-main"]);
+        expect(harness.openHolds).toBe(0);
+      }
     } finally {
       await harness.close();
     }
@@ -538,6 +559,74 @@ describe("OpenRouter percentile preferences, proactive capacity shedding, and se
       await moderatedHarness.close();
     }
   });
+
+  test.each([false, true])(
+    "property: a price ceiling can select either route of a shared channel during recovery=%s",
+    async (recovering) => {
+      let clock = 10_000;
+      const router = new SmartRouter({ now: () => clock, failureThreshold: 1, baseOpenMs: 1_000 });
+      if (recovering) {
+        router.recordFailure("ch", "retryable");
+        clock += 1_001;
+      }
+      const upstreamModels: unknown[] = [];
+      const harness = makeGatewayHarness({
+        router,
+        channels: [{ id: "ch", name: "shared" }],
+        models: [
+          {
+            name: "chat-model",
+            operations: ["chat"],
+            routing_strategy: "WEIGHTED",
+            max_output_tokens: 1024,
+            enabled: true,
+          },
+        ],
+        routes: [
+          {
+            id: "expensive",
+            model_name: "chat-model",
+            channel_id: "ch",
+            upstream_model: "expensive",
+            priority: 20,
+            customerRate: "10000000000",
+          },
+          {
+            id: "affordable",
+            model_name: "chat-model",
+            channel_id: "ch",
+            upstream_model: "affordable",
+            priority: 10,
+          },
+        ],
+        upstreamHandler(_url, body) {
+          upstreamModels.push(body.model);
+          return Response.json({
+            id: "chatcmpl-affordable",
+            object: "chat.completion",
+            model: body.model,
+            choices: [
+              { index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" },
+            ],
+            usage: { prompt_tokens: 5, completion_tokens: 3 },
+          });
+        },
+      });
+      try {
+        const response = await harness.callChat({
+          model: "chat-model",
+          provider: { max_price: { prompt: "0.002" } },
+          messages: [{ role: "user", content: "hello" }],
+        });
+        expect(response.status, await response.text()).toBe(200);
+        expect(upstreamModels).toEqual(["affordable"]);
+        expect(harness.ledgerEvents).toEqual(["acquire", "commit"]);
+        expect(harness.openHolds).toBe(0);
+      } finally {
+        await harness.close();
+      }
+    },
+  );
 
   test("proactive concurrency and channel tpm_limit routing steers concurrent requests to idle peers without hitting channel_saturated", async () => {
     const seenChannels: string[] = [];

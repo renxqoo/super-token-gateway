@@ -12,18 +12,23 @@ export function createIntentSubmitter(
     storage.removeItem(pendingKey(id))
   }
 
-  async function submit<T extends { pending: boolean }>(
-    intent: unknown,
-    send: (id: string) => Promise<T>
-  ) {
+  function reserve(intent: unknown) {
     const key = `stg:console-intent:${JSON.stringify(intent)}`
     const id = storage.getItem(key) ?? generate()
     storage.setItem(key, id)
     storage.setItem(pendingKey(id), key)
+    return id
+  }
+
+  async function submit<T extends { pending: boolean }>(
+    intent: unknown,
+    send: (id: string) => Promise<T>
+  ) {
+    const id = reserve(intent)
     const result = await send(id)
     if (!result.pending) confirm(id)
     return result
   }
 
-  return { submit, confirm }
+  return { reserve, submit, confirm }
 }

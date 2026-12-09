@@ -63,11 +63,16 @@ export type InternalRoute = (
   handle: Handler<AdminEnv>,
 ) => void;
 
+export type InternalJsonRouteOptions<T> = {
+  audit?: false;
+  restoreExact?: (body: T, parsed: unknown) => void;
+};
+
 export type InternalJsonRoute = <T>(
   method: "POST" | "PUT",
   path: string,
   role: InternalRole,
   schema: z.ZodType<T>,
   handle: (c: AdminContext, body: T) => ReturnType<Handler<AdminEnv>>,
-  restoreExact?: (body: T, parsed: unknown) => void,
+  options?: InternalJsonRouteOptions<T>,
 ) => void;

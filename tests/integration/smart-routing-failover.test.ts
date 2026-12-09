@@ -7,8 +7,11 @@ import { registerDiagnosticsCases } from "./stream-diagnostics-cases.ts";
 import { registerFailoverCases } from "./channel-failover-cases.ts";
 import { registerAnthropicStreamCases } from "./anthropic-stream-cases.ts";
 
+import { registerImageSettlementCases } from "./smart-routing-image-settlement-cases.ts";
+
 registerRoutingFixture();
 registerAnthropicStreamCases();
+registerImageSettlementCases();
 
 test("symptom: a definite fallback rejection retains supplier funding after an earlier ambiguous attempt", async () => {
   const primary = fakeUpstream("ambiguous-primary", { streamFrames: ": heartbeat\n\n" });
@@ -201,69 +204,6 @@ test.each([
     } finally {
       await resolveUnknownHolds();
     }
-  } finally {
-    await runtime.close();
-    await up.server.stop(true);
-  }
-});
-
-test("image settlement previously lost delivered image units when upstream also reported tokens", async () => {
-  const up = fakeUpstream("image-metering");
-  const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
-  try {
-    await runtime.start();
-    const { images, charges, holdsByState, resolveUnknownHolds } = await setup(runtime, [up], {
-      operation: "images",
-      adapterOverrides: { usage_aliases: [{ target: "images", source_path: "meter.images" }] },
-    });
-    up.set({
-      unaryBody: {
-        data: [{ b64_json: "YWJj" }, { url: "https://provider.test/output.png" }],
-        usage: { input_tokens: 10, output_tokens: 5 },
-      },
-    });
-    const unary = await images(3, false);
-    expect(unary.status).toBe(200);
-    await unary.json();
-    expect(await charges()).toEqual({ n: 1, u: 1, atoms: "10" });
-
-    up.set({
-      streamFrames:
-        'data: {"type":"image_generation.partial_image","b64_json":"YWJj"}\n\ndata: {"type":"image_generation.completed","b64_json":"ZGVm","usage":{"input_tokens":10,"output_tokens":5}}\n\n',
-    });
-    const streamed = await images(1, true);
-    expect(streamed.status).toBe(200);
-    expect(await streamed.text()).toContain('"type":"image_generation.completed"');
-    expect(await charges()).toEqual({ n: 2, u: 2, atoms: "15" });
-
-    up.set({ unaryBody: { data: [{ b64_json: "YWJj" }, { b64_json: "ZGVm" }] } });
-    const excess = await images(1, false);
-    expect(excess.status).toBe(502);
-    expect(await excess.json()).toMatchObject({ error: { code: "invalid_upstream_usage" } });
-
-    up.set({ unaryBody: { data: [{ b64_json: "  " }], meter: { images: 1 } } });
-    const conflicting = await images(1, false);
-    expect(conflicting.status).toBe(502);
-    expect(await conflicting.json()).toMatchObject({ error: { code: "usage_alias_conflict" } });
-
-    const repeatedFrame = 'data: {"type":"image_generation.completed","b64_json":"ZGVm"}\n\n';
-    up.set({ streamFrames: repeatedFrame.repeat(2) });
-    const repeated = await images(2, true);
-    const repeatedWire = await repeated.text();
-    expect(repeatedWire).toContain("invalid_upstream_usage");
-    expect(repeatedWire).not.toContain("image_generation.completed");
-
-    up.set({
-      streamFrames:
-        'data: {"type":"image_generation.completed","usage":{"input_tokens":10,"output_tokens":5}}\n\n',
-    });
-    const unmetered = await images(1, true);
-    const wire = await unmetered.text();
-    expect(wire).toContain("invalid_upstream_usage");
-    expect(wire).not.toContain("image_generation.completed");
-    expect(await charges()).toEqual({ n: 2, u: 2, atoms: "15" });
-    expect(await holdsByState()).toEqual({ SETTLED: 2, UNKNOWN: 4 });
-    await resolveUnknownHolds();
   } finally {
     await runtime.close();
     await up.server.stop(true);

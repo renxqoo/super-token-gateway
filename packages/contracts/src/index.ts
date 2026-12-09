@@ -8,3 +8,4 @@ export * from "./model-onboarding.ts";
 export * from "./pricing-simulation.ts";
 export * from "./transport.ts";
 export * from "./routing-health.ts";
+export * from "./gateway-console.ts";

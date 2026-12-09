@@ -181,28 +181,31 @@ test("Built-in pii-guard handles 4KB, 16KB, 64KB, and 128KB inputs including seg
         Math.ceil((sizeKb * 1024) / 50),
       );
       const boundaryPos = Math.min(filler.length - 100, 32_760);
-      const input =
-        filler.slice(0, boundaryPos) +
-        " contact ops.user@example.com phone 13812345678 " +
-        filler.slice(boundaryPos);
-      const res = await engine.runUnary("on_request", steps, plugins, meta, input);
-      expect(res.blocked).toBe(false);
-      expect(res.outcome_kind).toBe("content_decision");
-      expect(res.text).toContain("[REDACTED_EMAIL]");
-      expect(res.text).toContain("[REDACTED_PHONE]");
-      expect(res.text).not.toContain("ops.user@example.com");
-      expect(res.text).not.toContain("13812345678");
+      for (const offset of [-17, 0, 16]) {
+        const point = boundaryPos + offset;
+        const before = filler.slice(0, point) + " 联络😀：";
+        const after = " 确认。 " + filler.slice(point);
+        const input = before + "ops.user@example.com phone 13812345678" + after;
+        const res = await engine.runUnary("on_request", steps, plugins, meta, input);
+        expect(res).toMatchObject({
+          blocked: false,
+          outcome_kind: "content_decision",
+          text: before + "[REDACTED_EMAIL] phone [REDACTED_PHONE]" + after,
+        });
+      }
     }
 
-    const boundaryPem =
-      "a".repeat(32_755) + "-----BEGIN RSA PRIVATE KEY-----\nMIIE" + "b".repeat(10_000);
-    const pemRes = await engine.runUnary("on_response", steps, plugins, meta, boundaryPem);
-    expect(pemRes).toMatchObject({
-      blocked: true,
-      outcome_kind: "content_decision",
-      rule_code: "DLP_PRIVATE_KEY",
-      http_status: 400,
-    });
+    for (const offset of [32_739, 32_755, 32_773]) {
+      const prefix = "a".repeat(offset) + "😀";
+      const boundaryPem = prefix + "-----BEGIN RSA PRIVATE KEY-----\nMIIE" + "b".repeat(10_000);
+      const pemRes = await engine.runUnary("on_response", steps, plugins, meta, boundaryPem);
+      expect(pemRes).toMatchObject({
+        blocked: true,
+        outcome_kind: "content_decision",
+        rule_code: "DLP_PRIVATE_KEY",
+        http_status: 400,
+      });
+    }
   } finally {
     executor.close();
   }

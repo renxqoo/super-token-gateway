@@ -1,3 +1,5 @@
+const rateWindowMs = 60_000;
+
 type BucketState = {
   windowStartMs: number;
   reqCount: number;
@@ -115,18 +117,28 @@ export class ChannelLoadTracker {
   private readonly activeCounts = new Map<string, number>();
   private readonly windows = new Map<string, ShadowRateWindow>();
   private readonly hints = new Map<string, SaturationHint>();
+  private nextPruneAt = 0;
 
   constructor(private readonly now: () => number = () => performance.now()) {}
 
-  onPermitRegistered(key: string): void {
-    this.activeCounts.set(key, (this.activeCounts.get(key) ?? 0) + 1);
+  private pruneExpired(now: number): void {
+    if (now < this.nextPruneAt) return;
+    this.nextPruneAt = now + rateWindowMs;
+    for (const [key, window] of this.windows) {
+      if (now - window.windowStartMs >= rateWindowMs) this.windows.delete(key);
+    }
+    for (const [key, hint] of this.hints) {
+      if (hint.untilMs <= now) this.hints.delete(key);
+    }
   }
 
   onGranted(key: string, estimatedTokens: number): void {
     const t = this.now();
+    this.pruneExpired(t);
+    this.activeCounts.set(key, (this.activeCounts.get(key) ?? 0) + 1);
     this.hints.delete(key);
     let w = this.windows.get(key);
-    if (!w || t - w.windowStartMs >= 60_000) {
+    if (!w || t - w.windowStartMs >= rateWindowMs) {
       w = { windowStartMs: t, reqCount: 0, tokenCount: 0 };
       this.windows.set(key, w);
     }
@@ -138,8 +150,10 @@ export class ChannelLoadTracker {
 
   onDenied(key: string, reason: string): void {
     if (reason !== "rpm" && reason !== "tpm" && reason !== "concurrency") return;
+    const t = this.now();
+    this.pruneExpired(t);
     const ttlMs = reason === "concurrency" ? 1_000 : 2_000;
-    this.hints.set(key, { untilMs: this.now() + ttlMs, reason });
+    this.hints.set(key, { untilMs: t + ttlMs, reason });
   }
 
   onRelease(key: string): void {
@@ -156,8 +170,9 @@ export class ChannelLoadTracker {
   ): ChannelLoadSnapshot {
     const active = this.activeCounts.get(key) ?? 0;
     const t = this.now();
+    this.pruneExpired(t);
     const w = this.windows.get(key);
-    const expired = !w || t - w.windowStartMs >= 60_000;
+    const expired = !w || t - w.windowStartMs >= rateWindowMs;
     const reqCount = expired ? 0 : w.reqCount;
     const tokenCount = expired ? 0 : w.tokenCount;
     const hint = this.hints.get(key);

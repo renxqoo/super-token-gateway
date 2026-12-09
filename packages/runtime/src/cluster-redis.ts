@@ -12,6 +12,7 @@ export type IngressIpCheck = {
 export type PendingAcquire = {
   redis: RedisClient;
   keys: KeyTriple;
+  trackLoad: boolean;
   rpm: string;
   tpm: string;
   concurrency: string;

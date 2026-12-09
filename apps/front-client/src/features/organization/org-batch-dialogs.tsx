@@ -9,8 +9,10 @@ import {
   type OrgRole,
 } from '@/api/orgs'
 import { describeError } from '@/lib/api-error'
-import { decimalToAtoms, isValidAmount } from '@/lib/money'
+import { createIntentSubmitter } from '@/lib/intent-id'
+import { billingUnitLabel, decimalToAtoms, isValidAmount } from '@/lib/money'
 import { statusLabel } from '@/lib/status'
+import { createUuid } from '@/lib/uuid'
 import { emailSchema } from '@/lib/validation'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -36,6 +38,18 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 
 type InvitableRole = Exclude<OrgRole, 'OWNER'>
+
+function summarizeAllocationResult(result: BatchAllocationResult) {
+  const applied = result.succeeded.filter(
+    (item) => item.status === 'APPLIED'
+  ).length
+  const pending = result.succeeded.length - applied
+  return `成功 ${applied} 位，失败 ${result.failed.length} 位${pending ? `，待确认 ${pending} 位` : ''}`
+}
+
+function batchOperationsKey(id: string) {
+  return `stg:console-batch-allocation:${id}`
+}
 
 function roundIsoToMinute(value: string) {
   if (!value.trim()) return null
@@ -231,7 +245,10 @@ export function BatchAllocationDialog({
   onClose: () => void
 }) {
   const queryClient = useQueryClient()
-  const opIdsRef = useRef<Map<string, string>>(new Map())
+  const batches = useRef(
+    new Map<string, { id: string; operationIds: Record<string, string> }>()
+  )
+  const [intents] = useState(() => createIntentSubmitter(sessionStorage))
   const [search, setSearch] = useState('')
   const [debounced, setDebounced] = useState('')
   const [roleFilter, setRoleFilter] = useState('ALL')
@@ -314,44 +331,61 @@ export function BatchAllocationDialog({
     selected.size > 0 && selected.size <= 200 && validAmount && validReason
 
   const mutation = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       const atoms = decimalToAtoms(amountDecimal.trim())
       const expiry = roundIsoToMinute(expiresAt)
       const trimmedReason = reason.trim()
-      return enterpriseApi.batchGrantAllocations(accountId, {
-        items: [...selected.keys()].map((member_id) => {
-          const intentKey = `${member_id}|${atoms}|${expiry ?? ''}|${trimmedReason}`
-          let opId = opIdsRef.current.get(intentKey)
-          if (!opId) {
-            opId = crypto.randomUUID()
-            opIdsRef.current.set(intentKey, opId)
-          }
-          return {
-            operation_id: opId,
-            member_id,
-            amount_atoms: atoms,
-            expires_at: expiry,
-            reason: trimmedReason,
-          }
-        }),
+      const memberIds = [...selected.keys()]
+      const intent = [
+        currentUserId,
+        'batch-grant',
+        accountId,
+        [...memberIds].sort(),
+        atoms,
+        expiry,
+        trimmedReason,
+      ]
+      const intentKey = JSON.stringify(intent)
+      let batch = batches.current.get(intentKey)
+      if (!batch) {
+        const id = intents.reserve(intent)
+        const key = batchOperationsKey(id)
+        const saved = sessionStorage.getItem(key)
+        const operationIds = saved
+          ? (JSON.parse(saved) as Record<string, string>)
+          : Object.fromEntries(
+              memberIds.map((memberId) => [memberId, createUuid()])
+            )
+        if (!saved) sessionStorage.setItem(key, JSON.stringify(operationIds))
+        batch = { id, operationIds }
+        batches.current.set(intentKey, batch)
+      }
+      const { id, operationIds } = batch
+      const { data } = await enterpriseApi.batchGrantAllocations(accountId, {
+        items: memberIds.map((member_id) => ({
+          operation_id: operationIds[member_id]!,
+          member_id,
+          amount_atoms: atoms,
+          expires_at: expiry,
+          reason: trimmedReason,
+        })),
       })
+      return { data, id, size: memberIds.length }
     },
-    onSuccess: ({ data }) => {
-      const confirmedOps = new Set(
-        data.succeeded
-          .filter((item) => item.status === 'APPLIED')
-          .map((item) => item.operation_id)
-      )
-      for (const [key, opId] of opIdsRef.current.entries()) {
-        if (confirmedOps.has(opId)) opIdsRef.current.delete(key)
+    onSuccess: ({ data, id, size }) => {
+      if (
+        data.failed.length === 0 &&
+        data.succeeded.length === size &&
+        data.succeeded.every((item) => item.status === 'APPLIED')
+      ) {
+        intents.confirm(id)
+        sessionStorage.removeItem(batchOperationsKey(id))
       }
       setResult(data)
       setError(null)
       void queryClient.invalidateQueries({ queryKey: ['client-allocations'] })
       void queryClient.invalidateQueries({ queryKey: ['client-wallet'] })
-      toast.success(
-        `批量分配完成：成功 ${data.succeeded.length} 位，失败 ${data.failed.length} 位`
-      )
+      toast.info(`批量分配：${summarizeAllocationResult(data)}`)
     },
     onError: (err) => setError(describeError(err).message),
   })
@@ -483,7 +517,8 @@ export function BatchAllocationDialog({
           <div className='grid gap-3 sm:grid-cols-2'>
             <div className='grid gap-1.5'>
               <Label htmlFor='batch-alloc-amount'>
-                每人分配金额{currency ? `（${currency}）` : ''}
+                每人分配金额
+                {currency ? `（${billingUnitLabel(currency)}）` : ''}
               </Label>
               <Input
                 id='batch-alloc-amount'
@@ -524,8 +559,7 @@ export function BatchAllocationDialog({
           {result && (
             <Alert>
               <AlertTitle>
-                提交结果：成功 {result.succeeded.length} 位，失败{' '}
-                {result.failed.length} 位
+                提交结果：{summarizeAllocationResult(result)}
               </AlertTitle>
               {result.failed.length > 0 && (
                 <AlertDescription className='mt-2 max-h-28 space-y-1 overflow-y-auto text-xs'>

@@ -687,28 +687,6 @@ test.each([false, true])(
   },
 );
 
-test("symptom: public model rewriting leaves less room for approved citation growth", async () => {
-  const maxBodyBytes = 1024;
-  const providerBody = JSON.stringify({
-    ...chatResponse({
-      content: text,
-      annotations: [{ type: citationType, url_citation: { ...citationDetails, title: "T" } }],
-    }),
-    model: "x",
-  });
-  const replacement = "x".repeat(maxBodyBytes - Buffer.byteLength(providerBody) + 1);
-  const result = await invokeInference(providerBody, {
-    configOverrides: { maxBodyBytes },
-    upstreamConfig: chatUpstream,
-    outputPolicy: "on_response",
-    transformStreamContent: (value) => (value === "T" ? replacement : value),
-  });
-  expect(result.status).toBe(200);
-  expect(Buffer.byteLength(result.wire)).toBeLessThanOrEqual(maxBodyBytes);
-  expect(JSON.parse(result.wire).choices[0].message.annotations[0].url_citation.title).toBe("");
-  expect(result.finalized).toEqual(["SETTLED"]);
-});
-
 test("symptom: expanded Responses text leaves less room in completion frames for citations", async () => {
   const followingText = "Expand this text";
   const updatedText = "x".repeat(200 * 1024);

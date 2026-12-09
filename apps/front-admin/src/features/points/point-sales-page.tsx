@@ -32,10 +32,12 @@ function SummaryCurrency({
   item,
   activeMetric,
   activeCurrency,
+  activeDigits,
 }: {
   item: PointSalesSummary['items'][number]
   activeMetric?: SalesMetric
   activeCurrency?: string
+  activeDigits?: string
 }) {
   const money = (minor: string) =>
     formatMinorPrice(minor, item.payment_currency, item.payment_minor_digits)
@@ -47,7 +49,9 @@ function SummaryCurrency({
       <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-5'>
         {Object.entries(metrics).map(([key, label]) => {
           const selected =
-            activeMetric === key && activeCurrency === item.payment_currency
+            activeMetric === key &&
+            activeCurrency === item.payment_currency &&
+            activeDigits === String(item.payment_minor_digits)
           return (
             <Link
               key={key}
@@ -208,9 +212,8 @@ export function PointSalesPage() {
             to: '.',
             search: {
               tab: 'sales',
-              from:
-                localInputToIso(String(values.get('from') ?? '')) ?? undefined,
-              to: localInputToIso(String(values.get('to') ?? '')) ?? undefined,
+              from: localInputToIso(String(values.get('from') ?? ''), from),
+              to: localInputToIso(String(values.get('to') ?? ''), to),
             } as never,
           })
         }}
@@ -220,6 +223,7 @@ export function PointSalesPage() {
           <Input
             id='points-summary-from'
             type='datetime-local'
+            step={1}
             name='from'
             defaultValue={isoToLocalInput(from)}
           />
@@ -229,6 +233,7 @@ export function PointSalesPage() {
           <Input
             id='points-summary-to'
             type='datetime-local'
+            step={1}
             name='to'
             defaultValue={isoToLocalInput(to)}
           />
@@ -247,10 +252,11 @@ export function PointSalesPage() {
             <div className='space-y-6'>
               {data.items.map((item) => (
                 <SummaryCurrency
-                  key={item.payment_currency}
+                  key={`${item.payment_currency}:${item.payment_minor_digits}`}
                   item={item}
                   activeMetric={metric}
                   activeCurrency={currency}
+                  activeDigits={digits}
                 />
               ))}
             </div>

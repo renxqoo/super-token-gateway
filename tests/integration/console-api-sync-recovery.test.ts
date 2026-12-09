@@ -125,6 +125,64 @@ test.each(["on", "off"])(
   },
 );
 
+test.each([
+  [
+    "missing route",
+    () => new Response("404 Not Found", { status: 404 }),
+    "gateway_incompatible_api",
+  ],
+  ["missing revision", () => Response.json({}), "gateway_incompatible_api"],
+  [
+    "older revision",
+    () => Response.json({ console_contract_revision: 0 }),
+    "gateway_incompatible_api",
+  ],
+  [
+    "newer revision",
+    () => Response.json({ console_contract_revision: 2 }),
+    "gateway_incompatible_api",
+  ],
+  ["unavailable", () => new Response("unavailable", { status: 503 }), "gateway_unavailable"],
+] as const)(
+  "symptom: Console reports ready when the Gateway contract probe returns %s",
+  async (_condition, response, status) => {
+    const readiness = () => h.clientApi("GET", "/readyz");
+    expect(await readiness()).toMatchObject({ status: 200, data: { status: "ready" } });
+    h.setGatewayInterceptor(async (url, _init, forward) =>
+      new URL(url).pathname === "/internal/v1/console-contract" ? response() : forward(),
+    );
+    try {
+      expect(await readiness()).toMatchObject({ status: 503, data: { status } });
+      expect(await h.clientApi("GET", "/livez")).toMatchObject({ status: 200 });
+    } finally {
+      h.setGatewayInterceptor(null);
+    }
+    expect(await readiness()).toMatchObject({ status: 200, data: { status: "ready" } });
+  },
+);
+
+test("symptom: Console starts against a Gateway that lacks the current internal API", async () => {
+  let incompatible = true;
+  const runtime = createConsoleRuntime({
+    config: h.consoleConfig,
+    db: h.conDb,
+    async gatewayFetch(input, init) {
+      if (incompatible && new URL(String(input)).pathname === "/internal/v1/console-contract") {
+        return new Response("404 Not Found", { status: 404 });
+      }
+      return fetch(input, init);
+    },
+  });
+  try {
+    await expect(runtime.start()).rejects.toMatchObject({ code: "gateway_incompatible_api" });
+    incompatible = false;
+    await runtime.start();
+    expect((await runtime.fetchAdmin(new Request("http://console.test/readyz"))).status).toBe(200);
+  } finally {
+    await runtime.close();
+  }
+});
+
 test("Console initializes an empty database and rejects an incompatible target", async () => {
   const databaseName = "stg_console_fresh_" + crypto.randomUUID().replaceAll("-", "");
   const url = new URL(h.conDbUrl);

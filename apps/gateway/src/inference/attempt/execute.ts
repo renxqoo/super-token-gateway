@@ -554,18 +554,19 @@ async function rejectUpstreamStatus(
   const subcode = needsSubcodeInspection
     ? classifyUpstreamErrorSubcode(upstreamStatus, parsedErrorBody)
     : null;
-  const { kind, retryKind, failureKind } = classifyUpstreamHttpRejection(
-    upstreamStatus,
-    subcode === "upstream_quota_depleted" ? "quota_depleted" : matched?.retry_kind,
-  );
   const semanticError =
-    !retryKind || retryKind === "client_error"
+    subcode === null && (!matched?.retry_kind || matched.retry_kind === "client_error")
       ? classifyUpstreamSemanticError(upstreamStatus, parsedErrorBody)
       : null;
+  const { kind, retryKind, failureKind } = classifyUpstreamHttpRejection(
+    upstreamStatus,
+    subcode === "upstream_quota_depleted"
+      ? "quota_depleted"
+      : (matched?.retry_kind ?? (semanticError ? "client_error" : undefined)),
+  );
   const canSemanticFallback =
-    (!retryKind || retryKind === "client_error") &&
-    ((semanticError === "context_window_exceeded" && request.hasContextWindowFallback === true) ||
-      (semanticError === "content_policy_violation" && request.hasContentPolicyFallback === true));
+    (semanticError === "context_window_exceeded" && request.hasContextWindowFallback === true) ||
+    (semanticError === "content_policy_violation" && request.hasContentPolicyFallback === true);
   if (canSemanticFallback) confirmedNotExecuted = true;
   const adaptiveThinkingMessage =
     kind === "client_error" && operation === "messages" && upstreamStatus === 400

@@ -1,4 +1,10 @@
 import type { GatewayClient } from "./gateway-client.ts";
+import {
+  GATEWAY_CONSOLE_CONTRACT_PATH,
+  GATEWAY_CONSOLE_CONTRACT_REVISION,
+  GatewayError,
+  incompatibleGatewayConsoleApi,
+} from "@gateway/contracts";
 import type { Pricing } from "@gateway/kernel";
 
 type WalletLotBalance = {
@@ -48,6 +54,26 @@ function buildQuery(query?: Record<string, string | undefined>): string {
 
 export function createGatewayExtensionsClient(gateway: GatewayClient) {
   return {
+    async assertConsoleContract(): Promise<void> {
+      const contract = await gateway
+        .request<{ console_contract_revision: number }>(
+          "ops",
+          "GET",
+          GATEWAY_CONSOLE_CONTRACT_PATH,
+          undefined,
+          undefined,
+          2_000,
+        )
+        .catch((error: unknown) => {
+          if (error instanceof GatewayError && error.status === 404) {
+            throw incompatibleGatewayConsoleApi();
+          }
+          throw error;
+        });
+      if (contract?.console_contract_revision !== GATEWAY_CONSOLE_CONTRACT_REVISION) {
+        throw incompatibleGatewayConsoleApi();
+      }
+    },
     async queryWalletLots(lotIds: readonly string[]) {
       const items: WalletLotBalance[] = [];
       for (let offset = 0; offset < lotIds.length; offset += 500) {

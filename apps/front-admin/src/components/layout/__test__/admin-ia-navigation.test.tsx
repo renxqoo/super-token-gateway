@@ -150,6 +150,7 @@ describe('Admin 6-domain 20-page enterprise IA', () => {
     ['/enterprise-applications', '/organizations', { tab: 'applications' }],
     ['/enterprise-openings', '/organizations', { tab: 'openings' }],
     ['/enterprise-overruns', '/organizations', { tab: 'overruns' }],
+    ['/enterprise-operations', '/organizations', {}],
     [
       '/model-routes?model_name=gpt-4o',
       '/models',
@@ -167,7 +168,11 @@ describe('Admin 6-domain 20-page enterprise IA', () => {
     ['/pricing-modifiers', '/pricing/rules', {}],
     ['/pricing-overrides', '/pricing/rules', { tab: 'overrides' }],
     ['/points/products?tab=anchors', '/pricing/points', { tab: 'anchors' }],
+    ['/points', '/finance/points', {}],
+    ['/points/orders', '/finance/points', {}],
+    ['/points/sales', '/finance/points', { tab: 'sales' }],
     ['/currencies', '/pricing/fx', { tab: 'currencies' }],
+    ['/fx-rates', '/pricing/fx', {}],
     [
       '/charges?page=2&request_id=req-1&outcome=FAILED',
       '/finance/flows',
@@ -190,6 +195,8 @@ describe('Admin 6-domain 20-page enterprise IA', () => {
       { tab: 'entries', entity_id: 'ent-2' },
     ],
     ['/credit-policy', '/finance/reconciliation', { tab: 'credit-policy' }],
+    ['/reconciliation', '/finance/reconciliation', {}],
+    ['/channel-health', '/ops/health', {}],
     [
       '/usage-monitor?disposition=OPEN',
       '/ops/health',
@@ -198,6 +205,7 @@ describe('Admin 6-domain 20-page enterprise IA', () => {
     ['/sync', '/ops/health', { tab: 'sync' }],
     ['/users?is_platform_admin=true', '/users', { is_platform_admin: 'true' }],
     ['/requests', '/ops/requests', {}],
+    ['/request-logs', '/ops/requests', {}],
     ['/playground', '/ops/requests', { tab: 'playground' }],
     ['/provider-preview', '/ops/requests', { tab: 'provider-preview' }],
     ['/audit-logs', '/ops/audit-logs', {}],
@@ -211,6 +219,106 @@ describe('Admin 6-domain 20-page enterprise IA', () => {
           (router.state.location.search as Record<string, unknown>)[key]
         ).toBe(value)
       }
+    }
+  )
+
+  it.each([20, 50, 100])(
+    'preserves a legacy transaction link through pagination with pageSize %i',
+    async (pageSize) => {
+      const from = '2026-11-01T06:30:45.123Z'
+      const query = new URLSearchParams({
+        page: '3',
+        pageSize: String(pageSize),
+        side: 'SUPPLIER',
+        currency: 'USD',
+        from,
+      })
+      const { screen, router } = await renderApp(`/transactions?${query}`)
+      expect(router.state.location.pathname).toBe('/finance/flows')
+      await expect
+        .element(screen.getByRole('tabpanel', { name: '资金流水' }))
+        .toBeVisible()
+      await vi.waitFor(() =>
+        expect(
+          adminServer.requestsTo('GET /finance/transactions')
+        ).toHaveLength(1)
+      )
+      expect(
+        adminServer.requestsTo('GET /finance/transactions')[0]?.params
+      ).toMatchObject({
+        side: 'SUPPLIER',
+        currency: 'USD',
+        from,
+        limit: pageSize + 1,
+        offset: 2 * pageSize,
+      })
+    }
+  )
+
+  it.each([
+    ['2.0', '5e1', 50, 50],
+    ['3e0', '2e1', 20, 40],
+    ['9007199254740993', '9e20', 20, 0],
+  ])(
+    'keeps legacy transaction pagination for page %s and pageSize %s',
+    async (page, pageSize, expectedPageSize, offset) => {
+      await renderApp(`/transactions?page=${page}&pageSize=${pageSize}`)
+      await expect
+        .poll(() => adminServer.requestsTo('GET /finance/transactions').length)
+        .toBe(1)
+      expect(
+        adminServer.requestsTo('GET /finance/transactions')[0]?.params
+      ).toMatchObject({ limit: expectedPageSize + 1, offset })
+    }
+  )
+
+  it.each([
+    ['2026-12-01T00:00:00.123Z', '2026-12-06T00:00:00.987Z'],
+    ['2026-11-01T06:30:45.123Z', '2026-11-02T07:30:45.987Z'],
+  ])(
+    'symptom: applying transaction filters changes the existing %s to %s window',
+    async (from, to) => {
+      const query = new URLSearchParams({ tab: 'transactions', from, to })
+      const { screen, router } = await renderApp(`/finance/flows?${query}`)
+      await screen.getByRole('button', { name: '查询' }).click()
+      expect(router.state.location.search).toMatchObject({ from, to })
+    }
+  )
+
+  it.each([
+    '9007199254740993',
+    '1e3',
+    '1.00',
+    'null',
+    'false',
+    '0',
+    '00042',
+    '[123]',
+  ])(
+    'symptom: a user-search link changes literal input %s before requesting the directory',
+    async (term) => {
+      const search = new URLSearchParams({
+        search: term,
+        page: '2',
+        pageSize: '50',
+      })
+      const { screen, router } = await renderApp(`/users?${search}`)
+      await expect
+        .poll(() => adminServer.requestsTo('GET /users').length)
+        .toBe(1)
+      expect(adminServer.requestsTo('GET /users')[0]?.params).toMatchObject({
+        search: term,
+        limit: 51,
+        offset: 50,
+      })
+      await expect
+        .element(screen.getByLabelText('关键词（姓名/邮箱）'))
+        .toHaveValue(term)
+      expect(router.state.location.search).toMatchObject({
+        search: term,
+        page: 2,
+        pageSize: 50,
+      })
     }
   )
 

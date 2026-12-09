@@ -231,6 +231,7 @@ function creditedOrder(refund: {
   refunded_minor: string
   refund_in_progress: boolean
   refundable_minor: string
+  refund_limit_reason?: 'enterprise_bonus_allocated'
 }) {
   return {
     id: '40000000-0000-4000-8000-000000000011',
@@ -308,6 +309,21 @@ describe('points purchase history', () => {
       .element(screen.getByText(/已退款\s*CNY\s*30\.00/))
       .toBeVisible()
     await expect.element(screen.getByText('退款处理中')).toBeVisible()
+  })
+
+  it('shows why allocated bonus points reduce the amount that can be refunded', async () => {
+    const screen = await renderOrder(
+      creditedOrder({
+        refunded_minor: '0',
+        refund_in_progress: false,
+        refundable_minor: '166',
+        refund_limit_reason: 'enterprise_bonus_allocated',
+      })
+    )
+    await expect.element(screen.getByText(/可退\s*CNY\s*1\.66/)).toBeVisible()
+    await expect
+      .element(screen.getByText(/请先收回未使用的成员额度/))
+      .toBeVisible()
   })
 })
 

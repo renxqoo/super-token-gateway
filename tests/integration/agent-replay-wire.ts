@@ -39,7 +39,7 @@ export type ReplayConversation = {
 
 type RecordValue = Record<string, unknown>;
 type TextPart = { kind: "text" | "thought"; value: string; signature?: string };
-type ToolCall = { callId: string; name: string; arguments: string };
+type ToolCall = { callId: string; name: string; arguments: string; signature?: string };
 type WirePart = TextPart | (ReplayTool & ToolCall);
 
 const pixel =
@@ -72,7 +72,7 @@ export function prepareReplayParts(
   });
 }
 
-type ToolResultReceipt = { callId: unknown; images: number };
+type ToolResultReceipt = { callId: unknown; images: number; result?: unknown };
 
 function countReplayImages(protocol: ReplayProtocol, content: unknown): number {
   if (!Array.isArray(content)) return 0;
@@ -136,6 +136,7 @@ export function replayRequestEvidence(
               {
                 callId: functionResponse.id,
                 images: countReplayImages(protocol, functionResponse.parts),
+                result: (functionResponse.response as RecordValue | undefined)?.result,
               },
             ]
           : [],
@@ -234,6 +235,9 @@ function geminiReplayParts(events: RecordValue[]): ObservedPart[] {
           callId: String(call.id),
           name: String(call.name),
           arguments: JSON.stringify(call.args),
+          ...(typeof part.thoughtSignature === "string"
+            ? { signature: part.thoughtSignature }
+            : {}),
         };
       }
       return { kind: part.thought === true ? "thought" : "text", value: String(part.text) };
@@ -444,7 +448,10 @@ function messageEvents(
 
 function geminiPart(part: WirePart): RecordValue {
   if ("callId" in part) {
-    return { functionCall: { id: part.callId, name: part.name, args: JSON.parse(part.arguments) } };
+    return {
+      functionCall: { id: part.callId, name: part.name, args: JSON.parse(part.arguments) },
+      ...(part.signature ? { thoughtSignature: part.signature } : {}),
+    };
   }
   return part.kind === "thought" ? { text: part.value, thought: true } : { text: part.value };
 }
@@ -639,7 +646,7 @@ export function extendReplayHistory(
             functionResponse: {
               id: tool.callId,
               name: tool.name,
-              response: { result: "fixture result" },
+              response: { result: `fixture result for item ${tool.id}` },
               ...(tool.result === "image" ? { parts: [geminiImage] } : {}),
             },
           })),

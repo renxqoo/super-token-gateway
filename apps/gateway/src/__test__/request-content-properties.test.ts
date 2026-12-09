@@ -119,6 +119,29 @@ test.each([
     operation: "speech",
     fields: { prompt: "ok", input: "a secret", voice: "v" },
   },
+  {
+    name: "a Responses tool output string",
+    operation: "responses",
+    fields: {
+      input: [{ type: "function_call_output", call_id: "call_1", output: "a secret" }],
+    },
+  },
+  {
+    name: "a Responses tool output text part after an image",
+    operation: "responses",
+    fields: {
+      input: [
+        {
+          type: "function_call_output",
+          call_id: "call_1",
+          output: [
+            { type: "input_image", image_url: "https://image.invalid" },
+            { type: "input_text", text: "a secret" },
+          ],
+        },
+      ],
+    },
+  },
 ] as const)("symptom: $name reaches the upstream without input review", async (entry) => {
   const { operation, fields } = entry;
   const send = (transformStreamContent: (text: string) => string | null) =>
@@ -134,6 +157,7 @@ test.each([
   expect(redacted.dispatchedBodies[0]).not.toContain("secret");
   const blocked = await send((text) => (text.includes("secret") ? null : text));
   expect(blocked.dispatches).toBe(0);
+  expect(blocked.holds).toBe(0);
   expect(blocked.wire).toContain("fixture_block");
 });
 

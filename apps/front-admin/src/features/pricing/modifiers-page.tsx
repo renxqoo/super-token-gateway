@@ -12,7 +12,7 @@ import {
   currencySchema,
   integer,
   jsonObjectText,
-  optionalDateTime,
+  optionalDateTimeInput,
   optionalText,
   optionalUuid,
   uuidSchema,
@@ -123,32 +123,11 @@ const modifierSchema = z.object({
   stacking: z.enum(['MULTIPLY', 'BEST_FOR_CUSTOMER', 'EXCLUSIVE']),
   priority: integer('优先级', -1_000_000, 1_000_000),
   enabled: z.boolean(),
-  effective_from: optionalDateTime,
-  effective_to: optionalDateTime,
   time_windows: optionalTimeWindows,
   match: jsonObjectText,
   multiplier_percent: z.string(),
   rate_card_price_version_id: z.string().trim(),
 })
-
-const exactRateCardSchema = modifierSchema
-  .extend({ kind: z.literal('EXACT_RATE_CARD') })
-  .superRefine((value, ctx) => {
-    if (value.stacking === 'BEST_FOR_CUSTOMER') {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['stacking'],
-        message: '指定价目表不能使用 BEST_FOR_CUSTOMER 叠加策略',
-      })
-    }
-    if (!uuidSchema.safeParse(value.rate_card_price_version_id).success) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['rate_card_price_version_id'],
-        message: '请选择或填写合法的价格版本 ID',
-      })
-    }
-  })
 
 const simulateSchema = z.object({
   model: z.string().trim().min(1, '请选择或填写模型'),
@@ -176,13 +155,35 @@ function ModifierDialog({
     numerator: modifier?.multiplier_numerator ?? '9',
     denominator: modifier?.multiplier_denominator ?? '10',
   })
-  const schema = z.discriminatedUnion('kind', [
-    exactRateCardSchema,
-    modifierSchema.extend({
-      kind: z.literal('MULTIPLIER'),
-      multiplier_percent: multiplier.schema,
-    }),
-  ])
+  const fields = modifierSchema.extend({
+    effective_from: optionalDateTimeInput(modifier?.effective_from),
+    effective_to: optionalDateTimeInput(modifier?.effective_to),
+  })
+  const schema = z
+    .discriminatedUnion('kind', [
+      fields.extend({ kind: z.literal('EXACT_RATE_CARD') }),
+      fields.extend({
+        kind: z.literal('MULTIPLIER'),
+        multiplier_percent: multiplier.schema,
+      }),
+    ])
+    .superRefine((value, ctx) => {
+      if (value.kind !== 'EXACT_RATE_CARD') return
+      if (value.stacking === 'BEST_FOR_CUSTOMER') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['stacking'],
+          message: '指定价目表不能使用 BEST_FOR_CUSTOMER 叠加策略',
+        })
+      }
+      if (!uuidSchema.safeParse(value.rate_card_price_version_id).success) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['rate_card_price_version_id'],
+          message: '请选择或填写合法的价格版本 ID',
+        })
+      }
+    })
   const allPriceOptions = [
     ...customerPrices.priceOptions.map((o) => ({
       ...o,

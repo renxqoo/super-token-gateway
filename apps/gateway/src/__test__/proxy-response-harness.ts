@@ -52,6 +52,7 @@ export async function invokeInference(
     operation = "chat",
     fields = {},
     requestPolicy = {},
+    attemptTimeoutMs,
     backupRequestPolicy,
     backupCustomerPrice,
     fxRateVersions,
@@ -89,6 +90,7 @@ export async function invokeInference(
     rawJsonBody,
     responseContentType,
     upstreamStatus = 200,
+    maxAttempts = 1,
     checkConsoleAdmission,
     outputPolicy,
     streamPolicyWindowBytes = 128,
@@ -127,6 +129,7 @@ export async function invokeInference(
       | "batches";
     fields?: Record<string, unknown>;
     requestPolicy?: Record<string, unknown>;
+    attemptTimeoutMs?: number;
     backupRequestPolicy?: Record<string, unknown>;
     backupCustomerPrice?: Partial<Pick<PriceVersionRecord, "currency" | "rates" | "pricing_spec">>;
     fxRateVersions?: FxRateVersionRecord[];
@@ -164,6 +167,7 @@ export async function invokeInference(
     rawJsonBody?: string;
     responseContentType?: string;
     upstreamStatus?: number;
+    maxAttempts?: number;
     checkConsoleAdmission?: ProxyDependencies["checkConsoleAdmission"];
     outputPolicy?: "disabled" | "on_request" | "on_response" | "on_stream_chunk" | "on_stream_end";
     streamPolicyWindowBytes?: number;
@@ -316,7 +320,10 @@ export async function invokeInference(
     priority: 10,
     weight: 100,
     enabled: true,
-    retry_policy: { max_attempts: 1 },
+    retry_policy: {
+      max_attempts: maxAttempts,
+      ...(attemptTimeoutMs && { attempt_timeout_ms: attemptTimeoutMs }),
+    },
     request_policy: requestPolicy,
     plugin_pipeline: [],
     adapter_overrides: overrides,
@@ -519,6 +526,9 @@ export async function invokeInference(
       await beforeUnknownAck?.(() =>
         controller.abort(new Error("Client disconnected during reconciliation")),
       );
+    },
+    async switchSupplierAttempt() {
+      return { ok: true, next_cell: 0, held_atoms: heldAtoms };
     },
     async releaseHold(_requestId: string, scope: string) {
       finalized.push(scope === "CUSTOMER" ? "CUSTOMER_RELEASED" : "RELEASED");

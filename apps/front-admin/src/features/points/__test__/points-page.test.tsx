@@ -172,6 +172,48 @@ describe('points operations', () => {
       page: 3,
     })
   })
+  it.each([0, 2])(
+    'symptom: more than one sales breakdown appears selected for CNY with %i recorded minor digits',
+    async (digits) => {
+      const summaryItem = (payment_minor_digits: number) => ({
+        payment_currency: 'CNY',
+        payment_minor_digits,
+        order_count: 1,
+        paid_minor: '1234',
+        refunded_minor: '0',
+        refunding_minor: '0',
+        deferred_minor: '0',
+        recognized_minor: '1234',
+        bonus: {
+          issued_atoms: '0',
+          remaining_atoms: '0',
+          expired_atoms: '0',
+          clawed_back_atoms: '0',
+          other_adjusted_atoms: '0',
+          consumed_atoms: '0',
+          consumed_minor: '0',
+        },
+      })
+      adminServer.on('GET /finance/points-summary', () => ({
+        body: { items: [summaryItem(2), summaryItem(0)] },
+      }))
+      const { screen } = await renderApp(
+        `/finance/points?tab=sales&metric=paid_minor&currency=CNY&digits=${digits}`
+      )
+      await expect
+        .element(screen.getByText('CNY 12.34', { exact: true }).first())
+        .toBeVisible()
+      const current = screen.getByRole('link', { name: /当前明细视图/ }).all()
+      expect(current).toHaveLength(1)
+      await expect
+        .element(current[0]!)
+        .toHaveTextContent(digits === 0 ? 'CNY 1,234' : 'CNY 12.34')
+      expect(
+        adminServer.requestsTo('GET /finance/points-summary')[0]?.params
+      ).toMatchObject({ digits: String(digits) })
+    }
+  )
+
   it('records a payment only after the channel payment time is entered', async () => {
     const { screen, sheet } = await openOrder(pendingOrder)
     adminServer.on(`POST /finance/point-orders/${orderId}/payment`, () => ({
@@ -628,6 +670,20 @@ describe('points operations', () => {
     await expect
       .element(sheet.getByRole('button', { name: '发起退款' }))
       .toBeDisabled()
+  })
+
+  it('explains the blocked refund when all usable bonus points are allocated', async () => {
+    const { sheet } = await openOrder({
+      ...creditedOrder,
+      refundable_minor: '0',
+      refund_limit_reason: 'enterprise_bonus_allocated',
+    })
+    await expect
+      .element(sheet.getByRole('button', { name: '发起退款' }))
+      .toBeDisabled()
+    await expect
+      .element(sheet.getByText(/请先收回未使用的成员额度/))
+      .toBeVisible()
   })
 
   it('suggests 100 points per CNY and derives the USD anchor from the current USD to CNY rate', async () => {

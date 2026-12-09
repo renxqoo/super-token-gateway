@@ -1,5 +1,10 @@
 import type { GatewayClient } from "./gateway-client.ts";
-import { GatewayError } from "@gateway/contracts";
+import {
+  ENTERPRISE_ALLOCATION_QUERY_PATH,
+  GatewayError,
+  incompatibleGatewayConsoleApi,
+  type EnterpriseAllocationQuery,
+} from "@gateway/contracts";
 import { z } from "zod";
 
 const grantReceipt = z.object({
@@ -59,26 +64,29 @@ export function createEnterpriseGatewayClient(gateway: Pick<GatewayClient, "requ
       );
     },
 
-    getEnterpriseAllocations(
-      accountId: string,
-      input: { member_id?: string; member_ids?: string[]; limit: number; offset: number },
-    ) {
-      const query = new URLSearchParams({
-        limit: String(input.limit),
-        offset: String(input.offset),
-      });
-      if (input.member_id) query.set("member_id", input.member_id);
-      if (input.member_ids) query.set("member_ids", input.member_ids.join(","));
-      return gateway.request<{
-        items: Record<string, unknown>[];
-        total: number;
-        limit: number;
-        offset: number;
-      }>(
-        "auditor",
-        "GET",
-        `/internal/v1/console/billing-accounts/${accountId}/enterprise/allocations?${query}`,
-      );
+    async getEnterpriseAllocations(accountId: string, input: EnterpriseAllocationQuery) {
+      try {
+        return await gateway.request<{
+          items: Record<string, unknown>[];
+          total: number;
+          limit: number;
+          offset: number;
+        }>(
+          "auditor",
+          "POST",
+          ENTERPRISE_ALLOCATION_QUERY_PATH.replace(":billingAccountId", accountId),
+          input,
+        );
+      } catch (error) {
+        if (
+          error instanceof GatewayError &&
+          error.status === 404 &&
+          error.code === "gateway_upstream_error"
+        ) {
+          throw incompatibleGatewayConsoleApi();
+        }
+        throw error;
+      }
     },
 
     async grantEnterpriseAllocation(

@@ -522,7 +522,6 @@ export class SmartRouter {
     }[] = [];
 
     const deferBackupProbes = options?.deferBackupProbes === true;
-    let seenRecovering: Set<string> | undefined;
     let firstPriority: number | undefined;
     let samePriority = true;
     let hasSameProto = false;
@@ -546,11 +545,6 @@ export class SmartRouter {
           softBlocked.push({ route: c, st, unblockAt: this.softUnblockAt(st) });
         }
         continue;
-      }
-      if (deferBackupProbes && isRecovering) {
-        seenRecovering ??= new Set();
-        if (seenRecovering.has(c.channel_id)) continue;
-        seenRecovering.add(c.channel_id);
       }
       if (firstPriority === undefined) firstPriority = c.priority;
       else if (c.priority !== firstPriority) samePriority = false;

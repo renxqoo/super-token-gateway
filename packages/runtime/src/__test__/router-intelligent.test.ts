@@ -177,6 +177,27 @@ test("SmartRouter enforces runtime overrides (DRAINED/DEWEIGHTED), exploration f
   expect(hardQuarantined).toEqual([]);
 });
 
+test.each([
+  { peers: ["peer-a", "peer-a"], opens: false },
+  { peers: ["peer-a", "peer-b"], opens: true },
+  { peers: ["peer-b", "peer-a", "peer-b", "peer-a"], opens: true },
+])("property: peer breaker counts distinct channels among $peers", ({ peers, opens }) => {
+  const router = new SmartRouter({
+    failureThreshold: 10,
+    errorRateThreshold: 0.9,
+    peerRelativeMinSamples: 12,
+    peerRelativeDelta: 0.15,
+  });
+  for (let i = 0; i < 12; i++) {
+    router.recordSuccess("peer-a", 50);
+    router.recordSuccess("peer-b", 50);
+    if (i < 8) router.recordSuccess("primary", 50);
+    else router.recordFailure("primary", "retryable");
+  }
+  expect(router.checkPeerRelativeBreaker("primary", peers)).toBe(opens);
+  expect(router.snapshotChannelById("primary")?.state).toBe(opens ? "OPEN" : "CLOSED");
+});
+
 test("SmartRouter cold-start replay restores active anomalies and manual_reset clears remote peer", () => {
   let clock = 5_000;
   const emitted: CircuitTransition[] = [];
@@ -387,3 +408,33 @@ test("symptom: eager backup probe claim starves recovering backup while primary 
   expect(reclaimed.available).toBe(true);
   expect(reclaimed.probe).toBeDefined();
 });
+
+test.each(["WEIGHTED", "ROUND_ROBIN", "LEAST_LATENCY"] as const)(
+  "property: recovering routes keep native protocol preference in either input order under %s",
+  (strategy) => {
+    const native = { ...makeCandidate("native", "recovering"), same_protocol: true };
+    const converted = { ...makeCandidate("converted", "recovering"), same_protocol: false };
+    const healthy = makeCandidate("healthy", "healthy", 1);
+    for (const routes of [
+      [native, converted],
+      [converted, native],
+    ]) {
+      let clock = 10_000;
+      const router = new SmartRouter({ now: () => clock, failureThreshold: 1, baseOpenMs: 1_000 });
+      router.recordFailure("recovering", "retryable");
+      clock += 1_001;
+
+      const select = () =>
+        router.selectCandidates("model", [...routes, healthy], strategy, "chat", undefined, {
+          deferBackupProbes: true,
+        });
+      const selected = select();
+      expect(selected.map(({ route }) => route.id)).toEqual(["native", "converted", "healthy"]);
+      expect(typeof selected[0]!.probe).toBe("symbol");
+      expect(selected[1]!.probe).toBeUndefined();
+      expect(select().map(({ route }) => route.id)).toEqual(["healthy"]);
+      router.releaseProbe("recovering", selected[0]!.probe!);
+      expect(select()[0]!.route.id).toBe("native");
+    }
+  },
+);

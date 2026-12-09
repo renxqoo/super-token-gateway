@@ -54,7 +54,7 @@ import {
 } from "./internal-catalog-schemas.ts";
 import { billingAccountFilter } from "./internal-finance-schemas.ts";
 
-import type { InternalApiDeps } from "./internal-route-types.ts";
+import type { InternalApiDeps, InternalJsonRouteOptions } from "./internal-route-types.ts";
 
 const requestLogQuery = z
   .strictObject({
@@ -98,6 +98,7 @@ export function createInternalApi(deps: InternalApiDeps) {
     method: string,
     path: string,
     role: InternalRole,
+    audit = method !== "GET",
   ): MiddlewareHandler<AdminEnv> {
     const action = `${method} ${path}`;
     routeRoles.set(action, role);
@@ -114,7 +115,7 @@ export function createInternalApi(deps: InternalApiDeps) {
       if (!principal.roles.includes(role))
         return c.json({ error: { code: "forbidden", message: "Insufficient internal role" } }, 403);
       c.set("principal", principal);
-      if (method === "GET") return next();
+      if (!audit) return next();
       const requestId = crypto.randomUUID();
       const target = path.replace(/:([A-Za-z0-9]+)/g, (parameter, name: string) => {
         const value = c.req.param(name);
@@ -167,10 +168,10 @@ export function createInternalApi(deps: InternalApiDeps) {
     role: InternalRole,
     schema: z.ZodType<T>,
     handle: (c: AdminContext, body: T) => ReturnType<Handler<AdminEnv>>,
-    restoreExact?: (body: T, parsed: unknown) => void,
+    { audit, restoreExact }: InternalJsonRouteOptions<T> = {},
   ): void {
     requestBodies.set(`${method} ${path}`, { schema, required: true });
-    app.on(method, path, authorize(method, path, role), checkBodySize, async (c) => {
+    app.on(method, path, authorize(method, path, role, audit), checkBodySize, async (c) => {
       const raw = restoreExact ? parseClientJson(await c.req.text(), true) : await c.req.json();
       const body = parseBody(schema, raw);
       restoreExact?.(body, raw);

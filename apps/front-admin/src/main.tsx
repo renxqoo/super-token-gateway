@@ -5,6 +5,7 @@ import { RouterProvider, createRouter } from '@tanstack/react-router'
 import { useAuthStore } from '@/stores/auth-store'
 import { describeError } from '@/lib/api-error'
 import { handleServerError } from '@/lib/handle-server-error'
+import { parseAdminSearch } from '@/lib/parse-search'
 import { safeRedirect } from '@/lib/safe-redirect'
 import { DirectionProvider } from './context/direction-provider'
 import { ThemeProvider } from './context/theme-provider'
@@ -24,6 +25,7 @@ const queryClient = new QueryClient({
 
 const router = createRouter({
   routeTree,
+  parseSearch: parseAdminSearch,
   context: { queryClient },
   defaultPreload: false,
 })

@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { authApi, marketplaceApi } from '@/api'
@@ -8,31 +7,16 @@ import { generateSdkTabs } from '@/lib/sdk-snippets'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
 import { SdkExamples } from '@/components/display/sdk-examples'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
-
-function rateUnitValue(
-  rates: Record<string, { numerator: string; denominator: string }>,
-  dim: string
-) {
-  const r = rates[dim]
-  if (!r) return 0
-  const n = Number(atomsToDecimal(r.numerator))
-  const d = Number(r.denominator)
-  return Number.isFinite(n) && Number.isFinite(d) && d > 0 ? n / d : 0
-}
+import { ModelCostEstimate } from './model-cost-estimate'
 
 export function ModelDetailPage({ modelName }: { modelName: string }) {
   const workspace = useWorkspace()
-  const [inputTokens, setInputTokens] = useState('100000')
-  const [outputTokens, setOutputTokens] = useState('20000')
-  const [cachedTokens, setCachedTokens] = useState('0')
 
   const metaQuery = useQuery({
     queryKey: ['portal-meta'],
@@ -84,14 +68,6 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
           }
           const effectiveRates = model.pricing?.effective_rates ?? {}
           const hasPrice = Object.keys(effectiveRates).length > 0
-          const currency = billingUnitLabel(model.pricing?.currency ?? 'USD')
-          const inCount = Math.max(0, Number(inputTokens) || 0)
-          const outCount = Math.max(0, Number(outputTokens) || 0)
-          const cacheCount = Math.max(0, Number(cachedTokens) || 0)
-          const estimated =
-            inCount * rateUnitValue(effectiveRates, 'input_tokens') +
-            outCount * rateUnitValue(effectiveRates, 'output_tokens') +
-            cacheCount * rateUnitValue(effectiveRates, 'cached_input_tokens')
 
           return (
             <>
@@ -187,51 +163,7 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
                   </div>
                 </SectionCard>
 
-                <SectionCard
-                  title='实时成本估算器'
-                  description='按当前账户生效费率估算典型调用成本。'
-                >
-                  <div className='grid gap-3'>
-                    <div className='grid gap-1.5'>
-                      <Label htmlFor='calc-in'>输入 Token 数</Label>
-                      <Input
-                        id='calc-in'
-                        value={inputTokens}
-                        onChange={(event) => setInputTokens(event.target.value)}
-                      />
-                    </div>
-                    <div className='grid gap-1.5'>
-                      <Label htmlFor='calc-out'>输出 Token 数</Label>
-                      <Input
-                        id='calc-out'
-                        value={outputTokens}
-                        onChange={(event) =>
-                          setOutputTokens(event.target.value)
-                        }
-                      />
-                    </div>
-                    <div className='grid gap-1.5'>
-                      <Label htmlFor='calc-cache'>缓存命中 Token 数</Label>
-                      <Input
-                        id='calc-cache'
-                        value={cachedTokens}
-                        onChange={(event) =>
-                          setCachedTokens(event.target.value)
-                        }
-                      />
-                    </div>
-                    <div className='rounded-lg border bg-muted/40 p-4'>
-                      <div className='text-xs text-muted-foreground'>
-                        预估总费用
-                      </div>
-                      <div className='mt-1 font-mono text-2xl font-semibold'>
-                        {hasPrice
-                          ? `${estimated.toFixed(6).replace(/\.?0+$/, '')} ${currency}`
-                          : '—'}
-                      </div>
-                    </div>
-                  </div>
-                </SectionCard>
+                <ModelCostEstimate key={model.name} pricing={model.pricing} />
               </div>
 
               <SectionCard

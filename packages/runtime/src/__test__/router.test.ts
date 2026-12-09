@@ -635,7 +635,6 @@ test("LocalRateLimiter.getLoad and ChannelLoadTracker reflect concurrency, RPM, 
   expect(limiter.getLoad("ch:1", limits).pressure).toBe(0);
 
   const tracker = new ChannelLoadTracker(() => now);
-  tracker.onPermitRegistered("ch:r");
   tracker.onGranted("ch:r", 800);
   expect(tracker.getLoad("ch:r", { rpm: 10, tpm: 1000, concurrency: 4 }).pressure).toBe(0.8);
   tracker.onDenied("ch:r", "concurrency");

@@ -6,6 +6,7 @@ import {
 } from '@tanstack/react-router'
 import { routeTree } from '@/routeTree.gen'
 import { render } from 'vitest-browser-react'
+import { parseAdminSearch } from '@/lib/parse-search'
 import { DirectionProvider } from '@/context/direction-provider'
 import { ThemeProvider } from '@/context/theme-provider'
 
@@ -15,6 +16,7 @@ export async function renderApp(path: string) {
   })
   const router = createRouter({
     routeTree,
+    parseSearch: parseAdminSearch,
     context: { queryClient },
     history: createMemoryHistory({ initialEntries: [path] }),
     defaultPendingMinMs: 0,

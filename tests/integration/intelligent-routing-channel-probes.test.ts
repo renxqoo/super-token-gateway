@@ -10,6 +10,79 @@ import {
 const fx = createIntelligentRoutingFixture("irch_probes");
 
 test.each([
+  ["declared error", () => Response.json({ error: { code: "insufficient_quota" } })],
+  ["provider rate limit", () => Response.json({ base_resp: { status_code: 1002 } })],
+  ["provider auth rejection", () => Response.json({ base_resp: { status_code: 1004 } })],
+  ["proxy login page", () => new Response("<html>Sign in</html>")],
+  [
+    "plain denial marked as JSON",
+    () => new Response("Unauthorized", { headers: { "content-type": "application/json" } }),
+  ],
+  ["malformed JSON", () => new Response("{", { headers: { "content-type": "application/json" } })],
+] as const)("symptom: a manual probe reports HTTP 200 %s as healthy", async (_kind, rejection) => {
+  let respond = rejection;
+  const upstream = startMockUpstream("manual-probe", () => respond());
+  const runtime = createGatewayRuntime({ config: fx.makeConfig(), db: fx.db, wasmExecutor: null });
+  try {
+    await runtime.start();
+    const account = await internalCall(
+      runtime.internalApp,
+      "PUT",
+      "/internal/v1/upstream-accounts",
+      {
+        name: "manual-probe-" + crypto.randomUUID(),
+      },
+    );
+    expect(account.status).toBe(200);
+    const channel = await internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
+      account_id: account.data.id,
+      name: "manual-probe-" + crypto.randomUUID(),
+      base_url: upstream.url + "/minimax",
+      kind: "minimax",
+      api_key: "fixture",
+      concurrency: 1,
+      rpm: 1,
+    });
+    expect(channel.status).toBe(200);
+    const id = String(channel.data.id);
+    const probe = () =>
+      internalCall(runtime.internalApp, "POST", `/internal/v1/channels/${id}/probe`, {
+        mode: "chat_minimal",
+        upstream_model: "fixture",
+        operation: "chat",
+        timeout_ms: 1_000,
+        recover_on_success: true,
+      });
+    runtime.router.recordCooldown(id, "quota_quarantine", 300_000);
+    expect(await probe()).toMatchObject({
+      status: 200,
+      data: {
+        http_status: 200,
+        reachable: true,
+        ok: false,
+        recovered: false,
+        probe_method: "POST",
+      },
+    });
+    expect(runtime.router.peekAvailable(id)).toBe(false);
+
+    respond = () =>
+      Response.json({
+        choices: [{ message: { content: "ready" } }],
+        base_resp: { status_code: 0 },
+      });
+    expect(await probe()).toMatchObject({
+      status: 200,
+      data: { http_status: 200, reachable: true, ok: true, recovered: true },
+    });
+    expect(runtime.router.peekAvailable(id)).toBe(true);
+  } finally {
+    await runtime.close();
+    await upstream.stop();
+  }
+});
+
+test.each([
   { status: 402, code: "insufficient_quota" },
   { status: 429, code: "rate_limit_exceeded" },
   { status: 400, code: "insufficient_quota" },

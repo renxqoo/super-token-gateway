@@ -336,7 +336,7 @@ export function isPeerRelativeAnomaly(
   if (selfRate === null) return false;
   const selfFailRate = 1 - selfRate;
   const peerFailRates: number[] = [];
-  for (const peerId of peerChannelIds) {
+  for (const peerId of new Set(peerChannelIds)) {
     if (peerId === channelId) continue;
     const peer = channels.get(peerId);
     if (!peer || peer.window.length < minSamples) continue;

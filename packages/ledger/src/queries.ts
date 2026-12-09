@@ -1,5 +1,10 @@
 import type { SQL } from "bun";
 import {
+  POINTS_BONUS_REFUND_REFERENCE_PREFIX,
+  POINTS_REFUND_REFERENCE_PREFIX,
+  SERVICE_POINTS,
+} from "@gateway/kernel";
+import {
   and,
   asc,
   desc,
@@ -16,6 +21,10 @@ import { billingCharges, billingHolds, createDrizzle, ledgerEntries, wallets } f
 import { reviewedSupplierCost } from "./supplier-overrun.ts";
 import { getFinanceSummary, type FinanceSummaryFilter } from "./finance-summary.ts";
 import type { FundingOperationRecord } from "./types.ts";
+
+const pointsRefundReferencePattern =
+  `^(${POINTS_REFUND_REFERENCE_PREFIX}|${POINTS_BONUS_REFUND_REFERENCE_PREFIX})` +
+  "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
 
 function requestIdBoundary(time: Date): string {
   const timestamp = time.getTime();
@@ -258,13 +267,37 @@ export function createLedgerQueries(db: SQL) {
 
       const scope = db`
         FROM public.funding_operations f
+        LEFT JOIN public.funding_operations debit
+          ON f.side = 'CUSTOMER' AND f.kind = 'ADJUST' AND f.currency = ${SERVICE_POINTS}
+          AND f.amount_atoms > 0 AND f.external_ref = 'restore:' || (f.payload->>'reverse_adjustment_ref')
+          AND debit.side = f.side AND debit.entity_id = f.entity_id AND debit.kind = f.kind
+          AND debit.currency = f.currency AND debit.external_ref = f.payload->>'reverse_adjustment_ref'
+          AND lower(debit.payload->>'target_lot_id') = lower(f.payload->>'target_lot_id')
+        CROSS JOIN LATERAL (
+          SELECT CASE WHEN f.side = 'CUSTOMER' AND f.currency = ${SERVICE_POINTS}
+            AND f.kind = 'ADJUST' AND f.payload ? 'target_lot_id'
+            AND (
+              coalesce(debit.payload, f.payload)->'point_refund_debit' = 'true'::jsonb
+              OR (coalesce(debit.amount_atoms, f.amount_atoms) < 0
+                AND coalesce(debit.external_ref, f.external_ref) ~ ${pointsRefundReferencePattern}
+                AND (
+                (coalesce(debit.external_ref, f.external_ref) LIKE ${POINTS_REFUND_REFERENCE_PREFIX + "%"}
+                  AND coalesce(debit.payload, f.payload)->>'lot_kind' = 'CASH'
+                  AND coalesce(debit.reason, f.reason) = 'Reserve points for purchase refund')
+                OR (coalesce(debit.external_ref, f.external_ref) LIKE ${POINTS_BONUS_REFUND_REFERENCE_PREFIX + "%"}
+                  AND coalesce(debit.payload, f.payload)->>'lot_kind' = 'GRANT'
+                  AND coalesce(debit.reason, f.reason) = 'Claw back purchase bonus for refund')
+              ))
+            )
+            THEN 'REFUND' ELSE f.kind END AS kind
+        ) transaction
         LEFT JOIN public.wallets w ON f.side = 'CUSTOMER' AND w.id = f.entity_id
         LEFT JOIN public.billing_charges bc ON f.side = 'CUSTOMER' AND bc.id = f.entity_id
         WHERE (${side}::text IS NULL OR f.side = ${side}::text)
           AND (${entityId}::uuid IS NULL OR f.entity_id = ${entityId}::uuid)
           AND (${billingAccountId}::uuid IS NULL OR coalesce(w.billing_account_id, bc.billing_account_id) = ${billingAccountId}::uuid)
           AND (${accountId}::uuid IS NULL OR (f.side = 'SUPPLIER' AND f.entity_id = ${accountId}::uuid))
-          AND (${kind}::text IS NULL OR f.kind = ${kind}::text)
+          AND (${kind}::text IS NULL OR transaction.kind = ${kind}::text)
           AND (${currency}::text IS NULL OR f.currency = ${currency}::text)
           AND (${from}::timestamptz IS NULL OR f.created_at >= ${from}::timestamptz)
           AND (${to}::timestamptz IS NULL OR f.created_at < ${to}::timestamptz)
@@ -289,7 +322,7 @@ export function createLedgerQueries(db: SQL) {
             coalesce(w.id, bc.wallet_id)::text AS wallet_id,
             bc.id::text AS charge_id,
             CASE WHEN f.side = 'SUPPLIER' THEN f.entity_id::text ELSE NULL END AS account_id,
-            f.kind,
+            transaction.kind,
             f.external_ref,
             f.amount_atoms::text AS amount_atoms,
             f.currency,

@@ -6,7 +6,9 @@ import { createConsoleDrizzle } from "./db/schema.ts";
 import { currentPointAnchors } from "./point-anchors.ts";
 import { findPackageOnSale, orderPaymentMinor, usablePointAnchor } from "./point-packages.ts";
 import {
+  allocatedBonusRefundLimit,
   bonusExpiresAt,
+  bonusRefundBasis,
   paidPointsAtoms,
   PAYMENT_CLOCK_SKEW_MS,
   pointBonusReference,
@@ -131,10 +133,10 @@ export async function describePointOrders(
         !refundBlockedByBonus(order) &&
         refundWindowOpen(order.paid_at, now),
     )
-    .map((order) => order.lot_id!);
-  const lots = refundableLots.length
-    ? await deps.gateway.ext.queryWalletLots(refundableLots)
-    : new Map();
+    .flatMap((order) =>
+      order.bonus_lot_id ? [order.lot_id!, order.bonus_lot_id] : [order.lot_id!],
+    );
+  const lots = await deps.gateway.ext.queryWalletLots(refundableLots);
   const accountMeta = new Map<
     string,
     { billing_account_name: string; org_name: string; owner_email: string | null }
@@ -171,7 +173,7 @@ export async function describePointOrders(
     const state = pointOrderState(order, now);
     const totals = order.refund_totals;
     const lot = order.lot_id ? lots.get(order.lot_id) : undefined;
-    const refundable =
+    const paidRefundable =
       lot && !lot.expired && !totals.refund_in_progress && !refundBlockedByBonus(order)
         ? refundablePaymentMinor({
             paymentMinor: BigInt(order.payment_minor),
@@ -181,6 +183,11 @@ export async function describePointOrders(
             availableAtoms: BigInt(lot.available_atoms),
           })
         : 0n;
+    const bonusLimit =
+      paidRefundable > 0n && order.bonus_lot_id
+        ? allocatedBonusRefundLimit(bonusRefundBasis(order, totals), lots.get(order.bonus_lot_id))
+        : null;
+    const bonusLimited = bonusLimit !== null && bonusLimit < paidRefundable;
     const checkout =
       options.checkoutBase && state === "PENDING" ? new URL(options.checkoutBase) : null;
     if (checkout) checkout.searchParams.set("order_id", order.id);
@@ -204,7 +211,8 @@ export async function describePointOrders(
       credited_at: order.credited_at,
       refunded_minor: order.uncredited_refund?.refund_minor ?? totals.refunded_minor,
       refund_in_progress: totals.refund_in_progress,
-      refundable_minor: refundable.toString(),
+      refundable_minor: (bonusLimited ? bonusLimit : paidRefundable).toString(),
+      ...(bonusLimited && { refund_limit_reason: "enterprise_bonus_allocated" as const }),
       refund_deadline: order.paid_at
         ? new Date(order.paid_at.getTime() + POINT_REFUND_WINDOW_MS)
         : null,

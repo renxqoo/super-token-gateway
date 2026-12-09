@@ -106,6 +106,7 @@ export type PointOrder = {
   refunded_minor: string
   refund_in_progress: boolean
   refundable_minor: string
+  refund_limit_reason?: 'enterprise_bonus_allocated'
   refund_deadline: string | null
   anchor: {
     fx_rate_id: string

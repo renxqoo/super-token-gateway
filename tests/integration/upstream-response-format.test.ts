@@ -18,6 +18,8 @@ test.each(["content-length", "chunked"] as const)(
   async (framing) => {
     const audio = Uint8Array.from([0x49, 0x44, 0x33, 0x00, 0xff, 0x80, 0x01, 0x7f]);
     let delivered = audio.length;
+    const prefixSent = Promise.withResolvers<void>();
+    const releaseTail = Promise.withResolvers<void>();
     const received: string[] = [];
     const upstream = createServer(async (request) => {
       const chunks: Buffer[] = [];
@@ -31,13 +33,16 @@ test.each(["content-length", "chunked"] as const)(
           ? [Buffer.from(`${delivered.toString(16)}\r\n`), partial, Buffer.from("\r\n")]
           : [];
       if (delivered === audio.length) chunksOnWire.push(Buffer.from("0\r\n\r\n"));
-      request.socket.end(
-        Buffer.concat(
-          framing === "content-length"
-            ? [Buffer.from(`${head}Content-Length: ${audio.length}\r\n\r\n`), partial]
-            : [Buffer.from(`${head}Transfer-Encoding: chunked\r\n\r\n`), ...chunksOnWire],
-        ),
+      const wire = Buffer.concat(
+        framing === "content-length"
+          ? [Buffer.from(`${head}Content-Length: ${audio.length}\r\n\r\n`), partial]
+          : [Buffer.from(`${head}Transfer-Encoding: chunked\r\n\r\n`), ...chunksOnWire],
       );
+      if (delivered === audio.length) {
+        request.socket.write(wire.subarray(0, wire.length - 6), () => prefixSent.resolve());
+        await releaseTail.promise;
+        request.socket.end(wire.subarray(wire.length - 6));
+      } else request.socket.end(wire);
     });
     upstream.listen(0, "127.0.0.1");
     const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
@@ -79,13 +84,30 @@ test.each(["content-length", "chunked"] as const)(
         delivered = size;
         const input = `Sentence for transfer length ${size}`;
         inputs.push(input);
-        const response = await runtime.fetchPublic(
+        const pending = runtime.fetchPublic(
           new Request("http://gateway.local/v1/audio/speech", {
             method: "POST",
             headers: { authorization: `Bearer ${fixture.key}`, "content-type": "application/json" },
             body: JSON.stringify({ model, input, voice: "alloy" }),
           }),
         );
+        if (size === audio.length) {
+          try {
+            const first = await Promise.race([
+              prefixSent.promise.then(() => "prefix"),
+              Promise.resolve(pending).then(() => "response"),
+            ]);
+            expect(first).toBe("prefix");
+            const holds = await db<{ state: string }[]>`
+              SELECT state FROM public.billing_holds WHERE billing_account_id = ${fixture.billingAccountId}::uuid
+            `;
+            expect(holds.map((hold) => hold.state)).toEqual(["HELD"]);
+          } finally {
+            releaseTail.resolve();
+            await pending;
+          }
+        }
+        const response = await pending;
         const billing = await fixture.call(
           "GET",
           `/internal/v1/requests/${response.headers.get("x-request-id")}`,
@@ -107,6 +129,7 @@ test.each(["content-length", "chunked"] as const)(
       }
       expect(received).toEqual(inputs);
     } finally {
+      releaseTail.resolve();
       await runtime.close();
       upstream.closeAllConnections();
       await new Promise<void>((resolve) => upstream.close(() => resolve()));
@@ -188,17 +211,38 @@ async function chatWithUpstream(
   }
 }
 
-test("symptom: invalid UTF-8 in an upstream JSON response returns internal_error", async () => {
-  const result = await chatWithUpstream(
-    () =>
-      new Response(Uint8Array.of(0x7b, 0xff, 0x7d), {
-        headers: { "content-type": "application/json" },
-      }),
-  );
-  expect(result.status).toBe(502);
-  expect(JSON.parse(result.wire)).toMatchObject({ error: { code: "invalid_upstream_json" } });
-  expect(result.billing).toMatchObject({ hold: { state: "UNKNOWN" }, charge: null });
-});
+test.each([
+  ["forbidden lead byte", [0xff]],
+  ["unexpected continuation", [0x80]],
+  ["overlong sequence", [0xc0, 0xaf]],
+  ["encoded UTF-16 surrogate", [0xed, 0xa0, 0x80]],
+  ["above U+10FFFF", [0xf4, 0x90, 0x80, 0x80]],
+] as const)(
+  "symptom: upstream JSON with %s is accepted or reported as an internal error",
+  async (_name, invalid) => {
+    const bytes = Buffer.concat([
+      Buffer.from('{"choices":[{"message":{"content":"'),
+      Uint8Array.from(invalid),
+      Buffer.from('"}}]}'),
+    ]);
+    for (const chunked of [false, true]) {
+      const result = await chatWithUpstream(() => {
+        const body = chunked
+          ? new ReadableStream<Uint8Array>({
+              start(controller) {
+                for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+                controller.close();
+              },
+            })
+          : bytes;
+        return new Response(body, { headers: { "content-type": "application/json" } });
+      });
+      expect(result.status).toBe(502);
+      expect(JSON.parse(result.wire)).toMatchObject({ error: { code: "invalid_upstream_json" } });
+      expect(result.billing).toMatchObject({ hold: { state: "UNKNOWN" }, charge: null });
+    }
+  },
+);
 
 test.each(["¢", "界", "😀"])(
   "symptom: truncated UTF-8 in an upstream JSON string returns internal_error (%s)",

@@ -534,13 +534,22 @@ export function registerCatalogRecoveryCases() {
       name: "sync-acc-renamed",
     });
 
-    const blindReactivate = await h.adminApi(
-      "PATCH",
-      `/admin/v1/upstream-accounts/${accountId}`,
-      adminAccess,
-      { state: "ACTIVE" },
-    );
-    expect(blindReactivate.status).toBe(409);
+    for (const expectedState of [undefined, "ACTIVE", "DISABLED"]) {
+      const rejected = await h.adminApi(
+        "PATCH",
+        `/admin/v1/upstream-accounts/${accountId}`,
+        adminAccess,
+        { state: "ACTIVE", expected_state: expectedState },
+      );
+      expect(rejected).toMatchObject({
+        status: 409,
+        data: { error: { code: "reconcile_required_conflict" } },
+      });
+      const [afterRejection] = await h.gwDb<{ state: string; name: string }[]>`
+        SELECT state, name FROM public.upstream_accounts WHERE id = ${accountId}::uuid
+      `;
+      expect(afterRejection).toEqual(gwStateAfterRename[0]);
+    }
 
     const explicitReactivate = await h.adminApi<{ state: string }>(
       "PATCH",
@@ -550,6 +559,16 @@ export function registerCatalogRecoveryCases() {
     );
     expect(explicitReactivate.status).toBe(200);
     expect(explicitReactivate.data.state).toBe("ACTIVE");
+    const active = await h.adminApi<{ items: { id: string; state: string }[] }>(
+      "GET",
+      "/admin/v1/upstream-accounts",
+      adminAccess,
+    );
+    expect(active.data.items.find((account) => account.id === accountId)?.state).toBe("ACTIVE");
+    const [afterRecovery] = await h.gwDb<{ state: string }[]>`
+      SELECT state FROM public.upstream_accounts WHERE id = ${accountId}::uuid
+    `;
+    expect(afterRecovery?.state).toBe("ACTIVE");
   });
 
   test.each([

@@ -500,13 +500,6 @@ test("planDeclarativeRequest validates direct callers and re-validates after req
     plugin_pipeline: [],
     adapter_overrides: {},
   };
-  const transformRoute: RouteRecord = {
-    ...plainRoute,
-    id: crypto.randomUUID(),
-    adapter_overrides: {
-      request_transforms: [{ op: "force_set", path: "web_search_options", value: {} }],
-    },
-  };
   const signer = createChannelSigner("sk-test", new VertexTokens(async () => new Response("{}")));
 
   expect(() =>
@@ -519,16 +512,34 @@ test("planDeclarativeRequest validates direct callers and re-validates after req
     }),
   ).toThrow(MeteredRequestError);
 
-  expect(() =>
-    planDeclarativeRequest({
-      binding: bindProvider(snap, channel, transformRoute),
-      signer,
-      operation: "chat",
-      clientBody: { model: "gpt-4o", messages: [{ role: "user", content: "hi" }] },
-      isStream: false,
-      alreadyValidated: true,
-    }),
-  ).toThrow(MeteredRequestError);
+  for (const [path, value, valid] of [
+    ["web_search_options", {}, false],
+    ["n", 2, false],
+    ["n", 1, true],
+    ["temperature", 0.25, true],
+  ] as const) {
+    const route: RouteRecord = {
+      ...plainRoute,
+      id: crypto.randomUUID(),
+      adapter_overrides: { request_transforms: [{ op: "force_set", path, value }] },
+    };
+    const plan = () =>
+      planDeclarativeRequest({
+        binding: bindProvider(snap, channel, route),
+        signer,
+        operation: "chat",
+        clientBody: { model: "gpt-4o", messages: [{ role: "user", content: "hi" }] },
+        isStream: false,
+        alreadyValidated: true,
+      });
+    if (!valid) {
+      expect(plan).toThrow(MeteredRequestError);
+    } else {
+      const result = plan();
+      if (!result || "authorize" in result) throw new Error("Expected prepared transform");
+      expect(JSON.parse(String(result.body))).toHaveProperty(path, value);
+    }
+  }
 
   const clientBody: Record<string, unknown> = {
     model: "gpt-4o",

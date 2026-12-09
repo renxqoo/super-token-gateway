@@ -437,6 +437,57 @@ export function registerMultimodalCases() {
       );
       expect(entriesList.total).toBeGreaterThanOrEqual(4);
 
+      const charModel = "text-character-meter";
+      const operations = ["completions", "embeddings", "moderations"];
+      expect(
+        (
+          await internalCall(runtime.internalApp, "PUT", "/internal/v1/models", {
+            name: charModel,
+            operations,
+            max_output_tokens: 50,
+          })
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await internalCall(runtime.internalApp, "PUT", "/internal/v1/routes", {
+            model_name: charModel,
+            channel_id: ch.id,
+            upstream_model: "character-fixture",
+            operations,
+            billing_price_id: charCustPrice.id,
+            cost_version_id: charSupPrice.id,
+          })
+        ).status,
+      ).toBe(200);
+      for (const [operation, field] of [
+        ["completions", "prompt"],
+        ["embeddings", "input"],
+        ["moderations", "input"],
+      ] as const) {
+        for (const [inputs, characters] of [
+          ["a", 1],
+          ["a界😀", 3],
+          [["e\u0301😀界"], 4],
+        ] as const) {
+          const response = await runtime.publicApp.fetch(
+            new Request(`http://gw.local/v1/${operation}`, {
+              method: "POST",
+              headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
+              body: JSON.stringify({ model: charModel, [field]: inputs }),
+            }),
+          );
+          const wire = await response.text();
+          expect(response.status, `${operation} for ${JSON.stringify(inputs)}: ${wire}`).toBe(200);
+          const [charge] = await db`SELECT customer_atoms::text, supplier_cost_atoms::text
+            FROM public.billing_charges WHERE request_id = ${response.headers.get("x-request-id")}`;
+          expect(charge).toEqual({
+            customer_atoms: String(characters * 3),
+            supplier_cost_atoms: String(characters),
+          });
+        }
+      }
+
       const { data: audit } = await internalCall(
         runtime.internalApp,
         "GET",

@@ -4,6 +4,17 @@ import { SSEParser, type SSEEvent, type StreamFrames } from "../protocol/sse.ts"
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const base64Pattern = /^[A-Za-z0-9+/]*={0,2}$/;
+const crcTable = Uint32Array.from({ length: 256 }, (_, index) => {
+  let value = index;
+  for (let bit = 0; bit < 8; bit++) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+  return value;
+});
+
+function eventCrc32(bytes: Uint8Array): number {
+  let value = 0xffffffff;
+  for (const byte of bytes) value = crcTable[(value ^ byte) & 255]! ^ (value >>> 8);
+  return (value ^ 0xffffffff) >>> 0;
+}
 
 function parseEventStreamHeaders(bytes: Uint8Array): Map<string, string> {
   const headers = new Map<string, string>();
@@ -90,17 +101,23 @@ class BedrockEventStreamDecoder {
     let offset = 0;
     const events: SSEEvent[] = [];
 
-    while (merged.length - offset >= 16) {
+    while (merged.length - offset >= 12) {
       const view = new DataView(merged.buffer, merged.byteOffset + offset, merged.length - offset);
       const totalLen = view.getUint32(0, false);
       const headersLen = view.getUint32(4, false);
       if (totalLen < 16 || totalLen > 4 * 1024 * 1024 || headersLen > totalLen - 16) {
         return this.fail(events, "Invalid Bedrock event stream frame");
       }
+      if (eventCrc32(merged.subarray(offset, offset + 8)) !== view.getUint32(8, false)) {
+        return this.fail(events, "Invalid Bedrock event stream prelude checksum");
+      }
       if (merged.length - offset < totalLen) break;
       const headersStart = offset + 12;
       const payloadStart = headersStart + headersLen;
       const payloadEnd = offset + totalLen - 4;
+      if (eventCrc32(merged.subarray(offset, payloadEnd)) !== view.getUint32(totalLen - 4, false)) {
+        return this.fail(events, "Invalid Bedrock event stream message checksum");
+      }
       const headerBytes = merged.subarray(headersStart, payloadStart);
       const payloadBytes = merged.subarray(payloadStart, payloadEnd);
       offset += totalLen;

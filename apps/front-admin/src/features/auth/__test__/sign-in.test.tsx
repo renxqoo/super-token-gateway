@@ -9,8 +9,8 @@ vi.mock('@/api/client', async () => {
   return { http }
 })
 
-async function submitCredentials() {
-  const app = await renderApp('/users?page=2')
+async function submitCredentials(path = '/users?page=2') {
+  const app = await renderApp(path)
   await userEvent.fill(app.screen.getByLabelText('邮箱'), 'admin@example.test')
   await userEvent.fill(
     app.screen.getByLabelText('密码', { exact: true }),
@@ -44,6 +44,36 @@ describe('signing in', () => {
       refreshToken: 'new-refresh',
     })
   })
+
+  it.each([
+    ['omega', 'alpha'],
+    ['[123]', 'null'],
+  ])(
+    'symptom: signing in converts duplicate directory filters %s and %s into a literal search',
+    async (first, second) => {
+      adminServer.on('POST /auth/login', () => ({
+        body: {
+          access_token: 'new-access',
+          refresh_token: 'new-refresh',
+          user: testSession.user,
+        },
+      }))
+      adminServer.on('GET /users', () => ({ body: { items: [], total: 0 } }))
+      const query = new URLSearchParams([
+        ['search', first],
+        ['search', second],
+        ['page', '2'],
+      ])
+      const { router } = await submitCredentials(`/users?${query}`)
+      await expect
+        .poll(() => adminServer.requestsTo('GET /users').length)
+        .toBe(1)
+      expect(router.state.location.pathname).toBe('/users')
+      const params = adminServer.requestsTo('GET /users')[0]?.params
+      expect(params?.search).toBeUndefined()
+      expect(params?.offset).toBe(20)
+    }
+  )
 
   it('stays signed out and explains rejected credentials', async () => {
     adminServer.on('POST /auth/login', () =>

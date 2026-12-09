@@ -1,5 +1,7 @@
 import { z } from "zod";
 import {
+  GATEWAY_CONSOLE_CONTRACT_PATH,
+  GATEWAY_CONSOLE_CONTRACT_REVISION,
   channelHealthEventsQuerySchema,
   channelHealthSummaryQuerySchema,
   channelHealthTimeseriesQuerySchema,
@@ -73,6 +75,10 @@ export function registerInternalHealthRoutes({
 }) {
   const healthStore = deps.healthStore ?? createChannelHealthStore(deps.db);
   const runtimeOverrides = createChannelRuntimeOverrideRepository(deps.db);
+
+  route("GET", GATEWAY_CONSOLE_CONTRACT_PATH, "ops", (c) =>
+    c.json({ console_contract_revision: GATEWAY_CONSOLE_CONTRACT_REVISION }),
+  );
 
   route("GET", "/internal/v1/health", "ops", (c) =>
     c.json({

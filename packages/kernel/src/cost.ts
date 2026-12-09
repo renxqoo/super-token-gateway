@@ -54,8 +54,11 @@ export function hasPricedTokenUsage(usage: Usage, rates: Pricing["rates"]): bool
   );
 }
 
-export function compilePricing(pricing: Pricing): CompiledPricing {
-  validatePricing(pricing);
+export function compilePricing(
+  pricing: Pricing,
+  { derivedRates = false }: { derivedRates?: boolean } = {},
+): CompiledPricing {
+  validatePricing(pricing, derivedRates);
   const entries: CompiledRateEntry[] = [];
   let allUnitSafe = true;
   let maxUnitSafeTotal = 0n;

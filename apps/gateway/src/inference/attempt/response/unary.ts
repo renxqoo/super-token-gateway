@@ -90,6 +90,11 @@ export async function handleUnaryResponse(
     );
     return postResponse.signal;
   };
+  const assertDeliveryAllowed = () => {
+    if (resources.serverInterrupted(true)) {
+      throw resources.serverAdmissionError(resources.quotaLost(true));
+    }
+  };
   try {
     if (allowClientAbortGrace ? resources.serverInterrupted() : resources.interrupted()) {
       throw allowClientAbortGrace
@@ -130,8 +135,11 @@ export async function handleUnaryResponse(
       if (c.req.raw.signal.aborted && attempt.aborted && !(error instanceof ModelError)) {
         throw new GatewayError(499, "client_aborted", "Client disconnected");
       }
-      if (c.req.raw.signal.aborted || pluginSignal.aborted || resources.interrupted(true)) {
+      if (c.req.raw.signal.aborted || pluginSignal.aborted) {
         throw error;
+      }
+      if (resources.serverInterrupted(true)) {
+        throw resources.serverAdmissionError(resources.quotaLost(true));
       }
       if (error instanceof ModelError && error.code === "body_too_large") {
         telemetry.observeAttempt({
@@ -203,6 +211,7 @@ export async function handleUnaryResponse(
       pluginSignal.throwIfAborted();
       channel.succeed(latencyMs);
       if (c.req.raw.signal.aborted) return respondClientAborted(telemetry);
+      assertDeliveryAllowed();
       telemetry.emitAccessLog(200, null);
       return new Response(respBytes as BodyInit, {
         status: 200,
@@ -570,6 +579,7 @@ export async function handleUnaryResponse(
         headers,
       );
     }
+    if (speechAudio) assertDeliveryAllowed();
     telemetry.emitAccessLog(200, null);
     if (speechAudio) {
       headers["content-type"] = speechAudio.contentType;

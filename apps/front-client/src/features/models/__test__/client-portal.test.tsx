@@ -261,6 +261,85 @@ describe('front-client portal flows', () => {
     await expect.element(screen.getByText('ZDR', { exact: true })).toBeVisible()
   })
 
+  it.each([
+    [
+      'POINTS',
+      'requests',
+      '14400000000000000000',
+      '1',
+      '请求数',
+      '3',
+      '14.4 积分',
+      '43.2 积分',
+    ],
+    [
+      'USD',
+      'requests',
+      '125000000000000000',
+      '1',
+      '请求数',
+      '3',
+      '0.125 USD',
+      '0.375 USD',
+    ],
+    [
+      'POINTS',
+      'input_tokens',
+      '1000000000000000000001000001000000000000000000001',
+      '1000000000000000003002000000000000000006',
+      '未命中缓存的输入 Token 数',
+      '300000',
+      '0.0001 积分',
+      '0.0003 积分',
+    ],
+  ])(
+    'shows a finite exact estimate for %s pricing of %s',
+    async (
+      currency,
+      dimension,
+      numerator,
+      denominator,
+      label,
+      quantity,
+      single,
+      triple
+    ) => {
+      seedWorkspace()
+      const rates = { [dimension]: { numerator, denominator } }
+      const price = {
+        currency,
+        list_rates: rates,
+        effective_rates: rates,
+        override_applied: null,
+      }
+      clientServer.on('GET /models/request-priced', () => ({
+        body: {
+          name: 'request-priced',
+          display_name: 'Request-priced model',
+          provider_brand: 'Local test',
+          category: 'chat',
+          operations: ['chat'],
+          tags: [],
+          pricing: price,
+          pricing_by_operation: { chat: price },
+          sdk_snippets: {},
+        },
+      }))
+      clientServer.on('GET /models/request-priced/endpoints', () => ({
+        body: { endpoints: [] },
+      }))
+
+      const { screen } = await renderApp('/models/request-priced')
+      await expect
+        .element(screen.getByText(single, { exact: true }))
+        .toBeVisible()
+      await userEvent.fill(screen.getByLabelText(label), quantity)
+      await expect
+        .element(screen.getByText(triple, { exact: true }))
+        .toBeVisible()
+    }
+  )
+
   it('creates an API key with rpm/tpm/tags and reveals the one-time secret', async () => {
     seedWorkspace()
     const keyId = '50000000-0000-4000-8000-000000000001'

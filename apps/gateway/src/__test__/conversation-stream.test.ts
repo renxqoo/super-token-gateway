@@ -3,7 +3,11 @@ import type { Usage } from "@gateway/ai/values";
 import { encodeSSE, SSEParser } from "@gateway/ai";
 import type { RelayedStreamAttempt } from "../inference/attempt/response/stream-attempt.ts";
 import { relayConversationStream } from "../inference/attempt/response/conversation-stream.ts";
-import { createStreamChunkReader, createStreamRelay } from "../inference/attempt/stream-relay.ts";
+import {
+  createStreamChunkReader,
+  createStreamRelay,
+  peekStream,
+} from "../inference/attempt/stream-relay.ts";
 
 function carriesMessagesText(chunk: Uint8Array): boolean {
   return new SSEParser()
@@ -12,6 +16,40 @@ function carriesMessagesText(chunk: Uint8Array): boolean {
       ({ event, data }) => event === "content_block_delta" && Boolean(JSON.parse(data).delta?.text),
     );
 }
+
+test("symptom: cancellation during asynchronous prelude inspection returns a completed frame", async () => {
+  for (const matchAtEnd of [false, true]) {
+    for (const cancel of [false, true]) {
+      const abort = new AbortController();
+      const reason = new Error("aborted during prelude inspection");
+      const bytes = Uint8Array.of(71);
+      const source = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes);
+          controller.close();
+        },
+      });
+      const result = peekStream(
+        source,
+        async (_chunk, final) => {
+          if (final !== matchAtEnd) return undefined;
+          await Promise.resolve();
+          if (cancel) abort.abort(reason);
+          return "complete";
+        },
+        abort.signal,
+      );
+      if (cancel) {
+        await expect(result).rejects.toBe(reason);
+      } else {
+        const { body, found } = await result;
+        expect(found).toBe("complete");
+        expect(new Uint8Array(await new Response(body).arrayBuffer())).toEqual(bytes);
+      }
+      expect(source.locked).toBe(false);
+    }
+  }
+});
 
 test.each([true, false])(
   "an aborted SSE reports whether its error frame fits (backpressure=%s)",

@@ -435,15 +435,35 @@ test("points enterprise enforces unallocated refund caps, blocks unrevoked bonus
     ),
   ).toMatchObject({ status: 201 });
 
+  expect(await f.orderDetails(order.id)).toMatchObject({
+    status: 200,
+    data: { refundable_minor: "166", refund_limit_reason: "enterprise_bonus_allocated" },
+  });
   expect(
     await f.h.adminApi("POST", `/internal/points-orders/${order.id}/refunds`, f.token, {
       id: crypto.randomUUID(),
-      refund_minor: "1000",
+      refund_minor: "167",
     }),
   ).toMatchObject({
     status: 409,
     data: { error: { code: "enterprise_bonus_allocated" } },
   });
+  const partialId = crypto.randomUUID();
+  expect(
+    await f.h.adminApi("POST", `/internal/points-orders/${order.id}/refunds`, f.token, {
+      id: partialId,
+      refund_minor: "166",
+    }),
+  ).toMatchObject({
+    status: 200,
+    data: { state: "READY", bonus_points_atoms: "298800000000000000000" },
+  });
+  expect(
+    await f.h.adminApi("PUT", `/internal/points-orders/${order.id}/refunds/${partialId}`, f.token, {
+      action: "CANCEL",
+      provider_ref: `cancel:${partialId}`,
+    }),
+  ).toMatchObject({ status: 200, data: { state: "CANCELED" } });
 
   const bobAllocId = crypto.randomUUID();
   expect(
@@ -462,7 +482,10 @@ test("points enterprise enforces unallocated refund caps, blocks unrevoked bonus
   ).toMatchObject({ status: 201 });
 
   const afterAlloc = await f.orderDetails(order.id);
-  expect(afterAlloc).toMatchObject({ status: 200, data: { refundable_minor: "500" } });
+  expect(afterAlloc).toMatchObject({
+    status: 200,
+    data: { refundable_minor: "0", refund_limit_reason: "enterprise_bonus_allocated" },
+  });
 
   expect(
     await f.h.adminApi("POST", `/internal/points-orders/${order.id}/refunds`, f.token, {

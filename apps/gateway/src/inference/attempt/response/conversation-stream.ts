@@ -14,7 +14,11 @@ import {
   wasmProviderError,
 } from "@gateway/ai";
 import { createStreamChunkReader, type StreamWriter } from "../stream-relay.ts";
-import { describeStreamFailure, openProviderStream } from "./provider-stream.ts";
+import {
+  describeStreamFailure,
+  hasAdaptedStreamContent,
+  openProviderStream,
+} from "./provider-stream.ts";
 import { openStreamReview, settleBlockedStream } from "./stream-review.ts";
 import { resolveStreamUsage, settleInterruptedStream } from "./stream-settlement.ts";
 import type { WasmPrelude } from "./stream-prelude.ts";
@@ -28,7 +32,7 @@ export async function relayConversationStream(
   chunkReader: ReturnType<typeof createStreamChunkReader> | null,
   reader: ReadableStreamDefaultReader<Uint8Array> | undefined,
   clientProtocol: Protocol,
-  wasmPrelude: WasmPrelude | undefined,
+  wasmPrelude: WasmPrelude[] | undefined,
 ) {
   const {
     context: {
@@ -50,6 +54,7 @@ export async function relayConversationStream(
   const decoder = prepared.streamFraming.createDecoder();
   let translating: SSEEvent | undefined;
   let wasmState = "";
+  let preludeIndex = 0;
   const moderation = openStreamReview(stream, clientProtocol);
   const holdResponsesTerminal = moderation?.holdTerminal;
   const heldTerminalChunks = createTerminalBuffer();
@@ -96,12 +101,22 @@ export async function relayConversationStream(
     held: boolean,
     event: SSEEvent,
     finalStep: boolean,
+    adapted?: Record<string, unknown>,
   ) {
     if (frame.hasSourceText) telemetry.requestTrace?.markUpstreamFirstText();
     const upstreamContent =
       frame.hasSourceContent ||
-      (stream.awaitingFirstContent &&
-        hasSseSubstantiveContent(event, stream.tracedUpstreamProtocol ?? clientProtocol));
+      ((stream.awaitingFirstContent || telemetry.waitingForRoutingContent) &&
+        (adapted
+          ? frame.chunks.length > 0 &&
+            hasAdaptedStreamContent(
+              adapted,
+              clientProtocol,
+              prepared.mergedOverrides.chatReasoningPath,
+            )
+          : hasSseSubstantiveContent(event, stream.tracedUpstreamProtocol ?? clientProtocol, {
+              chatReasoningPath: prepared.mergedOverrides.chatReasoningPath,
+            })));
     if (upstreamContent || frame.terminal) stream.confirmFirstContent();
     if (upstreamContent) telemetry.observeRoutingContent();
     if (!finalStep && frame.chunks.length && event.event !== "error") stream.confirmProbe();
@@ -161,11 +176,12 @@ export async function relayConversationStream(
       observeResponse(rawBody, event, ruleMatch);
       throw new UpstreamStreamError(ruleMatch, "Upstream stream reported error");
     }
-    const cached =
-      wasmPrelude?.event === ev.event && wasmPrelude.data === ev.data
-        ? wasmPrelude.result
-        : undefined;
-    wasmPrelude = undefined;
+    const preAdapted = wasmPrelude?.[preludeIndex];
+    if (preAdapted && (preAdapted.event !== ev.event || preAdapted.data !== ev.data)) {
+      throw new GatewayError(502, "invalid_upstream", "Provider stream prelude changed on replay");
+    }
+    const cached = preAdapted?.result;
+    if (preAdapted) preludeIndex++;
     const adaptationStarted = cached ? undefined : telemetry.routingProcessingStart;
     const out =
       cached ??
@@ -193,14 +209,14 @@ export async function relayConversationStream(
         chunk,
         stream.awaitingFirstContent || telemetry.waitingForRoutingContent,
       );
-      return { frame, held: providerStream.holdTerminal };
+      return { frame, held: providerStream.holdTerminal, chunk };
     });
     const closing = providerStream.reportPluginUsage(out.usage, out.done === true);
-    if (closing) frames.push({ frame: closing, held: true });
-    for (const { frame, held } of frames) {
-      await emit(frame, held, ev, finalStep);
+    for (const { frame, held, chunk } of frames) {
+      await emit(frame, held, ev, finalStep, chunk);
       if (blockedEarly) return;
     }
+    if (closing) await emit(closing, true, ev, finalStep);
   }
 
   function trySettleObservedStream(): Promise<boolean> | false {

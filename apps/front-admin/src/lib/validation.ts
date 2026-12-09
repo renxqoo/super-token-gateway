@@ -103,10 +103,14 @@ export const jsonObjectText = z.string().transform((value, ctx) => {
   return z.NEVER
 })
 
-export const optionalDateTime = z.string().transform((value, ctx) => {
-  if (!value) return undefined
-  const iso = localInputToIso(value)
-  if (iso) return iso
-  ctx.addIssue({ code: 'custom', message: '时间格式不正确' })
-  return z.NEVER
-})
+export function optionalDateTimeInput(original?: string | null) {
+  return z.string().transform((value, ctx) => {
+    if (!value) return undefined
+    const iso = localInputToIso(value, original)
+    if (iso) return iso
+    ctx.addIssue({ code: 'custom', message: '时间格式不正确' })
+    return z.NEVER
+  })
+}
+
+export const optionalDateTime = optionalDateTimeInput()

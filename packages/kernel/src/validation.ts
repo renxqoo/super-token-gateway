@@ -82,17 +82,20 @@ export function validateUsage(usage: Usage): void {
   )
     throw new TypeError("Reasoning usage exceeds total output");
 }
-export function validatePricing(pricing: Pricing): void {
+export function validatePricing(pricing: Pricing, derivedRates = false): void {
   if (!/^[A-Z]{3,8}$/.test(pricing.currency)) throw new TypeError("Invalid currency");
+  const isRateComponent = derivedRates
+    ? (value: string) => /^(0|[1-9][0-9]*)$/.test(value)
+    : isExactCount;
   for (const [key, rate] of Object.entries(pricing.rates)) {
     if (
       !pricedDimensions.has(key) ||
       !rate ||
       typeof rate.numerator !== "string" ||
       typeof rate.denominator !== "string" ||
-      !isExactCount(rate.numerator) ||
+      !isRateComponent(rate.numerator) ||
       rate.denominator === "0" ||
-      !isExactCount(rate.denominator)
+      !isRateComponent(rate.denominator)
     )
       throw new TypeError("Invalid exact rational rate");
   }

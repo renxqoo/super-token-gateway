@@ -4,11 +4,12 @@ import { SERVICE_POINTS } from "@gateway/kernel";
 import { recordAuditLog, type AuthUser } from "./auth.ts";
 import { createConsoleDrizzle } from "./db/schema.ts";
 import {
+  allocatedBonusRefundLimit,
+  bonusRefundBasis,
   PAYMENT_CLOCK_SKEW_MS,
   pointBonusRefundReference,
   pointRefundReference,
   refundBlockedByBonus,
-  refundPaidPoints,
   refundPointsDelta,
   refundWindowOpen,
   refundablePaymentMinor,
@@ -338,38 +339,17 @@ export async function beginPointRefund(
         );
       }
       const points = refundPointsDelta({ ...paid, refundMinor });
-      const bonusPointsAtoms = order.bonus_lot_id ? BigInt(order.bonus_points_atoms) : 0n;
-      const priorBonusTarget = refundPaidPoints({
-        paymentMinor,
-        paidPointsAtoms: bonusPointsAtoms,
-        refundMinor: refundedMinor,
-      });
-      const priorBonusDebit = BigInt(totals!.refunded_bonus_atoms);
-      const bonusLimit = refundPointsDelta({
-        paymentMinor,
-        paidPointsAtoms: bonusPointsAtoms,
-        refundedMinor,
-        refundMinor,
-        debitedAtoms: priorBonusTarget > priorBonusDebit ? priorBonusTarget : priorBonusDebit,
-      });
-      if (order.bonus_lot_id && bonusLimit > 0n) {
-        const bonusLot = queriedLots.get(order.bonus_lot_id);
-        const allocatedBonus = bonusLot
-          ? BigInt(bonusLot.allocated_available_atoms ?? "0") +
-            BigInt(bonusLot.allocated_reserved_atoms ?? "0")
-          : 0n;
-        if (
-          bonusLot &&
-          !bonusLot.expired &&
-          allocatedBonus > 0n &&
-          bonusLimit > BigInt(bonusLot.available_atoms)
-        ) {
-          throw new GatewayError(
-            409,
-            "enterprise_bonus_allocated",
-            "Revoke unspent allocated bonus points from enterprise members before refunding",
-          );
-        }
+      const bonus = bonusRefundBasis(order, totals!);
+      const bonusLimit = order.bonus_lot_id ? refundPointsDelta({ ...bonus, refundMinor }) : 0n;
+      const allocatedLimit = order.bonus_lot_id
+        ? allocatedBonusRefundLimit(bonus, queriedLots.get(order.bonus_lot_id))
+        : null;
+      if (allocatedLimit !== null && refundMinor > allocatedLimit) {
+        throw new GatewayError(
+          409,
+          "enterprise_bonus_allocated",
+          "Revoke unspent allocated bonus points from enterprise members before refunding",
+        );
       }
       const [created] = await tx<PointRefundRecord[]>`
         INSERT INTO public.point_refunds (id, order_id, refund_minor, points_atoms,

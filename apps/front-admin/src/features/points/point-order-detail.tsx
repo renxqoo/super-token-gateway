@@ -846,6 +846,8 @@ function nextOrderStep(order: PointOrderDetails) {
   if (order.payment_exceptions.some((x) => !x.refund_receipt))
     return '有异常付款待核对，请查看付款记录并处理原路退回。'
   if (order.refund_in_progress) return '退款处理中，请核对退款记录和渠道回执。'
+  if (order.refund_limit_reason === 'enterprise_bonus_allocated')
+    return '已分配的赠送积分限制退款，请先收回未使用的成员额度。'
   if (order.credit_hold_reason && order.state !== 'REFUNDED')
     return '付款待核对，请检查渠道回执。'
   if (order.bonus_credit_error) return '赠送积分发放失败，请核对发放结果。'

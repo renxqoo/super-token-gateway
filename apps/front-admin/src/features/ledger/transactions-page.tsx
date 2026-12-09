@@ -94,18 +94,9 @@ const baseColumns: ColumnDef<Transaction>[] = [
   {
     accessorKey: 'kind',
     header: '类型',
-    cell: ({ row }) => {
-      const { kind, external_ref } = row.original
-      if (
-        kind === 'ADJUST' &&
-        (external_ref.startsWith('point_refund:') ||
-          external_ref.startsWith('point_bonus_refund:') ||
-          external_ref.startsWith('restore:point_'))
-      ) {
-        return <StatusBadge domain='transaction' value='REFUND' />
-      }
-      return <StatusBadge domain='transaction' value={kind} />
-    },
+    cell: ({ row }) => (
+      <StatusBadge domain='transaction' value={row.original.kind} />
+    ),
   },
   {
     id: 'account',

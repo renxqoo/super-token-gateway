@@ -239,57 +239,85 @@ function kieDraft() {
   return { plugin, providerConfig };
 }
 
-test("a registered Provider profile exposes the same parameter decisions in preview and invocation", async () => {
-  const { plugin, providerConfig } = kieDraft();
-  const id = crypto.randomUUID();
-  const upstreamModel = "claude-opus-5-5";
-  const fields = { thinking: { type: "disabled" }, seed: 23, max_tokens: 32 };
-  const snapshot = makeSnapshot(1, [], []);
-  snapshot.plugins.set(id, {
-    id,
-    name: plugin.name,
-    version: plugin.version,
-    capability: "PROVIDER",
-    kind: "DECLARATIVE",
-    provider_config: providerConfig,
-    digest: "test",
-    enabled: true,
-    wasm_bytes: null,
-    signature: null,
-    signing_key_id: null,
-    webhook_config: null,
-    manifest: {},
-  });
-  const preview = await previewProviderRequest({
-    resolved: resolvePinnedProviderPlugin(id, snapshot)!,
-    baseUrl: "https://upstream.example.test",
-    operation: "chat",
-    upstreamModel,
-    stream: false,
-    clientBody: { ...fields, messages: [{ role: "user", content: "Hi" }] },
-    requestPolicy: { conversion_mode: "compat" },
-  });
-  expect(preview.parameter_compatibility).toEqual({
-    client_protocol: "chat",
-    upstream_protocol: "messages",
-    aliases: [{ source: "thinking", target: "reasoning_effort" }],
-    dropped_fields: ["seed"],
-  });
-  const run = await invokeInference(messagesOkBody, {
-    upstreamKind: "anthropic",
-    upstreamModel,
-    upstreamConfig: providerConfig,
-    fields,
-    requestPolicy: { conversion_mode: "compat" },
-  });
-  expect(run.status, run.wire).toBe(200);
-  expect(run.responseHeaders.get("x-gateway-dropped-fields")).toBe("seed");
-  expect(JSON.parse(run.dispatchedBodies[0]!)).toMatchObject({
-    model: upstreamModel,
-    thinking: { type: "disabled" },
-    max_tokens: 32,
-  });
-});
+test.each([
+  { upstreamModel: "claude-opus-5-5", maxTokens: 32, seed: 23 },
+  { upstreamModel: "claude-haiku-4-5", maxTokens: 57, seed: 0 },
+])(
+  "registered $upstreamModel aliases agree across preview and a real outbound request",
+  async ({ upstreamModel, maxTokens, seed }) => {
+    const { plugin, providerConfig } = kieDraft();
+    const id = crypto.randomUUID();
+    const fields = {
+      thinking: { type: "disabled" },
+      seed,
+      max_tokens: maxTokens,
+      messages: [{ role: "user", content: "Hi" }],
+    };
+    const snapshot = makeSnapshot(1, [], []);
+    snapshot.plugins.set(id, {
+      id,
+      name: plugin.name,
+      version: plugin.version,
+      capability: "PROVIDER",
+      kind: "DECLARATIVE",
+      provider_config: providerConfig,
+      digest: "test",
+      enabled: true,
+      wasm_bytes: null,
+      signature: null,
+      signing_key_id: null,
+      webhook_config: null,
+      manifest: {},
+    });
+    const preview = await previewProviderRequest({
+      resolved: resolvePinnedProviderPlugin(id, snapshot)!,
+      baseUrl: "https://upstream.example.test",
+      operation: "chat",
+      upstreamModel,
+      stream: false,
+      clientBody: fields,
+      requestPolicy: { conversion_mode: "compat" },
+    });
+    expect(preview.parameter_compatibility).toEqual({
+      client_protocol: "chat",
+      upstream_protocol: "messages",
+      aliases: [{ source: "thinking", target: "reasoning_effort" }],
+      dropped_fields: ["seed"],
+    });
+    const requests: { path: string; body: unknown }[] = [];
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        requests.push({ path: new URL(request.url).pathname, body: await request.json() });
+        return Response.json(JSON.parse(messagesOkBody));
+      },
+    });
+    try {
+      const run = await invokeInference(messagesOkBody, {
+        upstreamKind: "anthropic",
+        upstreamModel,
+        upstreamConfig: providerConfig,
+        upstreamServer: { baseUrl: upstream.url.origin, secret: "fixture-only" },
+        fields,
+        requestPolicy: { conversion_mode: "compat" },
+      });
+      expect(run.status, run.wire).toBe(200);
+      expect(run.responseHeaders.get("x-gateway-dropped-fields")).toBe("seed");
+      expect(requests).toHaveLength(1);
+      expect(requests[0]!.path).toBe(new URL(preview.prepared_request.url).pathname);
+      expect(requests[0]!.body).toMatchObject({
+        model: upstreamModel,
+        thinking: { type: "disabled" },
+        max_tokens: maxTokens,
+      });
+      expect(requests[0]!.body).not.toHaveProperty("seed");
+      expect(preview.prepared_request.body).toMatchObject(requests[0]!.body as object);
+    } finally {
+      await upstream.stop(true);
+    }
+  },
+);
 
 test.each(["claude-haiku-4-5", "claude-opus-5-5"])(
   "symptom: the KIE Anthropic Chat alias rejects %s instead of preserving disabled thinking",

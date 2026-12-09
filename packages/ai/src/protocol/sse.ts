@@ -1,6 +1,8 @@
 import { ModelError, optionalObject } from "../values/errors.ts";
 import type { Protocol } from "../values/vocabulary.ts";
 import { stringifyExact } from "./json.ts";
+import { hasConversationCompletion } from "./finish.ts";
+import { readChatReasoning } from "./response.ts";
 
 const encoder = new TextEncoder();
 const SHARED_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
@@ -123,29 +125,50 @@ export function hasSseText(event: SSEEvent, protocol: Protocol): boolean {
   );
 }
 
-export function hasSseSubstantiveContent(event: SSEEvent, protocol: Protocol): boolean {
+export function hasSseSubstantiveContent(
+  event: SSEEvent,
+  protocol: Protocol,
+  {
+    includeCompletion = false,
+    chatReasoningPath,
+  }: { includeCompletion?: boolean; chatReasoningPath?: readonly string[] | undefined } = {},
+): boolean {
   if (!event.data || event.data === "[DONE]" || event.event === "error" || event.event === "ping") {
     return false;
   }
   let body: Record<string, unknown>;
   try {
-    body = optionalObject(JSON.parse(event.data));
+    const parsed: unknown = JSON.parse(event.data);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    body = optionalObject(parsed);
   } catch {
     return false;
   }
   if (body.error || body.type === "error" || body.type === "response.failed") return false;
   const type = body.type ?? event.event;
   if (type === "ping") return false;
+  if (
+    includeCompletion &&
+    (protocol === "messages"
+      ? type === "message_stop"
+      : protocol !== "chat" && hasConversationCompletion(protocol, body, type))
+  ) {
+    return true;
+  }
   if (protocol === "chat") {
     return (
       Array.isArray(body.choices) &&
       body.choices.some((choice) => {
         const delta = optionalObject(optionalObject(choice).delta);
+        const audio = optionalObject(delta.audio);
         return (
           hasChatTextDelta(delta) ||
           hasChatToolDelta(delta) ||
+          nonempty(audio.data) ||
+          nonempty(audio.transcript) ||
           nonempty(delta.reasoning_content) ||
-          nonempty(delta.reasoning)
+          nonempty(delta.reasoning) ||
+          nonempty(readChatReasoning(delta, chatReasoningPath))
         );
       })
     );
@@ -175,9 +198,34 @@ export function hasSseSubstantiveContent(event: SSEEvent, protocol: Protocol): b
     ) {
       return true;
     }
-    if (type === "response.output_item.added") {
+    if (
+      ((type === "response.output_text.done" ||
+        type === "response.reasoning_text.done" ||
+        type === "response.reasoning_summary_text.done") &&
+        nonempty(body.text)) ||
+      (type === "response.refusal.done" && nonempty(body.refusal))
+    )
+      return true;
+    if (
+      type === "response.content_part.added" ||
+      type === "response.content_part.done" ||
+      type === "response.reasoning_summary_part.added" ||
+      type === "response.reasoning_summary_part.done"
+    ) {
+      const part = optionalObject(body.part);
+      return nonempty(part.text) || nonempty(part.refusal);
+    }
+    if (type === "response.output_item.added" || type === "response.output_item.done") {
       const item = optionalObject(body.item);
-      return item.type === "function_call" || item.type === "reasoning";
+      return (
+        item.type === "function_call" ||
+        item.type === "reasoning" ||
+        (Array.isArray(item.content) &&
+          item.content.some((value) => {
+            const part = optionalObject(value);
+            return nonempty(part.text) || nonempty(part.refusal);
+          }))
+      );
     }
     return false;
   }
@@ -189,7 +237,15 @@ export function hasSseSubstantiveContent(event: SSEEvent, protocol: Protocol): b
         Array.isArray(parts) &&
         parts.some((item) => {
           const part = optionalObject(item);
-          return nonempty(part.text) || Boolean(part.functionCall || part.function_call);
+          const media = optionalObject(
+            part.inlineData ?? part.inline_data ?? part.fileData ?? part.file_data,
+          );
+          return (
+            nonempty(part.text) ||
+            Boolean(part.functionCall || part.function_call) ||
+            nonempty(media.data) ||
+            nonempty(media.fileUri ?? media.file_uri)
+          );
         })
       );
     })

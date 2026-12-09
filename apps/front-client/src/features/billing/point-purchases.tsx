@@ -66,6 +66,11 @@ function OrderRefundLines({ order }: { order: PointOrder }) {
       {order.refund_in_progress && (
         <div className='text-muted-foreground'>退款处理中</div>
       )}
+      {order.refund_limit_reason === 'enterprise_bonus_allocated' && (
+        <div className='text-muted-foreground'>
+          已分配的赠送积分限制退款，请先收回未使用的成员额度。
+        </div>
+      )}
       {!order.refund_in_progress &&
         order.refundable_minor !== '0' &&
         order.refund_deadline && (

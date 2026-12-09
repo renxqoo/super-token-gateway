@@ -244,26 +244,38 @@ describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
     }
   });
 
-  test("property: idempotency distinguishes explicit model headers on batches", async () => {
-    const body = JSON.stringify({ input_file_id: "file_1", usage: { include: true } });
-    const result = await invokeInference("{}", {
-      operation: "batches",
-      rawJsonBody: body,
-      repeatBody: body,
-      headers: { "idempotency-key": "batch", "x-gateway-model": "test-chat" },
-      repeatHeaders: { "x-gateway-model": "other-model" },
-      fallbackHasPrimary: true,
-      fallbackModel: "other-model",
-      customerBasis: "REQUEST_COMPLETION",
-      supplierBasis: "REQUEST_COMPLETION",
-    });
-    expect(result.status, result.wire).toBe(200);
-    expect(result.repeatResult).toMatchObject({
-      status: 409,
-      body: { error: { code: "idempotency_conflict" } },
-    });
-    expect(result.dispatches).toBe(1);
-  });
+  test.each([
+    ["test-chat", "test-chat", "idempotency_replayed"],
+    ["other-model", "other-model", "idempotency_replayed"],
+    ["test-chat", "other-model", "idempotency_conflict"],
+    ["other-model", "test-chat", "idempotency_conflict"],
+  ] as const)(
+    "property: batch requested as %s and replayed as %s returns %s with one dispatch",
+    async (firstModel, repeatModel, expectedCode) => {
+      const body = JSON.stringify({ input_file_id: "file_1", usage: { include: true } });
+      const result = await invokeInference("{}", {
+        operation: "batches",
+        rawJsonBody: body,
+        repeatBody: body,
+        headers: { "idempotency-key": "batch", "x-gateway-model": firstModel },
+        repeatHeaders: { "x-gateway-model": repeatModel },
+        fallbackHasPrimary: true,
+        fallbackModel: "other-model",
+        customerBasis: "REQUEST_COMPLETION",
+        supplierBasis: "REQUEST_COMPLETION",
+      });
+      expect(result.status, result.wire).toBe(200);
+      expect(result.repeatResult).toMatchObject({
+        status: 409,
+        body: { error: { code: expectedCode } },
+      });
+      if (expectedCode === "idempotency_replayed") {
+        expect(result.repeatResult?.requestId).toBe(result.responseHeaders.get("x-request-id"));
+      }
+      expect(result.holds).toBe(1);
+      expect(result.dispatches).toBe(1);
+    },
+  );
 
   test("property: fallback keeps searching after a configured model cannot serve hosted tools", async () => {
     const result = await invokeInference(

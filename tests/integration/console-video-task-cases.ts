@@ -2,7 +2,6 @@ import { getAsyncTaskFixture, insertAsyncTaskFixture } from "./ledger-fixture.ts
 import { expect, test } from "bun:test";
 import { waitFor } from "./adversarial-billing-fixture.ts";
 import { createGatewayRuntime } from "@gateway/gateway";
-import { createAsyncTasksRepository } from "@gateway/ledger";
 import {
   createTeamBillingAccount,
   h,
@@ -14,200 +13,11 @@ import {
 
 import { registerVideoTaskStatusCases } from "./video-task-status-cases.ts";
 
+import { registerVideoRecoveryCases } from "./video-task-recovery-cases.ts";
+
 export function registerVideoTaskCases() {
   registerVideoTaskStatusCases();
-  test.each([true, false])(
-    "video cancellation and an in-flight refundable poll settle once (cancel first=%s)",
-    async (cancelFirst) => {
-      const { accountId, headers, taskId, upstreamId } = await submitFundedVideo(
-        "Concurrent video",
-        `concurrent-video-${cancelFirst}`,
-      );
-      const task = (await getAsyncTaskFixture(h.gwDb, taskId))!;
-      const url = `${h.gatewayPublicUrl}/v1/videos/${taskId}`;
-      const started = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      const body = { status: "Fail", error_code: 5001 };
-      h.videoStates.set(upstreamId, {
-        body,
-        respond: () =>
-          new Response(
-            new ReadableStream({
-              async start(source) {
-                started.resolve();
-                await release.promise;
-                source.enqueue(new TextEncoder().encode(JSON.stringify(body)));
-                source.close();
-              },
-            }),
-            { headers: { "content-type": "application/json" } },
-          ),
-      });
-      const poll = fetch(url, { headers });
-      const cancel = () => fetch(url + "/cancel", { method: "POST", headers });
-      try {
-        await Promise.race([
-          started.promise,
-          poll.then(() => {
-            throw new Error("Poll ended before reaching the upstream");
-          }),
-        ]);
-        if (cancelFirst) {
-          expect((await cancel()).status).toBe(200);
-        }
-        release.resolve();
-        expect((await poll).status).toBe(200);
-        if (!cancelFirst) expect((await cancel()).status).toBe(200);
-        for (let i = 0; i < 2; i++) {
-          expect(await (await fetch(url, { headers })).json()).toMatchObject({
-            status: cancelFirst ? "CANCELLED" : "FAILED",
-            user_cancelled: cancelFirst,
-            refund_eligibility: cancelFirst ? "DENIED_USER_CANCELLED" : "AUTO_REFUNDED",
-          });
-        }
-        const current = (await getAsyncTaskFixture(h.gwDb, taskId))!;
-        const refunds = await h.gwDb`SELECT billing_account_id, payload->>'operation_id' AS id
-        FROM public.outbox_events WHERE request_id=${task.request_id} AND kind='billing.refunded'`;
-        expect(refunds).toEqual(
-          cancelFirst ? [] : [{ billing_account_id: accountId, id: current.refund_id }],
-        );
-        const wallet = await h.clientApi(
-          "GET",
-          `/api/v1/billing-accounts/${accountId}/wallet`,
-          customerAccess,
-        );
-        expect(wallet.data.available_atoms).toBe(cancelFirst ? "5000" : "10000");
-      } finally {
-        release.resolve();
-        await poll;
-        h.videoStates.delete(upstreamId);
-      }
-    },
-  );
-
-  test("symptom: a failed video task refund write leaves a committed refund without a receipt", async () => {
-    const { accountId, headers, taskId, upstreamId } = await submitFundedVideo(
-      "Video Refund Write",
-      "video-refund-write",
-    );
-    const task = (await getAsyncTaskFixture(h.gwDb, taskId))!;
-    const poll = () => fetch(`${h.gatewayPublicUrl}/v1/videos/${taskId}`, { headers });
-    const wallet = () =>
-      h.clientApi<{ available_atoms: string }>(
-        "GET",
-        `/api/v1/billing-accounts/${accountId}/wallet`,
-        customerAccess,
-      );
-    const refundEvents = () => h.gwDb`
-      SELECT payload->>'operation_id' AS id FROM public.outbox_events
-      WHERE request_id = ${task.request_id} AND kind = 'billing.refunded'
-    `;
-    expect((await wallet()).data.available_atoms).toBe("5000");
-    h.videoStates.set(upstreamId, { body: { status: "Fail", error_code: 5001 } });
-    try {
-      await h.gwDb`ALTER TABLE public.async_tasks ADD CONSTRAINT fixture_refund_receipt_failure
-        CHECK (refund_id IS NULL) NOT VALID`;
-      try {
-        const response = await poll();
-        const error = await response.json();
-        expect(await refundEvents()).toEqual([]);
-        expect(response.status).toBe(503);
-        expect(error).toMatchObject({ error: { code: "ledger_commit_failed" } });
-        expect(await getAsyncTaskFixture(h.gwDb, taskId)).toMatchObject({
-          status: task.status,
-          refund_eligibility: "PENDING",
-          refund_id: null,
-        });
-        expect((await wallet()).data.available_atoms).toBe("5000");
-      } finally {
-        await h.gwDb`ALTER TABLE public.async_tasks DROP CONSTRAINT fixture_refund_receipt_failure`;
-      }
-      const recovered = await poll();
-      expect(recovered.status).toBe(200);
-      const body = (await recovered.json()) as { refund_id: string };
-      expect(body).toMatchObject({ status: "FAILED", refund_eligibility: "AUTO_REFUNDED" });
-      expect(body.refund_id).toBeTruthy();
-      const repeated = await poll();
-      expect(repeated.status).toBe(200);
-      expect(await repeated.json()).toMatchObject({ refund_id: body.refund_id });
-      expect(await refundEvents()).toEqual([{ id: body.refund_id }]);
-      expect((await wallet()).data.available_atoms).toBe("10000");
-    } finally {
-      h.videoStates.delete(upstreamId);
-    }
-  });
-
-  test("symptom: the task sweeper expires a video refreshed by a concurrent provider poll", async () => {
-    const accountId = await createTeamBillingAccount("Video Task Liveness", "video-task-liveness");
-    const key = await h.clientApi<{ id: string }>(
-      "POST",
-      `/api/v1/billing-accounts/${accountId}/api-keys`,
-      customerAccess,
-      { name: "Video task liveness fixture", operations: ["videos"] },
-    );
-    expect(key.status).toBe(201);
-    const [refreshed, stale] = await Promise.all(
-      ["refreshed", "stale"].map((name) =>
-        insertAsyncTaskFixture(h.gwDb, {
-          id: `vid_${crypto.randomUUID()}`,
-          request_id: crypto.randomUUID(),
-          charge_id: null,
-          billing_account_id: accountId,
-          api_key_id: key.data.id,
-          channel_id: videoChannelId,
-          model: "bill-video",
-          operation: "videos",
-          upstream_task_id: name,
-          status: "PROCESSING",
-        }),
-      ),
-    );
-    await h.gwDb`UPDATE public.async_tasks SET updated_at = now() - interval '3 hours'
-      WHERE id IN (${refreshed!.id}, ${stale!.id})`;
-    const wrote = Promise.withResolvers<number>();
-    const release = Promise.withResolvers<void>();
-    const refresh = h.gwDb.begin(async (tx) => {
-      await createAsyncTasksRepository(tx).updateFromPoll({
-        id: refreshed!.id,
-        status: "PROCESSING",
-        result_json: { status: "Processing" },
-      });
-      const [session] = await tx`SELECT pg_backend_pid() AS pid`;
-      wrote.resolve(Number(session!.pid));
-      await release.promise;
-    });
-    void refresh.catch(wrote.reject);
-    const repository = createAsyncTasksRepository(h.gwDb);
-    let cleanup: Promise<number> | undefined;
-    let waiting = false;
-    try {
-      const pid = await wrote.promise;
-      cleanup = repository.expireStaleTasks(2 * 3_600_000);
-      const deadline = performance.now() + 2_000;
-      while (!waiting && performance.now() < deadline) {
-        const [lock] = await h.gwDb`SELECT EXISTS (
-          SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
-            AND ${pid} = ANY(pg_blocking_pids(pid))
-        ) AS waiting`;
-        waiting = lock?.waiting === true;
-        if (!waiting) await Bun.sleep(5);
-      }
-    } finally {
-      release.resolve();
-      await refresh;
-    }
-    const expired = await cleanup;
-    expect(waiting).toBe(true);
-    expect(expired).toBe(1);
-    expect(await getAsyncTaskFixture(h.gwDb, refreshed!.id)).toMatchObject({
-      status: "PROCESSING",
-    });
-    expect(await getAsyncTaskFixture(h.gwDb, stale!.id)).toMatchObject({
-      status: "FAILED",
-      failure_category: "TIMEOUT",
-    });
-  });
-
+  registerVideoRecoveryCases();
   const exactVideoIds = [
     { label: "maximum safe integer", wire: "9007199254740991", expected: "9007199254740991" },
     { label: "first unsafe odd integer", wire: "9007199254740993", expected: "9007199254740993" },
@@ -669,8 +479,11 @@ export function registerVideoTaskCases() {
     },
   );
 
-  test("video tasks stay private to the issuing Key and accessible after rotation", async () => {
-    const accountId = await createTeamBillingAccount("Video Task Access", "video-task-access");
+  test.each([0, 1, 3])("video task ownership survives %i Key rotations", async (rotations) => {
+    const accountId = await createTeamBillingAccount(
+      "Video Task Access",
+      `video-task-access-${rotations}`,
+    );
     const keysPath = `/api/v1/billing-accounts/${accountId}/api-keys`;
     const topup = await h.adminApi(
       "POST",
@@ -713,15 +526,26 @@ export function registerVideoTaskCases() {
     expect(await requestTask(sibling.key, true)).toBe(404);
     expect(await requestTask(admin.key)).toBe(200);
 
-    const rotated = await h.clientApi<{ key: string }>(
-      "POST",
-      `${keysPath}/${owner.id}/rotate`,
-      customerAccess,
-    );
-    expect(rotated.status).toBe(201);
-    expect(await requestTask(owner.key)).toBe(401);
-    expect(await requestTask(rotated.data.key)).toBe(200);
-    expect(await requestTask(rotated.data.key, true)).toBe(200);
+    const retired: string[] = [];
+    let active = owner;
+    for (let round = 0; round < rotations; round++) {
+      const rotated = await h.clientApi<{ id: string; key: string }>(
+        "POST",
+        `${keysPath}/${active.id}/rotate`,
+        customerAccess,
+      );
+      expect(rotated.status).toBe(201);
+      retired.push(active.key);
+      active = rotated.data;
+      expect(await requestTask(active.key)).toBe(200);
+      for (const key of retired) {
+        expect(await requestTask(key)).toBe(401);
+        expect(await requestTask(key, true)).toBe(401);
+      }
+      expect(await requestTask(sibling.key)).toBe(404);
+      expect(await requestTask(admin.key)).toBe(200);
+    }
+    expect(await requestTask(active.key, true)).toBe(200);
   });
 
   test("symptom: a stale Gateway can read or cancel video tasks after a Key policy is tightened", async () => {

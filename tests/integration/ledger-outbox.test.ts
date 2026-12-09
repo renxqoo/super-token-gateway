@@ -189,6 +189,16 @@ test("concurrent Outbox claims and acknowledgements preserve the active shard le
         expect(batch.events.map((event) => event.event_id)).toEqual(
           expected.slice(next, next + limit),
         );
+        const lastSequence = BigInt(batch.events.at(-1)!.seq);
+        for (const overflow of [1n, 7n]) {
+          expect(
+            await ledger.ackOutboxEvents(
+              consumer,
+              batch.lease_token,
+              String(lastSequence + overflow),
+            ),
+          ).toBe(false);
+        }
         const take = Math.min(batch.events.length, 1 + (next % limit));
         const [acked, concurrent] = await Promise.all([
           ledger.ackOutboxEvents(consumer, batch.lease_token, batch.events[take - 1]!.seq),

@@ -14,10 +14,13 @@ export function formatDateTime(
     : value
 }
 
-export function localInputToIso(value: string) {
+export function localInputToIso(value: string, original?: string | null) {
   if (!value) return undefined
   const date = new Date(value)
-  return isValid(date) ? date.toISOString() : undefined
+  if (!isValid(date)) return undefined
+  if (original && +date === +new Date(isoToLocalInput(original)))
+    return original
+  return date.toISOString()
 }
 
 export function isoToLocalInput(value: string | undefined) {

@@ -173,6 +173,7 @@ export function registerInternalFinanceRoutes({
     "auditor",
     z.strictObject({ lot_ids: z.array(z.uuid()).min(1).max(500) }),
     async (c, body) => c.json({ items: await deps.ledger.getLots(body.lot_ids) }),
+    { audit: false },
   );
 
   jsonRoute(
@@ -182,6 +183,7 @@ export function registerInternalFinanceRoutes({
     z.strictObject({ billing_account_ids: z.array(z.uuid()).min(1).max(200) }),
     async (c, body) =>
       c.json({ items: await deps.ledger.listWalletSummaries(body.billing_account_ids) }),
+    { audit: false },
   );
 
   route("GET", "/internal/v1/wallets/:billingAccountId", "auditor", async (c) => {

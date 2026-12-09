@@ -164,7 +164,7 @@ export function respondToStream(
   context: AttemptContext,
   upstreamBody: ReadableStream<Uint8Array> | null,
   tracedUpstreamProtocol: Protocol | null,
-  wasmPrelude: WasmPrelude | undefined,
+  wasmPrelude: WasmPrelude[] | undefined,
   isWasmStreamProvider: boolean,
   baseAttemptTimeoutMs: number,
   fastSseBody?: Uint8Array,

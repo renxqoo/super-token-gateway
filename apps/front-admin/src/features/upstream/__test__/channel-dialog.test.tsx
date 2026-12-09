@@ -14,10 +14,15 @@ const publishedId = '40000000-0000-4000-8000-000000000002'
 const draftId = '40000000-0000-4000-8000-000000000003'
 const channelId = '40000000-0000-4000-8000-000000000004'
 
-const providerPlugin = (id: string, name: string, enabled: boolean) => ({
+const providerPlugin = (
+  id: string,
+  name: string,
+  enabled: boolean,
+  version = '1.1.0'
+) => ({
   id,
   name,
-  version: '1.1.0',
+  version,
   capability: 'PROVIDER',
   kind: 'DECLARATIVE',
   digest: 'digest',
@@ -40,57 +45,68 @@ describe('channel provider plugin', () => {
     adminServer.on('GET /upstream-accounts', () => ({
       body: { items: [{ id: accountId, name: 'MiniMax 官方账户' }], total: 1 },
     }))
-    adminServer.on('GET /plugins', () => ({
-      body: {
-        items: [
-          providerPlugin(publishedId, 'minimax-openai', true),
-          providerPlugin(draftId, 'minimax-anthropic', false),
-        ],
-      },
-    }))
     adminServer.on('POST /channels', ({ body }) => ({
       status: 201,
       body: { id: channelId, ...(body as object) },
     }))
   })
 
-  it('symptom: the channel form offers unpublished draft provider plugins that the gateway rejects as unknown providers', async () => {
-    const { screen } = await renderApp('/channels')
-    await userEvent.click(screen.getByRole('button', { name: '新建渠道' }))
-    await userEvent.fill(screen.getByLabelText('渠道名称'), 'minimax-openai')
-    await userEvent.click(screen.getByLabelText('上游账户'))
-    await userEvent.click(
-      screen.getByRole('option', { name: 'MiniMax 官方账户', exact: true })
-    )
-    await userEvent.fill(screen.getByLabelText('供应商类型'), 'minimax')
-    await userEvent.click(screen.getByLabelText('供应商插件'))
+  it.each([
+    {
+      draftName: 'minimax-anthropic',
+      draftVersion: '1.1.0',
+      draftFirst: false,
+    },
+    { draftName: 'minimax-openai', draftVersion: '1.2.0', draftFirst: false },
+    { draftName: 'minimax-openai', draftVersion: '1.2.0', draftFirst: true },
+  ])(
+    'symptom: the channel form offers draft $draftName@$draftVersion (draft first: $draftFirst)',
+    async ({ draftName, draftVersion, draftFirst }) => {
+      const available = providerPlugin(publishedId, 'minimax-openai', true)
+      const draft = providerPlugin(draftId, draftName, false, draftVersion)
+      adminServer.on('GET /plugins', () => ({
+        body: { items: draftFirst ? [draft, available] : [available, draft] },
+      }))
+      const { screen } = await renderApp('/channels')
+      await userEvent.click(screen.getByRole('button', { name: '新建渠道' }))
+      await userEvent.fill(screen.getByLabelText('渠道名称'), 'minimax-openai')
+      await userEvent.click(screen.getByLabelText('上游账户'))
+      await userEvent.click(
+        screen.getByRole('option', { name: 'MiniMax 官方账户', exact: true })
+      )
+      await userEvent.fill(screen.getByLabelText('供应商类型'), 'minimax')
+      await userEvent.click(screen.getByLabelText('供应商插件'))
 
-    const published = screen.getByRole('option', {
-      name: 'minimax-openai@1.1.0',
-      exact: true,
-    })
-    await expect.element(published).toBeVisible()
-    expect(
-      screen
-        .getByRole('option', { name: 'minimax-anthropic@1.1.0', exact: true })
-        .query()
-    ).toBeNull()
+      const published = screen.getByRole('option', {
+        name: 'minimax-openai@1.1.0',
+        exact: true,
+      })
+      await expect.element(published).toBeVisible()
+      expect(
+        screen
+          .getByRole('option', {
+            name: `${draftName}@${draftVersion}`,
+            exact: true,
+          })
+          .query()
+      ).toBeNull()
 
-    await userEvent.click(published)
-    await userEvent.fill(
-      screen.getByLabelText('上游地址'),
-      'https://api.minimax.cn'
-    )
-    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+      await userEvent.click(published)
+      await userEvent.fill(
+        screen.getByLabelText('上游地址'),
+        'https://api.minimax.cn'
+      )
+      await userEvent.click(screen.getByRole('button', { name: '保存' }))
 
-    await vi.waitFor(() =>
-      expect(adminServer.requestsTo('POST /channels')).toHaveLength(1)
-    )
-    expect(adminServer.requestsTo('POST /channels')[0].body).toMatchObject({
-      name: 'minimax-openai',
-      account_id: accountId,
-      kind: 'minimax',
-      provider_plugin_id: publishedId,
-    })
-  })
+      await vi.waitFor(() =>
+        expect(adminServer.requestsTo('POST /channels')).toHaveLength(1)
+      )
+      expect(adminServer.requestsTo('POST /channels')[0].body).toMatchObject({
+        name: 'minimax-openai',
+        account_id: accountId,
+        kind: 'minimax',
+        provider_plugin_id: publishedId,
+      })
+    }
+  )
 })

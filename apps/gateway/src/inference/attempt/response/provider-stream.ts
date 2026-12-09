@@ -1,5 +1,11 @@
 import type { Protocol } from "@gateway/ai/values";
-import { createProviderStream, type ProviderStream, type SSEEvent } from "@gateway/ai";
+import {
+  createProviderStream,
+  hasSseSubstantiveContent,
+  stringifyExact,
+  type ProviderStream,
+  type SSEEvent,
+} from "@gateway/ai";
 import { enableStreamTokenizer } from "./stream-tokenizer.ts";
 import type { AttemptContext } from "../host.ts";
 
@@ -7,6 +13,7 @@ export function openProviderStream(
   context: AttemptContext,
   clientProtocol: Protocol,
   pluginUsage: boolean,
+  observe = true,
 ): ProviderStream {
   const {
     request: { model, includeChatUsage },
@@ -25,17 +32,36 @@ export function openProviderStream(
     thinkingDisplay: prepared.thinkingDisplay,
     includeChatUsage,
     pluginUsage,
-    observeTerminalUsageError: ({ code }) =>
-      context.telemetry.observeAttempt({
-        billing_usage: { status: code === "usage_alias_conflict" ? "conflict" : "invalid" },
-      }),
-    observeResponse: pluginUsage
-      ? (body, event) => context.observeResponse(body, event, undefined, clientProtocol)
-      : context.observeResponse,
+    ...(observe && {
+      observeTerminalUsageError: ({ code }) =>
+        context.telemetry.observeAttempt({
+          billing_usage: { status: code === "usage_alias_conflict" ? "conflict" : "invalid" },
+        }),
+      observeResponse: pluginUsage
+        ? (body, event) => context.observeResponse(body, event, undefined, clientProtocol)
+        : context.observeResponse,
+    }),
   });
-  if (candidate.route.adapter_overrides?.tokenizer)
+  if (observe && candidate.route.adapter_overrides?.tokenizer)
     enableStreamTokenizer(context, stream.observedOutput);
   return stream;
+}
+
+export function hasAdaptedStreamContent(
+  chunk: Record<string, unknown>,
+  protocol: Protocol,
+  chatReasoningPath: readonly string[] | undefined,
+): boolean {
+  return hasSseSubstantiveContent(
+    {
+      event: typeof chunk.type === "string" ? chunk.type : "message",
+      data: stringifyExact(chunk),
+      id: "",
+      wire: "",
+    },
+    protocol,
+    { chatReasoningPath },
+  );
 }
 
 export function describeStreamFailure(

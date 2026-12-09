@@ -372,7 +372,7 @@ export function registerInternalPluginRoutes({
       const changes = await preflight(snapshot, releaseTargets(body.targets), body.samples);
       return c.json({ config_epoch: snapshot.epoch, changes });
     },
-    restoreReleaseSampleNumbers,
+    { restoreExact: restoreReleaseSampleNumbers },
   );
 
   jsonRoute(
@@ -405,7 +405,7 @@ export function registerInternalPluginRoutes({
       await onConfigUpdated(result.config_epoch);
       return c.json(await reportRelease(result));
     },
-    restoreReleaseSampleNumbers,
+    { restoreExact: restoreReleaseSampleNumbers },
   );
 
   route("GET", "/internal/v1/plugin-releases/:releaseId", "security", async (c) => {
@@ -444,7 +444,7 @@ export function registerInternalPluginRoutes({
       await onConfigUpdated(result.config_epoch);
       return c.json(await reportRelease(result));
     },
-    restoreReleaseSampleNumbers,
+    { restoreExact: restoreReleaseSampleNumbers },
   );
 
   jsonRoute(
@@ -566,15 +566,17 @@ export function registerInternalPluginRoutes({
       c.header("content-type", "application/json");
       return c.body(stringifyExact(preview));
     },
-    (body, parsed) => {
-      const raw = optionalObject(parsed);
-      if (body.client_body) copyExact(optionalObject(raw.client_body), body.client_body);
-      if (body.mock_upstream_response) {
-        copyExact(
-          optionalObject(optionalObject(raw.mock_upstream_response).body),
-          body.mock_upstream_response.body,
-        );
-      }
+    {
+      restoreExact(body, parsed) {
+        const raw = optionalObject(parsed);
+        if (body.client_body) copyExact(optionalObject(raw.client_body), body.client_body);
+        if (body.mock_upstream_response) {
+          copyExact(
+            optionalObject(optionalObject(raw.mock_upstream_response).body),
+            body.mock_upstream_response.body,
+          );
+        }
+      },
     },
   );
 

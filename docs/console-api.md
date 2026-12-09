@@ -87,7 +87,7 @@ Console 创建和轮换计费账户的 API Key 时，Gateway 签发 `sk_` 加 43
 
 收付流水的 `source` 标识流水类型。`ORDER_PAYMENT` 为订单接受的付款，`EXCEPTION_PAYMENT` 为存档的异常收款，`POINTS_REFUND` 为已确认的积分退款，`UNCREDITED_REFUND` 为异常收款或未入账付款的原路退回。付款按 `payment_ref` 的渠道归属，退款按 `provider_ref` 的渠道归属。付款登记时保存 `minor_digits`，原路退回复用同一精度。订单付款沿用报价时的精度。历史异常收款只在付款币种与原订单一致时从订单恢复精度。精度未知时返回 `null`，金额按整数最小单位显示。
 
-退款响应的 `points_atoms` 为本次退款报价需要锁定的付费积分，`bonus_points_atoms` 为账本确认的赠送积分扣减。累计舍入已为本次退款提供足够覆盖时，相应扣减可以为 `"0"`。`refundable_minor` 包含此类仍可退金额。渠道仍以现金金额和 `READY` 状态为准。
+退款响应的 `points_atoms` 为本次退款报价需要锁定的付费积分，`bonus_points_atoms` 为账本确认的赠送积分扣减。累计舍入已为本次退款提供足够覆盖时，相应扣减可以为 `"0"`。`refundable_minor` 包含此类仍可退金额。企业订单的可退金额同时受未分配付费积分和可收回赠送积分约束。仍分配给成员的赠送积分降低当前上限时，订单附带 `refund_limit_reason: "enterprise_bonus_allocated"`。渠道仍以现金金额和 `READY` 状态为准。
 
 接入新渠道由收款系统完成：收银页查询订单并按订单金额、位数和 `expires_at` 创建渠道支付；渠道通知后上报付款；轮询待执行退款队列，以退款 UUID 为幂等键原路退款并登记结果；每日用收付流水与渠道账单核对，渠道有而 Console 缺的付款按付款接口补报，Console 没有记录的渠道退款转人工核对，不得再经退款队列执行。
 
@@ -131,6 +131,8 @@ Outbox 推送成功时返回 `ok`、`received` 和 `ingested`，告警结果随�
 
 构建产物包含 `dist/console-api/main.js` 和 `dist/tools/console-migrate.js`。为 Console 准备独立数据库，配置 `CONSOLE_DATABASE_URL`、Gateway 内部 URL 和服务凭证、`OUTBOX_WEBHOOK_TOKEN`。先执行迁移，再启动 Console。源码运行入口分别为 `bun run console:migrate` 和 `bun run console`。Gateway 对外 URL 通过 `GATEWAY_PUBLIC_URL` 提供给客户端示例。
 
+Gateway 和 Console 使用同一源码版本或同一批构建产物。先启动 Gateway，再启动 Console。Console 用已有运维凭证读取 Gateway 的 `GET /internal/v1/console-contract`，校验 `console_contract_revision`。发现契约版本不匹配时，Console 启动失败并报告 `gateway_incompatible_api`。两个 Console 监听的 `/readyz` 要求 Console 数据库可写且 Gateway 契约探测成功。暂时无法连接 Gateway 时，进程可以启动并在连接恢复后就绪。变更 Console 依赖的不兼容内网契约时，应在共享定义中递增版本。
+
 Gateway 私网目录使用 `PUT /internal/v1/billing-accounts`。账单、Outbox、内容 Webhook 和 WASM 的输入统一使用 `billing_account_id`。Gateway 的私网鉴权读取 `INTERNAL_AUTH_FILE`，Console 通过操作对应的 `GATEWAY_*_TOKEN` 访问。启用 Trace 时配置 `TRACE_QUEUE_PER_BILLING_ACCOUNT`，异步任务额度使用 `MAX_ACTIVE_ASYNC_TASKS_PER_BILLING_ACCOUNT` 和 `MAX_AUTO_REFUNDS_PER_BILLING_ACCOUNT_24H`。
 
 ## 企业工作区
@@ -144,6 +146,8 @@ Gateway 私网目录使用 `PUT /internal/v1/billing-accounts`。账单、Outbox
 - 企业钱包由平台实付入账或发放赠额。分配后保留资金批次的模型、操作限制和有效期。企业成员通过 `/api/v1/billing-accounts/:billingAccountId/member-allocations` 查看已分配额度，`OWNER` 或有权限的财务在同一路径创建分配。截止时间使用带时区且整分钟的时间戳，未设置额外截止时间用 `null`。所有绑定到同一成员资格的 Key 共用已分配资金。
 - 企业 Key 访问 Gateway 的 `/v1/credits` 时，仅返回绑定成员的可用、预留和已消费额度。查询 `/v1/generation` 或 `/v1/generations/:id` 时仅能读取属于该成员的请求。企业账户汇总仍通过 Console 的财务权限读取。
 - 分配或回收的结果无法确认时返回 202、`PENDING_CONFIRMATION` 和操作 ID。可用 `GET .../member-allocation-operations/:operationId` 查询已提交状态和该笔额度的可用金额，也可用原 ID 重试同一意图。门户在当前标签页保留待确认的发放或回收意图，确认完成后，相同输入的新操作使用新 ID。
+- 批量分配按成员列出已确认、待确认和失败结果。当前标签页按收件成员集合、金额、截止时间及原因保留操作 ID。同一批重试可改变勾选顺序，关闭重开也会沿用原编号。改变收件成员集合视为新一批。整批确认成功后，重新打开表单可发起新一批相同输入的分配。
+- 企业额度搜索由 Console 匹配当前和历史成员，再通过 Gateway 内网 `POST /internal/v1/console/billing-accounts/:billingAccountId/enterprise/allocations/query` 提交成员 ID。Gateway 按只读 `auditor` 权限执行查询，对匹配额度统一计数和分页。
 - 个人和各企业的账务按计费账户隔离。企业汇总支持 `/usage/by-member`，按请求对账使用 `/charges/by-request/:requestId`。OWNER 和 FINANCE 可以查询企业账单与任务列表，其他成员只可查询属于当前资格的记录。消费明细和消费 CSV 均提供原费用、退款金额和净费用。超出预扣的实际费用不增加成员实扣额，平台可查询 `GET /admin/v1/finance/enterprise-overruns`。
 - 存量企业先由平台暂停并确认 Gateway 状态，再调用 `POST /admin/v1/enterprise-migrations/:orgId`。迁移保留原钱包，旧 Key 撤销。迁移为 `READY` 后可恢复企业，按成员分配额度并签发替代 Key。具体顺序见[方案与发布步骤](console-enterprise-organizations.md)。
 
@@ -242,7 +246,7 @@ Gateway 在一个事务写入模型、全部部署、发布记录和目录纪元
 
 开发者门户与管理端的 Playground 优先使用顶层 `stream` 选择流式或非流式响应。缺省时读取 `body.stream`。Gemini 流式调用转发到 `streamGenerateContent`，普通调用转发到 `generateContent`。Gemini 转发时从原生请求体移除 `stream`。客户端断开连接后，Console 会取消到 Gateway 的转发。开发者门户切换计费账户时清空当前对话和手工输入的密钥。
 
-管理端趋势图按币种分别显示金额，请求数和 Token 可跨币种合计。Token 总数包括非缓存输入、缓存读取、缓存写入和输出，推理 Token 已计入输出。登记对账凭证时，响应中逐项返回 `accepted`、`replayed` 或拒绝原因。界面展示拒绝原因，并保留表单内容供更正。
+管理端趋势图按币种分别显示金额，请求数和 Token 可跨币种合计。Token 总数包括非缓存输入、缓存读取、缓存写入和输出，推理 Token 已计入输出。资金流水按业务类型分类，原购买批次的积分退款扣回及撤销恢复均归入 `REFUND`，通常的人工调账归入 `ADJUST`。记录的正负金额和原因反映每笔资金方向。登记对账凭证时，响应中逐项返回 `accepted`、`replayed` 或拒绝原因。界面展示拒绝原因，并保留表单内容供更正。
 
 Playground 仅允许 `OWNER`、`ADMIN` 和 `DEVELOPER` 调用。自动签发的短期密钥遵守常规角色、额度与数量策略，关联当前用户和企业成员，并可在密钥管理界面停用。账户路由与 ZDR 偏好由 `OWNER` 或 `ADMIN` 管理，同步至 Gateway，应用于该账户的推理请求。ZDR 仅允许管理员已核实并在渠道 `routing_policy` 中设置 `zdr: true` 的渠道。
 

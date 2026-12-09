@@ -545,6 +545,54 @@ test("F7: transport DNS cache coalesces lookups within TTL while still enforcing
   }
 });
 
+test.each([false, true])(
+  "property: a shared DNS answer honors concurrent opposite private-network policies (allowed first: %s)",
+  async (allowedFirst) => {
+    const hits: string[] = [];
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        hits.push(new URL(request.url).pathname);
+        return new Response("local transport fixture");
+      },
+    });
+    const resolving = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<{ address: string; family: number }[]>();
+    const lookups: string[] = [];
+    const transport = createTransport(4, {
+      dnsLookup(hostname) {
+        lookups.push(hostname);
+        resolving.resolve();
+        return release.promise;
+      },
+    });
+    const origin = `http://private-upstream.example:${upstream.port}`;
+    const send = async (allowed: boolean) => {
+      const path = allowed ? "/allowed" : "/denied";
+      const response = await transport.fetch(new URL(path, origin), {}, allowed);
+      return { status: response.status, body: await response.text() };
+    };
+    try {
+      const first = send(allowedFirst);
+      await resolving.promise;
+      const second = send(!allowedFirst);
+      const outcomes = Promise.allSettled(allowedFirst ? [first, second] : [second, first]);
+      release.resolve([{ address: "127.0.0.1", family: 4 }]);
+
+      expect(await outcomes).toMatchObject([
+        { status: "fulfilled", value: { status: 200, body: "local transport fixture" } },
+        { status: "rejected", reason: { code: "unsafe_upstream" } },
+      ]);
+      expect(lookups).toEqual(["private-upstream.example"]);
+      expect(hits).toEqual(["/allowed"]);
+    } finally {
+      transport.close();
+      await upstream.stop(true);
+    }
+  },
+);
+
 test("symptom: slow DNS lookup honours onCancelRegister and dispatchDeadline without AbortSignal", async () => {
   let resolveSlow!: (addrs: { address: string; family: number }[]) => void;
   const transport = createTransport(4, {

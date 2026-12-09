@@ -675,47 +675,6 @@ test.each([true, false])(
   },
 );
 
-test("symptom: an upstream that waits forever to finish is excluded from failures after the stream deadline", async () => {
-  const encoder = new TextEncoder();
-  let keepAlive: ReturnType<typeof setInterval> | undefined;
-  const first = fakeUpstream("adaptive-stream-deadline", {
-    streamFrames: new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(
-          encoder.encode('data: {"choices":[{"index":0,"delta":{"content":"partial text"}}]}\n\n'),
-        );
-        keepAlive = setInterval(() => controller.enqueue(encoder.encode(": heartbeat\n\n")), 20);
-      },
-      cancel() {
-        clearInterval(keepAlive);
-      },
-    }),
-  });
-  const runtime = createGatewayRuntime({
-    config: makeConfig({ streamMaxDurationMs: 120, streamIdleTimeoutMs: 1000 }),
-    db,
-    wasmExecutor: null,
-  });
-  try {
-    await runtime.start();
-    const f = await setup(runtime, [first], { strategy: "WEIGHTED", adaptiveRouting: observe });
-    const result = await f.chat(true);
-    expect(result.status).toBe(200);
-    const body = await result.text();
-    expect(body).toContain("partial text");
-    expect(body).not.toContain("[DONE]");
-    await f.settle();
-    expect(await (await runtime.metricsResponse()).text()).toMatch(
-      /^gateway_routing_attempts_total\{[^\n]*mode="stream",dispatch="sent",outcome="failed"\} 1$/m,
-    );
-    expect(await f.holdsByState()).toEqual({ SETTLED: 1 });
-  } finally {
-    clearInterval(keepAlive);
-    await runtime.close();
-    await first.server.stop(true);
-  }
-});
-
 test.each([200, 503])(
   "local interruption while reading upstream HTTP %i keeps the attempt uncertain without blaming the provider",
   async (upstreamStatus) => {

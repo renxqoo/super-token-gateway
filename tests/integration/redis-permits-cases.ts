@@ -16,15 +16,15 @@ import {
   waitForRedisState,
 } from "./cluster-and-media-fixture.ts";
 
-async function expectPermitReleased(redis: Bun.RedisClient, key: string) {
+async function expectPermitCount(redis: Bun.RedisClient, key: string, expected = 0) {
   const deadline = performance.now() + 1_000;
   let remaining: unknown;
   do {
     remaining = await redis.send("ZCARD", [key]);
-    if (remaining === 0) break;
+    if (remaining === expected) break;
     await Bun.sleep(20);
   } while (performance.now() < deadline);
-  expect(remaining).toBe(0);
+  expect(remaining).toBe(expected);
 }
 
 export function registerPermitCases() {
@@ -91,6 +91,54 @@ export function registerPermitCases() {
       } finally {
         await nodeB.close();
         await nodeA.close();
+      }
+    },
+  );
+
+  test.each([
+    [5_000, 60_000],
+    [60_000, 5_000],
+  ])(
+    "a shared Redis concurrency key expires with the last permit (%i and %i ms)",
+    async (first, second) => {
+      const namespace = `shared-permit-ttl-${crypto.randomUUID()}`;
+      const key = `${namespace}:rl:conc:shared`;
+      const redis = new Bun.RedisClient(redisUrl, { autoReconnect: false });
+      const node = new ClusterCoordinator({ redisUrl, namespace });
+      const peer = new ClusterCoordinator({ redisUrl, namespace });
+      const permits: { release: () => void }[] = [];
+      const limits = { rpm: 100, tpm: 100, concurrency: 2 };
+      const scores = async () => {
+        const members = (await redis.send("ZRANGE", [key, "0", "-1"])) as string[];
+        return Promise.all(
+          members.map(async (member) => Number(await redis.send("ZSCORE", [key, member]))),
+        );
+      };
+      try {
+        await Promise.all([node.start(), peer.start(), redis.connect()]);
+        for (const ttl of [first, second]) {
+          const permit = await node.acquireRateLimit("shared", limits, 1, ttl);
+          if (!permit.ok) throw new Error(`Permit with TTL ${ttl} failed: ${permit.reason}`);
+          permits.push(permit);
+        }
+        const expirations = await scores();
+        expect(expirations).toHaveLength(2);
+        expect(await redis.send("PEXPIRETIME", [key])).toBe(expirations[1]!);
+        expect(await peer.acquireRateLimit("shared", limits, 1, 60_000)).toEqual({
+          ok: false,
+          reason: "concurrency",
+        });
+        permits[first < second ? 0 : 1]!.release();
+        await expectPermitCount(redis, key, 1);
+        expect(await scores()).toEqual([expirations[1]!]);
+        expect(await redis.send("PEXPIRETIME", [key])).toBe(expirations[1]!);
+        const next = await peer.acquireRateLimit("shared", limits, 1, 60_000);
+        if (!next.ok) throw new Error(`Released slot stayed unavailable: ${next.reason}`);
+        permits.push(next);
+      } finally {
+        for (const permit of permits) permit.release();
+        await Promise.all([node.close(), peer.close()]);
+        redis.close();
       }
     },
   );
@@ -171,7 +219,7 @@ export function registerPermitCases() {
       expect(await earlyCleanup.promise).toBe(0);
       forward.resolve();
       expect(await executed.promise).toEqual([0]);
-      await expectPermitReleased(admin, key);
+      await expectPermitCount(admin, key);
       const next = await second.acquireRateLimit("late-slot", limits, 1, 30_000);
       expect(next.ok).toBe(true);
       if (next.ok) next.release();
@@ -333,7 +381,7 @@ export function registerPermitCases() {
       expect(combinedCommand).toContain(releaseKey);
       expect(batch.every((result) => !result.ok && result.reason === "unavailable")).toBe(true);
       expect(coordA.isRedisConnected()).toBe(true);
-      await expectPermitReleased(admin, releaseKey);
+      await expectPermitCount(admin, releaseKey);
       const next = await coordB.acquireRateLimit("piggy-slot", tight, 1, 30_000);
       expect(next.ok).toBe(true);
       if (next.ok) next.release();
@@ -547,142 +595,153 @@ export function registerPermitCases() {
     }
   });
 
-  test("large single-scope Redis batches enforce IP limits before account quota and chunk >1000-arg ZADD and ZREM operations", async () => {
-    const admin = new Bun.RedisClient(redisUrl, { autoReconnect: false });
-    const namespace = `large-batch-${crypto.randomUUID()}`;
-    const coord = new ClusterCoordinator({ redisUrl, namespace });
-    const heldPermits: { release: () => void }[] = [];
-    const luaKeys = createQuotaKeyCache(namespace)("lua-chunked");
-    const luaIpKey = `${namespace}:ingress:ip:198.51.100.89`;
-    try {
-      await Promise.all([coord.start(), admin.connect()]);
-      const tight = { rpm: 520, tpm: 5_200, concurrency: 520 };
-      const blockedIp = { ip: "198.51.100.77", limit: 5, windowMs: 60_000, timeoutMs: 2_000 };
-      const allowedIp = { ip: "198.51.100.78", limit: 1_000, windowMs: 60_000, timeoutMs: 2_000 };
+  test.each([
+    [499, 999],
+    [500, 1000],
+    [501, 1001],
+    [550, 1100],
+  ])(
+    "single-scope Redis batches enforce IP precedence across %i additions and %i releases",
+    async (addCount, releaseCount) => {
+      const admin = new Bun.RedisClient(redisUrl, { autoReconnect: false });
+      const namespace = `large-batch-${crypto.randomUUID()}`;
+      const coord = new ClusterCoordinator({ redisUrl, namespace });
+      const heldPermits: { release: () => void }[] = [];
+      const luaKeys = createQuotaKeyCache(namespace)("lua-chunked");
+      const luaIpKey = `${namespace}:ingress:ip:198.51.100.89`;
+      try {
+        await Promise.all([coord.start(), admin.connect()]);
+        const tight = { rpm: 520, tpm: 5_200, concurrency: 520 };
+        const blockedIp = { ip: "198.51.100.77", limit: 5, windowMs: 60_000, timeoutMs: 2_000 };
+        const allowedIp = { ip: "198.51.100.78", limit: 1_000, windowMs: 60_000, timeoutMs: 2_000 };
 
-      const firstWave = await Promise.all([
-        ...Array.from({ length: 20 }, () =>
-          coord.acquireRateLimit("hot-acct", tight, 10, 60_000, undefined, blockedIp),
-        ),
-        ...Array.from({ length: 260 }, () =>
-          coord.acquireRateLimit("hot-acct", tight, 10, 60_000, undefined, allowedIp),
-        ),
-        ...Array.from({ length: 265 }, () => coord.acquireRateLimit("hot-acct", tight, 10, 60_000)),
-      ]);
+        const firstWave = await Promise.all([
+          ...Array.from({ length: 20 }, () =>
+            coord.acquireRateLimit("hot-acct", tight, 10, 60_000, undefined, blockedIp),
+          ),
+          ...Array.from({ length: 260 }, () =>
+            coord.acquireRateLimit("hot-acct", tight, 10, 60_000, undefined, allowedIp),
+          ),
+          ...Array.from({ length: 265 }, () =>
+            coord.acquireRateLimit("hot-acct", tight, 10, 60_000),
+          ),
+        ]);
 
-      let okCount = 0;
-      let ipDeniedCount = 0;
-      let concDeniedCount = 0;
-      for (const res of firstWave) {
-        if (res.ok) {
-          okCount++;
-          heldPermits.push(res);
-        } else if (res.reason === "ip_rate_limited") {
-          expect(res.retryAfterMs).toBeGreaterThan(0);
-          ipDeniedCount++;
-        } else if (res.reason === "concurrency") {
-          concDeniedCount++;
-        } else {
-          throw new Error(`Unexpected acquire failure reason: ${res.reason}`);
+        let okCount = 0;
+        let ipDeniedCount = 0;
+        let concDeniedCount = 0;
+        for (const res of firstWave) {
+          if (res.ok) {
+            okCount++;
+            heldPermits.push(res);
+          } else if (res.reason === "ip_rate_limited") {
+            expect(res.retryAfterMs).toBeGreaterThan(0);
+            ipDeniedCount++;
+          } else if (res.reason === "concurrency") {
+            concDeniedCount++;
+          } else {
+            throw new Error(`Unexpected acquire failure reason: ${res.reason}`);
+          }
         }
+        expect(okCount).toBe(520);
+        expect(ipDeniedCount).toBe(15);
+        expect(concDeniedCount).toBe(10);
+        expect(Number(await admin.send("ZCARD", [`${namespace}:rl:conc:hot-acct`]))).toBe(520);
+        expect(await admin.send("GET", [`${namespace}:rl:rpm:hot-acct`])).toBe("520");
+        expect(await admin.send("GET", [`${namespace}:rl:tpm:hot-acct`])).toBe("5200");
+        expect(await admin.send("GET", [`${namespace}:ingress:ip:${blockedIp.ip}`])).toBe("5");
+
+        while (heldPermits.length > 0) heldPermits.pop()!.release();
+        const secondLimits = { rpm: 1_040, tpm: 10_400, concurrency: 520 };
+        const secondWave = await Promise.all(
+          Array.from({ length: 520 }, () =>
+            coord.acquireRateLimit("hot-acct", secondLimits, 10, 60_000),
+          ),
+        );
+        for (const res of secondWave) {
+          expect(res.ok).toBe(true);
+          if (res.ok) heldPermits.push(res);
+        }
+        expect(Number(await admin.send("ZCARD", [`${namespace}:rl:conc:hot-acct`]))).toBe(520);
+        expect(await admin.send("GET", [`${namespace}:rl:rpm:hot-acct`])).toBe("1040");
+        expect(await admin.send("GET", [`${namespace}:rl:tpm:hot-acct`])).toBe("10400");
+        while (heldPermits.length > 0) heldPermits.pop()!.release();
+        await expectPermitCount(admin, `${namespace}:rl:conc:hot-acct`);
+
+        const makeLuaItem = (
+          member: string,
+          concurrency: string,
+          ingressIp?: { ip: string; limit: number; windowMs: number; timeoutMs: number },
+        ) => ({
+          keys: luaKeys,
+          rpm: "2000",
+          tpm: "20000",
+          concurrency,
+          estimatedTokens: "2",
+          leaseTtlStr: "60000",
+          member,
+          ...(ingressIp ? { ingressIp } : {}),
+        });
+        const luaBlockedIp = { ip: "198.51.100.89", limit: 2, windowMs: 60_000, timeoutMs: 2_000 };
+        const firstAllowed = Array.from({ length: addCount - 2 }, (_, i) => `lb-${i}`);
+        const chunkedAddItems = [
+          ...Array.from({ length: 5 }, (_, i) =>
+            makeLuaItem(`la-${i}`, String(addCount), luaBlockedIp),
+          ),
+          ...firstAllowed.map((member) => makeLuaItem(member, String(addCount))),
+        ];
+        const addBuilt = buildBatchAcquireArgs(
+          chunkedAddItems,
+          undefined,
+          (ip) => `${namespace}:ingress:ip:${ip}`,
+        );
+        const addRes = (await evalPermitPrepared(
+          admin,
+          BATCH_ACQUIRE_LUA,
+          addBuilt.shaArgs,
+        )) as number[];
+        expect(addRes.length).toBe(addCount + 3);
+        expect(addRes.filter((code) => code === 0).length).toBe(addCount);
+        expect(addRes.slice(2, 5).every((code) => code < 0)).toBe(true);
+        expect(Number(await admin.send("ZCARD", [luaKeys.concKey]))).toBe(addCount);
+        expect(await admin.send("GET", [luaKeys.rpmKey])).toBe(String(addCount));
+        expect(await admin.send("GET", [luaKeys.tpmKey])).toBe(String(addCount * 2));
+        expect(await admin.send("GET", [luaIpKey])).toBe("2");
+
+        const secondAllowed = Array.from({ length: releaseCount - addCount }, (_, i) => `lc-${i}`);
+        const secondLuaItems = secondAllowed.map((member) =>
+          makeLuaItem(member, String(releaseCount)),
+        );
+        const secondLuaBuilt = buildBatchAcquireArgs(secondLuaItems, undefined);
+        const secondLuaRes = (await evalPermitPrepared(
+          admin,
+          BATCH_ACQUIRE_LUA,
+          secondLuaBuilt.shaArgs,
+        )) as number[];
+        expect(secondLuaRes).toEqual(Array(secondAllowed.length).fill(0));
+        expect(Number(await admin.send("ZCARD", [luaKeys.concKey]))).toBe(releaseCount);
+
+        const allLuaMembers = ["la-0", "la-1", ...firstAllowed, ...secondAllowed];
+        const relGroups = new Map<string, string[]>([[luaKeys.concKey, allLuaMembers]]);
+        const remBuilt = buildBatchAcquireArgs([makeLuaItem("final-slot", "1")], relGroups);
+        const remRes = (await evalPermitPrepared(
+          admin,
+          BATCH_ACQUIRE_LUA,
+          remBuilt.shaArgs,
+        )) as number[];
+        expect(remRes).toEqual([0]);
+        expect(Number(await admin.send("ZCARD", [luaKeys.concKey]))).toBe(1);
+        expect(await admin.send("ZSCORE", [luaKeys.concKey, "final-slot"])).not.toBeNull();
+        expect(await admin.send("ZSCORE", [luaKeys.concKey, "la-0"])).toBeNull();
+        expect(await admin.send("ZSCORE", [luaKeys.concKey, secondAllowed.at(-1)!])).toBeNull();
+      } finally {
+        while (heldPermits.length > 0) heldPermits.pop()!.release();
+        await admin
+          .send("DEL", [luaKeys.rpmKey, luaKeys.tpmKey, luaKeys.concKey, luaIpKey])
+          .catch(() => undefined);
+        admin.close();
+        await coord.close();
       }
-      expect(okCount).toBe(520);
-      expect(ipDeniedCount).toBe(15);
-      expect(concDeniedCount).toBe(10);
-      expect(Number(await admin.send("ZCARD", [`${namespace}:rl:conc:hot-acct`]))).toBe(520);
-      expect(await admin.send("GET", [`${namespace}:rl:rpm:hot-acct`])).toBe("520");
-      expect(await admin.send("GET", [`${namespace}:rl:tpm:hot-acct`])).toBe("5200");
-      expect(await admin.send("GET", [`${namespace}:ingress:ip:${blockedIp.ip}`])).toBe("5");
-
-      while (heldPermits.length > 0) heldPermits.pop()!.release();
-      const secondLimits = { rpm: 1_040, tpm: 10_400, concurrency: 520 };
-      const secondWave = await Promise.all(
-        Array.from({ length: 520 }, () =>
-          coord.acquireRateLimit("hot-acct", secondLimits, 10, 60_000),
-        ),
-      );
-      for (const res of secondWave) {
-        expect(res.ok).toBe(true);
-        if (res.ok) heldPermits.push(res);
-      }
-      expect(Number(await admin.send("ZCARD", [`${namespace}:rl:conc:hot-acct`]))).toBe(520);
-      expect(await admin.send("GET", [`${namespace}:rl:rpm:hot-acct`])).toBe("1040");
-      expect(await admin.send("GET", [`${namespace}:rl:tpm:hot-acct`])).toBe("10400");
-      while (heldPermits.length > 0) heldPermits.pop()!.release();
-      await expectPermitReleased(admin, `${namespace}:rl:conc:hot-acct`);
-
-      const makeLuaItem = (
-        member: string,
-        concurrency: string,
-        ingressIp?: { ip: string; limit: number; windowMs: number; timeoutMs: number },
-      ) => ({
-        keys: luaKeys,
-        rpm: "2000",
-        tpm: "20000",
-        concurrency,
-        estimatedTokens: "2",
-        leaseTtlStr: "60000",
-        member,
-        ...(ingressIp ? { ingressIp } : {}),
-      });
-      const luaBlockedIp = { ip: "198.51.100.89", limit: 2, windowMs: 60_000, timeoutMs: 2_000 };
-      const chunkedAddItems = [
-        ...Array.from({ length: 5 }, (_, i) => makeLuaItem(`la-${i}`, "550", luaBlockedIp)),
-        ...Array.from({ length: 548 }, (_, i) => makeLuaItem(`lb-${i}`, "550")),
-      ];
-      const addBuilt = buildBatchAcquireArgs(
-        chunkedAddItems,
-        undefined,
-        (ip) => `${namespace}:ingress:ip:${ip}`,
-      );
-      const addRes = (await evalPermitPrepared(
-        admin,
-        BATCH_ACQUIRE_LUA,
-        addBuilt.shaArgs,
-      )) as number[];
-      expect(addRes.length).toBe(553);
-      expect(addRes.filter((code) => code === 0).length).toBe(550);
-      expect(addRes.slice(2, 5).every((code) => code < 0)).toBe(true);
-      expect(Number(await admin.send("ZCARD", [luaKeys.concKey]))).toBe(550);
-      expect(await admin.send("GET", [luaKeys.rpmKey])).toBe("550");
-      expect(await admin.send("GET", [luaKeys.tpmKey])).toBe("1100");
-      expect(await admin.send("GET", [luaIpKey])).toBe("2");
-
-      const secondLuaItems = Array.from({ length: 550 }, (_, i) => makeLuaItem(`lc-${i}`, "1100"));
-      const secondLuaBuilt = buildBatchAcquireArgs(secondLuaItems, undefined);
-      const secondLuaRes = (await evalPermitPrepared(
-        admin,
-        BATCH_ACQUIRE_LUA,
-        secondLuaBuilt.shaArgs,
-      )) as number[];
-      expect(secondLuaRes.every((code) => code === 0)).toBe(true);
-      expect(Number(await admin.send("ZCARD", [luaKeys.concKey]))).toBe(1_100);
-
-      const allLuaMembers = [
-        "la-0",
-        "la-1",
-        ...Array.from({ length: 548 }, (_, i) => `lb-${i}`),
-        ...Array.from({ length: 550 }, (_, i) => `lc-${i}`),
-      ];
-      const relGroups = new Map<string, string[]>([[luaKeys.concKey, allLuaMembers]]);
-      const remBuilt = buildBatchAcquireArgs([makeLuaItem("final-slot", "1")], relGroups);
-      const remRes = (await evalPermitPrepared(
-        admin,
-        BATCH_ACQUIRE_LUA,
-        remBuilt.shaArgs,
-      )) as number[];
-      expect(remRes).toEqual([0]);
-      expect(Number(await admin.send("ZCARD", [luaKeys.concKey]))).toBe(1);
-      expect(await admin.send("ZSCORE", [luaKeys.concKey, "final-slot"])).not.toBeNull();
-      expect(await admin.send("ZSCORE", [luaKeys.concKey, "la-0"])).toBeNull();
-      expect(await admin.send("ZSCORE", [luaKeys.concKey, "lc-549"])).toBeNull();
-    } finally {
-      while (heldPermits.length > 0) heldPermits.pop()!.release();
-      await admin
-        .send("DEL", [luaKeys.rpmKey, luaKeys.tpmKey, luaKeys.concKey, luaIpKey])
-        .catch(() => undefined);
-      admin.close();
-      await coord.close();
-    }
-  });
+    },
+  );
 }

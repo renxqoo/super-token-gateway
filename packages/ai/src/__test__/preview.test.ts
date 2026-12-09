@@ -264,20 +264,39 @@ test("symptom: a connectivity probe sends a transformed request that serving rej
   });
 });
 
-test("a versioned OpenAI base sends chat to one v1 path", () => {
-  const planned = planDeclarativeRequest({
-    binding: compileProviderBinding(provider, {
-      baseUrl: baseUrl + "/proxy/v1/",
+test.each([
+  ["", "/v1/chat/completions"],
+  ["/", "/v1/chat/completions"],
+  ["/tenant", "/tenant/v1/chat/completions"],
+  ["/tenant/proxy/", "/tenant/proxy/v1/chat/completions"],
+  ["/proxy/v1", "/proxy/v1/chat/completions"],
+  ["/proxy/v1/", "/proxy/v1/chat/completions"],
+] as const)(
+  "property: Chat keeps the deployment prefix %s and exactly one endpoint version",
+  async (prefix, expectedPath) => {
+    const planned = planDeclarativeRequest({
+      binding: compileProviderBinding(provider, {
+        baseUrl: baseUrl + prefix,
+        upstreamModel,
+        channelAdapterConfig: {},
+        routeAdapterOverrides: {},
+        requestPolicy: undefined,
+      }),
+      signer,
+      operation: "chat",
+      clientBody,
+      isStream: false,
+    });
+    if (!planned || "authorize" in planned) throw new Error("Expected bearer request plan");
+    const preview = await previewProviderRequest({
+      resolved: provider,
+      baseUrl: baseUrl + prefix,
+      operation: "chat",
       upstreamModel,
-      channelAdapterConfig: {},
-      routeAdapterOverrides: {},
-      requestPolicy: undefined,
-    }),
-    signer,
-    operation: "chat",
-    clientBody,
-    isStream: false,
-  });
-  if (!planned || "authorize" in planned) throw new Error("Expected bearer request plan");
-  expect(planned.url.pathname).toBe("/proxy/v1/chat/completions");
-});
+      stream: false,
+      clientBody,
+    });
+    expect(planned.url.toString()).toBe(baseUrl + expectedPath);
+    expect(preview.prepared_request.url).toBe(baseUrl + expectedPath);
+  },
+);

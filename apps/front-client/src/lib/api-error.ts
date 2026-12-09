@@ -14,6 +14,7 @@ const codeMessages: Record<string, string> = {
   email_exists: '该邮箱已有账号',
   mail_unavailable: '邮件服务未配置或暂不可用',
   gateway_unavailable: '网关暂不可用',
+  gateway_incompatible_api: '网关与控制台版本不匹配，请联系管理员更新服务',
   gateway_timeout: '网关响应超时',
   invalid_refresh_token: '登录已过期，请重新登录',
   account_suspended: '账号已停用',

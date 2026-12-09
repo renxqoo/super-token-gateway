@@ -24,6 +24,138 @@ afterAll(async () => {
   await f?.h.close();
 });
 
+test.each([1, 3])(
+  "symptom: %i reads of a points order and account directory write administrative audit mutations",
+  async (reads) => {
+    const customer = await f.pointsCustomer(`points-read-audit-${reads}@example.test`);
+    const order = await f.paidOrder(
+      customer,
+      await f.savePackage({
+        payment_currency: "CNY",
+        payment_minor: "100",
+      }),
+    );
+    const auditCount = async () => {
+      const [row] = await f.h.gwDb<{ count: number }[]>`
+      SELECT count(*)::int AS count FROM public.admin_audit_events
+      WHERE target IN ('/internal/v1/wallets/query', '/internal/v1/wallet-lots/query')
+    `;
+      return row?.count;
+    };
+    const before = await auditCount();
+    for (let i = 0; i < reads; i++) {
+      expect(await f.orderDetails(order.id)).toMatchObject({
+        status: 200,
+        data: { id: order.id, state: "CREDITED" },
+      });
+      expect(
+        await f.h.adminApi("GET", "/admin/v1/billing-accounts?currency=POINTS", f.admin),
+      ).toMatchObject({
+        status: 200,
+        data: {
+          items: expect.arrayContaining([expect.objectContaining({ id: customer.accountId })]),
+        },
+      });
+    }
+    expect(await auditCount()).toBe(before);
+  },
+);
+
+test.each([0n, 30n])(
+  "symptom: the refunds filter omits points debits and their reversal with %s bonus points",
+  async (bonus) => {
+    const customer = await f.pointsCustomer(`points-refund-list-${bonus}@example.test`);
+    const order = await f.paidOrder(
+      customer,
+      await f.savePackage({
+        payment_currency: "CNY",
+        payment_minor: "100",
+        bonus_points_atoms: points(bonus),
+      }),
+    );
+    const refundId = crypto.randomUUID();
+    const refund = `/internal/points-orders/${order.id}/refunds`;
+    expect(
+      await f.h.adminApi("POST", refund, f.token, { id: refundId, refund_minor: "50" }),
+    ).toMatchObject({
+      status: 200,
+      data: { state: "READY" },
+    });
+    expect(
+      await f.h.adminApi("PUT", `${refund}/${refundId}`, f.token, {
+        action: "CANCEL",
+        provider_ref: `cancel:${refundId}`,
+      }),
+    ).toMatchObject({ status: 200, data: { state: "CANCELED" } });
+    const legacyRef = `points-refund:${crypto.randomUUID()}`;
+    const manualRef = `points-refund:${crypto.randomUUID()}`;
+    for (const [ref, reason] of [
+      [legacyRef, "Reserve points for purchase refund"],
+      [manualRef, "Correct opening balance"],
+    ]) {
+      const path = `/internal/v1/wallets/${customer.accountId}/adjustments`;
+      const target = { currency: "POINTS", lot_kind: "CASH", target_lot_id: order.lot_id };
+      expect(
+        await f.h.gatewayInternalApi("POST", path, {
+          ...target,
+          external_ref: ref,
+          delta_atoms: `-${points(1n)}`,
+          reason,
+        }),
+      ).toMatchObject({ status: 200 });
+      expect(
+        await f.h.gatewayInternalApi("POST", path, {
+          ...target,
+          external_ref: `restore:${ref}`,
+          reverse_adjustment_ref: ref,
+          delta_atoms: points(1n),
+          reason: "Restore reserved points",
+        }),
+      ).toMatchObject({ status: 200 });
+    }
+
+    const expected = [`points-refund:${refundId}`, legacyRef];
+    if (bonus > 0n) expected.push(`points-refund-bonus:${refundId}`);
+    const expectedRefs = [...expected, ...expected.map((ref) => `restore:${ref}`)].sort();
+    type Page = { total: number; items: { kind: string; external_ref: string }[] };
+    const adminPath = `/admin/v1/finance/transactions?billing_account_id=${customer.accountId}`;
+    const admin = (search: string) => f.h.adminApi<Page>("GET", `${adminPath}&${search}`, f.admin);
+    const [first, last, adjustment] = await Promise.all([
+      admin("kind=REFUND&limit=1&offset=0"),
+      admin("kind=REFUND&limit=50&offset=1"),
+      admin("kind=ADJUST"),
+    ]);
+    expect(first).toMatchObject({ status: 200, data: { total: expectedRefs.length } });
+    expect(last).toMatchObject({ status: 200, data: { total: expectedRefs.length } });
+    expect(first.data.items).toHaveLength(1);
+    expect([...first.data.items, ...last.data.items].map((row) => row.external_ref).sort()).toEqual(
+      expectedRefs,
+    );
+    expect([...first.data.items, ...last.data.items].every((row) => row.kind === "REFUND")).toBe(
+      true,
+    );
+    expect(adjustment).toMatchObject({
+      status: 200,
+      data: {
+        total: 2,
+        items: expect.arrayContaining(
+          [
+            { kind: "ADJUST", external_ref: manualRef },
+            { kind: "ADJUST", external_ref: `restore:${manualRef}` },
+          ].map((row) => expect.objectContaining(row)),
+        ),
+      },
+    });
+    const portal = await f.h.clientApi<Page>(
+      "GET",
+      `/api/v1/billing-accounts/${customer.accountId}/transactions?kind=REFUND`,
+      customer.accessToken,
+    );
+    expect(portal).toMatchObject({ status: 200, data: { total: expectedRefs.length } });
+    expect(portal.data.items.map((row) => row.external_ref).sort()).toEqual(expectedRefs);
+  },
+);
+
 type PointsEnterprise = {
   owner: Awaited<ReturnType<PointsFixture["pointsCustomer"]>>;
   orgId: string;
@@ -298,7 +430,11 @@ test("symptom: concurrent bonus allocation during DEBITING strands paid points i
   });
   expect(await f.orderDetails(order.id)).toMatchObject({
     status: 200,
-    data: { refund_in_progress: false, refundable_minor: "100" },
+    data: {
+      refund_in_progress: false,
+      refundable_minor: "0",
+      refund_limit_reason: "enterprise_bonus_allocated",
+    },
   });
 
   expect(
@@ -310,6 +446,10 @@ test("symptom: concurrent bonus allocation during DEBITING strands paid points i
     ),
   ).toMatchObject({ status: 200 });
 
+  expect(await f.orderDetails(order.id)).toMatchObject({
+    status: 200,
+    data: { refundable_minor: "100" },
+  });
   expect(
     await f.h.gatewayInternalApi(
       "POST",

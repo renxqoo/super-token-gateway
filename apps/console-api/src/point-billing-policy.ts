@@ -126,13 +126,14 @@ export function refundPaidPoints(input: {
   return ceilDiv(input.paidPointsAtoms * input.refundMinor, input.paymentMinor);
 }
 
-export function refundPointsDelta(input: {
+type PointRefundBasis = {
   paymentMinor: bigint;
   paidPointsAtoms: bigint;
   refundedMinor: bigint;
-  refundMinor: bigint;
   debitedAtoms: bigint;
-}): bigint {
+};
+
+export function refundPointsDelta(input: PointRefundBasis & { refundMinor: bigint }): bigint {
   const difference =
     refundPaidPoints({
       ...input,
@@ -141,19 +142,55 @@ export function refundPointsDelta(input: {
   return difference > 0n ? difference : 0n;
 }
 
-export function refundablePaymentMinor(input: {
-  paymentMinor: bigint;
-  paidPointsAtoms: bigint;
-  refundedMinor: bigint;
-  debitedAtoms: bigint;
-  availableAtoms: bigint;
-}): bigint {
+export function refundablePaymentMinor(
+  input: PointRefundBasis & { availableAtoms: bigint },
+): bigint {
   const coveredMinor = paidPointsValueMinor({
     ...input,
     atoms: input.debitedAtoms + input.availableAtoms,
   });
   const total = coveredMinor < input.paymentMinor ? coveredMinor : input.paymentMinor;
   return total > input.refundedMinor ? total - input.refundedMinor : 0n;
+}
+
+export function bonusRefundBasis(
+  order: { payment_minor: string; bonus_points_atoms: string },
+  totals: { refunded_minor: string; refunded_bonus_atoms: string },
+): PointRefundBasis {
+  const paymentMinor = BigInt(order.payment_minor);
+  const paidPointsAtoms = BigInt(order.bonus_points_atoms);
+  const refundedMinor = BigInt(totals.refunded_minor);
+  const priorTarget = refundPaidPoints({
+    paymentMinor,
+    paidPointsAtoms,
+    refundMinor: refundedMinor,
+  });
+  const priorDebit = BigInt(totals.refunded_bonus_atoms);
+  return {
+    paymentMinor,
+    paidPointsAtoms,
+    refundedMinor,
+    debitedAtoms: priorTarget > priorDebit ? priorTarget : priorDebit,
+  };
+}
+
+export function allocatedBonusRefundLimit(
+  basis: PointRefundBasis,
+  lot:
+    | {
+        expired: boolean;
+        available_atoms: string;
+        allocated_available_atoms?: string;
+        allocated_reserved_atoms?: string;
+      }
+    | undefined,
+): bigint | null {
+  if (!lot || lot.expired || basis.paidPointsAtoms === 0n) return null;
+  const allocated =
+    BigInt(lot.allocated_available_atoms ?? "0") + BigInt(lot.allocated_reserved_atoms ?? "0");
+  return allocated > 0n
+    ? refundablePaymentMinor({ ...basis, availableAtoms: BigInt(lot.available_atoms) })
+    : null;
 }
 
 function ceilDiv(numerator: bigint, denominator: bigint): bigint {

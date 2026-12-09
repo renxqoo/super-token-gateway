@@ -356,50 +356,107 @@ test("symptom: a chat stream relayed by a passthrough provider fed neither first
   }
 });
 
-test("symptom: a passthrough chat stream that outlived its deadline was not counted as a failed routing attempt", async () => {
-  const models = new Set<string>();
-  const encoder = new TextEncoder();
-  let keepAlive: ReturnType<typeof setInterval> | undefined;
-  const upstream = fakeUpstream("passthrough-stream-deadline", {
-    streamFrames: new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(
-          encoder.encode('data: {"choices":[{"index":0,"delta":{"content":"partial text"}}]}\n\n'),
-        );
-        keepAlive = setInterval(() => controller.enqueue(encoder.encode(": heartbeat\n\n")), 20);
-      },
-      cancel() {
-        clearInterval(keepAlive);
-      },
-    }),
-  });
-  const runtime = createGatewayRuntime({
-    config: makeConfig({
-      routingObservationModels: models,
-      streamMaxDurationMs: 120,
-      streamIdleTimeoutMs: 1000,
-    }),
-    db,
-    wasmExecutor: null,
-  });
-  try {
-    await runtime.start();
-    const { model, chat, resolveUnknownHolds } = await setup(runtime, [upstream], {
-      providerPluginId: await releasePassthroughChatProvider(runtime),
+test.each([
+  { provider: "native", end: "complete", estimated: false },
+  { provider: "passthrough", end: "complete", estimated: false },
+  { provider: "native", end: "idle", estimated: false },
+  { provider: "passthrough", end: "idle", estimated: false },
+  { provider: "native", end: "duration", estimated: false },
+  { provider: "passthrough", end: "duration", estimated: false },
+  { provider: "native", end: "duration", estimated: true },
+] as const)(
+  "a $provider stream with $end termination keeps delivery, routing and accounting consistent",
+  async ({ provider, end, estimated }) => {
+    const models = new Set<string>();
+    const encoder = new TextEncoder();
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
+    let heartbeats = 0;
+    const upstream = fakeUpstream("stream-deadline", {
+      streamFrames: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              'data: {"choices":[{"index":0,"delta":{"content":"visible prefix"}}]}\n\n',
+            ),
+          );
+          if (end === "complete") {
+            controller.enqueue(
+              encoder.encode(
+                'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":3}}\n\ndata: [DONE]\n\n',
+              ),
+            );
+            controller.close();
+          } else if (end === "duration") {
+            heartbeat = setInterval(() => {
+              heartbeats++;
+              controller.enqueue(encoder.encode(": heartbeat\n\n"));
+            }, 25);
+          }
+        },
+        cancel() {
+          clearInterval(heartbeat);
+        },
+      }),
     });
-    models.add(model);
-    const response = await chat(true);
-    expect(response.status).toBe(200);
-    const body = await response.text();
-    expect(body).toContain("partial text");
-    expect(body).not.toContain("[DONE]");
-    expect(await (await runtime.metricsResponse()).text()).toMatch(
-      /^gateway_routing_attempts_total\{[^\n]*mode="stream",dispatch="sent",outcome="failed"\} 1$/m,
-    );
-    await resolveUnknownHolds();
-  } finally {
-    clearInterval(keepAlive);
-    await runtime.close();
-    await upstream.server.stop(true);
-  }
-});
+    const backup = fakeUpstream("no-retry-after-delivery");
+    const runtime = createGatewayRuntime({
+      config: makeConfig({
+        routingObservationModels: models,
+        streamEstimatedSettlement: estimated,
+        streamMaxDurationMs: end === "duration" ? 300 : 2500,
+        streamIdleTimeoutMs: end === "idle" ? 130 : 1500,
+      }),
+      db,
+      wasmExecutor: null,
+    });
+    try {
+      await runtime.start();
+      const fixture = await setup(runtime, [upstream, backup], {
+        priority: [10, 0],
+        ...(provider === "passthrough"
+          ? { providerPluginId: await releasePassthroughChatProvider(runtime) }
+          : {}),
+      });
+      models.add(fixture.model);
+      const response = await fixture.chat(true);
+      expect(response.status).toBe(200);
+      const body = await response.text();
+      const completed = end === "complete";
+      expect(body).toContain("visible prefix");
+      expect(body.includes("[DONE]")).toBe(completed);
+      expect(body.match(/^event: error$/gm)?.length ?? 0).toBe(completed ? 0 : 1);
+      if (!completed) expect(body).toContain("stream_interrupted");
+      if (end === "duration") expect(heartbeats).toBeGreaterThanOrEqual(2);
+      expect(upstream.calls()).toBe(1);
+      expect(backup.calls()).toBe(0);
+      const metrics = await (await runtime.metricsResponse()).text();
+      const outcomes = metrics
+        .split("\n")
+        .filter(
+          (line) =>
+            line.startsWith("gateway_routing_attempts_total{") &&
+            line.includes('mode="stream",dispatch="sent"'),
+        );
+      expect(outcomes).toHaveLength(1);
+      expect(outcomes[0]).toEndWith(completed ? 'outcome="complete"} 1' : 'outcome="failed"} 1');
+      expect(
+        metrics
+          .split("\n")
+          .some(
+            (line) =>
+              line.startsWith("gateway_channel_failures_total{") &&
+              line.includes('stage="stream",kind="timeout"'),
+          ),
+      ).toBe(end === "idle");
+      const billed = await runtime.queries.getRequestBilling(response.headers.get("x-request-id")!);
+      expect(billed.hold?.state).toBe(completed || estimated ? "SETTLED" : "UNKNOWN");
+      if (!completed && !estimated) expect(billed.charge).toBeNull();
+      else expect(billed.charge?.outcome).toBe("SETTLED");
+      await fixture.resolveUnknownHolds();
+    } finally {
+      clearInterval(heartbeat);
+      await runtime.close();
+      await Promise.all([upstream.server.stop(true), backup.server.stop(true)]);
+    }
+  },
+);

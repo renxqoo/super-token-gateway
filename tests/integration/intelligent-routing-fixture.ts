@@ -496,6 +496,7 @@ export async function seedRoutingProperty(
     cost: number;
     supplierCurrency?: string;
     unfunded?: boolean;
+    rpm?: number;
     concurrency?: number;
     channelPolicy?: Record<string, unknown>;
     supplierPricing?: Record<string, unknown>;
@@ -554,7 +555,7 @@ export async function seedRoutingProperty(
       name: model + "-" + i,
       base_url: route.upstream.url + "/openai",
       api_key: "fixture",
-      rpm: 100,
+      rpm: route.rpm ?? 100,
       concurrency: route.concurrency ?? 10,
       ...(route.channelPolicy ? { routing_policy: route.channelPolicy } : {}),
     });

@@ -1,6 +1,7 @@
 import { isConversationalOperation, type Operation } from "@gateway/ai/values";
 import {
   classifyUpstreamErrorSubcode,
+  evaluateErrorRules,
   parseProviderJson,
   planChannelProbe,
   type PreparedProbe,
@@ -192,9 +193,10 @@ export async function probeChannelConnectivity(
     const reachable = resp.status < 500 && resp.status !== 401 && resp.status !== 403;
     let parsedProbeBody: unknown;
     let classified = complete;
-    if (classified && /^[{[]/.test(text.trimStart())) {
+    if (classified && (resp.ok || /^[{[]/.test(text.trimStart()))) {
       try {
         parsedProbeBody = parseProviderJson(text);
+        classified = parsedProbeBody !== null && typeof parsedProbeBody === "object";
       } catch {
         classified = false;
       }
@@ -206,7 +208,9 @@ export async function probeChannelConnectivity(
       parsedProbeBody.error !== null &&
       parsedProbeBody.error !== undefined;
     const probeSubcode = classifyUpstreamErrorSubcode(resp.status, parsedProbeBody);
-    const recoverable = resp.ok && classified && !declaredError && probeSubcode === null;
+    const providerRejection = evaluateErrorRules(resp.status, parsedProbeBody, probe.errorRules);
+    const recoverable =
+      resp.ok && classified && !declaredError && !probeSubcode && !providerRejection;
     let recovered = false;
     if (
       body.recover_on_success &&
@@ -222,7 +226,9 @@ export async function probeChannelConnectivity(
       channel_id: channelId,
       event_type: recoverable ? "PROBE_SUCCEEDED" : "PROBE_FAILED",
       severity: recoverable ? "info" : "warn",
-      reason: recoverable ? "probe_reachable" : (probeSubcode ?? `probe_http_${resp.status}`),
+      reason: recoverable
+        ? "probe_reachable"
+        : (probeSubcode ?? providerRejection?.retry_kind ?? `probe_http_${resp.status}`),
       detail: {
         http_status: resp.status,
         latency_ms: latencyMs,
@@ -235,7 +241,7 @@ export async function probeChannelConnectivity(
       status: 200 as const,
       recoverable,
       body: {
-        ok: resp.ok,
+        ok: recoverable,
         reachable,
         recovered,
         http_status: resp.status,

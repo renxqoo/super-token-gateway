@@ -208,55 +208,61 @@ test.each([
     }),
 );
 
-test("symptom: ledger queries shift charge, hold, and entry timestamps by the local timezone offset", () =>
-  withLedgerDb(async (db) => {
-    const previousTz = process.env.TZ;
-    process.env.TZ = "Asia/Shanghai";
-    try {
-      const f = await seedFixture(db);
-      const { account } = await seedKey(f, "tz-roundtrip");
-      const entry = await hold(f, account.id, null, "100");
-      const chargeId = await settle(f, entry, "40");
+test.each(["UTC", "Asia/Shanghai", "Asia/Kolkata", "America/St_Johns", "Pacific/Chatham"])(
+  "property: ledger preserves PostgreSQL charge, hold, and entry instants in %s",
+  (timezone) =>
+    withLedgerDb(async (db) => {
+      const previousTz = process.env.TZ;
+      process.env.TZ = timezone;
+      try {
+        const f = await seedFixture(db);
+        const { account } = await seedKey(f, "tz-roundtrip");
+        const entry = await hold(f, account.id, null, "100");
+        const chargeId = await settle(f, entry, "40");
 
-      const [rawCharge] = await db<{ created_at: Date }[]>`
+        const [rawCharge] = await db<{ created_at: Date }[]>`
         SELECT created_at FROM public.billing_charges WHERE id = ${chargeId}
       `;
-      const [rawHold] = await db<{ created_at: Date; expires_at: Date }[]>`
+        const [rawHold] = await db<{ created_at: Date; expires_at: Date }[]>`
         SELECT created_at, expires_at FROM public.billing_holds WHERE request_id = ${entry.requestId}
       `;
-      const rawEntries = await db<{ journal_id: string; ordinal: number; created_at: Date }[]>`
+        const rawEntries = await db<{ journal_id: string; ordinal: number; created_at: Date }[]>`
         SELECT journal_id, ordinal, created_at FROM public.ledger_entries WHERE request_id = ${entry.requestId}
       `;
-      const expectedChargeIso = rawCharge!.created_at.toISOString();
-      const expectedHoldIso = rawHold!.created_at.toISOString();
-      const expectedExpiresIso = rawHold!.expires_at.toISOString();
-      const expectedEntryByKey = new Map(
-        rawEntries.map((row) => [`${row.journal_id}:${row.ordinal}`, row.created_at.toISOString()]),
-      );
+        const expectedChargeIso = rawCharge!.created_at.toISOString();
+        const expectedHoldIso = rawHold!.created_at.toISOString();
+        const expectedExpiresIso = rawHold!.expires_at.toISOString();
+        const expectedEntryByKey = new Map(
+          rawEntries.map((row) => [
+            `${row.journal_id}:${row.ordinal}`,
+            row.created_at.toISOString(),
+          ]),
+        );
 
-      const queries = createLedgerQueries(db);
-      const [chargesRes, holdsRes, entriesRes, detail] = await Promise.all([
-        queries.listCharges({ request_id: entry.requestId }),
-        queries.listHolds({ billing_account_id: account.id }),
-        queries.listLedgerEntries({ request_id: entry.requestId }),
-        queries.getRequestBilling(entry.requestId),
-      ]);
+        const queries = createLedgerQueries(db);
+        const [chargesRes, holdsRes, entriesRes, detail] = await Promise.all([
+          queries.listCharges({ request_id: entry.requestId }),
+          queries.listHolds({ billing_account_id: account.id }),
+          queries.listLedgerEntries({ request_id: entry.requestId }),
+          queries.getRequestBilling(entry.requestId),
+        ]);
 
-      expect(chargesRes.items).toHaveLength(1);
-      expect(chargesRes.items[0]!.createdAt).toBe(expectedChargeIso);
-      expect(holdsRes.items).toHaveLength(1);
-      expect(holdsRes.items[0]!.createdAt).toBe(expectedHoldIso);
-      expect(holdsRes.items[0]!.expiresAt).toBe(expectedExpiresIso);
-      expect(entriesRes.items.length).toBeGreaterThan(0);
-      for (const row of entriesRes.items) {
-        const expected = expectedEntryByKey.get(`${row.journalId}:${row.ordinal}`);
-        expect(expected).toBeDefined();
-        expect(row.createdAt).toBe(expected!);
+        expect(chargesRes.items).toHaveLength(1);
+        expect(chargesRes.items[0]!.createdAt).toBe(expectedChargeIso);
+        expect(holdsRes.items).toHaveLength(1);
+        expect(holdsRes.items[0]!.createdAt).toBe(expectedHoldIso);
+        expect(holdsRes.items[0]!.expiresAt).toBe(expectedExpiresIso);
+        expect(entriesRes.items.length).toBeGreaterThan(0);
+        for (const row of entriesRes.items) {
+          const expected = expectedEntryByKey.get(`${row.journalId}:${row.ordinal}`);
+          expect(expected).toBeDefined();
+          expect(row.createdAt).toBe(expected!);
+        }
+        expect(detail.hold!.createdAt).toBe(expectedHoldIso);
+        expect(detail.charge!.createdAt).toBe(expectedChargeIso);
+      } finally {
+        if (previousTz === undefined) delete process.env.TZ;
+        else process.env.TZ = previousTz;
       }
-      expect(detail.hold!.createdAt).toBe(expectedHoldIso);
-      expect(detail.charge!.createdAt).toBe(expectedChargeIso);
-    } finally {
-      if (previousTz === undefined) delete process.env.TZ;
-      else process.env.TZ = previousTz;
-    }
-  }));
+    }),
+);

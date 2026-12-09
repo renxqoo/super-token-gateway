@@ -416,98 +416,102 @@ function verifyLeaseDetachment(
   });
 }
 
-test("worker periodic sweep drains a large expired-hold backlog in one tick instead of capping at 200 holds per interval", () =>
-  withLedgerDb(async (db) => {
-    const f = await seedFixture(db);
-    await f.ledger.creditWallet({
-      billing_account_id: f.billingAccount.id,
-      currency: "PTS",
-      external_ref: "worker-drain-fund",
-      amount_atoms: "1000000",
-      kind: "CASH",
-    });
+test.each([199, 200, 201, 501])(
+  "symptom: one Worker sweep leaves part of an expired backlog of %i behind",
+  (backlog) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      await f.ledger.creditWallet({
+        billing_account_id: f.billingAccount.id,
+        currency: "PTS",
+        external_ref: "worker-drain-fund",
+        amount_atoms: "1000000",
+        kind: "CASH",
+      });
 
-    const total = 620;
-    const base = {
-      billing_account_id: f.billingAccount.id,
-      currency: "PTS",
-      operation: "chat" as const,
-      model: "gpt-4o",
-      idempotency_key: null,
-      fingerprint: "",
-      customer_atoms: "100",
-      supplier_account_id: f.accountA.id,
-      supplier_channel_id: f.channelA.id,
-      supplier_currency: "USD",
-      supplier_atoms: "50",
-      expires_at: new Date(Date.now() - 1000).toISOString(),
-    };
-    const acquired = await Promise.all(
-      Array.from({ length: total }, () =>
-        f.ledger.acquireHold({
-          ...base,
-          request_id: crypto.randomUUID(),
-          attempt_id: crypto.randomUUID(),
-        }),
-      ),
-    );
-    expect(acquired.every((r) => r.ok)).toBe(true);
+      const manualLimits = [1, 18, 100];
+      const total = backlog + manualLimits.reduce((sum, limit) => sum + limit, 0);
+      const base = {
+        billing_account_id: f.billingAccount.id,
+        currency: "PTS",
+        operation: "chat" as const,
+        model: "gpt-4o",
+        idempotency_key: null,
+        fingerprint: "",
+        customer_atoms: "100",
+        supplier_account_id: f.accountA.id,
+        supplier_channel_id: f.channelA.id,
+        supplier_currency: "USD",
+        supplier_atoms: "50",
+        expires_at: new Date(Date.now() - 1000).toISOString(),
+      };
+      const acquired = await Promise.all(
+        Array.from({ length: total }, () =>
+          f.ledger.acquireHold({
+            ...base,
+            request_id: crypto.randomUUID(),
+            attempt_id: crypto.randomUUID(),
+          }),
+        ),
+      );
+      expect(acquired.every((r) => r.ok)).toBe(true);
 
-    let remaining = total;
-    for (const limit of [1, 18, 100]) {
-      expect(await f.ledger.sweepTimedOutHolds(limit)).toBe(limit);
-      remaining -= limit;
-      const [counts] = await db`SELECT
+      let remaining = total;
+      for (const limit of manualLimits) {
+        expect(await f.ledger.sweepTimedOutHolds(limit)).toBe(limit);
+        remaining -= limit;
+        const [counts] = await db`SELECT
         count(*) FILTER (WHERE state = 'HELD')::int AS held,
         count(*) FILTER (WHERE state = 'UNKNOWN')::int AS unknown
         FROM public.billing_holds`;
-      expect(counts).toEqual({ held: remaining, unknown: total - remaining });
-    }
-    const liveRequests = [crypto.randomUUID(), crypto.randomUUID()];
-    for (const requestId of liveRequests) {
-      expect(
-        await f.ledger.acquireHold({
-          ...base,
-          request_id: requestId,
-          attempt_id: crypto.randomUUID(),
-          expires_at: new Date(Date.now() + 60_000).toISOString(),
-        }),
-      ).toMatchObject({ ok: true });
-    }
-
-    const worker = createWorkerRunner({
-      db,
-      sweepIntervalMs: 1200,
-      maintenanceIntervalMs: 60_000,
-      monitorIntervalMs: 60_000,
-      partitionIntervalMs: 60_000,
-    });
-    await worker.start();
-    try {
-      const deadline = performance.now() + 3000;
-      while (worker.status().last_successful_sweep === null && performance.now() < deadline) {
-        await Bun.sleep(25);
+        expect(counts).toEqual({ held: remaining, unknown: total - remaining });
       }
-      expect(worker.status().last_successful_sweep).not.toBeNull();
-      const audit = await f.ledger.auditConservation();
-      expect(audit.ok).toBe(true);
-      expect(audit.open_holds).toBe(liveRequests.length);
-      expect(audit.unknown_holds).toBe(total);
-      expect(worker.metrics()).toContain(`stg_worker_swept_holds_total ${remaining}\n`);
-    } finally {
-      await worker.stop();
-    }
-    expect(await f.ledger.sweepTimedOutHolds(1)).toBe(0);
-    for (const [index, requestId] of liveRequests.entries()) {
-      const activated = await db`UPDATE public.billing_holds SET expires_at = now()
+      const liveRequests = [crypto.randomUUID(), crypto.randomUUID()];
+      for (const requestId of liveRequests) {
+        expect(
+          await f.ledger.acquireHold({
+            ...base,
+            request_id: requestId,
+            attempt_id: crypto.randomUUID(),
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          }),
+        ).toMatchObject({ ok: true });
+      }
+
+      const worker = createWorkerRunner({
+        db,
+        sweepIntervalMs: 1200,
+        maintenanceIntervalMs: 60_000,
+        monitorIntervalMs: 60_000,
+        partitionIntervalMs: 60_000,
+      });
+      await worker.start();
+      try {
+        const deadline = performance.now() + 3000;
+        while (worker.status().last_successful_sweep === null && performance.now() < deadline) {
+          await Bun.sleep(25);
+        }
+        expect(worker.status().last_successful_sweep).not.toBeNull();
+        const audit = await f.ledger.auditConservation();
+        expect(audit.ok).toBe(true);
+        expect(audit.open_holds).toBe(liveRequests.length);
+        expect(audit.unknown_holds).toBe(total);
+        expect(worker.metrics()).toContain(`stg_worker_swept_holds_total ${backlog}\n`);
+      } finally {
+        await worker.stop();
+      }
+      expect(await f.ledger.sweepTimedOutHolds(1)).toBe(0);
+      for (const [index, requestId] of liveRequests.entries()) {
+        const activated = await db`UPDATE public.billing_holds SET expires_at = now()
         WHERE request_id = ${requestId} AND state = 'HELD' RETURNING request_id`;
-      expect(activated).toHaveLength(1);
-      expect(await f.ledger.sweepTimedOutHolds(index + 1)).toBe(1);
-      expect(await f.ledger.sweepTimedOutHolds(index + 1)).toBe(0);
-      expect(await f.ledger.releaseHold(requestId)).toBe(true);
-    }
-    await f.ledger.drain();
-  }));
+        expect(activated).toHaveLength(1);
+        expect(await f.ledger.sweepTimedOutHolds(index + 1)).toBe(1);
+        expect(await f.ledger.sweepTimedOutHolds(index + 1)).toBe(0);
+        expect(await f.ledger.releaseHold(requestId)).toBe(true);
+      }
+      await f.ledger.drain();
+    }),
+);
 
 test.each([1, 3, 6])(
   "symptom: a stale lease owner settles a supplier attempt replaced %i times by another ledger engine",

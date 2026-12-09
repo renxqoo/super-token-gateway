@@ -44,14 +44,24 @@ function toDraft(fields: FilterField[], value: Record<string, unknown>) {
   )
 }
 
-function toPatch(fields: FilterField[], draft: Record<string, string>) {
+function toPatch(
+  fields: FilterField[],
+  draft: Record<string, string>,
+  applied: Record<string, unknown>
+) {
   return Object.fromEntries(
     fields.map(({ key, type }) => {
       const trimmed = draft[key].trim()
       const current = key === 'currency' ? trimmed.toUpperCase() : trimmed
+      const original = applied[key]
       return [
         key,
-        type === 'datetime' ? localInputToIso(current) : current || undefined,
+        type === 'datetime'
+          ? localInputToIso(
+              current,
+              typeof original === 'string' ? original : undefined
+            )
+          : current || undefined,
       ]
     })
   )
@@ -70,7 +80,7 @@ function FilterForm({ fields, value, onApply }: FilterBarProps) {
       className='flex flex-wrap items-end gap-3'
       onSubmit={(event) => {
         event.preventDefault()
-        onApply(toPatch(fields, draft))
+        onApply(toPatch(fields, draft, value))
       }}
     >
       {fields.map(

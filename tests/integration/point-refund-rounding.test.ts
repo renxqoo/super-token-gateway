@@ -150,6 +150,48 @@ test("rounding up the first refund does not strand cash backed by a single paid 
   });
 });
 
+const refundPartitions = Array.from({ length: 8 }, (_, boundaries) => {
+  const parts = [1];
+  for (let boundary = 0; boundary < 3; boundary++) {
+    if ((boundaries & (1 << boundary)) !== 0) parts.push(1);
+    else parts[parts.length - 1]! += 1;
+  }
+  return { boundaries, parts };
+});
+
+test.each(refundPartitions)(
+  "property: splitting four minor units as $parts preserves the rounded bonus debit",
+  async ({ boundaries, parts }) => {
+    const customer = await f.pointsCustomer(`points-rounding-parts-${boundaries}@example.test`);
+    const order = await f.paidOrder(
+      customer,
+      await f.savePackage({ payment_currency: "CNY", payment_minor: "5", bonus_points_atoms: "7" }),
+    );
+    const refunds = orderRefunds(order.id, "CNY");
+    let totalBonus = 0n;
+    let totalMinor = 0n;
+    for (const part of parts) {
+      const id = crypto.randomUUID();
+      const minor = String(part);
+      const refund = await refunds.begin(id, minor);
+      expect(refund).toMatchObject({ status: 200, data: { state: "READY" } });
+      totalBonus += BigInt(String(refund.data.bonus_points_atoms));
+      totalMinor += BigInt(part);
+      expect(5n * totalBonus).toBeGreaterThanOrEqual(7n * totalMinor);
+      expect(5n * (totalBonus - 1n)).toBeLessThan(7n * totalMinor);
+      expect(await refunds.finish(id, minor)).toMatchObject({
+        status: 200,
+        data: { state: "REFUNDED" },
+      });
+    }
+    expect(await f.orderDetails(order.id)).toMatchObject({
+      status: 200,
+      data: { refunded_minor: "4", refundable_minor: "1" },
+    });
+    expect(await f.walletAtoms(customer)).toBe("1000000000000000001");
+  },
+);
+
 test.each([null, "0", "2"] as const)(
   "refund migration resumes the original debit with legacy gift quote %p",
   async (legacyQuote) => {

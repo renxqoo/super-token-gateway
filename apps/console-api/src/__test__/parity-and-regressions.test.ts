@@ -215,24 +215,35 @@ describe("Console API regressions and parity", () => {
     expect(rerank.url).toBe("https://gw.example/v1/rerank");
   });
 
-  test("symptom: probeChannel times out prematurely when upstream probe timeout_ms exceeds client default timeout", async () => {
-    const client = new GatewayClient({
-      baseUrl: "http://gw.internal",
-      tokens: { ops: "ops-token-1234567890" },
-      timeoutMs: 25,
-      fetchImpl: async (_input, init) => {
-        await new Promise((r) => setTimeout(r, 60));
-        if (init?.signal?.aborted) {
-          throw new DOMException("Timed out", "TimeoutError");
-        }
-        return Response.json({ ok: true, http_status: 200 });
-      },
-    });
-    const res = await client.ext.probeChannel("ch-1", {
-      upstream_model: "MiniMax-M3.1-Flash",
-      operation: "chat",
-      timeout_ms: 500,
-    });
-    expect(res.ok).toBe(true);
-  });
+  test.each([undefined, 500, 8_000, 20_000])(
+    "symptom: probeChannel with timeout %s times out at the client default deadline",
+    async (probeTimeout) => {
+      const forwarded: unknown[] = [];
+      const client = new GatewayClient({
+        baseUrl: "http://gw.internal",
+        tokens: { ops: "ops-token-1234567890" },
+        timeoutMs: 25,
+        fetchImpl: async (_input, init) => {
+          if (typeof init?.body === "string") forwarded.push(JSON.parse(init.body));
+          await new Promise((r) => setTimeout(r, 60));
+          if (init?.signal?.aborted) {
+            throw new DOMException("Timed out", "TimeoutError");
+          }
+          return Response.json({ ok: true, http_status: 200 });
+        },
+      });
+      const body = {
+        upstream_model: "MiniMax-M3.1-Flash",
+        operation: "chat",
+        ...(probeTimeout === undefined ? {} : { timeout_ms: probeTimeout }),
+      };
+      const [normal, probe] = await Promise.allSettled([
+        client.request("ops", "GET", "/internal/v1/channels/health"),
+        client.ext.probeChannel("ch-1", body),
+      ]);
+      expect(normal).toMatchObject({ status: "rejected", reason: { code: "gateway_timeout" } });
+      expect(probe).toEqual({ status: "fulfilled", value: { ok: true, http_status: 200 } });
+      expect(forwarded).toEqual([body]);
+    },
+  );
 });

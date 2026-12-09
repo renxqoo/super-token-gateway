@@ -518,64 +518,74 @@ describe('front-admin parity pages', () => {
     }
   })
 
-  it('symptom: ModifierDialog wiped effective_from, effective_to, and time_windows on edit', async () => {
-    const modId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
-    const timeWindows = [
-      {
-        timezone: 'Asia/Shanghai',
-        days_of_week: [1, 2, 3, 4, 5],
-        start_minute: 540,
-        end_minute: 720,
-      },
-    ]
-    adminServer.on('GET /pricing-modifiers', () => ({
-      body: {
-        items: [
-          {
-            id: modId,
-            layer: 'PRODUCT',
-            kind: 'MULTIPLIER',
-            stacking: 'MULTIPLY',
-            priority: 10,
-            enabled: true,
-            effective_from: '2026-12-01T00:00:00.000Z',
-            effective_to: '2026-12-31T23:59:00.000Z',
-            time_windows: timeWindows,
-            match: { side: 'SUPPLIER', model: 'deepseek-flash' },
-            multiplier_numerator: '2',
-            multiplier_denominator: '6',
-            rate_card_price_version_id: null,
-          },
-        ],
-      },
-    }))
-    adminServer.on('GET /pricing-templates', () => ({
-      body: { items: [], limit: 200, offset: 0 },
-    }))
-    adminServer.on('PUT /pricing-modifiers', () => ({ body: { id: modId } }))
+  it.each([
+    ['2026-12-01T00:00:00.000Z', '2026-12-31T23:59:00.000Z'],
+    ['2026-12-01T00:00:00.123Z', '2026-12-31T23:59:00.987Z'],
+    ['2026-11-01T06:30:45.123Z', '2026-11-01T07:30:45.987Z'],
+    [null, null],
+  ])(
+    'symptom: editing modifier priority changes its existing %s to %s window',
+    async (from, to) => {
+      const modId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+      const timeWindows = [
+        {
+          timezone: 'Asia/Shanghai',
+          days_of_week: [1, 2, 3, 4, 5],
+          start_minute: 540,
+          end_minute: 720,
+        },
+      ]
+      adminServer.on('GET /pricing-modifiers', () => ({
+        body: {
+          items: [
+            {
+              id: modId,
+              layer: 'PRODUCT',
+              kind: 'MULTIPLIER',
+              stacking: 'MULTIPLY',
+              priority: 10,
+              enabled: true,
+              effective_from: from,
+              effective_to: to,
+              time_windows: timeWindows,
+              match: { side: 'SUPPLIER', model: 'deepseek-flash' },
+              multiplier_numerator: '2',
+              multiplier_denominator: '6',
+              rate_card_price_version_id: null,
+            },
+          ],
+        },
+      }))
+      adminServer.on('GET /pricing-templates', () => ({
+        body: { items: [], limit: 200, offset: 0 },
+      }))
+      adminServer.on('PUT /pricing-modifiers', () => ({ body: { id: modId } }))
 
-    const { screen } = await renderApp('/pricing-modifiers')
-    await expect
-      .element(screen.getByText('≈33.333333%', { exact: true }))
-      .toBeVisible()
-    await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
-    await userEvent.click(screen.getByRole('menuitem', { name: '编辑' }))
-    await expect
-      .element(screen.getByLabelText('价格倍率'))
-      .toHaveValue('33.333333')
-    await userEvent.click(screen.getByRole('button', { name: '保存规则' }))
-    await vi.waitFor(() =>
-      expect(adminServer.requestsTo('PUT /pricing-modifiers')).toHaveLength(1)
-    )
-    const sent = adminServer.requestsTo('PUT /pricing-modifiers')[0]
-      ?.body as Record<string, unknown>
-    expect(sent.id).toBe(modId)
-    expect(sent.effective_from).toBe('2026-12-01T00:00:00.000Z')
-    expect(sent.effective_to).toBe('2026-12-31T23:59:00.000Z')
-    expect(sent.time_windows).toEqual(timeWindows)
-    expect(sent.multiplier_numerator).toBe('2')
-    expect(sent.multiplier_denominator).toBe('6')
-  })
+      const { screen } = await renderApp('/pricing-modifiers')
+      await expect
+        .element(screen.getByText('≈33.333333%', { exact: true }))
+        .toBeVisible()
+      await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
+      await userEvent.click(screen.getByRole('menuitem', { name: '编辑' }))
+      await expect
+        .element(screen.getByLabelText('价格倍率'))
+        .toHaveValue('33.333333')
+      await userEvent.fill(screen.getByLabelText('优先级'), '13')
+      await userEvent.click(screen.getByRole('button', { name: '保存规则' }))
+      await vi.waitFor(() =>
+        expect(adminServer.requestsTo('PUT /pricing-modifiers')).toHaveLength(1)
+      )
+      const sent = adminServer.requestsTo('PUT /pricing-modifiers')[0]
+        ?.body as Record<string, unknown>
+      expect(sent.id).toBe(modId)
+      expect(sent.priority).toBe(13)
+      expect(sent.effective_from).toBe(from)
+      expect(sent.effective_to).toBe(to)
+      expect(sent.time_windows).toEqual(timeWindows)
+      expect(sent.multiplier_numerator).toBe('2')
+      expect(sent.multiplier_denominator).toBe('6')
+    }
+  )
 
   it('triggers live channel probe and manual circuit reset on /channels', async () => {
     const channelId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'

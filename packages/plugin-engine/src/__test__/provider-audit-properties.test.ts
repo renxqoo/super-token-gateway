@@ -35,6 +35,8 @@ function encodeBedrockRawFrame(
   view.setUint32(4, headers.length, false);
   out.set(headers, 12);
   out.set(payload, 12 + headers.length);
+  view.setUint32(8, Bun.hash.crc32(out.subarray(0, 8)), false);
+  view.setUint32(totalLen - 4, Bun.hash.crc32(out.subarray(0, totalLen - 4)), false);
   return out;
 }
 

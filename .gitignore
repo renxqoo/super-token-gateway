@@ -7,6 +7,8 @@ native/builtin-pii-guard/target/
 native/example-provider-wasm/target/
 native/tokenizer-wasm/target/
 coverage/
+/apps/front-client/.vitest-attachments/
+/apps/front-client/**/__screenshots__/
 .local/
 reports/*.json
 *.log

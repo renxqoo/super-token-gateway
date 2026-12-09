@@ -17,7 +17,7 @@ import {
   textBlock,
   usage,
 } from "./conversation-moderation-fixture.ts";
-import { invokeInference } from "./proxy-response-harness.ts";
+import { invokeInference, jsonBody } from "./proxy-response-harness.ts";
 
 type Options = NonNullable<Parameters<typeof invokeInference>[1]>;
 
@@ -460,18 +460,38 @@ test.each(["text/event-stream", "text/event-stream; charset=utf-8"])(
   },
 );
 
-test.each([
-  { operation: "completions", fields: { prompt: "Hi" }, body: rawStreams[0]!.body },
-  { operation: "chat", fields: {}, body: rawStreams[1]!.body },
-] as const)(
-  "symptom: $operation requests reach the upstream when their output reviewer has no capacity",
-  async ({ operation, fields, body }) => {
-    const request = { operation, fields, outputPolicy: "on_stream_chunk" } as const;
+const capacitySurfaces: { name: string; request: Options; body: string }[] = [
+  ...rawStreams,
+  { name: "Chat", request: { operation: "chat" }, body: chatStream({ content: "fine" }) },
+  {
+    name: "Messages",
+    request: { operation: "messages" },
+    body: sourceFrames([start, ...textBlock(0, "fine"), ...messageEnd]),
+  },
+  {
+    name: "Gemini",
+    request: { operation: "gemini", fields: geminiFields },
+    body: sourceFrames([gemini([{ text: "fine" }], "STOP")]),
+  },
+  { name: "unary Chat", request: { operation: "chat", stream: false }, body: jsonBody },
+];
+
+test.each(
+  capacitySurfaces.flatMap((surface) => {
+    const outputHooks = surface.request.stream === false ? (["on_response"] as const) : hooks;
+    return outputHooks.map((hook) => ({ ...surface, hook }));
+  }),
+)(
+  "symptom: $name reaches the upstream without capacity for $hook",
+  async ({ request: route, body, hook }) => {
+    const request = { ...route, outputPolicy: hook };
     const rejected = await review(body, { ...request, outputCapacity: false });
     expect(rejected.status, rejected.wire).toBe(503);
     expect(rejected.dispatches).toBe(0);
+    expect(rejected.settledUsages).toEqual([]);
     const admitted = await review(body, request);
     expect(admitted.finalized, admitted.wire).toEqual(["SETTLED"]);
+    expect(admitted.status).toBe(200);
     expect(admitted.dispatches).toBe(1);
   },
 );
