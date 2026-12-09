@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { SmartRouter, type RoutableCandidate } from "../router.ts";
+import { partitionByCapacityLoad, pickWeighted } from "../weighted-candidate-order.ts";
 
 const SEED = 20261207;
 const ROUNDS = 2000;
@@ -234,3 +235,46 @@ test.each([
     expect(Bun.deepEquals(orders[0], orders[1])).toBe(sameOrder);
   },
 );
+
+test("property: partitionByCapacityLoad separates unsaturated from saturated channels and pickWeighted stays on positive support", () => {
+  const rng = makeRng(SEED + 7);
+  for (let trial = 0; trial < 120; trial++) {
+    const n = 2 + Math.floor(rng() * 8);
+    const loads = new Map<string, number>();
+    const group = Array.from({ length: n }, (_, i) => {
+      const channelId = `ch-${i}`;
+      loads.set(channelId, rng() * 1.6);
+      return {
+        route: {
+          id: `r-${i}`,
+          channel_id: channelId,
+          account_id: "account",
+          priority: 0,
+          weight: 1,
+          operations: ["chat"],
+          enabled: true,
+          channel_enabled: true,
+          account_active: true,
+        } satisfies RoutableCandidate,
+      };
+    });
+    const parts = partitionByCapacityLoad(group, (id) => loads.get(id) ?? 0);
+    const flattened = parts.flat();
+    expect(flattened.map((x) => x.route.id).sort()).toEqual(group.map((x) => x.route.id).sort());
+    if (parts.length === 2) {
+      expect(parts[0]!.every((x) => (loads.get(x.route.channel_id) ?? 0) < 1)).toBe(true);
+      expect(parts[1]!.every((x) => (loads.get(x.route.channel_id) ?? 0) >= 1)).toBe(true);
+    }
+
+    const weights = Array.from({ length: n }, () => (rng() < 0.4 ? 0 : rng() * 10));
+    const hasPositive = weights.some((w) => w > 0);
+    for (const draw of [0, 1e-12, 0.25, 0.5, 0.75, 1 - 1e-12, 1]) {
+      const picked = pickWeighted(weights, draw);
+      expect(picked).toBeGreaterThanOrEqual(0);
+      expect(picked).toBeLessThan(n);
+      if (hasPositive) {
+        expect(weights[picked]!, `trial ${trial} draw ${draw}`).toBeGreaterThan(0);
+      }
+    }
+  }
+});

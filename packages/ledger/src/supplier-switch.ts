@@ -51,7 +51,10 @@ import {
 } from "./funds.ts";
 import type { SQL } from "bun";
 import { SERVICE_POINTS } from "@gateway/kernel";
-import { readEnterpriseFunding } from "./enterprise-allocations.ts";
+import {
+  readEnterpriseFunding,
+  returnClosedEnterpriseAllocations,
+} from "./enterprise-allocations.ts";
 import { readSupplierFundingRevision } from "./supplier-funds.ts";
 import { allocateOrClampSwitchCustomerHold } from "./hold-clamping.ts";
 
@@ -446,12 +449,14 @@ export function createSupplierSwitch({
             ) {
               throw new SupplierSwitchRejected(inactiveSwitchFunding());
             }
+            let restoredEnterpriseLot = false;
             if (switchingModel) {
               for (const [lotId, atoms] of reservations) {
                 const lot = lotsById.get(lotId)!;
                 lot.available_atoms += atoms;
                 lot.reserved_atoms -= atoms;
                 lot.dirty = true;
+                if (lot.enterprise_allocation_id !== null) restoredEnterpriseLot = true;
               }
               wallet.available_atoms += existingFunded;
               wallet.reserved_atoms -= existingFunded;
@@ -519,6 +524,9 @@ export function createSupplierSwitch({
             await flushDirtyLots(tx, switchingModel ? allLots : lots);
             await flushDirtyWallets(tx, [wallet]);
             await insertJournalLines(tx, journals);
+            if (restoredEnterpriseLot) {
+              await returnClosedEnterpriseAllocations(tx, [wallet.id]);
+            }
           }
 
           const acctRows = await tx`

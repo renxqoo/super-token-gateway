@@ -18,7 +18,7 @@ import {
   type SQL as DrizzleSQL,
 } from "drizzle-orm";
 import { billingCharges, billingHolds, createDrizzle, ledgerEntries, wallets } from "./schema.ts";
-import { reviewedSupplierCost } from "./supplier-overrun.ts";
+import { reviewedSupplierCost, reviewedSupplierCostDrizzle } from "./supplier-overrun.ts";
 import { getFinanceSummary, type FinanceSummaryFilter } from "./finance-summary.ts";
 import type { FundingOperationRecord } from "./types.ts";
 
@@ -52,6 +52,10 @@ function nextLedgerCursor(
 }
 
 function convertedSupplierCostExpression() {
+  const effectiveSupplierCost = sql`coalesce(${reviewedSupplierCostDrizzle(
+    billingHolds.supplierHolds,
+    billingCharges.selectedAttemptId,
+  )}, ${billingCharges.supplierCostAtoms})`;
   const fallbackRatedAt = sql`coalesce(${billingHolds.createdAt}, ${billingCharges.createdAt})`;
   const ratedAt = sql`coalesce(
     (${billingCharges.pricingSnapshot}->'supplier'->>'rated_at')::timestamptz,
@@ -59,21 +63,21 @@ function convertedSupplierCostExpression() {
     ${fallbackRatedAt}
   )`;
   return sql<string | null>`CASE
-    WHEN ${billingCharges.supplierCostAtoms} = 0
+    WHEN ${effectiveSupplierCost} = 0
       OR ${billingCharges.supplierCurrency} IS NULL
       OR ${billingCharges.supplierCurrency} = ${billingCharges.currency}
-    THEN ${billingCharges.supplierCostAtoms}::text
+    THEN ${effectiveSupplierCost}::text
     WHEN ${billingCharges.pricingSnapshot}->'customer'->>'base_currency' = ${billingCharges.supplierCurrency}
       AND (${billingCharges.pricingSnapshot}->'customer'->'fx_rate'->>'numerator') ~ '^[1-9][0-9]*$'
       AND (${billingCharges.pricingSnapshot}->'customer'->'fx_rate'->>'denominator') ~ '^[1-9][0-9]*$'
     THEN div(
-      ${billingCharges.supplierCostAtoms} * (${billingCharges.pricingSnapshot}->'customer'->'fx_rate'->>'numerator')::numeric
+      ${effectiveSupplierCost} * (${billingCharges.pricingSnapshot}->'customer'->'fx_rate'->>'numerator')::numeric
         + (${billingCharges.pricingSnapshot}->'customer'->'fx_rate'->>'denominator')::numeric - 1,
       (${billingCharges.pricingSnapshot}->'customer'->'fx_rate'->>'denominator')::numeric
     )::text
     ELSE (
       SELECT div(
-        ${billingCharges.supplierCostAtoms} * fx.rate_numerator + fx.rate_denominator - 1,
+        ${effectiveSupplierCost} * fx.rate_numerator + fx.rate_denominator - 1,
         fx.rate_denominator
       )::text
       FROM public.fx_rate_versions fx

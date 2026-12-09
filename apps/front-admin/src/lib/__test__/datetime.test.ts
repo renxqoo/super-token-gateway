@@ -36,4 +36,34 @@ describe('date and time', () => {
       '2026-12-08T09:20:30'
     )
   })
+
+  it('property: nowLocalInput never predates t and stays within 1 second across boundaries', () => {
+    const anchors = [
+      new Date(2026, 0, 1, 0, 0, 0, 0),
+      new Date(2026, 11, 31, 23, 59, 59, 0),
+      new Date(2026, 5, 15, 12, 34, 59, 0),
+    ]
+    for (const anchor of anchors) {
+      for (const ms of [0, 1, 2, 499, 500, 998, 999]) {
+        const t = new Date(anchor.getTime() + ms)
+        const formatted = nowLocalInput(t)
+        const parsedMs = new Date(formatted).getTime()
+        expect(parsedMs, `t=${t.toISOString()}`).toBeGreaterThanOrEqual(
+          t.getTime()
+        )
+        expect(parsedMs - t.getTime(), `t=${t.toISOString()}`).toBeLessThan(
+          1000
+        )
+        expect(parsedMs % 1000).toBe(0)
+      }
+    }
+  })
+
+  it('property: localInputToIso preserves sub-second original timestamp when input is unchanged', () => {
+    for (const ms of [0, 1, 42, 516, 999]) {
+      const original = new Date(2026, 11, 1, 22, 19, 28, ms).toISOString()
+      const local = isoToLocalInput(original)
+      expect(localInputToIso(local, original)).toBe(original)
+    }
+  })
 })

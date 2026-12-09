@@ -1,8 +1,8 @@
 import type { Hono } from "hono";
-import { and, asc, desc, eq, ilike, or, sql, type SQL as DrizzleSQL } from "drizzle-orm";
+import { and, desc, eq, ilike, or, sql, type SQL as DrizzleSQL } from "drizzle-orm";
 import { GatewayError } from "@gateway/contracts";
-import { billingAccounts, organizations, orgMembers, users, type OrgRole } from "../db/schema.ts";
-import { orgRoleOrderSql } from "../enterprise-member-lookup.ts";
+import { billingAccounts, organizations, orgMembers } from "../db/schema.ts";
+import { listOrgMembersPage } from "../enterprise-member-lookup.ts";
 import { parseLimitOffset, parseUuid, type ConsoleDeps, type ConsoleEnv } from "./shared.ts";
 
 const emptyMemberQuota = { available_atoms: "0", spent_atoms: "0", total_granted_atoms: "0" };
@@ -67,28 +67,22 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
       .where(eq(organizations.id, orgId))
       .limit(1);
     if (!org) throw new GatewayError(404, "not_found", "Organization not found");
-    const roleOrder = orgRoleOrderSql(orgMembers.role);
-    const [members, memberCountRows, accounts] = await Promise.all([
-      deps.orm
-        .select({
-          user_id: users.id,
-          member_id: orgMembers.scopeId,
-          email: users.email,
-          display_name: users.displayName,
-          role: orgMembers.role,
-          joined_at: orgMembers.createdAt,
-        })
-        .from(orgMembers)
-        .innerJoin(users, eq(users.id, orgMembers.userId))
-        .where(eq(orgMembers.orgId, orgId))
-        .orderBy(asc(roleOrder), asc(orgMembers.createdAt), asc(orgMembers.scopeId))
-        .limit(200),
+    const [memberCountRows, accounts] = await Promise.all([
       deps.orm
         .select({ total: sql<number>`count(*)::int` })
         .from(orgMembers)
         .where(eq(orgMembers.orgId, orgId)),
       deps.orm
-        .select()
+        .select({
+          id: billingAccounts.id,
+          name: billingAccounts.name,
+          currency: billingAccounts.currency,
+          enabled: billingAccounts.enabled,
+          enterprise_managed: billingAccounts.enterpriseManaged,
+          gateway_synced: billingAccounts.gatewaySynced,
+          sync_status: billingAccounts.syncStatus,
+          created_at: billingAccounts.createdAt,
+        })
         .from(billingAccounts)
         .where(eq(billingAccounts.orgId, orgId))
         .orderBy(desc(billingAccounts.createdAt)),
@@ -103,8 +97,7 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
       inference_sync_pending: org.inferenceSyncedRevision < org.inferenceRevision,
       created_at: org.createdAt,
       updated_at: org.updatedAt,
-      member_count: Number(memberCountRows[0]?.total ?? members.length),
-      members,
+      member_count: Number(memberCountRows[0]?.total ?? 0),
       billing_accounts: accounts,
     });
   });
@@ -141,38 +134,13 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
     const { limit, offset } = parseLimitOffset(c, 20, 200);
     const search = c.req.query("search")?.trim();
     const roleFilter = c.req.query("role")?.trim();
-    const conds: DrizzleSQL[] = [eq(orgMembers.orgId, orgId)];
-    if (search) {
-      conds.push(or(ilike(users.displayName, `%${search}%`), ilike(users.email, `%${search}%`))!);
-    }
-    if (roleFilter && ["OWNER", "ADMIN", "FINANCE", "DEVELOPER", "VIEWER"].includes(roleFilter)) {
-      conds.push(eq(orgMembers.role, roleFilter as OrgRole));
-    }
-    const where = and(...conds);
-    const roleOrder = orgRoleOrderSql(orgMembers.role);
-    const [items, countRows] = await Promise.all([
-      deps.orm
-        .select({
-          user_id: users.id,
-          member_id: orgMembers.scopeId,
-          email: users.email,
-          display_name: users.displayName,
-          role: orgMembers.role,
-          joined_at: orgMembers.createdAt,
-        })
-        .from(orgMembers)
-        .innerJoin(users, eq(users.id, orgMembers.userId))
-        .where(where)
-        .orderBy(asc(roleOrder), asc(orgMembers.createdAt), asc(orgMembers.scopeId))
-        .limit(limit)
-        .offset(offset),
-      deps.orm
-        .select({ total: sql<number>`count(*)::int` })
-        .from(orgMembers)
-        .innerJoin(users, eq(users.id, orgMembers.userId))
-        .where(where),
-    ]);
-    const page = { items, total: Number(countRows[0]?.total ?? 0), limit, offset };
+    const { items, total } = await listOrgMembersPage(deps.orm, orgId, {
+      limit,
+      offset,
+      search,
+      role: roleFilter,
+    });
+    const page = { items, total, limit, offset };
     if (!quotaAccount) return c.json(page);
     const quotas = items.length
       ? await deps.gateway.enterprise
@@ -182,10 +150,34 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
           )
           .catch((error: unknown) => {
             if (!(error instanceof GatewayError)) throw error;
+            console.error(
+              JSON.stringify({
+                service: "console-api",
+                level: "error",
+                event: "enterprise_member_quotas_unavailable",
+                org_id: orgId,
+                billing_account_id: quotaAccount.id,
+                code: error.code,
+                status: error.status,
+              }),
+            );
             return null;
           })
       : { currency: quotaAccount.currency, items: [] };
     if (!quotas || quotas.currency !== quotaAccount.currency) {
+      if (quotas && quotas.currency !== quotaAccount.currency) {
+        console.error(
+          JSON.stringify({
+            service: "console-api",
+            level: "error",
+            event: "enterprise_member_quotas_currency_mismatch",
+            org_id: orgId,
+            billing_account_id: quotaAccount.id,
+            console_currency: quotaAccount.currency,
+            gateway_currency: quotas.currency,
+          }),
+        );
+      }
       return c.json({ ...page, quota_currency: quotaAccount.currency, quota_unavailable: true });
     }
     const quotaByMember = new Map(

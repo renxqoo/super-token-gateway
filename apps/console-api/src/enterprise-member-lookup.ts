@@ -1,11 +1,15 @@
 import type { SQL } from "bun";
-import { sql, type AnyColumn } from "drizzle-orm";
+import { and, asc, eq, ilike, or, sql, type AnyColumn, type SQL as DrizzleSQL } from "drizzle-orm";
+import { GatewayError, type EnterpriseAllocationQuery } from "@gateway/contracts";
+import { orgMembers, users, type ConsoleDrizzle, type OrgRole } from "./db/schema.ts";
 
-export type EnterpriseMemberSummary = {
+type EnterpriseMemberSummary = {
   display_name: string;
   email: string;
   role: string | null;
 };
+
+const VALID_ORG_ROLES: readonly OrgRole[] = ["OWNER", "ADMIN", "FINANCE", "DEVELOPER", "VIEWER"];
 
 export function orgRoleOrderSql(roleColumn: AnyColumn) {
   return sql<number>`CASE ${roleColumn}
@@ -15,6 +19,92 @@ export function orgRoleOrderSql(roleColumn: AnyColumn) {
     WHEN 'DEVELOPER' THEN 3
     ELSE 4
   END`;
+}
+
+export async function listOrgMembersPage<TIncludeActive extends boolean = false>(
+  orm: ConsoleDrizzle,
+  orgId: string,
+  options: {
+    limit: number;
+    offset: number;
+    search?: string | undefined;
+    role?: string | undefined;
+    includeActive?: TIncludeActive;
+    enterpriseManaged?: boolean | undefined;
+  },
+) {
+  const conds: DrizzleSQL[] = [eq(orgMembers.orgId, orgId)];
+  if (options.search) {
+    conds.push(
+      or(
+        ilike(users.displayName, `%${options.search}%`),
+        ilike(users.email, `%${options.search}%`),
+      )!,
+    );
+  }
+  if (options.role && VALID_ORG_ROLES.includes(options.role as OrgRole)) {
+    conds.push(eq(orgMembers.role, options.role as OrgRole));
+  }
+  const where = and(...conds);
+  const roleOrder = orgRoleOrderSql(orgMembers.role);
+  const baseFields = {
+    user_id: users.id,
+    member_id: orgMembers.scopeId,
+    email: users.email,
+    display_name: users.displayName,
+    role: orgMembers.role,
+    joined_at: orgMembers.createdAt,
+  };
+  const [items, countRows] = await Promise.all([
+    options.includeActive
+      ? orm
+          .select({
+            ...baseFields,
+            membership_active: sql<boolean>`${users.status} = 'ACTIVE' AND NOT ${users.isPlatformAdmin} AND (
+              ${!options.enterpriseManaged} OR (${orgMembers.enterpriseSynced} AND NOT ${orgMembers.enterpriseRemovalPending})
+            )`,
+          })
+          .from(orgMembers)
+          .innerJoin(users, eq(users.id, orgMembers.userId))
+          .where(where)
+          .orderBy(asc(roleOrder), asc(orgMembers.createdAt), asc(orgMembers.scopeId))
+          .limit(options.limit)
+          .offset(options.offset)
+      : orm
+          .select(baseFields)
+          .from(orgMembers)
+          .innerJoin(users, eq(users.id, orgMembers.userId))
+          .where(where)
+          .orderBy(asc(roleOrder), asc(orgMembers.createdAt), asc(orgMembers.scopeId))
+          .limit(options.limit)
+          .offset(options.offset),
+    orm
+      .select({ total: sql<number>`count(*)::int` })
+      .from(orgMembers)
+      .innerJoin(users, eq(users.id, orgMembers.userId))
+      .where(where),
+  ]);
+  return {
+    items: items as TIncludeActive extends true
+      ? Array<{
+          user_id: string;
+          member_id: string;
+          email: string;
+          display_name: string;
+          role: OrgRole;
+          joined_at: Date;
+          membership_active: boolean;
+        }>
+      : Array<{
+          user_id: string;
+          member_id: string;
+          email: string;
+          display_name: string;
+          role: OrgRole;
+          joined_at: Date;
+        }>,
+    total: Number(countRows[0]?.total ?? 0),
+  };
 }
 
 export async function resolveEnterpriseMemberDirectory(
@@ -70,4 +160,93 @@ export async function searchOrgMemberIds(
       AND (u.display_name ILIKE ${pattern} OR u.email ILIKE ${pattern})
   `;
   return matched.map((row) => row.id);
+}
+
+export async function queryEnrichedEnterpriseAllocations(
+  deps: {
+    db: SQL;
+    gateway: {
+      enterprise: {
+        getEnterpriseAllocations(
+          accountId: string,
+          input: EnterpriseAllocationQuery,
+        ): Promise<{
+          currency: string;
+          items: Record<string, unknown>[];
+          total: number;
+          total_granted_atoms?: string;
+          limit: number;
+          offset: number;
+        }>;
+      };
+    };
+  },
+  input: {
+    billingAccount: {
+      orgId: string;
+      gatewayBillingAccountId: string;
+      currency: string;
+    };
+    limit: number;
+    offset: number;
+    memberId?: string | undefined;
+    search?: string | undefined;
+    includeTotalGranted: boolean;
+  },
+) {
+  let memberIds: string[] | undefined;
+  if (!input.memberId && input.search) {
+    memberIds = await searchOrgMemberIds(deps.db, input.billingAccount.orgId, input.search);
+    if (memberIds.length === 0) {
+      return {
+        items: [],
+        total: 0,
+        limit: input.limit,
+        offset: input.offset,
+        currency: input.billingAccount.currency,
+      };
+    }
+  }
+  const allocations = await deps.gateway.enterprise.getEnterpriseAllocations(
+    input.billingAccount.gatewayBillingAccountId,
+    {
+      limit: input.limit,
+      offset: input.offset,
+      ...(input.memberId ? { member_id: input.memberId } : {}),
+      ...(memberIds ? { member_ids: memberIds } : {}),
+    },
+  );
+  if (allocations.currency !== input.billingAccount.currency) {
+    throw new GatewayError(
+      503,
+      "currency_mismatch",
+      "Gateway and Console billing account currencies do not match",
+    );
+  }
+  const memberById = await resolveEnterpriseMemberDirectory(
+    deps.db,
+    allocations.items.map((item) => (typeof item.member_id === "string" ? item.member_id : null)),
+  );
+  return {
+    total: allocations.total,
+    limit: allocations.limit,
+    offset: allocations.offset,
+    ...(input.includeTotalGranted && allocations.total_granted_atoms !== undefined
+      ? { total_granted_atoms: allocations.total_granted_atoms }
+      : {}),
+    items: allocations.items.map((item) => {
+      const info = typeof item.member_id === "string" ? memberById.get(item.member_id) : undefined;
+      return {
+        ...item,
+        ...(info
+          ? {
+              member_display_name: info.display_name,
+              member_email: info.email,
+              member_role: info.role,
+            }
+          : {}),
+      };
+    }),
+    currency: input.billingAccount.currency,
+  };
 }

@@ -26,15 +26,10 @@ import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { DataGrid, Pager } from '@/components/resource-table'
 import { IdLookup } from '@/features/shared/id-lookup'
+import { orgKindLabel } from '@/features/shared/options'
 import { useIntentId } from '@/features/shared/use-intent-id'
 
 type OrganizationStatus = 'ACTIVE' | 'SUSPENDED'
-
-function orgKindLabel(kind: string) {
-  if (kind === 'PERSONAL') return '个人'
-  if (kind === 'ENTERPRISE') return '企业'
-  return kind
-}
 
 export function OrganizationCard({
   orgId,
@@ -92,7 +87,7 @@ export function OrganizationCard({
                 },
                 {
                   label: '成员数',
-                  value: org.member_count ?? org.members.length,
+                  value: org.member_count,
                 },
                 { label: '计费账户数', value: org.billing_accounts.length },
               ]}
@@ -176,8 +171,7 @@ export function MigrationCard({ orgId }: { orgId: string }) {
   const hasSingleLegacyAccount =
     Boolean(org) &&
     org!.billing_accounts.length === 1 &&
-    org!.billing_accounts[0]?.enterpriseManaged !== true &&
-    org!.billing_accounts[0]?.enterprise_managed !== true
+    !org!.billing_accounts[0]?.enterprise_managed
   const canStartMigration =
     Boolean(org) &&
     org?.kind === 'ENTERPRISE' &&

@@ -1,6 +1,8 @@
 import { z } from "zod";
 import {
+  ENTERPRISE_MEMBER_QUOTA_QUERY_PATH,
   SUPPLIER_BALANCE_QUERY_PATH,
+  enterpriseMemberQuotaResponseSchema,
   supplierBalanceAccountIdsSchema,
   supplierBalanceQueryResponseSchema,
 } from "@gateway/contracts";
@@ -140,6 +142,13 @@ const queryParameters: Record<string, string[]> = {
     "before_id",
   ],
   "/internal/v1/finance/summary": ["billing_account_id", "currency", "from", "to"],
+  "/internal/v1/console/billing-accounts/:billingAccountId/enterprise/balance": [
+    "member_id",
+    "self_member_id",
+  ],
+  "/internal/v1/console/billing-accounts/:billingAccountId/enterprise/allocations/operations/:operationId":
+    ["member_id"],
+  "/internal/v1/console/enterprise-overruns": ["billing_account_id", "limit", "offset"],
 };
 
 const paths: Record<string, Record<string, unknown>> = {};
@@ -266,6 +275,9 @@ try {
       let responseSchema = {};
       if (path === SUPPLIER_BALANCE_QUERY_PATH && method === "GET") {
         const { $schema: _schema, ...schema } = z.toJSONSchema(supplierBalanceQueryResponseSchema);
+        responseSchema = schema;
+      } else if (path === ENTERPRISE_MEMBER_QUOTA_QUERY_PATH && method === "POST") {
+        const { $schema: _schema, ...schema } = z.toJSONSchema(enterpriseMemberQuotaResponseSchema);
         responseSchema = schema;
       }
       const responseContent: Record<string, unknown> =

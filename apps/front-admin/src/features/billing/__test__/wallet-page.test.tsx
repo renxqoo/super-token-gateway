@@ -157,4 +157,115 @@ describe('wallet actions', () => {
       ).toHaveLength(buttons)
     }
   )
+
+  it('symptom: ?tab=allocations on a non-managed account falls back to wallet tab', async () => {
+    adminServer.on(`GET /finance/billing-accounts/${accountId}/wallet`, () => ({
+      body: { ...wallet, enterprise_managed: false },
+    }))
+    const { screen } = await renderApp(
+      `/billing-accounts/${accountId}?tab=allocations`
+    )
+    await expect
+      .element(screen.getByRole('tab', { name: '成员额度分配' }))
+      .not.toBeInTheDocument()
+    await expect
+      .element(
+        screen.getByRole('tab', {
+          name: '钱包与额度批次',
+          selected: true,
+        })
+      )
+      .toBeVisible()
+  })
+
+  it('symptom: switching accountId on allocations tab resets AccountMemberAllocations search state', async () => {
+    const secondAccountId = '50000000-0000-4000-8000-000000000002'
+    adminServer.on(`GET /finance/billing-accounts/${accountId}/wallet`, () => ({
+      body: {
+        ...wallet,
+        billing_account_id: accountId,
+        enterprise_managed: true,
+        assignable_atoms: '1000000000000000000',
+        member_available_atoms: '2000000000000000000',
+        enterprise_total_available_atoms: '3000000000000000000',
+      },
+    }))
+    adminServer.on(
+      `GET /finance/billing-accounts/${secondAccountId}/wallet`,
+      () => ({
+        body: {
+          ...wallet,
+          billing_account_id: secondAccountId,
+          enterprise_managed: true,
+          assignable_atoms: '4000000000000000000',
+          member_available_atoms: '5000000000000000000',
+          enterprise_total_available_atoms: '9000000000000000000',
+        },
+      })
+    )
+    adminServer.on(
+      `GET /finance/billing-accounts/${accountId}/member-allocations`,
+      () => ({
+        body: {
+          currency: 'USD',
+          total: 1,
+          items: [
+            {
+              id: 'alloc-a',
+              member_id: '40000000-0000-4000-8000-000000000001',
+              member_email: 'a@example.test',
+              amount_atoms: '2000000000000000000',
+              available_atoms: '2000000000000000000',
+              spent_atoms: '0',
+              status: 'ACTIVE',
+              reason: '账户一发放',
+              expires_at: null,
+              created_at: '2026-12-09T00:00:00Z',
+            },
+          ],
+        },
+      })
+    )
+    adminServer.on(
+      `GET /finance/billing-accounts/${secondAccountId}/member-allocations`,
+      () => ({
+        body: {
+          currency: 'USD',
+          total: 1,
+          items: [
+            {
+              id: 'alloc-b',
+              member_id: '40000000-0000-4000-8000-000000000002',
+              member_email: 'b@example.test',
+              amount_atoms: '5000000000000000000',
+              available_atoms: '5000000000000000000',
+              spent_atoms: '0',
+              status: 'ACTIVE',
+              reason: '账户二发放',
+              expires_at: null,
+              created_at: '2026-12-09T00:00:00Z',
+            },
+          ],
+        },
+      })
+    )
+
+    const { screen, router } = await renderApp(
+      `/billing-accounts/${accountId}?tab=allocations`
+    )
+    await expect.element(screen.getByText('账户一发放')).toBeVisible()
+    await userEvent.fill(
+      screen.getByPlaceholder('搜索成员名称或邮箱…'),
+      'alpha'
+    )
+    await router.navigate({
+      to: '/billing-accounts/$accountId',
+      params: { accountId: secondAccountId },
+      search: { tab: 'allocations' },
+    })
+    await expect.element(screen.getByText('账户二发放')).toBeVisible()
+    await expect
+      .element(screen.getByPlaceholder('搜索成员名称或邮箱…'))
+      .toHaveValue('')
+  })
 })

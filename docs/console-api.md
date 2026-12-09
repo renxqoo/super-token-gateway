@@ -150,7 +150,7 @@ Gateway 私网目录使用 `PUT /internal/v1/billing-accounts`。账单、Outbox
 - 企业 Key 访问 Gateway 的 `/v1/credits` 时，仅返回绑定成员的可用、预留和已消费额度。查询 `/v1/generation` 或 `/v1/generations/:id` 时仅能读取属于该成员的请求。企业账户汇总仍通过 Console 的财务权限读取。
 - 分配或回收的结果无法确认时返回 202、`PENDING_CONFIRMATION` 和操作 ID。可用 `GET .../member-allocation-operations/:operationId` 查询已提交状态和该笔额度的可用金额，也可用原 ID 重试同一意图。门户在当前标签页保留待确认的发放或回收意图，确认完成后，相同输入的新操作使用新 ID。
 - 批量分配按成员列出已确认、待确认和失败结果。当前标签页按收件成员集合、金额、截止时间及原因保留操作 ID。同一批重试可改变勾选顺序，关闭重开也会沿用原编号。改变收件成员集合视为新一批。整批确认成功后，重新打开表单可发起新一批相同输入的分配。
-- 企业额度搜索由 Console 匹配当前和历史成员，再通过 Gateway 内网 `POST /internal/v1/console/billing-accounts/:billingAccountId/enterprise/allocations/query` 提交成员 ID。Gateway 按只读 `auditor` 权限执行查询，对匹配额度统一计数和分页。
+- 企业额度搜索由 Console 匹配当前和历史成员，再通过 Gateway 内网 `POST /internal/v1/console/billing-accounts/:billingAccountId/enterprise/allocations/query` 提交成员 ID。Gateway 按只读 `auditor` 权限执行查询，作用域限定在计费账户当前币种钱包并返回 `currency`，对匹配额度统一计数和分页。Console 在检测到 Gateway 与 Console 计费币种不一致时，客户与管理侧额度查询及客户侧企业钱包返回 `503 currency_mismatch`，管理侧钱包省略不匹配的企业汇总字段。企业单笔发放、批量发放和回收均写入 Console 审计日志。
 - 个人和各企业的账务按计费账户隔离。企业汇总支持 `/usage/by-member`，按请求对账使用 `/charges/by-request/:requestId`。OWNER 和 FINANCE 可以查询企业账单与任务列表，其他成员只可查询属于当前资格的记录。消费明细和消费 CSV 均提供原费用、退款金额和净费用。超出预扣的实际费用不增加成员实扣额，平台可查询 `GET /admin/v1/finance/enterprise-overruns`。
 - 存量企业先由平台暂停并确认 Gateway 状态，再调用 `POST /admin/v1/enterprise-migrations/:orgId`。迁移保留原钱包，旧 Key 撤销。迁移为 `READY` 后可恢复企业，按成员分配额度并签发替代 Key。具体顺序见[方案与发布步骤](console-enterprise-organizations.md)。
 

@@ -86,14 +86,18 @@ function EnterpriseMemberAccounts({
 }: {
   organization: UserOrganization
 }) {
-  const accounts = organization.billing_accounts.filter(
+  const managedAccounts = organization.billing_accounts.filter(
     (account) => account.enterprise_managed
   )
-  const [accountId, setAccountId] = useState(accounts[0]?.id)
+  const legacyAccounts = organization.billing_accounts.filter(
+    (account) => !account.enterprise_managed
+  )
+  const [accountId, setAccountId] = useState(managedAccounts[0]?.id)
   const [memberId, setMemberId] = useState(
     organization.memberships[0]?.member_id
   )
-  const account = accounts.find((item) => item.id === accountId) ?? accounts[0]
+  const account =
+    managedAccounts.find((item) => item.id === accountId) ?? managedAccounts[0]
   const membership =
     organization.memberships.find((item) => item.member_id === memberId) ??
     organization.memberships[0]
@@ -138,13 +142,13 @@ function EnterpriseMemberAccounts({
       )}
       {account ? (
         <>
-          {accounts.length > 1 ? (
+          {managedAccounts.length > 1 ? (
             <Select value={account.id} onValueChange={setAccountId}>
               <SelectTrigger aria-label='企业计费账户'>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {accounts.map((item) => (
+                {managedAccounts.map((item) => (
                   <SelectItem key={item.id} value={item.id}>
                     {item.name}（{billingUnitLabel(item.currency)}）
                   </SelectItem>
@@ -153,7 +157,14 @@ function EnterpriseMemberAccounts({
             </Select>
           ) : (
             <p className='text-sm text-muted-foreground'>
-              {account.name}（{billingUnitLabel(account.currency)}）
+              <Link
+                to='/billing-accounts/$accountId'
+                params={{ accountId: account.id }}
+                className='font-medium text-primary underline underline-offset-4'
+              >
+                {account.name}
+              </Link>
+              （{billingUnitLabel(account.currency)}）
             </p>
           )}
           <AccountMemberAllocations
@@ -163,7 +174,35 @@ function EnterpriseMemberAccounts({
           />
         </>
       ) : (
-        <p className='text-sm text-muted-foreground'>该企业暂无托管计费账户</p>
+        <div className='space-y-2'>
+          <p className='text-sm text-muted-foreground'>
+            该企业暂无托管计费账户
+          </p>
+          {legacyAccounts.length > 0 && (
+            <ul className='divide-y'>
+              {legacyAccounts.map((item) => (
+                <li
+                  key={item.id}
+                  className='flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm'
+                >
+                  <Link
+                    to='/billing-accounts/$accountId'
+                    params={{ accountId: item.id }}
+                    className='font-medium text-primary underline underline-offset-4'
+                  >
+                    {item.name}
+                  </Link>
+                  <span className='text-muted-foreground'>
+                    {billingUnitLabel(item.currency)}
+                  </span>
+                  <Badge variant='outline'>
+                    {item.enabled ? '启用' : '停用'}
+                  </Badge>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
     </>
   )
@@ -206,7 +245,6 @@ export function UserDetailPage() {
               org.memberships.some((member) => member.status !== 'FORMER')
             ) ??
             enterprises[0]
-          const teams = organizations.filter((org) => org.kind === 'TEAM')
           return (
             <div className='space-y-5'>
               <SectionCard title='账号概览'>
@@ -272,7 +310,7 @@ export function UserDetailPage() {
                       </Select>
                     )}
                     <EnterpriseMemberAccounts
-                      key={selected.id}
+                      key={`${user.id}:${selected.id}`}
                       organization={selected}
                     />
                   </>
@@ -282,9 +320,6 @@ export function UserDetailPage() {
                   </p>
                 )}
               </SectionCard>
-              {teams.length > 0 && (
-                <WorkspaceAccounts title='团队账户' organizations={teams} />
-              )}
             </div>
           )
         }}

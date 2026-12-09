@@ -1,7 +1,11 @@
 import { ModelError, optionalObject } from "../values/errors.ts";
 import { protocols, type Operation, type Protocol } from "../values/vocabulary.ts";
 import { copyExact } from "./json.ts";
-import { readChatReasoning } from "./conversation-text.ts";
+import {
+  customChatReasoningPath,
+  mapChatReasoning,
+  readChatReasoning,
+} from "./conversation-text.ts";
 import { hasChatToolDelta } from "./sse.ts";
 
 export type ReviewedOperation = Protocol | "completions";
@@ -150,14 +154,11 @@ function mapChatChoice(
 ): JsonObject {
   const result: JsonObject = copyExact(choice, { ...choice });
   delete result.logprobs;
-  const reasoningKey =
-    reasoningPath?.length === 1 && reasoningPath[0] !== "reasoning_content"
-      ? reasoningPath[0]
-      : undefined;
+  const customPath = customChatReasoningPath(reasoningPath);
   const [message] = mapObjects([choice.message], (source) => {
     const withStandardReasoning = mapText(source, "reasoning_content", map);
-    const withReasoning = reasoningKey
-      ? mapText(withStandardReasoning, reasoningKey, map)
+    const withReasoning = customPath
+      ? mapChatReasoning(withStandardReasoning, customPath, map)
       : withStandardReasoning;
     const content: JsonObject = Array.isArray(withReasoning.content)
       ? copyExact(withReasoning, {

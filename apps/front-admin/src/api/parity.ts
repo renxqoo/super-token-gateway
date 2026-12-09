@@ -12,7 +12,7 @@ export type AdminOrgSummary = {
   id: string
   slug: string
   name: string
-  kind: 'PERSONAL' | 'TEAM' | 'ENTERPRISE'
+  kind: 'PERSONAL' | 'ENTERPRISE'
   status: 'ACTIVE' | 'SUSPENDED'
   owner_user_id: string
   inference_sync_pending: boolean
@@ -37,9 +37,19 @@ export type AdminOrgMember = {
   }
 }
 
+export type AdminOrgAccount = {
+  id: string
+  name: string
+  currency: string
+  enabled: boolean
+  enterprise_managed: boolean
+  gateway_synced?: boolean
+  sync_status?: string
+  created_at?: string
+}
+
 export type AdminOrgDetail = AdminOrgSummary & {
-  members: AdminOrgMember[]
-  billing_accounts: JsonObject[]
+  billing_accounts: AdminOrgAccount[]
 }
 
 export type AdminApiKeyItem = {

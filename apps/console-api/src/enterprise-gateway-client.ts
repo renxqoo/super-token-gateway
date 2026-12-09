@@ -3,9 +3,10 @@ import {
   ENTERPRISE_ALLOCATION_QUERY_PATH,
   ENTERPRISE_MEMBER_QUOTA_QUERY_PATH,
   GatewayError,
+  enterpriseMemberQuotaResponseSchema,
   incompatibleGatewayConsoleApi,
   type EnterpriseAllocationQuery,
-  type EnterpriseMemberQuota,
+  type EnterpriseMemberQuotaResponse,
 } from "@gateway/contracts";
 import { z } from "zod";
 
@@ -35,6 +36,21 @@ function invalidAllocationReceipt() {
 }
 
 export function createEnterpriseGatewayClient(gateway: Pick<GatewayClient, "request">) {
+  async function requestEnterpriseContract<T>(path: string, body: unknown): Promise<T> {
+    try {
+      return await gateway.request<T>("auditor", "POST", path, body);
+    } catch (error) {
+      if (
+        error instanceof GatewayError &&
+        error.status === 404 &&
+        error.code === "gateway_upstream_error"
+      ) {
+        throw incompatibleGatewayConsoleApi();
+      }
+      throw error;
+    }
+  }
+
   return {
     enableEnterpriseAllocations(accountId: string) {
       return gateway.request<{ enabled: boolean }>(
@@ -66,30 +82,15 @@ export function createEnterpriseGatewayClient(gateway: Pick<GatewayClient, "requ
       );
     },
 
-    async getEnterpriseAllocations(accountId: string, input: EnterpriseAllocationQuery) {
-      try {
-        return await gateway.request<{
-          items: Record<string, unknown>[];
-          total: number;
-          total_granted_atoms?: string;
-          limit: number;
-          offset: number;
-        }>(
-          "auditor",
-          "POST",
-          ENTERPRISE_ALLOCATION_QUERY_PATH.replace(":billingAccountId", accountId),
-          input,
-        );
-      } catch (error) {
-        if (
-          error instanceof GatewayError &&
-          error.status === 404 &&
-          error.code === "gateway_upstream_error"
-        ) {
-          throw incompatibleGatewayConsoleApi();
-        }
-        throw error;
-      }
+    getEnterpriseAllocations(accountId: string, input: EnterpriseAllocationQuery) {
+      return requestEnterpriseContract<{
+        currency: string;
+        items: Record<string, unknown>[];
+        total: number;
+        total_granted_atoms?: string;
+        limit: number;
+        offset: number;
+      }>(ENTERPRISE_ALLOCATION_QUERY_PATH.replace(":billingAccountId", accountId), input);
     },
 
     async grantEnterpriseAllocation(
@@ -157,16 +158,23 @@ export function createEnterpriseGatewayClient(gateway: Pick<GatewayClient, "requ
       return result.data;
     },
 
-    getEnterpriseMemberQuotas(accountId: string, memberIds: string[]) {
-      return gateway.request<{
-        currency: string;
-        items: (EnterpriseMemberQuota & { member_id: string })[];
-      }>(
-        "auditor",
-        "POST",
+    async getEnterpriseMemberQuotas(
+      accountId: string,
+      memberIds: string[],
+    ): Promise<EnterpriseMemberQuotaResponse> {
+      const raw = await requestEnterpriseContract<unknown>(
         ENTERPRISE_MEMBER_QUOTA_QUERY_PATH.replace(":billingAccountId", accountId),
         { member_ids: memberIds },
       );
+      const parsed = enterpriseMemberQuotaResponseSchema.safeParse(raw);
+      if (!parsed.success) {
+        throw new GatewayError(
+          502,
+          "gateway_invalid_response",
+          "Gateway member quota response is invalid",
+        );
+      }
+      return parsed.data;
     },
 
     getEnterpriseBalance(accountId: string, memberId?: string, selfMemberId?: string) {

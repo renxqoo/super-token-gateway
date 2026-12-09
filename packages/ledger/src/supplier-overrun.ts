@@ -1,4 +1,5 @@
 import type { SQL } from "bun";
+import { sql, type AnyColumn } from "drizzle-orm";
 import { DomainError } from "@gateway/kernel";
 import { parseAtoms } from "./funds.ts";
 import { decodeSupplierHolds, type StoredSupplierHoldEntry } from "./supplier-reservations.ts";
@@ -108,6 +109,15 @@ export function reviewedSupplierCost(
     FROM jsonb_array_elements(${holds}) attempt
     WHERE attempt->'overrun'->>'state' = 'REVIEWED'
       AND lower(attempt->>'attempt_id') = lower(${attemptId})
+  )`;
+}
+
+export function reviewedSupplierCostDrizzle(holds: AnyColumn, attemptId: AnyColumn) {
+  return sql`(
+    SELECT (attempt->'overrun'->>'confirmed_cost_atoms')::numeric
+    FROM jsonb_array_elements(${holds}) attempt
+    WHERE attempt->'overrun'->>'state' = 'REVIEWED'
+      AND lower(attempt->>'attempt_id') = lower(${attemptId}::text)
   )`;
 }
 

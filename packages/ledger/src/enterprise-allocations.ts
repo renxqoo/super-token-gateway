@@ -107,17 +107,32 @@ export async function readEnterpriseFunding(tx: SQL, candidates: readonly LotRow
   const allocationIds = [
     ...new Set(candidates.flatMap((lot) => lot.enterprise_allocation_id ?? [])),
   ];
-  const rows = allocationIds.length
-    ? await tx<{ id: string; member_id: string; expires_at: Date | null }[]>`
-        SELECT a.id, a.member_id, a.expires_at
-        FROM public.enterprise_allocations a JOIN public.enterprise_members m ON m.id = a.member_id
-        WHERE a.id = ANY(${allocationIds}::uuid[])
-          AND a.revoked_at IS NULL AND m.revoked_at IS NULL AND NOT m.suspended
-          AND (a.expires_at IS NULL OR a.expires_at > statement_timestamp())
-        ORDER BY a.issued_order
-      `
-    : [];
+  const childLotIds = candidates
+    .filter((lot) => lot.enterprise_allocation_id !== null)
+    .map((lot) => lot.id);
+  const [rows, sourceOrderRows] = await Promise.all([
+    allocationIds.length
+      ? tx<{ id: string; member_id: string; expires_at: Date | null }[]>`
+          SELECT a.id, a.member_id, a.expires_at
+          FROM public.enterprise_allocations a JOIN public.enterprise_members m ON m.id = a.member_id
+          WHERE a.id = ANY(${allocationIds}::uuid[])
+            AND a.revoked_at IS NULL AND m.revoked_at IS NULL AND NOT m.suspended
+            AND (a.expires_at IS NULL OR a.expires_at > statement_timestamp())
+          ORDER BY a.issued_order
+        `
+      : Promise.resolve([]),
+    childLotIds.length
+      ? tx<{ id: string }[]>`
+          SELECT l.id
+          FROM public.wallet_lots l
+          JOIN public.wallet_lots src ON src.id = l.enterprise_source_lot_id
+          WHERE l.id = ANY(${childLotIds}::uuid[])
+          ORDER BY src.created_at ASC, src.id ASC, l.id ASC
+        `
+      : Promise.resolve([]),
+  ]);
   const allocations = new Map(rows.map((row, rank) => [row.id, { ...row, rank }]));
+  const sourceRanks = new Map(sourceOrderRows.map((row, rank) => [row.id, rank]));
   return (lots: readonly LotRow[], memberId: string | null, pointsFirst = false) => {
     if (!memberId) return lots.filter((lot) => lot.enterprise_allocation_id === null);
     return lots
@@ -130,15 +145,26 @@ export async function readEnterpriseFunding(tx: SQL, candidates: readonly LotRow
           allocation.expires_at?.getTime() ?? Number.MAX_SAFE_INTEGER,
           lot.expires_at_ms ?? Number.MAX_SAFE_INTEGER,
         );
-        return [{ lot, expiry, rank: allocation.rank }];
+        return [
+          {
+            lot,
+            expiry,
+            rank: allocation.rank,
+            sourceRank: sourceRanks.get(lot.id) ?? Number.MAX_SAFE_INTEGER,
+          },
+        ];
       })
       .sort((a, b) =>
         pointsFirst
           ? (a.lot.kind === "GRANT" ? 0 : 1) - (b.lot.kind === "GRANT" ? 0 : 1) ||
             a.lot.priority - b.lot.priority ||
             a.expiry - b.expiry ||
-            a.rank - b.rank
-          : a.expiry - b.expiry || a.rank - b.rank || a.lot.priority - b.lot.priority,
+            a.rank - b.rank ||
+            a.sourceRank - b.sourceRank
+          : a.expiry - b.expiry ||
+            a.rank - b.rank ||
+            a.lot.priority - b.lot.priority ||
+            a.sourceRank - b.sourceRank,
       )
       .map(({ lot }) => lot);
   };
@@ -396,11 +422,13 @@ export function createEnterpriseAllocationOperations(db: SQL) {
         await lockAllocationOperation(tx, input.operation_id);
         const wallet = await lockEnterpriseWallet(tx, input.billing_account_id);
         await requireActiveActor(tx, input.billing_account_id, input.actor_id);
-        const [previous] = await tx<Allocation[]>`
-          SELECT id, member_id, revocation_id, revoked_by, revocation_reason FROM public.enterprise_allocations
+        const [previous] = await tx<(Allocation & { wallet_id: string })[]>`
+          SELECT id, member_id, wallet_id, revocation_id, revoked_by, revocation_reason FROM public.enterprise_allocations
           WHERE billing_account_id = ${input.billing_account_id} AND id = ${input.allocation_id}
         `;
-        if (!previous) throw new DomainError("not_found", "Allocation does not exist");
+        if (!previous || previous.wallet_id !== wallet.id) {
+          throw new DomainError("not_found", "Allocation does not exist");
+        }
         if (previous.member_id === input.excluded_member_id) {
           throw new DomainError("not_found", "Allocation does not exist");
         }
@@ -510,9 +538,7 @@ export function createEnterpriseAllocationOperations(db: SQL) {
         SELECT a.id, a.amount_atoms::text, a.member_id, a.expires_at,
           CASE WHEN a.revocation_id = ${operationId} THEN 'REVOKE' ELSE 'GRANT' END AS operation,
           coalesce(sum(l.available_atoms) FILTER (
-            WHERE a.revoked_at IS NULL AND m.revoked_at IS NULL
-              AND (a.expires_at IS NULL OR a.expires_at > statement_timestamp())
-              AND (l.expires_at IS NULL OR l.expires_at > statement_timestamp())
+            WHERE ${availableAllocationLot()}
           ), 0)::text AS available_atoms
         FROM public.enterprise_allocations a
         JOIN public.enterprise_members m ON m.id = a.member_id
@@ -558,7 +584,7 @@ export function createEnterpriseAllocationOperations(db: SQL) {
             FROM public.enterprise_allocations a
             JOIN public.enterprise_members m ON m.id = a.member_id
             JOIN public.wallet_lots l ON l.enterprise_allocation_id = a.id
-            WHERE a.wallet_id = w.id AND a.member_id = ANY(${memberIds}::uuid[])
+            WHERE a.billing_account_id = b.id AND a.wallet_id = w.id AND a.member_id = ANY(${memberIds}::uuid[])
             GROUP BY a.id
           ) allocation_totals
           GROUP BY member_id
@@ -577,8 +603,23 @@ export function createEnterpriseAllocationOperations(db: SQL) {
       limit: number;
       offset: number;
     }) {
-      if (input.member_ids && input.member_ids.length === 0) {
-        return { items: [], total: 0, limit: input.limit, offset: input.offset };
+      const [account] = await db<{ currency: string; wallet_id: string | null }[]>`
+        SELECT b.currency, w.id AS wallet_id
+        FROM public.billing_accounts b
+        JOIN public.enterprise_accounts e ON e.billing_account_id = b.id
+        LEFT JOIN public.wallets w ON w.billing_account_id = b.id AND w.currency = b.currency
+        WHERE b.id = ${input.billing_account_id}::uuid
+      `;
+      if (!account) throw new DomainError("not_found", "Enterprise billing account does not exist");
+      if (!account.wallet_id || (input.member_ids && input.member_ids.length === 0)) {
+        return {
+          currency: account.currency,
+          items: [],
+          total: 0,
+          ...(input.member_id && { total_granted_atoms: "0" }),
+          limit: input.limit,
+          offset: input.offset,
+        };
       }
       const memberIdsClause = input.member_ids
         ? db`AND a.member_id = ANY(${input.member_ids}::uuid[])`
@@ -587,7 +628,8 @@ export function createEnterpriseAllocationOperations(db: SQL) {
       const effectiveExpiry = db`least(a.expires_at,
         CASE WHEN count(*) FILTER (WHERE l.expires_at IS NULL) = 0 THEN max(l.expires_at) END
       )`;
-      const scope = db`a.billing_account_id = ${input.billing_account_id}
+      const scope = db`a.billing_account_id = ${input.billing_account_id}::uuid
+        AND a.wallet_id = ${account.wallet_id}::uuid
         AND (${input.member_id ?? null}::uuid IS NULL OR a.member_id = ${input.member_id ?? null}::uuid)
         ${memberIdsClause}`;
       const rows = await db<AllocationPageRow[]>`
@@ -619,6 +661,7 @@ export function createEnterpriseAllocationOperations(db: SQL) {
         ORDER BY page.created_at DESC, page.id DESC
       `;
       return {
+        currency: account.currency,
         items: rows.flatMap((row) => {
           if (row.id === null) return [];
           const { total: _total, total_granted_atoms: _granted, ...item } = row;

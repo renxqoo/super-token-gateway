@@ -14,7 +14,7 @@ export type PlatformUser = {
   created_at: string
 }
 
-export type UserBillingAccount = {
+type UserBillingAccount = {
   id: string
   name: string
   currency: string
@@ -26,7 +26,7 @@ export type UserOrganization = {
   id: string
   slug: string
   name: string
-  kind: 'PERSONAL' | 'TEAM' | 'ENTERPRISE'
+  kind: 'PERSONAL' | 'ENTERPRISE'
   status: 'ACTIVE' | 'SUSPENDED'
   memberships: {
     member_id: string

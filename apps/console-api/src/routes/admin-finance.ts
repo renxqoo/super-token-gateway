@@ -9,6 +9,7 @@ import { isReservedPointsReference } from "../point-billing-policy.ts";
 import {
   currencySchema,
   enrichAdminChargeDecimals,
+  enrichEnterpriseBalanceFields,
   enrichFinanceSummaryDecimals,
   enrichFundingOperationDecimals,
   enrichLedgerEntryDecimals,
@@ -29,10 +30,7 @@ import {
   type ConsoleEnv,
 } from "./shared.ts";
 import { registerAdminCreditPolicyRoutes } from "./admin-credit-policy.ts";
-import {
-  enrichAdminEnterpriseBalanceFields,
-  registerAdminEnterpriseFinanceRoutes,
-} from "./admin-enterprise-finance.ts";
+import { registerAdminEnterpriseFinanceRoutes } from "./admin-enterprise-finance.ts";
 import { registerAdminReconciliationRoutes } from "./admin-reconciliation.ts";
 
 const topupSchema = z
@@ -220,12 +218,26 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
           .getEnterpriseBalance(billingAccount.gatewayBillingAccountId)
           .catch(() => null)
       : null;
+    const walletCurrency =
+      typeof wallet.currency === "string" ? wallet.currency : billingAccount.currency;
+    if (enterpriseBalance && enterpriseBalance.currency !== walletCurrency) {
+      console.error(
+        JSON.stringify({
+          service: "console-api",
+          level: "error",
+          event: "enterprise_wallet_currency_mismatch",
+          billing_account_id: billingAccountId,
+          console_currency: walletCurrency,
+          gateway_currency: enterpriseBalance.currency,
+        }),
+      );
+    }
     return c.json(
       enrichWalletDecimals({
         ...toBillingAccountScope(wallet, billingAccountId),
         synced: billingAccount.gatewaySynced,
         enterprise_managed: billingAccount.enterpriseManaged,
-        ...enrichAdminEnterpriseBalanceFields(enterpriseBalance),
+        ...enrichEnterpriseBalanceFields(enterpriseBalance, { expectedCurrency: walletCurrency }),
         credit_limit_mode: meta.creditLimitMode,
         wallet_policy_mode: meta.walletPolicyMode,
         platform_default_credit_limit_atoms: meta.effective.platformDefaultCreditLimitAtoms,

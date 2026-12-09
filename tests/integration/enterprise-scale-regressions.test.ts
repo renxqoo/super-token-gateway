@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { adminAccess, h } from "./console-finance-fixture.ts";
+import { createConsoleTestHarness } from "./helpers/console-harness.ts";
 import {
   accept,
   allocations,
@@ -374,3 +375,100 @@ test("symptom: batch invite, batch allocation, member search, and paginated ente
   expect(clientKeys.data.total).toBe(1);
   expect(clientKeys.data.items[0]?.member_email).toBe("batch-dev-1@test.invalid");
 });
+
+test.each([2, 3])(
+  "property: symptom unsent revoked enterprise invitations counted toward hourly invite cap (limit %i)",
+  async (hourlyLimit) => {
+    const isolated = await createConsoleTestHarness({
+      enableWorker: false,
+      consoleConfigOverrides: {
+        dbMaxConnections: 2,
+        mail: {
+          url: "https://mail.test.invalid/send",
+          portalUrl: "https://console.test.invalid",
+          from: "notify@test.invalid",
+          token: "fixture-only",
+          encryptionKey: "39".repeat(32),
+          inviteHourlyLimit: hourlyLimit,
+        },
+      },
+    });
+    try {
+      const boot = await isolated.bootstrapAdmin();
+      const owner = await isolated.registerUser(`invite-cap-${hourlyLimit}@test.invalid`);
+      const appId = crypto.randomUUID();
+      expect(
+        await isolated.clientApi("POST", "/api/v1/enterprise-applications", owner.accessToken, {
+          id: appId,
+          name: `Cap Org ${hourlyLimit}`,
+          billing_currency: "USD",
+          purpose: "Invite rate limit check",
+        }),
+      ).toMatchObject({ status: 201 });
+      const opened = await isolated.adminApi<{ organization_id: string }>(
+        "POST",
+        `/admin/v1/enterprise-applications/${appId}/decision`,
+        boot.accessToken,
+        { operation_id: crypto.randomUUID(), decision: "APPROVE", reason: "Approve cap org" },
+      );
+      expect(opened.status).toBe(200);
+      const orgId = opened.data.organization_id;
+
+      for (let i = 0; i < hourlyLimit + 2; i++) {
+        const unsent = await isolated.clientApi<{ id: string }>(
+          "POST",
+          `/api/v1/orgs/${orgId}/invitations`,
+          owner.accessToken,
+          { email: `unsent-${hourlyLimit}-${i}@test.invalid`, role: "DEVELOPER" },
+        );
+        expect(unsent.status).toBe(201);
+        expect(
+          await isolated.clientApi(
+            "DELETE",
+            `/api/v1/orgs/${orgId}/invitations/${unsent.data.id}`,
+            owner.accessToken,
+          ),
+        ).toMatchObject({ status: 200 });
+      }
+
+      const delivered = await isolated.clientApi<{ id: string }>(
+        "POST",
+        `/api/v1/orgs/${orgId}/invitations`,
+        owner.accessToken,
+        { email: `sent-revoked-${hourlyLimit}@test.invalid`, role: "DEVELOPER" },
+      );
+      expect(delivered.status).toBe(201);
+      await isolated.consoleRuntime.deliverMailOnce();
+      expect(
+        await isolated.clientApi(
+          "DELETE",
+          `/api/v1/orgs/${orgId}/invitations/${delivered.data.id}`,
+          owner.accessToken,
+        ),
+      ).toMatchObject({ status: 200 });
+
+      for (let i = 1; i < hourlyLimit; i++) {
+        const pending = await isolated.clientApi(
+          "POST",
+          `/api/v1/orgs/${orgId}/invitations`,
+          owner.accessToken,
+          { email: `pending-${hourlyLimit}-${i}@test.invalid`, role: "DEVELOPER" },
+        );
+        expect(pending.status).toBe(201);
+      }
+
+      const blocked = await isolated.clientApi(
+        "POST",
+        `/api/v1/orgs/${orgId}/invitations`,
+        owner.accessToken,
+        { email: `over-cap-${hourlyLimit}@test.invalid`, role: "DEVELOPER" },
+      );
+      expect(blocked).toMatchObject({
+        status: 429,
+        data: { error: { code: "invitation_rate_limited" } },
+      });
+    } finally {
+      await isolated.close();
+    }
+  },
+);

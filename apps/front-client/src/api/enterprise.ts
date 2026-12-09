@@ -24,17 +24,14 @@ export type MemberAllocation = {
   member_email?: string
   member_role?: string
   currency?: string
-  amount_atoms?: string
-  granted_atoms?: string
+  amount_atoms: string
   available_atoms: string
   reserved_atoms: string
   spent_atoms: string
-  revoked_atoms: string
-  expired_atoms: string
   expires_at: string | null
   created_at: string
-  status?: string
-  state?: string
+  reason?: string
+  status: 'ACTIVE' | 'REVOKED' | 'EXPIRED'
 }
 
 export type AllocationReceipt = {

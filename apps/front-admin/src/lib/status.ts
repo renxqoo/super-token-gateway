@@ -46,6 +46,11 @@ const statuses = {
     SYNCING: { label: '同步中', tone: 'info' },
     READY: { label: '已就绪', tone: 'success' },
   },
+  allocation: {
+    ACTIVE: { label: '生效中', tone: 'success' },
+    REVOKED: { label: '已收回', tone: 'neutral' },
+    EXPIRED: { label: '已过期', tone: 'danger' },
+  },
   upstream: {
     ACTIVE: { label: '可用', tone: 'success' },
     DISABLED: { label: '已停用', tone: 'neutral' },

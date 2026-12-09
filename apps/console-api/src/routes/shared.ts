@@ -137,6 +137,65 @@ export function enrichFundingOperationDecimals(op: Record<string, unknown>) {
   };
 }
 
+export function enrichEnterpriseBalanceFields(
+  enterpriseBalance: Record<string, unknown> | null,
+  options?: { expectedCurrency?: string; includeEnterpriseTotal?: boolean },
+) {
+  if (!enterpriseBalance) return {};
+  if (
+    options?.expectedCurrency !== undefined &&
+    enterpriseBalance.currency !== options.expectedCurrency
+  ) {
+    return {};
+  }
+  const includeTotal = options?.includeEnterpriseTotal !== false;
+  const totalAtoms =
+    typeof enterpriseBalance.enterprise_total_available_atoms === "string"
+      ? enterpriseBalance.enterprise_total_available_atoms
+      : includeTotal &&
+          typeof enterpriseBalance.assignable_atoms === "string" &&
+          typeof enterpriseBalance.member_available_atoms === "string"
+        ? (
+            BigInt(enterpriseBalance.assignable_atoms) +
+            BigInt(enterpriseBalance.member_available_atoms)
+          ).toString()
+        : undefined;
+  return {
+    ...(enterpriseBalance.assignable_atoms !== undefined
+      ? {
+          assignable_atoms: enterpriseBalance.assignable_atoms,
+          assignable_decimal: safeFormatAtoms(enterpriseBalance.assignable_atoms),
+        }
+      : {}),
+    member_available_atoms: enterpriseBalance.member_available_atoms,
+    member_available_decimal: safeFormatAtoms(enterpriseBalance.member_available_atoms),
+    member_reserved_atoms: enterpriseBalance.member_reserved_atoms,
+    member_reserved_decimal: safeFormatAtoms(enterpriseBalance.member_reserved_atoms),
+    member_spent_atoms: enterpriseBalance.member_spent_atoms,
+    member_spent_decimal: safeFormatAtoms(enterpriseBalance.member_spent_atoms),
+    ...(totalAtoms !== undefined
+      ? {
+          enterprise_total_available_atoms: totalAtoms,
+          enterprise_total_available_decimal: safeFormatAtoms(totalAtoms),
+        }
+      : {}),
+    ...(enterpriseBalance.self_member_available_atoms !== undefined
+      ? {
+          self_member_available_atoms: enterpriseBalance.self_member_available_atoms,
+          self_member_available_decimal: safeFormatAtoms(
+            enterpriseBalance.self_member_available_atoms,
+          ),
+          self_member_reserved_atoms: enterpriseBalance.self_member_reserved_atoms,
+          self_member_reserved_decimal: safeFormatAtoms(
+            enterpriseBalance.self_member_reserved_atoms,
+          ),
+          self_member_spent_atoms: enterpriseBalance.self_member_spent_atoms,
+          self_member_spent_decimal: safeFormatAtoms(enterpriseBalance.self_member_spent_atoms),
+        }
+      : {}),
+  };
+}
+
 export function enrichChargeAmountDecimals(raw: Record<string, unknown>) {
   const customerAtoms = String(raw.customerAtoms ?? raw.customer_atoms ?? "0");
   const fundedAtoms = String(raw.fundedAtoms ?? "0");

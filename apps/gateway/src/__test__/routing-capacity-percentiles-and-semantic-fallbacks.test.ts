@@ -717,4 +717,59 @@ describe("OpenRouter percentile preferences, proactive capacity shedding, and se
       await harness.close();
     }
   });
+
+  test("property: symptom applyRoutingExtensions dropped stickyChannelId when preferredMaxLatency or preferredMinThroughput was set", () => {
+    let seed = 20261209;
+    const next = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    };
+    for (let trial = 0; trial < 200; trial++) {
+      const count = 2 + Math.floor(next() * 5);
+      const priorities = Array.from({ length: count }, () => Math.floor(next() * 21) - 10);
+      const latPenalties = Array.from({ length: count }, () => Math.floor(next() * 3));
+      const tpsPenalties = Array.from({ length: count }, () => Math.floor(next() * 2));
+      const stickyIdx = Math.floor(next() * count);
+      const candidates = priorities.map((priority, i) =>
+        makeCandidate(String(i), `ch-${i}`, "openai", "1", priority),
+      );
+      const snapshots = candidates.map((c, i) => ({
+        channel_id: c.channel_id,
+        latency_p50_ms: latPenalties[i]! >= 1 ? 5000 : 100,
+        latency_p95_ms: latPenalties[i]! >= 2 ? 9000 : 200,
+        latency_p99_ms: latPenalties[i]! >= 2 ? 9000 : 200,
+        ewma_latency_ms: 100,
+        tps_p50: tpsPenalties[i]! >= 1 ? 10 : 80,
+        ewma_tokens_per_sec: tpsPenalties[i]! >= 1 ? 10 : 80,
+      }));
+      const fakeRouter = { snapshot: () => snapshots } as unknown as SmartRouter;
+      const result = applyRoutingExtensions(
+        candidates,
+        {
+          preferredMaxLatency: { p50: 2, p99: 4 },
+          preferredMinThroughput: { p50: 40 },
+        },
+        `ch-${stickyIdx}`,
+        fakeRouter,
+      );
+      const totalPenalty = (i: number) => latPenalties[i]! + tpsPenalties[i]!;
+      const byId = new Map(result.map((c) => [c.channel_id, c.priority]));
+      const stickyPrio = byId.get(`ch-${stickyIdx}`)!;
+      const stickyPen = totalPenalty(stickyIdx);
+      for (let i = 0; i < count; i++) {
+        const prioI = byId.get(`ch-${i}`)!;
+        const penI = totalPenalty(i);
+        if (i !== stickyIdx && penI === stickyPen) {
+          expect(stickyPrio, `trial ${trial} sticky vs ch-${i}`).toBeGreaterThan(prioI);
+        }
+        for (let j = 0; j < count; j++) {
+          if (totalPenalty(i) < totalPenalty(j)) {
+            expect(byId.get(`ch-${i}`)!, `trial ${trial} ch-${i} vs ch-${j}`).toBeGreaterThan(
+              byId.get(`ch-${j}`)!,
+            );
+          }
+        }
+      }
+    }
+  });
 });

@@ -3,9 +3,10 @@ import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { parityApi } from '@/api'
-import { type AdminOrgDetail, type AdminOrgMember } from '@/api/parity'
+import { type AdminOrgAccount, type AdminOrgMember } from '@/api/parity'
 import { formatDateTime } from '@/lib/datetime'
 import { billingUnitLabel } from '@/lib/money'
+import { usePager } from '@/hooks/use-pager'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -23,22 +24,12 @@ import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { DataGrid, Pager } from '@/components/resource-table'
-import { optionLabel, organizationRoleOptions } from '@/features/shared/options'
+import {
+  optionLabel,
+  organizationRoleOptions,
+  orgKindLabel,
+} from '@/features/shared/options'
 import { MigrationCard, OrganizationCard } from './operations-page'
-
-function orgKindLabel(kind: string) {
-  if (kind === 'PERSONAL') return '个人'
-  if (kind === 'ENTERPRISE') return '企业'
-  return kind
-}
-
-type OrgAccountRow = {
-  id: string
-  name: string
-  currency: string
-  enabled: boolean
-  enterpriseManaged: boolean
-}
 
 const memberColumns = (
   orgId: string,
@@ -112,7 +103,7 @@ function memberQuotaColumn(currency: string): ColumnDef<AdminOrgMember> {
   }
 }
 
-const accountColumns: ColumnDef<OrgAccountRow>[] = [
+const accountColumns: ColumnDef<AdminOrgAccount>[] = [
   {
     accessorKey: 'name',
     header: '计费账户',
@@ -141,9 +132,9 @@ const accountColumns: ColumnDef<OrgAccountRow>[] = [
     ),
   },
   {
-    accessorKey: 'enterpriseManaged',
+    accessorKey: 'enterprise_managed',
     header: '企业托管',
-    cell: ({ row }) => (row.original.enterpriseManaged ? '是' : '否'),
+    cell: ({ row }) => (row.original.enterprise_managed ? '是' : '否'),
   },
   {
     accessorKey: 'id',
@@ -152,30 +143,16 @@ const accountColumns: ColumnDef<OrgAccountRow>[] = [
   },
 ]
 
-function normalizeAccounts(
-  rows: AdminOrgDetail['billing_accounts']
-): OrgAccountRow[] {
-  return rows.map((row) => ({
-    id: String(row.id ?? ''),
-    name: String(row.name ?? row.id ?? ''),
-    currency: String(row.currency ?? '—'),
-    enabled: row.enabled !== false,
-    enterpriseManaged:
-      row.enterpriseManaged === true || row.enterprise_managed === true,
-  }))
-}
-
 function OrgMembersTab({
   orgId,
   quotaAccounts,
 }: {
   orgId: string
-  quotaAccounts: OrgAccountRow[]
+  quotaAccounts: AdminOrgAccount[]
 }) {
   const [search, setSearch] = useState('')
   const [role, setRole] = useState('ALL')
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
+  const pager = usePager(20)
   const [selectedAccountId, setSelectedAccountId] = useState<string>()
   const quotaAccountId =
     quotaAccounts.find((account) => account.id === selectedAccountId)?.id ??
@@ -187,13 +164,13 @@ function OrgMembersTab({
       quotaAccountId,
       search,
       role,
-      page,
-      pageSize,
+      pager.pageSize,
+      pager.offset,
     ],
     queryFn: () =>
       parityApi.listOrgMembers(orgId, {
-        limit: pageSize,
-        offset: (page - 1) * pageSize,
+        limit: pager.pageSize,
+        offset: pager.offset,
         ...(search.trim() ? { search: search.trim() } : {}),
         ...(role !== 'ALL' ? { role } : {}),
         ...(quotaAccountId ? { billing_account_id: quotaAccountId } : {}),
@@ -214,7 +191,7 @@ function OrgMembersTab({
               value={quotaAccountId}
               onValueChange={(id) => {
                 setSelectedAccountId(id)
-                setPage(1)
+                pager.reset()
               }}
             >
               <SelectTrigger
@@ -237,7 +214,7 @@ function OrgMembersTab({
             value={role}
             onValueChange={(next) => {
               setRole(next)
-              setPage(1)
+              pager.reset()
             }}
           >
             <SelectTrigger size='sm' className='h-8 w-32' aria-label='成员角色'>
@@ -245,11 +222,11 @@ function OrgMembersTab({
             </SelectTrigger>
             <SelectContent>
               <SelectItem value='ALL'>全部角色</SelectItem>
-              <SelectItem value='OWNER'>所有者</SelectItem>
-              <SelectItem value='ADMIN'>管理员</SelectItem>
-              <SelectItem value='FINANCE'>财务</SelectItem>
-              <SelectItem value='DEVELOPER'>开发者</SelectItem>
-              <SelectItem value='VIEWER'>只读成员</SelectItem>
+              {organizationRoleOptions.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
           <Input
@@ -257,7 +234,7 @@ function OrgMembersTab({
             value={search}
             onChange={(event) => {
               setSearch(event.target.value)
-              setPage(1)
+              pager.reset()
             }}
             className='h-8 w-56'
           />
@@ -280,20 +257,7 @@ function OrgMembersTab({
                 getRowId={(row) => row.member_id || row.user_id}
                 emptyText='暂无符合条件的成员'
               />
-              <Pager
-                page={page}
-                pageSize={pageSize}
-                hasNext={page * pageSize < totalCount}
-                total={totalCount}
-                onChange={(patch) => {
-                  if (patch.pageSize !== undefined) {
-                    setPageSize(patch.pageSize)
-                    setPage(1)
-                    return
-                  }
-                  setPage(patch.page ?? 1)
-                }}
-              />
+              <Pager {...pager.pagerProps(totalCount)} />
             </div>
           )
         }}
@@ -345,7 +309,7 @@ export function OrganizationDetailPage() {
             <TabsList aria-label='组织详情视图'>
               <TabsTrigger value='overview'>概览与状态</TabsTrigger>
               <TabsTrigger value='members'>
-                成员（{detail.member_count ?? detail.members.length}）
+                成员（{detail.member_count}）
               </TabsTrigger>
               <TabsTrigger value='accounts'>
                 计费账户（{detail.billing_accounts.length}）
@@ -361,9 +325,9 @@ export function OrganizationDetailPage() {
               <OrgMembersTab
                 key={orgId}
                 orgId={orgId}
-                quotaAccounts={normalizeAccounts(
-                  detail.billing_accounts
-                ).filter((account) => account.enterpriseManaged)}
+                quotaAccounts={detail.billing_accounts.filter(
+                  (account) => account.enterprise_managed
+                )}
               />
             </TabsContent>
             <TabsContent value='accounts'>
@@ -372,7 +336,7 @@ export function OrganizationDetailPage() {
                 description='点击计费账户名称可直接查看钱包、流水、API Key 与专属定价。'
               >
                 <DataGrid
-                  rows={normalizeAccounts(detail.billing_accounts)}
+                  rows={detail.billing_accounts}
                   columns={accountColumns}
                   getRowId={(row) => row.id}
                   emptyText='暂无计费账户'

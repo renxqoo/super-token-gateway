@@ -11,7 +11,7 @@ import {
 import { describeError } from '@/lib/api-error'
 import { createIntentSubmitter } from '@/lib/intent-id'
 import { billingUnitLabel, decimalToAtoms, isValidAmount } from '@/lib/money'
-import { statusLabel } from '@/lib/status'
+import { orgRoleValues, statusLabel } from '@/lib/status'
 import { createUuid } from '@/lib/uuid'
 import { emailSchema } from '@/lib/validation'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -69,18 +69,15 @@ export function BatchInviteDialog({
   onClose: () => void
 }) {
   const queryClient = useQueryClient()
-  const roleOptions: { value: InvitableRole; label: string }[] =
+  const invitableRoles: InvitableRole[] =
     callerRole === 'OWNER'
-      ? [
-          { value: 'DEVELOPER', label: '开发者（DEVELOPER）' },
-          { value: 'FINANCE', label: '财务（FINANCE）' },
-          { value: 'ADMIN', label: '管理员（ADMIN）' },
-          { value: 'VIEWER', label: '只读成员（VIEWER）' },
-        ]
-      : [
-          { value: 'DEVELOPER', label: '开发者（DEVELOPER）' },
-          { value: 'VIEWER', label: '只读成员（VIEWER）' },
-        ]
+      ? ['DEVELOPER', 'FINANCE', 'ADMIN', 'VIEWER']
+      : ['DEVELOPER', 'VIEWER']
+  const roleOptions: { value: InvitableRole; label: string }[] =
+    invitableRoles.map((value) => ({
+      value,
+      label: `${statusLabel('orgRole', value)}（${value}）`,
+    }))
 
   const [role, setRole] = useState<InvitableRole>('DEVELOPER')
   const [rawEmails, setRawEmails] = useState('')
@@ -421,11 +418,11 @@ export function BatchAllocationDialog({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value='ALL'>全部角色</SelectItem>
-                <SelectItem value='OWNER'>所有者</SelectItem>
-                <SelectItem value='ADMIN'>管理员</SelectItem>
-                <SelectItem value='FINANCE'>财务</SelectItem>
-                <SelectItem value='DEVELOPER'>开发者</SelectItem>
-                <SelectItem value='VIEWER'>只读成员</SelectItem>
+                {orgRoleValues.map((role) => (
+                  <SelectItem key={role} value={role}>
+                    {statusLabel('orgRole', role)}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
             <Button

@@ -25,19 +25,20 @@ describe('front-admin enterprise scale regressions', () => {
         id: orgId,
         name: '额度核对企业',
         kind: 'ENTERPRISE',
-        members: [],
         member_count: 1,
         billing_accounts: [
           {
             id: acctId,
             name: '积分钱包',
-            enterpriseManaged: true,
+            enterprise_managed: true,
+            enabled: true,
             currency: 'POINTS',
           },
           {
             id: alternate,
             name: '美元钱包',
-            enterpriseManaged: true,
+            enterprise_managed: true,
+            enabled: true,
             currency: 'USD',
           },
         ],
@@ -111,12 +112,12 @@ describe('front-admin enterprise scale regressions', () => {
                 name: offset === 0 ? '云帆数据企业01' : '云帆数据企业21',
                 kind: 'ENTERPRISE',
                 status: 'ACTIVE',
-                enterpriseManaged: true,
-                ownerUserId: '30000000-0000-4000-8000-000000000001',
-                defaultBillingAccountId: acctId,
-                memberCount: 200,
-                createdAt: '2026-12-01T00:00:00.000Z',
-                updatedAt: '2026-12-01T00:00:00.000Z',
+                enterprise_managed: true,
+                owner_user_id: '30000000-0000-4000-8000-000000000001',
+                member_count: 200,
+                billing_account_count: 1,
+                created_at: '2026-12-01T00:00:00.000Z',
+                updated_at: '2026-12-01T00:00:00.000Z',
               },
             ],
             total: 25,
@@ -132,12 +133,12 @@ describe('front-admin enterprise scale regressions', () => {
               name: '个人工作区01',
               kind: 'PERSONAL',
               status: 'ACTIVE',
-              enterpriseManaged: false,
-              ownerUserId: '30000000-0000-4000-8000-000000000099',
-              defaultBillingAccountId: null,
-              memberCount: 1,
-              createdAt: '2026-12-01T00:00:00.000Z',
-              updatedAt: '2026-12-01T00:00:00.000Z',
+              enterprise_managed: false,
+              owner_user_id: '30000000-0000-4000-8000-000000000099',
+              member_count: 1,
+              billing_account_count: 0,
+              created_at: '2026-12-01T00:00:00.000Z',
+              updated_at: '2026-12-01T00:00:00.000Z',
             },
           ],
           total: 1,
@@ -463,5 +464,47 @@ describe('front-admin enterprise scale regressions', () => {
     await expect
       .element(screen.getByRole('button', { name: '信用策略' }))
       .not.toBeInTheDocument()
+  })
+
+  it('shows unavailable quota banner and dash cells when quota_unavailable is true', async () => {
+    adminServer.on(`GET /orgs/${orgId}`, () => ({
+      body: {
+        id: orgId,
+        name: '降级企业',
+        kind: 'ENTERPRISE',
+        member_count: 1,
+        billing_accounts: [
+          {
+            id: acctId,
+            name: '积分钱包',
+            enterprise_managed: true,
+            enabled: true,
+            currency: 'POINTS',
+          },
+        ],
+      },
+    }))
+    adminServer.on(`GET /orgs/${orgId}/members`, () => ({
+      body: {
+        quota_currency: 'POINTS',
+        quota_unavailable: true,
+        total: 1,
+        items: [
+          {
+            user_id: '30000000-0000-4000-8000-000000000077',
+            member_id: '40000000-0000-4000-8000-000000000088',
+            display_name: '降级测试成员',
+            email: 'degraded-member@example.test',
+            role: 'DEVELOPER',
+            joined_at: '2026-12-09T00:00:00Z',
+          },
+        ],
+      },
+    }))
+
+    const { screen } = await renderApp(`/organizations/${orgId}?tab=members`)
+    await expect.element(screen.getByText(/额度暂不可用/)).toBeVisible()
+    const row = screen.getByRole('row', { name: /降级测试成员/ })
+    await expect.element(row).toHaveTextContent('—')
   })
 })

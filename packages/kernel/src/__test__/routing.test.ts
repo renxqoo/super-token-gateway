@@ -205,4 +205,59 @@ describe("routing kernel math", () => {
       fallback_margin_policy: { default_mode: "budgeted_subsidy" },
     });
   });
+
+  test("property: quantile, headroom, and slow-start curves preserve monotonicity and bounds over randomized inputs", () => {
+    let seed = 20261209;
+    const next = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    };
+    const qs = [0, 0.05, 0.25, 0.5, 0.75, 0.9, 0.99, 1];
+    for (let trial = 0; trial < 80; trial++) {
+      const len = 1 + Math.floor(next() * 25);
+      const samples = Array.from({ length: len }, () => Math.floor(next() * 10_000));
+      const shuffled = [...samples].sort(() => next() - 0.5);
+      const min = Math.min(...samples);
+      const max = Math.max(...samples);
+      let prev = -Infinity;
+      for (const q of qs) {
+        const a = computeSampleQuantile(samples, q)!;
+        const b = computeSampleQuantile(shuffled, q)!;
+        expect(a).toBeCloseTo(b, 9);
+        expect(a).toBeGreaterThanOrEqual(min);
+        expect(a).toBeLessThanOrEqual(max);
+        expect(a).toBeGreaterThanOrEqual(prev - 1e-9);
+        prev = a;
+      }
+      const buckets = emptyTtftBuckets();
+      for (const s of samples) buckets[ttftBucketIndex(s)]! += 1;
+      let prevBucket = -Infinity;
+      for (const q of [0.1, 0.5, 0.9, 0.99]) {
+        const est = estimateTtftQuantileMs(buckets, q)!;
+        expect(est).toBeGreaterThanOrEqual(prevBucket);
+        prevBucket = est;
+      }
+    }
+    for (let i = 0; i < 100; i++) {
+      const u1 = next() * 1.5;
+      const u2 = u1 + next() * 0.5;
+      const f1 = capacityHeadroomFactor(u1);
+      const f2 = capacityHeadroomFactor(u2);
+      expect(f1).toBeGreaterThanOrEqual(f2);
+      expect(f1).toBeGreaterThanOrEqual(0);
+      expect(f1).toBeLessThanOrEqual(1);
+      if (u1 < 1) expect(f1).toBeGreaterThanOrEqual(0.05);
+      if (u1 >= 1) expect(f1).toBe(0);
+    }
+    for (const minW of [0.05, 0.1, 0.25, 0.5]) {
+      let prev = 0;
+      for (const elapsed of [0, 5_000, 15_000, 30_000, 60_000, 120_000]) {
+        const w = slowStartWeightFactor(elapsed, 60_000, minW, 1.5);
+        expect(w).toBeGreaterThanOrEqual(prev);
+        expect(w).toBeGreaterThanOrEqual(minW - 1e-9);
+        expect(w).toBeLessThanOrEqual(1);
+        prev = w;
+      }
+    }
+  });
 });

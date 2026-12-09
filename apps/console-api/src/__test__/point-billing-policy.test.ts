@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
+  allocatedBonusRefundLimit,
   anchorFitsLargestOrder,
   bonusExpiresAt,
+  bonusRefundBasis,
   paidPointsAtoms,
   paidPointsValueMinor,
   pointOrderState,
@@ -267,6 +269,65 @@ describe("refund rules", () => {
                 refundPointsDelta({ ...state, refundMinor: quoted }),
                 label,
               ).toBeLessThanOrEqual(availableAtoms);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  test("property: allocatedBonusRefundLimit matches exact execution admissibility when bonus is allocated", () => {
+    for (const paymentMinor of [1n, 3n, 7n, 1000n]) {
+      for (const bonusAtoms of [1n, 5n, 1800n]) {
+        for (const refundedMinor of [0n, 1n, paymentMinor / 2n, paymentMinor]) {
+          if (refundedMinor > paymentMinor) continue;
+          const priorTarget = refundPaidPoints({
+            paymentMinor,
+            paidPointsAtoms: bonusAtoms,
+            refundMinor: refundedMinor,
+          });
+          for (const priorDebit of [priorTarget, priorTarget + 1n]) {
+            if (priorDebit > bonusAtoms) continue;
+            const basis = bonusRefundBasis(
+              { payment_minor: paymentMinor.toString(), bonus_points_atoms: bonusAtoms.toString() },
+              {
+                refunded_minor: refundedMinor.toString(),
+                refunded_bonus_atoms: priorDebit.toString(),
+              },
+            );
+            const remaining = bonusAtoms - priorDebit;
+            for (const unallocated of [0n, remaining / 3n, remaining]) {
+              const allocated = remaining - unallocated;
+              if (allocated === 0n) {
+                expect(
+                  allocatedBonusRefundLimit(basis, {
+                    expired: false,
+                    available_atoms: unallocated.toString(),
+                    allocated_available_atoms: "0",
+                    allocated_reserved_atoms: "0",
+                  }),
+                ).toBeNull();
+                continue;
+              }
+              const limit = allocatedBonusRefundLimit(basis, {
+                expired: false,
+                available_atoms: unallocated.toString(),
+                allocated_available_atoms: allocated.toString(),
+                allocated_reserved_atoms: "0",
+              })!;
+              const label = `${paymentMinor}/${bonusAtoms}/${refundedMinor}/${priorDebit}/${unallocated}`;
+              expect(limit, label).toBeGreaterThanOrEqual(0n);
+              expect(limit, label).toBeLessThanOrEqual(paymentMinor - refundedMinor);
+              expect(
+                refundPointsDelta({ ...basis, refundMinor: limit }),
+                label,
+              ).toBeLessThanOrEqual(unallocated);
+              if (limit < paymentMinor - refundedMinor) {
+                expect(
+                  refundPointsDelta({ ...basis, refundMinor: limit + 1n }),
+                  label,
+                ).toBeGreaterThan(unallocated);
+              }
             }
           }
         }

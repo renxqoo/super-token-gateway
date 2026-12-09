@@ -377,23 +377,12 @@ function WalletContent({
   )
 }
 
-const accountTabs = [
-  'wallet',
-  'allocations',
-  'flows',
-  'api-keys',
-  'overrides',
-  'credit',
-]
+const baseAccountTabs = ['wallet', 'flows', 'api-keys', 'overrides', 'credit']
 
 export function WalletPage() {
   const { accountId } = route.useParams()
   const search = useSearch({ strict: false }) as { tab?: string }
   const navigate = useNavigate()
-  const activeTab =
-    typeof search.tab === 'string' && accountTabs.includes(search.tab)
-      ? search.tab
-      : 'wallet'
   const accountLookup = useQuery({
     queryKey: ['billing-account-lookup', accountId],
     queryFn: async () => {
@@ -435,53 +424,69 @@ export function WalletPage() {
       }
     >
       <QueryContent query={query}>
-        {(wallet) => (
-          <Tabs
-            value={activeTab}
-            onValueChange={(next) =>
-              void navigate({
-                to: '.',
-                search: (next === 'wallet' ? {} : { tab: next }) as never,
-              })
-            }
-            className='gap-5'
-          >
-            <TabsList aria-label='计费账户详情视图' className='flex-wrap'>
-              <TabsTrigger value='wallet'>钱包与额度批次</TabsTrigger>
-              {wallet.enterprise_managed && (
-                <TabsTrigger value='allocations'>成员额度分配</TabsTrigger>
-              )}
-              <TabsTrigger value='flows'>消费与资金流水</TabsTrigger>
-              <TabsTrigger value='api-keys'>API Key</TabsTrigger>
-              <TabsTrigger value='overrides'>专属定价</TabsTrigger>
-              <TabsTrigger value='credit'>信用策略</TabsTrigger>
-            </TabsList>
-            <TabsContent value='wallet' className='space-y-6'>
-              <WalletContent
-                key={accountId}
-                accountId={accountId}
-                wallet={wallet}
-              />
-            </TabsContent>
-            {wallet.enterprise_managed && (
-              <TabsContent value='allocations'>
-                <AccountMemberAllocations accountId={accountId} />
+        {(wallet) => {
+          const validTabs = wallet.enterprise_managed
+            ? [...baseAccountTabs, 'allocations']
+            : baseAccountTabs
+          const activeTab =
+            typeof search.tab === 'string' && validTabs.includes(search.tab)
+              ? search.tab
+              : 'wallet'
+          return (
+            <Tabs
+              value={activeTab}
+              onValueChange={(next) =>
+                void navigate({
+                  to: '.',
+                  search: (next === 'wallet' ? {} : { tab: next }) as never,
+                })
+              }
+              className='gap-5'
+            >
+              <TabsList aria-label='计费账户详情视图' className='flex-wrap'>
+                <TabsTrigger value='wallet'>钱包与额度批次</TabsTrigger>
+                {wallet.enterprise_managed && (
+                  <TabsTrigger value='allocations'>成员额度分配</TabsTrigger>
+                )}
+                <TabsTrigger value='flows'>消费与资金流水</TabsTrigger>
+                <TabsTrigger value='api-keys'>API Key</TabsTrigger>
+                <TabsTrigger value='overrides'>专属定价</TabsTrigger>
+                <TabsTrigger value='credit'>信用策略</TabsTrigger>
+              </TabsList>
+              <TabsContent value='wallet' className='space-y-6'>
+                <WalletContent
+                  key={accountId}
+                  accountId={accountId}
+                  wallet={wallet}
+                />
               </TabsContent>
-            )}
-            <TabsContent value='flows'>
-              <AccountFlowsTab accountId={accountId} />
-            </TabsContent>
-            <TabsContent value='api-keys'>
-              <AccountApiKeysTab accountId={accountId} />
-            </TabsContent>
-            <TabsContent value='overrides'>
-              <AccountOverridesTab accountId={accountId} />
-            </TabsContent>
-            <TabsContent value='credit'>
-              <AccountCreditTab accountId={accountId} wallet={wallet} />
-            </TabsContent>
-          </Tabs>
-        )}
+              {wallet.enterprise_managed && (
+                <TabsContent value='allocations'>
+                  <AccountMemberAllocations
+                    key={accountId}
+                    accountId={accountId}
+                  />
+                </TabsContent>
+              )}
+              <TabsContent value='flows'>
+                <AccountFlowsTab key={accountId} accountId={accountId} />
+              </TabsContent>
+              <TabsContent value='api-keys'>
+                <AccountApiKeysTab key={accountId} accountId={accountId} />
+              </TabsContent>
+              <TabsContent value='overrides'>
+                <AccountOverridesTab key={accountId} accountId={accountId} />
+              </TabsContent>
+              <TabsContent value='credit'>
+                <AccountCreditTab
+                  key={accountId}
+                  accountId={accountId}
+                  wallet={wallet}
+                />
+              </TabsContent>
+            </Tabs>
+          )
+        }}
       </QueryContent>
     </PageLayout>
   )

@@ -1,4 +1,10 @@
 import { ModelError, optionalObject } from "../values/errors.ts";
+import {
+  customChatReasoningPath,
+  nestChatPath,
+  omitChatPath,
+  readChatReasoning,
+} from "./conversation-text.ts";
 import { hasChoiceFinishReason, hasConversationCompletion } from "./finish.ts";
 import { copyExact, parseProviderJson } from "./json.ts";
 import { mapChatCitationTitle } from "./response-citations.ts";
@@ -127,10 +133,7 @@ function createConversationStreamReview<D extends TextReviewDecision>(
   let tailLane: Lane | undefined;
   let chatField:
     "reasoning" | "custom_reasoning" | "content" | "parts" | "refusal" | "transcript" | undefined;
-  const customReasoningKey =
-    reasoningPath?.length === 1 && reasoningPath[0] !== "reasoning_content"
-      ? reasoningPath[0]
-      : undefined;
+  const customReasoningPath = customChatReasoningPath(reasoningPath);
   let pendingBytes = 0;
   let sourceText = "";
   let sourceBytes = 0;
@@ -433,10 +436,9 @@ function createConversationStreamReview<D extends TextReviewDecision>(
         const usage = body.usage !== null && body.usage !== undefined;
         const reasoning =
           typeof delta.reasoning_content === "string" ? delta.reasoning_content : "";
-        const customReasoning =
-          customReasoningKey && typeof delta[customReasoningKey] === "string"
-            ? (delta[customReasoningKey] as string)
-            : "";
+        const customReasoning = customReasoningPath
+          ? (readChatReasoning(delta, customReasoningPath) ?? "")
+          : "";
         const refusal = typeof delta.refusal === "string" ? delta.refusal : "";
         const audio = optionalObject(delta.audio);
         const transcript = typeof audio.transcript === "string" ? audio.transcript : "";
@@ -467,10 +469,11 @@ function createConversationStreamReview<D extends TextReviewDecision>(
             );
           }
         } else {
-          const remaining: ObjectValue = copyExact(delta, { ...delta });
+          let remaining: ObjectValue = copyExact(delta, { ...delta });
           delete remaining.content;
           if (reasoning) delete remaining.reasoning_content;
-          if (customReasoning && customReasoningKey) delete remaining[customReasoningKey];
+          if (customReasoning && customReasoningPath)
+            remaining = omitChatPath(remaining, customReasoningPath);
           if (refusal) delete remaining.refusal;
           if (remaining.role !== undefined) {
             publish(chatDelta(body, choice, { role: remaining.role }), false);
@@ -500,9 +503,9 @@ function createConversationStreamReview<D extends TextReviewDecision>(
             );
             if (blocked) return result();
           }
-          if (customReasoning && customReasoningKey) {
+          if (customReasoning && customReasoningPath) {
             await reviewField("custom_reasoning", customReasoning, (approved) =>
-              chatDelta(body, choice, { [customReasoningKey]: approved }),
+              chatDelta(body, choice, nestChatPath(customReasoningPath, approved)),
             );
             if (blocked) return result();
           }

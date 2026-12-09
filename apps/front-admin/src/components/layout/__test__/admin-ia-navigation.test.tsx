@@ -339,7 +339,6 @@ describe('Admin 6-domain 20-page enterprise IA', () => {
         enterprise_managed: false,
         created_at: '2026-12-01T00:00:00.000Z',
         updated_at: '2026-12-01T00:00:00.000Z',
-        members: [],
         billing_accounts: [],
       },
     }))
@@ -357,7 +356,6 @@ describe('Admin 6-domain 20-page enterprise IA', () => {
         enterprise_managed: true,
         created_at: '2026-12-01T00:00:00.000Z',
         updated_at: '2026-12-01T00:00:00.000Z',
-        members: [],
         billing_accounts: [],
       },
     }))

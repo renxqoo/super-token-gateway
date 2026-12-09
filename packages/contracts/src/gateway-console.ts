@@ -22,11 +22,27 @@ export const enterpriseMemberQuotaQuerySchema = z.strictObject({
   member_ids: z.array(z.uuid()).min(1).max(200),
 });
 
+const nonNegativeAtomsString = z.string().regex(/^(0|[1-9][0-9]{0,37})$/);
+
+export const enterpriseMemberQuotaItemSchema = z.strictObject({
+  member_id: z.uuid(),
+  available_atoms: nonNegativeAtomsString,
+  spent_atoms: nonNegativeAtomsString,
+  total_granted_atoms: nonNegativeAtomsString,
+});
+
+export const enterpriseMemberQuotaResponseSchema = z.strictObject({
+  currency: z.string().min(1),
+  items: z.array(enterpriseMemberQuotaItemSchema),
+});
+
 export type EnterpriseMemberQuota = {
   available_atoms: string;
   spent_atoms: string;
   total_granted_atoms: string;
 };
+
+export type EnterpriseMemberQuotaResponse = z.output<typeof enterpriseMemberQuotaResponseSchema>;
 
 export function incompatibleGatewayConsoleApi(): GatewayError {
   return new GatewayError(

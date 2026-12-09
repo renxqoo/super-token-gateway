@@ -94,7 +94,6 @@ beforeEach(() => {
       name: '第二企业',
       kind: 'ENTERPRISE',
       status: 'ACTIVE',
-      members: [],
       member_count: 1,
       billing_accounts: [],
     },
@@ -129,7 +128,7 @@ beforeEach(() => {
         body: {
           currency: 'POINTS',
           total: 1,
-          total_granted_atoms: points(value),
+          total_granted_atoms: points(value + 100),
           items: [
             {
               id: `allocation-${value}`,
@@ -159,6 +158,7 @@ it('opens user details from the user list and keeps personal and enterprise acco
   await expect
     .element(screen.getByRole('cell', { name: /2\.00积分/ }))
     .toBeVisible()
+  await expect.element(screen.getByText(/102\.00积分/)).toBeVisible()
   expect(router.state.location.pathname).toBe(`/users/${user.id}`)
   expect(adminServer.requestsTo(allocationQuery(personalAccount))).toHaveLength(
     0
@@ -243,4 +243,164 @@ it('lets administrators distinguish enterprises with identical display names bef
     screen.getByRole('option', { name: '同名团队（team-south）' })
   )
   await expect.element(screen.getByText('第二企业发放')).toBeVisible()
+})
+
+it('shows legacy non-managed enterprise account links, normalizes uppercase orgId, and resets account state across users in the same org', async () => {
+  const secondUser = {
+    ...user,
+    id: '10000000-0000-4000-8000-000000000099',
+    display_name: '另一位企业成员',
+    email: 'other@example.test',
+  }
+  const altAccount = '20000000-0000-4000-8000-000000000099'
+  const legacyOrg = '30000000-0000-4000-8000-000000000098'
+  const legacyAccount = '20000000-0000-4000-8000-000000000098'
+
+  adminServer.on(`GET /users/${user.id}`, () => ({
+    body: {
+      user,
+      organizations: [
+        {
+          id: legacyOrg,
+          name: '传统企业',
+          kind: 'ENTERPRISE',
+          status: 'ACTIVE',
+          memberships: [
+            {
+              member_id: '40000000-0000-4000-8000-000000000098',
+              role: 'OWNER',
+              status: 'ACTIVE',
+              joined_at: timestamp,
+            },
+          ],
+          billing_accounts: [
+            {
+              id: legacyAccount,
+              name: '传统企业美元钱包',
+              currency: 'USD',
+              enabled: true,
+              enterprise_managed: false,
+            },
+          ],
+        },
+        {
+          id: secondOrg,
+          name: '第二企业',
+          kind: 'ENTERPRISE',
+          status: 'ACTIVE',
+          memberships: [
+            {
+              member_id: secondMember,
+              role: 'DEVELOPER',
+              status: 'ACTIVE',
+              joined_at: timestamp,
+            },
+          ],
+          billing_accounts: [
+            {
+              id: secondAccount,
+              name: '第二企业主钱包',
+              currency: 'POINTS',
+              enabled: true,
+              enterprise_managed: true,
+            },
+            {
+              id: altAccount,
+              name: '第二企业辅钱包',
+              currency: 'USD',
+              enabled: true,
+              enterprise_managed: true,
+            },
+          ],
+        },
+      ],
+    },
+  }))
+  adminServer.on(`GET /users/${secondUser.id}`, () => ({
+    body: {
+      user: secondUser,
+      organizations: [
+        {
+          id: secondOrg,
+          name: '第二企业',
+          kind: 'ENTERPRISE',
+          status: 'ACTIVE',
+          memberships: [
+            {
+              member_id: secondMember,
+              role: 'DEVELOPER',
+              status: 'ACTIVE',
+              joined_at: timestamp,
+            },
+          ],
+          billing_accounts: [
+            {
+              id: secondAccount,
+              name: '第二企业主钱包',
+              currency: 'POINTS',
+              enabled: true,
+              enterprise_managed: true,
+            },
+            {
+              id: altAccount,
+              name: '第二企业辅钱包',
+              currency: 'USD',
+              enabled: true,
+              enterprise_managed: true,
+            },
+          ],
+        },
+      ],
+    },
+  }))
+  adminServer.on(allocationQuery(altAccount), () => ({
+    body: {
+      currency: 'USD',
+      total: 1,
+      total_granted_atoms: points(7),
+      items: [
+        {
+          id: 'allocation-alt',
+          member_id: secondMember,
+          amount_atoms: points(7),
+          available_atoms: points(7),
+          spent_atoms: '0',
+          expires_at: null,
+          status: 'ACTIVE',
+          reason: '辅钱包发放',
+          created_at: timestamp,
+        },
+      ],
+    },
+  }))
+
+  const { screen, router } = await renderApp(
+    `/users/${user.id}?orgId=${legacyOrg.toUpperCase()}`
+  )
+  await expect.element(screen.getByText('该企业暂无托管计费账户')).toBeVisible()
+  await expect
+    .element(screen.getByRole('link', { name: '传统企业美元钱包' }))
+    .toHaveAttribute('href', `/billing-accounts/${legacyAccount}`)
+
+  await router.navigate({
+    to: '/users/$userId',
+    params: { userId: user.id },
+    search: { orgId: secondOrg.toUpperCase() },
+  })
+  await expect.element(screen.getByText('第二企业发放')).toBeVisible()
+  await userEvent.click(screen.getByRole('combobox', { name: '企业计费账户' }))
+  await userEvent.click(
+    screen.getByRole('option', { name: '第二企业辅钱包（USD）' })
+  )
+  await expect.element(screen.getByText('辅钱包发放')).toBeVisible()
+
+  await router.navigate({
+    to: '/users/$userId',
+    params: { userId: secondUser.id },
+    search: { orgId: secondOrg },
+  })
+  await expect.element(screen.getByText('第二企业发放')).toBeVisible()
+  await expect
+    .element(screen.getByRole('combobox', { name: '企业计费账户' }))
+    .toHaveTextContent('第二企业主钱包（积分）')
 })

@@ -229,3 +229,60 @@ test("symptom: timed-out queued password work must reject cleanly with 429 witho
   }
   expect(await limiter.runPasswordWork(async () => "recovered")).toBe("recovered");
 });
+
+test.each([
+  [1, 0],
+  [1, 3],
+  [2, 2],
+  [3, 4],
+])(
+  "property: password work limiter (%i workers, %i queue) preserves bounded concurrency, FIFO start order, and zero slot leak",
+  async (maxPasswordWork, maxQueuedPasswordWork) => {
+    const limiter = new LoginRateLimiter({
+      maxPasswordWork,
+      maxQueuedPasswordWork,
+      passwordQueueTimeoutMs: 2_000,
+    });
+    let active = 0;
+    let peakActive = 0;
+    const started: number[] = [];
+    const gates = Array.from({ length: maxPasswordWork + maxQueuedPasswordWork }, () =>
+      Promise.withResolvers<void>(),
+    );
+    const total = maxPasswordWork + maxQueuedPasswordWork + 2;
+    const tasks = Array.from({ length: total }, (_, index) =>
+      limiter
+        .runPasswordWork(async () => {
+          active++;
+          peakActive = Math.max(peakActive, active);
+          started.push(index);
+          try {
+            await gates[index]!.promise;
+            if (index % 3 === 1) throw new Error(`boom-${index}`);
+            return index;
+          } finally {
+            active--;
+          }
+        })
+        .then(
+          (value) => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error }),
+        ),
+    );
+    for (let i = 0; i < gates.length; i++) {
+      gates[i]!.resolve();
+      await Bun.sleep(1);
+    }
+    const outcomes = await Promise.all(tasks);
+    expect(peakActive).toBeLessThanOrEqual(maxPasswordWork);
+    expect(active).toBe(0);
+    expect(started).toEqual(Array.from({ length: gates.length }, (_, i) => i));
+    for (let i = gates.length; i < total; i++) {
+      expect(outcomes[i]).toMatchObject({
+        ok: false,
+        error: { status: 429, code: "too_many_attempts" },
+      });
+    }
+    expect(await limiter.runPasswordWork(async () => "drained")).toBe("drained");
+  },
+);

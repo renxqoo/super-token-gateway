@@ -42,6 +42,7 @@ import {
   resolveEffectiveAccountCreditPolicy,
 } from "../credit-policy.ts";
 import {
+  enrichEnterpriseBalanceFields,
   enrichWalletDecimals,
   parseIsoDateParam,
   parseIsoDatetimeParam,
@@ -218,14 +219,13 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         full ? undefined : enterpriseMemberId,
         full ? enterpriseMemberId : undefined,
       );
-      const enterpriseTotalAtoms =
-        typeof balance.enterprise_total_available_atoms === "string"
-          ? balance.enterprise_total_available_atoms
-          : full &&
-              typeof balance.assignable_atoms === "string" &&
-              typeof balance.member_available_atoms === "string"
-            ? (BigInt(balance.assignable_atoms) + BigInt(balance.member_available_atoms)).toString()
-            : undefined;
+      if (balance.currency !== billingAccount.currency) {
+        throw new GatewayError(
+          503,
+          "currency_mismatch",
+          "Gateway and Console billing account currencies do not match",
+        );
+      }
       return c.json({
         ...enrichWalletDecimals({
           ...balance,
@@ -236,26 +236,10 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
           reserved_atoms: balance.member_reserved_atoms,
           spent_atoms: balance.member_spent_atoms,
         }),
-        assignable_decimal: safeFormatAtoms(balance.assignable_atoms),
-        member_available_decimal: safeFormatAtoms(balance.member_available_atoms),
-        member_reserved_decimal: safeFormatAtoms(balance.member_reserved_atoms),
-        member_spent_decimal: safeFormatAtoms(balance.member_spent_atoms),
-        ...(enterpriseTotalAtoms !== undefined
-          ? {
-              enterprise_total_available_atoms: enterpriseTotalAtoms,
-              enterprise_total_available_decimal: safeFormatAtoms(enterpriseTotalAtoms),
-            }
-          : {}),
-        ...(balance.self_member_available_atoms !== undefined
-          ? {
-              self_member_available_atoms: balance.self_member_available_atoms,
-              self_member_available_decimal: safeFormatAtoms(balance.self_member_available_atoms),
-              self_member_reserved_atoms: balance.self_member_reserved_atoms,
-              self_member_reserved_decimal: safeFormatAtoms(balance.self_member_reserved_atoms),
-              self_member_spent_atoms: balance.self_member_spent_atoms,
-              self_member_spent_decimal: safeFormatAtoms(balance.self_member_spent_atoms),
-            }
-          : {}),
+        ...enrichEnterpriseBalanceFields(balance, {
+          expectedCurrency: billingAccount.currency,
+          includeEnterpriseTotal: full,
+        }),
       });
     }
     if (!billingAccount.gatewaySynced) {

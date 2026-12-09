@@ -1,11 +1,8 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
-import { canReadEnterpriseFinance, requireBillingAccountAccess } from "../auth.ts";
-import {
-  resolveEnterpriseMemberDirectory,
-  searchOrgMemberIds,
-} from "../enterprise-member-lookup.ts";
+import { canReadEnterpriseFinance, recordAuditLog, requireBillingAccountAccess } from "../auth.ts";
+import { queryEnrichedEnterpriseAllocations } from "../enterprise-member-lookup.ts";
 import {
   parseJsonBody,
   parseLimitOffset,
@@ -28,6 +25,15 @@ const grantSchema = z.strictObject({
 });
 const revokeSchema = z.strictObject(operation);
 
+type GrantInput = z.output<typeof grantSchema>;
+type TargetMemberRow = {
+  scope_id: string;
+  enterprise_synced: boolean;
+  enterprise_removal_pending: boolean;
+  status: string;
+  is_platform_admin: boolean;
+};
+
 async function submitAllocation(
   operationId: string,
   submit: () => Promise<Record<string, unknown>>,
@@ -42,6 +48,15 @@ async function submitAllocation(
   }
 }
 
+function isTargetMemberActive(target: TargetMemberRow | undefined): boolean {
+  return Boolean(
+    target?.enterprise_synced &&
+    !target.enterprise_removal_pending &&
+    target.status === "ACTIVE" &&
+    !target.is_platform_admin,
+  );
+}
+
 export function createEnterpriseAllocationRoutes(deps: ConsoleDeps) {
   const app = new Hono<ConsoleEnv>();
   const auth = requireClientAuth(deps);
@@ -53,6 +68,67 @@ export function createEnterpriseAllocationRoutes(deps: ConsoleDeps) {
       throw new GatewayError(404, "not_found", "Enterprise account not found");
     return { ...result, enterpriseMemberId: result.enterpriseMemberId };
   };
+
+  async function executeMemberGrant(input: {
+    actor: { id: string; email: string };
+    billingAccount: { id: string; orgId: string; gatewayBillingAccountId: string };
+    role: string;
+    enterpriseMemberId: string;
+    item: GrantInput;
+    target: TargetMemberRow | undefined;
+    batch: boolean;
+  }) {
+    const memberId = input.item.member_id.toLowerCase();
+    const opId = input.item.operation_id.toLowerCase();
+    if (input.role === "FINANCE" && memberId === input.enterpriseMemberId) {
+      throw new GatewayError(
+        403,
+        "forbidden",
+        "Only owners can allocate to a finance user acting for themselves",
+      );
+    }
+    const targetActive = isTargetMemberActive(input.target);
+    const receipt = await submitAllocation(opId, async () => {
+      try {
+        return await deps.gateway.enterprise.grantEnterpriseAllocation(
+          input.billingAccount.gatewayBillingAccountId,
+          {
+            ...input.item,
+            member_id: memberId,
+            actor_id: input.actor.id,
+            replay_only: !targetActive,
+          },
+        );
+      } catch (error) {
+        if (!targetActive && error instanceof GatewayError && error.code === "not_found") {
+          if (!input.target) throw new GatewayError(404, "not_found", "Member not found");
+          throw new GatewayError(
+            409,
+            "member_not_active",
+            "Enterprise membership has not activated",
+          );
+        }
+        throw error;
+      }
+    });
+    await recordAuditLog(deps.orm, {
+      actor: input.actor,
+      orgId: input.billingAccount.orgId,
+      action: "enterprise.allocation.grant",
+      targetType: "enterprise_allocation",
+      targetId: opId,
+      metadata: {
+        billing_account_id: input.billingAccount.id,
+        member_id: memberId,
+        amount_atoms: input.item.amount_atoms,
+        expires_at: input.item.expires_at,
+        reason: input.item.reason,
+        status: receipt.status,
+        ...(input.batch ? { batch: true } : {}),
+      },
+    });
+    return receipt;
+  }
 
   app.get(path, auth, async (c) => {
     const id = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
@@ -69,52 +145,16 @@ export function createEnterpriseAllocationRoutes(deps: ConsoleDeps) {
       throw new GatewayError(404, "not_found", "Member not found");
     }
     const memberId = canReadEnterpriseFinance(role) ? requestedMemberId : enterpriseMemberId;
-    let memberIds: string[] | undefined;
-    if (canReadEnterpriseFinance(role) && !memberId && search) {
-      memberIds = await searchOrgMemberIds(deps.db, billingAccount.orgId, search);
-      if (memberIds.length === 0) {
-        return c.json({
-          items: [],
-          total: 0,
-          limit,
-          offset,
-          currency: billingAccount.currency,
-        });
-      }
-    }
-    const allocations = await deps.gateway.enterprise.getEnterpriseAllocations(
-      billingAccount.gatewayBillingAccountId,
-      {
+    return c.json(
+      await queryEnrichedEnterpriseAllocations(deps, {
+        billingAccount,
         limit,
         offset,
-        ...(memberId ? { member_id: memberId } : {}),
-        ...(memberIds ? { member_ids: memberIds } : {}),
-      },
-    );
-    const memberById = await resolveEnterpriseMemberDirectory(
-      deps.db,
-      allocations.items.map((item) => (typeof item.member_id === "string" ? item.member_id : null)),
-    );
-    return c.json({
-      total: allocations.total,
-      limit: allocations.limit,
-      offset: allocations.offset,
-      items: allocations.items.map((item) => {
-        const info =
-          typeof item.member_id === "string" ? memberById.get(item.member_id) : undefined;
-        return {
-          ...item,
-          ...(info
-            ? {
-                member_display_name: info.display_name,
-                member_email: info.email,
-                member_role: info.role,
-              }
-            : {}),
-        };
+        memberId,
+        search: canReadEnterpriseFinance(role) ? search : undefined,
+        includeTotalGranted: false,
       }),
-      currency: billingAccount.currency,
-    });
+    );
   });
 
   app.post(path + "/batch", auth, async (c) => {
@@ -130,6 +170,15 @@ export function createEnterpriseAllocationRoutes(deps: ConsoleDeps) {
         items: z.array(grantSchema).min(1).max(200),
       }),
     );
+    const uniqueMemberIds = Array.from(
+      new Set(body.items.map((item) => item.member_id.toLowerCase())),
+    );
+    const targetRows = await deps.db<TargetMemberRow[]>`
+      SELECT m.scope_id, m.enterprise_synced, m.enterprise_removal_pending, u.status, u.is_platform_admin
+      FROM public.org_members m JOIN public.users u ON u.id = m.user_id
+      WHERE m.org_id = ${billingAccount.orgId} AND m.scope_id = ANY(${uniqueMemberIds}::uuid[])
+    `;
+    const targetsByMemberId = new Map(targetRows.map((row) => [row.scope_id.toLowerCase(), row]));
     const succeeded: Array<Record<string, unknown>> = [];
     const failed: Array<{
       member_id: string;
@@ -140,43 +189,15 @@ export function createEnterpriseAllocationRoutes(deps: ConsoleDeps) {
     for (const item of body.items) {
       const memberId = item.member_id.toLowerCase();
       const opId = item.operation_id.toLowerCase();
-      if (role === "FINANCE" && memberId === enterpriseMemberId) {
-        failed.push({
-          member_id: memberId,
-          operation_id: opId,
-          code: "forbidden",
-          message: "Only owners can allocate to a finance user acting for themselves",
-        });
-        continue;
-      }
-      const [target] = await deps.db`
-        SELECT m.enterprise_synced, m.enterprise_removal_pending, u.status, u.is_platform_admin
-        FROM public.org_members m JOIN public.users u ON u.id = m.user_id
-        WHERE m.org_id = ${billingAccount.orgId} AND m.scope_id = ${memberId}
-      `;
-      const targetActive =
-        target?.enterprise_synced &&
-        !target.enterprise_removal_pending &&
-        target.status === "ACTIVE" &&
-        !target.is_platform_admin;
       try {
-        const receipt = await submitAllocation(opId, async () => {
-          try {
-            return await deps.gateway.enterprise.grantEnterpriseAllocation(
-              billingAccount.gatewayBillingAccountId,
-              { ...item, member_id: memberId, actor_id: user.id, replay_only: !targetActive },
-            );
-          } catch (error) {
-            if (!targetActive && error instanceof GatewayError && error.code === "not_found") {
-              if (!target) throw new GatewayError(404, "not_found", "Member not found");
-              throw new GatewayError(
-                409,
-                "member_not_active",
-                "Enterprise membership has not activated",
-              );
-            }
-            throw error;
-          }
+        const receipt = await executeMemberGrant({
+          actor: user,
+          billingAccount,
+          role,
+          enterpriseMemberId,
+          item,
+          target: targetsByMemberId.get(memberId),
+          batch: true,
         });
         succeeded.push(receipt);
       } catch (err) {
@@ -221,40 +242,19 @@ export function createEnterpriseAllocationRoutes(deps: ConsoleDeps) {
     }
     const body = await parseJsonBody(c, grantSchema);
     const memberId = body.member_id.toLowerCase();
-    if (role === "FINANCE" && memberId === enterpriseMemberId) {
-      throw new GatewayError(
-        403,
-        "forbidden",
-        "Only owners can allocate to a finance user acting for themselves",
-      );
-    }
-    const [target] = await deps.db`
-      SELECT m.enterprise_synced, m.enterprise_removal_pending, u.status, u.is_platform_admin
+    const [target] = await deps.db<TargetMemberRow[]>`
+      SELECT m.scope_id, m.enterprise_synced, m.enterprise_removal_pending, u.status, u.is_platform_admin
       FROM public.org_members m JOIN public.users u ON u.id = m.user_id
       WHERE m.org_id = ${billingAccount.orgId} AND m.scope_id = ${memberId}
     `;
-    const targetActive =
-      target?.enterprise_synced &&
-      !target.enterprise_removal_pending &&
-      target.status === "ACTIVE" &&
-      !target.is_platform_admin;
-    const receipt = await submitAllocation(body.operation_id.toLowerCase(), async () => {
-      try {
-        return await deps.gateway.enterprise.grantEnterpriseAllocation(
-          billingAccount.gatewayBillingAccountId,
-          { ...body, member_id: memberId, actor_id: user.id, replay_only: !targetActive },
-        );
-      } catch (error) {
-        if (!targetActive && error instanceof GatewayError && error.code === "not_found") {
-          if (!target) throw new GatewayError(404, "not_found", "Member not found");
-          throw new GatewayError(
-            409,
-            "member_not_active",
-            "Enterprise membership has not activated",
-          );
-        }
-        throw error;
-      }
+    const receipt = await executeMemberGrant({
+      actor: user,
+      billingAccount,
+      role,
+      enterpriseMemberId,
+      item: body,
+      target,
+      batch: false,
     });
     return c.json(receipt, receipt.status === "PENDING_CONFIRMATION" ? 202 : 201);
   });
@@ -268,7 +268,8 @@ export function createEnterpriseAllocationRoutes(deps: ConsoleDeps) {
     }
     const body = await parseJsonBody(c, revokeSchema);
     const allocationId = parseUuid(c.req.param("id"), "id");
-    const receipt = await submitAllocation(body.operation_id.toLowerCase(), () =>
+    const opId = body.operation_id.toLowerCase();
+    const receipt = await submitAllocation(opId, () =>
       deps.gateway.enterprise.revokeEnterpriseAllocation(
         billingAccount.gatewayBillingAccountId,
         allocationId,
@@ -279,6 +280,19 @@ export function createEnterpriseAllocationRoutes(deps: ConsoleDeps) {
         },
       ),
     );
+    await recordAuditLog(deps.orm, {
+      actor: user,
+      orgId: billingAccount.orgId,
+      action: "enterprise.allocation.revoke",
+      targetType: "enterprise_allocation",
+      targetId: allocationId,
+      metadata: {
+        billing_account_id: billingAccount.id,
+        operation_id: opId,
+        reason: body.reason,
+        status: receipt.status,
+      },
+    });
     return c.json(receipt, receipt.status === "PENDING_CONFIRMATION" ? 202 : 200);
   });
   return app;

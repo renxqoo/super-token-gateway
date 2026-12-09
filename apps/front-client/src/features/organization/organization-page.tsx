@@ -21,7 +21,7 @@ import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
 import { createIntentSubmitter } from '@/lib/intent-id'
 import { billingUnitLabel, decimalToAtoms } from '@/lib/money'
-import { statusLabel } from '@/lib/status'
+import { orgRoleValues, statusLabel } from '@/lib/status'
 import {
   amount,
   currencySchema,
@@ -507,7 +507,7 @@ function OrganizationContent() {
       header: '发放额度',
       cell: ({ row }) => (
         <Amount
-          atoms={row.original.amount_atoms ?? row.original.granted_atoms ?? '0'}
+          atoms={row.original.amount_atoms}
           currency={row.original.currency ?? allocCurrency}
         />
       ),
@@ -536,10 +536,7 @@ function OrganizationContent() {
       id: 'status',
       header: '状态',
       cell: ({ row }) => (
-        <StatusBadge
-          domain='allocation'
-          value={row.original.status ?? row.original.state ?? 'ACTIVE'}
-        />
+        <StatusBadge domain='allocation' value={row.original.status} />
       ),
     },
     {
@@ -550,7 +547,6 @@ function OrganizationContent() {
     {
       id: 'actions',
       cell: ({ row: { original } }) => {
-        const st = original.status ?? original.state ?? 'ACTIVE'
         const isFinanceSelf =
           callerRole === 'FINANCE' &&
           Boolean(userEmail) &&
@@ -558,7 +554,7 @@ function OrganizationContent() {
         const canRevoke =
           canManageAllocations &&
           !isFinanceSelf &&
-          st === 'ACTIVE' &&
+          original.status === 'ACTIVE' &&
           original.available_atoms !== '0'
         return canRevoke ? (
           <Button
@@ -787,11 +783,11 @@ function OrganizationContent() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value='ALL'>全部角色</SelectItem>
-                    <SelectItem value='OWNER'>所有者</SelectItem>
-                    <SelectItem value='ADMIN'>管理员</SelectItem>
-                    <SelectItem value='FINANCE'>财务</SelectItem>
-                    <SelectItem value='DEVELOPER'>开发者</SelectItem>
-                    <SelectItem value='VIEWER'>只读成员</SelectItem>
+                    {orgRoleValues.map((role) => (
+                      <SelectItem key={role} value={role}>
+                        {statusLabel('orgRole', role)}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>

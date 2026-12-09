@@ -175,3 +175,109 @@ test("user detail and allocation totals isolate accounts and retain a previous m
     data: { items: [], total: 0, total_granted_atoms: "0" },
   });
 });
+
+test("client allocation list omits total_granted_atoms, grants and revokes record audit logs, and enterprise indexes serve lookups", async () => {
+  const enterprise = await createEnterprise("audit-index-owner@test.invalid", 200);
+  const dev1 = await h.registerUser("audit-index-dev1@test.invalid");
+  const dev2 = await h.registerUser("audit-index-dev2@test.invalid");
+  const m1 = await accept(await inviteExisting(enterprise, dev1));
+  const m2 = await accept(await inviteExisting(enterprise, dev2));
+
+  const single = grant(m1, 12);
+  expect(
+    await h.clientApi("POST", allocations(enterprise), enterprise.owner.accessToken, single),
+  ).toMatchObject({ status: 201 });
+
+  const batchItems = [grant(m1, 7), grant(m2, 9)];
+  expect(
+    await h.clientApi("POST", `${allocations(enterprise)}/batch`, enterprise.owner.accessToken, {
+      items: batchItems,
+    }),
+  ).toMatchObject({ status: 201 });
+
+  const revokeOp = crypto.randomUUID();
+  expect(
+    await h.clientApi(
+      "POST",
+      `${allocations(enterprise)}/${single.operation_id}/revoke`,
+      enterprise.owner.accessToken,
+      { operation_id: revokeOp, reason: "Audit coverage revoke" },
+    ),
+  ).toMatchObject({ status: 200 });
+
+  const clientList = await h.clientApi<{
+    items: unknown[];
+    total: number;
+    total_granted_atoms?: string;
+  }>(
+    "GET",
+    `${allocations(enterprise)}?member_id=${m1}&limit=10&offset=0`,
+    enterprise.owner.accessToken,
+  );
+  expect(clientList.status).toBe(200);
+  expect(clientList.data.total).toBe(2);
+  expect(clientList.data.total_granted_atoms).toBeUndefined();
+
+  const auditRows = await h.conDb<
+    {
+      action: string;
+      actor_user_id: string;
+      target_id: string;
+      metadata: string | Record<string, unknown>;
+    }[]
+  >`
+    SELECT action, actor_user_id, target_id, metadata
+    FROM public.console_audit_logs
+    WHERE org_id = ${enterprise.organization_id}
+      AND action IN ('enterprise.allocation.grant', 'enterprise.allocation.revoke')
+    ORDER BY created_at ASC, id ASC
+  `;
+  const parsedAudits = auditRows.map((row) => ({
+    ...row,
+    metadata:
+      typeof row.metadata === "string"
+        ? (JSON.parse(row.metadata) as Record<string, unknown>)
+        : row.metadata,
+  }));
+  expect(parsedAudits).toHaveLength(4);
+  expect(parsedAudits.filter((r) => r.action === "enterprise.allocation.grant")).toHaveLength(3);
+  expect(
+    parsedAudits.filter(
+      (r) => r.action === "enterprise.allocation.grant" && r.metadata.batch === true,
+    ),
+  ).toHaveLength(2);
+  expect(parsedAudits.find((r) => r.action === "enterprise.allocation.revoke")).toMatchObject({
+    actor_user_id: enterprise.owner.user.id,
+    target_id: single.operation_id,
+    metadata: { operation_id: revokeOp },
+  });
+
+  const conIndexes = await h.conDb<{ indexname: string }[]>`
+    SELECT indexname
+    FROM pg_indexes
+    WHERE schemaname = 'public' AND tablename = 'enterprise_membership_history'
+  `;
+  expect(conIndexes.map((r) => r.indexname)).toEqual(
+    expect.arrayContaining([
+      "enterprise_membership_history_user_idx",
+      "enterprise_membership_history_org_idx",
+    ]),
+  );
+
+  const planRows = await h.gwDb.begin(async (tx) => {
+    await tx`SET LOCAL enable_seqscan = off`;
+    return tx<{ "QUERY PLAN": unknown }[]>`
+      EXPLAIN (FORMAT JSON)
+      SELECT a.member_id, COALESCE(SUM(a.amount_atoms), 0)::text AS total_granted_atoms
+      FROM public.billing_accounts b
+      JOIN public.enterprise_accounts e ON e.billing_account_id = b.id
+      LEFT JOIN public.wallets w
+        ON w.billing_account_id = b.id AND w.currency = b.currency
+      LEFT JOIN public.enterprise_allocations a
+        ON a.billing_account_id = b.id AND a.wallet_id = w.id AND a.member_id = ANY(${[m1, m2]}::uuid[])
+      WHERE b.id = ${enterprise.billing_account_id}
+      GROUP BY a.member_id
+    `;
+  });
+  expect(JSON.stringify(planRows)).toContain("enterprise_allocations_member_idx");
+});

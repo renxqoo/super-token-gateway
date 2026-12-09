@@ -3,19 +3,14 @@ import { useQuery } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { financeApi, type AdminEnterpriseAllocation } from '@/api/finance'
 import { formatDateTime } from '@/lib/datetime'
-import { Badge } from '@/components/ui/badge'
+import { usePager } from '@/hooks/use-pager'
 import { Input } from '@/components/ui/input'
 import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
+import { StatusBadge } from '@/components/display/status-badge'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { DataGrid, Pager } from '@/components/resource-table'
-
-function allocationStatusBadge(status: AdminEnterpriseAllocation['status']) {
-  if (status === 'ACTIVE') return <Badge variant='secondary'>生效中</Badge>
-  if (status === 'REVOKED') return <Badge variant='outline'>已收回</Badge>
-  return <Badge variant='destructive'>已过期</Badge>
-}
 
 export function AccountMemberAllocations({
   accountId,
@@ -25,21 +20,20 @@ export function AccountMemberAllocations({
   memberId?: string
 }) {
   const [search, setSearch] = useState('')
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
+  const pager = usePager(20)
   const query = useQuery({
     queryKey: [
       'wallet-member-allocations',
       accountId,
       memberId,
       search,
-      page,
-      pageSize,
+      pager.pageSize,
+      pager.offset,
     ],
     queryFn: () =>
       financeApi.listMemberAllocations(accountId, {
-        limit: pageSize,
-        offset: (page - 1) * pageSize,
+        limit: pager.pageSize,
+        offset: pager.offset,
         ...(memberId
           ? { member_id: memberId }
           : search.trim()
@@ -96,7 +90,9 @@ export function AccountMemberAllocations({
     {
       accessorKey: 'status',
       header: '状态',
-      cell: ({ row }) => allocationStatusBadge(row.original.status),
+      cell: ({ row }) => (
+        <StatusBadge domain='allocation' value={row.original.status} />
+      ),
     },
     { accessorKey: 'reason', header: '说明' },
     {
@@ -131,7 +127,7 @@ export function AccountMemberAllocations({
             value={search}
             onChange={(event) => {
               setSearch(event.target.value)
-              setPage(1)
+              pager.reset()
             }}
             className='h-8 w-56'
           />
@@ -159,20 +155,7 @@ export function AccountMemberAllocations({
                 getRowId={(item) => item.id}
                 emptyText='暂无成员额度分配记录'
               />
-              <Pager
-                page={page}
-                pageSize={pageSize}
-                hasNext={page * pageSize < totalCount}
-                total={totalCount}
-                onChange={(patch) => {
-                  if (patch.pageSize !== undefined) {
-                    setPageSize(patch.pageSize)
-                    setPage(1)
-                    return
-                  }
-                  setPage(patch.page ?? 1)
-                }}
-              />
+              <Pager {...pager.pagerProps(totalCount)} />
             </div>
           )
         }}

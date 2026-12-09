@@ -1,11 +1,11 @@
 import { Hono } from "hono";
-import { and, asc, desc, eq, ilike, or, sql, type SQL as DrizzleSQL } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
 import { SERVICE_POINTS } from "@gateway/kernel";
 import { openPersonalPointsAccount } from "../personal-billing-accounts.ts";
 import { syncEnterpriseMember } from "../enterprise-members.ts";
-import { orgRoleOrderSql } from "../enterprise-member-lookup.ts";
+import { listOrgMembersPage } from "../enterprise-member-lookup.ts";
 import { registerOrgInvitationRoutes } from "./org-invitations.ts";
 import {
   defaultBillingAccountId,
@@ -187,43 +187,17 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
     const roleFilter = c.req.query("role")?.trim();
     const hasPaging = c.req.query("limit") !== undefined || c.req.query("offset") !== undefined;
     const { limit, offset } = hasPaging ? parseLimitOffset(c, 50, 200) : { limit: 1000, offset: 0 };
-    const conds: DrizzleSQL[] = [eq(orgMembers.orgId, orgId)];
-    if (search) {
-      conds.push(or(ilike(users.displayName, `%${search}%`), ilike(users.email, `%${search}%`))!);
-    }
-    if (roleFilter && ["OWNER", "ADMIN", "FINANCE", "DEVELOPER", "VIEWER"].includes(roleFilter)) {
-      conds.push(eq(orgMembers.role, roleFilter as OrgRole));
-    }
-    const where = and(...conds);
-    const roleOrder = orgRoleOrderSql(orgMembers.role);
-    const [rows, countRows] = await Promise.all([
-      deps.orm
-        .select({
-          user_id: users.id,
-          member_id: orgMembers.scopeId,
-          email: users.email,
-          display_name: users.displayName,
-          role: orgMembers.role,
-          joined_at: orgMembers.createdAt,
-          membership_active: sql<boolean>`${users.status} = 'ACTIVE' AND NOT ${users.isPlatformAdmin} AND (
-            ${!membership.enterpriseManaged} OR (${orgMembers.enterpriseSynced} AND NOT ${orgMembers.enterpriseRemovalPending})
-          )`,
-        })
-        .from(orgMembers)
-        .innerJoin(users, eq(users.id, orgMembers.userId))
-        .where(where)
-        .orderBy(asc(roleOrder), asc(orgMembers.createdAt), asc(orgMembers.scopeId))
-        .limit(limit)
-        .offset(offset),
-      deps.orm
-        .select({ total: sql<number>`count(*)::int` })
-        .from(orgMembers)
-        .innerJoin(users, eq(users.id, orgMembers.userId))
-        .where(where),
-    ]);
+    const { items, total } = await listOrgMembersPage(deps.orm, orgId, {
+      limit,
+      offset,
+      search,
+      role: roleFilter,
+      includeActive: true,
+      enterpriseManaged: membership.enterpriseManaged,
+    });
     return c.json({
-      items: rows,
-      total: Number(countRows[0]?.total ?? 0),
+      items,
+      total,
       ...(hasPaging ? { limit, offset } : {}),
     });
   });

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createLedgerEngine } from "@gateway/ledger";
 import {
   accept,
   allocations,
@@ -10,7 +11,12 @@ import {
   issueKey,
   registerEnterpriseFixture,
 } from "./console-enterprise-fixture.ts";
-import { adminAccess, h } from "./console-finance-fixture.ts";
+import {
+  accountId as supplierAccountId,
+  adminAccess,
+  channelId,
+  h,
+} from "./console-finance-fixture.ts";
 
 registerEnterpriseFixture();
 
@@ -193,6 +199,66 @@ test("a member quota snapshot is scoped to the current currency wallet and a sta
       items: [{ member_id: member, available_atoms: atoms(15), total_granted_atoms: atoms(15) }],
     },
   });
+  expect(
+    await h.gatewayInternalApi(
+      "POST",
+      `/internal/v1/console/billing-accounts/${accountId}/enterprise/allocations/query`,
+      { member_id: member, limit: 20, offset: 0 },
+    ),
+  ).toMatchObject({
+    status: 200,
+    data: {
+      currency: "EUR",
+      total: 1,
+      total_granted_atoms: atoms(15),
+      items: [{ id: eurGrant.operation_id, member_id: member, amount_atoms: atoms(15) }],
+    },
+  });
+  expect(
+    await h.gatewayInternalApi(
+      "POST",
+      `/internal/v1/console/billing-accounts/${accountId}/enterprise/allocations/query`,
+      { member_id: member, member_ids: [], limit: 20, offset: 0 },
+    ),
+  ).toMatchObject({
+    status: 200,
+    data: {
+      currency: "EUR",
+      items: [],
+      total: 0,
+      total_granted_atoms: "0",
+    },
+  });
+  expect(
+    await h.adminApi(
+      "GET",
+      `/admin/v1/finance/billing-accounts/${accountId}/member-allocations?member_id=${member}`,
+      adminAccess,
+    ),
+  ).toMatchObject({
+    status: 503,
+    data: { error: { code: "currency_mismatch" } },
+  });
+  expect(
+    await h.clientApi(
+      "GET",
+      `${allocations(enterprise)}?member_id=${member}`,
+      enterprise.owner.accessToken,
+    ),
+  ).toMatchObject({
+    status: 503,
+    data: { error: { code: "currency_mismatch" } },
+  });
+  const staleWallet = await h.adminApi<Record<string, unknown>>(
+    "GET",
+    `/admin/v1/finance/billing-accounts/${accountId}/wallet`,
+    adminAccess,
+  );
+  expect(staleWallet.status).toBe(200);
+  expect(staleWallet.data.currency).toBe("USD");
+  expect(staleWallet.data.assignable_atoms).toBeUndefined();
+  expect(staleWallet.data.member_available_atoms).toBeUndefined();
+  expect(staleWallet.data.enterprise_total_available_atoms).toBeUndefined();
   const page = await h.adminApi<{ items: { member_id: string; quota?: unknown }[] }>(
     "GET",
     `/admin/v1/orgs/${enterprise.organization_id}/members?role=DEVELOPER&billing_account_id=${accountId}`,
@@ -204,4 +270,127 @@ test("a member quota snapshot is scoped to the current currency wallet and a sta
   });
   expect(page.data.items).toMatchObject([{ member_id: member }]);
   expect(page.data.items[0]?.quota).toBeUndefined();
+});
+
+test("in-flight holds reduce member quota available_atoms and malformed or invalid quota queries are guarded", async () => {
+  const enterprise = await createEnterprise("quota-hold-owner@test.invalid", 200);
+  const dev = await inviteMember(enterprise, "quota-hold-dev@test.invalid");
+  const memberId = await accept(dev);
+  expect(
+    await h.clientApi(
+      "POST",
+      allocations(enterprise),
+      enterprise.owner.accessToken,
+      grant(memberId, 50),
+    ),
+  ).toMatchObject({ status: 201 });
+  const keyRes = await h.clientApi<{ id: string }>(
+    "POST",
+    `/api/v1/billing-accounts/${enterprise.billing_account_id}/api-keys`,
+    dev.user.accessToken,
+    { name: "quota-hold-key" },
+  );
+  expect(keyRes.status).toBe(201);
+
+  const ledger = createLedgerEngine(h.gwDb, { enableLeases: false, batchWindowMs: 1 });
+  const requestId = crypto.randomUUID();
+  try {
+    const held = await ledger.acquireHold({
+      request_id: requestId,
+      attempt_id: crypto.randomUUID(),
+      billing_account_id: enterprise.billing_account_id,
+      api_key_id: keyRes.data.id,
+      currency: "USD",
+      operation: "chat",
+      model: "audit-gpt",
+      idempotency_key: null,
+      fingerprint: "quota-hold-fp",
+      customer_atoms: atoms(18),
+      supplier_account_id: supplierAccountId,
+      supplier_channel_id: channelId,
+      supplier_currency: "USD",
+      supplier_atoms: atoms(5),
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+    });
+    expect(held.ok).toBe(true);
+
+    const duringHold = await h.adminApi<{
+      items: {
+        member_id: string;
+        quota?: { available_atoms: string; spent_atoms: string; total_granted_atoms: string };
+      }[];
+    }>(
+      "GET",
+      `/admin/v1/orgs/${enterprise.organization_id}/members?role=DEVELOPER&billing_account_id=${enterprise.billing_account_id}`,
+      adminAccess,
+    );
+    expect(duringHold.status).toBe(200);
+    expect(duringHold.data.items).toMatchObject([
+      {
+        member_id: memberId,
+        quota: {
+          available_atoms: atoms(32),
+          spent_atoms: "0",
+          total_granted_atoms: atoms(50),
+        },
+      },
+    ]);
+    await ledger.releaseHold(requestId);
+  } finally {
+    await ledger.drain();
+  }
+
+  const internalPath = `/internal/v1/console/billing-accounts/${enterprise.billing_account_id}/enterprise/member-quotas/query`;
+  for (const responseFactory of [
+    () =>
+      new Response(JSON.stringify({ currency: "USD" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    () => new Response("404 Not Found", { status: 404 }),
+  ]) {
+    h.setGatewayInterceptor(async (url, _init, forward) =>
+      new URL(url).pathname === internalPath ? responseFactory() : forward(),
+    );
+    try {
+      const degraded = await h.adminApi<{
+        quota_unavailable?: boolean;
+        items: { member_id: string; quota?: unknown }[];
+      }>(
+        "GET",
+        `/admin/v1/orgs/${enterprise.organization_id}/members?role=DEVELOPER&billing_account_id=${enterprise.billing_account_id}`,
+        adminAccess,
+      );
+      expect(degraded).toMatchObject({
+        status: 200,
+        data: { quota_unavailable: true },
+      });
+      expect(degraded.data.items[0]?.quota).toBeUndefined();
+    } finally {
+      h.setGatewayInterceptor(null);
+    }
+  }
+
+  expect(
+    await h.adminApi(
+      "GET",
+      `/admin/v1/orgs/${enterprise.organization_id}/members?billing_account_id=not-a-uuid`,
+      adminAccess,
+    ),
+  ).toMatchObject({ status: 400 });
+  expect(
+    await h.adminApi(
+      "GET",
+      `/admin/v1/orgs/${enterprise.organization_id}/members?billing_account_id=${enterprise.billing_account_id}`,
+      dev.user.accessToken,
+    ),
+  ).toMatchObject({ status: 401 });
+  expect(await h.gatewayInternalApi("POST", internalPath, { member_ids: [] })).toMatchObject({
+    status: 400,
+  });
+  expect(
+    await h.gatewayInternalApi("POST", internalPath, {
+      member_ids: Array.from({ length: 201 }, () => crypto.randomUUID()),
+    }),
+  ).toMatchObject({ status: 400 });
 });

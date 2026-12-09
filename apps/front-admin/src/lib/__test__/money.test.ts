@@ -123,4 +123,57 @@ describe('money', () => {
     expect(lotKindLabel('CASH', 'CNY')).toBe('现金')
     expect(lotKindLabel('GRANT', 'USD')).toBe('赠金')
   })
+
+  it('property: minorToMajorDecimal and parseMajorToMinor roundtrip exactly across currency digits', () => {
+    let seed = 20261209
+    const nextInt = (max: number) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      return seed % max
+    }
+    for (const digits of [0, 1, 2, 3, 4]) {
+      const boundaries = [
+        0n,
+        1n,
+        9n,
+        10n,
+        99n,
+        100n,
+        999_999_999_999n,
+        1_000_000_000_000n,
+      ]
+      for (const minor of boundaries) {
+        const major = minorToMajorDecimal(minor.toString(), digits)
+        const parsed = parseMajorToMinor(major, digits, {
+          allowZero: minor === 0n,
+        })
+        expect(parsed, `digits=${digits} minor=${minor}`).toEqual({
+          ok: true,
+          minor: minor.toString(),
+        })
+      }
+      for (let i = 0; i < 40; i++) {
+        const minor = BigInt(1 + nextInt(999_999_999))
+        const major = minorToMajorDecimal(minor.toString(), digits)
+        expect(parseMajorToMinor(major, digits)).toEqual({
+          ok: true,
+          minor: minor.toString(),
+        })
+        if (digits > 0) {
+          const tooManyDecimals = `1.${'1'.repeat(digits + 1)}`
+          expect(parseMajorToMinor(tooManyDecimals, digits).ok).toBe(false)
+        }
+      }
+    }
+  })
+
+  it('property: formatCompactAtoms never collapses any positive atom amount to zero', () => {
+    for (let exp = 0n; exp <= 22n; exp++) {
+      for (const coeff of [1n, 5n, 9n]) {
+        const atoms = (coeff * 10n ** exp).toString()
+        const rendered = formatCompactAtoms(atoms)
+        expect(rendered, `atoms=${atoms}`).not.toBe('0.00')
+        expect(rendered, `atoms=${atoms}`).toMatch(/[1-9]/)
+      }
+    }
+  })
 })

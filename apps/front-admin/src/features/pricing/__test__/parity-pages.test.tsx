@@ -287,7 +287,6 @@ describe('front-admin parity pages', () => {
         enterprise_managed: true,
         created_at: '2026-12-01T00:00:00.000Z',
         updated_at: '2026-12-01T00:00:00.000Z',
-        members: [],
         billing_accounts: [],
       },
     }))
@@ -385,9 +384,14 @@ describe('front-admin parity pages', () => {
       adminServer.on(`GET /orgs/${org.id}`, () => ({
         body: {
           ...org,
-          members: [],
           billing_accounts: [
-            { id: 'ba-1', enterpriseManaged: org.enterprise_managed },
+            {
+              id: 'ba-1',
+              name: 'Default',
+              currency: 'USD',
+              enabled: true,
+              enterprise_managed: org.enterprise_managed,
+            },
           ],
         },
       }))

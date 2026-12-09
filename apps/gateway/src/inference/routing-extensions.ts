@@ -672,26 +672,27 @@ export function applyRoutingExtensions(
     return list.map((cand, idx) => ({ ...cand, priority: 1_000_000 - idx }));
   }
 
-  if (prefs?.preferredMaxLatency !== undefined || prefs?.preferredMinThroughput !== undefined) {
-    const span =
-      Math.max(...list.map((candidate) => candidate.priority)) -
-      Math.min(...list.map((candidate) => candidate.priority)) +
-      1;
-    return list.map((candidate) => ({
-      ...candidate,
-      priority: candidate.priority - penalty(candidate) * span,
-    }));
-  }
-
+  let ordered = list;
   if (stickyChannelId) {
-    const idx = list.findIndex((cand) => cand.channel_id === stickyChannelId);
+    const idx = ordered.findIndex((cand) => cand.channel_id === stickyChannelId);
     if (idx >= 0) {
-      const topPriority = Math.max(...list.map((c) => c.priority));
-      return list.map((cand) =>
+      const topPriority = Math.max(...ordered.map((c) => c.priority));
+      ordered = ordered.map((cand) =>
         cand.channel_id === stickyChannelId ? { ...cand, priority: topPriority + 1 } : cand,
       );
     }
   }
 
-  return list;
+  if (prefs?.preferredMaxLatency !== undefined || prefs?.preferredMinThroughput !== undefined) {
+    const span =
+      Math.max(...ordered.map((candidate) => candidate.priority)) -
+      Math.min(...ordered.map((candidate) => candidate.priority)) +
+      1;
+    return ordered.map((candidate) => ({
+      ...candidate,
+      priority: candidate.priority - penalty(candidate) * span,
+    }));
+  }
+
+  return ordered;
 }

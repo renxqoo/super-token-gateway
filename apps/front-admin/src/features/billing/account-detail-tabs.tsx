@@ -9,6 +9,7 @@ import { type Charge, type Transaction, type Wallet } from '@/api/finance'
 import { type AdminApiKeyItem } from '@/api/parity'
 import { formatDateTime } from '@/lib/datetime'
 import { formatRatioPercent } from '@/lib/ratio'
+import { usePager } from '@/hooks/use-pager'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -222,26 +223,34 @@ const overrideColumns: ColumnDef<PricingOverride>[] = [
 ]
 
 export function AccountFlowsTab({ accountId }: { accountId: string }) {
-  const [chargePage, setChargePage] = useState(1)
-  const [chargeSize, setChargeSize] = useState(20)
-  const [txPage, setTxPage] = useState(1)
-  const [txSize, setTxSize] = useState(20)
+  const chargePager = usePager(20)
+  const txPager = usePager(20)
   const chargesQuery = useQuery({
-    queryKey: ['wallet-charges', accountId, chargePage, chargeSize],
+    queryKey: [
+      'wallet-charges',
+      accountId,
+      chargePager.pageSize,
+      chargePager.offset,
+    ],
     queryFn: () =>
       financeApi.listCharges({
         billing_account_id: accountId,
-        limit: chargeSize,
-        offset: (chargePage - 1) * chargeSize,
+        limit: chargePager.pageSize,
+        offset: chargePager.offset,
       }),
   })
   const txQuery = useQuery({
-    queryKey: ['wallet-transactions', accountId, txPage, txSize],
+    queryKey: [
+      'wallet-transactions',
+      accountId,
+      txPager.pageSize,
+      txPager.offset,
+    ],
     queryFn: () =>
       financeApi.listTransactions({
         billing_account_id: accountId,
-        limit: txSize,
-        offset: (txPage - 1) * txSize,
+        limit: txPager.pageSize,
+        offset: txPager.offset,
       }),
   })
 
@@ -272,20 +281,7 @@ export function AccountFlowsTab({ accountId }: { accountId: string }) {
                   getRowId={(item) => item.id}
                   emptyText='暂无消费记录'
                 />
-                <Pager
-                  page={chargePage}
-                  pageSize={chargeSize}
-                  hasNext={chargePage * chargeSize < totalCount}
-                  total={totalCount}
-                  onChange={(patch) => {
-                    if (patch.pageSize !== undefined) {
-                      setChargeSize(patch.pageSize)
-                      setChargePage(1)
-                      return
-                    }
-                    setChargePage(patch.page ?? 1)
-                  }}
-                />
+                <Pager {...chargePager.pagerProps(totalCount)} />
               </div>
             )
           }}
@@ -321,20 +317,7 @@ export function AccountFlowsTab({ accountId }: { accountId: string }) {
                   getRowId={(item) => item.id}
                   emptyText='暂无资金流水'
                 />
-                <Pager
-                  page={txPage}
-                  pageSize={txSize}
-                  hasNext={txPage * txSize < totalCount}
-                  total={totalCount}
-                  onChange={(patch) => {
-                    if (patch.pageSize !== undefined) {
-                      setTxSize(patch.pageSize)
-                      setTxPage(1)
-                      return
-                    }
-                    setTxPage(patch.page ?? 1)
-                  }}
-                />
+                <Pager {...txPager.pagerProps(totalCount)} />
               </div>
             )
           }}
@@ -346,15 +329,20 @@ export function AccountFlowsTab({ accountId }: { accountId: string }) {
 
 export function AccountApiKeysTab({ accountId }: { accountId: string }) {
   const [search, setSearch] = useState('')
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
+  const pager = usePager(20)
   const query = useQuery({
-    queryKey: ['wallet-api-keys', accountId, search, page, pageSize],
+    queryKey: [
+      'wallet-api-keys',
+      accountId,
+      search,
+      pager.pageSize,
+      pager.offset,
+    ],
     queryFn: () =>
       parityApi.listApiKeys({
         billing_account_id: accountId,
-        limit: pageSize,
-        offset: (page - 1) * pageSize,
+        limit: pager.pageSize,
+        offset: pager.offset,
         ...(search.trim() ? { search: search.trim() } : {}),
       }),
   })
@@ -370,7 +358,7 @@ export function AccountApiKeysTab({ accountId }: { accountId: string }) {
             value={search}
             onChange={(event) => {
               setSearch(event.target.value)
-              setPage(1)
+              pager.reset()
             }}
             className='h-8 w-52'
           />
@@ -396,20 +384,7 @@ export function AccountApiKeysTab({ accountId }: { accountId: string }) {
                 getRowId={(item) => item.id}
                 emptyText='该账户暂无 API Key'
               />
-              <Pager
-                page={page}
-                pageSize={pageSize}
-                hasNext={page * pageSize < totalCount}
-                total={totalCount}
-                onChange={(patch) => {
-                  if (patch.pageSize !== undefined) {
-                    setPageSize(patch.pageSize)
-                    setPage(1)
-                    return
-                  }
-                  setPage(patch.page ?? 1)
-                }}
-              />
+              <Pager {...pager.pagerProps(totalCount)} />
             </div>
           )
         }}

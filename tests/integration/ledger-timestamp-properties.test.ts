@@ -240,12 +240,26 @@ test.each(["UTC", "Asia/Shanghai", "Asia/Kolkata", "America/St_Johns", "Pacific/
         );
 
         const queries = createLedgerQueries(db);
-        const [chargesRes, holdsRes, entriesRes, detail] = await Promise.all([
-          queries.listCharges({ request_id: entry.requestId }),
-          queries.listHolds({ billing_account_id: account.id }),
-          queries.listLedgerEntries({ request_id: entry.requestId }),
-          queries.getRequestBilling(entry.requestId),
-        ]);
+        const [chargesRes, holdsRes, entriesRes, detail, walletSnap, fundingRes] =
+          await Promise.all([
+            queries.listCharges({ request_id: entry.requestId }),
+            queries.listHolds({ billing_account_id: account.id }),
+            queries.listLedgerEntries({ request_id: entry.requestId }),
+            queries.getRequestBilling(entry.requestId),
+            f.ledger.getWalletWithLots(account.id, "PTS"),
+            queries.listFundingOperations({ billing_account_id: account.id }),
+          ]);
+
+        const rawLots = await db<{ id: string; created_at: Date; expires_at: Date | null }[]>`
+          SELECT id::text AS id, created_at, expires_at
+          FROM public.wallet_lots
+          WHERE wallet_id = ${walletSnap!.id}::uuid
+        `;
+        const rawFunding = await db<{ id: string; created_at: Date }[]>`
+          SELECT id::text AS id, created_at
+          FROM public.funding_operations
+          WHERE entity_id = ${walletSnap!.id}::uuid
+        `;
 
         expect(chargesRes.items).toHaveLength(1);
         expect(chargesRes.items[0]!.createdAt).toBe(expectedChargeIso);
@@ -260,6 +274,21 @@ test.each(["UTC", "Asia/Shanghai", "Asia/Kolkata", "America/St_Johns", "Pacific/
         }
         expect(detail.hold!.createdAt).toBe(expectedHoldIso);
         expect(detail.charge!.createdAt).toBe(expectedChargeIso);
+        expect(walletSnap!.lots.length).toBeGreaterThan(0);
+        const rawLotById = new Map(rawLots.map((row) => [row.id, row]));
+        for (const lot of walletSnap!.lots) {
+          const raw = rawLotById.get(lot.id);
+          expect(raw).toBeDefined();
+          expect(lot.created_at).toBe(raw!.created_at.toISOString());
+          expect(lot.expires_at).toBe(raw!.expires_at?.toISOString() ?? null);
+        }
+        expect(fundingRes.items.length).toBeGreaterThan(0);
+        const rawFundingById = new Map(
+          rawFunding.map((row) => [row.id, row.created_at.toISOString()]),
+        );
+        for (const op of fundingRes.items) {
+          expect(op.created_at).toBe(rawFundingById.get(op.id)!);
+        }
       } finally {
         if (previousTz === undefined) delete process.env.TZ;
         else process.env.TZ = previousTz;

@@ -8,7 +8,7 @@ export type Organization = {
   id: string
   slug: string
   name: string
-  kind: 'PERSONAL' | 'TEAM' | 'ENTERPRISE'
+  kind: 'PERSONAL' | 'ENTERPRISE'
   status: 'ACTIVE' | 'SUSPENDED'
   role: OrgRole
   default_billing_account_id: string | null

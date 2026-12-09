@@ -490,3 +490,255 @@ test.each(["debit", "scheduled-worker"] as const)(
       await f.ledger.drain();
     }),
 );
+
+test.each([2, 3, 4])(
+  "property: symptom enterprise allocation split across %i permanent POINTS CASH source lots consumed out of FIFO order",
+  (lotCount) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      const ledger = createLedgerEngine(db, { enableLeases: false, batchWindowMs: 1 });
+      try {
+        for (let trial = 0; trial < 8; trial++) {
+          const e = await enterprise(f, ledger);
+          const sourceLotIds: string[] = [];
+          const perLot = 10;
+          const base = Date.UTC(2026, 5, 1, 0, trial, 0);
+          for (let i = 0; i < lotCount; i++) {
+            const credit = await e.credit(perLot);
+            sourceLotIds.push(credit.lot_id);
+            await db`
+              UPDATE public.wallet_lots
+              SET created_at = ${new Date(base + i * 1000).toISOString()}::timestamptz
+              WHERE id = ${credit.lot_id}
+            `;
+          }
+          await e.grant(e.a.memberId, lotCount * perLot);
+          const key = await e.key(e.a.memberId);
+          for (let step = 0; step < lotCount; step++) {
+            const h1 = await e.hold(key.id, perLot);
+            expect(h1.result.ok).toBe(true);
+            const settled = await ledger.commitTerminal({
+              request_id: h1.requestId,
+              selected_attempt_id: h1.attemptId,
+              channel_id: f.channelA.id,
+              billing_price_id: f.flatBillingPrice.id,
+              cost_version_id: f.costPrice.id,
+              usage: { input_tokens: String(perLot), output_tokens: "0" },
+              billing_pricing: { currency: "PTS", rates: f.flatBillingPrice.rates },
+              billing_basis: "PROVIDER_USAGE",
+              supplier_pricing: { currency: "USD", rates: f.costPrice.rates },
+              supplier_currency: "USD",
+            });
+            expect(settled.ok).toBe(true);
+            const subLots = await db<{ enterprise_source_lot_id: string; spent_atoms: string }[]>`
+              SELECT enterprise_source_lot_id::text AS enterprise_source_lot_id, spent_atoms::text AS spent_atoms
+              FROM public.wallet_lots
+              WHERE enterprise_source_lot_id = ANY(${sourceLotIds}::uuid[])
+            `;
+            const bySource = new Map(
+              subLots.map((row) => [row.enterprise_source_lot_id, row.spent_atoms]),
+            );
+            for (let j = 0; j < lotCount; j++) {
+              expect(bySource.get(sourceLotIds[j]!), `trial ${trial} step ${step} lot ${j}`).toBe(
+                j <= step ? String(perLot) : "0",
+              );
+            }
+          }
+        }
+        expect(await ledger.auditConservation()).toMatchObject({ ok: true, open_holds: 0 });
+      } finally {
+        await ledger.drain();
+        await f.ledger.drain();
+      }
+    }),
+);
+
+test("symptom: supplier model switch left closed enterprise allocation sub-lots unreturned after restoring customer hold", () =>
+  withLedgerDb(async (db) => {
+    const f = await seedFixture(db);
+    const ledger = createLedgerEngine(db, { enableLeases: false, batchWindowMs: 1 });
+    try {
+      const e = await enterprise(f, ledger);
+      const source = await e.credit(50);
+      const grantA = await e.grant(e.a.memberId, 20);
+      const grantB = await e.grant(e.a.memberId, 25);
+      const key = await e.key(e.a.memberId);
+
+      const h1 = await e.hold(key.id, 15);
+      expect(h1.result.ok).toBe(true);
+      await e.revoke(grantA);
+
+      const nextAttemptId = crypto.randomUUID();
+      const switched = await ledger.switchSupplierAttempt({
+        request_id: h1.requestId,
+        failed_attempt_id: h1.attemptId,
+        failed_outcome: "FAILED",
+        next_attempt_id: nextAttemptId,
+        next_model: "fallback-model",
+        next_account_id: f.accountA.id,
+        next_channel_id: f.channelA.id,
+        next_currency: "USD",
+        next_supplier_atoms: "100",
+        required_customer_atoms: "18",
+      });
+      expect(switched.ok).toBe(true);
+
+      const closedSubLots = await db<{ available_atoms: string; reserved_atoms: string }[]>`
+        SELECT available_atoms::text AS available_atoms, reserved_atoms::text AS reserved_atoms
+        FROM public.wallet_lots
+        WHERE enterprise_allocation_id = ${grantA}
+      `;
+      expect(closedSubLots.length).toBeGreaterThan(0);
+      for (const row of closedSubLots) {
+        expect(row.available_atoms).toBe("0");
+        expect(row.reserved_atoms).toBe("0");
+      }
+
+      const [parentLot] = await db<{ available_atoms: string }[]>`
+        SELECT available_atoms::text AS available_atoms
+        FROM public.wallet_lots
+        WHERE id = ${source.lot_id}
+      `;
+      expect(parentLot?.available_atoms).toBe("25");
+      expect(await ledger.getEnterpriseBalance(e.id)).toMatchObject(balance(25, 7, 18, 0));
+
+      const settled = await ledger.commitTerminal({
+        request_id: h1.requestId,
+        selected_attempt_id: nextAttemptId,
+        channel_id: f.channelA.id,
+        billing_price_id: f.flatBillingPrice.id,
+        cost_version_id: f.costPrice.id,
+        usage: { input_tokens: "18", output_tokens: "0" },
+        billing_pricing: { currency: "PTS", rates: f.flatBillingPrice.rates },
+        billing_basis: "PROVIDER_USAGE",
+        supplier_pricing: { currency: "USD", rates: f.costPrice.rates },
+        supplier_currency: "USD",
+      });
+      expect(settled).toMatchObject({ ok: true, customer_atoms: "18" });
+      expect(await ledger.getEnterpriseBalance(e.id)).toMatchObject(balance(25, 7, 0, 18));
+      const allocs = await ledger.getEnterpriseAllocations({
+        billing_account_id: e.id,
+        limit: 10,
+        offset: 0,
+      });
+      const byId = new Map(allocs.items.map((item) => [item.id, item]));
+      expect(byId.get(grantA)).toMatchObject({ status: "REVOKED", available_atoms: "0" });
+      expect(byId.get(grantB)).toMatchObject({
+        status: "ACTIVE",
+        available_atoms: "7",
+        spent_atoms: "18",
+      });
+      expect(await ledger.auditConservation()).toMatchObject({ ok: true, open_holds: 0 });
+    } finally {
+      await ledger.drain();
+      await f.ledger.drain();
+    }
+  }));
+
+test("property: getEnterpriseBalance, getEnterpriseMemberQuotas, and getEnterpriseAllocations agree across grant, hold, settle, revoke, and expiry", () =>
+  withLedgerDb(async (db) => {
+    const f = await seedFixture(db);
+    const ledger = createLedgerEngine(db, { enableLeases: false, batchWindowMs: 1 });
+    let rng = 90913;
+    const sample = (max: number) => {
+      rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
+      return rng % max;
+    };
+    const assertConsistent = async (
+      e: Awaited<ReturnType<typeof enterprise>>,
+      totalPool: number,
+    ) => {
+      const bal = await ledger.getEnterpriseBalance(e.id);
+      const quotas = await ledger.getEnterpriseMemberQuotas(e.id, [e.a.memberId, e.b.memberId]);
+      const allAllocs = await ledger.getEnterpriseAllocations({
+        billing_account_id: e.id,
+        limit: 100,
+        offset: 0,
+      });
+      expect(quotas.currency).toBe(bal.currency);
+      expect(allAllocs.currency).toBe(bal.currency);
+      const sumQAvail = quotas.items.reduce((acc, q) => acc + BigInt(q.available_atoms), 0n);
+      const sumQSpent = quotas.items.reduce((acc, q) => acc + BigInt(q.spent_atoms), 0n);
+      const sumAllocAvail = allAllocs.items.reduce((acc, a) => acc + BigInt(a.available_atoms), 0n);
+      const sumAllocReserved = allAllocs.items.reduce(
+        (acc, a) => acc + BigInt(a.reserved_atoms),
+        0n,
+      );
+      const sumAllocSpent = allAllocs.items.reduce((acc, a) => acc + BigInt(a.spent_atoms), 0n);
+      expect(sumQAvail.toString()).toBe(bal.member_available_atoms);
+      expect(sumQSpent.toString()).toBe(bal.member_spent_atoms);
+      expect(sumAllocAvail.toString()).toBe(bal.member_available_atoms);
+      expect(sumAllocReserved.toString()).toBe(bal.member_reserved_atoms);
+      expect(sumAllocSpent.toString()).toBe(bal.member_spent_atoms);
+      expect(
+        BigInt(bal.assignable_atoms) +
+          BigInt(bal.member_available_atoms) +
+          BigInt(bal.member_reserved_atoms) +
+          BigInt(bal.member_spent_atoms),
+      ).toBe(BigInt(totalPool));
+      for (const m of [e.a.memberId, e.b.memberId]) {
+        const q = quotas.items.find((row) => row.member_id === m)!;
+        const memberAllocs = await ledger.getEnterpriseAllocations({
+          billing_account_id: e.id,
+          member_id: m,
+          limit: 100,
+          offset: 0,
+        });
+        expect(memberAllocs.total_granted_atoms).toBe(q.total_granted_atoms);
+        expect(
+          memberAllocs.items.reduce((acc, a) => acc + BigInt(a.available_atoms), 0n).toString(),
+        ).toBe(q.available_atoms);
+        expect(
+          memberAllocs.items.reduce((acc, a) => acc + BigInt(a.spent_atoms), 0n).toString(),
+        ).toBe(q.spent_atoms);
+      }
+    };
+    try {
+      for (let round = 0; round < 10; round++) {
+        const e = await enterprise(f, ledger);
+        const totalPool = 100 + sample(50);
+        await e.credit(totalPool);
+        const gA1 = await e.grant(e.a.memberId, 20 + sample(15));
+        const gA2 = await e.grant(e.a.memberId, 10 + sample(10));
+        const gB1 = await e.grant(e.b.memberId, 15 + sample(15));
+        const keyA = await e.key(e.a.memberId);
+        const keyB = await e.key(e.b.memberId);
+        await assertConsistent(e, totalPool);
+
+        const hA = await e.hold(keyA.id, 12);
+        expect(hA.result.ok).toBe(true);
+        await assertConsistent(e, totalPool);
+
+        if (round % 2 === 0) await e.revoke(gA2);
+        else await expireAllocation(db, gA2);
+        await assertConsistent(e, totalPool);
+
+        const settledA = await ledger.commitTerminal({
+          request_id: hA.requestId,
+          selected_attempt_id: hA.attemptId,
+          channel_id: f.channelA.id,
+          billing_price_id: f.flatBillingPrice.id,
+          cost_version_id: f.costPrice.id,
+          usage: { input_tokens: String(5 + sample(7)), output_tokens: "0" },
+          billing_pricing: { currency: "PTS", rates: f.flatBillingPrice.rates },
+          billing_basis: "PROVIDER_USAGE",
+          supplier_pricing: { currency: "USD", rates: f.costPrice.rates },
+          supplier_currency: "USD",
+        });
+        expect(settledA.ok).toBe(true);
+        await assertConsistent(e, totalPool);
+
+        const hB = await e.hold(keyB.id, 8);
+        expect(hB.result.ok).toBe(true);
+        await assertConsistent(e, totalPool);
+        await ledger.releaseHold(hB.requestId);
+        await e.revoke(gA1);
+        await e.revoke(gB1);
+        await assertConsistent(e, totalPool);
+      }
+      expect(await ledger.auditConservation()).toMatchObject({ ok: true, open_holds: 0 });
+    } finally {
+      await ledger.drain();
+      await f.ledger.drain();
+    }
+  }));

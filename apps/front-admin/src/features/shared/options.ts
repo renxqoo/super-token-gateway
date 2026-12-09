@@ -17,13 +17,21 @@ export const routingStrategyOptions = [
   { value: 'LEAST_LATENCY', label: '最低延迟' },
 ]
 
+const orgKindOptions = [
+  { value: 'PERSONAL', label: '个人' },
+  { value: 'ENTERPRISE', label: '企业' },
+]
+
+export function orgKindLabel(kind: string) {
+  return optionLabel(orgKindOptions, kind)
+}
+
 export const organizationRoleOptions = [
   { value: 'OWNER', label: '所有者' },
   { value: 'ADMIN', label: '管理员' },
   { value: 'FINANCE', label: '财务' },
   { value: 'DEVELOPER', label: '开发者' },
   { value: 'VIEWER', label: '只读成员' },
-  { value: 'MEMBER', label: '成员' },
 ]
 
 export function optionLabel(
