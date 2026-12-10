@@ -1,19 +1,40 @@
 import { useId, useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, type UseQueryResult } from '@tanstack/react-query'
 import { parityApi } from '@/api'
 import {
   dailyUsageBuckets,
   hourlyUsageBuckets,
-  usageBucketLayout,
   sumUsageTokenCounts,
   totalUsageTokens,
 } from '@gateway/kernel'
+import { TrendingUp } from 'lucide-react'
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ReferenceLine,
+  XAxis,
+  YAxis,
+} from 'recharts'
 import { type AdminTimeseriesPoint } from '@/api/parity'
 import { formatDateTime } from '@/lib/datetime'
-import { atomsToDecimal } from '@/lib/money'
+import { atomsToDecimal, billingUnitLabel } from '@/lib/money'
 import { cn } from '@/lib/utils'
+import { Badge } from '@/components/ui/badge'
+import {
+  type ChartConfig,
+  ChartContainer,
+  ChartLegend,
+  ChartLegendContent,
+  ChartTooltip,
+} from '@/components/ui/chart'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
+import {
+  buildTimeseriesQueryParams,
+  formatAxisAmount,
+  formatCompactCount,
+} from './overview-metrics'
 
 type Metric = 'requests' | 'tokens' | 'revenue'
 
@@ -31,7 +52,7 @@ function metricValue(point: AdminTimeseriesPoint, metric: Metric): number {
 }
 
 function formatRevenue(atoms: string | bigint, currency: string) {
-  return atomsToDecimal(atoms) + ' ' + currency
+  return atomsToDecimal(atoms) + ' ' + billingUnitLabel(currency)
 }
 
 function formatMetric(value: number) {
@@ -40,93 +61,10 @@ function formatMetric(value: number) {
 
 function formatAxisTick(value: number, metric: Metric) {
   if (value === 0) return '0'
-  if (metric === 'revenue') {
-    if (value >= 1000) return `${(value / 1000).toFixed(1)}k`
-    if (value >= 10) return value.toFixed(1)
-    if (value >= 1) return value.toFixed(2)
-    return Number(value.toPrecision(2)).toString()
-  }
+  if (metric === 'revenue') return formatAxisAmount(value)
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
   if (value >= 1000) return `${(value / 1000).toFixed(1)}k`
   return String(Math.round(value))
-}
-
-function niceAxisMax(rawMax: number, metric: Metric) {
-  if (rawMax <= 0) return metric === 'revenue' ? 1 : 4
-  const exp = Math.floor(Math.log10(rawMax))
-  const mag = 10 ** exp
-  const norm = rawMax / mag
-  const step =
-    norm <= 1
-      ? 1
-      : norm <= 1.2
-        ? 1.2
-        : norm <= 2
-          ? 2
-          : norm <= 4
-            ? 4
-            : norm <= 8
-              ? 8
-              : 10
-  return step * mag
-}
-
-function buildMonotonePath(
-  coords: Array<{ x: number; y: number }>,
-  yFloor: number
-) {
-  if (coords.length === 0) return ''
-  if (coords.length === 1)
-    return `M ${coords[0]!.x.toFixed(2)} ${coords[0]!.y.toFixed(2)}`
-  const n = coords.length
-  const dx: number[] = []
-  const dy: number[] = []
-  const slopes: number[] = []
-  for (let i = 0; i < n - 1; i++) {
-    const dxi = coords[i + 1]!.x - coords[i]!.x
-    const dyi = coords[i + 1]!.y - coords[i]!.y
-    dx.push(dxi)
-    dy.push(dyi)
-    slopes.push(dxi === 0 ? 0 : dyi / dxi)
-  }
-  const tangents = new Array<number>(n).fill(0)
-  tangents[0] = slopes[0] ?? 0
-  tangents[n - 1] = slopes[n - 2] ?? 0
-  for (let i = 1; i < n - 1; i++) {
-    const prev = slopes[i - 1]!
-    const next = slopes[i]!
-    if (prev * next <= 0) {
-      tangents[i] = 0
-    } else {
-      tangents[i] = (prev + next) / 2
-    }
-  }
-  for (let i = 0; i < n - 1; i++) {
-    const m = slopes[i]!
-    if (m === 0) {
-      tangents[i] = 0
-      tangents[i + 1] = 0
-    } else {
-      const a = tangents[i]! / m
-      const b = tangents[i + 1]! / m
-      const h = Math.hypot(a, b)
-      if (h > 3) {
-        const scale = 3 / h
-        tangents[i] = scale * a * m
-        tangents[i + 1] = scale * b * m
-      }
-    }
-  }
-  let d = `M ${coords[0]!.x.toFixed(2)} ${coords[0]!.y.toFixed(2)}`
-  for (let i = 0; i < n - 1; i++) {
-    const p0 = coords[i]!
-    const p1 = coords[i + 1]!
-    const step = dx[i]! / 3
-    const cp1y = Math.min(yFloor, p0.y + tangents[i]! * step)
-    const cp2y = Math.min(yFloor, p1.y - tangents[i + 1]! * step)
-    d += ` C ${(p0.x + step).toFixed(2)} ${cp1y.toFixed(2)}, ${(p1.x - step).toFixed(2)} ${cp2y.toFixed(2)}, ${p1.x.toFixed(2)} ${p1.y.toFixed(2)}`
-  }
-  return d
 }
 
 function emptyAdminPoint(
@@ -140,6 +78,7 @@ function emptyAdminPoint(
     input_tokens: 0,
     output_tokens: 0,
     cached_input_tokens: 0,
+    cache_write_tokens: 0,
     reasoning_tokens: 0,
     customer_atoms: '0',
     customer_decimal: '0',
@@ -195,42 +134,85 @@ function groupByCurrency(items: AdminTimeseriesPoint[]) {
   return [...groups].sort(([left], [right]) => left.localeCompare(right))
 }
 
+type ChartDatum = {
+  bucket: string
+  point: AdminTimeseriesPoint
+  value: number
+  inputTokens: number
+  cachedTokens: number
+  cacheWriteTokens: number
+  outputTokens: number
+}
+
+const singleSeriesConfig: ChartConfig = {
+  value: { label: '数值', color: 'var(--chart-1)' },
+}
+
+const tokenSeriesConfig: ChartConfig = {
+  inputTokens: { label: '常规输入', color: 'var(--chart-1)' },
+  cachedTokens: { label: '缓存命中', color: 'var(--chart-2)' },
+  cacheWriteTokens: { label: '缓存写入', color: 'var(--chart-3)' },
+  outputTokens: { label: '模型输出', color: 'var(--chart-5)' },
+}
+
 export function OverviewTimeseries({
   currency,
   billingAccountId,
   from,
   to,
+  granularity: controlledGranularity,
+  onGranularityChange,
+  externalQuery,
+  currencyFilter,
 }: {
   currency?: string
   billingAccountId?: string
   from?: string
   to?: string
+  granularity?: 'hour' | 'day'
+  onGranularityChange?: (next: 'hour' | 'day') => void
+  externalQuery?: UseQueryResult<{
+    granularity: string
+    items: AdminTimeseriesPoint[]
+  }>
+  currencyFilter?: string
 }) {
-  const [granularity, setGranularity] = useState<'hour' | 'day'>('hour')
+  const [internalGranularity, setInternalGranularity] = useState<
+    'hour' | 'day'
+  >('hour')
   const [metric, setMetric] = useState<Metric>('requests')
 
-  const queryParams = useMemo(() => {
-    const normalizedFrom =
-      granularity === 'day' && from ? from.slice(0, 10) : from
-    const normalizedTo = granularity === 'day' && to ? to.slice(0, 10) : to
-    return {
-      granularity,
-      currency: currency?.trim().toUpperCase() || undefined,
-      billing_account_id: billingAccountId || undefined,
-      from: normalizedFrom,
-      to: normalizedTo,
-    }
-  }, [granularity, currency, billingAccountId, from, to])
+  const granularity = controlledGranularity ?? internalGranularity
+  const setGranularity = (next: 'hour' | 'day') => {
+    if (onGranularityChange) onGranularityChange(next)
+    else setInternalGranularity(next)
+  }
 
-  const query = useQuery({
+  const queryParams = useMemo(
+    () =>
+      buildTimeseriesQueryParams({
+        granularity,
+        currency,
+        billingAccountId,
+        from,
+        to,
+      }),
+    [granularity, currency, billingAccountId, from, to]
+  )
+
+  const internalQuery = useQuery({
     queryKey: ['analytics-timeseries', queryParams],
     queryFn: () => parityApi.getAnalyticsTimeseries(queryParams),
+    enabled: !externalQuery,
   })
+
+  const query = externalQuery ?? internalQuery
 
   return (
     <SectionCard
+      className='h-full'
       title='用量与营收趋势'
-      description='按时间聚合请求数、Token（含缓存与推理）及客户账单金额，纵轴从 0 起步。'
+      description='支持请求趋势、Token 堆叠构成及分币种账单走势，纵轴从 0 起步。'
       actions={
         <div className='flex flex-wrap gap-2'>
           <div
@@ -242,9 +224,7 @@ export function OverviewTimeseries({
               <button
                 key={item}
                 type='button'
-                onClick={() => {
-                  setGranularity(item)
-                }}
+                onClick={() => setGranularity(item)}
                 className={cn(
                   'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
                   granularity === item
@@ -281,18 +261,21 @@ export function OverviewTimeseries({
       }
     >
       <QueryContent query={query}>
-        {({ items }) => {
+        {({ items: rawItems }) => {
+          const items = currencyFilter
+            ? rawItems.filter((item) => item.currency === currencyFilter)
+            : rawItems
           if (items.length === 0) {
             return (
-              <p className='text-sm text-muted-foreground'>
+              <div className='flex min-h-[240px] flex-col items-center justify-center rounded-lg border border-dashed text-sm text-muted-foreground'>
                 所选范围内暂无趋势数据。
-              </p>
+              </div>
             )
           }
           if (metric !== 'revenue') {
             return (
               <TimeseriesChart
-                key={granularity}
+                key={`${granularity}-${metric}-${currencyFilter ?? 'all'}`}
                 items={items}
                 granularity={granularity}
                 metric={metric}
@@ -303,7 +286,7 @@ export function OverviewTimeseries({
             <div className='space-y-6'>
               {groupByCurrency(items).map(([code, entries]) => (
                 <TimeseriesChart
-                  key={granularity + code}
+                  key={`${granularity}-${metric}-${code}`}
                   items={entries}
                   granularity={granularity}
                   metric={metric}
@@ -318,6 +301,55 @@ export function OverviewTimeseries({
   )
 }
 
+function TimeseriesTooltip({
+  active,
+  payload,
+  granularity,
+  metric,
+  currency,
+}: {
+  active?: boolean
+  payload?: ReadonlyArray<{ payload?: ChartDatum }>
+  granularity: 'day' | 'hour'
+  metric: Metric
+  currency?: string
+}) {
+  const datum = payload?.[0]?.payload
+  if (!active || !datum) return null
+  const { point } = datum
+  const totalTokens = totalUsageTokens(point)
+  const cached = BigInt(point.cached_input_tokens)
+  const cacheWrite = BigInt(point.cache_write_tokens ?? 0)
+  const reasoning = BigInt(point.reasoning_tokens)
+
+  return (
+    <div className='min-w-[200px] rounded-lg border border-border/60 bg-popover/95 px-3 py-2.5 text-xs text-popover-foreground shadow-lg backdrop-blur-xs'>
+      <div className='font-medium text-foreground'>
+        {granularity === 'hour'
+          ? formatDateTime(point.bucket, true)
+          : point.bucket}
+      </div>
+      <div className='mt-1 font-mono text-sm font-semibold text-chart-1 tabular-nums'>
+        {metric === 'revenue'
+          ? formatRevenue(point.customer_atoms, currency!)
+          : metric === 'tokens'
+            ? `${totalTokens.toLocaleString('zh-CN')} tokens`
+            : `${formatMetric(point.request_count)} 次请求`}
+      </div>
+      <div className='mt-1.5 border-t pt-1.5 text-[11px] text-muted-foreground'>
+        请求 {point.request_count} · 输入{' '}
+        {BigInt(point.input_tokens).toLocaleString('zh-CN')} · 输出{' '}
+        {BigInt(point.output_tokens).toLocaleString('zh-CN')}
+        {cached > 0n ? ` · 缓存 ${cached.toLocaleString('zh-CN')}` : ''}
+        {cacheWrite > 0n
+          ? ` · 缓存写 ${cacheWrite.toLocaleString('zh-CN')}`
+          : ''}
+        {reasoning > 0n ? ` · 推理 ${reasoning.toLocaleString('zh-CN')}` : ''}
+      </div>
+    </div>
+  )
+}
+
 function TimeseriesChart({
   items,
   granularity,
@@ -329,247 +361,318 @@ function TimeseriesChart({
   metric: Metric
   currency?: string
 }) {
-  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
   const gradientId = useId().replace(/:/g, '')
 
-  const { points: series, singleLocalDay } = buildContinuousAdminSeries(
-    items,
-    granularity,
-    currency ?? items[0]!.currency
+  const { points: series, singleLocalDay } = useMemo(
+    () =>
+      buildContinuousAdminSeries(
+        items,
+        granularity,
+        currency ?? items[0]!.currency
+      ),
+    [items, granularity, currency]
   )
-  const values = series.map((point) => metricValue(point, metric))
-  const rawMax = Math.max(...values, 0)
-  const yMax = niceAxisMax(rawMax, metric)
-  const total =
-    metric === 'revenue'
-      ? formatRevenue(
-          items.reduce((acc, item) => acc + BigInt(item.customer_atoms), 0n),
-          currency!
-        )
-      : metric === 'tokens'
-        ? items
-            .reduce((sum, point) => sum + totalUsageTokens(point), 0n)
-            .toLocaleString('zh-CN')
-        : formatMetric(
-            items.reduce((acc, item) => acc + metricValue(item, metric), 0)
+
+  const chartData: ChartDatum[] = useMemo(
+    () =>
+      series.map((point) => ({
+        bucket: point.bucket,
+        point,
+        value: metricValue(point, metric),
+        inputTokens: Number(BigInt(point.input_tokens)),
+        cachedTokens: Number(BigInt(point.cached_input_tokens)),
+        cacheWriteTokens: Number(BigInt(point.cache_write_tokens ?? 0)),
+        outputTokens: Number(BigInt(point.output_tokens)),
+      })),
+    [series, metric]
+  )
+
+  const hasCacheWrite = useMemo(
+    () => chartData.some((item) => item.cacheWriteTokens > 0),
+    [chartData]
+  )
+
+  const { total, peakLabel, avgValue, nonZeroBuckets } = useMemo(() => {
+    const totalText =
+      metric === 'revenue'
+        ? formatRevenue(
+            items.reduce((acc, item) => acc + BigInt(item.customer_atoms), 0n),
+            currency!
           )
-
-  const svgWidth = 1080
-  const svgHeight = 224
-  const plotLeft = 56
-  const plotRight = 20
-  const plotTop = 16
-  const plotBottom = 192
-  const plotWidth = svgWidth - plotLeft - plotRight
-  const plotHeight = plotBottom - plotTop
-
-  const maxLabels = granularity === 'hour' && singleLocalDay ? 7 : 8
-  const layout = usageBucketLayout(series, maxLabels)
-  const coords = series.map((point, index) => {
-    const value = values[index] ?? 0
-    const ratioY = yMax > 0 ? Math.min(1, value / yMax) : 0
-    return {
-      point,
-      value,
-      x: plotLeft + layout[index]!.position * plotWidth,
-      y: plotBottom - ratioY * plotHeight,
+        : metric === 'tokens'
+          ? items
+              .reduce((sum, point) => sum + totalUsageTokens(point), 0n)
+              .toLocaleString('zh-CN')
+          : formatMetric(
+              items.reduce((acc, item) => acc + metricValue(item, metric), 0)
+            )
+    let peak = chartData[0]
+    let sumVal = 0
+    let activeCount = 0
+    for (const datum of chartData) {
+      sumVal += datum.value
+      if (datum.value > 0) activeCount += 1
+      if (!peak || datum.value > peak.value) peak = datum
     }
-  })
+    const peakText =
+      peak && peak.value > 0
+        ? metric === 'revenue'
+          ? `${formatAxisAmount(peak.value)} ${billingUnitLabel(currency!)}`
+          : formatCompactCount(peak.value)
+        : null
+    const avg = chartData.length > 0 ? sumVal / chartData.length : 0
+    return {
+      total: totalText,
+      peakLabel: peakText
+        ? `${peakText}（${shortBucket(peak!.bucket, granularity, singleLocalDay)}）`
+        : null,
+      avgValue: avg,
+      nonZeroBuckets: activeCount,
+    }
+  }, [items, chartData, metric, currency, granularity, singleLocalDay])
 
-  const linePath = buildMonotonePath(coords, plotBottom)
-  const areaPath =
-    coords.length > 0
-      ? `${linePath} L ${coords[coords.length - 1]!.x.toFixed(2)} ${plotBottom} L ${coords[0]!.x.toFixed(2)} ${plotBottom} Z`
-      : ''
+  const showAllDots = series.length <= 32
+  const isStackedTokens = metric === 'tokens'
 
-  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((frac) => ({
-    value: yMax * frac,
-    y: plotBottom - plotHeight * frac,
-  }))
-
-  const hovered = hoveredIndex !== null ? coords[hoveredIndex] : null
+  const renderAreaDot = (props: {
+    cx?: number
+    cy?: number
+    index?: number
+    payload?: ChartDatum
+  }) => {
+    const { cx, cy, index, payload } = props
+    if (cx === undefined || cy === undefined || !payload) {
+      return <g key={`empty-${index ?? 0}`} />
+    }
+    const isEndpoint = index === 0 || index === series.length - 1
+    const visible = showAllDots || isEndpoint || payload.value > 0
+    return (
+      <circle
+        key={payload.bucket}
+        data-bucket={payload.bucket}
+        cx={cx}
+        cy={cy}
+        r={visible ? (payload.value > 0 ? 3.5 : 2.5) : 2.5}
+        fill={visible ? 'var(--background)' : 'transparent'}
+        stroke={visible ? 'var(--chart-1)' : 'transparent'}
+        strokeWidth={visible ? 2 : 0}
+      />
+    )
+  }
 
   return (
     <div className='space-y-3'>
       <div className='flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground'>
         <div className='flex flex-wrap items-center gap-2'>
+          {currency && (
+            <Badge variant='secondary' className='font-mono text-[11px]'>
+              {billingUnitLabel(currency)}
+            </Badge>
+          )}
           <span>
             区间合计（{metricLabels[metric]}）：
-            <strong className='font-mono text-sm text-foreground'>
+            <strong className='font-mono text-sm text-foreground tabular-nums'>
               {total}
             </strong>
           </span>
+          {peakLabel && (
+            <span className='inline-flex items-center gap-1 rounded-md bg-muted/60 px-2 py-0.5 text-[11px]'>
+              <TrendingUp className='size-3 text-chart-1' />
+              峰值 {peakLabel}
+            </span>
+          )}
         </div>
-        <span>共 {series.length} 个时间点</span>
+        <span className='font-mono tabular-nums'>
+          共 {series.length} 个时间点
+        </span>
       </div>
 
-      <div
-        className='relative w-full overflow-x-auto'
-        onMouseLeave={() => setHoveredIndex(null)}
+      <ChartContainer
+        config={isStackedTokens ? tokenSeriesConfig : singleSeriesConfig}
+        className='aspect-auto h-[264px] w-full'
+        style={{ width: '100%', height: 264 }}
+        role='img'
+        aria-label={[metricLabels[metric] + '趋势图', currency]
+          .filter(Boolean)
+          .join(' ')}
+        data-bucket-count={series.length}
       >
-        {hovered && (
-          <div
-            className='pointer-events-none absolute top-2 z-10 rounded-lg border bg-popover/95 px-3 py-2 text-xs text-popover-foreground shadow-md backdrop-blur-xs'
-            style={{
-              left: `${Math.min(72, Math.max(8, (hovered.x / svgWidth) * 100 - 10))}%`,
-            }}
-          >
-            <div className='font-medium text-foreground'>
-              {granularity === 'hour'
-                ? formatDateTime(hovered.point.bucket, true)
-                : hovered.point.bucket}
-            </div>
-            <div className='mt-0.5 font-mono text-sm font-semibold text-chart-1'>
-              {metric === 'revenue'
-                ? formatRevenue(hovered.point.customer_atoms, currency!)
-                : metric === 'tokens'
-                  ? totalUsageTokens(hovered.point).toLocaleString('zh-CN')
-                  : formatMetric(hovered.value)}
-            </div>
-            <div className='mt-1 text-[11px] text-muted-foreground'>
-              请求 {hovered.point.request_count} · 输入{' '}
-              {BigInt(hovered.point.input_tokens).toLocaleString('zh-CN')} ·
-              输出 {BigInt(hovered.point.output_tokens).toLocaleString('zh-CN')}
-              {BigInt(hovered.point.cached_input_tokens) > 0n
-                ? ` · 缓存 ${BigInt(hovered.point.cached_input_tokens).toLocaleString('zh-CN')}`
-                : ''}
-            </div>
-          </div>
-        )}
-
-        <svg
-          viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-          className='h-60 w-full min-w-[520px] select-none'
-          role='img'
-          aria-label={[metricLabels[metric] + '趋势图', currency]
-            .filter(Boolean)
-            .join(' ')}
+        <AreaChart
+          data={chartData}
+          margin={{ top: 12, right: 12, left: 4, bottom: 4 }}
         >
           <defs>
             <linearGradient
-              id={`admin-area-${gradientId}`}
+              id={`ts-primary-${gradientId}`}
               x1='0'
               y1='0'
               x2='0'
               y2='1'
             >
-              <stop offset='0%' stopColor='var(--chart-1)' stopOpacity={0.22} />
+              <stop offset='5%' stopColor='var(--chart-1)' stopOpacity={0.3} />
               <stop
-                offset='100%'
+                offset='95%'
                 stopColor='var(--chart-1)'
-                stopOpacity={0.01}
+                stopOpacity={0.02}
+              />
+            </linearGradient>
+            <linearGradient
+              id={`ts-cached-${gradientId}`}
+              x1='0'
+              y1='0'
+              x2='0'
+              y2='1'
+            >
+              <stop offset='5%' stopColor='var(--chart-2)' stopOpacity={0.34} />
+              <stop
+                offset='95%'
+                stopColor='var(--chart-2)'
+                stopOpacity={0.03}
+              />
+            </linearGradient>
+            <linearGradient
+              id={`ts-write-${gradientId}`}
+              x1='0'
+              y1='0'
+              x2='0'
+              y2='1'
+            >
+              <stop offset='5%' stopColor='var(--chart-3)' stopOpacity={0.3} />
+              <stop
+                offset='95%'
+                stopColor='var(--chart-3)'
+                stopOpacity={0.03}
+              />
+            </linearGradient>
+            <linearGradient
+              id={`ts-output-${gradientId}`}
+              x1='0'
+              y1='0'
+              x2='0'
+              y2='1'
+            >
+              <stop offset='5%' stopColor='var(--chart-5)' stopOpacity={0.3} />
+              <stop
+                offset='95%'
+                stopColor='var(--chart-5)'
+                stopOpacity={0.03}
               />
             </linearGradient>
           </defs>
 
-          {yTicks.map((tick, idx) => (
-            <g key={idx}>
-              <line
-                x1={plotLeft}
-                x2={svgWidth - plotRight}
-                y1={tick.y}
-                y2={tick.y}
-                className={idx === 0 ? 'stroke-border' : 'stroke-border/60'}
-                strokeDasharray={idx === 0 ? undefined : '3 3'}
-                strokeWidth={1}
+          <CartesianGrid vertical={false} strokeDasharray='3 3' />
+          <XAxis
+            dataKey='bucket'
+            tickLine={false}
+            axisLine={false}
+            tickMargin={8}
+            minTickGap={32}
+            padding={{ left: 10, right: 10 }}
+            tickFormatter={(value: string) =>
+              shortBucket(value, granularity, singleLocalDay)
+            }
+          />
+          <YAxis
+            tickLine={false}
+            axisLine={false}
+            width={48}
+            domain={[0, 'auto']}
+            allowDecimals={metric === 'revenue'}
+            padding={{ top: 8, bottom: 6 }}
+            tickFormatter={(value: number) => formatAxisTick(value, metric)}
+          />
+          <ChartTooltip
+            cursor={{
+              stroke: 'var(--chart-1)',
+              strokeWidth: 1,
+              strokeDasharray: '3 3',
+            }}
+            content={
+              <TimeseriesTooltip
+                granularity={granularity}
+                metric={metric}
+                currency={currency}
               />
-              <text
-                x={plotLeft - 8}
-                y={tick.y + 4}
-                textAnchor='end'
-                className='fill-muted-foreground font-mono text-[11px]'
-              >
-                {formatAxisTick(tick.value, metric)}
-              </text>
-            </g>
-          ))}
+            }
+          />
 
-          {areaPath && (
-            <path d={areaPath} fill={`url(#admin-area-${gradientId})`} />
+          {!isStackedTokens && avgValue > 0 && nonZeroBuckets >= 2 && (
+            <ReferenceLine
+              y={avgValue}
+              stroke='var(--muted-foreground)'
+              strokeOpacity={0.45}
+              strokeDasharray='4 4'
+              label={{
+                value: `均值 ${formatAxisTick(avgValue, metric)}`,
+                position: 'insideTopRight',
+                fill: 'var(--muted-foreground)',
+                fontSize: 10,
+              }}
+            />
           )}
-          {linePath && (
-            <path
-              d={linePath}
-              fill='none'
+
+          {isStackedTokens ? (
+            <>
+              <Area
+                type='monotone'
+                dataKey='inputTokens'
+                stackId='tokens'
+                stroke='var(--chart-1)'
+                strokeWidth={2}
+                fill={`url(#ts-primary-${gradientId})`}
+                isAnimationActive={false}
+              />
+              <Area
+                type='monotone'
+                dataKey='cachedTokens'
+                stackId='tokens'
+                stroke='var(--chart-2)'
+                strokeWidth={2}
+                fill={`url(#ts-cached-${gradientId})`}
+                isAnimationActive={false}
+              />
+              {hasCacheWrite && (
+                <Area
+                  type='monotone'
+                  dataKey='cacheWriteTokens'
+                  stackId='tokens'
+                  stroke='var(--chart-3)'
+                  strokeWidth={2}
+                  fill={`url(#ts-write-${gradientId})`}
+                  isAnimationActive={false}
+                />
+              )}
+              <Area
+                type='monotone'
+                dataKey='outputTokens'
+                stackId='tokens'
+                stroke='var(--chart-5)'
+                strokeWidth={2}
+                fill={`url(#ts-output-${gradientId})`}
+                isAnimationActive={false}
+              />
+              <ChartLegend content={<ChartLegendContent />} />
+            </>
+          ) : (
+            <Area
+              type='monotone'
+              dataKey='value'
+              baseValue={0}
               stroke='var(--chart-1)'
               strokeWidth={2.25}
-              strokeLinejoin='round'
-              strokeLinecap='round'
+              fill={`url(#ts-primary-${gradientId})`}
+              dot={renderAreaDot}
+              activeDot={{
+                r: 5,
+                stroke: 'var(--background)',
+                strokeWidth: 2,
+                fill: 'var(--chart-1)',
+              }}
+              isAnimationActive={false}
             />
           )}
-
-          {hovered && (
-            <line
-              x1={hovered.x}
-              x2={hovered.x}
-              y1={plotTop}
-              y2={plotBottom}
-              stroke='var(--chart-1)'
-              strokeOpacity={0.4}
-              strokeDasharray='3 3'
-              strokeWidth={1}
-            />
-          )}
-
-          {coords.map((item, index) => {
-            const isHovered = hoveredIndex === index
-            const showDot = isHovered || item.value > 0 || series.length <= 14
-            const { left, right, showLabel } = layout[index]!
-            return (
-              <g key={item.point.bucket}>
-                {isHovered && (
-                  <circle
-                    cx={item.x}
-                    cy={item.y}
-                    r={7}
-                    fill='var(--chart-1)'
-                    fillOpacity={0.18}
-                  />
-                )}
-                {showDot && (
-                  <circle
-                    cx={item.x}
-                    cy={item.y}
-                    r={isHovered ? 4.5 : item.value > 0 ? 3.5 : 2.25}
-                    fill={isHovered ? 'var(--chart-1)' : 'var(--background)'}
-                    stroke='var(--chart-1)'
-                    strokeWidth={2}
-                  />
-                )}
-                {showLabel && (
-                  <text
-                    x={item.x}
-                    y={plotBottom + 18}
-                    textAnchor={
-                      index === 0
-                        ? 'start'
-                        : index === series.length - 1
-                          ? 'end'
-                          : 'middle'
-                    }
-                    className='fill-muted-foreground font-mono text-[11px]'
-                  >
-                    {shortBucket(
-                      item.point.bucket,
-                      granularity,
-                      singleLocalDay
-                    )}
-                  </text>
-                )}
-                <rect
-                  x={plotLeft + left * plotWidth}
-                  y={plotTop}
-                  width={(right - left) * plotWidth}
-                  height={plotHeight}
-                  fill='transparent'
-                  className='cursor-crosshair'
-                  onMouseEnter={() => setHoveredIndex(index)}
-                />
-              </g>
-            )
-          })}
-        </svg>
-      </div>
+        </AreaChart>
+      </ChartContainer>
     </div>
   )
 }

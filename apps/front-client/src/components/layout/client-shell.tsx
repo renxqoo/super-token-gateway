@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, Outlet, useLocation, useNavigate } from '@tanstack/react-router'
 import { authApi, billingApi } from '@/api'
-import { Command, LogOut, Menu, Shield, Wallet } from 'lucide-react'
+import { Building2, Command, LogOut, Menu, Shield, Wallet } from 'lucide-react'
 import { useAuthStore } from '@/stores/auth-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 import { billingUnitLabel } from '@/lib/money'
@@ -43,6 +43,10 @@ import { clientNavGroups } from './nav-items'
 function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
   const { pathname } = useLocation()
   const workspace = useWorkspace()
+  const isPersonal = workspace.org?.kind === 'PERSONAL'
+  const canEditPreferences = ['OWNER', 'ADMIN'].includes(
+    workspace.org?.role ?? ''
+  )
 
   return (
     <div className='flex h-full flex-col gap-4 p-4'>
@@ -110,6 +114,20 @@ function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
             </SelectContent>
           </Select>
         )}
+        {isPersonal && (
+          <Link
+            to='/organization'
+            search={{ apply: '1' } as never}
+            onClick={onNavigate}
+            className='flex items-center justify-between rounded-md border border-dashed border-primary/30 bg-background/80 px-2.5 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/5'
+          >
+            <span className='inline-flex items-center gap-1.5'>
+              <Building2 className='size-3.5' />
+              申请开通企业版
+            </span>
+            <span aria-hidden='true'>→</span>
+          </Link>
+        )}
       </div>
 
       <nav className='flex-1 space-y-5 overflow-y-auto'>
@@ -124,6 +142,12 @@ function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
                 item.url === '/'
                   ? pathname === '/'
                   : pathname === item.url || pathname.startsWith(`${item.url}/`)
+              const label =
+                item.url === '/organization' && isPersonal
+                  ? '升级企业版'
+                  : item.title
+              const readOnlyHint =
+                item.url === '/preferences' && !canEditPreferences
               return (
                 <Link
                   key={item.url}
@@ -137,7 +161,19 @@ function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
                   )}
                 >
                   <Icon className='size-4 shrink-0' />
-                  <span className='truncate'>{item.title}</span>
+                  <span className='truncate'>{label}</span>
+                  {readOnlyHint && (
+                    <Badge
+                      variant='outline'
+                      className={cn(
+                        'ms-auto h-4 px-1 text-[10px] font-normal',
+                        active &&
+                          'border-primary-foreground/40 text-primary-foreground'
+                      )}
+                    >
+                      只读
+                    </Badge>
+                  )}
                 </Link>
               )
             })}
@@ -151,11 +187,14 @@ function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
 export function ClientShell() {
   const [mobileOpen, setMobileOpen] = useState(false)
   const [cmdOpen, setCmdOpen] = useState(false)
+  const { pathname } = useLocation()
   const navigate = useNavigate()
   const session = useAuthStore((state) => state.session)
   const clearSession = useAuthStore((state) => state.clear)
   const resetWorkspace = useWorkspaceStore((state) => state.reset)
   const workspace = useWorkspace()
+  const isPersonal = workspace.org?.kind === 'PERSONAL'
+  const isWidePage = pathname === '/playground'
 
   const walletQuery = useQuery({
     queryKey: ['client-wallet', workspace.billingAccountId],
@@ -287,7 +326,12 @@ export function ClientShell() {
           </div>
         </header>
 
-        <main className='mx-auto w-full max-w-7xl flex-1 p-4 lg:p-6'>
+        <main
+          className={cn(
+            'w-full flex-1 p-4 lg:p-6',
+            !isWidePage && 'mx-auto max-w-7xl'
+          )}
+        >
           <Outlet />
         </main>
       </div>
@@ -306,7 +350,9 @@ export function ClientShell() {
                     void navigate({ to: item.url })
                   }}
                 >
-                  {item.title}
+                  {item.url === '/organization' && isPersonal
+                    ? '升级企业版'
+                    : item.title}
                 </CommandItem>
               ))}
             </CommandGroup>

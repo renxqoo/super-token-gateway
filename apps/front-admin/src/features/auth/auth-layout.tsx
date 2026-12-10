@@ -27,7 +27,9 @@ export function AuthLayout({
       <div className='w-full max-w-md space-y-6'>
         <div className='flex items-center justify-center'>
           <Logo className='me-2' />
-          <span className='text-xl font-medium'>Token Gateway 管理后台</span>
+          <span className='text-xl font-medium'>
+            Super Token Gateway 管理后台
+          </span>
         </div>
         <Card>
           <CardHeader>

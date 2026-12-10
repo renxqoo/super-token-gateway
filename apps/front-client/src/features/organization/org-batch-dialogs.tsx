@@ -382,6 +382,7 @@ export function BatchAllocationDialog({
       setError(null)
       void queryClient.invalidateQueries({ queryKey: ['client-allocations'] })
       void queryClient.invalidateQueries({ queryKey: ['client-wallet'] })
+      void queryClient.invalidateQueries({ queryKey: ['client-org-members'] })
       toast.info(`批量分配：${summarizeAllocationResult(data)}`)
     },
     onError: (err) => setError(describeError(err).message),

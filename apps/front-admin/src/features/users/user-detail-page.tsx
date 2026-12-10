@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, getRouteApi } from '@tanstack/react-router'
 import { usersApi, type UserOrganization } from '@/api/users'
+import { useAuthStore } from '@/stores/auth-store'
 import { formatDateTime } from '@/lib/datetime'
 import { billingUnitLabel } from '@/lib/money'
 import { Badge } from '@/components/ui/badge'
@@ -21,6 +22,7 @@ import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { AccountMemberAllocations } from '@/features/billing/account-member-allocations'
 import { optionLabel, organizationRoleOptions } from '@/features/shared/options'
+import { ResetPasswordDialog } from './user-form-dialog'
 
 const route = getRouteApi('/_authenticated/users/$userId')
 
@@ -212,19 +214,35 @@ export function UserDetailPage() {
   const { userId } = route.useParams()
   const { orgId } = route.useSearch()
   const navigate = route.useNavigate()
+  const currentUserId = useAuthStore((state) => state.session?.user.id)
+  const [resettingPassword, setResettingPassword] = useState(false)
   const query = useQuery({
     queryKey: ['users', userId, 'detail'],
     queryFn: () => usersApi.detail(userId),
   })
   const user = query.data?.user
+  const canResetPassword =
+    Boolean(user) &&
+    user!.id !== currentUserId &&
+    user!.status !== 'PENDING_ACTIVATION'
 
   return (
     <PageLayout
       title={user ? user.display_name || user.email : '用户详情'}
       actions={
-        <Button variant='outline' asChild>
-          <Link to='/users'>返回用户列表</Link>
-        </Button>
+        <>
+          {canResetPassword && (
+            <Button
+              variant='outline'
+              onClick={() => setResettingPassword(true)}
+            >
+              重置密码
+            </Button>
+          )}
+          <Button variant='outline' asChild>
+            <Link to='/users'>返回用户列表</Link>
+          </Button>
+        </>
       }
     >
       <QueryContent query={query}>
@@ -324,6 +342,12 @@ export function UserDetailPage() {
           )
         }}
       </QueryContent>
+      {resettingPassword && user && (
+        <ResetPasswordDialog
+          user={user}
+          onClose={() => setResettingPassword(false)}
+        />
+      )}
     </PageLayout>
   )
 }

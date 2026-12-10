@@ -382,7 +382,7 @@ export type ResolveSupplierAttemptInput = {
 } & SupplierAttemptAction;
 
 export type ResolveSupplierAttemptResult =
-  | { ok: true; replayed: boolean; state: "RELEASED" | "SETTLED" }
+  | { ok: true; replayed: boolean; state: "RELEASED" | "SETTLED"; config_epoch?: number }
   | {
       ok: false;
       code: "supplier_attempt_not_found" | "supplier_attempt_conflict" | "invalid_supplier_cost";
@@ -752,3 +752,5 @@ export type ConservationAudit = {
   open_holds: number;
   unknown_holds: number;
 };
+
+export * from "./types-reconciliation.ts";

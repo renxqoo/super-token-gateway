@@ -3,8 +3,16 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { financeApi } from '@/api'
-import { type Conservation, type ReconciliationCase } from '@/api/finance'
+import { RefreshCw, Upload } from 'lucide-react'
+import {
+  type Conservation,
+  type ReconciliationCase,
+  type SupplierHold,
+} from '@/api/finance'
+import { toPageQuery } from '@/api/pagination'
 import { formatDateTime } from '@/lib/datetime'
+import { defaultPageSize } from '@/lib/list-search'
+import { reconciliationReasonLabel } from '@/lib/status'
 import { useListState } from '@/hooks/use-list-state'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -18,106 +26,78 @@ import { QueryContent } from '@/components/page/query-content'
 import {
   DataGrid,
   FilterBar,
+  Pager,
   RowActions,
   type FilterField,
 } from '@/components/resource-table'
-import { CreditPolicyPage } from '@/features/billing/credit-policy-page'
-import { BillingAccountName } from '@/features/shared/entity-name'
+import { EnterpriseOverrunsPage } from '@/features/enterprise/overruns-page'
+import { ConfirmSupplierOverrunDialog } from '@/features/ledger/resolve-dialogs'
+import {
+  BillingAccountFilter,
+  ChannelFilter,
+  UpstreamAccountFilter,
+} from '@/features/shared/entity-filter'
+import {
+  BillingAccountName,
+  ChannelName,
+  UpstreamAccountName,
+} from '@/features/shared/entity-name'
+import { BatchReceiptImportDialog } from './batch-receipt-dialog'
+import { CustomerStatementTab, SupplierStatementTab } from './period-statements'
 import { BudgetForm, PolicyForm } from './policy-forms'
 import { ReviewReceiptDialog, SubmitReceiptDialog } from './receipt-dialogs'
 
-const filters: FilterField[] = [
+const caseFilters: FilterField[] = [
   {
-    key: 'min_age_days',
-    label: '最短账龄',
-    options: ['1', '7', '30', '90'].map((value) => ({
-      value,
-      label: `${value} 天`,
-    })),
+    key: 'billing_account_id',
+    label: '计费账户',
+    control: BillingAccountFilter,
   },
   {
-    key: 'limit',
-    label: '最多显示',
-    options: ['100', '200', '500'].map((value) => ({
+    key: 'account_id',
+    label: '上游账户',
+    control: UpstreamAccountFilter,
+  },
+  {
+    key: 'channel_id',
+    label: '渠道',
+    control: ChannelFilter,
+  },
+  { key: 'request_id', label: '请求 ID' },
+  {
+    key: 'min_age_days',
+    label: '最短挂起账龄',
+    options: ['1', '7', '30', '90'].map((value) => ({
       value,
-      label: `${value} 条`,
+      label: `≥ ${value} 天`,
     })),
   },
 ]
 
-const columns: ColumnDef<ReconciliationCase>[] = [
-  {
-    accessorKey: 'request_id',
-    header: '请求',
-    cell: ({ row }) => (
-      <Link
-        to='/requests/$requestId'
-        params={{ requestId: row.original.request_id }}
-        className='font-mono text-xs underline underline-offset-4'
-      >
-        {row.original.request_id.slice(0, 8)}
-      </Link>
-    ),
-  },
-  {
-    accessorKey: 'billing_account_id',
-    header: '计费账户',
-    cell: ({ row }) => (
-      <BillingAccountName id={row.original.billing_account_id} />
-    ),
-  },
-  { accessorKey: 'model', header: '模型' },
-  { accessorKey: 'operation', header: '操作类型' },
-  {
-    accessorKey: 'state',
-    header: '状态',
-    cell: ({ row }) => (
-      <div className='space-y-1'>
-        <StatusBadge domain='hold' value={row.original.state} />
-        {row.original.supplier_holds?.some(
-          (attempt) => attempt.overrun?.state === 'PENDING'
-        ) && (
-          <div>
-            <Badge variant='destructive'>超预扣待复核</Badge>
-          </div>
-        )}
-      </div>
-    ),
-  },
-  {
-    accessorKey: 'held_atoms',
-    header: '预扣金额',
-    cell: ({ row }) => <Amount atoms={row.original.held_atoms} />,
-  },
-  {
-    accessorKey: 'supplier_holds',
-    header: '上游调用',
-    cell: ({ row }) => row.original.supplier_holds?.length ?? 0,
-  },
-  {
-    accessorKey: 'receipts',
-    header: '对账凭证',
-    cell: ({ row }) => (
-      <ul className='space-y-0.5 text-xs'>
-        {row.original.receipts.map((receipt) => (
-          <li key={`${receipt.attempt_id}:${receipt.evidence_ref}`}>
-            {receipt.state}：{receipt.evidence_ref}
-          </li>
-        ))}
-      </ul>
-    ),
-  },
-  {
-    accessorKey: 'waived_at',
-    header: '豁免时间',
-    cell: ({ row }) => formatDateTime(row.original.waived_at),
-  },
-  {
-    accessorKey: 'created_at',
-    header: '创建时间',
-    cell: ({ row }) => formatDateTime(row.original.created_at),
-  },
-]
+const validCaseFilterValues = new Set([
+  'all',
+  'unknown',
+  'overrun',
+  'review',
+  'released',
+])
+
+function formatHangingAge(since: string | null | undefined): {
+  text: string
+  urgent: boolean
+} {
+  if (!since) return { text: '—', urgent: false }
+  const ms = Date.now() - Date.parse(since)
+  if (!Number.isFinite(ms) || ms < 0) return { text: '刚刚', urgent: false }
+  const hours = Math.floor(ms / 3_600_000)
+  if (hours < 1) {
+    const mins = Math.max(1, Math.floor(ms / 60_000))
+    return { text: `${mins} 分钟`, urgent: false }
+  }
+  if (hours < 24) return { text: `${hours} 小时`, urgent: false }
+  const days = Math.floor(hours / 24)
+  return { text: `${days} 天`, urgent: days >= 1 }
+}
 
 function parseBoundedInt(
   raw: unknown,
@@ -133,59 +113,280 @@ function parseBoundedInt(
   return int
 }
 
+function findPendingOverrun(
+  holds: SupplierHold[] | null
+): (SupplierHold & { overrun: NonNullable<SupplierHold['overrun']> }) | null {
+  if (!holds) return null
+  const found = holds.find((attempt) => attempt.overrun?.state === 'PENDING')
+  return found && found.overrun ? { ...found, overrun: found.overrun } : null
+}
+
 function Cases() {
+  const navigate = useNavigate()
   const { search, updateSearch } = useListState()
   const [submitting, setSubmitting] = useState<
     ReconciliationCase | true | null
   >(null)
-  const [reviewAttemptId, setReviewAttemptId] = useState<string | null>(null)
-  const limit = parseBoundedInt(search.limit, 100, 1, 500)
+  const [reviewTarget, setReviewTarget] = useState<{
+    attemptId: string
+    item?: ReconciliationCase
+  } | null>(null)
+  const [overrunTarget, setOverrunTarget] = useState<{
+    requestId: string
+    attempt: SupplierHold & { overrun: NonNullable<SupplierHold['overrun']> }
+  } | null>(null)
+  const [batchImporting, setBatchImporting] = useState(false)
+
+  const page = search.page ?? 1
+  const pageSize = search.pageSize ?? defaultPageSize
+  const activeFilter =
+    typeof search.filter === 'string' &&
+    validCaseFilterValues.has(search.filter)
+      ? search.filter
+      : 'all'
   const minAgeDays = parseBoundedInt(search.min_age_days, 0, 0, 3650)
+  const billingAccountId =
+    typeof search.billing_account_id === 'string'
+      ? search.billing_account_id
+      : undefined
+  const accountId =
+    typeof search.account_id === 'string' ? search.account_id : undefined
+  const channelId =
+    typeof search.channel_id === 'string' ? search.channel_id : undefined
+  const requestId =
+    typeof search.request_id === 'string' ? search.request_id : undefined
+
   const query = useQuery({
-    queryKey: ['reconciliation-cases', limit, minAgeDays],
+    queryKey: [
+      'reconciliation-cases',
+      page,
+      pageSize,
+      activeFilter,
+      minAgeDays,
+      billingAccountId,
+      accountId,
+      channelId,
+      requestId,
+    ],
     queryFn: () =>
-      financeApi.listReconciliationCases({ limit, min_age_days: minAgeDays }),
+      financeApi.listReconciliationCases({
+        ...toPageQuery(page, pageSize),
+        min_age_days: minAgeDays,
+        ...(activeFilter !== 'all' ? { filter: activeFilter } : {}),
+        ...(billingAccountId ? { billing_account_id: billingAccountId } : {}),
+        ...(accountId ? { account_id: accountId } : {}),
+        ...(channelId ? { channel_id: channelId } : {}),
+        ...(requestId ? { request_id: requestId } : {}),
+      }),
     placeholderData: keepPreviousData,
   })
+
   const caseColumns: ColumnDef<ReconciliationCase>[] = [
-    ...columns.map((column) =>
-      'accessorKey' in column && column.accessorKey === 'receipts'
-        ? {
-            ...column,
-            cell: ({ row }: { row: { original: ReconciliationCase } }) =>
-              row.original.receipts.length === 0 ? (
-                '—'
-              ) : (
-                <ul className='space-y-0.5 text-xs'>
-                  {row.original.receipts.map((receipt) => (
-                    <li key={`${receipt.attempt_id}:${receipt.evidence_ref}`}>
-                      {receipt.state}：{receipt.evidence_ref}
-                    </li>
-                  ))}
-                </ul>
-              ),
-          }
-        : column
-    ),
+    {
+      accessorKey: 'request_id',
+      header: '请求',
+      cell: ({ row }) => (
+        <Link
+          to='/requests/$requestId'
+          params={{ requestId: row.original.request_id }}
+          search={{ from: 'reconciliation' }}
+          className='font-mono text-xs underline underline-offset-4'
+        >
+          {row.original.request_id.slice(0, 8)}
+        </Link>
+      ),
+    },
+    {
+      accessorKey: 'billing_account_id',
+      header: '计费账户',
+      cell: ({ row }) => (
+        <BillingAccountName
+          id={row.original.billing_account_id}
+          name={row.original.billing_account_name}
+          currency={row.original.currency}
+        />
+      ),
+    },
+    {
+      id: 'upstream',
+      header: '上游账户 / 渠道',
+      cell: ({ row }) => {
+        const holds = row.original.supplier_holds ?? []
+        if (holds.length === 0) return '—'
+        const primary =
+          holds.find((h) => h.overrun?.state === 'PENDING') ??
+          holds.find((h) => h.state === 'UNKNOWN' || h.state === 'HELD') ??
+          holds[0]!
+        return (
+          <div className='space-y-0.5 text-xs'>
+            <div className='font-medium'>
+              {primary.account_name ?? (
+                <UpstreamAccountName id={primary.account_id} />
+              )}
+            </div>
+            <div className='text-muted-foreground'>
+              {primary.channel_name ?? <ChannelName id={primary.channel_id} />}
+              {holds.length > 1 ? ` · 共 ${holds.length} 次调用` : ''}
+            </div>
+          </div>
+        )
+      },
+    },
+    {
+      id: 'model_reason',
+      header: '模型 / 挂账原因',
+      cell: ({ row: { original } }) => (
+        <div className='space-y-0.5 text-xs'>
+          <div className='font-medium'>{original.model}</div>
+          <div className='text-muted-foreground'>
+            {original.reconciliation_reason
+              ? reconciliationReasonLabel(original.reconciliation_reason)
+              : original.operation}
+          </div>
+        </div>
+      ),
+    },
+    {
+      accessorKey: 'state',
+      header: '状态',
+      cell: ({ row }) => {
+        const hasPendingOverrun = Boolean(
+          findPendingOverrun(row.original.supplier_holds)
+        )
+        const hasReviewReceipt = row.original.receipts.some(
+          (receipt) => receipt.state === 'REVIEW'
+        )
+        return (
+          <div className='flex flex-col items-start gap-1'>
+            <StatusBadge domain='hold' value={row.original.state} />
+            {hasPendingOverrun && (
+              <Badge variant='destructive'>超预扣待复核</Badge>
+            )}
+            {hasReviewReceipt && (
+              <Badge variant='destructive'>凭证待复核</Badge>
+            )}
+          </div>
+        )
+      },
+    },
+    {
+      id: 'amounts',
+      header: '预扣 / 超额金额',
+      cell: ({ row: { original } }) => {
+        const pendingOverrun = findPendingOverrun(original.supplier_holds)
+        return (
+          <div className='space-y-0.5 text-xs'>
+            <div>
+              客户预扣：
+              <Amount
+                atoms={original.held_atoms}
+                currency={original.currency ?? undefined}
+                compact
+              />
+            </div>
+            {pendingOverrun && (
+              <div className='font-medium text-destructive'>
+                上游超出：
+                <Amount
+                  atoms={pendingOverrun.overrun.excess_atoms}
+                  currency={pendingOverrun.currency}
+                  compact
+                />
+              </div>
+            )}
+          </div>
+        )
+      },
+    },
+    {
+      id: 'age',
+      header: '挂起账龄',
+      cell: ({ row: { original } }) => {
+        const age = formatHangingAge(
+          original.reconciliation_started_at ?? original.created_at
+        )
+        return (
+          <span
+            className={
+              age.urgent
+                ? 'text-xs font-medium text-amber-600 tabular-nums'
+                : 'text-xs text-muted-foreground tabular-nums'
+            }
+          >
+            {age.text}
+          </span>
+        )
+      },
+    },
+    {
+      accessorKey: 'receipts',
+      header: '对账凭证',
+      cell: ({ row }) =>
+        row.original.receipts.length === 0 ? (
+          '—'
+        ) : (
+          <ul className='space-y-1 text-xs'>
+            {row.original.receipts.map((receipt) => (
+              <li
+                key={`${receipt.attempt_id}:${receipt.evidence_ref}`}
+                className='flex flex-wrap items-center gap-1.5'
+              >
+                <StatusBadge domain='receipt' value={receipt.state} />
+                <span className='font-mono'>{receipt.evidence_ref}</span>
+              </li>
+            ))}
+          </ul>
+        ),
+    },
+    {
+      accessorKey: 'created_at',
+      header: '创建时间',
+      cell: ({ row }) => formatDateTime(row.original.created_at),
+    },
     {
       id: 'actions',
       cell: ({ row }) => {
-        const pendingReceipt = row.original.receipts.find(
-          (receipt) => receipt.state === 'NEEDS_REVIEW'
+        const pendingOverrun = findPendingOverrun(row.original.supplier_holds)
+        const reviewReceipt = row.original.receipts.find(
+          (receipt) => receipt.state === 'REVIEW'
         )
         return (
           <RowActions
             actions={[
               {
+                label: '查看与处置',
+                onSelect: () =>
+                  void navigate({
+                    to: '/requests/$requestId',
+                    params: { requestId: row.original.request_id },
+                    search: { from: 'reconciliation' },
+                  }),
+              },
+              ...(pendingOverrun
+                ? [
+                    {
+                      label: '复核超额',
+                      onSelect: () =>
+                        setOverrunTarget({
+                          requestId: row.original.request_id,
+                          attempt: pendingOverrun,
+                        }),
+                    },
+                  ]
+                : []),
+              {
                 label: '登记凭证',
                 onSelect: () => setSubmitting(row.original),
               },
-              ...(pendingReceipt
+              ...(reviewReceipt
                 ? [
                     {
                       label: '复核凭证',
                       onSelect: () =>
-                        setReviewAttemptId(pendingReceipt.attempt_id),
+                        setReviewTarget({
+                          attemptId: reviewReceipt.attempt_id,
+                          item: row.original,
+                        }),
                     },
                   ]
                 : []),
@@ -195,58 +396,178 @@ function Cases() {
       },
     },
   ]
+
+  const counts = query.data?.counts
+  const quickFilters = [
+    { value: 'all', label: '全部异常', count: counts?.total },
+    { value: 'unknown', label: '待对账请求', count: counts?.unknown },
+    { value: 'overrun', label: '超预扣待复核', count: counts?.overrun },
+    { value: 'review', label: '凭证待复核', count: counts?.review },
+    { value: 'released', label: '已释放/豁免', count: counts?.released },
+  ]
+
   return (
     <div className='space-y-4'>
-      <div className='flex flex-wrap items-end justify-between gap-3'>
-        <FilterBar fields={filters} value={search} onApply={updateSearch} />
-        <div className='flex gap-2'>
+      <details className='rounded-lg border bg-muted/30 px-4 py-2.5 text-xs'>
+        <summary className='cursor-pointer font-medium text-foreground'>
+          对账处置指引：何时「复核超额」、何时「登记凭证」、何时「人工处理请求」？
+        </summary>
+        <ul className='mt-2 list-disc space-y-1 pl-4 text-muted-foreground'>
+          <li>
+            <strong>超预扣待复核</strong>
+            ：系统已按上游实际成本结算，但超出原预扣额。核对供应商账单后，在行操作点
+            <strong>「复核超额」</strong>
+            即可直接确认金额（如有差额可一键同步登记上游调账）。
+          </li>
+          <li>
+            <strong>待对账（结果未知）</strong>
+            ：有供应商账单回执时点<strong>「登记凭证」</strong>
+            （或点右上角<strong>「批量导入 CSV」</strong>
+            ），系统自动核销/结算；若已确认未执行或需人工直接释放/按用量结算，点
+            <strong>「查看与处置」</strong>进入详情处理。
+          </li>
+          <li>
+            <strong>凭证待复核</strong>
+            ：已提交的凭证发生冲突或用量不完整，点
+            <strong>「复核凭证」</strong>选择通过恢复结算或驳回。
+          </li>
+        </ul>
+      </details>
+
+      <div className='flex flex-wrap items-center justify-between gap-3'>
+        <div
+          className='flex flex-wrap gap-1.5'
+          role='group'
+          aria-label='异常分类快捷筛选'
+        >
+          {quickFilters.map((item) => (
+            <Button
+              key={item.value}
+              size='sm'
+              variant={activeFilter === item.value ? 'secondary' : 'outline'}
+              aria-pressed={activeFilter === item.value}
+              onClick={() =>
+                updateSearch({
+                  filter: item.value === 'all' ? undefined : item.value,
+                  page: undefined,
+                })
+              }
+            >
+              <span>{item.label}</span>
+              {item.count !== undefined && (
+                <Badge
+                  variant={
+                    item.value !== 'all' &&
+                    item.value !== 'released' &&
+                    item.count > 0
+                      ? 'destructive'
+                      : 'secondary'
+                  }
+                  className='ml-1 px-1.5 py-0 text-[11px] tabular-nums'
+                >
+                  {item.count}
+                </Badge>
+              )}
+            </Button>
+          ))}
+        </div>
+
+        <div className='flex flex-wrap gap-2'>
+          <Button
+            size='sm'
+            variant='outline'
+            disabled={query.isFetching}
+            onClick={() => void query.refetch()}
+          >
+            <RefreshCw className={query.isFetching ? 'animate-spin' : ''} />
+            刷新
+          </Button>
+          <Button
+            size='sm'
+            variant='outline'
+            onClick={() => setBatchImporting(true)}
+          >
+            <Upload /> 批量导入凭证 (CSV)
+          </Button>
           <Button
             size='sm'
             variant='outline'
             onClick={() => setSubmitting(true)}
           >
-            登记凭证
+            手工登记凭证
           </Button>
           <Button
             size='sm'
             variant='outline'
-            onClick={() => setReviewAttemptId('')}
+            onClick={() => setReviewTarget({ attemptId: '' })}
           >
-            复核凭证
+            手工复核凭证
           </Button>
         </div>
       </div>
+
+      <FilterBar
+        fields={caseFilters}
+        value={search}
+        onApply={(patch) => updateSearch({ ...patch, page: undefined })}
+      />
+
       <QueryContent query={query}>
-        {({ data }) => (
-          <>
-            <DataGrid
-              rows={data}
-              columns={caseColumns}
-              getRowId={(item) => item.request_id}
-              stale={query.isPlaceholderData}
-              emptyText='没有待对账的请求'
-              columnOptions
-            />
-            {data.length >= limit && (
-              <p className='text-sm text-muted-foreground'>
-                已显示 {data.length}{' '}
-                条，可能还有更多。该接口不支持翻页，请提高显示数量或最短账龄。
-              </p>
-            )}
-          </>
-        )}
+        {(response) => {
+          const rows = response.data
+          const total = response.total ?? rows.length
+          const offset = response.offset ?? (page - 1) * pageSize
+          return (
+            <>
+              <DataGrid
+                rows={rows}
+                columns={caseColumns}
+                getRowId={(item) => item.request_id}
+                stale={query.isPlaceholderData}
+                emptyText={
+                  activeFilter === 'overrun'
+                    ? '没有待复核的超预扣请求'
+                    : activeFilter === 'review'
+                      ? '没有待复核的对账凭证'
+                      : '没有待对账的异常请求'
+                }
+                columnOptions
+              />
+              <Pager
+                page={page}
+                pageSize={pageSize}
+                hasNext={offset + rows.length < total}
+                total={total}
+                onChange={updateSearch}
+              />
+            </>
+          )
+        }}
       </QueryContent>
+
       {submitting !== null && (
         <SubmitReceiptDialog
           item={submitting === true ? undefined : submitting}
           onClose={() => setSubmitting(null)}
         />
       )}
-      {reviewAttemptId !== null && (
+      {reviewTarget !== null && (
         <ReviewReceiptDialog
-          attemptId={reviewAttemptId}
-          onClose={() => setReviewAttemptId(null)}
+          attemptId={reviewTarget.attemptId}
+          item={reviewTarget.item}
+          onClose={() => setReviewTarget(null)}
         />
+      )}
+      {overrunTarget !== null && (
+        <ConfirmSupplierOverrunDialog
+          requestId={overrunTarget.requestId}
+          attempt={overrunTarget.attempt}
+          overrun={overrunTarget.attempt.overrun}
+          onClose={() => setOverrunTarget(null)}
+        />
+      )}
+      {batchImporting && (
+        <BatchReceiptImportDialog onClose={() => setBatchImporting(false)} />
       )}
     </div>
   )
@@ -289,13 +610,13 @@ const checks: {
   },
   {
     key: 'open_holds',
-    label: '未结算预扣',
+    label: '未结算预扣（进行中）',
     to: '/finance/ledger',
     search: { state: 'HELD' },
   },
   {
     key: 'unknown_holds',
-    label: '结果未知的预扣',
+    label: '结果未知的预扣（待对账）',
     to: '/finance/ledger',
     search: { state: 'UNKNOWN' },
   },
@@ -324,7 +645,7 @@ function ConservationAudit() {
               </AlertTitle>
               <AlertDescription>
                 {audit.ok
-                  ? '未发现账务不一致。未结算的预扣不一定是异常。点击任意非零卡片可直接下钻排查。'
+                  ? '复式账本与账户余额完全守恒。进行中的预扣属于在途请求，不代表异常；点击任意非零卡片可下钻查看明细。'
                   : '发现账务不一致，请先点击下方异常项排查明细，再进行人工调账。'}
               </AlertDescription>
             </Alert>
@@ -358,9 +679,11 @@ function ConservationAudit() {
 
 const reconciliationTabs = [
   'cases',
+  'supplier-statements',
+  'customer-statements',
+  'overruns',
   'conservation',
   'policies',
-  'credit-policy',
 ]
 
 export function ReconciliationPage() {
@@ -373,8 +696,8 @@ export function ReconciliationPage() {
 
   return (
     <PageLayout
-      title='对账与风控策略'
-      description='处理待对账请求、检查账务一致性，并维护对账预算、风控策略与按法币信用默认策略。'
+      title='财务对账工作台'
+      description='统一处理待对账请求、超预扣复核与凭证导入，核对供应商/客户期间对账单、企业超额及账务守恒状态。'
     >
       <Tabs
         value={activeTab}
@@ -386,14 +709,27 @@ export function ReconciliationPage() {
         }
         className='gap-4'
       >
-        <TabsList aria-label='对账与风控策略视图' className='flex-wrap'>
-          <TabsTrigger value='cases'>待对账请求</TabsTrigger>
+        <TabsList aria-label='财务对账视图' className='flex-wrap'>
+          <TabsTrigger value='cases'>待处理异常</TabsTrigger>
+          <TabsTrigger value='supplier-statements'>供应商对账单</TabsTrigger>
+          <TabsTrigger value='customer-statements'>客户对账单</TabsTrigger>
+          <TabsTrigger value='overruns'>企业超额</TabsTrigger>
           <TabsTrigger value='conservation'>账务一致检查</TabsTrigger>
-          <TabsTrigger value='policies'>预算与策略</TabsTrigger>
-          <TabsTrigger value='credit-policy'>信用默认策略</TabsTrigger>
+          <TabsTrigger value='policies'>自动核销规则</TabsTrigger>
         </TabsList>
         <TabsContent value='cases'>
           <Cases />
+        </TabsContent>
+        <TabsContent value='supplier-statements'>
+          <SupplierStatementTab />
+        </TabsContent>
+        <TabsContent value='customer-statements'>
+          <CustomerStatementTab />
+        </TabsContent>
+        <TabsContent value='overruns'>
+          <EmbeddedPageProvider>
+            <EnterpriseOverrunsPage />
+          </EmbeddedPageProvider>
         </TabsContent>
         <TabsContent value='conservation'>
           <ConservationAudit />
@@ -403,11 +739,6 @@ export function ReconciliationPage() {
             <BudgetForm />
             <PolicyForm />
           </div>
-        </TabsContent>
-        <TabsContent value='credit-policy'>
-          <EmbeddedPageProvider>
-            <CreditPolicyPage />
-          </EmbeddedPageProvider>
         </TabsContent>
       </Tabs>
     </PageLayout>

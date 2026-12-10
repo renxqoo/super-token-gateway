@@ -625,4 +625,331 @@ describe('front-client enterprise and bug regressions', () => {
       ?.body as Record<string, unknown>
     expect('name' in sent).toBe(false)
   })
+
+  it('hides member tables on personal workspace /organization and uses compact rename dialog', async () => {
+    const personalOrgId = '20000000-0000-4000-8000-000000000091'
+    const personalAcctId = '30000000-0000-4000-8000-000000000091'
+    useAuthStore.getState().setSession(testSession)
+    useWorkspaceStore.getState().setOrg(personalOrgId, personalAcctId)
+    clientServer.on('GET /orgs', () => ({
+      body: {
+        items: [
+          {
+            id: personalOrgId,
+            slug: 'alice-personal',
+            name: 'Alice Personal',
+            kind: 'PERSONAL',
+            status: 'ACTIVE',
+            role: 'OWNER',
+            default_billing_account_id: personalAcctId,
+            created_at: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+      },
+    }))
+    clientServer.on(`GET /orgs/${personalOrgId}`, () => ({
+      body: {
+        id: personalOrgId,
+        slug: 'alice-personal',
+        name: 'Alice Personal',
+        kind: 'PERSONAL',
+        status: 'ACTIVE',
+        role: 'OWNER',
+        default_billing_account_id: personalAcctId,
+        created_at: '2026-12-01T00:00:00.000Z',
+      },
+    }))
+    clientServer.on(`GET /orgs/${personalOrgId}/billing-accounts`, () => ({
+      body: {
+        items: [
+          {
+            id: personalAcctId,
+            orgId: personalOrgId,
+            name: 'Personal USD',
+            currency: 'USD',
+            rpm: 600,
+            tpm: 1_000_000,
+            concurrency: 20,
+            developerKeySpendLimitAtoms: null,
+            developerMaxActiveKeys: null,
+            enabled: true,
+            enterpriseManaged: false,
+            createdAt: '2026-12-01T00:00:00.000Z',
+            updatedAt: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+      },
+    }))
+    clientServer.on(`GET /billing-accounts/${personalAcctId}/wallet`, () => ({
+      body: {
+        billing_account_id: personalAcctId,
+        currency: 'USD',
+        available_atoms: '0',
+        reserved_atoms: '0',
+        spent_atoms: '0',
+      },
+    }))
+    clientServer.on('GET /enterprise-applications', () => ({
+      body: { items: [] },
+    }))
+    clientServer.on(`PATCH /orgs/${personalOrgId}`, ({ body }) => ({
+      body: {
+        id: personalOrgId,
+        slug: 'alice-personal',
+        name: (body as { name: string }).name,
+        kind: 'PERSONAL',
+        status: 'ACTIVE',
+        role: 'OWNER',
+        default_billing_account_id: personalAcctId,
+        created_at: '2026-12-01T00:00:00.000Z',
+      },
+    }))
+
+    const { screen } = await renderApp('/organization')
+    await expect
+      .element(
+        screen.getByRole('tab', { name: '企业开通申请', selected: true })
+      )
+      .toBeVisible()
+    expect(screen.getByRole('tab', { name: '成员与邀请' }).query()).toBeNull()
+    expect(
+      clientServer.requestsTo(`GET /orgs/${personalOrgId}/members`)
+    ).toHaveLength(0)
+
+    await userEvent.click(
+      screen.getByRole('button', { name: '重命名工作空间' })
+    )
+    await userEvent.fill(screen.getByLabelText('工作空间名称'), 'Alice Lab')
+    await userEvent.click(screen.getByRole('button', { name: '保存名称' }))
+    await vi.waitFor(() =>
+      expect(
+        clientServer.requestsTo(`PATCH /orgs/${personalOrgId}`)
+      ).toHaveLength(1)
+    )
+  })
+
+  it('shows inline member quotas + quick grant, enterprise charge member filter, developer allocations tab, non-token model pricing, and Chinese read-only preferences', async () => {
+    seedEnterpriseWorkspace('OWNER')
+    const devMemberId = '60000000-0000-4000-8000-000000000077'
+    clientServer.on(`GET /orgs/${orgId}/members`, () => ({
+      body: {
+        quota_currency: 'CNY',
+        items: [
+          {
+            user_id: '70000000-0000-4000-8000-000000000077',
+            member_id: devMemberId,
+            email: 'alice-dev@acme.test',
+            display_name: 'Alice Dev',
+            role: 'DEVELOPER',
+            joined_at: '2026-12-01T00:00:00.000Z',
+            membership_active: true,
+            quota: {
+              available_atoms: '30000000000000000000',
+              spent_atoms: '20000000000000000000',
+              total_granted_atoms: '50000000000000000000',
+            },
+          },
+        ],
+        total: 1,
+      },
+    }))
+    clientServer.on(`GET /orgs/${orgId}/invitations`, () => ({
+      body: { items: [], total: 0 },
+    }))
+    clientServer.on(
+      `GET /billing-accounts/${acctId}/member-allocations`,
+      () => ({
+        body: {
+          currency: 'CNY',
+          items: [
+            {
+              id: 'alloc-depleted-1',
+              member_id: devMemberId,
+              member_display_name: 'Alice Dev',
+              member_email: 'alice-dev@acme.test',
+              amount_atoms: '20000000000000000000',
+              available_atoms: '0',
+              spent_atoms: '20000000000000000000',
+              status: 'ACTIVE',
+              reason: '首月额度',
+              expires_at: null,
+              created_at: '2026-12-01T00:00:00.000Z',
+            },
+          ],
+          total: 1,
+        },
+      })
+    )
+    clientServer.on(`GET /billing-accounts/${acctId}/charges`, () => ({
+      body: {
+        items: [
+          {
+            id: 'ch-ent-1',
+            request_id: 'req-ent-1',
+            model: 'gpt-5',
+            operation: 'chat',
+            outcome: 'SETTLED',
+            currency: 'CNY',
+            customer_atoms: '1000000000000000000',
+            refunded_atoms: '0',
+            net_customer_atoms: '1000000000000000000',
+            member_id: devMemberId,
+            member_name: 'Alice Dev',
+            member_email: 'alice-dev@acme.test',
+            created_at: '2026-12-02T00:00:00.000Z',
+          },
+        ],
+        total: 1,
+      },
+    }))
+    clientServer.on(`GET /billing-accounts/${acctId}/transactions`, () => ({
+      body: { items: [], total: 0 },
+    }))
+    clientServer.on(`GET /billing-accounts/${acctId}/wallet`, () => ({
+      body: {
+        billing_account_id: acctId,
+        currency: 'CNY',
+        enterprise_managed: true,
+        available_atoms: '500000000000000000000',
+        assignable_atoms: '450000000000000000000',
+        member_available_atoms: '50000000000000000000',
+        member_reserved_atoms: '0',
+        reserved_atoms: '0',
+        spent_atoms: '20000000000000000000',
+        lots: [
+          {
+            id: 'lot-pool-1',
+            external_ref: 'wire-202612',
+            kind: 'CASH',
+            priority: 100,
+            models: null,
+            operations: null,
+            expires_at: null,
+            created_at: '2026-12-01T00:00:00.000Z',
+            issued_atoms: '500000000000000000000',
+            available_atoms: '450000000000000000000',
+            reserved_atoms: '0',
+            spent_atoms: '20000000000000000000',
+            expired_atoms: '0',
+            adjusted_atoms: '0',
+          },
+        ],
+      },
+    }))
+    clientServer.on('GET /models', () => ({
+      body: {
+        items: [
+          {
+            name: 'image-pro',
+            display_name: 'Image Pro',
+            provider_brand: 'Mock',
+            description: 'Per-request image model',
+            category: 'image',
+            context_length: null,
+            max_output_tokens: null,
+            operations: ['images'],
+            tags: ['image'],
+            pricing: {
+              currency: 'USD',
+              list_rates: {},
+              effective_rates: {
+                requests: {
+                  numerator: '20000000000000000',
+                  denominator: '1',
+                },
+              },
+              override_applied: null,
+            },
+          },
+        ],
+        total: 1,
+      },
+    }))
+
+    const { screen, router } = await renderApp('/organization')
+    await expect
+      .element(screen.getByText('成员额度', { exact: true }))
+      .toBeVisible()
+    await expect.element(screen.getByText(/30\.00\s*CNY/)).toBeVisible()
+    expect(
+      clientServer.requestsTo(`GET /orgs/${orgId}/members`)[0]?.params
+    ).toMatchObject({ include_quotas: true, billing_account_id: acctId })
+
+    await userEvent.click(screen.getByRole('tab', { name: '成员额度分配' }))
+    await expect.element(screen.getByText('已用完')).toBeVisible()
+
+    await router.navigate({ to: '/billing' })
+    await expect.element(screen.getByText('企业资金与赠金批次')).toBeVisible()
+    await expect
+      .element(screen.getByText('归属成员', { exact: true }))
+      .toBeVisible()
+    await expect.element(screen.getByText('Alice Dev')).toBeVisible()
+
+    await router.navigate({ to: '/models' })
+    await expect.element(screen.getByText('按次计费')).toBeVisible()
+    await expect.element(screen.getByText('0.02 USD/次')).toBeVisible()
+  })
+
+  it('shows developer personal allocations tab on /billing and Chinese read-only sort label on /preferences', async () => {
+    seedEnterpriseWorkspace('DEVELOPER')
+    clientServer.on(`GET /billing-accounts/${acctId}`, () => ({
+      body: {
+        id: acctId,
+        orgId,
+        name: 'Acme CNY Wallet',
+        currency: 'CNY',
+        enterpriseManaged: true,
+        enabled: true,
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
+    }))
+    clientServer.on(`GET /billing-accounts/${acctId}/charges`, () => ({
+      body: { items: [], total: 0 },
+    }))
+    clientServer.on(
+      `GET /billing-accounts/${acctId}/member-allocations`,
+      () => ({
+        body: {
+          currency: 'CNY',
+          items: [
+            {
+              id: 'alloc-dev-1',
+              member_id: '60000000-0000-4000-8000-000000000077',
+              amount_atoms: '20000000000000000000',
+              available_atoms: '0',
+              spent_atoms: '20000000000000000000',
+              status: 'ACTIVE',
+              reason: '首月额度',
+              expires_at: null,
+              created_at: '2026-12-01T00:00:00.000Z',
+            },
+          ],
+          total: 1,
+        },
+      })
+    )
+    clientServer.on(`GET /billing-accounts/${acctId}/preferences`, () => ({
+      body: {
+        billing_account_id: acctId,
+        default_provider_sort: 'default',
+        allowed_providers: [],
+        ignored_providers: [],
+        fallback_models: [],
+        zdr_only: false,
+        playground_presets: [],
+        gateway_synced: true,
+        updated_at: '2026-12-01T00:00:00.000Z',
+      },
+    }))
+
+    const { screen, router } = await renderApp('/preferences')
+    await expect
+      .element(screen.getByText('网关默认（权重 + 健康）'))
+      .toBeVisible()
+
+    await router.navigate({ to: '/billing' })
+    await userEvent.click(screen.getByRole('tab', { name: '我的额度分配' }))
+    await expect.element(screen.getByText('首月额度')).toBeVisible()
+    await expect.element(screen.getByText('已用完')).toBeVisible()
+  })
 })

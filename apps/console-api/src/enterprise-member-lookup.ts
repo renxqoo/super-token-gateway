@@ -1,7 +1,72 @@
 import type { SQL } from "bun";
 import { and, asc, eq, ilike, or, sql, type AnyColumn, type SQL as DrizzleSQL } from "drizzle-orm";
-import { GatewayError, type EnterpriseAllocationQuery } from "@gateway/contracts";
+import {
+  GatewayError,
+  type EnterpriseAllocationQuery,
+  type EnterpriseMemberQuotaResponse,
+} from "@gateway/contracts";
 import { orgMembers, users, type ConsoleDrizzle, type OrgRole } from "./db/schema.ts";
+
+const emptyMemberQuota = { available_atoms: "0", spent_atoms: "0", total_granted_atoms: "0" };
+
+export async function attachMemberQuotas<T extends { member_id: string }>(
+  enterpriseGateway: {
+    getEnterpriseMemberQuotas(
+      accountId: string,
+      memberIds: readonly string[],
+    ): Promise<EnterpriseMemberQuotaResponse>;
+  },
+  orgId: string,
+  quotaAccount: { id: string; currency: string },
+  items: readonly T[],
+) {
+  const quotas = items.length
+    ? await enterpriseGateway
+        .getEnterpriseMemberQuotas(
+          quotaAccount.id,
+          items.map((item) => item.member_id),
+        )
+        .catch((error: unknown) => {
+          if (!(error instanceof GatewayError)) throw error;
+          console.error(
+            JSON.stringify({
+              service: "console-api",
+              level: "error",
+              event: "enterprise_member_quotas_unavailable",
+              org_id: orgId,
+              billing_account_id: quotaAccount.id,
+              code: error.code,
+              status: error.status,
+            }),
+          );
+          return null;
+        })
+    : { currency: quotaAccount.currency, items: [] };
+  if (!quotas || quotas.currency !== quotaAccount.currency) {
+    if (quotas && quotas.currency !== quotaAccount.currency) {
+      console.error(
+        JSON.stringify({
+          service: "console-api",
+          level: "error",
+          event: "enterprise_member_quotas_currency_mismatch",
+          org_id: orgId,
+          billing_account_id: quotaAccount.id,
+          console_currency: quotaAccount.currency,
+          gateway_currency: quotas.currency,
+        }),
+      );
+    }
+    return { items, quota_currency: quotaAccount.currency, quota_unavailable: true as const };
+  }
+  const quotaByMember = new Map(quotas.items.map(({ member_id, ...quota }) => [member_id, quota]));
+  return {
+    quota_currency: quotaAccount.currency,
+    items: items.map((item) => ({
+      ...item,
+      quota: quotaByMember.get(item.member_id) ?? emptyMemberQuota,
+    })),
+  };
+}
 
 type EnterpriseMemberSummary = {
   display_name: string;

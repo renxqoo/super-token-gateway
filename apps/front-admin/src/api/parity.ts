@@ -325,6 +325,7 @@ export type OverviewActionItems = {
   }
   reconciliation_pending: number | null
   supplier_overruns_pending: number | null
+  receipt_reviews_pending?: number | null
   sync_failures: number
   sync_pending: number
   usage_projection_latest_at: string | null

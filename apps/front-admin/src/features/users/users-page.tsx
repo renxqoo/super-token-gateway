@@ -18,7 +18,7 @@ import {
   RowActions,
   type FilterField,
 } from '@/components/resource-table'
-import { UserFormDialog } from './user-form-dialog'
+import { ResetPasswordDialog, UserFormDialog } from './user-form-dialog'
 
 const filters: FilterField[] = [
   { key: 'search', label: '关键词（姓名/邮箱）' },
@@ -72,6 +72,7 @@ export function UsersPage() {
   const currentUserId = useAuthStore((state) => state.session?.user.id)
   const [creating, setCreating] = useState(false)
   const [change, setChange] = useState<UserChange | null>(null)
+  const [resetting, setResetting] = useState<PlatformUser | null>(null)
   const details = change && describeChange(change)
 
   const columns: ColumnDef<PlatformUser>[] = [
@@ -151,6 +152,11 @@ export function UsersPage() {
                 onSelect: () => setChange({ user, kind: 'status' }),
               },
               {
+                label: '重置密码',
+                disabled,
+                onSelect: () => setResetting(user),
+              },
+              {
                 label: user.is_platform_admin ? '取消管理员权限' : '设为管理员',
                 disabled,
                 onSelect: () => setChange({ user, kind: 'role' }),
@@ -181,6 +187,12 @@ export function UsersPage() {
       />
       {creating && (
         <UserFormDialog mode='create' onClose={() => setCreating(false)} />
+      )}
+      {resetting && (
+        <ResetPasswordDialog
+          user={resetting}
+          onClose={() => setResetting(null)}
+        />
       )}
       {change && details && (
         <ConfirmAction

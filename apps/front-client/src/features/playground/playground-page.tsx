@@ -14,7 +14,7 @@ import {
 import { publicInferenceDisplayPath } from '@gateway/contracts/public-inference'
 import { Columns2, Play, Save, Square, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
-import { type PlaygroundPreset } from '@/api/marketplace'
+import { type MarketplaceModel, type PlaygroundPreset } from '@/api/marketplace'
 import { describeError } from '@/lib/api-error'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -50,6 +50,68 @@ type RunResult = {
   cost?: string
   error?: string
   running: boolean
+}
+
+function ModelPickerField({
+  id,
+  label,
+  value,
+  placeholder,
+  models,
+  protocol,
+  onChange,
+}: {
+  id: string
+  label: string
+  value: string
+  placeholder: string
+  models: MarketplaceModel[]
+  protocol: PlaygroundOperation
+  onChange: (next: string) => void
+}) {
+  const compatible = models.filter((item) => item.operations.includes(protocol))
+  const ordered =
+    compatible.length > 0
+      ? [
+          ...compatible,
+          ...models.filter((item) => !item.operations.includes(protocol)),
+        ]
+      : models
+  const matchedOption = ordered.some((item) => item.name === value)
+    ? value
+    : undefined
+
+  return (
+    <div className='grid min-w-0 gap-1.5'>
+      <Label htmlFor={id}>{label}</Label>
+      {ordered.length > 0 && (
+        <Select value={matchedOption} onValueChange={onChange}>
+          <SelectTrigger
+            aria-label={`选择在线${label}`}
+            className='w-full min-w-0 [&>span]:truncate'
+          >
+            <SelectValue placeholder='从在线模型目录选择…' />
+          </SelectTrigger>
+          <SelectContent>
+            {ordered.map((item) => (
+              <SelectItem key={item.name} value={item.name}>
+                <span>
+                  {item.display_name || item.name}（{item.name}）
+                </span>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
+      <Input
+        id={id}
+        list='client-pg-models'
+        value={value}
+        placeholder={placeholder}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    </div>
+  )
 }
 
 export function PlaygroundPage({ initialModel }: { initialModel?: string }) {
@@ -92,6 +154,7 @@ function AccountPlayground({
   const modelOptions = modelsQuery.data?.items ?? []
   const [protocol, setProtocol] = useState<PlaygroundOperation>('chat')
   const [modelA, setModelA] = useState(initialModel ?? '')
+  const [touchedA, setTouchedA] = useState(Boolean(initialModel))
   const [modelB, setModelB] = useState('')
   const [compareMode, setCompareMode] = useState(false)
   const [suffix, setSuffix] = useState<RoutingSuffix>('')
@@ -122,6 +185,15 @@ function AccountPlayground({
   useEffect(() => () => abortRef.current?.abort(), [])
   const audioA = paneA.audioUrl
   const audioB = paneB.audioUrl
+  const defaultModelName =
+    modelOptions.find((item) => item.operations.includes(protocol))?.name ??
+    modelOptions[0]?.name ??
+    ''
+  useEffect(() => {
+    if (!touchedA && defaultModelName) {
+      setModelA(defaultModelName)
+    }
+  }, [touchedA, defaultModelName])
   useEffect(() => {
     if (audioA) return () => URL.revokeObjectURL(audioA)
   }, [audioA])
@@ -282,16 +354,19 @@ function AccountPlayground({
           </AlertDescription>
         </Alert>
       )}
-      <div className='grid items-start gap-6 lg:grid-cols-12'>
-        <SectionCard title='参数配置' className='lg:col-span-4'>
-          <div className='grid gap-3'>
-            <div className='grid gap-1.5'>
+      <div className='grid items-start gap-6 lg:grid-cols-[380px_minmax(0,1fr)]'>
+        <SectionCard title='参数配置' className='min-w-0'>
+          <div className='grid min-w-0 gap-3'>
+            <div className='grid min-w-0 gap-1.5'>
               <Label htmlFor='cpg-protocol'>协议 / 模态</Label>
               <Select
                 value={protocol}
                 onValueChange={(v) => setProtocol(v as PlaygroundOperation)}
               >
-                <SelectTrigger id='cpg-protocol'>
+                <SelectTrigger
+                  id='cpg-protocol'
+                  className='w-full min-w-0 [&>span]:truncate'
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -303,34 +378,33 @@ function AccountPlayground({
                 </SelectContent>
               </Select>
             </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='cpg-model-a'>
-                {compareMode && canStream ? '模型 A' : '模型'}
-              </Label>
-              <Input
-                id='cpg-model-a'
-                list='client-pg-models'
-                value={modelA}
-                placeholder={modelOptions[0]?.name ?? '选择或输入模型名'}
-                onChange={(event) => setModelA(event.target.value)}
-              />
-              <datalist id='client-pg-models'>
-                {modelOptions.map((item) => (
-                  <option key={item.name} value={item.name} />
-                ))}
-              </datalist>
-            </div>
+            <ModelPickerField
+              id='cpg-model-a'
+              label={compareMode && canStream ? '模型 A' : '模型'}
+              value={modelA}
+              placeholder={defaultModelName || '选择或输入模型名'}
+              models={modelOptions}
+              protocol={protocol}
+              onChange={(next) => {
+                setTouchedA(true)
+                setModelA(next)
+              }}
+            />
+            <datalist id='client-pg-models'>
+              {modelOptions.map((item) => (
+                <option key={item.name} value={item.name} />
+              ))}
+            </datalist>
             {compareMode && canStream && (
-              <div className='grid gap-1.5'>
-                <Label htmlFor='cpg-model-b'>模型 B</Label>
-                <Input
-                  id='cpg-model-b'
-                  list='client-pg-models'
-                  value={modelB}
-                  placeholder={modelOptions[1]?.name ?? '对比模型名'}
-                  onChange={(event) => setModelB(event.target.value)}
-                />
-              </div>
+              <ModelPickerField
+                id='cpg-model-b'
+                label='模型 B'
+                value={modelB}
+                placeholder={modelOptions[1]?.name ?? '对比模型名'}
+                models={modelOptions}
+                protocol={protocol}
+                onChange={setModelB}
+              />
             )}
             {canStream && (
               <>
@@ -342,7 +416,7 @@ function AccountPlayground({
                       setSuffix(v === 'none' ? '' : (v as RoutingSuffix))
                     }
                   >
-                    <SelectTrigger id='cpg-suffix'>
+                    <SelectTrigger id='cpg-suffix' className='w-full'>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -462,6 +536,7 @@ function AccountPlayground({
                           className='cursor-pointer'
                           onClick={() => {
                             setProtocol(preset.protocol)
+                            setTouchedA(true)
                             setModelA(preset.model)
                             setSystemPrompt(preset.system_prompt)
                             setTemperature(String(preset.temperature))
@@ -491,7 +566,7 @@ function AccountPlayground({
           </div>
         </SectionCard>
 
-        <div className='space-y-4 lg:col-span-8'>
+        <div className='min-w-0 space-y-4'>
           <SectionCard title='提示词输入'>
             <div className='space-y-3'>
               <Textarea

@@ -35,7 +35,7 @@ export type FieldProps<In extends FieldValues, Out> = {
 
 type TextFieldProps<In extends FieldValues, Out> = FieldProps<In, Out> & {
   placeholder?: string
-  type?: 'text' | 'email' | 'datetime-local'
+  type?: 'text' | 'email' | 'password' | 'datetime-local'
   autoComplete?: string
   inputMode?: ComponentProps<typeof Input>['inputMode']
   suffix?: string

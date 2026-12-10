@@ -13,7 +13,6 @@ import { type JsonObject } from '@/api/shared'
 import { formatDateTime } from '@/lib/datetime'
 import { requiredText } from '@/lib/validation'
 import { Button } from '@/components/ui/button'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
 import { DetailSheet } from '@/components/display/detail-sheet'
@@ -363,6 +362,7 @@ function BuiltinPlugins({ capability }: { capability?: PluginCapability }) {
 }
 
 export function PluginsPage() {
+  const [source, setSource] = useState<'installed' | 'builtin'>('installed')
   const [capability, setCapability] = useState<PluginCapability>()
   const [creating, setCreating] = useState(false)
   return (
@@ -375,19 +375,38 @@ export function PluginsPage() {
         </Button>
       }
     >
-      <CapabilityFilter value={capability} onChange={setCapability} />
-      <Tabs defaultValue='installed' className='gap-4'>
-        <TabsList>
-          <TabsTrigger value='installed'>已登记</TabsTrigger>
-          <TabsTrigger value='builtin'>内置插件</TabsTrigger>
-        </TabsList>
-        <TabsContent value='installed'>
-          <InstalledPlugins capability={capability} />
-        </TabsContent>
-        <TabsContent value='builtin'>
-          <BuiltinPlugins capability={capability} />
-        </TabsContent>
-      </Tabs>
+      <div className='flex flex-wrap items-center justify-between gap-3'>
+        <div
+          className='inline-flex rounded-md border p-0.5'
+          role='group'
+          aria-label='插件来源'
+        >
+          {(
+            [
+              ['installed', '已登记'],
+              ['builtin', '可安装内置'],
+            ] as const
+          ).map(([value, label]) => (
+            <Button
+              key={value}
+              type='button'
+              size='sm'
+              variant={source === value ? 'secondary' : 'ghost'}
+              aria-pressed={source === value}
+              className='h-7 px-3 text-xs'
+              onClick={() => setSource(value)}
+            >
+              {label}
+            </Button>
+          ))}
+        </div>
+        <CapabilityFilter value={capability} onChange={setCapability} />
+      </div>
+      {source === 'installed' ? (
+        <InstalledPlugins capability={capability} />
+      ) : (
+        <BuiltinPlugins capability={capability} />
+      )}
       {creating && <PluginDialog onClose={() => setCreating(false)} />}
     </PageLayout>
   )

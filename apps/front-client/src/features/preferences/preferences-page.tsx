@@ -23,6 +23,31 @@ const schema = z.object({
   zdr_only: z.boolean(),
 })
 
+const providerSortOptions = [
+  {
+    value: 'default',
+    label: '网关默认（权重 + 健康）',
+  },
+  {
+    value: 'price',
+    label: '最低价格优先（price / :floor）',
+  },
+  {
+    value: 'latency',
+    label: '最低延迟优先（latency）',
+  },
+  {
+    value: 'throughput',
+    label: '最高吞吐优先（throughput / :nitro）',
+  },
+]
+
+function providerSortLabel(value: string) {
+  return (
+    providerSortOptions.find((option) => option.value === value)?.label ?? value
+  )
+}
+
 function splitList(raw: string) {
   return raw
     .split(/[\n,]+/)
@@ -93,24 +118,7 @@ export function PreferencesPage() {
                           control={control}
                           name='default_provider_sort'
                           label='默认供应商排序策略'
-                          options={[
-                            {
-                              value: 'default',
-                              label: '网关默认（权重 + 健康）',
-                            },
-                            {
-                              value: 'price',
-                              label: '最低价格优先（price / :floor）',
-                            },
-                            {
-                              value: 'latency',
-                              label: '最低延迟优先（latency）',
-                            },
-                            {
-                              value: 'throughput',
-                              label: '最高吞吐优先（throughput / :nitro）',
-                            },
-                          ]}
+                          options={providerSortOptions}
                         />
                       </div>
                       <TextareaField
@@ -151,7 +159,7 @@ export function PreferencesPage() {
                     items={[
                       {
                         label: '默认供应商排序',
-                        value: prefs.default_provider_sort,
+                        value: providerSortLabel(prefs.default_provider_sort),
                       },
                       {
                         label: '仅允许的供应商',

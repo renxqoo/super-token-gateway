@@ -366,8 +366,12 @@ export function CreditDialog({
 
   return (
     <FormDialog
-      title='信用额度与扣款顺序'
-      description='信用额度仅在目标模型有可用余额且钱包无欠款时作为预扣缓冲生效（禁止 0 余额纯授信）。额度与扣款顺序可分别选择“跟随平台默认”或“个人单独配置”；如果策略已被其他人修改，请刷新后重试。'
+      title={isEnterprise ? '扣款顺序设置' : '信用额度与扣款顺序'}
+      description={
+        isEnterprise
+          ? '企业账户不支持授信额度，仅配置多批次扣款顺序（可跟随平台默认或单独配置）。'
+          : '信用额度仅在目标模型有可用余额且钱包无欠款时作为预扣缓冲生效（禁止 0 余额纯授信）。额度与扣款顺序可分别选择“跟随平台默认”或“个人单独配置”；如果策略已被其他人修改，请刷新后重试。'
+      }
       schema={creditSchema}
       defaultValues={{
         credit_limit_mode: isEnterprise

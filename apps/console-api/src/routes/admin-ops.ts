@@ -16,7 +16,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
-import { recordAuditLog } from "../auth.ts";
+import { hashPassword, recordAuditLog } from "../auth.ts";
 import { listPendingSyncItems, type PendingSyncEntityType } from "../pending-sync.ts";
 import { identifyRequestLogUsers, type GatewayRequestLogPage } from "../request-log-users.ts";
 import { syncEnterpriseMember } from "../enterprise-members.ts";
@@ -58,6 +58,12 @@ const updateUserSchema = z
   .object({
     status: z.enum(["ACTIVE", "SUSPENDED"]).optional(),
     is_platform_admin: z.boolean().optional(),
+  })
+  .strict();
+
+const resetUserPasswordSchema = z
+  .object({
+    password: z.string().min(8).max(128),
   })
   .strict();
 
@@ -428,6 +434,50 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
       { ...updated.user, ...(pending ? { enterprise_sync_pending: true } : {}) },
       pending ? 202 : 200,
     );
+  });
+
+  app.post("/users/:userId/reset-password", async (c) => {
+    const actor = c.get("user");
+    const userId = parseUuid(c.req.param("userId"), "userId");
+    if (userId === actor.id) {
+      throw new GatewayError(
+        400,
+        "self_modification_forbidden",
+        "Use your account settings to change your own password",
+      );
+    }
+    const body = await parseJsonBody(c, resetUserPasswordSchema);
+    const [existing] = await deps.orm
+      .select({ id: users.id, status: users.status, email: users.email })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    if (!existing) throw new GatewayError(404, "not_found", "User not found");
+    if (existing.status === "PENDING_ACTIVATION") {
+      throw new GatewayError(
+        409,
+        "user_pending_activation",
+        "Pending user must activate via their invitation link",
+      );
+    }
+    const passwordHash = await deps.loginLimiter.runPasswordWork(() => hashPassword(body.password));
+    await deps.orm.transaction(async (tx) => {
+      await tx
+        .update(users)
+        .set({ passwordHash, updatedAt: sql`now()` })
+        .where(eq(users.id, userId));
+      await tx
+        .update(sessions)
+        .set({ revokedAt: sql`now()` })
+        .where(and(eq(sessions.userId, userId), isNull(sessions.revokedAt)));
+    });
+    await recordAuditLog(deps.orm, {
+      actor,
+      action: "admin.user.reset_password",
+      targetType: "user",
+      targetId: userId,
+    });
+    return c.json({ ok: true, id: userId });
   });
 
   app.patch("/orgs/:orgId", async (c) => {

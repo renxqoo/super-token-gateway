@@ -340,11 +340,15 @@ export type LedgerEntry = {
 export type SupplierHold = {
   attempt_id: string
   account_id: string
+  account_name?: string | null
   channel_id: string
+  channel_name?: string | null
   currency: string
   held_atoms: string
   state: string
   cost_version_id?: string
+  customer_price_version_id?: string
+  customer_pricing_snapshot?: { rate_card_id?: string } | null
   provider_request_id?: string
   resolution?: unknown
   overrun?: {
@@ -489,7 +493,13 @@ type ResolveAttemptInput = {
   evidence_ref: string
 } & (
   | { action: 'RELEASE' }
-  | { action: 'SETTLE' | 'CONFIRM_OVERRUN'; supplier_cost_atoms: string }
+  | { action: 'SETTLE'; supplier_cost_atoms: string }
+  | {
+      action: 'CONFIRM_OVERRUN'
+      supplier_cost_atoms: string
+      auto_adjust?: boolean
+      allow_negative?: boolean
+    }
 )
 
 export type AsyncTask = {
@@ -515,10 +525,15 @@ export type AsyncTask = {
 export type ReconciliationCase = {
   request_id: string
   billing_account_id: string
+  billing_account_name?: string | null
+  org_name?: string | null
+  currency?: string | null
   model: string
   operation: string
   state: string
   created_at: string
+  reconciliation_started_at?: string | null
+  reconciliation_reason?: string | null
   held_atoms: string
   supplier_holds: SupplierHold[] | null
   waived_at: string | null
@@ -529,6 +544,136 @@ export type ReconciliationCase = {
     evidence_ref: string
   }[]
 }
+
+export type ReconciliationCaseCounts = {
+  total: number
+  unknown: number
+  overrun: number
+  review: number
+  released: number
+}
+
+export type ReconciliationCasesResponse = {
+  data: ReconciliationCase[]
+  total?: number
+  limit?: number
+  offset?: number
+  counts?: ReconciliationCaseCounts
+}
+
+export type SupplierPeriodStatementRow = {
+  account_id: string
+  account_name: string | null
+  account_state: string | null
+  currency: string
+  opening_balance_atoms: string
+  period_recharge_atoms: string
+  period_cost_atoms: string
+  period_adjustment_net_atoms: string
+  closing_balance_atoms: string
+  live_balance_atoms: string
+  live_reserved_atoms: string
+  unknown_reserved_atoms: string
+  unknown_attempt_count: number
+  pending_overrun_count: number
+  pending_overrun_excess_atoms: string
+  reconciled: boolean
+}
+
+export type SupplierPeriodStatementTotalRow = {
+  currency: string
+  account_count: number
+  opening_balance_atoms: string
+  period_recharge_atoms: string
+  period_cost_atoms: string
+  period_adjustment_net_atoms: string
+  closing_balance_atoms: string
+  live_balance_atoms: string
+  live_reserved_atoms: string
+  unknown_reserved_atoms: string
+  unknown_attempt_count: number
+  pending_overrun_count: number
+  pending_overrun_excess_atoms: string
+  reconciled: boolean
+}
+
+export type SupplierPeriodStatementReport = {
+  from: string | null
+  to: string | null
+  account_id: string | null
+  currency: string | null
+  items: SupplierPeriodStatementRow[]
+  totals_by_currency: SupplierPeriodStatementTotalRow[]
+}
+
+export type CustomerPeriodStatementRow = {
+  wallet_id: string
+  billing_account_id: string
+  billing_account_name?: string | null
+  org_name?: string | null
+  currency: string
+  opening_balance_atoms: string
+  opening_debt_atoms: string
+  opening_net_atoms: string
+  period_credit_atoms: string
+  period_cash_topup_atoms: string
+  period_grant_atoms: string
+  period_consumed_atoms: string
+  period_refunded_atoms: string
+  period_expired_atoms: string
+  period_adjustment_net_atoms: string
+  closing_balance_atoms: string
+  closing_debt_atoms: string
+  closing_net_atoms: string
+  live_available_atoms: string
+  live_reserved_atoms: string
+  live_debt_atoms: string
+  manual_frozen: boolean
+  evidence_disputed: boolean
+  reconciled: boolean
+}
+
+export type CustomerPeriodStatementTotalRow = {
+  currency: string
+  account_count: number
+  opening_balance_atoms: string
+  opening_debt_atoms: string
+  opening_net_atoms: string
+  period_credit_atoms: string
+  period_cash_topup_atoms: string
+  period_grant_atoms: string
+  period_consumed_atoms: string
+  period_refunded_atoms: string
+  period_expired_atoms: string
+  period_adjustment_net_atoms: string
+  closing_balance_atoms: string
+  closing_debt_atoms: string
+  closing_net_atoms: string
+  live_available_atoms: string
+  live_reserved_atoms: string
+  live_debt_atoms: string
+  reconciled: boolean
+}
+
+export type CustomerPeriodStatementReport = {
+  from: string | null
+  to: string | null
+  billing_account_id: string | null
+  currency: string | null
+  items: CustomerPeriodStatementRow[]
+  total: number
+  limit: number
+  offset: number
+  totals_by_currency: CustomerPeriodStatementTotalRow[]
+}
+
+export type FinanceExportType =
+  | 'charges'
+  | 'transactions'
+  | 'ledger_entries'
+  | 'supplier_statement'
+  | 'customer_statement'
+  | 'enterprise_overruns'
 
 export type ReconciliationBudget = {
   currency: string
@@ -583,12 +728,24 @@ export type Conservation = {
 export type EnterpriseOverrun = {
   request_id: string
   billing_account_id: string
+  billing_account_name?: string | null
+  org_name?: string | null
   member_id: string
+  member_display_name?: string | null
+  member_email?: string | null
+  member_role?: string | null
   currency: string
   authorized_atoms: string
   actual_atoms: string
   overrun_atoms: string
   created_at: string
+}
+
+export type EnterpriseOverrunSummaryRow = {
+  currency: string
+  count: number
+  total_overrun_atoms: string
+  total_overrun_decimal?: string
 }
 
 type SummaryAmounts = {
@@ -757,11 +914,44 @@ export const financeApi = {
       '/finance/reconciliation/policies',
       body
     ),
-  listReconciliationCases: (query: { limit: number; min_age_days: number }) =>
-    http.get<{ data: ReconciliationCase[] }>(
+  listReconciliationCases: (query: {
+    limit?: number
+    offset?: number
+    min_age_days?: number
+    filter?: string
+    billing_account_id?: string
+    account_id?: string
+    channel_id?: string
+    request_id?: string
+  }) =>
+    http.get<ReconciliationCasesResponse>(
       '/finance/reconciliation/cases',
       query
     ),
+  getSupplierStatement: (query: {
+    account_id?: string
+    currency?: string
+    from?: string
+    to?: string
+  }) =>
+    http.get<SupplierPeriodStatementReport>(
+      '/finance/statements/suppliers',
+      query
+    ),
+  getCustomerStatement: (
+    query: PageQuery & {
+      billing_account_id?: string
+      currency?: string
+      from?: string
+      to?: string
+    }
+  ) =>
+    http.get<CustomerPeriodStatementReport>(
+      '/finance/statements/customers',
+      query
+    ),
+  exportCsv: (type: FinanceExportType, query?: Filters) =>
+    http.getText('/finance/export', { type, ...query }),
   getConservation: async () => {
     try {
       const data = await http.get<Conservation>('/finance/conservation')
@@ -774,8 +964,9 @@ export const financeApi = {
     }
   },
   listOverruns: (query: PageQuery & Filters) =>
-    http.get<OffsetPage<EnterpriseOverrun>>(
-      '/finance/enterprise-overruns',
-      query
-    ),
+    http.get<
+      OffsetPage<EnterpriseOverrun> & {
+        summary_by_currency?: EnterpriseOverrunSummaryRow[]
+      }
+    >('/finance/enterprise-overruns', query),
 }

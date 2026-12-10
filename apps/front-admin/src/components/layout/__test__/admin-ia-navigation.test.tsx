@@ -1,6 +1,7 @@
 import { adminServer, testSession } from '@/test-utils/admin-server'
 import { renderApp } from '@/test-utils/render-app'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
 import { useAuthStore } from '@/stores/auth-store'
 import { navGroups } from '../data/nav-groups'
 
@@ -119,14 +120,14 @@ function stubEmptyEndpoints() {
   }))
 }
 
-describe('Admin 6-domain 20-page enterprise IA', () => {
+describe('Admin 6-domain 19-page enterprise IA', () => {
   beforeEach(() => {
     adminServer.reset()
     useAuthStore.getState().setSession(testSession)
     stubEmptyEndpoints()
   })
 
-  it('organizes sidebar navigation into 6 domains and 20 flat pages without 3-level nesting', () => {
+  it('organizes sidebar navigation into 6 domains and 19 flat pages without 3-level nesting', () => {
     expect(navGroups.map((g) => g.title)).toEqual([
       '工作台',
       '客户与组织',
@@ -136,20 +137,21 @@ describe('Admin 6-domain 20-page enterprise IA', () => {
       '运维与审计',
     ])
     const allItems = navGroups.flatMap((g) => g.items)
-    expect(allItems).toHaveLength(20)
+    expect(allItems).toHaveLength(19)
     expect(allItems.every((item) => !item.items && Boolean(item.url))).toBe(
       true
     )
     const urls = allItems.map((item) => item.url)
     expect(urls).not.toContain('/account')
     expect(urls).not.toContain('/requests')
+    expect(urls).not.toContain('/pricing/templates')
   })
 
   it.each([
     ['/invitations', '/users', { tab: 'invitations' }],
     ['/enterprise-applications', '/organizations', { tab: 'applications' }],
     ['/enterprise-openings', '/organizations', { tab: 'openings' }],
-    ['/enterprise-overruns', '/organizations', { tab: 'overruns' }],
+    ['/enterprise-overruns', '/finance/reconciliation', { tab: 'overruns' }],
     ['/enterprise-operations', '/organizations', {}],
     [
       '/model-routes?model_name=gpt-4o',
@@ -164,8 +166,9 @@ describe('Admin 6-domain 20-page enterprise IA', () => {
     ['/model-onboarding', '/models/onboarding', {}],
     ['/plugin-center', '/plugins', {}],
     ['/plugin-releases', '/plugins', { tab: 'releases' }],
-    ['/pricing-templates', '/pricing/templates', {}],
-    ['/pricing-modifiers', '/pricing/rules', {}],
+    ['/pricing-templates', '/pricing/rules', { tab: 'templates' }],
+    ['/pricing/templates', '/pricing/rules', { tab: 'templates' }],
+    ['/pricing-modifiers', '/pricing/rules', { tab: 'modifiers' }],
     ['/pricing-overrides', '/pricing/rules', { tab: 'overrides' }],
     ['/points/products?tab=anchors', '/pricing/points', { tab: 'anchors' }],
     ['/points', '/finance/points', {}],
@@ -186,7 +189,7 @@ describe('Admin 6-domain 20-page enterprise IA', () => {
     ['/holds', '/finance/ledger', {}],
     [
       '/async-tasks?status=RUNNING&refund_eligibility=ELIGIBLE',
-      '/finance/ledger',
+      '/ops/requests',
       { tab: 'async-tasks', status: 'RUNNING', refund_eligibility: 'ELIGIBLE' },
     ],
     [
@@ -194,7 +197,7 @@ describe('Admin 6-domain 20-page enterprise IA', () => {
       '/finance/ledger',
       { tab: 'entries', entity_id: 'ent-2' },
     ],
-    ['/credit-policy', '/finance/reconciliation', { tab: 'credit-policy' }],
+    ['/credit-policy', '/billing-accounts', { tab: 'credit-policy' }],
     ['/reconciliation', '/finance/reconciliation', {}],
     ['/channel-health', '/ops/health', {}],
     [
@@ -322,9 +325,10 @@ describe('Admin 6-domain 20-page enterprise IA', () => {
     }
   )
 
-  it('hides migration tab on personal org detail page and shows it on enterprise org detail page', async () => {
+  it('hides migration tab on personal and managed enterprise orgs and shows it only for legacy non-managed enterprises', async () => {
     const personalId = '77777777-7777-4777-8777-777777777701'
-    const enterpriseId = '77777777-7777-4777-8777-777777777702'
+    const managedEnterpriseId = '77777777-7777-4777-8777-777777777702'
+    const legacyEnterpriseId = '77777777-7777-4777-8777-777777777703'
     adminServer.on(`GET /orgs/${personalId}`, () => ({
       body: {
         id: personalId,
@@ -342,11 +346,11 @@ describe('Admin 6-domain 20-page enterprise IA', () => {
         billing_accounts: [],
       },
     }))
-    adminServer.on(`GET /orgs/${enterpriseId}`, () => ({
+    adminServer.on(`GET /orgs/${managedEnterpriseId}`, () => ({
       body: {
-        id: enterpriseId,
-        slug: 'e-org',
-        name: 'Enterprise Org',
+        id: managedEnterpriseId,
+        slug: 'e-managed-org',
+        name: 'Managed Enterprise Org',
         kind: 'ENTERPRISE',
         status: 'ACTIVE',
         owner_user_id: 'u-2',
@@ -356,21 +360,263 @@ describe('Admin 6-domain 20-page enterprise IA', () => {
         enterprise_managed: true,
         created_at: '2026-12-01T00:00:00.000Z',
         updated_at: '2026-12-01T00:00:00.000Z',
-        billing_accounts: [],
+        billing_accounts: [
+          {
+            id: 'ba-managed',
+            name: 'Enterprise USD',
+            currency: 'USD',
+            enabled: true,
+            enterprise_managed: true,
+          },
+        ],
+      },
+    }))
+    adminServer.on(`GET /orgs/${legacyEnterpriseId}`, () => ({
+      body: {
+        id: legacyEnterpriseId,
+        slug: 'e-legacy-org',
+        name: 'Legacy Enterprise Org',
+        kind: 'ENTERPRISE',
+        status: 'ACTIVE',
+        owner_user_id: 'u-3',
+        inference_sync_pending: false,
+        member_count: 2,
+        billing_account_count: 1,
+        enterprise_managed: false,
+        created_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+        billing_accounts: [
+          {
+            id: 'ba-legacy',
+            name: 'Legacy Enterprise USD',
+            currency: 'USD',
+            enabled: true,
+            enterprise_managed: false,
+          },
+        ],
       },
     }))
 
-    const personal = await renderApp(`/organizations/${personalId}`)
+    const { screen, router } = await renderApp(`/organizations/${personalId}`)
     await expect
-      .element(personal.screen.getByRole('tab', { name: '概览与状态' }))
+      .element(screen.getByRole('tab', { name: '概览与状态' }))
       .toBeVisible()
-    expect(
-      personal.screen.getByRole('tab', { name: '企业迁移' }).query()
-    ).toBeNull()
+    expect(screen.getByRole('tab', { name: '企业迁移' }).query()).toBeNull()
 
-    const enterprise = await renderApp(`/organizations/${enterpriseId}`)
+    await router.navigate({
+      to: '/organizations/$orgId',
+      params: { orgId: managedEnterpriseId },
+    })
     await expect
-      .element(enterprise.screen.getByRole('tab', { name: '企业迁移' }))
+      .element(screen.getByText('Managed Enterprise Org（企业）'))
       .toBeVisible()
+    expect(screen.getByRole('tab', { name: '企业迁移' }).query()).toBeNull()
+
+    await router.navigate({
+      to: '/organizations/$orgId',
+      params: { orgId: legacyEnterpriseId },
+    })
+    await expect
+      .element(screen.getByRole('tab', { name: '企业迁移' }))
+      .toBeVisible()
+  })
+
+  it('filters reconciliation cases by ?filter=overrun and displays enriched account name and currency', async () => {
+    const allCases = [
+      {
+        request_id: 'req-overrun-1234',
+        billing_account_id: 'ba-1',
+        billing_account_name: '星河企业美元账户',
+        currency: 'USD',
+        model: 'gpt-5',
+        operation: 'chat',
+        state: 'SETTLED',
+        created_at: '2026-12-09T00:00:00.000Z',
+        held_atoms: '500000000000000000',
+        supplier_holds: [
+          {
+            attempt_id: 'att-1',
+            account_id: 'up-1',
+            account_name: 'OpenAI 主账户',
+            channel_id: 'ch-1',
+            channel_name: 'OpenAI 直连',
+            currency: 'USD',
+            held_atoms: '500000000000000000',
+            state: 'SETTLED',
+            overrun: {
+              state: 'PENDING',
+              supplier_cost_atoms: '800000000000000000',
+              excess_atoms: '300000000000000000',
+            },
+          },
+        ],
+        waived_at: null,
+        receipts: [],
+      },
+      {
+        request_id: 'req-unknown-5678',
+        billing_account_id: 'ba-2',
+        billing_account_name: '个人人民币账户',
+        currency: 'CNY',
+        model: 'gpt-4o',
+        operation: 'chat',
+        state: 'UNKNOWN',
+        created_at: '2026-12-09T00:00:00.000Z',
+        held_atoms: '1000000000000000000',
+        supplier_holds: [],
+        waived_at: null,
+        receipts: [],
+      },
+    ]
+    adminServer.on('GET /finance/reconciliation/cases', ({ params }) => {
+      const filtered =
+        params.filter === 'overrun'
+          ? allCases.filter((item) =>
+              item.supplier_holds.some((h) => h.overrun?.state === 'PENDING')
+            )
+          : allCases
+      return {
+        body: {
+          data: filtered,
+          total: filtered.length,
+          limit: 20,
+          offset: 0,
+          counts: { total: 2, unknown: 1, overrun: 1, review: 0, released: 0 },
+        },
+      }
+    })
+
+    const { screen } = await renderApp('/finance/reconciliation?filter=overrun')
+    await expect
+      .element(screen.getByText('星河企业美元账户（USD）'))
+      .toBeVisible()
+    await expect.element(screen.getByText(/0\.50\s*USD/)).toBeVisible()
+    expect(screen.getByText('个人人民币账户（CNY）').query()).toBeNull()
+    expect(
+      adminServer
+        .requestsTo('GET /finance/reconciliation/cases')
+        .some((req) => req.params.filter === 'overrun')
+    ).toBe(true)
+    await expect
+      .element(screen.getByRole('tab', { name: '企业超额' }))
+      .toBeVisible()
+  })
+
+  it('allows resetting another active user password from UsersPage while hiding credit tab on enterprise wallets and showing depleted allocations', async () => {
+    const targetUserId = '99999999-9999-4999-8999-999999999901'
+    adminServer.on('GET /users', () => ({
+      body: {
+        items: [
+          {
+            id: targetUserId,
+            email: 'member@example.test',
+            display_name: '测试客户',
+            is_platform_admin: false,
+            status: 'ACTIVE',
+            created_at: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+        total: 1,
+      },
+    }))
+    adminServer.on(`POST /users/${targetUserId}/reset-password`, () => ({
+      body: { ok: true, id: targetUserId },
+    }))
+
+    const { screen, router } = await renderApp('/users')
+    await expect.element(screen.getByText('测试客户')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: '重置密码' }))
+    await userEvent.fill(
+      screen.getByLabelText('新密码', { exact: true }),
+      'AdminReset!2026'
+    )
+    await userEvent.fill(
+      screen.getByLabelText('确认新密码', { exact: true }),
+      'AdminReset!2026'
+    )
+    await userEvent.click(screen.getByRole('button', { name: '确认重置' }))
+    await vi.waitFor(() =>
+      expect(
+        adminServer.requestsTo(`POST /users/${targetUserId}/reset-password`)
+      ).toHaveLength(1)
+    )
+
+    const entAcct = '50000000-0000-4000-8000-000000000088'
+    adminServer.on(`GET /finance/billing-accounts/${entAcct}/wallet`, () => ({
+      body: {
+        billing_account_id: entAcct,
+        synced: true,
+        currency: 'USD',
+        policy: 'GIFT_FIRST',
+        credit_policy_version: '1',
+        manual_frozen: false,
+        evidence_disputed: false,
+        freeze_reason: null,
+        available_atoms: '0',
+        reserved_atoms: '0',
+        spent_atoms: '2000000000000000000',
+        expired_atoms: '0',
+        debt_atoms: '0',
+        credit_limit_atoms: '0',
+        credit_reserved_atoms: '0',
+        enterprise_managed: true,
+        assignable_atoms: '1000000000000000000',
+        member_available_atoms: '0',
+        enterprise_total_available_atoms: '1000000000000000000',
+        lots: [],
+      },
+    }))
+    adminServer.on(
+      `GET /finance/billing-accounts/${entAcct}/member-allocations`,
+      () => ({
+        body: {
+          currency: 'USD',
+          total: 1,
+          items: [
+            {
+              id: 'alloc-depleted',
+              member_id: '40000000-0000-4000-8000-000000000088',
+              member_display_name: '测试客户',
+              member_email: 'member@example.test',
+              amount_atoms: '2000000000000000000',
+              available_atoms: '0',
+              reserved_atoms: '0',
+              spent_atoms: '2000000000000000000',
+              status: 'ACTIVE',
+              expires_at: null,
+              created_at: '2026-12-01T00:00:00.000Z',
+              reason: '一次性额',
+            },
+          ],
+        },
+      })
+    )
+    await router.navigate({
+      to: '/billing-accounts/$accountId',
+      params: { accountId: entAcct },
+    })
+    await expect
+      .element(screen.getByRole('button', { name: '扣款顺序' }))
+      .toBeVisible()
+    expect(screen.getByRole('tab', { name: '信用策略' }).query()).toBeNull()
+    await userEvent.click(screen.getByRole('tab', { name: '成员额度分配' }))
+    await expect.element(screen.getByText('已用完')).toBeVisible()
+
+    adminServer.on('GET /plugins/builtins', () => ({
+      body: {
+        items: [
+          {
+            name: 'pii-guard',
+            version: '1.0.0',
+            capability: 'CONTENT',
+            description: '内置脱敏',
+          },
+        ],
+      },
+    }))
+    await router.navigate({ to: '/plugins' })
+    await userEvent.click(screen.getByRole('button', { name: '可安装内置' }))
+    await expect.element(screen.getByText('pii-guard')).toBeVisible()
   })
 })

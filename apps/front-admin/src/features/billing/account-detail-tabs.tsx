@@ -484,7 +484,7 @@ export function AccountCreditTab({
             )}
             <Button size='sm' variant='outline' asChild>
               <Link
-                to='/finance/reconciliation'
+                to='/billing-accounts'
                 search={{ tab: 'credit-policy' } as never}
               >
                 查看平台默认信用策略

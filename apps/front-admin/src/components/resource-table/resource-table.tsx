@@ -28,7 +28,10 @@ type ResourceTableProps<Row> = {
   columns: ColumnDef<Row>[]
   getRowId: (row: Row) => string
   filters?: RowFilterField<Row>[]
-  toolbarActions?: (rows: Row[]) => ReactNode
+  toolbarActions?: (
+    rows: Row[],
+    filters: Record<string, string | undefined>
+  ) => ReactNode
   emptyText?: string
 }
 
@@ -105,7 +108,7 @@ export function ResourceTable<Row>({
               <RefreshCw className={query.isFetching ? 'animate-spin' : ''} />
               刷新
             </Button>
-            {toolbarActions?.(view.rows)}
+            {toolbarActions?.(view.rows, filterValues)}
           </div>
         }
       />

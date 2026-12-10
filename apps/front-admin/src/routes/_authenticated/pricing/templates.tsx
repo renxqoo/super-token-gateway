@@ -1,8 +1,12 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { listSearch } from '@/lib/list-search'
-import { PricingTemplatesPage } from '@/features/pricing/templates-page'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/pricing/templates')({
-  validateSearch: listSearch('search', 'side', 'currency'),
-  component: PricingTemplatesPage,
+  validateSearch: (search: Record<string, unknown>) => search,
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: '/pricing/rules',
+      search: { ...search, tab: 'templates' } as never,
+      replace: true,
+    })
+  },
 })

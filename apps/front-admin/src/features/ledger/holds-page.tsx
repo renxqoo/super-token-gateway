@@ -57,7 +57,12 @@ export function HoldsPage() {
     {
       accessorKey: 'heldAtoms',
       header: '预扣金额',
-      cell: ({ row }) => <Amount atoms={row.original.heldAtoms} />,
+      cell: ({ row }) => (
+        <Amount
+          atoms={row.original.heldAtoms}
+          currency={row.original.currency}
+        />
+      ),
     },
     {
       accessorKey: 'expiresAt',
@@ -75,6 +80,7 @@ export function HoldsPage() {
                 void navigate({
                   to: '/requests/$requestId',
                   params: { requestId: row.original.requestId },
+                  search: { from: 'ledger' },
                 }),
             },
           ]}

@@ -5,9 +5,10 @@ import { GatewayError } from "@gateway/contracts";
 import { SERVICE_POINTS } from "@gateway/kernel";
 import { openPersonalPointsAccount } from "../personal-billing-accounts.ts";
 import { syncEnterpriseMember } from "../enterprise-members.ts";
-import { listOrgMembersPage } from "../enterprise-member-lookup.ts";
+import { attachMemberQuotas, listOrgMembersPage } from "../enterprise-member-lookup.ts";
 import { registerOrgInvitationRoutes } from "./org-invitations.ts";
 import {
+  canReadEnterpriseFinance,
   defaultBillingAccountId,
   recordAuditLog,
   requireOrgMember,
@@ -195,11 +196,45 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
       includeActive: true,
       enterpriseManaged: membership.enterpriseManaged,
     });
-    return c.json({
+    const base = {
       items,
       total,
       ...(hasPaging ? { limit, offset } : {}),
-    });
+    };
+    const includeQuotas = c.req.query("include_quotas") === "true";
+    if (
+      !includeQuotas ||
+      !membership.enterpriseManaged ||
+      !canReadEnterpriseFinance(membership.role)
+    ) {
+      return c.json(base);
+    }
+    const requestedAccountId = c.req.query("billing_account_id");
+    const [quotaAccount] = await deps.orm
+      .select({
+        id: billingAccounts.gatewayBillingAccountId,
+        currency: billingAccounts.currency,
+      })
+      .from(billingAccounts)
+      .where(
+        and(
+          eq(billingAccounts.orgId, orgId),
+          eq(billingAccounts.enterpriseManaged, true),
+          ...(requestedAccountId
+            ? [eq(billingAccounts.id, parseUuid(requestedAccountId, "billing_account_id"))]
+            : []),
+        ),
+      )
+      .orderBy(asc(billingAccounts.createdAt))
+      .limit(1);
+    if (!quotaAccount) return c.json(base);
+    const enriched = await attachMemberQuotas(
+      deps.gateway.enterprise,
+      orgId,
+      quotaAccount,
+      items.slice(0, 200),
+    );
+    return c.json({ ...base, ...enriched });
   });
 
   registerOrgInvitationRoutes(app, deps);

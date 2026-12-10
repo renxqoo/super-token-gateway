@@ -48,6 +48,7 @@ const statuses = {
   },
   allocation: {
     ACTIVE: { label: '生效中', tone: 'success' },
+    DEPLETED: { label: '已用完', tone: 'neutral' },
     REVOKED: { label: '已收回', tone: 'neutral' },
     EXPIRED: { label: '已过期', tone: 'danger' },
   },
@@ -102,6 +103,23 @@ const statuses = {
     RELEASED: { label: '已释放', tone: 'neutral' },
     UNKNOWN: { label: '待对账', tone: 'danger' },
     CONFLICT: { label: '冲突', tone: 'danger' },
+  },
+  receipt: {
+    PENDING: { label: '待入账', tone: 'warning' },
+    APPLIED: { label: '已应用', tone: 'success' },
+    REVIEW: { label: '待复核', tone: 'danger' },
+    DISMISSED: { label: '已驳回', tone: 'neutral' },
+  },
+  ledgerEntryKind: {
+    SETTLE: { label: '请求结算', tone: 'success' },
+    SUPPLIER_COST: { label: '上游成本', tone: 'info' },
+    CREDIT: { label: '钱包入账', tone: 'success' },
+    REFUND: { label: '费用退款', tone: 'warning' },
+    ADJUST: { label: '账务调账', tone: 'info' },
+    EXPIRE: { label: '额度过期', tone: 'neutral' },
+    DEBT_COLLECT: { label: '欠款抵扣', tone: 'info' },
+    SUPPLIER_RECHARGE: { label: '上游充值', tone: 'success' },
+    SUPPLIER_ADJUST: { label: '上游调账', tone: 'info' },
   },
   task: {
     QUEUED: { label: '排队中', tone: 'neutral' },
@@ -191,4 +209,50 @@ export function statusOptions(domain: StatusDomain, values?: string[]) {
     value,
     label: statusMeta(domain, value).label,
   }))
+}
+
+export function allocationDisplayStatus(
+  status: string,
+  availableAtoms: string,
+  spentAtoms: string
+) {
+  if (
+    status === 'ACTIVE' &&
+    BigInt(availableAtoms) === 0n &&
+    BigInt(spentAtoms) > 0n
+  ) {
+    return 'DEPLETED'
+  }
+  return status
+}
+
+const reconciliationReasons: Record<string, string> = {
+  usage_missing: '缺少上游用量',
+  usage_incomplete: '上游用量不完整',
+  usage_invalid: '上游用量无效',
+  usage_conflict: '上游用量存在冲突',
+  response_body_limit: '上游响应超过网关字节上限',
+  upstream_outcome_unobserved: '未确认上游终态',
+  upstream_fee_unconfirmed: '未确认上游费用',
+  ledger_commit_unconfirmed: '未确认账务提交结果',
+  hold_expired: '预扣超期，缺少结算记录',
+}
+
+export function reconciliationReasonLabel(
+  reason: string | null | undefined,
+  fallback = '—'
+): string {
+  return reason ? (reconciliationReasons[reason] ?? reason) : fallback
+}
+
+const receiptRejectionLabels: Record<string, string> = {
+  receipt_conflict: '凭证冲突：该调用或凭证号已存在不一致的记录',
+  identity_conflict: '调用标识与系统预扣记录不匹配，请核对账户、渠道与币种',
+  match_evidence_required: '上游未返回请求 ID，请填写匹配说明以证明对应关系',
+  invalid_supplier_cost: '上游成本金额格式无效',
+}
+
+export function receiptRejectionMessage(status: string): string {
+  const detail = receiptRejectionLabels[status]
+  return detail ? `${detail}（${status}）` : `对账凭证被拒绝（${status}）`
 }

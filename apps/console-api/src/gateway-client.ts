@@ -583,15 +583,20 @@ export class GatewayClient {
     return sp.toString() ? `?${sp.toString()}` : "";
   }
 
-  listReconciliationCases(query: {
-    limit?: string | undefined;
-    min_age_days?: string | undefined;
-  }) {
-    return this.request<{ data: Record<string, unknown>[] }>(
-      "auditor",
-      "GET",
-      `/internal/v1/reconciliation/cases${this.queryString(query)}`,
-    );
+  listReconciliationCases(query: Record<string, string | undefined>) {
+    return this.request<{
+      data: Record<string, unknown>[];
+      total?: number;
+      limit?: number;
+      offset?: number;
+      counts?: {
+        total: number;
+        unknown: number;
+        overrun: number;
+        review: number;
+        released: number;
+      };
+    }>("auditor", "GET", `/internal/v1/reconciliation/cases${this.queryString(query)}`);
   }
 
   listRequestLogs(query: Record<string, string | undefined>) {

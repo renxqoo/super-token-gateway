@@ -97,13 +97,13 @@ describe('front-admin parity pages', () => {
     const table = screen.getByRole('table')
     await expect.element(table.getByText('7', { exact: true })).toBeVisible()
     expect(table.getByRole('row').all()).toHaveLength(2)
-    await userEvent.click(screen.getByRole('tab', { name: '待生效' }))
+    await userEvent.click(screen.getByRole('button', { name: '待生效' }))
     await expect.element(table.getByText('9', { exact: true })).toBeVisible()
     await expect
       .element(table.getByRole('button', { name: '撤销预约' }))
       .toBeVisible()
     expect(table.getByRole('row').all()).toHaveLength(2)
-    await userEvent.click(screen.getByRole('tab', { name: '历史版本' }))
+    await userEvent.click(screen.getByRole('button', { name: '历史版本' }))
     await expect.element(table.getByText('已被替代')).toBeVisible()
     await expect.element(table.getByText('已撤销')).toBeVisible()
     expect(table.getByRole('row').all()).toHaveLength(3)
@@ -411,9 +411,7 @@ describe('front-admin parity pages', () => {
     await userEvent.click(
       screen.getByRole('button', { name: 'Alice Workspace' })
     )
-    await expect
-      .element(screen.getByRole('button', { name: '恢复组织' }))
-      .toBeDisabled()
+    expect(screen.getByRole('button', { name: '恢复组织' }).query()).toBeNull()
     await expect
       .element(screen.getByRole('button', { name: '停用组织' }))
       .toBeEnabled()
@@ -455,9 +453,7 @@ describe('front-admin parity pages', () => {
       .toBeDisabled()
 
     await userEvent.click(screen.getByRole('button', { name: 'Suspended Ent' }))
-    await expect
-      .element(screen.getByRole('button', { name: '停用组织' }))
-      .toBeDisabled()
+    expect(screen.getByRole('button', { name: '停用组织' }).query()).toBeNull()
     await expect
       .element(screen.getByRole('button', { name: '恢复组织' }))
       .toBeEnabled()

@@ -5,7 +5,7 @@ export const Route = createFileRoute('/_authenticated/pricing-modifiers')({
   beforeLoad: ({ search }) => {
     throw redirect({
       to: '/pricing/rules',
-      search: search as never,
+      search: { ...search, tab: 'modifiers' } as never,
       replace: true,
     })
   },

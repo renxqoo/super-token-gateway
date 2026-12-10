@@ -11,6 +11,7 @@ import {
   findSupplierAttempt,
   settleSupplierAttempt,
 } from "./supplier-overrun.ts";
+import { adjustSupplierBalanceInTx } from "./supplier-funds.ts";
 import type { SQL } from "bun";
 import {
   DomainError,
@@ -175,7 +176,8 @@ export function createReconciliation(
       input: ResolveSupplierAttemptInput,
     ): Promise<ResolveSupplierAttemptResult> {
       return db.begin(async (tx) => {
-        if (input.action === "CONFIRM_OVERRUN") return confirmSupplierOverrun(tx, input);
+        if (input.action === "CONFIRM_OVERRUN")
+          return confirmSupplierOverrun(tx, input, adjustSupplierBalanceInTx);
         await tx`SELECT request_id FROM public.billing_holds
           WHERE request_id=${input.request_id} FOR NO KEY UPDATE`;
         const [pending] = await tx`SELECT 1 FROM public.billing_reconciliation_receipts

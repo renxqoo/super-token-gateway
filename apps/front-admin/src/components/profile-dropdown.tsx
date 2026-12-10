@@ -1,7 +1,6 @@
 import { useState } from 'react'
+import { Shield } from 'lucide-react'
 import { useAuthStore } from '@/stores/auth-store'
-import { getDisplayNameInitials } from '@/lib/utils'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -22,15 +21,16 @@ export function ProfileDropdown() {
         <DropdownMenuTrigger asChild>
           <Button
             variant='ghost'
-            size='icon'
-            className='rounded-full'
+            size='sm'
+            className='gap-2 rounded-full px-2.5'
             aria-label='账号菜单'
           >
-            <Avatar className='size-8'>
-              <AvatarFallback>
-                {getDisplayNameInitials(user.display_name)}
-              </AvatarFallback>
-            </Avatar>
+            <span className='flex size-6 items-center justify-center rounded-full bg-muted text-muted-foreground'>
+              <Shield className='size-3.5' />
+            </span>
+            <span className='hidden max-w-36 truncate text-xs font-medium sm:inline'>
+              {user.display_name || user.email}
+            </span>
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent className='w-56' align='end'>

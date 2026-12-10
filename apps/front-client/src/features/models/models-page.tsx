@@ -27,24 +27,97 @@ import {
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 
+function formatPriceNumber(value: number) {
+  if (value >= 1) return value.toFixed(2)
+  if (value >= 0.01)
+    return value.toFixed(4).replace(/0+$/, '').replace(/\.$/, '')
+  return value.toPrecision(3)
+}
+
+function ratePerUnit(
+  rate: { numerator: string; denominator: string },
+  scale: number
+) {
+  const perAtom = Number(atomsToDecimal(rate.numerator))
+  const den = Number(rate.denominator)
+  if (!Number.isFinite(perAtom) || !Number.isFinite(den) || den === 0) {
+    return null
+  }
+  return (perAtom / den) * scale
+}
+
 function perMillionPrice(
   model: MarketplaceModel,
   dimension: 'input_tokens' | 'output_tokens'
 ) {
   const rate = model.pricing?.effective_rates?.[dimension]
   if (!rate) return null
-  const perAtom = Number(atomsToDecimal(rate.numerator))
-  const den = Number(rate.denominator)
-  if (!Number.isFinite(perAtom) || !Number.isFinite(den) || den === 0) {
-    return null
-  }
-  return (perAtom / den) * 1_000_000
+  return ratePerUnit(rate, 1_000_000)
 }
 
 function formatPerMillion(value: number | null, currency?: string) {
   if (value === null) return '—'
-  const num = value >= 1 ? value.toFixed(2) : value.toPrecision(3)
+  const num = formatPriceNumber(value)
   return `${num} ${currency ? billingUnitLabel(currency) : ''}/1M`.trim()
+}
+
+const nonTokenDimensions: {
+  key: string
+  modeLabel: string
+  unitLabel: string
+  scale: number
+}[] = [
+  { key: 'requests', modeLabel: '按次计费', unitLabel: '次', scale: 1 },
+  { key: 'images', modeLabel: '按图计费', unitLabel: '张', scale: 1 },
+  { key: 'video_seconds', modeLabel: '按视频时长', unitLabel: '秒', scale: 1 },
+  { key: 'audio_seconds', modeLabel: '按音频时长', unitLabel: '秒', scale: 1 },
+  {
+    key: 'input_audio_seconds',
+    modeLabel: '按输入音频',
+    unitLabel: '秒',
+    scale: 1,
+  },
+  {
+    key: 'output_audio_seconds',
+    modeLabel: '按输出音频',
+    unitLabel: '秒',
+    scale: 1,
+  },
+  {
+    key: 'characters',
+    modeLabel: '按字符计费',
+    unitLabel: '1K 字符',
+    scale: 1_000,
+  },
+]
+
+function summarizeNonTokenPricing(model: MarketplaceModel) {
+  const rates = model.pricing?.effective_rates
+  if (!rates) return null
+  const currency = model.pricing?.currency
+  const unitText = currency ? billingUnitLabel(currency) : ''
+  for (const dim of nonTokenDimensions) {
+    const rate = rates[dim.key]
+    if (!rate) continue
+    const value = ratePerUnit(rate, dim.scale)
+    if (value === null) continue
+    return {
+      modeLabel: dim.modeLabel,
+      priceText:
+        `${formatPriceNumber(value)} ${unitText}/${dim.unitLabel}`.trim(),
+    }
+  }
+  const fallbackEntry = Object.entries(rates).find(
+    ([key]) => key !== 'input_tokens' && key !== 'output_tokens'
+  )
+  if (!fallbackEntry) return null
+  const [dimKey, rate] = fallbackEntry
+  const value = ratePerUnit(rate, 1)
+  if (value === null) return null
+  return {
+    modeLabel: `按 ${dimKey}`,
+    priceText: `${formatPriceNumber(value)} ${unitText}`.trim(),
+  }
 }
 
 export function ModelsPage() {
@@ -177,6 +250,10 @@ export function ModelsPage() {
               {filtered.map((model) => {
                 const inputP = perMillionPrice(model, 'input_tokens')
                 const outputP = perMillionPrice(model, 'output_tokens')
+                const nonTokenPricing =
+                  inputP === null && outputP === null
+                    ? summarizeNonTokenPricing(model)
+                    : null
                 const currency = model.pricing?.currency
                 return (
                   <Card key={model.name} className='flex flex-col'>
@@ -209,18 +286,45 @@ export function ModelsPage() {
                         </p>
                       )}
                       <div className='grid grid-cols-2 gap-2 rounded-md bg-muted/40 p-2.5 text-xs'>
-                        <div>
-                          <div className='text-muted-foreground'>输入价格</div>
-                          <div className='font-mono font-medium'>
-                            {formatPerMillion(inputP, currency)}
-                          </div>
-                        </div>
-                        <div>
-                          <div className='text-muted-foreground'>输出价格</div>
-                          <div className='font-mono font-medium'>
-                            {formatPerMillion(outputP, currency)}
-                          </div>
-                        </div>
+                        {nonTokenPricing ? (
+                          <>
+                            <div>
+                              <div className='text-muted-foreground'>
+                                计费方式
+                              </div>
+                              <div className='font-medium'>
+                                {nonTokenPricing.modeLabel}
+                              </div>
+                            </div>
+                            <div>
+                              <div className='text-muted-foreground'>
+                                生效单价
+                              </div>
+                              <div className='font-mono font-medium'>
+                                {nonTokenPricing.priceText}
+                              </div>
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div>
+                              <div className='text-muted-foreground'>
+                                输入价格
+                              </div>
+                              <div className='font-mono font-medium'>
+                                {formatPerMillion(inputP, currency)}
+                              </div>
+                            </div>
+                            <div>
+                              <div className='text-muted-foreground'>
+                                输出价格
+                              </div>
+                              <div className='font-mono font-medium'>
+                                {formatPerMillion(outputP, currency)}
+                              </div>
+                            </div>
+                          </>
+                        )}
                         <div>
                           <div className='text-muted-foreground'>
                             上下文窗口

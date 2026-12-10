@@ -123,11 +123,21 @@ export function createHttp({ baseURL, session, adapter }: HttpOptions) {
       return response
     },
     async (error: unknown) => {
+      let responseData: unknown =
+        error instanceof AxiosError ? error.response?.data : undefined
+      if (typeof responseData === 'string') {
+        try {
+          responseData = JSON.parse(responseData)
+        } catch {
+          responseData =
+            error instanceof AxiosError ? error.response?.data : undefined
+        }
+      }
       if (
         !(error instanceof AxiosError) ||
         !isRejectedConsoleSession(
           error.response?.status,
-          error.response?.data,
+          responseData,
           error.response?.headers['x-playground-latency-ms'] !== undefined
         )
       )
@@ -177,6 +187,13 @@ export function createHttp({ baseURL, session, adapter }: HttpOptions) {
       const response = await client.get<T>(url, {
         ...config,
         params: compactParams(params),
+      })
+      return response.data
+    },
+    async getText(url: string, params?: Record<string, unknown>) {
+      const response = await client.get<string>(url, {
+        params: compactParams(params),
+        responseType: 'text',
       })
       return response.data
     },

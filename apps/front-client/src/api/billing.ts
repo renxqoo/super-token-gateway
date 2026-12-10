@@ -64,6 +64,9 @@ export type CustomerCharge = {
   refunded_atoms: string
   net_customer_atoms: string
   api_key_id?: string | null
+  member_id?: string | null
+  member_name?: string | null
+  member_email?: string | null
   usage?: JsonObject
   created_at: string
 }
@@ -218,6 +221,7 @@ export const billingApi = {
     query?: Partial<PageQuery> & {
       request_id?: string
       api_key_id?: string
+      member_id?: string
       outcome?: string
       from?: string
       to?: string

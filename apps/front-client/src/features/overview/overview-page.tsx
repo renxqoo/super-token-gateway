@@ -157,7 +157,14 @@ export function OverviewPage() {
               <StatCard
                 label='近 30 天 Token 总量'
                 value={fmt(totalUsageTokens(summary))}
-                hint={`输入 ${fmt(summary.input_tokens)} · 输出 ${fmt(summary.output_tokens)}`}
+                hint={[
+                  `输入 ${fmt(summary.input_tokens)}`,
+                  `输出 ${fmt(summary.output_tokens)}`,
+                  `缓存 ${fmt(summary.cached_input_tokens)}`,
+                  ...(BigInt(summary.cache_write_tokens ?? 0) > 0n
+                    ? [`缓存写 ${fmt(summary.cache_write_tokens ?? 0)}`]
+                    : []),
+                ].join(' · ')}
               />
               <StatCard
                 label='缓存命中 / 推理 Token'

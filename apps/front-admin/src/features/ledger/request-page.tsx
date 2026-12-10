@@ -213,8 +213,20 @@ function HoldSection({ hold }: { hold: Hold }) {
   )
 }
 
+const backTargets = {
+  reconciliation: {
+    to: '/finance/reconciliation' as const,
+    label: '返回财务对账工作台',
+  },
+  flows: { to: '/finance/flows' as const, label: '返回费用与资金流水' },
+  ledger: { to: '/finance/ledger' as const, label: '返回资金预扣与账本' },
+  ops: { to: '/ops/requests' as const, label: '返回请求日志' },
+}
+
 export function RequestPage() {
   const { requestId } = route.useParams()
+  const { from } = route.useSearch()
+  const backTarget = backTargets[from ?? 'ops']
   const [chargeAction, setChargeAction] = useState<'refund' | 'adjust' | null>(
     null
   )
@@ -228,7 +240,7 @@ export function RequestPage() {
       description={`请求 ID：${requestId}`}
       actions={
         <Button variant='outline' asChild>
-          <Link to='/ops/requests'>返回请求日志</Link>
+          <Link to={backTarget.to}>{backTarget.label}</Link>
         </Button>
       }
     >

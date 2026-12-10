@@ -14,6 +14,13 @@ import { formatDateTime } from '@/lib/datetime'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { StatusBadge } from '@/components/display/status-badge'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
@@ -68,9 +75,6 @@ const familyLabel: Record<ModelFamilyKey, string> = {
   Gemini: 'Gemini',
   Other: '其他',
 }
-
-const selectClass =
-  'h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground shadow-2xs focus:outline-none focus:ring-2 focus:ring-ring'
 
 function normalizeWindow(raw: string | undefined): ChannelHealthWindow {
   if (
@@ -720,49 +724,61 @@ export function ChannelHealthPage() {
                   <label className='block text-[11px] text-muted-foreground'>
                     上游账户
                   </label>
-                  <select
-                    aria-label='上游账户筛选'
+                  <Select
                     value={accountFilter}
-                    onChange={(e) => setAccountFilter(e.target.value)}
-                    className={selectClass}
+                    onValueChange={setAccountFilter}
                   >
-                    <option value='ALL'>全部上游</option>
-                    {accountOptions.map(([id, name]) => (
-                      <option key={id} value={id}>
-                        {name}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger
+                      size='sm'
+                      className='h-8 w-full text-xs'
+                      aria-label='上游账户筛选'
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value='ALL'>全部上游</SelectItem>
+                      {accountOptions.map(([id, name]) => (
+                        <SelectItem key={id} value={id}>
+                          {name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
 
                 <div className='space-y-1'>
                   <label className='block text-[11px] text-muted-foreground'>
                     渠道
                   </label>
-                  <select
-                    aria-label='渠道筛选'
+                  <Select
                     value={channelFilter}
-                    onChange={(e) => setChannelFilter(e.target.value)}
-                    className={selectClass}
+                    onValueChange={setChannelFilter}
                   >
-                    <option value='ALL'>全部渠道</option>
-                    {channelOptions.map((ch) => (
-                      <option key={ch.id} value={ch.id}>
-                        {ch.name}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger
+                      size='sm'
+                      className='h-8 w-full text-xs'
+                      aria-label='渠道筛选'
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value='ALL'>全部渠道</SelectItem>
+                      {channelOptions.map((ch) => (
+                        <SelectItem key={ch.id} value={ch.id}>
+                          {ch.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
 
                 <div className='space-y-1'>
                   <label className='block text-[11px] text-muted-foreground'>
                     模型
                   </label>
-                  <select
-                    aria-label='按模型筛选'
+                  <Select
                     value={search.model ?? 'ALL'}
-                    onChange={(e) => {
-                      const next = e.target.value
+                    onValueChange={(next) =>
                       void navigate({
                         to: '.',
                         search: ((prev: Record<string, unknown>) => ({
@@ -770,84 +786,108 @@ export function ChannelHealthPage() {
                           model: next === 'ALL' ? undefined : next,
                         })) as never,
                       })
-                    }}
-                    className={selectClass}
+                    }
                   >
-                    <option value='ALL'>全部模型</option>
-                    {modelOptions.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger
+                      size='sm'
+                      className='h-8 w-full text-xs'
+                      aria-label='按模型筛选'
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value='ALL'>全部模型</SelectItem>
+                      {modelOptions.map((m) => (
+                        <SelectItem key={m} value={m}>
+                          {m}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
 
                 <div className='space-y-1'>
                   <label className='block text-[11px] text-muted-foreground'>
                     实时状态
                   </label>
-                  <select
-                    aria-label='实时状态筛选'
-                    value={statusFilter}
-                    onChange={(e) => setStatusFilter(e.target.value)}
-                    className={selectClass}
-                  >
-                    <option value='ALL'>全部状态</option>
-                    <option value='HEALTHY'>健康</option>
-                    <option value='DEGRADED'>降级</option>
-                    <option value='OPEN'>已熔断</option>
-                    <option value='COOLDOWN'>冷却中</option>
-                    <option value='SLOW_START'>慢启动恢复</option>
-                    <option value='DRAINED'>人工排空</option>
-                    <option value='DEWEIGHTED'>人工降权</option>
-                    <option value='DISABLED'>已停用</option>
-                  </select>
+                  <Select value={statusFilter} onValueChange={setStatusFilter}>
+                    <SelectTrigger
+                      size='sm'
+                      className='h-8 w-full text-xs'
+                      aria-label='实时状态筛选'
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value='ALL'>全部状态</SelectItem>
+                      <SelectItem value='HEALTHY'>健康</SelectItem>
+                      <SelectItem value='DEGRADED'>降级</SelectItem>
+                      <SelectItem value='OPEN'>已熔断</SelectItem>
+                      <SelectItem value='COOLDOWN'>冷却中</SelectItem>
+                      <SelectItem value='SLOW_START'>慢启动恢复</SelectItem>
+                      <SelectItem value='DRAINED'>人工排空</SelectItem>
+                      <SelectItem value='DEWEIGHTED'>人工降权</SelectItem>
+                      <SelectItem value='DISABLED'>已停用</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
 
                 <div className='space-y-1'>
                   <label className='block text-[11px] text-muted-foreground'>
                     样本
                   </label>
-                  <select
-                    aria-label='样本状态筛选'
+                  <Select
                     value={sampleFilter}
-                    onChange={(e) =>
-                      setSampleFilter(
-                        e.target.value as 'ALL' | 'SAMPLED' | 'EMPTY'
-                      )
+                    onValueChange={(value) =>
+                      setSampleFilter(value as 'ALL' | 'SAMPLED' | 'EMPTY')
                     }
-                    className={selectClass}
                   >
-                    <option value='ALL'>全部样本状态</option>
-                    <option value='SAMPLED'>仅有样本</option>
-                    <option value='EMPTY'>仅无样本</option>
-                  </select>
+                    <SelectTrigger
+                      size='sm'
+                      className='h-8 w-full text-xs'
+                      aria-label='样本状态筛选'
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value='ALL'>全部样本状态</SelectItem>
+                      <SelectItem value='SAMPLED'>仅有样本</SelectItem>
+                      <SelectItem value='EMPTY'>仅无样本</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
 
                 <div className='space-y-1'>
                   <label className='block text-[11px] text-muted-foreground'>
                     统计窗口
                   </label>
-                  <select
-                    aria-label='统计窗口'
+                  <Select
                     value={activeWindow}
-                    onChange={(e) =>
+                    onValueChange={(value) =>
                       void navigate({
                         to: '.',
                         search: ((prev: Record<string, unknown>) => ({
                           ...prev,
-                          window: e.target.value as ChannelHealthWindow,
+                          window: value as ChannelHealthWindow,
                         })) as never,
                       })
                     }
-                    className={selectClass}
                   >
-                    {windows.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger
+                      size='sm'
+                      className='h-8 w-full text-xs'
+                      aria-label='统计窗口'
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {windows.map((opt) => (
+                        <SelectItem key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
 
                 <div className='space-y-1'>

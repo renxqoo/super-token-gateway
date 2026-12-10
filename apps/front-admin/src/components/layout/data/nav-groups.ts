@@ -15,7 +15,6 @@ import {
   Scale,
   ScrollText,
   Server,
-  Tags,
   Terminal,
   Users,
   Wallet,
@@ -48,8 +47,7 @@ export const navGroups: NavGroup[] = [
   {
     title: '定价与商业化',
     items: [
-      { title: '价格模板', url: '/pricing/templates', icon: Tags },
-      { title: '调价与专属价', url: '/pricing/rules', icon: Percent },
+      { title: '价格与调价', url: '/pricing/rules', icon: Percent },
       { title: '积分商品与锚定价', url: '/pricing/points', icon: Coins },
       { title: '币种与汇率', url: '/pricing/fx', icon: ArrowLeftRight },
     ],
@@ -68,8 +66,8 @@ export const navGroups: NavGroup[] = [
         url: '/finance/flows',
         icon: CircleDollarSign,
       },
-      { title: '账本与预扣任务', url: '/finance/ledger', icon: Landmark },
-      { title: '对账与风控策略', url: '/finance/reconciliation', icon: Scale },
+      { title: '资金预扣与账本', url: '/finance/ledger', icon: Landmark },
+      { title: '异常与对账', url: '/finance/reconciliation', icon: Scale },
     ],
   },
   {
@@ -77,7 +75,7 @@ export const navGroups: NavGroup[] = [
     items: [
       { title: '渠道 SLA 与监控', url: '/ops/health', icon: HeartPulse },
       {
-        title: '请求日志与调试台',
+        title: '请求、任务与调试',
         url: '/ops/requests',
         activePrefixes: ['/requests'],
         icon: Terminal,

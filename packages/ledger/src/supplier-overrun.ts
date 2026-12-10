@@ -12,7 +12,12 @@ import type {
 export type SupplierAttemptAction =
   | { action: "RELEASE" }
   | { action: "SETTLE"; supplier_cost_atoms: string }
-  | { action: "CONFIRM_OVERRUN"; supplier_cost_atoms: string };
+  | {
+      action: "CONFIRM_OVERRUN";
+      supplier_cost_atoms: string;
+      auto_adjust?: boolean | undefined;
+      allow_negative?: boolean | undefined;
+    };
 
 const adjustmentPrefix = "supplier-overrun:";
 const adjustmentRefPattern =
@@ -141,9 +146,34 @@ export function settleSupplierAttempt(
   };
 }
 
+async function nextOverrunAdjustmentRefInTx(
+  tx: SQL,
+  accountId: string,
+  currency: string,
+  reference: string,
+): Promise<string> {
+  const rows = await tx<{ external_ref: string }[]>`
+    SELECT external_ref FROM public.funding_operations
+    WHERE side = 'SUPPLIER' AND kind = 'SUPPLIER_ADJUST'
+      AND entity_id = ${accountId}::uuid AND currency = ${currency}
+      AND (external_ref = ${reference} OR external_ref LIKE ${reference + ":%"})
+  `;
+  const used = new Set(rows.map((row) => row.external_ref));
+  if (!used.has(reference)) return reference;
+  for (let seq = 1; seq < 100_000; seq++) {
+    const candidate = `${reference}:${seq}`;
+    if (!used.has(candidate)) return candidate;
+  }
+  throw new DomainError("adjustment_conflict", "Exhausted supplier overrun adjustment references");
+}
+
 export async function confirmSupplierOverrun(
   tx: SQL,
   input: Extract<ResolveSupplierAttemptInput, { action: "CONFIRM_OVERRUN" }>,
+  adjustSupplier?: (
+    tx: SQL,
+    input: AdjustSupplierBalanceInput,
+  ) => Promise<{ config_epoch?: number }>,
 ): Promise<ResolveSupplierAttemptResult> {
   const cost = parseAtoms(input.supplier_cost_atoms);
   if (cost === null) return { ok: false, code: "invalid_supplier_cost" };
@@ -165,13 +195,47 @@ export async function confirmSupplierOverrun(
   }
   const delta = BigInt(overrun.supplier_cost_atoms) - cost;
   const reference = supplierOverrunReference(input.request_id, attempt.attempt_id);
-  if (
-    typeof attempt.account_id !== "string" ||
-    typeof attempt.currency !== "string" ||
-    (await supplierOverrunAdjustmentTotal(tx, attempt.account_id, attempt.currency, reference)) !==
-      delta
-  ) {
+  if (typeof attempt.account_id !== "string" || typeof attempt.currency !== "string") {
     return { ok: false, code: "supplier_attempt_conflict" };
+  }
+  let bumpedEpoch: number | undefined;
+  const existingAdjustment = await supplierOverrunAdjustmentTotal(
+    tx,
+    attempt.account_id,
+    attempt.currency,
+    reference,
+  );
+  const remainingDelta = delta - existingAdjustment;
+  if (remainingDelta !== 0n) {
+    if (!input.auto_adjust || !adjustSupplier) {
+      return { ok: false, code: "supplier_attempt_conflict" };
+    }
+    const externalRef = await nextOverrunAdjustmentRefInTx(
+      tx,
+      attempt.account_id,
+      attempt.currency,
+      reference,
+    );
+    const reason = `Overrun adjustment (${input.evidence_ref}): ${input.reason}`.slice(0, 500);
+    const adjusted = await adjustSupplier(tx, {
+      account_id: attempt.account_id,
+      currency: attempt.currency,
+      external_ref: externalRef,
+      delta_atoms: remainingDelta.toString(),
+      allow_negative: Boolean(input.allow_negative),
+      reason,
+      actor: input.actor,
+    });
+    bumpedEpoch = adjusted.config_epoch;
+    const verifiedTotal = await supplierOverrunAdjustmentTotal(
+      tx,
+      attempt.account_id,
+      attempt.currency,
+      reference,
+    );
+    if (verifiedTotal !== delta) {
+      return { ok: false, code: "supplier_attempt_conflict" };
+    }
   }
   attempt.overrun = {
     ...overrun,
@@ -184,5 +248,10 @@ export async function confirmSupplierOverrun(
   };
   await tx`UPDATE public.billing_holds SET supplier_holds = ${attempts!}::jsonb
     WHERE request_id = ${input.request_id}::uuid`;
-  return { ok: true, replayed: false, state: "SETTLED" };
+  return {
+    ok: true,
+    replayed: false,
+    state: "SETTLED",
+    ...(bumpedEpoch !== undefined ? { config_epoch: bumpedEpoch } : {}),
+  };
 }

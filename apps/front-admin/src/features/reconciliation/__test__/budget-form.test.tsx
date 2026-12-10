@@ -20,15 +20,21 @@ it('does not cover a save button at the bottom of the window with the success no
   adminServer.on('GET /currencies', () => ({
     body: { items: [{ code: 'USD', name: '美元', symbol: '$' }] },
   }))
+  adminServer.on('GET /finance/reconciliation/budgets', () => ({
+    body: { items: [] },
+  }))
+  adminServer.on('GET /finance/reconciliation/policies', () => ({
+    body: { items: [] },
+  }))
   adminServer.on('PUT /finance/reconciliation/budgets/USD', () => ({
     body: {},
   }))
   const { screen } = await renderApp('/reconciliation')
-  await userEvent.click(screen.getByRole('tab', { name: '预算与策略' }))
+  await userEvent.click(screen.getByRole('tab', { name: '自动核销规则' }))
   await userEvent.click(screen.getByLabelText('币种', { exact: true }))
   await userEvent.click(screen.getByRole('option', { name: 'USD · 美元' }))
-  await userEvent.fill(screen.getByLabelText('预算上限'), '1')
-  const save = screen.getByRole('button', { name: '保存预算' })
+  await userEvent.fill(screen.getByLabelText('核销额度上限'), '1')
+  const save = screen.getByRole('button', { name: '保存额度' })
   await expect.element(save).toBeVisible()
   await page.viewport(
     1000,
@@ -36,7 +42,7 @@ it('does not cover a save button at the bottom of the window with the success no
   )
   await userEvent.click(save)
 
-  const message = screen.getByText('对账预算已保存')
+  const message = screen.getByText('自动核销额度已保存')
   await expect.element(message).toBeVisible()
   const notification = message.element().closest('li')!
   await expect.poll(() => getComputedStyle(notification).opacity).toBe('1')

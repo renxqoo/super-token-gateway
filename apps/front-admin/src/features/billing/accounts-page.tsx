@@ -5,12 +5,11 @@ import { financeApi } from '@/api'
 import { type BillingAccount } from '@/api/finance'
 import { billingUnitLabel } from '@/lib/money'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
 import { StatusBadge } from '@/components/display/status-badge'
 import { SyncBadge } from '@/components/display/sync-badge'
-import { PageLayout } from '@/components/page/page-layout'
+import { TabbedPageLayout } from '@/components/page/tabbed-page-layout'
 import {
   ResourceTable,
   RowActions,
@@ -18,6 +17,7 @@ import {
 } from '@/components/resource-table'
 import { BillingUnitFilter } from '@/features/shared/currency-select'
 import { AccountEditDialog } from './account-edit-dialog'
+import { CreditPolicyPage } from './credit-policy-page'
 import { walletRestrictions } from './freeze-reason'
 
 const filters: FilterField[] = [
@@ -49,7 +49,7 @@ const filters: FilterField[] = [
   },
 ]
 
-export function BillingAccountsPage() {
+function BillingAccountsTable() {
   const navigate = useNavigate()
   const [editing, setEditing] = useState<BillingAccount | null>(null)
   const openWallet = (account: BillingAccount) =>
@@ -63,13 +63,13 @@ export function BillingAccountsPage() {
       accessorKey: 'name',
       header: '账户名称',
       cell: ({ row }) => (
-        <Button
-          variant='link'
-          className='h-auto p-0'
-          onClick={() => openWallet(row.original)}
+        <Link
+          to='/billing-accounts/$accountId'
+          params={{ accountId: row.original.id }}
+          className='font-medium text-primary underline underline-offset-4'
         >
           {row.original.name}
-        </Button>
+        </Link>
       ),
     },
     {
@@ -105,11 +105,18 @@ export function BillingAccountsPage() {
       header: '可用余额',
       cell: ({ row }) =>
         row.original.wallet ? (
-          <Amount
-            atoms={row.original.wallet.available_atoms}
-            currency={row.original.currency}
-            compact
-          />
+          <div className='space-y-0.5'>
+            <Amount
+              atoms={row.original.wallet.available_atoms}
+              currency={row.original.currency}
+              compact
+            />
+            {row.original.enterpriseManaged && (
+              <div className='text-[11px] text-muted-foreground'>
+                企业总可用
+              </div>
+            )}
+          </div>
         ) : (
           <span className='text-muted-foreground'>—</span>
         ),
@@ -172,7 +179,12 @@ export function BillingAccountsPage() {
     {
       accessorKey: 'syncStatus',
       header: '同步',
-      cell: ({ row }) => <SyncBadge row={row.original} />,
+      cell: ({ row }) => (
+        <SyncBadge
+          row={row.original}
+          lazyInactive={!row.original.enterpriseManaged}
+        />
+      ),
     },
     {
       accessorKey: 'id',
@@ -201,10 +213,7 @@ export function BillingAccountsPage() {
   ]
 
   return (
-    <PageLayout
-      title='计费账户'
-      description='管理限流和密钥限制。点击账户名称可以进入钱包，进行充值、调账或冻结。'
-    >
+    <>
       <ResourceTable
         resource='billing-accounts'
         fetchPage={financeApi.listBillingAccounts}
@@ -215,6 +224,29 @@ export function BillingAccountsPage() {
       {editing && (
         <AccountEditDialog account={editing} onClose={() => setEditing(null)} />
       )}
-    </PageLayout>
+    </>
+  )
+}
+
+export function BillingAccountsPage() {
+  return (
+    <TabbedPageLayout
+      title='计费账户'
+      description='管理账户限流、钱包余额与按法币信用默认策略。点击账户名称可进入钱包详情。'
+      ariaLabel='计费账户视图'
+      defaultTab='accounts'
+      tabs={[
+        {
+          value: 'accounts',
+          label: '账户列表',
+          content: <BillingAccountsTable />,
+        },
+        {
+          value: 'credit-policy',
+          label: '信用默认策略',
+          content: <CreditPolicyPage />,
+        },
+      ]}
+    />
   )
 }

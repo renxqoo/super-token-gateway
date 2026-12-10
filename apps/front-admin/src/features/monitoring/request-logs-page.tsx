@@ -275,7 +275,7 @@ export function RequestLogsPage() {
       cell: ({ row }) => (
         <Button
           variant='link'
-          className='h-auto p-0 font-mono'
+          className='h-auto p-0 font-mono underline underline-offset-4'
           onClick={() => setDetail(row.original)}
         >
           {row.original.request_id}

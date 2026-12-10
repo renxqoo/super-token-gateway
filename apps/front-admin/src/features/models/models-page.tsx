@@ -208,14 +208,9 @@ export function ModelsPage() {
       title='模型'
       description='管理模型信息、市场展示价和路由策略。'
       actions={
-        <>
-          <Button variant='outline' asChild>
-            <Link to='/models/onboarding'>模型接入</Link>
-          </Button>
-          <Button onClick={() => setCreating(true)}>
-            <Plus /> 新建模型
-          </Button>
-        </>
+        <Button onClick={() => setCreating(true)}>
+          <Plus /> 新建模型
+        </Button>
       }
     >
       <ResourceTable

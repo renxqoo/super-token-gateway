@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import { z } from 'zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useSearch } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { enterpriseApi, orgsApi } from '@/api'
 import { SERVICE_POINTS } from '@gateway/kernel'
-import { Plus, Users } from 'lucide-react'
+import { Pencil, Plus, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   type EnterpriseApplication,
@@ -21,7 +22,11 @@ import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
 import { createIntentSubmitter } from '@/lib/intent-id'
 import { billingUnitLabel, decimalToAtoms } from '@/lib/money'
-import { orgRoleValues, statusLabel } from '@/lib/status'
+import {
+  allocationDisplayStatus,
+  orgRoleValues,
+  statusLabel,
+} from '@/lib/status'
 import {
   amount,
   currencySchema,
@@ -49,7 +54,6 @@ import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
 import { StatusBadge } from '@/components/display/status-badge'
 import {
-  ApiForm,
   ConfirmAction,
   FormDialog,
   ReasonDialog,
@@ -132,6 +136,7 @@ export function OrganizationPage() {
 
 function OrganizationContent() {
   const workspace = useWorkspace()
+  const routeSearch = useSearch({ strict: false }) as { apply?: string }
   const orgId = workspace.orgId
   const accountId = workspace.billingAccountId
   const userId = useAuthStore((state) => state.session?.user.id)
@@ -142,6 +147,7 @@ function OrganizationContent() {
   const canReadAudit = ['OWNER', 'ADMIN', 'FINANCE'].includes(callerRole)
   const canManageAllocations = ['OWNER', 'FINANCE'].includes(callerRole)
   const isEnterprise = workspace.org?.kind === 'ENTERPRISE'
+  const enterpriseManaged = Boolean(workspace.billingAccount?.enterpriseManaged)
   const allowedRoles = assignableRolesFor(callerRole)
 
   const [memberSearch, setMemberSearch] = useState('')
@@ -198,6 +204,7 @@ function OrganizationContent() {
     return () => window.clearTimeout(timer)
   }, [auditAction])
 
+  const [renaming, setRenaming] = useState(false)
   const [inviting, setInviting] = useState(false)
   const [batchInviting, setBatchInviting] = useState(false)
   const [inviteSecret, setInviteSecret] = useState<string | null>(null)
@@ -205,12 +212,14 @@ function OrganizationContent() {
   const [revokingInvite, setRevokingInvite] = useState<OrgInvitation | null>(
     null
   )
-  const [applying, setApplying] = useState(false)
+  const [applying, setApplying] = useState(routeSearch.apply === '1')
   const [selectedAppId, setSelectedAppId] = useState<string | null>(null)
   const [withdrawing, setWithdrawing] = useState<EnterpriseApplication | null>(
     null
   )
-  const [granting, setGranting] = useState(false)
+  const [grantTargetMemberId, setGrantTargetMemberId] = useState<string | null>(
+    null
+  )
   const [batchGranting, setBatchGranting] = useState(false)
   const [revokingAlloc, setRevokingAlloc] = useState<MemberAllocation | null>(
     null
@@ -225,10 +234,14 @@ function OrganizationContent() {
     queryFn: () => orgsApi.getOrg(orgId!),
     enabled: Boolean(orgId),
   })
+  const includeMemberQuotas = Boolean(
+    isEnterprise && canManageAllocations && enterpriseManaged && accountId
+  )
   const membersQuery = useQuery({
     queryKey: [
       'client-org-members',
       orgId,
+      includeMemberQuotas ? accountId : null,
       debouncedMemberSearch,
       memberRoleFilter,
       memberPage,
@@ -240,8 +253,11 @@ function OrganizationContent() {
         offset: (memberPage - 1) * memberPageSize,
         ...(debouncedMemberSearch ? { search: debouncedMemberSearch } : {}),
         ...(memberRoleFilter !== 'ALL' ? { role: memberRoleFilter } : {}),
+        ...(includeMemberQuotas
+          ? { include_quotas: true, billing_account_id: accountId! }
+          : {}),
       }),
-    enabled: Boolean(orgId),
+    enabled: Boolean(orgId && isEnterprise && !workspace.loading),
   })
   const invitesQuery = useQuery({
     queryKey: [
@@ -259,7 +275,7 @@ function OrganizationContent() {
         ...(debouncedInviteSearch ? { search: debouncedInviteSearch } : {}),
         ...(inviteStatusFilter !== 'ALL' ? { status: inviteStatusFilter } : {}),
       }),
-    enabled: Boolean(orgId && isAdmin),
+    enabled: Boolean(orgId && isEnterprise && isAdmin),
   })
   const appsQuery = useQuery({
     queryKey: ['client-enterprise-apps'],
@@ -294,14 +310,21 @@ function OrganizationContent() {
         pendingOpId!
       )
       if (receipt.status === 'APPLIED') confirmIntent(pendingOpId!)
+      if (
+        receipt.status === 'APPLIED' ||
+        receipt.status === 'FAILED' ||
+        receipt.status === 'REJECTED'
+      ) {
+        void queryClient.invalidateQueries({ queryKey: ['client-allocations'] })
+        void queryClient.invalidateQueries({ queryKey: ['client-wallet'] })
+        void queryClient.invalidateQueries({ queryKey: ['client-org-members'] })
+      }
       return receipt
     },
     enabled: Boolean(accountId && pendingOpId),
     refetchInterval: (q) => {
       const st = (q.state.data as { status?: string } | undefined)?.status
       if (st === 'APPLIED' || st === 'FAILED' || st === 'REJECTED') {
-        void queryClient.invalidateQueries({ queryKey: ['client-allocations'] })
-        void queryClient.invalidateQueries({ queryKey: ['client-wallet'] })
         return false
       }
       return 3000
@@ -346,9 +369,48 @@ function OrganizationContent() {
     onError: (err) => toast.error(describeError(err).message),
   })
 
+  const memberQuotaCurrency = membersQuery.data?.quota_currency
+
   const memberCols: ColumnDef<OrgMember>[] = [
     { accessorKey: 'display_name', header: '成员名称' },
     { accessorKey: 'email', header: '邮箱' },
+    ...(memberQuotaCurrency
+      ? [
+          {
+            id: 'quota',
+            header: '成员额度',
+            cell: ({ row }) => {
+              const quota = row.original.quota
+              if (!quota) return '—'
+              return (
+                <dl className='grid w-max grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs'>
+                  <dt className='text-muted-foreground'>可用</dt>
+                  <dd className='text-right'>
+                    <Amount
+                      atoms={quota.available_atoms}
+                      currency={memberQuotaCurrency}
+                    />
+                  </dd>
+                  <dt className='text-muted-foreground'>已用</dt>
+                  <dd className='text-right'>
+                    <Amount
+                      atoms={quota.spent_atoms}
+                      currency={memberQuotaCurrency}
+                    />
+                  </dd>
+                  <dt className='text-muted-foreground'>累计发放</dt>
+                  <dd className='text-right'>
+                    <Amount
+                      atoms={quota.total_granted_atoms}
+                      currency={memberQuotaCurrency}
+                    />
+                  </dd>
+                </dl>
+              )
+            },
+          } satisfies ColumnDef<OrgMember>,
+        ]
+      : []),
     {
       accessorKey: 'role',
       header: '角色',
@@ -375,29 +437,46 @@ function OrganizationContent() {
     {
       id: 'actions',
       cell: ({ row: { original } }) => {
-        if (!canManageMemberRow(callerRole, original, userId)) return null
-        const roleActions = allowedRoles
-          .filter((role) => role !== original.role)
-          .map((role) => ({
-            label: `设为${statusLabel('orgRole', role)}`,
-            onSelect: () =>
-              roleMutation.mutate({
-                memberId: original.member_id,
-                role,
-              }),
-          }))
-        return (
-          <RowActions
-            actions={[
-              ...roleActions,
-              {
-                label: '移除成员',
-                destructive: true,
-                onSelect: () => setRemovingMember(original),
-              },
-            ]}
-          />
-        )
+        const canGrantThisMember =
+          canManageAllocations &&
+          enterpriseManaged &&
+          Boolean(accountId) &&
+          !(callerRole === 'FINANCE' && original.user_id === userId)
+        const canManage = canManageMemberRow(callerRole, original, userId)
+        const roleActions = canManage
+          ? allowedRoles
+              .filter((role) => role !== original.role)
+              .map((role) => ({
+                label: `设为${statusLabel('orgRole', role)}`,
+                onSelect: () =>
+                  roleMutation.mutate({
+                    memberId: original.member_id,
+                    role,
+                  }),
+              }))
+          : []
+        const actions = [
+          ...(canGrantThisMember
+            ? [
+                {
+                  label: '分配额度',
+                  onSelect: () => setGrantTargetMemberId(original.member_id),
+                },
+              ]
+            : []),
+          ...roleActions,
+          ...(canManage
+            ? [
+                {
+                  label: '移除成员',
+                  destructive: true,
+                  onSelect: () => setRemovingMember(original),
+                },
+              ]
+            : []),
+        ]
+        if (actions.length === 0) return null
+        return <RowActions actions={actions} />
       },
     },
   ]
@@ -536,13 +615,23 @@ function OrganizationContent() {
       id: 'status',
       header: '状态',
       cell: ({ row }) => (
-        <StatusBadge domain='allocation' value={row.original.status} />
+        <StatusBadge
+          domain='allocation'
+          value={allocationDisplayStatus(
+            row.original.status,
+            row.original.available_atoms,
+            row.original.spent_atoms
+          )}
+        />
       ),
     },
     {
       accessorKey: 'expires_at',
       header: '过期时间',
-      cell: ({ row }) => formatDateTime(row.original.expires_at),
+      cell: ({ row }) =>
+        row.original.expires_at
+          ? formatDateTime(row.original.expires_at)
+          : '长期有效',
     },
     {
       id: 'actions',
@@ -642,51 +731,46 @@ function OrganizationContent() {
 
   return (
     <PageLayout
-      title='组织与企业管理'
-      description='管理工作空间成员、邀请、企业成员额度分配、企业开通申请及组织审计日志。'
+      title={isEnterprise ? '组织与企业管理' : '升级企业版与工作空间'}
+      description={
+        isEnterprise
+          ? '管理企业成员、邀请、成员额度分配、企业开通申请及组织审计日志。'
+          : '当前为个人工作空间。你可以随时申请开通企业工作空间，获得多人协作、财务对账与成员子额度管控能力。'
+      }
     >
-      <SectionCard title='当前组织信息'>
+      <SectionCard
+        title={isEnterprise ? '当前组织信息' : '当前个人工作空间'}
+        actions={
+          isAdmin && orgQuery.data ? (
+            <Button
+              size='sm'
+              variant='outline'
+              onClick={() => setRenaming(true)}
+            >
+              <Pencil /> {isEnterprise ? '重命名组织' : '重命名工作空间'}
+            </Button>
+          ) : undefined
+        }
+      >
         <QueryContent query={orgQuery}>
           {(org) => (
-            <div className='space-y-4'>
-              <DetailList
-                items={[
-                  { label: '组织名称', value: org.name },
-                  { label: '类型', value: statusLabel('orgKind', org.kind) },
-                  {
-                    label: '状态',
-                    value: (
-                      <StatusBadge domain='orgStatus' value={org.status} />
-                    ),
-                  },
-                  {
-                    label: '我的角色',
-                    value: <StatusBadge domain='orgRole' value={org.role} />,
-                  },
-                ]}
-              />
-              {isAdmin && (
-                <ApiForm
-                  key={org.name}
-                  schema={renameSchema}
-                  defaultValues={{ name: org.name }}
-                  submitText='更新组织名称'
-                  successText='组织名称已更新'
-                  refresh={['client-org', 'client-orgs']}
-                  onSubmit={(values) => orgsApi.updateOrg(org.id, values)}
-                >
-                  {({ control }) => (
-                    <div className='full'>
-                      <TextField
-                        control={control}
-                        name='name'
-                        label='重命名组织'
-                      />
-                    </div>
-                  )}
-                </ApiForm>
-              )}
-            </div>
+            <DetailList
+              items={[
+                {
+                  label: isEnterprise ? '组织名称' : '工作空间名称',
+                  value: org.name,
+                },
+                { label: '类型', value: statusLabel('orgKind', org.kind) },
+                {
+                  label: '状态',
+                  value: <StatusBadge domain='orgStatus' value={org.status} />,
+                },
+                {
+                  label: '我的角色',
+                  value: <StatusBadge domain='orgRole' value={org.role} />,
+                },
+              ]}
+            />
           )}
         </QueryContent>
       </SectionCard>
@@ -731,10 +815,15 @@ function OrganizationContent() {
         </Alert>
       )}
 
-      <Tabs defaultValue='members' className='gap-4'>
+      <Tabs
+        defaultValue={isEnterprise ? 'members' : 'applications'}
+        className='gap-4'
+      >
         <TabsList className='flex-wrap'>
-          <TabsTrigger value='members'>成员与邀请</TabsTrigger>
-          {workspace.billingAccount?.enterpriseManaged && (
+          {isEnterprise && (
+            <TabsTrigger value='members'>成员与邀请</TabsTrigger>
+          )}
+          {enterpriseManaged && (
             <TabsTrigger value='allocations'>成员额度分配</TabsTrigger>
           )}
           <TabsTrigger value='applications'>企业开通申请</TabsTrigger>
@@ -743,142 +832,92 @@ function OrganizationContent() {
           )}
         </TabsList>
 
-        <TabsContent value='members' className='space-y-4'>
-          <SectionCard
-            title='组织成员'
-            actions={
-              isAdmin && isEnterprise ? (
-                <div className='flex flex-wrap gap-2'>
-                  <Button
-                    size='sm'
-                    variant='outline'
-                    onClick={() => setBatchInviting(true)}
-                  >
-                    <Users /> 批量邀请
-                  </Button>
-                  <Button size='sm' onClick={() => setInviting(true)}>
-                    <Plus /> 邀请成员
-                  </Button>
-                </div>
-              ) : undefined
-            }
-          >
-            <div className='space-y-3'>
-              <div className='flex flex-wrap items-center gap-2'>
-                <Input
-                  placeholder='搜索成员名称或邮箱…'
-                  value={memberSearch}
-                  onChange={(event) => setMemberSearch(event.target.value)}
-                  className='max-w-xs'
-                />
-                <Select
-                  value={memberRoleFilter}
-                  onValueChange={(value) => {
-                    setMemberRoleFilter(value)
-                    setMemberPage(1)
-                  }}
-                >
-                  <SelectTrigger className='w-36'>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value='ALL'>全部角色</SelectItem>
-                    {orgRoleValues.map((role) => (
-                      <SelectItem key={role} value={role}>
-                        {statusLabel('orgRole', role)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <QueryContent query={membersQuery}>
-                {({ items, total }) => (
-                  <div className='space-y-3'>
-                    <DataGrid
-                      rows={items}
-                      columns={memberCols}
-                      getRowId={(m) => m.member_id}
-                      emptyText='暂无成员'
-                    />
-                    <Pager
-                      page={memberPage}
-                      pageSize={memberPageSize}
-                      hasNext={
-                        total !== undefined
-                          ? memberPage * memberPageSize < total
-                          : items.length >= memberPageSize
-                      }
-                      total={total}
-                      onChange={(patch) => {
-                        if (patch.pageSize !== undefined) {
-                          setMemberPageSize(Number(patch.pageSize))
-                          setMemberPage(1)
-                        } else {
-                          setMemberPage(
-                            patch.page !== undefined ? Number(patch.page) : 1
-                          )
-                        }
-                      }}
-                    />
+        {isEnterprise && (
+          <TabsContent value='members' className='space-y-4'>
+            <SectionCard
+              title='组织成员'
+              description={
+                memberQuotaCurrency
+                  ? '可在成员列表直接查看可用/已用/累计发放额度，并通过行尾操作快速分配额度。'
+                  : undefined
+              }
+              actions={
+                isAdmin ? (
+                  <div className='flex flex-wrap gap-2'>
+                    <Button
+                      size='sm'
+                      variant='outline'
+                      onClick={() => setBatchInviting(true)}
+                    >
+                      <Users /> 批量邀请
+                    </Button>
+                    <Button size='sm' onClick={() => setInviting(true)}>
+                      <Plus /> 邀请成员
+                    </Button>
                   </div>
-                )}
-              </QueryContent>
-            </div>
-          </SectionCard>
-
-          {isAdmin && (
-            <SectionCard title='成员邀请记录'>
+                ) : undefined
+              }
+            >
               <div className='space-y-3'>
                 <div className='flex flex-wrap items-center gap-2'>
                   <Input
-                    placeholder='搜索受邀邮箱…'
-                    value={inviteSearch}
-                    onChange={(event) => setInviteSearch(event.target.value)}
+                    placeholder='搜索成员名称或邮箱…'
+                    value={memberSearch}
+                    onChange={(event) => setMemberSearch(event.target.value)}
                     className='max-w-xs'
                   />
                   <Select
-                    value={inviteStatusFilter}
+                    value={memberRoleFilter}
                     onValueChange={(value) => {
-                      setInviteStatusFilter(value)
-                      setInvitePage(1)
+                      setMemberRoleFilter(value)
+                      setMemberPage(1)
                     }}
                   >
                     <SelectTrigger className='w-36'>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value='PENDING'>待接受</SelectItem>
-                      <SelectItem value='ALL'>全部状态</SelectItem>
-                      <SelectItem value='ACCEPTED'>已接受</SelectItem>
-                      <SelectItem value='REVOKED'>已撤销</SelectItem>
-                      <SelectItem value='EXPIRED'>已过期</SelectItem>
+                      <SelectItem value='ALL'>全部角色</SelectItem>
+                      {orgRoleValues.map((role) => (
+                        <SelectItem key={role} value={role}>
+                          {statusLabel('orgRole', role)}
+                        </SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                 </div>
-                <QueryContent query={invitesQuery}>
-                  {({ items, total }) => (
+                <QueryContent query={membersQuery}>
+                  {({ items, total, quota_unavailable }) => (
                     <div className='space-y-3'>
+                      {quota_unavailable && (
+                        <p
+                          role='status'
+                          className='text-sm text-muted-foreground'
+                        >
+                          成员额度暂不可用
+                        </p>
+                      )}
                       <DataGrid
                         rows={items}
-                        columns={inviteCols}
-                        getRowId={(i) => i.id}
-                        emptyText='暂无邀请记录'
+                        columns={memberCols}
+                        getRowId={(m) => m.member_id}
+                        emptyText='暂无成员'
                       />
                       <Pager
-                        page={invitePage}
-                        pageSize={invitePageSize}
+                        page={memberPage}
+                        pageSize={memberPageSize}
                         hasNext={
                           total !== undefined
-                            ? invitePage * invitePageSize < total
-                            : items.length >= invitePageSize
+                            ? memberPage * memberPageSize < total
+                            : items.length >= memberPageSize
                         }
                         total={total}
                         onChange={(patch) => {
                           if (patch.pageSize !== undefined) {
-                            setInvitePageSize(Number(patch.pageSize))
-                            setInvitePage(1)
+                            setMemberPageSize(Number(patch.pageSize))
+                            setMemberPage(1)
                           } else {
-                            setInvitePage(
+                            setMemberPage(
                               patch.page !== undefined ? Number(patch.page) : 1
                             )
                           }
@@ -889,10 +928,77 @@ function OrganizationContent() {
                 </QueryContent>
               </div>
             </SectionCard>
-          )}
-        </TabsContent>
 
-        {workspace.billingAccount?.enterpriseManaged && (
+            {isAdmin && (
+              <SectionCard title='成员邀请记录'>
+                <div className='space-y-3'>
+                  <div className='flex flex-wrap items-center gap-2'>
+                    <Input
+                      placeholder='搜索受邀邮箱…'
+                      value={inviteSearch}
+                      onChange={(event) => setInviteSearch(event.target.value)}
+                      className='max-w-xs'
+                    />
+                    <Select
+                      value={inviteStatusFilter}
+                      onValueChange={(value) => {
+                        setInviteStatusFilter(value)
+                        setInvitePage(1)
+                      }}
+                    >
+                      <SelectTrigger className='w-36'>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value='PENDING'>待接受</SelectItem>
+                        <SelectItem value='ALL'>全部状态</SelectItem>
+                        <SelectItem value='ACCEPTED'>已接受</SelectItem>
+                        <SelectItem value='REVOKED'>已撤销</SelectItem>
+                        <SelectItem value='EXPIRED'>已过期</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <QueryContent query={invitesQuery}>
+                    {({ items, total }) => (
+                      <div className='space-y-3'>
+                        <DataGrid
+                          rows={items}
+                          columns={inviteCols}
+                          getRowId={(i) => i.id}
+                          emptyText='暂无邀请记录'
+                        />
+                        <Pager
+                          page={invitePage}
+                          pageSize={invitePageSize}
+                          hasNext={
+                            total !== undefined
+                              ? invitePage * invitePageSize < total
+                              : items.length >= invitePageSize
+                          }
+                          total={total}
+                          onChange={(patch) => {
+                            if (patch.pageSize !== undefined) {
+                              setInvitePageSize(Number(patch.pageSize))
+                              setInvitePage(1)
+                            } else {
+                              setInvitePage(
+                                patch.page !== undefined
+                                  ? Number(patch.page)
+                                  : 1
+                              )
+                            }
+                          }}
+                        />
+                      </div>
+                    )}
+                  </QueryContent>
+                </div>
+              </SectionCard>
+            )}
+          </TabsContent>
+        )}
+
+        {enterpriseManaged && (
           <TabsContent value='allocations'>
             <SectionCard
               title='企业成员额度分配'
@@ -906,7 +1012,10 @@ function OrganizationContent() {
                     >
                       <Users /> 批量分配
                     </Button>
-                    <Button size='sm' onClick={() => setGranting(true)}>
+                    <Button
+                      size='sm'
+                      onClick={() => setGrantTargetMemberId('')}
+                    >
                       <Plus /> 分配额度
                     </Button>
                   </div>
@@ -1064,6 +1173,30 @@ function OrganizationContent() {
         )}
       </Tabs>
 
+      {renaming && orgQuery.data && (
+        <FormDialog
+          title={isEnterprise ? '重命名组织' : '重命名工作空间'}
+          description='修改后会在侧栏工作空间切换器和账单展示中同步更新。'
+          schema={renameSchema}
+          defaultValues={{ name: orgQuery.data.name }}
+          submitText='保存名称'
+          successText='组织名称已更新'
+          refresh={['client-org', 'client-orgs']}
+          onSubmit={(values) => orgsApi.updateOrg(orgQuery.data!.id, values)}
+          onClose={() => setRenaming(false)}
+        >
+          {({ control }) => (
+            <div className='full'>
+              <TextField
+                control={control}
+                name='name'
+                label={isEnterprise ? '组织名称' : '工作空间名称'}
+              />
+            </div>
+          )}
+        </FormDialog>
+      )}
+
       {inviting && orgId && (
         <FormDialog
           title='邀请企业成员'
@@ -1147,13 +1280,14 @@ function OrganizationContent() {
         </FormDialog>
       )}
 
-      {granting && accountId && orgId && (
+      {grantTargetMemberId !== null && accountId && orgId && (
         <FormDialog
+          key={grantTargetMemberId || 'default'}
           title='向成员分配企业额度'
           description='从企业可分配余额中划拨指定额度给团队成员，支持设置分钟级到期时间。'
           schema={grantSchema}
           defaultValues={{
-            member_id: defaultGrantMemberId,
+            member_id: grantTargetMemberId || defaultGrantMemberId,
             amount_decimal: '10',
             expires_at: '',
             reason: '',
@@ -1161,7 +1295,11 @@ function OrganizationContent() {
           submitText='确认分配'
           successText='额度已分配'
           pendingText='分配已提交，正在确认结果'
-          refresh={['client-allocations', 'client-wallet']}
+          refresh={[
+            'client-allocations',
+            'client-wallet',
+            'client-org-members',
+          ]}
           onSubmit={(values) => {
             const payload = {
               member_id: values.member_id,
@@ -1183,7 +1321,7 @@ function OrganizationContent() {
               setPendingOpId(data.operation_id)
             }
           }}
-          onClose={() => setGranting(false)}
+          onClose={() => setGrantTargetMemberId(null)}
         >
           {({ control }) => (
             <>
@@ -1237,7 +1375,11 @@ function OrganizationContent() {
           destructive
           successText='额度已收回'
           pendingText='收回已提交，正在确认结果'
-          refresh={['client-allocations', 'client-wallet']}
+          refresh={[
+            'client-allocations',
+            'client-wallet',
+            'client-org-members',
+          ]}
           onSubmit={async (reason) => {
             const res = await submitIntent(
               [userId, 'revoke', accountId, revokingAlloc.id, reason],

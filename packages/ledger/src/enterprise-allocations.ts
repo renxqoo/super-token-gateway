@@ -557,15 +557,42 @@ export function createEnterpriseAllocationOperations(db: SQL) {
       billingAccountId: string | null,
       limit: number,
       offset: number,
+      from: string | null = null,
+      to: string | null = null,
     ) {
-      const items = await db`
-        SELECT request_id, billing_account_id, member_id, currency, authorized_atoms::text,
-          actual_atoms::text, (actual_atoms - authorized_atoms)::text AS overrun_atoms, created_at
+      const scope = db`
         FROM public.enterprise_settlement_overruns
         WHERE (${billingAccountId}::uuid IS NULL OR billing_account_id = ${billingAccountId})
-        ORDER BY created_at DESC, request_id DESC LIMIT ${limit} OFFSET ${offset}
+          AND (${from}::timestamptz IS NULL OR created_at >= ${from}::timestamptz)
+          AND (${to}::timestamptz IS NULL OR created_at < ${to}::timestamptz)
       `;
-      return { items, limit, offset };
+      const [items, [countRow], summaryRows] = await Promise.all([
+        db`
+          SELECT request_id, billing_account_id, member_id, currency, authorized_atoms::text,
+            actual_atoms::text, (actual_atoms - authorized_atoms)::text AS overrun_atoms, created_at
+          ${scope}
+          ORDER BY created_at DESC, request_id DESC LIMIT ${limit} OFFSET ${offset}
+        `,
+        db<{ total: number }[]>`SELECT count(*)::int AS total ${scope}`,
+        db<{ currency: string; count: number; total_overrun_atoms: string }[]>`
+          SELECT currency, count(*)::int AS count,
+            coalesce(sum(actual_atoms - authorized_atoms), 0)::text AS total_overrun_atoms
+          ${scope}
+          GROUP BY currency
+          ORDER BY currency ASC
+        `,
+      ]);
+      return {
+        items,
+        total: Number(countRow?.total ?? 0),
+        limit,
+        offset,
+        summary_by_currency: summaryRows.map((row) => ({
+          currency: row.currency,
+          count: Number(row.count),
+          total_overrun_atoms: row.total_overrun_atoms,
+        })),
+      };
     },
 
     async getEnterpriseMemberQuotas(billingAccountId: string, memberIds: string[]) {

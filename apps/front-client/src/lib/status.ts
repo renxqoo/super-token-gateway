@@ -22,6 +22,7 @@ const statuses = {
   },
   allocation: {
     ACTIVE: { label: '已生效', tone: 'success' },
+    DEPLETED: { label: '已用完', tone: 'neutral' },
     REVOKED: { label: '已收回', tone: 'neutral' },
     EXPIRED: { label: '已过期', tone: 'danger' },
   },
@@ -106,4 +107,19 @@ export function statusMeta(domain: StatusDomain, value: string): StatusMeta {
 
 export function statusLabel(domain: StatusDomain, value: string): string {
   return statusMeta(domain, value).label
+}
+
+export function allocationDisplayStatus(
+  status: string,
+  availableAtoms: string,
+  spentAtoms: string
+) {
+  if (
+    status === 'ACTIVE' &&
+    BigInt(availableAtoms) === 0n &&
+    BigInt(spentAtoms) > 0n
+  ) {
+    return 'DEPLETED'
+  }
+  return status
 }

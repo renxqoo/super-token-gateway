@@ -1,6 +1,7 @@
 import { adminServer, testSession } from '@/test-utils/admin-server'
 import { renderApp } from '@/test-utils/render-app'
 import { expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
 import { useAuthStore } from '@/stores/auth-store'
 
 vi.mock('@/api/client', async () => {
@@ -20,10 +21,11 @@ function emptyHealthSummary(totalChannels = 0, degraded = 0) {
       complete_deliveries: 0,
       success_rate: null,
       complete_rate: null,
-      ttft_p50_ms: null,
-      ttft_p95_ms: null,
-      ttft_p99_ms: null,
+      p50_ttft_ms: null,
+      p95_ttft_ms: null,
+      avg_ttft_ms: null,
       avg_tps: null,
+      cache_hit_rate: null,
       failover_out_total: 0,
       failover_in_success_total: 0,
       in_place_cache_retries: 0,
@@ -206,4 +208,209 @@ it('renders overview action items bar with live pending counts and usage project
     .element(screen.getByRole('link', { name: /配置同步异常\s*3/ }))
     .toBeVisible()
   await expect.element(screen.getByText(/用量趋势最近同步/)).toBeVisible()
+})
+
+it('renders multi-currency tabs, Recharts cashflow & token mix charts, and dimension switching', async () => {
+  adminServer.reset()
+  useAuthStore.getState().setSession(testSession)
+  const atom = (n: number) => `${n}000000000000000000`
+  adminServer.on('GET /channels/health/summary', () => ({
+    body: emptyHealthSummary(4, 0),
+  }))
+  adminServer.on('GET /gateway/health', () => ({
+    body: { ok: true, config_epoch: 42, redis_connected: true },
+  }))
+  adminServer.on('GET /sync/organizations', () => ({ body: { pending: 0 } }))
+  adminServer.on('GET /billing-accounts', () => ({ body: { items: [] } }))
+  adminServer.on('GET /channels', () => ({
+    body: { items: [{ id: 'ch-alpha', name: 'Alpha Route' }] },
+  }))
+  let timeseriesRequests = 0
+  adminServer.on('GET /analytics/timeseries', () => {
+    timeseriesRequests += 1
+    return {
+      body: {
+        granularity: 'day',
+        items: [
+          {
+            bucket: '2026-12-08',
+            currency: 'CNY',
+            request_count: 10,
+            customer_atoms: atom(100),
+            customer_decimal: '100',
+            input_tokens: 500,
+            cached_input_tokens: 300,
+            cache_write_tokens: 0,
+            output_tokens: 200,
+            reasoning_tokens: 50,
+          },
+          {
+            bucket: '2026-12-08',
+            currency: 'POINTS',
+            request_count: 4,
+            customer_atoms: atom(50),
+            customer_decimal: '50',
+            input_tokens: 800,
+            cached_input_tokens: 200,
+            cache_write_tokens: 0,
+            output_tokens: 100,
+            reasoning_tokens: 0,
+          },
+        ],
+      },
+    }
+  })
+  adminServer.on('GET /finance/summary', () => ({
+    body: {
+      by_currency: [
+        {
+          currency: 'CNY',
+          charge_count: 10,
+          moderation_absorbed_count: 0,
+          customer_billed_atoms: atom(100),
+          customer_refunded_atoms: '0',
+          net_customer_revenue_atoms: atom(100),
+          supplier_cost_atoms: atom(58),
+          gross_margin_atoms: atom(42),
+          customer_funded_atoms: atom(100),
+          customer_debt_atoms: '0',
+          cash_topup_atoms: atom(300),
+          grant_issued_atoms: atom(100),
+          customer_adjustment_net_atoms: '0',
+          supplier_recharge_atoms: atom(500),
+          supplier_adjustment_net_atoms: '0',
+        },
+        {
+          currency: 'POINTS',
+          charge_count: 4,
+          moderation_absorbed_count: 0,
+          customer_billed_atoms: atom(50),
+          customer_refunded_atoms: '0',
+          net_customer_revenue_atoms: atom(50),
+          supplier_cost_atoms: atom(60),
+          gross_margin_atoms: atom(-10),
+          customer_funded_atoms: atom(40),
+          customer_debt_atoms: atom(10),
+          cash_topup_atoms: atom(80),
+          grant_issued_atoms: atom(20),
+          customer_adjustment_net_atoms: '0',
+          supplier_recharge_atoms: atom(100),
+          supplier_adjustment_net_atoms: '0',
+        },
+      ],
+      by_model: [
+        {
+          key: 'gpt-5',
+          currency: 'CNY',
+          charge_count: 10,
+          customer_billed_atoms: atom(100),
+          customer_refunded_atoms: '0',
+          net_customer_revenue_atoms: atom(100),
+          supplier_cost_atoms: atom(58),
+          gross_margin_atoms: atom(42),
+        },
+        {
+          key: 'gpt-mini',
+          currency: 'CNY',
+          charge_count: 30,
+          customer_billed_atoms: atom(60),
+          customer_refunded_atoms: '0',
+          net_customer_revenue_atoms: atom(60),
+          supplier_cost_atoms: atom(10),
+          gross_margin_atoms: atom(50),
+        },
+        {
+          key: 'claude-sonnet',
+          currency: 'POINTS',
+          charge_count: 4,
+          customer_billed_atoms: atom(50),
+          customer_refunded_atoms: '0',
+          net_customer_revenue_atoms: atom(50),
+          supplier_cost_atoms: atom(60),
+          gross_margin_atoms: atom(-10),
+        },
+      ],
+      by_billing_account: [
+        {
+          key: 'ba-1',
+          billing_account_name: 'Acme Core',
+          currency: 'CNY',
+          charge_count: 10,
+          customer_billed_atoms: atom(100),
+          customer_refunded_atoms: '0',
+          net_customer_revenue_atoms: atom(100),
+          supplier_cost_atoms: atom(58),
+          gross_margin_atoms: atom(42),
+        },
+      ],
+      by_channel: [
+        {
+          key: 'ch-alpha',
+          currency: 'CNY',
+          charge_count: 10,
+          customer_billed_atoms: atom(100),
+          customer_refunded_atoms: '0',
+          net_customer_revenue_atoms: atom(100),
+          supplier_cost_atoms: atom(58),
+          gross_margin_atoms: atom(42),
+        },
+      ],
+    },
+  }))
+
+  const { screen } = await renderApp('/')
+  await expect
+    .element(screen.getByRole('img', { name: 'Token 构成环形图' }), {
+      timeout: 2500,
+    })
+    .toBeVisible()
+  await expect.element(screen.getByText('37.5%', { exact: true })).toBeVisible()
+  await expect
+    .element(screen.getByText('毛利率 42.0%', { exact: true }).first())
+    .toBeVisible()
+  await expect
+    .element(screen.getByRole('img', { name: '收支与盈利结构图（CNY）' }))
+    .toBeVisible()
+  await expect
+    .element(screen.getByRole('img', { name: '营收份额分布条（CNY）' }))
+    .toBeVisible()
+  await expect
+    .element(screen.getByRole('img', { name: '盈利构成排行（CNY）' }))
+    .toBeVisible()
+
+  const list = screen.getByRole('img', { name: '盈利构成排行（CNY）' })
+  const readOrder = () =>
+    [...list.element().querySelectorAll('ol > li a')].map((el) =>
+      el.textContent?.trim()
+    )
+  expect(readOrder()).toEqual(['gpt-5', 'gpt-mini'])
+
+  await userEvent.click(screen.getByRole('button', { name: '按费用笔数' }))
+  await expect.element(screen.getByText('调用笔数分布')).toBeVisible()
+  expect(readOrder()).toEqual(['gpt-mini', 'gpt-5'])
+
+  await userEvent.click(screen.getByRole('button', { name: '按费用笔数' }))
+  expect(readOrder()).toEqual(['gpt-5', 'gpt-mini'])
+
+  await userEvent.click(screen.getByRole('button', { name: '按毛利' }))
+  await expect.element(screen.getByText('毛利贡献对比')).toBeVisible()
+  expect(readOrder()).toEqual(['gpt-mini', 'gpt-5'])
+
+  await userEvent.click(screen.getByRole('tab', { name: /渠道/ }))
+  await expect.element(screen.getByText('Alpha Route').first()).toBeVisible()
+
+  await userEvent.click(screen.getByRole('tab', { name: /积分/ }))
+  await expect
+    .element(screen.getByRole('img', { name: '收支与盈利结构图（积分）' }))
+    .toBeVisible()
+  await expect.element(screen.getByText('20.0%', { exact: true })).toBeVisible()
+  await expect.element(screen.getByText('欠款占比 20.0%')).toBeVisible()
+  const statementLink = screen.getByRole('link', { name: '查看对账单' })
+  await expect
+    .element(statementLink)
+    .toHaveAttribute(
+      'href',
+      '/finance/reconciliation?tab=customer-statements&currency=POINTS'
+    )
+  expect(timeseriesRequests).toBe(1)
 })

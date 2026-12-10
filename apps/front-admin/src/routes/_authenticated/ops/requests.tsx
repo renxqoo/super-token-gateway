@@ -11,7 +11,10 @@ export const Route = createFileRoute('/_authenticated/ops/requests')({
     'channel_id',
     'failure_kind',
     'failed_channel_id',
-    'outcome'
+    'outcome',
+    'billing_account_id',
+    'status',
+    'refund_eligibility'
   ),
   component: OpsRequestsHubPage,
 })

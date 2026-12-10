@@ -20,7 +20,12 @@ import {
 import { billingCharges, billingHolds, createDrizzle, ledgerEntries, wallets } from "./schema.ts";
 import { reviewedSupplierCost, reviewedSupplierCostDrizzle } from "./supplier-overrun.ts";
 import { getFinanceSummary, type FinanceSummaryFilter } from "./finance-summary.ts";
-import type { FundingOperationRecord } from "./types.ts";
+import { getCustomerPeriodStatement, getSupplierPeriodStatement } from "./finance-statements.ts";
+import type {
+  CustomerPeriodStatementFilter,
+  FundingOperationRecord,
+  SupplierPeriodStatementFilter,
+} from "./types.ts";
 
 const pointsRefundReferencePattern =
   `^(${POINTS_REFUND_REFERENCE_PREFIX}|${POINTS_BONUS_REFUND_REFERENCE_PREFIX})` +
@@ -38,6 +43,12 @@ function requestIdBoundary(time: Date): string {
 type LedgerListCursor = {
   before_created_at: string;
   before_id: string;
+};
+
+type LedgerEntryListCursor = {
+  before_created_at: string;
+  before_journal_id: string;
+  before_ordinal: number;
 };
 
 function nextLedgerCursor(
@@ -375,6 +386,14 @@ export function createLedgerQueries(db: SQL) {
       return getFinanceSummary(db, input);
     },
 
+    getSupplierPeriodStatement(input: SupplierPeriodStatementFilter) {
+      return getSupplierPeriodStatement(db, input);
+    },
+
+    getCustomerPeriodStatement(input: CustomerPeriodStatementFilter) {
+      return getCustomerPeriodStatement(db, input);
+    },
+
     async listLedgerEntries(input: {
       side?: "CUSTOMER" | "SUPPLIER";
       entity_id?: string;
@@ -384,9 +403,11 @@ export function createLedgerQueries(db: SQL) {
       to?: string;
       limit?: number;
       offset?: number;
+      cursor?: LedgerEntryListCursor | null;
     }) {
       const limit = Math.min(200, Math.max(1, input.limit ?? 50));
-      const offset = Math.max(0, input.offset ?? 0);
+      const paginate = input.cursor !== undefined;
+      const offset = paginate ? 0 : Math.max(0, input.offset ?? 0);
       const conds: DrizzleSQL[] = [];
       if (input.side) conds.push(eq(ledgerEntries.side, input.side));
       if (input.entity_id) conds.push(eq(ledgerEntries.entityId, input.entity_id));
@@ -416,11 +437,29 @@ export function createLedgerQueries(db: SQL) {
       if (input.kind) conds.push(eq(ledgerEntries.kind, input.kind));
       if (input.from) conds.push(gte(ledgerEntries.createdAt, input.from));
       if (input.to) conds.push(lt(ledgerEntries.createdAt, input.to));
+      if (input.cursor) {
+        conds.push(
+          sql`(
+            ${ledgerEntries.createdAt} < ${input.cursor.before_created_at}::timestamptz
+            OR (
+              ${ledgerEntries.createdAt} = ${input.cursor.before_created_at}::timestamptz
+              AND (${ledgerEntries.journalId}, ${ledgerEntries.ordinal}) > (${input.cursor.before_journal_id}::uuid, ${input.cursor.before_ordinal}::smallint)
+            )
+          )`,
+        );
+      }
       const where = conds.length > 0 ? and(...conds) : undefined;
 
       const [items, countRows] = await Promise.all([
         orm
-          .select()
+          .select({
+            ...getTableColumns(ledgerEntries),
+            ...(paginate
+              ? {
+                  cursor_created_at: sql<string>`to_char(${ledgerEntries.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+                }
+              : {}),
+          })
           .from(ledgerEntries)
           .where(where)
           .orderBy(
@@ -428,14 +467,31 @@ export function createLedgerQueries(db: SQL) {
             asc(ledgerEntries.journalId),
             asc(ledgerEntries.ordinal),
           )
-          .limit(limit)
+          .limit(limit + Number(paginate))
           .offset(offset),
-        orm
-          .select({ total: sql<number>`count(*)::int` })
-          .from(ledgerEntries)
-          .where(where),
+        paginate
+          ? []
+          : orm
+              .select({ total: sql<number>`count(*)::int` })
+              .from(ledgerEntries)
+              .where(where),
       ]);
-      return { items, total: Number(countRows[0]?.total ?? 0), limit, offset };
+      if (!paginate) return { items, total: Number(countRows[0]?.total ?? 0), limit, offset };
+      let next_cursor: LedgerEntryListCursor | null = null;
+      if (items.length > limit) {
+        items.pop();
+        const tail = items.at(-1);
+        if (!tail?.cursor_created_at) throw new Error("Ledger entry cursor timestamp is missing");
+        next_cursor = {
+          before_created_at: tail.cursor_created_at,
+          before_journal_id: tail.journalId,
+          before_ordinal: tail.ordinal,
+        };
+      }
+      return {
+        items: items.map(({ cursor_created_at: _cursor, ...row }) => row),
+        next_cursor,
+      };
     },
 
     async listHolds(input: {
@@ -454,8 +510,9 @@ export function createLedgerQueries(db: SQL) {
 
       const [items, countRows] = await Promise.all([
         orm
-          .select()
+          .select({ ...getTableColumns(billingHolds), currency: wallets.currency })
           .from(billingHolds)
+          .innerJoin(wallets, eq(wallets.id, billingHolds.walletId))
           .where(where)
           .orderBy(desc(billingHolds.createdAt))
           .limit(limit)

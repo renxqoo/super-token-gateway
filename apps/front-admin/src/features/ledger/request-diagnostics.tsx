@@ -5,6 +5,7 @@ import {
   type RequestDiagnosticSummary,
   type RequestDiagnostics,
 } from '@/api/finance'
+import { reconciliationReasonLabel } from '@/lib/status'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
 import { StatusBadge } from '@/components/display/status-badge'
@@ -15,18 +16,6 @@ const outcomes = {
   truncated: '截断完成',
   failed: '失败',
   cancelled: '客户端取消',
-}
-
-const reconciliationReasons: Record<string, string> = {
-  usage_missing: '缺少上游用量',
-  usage_incomplete: '上游用量不完整',
-  usage_invalid: '上游用量无效',
-  usage_conflict: '上游用量存在冲突',
-  response_body_limit: '上游响应超过网关字节上限',
-  upstream_outcome_unobserved: '未确认上游终态',
-  upstream_fee_unconfirmed: '未确认上游费用',
-  ledger_commit_unconfirmed: '未确认账务提交结果',
-  hold_expired: '预扣超期，缺少结算记录',
 }
 
 const usageStates: Record<string, string> = {
@@ -45,7 +34,7 @@ const limitSources: Record<string, string> = {
 }
 
 function reconciliationReason(reason: string | null | undefined) {
-  return reason ? (reconciliationReasons[reason] ?? reason) : '未留存'
+  return reconciliationReasonLabel(reason, '未留存')
 }
 
 function AttemptDetails({

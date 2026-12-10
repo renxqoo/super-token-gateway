@@ -16,7 +16,6 @@ import { TabbedPageLayout } from '@/components/page/tabbed-page-layout'
 import { ApplicationsPage } from './applications-page'
 import { OpeningForm, OpeningsPage } from './openings-page'
 import { EnterpriseOperationsPage } from './operations-page'
-import { EnterpriseOverrunsPage } from './overruns-page'
 
 export function OrganizationsHubPage() {
   const navigate = useNavigate()
@@ -32,7 +31,7 @@ export function OrganizationsHubPage() {
     <>
       <TabbedPageLayout
         title='组织与企业'
-        description='统一管理个人与企业组织、企业开通审批、平台直开记录以及企业超额处置。'
+        description='统一管理个人与企业组织、企业开通审批与平台直开记录。'
         ariaLabel='组织与企业视图'
         defaultTab='directory'
         actions={
@@ -64,11 +63,6 @@ export function OrganizationsHubPage() {
             value: 'openings',
             label: '平台开通记录',
             content: <OpeningsPage />,
-          },
-          {
-            value: 'overruns',
-            label: '企业超额',
-            content: <EnterpriseOverrunsPage />,
           },
         ]}
       />

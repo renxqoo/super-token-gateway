@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { financeApi, type AdminEnterpriseAllocation } from '@/api/finance'
 import { formatDateTime } from '@/lib/datetime'
+import { allocationDisplayStatus } from '@/lib/status'
 import { usePager } from '@/hooks/use-pager'
 import { Input } from '@/components/ui/input'
 import { Amount } from '@/components/display/amount'
@@ -91,7 +92,14 @@ export function AccountMemberAllocations({
       accessorKey: 'status',
       header: '状态',
       cell: ({ row }) => (
-        <StatusBadge domain='allocation' value={row.original.status} />
+        <StatusBadge
+          domain='allocation'
+          value={allocationDisplayStatus(
+            row.original.status,
+            row.original.available_atoms,
+            row.original.spent_atoms
+          )}
+        />
       ),
     },
     { accessorKey: 'reason', header: '说明' },
@@ -137,17 +145,55 @@ export function AccountMemberAllocations({
       <QueryContent query={query}>
         {({ items, total, total_granted_atoms }) => {
           const totalCount = total ?? items.length
+          const completePage = pager.offset === 0 && items.length === totalCount
+          const totalAvailable = completePage
+            ? items.reduce(
+                (acc, item) => acc + BigInt(item.available_atoms),
+                0n
+              )
+            : null
+          const totalSpent = completePage
+            ? items.reduce((acc, item) => acc + BigInt(item.spent_atoms), 0n)
+            : null
           return (
             <div className='space-y-4'>
               {memberId && total_granted_atoms !== undefined && (
-                <dl>
-                  <dt className='text-sm text-muted-foreground'>
-                    该资格累计发放（含已收回、已过期）
-                  </dt>
-                  <dd className='mt-1 text-lg font-semibold'>
-                    <Amount atoms={total_granted_atoms} currency={currency} />
-                  </dd>
-                </dl>
+                <div className='flex flex-wrap gap-6'>
+                  {totalAvailable !== null && (
+                    <dl>
+                      <dt className='text-sm text-muted-foreground'>
+                        当前剩余可用
+                      </dt>
+                      <dd className='mt-1 text-lg font-semibold'>
+                        <Amount
+                          atoms={totalAvailable.toString()}
+                          currency={currency}
+                        />
+                      </dd>
+                    </dl>
+                  )}
+                  {totalSpent !== null && (
+                    <dl>
+                      <dt className='text-sm text-muted-foreground'>
+                        累计已消费
+                      </dt>
+                      <dd className='mt-1 text-lg font-semibold'>
+                        <Amount
+                          atoms={totalSpent.toString()}
+                          currency={currency}
+                        />
+                      </dd>
+                    </dl>
+                  )}
+                  <dl>
+                    <dt className='text-sm text-muted-foreground'>
+                      该资格累计发放（含已收回、已过期）
+                    </dt>
+                    <dd className='mt-1 text-lg font-semibold'>
+                      <Amount atoms={total_granted_atoms} currency={currency} />
+                    </dd>
+                  </dl>
+                </div>
               )}
               <DataGrid
                 rows={items}

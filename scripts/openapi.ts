@@ -115,6 +115,16 @@ const queryParameters: Record<string, string[]> = {
     "limit",
     "offset",
   ],
+  "/internal/v1/reconciliation/cases": [
+    "limit",
+    "offset",
+    "min_age_days",
+    "filter",
+    "billing_account_id",
+    "account_id",
+    "channel_id",
+    "request_id",
+  ],
   "/internal/v1/ledger-entries": [
     "side",
     "entity_id",
@@ -124,6 +134,10 @@ const queryParameters: Record<string, string[]> = {
     "to",
     "limit",
     "offset",
+    "pagination",
+    "before_created_at",
+    "before_journal_id",
+    "before_ordinal",
   ],
   "/internal/v1/holds": ["state", "billing_account_id", "limit", "offset"],
   "/internal/v1/funding-operations": [
@@ -142,13 +156,29 @@ const queryParameters: Record<string, string[]> = {
     "before_id",
   ],
   "/internal/v1/finance/summary": ["billing_account_id", "currency", "from", "to"],
+  "/internal/v1/finance/statements/suppliers": ["account_id", "currency", "from", "to"],
+  "/internal/v1/finance/statements/customers": [
+    "billing_account_id",
+    "currency",
+    "from",
+    "to",
+    "limit",
+    "offset",
+    "order",
+  ],
   "/internal/v1/console/billing-accounts/:billingAccountId/enterprise/balance": [
     "member_id",
     "self_member_id",
   ],
   "/internal/v1/console/billing-accounts/:billingAccountId/enterprise/allocations/operations/:operationId":
     ["member_id"],
-  "/internal/v1/console/enterprise-overruns": ["billing_account_id", "limit", "offset"],
+  "/internal/v1/console/enterprise-overruns": [
+    "billing_account_id",
+    "from",
+    "to",
+    "limit",
+    "offset",
+  ],
 };
 
 const paths: Record<string, Record<string, unknown>> = {};

@@ -2,12 +2,9 @@ import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { financeApi } from '@/api'
-import { Download } from 'lucide-react'
 import { type Charge } from '@/api/finance'
 import { formatDateTime } from '@/lib/datetime'
-import { atomsToDecimal } from '@/lib/money'
 import { statusOptions } from '@/lib/status'
-import { Button } from '@/components/ui/button'
 import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
@@ -22,6 +19,7 @@ import {
 } from '@/components/resource-table'
 import { BillingAccountFilter } from '@/features/shared/entity-filter'
 import { BillingAccountName, ChannelName } from '@/features/shared/entity-name'
+import { FinanceExportButton } from '@/features/shared/finance-export-button'
 import { ChargeAdjustDialog, RefundDialog } from './charge-dialogs'
 
 type ChargeAction = { name: 'detail' | 'refund' | 'adjust'; charge: Charge }
@@ -49,63 +47,6 @@ function usageTokenSummary(usage: Charge['usage']) {
   return cached && String(cached) !== '0'
     ? `${base} (缓存 ${String(cached)})`
     : base
-}
-
-function escapeCsvCell(value: string) {
-  return `"${value.replaceAll('"', '""')}"`
-}
-
-function downloadChargesCsv(rows: Charge[]) {
-  const header = [
-    'created_at',
-    'request_id',
-    'billing_account_id',
-    'model',
-    'channel_id',
-    'outcome',
-    'currency',
-    'customer_amount',
-    'refunded_amount',
-    'supplier_currency',
-    'supplier_cost',
-    'conversion_currency',
-    'converted_supplier_cost',
-    'gross_margin',
-  ]
-  const lines = [
-    header.join(','),
-    ...rows.map((row) => {
-      const convertedMargin =
-        row.converted_gross_margin_atoms ?? row.gross_margin_atoms
-      return [
-        row.created_at,
-        row.request_id,
-        row.billing_account_id,
-        row.model,
-        row.channel_id ?? '',
-        row.outcome,
-        row.currency,
-        atomsToDecimal(row.customer_atoms),
-        atomsToDecimal(row.refunded_atoms),
-        row.supplier_currency ?? '',
-        atomsToDecimal(row.supplier_cost_atoms),
-        row.conversion_currency ?? row.currency,
-        row.converted_supplier_cost_atoms
-          ? atomsToDecimal(row.converted_supplier_cost_atoms)
-          : '',
-        convertedMargin ? atomsToDecimal(convertedMargin) : '',
-      ]
-        .map(escapeCsvCell)
-        .join(',')
-    }),
-  ]
-  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = `charges-${new Date().toISOString().slice(0, 10)}.csv`
-  link.click()
-  URL.revokeObjectURL(url)
 }
 
 export function ChargeDetails({ charge }: { charge: Charge }) {
@@ -230,6 +171,7 @@ export function ChargesPage() {
         <Link
           to='/requests/$requestId'
           params={{ requestId: row.original.request_id }}
+          search={{ from: 'flows' }}
           className='font-mono text-xs underline underline-offset-4'
         >
           {row.original.request_id.slice(0, 8)}
@@ -353,15 +295,12 @@ export function ChargesPage() {
         fetchPage={financeApi.listCharges}
         columns={columns}
         filters={filters}
-        toolbarActions={(rows) => (
-          <Button
-            size='sm'
-            variant='outline'
-            disabled={rows.length === 0}
-            onClick={() => downloadChargesCsv(rows)}
-          >
-            <Download /> 导出当前页 CSV
-          </Button>
+        toolbarActions={(_rows, activeFilters) => (
+          <FinanceExportButton
+            type='charges'
+            filenamePrefix='charges'
+            filters={activeFilters}
+          />
         )}
         getRowId={(charge) => charge.id}
       />

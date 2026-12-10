@@ -109,7 +109,7 @@ it.each([89, 90, 91, 366, 730])(
     await expect
       .element(screen.getByText(/区间合计/))
       .toHaveTextContent(/^区间合计（请求数）：34$/)
-    const buckets = [...chart.element().querySelectorAll('rect')]
+    const buckets = [...chart.element().querySelectorAll('[data-bucket]')]
     await userEvent.hover(buckets[0]!)
     await expect.element(screen.getByText(first, { exact: true })).toBeVisible()
     await expect.element(screen.getByText(/请求 11 · 输入/)).toBeVisible()
@@ -166,7 +166,7 @@ it.each([
     await expect
       .element(screen.getByText(/区间合计/))
       .toHaveTextContent(/^区间合计（请求数）：11$/)
-    const buckets = [...chart.element().querySelectorAll('rect')]
+    const buckets = [...chart.element().querySelectorAll('[data-bucket]')]
     expect(buckets).toHaveLength(hours)
     await userEvent.hover(buckets[0]!)
     await expect

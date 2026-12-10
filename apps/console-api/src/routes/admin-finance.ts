@@ -5,6 +5,7 @@ import { assertKnownQueryParameters, GatewayError } from "@gateway/contracts";
 import { AMOUNT_DECIMALS, SERVICE_POINTS } from "@gateway/kernel";
 import { recordAuditLog } from "../auth.ts";
 import { billingAccounts, organizations } from "../db/schema.ts";
+import { resolveEnterpriseMemberDirectory } from "../enterprise-member-lookup.ts";
 import { isReservedPointsReference } from "../point-billing-policy.ts";
 import {
   currencySchema,
@@ -31,6 +32,7 @@ import {
 } from "./shared.ts";
 import { registerAdminCreditPolicyRoutes } from "./admin-credit-policy.ts";
 import { registerAdminEnterpriseFinanceRoutes } from "./admin-enterprise-finance.ts";
+import { registerAdminFinanceExportRoutes } from "./admin-finance-export.ts";
 import { registerAdminReconciliationRoutes } from "./admin-reconciliation.ts";
 
 const topupSchema = z
@@ -133,7 +135,7 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
     if (ids.length === 0) {
       return {
         idMap: new Map<string, string>(),
-        nameMap: new Map<string, { name: string; orgName: string }>(),
+        nameMap: new Map<string, { name: string; orgName: string; currency: string }>(),
       };
     }
     const rows = await deps.orm
@@ -141,16 +143,17 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
         id: billingAccounts.id,
         gatewayId: billingAccounts.gatewayBillingAccountId,
         name: billingAccounts.name,
+        currency: billingAccounts.currency,
         orgName: organizations.name,
       })
       .from(billingAccounts)
       .innerJoin(organizations, eq(organizations.id, billingAccounts.orgId))
       .where(inArray(billingAccounts.gatewayBillingAccountId, ids));
     const idMap = new Map<string, string>();
-    const nameMap = new Map<string, { name: string; orgName: string }>();
+    const nameMap = new Map<string, { name: string; orgName: string; currency: string }>();
     for (const row of rows) {
       idMap.set(row.gatewayId, row.id);
-      nameMap.set(row.id, { name: row.name, orgName: row.orgName });
+      nameMap.set(row.id, { name: row.name, orgName: row.orgName, currency: row.currency });
     }
     return { idMap, nameMap };
   }
@@ -164,7 +167,14 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
       const mappedId = typeof gwId === "string" ? idMap.get(gwId) : undefined;
       const scoped = toBillingAccountScope(item, mappedId);
       const info = mappedId ? nameMap.get(mappedId) : undefined;
-      return info ? { ...scoped, billing_account_name: info.name, org_name: info.orgName } : scoped;
+      return info
+        ? {
+            ...scoped,
+            billing_account_name: info.name,
+            org_name: info.orgName,
+            ...(typeof scoped.currency !== "string" ? { currency: info.currency } : {}),
+          }
+        : scoped;
     });
   }
 
@@ -672,7 +682,18 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
     return c.json({ ...raw, items: await mapBillingAccounts(raw.items), limit, offset });
   });
 
-  registerAdminReconciliationRoutes({ app, deps, mapBillingAccounts });
+  registerAdminReconciliationRoutes({
+    app,
+    deps,
+    mapBillingAccounts,
+    gatewayBillingAccountFilter,
+  });
+  registerAdminFinanceExportRoutes({
+    app,
+    deps,
+    mapBillingAccounts,
+    gatewayBillingAccountFilter,
+  });
 
   app.get("/finance/conservation", async (c) => {
     const audit = await deps.gateway.getConservationAudit();
@@ -681,17 +702,57 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
 
   app.get("/finance/enterprise-overruns", async (c) => {
     const { limit, offset } = parseLimitOffset(c, 50, 200);
-    const filter = await gatewayBillingAccountFilter(c, "limit", "offset");
+    const filter = await gatewayBillingAccountFilter(c, "from", "to", "limit", "offset");
+    const from = c.req.query("from");
+    const to = c.req.query("to");
     const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
     if (filter) query.set("billing_account_id", filter);
+    if (from) query.set("from", from);
+    if (to) query.set("to", to);
     const raw = (await deps.gateway.request(
       "auditor",
       "GET",
       `/internal/v1/console/enterprise-overruns?${query}`,
-    )) as { items?: Record<string, unknown>[]; total?: number; limit?: number; offset?: number };
+    )) as {
+      items?: Record<string, unknown>[];
+      total?: number;
+      limit?: number;
+      offset?: number;
+      summary_by_currency?: {
+        currency: string;
+        count: number;
+        total_overrun_atoms: string;
+      }[];
+    };
+    const mapped = await mapBillingAccounts(raw.items ?? []);
+    const memberById = await resolveEnterpriseMemberDirectory(
+      deps.db,
+      mapped.map((item) => (typeof item.member_id === "string" ? item.member_id : null)),
+    );
     return c.json({
       ...raw,
-      items: await mapBillingAccounts(raw.items ?? []),
+      items: mapped.map((item) => {
+        const member =
+          typeof item.member_id === "string" ? memberById.get(item.member_id) : undefined;
+        return {
+          ...item,
+          ...(member
+            ? {
+                member_display_name: member.display_name,
+                member_email: member.email,
+                member_role: member.role,
+              }
+            : {}),
+        };
+      }),
+      ...(raw.summary_by_currency
+        ? {
+            summary_by_currency: raw.summary_by_currency.map((row) => ({
+              ...row,
+              total_overrun_decimal: safeFormatAtoms(row.total_overrun_atoms),
+            })),
+          }
+        : {}),
     });
   });
 

@@ -10,10 +10,15 @@ import {
   requiredText,
   uuidSchema,
 } from '@/lib/validation'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Amount } from '@/components/display/amount'
+import { CopyableText } from '@/components/display/copyable-text'
+import { DetailList } from '@/components/display/detail-list'
 import {
   ComboboxField,
   FormDialog,
   SelectField,
+  SwitchField,
   TextField,
   TextareaField,
   UsageField,
@@ -69,6 +74,8 @@ const attemptSchema = z
 const overrunSchema = z.object({
   supplier_cost: costSchema,
   evidence_ref: requiredText('凭证编号', 512),
+  auto_adjust: z.boolean(),
+  allow_negative: z.boolean(),
   reason: reasonSchema,
 })
 
@@ -89,8 +96,14 @@ const refresh = [
   'wallet',
   'ledger-entries',
   'reconciliation-cases',
+  'overview-action-items',
   'conservation',
   'summary',
+  'transactions',
+  'upstream-accounts',
+  'upstream-balances',
+  'supplier-statement',
+  'customer-statement',
 ]
 
 type ResolveRequestDialogProps = { hold: Hold; onClose: () => void }
@@ -101,18 +114,27 @@ export function ResolveRequestDialog({
 }: ResolveRequestDialogProps) {
   const customerPrices = usePricingTemplates('CUSTOMER')
   const supplierPrices = usePricingTemplates('SUPPLIER')
+  const latestAttempt = [...(hold.supplierHolds ?? [])]
+    .reverse()
+    .find((item) => item.state !== 'RELEASED')
+  const matchedCustomerPriceId =
+    latestAttempt?.customer_price_version_id ??
+    latestAttempt?.customer_pricing_snapshot?.rate_card_id ??
+    ''
+  const matchedSupplierCostVersionId = latestAttempt?.cost_version_id ?? ''
+
   return (
     <FormDialog
       title='处理请求'
-      description='处理结果会写入账本，无法撤销。请先核对上游账单。价格版本必须与请求发生时一致。'
+      description='直接处理客户预扣并写入账本（不可撤销）。请先与供应商账单核对确认。'
       wide
       schema={requestSchema}
       defaultValues={{
         action: 'RELEASE',
-        billing_price_id: '',
+        billing_price_id: matchedCustomerPriceId,
         usage: [],
         supplier_cost: '',
-        supplier_cost_version_id: '',
+        supplier_cost_version_id: matchedSupplierCostVersionId,
         reason: '',
       }}
       submitText='确认处理'
@@ -158,7 +180,11 @@ export function ResolveRequestDialog({
                 control={control}
                 name='billing_price_id'
                 label='客户价格版本'
-                description='如果模板后来更新过，请填写请求发生时的版本 ID。'
+                description={
+                  matchedCustomerPriceId
+                    ? '已自动匹配请求发生时的客户价格版本，通常无需修改。'
+                    : '如果模板后来更新过，请填写请求发生时的版本 ID。'
+                }
                 options={customerPrices.priceOptions}
                 loading={customerPrices.loading}
               />
@@ -166,6 +192,7 @@ export function ResolveRequestDialog({
                 control={control}
                 name='supplier_cost'
                 label='上游成本'
+                suffix={latestAttempt?.currency}
                 description='按上游预扣的币种填写，可以为 0。'
               />
               <div className='full'>
@@ -181,7 +208,11 @@ export function ResolveRequestDialog({
                   control={control}
                   name='supplier_cost_version_id'
                   label='上游成本版本（选填）'
-                  description='仅当较早的预扣没有记录成本版本时才需要填写。'
+                  description={
+                    matchedSupplierCostVersionId
+                      ? '已自动匹配请求记录的成本版本。'
+                      : '仅当较早的预扣没有记录成本版本时才需要填写。'
+                  }
                   options={supplierPrices.priceOptions}
                   loading={supplierPrices.loading}
                   emptyLabel='不指定'
@@ -204,6 +235,14 @@ type ResolveAttemptDialogProps = {
   onClose: () => void
 }
 
+function tryParseCostAtoms(raw: string): bigint | null {
+  try {
+    return BigInt(decimalToAtoms(raw, { allowZero: true }))
+  } catch {
+    return null
+  }
+}
+
 export function ConfirmSupplierOverrunDialog({
   requestId,
   attempt,
@@ -212,47 +251,160 @@ export function ConfirmSupplierOverrunDialog({
 }: ResolveAttemptDialogProps & {
   overrun: NonNullable<SupplierHold['overrun']>
 }) {
-  const adjustmentRef = `supplier-overrun:${requestId}:${attempt.attempt_id}`
+  const adjustmentRef = `supplier-overrun:${requestId.toLowerCase()}:${attempt.attempt_id.toLowerCase()}`
+  const recordedAtoms = BigInt(overrun.supplier_cost_atoms)
+
   return (
     <FormDialog
       title='复核供应商超额'
-      description={
-        '按供应商账单填写实际金额。有差额时先登记上游调账，外部参考号使用 ' +
-        adjustmentRef +
-        '。冲正时在参考号末尾加上不同的正整数序号（例如 :1）。'
-      }
+      description='按供应商实际账单金额核对并确认超预扣成本。如账单与系统入账存在差额，开启自动同步调账后将由服务端在同一事务内原子完成差额调账与复核。'
+      wide
       schema={overrunSchema}
       defaultValues={{
         supplier_cost: atomsToDecimal(overrun.supplier_cost_atoms),
         evidence_ref: '',
+        auto_adjust: true,
+        allow_negative: false,
         reason: '',
       }}
       submitText='确认复核'
       successText='供应商超额已复核'
       refresh={refresh}
-      onSubmit={({ supplier_cost, ...values }) =>
-        financeApi.resolveAttempt(requestId, attempt.attempt_id, {
+      onSubmit={({ supplier_cost, auto_adjust, allow_negative, ...values }) => {
+        const confirmedCostAtoms = toCostAtoms(supplier_cost)
+        const targetDelta = recordedAtoms - BigInt(confirmedCostAtoms)
+        return financeApi.resolveAttempt(requestId, attempt.attempt_id, {
           ...values,
           action: 'CONFIRM_OVERRUN',
-          supplier_cost_atoms: toCostAtoms(supplier_cost),
+          supplier_cost_atoms: confirmedCostAtoms,
+          ...(auto_adjust && targetDelta !== 0n
+            ? {
+                auto_adjust: true,
+                ...(allow_negative ? { allow_negative: true } : {}),
+              }
+            : {}),
         })
-      }
+      }}
       onClose={onClose}
     >
-      {({ control }) => (
-        <>
-          <TextField
-            control={control}
-            name='supplier_cost'
-            label='账单金额'
-            suffix={attempt.currency}
-          />
-          <TextField control={control} name='evidence_ref' label='凭证编号' />
-          <div className='full'>
-            <TextareaField control={control} name='reason' label='原因' />
-          </div>
-        </>
-      )}
+      {({ control, watch }) => {
+        const billAtoms = tryParseCostAtoms(watch('supplier_cost'))
+        const deltaAtoms = billAtoms === null ? null : recordedAtoms - billAtoms
+        const hasDiff = deltaAtoms !== null && deltaAtoms !== 0n
+        const autoAdjust = watch('auto_adjust')
+        return (
+          <>
+            <div className='full rounded-lg border bg-muted/30 p-3'>
+              <DetailList
+                className='sm:grid-cols-4'
+                items={[
+                  {
+                    label: '原始预扣',
+                    value: (
+                      <Amount
+                        atoms={attempt.held_atoms}
+                        currency={attempt.currency}
+                      />
+                    ),
+                  },
+                  {
+                    label: '系统已入账成本',
+                    value: (
+                      <Amount
+                        atoms={overrun.supplier_cost_atoms}
+                        currency={attempt.currency}
+                      />
+                    ),
+                  },
+                  {
+                    label: '超出预扣',
+                    value: (
+                      <Amount
+                        atoms={overrun.excess_atoms}
+                        currency={attempt.currency}
+                      />
+                    ),
+                  },
+                  {
+                    label: '与账单差额',
+                    value:
+                      deltaAtoms === null ? (
+                        '—'
+                      ) : deltaAtoms === 0n ? (
+                        <span className='text-emerald-600'>金额一致</span>
+                      ) : (
+                        <span className='font-medium text-amber-600'>
+                          {deltaAtoms > 0n ? '调增余额 +' : '补扣余额 '}
+                          <Amount
+                            atoms={deltaAtoms.toString()}
+                            currency={attempt.currency}
+                          />
+                        </span>
+                      ),
+                  },
+                ]}
+              />
+            </div>
+
+            <TextField
+              control={control}
+              name='supplier_cost'
+              label='账单金额'
+              suffix={attempt.currency}
+            />
+            <TextField
+              control={control}
+              name='evidence_ref'
+              label='凭证编号'
+              placeholder='例如供应商账单号或对账单号'
+            />
+
+            {hasDiff && (
+              <div className='full space-y-3'>
+                <Alert>
+                  <AlertTitle>检测到账单差额，需要同步登记上游调账</AlertTitle>
+                  <AlertDescription className='space-y-1.5'>
+                    <p>
+                      账单金额与系统入账相差{' '}
+                      <strong>
+                        <Amount
+                          atoms={deltaAtoms.toString()}
+                          currency={attempt.currency}
+                        />
+                      </strong>
+                      （
+                      {deltaAtoms > 0n
+                        ? '系统多扣，将调增上游余额'
+                        : '系统少扣，将调减上游余额'}
+                      ）。
+                    </p>
+                    <div className='flex flex-wrap items-center gap-1 text-xs'>
+                      <span>调账外部参考号前缀：</span>
+                      <CopyableText value={adjustmentRef} />
+                    </div>
+                  </AlertDescription>
+                </Alert>
+                <SwitchField
+                  control={control}
+                  name='auto_adjust'
+                  label='确认复核时自动登记上游差额调账（推荐）'
+                />
+                {autoAdjust && deltaAtoms < 0n && (
+                  <SwitchField
+                    control={control}
+                    name='allow_negative'
+                    label='若上游余额不足，允许调账后余额为负'
+                  />
+                )}
+              </div>
+            )}
+
+            <div className='full'>
+              <TextareaField control={control} name='reason' label='原因' />
+            </div>
+          </>
+        )
+      }}
     </FormDialog>
   )
 }

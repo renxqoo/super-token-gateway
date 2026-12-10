@@ -3,7 +3,6 @@ import type { ColumnDef } from '@tanstack/react-table'
 import type { WriteResult } from '@/api/http'
 import { formatDateTime } from '@/lib/datetime'
 import { Button } from '@/components/ui/button'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { StatusBadge } from '@/components/display/status-badge'
 import { ConfirmAction } from '@/components/form'
 import { DataGrid } from '@/components/resource-table'
@@ -72,28 +71,44 @@ export function RateVersionTable<T extends Row>({
       cell: ({ row }) => formatDateTime(row.original.cancelled_at),
     })
   return (
-    <>
-      <Tabs value={view} onValueChange={setView}>
-        <TabsList aria-label='版本视图'>
-          <TabsTrigger value='ACTIVE'>当前版本</TabsTrigger>
-          <TabsTrigger value='SCHEDULED'>待生效</TabsTrigger>
-          <TabsTrigger value='HISTORY'>历史版本</TabsTrigger>
-        </TabsList>
-        <TabsContent value={view}>
-          <DataGrid
-            rows={visible}
-            columns={display}
-            getRowId={(row) => row.id}
-            emptyText={
-              view === 'ACTIVE'
-                ? emptyText
-                : view === 'SCHEDULED'
-                  ? '暂无待生效版本'
-                  : '暂无历史版本'
-            }
-          />
-        </TabsContent>
-      </Tabs>
+    <div className='space-y-4'>
+      <div
+        className='inline-flex rounded-md border p-0.5'
+        role='group'
+        aria-label='版本视图'
+      >
+        {(
+          [
+            ['ACTIVE', '当前版本'],
+            ['SCHEDULED', '待生效'],
+            ['HISTORY', '历史版本'],
+          ] as const
+        ).map(([value, label]) => (
+          <Button
+            key={value}
+            type='button'
+            size='sm'
+            variant={view === value ? 'secondary' : 'ghost'}
+            aria-pressed={view === value}
+            className='h-7 px-3 text-xs'
+            onClick={() => setView(value)}
+          >
+            {label}
+          </Button>
+        ))}
+      </div>
+      <DataGrid
+        rows={visible}
+        columns={display}
+        getRowId={(row) => row.id}
+        emptyText={
+          view === 'ACTIVE'
+            ? emptyText
+            : view === 'SCHEDULED'
+              ? '暂无待生效版本'
+              : '暂无历史版本'
+        }
+      />
       {selected && (
         <ConfirmAction
           title='撤销预约'
@@ -106,6 +121,6 @@ export function RateVersionTable<T extends Row>({
           onClose={() => setSelected(null)}
         />
       )}
-    </>
+    </div>
   )
 }

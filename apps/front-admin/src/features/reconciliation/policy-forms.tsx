@@ -24,6 +24,7 @@ import {
   ApiForm,
   ComboboxField,
   NumberField,
+  SelectField,
   SwitchField,
   TextField,
 } from '@/components/form'
@@ -37,33 +38,78 @@ import {
 } from '@/features/shared/entity-options'
 
 type SavedLimit = { currency: string; limit_atoms: string; used_atoms: string }
+type AgeUnit = 'days' | 'hours' | 'seconds'
+
+const ageUnitMultipliers: Record<AgeUnit, number> = {
+  days: 86_400,
+  hours: 3_600,
+  seconds: 1,
+}
+
+const ageUnitOptions = [
+  { value: 'days', label: '天' },
+  { value: 'hours', label: '小时' },
+  { value: 'seconds', label: '秒' },
+]
+
+function decomposeAgeSeconds(seconds: number): {
+  age_value: number
+  age_unit: AgeUnit
+} {
+  if (seconds >= 86_400 && seconds % 86_400 === 0) {
+    return { age_value: seconds / 86_400, age_unit: 'days' }
+  }
+  if (seconds >= 3_600 && seconds % 3_600 === 0) {
+    return { age_value: seconds / 3_600, age_unit: 'hours' }
+  }
+  return { age_value: seconds, age_unit: 'seconds' }
+}
+
+function formatAgeSeconds(seconds: number): string {
+  const { age_value, age_unit } = decomposeAgeSeconds(seconds)
+  const suffix =
+    age_unit === 'days' ? '天' : age_unit === 'hours' ? '小时' : '秒'
+  return `${age_value} ${suffix}`
+}
 
 const budgetSchema = z.object({
   currency: currencySchema,
-  limit_decimal: amount('预算上限', { allowZero: true }),
+  limit_decimal: amount('核销额度上限', { allowZero: true }),
 })
 
-const policySchema = z.object({
-  billing_account_id: optionalUuid,
-  channel_id: uuidSchema,
-  supplier_currency: currencySchema,
-  age_seconds: integer('最短账龄', 1, 2_147_483_647),
-  max_customer_decimal: amount('单笔客户金额上限'),
-  limit_decimal: amount('累计上限'),
-  include_historical: z.boolean(),
-  enabled: z.boolean(),
-})
+const policySchema = z
+  .object({
+    billing_account_id: optionalUuid,
+    channel_id: uuidSchema,
+    supplier_currency: currencySchema,
+    age_value: integer('最短挂起时长', 1, 2_147_483_647),
+    age_unit: z.enum(['days', 'hours', 'seconds']),
+    max_customer_decimal: amount('单笔客户金额上限'),
+    limit_decimal: amount('累计核销上限'),
+    include_historical: z.boolean(),
+    enabled: z.boolean(),
+  })
+  .superRefine((value, ctx) => {
+    const seconds = value.age_value * ageUnitMultipliers[value.age_unit]
+    if (seconds > 2_147_483_647) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['age_value'],
+        message: '挂起时长超出允许上限',
+      })
+    }
+  })
 
 function SavedResult({ value }: { value: SavedLimit }) {
   return (
     <DetailList
       items={[
         {
-          label: '已保存的上限',
+          label: '已保存的核销上限',
           value: <Amount atoms={value.limit_atoms} currency={value.currency} />,
         },
         {
-          label: '已使用',
+          label: '累计已核销',
           value: <Amount atoms={value.used_atoms} currency={value.currency} />,
         },
       ]}
@@ -80,10 +126,10 @@ export function BudgetForm() {
     retry: false,
   })
   const columns: ColumnDef<ReconciliationBudget>[] = [
-    { accessorKey: 'currency', header: '币种' },
+    { accessorKey: 'currency', header: '上游币种' },
     {
       accessorKey: 'limit_atoms',
-      header: '预算上限',
+      header: '核销额度上限',
       cell: ({ row }) => (
         <Amount
           atoms={row.original.limit_atoms}
@@ -94,7 +140,7 @@ export function BudgetForm() {
     },
     {
       accessorKey: 'used_atoms',
-      header: '已使用',
+      header: '已核销风险额',
       cell: ({ row }) => (
         <Amount
           atoms={row.original.used_atoms}
@@ -118,21 +164,19 @@ export function BudgetForm() {
   ]
   return (
     <SectionCard
-      title='对账预算'
-      description='按币种查看当前对账预算与已使用额度，点击编辑或直接新增配置。'
+      title='自动核销风险总额度'
+      description='按上游币种控制「超时挂账自动豁免/释放」的累计风控赔付上限（并非月度采购预算）。设为 0 可禁止该币种自动核销。'
     >
-      {query.data && (
-        <QueryContent query={query}>
-          {({ items }) => (
-            <DataGrid
-              rows={items}
-              columns={columns}
-              getRowId={(item) => item.currency}
-              emptyText='暂未配置对账预算'
-            />
-          )}
-        </QueryContent>
-      )}
+      <QueryContent query={query}>
+        {({ items }) => (
+          <DataGrid
+            rows={items}
+            columns={columns}
+            getRowId={(item) => item.currency}
+            emptyText='暂未配置自动核销额度'
+          />
+        )}
+      </QueryContent>
       <ApiForm
         key={editing ? `${editing.currency}:${editing.limit_atoms}` : 'new'}
         schema={budgetSchema}
@@ -140,8 +184,8 @@ export function BudgetForm() {
           currency: editing?.currency ?? '',
           limit_decimal: editing ? atomsToDecimal(editing.limit_atoms) : '',
         }}
-        submitText='保存预算'
-        successText='对账预算已保存'
+        submitText='保存额度'
+        successText='自动核销额度已保存'
         refresh={['reconciliation-budgets']}
         onSubmit={async ({ currency, limit_decimal }) => {
           const { data, pending } = await financeApi.saveReconciliationBudget(
@@ -161,8 +205,8 @@ export function BudgetForm() {
             <TextField
               control={control}
               name='limit_decimal'
-              label='预算上限'
-              description='可以为 0。'
+              label='核销额度上限'
+              description='可以为 0（禁止自动释放挂起预扣）。'
             />
           </>
         )}
@@ -196,7 +240,8 @@ export function PolicyForm() {
               ? (row.original.billing_account_name ??
                 row.original.billing_account_id.slice(0, 8))
               : '全部账户'}{' '}
-            · {row.original.supplier_currency}
+            · {row.original.supplier_currency} · 挂起满{' '}
+            {formatAgeSeconds(row.original.age_seconds)}
           </div>
         </div>
       ),
@@ -217,7 +262,7 @@ export function PolicyForm() {
     },
     {
       id: 'usage',
-      header: '已用 / 上限',
+      header: '已核销 / 上限',
       cell: ({ row }) => (
         <span className='text-xs tabular-nums'>
           <Amount
@@ -247,27 +292,30 @@ export function PolicyForm() {
       ),
     },
   ]
+
+  const initialAge = editing
+    ? decomposeAgeSeconds(editing.age_seconds)
+    : { age_value: 1, age_unit: 'days' as const }
+
   return (
     <SectionCard
-      title='对账策略'
-      description='按计费账户、渠道和上游币种查看并维护自动对账策略。'
+      title='超时挂账自动核销策略'
+      description='按计费账户、渠道与上游币种设置规则：待对账请求挂起超过设定时长且单笔未超上限时，系统自动释放客户预扣并扣减核销额度。'
     >
-      {query.data && (
-        <QueryContent query={query}>
-          {({ items }) => (
-            <DataGrid
-              rows={items}
-              columns={columns}
-              getRowId={(item) => item.id}
-              emptyText='暂未配置对账策略'
-            />
-          )}
-        </QueryContent>
-      )}
+      <QueryContent query={query}>
+        {({ items }) => (
+          <DataGrid
+            rows={items}
+            columns={columns}
+            getRowId={(item) => item.id}
+            emptyText='暂未配置自动核销策略'
+          />
+        )}
+      </QueryContent>
       <ApiForm
         key={
           editing
-            ? `${editing.id}:${editing.limit_atoms}:${editing.enabled}`
+            ? `${editing.id}:${editing.limit_atoms}:${editing.enabled}:${editing.age_seconds}`
             : 'new'
         }
         schema={policySchema}
@@ -275,7 +323,8 @@ export function PolicyForm() {
           billing_account_id: editing?.billing_account_id ?? '',
           channel_id: editing?.channel_id ?? '',
           supplier_currency: editing?.supplier_currency ?? '',
-          age_seconds: editing?.age_seconds ?? 86_400,
+          age_value: initialAge.age_value,
+          age_unit: initialAge.age_unit,
           max_customer_decimal: editing
             ? atomsToDecimal(editing.max_customer_atoms)
             : '',
@@ -284,11 +333,17 @@ export function PolicyForm() {
           enabled: editing?.enabled ?? false,
         }}
         submitText='保存策略'
-        successText='对账策略已保存'
+        successText='自动核销策略已保存'
         refresh={['reconciliation-cases', 'reconciliation-policies']}
-        onSubmit={async ({ billing_account_id, ...values }) => {
+        onSubmit={async ({
+          billing_account_id,
+          age_value,
+          age_unit,
+          ...values
+        }) => {
           const { data, pending } = await financeApi.saveReconciliationPolicy({
             ...values,
+            age_seconds: age_value * ageUnitMultipliers[age_unit],
             billing_account_id: billing_account_id ?? null,
           })
           return {
@@ -323,25 +378,35 @@ export function PolicyForm() {
               name='supplier_currency'
               label='上游币种'
             />
-            <NumberField
-              control={control}
-              name='age_seconds'
-              label='最短账龄（秒）'
-            />
+            <div className='grid grid-cols-[1fr_6rem] gap-2'>
+              <NumberField
+                control={control}
+                name='age_value'
+                label='最短挂起时长'
+              />
+              <SelectField
+                control={control}
+                name='age_unit'
+                label='单位'
+                options={ageUnitOptions}
+              />
+            </div>
             <TextField
               control={control}
               name='max_customer_decimal'
               label='单笔客户金额上限'
+              description='超过此预扣金额的请求不会自动释放，需人工对账。'
             />
             <TextField
               control={control}
               name='limit_decimal'
-              label='累计上限'
+              label='累计核销上限'
+              description='本条策略可累计自动释放的上游风险总额。'
             />
             <SwitchField
               control={control}
               name='include_historical'
-              label='包含历史请求'
+              label='包含策略生效前的历史挂账'
             />
             <SwitchField control={control} name='enabled' label='启用策略' />
           </>

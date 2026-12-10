@@ -121,10 +121,10 @@ describe('SearchProvider and CommandMenu', () => {
     await openCommandPalette(screen)
 
     await userEvent.click(
-      screen.getByRole('option', { name: '价格模板', exact: true })
+      screen.getByRole('option', { name: '价格与调价', exact: true })
     )
 
-    expect(mocks.navigate).toHaveBeenCalledWith({ to: '/pricing/templates' })
+    expect(mocks.navigate).toHaveBeenCalledWith({ to: '/pricing/rules' })
     await expect
       .element(screen.getByPlaceholder(COMMAND_MENU_PLACEHOLDER))
       .not.toBeInTheDocument()
@@ -136,11 +136,11 @@ describe('SearchProvider and CommandMenu', () => {
     await openCommandPalette(screen)
     await userEvent.fill(
       screen.getByPlaceholder(COMMAND_MENU_PLACEHOLDER),
-      '价格模板'
+      '价格与调价'
     )
 
     await expect
-      .element(screen.getByRole('option', { name: '价格模板', exact: true }))
+      .element(screen.getByRole('option', { name: '价格与调价', exact: true }))
       .toBeInTheDocument()
   })
 

@@ -2,10 +2,8 @@ import type { Hono } from "hono";
 import { and, desc, eq, ilike, or, sql, type SQL as DrizzleSQL } from "drizzle-orm";
 import { GatewayError } from "@gateway/contracts";
 import { billingAccounts, organizations, orgMembers } from "../db/schema.ts";
-import { listOrgMembersPage } from "../enterprise-member-lookup.ts";
+import { attachMemberQuotas, listOrgMembersPage } from "../enterprise-member-lookup.ts";
 import { parseLimitOffset, parseUuid, type ConsoleDeps, type ConsoleEnv } from "./shared.ts";
-
-const emptyMemberQuota = { available_atoms: "0", spent_atoms: "0", total_granted_atoms: "0" };
 
 export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps) {
   app.get("/orgs", async (c) => {
@@ -142,55 +140,8 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
     });
     const page = { items, total, limit, offset };
     if (!quotaAccount) return c.json(page);
-    const quotas = items.length
-      ? await deps.gateway.enterprise
-          .getEnterpriseMemberQuotas(
-            quotaAccount.id,
-            items.map((item) => item.member_id),
-          )
-          .catch((error: unknown) => {
-            if (!(error instanceof GatewayError)) throw error;
-            console.error(
-              JSON.stringify({
-                service: "console-api",
-                level: "error",
-                event: "enterprise_member_quotas_unavailable",
-                org_id: orgId,
-                billing_account_id: quotaAccount.id,
-                code: error.code,
-                status: error.status,
-              }),
-            );
-            return null;
-          })
-      : { currency: quotaAccount.currency, items: [] };
-    if (!quotas || quotas.currency !== quotaAccount.currency) {
-      if (quotas && quotas.currency !== quotaAccount.currency) {
-        console.error(
-          JSON.stringify({
-            service: "console-api",
-            level: "error",
-            event: "enterprise_member_quotas_currency_mismatch",
-            org_id: orgId,
-            billing_account_id: quotaAccount.id,
-            console_currency: quotaAccount.currency,
-            gateway_currency: quotas.currency,
-          }),
-        );
-      }
-      return c.json({ ...page, quota_currency: quotaAccount.currency, quota_unavailable: true });
-    }
-    const quotaByMember = new Map(
-      quotas.items.map(({ member_id, ...quota }) => [member_id, quota]),
-    );
-    return c.json({
-      ...page,
-      quota_currency: quotaAccount.currency,
-      items: items.map((item) => ({
-        ...item,
-        quota: quotaByMember.get(item.member_id) ?? emptyMemberQuota,
-      })),
-    });
+    const enriched = await attachMemberQuotas(deps.gateway.enterprise, orgId, quotaAccount, items);
+    return c.json({ ...page, ...enriched });
   });
 
   app.get("/enterprise-openings", async (c) => {

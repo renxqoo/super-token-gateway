@@ -275,3 +275,178 @@ test.each([8, 20])(
     ).toBe(403);
   },
 );
+
+test("enterprise member quotas, pool lots, charge member attribution, and admin password reset", async () => {
+  const enterprise = await createEnterprise("ux-audit-owner@test.invalid", 200);
+  const devA = await inviteMember(enterprise, "ux-audit-dev-a@test.invalid");
+  const devB = await inviteMember(enterprise, "ux-audit-dev-b@test.invalid");
+  const memberA = await accept(devA);
+  const memberB = await accept(devB);
+  expect(
+    await h.clientApi(
+      "POST",
+      allocations(enterprise),
+      enterprise.owner.accessToken,
+      grant(memberA, 60),
+    ),
+  ).toMatchObject({ status: 201 });
+  expect(
+    await h.clientApi(
+      "POST",
+      allocations(enterprise),
+      enterprise.owner.accessToken,
+      grant(memberB, 40),
+    ),
+  ).toMatchObject({ status: 201 });
+  const keyA = await issueKey(enterprise.billing_account_id, devA.user.accessToken);
+  const keyB = await issueKey(enterprise.billing_account_id, devB.user.accessToken);
+  const respA = await inference(keyA, "ux-member-a");
+  const respB = await inference(keyB, "ux-member-b");
+  expect(respA.status).toBe(200);
+  expect(respB.status).toBe(200);
+  const reqA = respA.headers.get("x-request-id");
+  const reqB = respB.headers.get("x-request-id");
+  expect(reqA).toBeTruthy();
+  expect(reqB).toBeTruthy();
+
+  const ownerMembers = await h.clientApi<{
+    quota_currency?: string;
+    items: Array<{
+      member_id: string;
+      quota?: { available_atoms: string; spent_atoms: string; total_granted_atoms: string };
+    }>;
+  }>(
+    "GET",
+    `/api/v1/orgs/${enterprise.organization_id}/members?include_quotas=true&billing_account_id=${enterprise.billing_account_id}`,
+    enterprise.owner.accessToken,
+  );
+  expect(ownerMembers.status).toBe(200);
+  expect(ownerMembers.data.quota_currency).toBe("USD");
+  const rowA = ownerMembers.data.items.find((item) => item.member_id === memberA);
+  expect(rowA?.quota).toEqual({
+    available_atoms: atoms(40),
+    spent_atoms: atoms(20),
+    total_granted_atoms: atoms(60),
+  });
+
+  const devMembers = await h.clientApi<{
+    quota_currency?: string;
+    items: Array<{ member_id: string; quota?: unknown }>;
+  }>(
+    "GET",
+    `/api/v1/orgs/${enterprise.organization_id}/members?include_quotas=true`,
+    devA.user.accessToken,
+  );
+  expect(devMembers.status).toBe(200);
+  expect(devMembers.data.quota_currency).toBeUndefined();
+  expect(devMembers.data.items.every((item) => item.quota === undefined)).toBe(true);
+
+  const ownerWallet = await h.clientApi<{
+    lots?: Array<{ kind: string; available_atoms: string }>;
+  }>(
+    "GET",
+    `/api/v1/billing-accounts/${enterprise.billing_account_id}/wallet`,
+    enterprise.owner.accessToken,
+  );
+  expect(ownerWallet.status).toBe(200);
+  expect(Array.isArray(ownerWallet.data.lots)).toBe(true);
+  expect(ownerWallet.data.lots!.length).toBeGreaterThan(0);
+
+  const devWallet = await h.clientApi<{ lots?: unknown }>(
+    "GET",
+    `/api/v1/billing-accounts/${enterprise.billing_account_id}/wallet`,
+    devA.user.accessToken,
+  );
+  expect(devWallet.status).toBe(200);
+  expect(devWallet.data.lots).toBeUndefined();
+
+  const allCharges = await h.clientApi<{
+    items: Array<{ request_id: string; member_id?: string; member_email?: string }>;
+  }>(
+    "GET",
+    `/api/v1/billing-accounts/${enterprise.billing_account_id}/charges`,
+    enterprise.owner.accessToken,
+  );
+  expect(allCharges.status).toBe(200);
+  expect(allCharges.data.items).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        request_id: reqA,
+        member_id: memberA,
+        member_email: "ux-audit-dev-a@test.invalid",
+      }),
+      expect.objectContaining({
+        request_id: reqB,
+        member_id: memberB,
+        member_email: "ux-audit-dev-b@test.invalid",
+      }),
+    ]),
+  );
+
+  const filteredCharges = await h.clientApi<{ items: Array<{ request_id: string }> }>(
+    "GET",
+    `/api/v1/billing-accounts/${enterprise.billing_account_id}/charges?member_id=${memberA}`,
+    enterprise.owner.accessToken,
+  );
+  expect(filteredCharges.status).toBe(200);
+  expect(filteredCharges.data.items.map((item) => item.request_id)).toEqual([reqA!]);
+
+  const adminMe = await h.adminApi<{ user: { id: string } }>(
+    "GET",
+    "/admin/v1/auth/me",
+    adminAccess,
+  );
+  expect(
+    await h.adminApi(
+      "POST",
+      `/admin/v1/users/${adminMe.data.user.id}/reset-password`,
+      adminAccess,
+      { password: "NewPassword!2026" },
+    ),
+  ).toMatchObject({ status: 400 });
+
+  const pendingUserId = crypto.randomUUID();
+  expect(
+    await h.adminApi("POST", "/admin/v1/users", adminAccess, {
+      id: pendingUserId,
+      email: "pending-reset@test.invalid",
+      display_name: "Pending Reset",
+    }),
+  ).toMatchObject({ status: 201 });
+  expect(
+    await h.adminApi("POST", `/admin/v1/users/${pendingUserId}/reset-password`, adminAccess, {
+      password: "NewPassword!2026",
+    }),
+  ).toMatchObject({ status: 409 });
+
+  const devAUserId = devA.user.user.id;
+  const resetRes = await h.adminApi(
+    "POST",
+    `/admin/v1/users/${devAUserId}/reset-password`,
+    adminAccess,
+    { password: "ResetPass!202612" },
+  );
+  expect(resetRes).toMatchObject({ status: 200, data: { ok: true, id: devAUserId } });
+
+  const revokedSession = await h.clientApi("GET", "/api/v1/auth/me", devA.user.accessToken);
+  expect(revokedSession.status).toBe(401);
+
+  const loginNew = await h.clientApi<{ access_token: string }>("POST", "/api/v1/auth/login", "", {
+    email: "ux-audit-dev-a@test.invalid",
+    password: "ResetPass!202612",
+  });
+  expect(loginNew.status).toBe(200);
+  expect(loginNew.data.access_token).toBeTruthy();
+
+  const auditLogs = await h.adminApi<{ items: Array<{ action: string; targetId: string }> }>(
+    "GET",
+    "/admin/v1/audit-logs?action=admin.user.reset_password",
+    adminAccess,
+  );
+  expect(auditLogs.status).toBe(200);
+  expect(auditLogs.data.items).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ action: "admin.user.reset_password", targetId: devAUserId }),
+    ]),
+  );
+});

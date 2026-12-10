@@ -93,20 +93,18 @@ export function OrganizationCard({
               ]}
             />
             <div className='flex gap-2'>
-              <Button
-                variant='outline'
-                disabled={org.status === 'ACTIVE'}
-                onClick={() => setTarget('ACTIVE')}
-              >
-                恢复组织
-              </Button>
-              <Button
-                variant='destructive'
-                disabled={org.status === 'SUSPENDED'}
-                onClick={() => setTarget('SUSPENDED')}
-              >
-                停用组织
-              </Button>
+              {org.status === 'SUSPENDED' ? (
+                <Button variant='outline' onClick={() => setTarget('ACTIVE')}>
+                  恢复组织
+                </Button>
+              ) : (
+                <Button
+                  variant='destructive'
+                  onClick={() => setTarget('SUSPENDED')}
+                >
+                  停用组织
+                </Button>
+              )}
             </div>
           </>
         )}

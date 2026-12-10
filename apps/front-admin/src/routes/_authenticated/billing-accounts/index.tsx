@@ -4,6 +4,7 @@ import { BillingAccountsPage } from '@/features/billing/accounts-page'
 
 export const Route = createFileRoute('/_authenticated/billing-accounts/')({
   validateSearch: listSearch(
+    'tab',
     'search',
     'currency',
     'enabled',

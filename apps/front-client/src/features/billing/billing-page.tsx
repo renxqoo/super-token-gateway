@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { z } from 'zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
-import { authApi, billingApi, orgsApi } from '@/api'
+import { authApi, billingApi, enterpriseApi, orgsApi } from '@/api'
 import { SERVICE_POINTS } from '@gateway/kernel'
 import { Download } from 'lucide-react'
 import { toast } from 'sonner'
@@ -11,9 +11,11 @@ import {
   type CustomerTransaction,
   type WalletLot,
 } from '@/api/billing'
+import { type MemberAllocation } from '@/api/enterprise'
 import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
 import { atomsToDecimal, decimalToAtoms, isValidAmount } from '@/lib/money'
+import { allocationDisplayStatus } from '@/lib/status'
 import { requiredText } from '@/lib/validation'
 import {
   resolvePersonalReservedAtoms,
@@ -23,6 +25,13 @@ import {
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
@@ -92,11 +101,17 @@ function BillingContent() {
   const canReadFinance = !isEnterprise || ['OWNER', 'FINANCE'].includes(orgRole)
   const canEditSettings = ['OWNER', 'ADMIN', 'FINANCE'].includes(orgRole)
   const canEditAccountName = ['OWNER', 'ADMIN'].includes(orgRole)
+  const showMemberAllocationsTab = isEnterprise && !canReadFinance
   const [reqFilter, setReqFilter] = useState('')
+  const [memberFilter, setMemberFilter] = useState('ALL')
+  const [fromDate, setFromDate] = useState('')
+  const [toDate, setToDate] = useState('')
   const [chargesPage, setChargesPage] = useState(1)
   const [chargesPageSize, setChargesPageSize] = useState(20)
   const [txPage, setTxPage] = useState(1)
   const [txPageSize, setTxPageSize] = useState(20)
+  const [myAllocPage, setMyAllocPage] = useState(1)
+  const [myAllocPageSize, setMyAllocPageSize] = useState(20)
   const [exporting, setExporting] = useState(false)
   const queryClient = useQueryClient()
   const meta = useQuery({
@@ -133,11 +148,25 @@ function BillingContent() {
     queryFn: () => billingApi.getWallet(accountId!),
     enabled: Boolean(accountId),
   })
+  const membersFilterQuery = useQuery({
+    queryKey: ['client-billing-members', orgId],
+    queryFn: () => orgsApi.listMembers(orgId!, { limit: 200, offset: 0 }),
+    enabled: Boolean(orgId && isEnterprise && canReadFinance),
+  })
+  const activeMemberFilter =
+    isEnterprise && canReadFinance && memberFilter !== 'ALL'
+      ? memberFilter
+      : undefined
+  const chargeFromIso = fromDate ? `${fromDate}T00:00:00Z` : undefined
+  const chargeToIso = toDate ? `${toDate}T23:59:59Z` : undefined
   const chargesQuery = useQuery({
     queryKey: [
       'client-charges',
       accountId,
       reqFilter,
+      activeMemberFilter,
+      chargeFromIso,
+      chargeToIso,
       chargesPage,
       chargesPageSize,
     ],
@@ -146,8 +175,25 @@ function BillingContent() {
         limit: chargesPageSize,
         offset: (chargesPage - 1) * chargesPageSize,
         ...(reqFilter.trim() ? { request_id: reqFilter.trim() } : {}),
+        ...(activeMemberFilter ? { member_id: activeMemberFilter } : {}),
+        ...(chargeFromIso ? { from: chargeFromIso } : {}),
+        ...(chargeToIso ? { to: chargeToIso } : {}),
       }),
     enabled: Boolean(accountId),
+  })
+  const myAllocsQuery = useQuery({
+    queryKey: [
+      'client-my-allocations',
+      accountId,
+      myAllocPage,
+      myAllocPageSize,
+    ],
+    queryFn: () =>
+      enterpriseApi.listAllocations(accountId!, {
+        limit: myAllocPageSize,
+        offset: (myAllocPage - 1) * myAllocPageSize,
+      }),
+    enabled: Boolean(accountId && showMemberAllocationsTab),
   })
   const txQuery = useQuery({
     queryKey: ['client-transactions', accountId, txPage, txPageSize],
@@ -172,6 +218,8 @@ function BillingContent() {
         ...(type === 'charges' && reqFilter.trim()
           ? { request_id: reqFilter.trim() }
           : {}),
+        ...(type === 'charges' && chargeFromIso ? { from: chargeFromIso } : {}),
+        ...(type === 'charges' && chargeToIso ? { to: chargeToIso } : {}),
       })
       triggerDownload(`${type}-${accountId.slice(0, 8)}.csv`, csv)
       toast.success('CSV 导出已开始')
@@ -234,7 +282,10 @@ function BillingContent() {
     {
       accessorKey: 'expires_at',
       header: '过期时间',
-      cell: ({ row }) => formatDateTime(row.original.expires_at),
+      cell: ({ row }) =>
+        row.original.expires_at
+          ? formatDateTime(row.original.expires_at)
+          : '永不过期',
     },
     {
       accessorKey: 'external_ref',
@@ -254,6 +305,36 @@ function BillingContent() {
       header: '请求 ID',
       cell: ({ row }) => <CopyableText value={row.original.request_id} />,
     },
+    ...(isEnterprise && canReadFinance
+      ? [
+          {
+            id: 'member',
+            header: '归属成员',
+            cell: ({ row }) => {
+              const name = row.original.member_name
+              const email = row.original.member_email
+              const memberId = row.original.member_id
+              if (name || email) {
+                return (
+                  <div className='min-w-0'>
+                    <div className='truncate font-medium'>{name ?? email}</div>
+                    {name && email && (
+                      <div className='truncate text-xs text-muted-foreground'>
+                        {email}
+                      </div>
+                    )}
+                  </div>
+                )
+              }
+              return memberId ? (
+                <CopyableText value={memberId} />
+              ) : (
+                <span className='text-muted-foreground'>—</span>
+              )
+            },
+          } satisfies ColumnDef<CustomerCharge>,
+        ]
+      : []),
     { accessorKey: 'model', header: '模型' },
     { accessorKey: 'operation', header: '协议' },
     {
@@ -327,6 +408,74 @@ function BillingContent() {
       accessorKey: 'reason',
       header: '说明',
       cell: ({ row }) => row.original.reason ?? '—',
+    },
+  ]
+
+  const myAllocCurrency =
+    myAllocsQuery.data?.currency ?? workspace.billingAccount?.currency
+
+  const myAllocCols: ColumnDef<MemberAllocation>[] = [
+    {
+      accessorKey: 'amount_atoms',
+      header: '发放额度',
+      cell: ({ row }) => (
+        <Amount
+          atoms={row.original.amount_atoms}
+          currency={row.original.currency ?? myAllocCurrency}
+        />
+      ),
+    },
+    {
+      accessorKey: 'available_atoms',
+      header: '剩余可用',
+      cell: ({ row }) => (
+        <Amount
+          atoms={row.original.available_atoms}
+          currency={row.original.currency ?? myAllocCurrency}
+        />
+      ),
+    },
+    {
+      accessorKey: 'spent_atoms',
+      header: '已消费',
+      cell: ({ row }) => (
+        <Amount
+          atoms={row.original.spent_atoms}
+          currency={row.original.currency ?? myAllocCurrency}
+        />
+      ),
+    },
+    {
+      id: 'status',
+      header: '状态',
+      cell: ({ row }) => (
+        <StatusBadge
+          domain='allocation'
+          value={allocationDisplayStatus(
+            row.original.status,
+            row.original.available_atoms,
+            row.original.spent_atoms
+          )}
+        />
+      ),
+    },
+    {
+      accessorKey: 'reason',
+      header: '说明',
+      cell: ({ row }) => row.original.reason || '—',
+    },
+    {
+      accessorKey: 'expires_at',
+      header: '到期时间',
+      cell: ({ row }) =>
+        row.original.expires_at
+          ? formatDateTime(row.original.expires_at)
+          : '长期有效',
+    },
+    {
+      accessorKey: 'created_at',
+      header: '分配时间',
+      cell: ({ row }) => formatDateTime(row.original.created_at),
     },
   ]
 
@@ -549,8 +698,11 @@ function BillingContent() {
       </QueryContent>
 
       <Tabs defaultValue='charges' className='gap-4'>
-        <TabsList>
+        <TabsList className='flex-wrap'>
           <TabsTrigger value='charges'>消费明细</TabsTrigger>
+          {showMemberAllocationsTab && (
+            <TabsTrigger value='my-allocations'>我的额度分配</TabsTrigger>
+          )}
           {canReadFinance && (
             <TabsTrigger value='transactions'>充值与流水</TabsTrigger>
           )}
@@ -563,15 +715,58 @@ function BillingContent() {
         </TabsList>
 
         <TabsContent value='charges' className='space-y-3'>
-          <Input
-            placeholder='按请求 ID 精准过滤…'
-            value={reqFilter}
-            onChange={(event) => {
-              setReqFilter(event.target.value)
-              setChargesPage(1)
-            }}
-            className='max-w-sm'
-          />
+          <div className='flex flex-wrap items-center gap-2'>
+            <Input
+              placeholder='按请求 ID 精准过滤…'
+              value={reqFilter}
+              onChange={(event) => {
+                setReqFilter(event.target.value)
+                setChargesPage(1)
+              }}
+              className='max-w-xs'
+            />
+            {isEnterprise && canReadFinance && (
+              <Select
+                value={memberFilter}
+                onValueChange={(value) => {
+                  setMemberFilter(value)
+                  setChargesPage(1)
+                }}
+              >
+                <SelectTrigger className='w-48' aria-label='按成员筛选'>
+                  <SelectValue placeholder='全部成员' />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value='ALL'>全部成员</SelectItem>
+                  {(membersFilterQuery.data?.items ?? []).map((member) => (
+                    <SelectItem key={member.member_id} value={member.member_id}>
+                      {member.display_name || member.email}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+            <Input
+              type='date'
+              aria-label='开始日期'
+              value={fromDate}
+              onChange={(event) => {
+                setFromDate(event.target.value)
+                setChargesPage(1)
+              }}
+              className='w-40'
+            />
+            <Input
+              type='date'
+              aria-label='结束日期'
+              value={toDate}
+              onChange={(event) => {
+                setToDate(event.target.value)
+                setChargesPage(1)
+              }}
+              className='w-40'
+            />
+          </div>
           <QueryContent query={chargesQuery}>
             {({ items, total }) => (
               <div className='space-y-3'>
@@ -605,6 +800,43 @@ function BillingContent() {
             )}
           </QueryContent>
         </TabsContent>
+
+        {showMemberAllocationsTab && (
+          <TabsContent value='my-allocations'>
+            <QueryContent query={myAllocsQuery}>
+              {({ items, total }) => (
+                <div className='space-y-3'>
+                  <DataGrid
+                    rows={items}
+                    columns={myAllocCols}
+                    getRowId={(row) => row.id}
+                    emptyText='暂无分配给你的企业额度'
+                  />
+                  <Pager
+                    page={myAllocPage}
+                    pageSize={myAllocPageSize}
+                    hasNext={
+                      total !== undefined
+                        ? myAllocPage * myAllocPageSize < total
+                        : items.length >= myAllocPageSize
+                    }
+                    total={total}
+                    onChange={(patch) => {
+                      if (patch.pageSize !== undefined) {
+                        setMyAllocPageSize(Number(patch.pageSize))
+                        setMyAllocPage(1)
+                      } else {
+                        setMyAllocPage(
+                          patch.page !== undefined ? Number(patch.page) : 1
+                        )
+                      }
+                    }}
+                  />
+                </div>
+              )}
+            </QueryContent>
+          </TabsContent>
+        )}
 
         {canReadFinance && (
           <TabsContent value='transactions'>

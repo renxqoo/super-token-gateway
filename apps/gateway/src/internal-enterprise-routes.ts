@@ -5,7 +5,7 @@ import {
   enterpriseAllocationQuerySchema,
   enterpriseMemberQuotaQuerySchema,
 } from "@gateway/contracts";
-import { parseUuid } from "./internal-request.ts";
+import { parseBody, parseUuid } from "./internal-request.ts";
 import type { InternalApiDeps, InternalJsonRoute, InternalRoute } from "./internal-route-types.ts";
 
 const memberSchema = z.strictObject({
@@ -135,18 +135,27 @@ export function registerInternalEnterpriseRoutes({
     ),
   );
   route("GET", "/internal/v1/console/enterprise-overruns", "auditor", async (c) => {
-    const query = z
-      .strictObject({
-        billing_account_id: z.uuid().optional(),
-        limit: z.coerce.number().int().min(1).max(200).default(50),
-        offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
-      })
-      .parse(c.req.query());
+    const query = parseBody(
+      z
+        .strictObject({
+          billing_account_id: z.uuid().optional(),
+          from: z.iso.datetime({ offset: true }).optional(),
+          to: z.iso.datetime({ offset: true }).optional(),
+          limit: z.coerce.number().int().min(1).max(200).default(50),
+          offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
+        })
+        .refine(({ from, to }) => !(from && to && Date.parse(from) >= Date.parse(to)), {
+          message: "from must be earlier than to",
+        }),
+      c.req.query(),
+    );
     return c.json(
       await ledger.listEnterpriseSettlementOverruns(
         query.billing_account_id?.toLowerCase() ?? null,
         query.limit,
         query.offset,
+        query.from ?? null,
+        query.to ?? null,
       ),
     );
   });

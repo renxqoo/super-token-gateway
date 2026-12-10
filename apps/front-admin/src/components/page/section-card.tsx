@@ -1,4 +1,5 @@
 import { type ReactNode } from 'react'
+import { cn } from '@/lib/utils'
 import {
   Card,
   CardAction,
@@ -12,6 +13,7 @@ type SectionCardProps = {
   title: string
   description?: string
   actions?: ReactNode
+  className?: string
   children: ReactNode
 }
 
@@ -19,10 +21,11 @@ export function SectionCard({
   title,
   description,
   actions,
+  className,
   children,
 }: SectionCardProps) {
   return (
-    <Card>
+    <Card className={cn(className)}>
       <CardHeader>
         <CardTitle>{title}</CardTitle>
         {description && <CardDescription>{description}</CardDescription>}

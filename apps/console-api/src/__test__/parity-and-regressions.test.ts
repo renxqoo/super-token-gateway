@@ -120,6 +120,7 @@ describe("Console API regressions and parity", () => {
       ["POST", `/admin/v1/channels/${id}/test`],
       ["POST", `/admin/v1/channels/${id}/circuit/reset`],
       ["POST", "/admin/v1/playground/completions"],
+      ["POST", `/admin/v1/users/${id}/reset-password`],
     ];
     for (const [method, path] of endpoints) {
       const resp = await adminApp.fetch(new Request(`http://admin.local${path}`, { method }));

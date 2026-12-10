@@ -275,7 +275,9 @@ export function OrganizationDetailPage() {
     queryFn: () => parityApi.getOrg(orgId),
   })
   const org = query.data
-  const showMigration = org?.kind === 'ENTERPRISE'
+  const showMigration =
+    org?.kind === 'ENTERPRISE' &&
+    org.billing_accounts.some((account) => !account.enterprise_managed)
   const validTabs = showMigration
     ? ['overview', 'members', 'accounts', 'migration']
     : ['overview', 'members', 'accounts']

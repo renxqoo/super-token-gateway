@@ -235,6 +235,10 @@ export function enrichAdminChargeDecimals(raw: Record<string, unknown>) {
     id: raw.id,
     request_id: raw.requestId,
     billing_account_id: raw.billing_account_id,
+    ...(typeof raw.billing_account_name === "string"
+      ? { billing_account_name: raw.billing_account_name }
+      : {}),
+    ...(typeof raw.org_name === "string" ? { org_name: raw.org_name } : {}),
     wallet_id: raw.walletId,
     api_key_id: raw.apiKeyId ?? null,
     channel_id: raw.channelId ?? null,

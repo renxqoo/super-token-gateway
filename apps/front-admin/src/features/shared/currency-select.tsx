@@ -74,3 +74,20 @@ export function BillingUnitFilter({
     />
   )
 }
+
+export function FiatCurrencyFilter({
+  knownValues,
+  ...props
+}: Pick<CurrencySelectProps, 'id' | 'value' | 'onValueChange'> & {
+  knownValues?: readonly string[]
+}) {
+  return (
+    <CurrencySelect
+      {...props}
+      existingCodes={knownValues}
+      includePoints={false}
+      emptyLabel='全部原币种'
+      className='h-8 w-44'
+    />
+  )
+}

@@ -4,7 +4,7 @@ export const Route = createFileRoute('/_authenticated/async-tasks')({
   validateSearch: (search: Record<string, unknown>) => search,
   beforeLoad: ({ search }) => {
     throw redirect({
-      to: '/finance/ledger',
+      to: '/ops/requests',
       search: { ...search, tab: 'async-tasks' } as never,
       replace: true,
     })

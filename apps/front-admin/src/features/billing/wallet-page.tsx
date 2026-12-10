@@ -128,9 +128,11 @@ function lotColumns(currency: string): ColumnDef<WalletLot>[] {
 function WalletActions({
   onOpen,
   prepaid,
+  enterpriseManaged,
 }: {
   onOpen: (name: DialogName) => void
   prepaid: boolean
+  enterpriseManaged: boolean
 }) {
   return (
     <div className='flex flex-wrap gap-2'>
@@ -143,7 +145,7 @@ function WalletActions({
       </Button>
       {!prepaid && (
         <Button variant='outline' onClick={() => onOpen('credit')}>
-          信用策略
+          {enterpriseManaged ? '扣款顺序' : '信用策略'}
         </Button>
       )}
       <Button variant='outline' onClick={() => onOpen('freeze')}>
@@ -175,6 +177,8 @@ function WalletContent({
   const ActiveDialog = active && dialogs[active]
   const restrictions = walletRestrictions(wallet)
   const { currency } = wallet
+  const canConfigureCredit =
+    !wallet.enterprise_managed && currency !== SERVICE_POINTS
   const hasSyncProblem =
     wallet.credit_sync_status === 'CONFLICT' ||
     wallet.credit_sync_status === 'FAILED'
@@ -183,7 +187,8 @@ function WalletContent({
     <>
       <WalletActions
         onOpen={setActive}
-        prepaid={wallet.currency === SERVICE_POINTS}
+        prepaid={currency === SERVICE_POINTS}
+        enterpriseManaged={Boolean(wallet.enterprise_managed)}
       />
       {!wallet.synced && (
         <Alert>
@@ -306,7 +311,7 @@ function WalletContent({
                 </span>
               ),
             },
-            ...(currency !== SERVICE_POINTS &&
+            ...(canConfigureCredit &&
             wallet.platform_default_credit_limit_atoms !== undefined
               ? [
                   {
@@ -330,16 +335,23 @@ function WalletContent({
                 <Amount atoms={wallet.expired_atoms} currency={currency} />
               ),
             },
-            {
-              label: '已预占信用额度',
-              value: (
-                <Amount
-                  atoms={wallet.credit_reserved_atoms}
-                  currency={currency}
-                />
-              ),
-            },
-            { label: '信用策略版本', value: wallet.credit_policy_version },
+            ...(canConfigureCredit
+              ? [
+                  {
+                    label: '已预占信用额度',
+                    value: (
+                      <Amount
+                        atoms={wallet.credit_reserved_atoms}
+                        currency={currency}
+                      />
+                    ),
+                  },
+                  {
+                    label: '信用策略版本',
+                    value: wallet.credit_policy_version,
+                  },
+                ]
+              : []),
           ]}
         />
       </SectionCard>
@@ -377,7 +389,7 @@ function WalletContent({
   )
 }
 
-const baseAccountTabs = ['wallet', 'flows', 'api-keys', 'overrides', 'credit']
+const baseAccountTabs = ['wallet', 'flows', 'api-keys', 'overrides']
 
 export function WalletPage() {
   const { accountId } = route.useParams()
@@ -404,30 +416,22 @@ export function WalletPage() {
   return (
     <PageLayout
       title={account ? `${account.name} 的钱包` : '钱包详情'}
-      description='查看余额和额度批次，并在同一上下文中查阅消费流水、API Key、专属定价与信用策略。'
+      description='查看余额和额度批次，并在同一上下文中查阅消费流水、API Key 与专属定价。'
       actions={
-        <>
-          <Button variant='outline' asChild>
-            <Link to='/billing-accounts'>返回账户列表</Link>
-          </Button>
-          <Button variant='outline' asChild>
-            <Link
-              to='/finance/flows'
-              search={
-                { tab: 'transactions', billing_account_id: accountId } as never
-              }
-            >
-              资金流水
-            </Link>
-          </Button>
-        </>
+        <Button variant='outline' asChild>
+          <Link to='/billing-accounts'>返回账户列表</Link>
+        </Button>
       }
     >
       <QueryContent query={query}>
         {(wallet) => {
-          const validTabs = wallet.enterprise_managed
-            ? [...baseAccountTabs, 'allocations']
-            : baseAccountTabs
+          const canConfigureCredit =
+            !wallet.enterprise_managed && wallet.currency !== SERVICE_POINTS
+          const validTabs = [
+            ...baseAccountTabs,
+            ...(wallet.enterprise_managed ? ['allocations'] : []),
+            ...(canConfigureCredit ? ['credit'] : []),
+          ]
           const activeTab =
             typeof search.tab === 'string' && validTabs.includes(search.tab)
               ? search.tab
@@ -451,7 +455,9 @@ export function WalletPage() {
                 <TabsTrigger value='flows'>消费与资金流水</TabsTrigger>
                 <TabsTrigger value='api-keys'>API Key</TabsTrigger>
                 <TabsTrigger value='overrides'>专属定价</TabsTrigger>
-                <TabsTrigger value='credit'>信用策略</TabsTrigger>
+                {canConfigureCredit && (
+                  <TabsTrigger value='credit'>信用策略</TabsTrigger>
+                )}
               </TabsList>
               <TabsContent value='wallet' className='space-y-6'>
                 <WalletContent
@@ -477,13 +483,15 @@ export function WalletPage() {
               <TabsContent value='overrides'>
                 <AccountOverridesTab key={accountId} accountId={accountId} />
               </TabsContent>
-              <TabsContent value='credit'>
-                <AccountCreditTab
-                  key={accountId}
-                  accountId={accountId}
-                  wallet={wallet}
-                />
-              </TabsContent>
+              {canConfigureCredit && (
+                <TabsContent value='credit'>
+                  <AccountCreditTab
+                    key={accountId}
+                    accountId={accountId}
+                    wallet={wallet}
+                  />
+                </TabsContent>
+              )}
             </Tabs>
           )
         }}

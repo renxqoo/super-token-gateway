@@ -92,7 +92,7 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
           SELECT count(*)::int AS count FROM public.enterprise_applications WHERE status = 'PENDING'
         `,
         readPointAttention(deps.db, true),
-        deps.gateway.listReconciliationCases({ limit: "500", min_age_days: "0" }).catch(() => null),
+        deps.gateway.listReconciliationCases({ limit: "1", min_age_days: "0" }).catch(() => null),
         listPendingSyncItems(deps.orm),
         deps.db<{ latest: string | null }[]>`
           SELECT to_char(max(occurred_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS latest
@@ -100,7 +100,19 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
         `,
       ]);
     const cases = reconciliationCases?.data ?? [];
-    const supplierOverrunsPending = cases.filter((item) => {
+    const fallbackUnknown = cases.filter((item) => {
+      if (item.state === "UNKNOWN") return true;
+      const holds = item.supplier_holds;
+      return (
+        (item.state === "SETTLED" || item.state === "RELEASED") &&
+        Array.isArray(holds) &&
+        holds.some(
+          (hold) =>
+            hold && typeof hold === "object" && (hold as { state?: string }).state === "UNKNOWN",
+        )
+      );
+    }).length;
+    const fallbackOverruns = cases.filter((item) => {
       const holds = item.supplier_holds;
       return (
         Array.isArray(holds) &&
@@ -113,6 +125,27 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
         })
       );
     }).length;
+    const fallbackReviews = cases.filter((item) => {
+      const receipts = item.receipts;
+      return (
+        Array.isArray(receipts) &&
+        receipts.some(
+          (receipt) =>
+            receipt &&
+            typeof receipt === "object" &&
+            (receipt as { state?: string }).state === "REVIEW",
+        )
+      );
+    }).length;
+    const reconciliationPending = reconciliationCases
+      ? (reconciliationCases.counts?.unknown ?? fallbackUnknown)
+      : null;
+    const supplierOverrunsPending = reconciliationCases
+      ? (reconciliationCases.counts?.overrun ?? fallbackOverruns)
+      : null;
+    const receiptReviewsPending = reconciliationCases
+      ? (reconciliationCases.counts?.review ?? fallbackReviews)
+      : null;
     const pointOrdersAttention =
       pointAttention.awaiting_credit +
       pointAttention.payment_review +
@@ -123,8 +156,9 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
       pending_enterprise_apps: Number(pendingAppsRows[0]?.count ?? 0),
       point_orders_attention: pointOrdersAttention,
       point_attention: pointAttention,
-      reconciliation_pending: reconciliationCases ? cases.length : null,
-      supplier_overruns_pending: reconciliationCases ? supplierOverrunsPending : null,
+      reconciliation_pending: reconciliationPending,
+      supplier_overruns_pending: supplierOverrunsPending,
+      receipt_reviews_pending: receiptReviewsPending,
       sync_failures: pendingSync.failed_count,
       sync_pending: pendingSync.pending_count,
       usage_projection_latest_at: usageLatestRows[0]?.latest ?? null,

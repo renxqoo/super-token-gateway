@@ -13,6 +13,8 @@ import {
   reconciliationPolicySchema,
   billingAccountFilter,
   financeListPagination,
+  ledgerEntryListPagination,
+  parseIsoRange,
   claimEventsSchema,
   requireConsumer,
   ackEventsSchema,
@@ -338,7 +340,12 @@ export function registerInternalFinanceRoutes({
         request_id: requestId,
         attempt_id: attemptId,
       });
-      if (result.ok) return c.json({ replayed: result.replayed, state: result.state });
+      if (result.ok) {
+        if (result.config_epoch !== undefined) {
+          await onConfigUpdated(result.config_epoch);
+        }
+        return c.json({ replayed: result.replayed, state: result.state });
+      }
       const status =
         result.code === "supplier_attempt_not_found"
           ? 404
@@ -465,12 +472,46 @@ export function registerInternalFinanceRoutes({
   });
 
   route("GET", "/internal/v1/reconciliation/cases", "auditor", async (c) => {
+    assertKnownQueryParameters(c.req.query(), [
+      "limit",
+      "offset",
+      "min_age_days",
+      "filter",
+      "billing_account_id",
+      "account_id",
+      "channel_id",
+      "request_id",
+    ]);
     const limit = parseBody(z.coerce.number().int().min(1).max(500), c.req.query("limit") ?? "100");
+    const offset = parseBody(
+      z.coerce.number().int().min(0).max(1_000_000),
+      c.req.query("offset") ?? "0",
+    );
     const days = parseBody(
       z.coerce.number().int().min(0).max(36500),
       c.req.query("min_age_days") ?? "0",
     );
-    return c.json({ data: await deps.ledger.listReconciliationCases(limit, days) });
+    const filter = c.req.query("filter");
+    const parsedFilter = filter
+      ? parseBody(z.enum(["all", "overrun", "unknown", "review", "released"]), filter)
+      : "all";
+    const billingAccountId = c.req.query("billing_account_id");
+    const accountId = c.req.query("account_id");
+    const channelId = c.req.query("channel_id");
+    const requestId = c.req.query("request_id");
+    const res = await deps.ledger.queryReconciliationCases({
+      limit,
+      offset,
+      min_age_days: days,
+      filter: parsedFilter,
+      ...(billingAccountId
+        ? { billing_account_id: parseUuid(billingAccountId, "billing_account_id") }
+        : {}),
+      ...(accountId ? { account_id: parseUuid(accountId, "account_id") } : {}),
+      ...(channelId ? { channel_id: parseUuid(channelId, "channel_id") } : {}),
+      ...(requestId ? { request_id: parseUuid(requestId, "request_id") } : {}),
+    });
+    return c.json(res);
   });
 
   route("GET", "/internal/v1/charges", "auditor", async (c) => {
@@ -609,13 +650,57 @@ export function registerInternalFinanceRoutes({
   route("GET", "/internal/v1/finance/summary", "auditor", async (c) => {
     const billingAccountId = billingAccountFilter(c, "currency", "from", "to");
     const currency = c.req.query("currency");
-    const from = c.req.query("from");
-    const to = c.req.query("to");
+    const { from, to } = parseIsoRange(c);
     const res = await deps.queries.getFinanceSummary({
       ...(billingAccountId ? { billing_account_id: billingAccountId } : {}),
       ...(currency ? { currency: parseBody(currencySchema, currency) } : {}),
       ...(from ? { from } : {}),
       ...(to ? { to } : {}),
+    });
+    return c.json(res);
+  });
+
+  route("GET", "/internal/v1/finance/statements/suppliers", "auditor", async (c) => {
+    assertKnownQueryParameters(c.req.query(), ["account_id", "currency", "from", "to"]);
+    const accountId = c.req.query("account_id");
+    const currency = c.req.query("currency");
+    const { from, to } = parseIsoRange(c);
+    const res = await deps.queries.getSupplierPeriodStatement({
+      ...(accountId ? { account_id: parseUuid(accountId, "account_id") } : {}),
+      ...(currency ? { currency: parseBody(currencySchema, currency) } : {}),
+      ...(from ? { from } : {}),
+      ...(to ? { to } : {}),
+    });
+    return c.json(res);
+  });
+
+  route("GET", "/internal/v1/finance/statements/customers", "auditor", async (c) => {
+    const billingAccountId = billingAccountFilter(
+      c,
+      "currency",
+      "from",
+      "to",
+      "limit",
+      "offset",
+      "order",
+    );
+    const currency = c.req.query("currency");
+    const { from, to } = parseIsoRange(c);
+    const limit = parseBody(z.coerce.number().int().min(1).max(200), c.req.query("limit") ?? "50");
+    const offset = parseBody(
+      z.coerce.number().int().min(0).max(1_000_000),
+      c.req.query("offset") ?? "0",
+    );
+    const order = c.req.query("order");
+    const parsedOrder = order ? parseBody(z.enum(["activity", "account"]), order) : undefined;
+    const res = await deps.queries.getCustomerPeriodStatement({
+      ...(billingAccountId ? { billing_account_id: billingAccountId } : {}),
+      ...(currency ? { currency: parseBody(currencySchema, currency) } : {}),
+      ...(from ? { from } : {}),
+      ...(to ? { to } : {}),
+      ...(parsedOrder ? { order: parsedOrder } : {}),
+      limit,
+      offset,
     });
     return c.json(res);
   });
@@ -630,15 +715,16 @@ export function registerInternalFinanceRoutes({
       "to",
       "limit",
       "offset",
+      "pagination",
+      "before_created_at",
+      "before_journal_id",
+      "before_ordinal",
     ]);
     const side = c.req.query("side");
     const entityId = c.req.query("entity_id");
     const requestId = c.req.query("request_id");
     const kind = c.req.query("kind");
-    const from = c.req.query("from");
-    const to = c.req.query("to");
-    const limit = c.req.query("limit") ? Number(c.req.query("limit")) : undefined;
-    const offset = c.req.query("offset") ? Number(c.req.query("offset")) : undefined;
+    const { from, to } = parseIsoRange(c);
     const res = await deps.queries.listLedgerEntries({
       ...(side ? { side: parseBody(z.enum(["CUSTOMER", "SUPPLIER"]), side) } : {}),
       ...(entityId ? { entity_id: parseUuid(entityId, "entity_id") } : {}),
@@ -646,8 +732,7 @@ export function registerInternalFinanceRoutes({
       ...(kind ? { kind } : {}),
       ...(from ? { from } : {}),
       ...(to ? { to } : {}),
-      ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
-      ...(offset !== undefined && Number.isFinite(offset) ? { offset } : {}),
+      ...ledgerEntryListPagination(c),
     });
     return c.json(res);
   });

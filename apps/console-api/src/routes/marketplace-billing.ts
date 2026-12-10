@@ -23,6 +23,7 @@ import {
 import { GatewayError } from "@gateway/contracts";
 import { AMOUNT_DECIMALS } from "@gateway/kernel";
 import { canReadEnterpriseFinance, requireBillingAccountAccess } from "../auth.ts";
+import { resolveEnterpriseMemberDirectory } from "../enterprise-member-lookup.ts";
 import {
   apiKeyRecords,
   modelCatalog,
@@ -214,11 +215,23 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
     );
     if (enterpriseMemberId) {
       const full = canReadEnterpriseFinance(role);
-      const balance = await deps.gateway.enterprise.getEnterpriseBalance(
-        billingAccount.gatewayBillingAccountId,
-        full ? undefined : enterpriseMemberId,
-        full ? enterpriseMemberId : undefined,
-      );
+      const [balance, poolWallet] = await Promise.all([
+        deps.gateway.enterprise.getEnterpriseBalance(
+          billingAccount.gatewayBillingAccountId,
+          full ? undefined : enterpriseMemberId,
+          full ? enterpriseMemberId : undefined,
+        ),
+        full
+          ? deps.gateway
+              .getWallet(
+                billingAccount.gatewayBillingAccountId,
+                billingAccount.currency,
+                true,
+                "pool",
+              )
+              .catch(() => null)
+          : Promise.resolve(null),
+      ]);
       if (balance.currency !== billingAccount.currency) {
         throw new GatewayError(
           503,
@@ -235,6 +248,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
           available_atoms: full ? balance.assignable_atoms : balance.member_available_atoms,
           reserved_atoms: balance.member_reserved_atoms,
           spent_atoms: balance.member_spent_atoms,
+          ...(full && Array.isArray(poolWallet?.lots) ? { lots: poolWallet.lots } : {}),
         }),
         ...enrichEnterpriseBalanceFields(balance, {
           expectedCurrency: billingAccount.currency,
@@ -330,9 +344,15 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
     if (!billingAccount.gatewaySynced) {
       return c.json({ items: [], total: 0, limit, offset });
     }
+    const requestedMemberId = c.req.query("member_id")?.trim();
+    const scopedMemberId = canReadEnterpriseFinance(role)
+      ? requestedMemberId
+        ? parseUuid(requestedMemberId, "member_id")
+        : undefined
+      : (enterpriseMemberId ?? undefined);
     const raw = (await deps.gateway.listCharges({
       billing_account_id: billingAccount.gatewayBillingAccountId,
-      member_id: canReadEnterpriseFinance(role) ? undefined : (enterpriseMemberId ?? undefined),
+      member_id: scopedMemberId,
       api_key_id: c.req.query("api_key_id"),
       request_id: c.req.query("request_id"),
       outcome: c.req.query("outcome"),
@@ -341,8 +361,23 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
       limit: String(limit),
       offset: String(offset),
     })) as { items?: Record<string, unknown>[]; total?: number; limit?: number; offset?: number };
+    const sanitized = (raw.items ?? []).map((item) =>
+      sanitizeCustomerCharge(item, billingAccountId),
+    );
+    const memberById = billingAccount.enterpriseManaged
+      ? await resolveEnterpriseMemberDirectory(
+          deps.db,
+          sanitized.map((item) => ("member_id" in item ? item.member_id : null)),
+        )
+      : new Map();
     return c.json({
-      items: (raw.items ?? []).map((item) => sanitizeCustomerCharge(item, billingAccountId)),
+      items: sanitized.map((item) => {
+        const summary =
+          "member_id" in item && item.member_id ? memberById.get(item.member_id) : undefined;
+        return summary
+          ? { ...item, member_name: summary.display_name, member_email: summary.email }
+          : item;
+      }),
       total: raw.total ?? 0,
       limit: raw.limit ?? limit,
       offset: raw.offset ?? offset,

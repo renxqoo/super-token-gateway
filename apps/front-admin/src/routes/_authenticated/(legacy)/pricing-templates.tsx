@@ -6,8 +6,8 @@ export const Route = createFileRoute(
   validateSearch: (search: Record<string, unknown>) => search,
   beforeLoad: ({ search }) => {
     throw redirect({
-      to: '/pricing/templates',
-      search: search as never,
+      to: '/pricing/rules',
+      search: { ...search, tab: 'templates' } as never,
       replace: true,
     })
   },

@@ -25,6 +25,7 @@ import {
   BillingAccountName,
   UpstreamAccountName,
 } from '@/features/shared/entity-name'
+import { FinanceExportButton } from '@/features/shared/finance-export-button'
 
 const filters: RowFilterField<Transaction>[] = [
   { key: 'side', label: '账务方', options: statusOptions('side') },
@@ -151,6 +152,13 @@ export function TransactionsPage() {
         fetchPage={financeApi.listTransactions}
         columns={columns}
         filters={filters}
+        toolbarActions={(_rows, activeFilters) => (
+          <FinanceExportButton
+            type='transactions'
+            filenamePrefix='transactions'
+            filters={activeFilters}
+          />
+        )}
         getRowId={(transaction) => transaction.id}
       />
       <DetailSheet

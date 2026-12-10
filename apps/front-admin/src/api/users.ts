@@ -71,6 +71,11 @@ export const usersApi = {
     id: string,
     body: { status?: 'ACTIVE' | 'SUSPENDED'; is_platform_admin?: boolean }
   ) => http.patch<JsonObject>(`/users/${segment(id)}`, body),
+  resetPassword: (id: string, body: { password: string }) =>
+    http.post<{ ok: boolean; id: string }>(
+      `/users/${segment(id)}/reset-password`,
+      body
+    ),
   listInvitations: (query: PageQuery) =>
     http.get<OffsetPage<UserInvitation>>('/user-invitations', query),
   invite: (body: NewUser) =>

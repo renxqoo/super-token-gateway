@@ -127,6 +127,8 @@ export const resolveSupplierAttemptSchema = z.discriminatedUnion("action", [
       ...supplierResolutionFields,
       action: z.literal("CONFIRM_OVERRUN"),
       supplier_cost_atoms: nonNegativeAtomsSchema,
+      auto_adjust: z.boolean().optional(),
+      allow_negative: z.boolean().optional(),
     })
     .strict(),
 ]);
@@ -206,6 +208,71 @@ const keysetPaginationSchema = z
       Boolean(before_created_at) === Boolean(before_id) && (!before_id || pagination === "keyset"),
     { message: "A keyset boundary requires before_created_at and before_id" },
   );
+
+const ledgerEntryKeysetSchema = z
+  .object({
+    pagination: z.literal("keyset").optional(),
+    before_created_at: z.iso.datetime().optional(),
+    before_journal_id: z.uuid().optional(),
+    before_ordinal: z.coerce.number().int().min(0).max(32767).optional(),
+  })
+  .refine(
+    ({ pagination, before_created_at, before_journal_id, before_ordinal }) => {
+      const hasAny =
+        before_created_at !== undefined ||
+        before_journal_id !== undefined ||
+        before_ordinal !== undefined;
+      const hasAll =
+        before_created_at !== undefined &&
+        before_journal_id !== undefined &&
+        before_ordinal !== undefined;
+      return (!hasAny || hasAll) && (!hasAny || pagination === "keyset");
+    },
+    {
+      message:
+        "A ledger entry keyset boundary requires before_created_at, before_journal_id, and before_ordinal",
+    },
+  );
+
+export function ledgerEntryListPagination(c: Context) {
+  const query = parseBody(ledgerEntryKeysetSchema, c.req.query());
+  const limit = c.req.query("limit") ? Number(c.req.query("limit")) : undefined;
+  const offset = c.req.query("offset") ? Number(c.req.query("offset")) : undefined;
+  const size = limit !== undefined && Number.isFinite(limit) ? { limit } : {};
+  if (query.pagination === "keyset") {
+    if (offset !== undefined) {
+      throw new GatewayError(400, "validation_error", "Keyset pagination cannot use offset");
+    }
+    return {
+      ...size,
+      cursor:
+        query.before_created_at && query.before_journal_id && query.before_ordinal !== undefined
+          ? {
+              before_created_at: query.before_created_at,
+              before_journal_id: query.before_journal_id,
+              before_ordinal: query.before_ordinal,
+            }
+          : null,
+    };
+  }
+  return { ...size, ...(offset !== undefined && Number.isFinite(offset) ? { offset } : {}) };
+}
+
+const isoRangeSchema = z
+  .object({
+    from: z.iso.datetime({ offset: true }).optional(),
+    to: z.iso.datetime({ offset: true }).optional(),
+  })
+  .refine(({ from, to }) => !(from && to && Date.parse(from) >= Date.parse(to)), {
+    message: "from must be earlier than to",
+  });
+
+export function parseIsoRange(c: Context) {
+  return parseBody(isoRangeSchema, {
+    from: c.req.query("from"),
+    to: c.req.query("to"),
+  });
+}
 
 export function financeListPagination(c: Context) {
   const query = parseBody(keysetPaginationSchema, c.req.query());

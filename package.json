@@ -22,6 +22,7 @@
     "infra:status": "bun --env-file=.env.local scripts/native-services.ts status",
     "db:migrate": "bun --env-file=.env.local scripts/migrate.ts",
     "console:migrate": "bun --env-file=.env.local scripts/console-migrate.ts",
+    "console:reset-password": "bun --env-file=.env.local scripts/reset-password.ts",
     "db:archive": "bun --env-file=.env.local scripts/archive.ts",
     "setup:local": "bun scripts/setup-local.ts",
     "check": "bun check --no-script",

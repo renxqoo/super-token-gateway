@@ -220,6 +220,20 @@ export function createGatewayExtensionsClient(gateway: GatewayClient) {
         body,
       );
     },
+    getSupplierPeriodStatement(query: Record<string, string | undefined>) {
+      return gateway.request<Record<string, unknown>>(
+        "auditor",
+        "GET",
+        `/internal/v1/finance/statements/suppliers${buildQuery(query)}`,
+      );
+    },
+    getCustomerPeriodStatement(query: Record<string, string | undefined>) {
+      return gateway.request<Record<string, unknown>>(
+        "auditor",
+        "GET",
+        `/internal/v1/finance/statements/customers${buildQuery(query)}`,
+      );
+    },
     getPluginRelease(releaseId: string) {
       return gateway.request<Record<string, unknown>>(
         "security",

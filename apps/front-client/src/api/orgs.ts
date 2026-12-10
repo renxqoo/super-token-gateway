@@ -16,6 +16,12 @@ export type Organization = {
   updated_at?: string
 }
 
+export type MemberQuotaSummary = {
+  available_atoms: string
+  spent_atoms: string
+  total_granted_atoms: string
+}
+
 export type OrgMember = {
   user_id: string
   member_id: string
@@ -24,6 +30,7 @@ export type OrgMember = {
   role: OrgRole
   joined_at: string
   membership_active: boolean
+  quota?: MemberQuotaSummary
 }
 
 export type OrgInvitation = {
@@ -97,9 +104,19 @@ export const orgsApi = {
     http.patch<Organization>(`/orgs/${segment(orgId)}`, body),
   listMembers: (
     orgId: string,
-    query?: Partial<PageQuery> & { search?: string; role?: string }
+    query?: Partial<PageQuery> & {
+      search?: string
+      role?: string
+      include_quotas?: boolean
+      billing_account_id?: string
+    }
   ) =>
-    http.get<OffsetPage<OrgMember>>(`/orgs/${segment(orgId)}/members`, query),
+    http.get<
+      OffsetPage<OrgMember> & {
+        quota_currency?: string
+        quota_unavailable?: boolean
+      }
+    >(`/orgs/${segment(orgId)}/members`, query),
   updateMemberRole: (
     orgId: string,
     memberId: string,
