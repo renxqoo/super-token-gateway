@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { marketplaceApi } from '@/api'
+import { modelCapabilities } from '@gateway/ai/values'
 import { ArrowRight, Search, Sparkles, Terminal } from 'lucide-react'
 import { type MarketplaceModel } from '@/api/marketplace'
 import { atomsToDecimal, billingUnitLabel } from '@/lib/money'
@@ -26,6 +27,7 @@ import {
 } from '@/components/ui/select'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
+import { modelCapabilityLabels } from './model-capabilities'
 
 function formatPriceNumber(value: number) {
   if (value >= 1) return value.toFixed(2)
@@ -123,7 +125,7 @@ function summarizeNonTokenPricing(model: MarketplaceModel) {
 export function ModelsPage() {
   const workspace = useWorkspace()
   const [search, setSearch] = useState('')
-  const [category, setCategory] = useState('ALL')
+  const [capability, setCapability] = useState('ALL')
   const [operation, setOperation] = useState('ALL')
   const [sortBy, setSortBy] = useState<'name' | 'price_asc' | 'context_desc'>(
     'name'
@@ -137,11 +139,10 @@ export function ModelsPage() {
       }),
   })
 
-  const categories = useMemo(() => {
+  const capabilities = useMemo(() => {
     const items = query.data?.items ?? []
-    return [
-      ...new Set(items.map((item) => item.category).filter(Boolean)),
-    ].sort()
+    const available = new Set(items.flatMap((item) => item.capabilities))
+    return modelCapabilities.filter((value) => available.has(value))
   }, [query.data])
 
   const operations = useMemo(() => {
@@ -152,7 +153,11 @@ export function ModelsPage() {
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase()
     const list = (query.data?.items ?? []).filter((item) => {
-      if (category !== 'ALL' && item.category !== category) return false
+      if (
+        capability !== 'ALL' &&
+        !item.capabilities.some((value) => value === capability)
+      )
+        return false
       if (operation !== 'ALL' && !item.operations.includes(operation))
         return false
       if (
@@ -179,7 +184,7 @@ export function ModelsPage() {
       }
       return a.name.localeCompare(b.name)
     })
-  }, [query.data, search, category, operation, sortBy])
+  }, [query.data, search, capability, operation, sortBy])
 
   return (
     <PageLayout
@@ -196,22 +201,22 @@ export function ModelsPage() {
             className='pl-9'
           />
         </div>
-        <Select value={category} onValueChange={setCategory}>
+        <Select value={capability} onValueChange={setCapability}>
           <SelectTrigger className='w-40'>
-            <SelectValue placeholder='类别' />
+            <SelectValue placeholder='模型能力' />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value='ALL'>全部分类</SelectItem>
-            {categories.map((cat) => (
-              <SelectItem key={cat} value={cat}>
-                {cat}
+            <SelectItem value='ALL'>全部能力</SelectItem>
+            {capabilities.map((value) => (
+              <SelectItem key={value} value={value}>
+                {modelCapabilityLabels[value]}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
         <Select value={operation} onValueChange={setOperation}>
           <SelectTrigger className='w-40'>
-            <SelectValue placeholder='能力/协议' />
+            <SelectValue placeholder='API 接口' />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value='ALL'>全部协议</SelectItem>

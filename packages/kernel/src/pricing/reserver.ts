@@ -1,6 +1,12 @@
-import type { ReservationOutputBound } from "../reservation.ts";
+import {
+  applyHostedToolAuthorization,
+  exceedsVisibleInputCeiling,
+  limitTotalHostedTools,
+  type ReservationOutputBound,
+} from "../reservation.ts";
 import { DomainError } from "../errors.ts";
-import type { Dimension, Usage, HostedToolDimension } from "@gateway/ai/values";
+import { flatPartitionedOutputUpperBound } from "./media-partition.ts";
+import { hostedToolDimensions, type Dimension, type Usage } from "@gateway/ai/values";
 import {
   compileSnapshot,
   computeCliffDriverSum,
@@ -27,12 +33,6 @@ const textInputDimensions = [
   "cache_write_5m_tokens",
   "cache_write_1h_tokens",
 ] as const;
-
-const hostedToolDimensions: readonly HostedToolDimension[] = [
-  "web_search_calls",
-  "code_interpreter_sessions",
-  "file_search_calls",
-];
 
 function tightenIntDim(usage: Usage, dim: Dimension, value: unknown, allowZero = false): void {
   if (value === undefined) return;
@@ -85,6 +85,17 @@ function buildBaseUpperUsage(
       }
     }
     return { characters: chars, requests: "1" };
+  }
+
+  if (
+    (card.activeDimensions.includes("input_tokens") ||
+      card.cliff?.driver.includes("input_tokens")) &&
+    exceedsVisibleInputCeiling(card.raw.ceilings.input_tokens, measurement.visibleInputTokens)
+  ) {
+    throw new DomainError(
+      "input_reservation_ceiling",
+      "Visible input estimate exceeds the configured input token ceiling",
+    );
   }
 
   const usage: Usage = {};
@@ -176,6 +187,7 @@ function buildBaseUpperUsage(
       throw new DomainError("invalid_tariff", `Missing reservation ceiling for ${dim}`);
     }
   }
+  applyHostedToolAuthorization(usage, measurement.authorizedHostedTools);
   return usage;
 }
 
@@ -311,6 +323,9 @@ export function quoteCompiledSnapshotReservation(
     }
   }
   const reachableTiers = reachableCliffIndices(compiled, globalMaxDriver);
+  const linearHostedTools = hostedToolDimensions.every(
+    (dim) => !card.progressive[dim] && !card.quantizers[dim] && !card.cliff?.driver.includes(dim),
+  );
 
   const expandedCandidates: Usage[] = [];
   const hasReasoningRate =
@@ -360,7 +375,17 @@ export function quoteCompiledSnapshotReservation(
     const cand = expandedCandidates[c]!;
     for (let t = 0; t < reachableTiers.length; t++) {
       const tierIdx = reachableTiers[t]!;
-      const res = evaluateCompiledSnapshotInternal(compiled, cand, {
+      const bounded = linearHostedTools
+        ? limitTotalHostedTools(
+            cand,
+            measurement.maxTotalToolCalls,
+            (dim) =>
+              (tierIdx === null ? undefined : card.cliff?.tiers[tierIdx]?.rates[dim]) ??
+              card.rates[dim],
+          )
+        : cand;
+      const partitioned = flatPartitionedOutputUpperBound(bounded, card);
+      const res = evaluateCompiledSnapshotInternal(compiled, partitioned?.ratedUsage ?? bounded, {
         inputCharacters: measurement.inputCharacters,
         forcedCliffTierIndex: tierIdx,
         collectBreakdown: false,
@@ -368,7 +393,7 @@ export function quoteCompiledSnapshotReservation(
       });
       if (res.total_atoms > bestAtoms) {
         bestAtoms = res.total_atoms;
-        bestUsage = cand;
+        bestUsage = partitioned?.physicalUsage ?? bounded;
         bestCliffIndex = tierIdx;
       }
     }

@@ -79,10 +79,7 @@ export function registerCancellationCases() {
     const runtime = createGatewayRuntime({ config: makeConfig(), db });
     try {
       await runtime.start();
-      const { billingAccountId, channel, supplier, call } = await seed(
-        runtime,
-        mockServer.url.origin,
-      );
+      const { billingAccountId, channel, call } = await seed(runtime, mockServer.url.origin);
       const model = "adv-dynamic-reservation";
       const customer = await call("POST", "/internal/v1/prices", {
         side: "CUSTOMER",
@@ -93,6 +90,12 @@ export function registerCancellationCases() {
         },
         ceilings: { input_tokens: "100000", cached_input_tokens: "100000" },
       });
+      const supplier = await call("POST", "/internal/v1/prices", {
+        side: "SUPPLIER",
+        currency: "USD",
+        rates: { input_tokens: { numerator: "1", denominator: "1" } },
+        ceilings: { input_tokens: "5000" },
+      });
       await call("PUT", "/internal/v1/models", {
         name: model,
         operations: ["chat"],
@@ -102,7 +105,7 @@ export function registerCancellationCases() {
         model_name: model,
         channel_id: channel.id,
         upstream_model: model,
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: customer.id,
         cost_version_id: supplier.id,
       });
@@ -183,7 +186,7 @@ export function registerCancellationCases() {
         model_name: model,
         channel_id: channel.id,
         upstream_model: "adv-slow",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: customer.id,
         cost_version_id: supplier.id,
       });
@@ -226,6 +229,7 @@ export function registerCancellationCases() {
       expect(spent).toBe(BigInt(chargeRow.c));
       expect(Number(chargeRow.usage.input_tokens)).toBeGreaterThan(0);
       expect(Number(chargeRow.usage.output_tokens)).toBeGreaterThan(0);
+      expect(Number(chargeRow.usage.output_tokens)).toBeLessThanOrEqual(50);
       expect(spent > 0n && spent <= held).toBe(true);
       expect(BigInt(during.available_atoms)).toBe(BigInt(before.available_atoms) - spent);
       expect(BigInt(during.reserved_atoms)).toBe(BigInt(before.reserved_atoms));
@@ -268,7 +272,7 @@ export function registerCancellationCases() {
         model_name: model,
         channel_id: channel.id,
         upstream_model: "adv-slow",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: customer.id,
         cost_version_id: supplier.id,
       });
@@ -349,7 +353,7 @@ export function registerCancellationCases() {
         model_name: model,
         channel_id: channel.id,
         upstream_model: "adv-slow",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: customer.id,
         cost_version_id: supplier.id,
       });
@@ -419,7 +423,7 @@ export function registerCancellationCases() {
           model_name: model,
           channel_id: channel.id,
           upstream_model: "adv-storm",
-          operations: ["chat"],
+          operation_allowlist: ["chat"],
           billing_price_id: customer.id,
           cost_version_id: supplier.id,
         });

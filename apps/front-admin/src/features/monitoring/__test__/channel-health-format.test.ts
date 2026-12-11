@@ -219,7 +219,7 @@ describe('channel health formatting', () => {
         channel_name: 'Primary',
         account_id: 'a1',
         account_name: 'Pool',
-        kind: 'openai_compatible',
+        adapter_name: 'openai_compatible',
         priority: 10,
         weight: 100,
         enabled: true,

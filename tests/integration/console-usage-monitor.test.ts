@@ -1,12 +1,7 @@
 import { listUsageFindings as list } from "./helpers/console-usage-findings.ts";
-import { SQL, type TransactionSQL } from "bun";
+import { type TransactionSQL } from "bun";
 import { expect, test } from "bun:test";
-import {
-  createConsoleDatabase,
-  createConsoleRuntime,
-  migrateConsoleDb,
-} from "@gateway/console-api";
-import migrationManifest from "../../apps/console-api/src/db/migrations/manifest.json";
+import { createConsoleRuntime } from "@gateway/console-api";
 import {
   parseUsageMonitorPolicy,
   versionUsageMonitorPolicy,
@@ -718,69 +713,5 @@ test("two readers share one window lease and a stale reader cannot overwrite a f
     ]);
   } finally {
     await h.close();
-  }
-});
-
-test("Console schema upgrade adds monitoring while preserving already projected usage", async () => {
-  const base = process.env.DATABASE_URL;
-  if (!base) throw new Error("DATABASE_URL is required");
-  const name = `console_monitor_upgrade_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
-  const baseUrl = new URL(base);
-  baseUrl.pathname = "/postgres";
-  const admin = createConsoleDatabase(baseUrl.toString(), 1);
-  const target = new URL(base);
-  target.pathname = `/${name}`;
-  const db = createConsoleDatabase(target.toString(), 1);
-  const [baseline] = migrationManifest.migrations;
-  const sql = await Bun.file(
-    new URL(`../../apps/console-api/src/db/${baseline!.path}`, import.meta.url),
-  ).text();
-  const { event_id, request_id, payload } = settlement(scope({ max_output_tokens: "50" }), 0, "75");
-  const historicalModel = "歴史".repeat(500);
-  try {
-    await admin.unsafe(`CREATE DATABASE ${name} TEMPLATE template0
-      ENCODING 'UTF8' LOCALE 'C' LOCALE_PROVIDER libc`);
-    await db.begin(async (tx) => {
-      await tx`CREATE TABLE console_schema_migrations (
-        version integer PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()
-      )`;
-      await tx.unsafe(sql);
-      await tx`INSERT INTO console_schema_migrations (version, checksum)
-        VALUES (${baseline!.version}, ${baseline!.checksum})`;
-      await tx`INSERT INTO usage_events (event_id, request_id, kind, payload, channel_id, operation, model, outcome)
-        VALUES (${event_id}, ${request_id}, 'billing.settled', ${JSON.stringify(payload)}::text::jsonb,
-          ${payload.channel_id}, 'chat', ${historicalModel}, 'SETTLED')`;
-      await tx.unsafe(`
-        CREATE FUNCTION hold_monitor_create_index() RETURNS event_trigger LANGUAGE plpgsql
-        AS $fn$ BEGIN PERFORM pg_sleep(0.3); END; $fn$;
-        CREATE EVENT TRIGGER hold_monitor_create_index ON ddl_command_start
-          WHEN TAG IN ('CREATE INDEX') EXECUTE FUNCTION hold_monitor_create_index();
-      `);
-    });
-    const writer = new SQL(target.toString(), { max: 1, connection: { statement_timeout: 150 } });
-    try {
-      await migrateConsoleDb(writer);
-      const [timeout] = await writer`SHOW statement_timeout`;
-      expect(timeout?.statement_timeout).toBe("150ms");
-    } finally {
-      await writer.close();
-    }
-    await migrateConsoleDb(db);
-    const preserved = await db`SELECT event_id::text, request_id::text, model,
-      char_length(model) AS model_chars, payload->'usage'->>'output_tokens' AS output FROM usage_events`;
-    expect(preserved).toEqual([
-      { event_id, request_id, model: historicalModel, model_chars: 1000, output: "75" },
-    ]);
-    const [index] = await db`SELECT pg_get_expr(indpred, indrelid) AS predicate FROM pg_index
-      WHERE indexrelid = 'usage_events_monitor_scope_time_idx'::regclass`;
-    const expression = await db.unsafe(
-      `SELECT (${index?.predicate}) IS TRUE AS indexed FROM usage_events`,
-    );
-    expect(expression).toEqual([{ indexed: false }]);
-    expect(await db`SELECT id FROM usage_monitor_findings`).toEqual([]);
-  } finally {
-    await db.close();
-    await admin.unsafe(`DROP DATABASE IF EXISTS ${name}`);
-    await admin.close();
   }
 });

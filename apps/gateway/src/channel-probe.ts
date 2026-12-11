@@ -6,7 +6,7 @@ import {
   planChannelProbe,
   type PreparedProbe,
 } from "@gateway/ai";
-import { resolveProviderPlugin } from "@gateway/plugin-engine";
+import { resolvePinnedProviderPlugin } from "@gateway/plugin-engine";
 import { VertexTokens } from "@gateway/runtime";
 import { createChannelSigner } from "./inference/ai.ts";
 import type { InternalApiDeps } from "./internal-route-types.ts";
@@ -80,6 +80,7 @@ export async function probeChannelConnectivity(
     operation?: Operation | undefined;
     timeout_ms: number;
     recover_on_success?: boolean | undefined;
+    verify_connection?: boolean | undefined;
   },
   signal?: AbortSignal,
 ) {
@@ -91,11 +92,16 @@ export async function probeChannelConnectivity(
       body: { error: { code: "not_found", message: "Channel not found" } },
     };
   }
-  const resolved = resolveProviderPlugin(channel.kind, channel.provider_plugin_id, snap);
+  const resolved = resolvePinnedProviderPlugin(channel.adapter_version_id, snap);
   if (!resolved) {
     return {
       status: 400 as const,
-      body: { error: { code: "unknown_provider", message: `Unknown provider: ${channel.kind}` } },
+      body: {
+        error: {
+          code: "unknown_provider",
+          message: "Channel has no enabled bound provider adapter",
+        },
+      },
     };
   }
   const policyProbe =
@@ -209,8 +215,10 @@ export async function probeChannelConnectivity(
       parsedProbeBody.error !== undefined;
     const probeSubcode = classifyUpstreamErrorSubcode(resp.status, parsedProbeBody);
     const providerRejection = evaluateErrorRules(resp.status, parsedProbeBody, probe.errorRules);
-    const recoverable =
-      resp.ok && classified && !declaredError && !probeSubcode && !providerRejection;
+    const accepted = resp.ok && classified && !declaredError && !probeSubcode && !providerRejection;
+    const invalidEvidence =
+      accepted && body.verify_connection && !probe.confirmsService(parsedProbeBody);
+    const recoverable = accepted && !invalidEvidence;
     let recovered = false;
     if (
       body.recover_on_success &&
@@ -228,7 +236,9 @@ export async function probeChannelConnectivity(
       severity: recoverable ? "info" : "warn",
       reason: recoverable
         ? "probe_reachable"
-        : (probeSubcode ?? providerRejection?.retry_kind ?? `probe_http_${resp.status}`),
+        : (probeSubcode ??
+          providerRejection?.retry_kind ??
+          (invalidEvidence ? "probe_invalid_service_response" : `probe_http_${resp.status}`)),
       detail: {
         http_status: resp.status,
         latency_ms: latencyMs,
@@ -242,12 +252,15 @@ export async function probeChannelConnectivity(
       recoverable,
       body: {
         ok: recoverable,
+        config_revision: channel.config_revision,
+        connection_revision: channel.connection_revision,
         reachable,
         recovered,
         http_status: resp.status,
         latency_ms: latencyMs,
         probe_method: method,
         probe_path: url.pathname,
+        ...(invalidEvidence && { error: "The upstream response did not confirm this service" }),
         response_excerpt: text.slice(0, probeExcerptLength),
       },
     };
@@ -270,6 +283,8 @@ export async function probeChannelConnectivity(
       recoverable: false,
       body: {
         ok: false,
+        config_revision: channel.config_revision,
+        connection_revision: channel.connection_revision,
         reachable: false,
         recovered: false,
         http_status: null,

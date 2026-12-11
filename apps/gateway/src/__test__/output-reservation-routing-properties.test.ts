@@ -64,7 +64,9 @@ function observeBudget(deps: ReturnType<typeof makeFakeDeps>, budget: bigint) {
 function observeWire(deps: ReturnType<typeof makeFakeDeps>, primaryFails = false, chat = false) {
   const outbound: [string, number][] = [];
   const send = async (url: URL, request: Parameters<typeof deps.transport.fetchFast>[1]) => {
-    const body = JSON.parse(String(request.body)) as Record<string, number>;
+    const body = JSON.parse(
+      typeof request.body === "string" ? request.body : await new Response(request.body).text(),
+    ) as Record<string, number>;
     outbound.push([url.port, (body.max_tokens ?? body.max_completion_tokens)!]);
     if (primaryFails && url.port === "18081") {
       return {
@@ -87,6 +89,133 @@ function observeWire(deps: ReturnType<typeof makeFakeDeps>, primaryFails = false
   deps.transport.fetchFast = send;
   return outbound;
 }
+
+test.each([18, 19])(
+  "symptom: context admission does not check the actual budget-clamped output limit %s",
+  async (budget) => {
+    const model = "budget-context";
+    const { snap, rawKey } = makeGatewayFixture({
+      model,
+      maxOutputTokens: 64,
+      customerRates: { output_tokens: one },
+      supplierRates: { output_tokens: half },
+    });
+    snap.models.get(model)!.context_length = 64;
+    const deps = makeFakeDeps(snap, makeConfig({ minClampedOutputTokens: 8 }));
+    const outbound = observeWire(deps);
+    const { usage } = observeBudget(deps, BigInt(budget));
+    const response = await postBudgetRequest(deps, rawKey, {
+      model,
+      max_tokens: 64,
+      messages: [{ role: "user", content: "a".repeat(184) }],
+    });
+    const wire = await response.text();
+    if (budget === 18) {
+      expect(response.status, wire).toBe(200);
+      expect(response.headers.get("x-gateway-clamped-max-tokens")).toBe("18");
+      expect(outbound.map((entry) => entry[1])).toEqual([18]);
+      expect(usage).toHaveLength(1);
+    } else {
+      expect(response.status, wire).toBe(400);
+      expect(JSON.parse(wire).error.code).toBe("context_length_exceeded");
+      expect(outbound).toEqual([]);
+      expect(usage).toEqual([]);
+    }
+  },
+);
+
+test.each(["signed", "renamed", "replaced"] as const)(
+  "symptom: context accounting loses input or output when the request is adapted (%s)",
+  async (mode) => {
+    const model = "adapted-context";
+    const { snap, rawKey, channelId, route, custPriceId, supPriceId } = makeGatewayFixture({
+      model,
+      maxOutputTokens: 64,
+      customerRates: { input_tokens: one },
+      supplierRates: { input_tokens: one },
+    });
+    snap.models.get(model)!.context_length = 64;
+    for (const id of [custPriceId, supPriceId])
+      snap.prices.get(id)!.ceilings.input_tokens = mode === "replaced" ? "3" : "500";
+    const plugin = snap.plugins.get(snap.channels.get(channelId)!.adapter_version_id)!;
+    plugin.builtin = false;
+    plugin.provider_config = {
+      ...plugin.provider_config!,
+      ...(mode === "signed"
+        ? { auth: { scheme: "query", param_name: "fixture" } }
+        : { base_dialect: "passthrough" }),
+    };
+    route.adapter_overrides = {
+      request_transforms:
+        mode === "signed"
+          ? [{ op: "force_set", path: "max_tokens", value: 18 }]
+          : mode === "renamed"
+            ? [{ op: "rename", from: "messages", to: "turns" }]
+            : [{ op: "force_set", path: "messages", value: [{ role: "user", content: "OK" }] }],
+    };
+    const deps = makeFakeDeps(snap, makeConfig());
+    deps.snapshot.decryptChannelSecret = () => "fixture-key";
+    const outbound = observeWire(deps);
+    const { usage } = observeBudget(deps, 10000n);
+    const response = await postBudgetRequest(deps, rawKey, {
+      model,
+      max_tokens: mode === "signed" ? 64 : 18,
+      messages: [{ role: "user", content: "a".repeat(mode === "signed" ? 184 : 185) }],
+    });
+    const wire = await response.text();
+    expect(response.status, wire).toBe(mode === "renamed" ? 400 : 200);
+    expect(outbound.map((entry) => entry[1])).toEqual(mode === "renamed" ? [] : [18]);
+    expect(usage).toHaveLength(mode === "renamed" ? 0 : 1);
+  },
+);
+
+test("symptom: exhausting same-model channels loses the context-window fallback after a known upstream failure", async () => {
+  const model = "short-context";
+  const fallback = "long-context";
+  const { snap, rawKey, channelId, route } = makeGatewayFixture({
+    model,
+    maxOutputTokens: 64,
+    baseUrl: "http://127.0.0.1:18081",
+    customerRates: { output_tokens: one },
+    supplierRates: { output_tokens: half },
+  });
+  const channel = snap.channels.get(channelId)!;
+  const sameModel = addBackupChannel(snap, channel, { base_url: "http://127.0.0.1:18082" });
+  const biggerModel = addBackupChannel(snap, channel, { base_url: "http://127.0.0.1:18083" });
+  const baseModel = snap.models.get(model)!;
+  snap.models.set(model, { ...baseModel, context_length: 64 });
+  snap.models.set(fallback, { ...baseModel, name: fallback, context_length: 128 });
+  route.retry_policy = { max_attempts: 2 };
+  const replacement = {
+    ...route,
+    id: crypto.randomUUID(),
+    channel_id: sameModel,
+    priority: route.priority - 1,
+  };
+  route.adapter_overrides = {
+    request_transforms: [{ op: "force_set", path: "max_tokens", value: 18 }],
+  };
+  snap.routesByModel.get(model)!.push(replacement);
+  snap.routesByModel.set(fallback, [
+    { ...replacement, id: crypto.randomUUID(), channel_id: biggerModel, model_name: fallback },
+  ]);
+  const deps = makeFakeDeps(snap, makeConfig({ minClampedOutputTokens: 0 }));
+  const outbound = observeWire(deps, true);
+  observeBudget(deps, 1000n);
+  const response = await postBudgetRequest(deps, rawKey, {
+    model,
+    max_tokens: 64,
+    context_window_fallbacks: [fallback],
+    messages: [{ role: "user", content: "a".repeat(184) }],
+  });
+  expect(response.status, await response.text()).toBe(200);
+  expect(response.headers.get("x-gateway-fallback-reason")).toBe("context_window_exceeded");
+  expect(response.headers.get("x-gateway-routed-model")).toBe(fallback);
+  expect(outbound).toEqual([
+    ["18081", 18],
+    ["18083", 64],
+  ]);
+});
 
 test.each([
   {

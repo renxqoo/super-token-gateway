@@ -23,16 +23,13 @@ const model: CatalogModel = {
   displayName: 'Demo Chat',
   providerBrand: 'Demo',
   description: '',
-  category: 'chat',
   contextLength: 8192,
   maxOutputTokens: 2048,
   operations: ['chat'],
   routingStrategy: 'WEIGHTED',
   adaptiveRouting: null,
   tags: [],
-  listPriceVersionId: null,
-  listRates: {},
-  currency: 'CNY',
+  marketPriceVersionId: null,
   isPublic: true,
   enabled: true,
   pendingReleaseId: null,
@@ -90,8 +87,8 @@ describe('saved market display price', () => {
 
   it('shows the saved fee, currency and associated template in keep mode', async () => {
     const summary = await openSavedPrice({
-      listPriceVersionId: savedVersion,
-      listRates: savedRate,
+      marketPriceVersionId: savedVersion,
+      marketPrice: { id: savedVersion, rates: savedRate, currency: 'CNY' },
     })
 
     await expect.element(summary.getByText(templateName)).toBeVisible()
@@ -101,7 +98,10 @@ describe('saved market display price', () => {
 
   it('shows the saved version and fee after a newer template version is published', async () => {
     const summary = await openSavedPrice(
-      { listPriceVersionId: savedVersion, listRates: savedRate },
+      {
+        marketPriceVersionId: savedVersion,
+        marketPrice: { id: savedVersion, rates: savedRate, currency: 'CNY' },
+      },
       newerVersion
     )
 
@@ -112,10 +112,16 @@ describe('saved market display price', () => {
       .not.toBeInTheDocument()
   })
 
-  it('identifies an existing display price entered manually', async () => {
-    const summary = await openSavedPrice({ listRates: savedRate })
+  it('displays a persisted snapshot without an associated template', async () => {
+    const summary = await openSavedPrice(
+      {
+        marketPriceVersionId: savedVersion,
+        marketPrice: { id: savedVersion, rates: savedRate, currency: 'CNY' },
+      },
+      newerVersion
+    )
 
-    await expect.element(summary.getByText('手动填写')).toBeVisible()
+    await expect.element(summary.getByText('已保存的价格版本')).toBeVisible()
     await expect.element(summary.getByText('0.25 CNY / 1000')).toBeVisible()
   })
 
@@ -132,7 +138,7 @@ describe('saved market display price', () => {
         content_policy_fallbacks: ['claude-sonnet-4-6'],
       },
     }
-    adminServer.on('POST /models', ({ body }) => {
+    adminServer.on('PATCH /models/demo-chat', ({ body }) => {
       submittedBody = body
       return { body: withFallbacks }
     })

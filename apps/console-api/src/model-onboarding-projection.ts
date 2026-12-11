@@ -8,6 +8,7 @@ import {
   channels,
   consoleAuditLogs,
   modelCatalog,
+  priceVersionSnapshots,
   routes,
   routeReleaseRequests,
   type ConsoleDrizzle,
@@ -30,7 +31,7 @@ export async function reserveModelOnboarding(tx: Tx, input: ModelOnboardingInput
   const channelIds = [...new Set(input.deployments.map(({ channel_id }) => channel_id))];
   const upstream = await tx
     .select({
-      enabled: channels.enabled,
+      state: channels.state,
       syncStatus: channels.syncStatus,
       synced: channels.syncedRevision,
       desired: channels.desiredRevision,
@@ -41,8 +42,8 @@ export async function reserveModelOnboarding(tx: Tx, input: ModelOnboardingInput
   if (
     upstream.length !== channelIds.length ||
     upstream.some(
-      ({ enabled, syncStatus, synced, desired, secretPending }) =>
-        !enabled || syncStatus !== "SYNCED" || synced !== desired || secretPending,
+      ({ state, syncStatus, synced, desired, secretPending }) =>
+        state !== "ACTIVE" || syncStatus !== "SYNCED" || synced !== desired || secretPending,
     )
   ) {
     onboardingConflict("Every deployment needs an enabled, synced Console channel");
@@ -56,8 +57,7 @@ export async function reserveModelOnboarding(tx: Tx, input: ModelOnboardingInput
       displayName: model.display_name,
       providerBrand: model.provider_brand,
       description: model.description,
-      category: model.category,
-      contextLength: model.context_length,
+      contextLength: model.context_length ?? null,
       maxOutputTokens: model.max_output_tokens,
       operations: model.operations,
       routingStrategy: model.routing_strategy,
@@ -79,7 +79,7 @@ export async function reserveModelOnboarding(tx: Tx, input: ModelOnboardingInput
           modelName: model.name,
           channelId: item.channel_id,
           upstreamModel: item.upstream_model,
-          operations: model.operations,
+          operationAllowlist: item.operation_allowlist ?? null,
           priority: item.priority,
           weight: item.weight,
           billingPriceId: input.billing_price_id,
@@ -171,12 +171,23 @@ export async function promoteModelOnboarding(
       return;
     }
 
+    await tx
+      .insert(priceVersionSnapshots)
+      .values({
+        id: price.id,
+        side: price.side,
+        currency: price.currency,
+        basis: price.basis,
+        rates: price.rates,
+        ceilings: price.ceilings,
+        pricingSpec: price.pricing_spec ?? null,
+      })
+      .onConflictDoNothing({ target: priceVersionSnapshots.id });
+
     const [model] = await tx
       .update(modelCatalog)
       .set({
-        listPriceVersionId: price.id,
-        listRates: price.rates,
-        currency: price.currency,
+        marketPriceVersionId: price.id,
         syncedRevision: modelRevision,
         desiredRevision: modelRevision,
         syncStatus: "SYNCED",

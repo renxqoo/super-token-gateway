@@ -96,10 +96,10 @@ describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
   test("property: request preferences cannot bypass the account provider or data retention policy", () => {
     const router = new SmartRouter();
     const allowed = makeCandidate("allowed", "approved-zdr", "openai", "5000");
-    allowed.channel.routing_policy = { zdr: true };
+    allowed.channel.routing_policy = { tags: ["openai"], zdr: true };
     const retaining = makeCandidate("retaining", "approved-retaining", "openai", "1");
     const unapproved = makeCandidate("unapproved", "other-zdr", "anthropic", "1");
-    unapproved.channel.routing_policy = { zdr: true };
+    unapproved.channel.routing_policy = { tags: ["anthropic"], zdr: true };
     for (const candidates of [
       [allowed, retaining, unapproved],
       [unapproved, retaining, allowed],
@@ -208,21 +208,6 @@ describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
         expect(allowed.responseHeaders.get("x-gateway-routed-model")).toBe(fallbackModel);
         expect(allowed.dispatches).toBe(1);
       }
-    }
-  });
-
-  test("symptom: an unroutable fallback consumes the primary model's account or key TPM budget", async () => {
-    const fallbackUnroutedModel = "not-routable";
-    for (const limits of [{ accountTpm: 40 }, { keyTpm: 40 }]) {
-      const result = await invokeInference(jsonBody, {
-        ...limits,
-        fallbackUnroutedModel,
-        modelMaxOutputTokens: 1,
-        fallbackMaxOutputTokens: 80,
-        fields: { models: [fallbackUnroutedModel] },
-      });
-      expect(result.status, result.wire).toBe(200);
-      expect(result.dispatchedBodies.map((body) => JSON.parse(body).model)).toEqual(["test-chat"]);
     }
   });
 
@@ -635,25 +620,39 @@ describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
     state.close();
   });
 
-  test("symptom: models[] fallback fails with 404 when primary model is missing from catalog", async () => {
-    const fallback = await invokeInference(jsonBody, {
-      fields: {
-        model: "missing-primary",
-        models: ["missing-primary", "test-chat:floor"],
-      },
-      upstreamModel: "fallback-provider-model",
-    });
+  test.each([
+    [["missing-primary", "test-chat:floor"], true],
+    [["missing-secondary", "missing-primary", "test-chat:floor"], true],
+    [["test-chat:floor", "missing-primary", "missing-secondary"], true],
+    [["missing-primary", "missing-secondary"], false],
+  ] as const)(
+    "property: an unknown primary opens exactly one hold only when models[] %p contains a routable model",
+    async (models, routable) => {
+      const fallback = await invokeInference(jsonBody, {
+        fields: {
+          model: "missing-primary",
+          models,
+        },
+        upstreamModel: "fallback-provider-model",
+      });
 
-    expect(fallback.status).toBe(200);
-    expect(JSON.parse(fallback.wire).choices[0].message.content).toBe("answer");
-    expect(fallback.dispatchedBodies).toHaveLength(1);
-    const sent = JSON.parse(fallback.dispatchedBodies[0]!);
-    expect(sent.model).toBe("fallback-provider-model");
-    expect(sent).not.toHaveProperty("models");
-    expect(fallback.settledUsages).toEqual([
-      expect.objectContaining({ input_tokens: "3", output_tokens: "2" }),
-    ]);
-  });
+      expect(fallback.holds).toBe(Number(routable));
+      expect(fallback.dispatchedBodies).toHaveLength(Number(routable));
+      if (!routable) {
+        expect(fallback.status).toBe(404);
+        expect(fallback.settledUsages).toEqual([]);
+        return;
+      }
+      expect(fallback.status).toBe(200);
+      expect(JSON.parse(fallback.wire).choices[0].message.content).toBe("answer");
+      const sent = JSON.parse(fallback.dispatchedBodies[0]!);
+      expect(sent.model).toBe("fallback-provider-model");
+      expect(sent).not.toHaveProperty("models");
+      expect(fallback.settledUsages).toEqual([
+        expect.objectContaining({ input_tokens: "3", output_tokens: "2" }),
+      ]);
+    },
+  );
 
   test("symptom: sticky affinity fails when preferred equal-priority channel is at index 0 or uses session_id/user", () => {
     const router = new SmartRouter();

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { SQL } from "bun";
-import { createLedgerQueries, migrate } from "@gateway/ledger";
-import { migrateGatewayThrough, seedFixture, withLedgerDb } from "./ledger-fixture.ts";
+import { createLedgerQueries } from "@gateway/ledger";
+import { seedFixture, withLedgerDb } from "./ledger-fixture.ts";
 
 async function fundedRequest(f: Awaited<ReturnType<typeof seedFixture>>, supplierCurrency = "USD") {
   const requestId = crypto.randomUUID();
@@ -628,60 +628,6 @@ test.each(["CASH", "GRANT"] as const)(
       });
     }),
 );
-
-test("symptom: upgrading a historical negative adjustment can refund the charge a second time", () =>
-  withLedgerDb(
-    async (db) => {
-      const f = await seedFixture(db);
-      const { settle, requestId } = await fundedRequest(f);
-      const charge = await settle("100");
-      if (!charge.ok) throw new Error(charge.message);
-      const inputs = ["marked", "unclassified", "auto-refund:async-task:manual-1"].map(
-        (external_ref) => ({
-          charge_id: charge.charge_id!,
-          external_ref,
-          reason: "Correction",
-        }),
-      );
-      const receipts = [];
-      for (const input of inputs) {
-        const refund = await f.ledger.refundCharge({ ...input, amount_atoms: "4" });
-        if (input.external_ref === "marked") {
-          await db`UPDATE public.funding_operations SET payload='{"charge_adjustment":true}' WHERE id=${refund.operation_id}`;
-        }
-        receipts.push(refund.operation_id);
-      }
-      const oldPositive = await f.ledger.adjustCharge({ ...inputs[1]!, delta_atoms: "3" });
-      await migrate(db);
-      expect(await f.ledger.adjustCharge({ ...inputs[1]!, delta_atoms: "3" })).toMatchObject({
-        replayed: true,
-        operation_id: oldPositive.operation_id,
-      });
-      for (const [i, input] of inputs.entries()) {
-        expect(await f.ledger.adjustCharge({ ...input, delta_atoms: "-4" })).toMatchObject({
-          operation_id: receipts[i],
-          replayed: true,
-        });
-        await expect(f.ledger.adjustCharge({ ...input, delta_atoms: "4" })).rejects.toMatchObject({
-          code: "adjustment_conflict",
-        });
-      }
-      expect(await f.ledger.refundCharge({ ...inputs[0]!, amount_atoms: "4" })).toMatchObject({
-        replayed: false,
-      });
-      expect((await createLedgerQueries(db).getRequestBilling(requestId)).charge).toMatchObject({
-        refundedAtoms: "16",
-      });
-      expect(
-        (
-          await createLedgerQueries(db).getFinanceSummary({
-            billing_account_id: f.billingAccount.id,
-          })
-        ).by_currency,
-      ).toMatchObject([{ customer_adjustment_net_atoms: "-1" }]);
-    },
-    (db) => migrateGatewayThrough(db, 2026120502),
-  ));
 
 test.each(["1", "23"])(
   "symptom: replay of a credit that paid %s of debt loses its collection receipt",

@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { test, expect } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import {
@@ -34,7 +35,7 @@ test("independent Gateway retains a funded supplier after an overrun and routes 
     await adminRequest("PUT", "/internal/v1/channels", {
       id: f.channels[1]!.id,
       account_id: backup.id,
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       name: f.channels[1]!.name,
       base_url: `${low.url}/openai`,
       rpm: 10000,

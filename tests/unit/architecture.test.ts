@@ -74,7 +74,7 @@ test("apps keep strict responsibility boundaries and never reference legacy arti
       /@gateway\/(?:console-api|gateway|ai(?!\/values$)|protocol|plugin-engine(?!\/operations$)|storage|core-client)|drizzle-orm/,
     "mock-providers": /@gateway\//,
     "front-admin":
-      /@gateway\/(?!(?:kernel|ai\/values|ai\/playground|contracts\/public-inference)$)/,
+      /@gateway\/(?!(?:kernel|ai\/values|ai\/playground|contracts\/(?:public-inference|supplier-receipt-review))$)/,
     "front-client":
       /@gateway\/(?!(?:kernel|ai\/values|ai\/playground|contracts\/public-inference)$)/,
   };
@@ -312,7 +312,6 @@ test("ai entry points export an explicit list in which every name has a producti
       "mergeAdapterOverrides",
       "mergeOverridesForResolved",
       "observePlaintext",
-      "prepareProviderPayload",
       "renderEndpointUrl",
       "StreamTranslator",
       "stripCustomToolType",

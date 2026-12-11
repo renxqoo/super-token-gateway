@@ -2,7 +2,9 @@ import { ModelError, optionalObject } from "../values/errors.ts";
 import type { Protocol, Usage, UsageCachePartition, UsageDialect } from "../values/vocabulary.ts";
 import type { StreamNonTextOutput } from "./stream-decode.ts";
 import {
+  assertCompleteCacheWriteUsage,
   clearCacheWriteUsage,
+  completeFinalTokenUsage,
   extractStreamUsage,
   extractUsage,
   hasPositivePromptCache,
@@ -13,6 +15,7 @@ import {
   usageTotalConflict,
   usageTotalConflicts,
 } from "./usage.ts";
+import { geminiOutputTokens } from "./token-usage-evidence.ts";
 
 import { createOpenAIStreamTotals } from "./stream-openai-totals.ts";
 
@@ -62,15 +65,19 @@ function advanceGeminiTerminalCounts(
     return;
   if (declaredTotal !== undefined) {
     const { prompt, tool, cache, candidates, thoughts } = next;
-    const sum = (prompt ?? cache ?? 0n) + (tool ?? 0n) + (candidates ?? 0n) + (thoughts ?? 0n);
+    const withoutExtraThoughts = (prompt ?? cache ?? 0n) + (tool ?? 0n) + (candidates ?? 0n);
+    const sum = withoutExtraThoughts + (thoughts ?? 0n);
     const total = BigInt(declaredTotal);
+    const inclusive =
+      candidates !== undefined && candidates >= (thoughts ?? 0n) && withoutExtraThoughts === total;
     if (
-      sum > total ||
-      (prompt !== undefined &&
-        tool !== undefined &&
-        candidates !== undefined &&
-        thoughts !== undefined &&
-        sum !== total)
+      !inclusive &&
+      (sum > total ||
+        (prompt !== undefined &&
+          tool !== undefined &&
+          candidates !== undefined &&
+          thoughts !== undefined &&
+          sum !== total))
     )
       return;
   }
@@ -95,8 +102,9 @@ export class StreamUsage {
   get outputTokenFloor(): string | undefined {
     const count = this.lastReportedOutput;
     const reasoning = this.kind === "gemini" ? this.usage?.reasoning_tokens : undefined;
+    const input = promptTokenTotal(this.usage);
     return count !== undefined && reasoning !== undefined
-      ? (BigInt(count) + BigInt(reasoning)).toString()
+      ? geminiOutputTokens(count, reasoning, input?.toString(), this.pendingGeminiTotal)
       : count;
   }
 
@@ -147,11 +155,17 @@ export class StreamUsage {
   }
 
   assertUsageTotal(usage: Usage | undefined): void {
+    assertCompleteCacheWriteUsage(usage, this.kind, this.options.cachePartition);
     const total = this.pendingGeminiTotal ?? this.openAITotals?.total;
     if (usageTotalConflicts(usage, total)) {
       this.usageFailed = true;
       throw usageTotalConflict(this.kind);
     }
+  }
+
+  completeUsage(usage: Usage | undefined): Usage | undefined {
+    const total = this.pendingGeminiTotal ?? this.openAITotals?.total;
+    return completeFinalTokenUsage(usage, total, this.kind);
   }
 
   constructor(
@@ -253,6 +267,7 @@ export class StreamUsage {
         this.kind,
         event.aliasedCacheWrites,
         this.usage,
+        this.options.cachePartition,
       );
       if (cacheWrites) {
         reported ??= this.usage ? retainInputEvidence(this.usage, { ...this.usage }) : {};
@@ -421,6 +436,13 @@ export class StreamUsage {
         throw usageTotalConflict(this.kind);
       }
       this.geminiTerminalCounts = counts;
+      if (reported && counts.candidates !== undefined)
+        reported.output_tokens = geminiOutputTokens(
+          counts.candidates.toString(),
+          reported.reasoning_tokens,
+          nextInput?.toString(),
+          total ?? prior,
+        );
       if (total !== undefined) {
         if (prior !== undefined && prior !== total) {
           const verifiedAdvance =
@@ -449,16 +471,25 @@ export class StreamUsage {
         input !== undefined &&
         BigInt(total) === input + BigInt(reasoning);
       const candidates = candidateCount ?? (inferredZero ? "0" : undefined);
-      if (inferredZero) reported.output_tokens = reasoning;
+      if (candidates !== undefined)
+        reported.output_tokens = geminiOutputTokens(
+          candidates,
+          reasoning,
+          input?.toString(),
+          total,
+        );
       this.observeReportedOutput(candidates);
       hasFreshOutput = (finalUsageFrame || inlineChatFrame) && candidates !== undefined;
       const thoughtUsage = readUsageQuantity(gemini, "thoughtsTokenCount", "reasoning_tokens");
       if (thoughtUsage !== undefined) {
         this.geminiThoughtUsagePending = false;
         if (candidates === undefined && this.pendingFinalCandidates !== undefined) {
-          reported.output_tokens = (
-            BigInt(this.pendingFinalCandidates) + BigInt(thoughtUsage)
-          ).toString();
+          reported.output_tokens = geminiOutputTokens(
+            this.pendingFinalCandidates,
+            thoughtUsage,
+            input?.toString(),
+            total,
+          );
           hasFreshOutput = true;
         }
         this.pendingFinalCandidates = undefined;

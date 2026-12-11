@@ -201,7 +201,7 @@ test("property: generation lookup resolves opaque delivered IDs without persisti
       model_name: model,
       channel_id: channel.id,
       upstream_model: model,
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: customer.id,
       cost_version_id: supplier.id,
     });

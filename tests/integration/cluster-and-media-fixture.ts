@@ -1,3 +1,4 @@
+import { provisionFixtureChannel } from "./helpers/channel-fixture.ts";
 import { localInternalCredentials } from "../../scripts/local-internal-auth.ts";
 import { afterAll, beforeAll } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -136,6 +137,28 @@ export async function internalCall(
   path: string,
   body?: unknown,
 ): Promise<{ status: number; data: Record<string, unknown> }> {
+  if (method === "PUT" && path === "/internal/v1/channels" && body && typeof body === "object") {
+    const input = body as Record<string, unknown>;
+    if (!Object.hasOwn(input, "expected_connection_revision") && !Object.hasOwn(input, "state")) {
+      const { enabled, ...fixture } = input;
+      return provisionFixtureChannel(
+        db,
+        (payload) => internalCall(app, method, path, payload),
+        { ...fixture, state: enabled === false ? "PAUSED" : "DRAFT" },
+        enabled !== false,
+        (id, revision) => {
+          const { api_key: _key, source_revision, ...saved } = fixture;
+          return internalCall(app, method, path, {
+            ...saved,
+            id,
+            state: "ACTIVE",
+            expected_connection_revision: revision,
+            ...(typeof source_revision === "number" && { source_revision: source_revision + 1 }),
+          });
+        },
+      );
+    }
+  }
   const res = await app.fetch(
     new Request(`http://internal.local${path}`, {
       method,

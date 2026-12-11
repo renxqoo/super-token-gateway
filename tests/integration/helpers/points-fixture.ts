@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../../fixtures/provider-adapters.ts";
 import { expect } from "bun:test";
 import type { ConsoleConfig } from "@gateway/console-api";
 import { createConsoleTestHarness } from "./console-harness.ts";
@@ -145,10 +146,10 @@ export async function createPointsFixture(overrides: Partial<ConsoleConfig> = {}
       external_ref: model,
       amount_atoms: "10000000",
     });
-    const channel = await post<{ id: string }>("channels", {
+    const { data: channel } = await h.createActiveChannel<{ id: string }>(admin, {
       account_id: account.id,
       name: model,
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       base_url: h.mockUrl,
       api_key: "points-fixture-key",
     });
@@ -177,13 +178,13 @@ export async function createPointsFixture(overrides: Partial<ConsoleConfig> = {}
       display_name: model,
       operations: ["chat"],
       max_output_tokens: 50,
-      list_price_template_id: billing.id,
+      market_price_version_id: billing.currentPriceVersionId,
     });
     await post("routes", {
       model_name: model,
       channel_id: channel.id,
       upstream_model: model,
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: billing.currentPriceVersionId,
       cost_version_id: supplier.currentPriceVersionId,
     });

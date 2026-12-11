@@ -1,8 +1,11 @@
 import { optionalObject } from "../values/errors.ts";
-import type { Protocol, Usage } from "../values/vocabulary.ts";
+import type { Protocol, Usage, UsageCachePartition } from "../values/vocabulary.ts";
+import { applyBodyTransforms, getAtPath } from "../provider/declarative.ts";
+import { assertSafeFieldPath } from "../provider/guards.ts";
+import type { BodyTransformRule } from "../provider/config.ts";
 import { copyExact } from "./json.ts";
 import { encodeSSE, type SSEEvent } from "./sse.ts";
-import { publicUsage } from "./response.ts";
+import { publicPromptTokens, publicUsage } from "./response.ts";
 import { readUsageQuantity } from "./usage.ts";
 
 const passthroughEncoder = new TextEncoder();
@@ -53,11 +56,31 @@ export function encodeSameProtocolEvent(
 
 const chatUsageDetails = [
   ["prompt_tokens_details", "cached_tokens", "cached_input_tokens"],
+  ["prompt_tokens_details", "audio_tokens", "audio_input_tokens"],
+  ["prompt_tokens_details", "image_tokens", "image_input_tokens"],
   ["completion_tokens_details", "reasoning_tokens", "reasoning_tokens"],
+  ["completion_tokens_details", "audio_tokens", "audio_output_tokens"],
+  ["completion_tokens_details", "image_tokens", "image_output_tokens"],
 ] as const;
 
-export function createNativeChatUsageTail(model: string, metersOpenAI: boolean) {
+export function createNativeChatUsageTail(
+  model: string,
+  metersOpenAI: boolean,
+  cachePartition?: UsageCachePartition,
+) {
   const observedDetails = new Set<(typeof chatUsageDetails)[number][2]>();
+  const writes = cachePartition?.writes;
+  const configured = writes
+    ? ([
+        ...writes.total_fields.map((path) => [path, "cache_write_tokens"] as const),
+        [writes.ttl_5m_field, "cache_write_5m_tokens"],
+        [writes.ttl_1h_field, "cache_write_1h_tokens"],
+      ] as const)
+    : [];
+  const observedWrites = new Map<
+    string,
+    "cache_write_tokens" | "cache_write_5m_tokens" | "cache_write_1h_tokens"
+  >();
   let identity: Record<string, unknown> | undefined;
   let pending: { body: Record<string, unknown>; event: SSEEvent; complete: boolean } | undefined;
   return {
@@ -66,6 +89,9 @@ export function createNativeChatUsageTail(model: string, metersOpenAI: boolean) 
         identity = { id: body.id, created: body.created };
       const reported = optionalObject(body.usage);
       if (metersOpenAI) {
+        for (const [path, metric] of configured)
+          if (path !== undefined && getAtPath(reported, assertSafeFieldPath(path)) !== undefined)
+            observedWrites.set(path, metric);
         for (const [group, key, metric] of chatUsageDetails) {
           const quantity = optionalObject(reported[group])[key];
           if (quantity !== undefined && quantity !== null) observedDetails.add(metric);
@@ -84,9 +110,31 @@ export function createNativeChatUsageTail(model: string, metersOpenAI: boolean) 
     complete(usage: Usage | undefined, nativeFinalUsage: boolean): Uint8Array[] {
       let usageFrame: Uint8Array | undefined;
       const reported = optionalObject(pending?.body.usage);
+      const cacheUpdates: BodyTransformRule[] = [];
+      const nativeUsage = observedWrites.size > 0 ? publicUsage(usage, "messages") : {};
+      const writeDetails = optionalObject(nativeUsage.cache_creation);
+      const cacheValues = {
+        cache_write_tokens: nativeUsage.cache_creation_input_tokens,
+        cache_write_5m_tokens: writeDetails.ephemeral_5m_input_tokens,
+        cache_write_1h_tokens: writeDetails.ephemeral_1h_input_tokens,
+      };
+      for (const [path, metric] of observedWrites) {
+        const parts = assertSafeFieldPath(path);
+        const prior = readUsageQuantity(
+          optionalObject(getAtPath(reported, parts.slice(0, -1))),
+          parts.at(-1)!,
+          metric,
+        );
+        if (prior === usage?.[metric]) continue;
+        cacheUpdates.push(
+          usage?.[metric] === undefined
+            ? { op: "drop", path }
+            : { op: "force_set", path, value: cacheValues[metric] },
+        );
+      }
       const missingDetails = chatUsageDetails.some(
         ([group, key, metric]) =>
-          observedDetails.has(metric) &&
+          (observedDetails.has(metric) || usage?.[metric] !== undefined) &&
           readUsageQuantity(optionalObject(reported[group]), key, metric) !== usage?.[metric],
       );
       const staleCounts =
@@ -95,12 +143,14 @@ export function createNativeChatUsageTail(model: string, metersOpenAI: boolean) 
         usage?.input_tokens !== undefined &&
         usage.output_tokens !== undefined &&
         (readUsageQuantity(reported, "prompt_tokens", "input_tokens") !==
-          (BigInt(usage.input_tokens) + BigInt(usage.cached_input_tokens ?? "0")).toString() ||
+          publicPromptTokens(usage).toString() ||
           readUsageQuantity(reported, "completion_tokens", "output_tokens") !==
             usage.output_tokens);
       if (
         usage?.output_tokens !== undefined &&
-        (pending ? !pending.complete || missingDetails || staleCounts : !nativeFinalUsage)
+        (pending
+          ? !pending.complete || missingDetails || staleCounts || cacheUpdates.length > 0
+          : !nativeFinalUsage)
       ) {
         const base = pending?.body ?? identity ?? {};
         const metered = publicUsage(usage, "chat");
@@ -115,7 +165,7 @@ export function createNativeChatUsageTail(model: string, metersOpenAI: boolean) 
             model,
             object: "chat.completion.chunk",
             choices: [],
-            usage: merged,
+            usage: cacheUpdates.length ? applyBodyTransforms(merged, cacheUpdates) : merged,
           }),
         );
       } else if (pending) {

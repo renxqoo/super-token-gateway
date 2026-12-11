@@ -13,6 +13,7 @@ import { SdkExamples } from '@/components/display/sdk-examples'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
+import { modelCapabilityLabels } from './model-capabilities'
 import { ModelCostEstimate } from './model-cost-estimate'
 
 export function ModelDetailPage({ modelName }: { modelName: string }) {
@@ -80,7 +81,12 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
                       value: <CopyableText value={model.name} />,
                     },
                     { label: '厂商', value: model.provider_brand },
-                    { label: '分类', value: model.category },
+                    {
+                      label: '模型能力',
+                      value: model.capabilities
+                        .map((value) => modelCapabilityLabels[value])
+                        .join('、'),
+                    },
                     {
                       label: '上下文窗口',
                       value: model.context_length
@@ -94,7 +100,7 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
                         : '—',
                     },
                     {
-                      label: '支持操作',
+                      label: '开放的 API',
                       value: (
                         <div className='flex flex-wrap gap-1'>
                           {model.operations.map((op) => (
@@ -186,9 +192,11 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
                             <div className='flex items-center justify-between gap-2'>
                               <div className='font-medium'>
                                 {ep.channel_name}{' '}
-                                <span className='font-mono text-muted-foreground'>
-                                  ({ep.provider})
-                                </span>
+                                {ep.adapter_name && (
+                                  <span className='font-mono text-muted-foreground'>
+                                    ({ep.adapter_name})
+                                  </span>
+                                )}
                               </div>
                               <Badge
                                 variant={

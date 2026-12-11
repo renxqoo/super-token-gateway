@@ -426,8 +426,7 @@ export function SupplierStatementTab() {
   return (
     <div className='space-y-4'>
       <div className='rounded-lg border bg-muted/30 px-4 py-2.5 text-xs text-muted-foreground'>
-        按<strong>上游账户 × 供应商原币种</strong>核算，直接用于核对 OpenAI /
-        Anthropic / DeepSeek 等供应商账单。勾稽公式：
+        按<strong>上游账户和原币种</strong>核对供应商账单。余额按以下公式计算。
         <span className='font-medium text-foreground'>
           期初余额 + 本期充值 − 本期上游成本 ± 本期调账净额 = 期末余额
         </span>

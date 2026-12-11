@@ -116,13 +116,14 @@ function makeGatewayHarness(options: {
       id: ch.id,
       account_id: "up-acct",
       name: ch.name,
-      kind: "openai",
-      provider_plugin_id: "plugin-openai",
+      adapter_version_id: "plugin-openai",
       base_url: `${baseUrl}/${ch.id}`,
       secret_ciphertext: "enc",
       rpm: ch.rpm ?? 1000,
       concurrency: ch.concurrency ?? 100,
-      enabled: true,
+      state: "ACTIVE",
+      connection_revision: 1,
+      verified_connection_revision: 1,
       routing_policy: ch.routing_policy ?? {},
       adapter_config: {},
       config_revision: 1,
@@ -142,6 +143,7 @@ function makeGatewayHarness(options: {
       model_name: r.model_name,
       channel_id: r.channel_id,
       upstream_model: r.upstream_model,
+      operation_allowlist: null,
       operations: ["chat"],
       priority: r.priority ?? 10,
       weight: r.weight ?? 10,
@@ -706,12 +708,20 @@ describe("OpenRouter percentile preferences, proactive capacity shedding, and se
       const third = await harness.callChat({
         model: "chat-cap",
         max_tokens: 290,
-        messages: [{ role: "user", content: "busy channel tpm headroom is now spent" }],
+        messages: [{ role: "user", content: "reuse the channel after exact token reconciliation" }],
       });
       expect(third.status, await third.clone().text()).toBe(200);
-      expect(third.headers.get("x-gateway-channel")).toBe("idle-b");
+      expect(third.headers.get("x-gateway-channel")).toBe("busy-a");
       expect(third.headers.get("x-gateway-failover")).toBeNull();
-      expect(seenChannels).toEqual(["ch-busy", "ch-idle", "ch-idle"]);
+      const fourth = await harness.callChat({
+        model: "chat-cap",
+        max_tokens: 400,
+        messages: [{ role: "user", content: "actual spend leaves insufficient room" }],
+      });
+      expect(fourth.status, await fourth.clone().text()).toBe(200);
+      expect(fourth.headers.get("x-gateway-channel")).toBe("idle-b");
+      expect(fourth.headers.get("x-gateway-failover")).toBeNull();
+      expect(seenChannels).toEqual(["ch-busy", "ch-idle", "ch-busy", "ch-idle"]);
       expect(harness.openHolds).toBe(0);
     } finally {
       await harness.close();

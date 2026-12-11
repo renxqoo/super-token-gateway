@@ -1,4 +1,6 @@
+import { activateGatewayFixtureChannel } from "./helpers/channel-fixture.ts";
 import { expect, test } from "bun:test";
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { createGatewayRuntime } from "@gateway/gateway";
 import {
   db,
@@ -47,11 +49,11 @@ for (const { kind, valid, invalid, replacement } of cloudCredentialCases) {
       );
       expect(supplier.status).toBe(200);
       const name = `credential-channel-${kind}`;
-      const save = (credentials: unknown, changes?: { id: unknown; enabled: boolean }) =>
+      const save = (credentials: unknown, changes?: { id: unknown; state: string }) =>
         internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
           account_id: supplier.data.id,
           name,
-          kind,
+          adapter_version_id: builtinAdapterVersionId(kind),
           base_url: "https://cloud.invalid",
           api_key: JSON.stringify(credentials),
           ...changes,
@@ -67,15 +69,15 @@ for (const { kind, valid, invalid, replacement } of cloudCredentialCases) {
       const created = await save(valid);
       expect(created.status).toBe(200);
       const before = await channel();
-      expect(before).toMatchObject({ id: created.data.id, enabled: true });
-      const change = { id: created.data.id, enabled: false };
+      expect(before).toMatchObject({ id: created.data.id, state: "ACTIVE" });
+      const change = { id: created.data.id, state: "PAUSED" };
       expect(await save(invalid, change)).toMatchObject(rejection);
       expect(await channel()).toEqual(before);
       expect(await save(replacement, change)).toMatchObject({
         status: 200,
-        data: { id: created.data.id, enabled: false },
+        data: { id: created.data.id, state: "PAUSED" },
       });
-      expect(await channel()).toMatchObject({ id: created.data.id, enabled: false });
+      expect(await channel()).toMatchObject({ id: created.data.id, state: "PAUSED" });
     } finally {
       await runtime.close();
     }
@@ -83,7 +85,7 @@ for (const { kind, valid, invalid, replacement } of cloudCredentialCases) {
 }
 
 test.each(["openai", "anthropic", "gemini"])(
-  "symptom: relabeling a Bedrock channel as %s validates credentials against the wrong Provider",
+  "a Bedrock channel with the routing tag %s still validates the bound adapter's credentials",
   async (kind) => {
     const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
     try {
@@ -109,16 +111,22 @@ test.each(["openai", "anthropic", "gemini"])(
         secretAccessKey: "FixtureSecret456",
         region: "us-east-1",
       });
-      const created = await save({ kind: "bedrock", api_key: credentials });
+      const created = await save({
+        adapter_version_id: builtinAdapterVersionId("bedrock"),
+        api_key: credentials,
+      });
       expect(created.status, JSON.stringify(created.data)).toBe(200);
-      const edit = { id: created.data.id, kind };
+      const edit = { id: created.data.id, routing_policy: { tags: [kind] } };
       expect(await save({ ...edit, api_key: "bearer-only-fixture" })).toMatchObject({
         status: 422,
         data: { error: { code: "invalid_cloud_credentials" } },
       });
       expect(await save({ ...edit, api_key: credentials })).toMatchObject({
         status: 200,
-        data: { kind, provider_plugin_id: created.data.provider_plugin_id },
+        data: {
+          routing_policy: { tags: [kind] },
+          adapter_version_id: created.data.adapter_version_id,
+        },
       });
     } finally {
       await runtime.close();
@@ -286,7 +294,7 @@ test.each([false, true])(
         model_name: f.model,
         channel_id: f.channels[0]!.id,
         upstream_model: "m",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: f.customer.id,
         cost_version_id: f.supplierPrices[0]!.id,
         request_policy: {
@@ -324,7 +332,7 @@ test.each([false, true])(
         {
           id: crypto.randomUUID(),
           expected_epoch: runtime.snapshot.get().epoch,
-          targets: [{ channel_id: f.channels[0]!.id, provider_plugin_id: draft.data.id }],
+          targets: [{ channel_id: f.channels[0]!.id, adapter_version_id: draft.data.id }],
         },
       );
       expect(denied).toMatchObject({
@@ -378,7 +386,7 @@ test.each(["generated", "generated-messages", "unary-only", "numeric-sample"] as
         model_name: f.model,
         channel_id: f.channels[0]!.id,
         upstream_model: "m",
-        operations: [operation],
+        operation_allowlist: [operation],
         billing_price_id: f.customer.id,
         cost_version_id: f.supplierPrices[0]!.id,
         request_policy: policy,
@@ -407,7 +415,7 @@ test.each(["generated", "generated-messages", "unary-only", "numeric-sample"] as
         internalCall(runtime.internalApp, "POST", "/internal/v1/plugin-releases/validate", {
           id: crypto.randomUUID(),
           expected_epoch: runtime.snapshot.get().epoch,
-          targets: [{ channel_id: f.channels[0]!.id, provider_plugin_id: draft.data.id }],
+          targets: [{ channel_id: f.channels[0]!.id, adapter_version_id: draft.data.id }],
           ...(request ? { samples: { [String(draft.data.id)]: { request } } } : {}),
         });
       const accepted = await validate(mode.startsWith("generated") ? undefined : sample);
@@ -426,11 +434,14 @@ test.each(["generated", "generated-messages", "unary-only", "numeric-sample"] as
           {
             id: crypto.randomUUID(),
             expected_epoch: runtime.snapshot.get().epoch,
-            targets: [{ channel_id: f.channels[0]!.id, provider_plugin_id: draft.data.id }],
+            targets: [{ channel_id: f.channels[0]!.id, adapter_version_id: draft.data.id }],
             samples: { [String(draft.data.id)]: { request: sample } },
           },
         );
         expect(release.status, JSON.stringify(release.data)).toBe(200);
+        await activateGatewayFixtureChannel(runtime, String(f.channels[0]!.id), (body) =>
+          internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", body),
+        );
         const rawJson = (JSON as JSON & { rawJSON: (source: string) => unknown }).rawJSON;
         for (const [literal, allowed] of [
           ["0", true],
@@ -446,8 +457,7 @@ test.each(["generated", "generated-messages", "unary-only", "numeric-sample"] as
             "POST",
             "/internal/v1/providers/preview",
             {
-              provider: "openai",
-              provider_plugin_id: draft.data.id,
+              adapter_version_id: draft.data.id,
               upstream_model: "m",
               base_url: upstream.url,
               request_policy: policy,

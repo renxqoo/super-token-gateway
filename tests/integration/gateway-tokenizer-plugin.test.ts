@@ -9,6 +9,219 @@ import { buildRealMatchWasm } from "./gateway-wasm-fixture.ts";
 
 registerGatewayFixture();
 
+test("property: signed upstream JSON uses the same pinned tokenizer for public counting and before dispatch", async () => {
+  const wasmLibPath = resolveWasmtimeLibraryPath();
+  expect(wasmLibPath).not.toBeNull();
+  await withBuiltinProviderFixture(
+    async ({ runtime, addModel, key, requests }) => {
+      const upstreamModel = "signed-metering-fixture";
+      const body = { max_tokens: 8, messages: [{ role: "user", content: "Hi" }] };
+      const call = (model: string, suffix = "", payload = body) =>
+        runtime.publicApp.fetch(
+          new Request(`http://gateway.local/v1/messages${suffix}`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+            body: JSON.stringify({ model, ...payload }),
+          }),
+        );
+      const provider = await internalCall(runtime.internalApp, "PUT", "/internal/v1/plugins", {
+        name: "signed-metering",
+        version: "1",
+        capability: "PROVIDER",
+        kind: "DECLARATIVE",
+        provider_config: {
+          base_dialect: "openai_chat",
+          usage_dialect: "openai",
+          auth: { scheme: "query", param_name: "token" },
+          endpoints: { default: { path: "/v1/chat/completions" } },
+        },
+      });
+      expect(provider.status, JSON.stringify(provider.data)).toBe(200);
+      const input_tokens = 128;
+      const tokenizer = await internalCall(runtime.internalApp, "PUT", "/internal/v1/plugins", {
+        name: "signed-metering-tokenizer",
+        version: "1",
+        capability: "TOKENIZER",
+        kind: "WASM",
+        wasm_bytes_base64: Buffer.from(
+          buildRealMatchWasm(
+            ["count_tokens"],
+            '"request":',
+            { input_tokens, output_tokens: 6 },
+            { output_tokens: 6 },
+          ),
+        ).toString("base64"),
+        manifest: {
+          tokenizer: {
+            provider: "signed-metering",
+            upstream_model: upstreamModel,
+            protocol: "chat",
+            model_revision: "proof",
+            template_sha256: "a".repeat(64),
+          },
+        },
+      });
+      expect(tokenizer.status, JSON.stringify(tokenizer.data)).toBe(200);
+      const version = String(tokenizer.data.id);
+      await publishPlugins(runtime, [
+        [String(provider.data.id), {}],
+        [
+          version,
+          {
+            tokenizer: ["completed", "interrupted"].map((scope) => ({
+              scope,
+              request: '{"messages":[{"role":"user","content":"Test"}]}',
+              input_tokens,
+              output_tokens: 6,
+              output_sequences: [{ kind: "text", index: 0, part: 0, text: "hello" }],
+            })),
+          },
+        ],
+      ]);
+      for (const [context_length, mode] of [
+        [64, "billing"],
+        [256, "shadow"],
+      ] as const) {
+        const model = `${upstreamModel}-${mode}`;
+        await addModel(
+          model,
+          [
+            {
+              provider: "openai",
+              upstreamModel,
+              adapterVersionId: String(provider.data.id),
+              scenario: {},
+              adapterOverrides: { tokenizer: { plugin_id: version, mode } },
+              respond: (request) => {
+                expect(new URL(request.url).searchParams.get("token")).toBe("fixture-upstream-key");
+                return Response.json({
+                  model: upstreamModel,
+                  choices: [
+                    {
+                      index: 0,
+                      message: { role: "assistant", content: "OK" },
+                      finish_reason: "stop",
+                    },
+                  ],
+                  usage: { prompt_tokens: 10, completion_tokens: 2 },
+                });
+              },
+            },
+          ],
+          ["messages"],
+        );
+        const configured = await internalCall(runtime.internalApp, "PUT", "/internal/v1/models", {
+          name: model,
+          operations: ["messages"],
+          max_output_tokens: 16,
+          context_length,
+        });
+        expect(configured.status).toBe(200);
+        const before = requests.length;
+        const response = await call(model);
+        expect(response.status, await response.clone().text()).toBe(mode === "billing" ? 400 : 200);
+        if (mode === "billing")
+          expect((await response.json()).error.type).toBe("invalid_request_error");
+        const after = requests.length;
+        const count = await call(model, "/count_tokens");
+        expect(count.status, await count.clone().text()).toBe(200);
+        expect(count.headers.get("x-gateway-token-count-source")).toBe(
+          mode === "billing" ? "route-tokenizer" : "client-estimate",
+        );
+        const value = (await count.json()).input_tokens;
+        if (mode === "billing") expect(value).toBe(input_tokens);
+        else expect(value).toBeLessThan(input_tokens);
+        expect(after - before).toBe(mode === "billing" ? 0 : 1);
+        expect(requests.length).toBe(after);
+      }
+    },
+    { wasmLibPath: wasmLibPath! },
+  );
+});
+
+test("property: a pinned tokenizer that exceeds the context window prevents dispatch", async () => {
+  const wasmLibPath = resolveWasmtimeLibraryPath();
+  expect(wasmLibPath).not.toBeNull();
+  await withBuiltinProviderFixture(
+    async ({ runtime, addModel, key, requests }) => {
+      const model = "tokenizer-context-proof";
+      const input_tokens = 128;
+      const wasm = buildRealMatchWasm(
+        ["count_tokens"],
+        '"request":',
+        { input_tokens, output_tokens: 6 },
+        { output_tokens: 6 },
+      );
+      const uploaded = await internalCall(runtime.internalApp, "PUT", "/internal/v1/plugins", {
+        name: model,
+        version: "1",
+        capability: "TOKENIZER",
+        kind: "WASM",
+        wasm_bytes_base64: Buffer.from(wasm).toString("base64"),
+        manifest: {
+          tokenizer: {
+            provider: "openai",
+            upstream_model: model,
+            protocol: "chat",
+            model_revision: "fixture",
+            template_sha256: "a".repeat(64),
+          },
+        },
+      });
+      expect(uploaded.status, JSON.stringify(uploaded.data)).toBe(200);
+      const revision = String(uploaded.data.id);
+      await publishPlugins(runtime, [
+        [
+          revision,
+          {
+            tokenizer: ["completed", "interrupted"].map((scope) => ({
+              scope,
+              request: '{"messages":[{"role":"user","content":"Test"}]}',
+              input_tokens,
+              output_tokens: 6,
+              output_sequences: [{ kind: "text", index: 0, part: 0, text: "hello" }],
+            })),
+          },
+        ],
+      ]);
+      await addModel(model, [
+        {
+          provider: "openai",
+          upstreamModel: model,
+          scenario: {},
+          adapterOverrides: { tokenizer: { plugin_id: revision, mode: "billing" } },
+        },
+      ]);
+      for (const context_length of [64, 256]) {
+        const configured = await internalCall(runtime.internalApp, "PUT", "/internal/v1/models", {
+          name: model,
+          operations: ["chat"],
+          max_output_tokens: 16,
+          context_length,
+        });
+        expect(configured.status).toBe(200);
+        const before = requests.length;
+        const response = await runtime.publicApp.fetch(
+          new Request("http://gateway.local/v1/chat/completions", {
+            method: "POST",
+            headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+            body: JSON.stringify({
+              model,
+              max_tokens: 8,
+              messages: [{ role: "user", content: "Hi" }],
+            }),
+          }),
+        );
+        const body = await response.json();
+        expect(response.status, JSON.stringify(body)).toBe(context_length === 64 ? 400 : 200);
+        if (context_length === 64) expect(body.error.code).toBe("context_length_exceeded");
+        expect(requests.length - before).toBe(context_length === 64 ? 0 : 1);
+      }
+    },
+    { wasmLibPath: wasmLibPath! },
+  );
+});
+
 test.each([
   ["beta", "alpha"],
   ["alpha", "gamma"],
@@ -162,7 +375,19 @@ test("a published tokenizer fills missing output once after cancellation and fal
           upstreamModel: model,
           scenario: {},
           adapterOverrides: { tokenizer: { plugin_id: id, mode: "billing" } },
-          respond: () => {
+          respond: (_request, payload) => {
+            if (!payload.stream)
+              return Response.json({
+                id: "completed-unary",
+                choices: [
+                  {
+                    index: 0,
+                    message: { role: "assistant", content: "hello" },
+                    finish_reason: "stop",
+                  },
+                ],
+                usage: { prompt_tokens: 7 },
+              });
             const ordinal = attempt++;
             const completed = ordinal !== 1;
             return new Response(
@@ -171,7 +396,14 @@ test("a published tokenizer fills missing output once after cancellation and fal
                   controller.enqueue(
                     encodeSSE({
                       choices: [{ index: 0, delta: { content: "hello" }, finish_reason: null }],
-                      ...(completed ? {} : { usage: { prompt_tokens: 7, completion_tokens: 0 } }),
+                      ...(!completed || (ordinal >= 2 && ordinal <= 4)
+                        ? {
+                            usage: {
+                              prompt_tokens: 7,
+                              completion_tokens: [0, 1, 4][ordinal - 2] ?? 0,
+                            },
+                          }
+                        : {}),
                     }),
                   );
                   if (!completed) return;
@@ -202,7 +434,7 @@ test("a published tokenizer fills missing output once after cancellation and fal
         model_name: route.model_name,
         upstream_model: "a-different-revision",
         channel_id: route.channel_id,
-        operations: route.operations,
+        operation_allowlist: route.operations,
         adapter_overrides: route.adapter_overrides,
         billing_price_id: route.billing_price_id,
         cost_version_id: route.cost_version_id,
@@ -219,7 +451,7 @@ test("a published tokenizer fills missing output once after cancellation and fal
       });
       const abort = new AbortController();
       const url = new URL("/v1/chat/completions", listener.url);
-      const request = (idempotencyKey: string, signal?: AbortSignal) =>
+      const request = (idempotencyKey: string, signal?: AbortSignal, stream = true) =>
         fetch(url, {
           method: "POST",
           headers: {
@@ -229,7 +461,7 @@ test("a published tokenizer fills missing output once after cancellation and fal
           },
           body: JSON.stringify({
             model,
-            stream: true,
+            stream,
             max_tokens: 24,
             messages: [{ role: "user", content: "Test" }],
           }),
@@ -277,6 +509,30 @@ test("a published tokenizer fills missing output once after cancellation and fal
         expect(result!.count).toBe(1);
         expect(requests).toHaveLength(2);
 
+        const unary = await request(crypto.randomUUID(), undefined, false);
+        expect(unary.status, await unary.text()).toBe(200);
+        expect(
+          (await runtime.queries.getRequestBilling(unary.headers.get("x-request-id")!)).charge,
+        ).toMatchObject({
+          usage: { input_tokens: "7", output_tokens: "6" },
+          customerAtoms: "32",
+          pluginAudit: [{ plugin_id: id, hook: "count_tokens", rule_code: "tokenizer_estimate" }],
+        });
+
+        for (const provisional of [0, 1, 4]) {
+          const completed = await request(crypto.randomUUID());
+          expect(completed.status).toBe(200);
+          expect(await completed.text()).toContain("[DONE]");
+          const result = await runtime.queries.getRequestBilling(
+            completed.headers.get("x-request-id")!,
+          );
+          expect(result.charge, `provisional output ${provisional}`).toMatchObject({
+            usage: { input_tokens: "7", output_tokens: "6" },
+            customerAtoms: "32",
+            pluginAudit: [{ plugin_id: id, hook: "count_tokens", rule_code: "tokenizer_estimate" }],
+          });
+        }
+
         const revoked = await internalCall(
           runtime.internalApp,
           "POST",
@@ -296,7 +552,7 @@ test("a published tokenizer fills missing output once after cancellation and fal
             pluginAudit: [],
           },
         });
-        expect(requests).toHaveLength(3);
+        expect(requests).toHaveLength(7);
         expect(await runtime.ledger.auditConservation()).toMatchObject({
           ok: true,
           open_holds: 0,

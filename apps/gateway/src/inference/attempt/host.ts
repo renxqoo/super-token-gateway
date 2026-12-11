@@ -195,6 +195,8 @@ export type StreamUsageEvidence = {
   observedUsage: Usage | undefined;
   preparedBody: string | Uint8Array;
   inputChars: number | undefined;
+  visibleInputTokens?: number;
+  allowInputEstimation: boolean;
   outputStats: PlaintextStats;
   tokenizerEstimate?: { input_tokens?: number; output_tokens?: number };
   streamCompleted: boolean;
@@ -206,6 +208,7 @@ export type StreamUsageEvidence = {
 };
 
 export type ModerationUsageEvidence = {
+  allowInputEstimation: boolean;
   preparedBody: string | Uint8Array;
   outputStats: PlaintextStats;
   heldCustomerAtoms: bigint;
@@ -271,6 +274,7 @@ export type AttemptRouting = {
 export type AttemptDiagnostics = {
   describeFailure: ((body?: unknown) => ProviderErrorDetail | undefined) | undefined;
   describeEventFailure: ((data: string) => ProviderErrorDetail | undefined) | undefined;
+  observePreludeCorrelation?: (events: readonly SSEEvent[]) => void;
   observeResponse(
     body: Record<string, unknown> | undefined,
     event?: string,

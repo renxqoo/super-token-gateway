@@ -65,9 +65,7 @@ export function resolveChannelTimeouts(
 
   const channelFirstContentMs = readPositiveNumber(channelTimeouts, "first_content_timeout_ms");
   const explicitAttemptTimeout =
-    retry.first_content_timeout_ms !== undefined ||
-    retry.attempt_timeout_ms !== undefined ||
-    channelFirstContentMs !== undefined;
+    retry.first_content_timeout_ms !== undefined || channelFirstContentMs !== undefined;
 
   const globalFirstContentDefault =
     config.defaultFirstContentTimeoutMs !== undefined
@@ -75,10 +73,7 @@ export function resolveChannelTimeouts(
       : Math.min(config.attemptTimeoutMs, DEFAULT_FIRST_CONTENT_TIMEOUT_MS);
 
   const firstContentTimeoutMs =
-    retry.first_content_timeout_ms ??
-    retry.attempt_timeout_ms ??
-    channelFirstContentMs ??
-    globalFirstContentDefault;
+    retry.first_content_timeout_ms ?? channelFirstContentMs ?? globalFirstContentDefault;
 
   const streamIdleTimeoutMs =
     retry.stream_idle_timeout_ms ??
@@ -115,7 +110,6 @@ export function routeAttemptTimeoutMs(
       : undefined;
   return (
     retry.first_content_timeout_ms ??
-    retry.attempt_timeout_ms ??
     readPositiveNumber(channelTimeouts, "first_content_timeout_ms") ??
     defaultTimeoutMs
   );
@@ -192,11 +186,14 @@ export function supplierReconciliation({
   const providerIdHeader =
     route.adapter_overrides.reconciliation_response_id_header ??
     channel.adapter_config.reconciliation_response_id_header;
+  const providerIdPath =
+    route.adapter_overrides.reconciliation_response_id_path ??
+    channel.adapter_config.reconciliation_response_id_path;
   const requiresEvidence =
     route.adapter_overrides.reconciliation_evidence_required ??
     channel.adapter_config.reconciliation_evidence_required ??
-    Boolean(providerIdHeader);
-  return { providerIdHeader, requiresEvidence };
+    Boolean(providerIdHeader ?? providerIdPath);
+  return { providerIdHeader, providerIdPath, requiresEvidence };
 }
 
 export function enforceSupplierReserveLimit(

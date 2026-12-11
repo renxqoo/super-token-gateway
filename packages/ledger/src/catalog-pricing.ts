@@ -37,6 +37,7 @@ import { bumpEpoch, catalogDigest } from "./catalog-epoch.ts";
 export function hasPricingSpec(spec: PricingSpec | null | undefined): spec is PricingSpec {
   if (!spec) return false;
   return (
+    spec.media_pricing !== undefined ||
     spec.quantizers !== undefined ||
     spec.cliff !== undefined ||
     spec.progressive !== undefined ||
@@ -58,6 +59,7 @@ export function rateCardFromPriceVersion(price: PriceVersionRecord): RateCard {
     ceilings: price.ceilings,
   };
   if (hasPricingSpec(spec)) {
+    if (spec.media_pricing !== undefined) card.media_pricing = spec.media_pricing;
     if (spec.quantizers !== undefined) card.quantizers = spec.quantizers;
     if (spec.cliff !== undefined) card.cliff = spec.cliff;
     if (spec.progressive !== undefined) card.progressive = spec.progressive;

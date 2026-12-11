@@ -83,9 +83,9 @@ test.each(["chat", "responses", "messages", "gemini"] as const)(
             undefined,
           ],
           [
-            "estimate changes total",
+            "infer exact output from final total",
             [chatTail({ prompt_tokens: input, total_tokens: input! + 7 })],
-            undefined,
+            [input, 7],
           ],
           [
             "valid native and alias evidence split",
@@ -482,9 +482,10 @@ test.each(["prompt_tokens", "completion_tokens", "reasoning_tokens", "cached_tok
           }),
           { customerBasis: "REQUEST_COMPLETION", supplierBasis: "REQUEST_COMPLETION" },
         );
-        expect(result.finalized).toEqual([delta < 0 ? "UNKNOWN" : "SETTLED"]);
-        expect(result.status).toBe(delta < 0 ? 502 : 200);
-        if (delta < 0) expect(result.wire).toContain("usage_alias_conflict");
+        const conflicts = delta < 0 || (field === "prompt_tokens" && delta === 0);
+        expect(result.finalized).toEqual([conflicts ? "UNKNOWN" : "SETTLED"]);
+        expect(result.status).toBe(conflicts ? 502 : 200);
+        if (conflicts) expect(result.wire).toContain("usage_alias_conflict");
       }
     }
   },

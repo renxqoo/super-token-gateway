@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { afterAll, beforeAll, expect } from "bun:test";
 import { createConsoleTestHarness } from "./helpers/console-harness.ts";
 
@@ -84,10 +85,10 @@ export function registerSyncFixture() {
       amount_atoms: "500000",
     });
 
-    const ch = await h.adminApi<{ id: string }>("POST", "/admin/v1/channels", adminAccess, {
+    const ch = await h.createActiveChannel<{ id: string }>(adminAccess, {
       account_id: accountId,
       name: "sync-ch",
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       base_url: h.mockUrl,
       api_key: "sk-sync-initial",
     });
@@ -135,7 +136,7 @@ export function registerSyncFixture() {
       display_name: "Sync GPT",
       operations: ["chat"],
       max_output_tokens: 100,
-      list_price_template_id: cp.data.id,
+      market_price_version_id: cp.data.currentPriceVersionId,
     });
     expect(model.status).toBe(201);
   });

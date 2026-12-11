@@ -1,5 +1,11 @@
-import { inspectMeteredRequestSignals, measureReservationInput } from "@gateway/ai";
-import { normalizeRoutePricingInput } from "./provider-binding.ts";
+import { authorizationForPrice } from "./authorization.ts";
+import {
+  hasMessagePricingMismatch,
+  hostedToolCallLimit,
+  inspectMeteredRequestSignals,
+  measureReservationInput,
+} from "@gateway/ai";
+import { dispatchedPricingSignals, normalizeRoutePricingInput } from "./provider-binding.ts";
 import type { AttemptOutcome, SettlementDetails, SettlementReceipt } from "./attempt/host.ts";
 import { GatewayError } from "@gateway/contracts";
 import type {
@@ -15,7 +21,7 @@ import {
   type ReservationMeasurement,
   type ReservationOutputBound,
 } from "@gateway/kernel";
-import { type Dimension, ModelError } from "@gateway/ai/values";
+import { isConversationalOperation, type Dimension, ModelError } from "@gateway/ai/values";
 import { resolveAttemptPricing, type EffectiveCustomerPrice } from "../pricing.ts";
 import { fastUuid, type HydratedCandidate } from "../proxy-state.ts";
 import type { InferenceRequest } from "./types.ts";
@@ -95,7 +101,28 @@ type AttemptQuote = {
   customer: EffectiveCustomerPrice;
   customerAtoms: string;
   supplierAtoms: string;
+  outputBound?: ReservationOutputBound;
 };
+
+function authorizeMeasurement(
+  customer: EffectiveCustomerPrice,
+  measurement: ReservationMeasurement,
+): ReservationMeasurement {
+  const authorizedHostedTools = customer.meteredAllowedHostedTools ?? null;
+  const maxToolCalls: ReservationMeasurement["maxToolCalls"] = {};
+  if (customer.hostedToolLimits && authorizedHostedTools) {
+    for (const dimension of authorizedHostedTools) {
+      const cap = hostedToolCallLimit(customer.hostedToolLimits, dimension);
+      if (cap !== undefined) maxToolCalls[dimension] = cap;
+    }
+  }
+  return {
+    ...measurement,
+    authorizedHostedTools,
+    maxToolCalls,
+    maxTotalToolCalls: customer.hostedToolLimits?.total,
+  };
+}
 
 function fundingCooldownMsFor(channelPolicy: Record<string, unknown> | undefined): number {
   const q =
@@ -127,6 +154,7 @@ export class InferenceAccounting {
   private subsidyByCurrency?: Map<string, bigint>;
   private pendingReason: ReturnType<InferenceTelemetry["reconciliationReason"]> | undefined;
   private providerRequestIds: Map<string, string> | undefined;
+  private providerRequestIdWrites: Map<string, Promise<boolean>> | undefined;
   private _ratedAt: string | undefined;
   private heldModel: string | undefined;
   private heldAttemptId: string | undefined;
@@ -191,7 +219,11 @@ export class InferenceAccounting {
     }));
   }
 
-  private resolvePrice(candidate: HydratedCandidate, body?: Record<string, unknown>) {
+  private resolvePrice(
+    candidate: HydratedCandidate,
+    body?: Record<string, unknown>,
+    outputBound?: number,
+  ) {
     const { snap, billingAccount, model, operation, clientBody, isStream } = this.request;
     const pricingInput = normalizeRoutePricingInput(
       snap,
@@ -202,6 +234,19 @@ export class InferenceAccounting {
       body ?? clientBody,
     );
     const signals = inspectMeteredRequestSignals(pricingInput, operation);
+    const supplierSignals =
+      !this.request.isMultipartOp &&
+      (candidate.costPrice.pricing_spec?.matrix?.length || snap.pricingModifiers?.length)
+        ? dispatchedPricingSignals(
+            snap,
+            candidate.channel,
+            candidate.route,
+            operation,
+            isStream,
+            body ?? clientBody,
+            outputBound,
+          )
+        : undefined;
     return resolveAttemptPricing({
       snap,
       billingAccount,
@@ -210,12 +255,13 @@ export class InferenceAccounting {
       candidate,
       ratedAt: () => this.ratedAt(),
       signals,
+      ...(supplierSignals && { supplierSignals }),
       isStream,
     });
   }
 
-  customerPrice(candidate: HydratedCandidate, body: Record<string, unknown>) {
-    const customer = this.resolvePrice(candidate, body);
+  customerPrice(candidate: HydratedCandidate, body: Record<string, unknown>, outputBound?: number) {
+    const customer = this.resolvePrice(candidate, body, outputBound);
     const limit = this.request.providerPrefs?.maxPrice;
     if (limit) validateProviderPrice(limit, customer);
     return customer;
@@ -224,12 +270,16 @@ export class InferenceAccounting {
   estimateCustomerAtoms(candidate: HydratedCandidate): bigint | undefined {
     const { operation, clientBody, initialChars } = this.request;
     try {
+      const customer = this.resolvePrice(candidate);
       return BigInt(
-        this.quoteCustomerAtoms(this.resolvePrice(candidate), {
-          ...measureReservationInput(operation, clientBody, initialChars),
-          estimatedInputTokens:
-            initialChars === undefined ? undefined : Math.max(1, Math.ceil(initialChars / 4)),
-        }),
+        this.quoteCustomerAtoms(
+          customer,
+          authorizeMeasurement(customer, {
+            ...measureReservationInput(operation, clientBody, initialChars),
+            estimatedInputTokens:
+              initialChars === undefined ? undefined : Math.max(1, Math.ceil(initialChars / 4)),
+          }),
+        ),
       );
     } catch (error) {
       if (
@@ -266,13 +316,22 @@ export class InferenceAccounting {
     outputBound: ReservationOutputBound = this.request.outputBound,
   ): AttemptQuote {
     const { state, snap } = this.request;
+    const authorizedMeasurement = authorizeMeasurement(customer, measurement);
+    const quoteSnapshot = (snapshot: NonNullable<EffectiveCustomerPrice["supplierSnapshot"]>) =>
+      quoteSnapshotReservation(snapshot, authorizedMeasurement, outputBound).amount_atoms;
+    let supplierAtoms = customer.supplierSnapshot
+      ? quoteSnapshot(customer.supplierSnapshot)
+      : state.quoteForPrice(snap.epoch, candidate.costPrice, authorizedMeasurement, outputBound);
+    for (const snapshot of customer.supplierTierSnapshots?.values() ?? []) {
+      const alternative = quoteSnapshot(snapshot);
+      if (BigInt(alternative) > BigInt(supplierAtoms)) supplierAtoms = alternative;
+    }
     return {
       candidate,
       customer,
-      customerAtoms: this.quoteCustomerAtoms(customer, measurement, outputBound),
-      supplierAtoms: customer.supplierSnapshot
-        ? quoteSnapshotReservation(customer.supplierSnapshot, measurement, outputBound).amount_atoms
-        : state.quoteForPrice(snap.epoch, candidate.costPrice, measurement, outputBound),
+      outputBound,
+      customerAtoms: this.quoteCustomerAtoms(customer, authorizedMeasurement, outputBound),
+      supplierAtoms,
     };
   }
 
@@ -322,6 +381,13 @@ export class InferenceAccounting {
   ) {
     const { deps, requestId, operation, billingAccount, key, model } = this.request;
     const { candidate, customer, customerAtoms, supplierAtoms } = quote;
+    const usageAuthorization = authorizationForPrice(
+      customer,
+      candidate.costPrice,
+      typeof quote.outputBound === "number" && isConversationalOperation(operation)
+        ? String(quote.outputBound)
+        : undefined,
+    );
     let clampedSupplierAtoms: string | undefined;
     const trackedClamp: AcquireHoldInput["clamp_to_budget"] = clampToBudget
       ? (maxCustomerAtoms) => {
@@ -335,6 +401,7 @@ export class InferenceAccounting {
     const result = await deps.ledger.acquireHold({
       request_id: requestId,
       attempt_id: attemptId,
+      usage_authorization: usageAuthorization,
       billing_account_id: billingAccount.id,
       api_key_id: key.id,
       pricing_override_id: customer.overrideId,
@@ -413,8 +480,15 @@ export class InferenceAccounting {
     quote: AttemptQuote,
     clampToBudget?: AcquireHoldInput["clamp_to_budget"],
   ) {
-    const { deps, requestId, model } = this.request;
+    const { deps, requestId, model, operation } = this.request;
     const { candidate, customer, customerAtoms, supplierAtoms } = quote;
+    const usageAuthorization = authorizationForPrice(
+      customer,
+      candidate.costPrice,
+      typeof quote.outputBound === "number" && isConversationalOperation(operation)
+        ? String(quote.outputBound)
+        : undefined,
+    );
     const switchingModel = this.heldModel !== model.name;
     const providerRequestId = this.providerRequestIds?.get(previous.attemptId);
     const diagnostics = this.telemetry.attemptSnapshot(previous.attemptId);
@@ -433,6 +507,7 @@ export class InferenceAccounting {
       failed_outcome: previous.outcome,
       ...(diagnostics && { failed_diagnostics: diagnostics }),
       next_attempt_id: nextAttemptId,
+      next_usage_authorization: usageAuthorization,
       ...(switchingModel ? { next_model: model.name } : {}),
       next_account_id: accountId,
       next_channel_id: candidate.channel.id,
@@ -495,11 +570,16 @@ export class InferenceAccounting {
     return this._unknownAttempt;
   }
 
-  async rememberProviderRequestId(attemptId: string, id: string): Promise<void> {
+  rememberProviderRequestId(attemptId: string, id: string): Promise<boolean> {
     (this.providerRequestIds ??= new Map()).set(attemptId, id);
-    await this.request.deps.ledger
+    const write = this.request.deps.ledger
       .rememberProviderRequestId(this.request.requestId, attemptId, id)
-      .catch(() => undefined);
+      .then(
+        () => true,
+        () => false,
+      );
+    (this.providerRequestIdWrites ??= new Map()).set(attemptId, write);
+    return write;
   }
 
   finishFailedRequest(): Promise<boolean> {
@@ -519,20 +599,55 @@ export class InferenceAccounting {
     chars: number | undefined,
     pluginSignal: AbortSignal,
     conversationalStartedAt?: number,
+    settleTokenQuota?: (actual: number) => Promise<void>,
   ) {
     return async (details: SettlementDetails): Promise<SettlementReceipt> => {
       const { c, deps, state, requestId, billingAccount, key } = this.request;
+      const providerIdWrite = this.providerRequestIdWrites?.get(attemptId);
+      const pendingProviderId =
+        providerIdWrite && !(await providerIdWrite)
+          ? this.providerRequestIds?.get(attemptId)
+          : undefined;
       pluginSignal.throwIfAborted();
       if (!details.allowAfterClientAbort && c.req.raw.signal.aborted) {
         throw new GatewayError(499, "client_aborted", "Client disconnected");
       }
+      const diagnostics = this.telemetry.attemptSnapshot(attemptId);
+      const reportedOptions = diagnostics?.details.upstream_pricing_attributes;
+      const toolCalls = diagnostics?.details.upstream_hosted_tool_calls;
+      const toolLimit = customer.hostedToolLimits?.total;
+      if (toolCalls !== undefined && toolLimit !== undefined && toolCalls > toolLimit) {
+        this.telemetry.observeAttempt({ billing_usage: { status: "invalid" } });
+        this.telemetry.observeGatewayError("usage_invalid", undefined, "settlement");
+        await this.finalizeHold("unknown");
+        throw new GatewayError(
+          502,
+          "usage_invalid",
+          "Provider exceeded the authorized hosted tool call limit",
+        );
+      }
+      if (hasMessagePricingMismatch(reportedOptions, customer.meteredAllowedAttributes)) {
+        this.telemetry.observeGatewayError("upstream_fee_unconfirmed", undefined, "settlement");
+        await this.finalizeHold("unknown");
+        throw new GatewayError(
+          502,
+          "upstream_fee_unconfirmed",
+          "Provider reported pricing options outside the frozen quote",
+        );
+      }
+      const actualTier = diagnostics?.details.upstream_service_tier;
+      const supplierSnapshot =
+        (actualTier
+          ? (customer.supplierTierSnapshots?.get(actualTier) ??
+            customer.supplierTierSnapshots?.get(undefined))
+          : undefined) ?? customer.supplierSnapshot;
       const input: CommitTerminalInput = {
         request_id: requestId,
         billing_account_id: billingAccount.id,
         selected_attempt_id: attemptId,
         channel_id: candidate.channel.id,
         billing_price_id: customer.customerSnapshot?.rate_card_id ?? customer.price.id,
-        cost_version_id: customer.supplierSnapshot?.rate_card_id ?? candidate.costPrice.id,
+        cost_version_id: supplierSnapshot?.rate_card_id ?? candidate.costPrice.id,
         api_key_id: key.id,
         pricing_override_id: customer.overrideId,
         discount_numerator: customer.discountNumerator,
@@ -544,31 +659,37 @@ export class InferenceAccounting {
             }
           : state.pricingOf(customer.price),
         billing_basis: customer.customerSnapshot?.basis ?? customer.price.basis,
-        supplier_basis: customer.supplierSnapshot?.basis ?? candidate.costPrice.basis,
-        supplier_pricing: customer.supplierSnapshot
+        supplier_basis: supplierSnapshot?.basis ?? candidate.costPrice.basis,
+        supplier_pricing: supplierSnapshot
           ? {
-              currency: customer.supplierSnapshot.currency,
-              rates: customer.supplierSnapshot.effective_card.rates,
+              currency: supplierSnapshot.currency,
+              rates: supplierSnapshot.effective_card.rates,
             }
           : state.pricingOf(candidate.costPrice),
-        supplier_currency: customer.supplierSnapshot?.currency ?? candidate.costPrice.currency,
+        supplier_currency: supplierSnapshot?.currency ?? candidate.costPrice.currency,
         ...(customer.customerSnapshot
           ? { customer_pricing_snapshot: customer.customerSnapshot }
           : {}),
-        ...(customer.supplierSnapshot
-          ? { supplier_pricing_snapshot: customer.supplierSnapshot }
-          : {}),
+        ...(supplierSnapshot ? { supplier_pricing_snapshot: supplierSnapshot } : {}),
         usage: details.usage,
       };
+      if (pendingProviderId !== undefined) input.provider_request_id = pendingProviderId;
       if (chars !== undefined) input.input_characters = String(chars);
       if (details.plugin_audit !== undefined) input.plugin_audit = details.plugin_audit;
       if (details.charge_policy !== undefined) input.charge_policy = details.charge_policy;
       if (details.moderation_blocked !== undefined)
         input.moderation_blocked = details.moderation_blocked;
-      const diagnostics = this.telemetry.attemptSnapshot(attemptId);
       if (diagnostics) input.diagnostics = diagnostics;
       if (details.async_task !== undefined) {
-        input.async_task = { id: `vid_${fastUuid().replaceAll("-", "")}`, ...details.async_task };
+        input.async_task = {
+          id: `vid_${fastUuid().replaceAll("-", "")}`,
+          ...details.async_task,
+          upstream_connection: {
+            base_url: candidate.channel.base_url,
+            secret_ciphertext: candidate.channel.secret_ciphertext,
+            adapter_config: candidate.channel.adapter_config,
+          },
+        };
       }
       const observedAt = conversationalStartedAt === undefined ? undefined : performance.now();
       const result = await deps.ledger.commitTerminal(input).catch(() => null);
@@ -595,6 +716,26 @@ export class InferenceAccounting {
         throw new GatewayError(503, "ledger_commit_failed", "Ledger could not confirm settlement");
       }
       this.hold = "settled";
+      const { usage } = details;
+      if (
+        settleTokenQuota &&
+        usage.input_tokens !== undefined &&
+        usage.output_tokens !== undefined &&
+        diagnostics?.details.billing_usage?.source !== "estimated" &&
+        diagnostics?.details.billing_usage?.source !== "observed_partial"
+      ) {
+        const writes =
+          usage.cache_write_tokens === undefined
+            ? BigInt(usage.cache_write_5m_tokens ?? "0") +
+              BigInt(usage.cache_write_1h_tokens ?? "0")
+            : BigInt(usage.cache_write_tokens);
+        const actual =
+          BigInt(usage.input_tokens) +
+          BigInt(usage.cached_input_tokens ?? "0") +
+          writes +
+          BigInt(usage.output_tokens);
+        if (actual <= BigInt(Number.MAX_SAFE_INTEGER)) await settleTokenQuota(Number(actual));
+      }
       if (observedAt !== undefined && conversationalStartedAt !== undefined) {
         const { model, operation } = this.request;
         state.recordProviderThroughput(

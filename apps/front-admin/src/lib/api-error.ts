@@ -22,7 +22,13 @@ const codeMessages: Record<string, string> = {
   last_platform_admin: '平台必须保留至少一名可用的管理员',
   activation_required: '该用户尚未激活账号，不能修改状态',
   channel_secret_pending: '渠道密钥尚未同步，请重新填写 API Key 后提交',
+  channel_verification_required: '渠道配置已变化或验证未通过，请重新测试后启用',
+  balance_query_unconfigured: '请先配置使用渠道凭据的上游余额查询',
   stale_revision: '数据已被更新，请刷新后重试',
+  model_already_exists: '模型名称已存在，请打开该模型进行编辑',
+  invalid_route_operations:
+    '路由与模型开放的 API 不匹配，请检查渠道协议与路由操作范围',
+  catalog_revision_changed: '目录在校验期间已更新，请刷新后重试',
   currency_mismatch: '币种与计费账户不一致',
   currency_exists: '币种代码已存在',
   currency_not_found: '币种已删除或不存在',

@@ -153,6 +153,12 @@ export function OnboardingPreview({ release }: { release: OnboardingRelease }) {
     value: deployment.id,
     label: `部署 ${index + 1}：${deployment.upstream_model}`,
   }))
+  function operationsFor(routeId?: string) {
+    return (
+      release.deployments.find((deployment) => deployment.id === routeId)
+        ?.operation_allowlist ?? release.model.operations
+    )
+  }
 
   return (
     <div className='space-y-4'>
@@ -160,7 +166,7 @@ export function OnboardingPreview({ release }: { release: OnboardingRelease }) {
         schema={schema}
         defaultValues={{
           route_id: release.deployments[0]?.id ?? '',
-          operation: release.model.operations[0] ?? '',
+          operation: operationsFor(release.deployments[0]?.id)[0] ?? '',
           currency: '',
           billing_account_id: '',
           execution_mode: 'SYNC',
@@ -209,11 +215,16 @@ export function OnboardingPreview({ release }: { release: OnboardingRelease }) {
               label='部署'
               options={routeOptions}
             />
+            <QuoteOperationSync
+              value={watch('operation')}
+              operations={operationsFor(watch('route_id'))}
+              onSync={(operation) => setValue('operation', operation)}
+            />
             <SelectField
               control={control}
               name='operation'
               label='操作类型'
-              options={release.model.operations.map((value) => ({
+              options={operationsFor(watch('route_id')).map((value) => ({
                 value,
                 label: value,
               }))}
@@ -290,4 +301,19 @@ export function OnboardingPreview({ release }: { release: OnboardingRelease }) {
       {preview && <PreviewResult preview={preview} />}
     </div>
   )
+}
+
+function QuoteOperationSync({
+  value,
+  operations,
+  onSync,
+}: {
+  value: string
+  operations: string[]
+  onSync: (operation: string) => void
+}) {
+  useEffect(() => {
+    if (!operations.includes(value)) onSync(operations[0] ?? '')
+  }, [operations, onSync, value])
+  return null
 }

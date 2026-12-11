@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { createGatewayRuntime } from "@gateway/gateway";
@@ -219,7 +220,7 @@ export function registerGatewayWasmCases() {
       const { data: ch } = await internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
         account_id: acc.id,
         name: "real-plugin-ch",
-        kind: "openai",
+        adapter_version_id: builtinAdapterVersionId("openai"),
         base_url: `http://127.0.0.1:${upstreamServer.port}`,
         api_key: "sk-real-plugin",
       });
@@ -379,7 +380,7 @@ export function registerGatewayWasmCases() {
         model_name: "real-wasm-model",
         channel_id: ch.id,
         upstream_model: "real-wasm-up",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
         plugin_pipeline: [
@@ -392,7 +393,7 @@ export function registerGatewayWasmCases() {
         model_name: "loop-wasm-model",
         channel_id: ch.id,
         upstream_model: "loop-wasm-up",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
         plugin_pipeline: [{ plugin_id: String(pLoop.id), priority: 1 }],
@@ -401,7 +402,7 @@ export function registerGatewayWasmCases() {
         model_name: "cutoff-wh-model",
         channel_id: ch.id,
         upstream_model: "cutoff-up",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
         plugin_pipeline: [{ plugin_id: String(pCutoffWh.id), priority: 1 }],

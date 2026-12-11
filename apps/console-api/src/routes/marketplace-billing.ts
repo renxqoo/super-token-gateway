@@ -1,4 +1,5 @@
-import { configuredRouteCount } from "../model-availability.ts";
+import { configuredModelOperations, configuredRouteCount } from "../model-availability.ts";
+import { capabilitiesForOperations, modelCapabilities } from "@gateway/ai/values";
 import {
   sanitizeCustomerCharge,
   sanitizeCustomerTransaction,
@@ -27,6 +28,7 @@ import { resolveEnterpriseMemberDirectory } from "../enterprise-member-lookup.ts
 import {
   apiKeyRecords,
   modelCatalog,
+  priceVersionSnapshots,
   usageDailyRollups,
   usageHourlyRollups,
 } from "../db/schema.ts";
@@ -63,10 +65,14 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
   const auth = requireClientAuth(deps);
 
   app.get("/models", async (c) => {
-    const category = c.req.query("category")?.trim();
+    const capabilityParam = c.req.query("capability")?.trim();
+    const capability = modelCapabilities.find((value) => value === capabilityParam);
+    if (capabilityParam !== undefined && !capability) {
+      throw new GatewayError(400, "validation_error", "Unknown model capability");
+    }
     const operation = c.req.query("operation")?.trim();
     const search = c.req.query("search")?.trim().toLowerCase();
-    const billingAccountIdParam = parseBillingAccountFilter(c, "category", "operation", "search");
+    const billingAccountIdParam = parseBillingAccountFilter(c, "capability", "operation", "search");
 
     const { overrides, exactPrices, accountCurrency, pointsAccountId } =
       await readMarketplaceAccountPricing(
@@ -77,8 +83,19 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
       );
 
     const rows = await deps.orm
-      .select()
+      .select({
+        model: modelCatalog,
+        operations: configuredModelOperations,
+        marketPrice: {
+          rates: priceVersionSnapshots.rates,
+          currency: priceVersionSnapshots.currency,
+        },
+      })
       .from(modelCatalog)
+      .leftJoin(
+        priceVersionSnapshots,
+        eq(priceVersionSnapshots.id, modelCatalog.marketPriceVersionId),
+      )
       .where(
         and(
           eq(modelCatalog.enabled, true),
@@ -90,19 +107,26 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
       )
       .orderBy(asc(modelCatalog.providerBrand), asc(modelCatalog.name));
 
-    const filtered = rows.filter((m) => {
-      if (category && m.category !== category) return false;
-      if (operation && !m.operations.includes(operation)) return false;
-      if (
-        search &&
-        !m.name.toLowerCase().includes(search) &&
-        !m.displayName.toLowerCase().includes(search) &&
-        !m.providerBrand.toLowerCase().includes(search)
-      ) {
-        return false;
-      }
-      return true;
-    });
+    const filtered = rows
+      .map(({ model, marketPrice, operations }) => ({
+        ...model,
+        marketPrice,
+        operations,
+        capabilities: capabilitiesForOperations(operations),
+      }))
+      .filter((m) => {
+        if (capability && !m.capabilities.includes(capability)) return false;
+        if (operation && !m.operations.some((value) => value === operation)) return false;
+        if (
+          search &&
+          !m.name.toLowerCase().includes(search) &&
+          !m.displayName.toLowerCase().includes(search) &&
+          !m.providerBrand.toLowerCase().includes(search)
+        ) {
+          return false;
+        }
+        return true;
+      });
 
     const pointQuotes = await readPointQuotes(
       deps.gateway,
@@ -115,9 +139,9 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
       const pricing = resolveMarketplacePricing({
         modelName: m.name,
         operation: primaryOp,
-        currency: m.currency,
+        currency: m.marketPrice?.currency ?? "USD",
         accountCurrency,
-        listRates: m.listRates,
+        listRates: m.marketPrice?.rates ?? {},
         overrides,
         exactPricesById: exactPrices,
         pointQuote: pointQuotes.get(`${m.name}\0${primaryOp}`),
@@ -127,7 +151,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         display_name: m.displayName,
         provider_brand: m.providerBrand,
         description: m.description,
-        category: m.category,
+        capabilities: m.capabilities,
         context_length: m.contextLength,
         max_output_tokens: m.maxOutputTokens,
         operations: m.operations,
@@ -147,9 +171,20 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
       throw new GatewayError(400, "validation_error", "Malformed model name encoding");
     }
     const billingAccountIdParam = parseBillingAccountFilter(c);
-    const [m] = await deps.orm
-      .select()
+    const [row] = await deps.orm
+      .select({
+        model: modelCatalog,
+        operations: configuredModelOperations,
+        marketPrice: {
+          rates: priceVersionSnapshots.rates,
+          currency: priceVersionSnapshots.currency,
+        },
+      })
       .from(modelCatalog)
+      .leftJoin(
+        priceVersionSnapshots,
+        eq(priceVersionSnapshots.id, modelCatalog.marketPriceVersionId),
+      )
       .where(
         and(
           eq(modelCatalog.name, modelName),
@@ -160,7 +195,8 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         ),
       )
       .limit(1);
-    if (!m || !m.isPublic) throw new GatewayError(404, "not_found", "Model not found");
+    if (!row?.model.isPublic) throw new GatewayError(404, "not_found", "Model not found");
+    const { model: m, marketPrice, operations } = row;
 
     const { overrides, exactPrices, accountCurrency, pointsAccountId } =
       await readMarketplaceAccountPricing(
@@ -176,13 +212,13 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
       pointsAccountId,
     );
     const pricingByOperation: Record<string, ReturnType<typeof resolveMarketplacePricing>> = {};
-    for (const op of m.operations) {
+    for (const op of operations) {
       pricingByOperation[op] = resolveMarketplacePricing({
         modelName: m.name,
         operation: op,
-        currency: m.currency,
+        currency: marketPrice?.currency ?? "USD",
         accountCurrency,
-        listRates: m.listRates,
+        listRates: marketPrice?.rates ?? {},
         overrides,
         exactPricesById: exactPrices,
         pointQuote: pointQuotes.get(`${m.name}\0${op}`),
@@ -194,14 +230,14 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
       display_name: m.displayName,
       provider_brand: m.providerBrand,
       description: m.description,
-      category: m.category,
+      capabilities: capabilitiesForOperations(operations),
       context_length: m.contextLength,
       max_output_tokens: m.maxOutputTokens,
-      operations: m.operations,
+      operations,
       tags: m.tags,
-      pricing: pricingByOperation[m.operations[0] ?? "chat"] ?? null,
+      pricing: pricingByOperation[operations[0] ?? "chat"] ?? null,
       pricing_by_operation: pricingByOperation,
-      sdk_snippets: buildSdkSnippets(deps.config.gatewayPublicUrl, m.name, m.operations),
+      sdk_snippets: buildSdkSnippets(deps.config.gatewayPublicUrl, m.name, operations),
     });
   });
 

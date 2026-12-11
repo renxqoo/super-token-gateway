@@ -51,7 +51,7 @@ test("symptom: an unfunded EUR quote on a shared channel takes a funded USD rout
         model_name: model,
         channel_id: channel,
         upstream_model: "m",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: route!.billing_price_id,
         cost_version_id: price.id,
         priority: 1,

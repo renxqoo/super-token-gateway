@@ -9,7 +9,6 @@ import {
   adjustSupplierBalanceSchema,
   resolveRequestSchema,
   resolveSupplierAttemptSchema,
-  reconciliationReceiptSchema,
   reconciliationPolicySchema,
   billingAccountFilter,
   financeListPagination,
@@ -34,7 +33,6 @@ import type {
 import type { Usage } from "@gateway/ai/values";
 import { z } from "zod";
 import {
-  usageSchema,
   assertKnownQueryParameters,
   SUPPLIER_BALANCE_QUERY_PATH,
   supplierBalanceAccountIdsSchema,
@@ -360,32 +358,6 @@ export function registerInternalFinanceRoutes({
   );
 
   jsonRoute(
-    "POST",
-    "/internal/v1/reconciliation/receipts",
-    "finance",
-    z
-      .object({
-        receipts: z.array(reconciliationReceiptSchema).min(1).max(100),
-      })
-      .strict(),
-    async (c, body) => {
-      const actor = c.get("principal").id;
-      const results = [];
-      for (const receipt of body.receipts) {
-        const result = await deps.ledger.submitReconciliationReceipt({
-          ...receipt,
-          ...(receipt.verdict === "FINAL" && receipt.customer_usage !== undefined
-            ? { customer_usage: receipt.customer_usage as Usage }
-            : {}),
-          actor,
-        });
-        results.push({ attempt_id: receipt.attempt_id, ...result });
-      }
-      return c.json({ results });
-    },
-  );
-
-  jsonRoute(
     "PUT",
     "/internal/v1/reconciliation/budgets/:currency",
     "finance",
@@ -400,39 +372,6 @@ export function registerInternalFinanceRoutes({
               error: {
                 code: "reconciliation_budget_conflict",
                 message: "Budget is below recorded commitments",
-              },
-            },
-            409,
-          );
-    },
-  );
-
-  jsonRoute(
-    "POST",
-    "/internal/v1/reconciliation/receipts/:attemptId/review",
-    "finance",
-    z
-      .object({
-        action: z.enum(["RESUME", "DISMISS"]),
-        review_evidence_ref: z.string().trim().min(1).max(512),
-        reason: z.string().trim().min(1).max(500),
-        customer_usage: usageSchema.nullable().optional(),
-      })
-      .strict(),
-    async (c, body) => {
-      const result = await deps.ledger.reviewReconciliationReceipt({
-        ...body,
-        attempt_id: parseUuid(c.req.param("attemptId"), "attemptId"),
-        customer_usage: body.customer_usage as Usage | null | undefined,
-        actor: c.get("principal").id,
-      });
-      return result
-        ? c.json(result)
-        : c.json(
-            {
-              error: {
-                code: "reconciliation_review_conflict",
-                message: "Only receipts awaiting review can be decided",
               },
             },
             409,

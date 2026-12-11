@@ -61,7 +61,7 @@ export function RuntimeOverrideDialog({
   return (
     <FormDialog
       title={`人工排空 / 降权：${channelName}`}
-      description='人工运行时覆盖不修改渠道静态启用开关（channels.enabled），变更经配置纪元广播到全集群节点立即生效。'
+      description='排空和降权会影响新请求的流量分配，变更会同步到所有网关节点。'
       schema={schema}
       defaultValues={{
         mode: initialMode,

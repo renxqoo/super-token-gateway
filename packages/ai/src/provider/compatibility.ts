@@ -220,6 +220,21 @@ export function adaptMinimaxMediaRequest(
   }
 }
 
+export function projectMinimaxMediaPricing(
+  operation: Operation,
+  payload: Record<string, unknown>,
+): Record<string, unknown> {
+  if (operation === "speech")
+    return {
+      ...payload,
+      voice: optionalObject(payload.voice_setting).voice_id,
+      response_format: optionalObject(payload.audio_setting).format,
+    };
+  if (operation === "videos")
+    return { ...payload, aspect_ratio: payload.ratio ?? payload.aspect_ratio };
+  return payload;
+}
+
 export function adaptMinimaxSpeechResponse(
   clientBody: Record<string, unknown>,
   responseJson: Record<string, unknown>,

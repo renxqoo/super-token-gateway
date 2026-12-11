@@ -90,8 +90,8 @@ test.each([128n, 1024n])("clamped fallback should check margin at wallet %s", as
   fx.snap.prices.set(backupSupplier, {
     ...fx.snap.prices.get(fx.supPriceId)!,
     id: backupSupplier,
-    rates: { input_tokens: rate(200), output_tokens: rate(1) },
-    ceilings: { input_tokens: "1", output_tokens: "1024" },
+    rates: { input_tokens: rate(100), output_tokens: rate(1) },
+    ceilings: { input_tokens: "2", output_tokens: "1024" },
   });
   fx.snap.routesByModel.set("behavior-review", [
     fx.route,
@@ -118,7 +118,7 @@ test.each([128n, 1024n])("clamped fallback should check margin at wallet %s", as
       id: "backup",
       model: "behavior-review",
       choices: [{ message: { role: "assistant", content: "worked" }, finish_reason: "stop" }],
-      usage: { prompt_tokens: 1, completion_tokens: max },
+      usage: { prompt_tokens: 2, completion_tokens: max },
     });
   };
   const response = await postBudgetRequest(

@@ -66,7 +66,7 @@ test("inference logs paginate newest first and retain diagnostics for a released
       model_name: model,
       channel_id: channel.id,
       upstream_model: "claude-opus-5-5",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: customer.id,
       cost_version_id: supplier.id,
     });
@@ -250,7 +250,7 @@ test("symptom: a length-limited Chat response with missing usage only shows an u
     },
   });
   const runtime = createGatewayRuntime({
-    config: makeConfig({ maxBodyBytes: 1024 }),
+    config: makeConfig({ maxBodyBytes: 1024, streamEstimatedSettlement: false }),
     db,
     wasmExecutor: null,
   });
@@ -267,7 +267,7 @@ test("symptom: a length-limited Chat response with missing usage only shows an u
       model_name: model,
       channel_id: channel.id,
       upstream_model: model,
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: customer.id,
       cost_version_id: supplier.id,
       adapter_overrides: {

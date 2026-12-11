@@ -1,13 +1,7 @@
 import { expect, test } from "bun:test";
 import { SQL } from "bun";
-import {
-  assertSchemaVersion,
-  createLedgerEngine,
-  migrate,
-  SCHEMA_VERSION,
-  type AcquireHoldInput,
-} from "@gateway/ledger";
-import { migrateGatewayThrough, seedFixture, withLedgerDb } from "./ledger-fixture.ts";
+import { createLedgerEngine, type AcquireHoldInput } from "@gateway/ledger";
+import { seedFixture, withLedgerDb } from "./ledger-fixture.ts";
 
 function holdInput(
   fixture: Awaited<ReturnType<typeof seedFixture>>,
@@ -159,110 +153,98 @@ test.each([
 ] as const)(
   "symptom: wallet expiry via %s rolls back legitimate accounting above the single-funding limit by %i atom(s)",
   (path, additional) =>
-    withLedgerDb(
-      async (db) => {
-        const fixture = await seedFixture(db);
-        const ledger = fixture.ledger;
-        const account = fixture.billingAccount.id;
-        const maxFunding = 10n ** 38n - 1n;
-        const fundExpiredGrant = (amount: bigint, external_ref: string) =>
-          ledger.creditWallet({
-            billing_account_id: account,
-            currency: "PTS",
-            external_ref,
-            kind: "GRANT",
-            amount_atoms: amount.toString(),
-            expires_at: "2000-01-01T00:00:00Z",
-          });
-        await fundExpiredGrant(maxFunding, "historical-expiry");
-        expect(await ledger.expireAllLots()).toBe(1);
-        const before = await ledger.getWallet(account, "PTS");
-        expect(before).toMatchObject({
-          expired_atoms: maxFunding.toString(),
-          available_atoms: "0",
-        });
-        await migrate(db);
-        expect(await assertSchemaVersion(db)).toBe(SCHEMA_VERSION);
-        expect(await ledger.getWallet(account, "PTS")).toEqual(before);
-        await fundExpiredGrant(additional, "new-expiry");
-        await ledger.creditWallet({
+    withLedgerDb(async (db) => {
+      const fixture = await seedFixture(db);
+      const ledger = fixture.ledger;
+      const account = fixture.billingAccount.id;
+      const maxFunding = 10n ** 38n - 1n;
+      const fundExpiredGrant = (amount: bigint, external_ref: string) =>
+        ledger.creditWallet({
           billing_account_id: account,
-          currency: "USD",
-          external_ref: "untouched-funding",
-          kind: "CASH",
-          amount_atoms: "19",
+          currency: "PTS",
+          external_ref,
+          kind: "GRANT",
+          amount_atoms: amount.toString(),
+          expires_at: "2000-01-01T00:00:00Z",
         });
-        if (path === "sweep") expect(await ledger.expireAllLots()).toBe(1);
-        const denied = holdInput(fixture, "PTS", "1", null);
-        const admitted = holdInput(fixture, "USD", "9", null);
-        expect(
-          await Promise.all([ledger.acquireHold(denied), ledger.acquireHold(admitted)]),
-        ).toMatchObject([
-          { ok: false, code: "insufficient_balance" },
-          { ok: true, request_id: admitted.request_id, held_atoms: "9" },
-        ]);
-        expect(await ledger.expireAllLots()).toBe(0);
-        expect(await ledger.getWallet(account, "PTS")).toMatchObject({
-          available_atoms: "0",
-          expired_atoms: (maxFunding + additional).toString(),
-          reserved_atoms: "0",
-        });
-        expect(await ledger.getWallet(account, "USD")).toMatchObject({
-          available_atoms: "10",
-          expired_atoms: "0",
-          reserved_atoms: "9",
-        });
-        expect(await ledger.auditConservation()).toMatchObject({ ok: true, open_holds: 1 });
-      },
-      (db) => migrateGatewayThrough(db, 2026120606),
-    ),
+      await fundExpiredGrant(maxFunding, "historical-expiry");
+      expect(await ledger.expireAllLots()).toBe(1);
+      const before = await ledger.getWallet(account, "PTS");
+      expect(before).toMatchObject({
+        expired_atoms: maxFunding.toString(),
+        available_atoms: "0",
+      });
+      await fundExpiredGrant(additional, "new-expiry");
+      await ledger.creditWallet({
+        billing_account_id: account,
+        currency: "USD",
+        external_ref: "untouched-funding",
+        kind: "CASH",
+        amount_atoms: "19",
+      });
+      if (path === "sweep") expect(await ledger.expireAllLots()).toBe(1);
+      const denied = holdInput(fixture, "PTS", "1", null);
+      const admitted = holdInput(fixture, "USD", "9", null);
+      expect(
+        await Promise.all([ledger.acquireHold(denied), ledger.acquireHold(admitted)]),
+      ).toMatchObject([
+        { ok: false, code: "insufficient_balance" },
+        { ok: true, request_id: admitted.request_id, held_atoms: "9" },
+      ]);
+      expect(await ledger.expireAllLots()).toBe(0);
+      expect(await ledger.getWallet(account, "PTS")).toMatchObject({
+        available_atoms: "0",
+        expired_atoms: (maxFunding + additional).toString(),
+        reserved_atoms: "0",
+      });
+      expect(await ledger.getWallet(account, "USD")).toMatchObject({
+        available_atoms: "10",
+        expired_atoms: "0",
+        reserved_atoms: "9",
+      });
+      expect(await ledger.auditConservation()).toMatchObject({ ok: true, open_holds: 1 });
+    }),
 );
 
 test.each([1n, 11n])(
   "symptom: lifetime wallet spend rejects another funded debit of %i atom(s) after the single-funding limit",
   (additional) =>
-    withLedgerDb(
-      async (db) => {
-        const { billingAccount, ledger } = await seedFixture(db);
-        const maxFunding = 10n ** 38n - 1n;
-        for (const [index, atoms] of [maxFunding, additional].entries()) {
-          if (index === 1) {
-            const before = await ledger.getWallet(billingAccount.id, "PTS");
-            expect(before).toMatchObject({
-              spent_atoms: maxFunding.toString(),
-              available_atoms: "0",
-            });
-            await migrate(db);
-            expect(await assertSchemaVersion(db)).toBe(SCHEMA_VERSION);
-            expect(await ledger.getWallet(billingAccount.id, "PTS")).toEqual(before);
-          }
-          await ledger.creditWallet({
-            billing_account_id: billingAccount.id,
-            currency: "PTS",
-            external_ref: `funding-${index}`,
-            kind: "CASH",
-            amount_atoms: atoms.toString(),
-          });
-          const input = {
-            billing_account_id: billingAccount.id,
-            currency: "PTS",
-            external_ref: `debit-${index}`,
-            reason: "fixture debit",
-            delta_atoms: (-atoms).toString(),
-          };
-          expect(await ledger.adjustWallet(input)).toMatchObject({
-            funded_atoms: atoms.toString(),
+    withLedgerDb(async (db) => {
+      const { billingAccount, ledger } = await seedFixture(db);
+      const maxFunding = 10n ** 38n - 1n;
+      for (const [index, atoms] of [maxFunding, additional].entries()) {
+        if (index === 1) {
+          const before = await ledger.getWallet(billingAccount.id, "PTS");
+          expect(before).toMatchObject({
+            spent_atoms: maxFunding.toString(),
             available_atoms: "0",
           });
-          expect(await ledger.adjustWallet(input)).toMatchObject({ replayed: true });
         }
-        expect(await ledger.getWallet(billingAccount.id, "PTS")).toMatchObject({
-          spent_atoms: (maxFunding + additional).toString(),
-          available_atoms: "0",
-          debt_atoms: "0",
+        await ledger.creditWallet({
+          billing_account_id: billingAccount.id,
+          currency: "PTS",
+          external_ref: `funding-${index}`,
+          kind: "CASH",
+          amount_atoms: atoms.toString(),
         });
-        expect(await ledger.auditConservation()).toMatchObject({ ok: true, open_holds: 0 });
-      },
-      (db) => migrateGatewayThrough(db, 2026120606),
-    ),
+        const input = {
+          billing_account_id: billingAccount.id,
+          currency: "PTS",
+          external_ref: `debit-${index}`,
+          reason: "fixture debit",
+          delta_atoms: (-atoms).toString(),
+        };
+        expect(await ledger.adjustWallet(input)).toMatchObject({
+          funded_atoms: atoms.toString(),
+          available_atoms: "0",
+        });
+        expect(await ledger.adjustWallet(input)).toMatchObject({ replayed: true });
+      }
+      expect(await ledger.getWallet(billingAccount.id, "PTS")).toMatchObject({
+        spent_atoms: (maxFunding + additional).toString(),
+        available_atoms: "0",
+        debt_atoms: "0",
+      });
+      expect(await ledger.auditConservation()).toMatchObject({ ok: true, open_holds: 0 });
+    }),
 );

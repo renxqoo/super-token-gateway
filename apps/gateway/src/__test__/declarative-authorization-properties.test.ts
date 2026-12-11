@@ -159,10 +159,11 @@ test("actual unary holds distinguish matched protocol estimates, mismatched usag
       { scheme: "query", param_name: "token" },
       { scheme: "hmac_sha256", timestamp_header: "x-fx-ts", signature_header: "x-fx-signature" },
     ] as const) {
-      for (const [dialect, cache] of [
-        ["openai", false],
-        ["anthropic", false],
-        ["openai", true],
+      for (const [dialect, cache, declared] of [
+        ["openai", false, false],
+        ["anthropic", false, false],
+        ["openai", true, false],
+        ["openai", true, true],
       ] as const) {
         const rates = {
           input_tokens: { numerator: "1", denominator: "1" },
@@ -170,16 +171,28 @@ test("actual unary holds distinguish matched protocol estimates, mismatched usag
         };
         const result = await invokeInference(JSON.stringify(reply), {
           upstreamServer,
-          upstreamConfig: { ...base, auth, usage_dialect: dialect },
+          upstreamConfig: {
+            ...base,
+            auth,
+            usage_dialect: dialect,
+            ...(declared && {
+              usage_cache_partition: {
+                hit_field: "prompt_tokens_details.cached_tokens",
+                writes: { total_fields: ["prompt_tokens_details.cache_write_tokens"] },
+              },
+            }),
+          },
           fields: { messages: [{ role: "user", content: "费用" }] },
           customerRates: rates,
         });
         expect(result.status, result.wire).toBe(200);
-        const held = cache
-          ? 3000
-          : dialect === "anthropic"
-            ? 1000
-            : Buffer.byteLength(wireBodies.at(-1)!) + 160;
+        const held = declared
+          ? 2 * (Buffer.byteLength(wireBodies.at(-1)!) + 160)
+          : cache
+            ? 3000
+            : dialect === "anthropic"
+              ? 1000
+              : Buffer.byteLength(wireBodies.at(-1)!) + 160;
         expect(result.requestedCustomerAtoms).toBe(String(held));
       }
     }

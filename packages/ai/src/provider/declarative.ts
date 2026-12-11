@@ -130,6 +130,7 @@ export function mergeAdapterOverrides(
   path_override?: ProviderAdapterOverrides["path_override"];
   upstream_protocol?: Protocol;
   request_transforms: BodyTransformRule[];
+  pricing_attribute_paths?: Record<string, string[]>;
   response_transforms: ResponseTransformRule[];
   error_rules: ErrorMatchRule[];
   error_diagnostics?: ProviderErrorDiagnostics;
@@ -206,12 +207,22 @@ export function mergeAdapterOverrides(
     base.strip_custom_tool_type;
   const mediaDialect =
     routeOverrides?.media_dialect ?? channelConfig?.media_dialect ?? base.media_dialect;
+  const pricingPaths = Object.entries({
+    ...base.pricing_attribute_paths,
+    ...channelConfig?.pricing_attribute_paths,
+    ...routeOverrides?.pricing_attribute_paths,
+  });
   return {
     extra_headers,
     query_params,
     ...(path_override ? { path_override } : {}),
     ...(upstreamProtocol ? { upstream_protocol: upstreamProtocol } : {}),
     request_transforms,
+    ...(pricingPaths.length && {
+      pricing_attribute_paths: Object.fromEntries(
+        pricingPaths.map(([attribute, path]) => [attribute, assertSafeFieldPath(path)]),
+      ),
+    }),
     response_transforms,
     error_rules,
     ...(errorDiagnostics ? { error_diagnostics: errorDiagnostics } : {}),

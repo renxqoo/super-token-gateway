@@ -108,7 +108,7 @@ test("a second route to the throttled channel does not reserve a failover window
       model_name: model,
       channel_id: primary!.channel_id,
       upstream_model: "another-upstream-model",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: primary!.billing_price_id,
       cost_version_id: primary!.cost_version_id,
       priority: 0,
@@ -152,7 +152,7 @@ test.each([
           upstream: primary,
           cost: 5,
           retryPolicy: {
-            attempt_timeout_ms: 100,
+            first_content_timeout_ms: 100,
             retry_on_ambiguous: true,
             ambiguous_retry_max_input_tokens: 64,
             ambiguous_retry_max_cost_atoms: "50",
@@ -426,7 +426,7 @@ test.each([
           upstream: primary,
           cost: 10,
           retryPolicy: {
-            attempt_timeout_ms: 100,
+            first_content_timeout_ms: 100,
             retry_on_ambiguous: true,
             ambiguous_retry_max_cost_atoms: "50",
           },
@@ -470,7 +470,7 @@ test.each([104, 105])(
           {
             upstream: firstBackup,
             cost: 106,
-            retryPolicy: { attempt_timeout_ms: 100, retry_on_ambiguous: true },
+            retryPolicy: { first_content_timeout_ms: 100, retry_on_ambiguous: true },
           },
           { upstream: lastBackup, cost, retryPolicy: {} },
         ],

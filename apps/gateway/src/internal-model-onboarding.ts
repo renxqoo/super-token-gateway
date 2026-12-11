@@ -21,7 +21,8 @@ function draftRoutes(input: ModelOnboardingInput): RouteRecord[] {
   return input.deployments.map((deployment) => ({
     ...deployment,
     model_name: input.model.name,
-    operations: input.model.operations,
+    operation_allowlist: deployment.operation_allowlist ?? null,
+    operations: deployment.operation_allowlist ?? input.model.operations,
     billing_price_id: input.billing_price_id,
     request_policy: {},
     adapter_overrides: {},
@@ -47,6 +48,8 @@ function matchesRelease(
     (model.adaptive_routing !== undefined && model.adaptive_routing !== null) ||
     model.routing_strategy !== plan.model.routing_strategy ||
     model.max_output_tokens !== plan.model.max_output_tokens ||
+    (plan.model.context_length !== undefined &&
+      (model.context_length ?? null) !== plan.model.context_length) ||
     canonical(model.operations) !== canonical(plan.model.operations) ||
     routes.length !== plan.deployments.length
   )
@@ -62,7 +65,9 @@ function matchesRelease(
       item.cost_version_id === deployment.cost_version_id &&
       item.priority === deployment.priority &&
       item.weight === deployment.weight &&
-      canonical(item.operations) === canonical(plan.model.operations) &&
+      canonical(item.operation_allowlist) === canonical(deployment.operation_allowlist ?? null) &&
+      canonical(item.operations) ===
+        canonical(deployment.operation_allowlist ?? plan.model.operations) &&
       !Object.keys(item.request_policy).length &&
       !Object.keys(item.adapter_overrides).length &&
       !Object.keys(item.retry_policy).length &&
@@ -83,7 +88,10 @@ export function registerInternalModelOnboarding(
 
   function adapterAvailable(snapshot: ConfigSnapshot, item: RouteRecord): boolean {
     const channel = snapshot.channels.get(item.channel_id);
-    if (!channel?.enabled || snapshot.accounts.get(channel.account_id)?.state !== "ACTIVE")
+    if (
+      channel?.state !== "ACTIVE" ||
+      snapshot.accounts.get(channel.account_id)?.state !== "ACTIVE"
+    )
       return false;
     try {
       validateRouteBinding(snapshot, channel, item, {

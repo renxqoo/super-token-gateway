@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
 import {
@@ -36,11 +37,10 @@ async function declarativeChannel(
     targets: [{ plugin_id: plugin.data.id }],
   });
   expect(active.status, JSON.stringify(active.data)).toBe(200);
-  const channel = await h.adminApi<{ id: string }>("POST", "/admin/v1/channels", adminAccess, {
+  const channel = await h.createActiveChannel<{ id: string }>(adminAccess, {
     account_id: accountId,
     name,
-    kind: name,
-    provider_plugin_id: plugin.data.id,
+    adapter_version_id: plugin.data.id,
     ...connection,
   });
   expect(channel.status, JSON.stringify(channel.data)).toBe(201);
@@ -104,7 +104,7 @@ test("symptom: direct Gateway route creation enables a video provider without a 
       ...input.deployments[0],
       channel_id,
       model_name: model.name,
-      operations: model.operations,
+      operation_allowlist: model.operations,
       billing_price_id: input.billing_price_id,
     });
   expect(await save(withoutQuery)).toMatchObject({
@@ -227,10 +227,10 @@ test("multipart onboarding accepts the same default endpoint as live transcripti
 test.each(["responses", "gemini"] as const)(
   "property: Console dry-run accepts %s probe input when the channel adapts to Anthropic Messages",
   async (operation) => {
-    const channel = await h.adminApi<{ id: string }>("POST", "/admin/v1/channels", adminAccess, {
+    const channel = await h.createActiveChannel<{ id: string }>(adminAccess, {
       account_id: accountId,
       name: `console-probe-${operation}`,
-      kind: "anthropic",
+      adapter_version_id: builtinAdapterVersionId("anthropic"),
       base_url: h.mockUrl,
       api_key: "console-probe-fixture",
     });

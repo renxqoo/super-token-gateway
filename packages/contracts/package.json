@@ -4,7 +4,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./public-inference": "./src/public-inference.ts"
+    "./public-inference": "./src/public-inference.ts",
+    "./supplier-receipt-review": "./src/supplier-receipt-review.ts"
   },
   "dependencies": {
     "@gateway/kernel": "workspace:*",

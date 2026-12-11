@@ -17,12 +17,18 @@ export {
   explicitThinkingMinOutputTokens,
   observedOutputLimit,
   inspectMeteredRequestSignals,
+  hostedToolCallLimit,
   measureReservationInput,
   MeteredRequestError,
   type MeteredRequestSignals,
+  type HostedToolLimits,
   type MeteredValidationOptions,
+  type UsageAuthorization,
+  hasMessagePricingMismatch,
+  usageAuthorizationViolation,
   resolveOutputReservationBounds,
   validateMeteredRequest,
+  validateMeterableContext,
 } from "./metering.ts";
 export { annotateProviderParameterError, ProviderParameterError } from "./parameter-diagnostics.ts";
 export {
@@ -72,6 +78,7 @@ export {
   assertSafeEndpointTemplate,
   assertSafeFieldPath,
   assertSafeRelativePath,
+  isProviderRuleHeader,
   sanitizeProviderHeaders,
 } from "./provider/guards.ts";
 export { countImageArtifacts, createProviderMediaStream } from "./provider/media.ts";
@@ -82,21 +89,25 @@ export {
 } from "./provider/unary-response.ts";
 export {
   observeProviderResponse,
+  observedProviderServiceTier,
+  observedMessagePricingAttributes,
+  observedResponsesHostedToolCalls,
   providerTaskQueryError,
   providerReconciliationId,
+  providerReconciliationIdFromBody,
   safeProviderIdentifier,
   type ProviderResponseObservation,
 } from "./provider/response-observation.ts";
 export {
   capKnownOutput,
   knownOutputLimitPath,
-  mergeOverridesForResolved,
   normalizeProviderRequestParameters,
   prepareProviderPayload,
   providerProbeSample,
   upstreamProtocolFor,
   validateProviderPayload,
 } from "./provider/request.ts";
+export { mergeOverridesForResolved } from "./provider/request-config.ts";
 export { validRequestParameterAlias } from "./provider/request-aliases.ts";
 export {
   type DeclarativeProvider,
@@ -114,6 +125,7 @@ export {
   type WasmProviderStreamOutput,
 } from "./provider/resolved.ts";
 export { getProviderStreamFraming } from "./provider/stream-framing.ts";
+export { readProviderTokenCount } from "./provider/token-count.ts";
 export {
   type AuthSchemeConfig,
   type BodyTransformRule,
@@ -179,12 +191,15 @@ export {
 export {
   encodeTokenCount,
   estimateRequestTokens,
+  estimatedTotalInputTokens,
+  measureRequestInputTokens,
   requestCharacters,
 } from "./protocol/characters.ts";
 export {
   type ChatFinishEvidence,
   estimateTokensFromPlaintext,
   observePlaintext,
+  observeUnaryPlaintext,
   type PlaintextStats,
   TokenizerOutputCapture,
   type TokenizerSequence,

@@ -744,3 +744,32 @@ test("symptom: Chat-compatible Responses endpoint sends the wrong body and rejec
   expect(denied.dispatches).toBe(0);
   expect(denied.holds).toBe(0);
 });
+
+test("symptom: inline audio fails before dispatch even when the route declares the format", async () => {
+  const data = "UklGRiQAAABXQVZFZm10IA==";
+  const options = {
+    upstreamKind: "gemini" as const,
+    requestPolicy: { conversion_mode: "compat" },
+    fields: {
+      messages: [
+        {
+          role: "user",
+          content: [{ type: "input_audio", input_audio: { format: "wav", data } }],
+        },
+      ],
+    },
+  };
+  const accepted = await invokeInference(geminiOkBody, {
+    ...options,
+    overrides: { model_profile: { input_audio_formats: { gemini: ["wav"] } } },
+  });
+  expect([accepted.status, accepted.holds, accepted.dispatches]).toEqual([200, 1, 1]);
+  expect(JSON.parse(accepted.dispatchedBodies[0]!).contents).toEqual([
+    { role: "user", parts: [{ inlineData: { mimeType: "audio/wav", data } }] },
+  ]);
+  expect(accepted.finalized).toEqual(["SETTLED"]);
+
+  const rejected = await invokeInference(geminiOkBody, options);
+  expect([rejected.status, rejected.holds, rejected.dispatches]).toEqual([422, 0, 0]);
+  expect(rejected.wire).toContain("input audio (wav) for gemini");
+});

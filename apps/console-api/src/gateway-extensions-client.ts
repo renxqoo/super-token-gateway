@@ -1,9 +1,17 @@
+import type {
+  SupplierAccountingConnection,
+  SupplierAccountingWrite,
+  SupplierReceiptReview,
+  SupplierReceiptDecision,
+} from "@gateway/contracts";
 import type { GatewayClient } from "./gateway-client.ts";
+import { z } from "zod";
 import {
   GATEWAY_CONSOLE_CONTRACT_PATH,
   GATEWAY_CONSOLE_CONTRACT_REVISION,
   GatewayError,
   incompatibleGatewayConsoleApi,
+  providerBalanceResponseSchema,
 } from "@gateway/contracts";
 import type { Pricing } from "@gateway/kernel";
 
@@ -54,6 +62,100 @@ function buildQuery(query?: Record<string, string | undefined>): string {
 
 export function createGatewayExtensionsClient(gateway: GatewayClient) {
   return {
+    listSupplierAccountingSummaries(accountIds: string[]) {
+      return gateway.request<{
+        items: {
+          account_id: string;
+          receipts_pending: number;
+          receipts_review: number;
+          observations: unknown[];
+        }[];
+      }>("catalog", "POST", "/internal/v1/supplier-accounting-summaries", {
+        account_ids: accountIds,
+      });
+    },
+    testSupplierAccounting(
+      body: { configuration: SupplierAccountingWrite; test_request_id?: string | undefined },
+      signal: AbortSignal,
+    ) {
+      return gateway.request<{ balance_check?: unknown; poll_check?: unknown }>(
+        "ops",
+        "POST",
+        "/internal/v1/supplier-accounting-preflight",
+        body,
+        signal,
+        35_000,
+      );
+    },
+    importSupplierReceipts(
+      accountId: string,
+      source: string,
+      body: {
+        revision: number;
+        currency: string;
+        items: { evidence_ref: string; provider_request_id: string; supplier_cost_atoms: string }[];
+      },
+    ) {
+      return gateway.request<{
+        status: string;
+        results: { evidence_ref: string; status: string }[];
+      }>(
+        "finance",
+        "POST",
+        `/internal/v1/upstream-accounts/${accountId}/accounting-connections/${encodeURIComponent(source)}/import`,
+        body,
+      );
+    },
+    listSupplierAccounting(accountId: string) {
+      return gateway.request<{ items: SupplierAccountingConnection[] }>(
+        "catalog",
+        "GET",
+        `/internal/v1/upstream-accounts/${accountId}/accounting-connections`,
+      );
+    },
+    listSupplierReceiptReview(
+      accountId: string,
+      source: string,
+      offset: number,
+      status: SupplierReceiptReview["status"],
+    ) {
+      return gateway.request<{ items: SupplierReceiptReview[]; next_offset: number | null }>(
+        "catalog",
+        "GET",
+        `/internal/v1/upstream-accounts/${accountId}/accounting-connections/${encodeURIComponent(source)}/review?offset=${offset}&status=${status}`,
+      );
+    },
+    decideSupplierReceipt(
+      accountId: string,
+      source: string,
+      decision: SupplierReceiptDecision,
+      actor: string,
+    ) {
+      return gateway.request<{ status: "decided"; receipt_status: string }>(
+        "finance",
+        "POST",
+        `/internal/v1/upstream-accounts/${accountId}/accounting-connections/${encodeURIComponent(source)}/review`,
+        { decision, actor },
+      );
+    },
+    publishSupplierAccounting(id: string, body: SupplierAccountingWrite) {
+      return gateway.request<{ id: string; revision: number }>(
+        "catalog",
+        "PUT",
+        `/internal/v1/supplier-accounting-connections/${encodeURIComponent(id)}`,
+        body,
+      );
+    },
+    getSupplierAccountingWebhook(id: string, signal: AbortSignal) {
+      return gateway.request<SupplierAccountingConnection>(
+        "finance",
+        "GET",
+        `/internal/v1/supplier-accounting-webhooks/${encodeURIComponent(id)}`,
+        undefined,
+        signal,
+      );
+    },
+
     async assertConsoleContract(): Promise<void> {
       const contract = await gateway
         .request<{ console_contract_revision: number }>(
@@ -198,6 +300,16 @@ export function createGatewayExtensionsClient(gateway: GatewayClient) {
         body,
       );
     },
+    submitSupplierWebhookReceipt(body: Record<string, unknown>, signal: AbortSignal) {
+      return gateway.request<{ status: string }>(
+        "finance",
+        "POST",
+        "/internal/v1/reconciliation/supplier-webhook-receipts",
+        body,
+        signal,
+        8_000,
+      );
+    },
     listReconciliationBudgets() {
       return gateway.request<{ items: Record<string, unknown>[] }>(
         "auditor",
@@ -252,7 +364,8 @@ export function createGatewayExtensionsClient(gateway: GatewayClient) {
     probeChannel(
       channelId: string,
       body: {
-        mode?: "models" | "chat_minimal" | undefined;
+        mode?: "models" | "chat_minimal" | "balance" | undefined;
+        verify_connection?: boolean;
         upstream_model?: string | undefined;
         operation?: string | undefined;
         timeout_ms?: number | undefined;
@@ -267,6 +380,30 @@ export function createGatewayExtensionsClient(gateway: GatewayClient) {
         undefined,
         Math.max(15_000, (body.timeout_ms ?? 10_000) + 5_000),
       );
+    },
+    async getProviderBalance(accountId: string, channelId: string, signal: AbortSignal) {
+      const query = new URLSearchParams({ channel_id: channelId });
+      const raw = await gateway.request<unknown>(
+        "ops",
+        "GET",
+        `/internal/v1/upstream-accounts/${accountId}/provider-balance?${query}`,
+        undefined,
+        signal,
+      );
+      const result = providerBalanceResponseSchema
+        .extend({
+          config_revision: z.number().int().positive().optional(),
+          connection_revision: z.number().int().positive().optional(),
+        })
+        .safeParse(raw);
+      if (!result.success || result.data.channel_id !== channelId) {
+        throw new GatewayError(
+          502,
+          "gateway_invalid_response",
+          "Invalid upstream balance response",
+        );
+      }
+      return result.data;
     },
     resetChannelCircuit(channelId: string, body: { reason?: string | undefined } = {}) {
       return gateway.request<Record<string, unknown>>(

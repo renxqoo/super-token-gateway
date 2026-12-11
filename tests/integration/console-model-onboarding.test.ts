@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import type { GatewayModelOnboardingResult, ModelOnboardingResult } from "@gateway/contracts";
@@ -134,7 +135,7 @@ test("the Gateway model list hides a model until it has an enabled deployment an
     model_name: name,
     channel_id: channelId,
     upstream_model: "gpt-4o",
-    operations: ["chat"],
+    operation_allowlist: ["chat"],
     billing_price_id: customerPriceId,
     cost_version_id: supplierPriceId,
   });
@@ -142,8 +143,22 @@ test("the Gateway model list hides a model until it has an enabled deployment an
   expect(await listed()).toBe(true);
   expect(
     (
+      await h.adminApi("PATCH", "/admin/v1/models/" + encodeURIComponent(name), adminAccess, {
+        enabled: false,
+      })
+    ).status,
+  ).toBe(200);
+  expect(
+    (
       await h.adminApi("PATCH", "/admin/v1/routes/" + route.data.id, adminAccess, {
         enabled: false,
+      })
+    ).status,
+  ).toBe(200);
+  expect(
+    (
+      await h.adminApi("PATCH", "/admin/v1/models/" + encodeURIComponent(name), adminAccess, {
+        enabled: true,
       })
     ).status,
   ).toBe(200);
@@ -212,7 +227,7 @@ test("a lost response leaves the full model hidden until the second serving node
       channel_id: channelId,
       model_name: input.model.name,
       upstream_model: "gpt-4o",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: customerPriceId,
       cost_version_id: supplierPriceId,
     });
@@ -256,10 +271,10 @@ test("a lost response leaves the full model hidden until the second serving node
 });
 
 test("an unsupported deployment rejects the release and leaves no partial model on either database", async () => {
-  const anthropic = await h.adminApi<{ id: string }>("POST", "/admin/v1/channels", adminAccess, {
+  const anthropic = await h.createActiveChannel<{ id: string }>(adminAccess, {
     account_id: accountId,
     name: "unsupported-embeddings",
-    kind: "anthropic",
+    adapter_version_id: builtinAdapterVersionId("anthropic"),
     base_url: h.mockUrl,
     api_key: "synthetic-onboarding-key",
   });
@@ -298,10 +313,14 @@ test("editing an onboarded model without a price preserves its market rate", asy
     list_rates: { input_tokens: { numerator: "10", denominator: "1" } },
   });
 
-  const edited = await h.adminApi("POST", "/admin/v1/models", adminAccess, {
-    ...input.model,
-    display_name: "Renamed model",
-  });
+  const edited = await h.adminApi(
+    "PATCH",
+    "/admin/v1/models/" + encodeURIComponent(input.model.name),
+    adminAccess,
+    {
+      display_name: "Renamed model",
+    },
+  );
   expect(edited.status).toBe(200);
   const current = await h.clientApi("GET", market, customerAccess);
   expect(current.status).toBe(200);
@@ -352,10 +371,14 @@ test("marketplace stays hidden when a later Gateway configuration supersedes the
     await peer.snapshot.refreshTo(restore.data.config_epoch as number);
     const recovered = await waitForCommit(input);
     expect(recovered.observed_revisions?.model).toBe(3);
-    const modelWrite = await h.adminApi("POST", "/admin/v1/models", adminAccess, {
-      ...input.model,
-      enabled: false,
-    });
+    const modelWrite = await h.adminApi(
+      "PATCH",
+      "/admin/v1/models/" + encodeURIComponent(input.model.name),
+      adminAccess,
+      {
+        enabled: false,
+      },
+    );
     expect(modelWrite.status).toBe(200);
     expect(modelWrite.data).toMatchObject({
       syncedRevision: 4,
@@ -584,20 +607,28 @@ test("a second model edit can sync after the first edit commits but loses its re
     return response;
   });
   try {
-    const first = await h.adminApi("POST", "/admin/v1/models", adminAccess, {
-      ...input.model,
-      max_output_tokens: 200,
-    });
+    const first = await h.adminApi(
+      "PATCH",
+      "/admin/v1/models/" + encodeURIComponent(input.model.name),
+      adminAccess,
+      {
+        max_output_tokens: 200,
+      },
+    );
     expect(first.status).toBe(502);
   } finally {
     h.setGatewayInterceptor(null);
   }
 
-  const latest = await h.adminApi("POST", "/admin/v1/models", adminAccess, {
-    ...input.model,
-    max_output_tokens: 200,
-    enabled: false,
-  });
+  const latest = await h.adminApi(
+    "PATCH",
+    "/admin/v1/models/" + encodeURIComponent(input.model.name),
+    adminAccess,
+    {
+      max_output_tokens: 200,
+      enabled: false,
+    },
+  );
   expect(latest.status, JSON.stringify(latest.data)).toBe(200);
   expect(latest.data).toMatchObject({ enabled: false, syncedRevision: 3, syncStatus: "SYNCED" });
   expect(h.gateway.snapshot.get().models.get(input.model.name)).toMatchObject({

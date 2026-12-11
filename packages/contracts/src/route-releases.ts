@@ -35,7 +35,8 @@ type RoutingDeployment = {
   id: string;
   channel_id: string;
   upstream_model: string;
-  operations: string[];
+  effective_operations: string[];
+  operation_allowlist: string[] | null;
   billing_price_id: string;
   cost_version_id: string;
   enabled: boolean;

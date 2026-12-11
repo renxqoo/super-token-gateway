@@ -12,7 +12,7 @@ Gateway 路由的完整规范由 `bun run openapi` 生成，见 [OpenAPI](docs/o
 
 非流式会话推理收到上游 SSE 时返回 HTTP 502 和 `invalid_upstream`，并关闭上游响应体。供应商以 HTTP 200 返回协议错误对象，或 Responses 返回失败、取消、处理中状态时，网关保留待核账预扣并返回 HTTP 502。Responses 的 `incomplete` 是协议终态，携带足够证据时可以结算。网关读取缓冲的上游推理 JSON 时，非法 UTF-8 与畸形 JSON 均返回 HTTP 502 和 `invalid_upstream_json`。两种情况都保留已派发请求的 `UNKNOWN` 预扣待核账，停止自动切换并且不产生客户扣费。
 
-跨协议转换支持将 Responses 返回的 `output_text` 作为下一轮 `input` 中的历史消息回传。`annotations: []` 与省略该字段等价。包含注释内容或使用无效的注释字段格式时返回 HTTP 422 和 `conversion_loss`。
+跨协议转换支持将 Responses 返回的 `output_text` 作为下一轮 `input` 中的历史消息回传。`compat` 模式省略 OpenAI 历史文本块里值为 `null` 或对象数组的 `annotations` 和 `logprobs`，并通过 `x-gateway-dropped-fields` 报告。严格模式校验 Responses 助手 `output_text` 中的 URL 引用和概率数组，Chat 文本块上的这两项扩展及无法接受的字段形态返回 `422/conversion_loss`。
 
 输出上界只接受入口协议的原生字段（Chat `max_completion_tokens`/`max_tokens` 二选一，Responses `max_output_tokens`，Messages/Completions `max_tokens`，Gemini `generationConfig.maxOutputTokens`），显式 `null` 视为未提供；多个或非本协议的上界字段返回 400/invalid_request。目标渠道可强制输出上界时，未提供输出上界默认按 `min(max(DEFAULT_OMITTED_MAX_OUTPUT_TOKENS, 显式思考预算+1), model.max_output_tokens)` 计算预扣与出站上界（`DEFAULT_OMITTED_MAX_OUTPUT_TOKENS` 默认 `16384`，设为 `0` 时回退到模型上限）。省略上限时可在模型上限内满足目标渠道的最低有效输出。无法强制封顶的渠道以模型上限预扣。允许换路时，每条渠道按自己的价格和输出要求重新报价。当可用余额、授信余量、API Key 限额或企业分配余额不足以覆盖完整输出上界，但仍满足最小有效输出下限（`MIN_CLAMPED_OUTPUT_TOKENS`，默认 `512`，设为 `0` 时禁用）且目标路由强制执行出站输出上界时，网关会在账本事务内按可用预算原子收缩输出上界与预扣金额，向下游响应返回 `x-gateway-clamped-max-tokens` 响应头；不足最小输出下限时返回 402；错误消息根据零输出报价区分请求基础费用不足和可负担的最大输出 token 数。没有计量维度的服务端托管工具（如 web search、code interpreter、file search、Gemini Google Search/URL Context/Code Execution）在准入前返回 422/unmetered_tool；按白名单放行函数工具及只按 token 计费的客户端执行工具（列表见 ADR 0006），`tools: null` 视为未提供，未列入白名单的新工具类型默认拒绝。见 [ADR 0006](docs/decisions/0006-review-remediation.md)。
 
@@ -24,7 +24,23 @@ Gateway 路由的完整规范由 `bun run openapi` 生成，见 [OpenAPI](docs/o
 
 `GET /internal/v1/supplier-balances` 由 `auditor` 调用，查询参数 `account_ids` 接收 1 至 200 个逗号分隔的 UUID。每个已存在的账户返回一条记录，包含同一数据库快照中的状态和按币种聚合的余额。重复 ID 只返回一次，未知账户省略，已存在但没有已入账币种的账户返回空余额数组。此读请求遵循管理 GET 的审计规则。目录账户列表继续只返回目录信息。
 
+`PUT /internal/v1/upstream-accounts` 创建时要求 `name`，更新已有账户时可独立提交名称或状态。重试同一已生效的 `source_revision` 时返回当前账户记录。更旧的来源版本返回 `409/stale_revision`。
+
+`GET /internal/v1/upstream-accounts/:accountId/provider-balance?channel_id=…` 由 `ops` 调用。Gateway 校验渠道归属，以当前账户渠道的独立账务连接 `balance` 从同源 HTTPS 路径查询余额。返回 `channel_id`、十进制字符串 `amount`、配置的原始单位 `unit`、采集时间 `observed_at` 和采集使用的渠道配置版本 `config_revision`。余额观测没有账本副作用。渠道不存在或不属于账户返回 404。未配置余额查询、来源不支持或凭证缺失返回 422。供应商拒绝或响应无效返回 502，超时返回 504。
+
+渠道连接探测的成功响应带有测试使用的 `connection_revision` 及配置快照 `config_revision`。Console 启用已验证渠道时，通过 `PUT /internal/v1/channels` 提交 `state: "ACTIVE"`、相同的 `expected_connection_revision` 和本次启用的 `source_revision`。配置变化后返回 `409/channel_verification_required`。已完成的同一启用请求可以重放。
+
+`PUT /internal/v1/channels` 创建渠道时要求 `adapter_version_id`。`GET /internal/v1/channels` 和插件发布的渠道绑定返回同一版本 ID。已有渠道的版本变更通过插件发布提交。客户端路由偏好按渠道名称、渠道 ID 和 `routing_policy.tags` 匹配。模型端点的 `adapter_name` 来自已绑定版本，为空时表示无法读取版本名称。
+
+`POST /internal/v1/reconciliation/supplier-webhook-receipts` 由 `finance` 调用。接收已验证来源、账户、渠道、币种、上游请求 ID、证据编号和已确认的供应商成本。持久化经过当前来源与版本检查的回执，并返回收件结果。Worker 使用账户、渠道、币种和上游请求 ID 唯一匹配待核尝试或已有回执。配置来源必须与事件的账务范围一致。轮询和签名回执走同一自动匹配入口。外部验签、重投和字段映射见 [Console 上游对账回调](docs/console-api.md#上游对账回调)。
+
+`POST /internal/v1/supplier-accounting-preflight` 由 `ops` 调用，检查草稿的额度和只读查询。空账单返回 `no_sample`，已映射的批次返回实际记录数。`POST /internal/v1/supplier-accounting-summaries` 由 `catalog` 按账户批量读取持久化的上游额度和收件进度。正常额度采集保存最后一次成功结果，后续失败另行记录。
+
+`GET /internal/v1/upstream-accounts/:id/accounting-connections/:source/review` 由 `catalog` 读取待复核或已归档回执及处置历史。同路径的 `POST` 由 `finance` 提交处置和当前复核版本。旧复核版本返回 HTTP 409。`POST /internal/v1/upstream-accounts/:id/accounting-connections/:source/import` 由 `finance` 按当前连接版本导入逐笔回执，逐项返回接收、重放、冲突或队列已满。
+
 模型路由视图和发布使用 `/internal/v1/models/:model/routing` 与 `/internal/v1/models/:model/route-releases`，使用 `catalog` 角色。发布支持预检、按 ID 查询和反向发布。发布过的路径执行来源版本保护，单项 `PUT /internal/v1/routes` 携带 `expected_source_revision` 和推进的 `source_revision`。相同版本和配置可重放。 [请求与状态契约](docs/console-api.md#模型主备路由发布)
+
+`PUT /internal/v1/routes` 使用 `operation_allowlist` 管理操作范围。空值继承模型，显式数组限制该路由承接的 API。路由视图返回配置及派生的 `effective_operations`。旧的路由写入字段 `operations` 返回 HTTP 400。
 
 目录、财务、审计和事件使用各自的管理角色。变更渠道上游来源时提供新目标凭据，已有上游任务依其记录的渠道处理。客户通过 Console 的 `/api/v1/billing-accounts/:billingAccountId/api-keys` 管理账户 Key。
 
@@ -60,4 +76,4 @@ Gateway 路由的完整规范由 `bun run openapi` 生成，见 [OpenAPI](docs/o
 
 私网钱包查询返回 `credit_limit_atoms`、`credit_reserved_atoms`、`credit_policy_version` 和 `debt_atoms`，均为整数串。`GET /internal/v1/requests/:requestId` 的 `hold.creditAtoms` 记录原预扣中的信用部分。实际应收超出可用资金时完整记入欠款，敞口超过额度时冻结钱包。
 
-`PUT /internal/v1/routes` 支持可选 `request_policy`，策略整体替换，`{}` 清空。Gateway 和 Console 在写入前校验 `allowed_parameters`、`blocked_parameters`、`parameter_ranges` 和 `conversion_mode`。转换模式可选 `strict` 或 `compat`，省略时使用 `strict`。形状无效或包含未定义字段的策略返回 HTTP 400。校验阶段和扩展约束见 [路由设计](routing-and-execution.md) 与 [ADR 0007](docs/decisions/0007-money-and-model-compatibility.md)。缓存写入维度 `cache_write_5m_tokens`、`cache_write_1h_tokens` 均为精确非负整数字符串。同一费率只使用合计或明细中的一种。金额和用量通过 PostgreSQL 账单与 Outbox 交付，见 [资金与定价](funds-and-billing.md)。
+`PUT /internal/v1/routes` 支持可选 `request_policy`，策略整体替换，`{}` 清空。Gateway 和 Console 在写入前校验 `allowed_parameters`、`blocked_parameters`、`parameter_ranges`、`conversion_mode` 和 `upstream`。转换模式可选 `strict` 或 `compat`，省略时使用 `strict`。跨协议 `compat` 按协议边界处理消息外层扩展字段。形状无效或包含未定义字段的策略返回 HTTP 400。校验阶段和扩展约束见 [路由设计](routing-and-execution.md) 与 [ADR 0007](docs/decisions/0007-money-and-model-compatibility.md)。缓存写入维度 `cache_write_5m_tokens`、`cache_write_1h_tokens` 均为精确非负整数字符串。同一费率只使用合计或明细中的一种。金额和用量通过 PostgreSQL 账单与 Outbox 交付，见 [资金与定价](funds-and-billing.md)。

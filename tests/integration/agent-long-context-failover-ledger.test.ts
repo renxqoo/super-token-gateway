@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import type { Scenario } from "../../apps/mock-providers/src/app.ts";
@@ -25,7 +26,7 @@ test("complex 6-turn long-context streaming agent failover with mock-providers a
   try {
     await runtime.start();
     const call = async (method: string, path: string, body?: unknown) => {
-      const res = await internalCall(runtime.internalApp, method, path, body);
+      const res = await internalCall(runtime.internalApp, method, path, body, runtime.db);
       expect(res.status, `${method} ${path}: ${JSON.stringify(res.data)}`).toBe(
         path === "/internal/v1/prices" ? 201 : 200,
       );
@@ -65,7 +66,7 @@ test("complex 6-turn long-context streaming agent failover with mock-providers a
 
     const chPrimary = await call("PUT", "/internal/v1/channels", {
       account_id: supPrimary.id,
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       name: `primary-cache-${tag}`,
       base_url: `${mockPrimary.url}/openai`,
       api_key: "primary-secret",
@@ -79,7 +80,7 @@ test("complex 6-turn long-context streaming agent failover with mock-providers a
     });
     const chBackup = await call("PUT", "/internal/v1/channels", {
       account_id: supBackup.id,
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       name: `backup-std-${tag}`,
       base_url: `${mockBackup.url}/openai`,
       api_key: "backup-secret",
@@ -128,7 +129,7 @@ test("complex 6-turn long-context streaming agent failover with mock-providers a
       model_name: model,
       channel_id: chPrimary.id,
       upstream_model: upstreamModel,
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: custPrice.id,
       cost_version_id: primarySupPrice.id,
       priority: 10,
@@ -145,7 +146,7 @@ test("complex 6-turn long-context streaming agent failover with mock-providers a
       model_name: model,
       channel_id: chBackup.id,
       upstream_model: upstreamModel,
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: custPrice.id,
       cost_version_id: backupSupPrice.id,
       priority: 5,
@@ -411,7 +412,7 @@ test("long-context failover margin guard (no_loss vs budgeted_subsidy vs VIP ava
   try {
     await runtime.start();
     const call = async (method: string, path: string, body?: unknown) => {
-      const res = await internalCall(runtime.internalApp, method, path, body);
+      const res = await internalCall(runtime.internalApp, method, path, body, runtime.db);
       expect(res.status, `${method} ${path}: ${JSON.stringify(res.data)}`).toBe(
         path === "/internal/v1/prices" ? 201 : 200,
       );
@@ -464,7 +465,7 @@ test("long-context failover margin guard (no_loss vs budgeted_subsidy vs VIP ava
 
     const chPrimary = await call("PUT", "/internal/v1/channels", {
       account_id: supPrimary.id,
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       name: `p-margin-${tag}`,
       base_url: `${mockPrimary.url}/openai`,
       api_key: "k1",
@@ -473,7 +474,7 @@ test("long-context failover margin guard (no_loss vs budgeted_subsidy vs VIP ava
     });
     const chExpensive = await call("PUT", "/internal/v1/channels", {
       account_id: supExpensive.id,
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       name: `e-margin-${tag}`,
       base_url: `${mockExpensiveBackup.url}/openai`,
       api_key: "k2",
@@ -520,7 +521,7 @@ test("long-context failover margin guard (no_loss vs budgeted_subsidy vs VIP ava
       model_name: model,
       channel_id: chPrimary.id,
       upstream_model: upstreamModel,
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: custPrice.id,
       cost_version_id: primarySupPrice.id,
       priority: 10,
@@ -531,7 +532,7 @@ test("long-context failover margin guard (no_loss vs budgeted_subsidy vs VIP ava
       model_name: model,
       channel_id: chExpensive.id,
       upstream_model: upstreamModel,
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: custPrice.id,
       cost_version_id: expensiveSupPrice.id,
       priority: 5,

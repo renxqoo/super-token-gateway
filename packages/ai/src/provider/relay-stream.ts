@@ -12,7 +12,7 @@ import {
 import { createProviderMediaStream } from "./media.ts";
 import { parseProviderSseObject } from "./stream.ts";
 import { safeProviderIdentifier } from "./response-observation.ts";
-import { type MergedProviderOverrides } from "./request.ts";
+import type { MergedProviderOverrides } from "./request-config.ts";
 
 export type RelayedFrame = { parsed: Record<string, unknown> | undefined; hold: boolean };
 

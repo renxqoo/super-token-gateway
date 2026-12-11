@@ -83,8 +83,7 @@ export async function exerciseWasmProviderSetup({
   const { data: chWasm } = await internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
     account_id: acc.id,
     name: "acme-wasm-ch",
-    kind: "acme-proprietary",
-    provider_plugin_id: wasmProvPlugin.id,
+    adapter_version_id: wasmProvPlugin.id,
     base_url: `http://127.0.0.1:${upstream.port}`,
     api_key: "sk-secret-acme-999",
   });
@@ -97,7 +96,7 @@ export async function exerciseWasmProviderSetup({
     model_name: "acme-wasm-model",
     channel_id: chWasm.id,
     upstream_model: "acme-engine-9",
-    operations: ["chat"],
+    operation_allowlist: ["chat"],
     billing_price_id: custPrice.id,
     cost_version_id: supPrice.id,
   });
@@ -202,8 +201,7 @@ export async function exerciseWasmProviderSetup({
   const channel = await internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
     account_id: acc.id,
     name: "acme-video-channel",
-    kind: "acme-video-wasm",
-    provider_plugin_id: videoPlugin.data.id,
+    adapter_version_id: videoPlugin.data.id,
     base_url: `http://127.0.0.1:${upstream.port}`,
     api_key: "sk-secret-acme-999",
   });
@@ -234,7 +232,7 @@ export async function exerciseWasmProviderSetup({
     model_name: model,
     channel_id: channel.data.id,
     upstream_model: model,
-    operations: ["videos"],
+    operation_allowlist: ["videos"],
     billing_price_id: prices[0],
     cost_version_id: prices[1],
   });
@@ -265,7 +263,7 @@ export async function exerciseWasmProviderSetup({
     internalCall(runtime.internalApp, "POST", "/internal/v1/plugin-releases", {
       id: crypto.randomUUID(),
       expected_epoch: runtime.snapshot.get().epoch,
-      targets: [{ channel_id: channel.data.id, provider_plugin_id: revisionId }],
+      targets: [{ channel_id: channel.data.id, adapter_version_id: revisionId }],
       samples: { [String(revisionId)]: { request: { prompt: "validation" }, response } },
     });
   const invalid = await createVideoPlugin("2.0.0", "/v9/proprietary/replacement-status");

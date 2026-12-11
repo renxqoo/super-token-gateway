@@ -432,7 +432,7 @@ describe('Admin 6-domain 19-page enterprise IA', () => {
         operation: 'chat',
         state: 'SETTLED',
         created_at: '2026-12-09T00:00:00.000Z',
-        held_atoms: '500000000000000000',
+        held_atoms: '600000000000000000',
         supplier_holds: [
           {
             attempt_id: 'att-1',
@@ -490,7 +490,14 @@ describe('Admin 6-domain 19-page enterprise IA', () => {
     await expect
       .element(screen.getByText('星河企业美元账户（USD）'))
       .toBeVisible()
-    await expect.element(screen.getByText(/0\.50\s*USD/)).toBeVisible()
+    for (const amount of [
+      /客户预扣：\s*0\.60\s*USD/,
+      /上游预扣：\s*0\.50\s*USD/,
+      /上游入账：\s*0\.80\s*USD/,
+      /上游超出：\s*0\.30\s*USD/,
+    ]) {
+      await expect.element(screen.getByText(amount)).toBeVisible()
+    }
     expect(screen.getByText('个人人民币账户（CNY）').query()).toBeNull()
     expect(
       adminServer

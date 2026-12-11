@@ -37,7 +37,7 @@
 
 1. `PUT /internal/v1/plugins` 创建修订，默认停用。同名同版本原样重复提交复用已存在的修订，改变其规范返回 `409 plugin_revision_conflict`。数据库也禁止原地替换修订。内置安装也只创建草稿，两个入口均拒绝 `enabled` 字段。
 2. 渠道初始化时允许按名称选择预设，写入时固化为 UUID。已有渠道的 Provider 和已有路由的 Content 链仅通过发布操作切换。发布前验证各项绑定。
-3. `POST /internal/v1/plugin-releases/validate` 按当前 `expected_epoch` 验证目标绑定。目标以 `channel_id` 与 `provider_plugin_id` 表示渠道变更，或以 `route_id` 与 `plugin_pipeline` 表示内容链变更。首次启用可用 `{ "plugin_id": "<修订 UUID>" }`。WASM Provider 预检提交 `samples`，以修订 UUID 为键，提供 `request`、需要的 `response` 和终态 `event`。执行预检使用独立的有限执行池。
+3. `POST /internal/v1/plugin-releases/validate` 按当前 `expected_epoch` 验证目标绑定。目标以 `channel_id` 与 `adapter_version_id` 表示渠道变更，或以 `route_id` 与 `plugin_pipeline` 表示内容链变更。首次启用可用 `{ "plugin_id": "<修订 UUID>" }`。WASM Provider 预检提交 `samples`，以修订 UUID 为键，提供 `request`、需要的 `response` 和终态 `event`。执行预检使用独立的有限执行池。
 4. `POST /internal/v1/plugin-releases` 接收同一结构，重新验证后原子切换绑定。`id` 是调用方生成的幂等 UUID，响应包含数据库提交纪元、当前节点应用纪元、提交时固定的 `expected_nodes` 和节点确认清单 `nodes`。`GET /internal/v1/plugin-releases/:releaseId` 查询记录。
 5. `POST /internal/v1/plugin-releases/:releaseId/rollback` 接收新的幂等 `id`、当前 `expected_epoch` 及必要样例。回滚校验旧绑定与当前路由，目标被后续发布改动时返回冲突。
 
@@ -92,7 +92,7 @@ Gateway 迁移 `2026120102` 用插件登记接口的规范化摘要修正之前�
 
 - 上传和内置安装只创建草稿。首发可用修订编号作为发布目标，通过同一预检和纪元事务完成激活。渠道和路由可在修订激活后首次绑定。
 - Gateway 以独立进程编号登记，使用独立快照连接池（`SNAPSHOT_DB_MAX_CONNECTIONS`）持久化最近应用纪元与心跳，避免数据面连接池打满影响配置刷新与撤销收敛。发布事务固定当时有新鲜心跳的节点。只有持久化了该纪元的应用确认才报告 `APPLIED`。无应用确认且节点已越过纪元时为 `SUPERSEDED`。尚未追上且超过 6 秒未见心跳或正常停机时为 `OFFLINE`，其余为 `PENDING`。Worker 主节点按小时清理超过 24 小时且无发布引用/确认记录的离线历史节点。
-- 快照重载支持按插件 `(id, digest)` 增量复用 `wasm_bytes`（仅拉取新增或修订变更的 WASM 二进制），并已移除遗留的 `providerPluginsByName` / `db_override` 隐式名称覆盖路径：运行时严格按渠道固定 `provider_plugin_id` 解析（`resolvePinnedProviderPlugin`），新建渠道按名选预设仅匹配 `builtin = true` 并固化为 UUID。`config_epoch` 维护随版本号自动轮换的 `lineage_token`，配合撤销集合单调性校验拦截 PITR 回退分叉。
+- 快照重载支持按插件 `(id, digest)` 增量复用 `wasm_bytes`（仅拉取新增或修订变更的 WASM 二进制），并已移除遗留的 `providerPluginsByName` / `db_override` 隐式名称覆盖路径：运行时严格按渠道固定 `adapter_version_id` 解析（`resolvePinnedProviderPlugin`），新建渠道显式选择已发布的版本 UUID。`config_epoch` 维护随版本号自动轮换的 `lineage_token`，配合撤销集合单调性校验拦截 PITR 回退分叉。
 - 撤销是持久化的单向变更。节点安装包含撤销的新快照时停止与对应修订关联的在途工作。已确认未发出的尝试释放，有上游执行可能的尝试保留 UNKNOWN。被撤销修订不能重新发布或作为回滚目标。数据库或网络故障期间，在线节点依靠 Redis 与 PG 两条传播路径，节点安装包含撤销的快照后才能作出确认。已进入提交的账务事务仍按实际数据库结果核对，观察到撤销的请求在普通流式、一元响应和快速缓冲 SSE 路径均停止发送客户端成功响应和终态。原生 WASM Worker 的请求会立即解除等待，已进入原生运行的调用最多运行至燃料预算耗尽。
 - 吞吐定位使用独立进程采样和对照试验，保留原负载、耐久和账务口径。逐档提高并发，记录吞吐平台、错误、尾延迟和最高稳定档。
 

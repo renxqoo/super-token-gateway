@@ -436,9 +436,13 @@ export async function applyDirectSettlements(
     let supplierJournalId = settled?.journalId ?? null;
     const updatedSupplierHolds: StoredSupplierHoldEntry[] = [];
     for (const sh of hold.supplier_holds) {
+      const withProviderId =
+        sh === selectedAttempt && !sh.provider_request_id && item.provider_request_id
+          ? { ...sh, provider_request_id: item.provider_request_id }
+          : sh;
       const debit = supplierDebits.get(sh);
       if (!debit) {
-        updatedSupplierHolds.push(sh);
+        updatedSupplierHolds.push(withProviderId);
         continue;
       }
       const { cell, atoms } = debit;
@@ -478,7 +482,7 @@ export async function applyDirectSettlements(
             },
           );
         }
-        updatedSupplierHolds.push(settleSupplierAttempt(sh, supplierCostAtoms));
+        updatedSupplierHolds.push(settleSupplierAttempt(withProviderId, supplierCostAtoms));
       } else {
         updatedSupplierHolds.push({ ...sh, state: "RELEASED" });
       }

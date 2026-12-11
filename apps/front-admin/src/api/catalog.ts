@@ -65,17 +65,15 @@ export type CatalogModel = SyncedRow & {
   displayName: string
   providerBrand: string
   description: string
-  category: string
-  contextLength: number
+  contextLength: number | null
   maxOutputTokens: number
   operations: string[]
   routingStrategy: RoutingStrategy
   adaptiveRouting: AdaptiveRouting
   tags: string[]
-  listPriceVersionId: string | null
-  listPriceTemplateName?: string | null
-  listRates: Rates | null
-  currency: string
+  marketPriceVersionId: string | null
+  marketPriceTemplateName?: string | null
+  marketPrice?: { id: string; currency: string; rates: Rates } | null
   isPublic: boolean
   enabled: boolean
   pendingReleaseId: string | null
@@ -86,16 +84,13 @@ export type ModelInput = {
   display_name: string
   provider_brand: string
   description: string
-  category: string
-  context_length: number
+  context_length: number | null
   max_output_tokens: number
   operations: string[]
   routing_strategy: RoutingStrategy
   adaptive_routing?: AdaptiveRouting
   tags: string[]
-  list_price_template_id?: string | null
-  list_rates?: Rates
-  currency?: string
+  market_price_version_id?: string | null
   is_public: boolean
   enabled: boolean
 }
@@ -106,7 +101,8 @@ export type ModelRoute = SyncedRow & {
   channelId: string
   channelName?: string | null
   upstreamModel: string
-  operations: string[]
+  operationAllowlist: string[] | null
+  effectiveOperations?: string[]
   priority: number
   weight: number
   billingPriceId: string
@@ -127,7 +123,7 @@ export type ModelRoute = SyncedRow & {
 export type RouteInput = {
   channel_id: string
   upstream_model: string
-  operations: string[]
+  operation_allowlist: string[] | null
   priority: number
   weight: number
   billing_price_id?: string
@@ -183,7 +179,9 @@ export const catalogApi = {
       enabled?: string
     }
   ) => http.get<OffsetPage<CatalogModel>>('/models', query),
-  saveModel: (body: ModelInput) => http.post<CatalogModel>('/models', body),
+  createModel: (body: ModelInput) => http.post<CatalogModel>('/models', body),
+  updateModel: (name: string, body: Partial<Omit<ModelInput, 'name'>>) =>
+    http.patch<CatalogModel>(`/models/${segment(name)}`, body),
   listRoutes: (
     query: PageQuery & {
       search?: string

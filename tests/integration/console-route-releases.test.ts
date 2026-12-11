@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import type { RouteReleaseInput, RouteReleaseResult } from "@gateway/contracts";
 import { createGatewayRuntime } from "@gateway/gateway";
@@ -34,7 +35,7 @@ async function createRoute(priority: number, weight: number, channel = channelId
     model_name: model,
     channel_id: channel,
     upstream_model: "gpt-4o",
-    operations: ["chat"],
+    operation_allowlist: ["chat"],
     billing_price_id: customerPriceId,
     cost_version_id: supplierPriceId,
     priority,
@@ -134,10 +135,10 @@ async function publishWithCompetingReservation(
 }
 
 test("a two-route release survives a lost response, confirms node application, and reverses as one change", async () => {
-  const backup = await h.adminApi<{ id: string }>("POST", "/admin/v1/channels", adminAccess, {
+  const backup = await h.createActiveChannel<{ id: string }>(adminAccess, {
     account_id: accountId,
     name: "route-release-backup",
-    kind: "openai",
+    adapter_version_id: builtinAdapterVersionId("openai"),
     base_url: h.mockUrl,
     api_key: "route-release-backup-key",
   });
@@ -511,7 +512,7 @@ test.each(["before refresh", "during save"] as const)(
       model_name: model,
       channel_id: channelId,
       upstream_model: "historical",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: customerPriceId,
       cost_version_id: supplierPriceId,
       weight: 1,
@@ -616,7 +617,7 @@ test("a shared character price does not allow a release across different enabled
       model_name: modelName,
       channel_id: channelId,
       upstream_model: "gpt-4o",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       priority,
       billing_price_id: price.data.id,
       cost_version_id: supplierPriceId,

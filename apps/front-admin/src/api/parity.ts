@@ -202,7 +202,7 @@ export type ChannelRouteHealthSlaItem = {
   channel_name: string
   account_id: string
   account_name: string
-  kind: string
+  adapter_name: string | null
   priority: number
   weight: number
   enabled: boolean
@@ -233,8 +233,8 @@ export type ChannelHealthSummaryItem = ChannelHealth &
   ChannelHealthMetrics & {
     channel_name: string
     account_id: string
-    kind: string
-    enabled: boolean
+    adapter_name: string | null
+    channel_state: 'ACTIVE' | 'PAUSED' | 'DRAFT'
     effective_status: ChannelEffectiveStatus
     supplier_funding_cooldowns?: {
       currency: string
@@ -304,10 +304,11 @@ export type ChannelRuntimeOverrideInput = {
 export type AdminChannelTestResult = {
   channel_id: string
   channel_name: string
-  enabled: boolean
+  state: 'DRAFT' | 'ACTIVE' | 'PAUSED'
   sync_status: string
   mode: 'live' | 'dry_run'
   ok: boolean
+  verified_connection_revision?: number | null
   health: JsonObject | null
   probe: AdminChannelProbeResult | null
   preview: JsonObject
@@ -420,7 +421,7 @@ export const parityApi = {
     channelId: string,
     body?: {
       mode?: 'live' | 'dry_run'
-      probe_mode?: 'models' | 'chat_minimal'
+      probe_mode?: 'models' | 'chat_minimal' | 'balance'
       upstream_model?: string
       operation?: string
       timeout_ms?: number

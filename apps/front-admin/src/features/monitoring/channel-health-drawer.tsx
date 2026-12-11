@@ -153,7 +153,7 @@ export function ChannelHealthDrawer({
                 label: '渠道 ID',
                 value: <CopyableText value={channel.channel_id} />,
               },
-              { label: '供应商类型', value: channel.kind },
+              { label: '适配器', value: channel.adapter_name },
               {
                 label: '有效状态',
                 value: (

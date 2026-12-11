@@ -213,7 +213,7 @@ export class SnapshotManager {
     const existing = this.routeSignals.get(route);
     if (existing) return existing;
     const ids = new Set<string>();
-    if (channel.provider_plugin_id) ids.add(channel.provider_plugin_id);
+    if (channel.adapter_version_id) ids.add(channel.adapter_version_id);
     for (const step of route.plugin_pipeline) {
       if (step.enabled !== false) ids.add(step.plugin_id);
     }
@@ -280,6 +280,10 @@ export class SnapshotManager {
 
   isLoaded(): boolean {
     return this.current !== null;
+  }
+
+  decryptStoredChannelSecret(ciphertext: string, channelId: string): string {
+    return decrypt(ciphertext, this.encryptionKey, channelId);
   }
 
   decryptChannelSecret(channel: ChannelRecord): string {

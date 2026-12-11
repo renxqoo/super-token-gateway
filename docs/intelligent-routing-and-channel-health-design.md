@@ -360,7 +360,6 @@ $$\text{expected\_loss} = \max(0,\ \text{estimated\_supplier\_atoms} - \text{est
 ```json
 {
   "max_attempts": 3,
-  "attempt_timeout_ms": 60000,
   "connect_timeout_ms": 5000,
   "first_content_timeout_ms": 90000,
   "stream_idle_timeout_ms": 60000,

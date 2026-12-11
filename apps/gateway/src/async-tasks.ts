@@ -171,9 +171,15 @@ async function pollUpstreamTaskOnce(
   const task = await deps.asyncTasks.getTaskById(taskId);
   if (!task) throw new GatewayError(404, "not_found", "Async task not found");
   if (task.status !== "QUEUED" && task.status !== "PROCESSING") return task;
-  const channel = snap.channels.get(task.channel_id);
+  const connection = await deps.asyncTasks.getTaskConnection(task.id);
   const revisionId = task.provider_plugin_id;
-  if (!channel?.enabled || !revisionId || snap.revokedPlugins.has(revisionId)) return task;
+  if (
+    !connection?.baseUrl ||
+    connection.secretCiphertext === null ||
+    !revisionId ||
+    snap.revokedPlugins.has(revisionId)
+  )
+    return task;
 
   const revisionSignal = deps.snapshot.pluginRevisionSignal(revisionId);
   const revision =
@@ -187,13 +193,16 @@ async function pollUpstreamTaskOnce(
   diagnostic.provider_version = revision.version;
   const asyncCfg = config.async_task_config;
   const { method, url, headers } = planTaskQuery({
-    baseUrl: channel.base_url,
+    baseUrl: connection.baseUrl,
     query: asyncCfg,
     providerHeaders: config.extra_headers,
-    channelHeaders: channel.adapter_config.extra_headers,
+    channelHeaders: connection.adapterConfig?.extra_headers,
     upstreamTaskId: task.upstream_task_id,
   });
-  const secret = deps.snapshot.decryptChannelSecret(channel);
+  const secret = deps.snapshot.decryptStoredChannelSecret(
+    connection.secretCiphertext,
+    task.channel_id,
+  );
   const dispatchDeadline = performance.now() + deps.config.attemptTimeoutMs;
   const timeout = AbortSignal.timeout(deps.config.attemptTimeoutMs);
   const signal = AbortSignal.any([revisionSignal, timeout]);
@@ -239,7 +248,7 @@ async function pollUpstreamTaskOnce(
     }
     diagnostic.dispatch = "sent";
     diagnostic.upstream_status = response.status;
-    const errorConfig = channel.adapter_config.error_diagnostics ?? config.error_diagnostics;
+    const errorConfig = connection.adapterConfig?.error_diagnostics ?? config.error_diagnostics;
     const requestIdHeader = errorConfig?.request_id_header;
     const upstreamRequestId = safeProviderIdentifier(
       (requestIdHeader && response.headers.get(requestIdHeader)) ||
@@ -258,7 +267,7 @@ async function pollUpstreamTaskOnce(
     const body = await readTaskPollBody(response, deps.config.maxBodyBytes, signal, diagnostic);
     const rules = [
       ...("error_rules" in config ? (config.error_rules ?? []) : []),
-      ...(channel.adapter_config.error_rules ?? []),
+      ...(connection.adapterConfig?.error_rules ?? []),
     ];
     const observation = body && response.ok ? interpretAsyncTaskPoll(body, asyncCfg) : undefined;
     const failedTask = observation?.status === "FAILED";

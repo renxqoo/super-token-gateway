@@ -3,23 +3,15 @@ import { invokeTokenizer, WasmCapacityError, type TokenizerCounts } from "@gatew
 import { streamUsageForSettlement, TokenizerOutputCapture, type PlaintextStats } from "@gateway/ai";
 import type { AttemptContext } from "../host.ts";
 import { observedPromptCacheTokens } from "../usage.ts";
+import { resolveTokenizerBinding } from "../../tokenizer-binding.ts";
 
 function tokenizerBinding(context: AttemptContext) {
-  const binding = context.candidate.route.adapter_overrides?.tokenizer;
-  if (!binding) return;
-  const { snap } = context.request;
-  const plugin = snap.plugins.get(binding.plugin_id);
-  if (!plugin?.enabled || plugin.capability !== "TOKENIZER" || snap.revokedPlugins.has(plugin.id))
-    return { binding, fallback: "revision_unavailable" as const };
-  const profile = plugin.manifest.tokenizer as Record<string, unknown> | undefined;
-  if (
-    !profile ||
-    profile.provider !== context.prepared.resolvedProvider.name ||
-    profile.upstream_model !== context.candidate.route.upstream_model ||
-    profile.protocol !== context.prepared.upstreamProtocol
-  )
-    return { binding, fallback: "profile_mismatch" as const };
-  return { binding, plugin };
+  return resolveTokenizerBinding(
+    context.request.snap,
+    context.candidate.route,
+    context.prepared.resolvedProvider.name,
+    context.prepared.upstreamProtocol,
+  );
 }
 
 export function enableStreamTokenizer(context: AttemptContext, stats: PlaintextStats): void {
@@ -72,9 +64,9 @@ export function estimateStreamTokens(
       : deps.config.streamEstimatedSettlement === false || stats.chunks === 0
   )
     return;
-  const usable = streamUsageForSettlement(observed, finalOutput);
+  const usable = streamUsageForSettlement(observed, finalOutput, completed);
   const requestText =
-    shadow || usable?.input_tokens === undefined
+    shadow || (context.prepared.textInputCanBeEstimated && usable?.input_tokens === undefined)
       ? readPreparedBodyText(context.prepared.body, context.request.isMultipartOp)
       : undefined;
   const estimateInput = requestText !== undefined;

@@ -1,3 +1,4 @@
+import { channelStateSchema } from "@gateway/contracts";
 import { z } from "zod";
 import {
   adaptiveRoutingSchema,
@@ -7,6 +8,8 @@ import {
   quantityStringSchema,
   requestPolicySchema,
   routeRetryPolicySchema,
+  routeOperationAllowlistSchema,
+  operationListSchema,
 } from "@gateway/contracts";
 import { BILLING_ACCOUNT_API_KEY_LENGTH, BILLING_ACCOUNT_API_KEY_PATTERN } from "@gateway/runtime";
 import {
@@ -16,8 +19,7 @@ import {
   multiplierIntSchema,
 } from "./internal-request.ts";
 import {
-  providerNameSchema,
-  adapterOverridesSchema,
+  channelAdapterConfigSchema,
   routeAdapterOverridesSchema,
 } from "./internal-provider-schemas.ts";
 import { pricingSpecSchema } from "./internal-pricing-schemas.ts";
@@ -92,7 +94,8 @@ export const upsertApiKeySchema = z
 
 export const probeChannelSchema = z
   .object({
-    mode: z.enum(["models", "chat_minimal"]).optional(),
+    mode: z.enum(["models", "chat_minimal", "balance"]).optional(),
+    verify_connection: z.boolean().optional(),
     upstream_model: z.string().trim().min(1).max(200).optional(),
     operation: operationEnum.optional(),
     timeout_ms: z.number().int().min(500).max(20_000).default(8_000),
@@ -150,43 +153,58 @@ export const upsertPricingOverrideSchema = z
 export const upsertAccountSchema = z
   .object({
     id: z.uuid().optional(),
-    name: z.string().min(1).max(120),
+    name: z.string().min(1).max(120).optional(),
     state: z.enum(["ACTIVE", "DISABLED", "RECONCILE_REQUIRED"]).optional(),
     expected_state: z.enum(["ACTIVE", "DISABLED", "RECONCILE_REQUIRED"]).optional(),
     source_revision: sourceRevisionSchema,
   })
-  .strict();
+  .strict()
+  .refine(({ id, name }) => id !== undefined || name !== undefined, {
+    path: ["name"],
+    message: "Account name is required for creation",
+  });
 
 export const upsertChannelSchema = z
   .object({
     id: z.uuid().optional(),
     account_id: z.uuid(),
     name: z.string().min(1).max(120),
-    kind: providerNameSchema,
-    provider_plugin_id: z.uuid().nullable().optional(),
+    adapter_version_id: z.uuid().optional(),
     base_url: z.url().max(1000),
     api_key: z.string().max(16384).optional(),
     rpm: z.number().int().min(1).max(10_000_000).default(1_000_000),
     concurrency: z.number().int().min(1).max(100_000).default(1000),
-    enabled: z.boolean().default(true),
+    state: channelStateSchema.optional(),
     routing_policy: channelRoutingPolicySchema.default({}),
-    adapter_config: adapterOverridesSchema.default({}),
+    adapter_config: channelAdapterConfigSchema.default({}),
     source_revision: sourceRevisionSchema,
+    expected_connection_revision: z.number().int().positive().optional(),
   })
   .strict();
 
 export const upsertModelSchema = z
   .object({
     name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,149}$/),
-    operations: z.array(operationEnum).min(1),
+    creation_id: z.uuid().optional(),
+    operations: operationListSchema,
     routing_strategy: z.enum(["WEIGHTED", "ROUND_ROBIN", "LEAST_LATENCY"]).default("WEIGHTED"),
     adaptive_routing: adaptiveRoutingSchema.optional(),
     max_output_tokens: z.number().int().min(1).max(10_000_000).default(32768),
+    context_length: z.number().int().min(1).max(100_000_000).nullable().optional(),
     enabled: z.boolean().default(true),
     source_revision: sourceRevisionSchema,
     expected_source_revision: z.number().int().min(0).max(2_147_483_647).optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (value) =>
+      value.creation_id === undefined ||
+      (value.expected_source_revision === 0 && value.source_revision === 1),
+    {
+      path: ["creation_id"],
+      message: "Model creation requires source revision 1 and expected revision 0",
+    },
+  );
 
 export const createPriceSchema = z
   .object({
@@ -217,7 +235,7 @@ export const upsertRouteSchema = z
     model_name: z.string().min(1).max(150),
     channel_id: z.uuid(),
     upstream_model: z.string().min(1).max(200),
-    operations: z.array(operationEnum).min(1),
+    operation_allowlist: routeOperationAllowlistSchema.default(null),
     priority: z.number().int().min(0).max(1000).default(0),
     weight: z.number().positive().max(1000).default(1),
     billing_price_id: z.uuid(),

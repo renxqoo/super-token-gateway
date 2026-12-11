@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { SQL } from "bun";
 import { expect } from "bun:test";
 import {
@@ -10,9 +11,7 @@ import {
   type CommitTerminalInput,
 } from "@gateway/ledger";
 
-import gatewayManifest from "../../packages/ledger/src/migrations/manifest.json";
 import { insertJournalLines } from "../../packages/ledger/src/funds.ts";
-import { repairProviderRevisionDigests } from "../../packages/ledger/src/migrations/0020_provider_revision_digests.ts";
 
 const fixtureResources = new WeakMap<SQL, AsyncDisposableStack>();
 
@@ -49,30 +48,6 @@ export async function withLedgerDb(
   } finally {
     fixtureResources.delete(db);
   }
-}
-
-export async function migrateGatewayThrough(
-  db: SQL,
-  version: number,
-  afterVersion = 0,
-): Promise<void> {
-  const root = new URL("../../packages/ledger/src/database.ts", import.meta.url);
-  await db.begin(async (tx) => {
-    for (const migration of gatewayManifest.migrations.filter(
-      (entry) => entry.version > afterVersion && entry.version <= version,
-    )) {
-      for (const { path } of migration.files) {
-        if (path === "./migrations/0020_provider_revision_digests.ts")
-          await repairProviderRevisionDigests(tx);
-        else await tx.unsafe(await Bun.file(new URL(path, root)).text());
-      }
-      const checksum = new Bun.CryptoHasher("sha256")
-        .update(JSON.stringify(migration))
-        .digest("hex");
-      await tx`INSERT INTO public.schema_migrations (version, checksum, manifest)
-    VALUES (${migration.version}, ${checksum}, ${migration}::jsonb)`;
-    }
-  });
 }
 
 export async function seedLegacyCashCredit(
@@ -128,43 +103,6 @@ export async function seedLegacyCashCredit(
   });
 }
 
-export async function prepareLegacyLedgerFixture(db: SQL) {
-  const enterpriseSchema = new URL(
-    "../../packages/ledger/src/migrations/0018_enterprise_allocations.sql",
-    import.meta.url,
-  );
-  await db.begin(async (tx) => {
-    await tx.unsafe(await Bun.file(enterpriseSchema).text());
-    await tx.unsafe(`
-      ALTER TABLE public.billing_accounts
-        ADD COLUMN IF NOT EXISTS routing_preferences jsonb NOT NULL DEFAULT '{}'::jsonb;
-      ALTER TABLE public.api_keys
-        ADD COLUMN IF NOT EXISTS rpm integer,
-        ADD COLUMN IF NOT EXISTS tpm bigint,
-        ADD COLUMN IF NOT EXISTS tags text[] NOT NULL DEFAULT '{}'::text[];
-    `);
-  });
-  return () =>
-    db.begin(async (tx) => {
-      await tx.unsafe(`
-      ALTER TABLE public.billing_accounts DROP COLUMN IF EXISTS routing_preferences;
-      ALTER TABLE public.api_keys
-        DROP COLUMN IF EXISTS rpm,
-        DROP COLUMN IF EXISTS tpm,
-        DROP COLUMN IF EXISTS tags;
-      ALTER TABLE public.billing_holds DROP COLUMN enterprise_member_id;
-      ALTER TABLE public.api_keys DROP COLUMN enterprise_member_id;
-      ALTER TABLE public.wallet_lots
-        DROP COLUMN enterprise_allocation_id,
-        DROP COLUMN enterprise_source_lot_id,
-        DROP CONSTRAINT wallet_lots_issued_atoms_check,
-        ADD CONSTRAINT wallet_lots_issued_atoms_check CHECK (issued_atoms > 0);
-      DROP TABLE public.enterprise_settlement_overruns, public.enterprise_allocations,
-        public.enterprise_members, public.enterprise_accounts;
-    `);
-    });
-}
-
 export async function seedFixture(db: SQL) {
   const catalog = createCatalogRepository(db);
   const ledger = fixtureLedger(db);
@@ -178,38 +116,38 @@ export async function seedFixture(db: SQL) {
   const accountA = await catalog.upsertUpstreamAccount({ name: `acct-a-${crypto.randomUUID()}` });
   const accountB = await catalog.upsertUpstreamAccount({ name: `acct-b-${crypto.randomUUID()}` });
   const accountC = await catalog.upsertUpstreamAccount({ name: `acct-c-${crypto.randomUUID()}` });
-  const channelA = await catalog.upsertChannel({
-    account_id: accountA.id,
-    name: "chan-a",
-    kind: "openai",
-    base_url: "https://a.invalid/v1",
-    secret_ciphertext: "enc-a",
-    rpm: 10000,
-    concurrency: 1000,
-  });
-  const channelB = await catalog.upsertChannel({
-    account_id: accountB.id,
-    name: "chan-b",
-    kind: "openai",
-    base_url: "https://b.invalid/v1",
-    secret_ciphertext: "enc-b",
-    rpm: 10000,
-    concurrency: 1000,
-  });
-  const channelC = await catalog.upsertChannel({
-    account_id: accountC.id,
-    name: "chan-c",
-    kind: "openai",
-    base_url: "https://c.invalid/v1",
-    secret_ciphertext: "enc-c",
-    rpm: 10000,
-    concurrency: 1000,
-  });
-  await catalog.upsertModel({
-    name: "gpt-4o",
-    operations: ["chat"],
-    routing_strategy: "WEIGHTED",
-    max_output_tokens: 4096,
+  const addChannel = async (
+    accountId: string,
+    label: string,
+  ): ReturnType<typeof catalog.upsertChannel> => {
+    const input = {
+      account_id: accountId,
+      name: `chan-${label}`,
+      base_url: `https://${label}.invalid/v1`,
+      secret_ciphertext: `enc-${label}`,
+      rpm: 10000,
+      concurrency: 1000,
+    };
+    const request = { ...input, adapter_version_id: builtinAdapterVersionId("openai") };
+    const channel = await catalog.upsertChannel(request);
+    await catalog.verifyChannelConnection(channel.id, channel.connection_revision, true);
+    return catalog.upsertChannel({
+      ...request,
+      id: channel.id,
+      state: "ACTIVE",
+      expected_connection_revision: channel.connection_revision,
+    });
+  };
+  const channelA = await addChannel(accountA.id, "a");
+  const channelB = await addChannel(accountB.id, "b");
+  const channelC = await addChannel(accountC.id, "c");
+  await db.begin(async (tx) => {
+    await tx`INSERT INTO public.models (name, operations, routing_strategy, max_output_tokens)
+      VALUES ('gpt-4o', ARRAY['chat'], 'WEIGHTED', 4096)
+      ON CONFLICT (name) DO UPDATE SET operations = EXCLUDED.operations,
+        routing_strategy = EXCLUDED.routing_strategy, max_output_tokens = EXCLUDED.max_output_tokens,
+        enabled = true`;
+    await tx`UPDATE public.config_epoch SET version = version + 1, updated_at = now() WHERE id = 1`;
   });
   const billingPrice = await catalog.createPriceVersion({
     side: "CUSTOMER",
@@ -269,39 +207,6 @@ export async function seedFixture(db: SQL) {
     billingPrice,
     flatBillingPrice,
     costPrice,
-  };
-}
-
-export async function seedPre0004Fixture(db: SQL) {
-  const restoreLegacySchema = await prepareLegacyLedgerFixture(db);
-  const ledger = fixtureLedger(db);
-  const billingAccountId = crypto.randomUUID();
-  const walletId = crypto.randomUUID();
-  const accountId = crypto.randomUUID();
-  const channelId = crypto.randomUUID();
-  const billingPriceId = crypto.randomUUID();
-  const costPriceId = crypto.randomUUID();
-  await db`INSERT INTO public.billing_accounts (id, name, currency, rpm, tpm, concurrency) VALUES (${billingAccountId}::uuid, 'pre-0004-acct', 'PTS', 10000, 10000000, 1000)`;
-  await db`INSERT INTO public.wallets (id, billing_account_id, currency) VALUES (${walletId}::uuid, ${billingAccountId}::uuid, 'PTS')`;
-  await db`INSERT INTO public.upstream_accounts (id, name, state) VALUES (${accountId}::uuid, ${`acct-pre0004-${crypto.randomUUID()}`}, 'ACTIVE')`;
-  await db`INSERT INTO public.channels (id, account_id, name, kind, base_url, secret_ciphertext, rpm, concurrency, enabled) VALUES (${channelId}::uuid, ${accountId}::uuid, 'chan-pre0004', 'openai', 'https://a.invalid/v1', 'enc-a', 10000, 1000, false)`;
-  const custDigest = "a".repeat(64);
-  const supDigest = "b".repeat(64);
-  await db`INSERT INTO public.price_versions (id, side, currency, basis, rates, ceilings, source_digest) VALUES (${billingPriceId}::uuid, 'CUSTOMER', 'PTS', 'PROVIDER_USAGE', '{"input_tokens":{"numerator":"1","denominator":"3"},"output_tokens":{"numerator":"1","denominator":"3"}}'::jsonb, '{}'::jsonb, ${custDigest}), (${costPriceId}::uuid, 'SUPPLIER', 'USD', 'PROVIDER_USAGE', '{"input_tokens":{"numerator":"1","denominator":"2"},"output_tokens":{"numerator":"1","denominator":"2"}}'::jsonb, '{}'::jsonb, ${supDigest})`;
-  await ledger.rechargeSupplier({
-    account_id: accountId,
-    currency: "USD",
-    external_ref: "pre-0004-sup",
-    amount_atoms: "1000000",
-  });
-  return {
-    restoreLegacySchema,
-    ledger,
-    billingAccount: { id: billingAccountId },
-    accountA: { id: accountId },
-    channelA: { id: channelId },
-    billingPrice: { id: billingPriceId },
-    costPrice: { id: costPriceId },
   };
 }
 
@@ -410,4 +315,20 @@ export async function warmChatLeases(
   );
   expect(warm.every((w) => w.res.ok)).toBe(true);
   await Promise.all(warm.map((w) => ledger.releaseHold(w.requestId)));
+}
+
+export async function readHistoricalAdapterReplacement(db: SQL, adapterVersionId: string) {
+  const [replacement] = await db<{ id: string }[]>`
+    WITH RECURSIVE successors(id) AS (
+      SELECT new_id FROM public.provider_revision_replacements WHERE old_id = ${adapterVersionId}
+      UNION
+      SELECT mapping.new_id FROM public.provider_revision_replacements mapping
+      JOIN successors ON successors.id = mapping.old_id
+    )
+    SELECT id FROM successors
+    WHERE NOT EXISTS (
+      SELECT FROM public.provider_revision_replacements WHERE old_id = successors.id
+    )
+  `;
+  return replacement?.id;
 }

@@ -106,9 +106,11 @@ export async function invokeInference(
     fallbackModel,
     fallbackHasPrimary = false,
     fallbackUsesBackup = false,
+    revokedBackup = false,
     fallbackMaxOutputTokens,
     accountTpm,
     keyTpm,
+    channelTpm,
   }: {
     stream?: boolean;
     fast?: boolean;
@@ -183,9 +185,11 @@ export async function invokeInference(
     fallbackModel?: string;
     fallbackHasPrimary?: boolean;
     fallbackUsesBackup?: boolean;
+    revokedBackup?: boolean;
     fallbackMaxOutputTokens?: number;
     accountTpm?: number;
     keyTpm?: number;
+    channelTpm?: number;
   } = {},
 ) {
   const billingAccount = makeBillingAccount(crypto.randomUUID(), 10);
@@ -248,15 +252,16 @@ export async function invokeInference(
     id: channelId,
     account_id: accountId,
     name: "chat-channel",
-    kind,
-    provider_plugin_id: pluginId,
+    adapter_version_id: pluginId,
     base_url: upstreamServer?.baseUrl ?? "http://127.0.0.1",
     secret_ciphertext: "",
     adapter_config: {},
     rpm: 1000,
     concurrency: 100,
-    enabled: true,
-    routing_policy: {},
+    state: "ACTIVE",
+    connection_revision: 1,
+    verified_connection_revision: 1,
+    routing_policy: channelTpm === undefined ? {} : { tpm_limit: channelTpm },
     config_revision: 1,
   });
   const [customerPrice, supplierPrice] = (["CUSTOMER", "SUPPLIER"] as const).map((side) => {
@@ -314,6 +319,7 @@ export async function invokeInference(
     model_name: model,
     channel_id: channelId,
     upstream_model: upstreamModel ?? model,
+    operation_allowlist: null,
     operations: [operation],
     billing_price_id: customerPrice!,
     cost_version_id: supplierPrice!,
@@ -322,7 +328,7 @@ export async function invokeInference(
     enabled: true,
     retry_policy: {
       max_attempts: maxAttempts,
-      ...(attemptTimeoutMs && { attempt_timeout_ms: attemptTimeoutMs }),
+      ...(attemptTimeoutMs && { first_content_timeout_ms: attemptTimeoutMs }),
     },
     request_policy: requestPolicy,
     plugin_pipeline: [],
@@ -405,6 +411,17 @@ export async function invokeInference(
     );
   }
   const deps = makeFakeDeps(snap, { ...makeConfig(), ...configOverrides });
+  if (revokedBackup) {
+    const backup = [...snap.channels.values()].find((channel) => channel.name === "backup-channel");
+    if (!backup) throw new Error("Missing fixture backup channel");
+    const revokedRevision = crypto.randomUUID();
+    backup.adapter_version_id = revokedRevision;
+    snap.revokedPlugins = new Set([...snap.revokedPlugins, revokedRevision]);
+    const revoked = AbortSignal.abort(new Error("Provider plugin was revoked"));
+    const pluginSignal = deps.snapshot.pluginSignal.bind(deps.snapshot);
+    deps.snapshot.pluginSignal = (route, channel) =>
+      channel.adapter_version_id === revokedRevision ? revoked : pluginSignal(route, channel);
+  }
   if (recordRequest) deps.recordInferenceRequest = recordRequest;
   if (circuitFailures !== undefined)
     deps.router = new SmartRouter({ failureThreshold: circuitFailures });

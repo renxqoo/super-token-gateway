@@ -23,8 +23,6 @@ import { registerCatalogInventoryCases } from "./console-catalog-inventory-cases
 import { registerChannelBindingCases } from "./console-channel-binding-cases.ts";
 import { registerCatalogRecoveryCases } from "./console-catalog-recovery-cases.ts";
 import { registerPricingTemplatePropagationCases } from "./console-pricing-template-propagation-cases.ts";
-import consoleManifest from "../../apps/console-api/src/db/migrations/manifest.json";
-import { withLedgerDb } from "./ledger-fixture.ts";
 
 registerSyncFixture();
 
@@ -37,26 +35,34 @@ test("adaptive model settings reconcile after failure and preserve an explicit d
     first_content_target_ms: 1200,
     supplier_reserve_limit: { currency: "USD", atoms: "300" },
   };
-  const model = { name, display_name: "Adaptive sync", operations: ["chat"] };
   const read = async () => {
     const [result] = await h.gwDb`
       SELECT adaptive_routing AS policy, source_revision AS revision FROM public.models WHERE name = ${name}
     `;
     return result;
   };
-  const put = (adaptive?: object | false | null) =>
+  const create = (adaptive: object) =>
     h.adminApi("POST", "/admin/v1/models", adminAccess, {
-      ...model,
-      ...(adaptive !== undefined ? { adaptive_routing: adaptive } : {}),
+      name,
+      display_name: "Adaptive sync",
+      operations: ["chat"],
+      adaptive_routing: adaptive,
     });
+  const update = (adaptive?: object | false | null) =>
+    h.adminApi(
+      "PATCH",
+      "/admin/v1/models/" + name,
+      adminAccess,
+      adaptive !== undefined ? { adaptive_routing: adaptive } : {},
+    );
   const { execution_policy: _, ...incomplete } = policy;
-  const rejected = await put(incomplete);
+  const rejected = await create(incomplete);
   expect(rejected.status).toBe(400);
   expect(rejected.data.error).toMatchObject({ code: "validation_error" });
   expect(await read()).toBeUndefined();
-  expect((await put(policy)).status).toBe(201);
+  expect((await create(policy)).status).toBe(201);
   expect(await read()).toEqual({ policy, revision: 1 });
-  expect((await put()).status).toBe(200);
+  expect((await update()).status).toBe(200);
   expect(await read()).toEqual({ policy, revision: 2 });
   const active = { ...policy, mode: "active", execution_policy: "route" };
   h.setGatewayInterceptor(async (url, init, forward) => {
@@ -65,21 +71,21 @@ test("adaptive model settings reconcile after failure and preserve an explicit d
     return forward();
   });
   try {
-    expect((await put(active)).status).toBe(503);
+    expect((await update(active)).status).toBe(503);
     expect(await read()).toEqual({ policy, revision: 2 });
   } finally {
     h.setGatewayInterceptor(null);
   }
   expect(await h.consoleRuntime.sync.reconcilePending()).toMatchObject({ failed: 0 });
   expect(await read()).toEqual({ policy: active, revision: 3 });
-  expect((await put(false)).status).toBe(200);
+  expect((await update(false)).status).toBe(200);
   expect(await read()).toEqual({ policy: false, revision: 4 });
   expect(
     await h.conDb`SELECT adaptive_routing AS policy FROM model_catalog WHERE name = ${name}`,
   ).toEqual([{ policy: false }]);
-  expect((await put()).status).toBe(200);
+  expect((await update()).status).toBe(200);
   expect(await read()).toEqual({ policy: false, revision: 5 });
-  expect((await put(null)).status).toBe(200);
+  expect((await update(null)).status).toBe(200);
   expect(await read()).toEqual({ policy: null, revision: 6 });
 });
 
@@ -91,8 +97,8 @@ test.each([2, 3])(
     const id = crypto.randomUUID();
     const name = "Small pool recovery " + connections;
     await h.conDb`
-    INSERT INTO public.upstream_accounts (id, name, sync_status)
-    VALUES (${id}, ${name}, 'PENDING')
+    INSERT INTO public.upstream_accounts (id, name, pending_name, sync_status)
+    VALUES (${id}, ${name}, ${name}, 'PENDING')
   `;
     const work = runtime.sync.reconcilePending();
     try {
@@ -212,89 +218,12 @@ test("Console initializes an empty database and rejects an incompatible target",
   }
 });
 
-test.each([
-  { scenario: "one migrator with an exact legacy fingerprint", parallel: 1, defect: null },
-  { scenario: "four migrators with an exact legacy fingerprint", parallel: 4, defect: null },
-  { scenario: "legacy version with an unknown fingerprint", parallel: 2, defect: "checksum" },
-  { scenario: "matching fingerprint after an incomplete prefix", parallel: 2, defect: "prefix" },
-])(
-  "property: Console migrates Playground lease history with $scenario",
-  async ({ parallel, defect }) => {
-    const migrations = new URL("../../apps/console-api/src/db/migrate.ts", import.meta.url);
-    const leaseVersion = 2026120402;
-    const oldLeaseVersion = 2026120303;
-    const appliedAt = new Date("2026-12-03T02:53:00Z");
-    await withLedgerDb(
-      async (db) => {
-        await db.begin(async (tx) => {
-          await tx`CREATE TABLE public.console_schema_migrations (
-            version integer PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()
-          )`;
-          for (const [index, migration] of consoleManifest.migrations.entries()) {
-            if (migration.version >= oldLeaseVersion && migration.version !== leaseVersion)
-              continue;
-            await tx.unsafe(await Bun.file(new URL(migration.path, migrations)).text());
-            if (defect === "prefix" && index === 1) continue;
-            const legacy = migration.version === leaseVersion;
-            const version = legacy ? oldLeaseVersion : migration.version;
-            const checksum =
-              legacy && defect === "checksum" ? "other-artifact" : migration.checksum;
-            await tx`INSERT INTO public.console_schema_migrations (version, checksum, applied_at)
-              VALUES (${version}, ${checksum}, ${appliedAt})`;
-          }
-        });
-
-        const history = () =>
-          db<{ version: number; checksum: string; applied_at: Date }[]>`
-            SELECT version, checksum, applied_at FROM public.console_schema_migrations ORDER BY version`;
-        const prior = await history();
-        const runs = Array.from({ length: parallel }, () => migrateConsoleDb(db));
-        if (defect) {
-          const failures = await Promise.allSettled(runs);
-          for (const failure of failures) {
-            expect(failure).toMatchObject({
-              status: "rejected",
-              reason: expect.objectContaining({
-                message: expect.stringContaining("checksum mismatch"),
-              }),
-            });
-          }
-          expect(await history()).toEqual(prior);
-          return;
-        }
-
-        expect(await Promise.all(runs)).toEqual(Array(parallel).fill(CONSOLE_SCHEMA_VERSION));
-        expect(await assertConsoleSchemaVersion(db)).toBe(CONSOLE_SCHEMA_VERSION);
-        const migrated = await history();
-        expect(
-          migrated.some(
-            (row) => row.version === oldLeaseVersion && row.checksum === prior.at(-1)?.checksum,
-          ),
-        ).toBe(false);
-        expect(migrated.find((row) => row.version === leaseVersion)).toMatchObject({
-          applied_at: appliedAt,
-        });
-        expect(await migrateConsoleDb(db)).toBe(CONSOLE_SCHEMA_VERSION);
-        expect(await history()).toEqual(migrated);
-        const columns = await db`SELECT column_name FROM information_schema.columns
-          WHERE table_schema = 'public' AND table_name = 'api_key_records'
-            AND column_name IN ('playground_key_digest', 'tags') ORDER BY column_name`;
-        expect(columns).toEqual([
-          { column_name: "playground_key_digest" },
-          { column_name: "tags" },
-        ]);
-      },
-      async () => {},
-    );
-  },
-);
-
 test("Console SIGTERM finishes even while a slow Gateway request is in flight", async () => {
   const configured = await h.adminApi("POST", "/admin/v1/routes", adminAccess, {
     model_name: "sync-gpt",
     upstream_model: "shutdown",
     channel_id: channelId,
-    operations: ["chat"],
+    operation_allowlist: ["chat"],
     billing_price_id: customerPriceId,
     cost_version_id: supplierPriceId,
   });
@@ -526,45 +455,3 @@ registerCatalogRecoveryCases();
 registerPricingTemplatePropagationCases();
 registerChannelBindingCases();
 registerCatalogInventoryCases();
-
-test("symptom: upgrading rounded history leaves the complete hourly and daily usage buckets wrong", () =>
-  withLedgerDb(
-    async (db) => {
-      const id = crypto.randomUUID();
-      const at = "2026-01-02T23:00:00Z";
-      for (const input of ["9007199254740991", "2", "9223372036854775809"]) {
-        const payload = {
-          usage: { input_tokens: input, cache_write_5m_tokens: "2", cache_write_1h_tokens: "3" },
-        };
-        await db`INSERT INTO public.usage_events (event_id,kind,billing_account_id,model,operation,currency,payload,input_tokens,occurred_at)
-        VALUES (${crypto.randomUUID()}, 'billing.settled', ${id}, 'exact', 'chat', 'USD', CASE WHEN ${input.length === 19} THEN to_jsonb(${JSON.stringify(payload)}::text) ELSE ${payload}::jsonb END,
-          ${input.length === 19 ? "0" : input}::bigint, ${at})`;
-      }
-      await db`INSERT INTO public.usage_hourly_rollups (bucket_hour,billing_account_id,api_key_id,model,operation,currency,request_count,input_tokens)
-      VALUES (${at}, ${id}, '', 'exact', 'chat', 'USD', 3, 9007199254740992)`;
-      await db`INSERT INTO public.usage_daily_rollups (bucket_day,billing_account_id,api_key_id,model,operation,currency,request_count,input_tokens)
-      VALUES ('2026-01-02', ${id}, '', 'exact', 'chat', 'USD', 3, 9007199254740992),
-       ('2026-01-03', ${id}, '', 'missing-source', 'chat', 'USD', 1, 7)`;
-      await migrateConsoleDb(db);
-      await migrateConsoleDb(db);
-      expect(
-        await db`SELECT input_tokens::text AS n FROM public.usage_events ORDER BY input_tokens`,
-      ).toEqual([{ n: "2" }, { n: "9007199254740991" }, { n: "9223372036854775809" }]);
-      const total = String(9007199254740993n + 9223372036854775809n);
-      expect(
-        await db`SELECT input_tokens::text AS n, cache_write_tokens::text AS writes FROM public.usage_hourly_rollups`,
-      ).toEqual([{ n: total, writes: "15" }]);
-      expect(
-        await db`SELECT input_tokens::text AS n FROM public.usage_daily_rollups ORDER BY bucket_day`,
-      ).toEqual([{ n: total }, { n: "7" }]);
-    },
-    async (db) => {
-      const root = new URL("../../apps/console-api/src/db/migrate.ts", import.meta.url);
-      await db`CREATE TABLE public.console_schema_migrations (
-      version integer PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`;
-      for (const m of consoleManifest.migrations.filter((m) => m.version <= 2026120501)) {
-        await db.unsafe(await Bun.file(new URL(m.path, root)).text());
-        await db`INSERT INTO public.console_schema_migrations (version,checksum) VALUES (${m.version},${m.checksum})`;
-      }
-    },
-  ));

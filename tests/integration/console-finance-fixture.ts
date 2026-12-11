@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { afterAll, beforeAll, expect } from "bun:test";
 import type { ConsoleConfig } from "@gateway/console-api";
 import { createConsoleTestHarness } from "./helpers/console-harness.ts";
@@ -64,10 +65,11 @@ export function registerFinanceFixture(consoleConfigOverrides?: Partial<ConsoleC
     expect(supRecharge.status).toBe(200);
     expect(supRecharge.data.total_balance_decimal).toBe("100.000000000000000000");
 
-    const ch = await h.adminApi<{ id: string }>("POST", "/admin/v1/channels", adminAccess, {
+    const ch = await h.createActiveChannel<{ id: string }>(adminAccess, {
       account_id: accountId,
       name: "audit-openai-ch",
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
+      routing_policy: { tags: ["openai"] },
       base_url: h.mockUrl,
       api_key: "sk-audit-upstream",
     });
@@ -115,7 +117,7 @@ export function registerFinanceFixture(consoleConfigOverrides?: Partial<ConsoleC
           display_name: "Audit GPT",
           operations: ["chat"],
           max_output_tokens: 100,
-          list_price_template_id: cp.data.id,
+          market_price_version_id: cp.data.currentPriceVersionId,
         })
       ).status,
     ).toBe(201);
@@ -126,7 +128,7 @@ export function registerFinanceFixture(consoleConfigOverrides?: Partial<ConsoleC
           model_name: "audit-gpt",
           channel_id: channelId,
           upstream_model: "audit-gpt-up",
-          operations: ["chat"],
+          operation_allowlist: ["chat"],
           billing_price_id: cp.data.currentPriceVersionId,
           cost_version_id: sp.data.currentPriceVersionId,
         })

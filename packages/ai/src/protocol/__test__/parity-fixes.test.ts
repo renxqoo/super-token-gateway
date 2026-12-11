@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { estimateRequestTokens, requestCharacters, StreamTranslator } from "../../index.ts";
+import {
+  estimateRequestTokens,
+  measureRequestInputTokens,
+  requestCharacters,
+  StreamTranslator,
+} from "../../index.ts";
 import { decodeRequest, encodeRequest } from "../request.ts";
 
 test("encodeRequest preserves reasoning history on Chat when reasoningField is configured", () => {
@@ -196,4 +201,63 @@ test("requestCharacters supports rerank and estimateRequestTokens accounts for C
     ],
   });
   expect(cjk).toBeGreaterThan(35);
+});
+
+test("symptom: native media must not replace visible text and tool schema in the input estimate", () => {
+  const text = "Document summary ".repeat(16);
+  const tools = [{ name: "lookup", description: "Find reference material ".repeat(16) }];
+  const image = { type: "image", source: { type: "base64", data: "A".repeat(1024) } };
+  const geminiImage = { inlineData: { mimeType: "image/png", data: "A".repeat(1024) } };
+  const cases = [
+    {
+      protocol: "messages",
+      body: (media: boolean) => ({
+        system: "Use the schema",
+        tools,
+        messages: [
+          {
+            role: "user",
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: "tool1",
+                content: [{ type: "text", text }, ...(media ? [image] : [])],
+              },
+            ],
+          },
+        ],
+      }),
+    },
+    {
+      protocol: "responses",
+      body: (media: boolean) => ({
+        instructions: "Use the schema",
+        tools,
+        input: [
+          {
+            role: "user",
+            content: [
+              { type: "input_text", text },
+              ...(media ? [{ type: "input_image", image_url: "fixture" }] : []),
+            ],
+          },
+        ],
+      }),
+    },
+    {
+      protocol: "gemini",
+      body: (media: boolean) => ({
+        tools,
+        contents: [{ role: "user", parts: [{ text }, ...(media ? [geminiImage] : [])] }],
+      }),
+    },
+  ] as const;
+  for (const { protocol, body } of cases) {
+    const withoutMedia = measureRequestInputTokens(protocol, body(false));
+    const withMedia = measureRequestInputTokens(protocol, body(true));
+    expect(withMedia.visibleTokens).toBeGreaterThan(100);
+    expect(withMedia.visibleTokens).toBe(withoutMedia.visibleTokens);
+    expect(withMedia.mediaEstimateTokens).toBe(256);
+    expect(estimateRequestTokens(protocol, body(true))).toBe(withMedia.visibleTokens + 256);
+  }
 });

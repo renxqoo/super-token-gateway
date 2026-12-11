@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { createWorkerRunner } from "@gateway/worker";
 import { createLedgerEngine, createLedgerQueries } from "@gateway/ledger";
@@ -9,7 +10,7 @@ test("same-account confirmed-FAILED switchSupplierAttempt preserves active lease
     const channelA2 = await f.catalog.upsertChannel({
       account_id: f.accountA.id,
       name: "chan-a-2",
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       base_url: "https://a2.invalid/v1",
       secret_ciphertext: "enc-a2",
       rpm: 10000,

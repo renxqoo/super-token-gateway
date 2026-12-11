@@ -68,6 +68,16 @@ export function encodeRequest(
       : { fileData: { mimeType: part.mime, fileUri: part.url } };
   };
 
+  const audioSource = (part: Extract<Part, { type: "audio" }>): unknown => {
+    if (target === "messages" || !options.audioInputFormats?.includes(part.format)) {
+      return unsupported(`input audio (${part.format}) for ${target}`);
+    }
+    const { data, format } = part;
+    return target === "gemini"
+      ? { inlineData: { mimeType: `audio/${format}`, data } }
+      : { type: "input_audio", input_audio: { data, format } };
+  };
+
   if (options.droppedFields && dropped) {
     for (const field of dropped) {
       if (!options.droppedFields.includes(field)) options.droppedFields.push(field);
@@ -172,7 +182,10 @@ export function encodeRequest(
         }
         if (
           calls.length &&
-          (part.type === "text" || part.type === "image" || part.type === "refusal")
+          (part.type === "text" ||
+            part.type === "image" ||
+            part.type === "audio" ||
+            part.type === "refusal")
         ) {
           if (mode === "strict") unsupported("tool_calls.content_order");
           recordDrop("tool_calls.content_order");
@@ -181,12 +194,13 @@ export function encodeRequest(
         if (
           !calls.length &&
           refusal !== undefined &&
-          (part.type === "text" || part.type === "image")
+          (part.type === "text" || part.type === "image" || part.type === "audio")
         )
           flush();
         if (part.type === "text") content.push({ type: "text", text: part.text });
         if (part.type === "refusal") refusal = (refusal ?? "") + part.text;
         if (part.type === "image") content.push(imageSource(part));
+        if (part.type === "audio") content.push(audioSource(part));
         if (part.type === "call")
           calls.push({
             id: part.id,
@@ -256,6 +270,7 @@ export function encodeRequest(
           });
         if (part.type === "refusal") content.push({ type: "refusal", refusal: part.text });
         if (part.type === "image") content.push(imageSource(part));
+        if (part.type === "audio") content.push(audioSource(part));
         if (part.type === "call") {
           flush();
           messages.push({
@@ -299,6 +314,8 @@ export function encodeRequest(
           );
         } else if (part.type === "image") {
           parts.push(imageSource(part));
+        } else if (part.type === "audio") {
+          parts.push(audioSource(part));
         } else if (part.type === "call") {
           const parsedArgs = object(parseClientJson(part.arguments.trim() ? part.arguments : "{}"));
           trackExactChild(body, parsedArgs);

@@ -1,7 +1,10 @@
 import { type UpstreamBalance } from '@/api/upstream'
 import { Badge } from '@/components/ui/badge'
 import { Amount } from '@/components/display/amount'
-import { sortUpstreamBalances } from './upstream-balance-utils'
+import {
+  availableUpstreamAtoms,
+  sortUpstreamBalances,
+} from './upstream-balance-utils'
 
 export function UpstreamBalancesCell({
   balances,
@@ -31,7 +34,11 @@ export function UpstreamBalancesCell({
           <Badge variant='outline' className='font-mono text-[11px]'>
             {item.currency}
           </Badge>
-          <Amount atoms={item.balance_atoms} compact className='font-medium' />
+          <Amount
+            atoms={availableUpstreamAtoms(item)}
+            compact
+            className='font-medium'
+          />
           <span className='text-xs text-muted-foreground'>
             已用 <Amount atoms={item.spent_atoms} compact />
           </span>

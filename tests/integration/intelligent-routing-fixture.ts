@@ -1,3 +1,5 @@
+import { upsertFixtureChannel } from "./helpers/channel-fixture.ts";
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import type { createGatewayRuntime } from "@gateway/gateway";
 import { afterAll, beforeAll, expect } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -159,7 +161,21 @@ export async function internalCall(
   method: string,
   path: string,
   body?: unknown,
-) {
+  fixtureDb?: SQL,
+): Promise<{ status: number; data: Record<string, unknown> }> {
+  if (
+    method === "PUT" &&
+    path === "/internal/v1/channels" &&
+    fixtureDb &&
+    body &&
+    typeof body === "object"
+  ) {
+    return upsertFixtureChannel(
+      fixtureDb,
+      (payload) => internalCall(app, method, path, payload),
+      body as Record<string, unknown>,
+    );
+  }
   const res = await app.fetch(
     new Request(`http://internal.local${path}`, {
       method,
@@ -509,7 +525,13 @@ export async function seedRoutingProperty(
 ) {
   const model = "retry-budget-" + crypto.randomUUID();
   const admin = async (path: string, body: unknown, method = "PUT") => {
-    const result = await internalCall(runtime.internalApp, method, "/internal/v1" + path, body);
+    const result = await internalCall(
+      runtime.internalApp,
+      method,
+      "/internal/v1" + path,
+      body,
+      runtime.db,
+    );
     expect(result.status, JSON.stringify(result.data)).toBe(path === "/prices" ? 201 : 200);
     return result.data;
   };
@@ -551,7 +573,7 @@ export async function seedRoutingProperty(
       account_id: route.unfunded
         ? (await admin("/upstream-accounts", { name: model + "-unfunded" })).id
         : account.id,
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       name: model + "-" + i,
       base_url: route.upstream.url + "/openai",
       api_key: "fixture",
@@ -573,7 +595,7 @@ export async function seedRoutingProperty(
       model_name: model,
       channel_id: channel.id,
       upstream_model: "m",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: price.id,
       cost_version_id: supplier.id,
       priority: routes.length - i,

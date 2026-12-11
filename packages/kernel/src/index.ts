@@ -14,3 +14,5 @@ export {
 } from "./usage-time-buckets.ts";
 export * from "./pricing/index.ts";
 export * from "./routing.ts";
+
+export type ChannelState = "DRAFT" | "ACTIVE" | "PAUSED";

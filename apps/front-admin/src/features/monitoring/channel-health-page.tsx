@@ -255,7 +255,7 @@ export function ChannelHealthPage() {
             {row.original.channel_name}
           </Button>
           <div className='text-xs text-muted-foreground'>
-            {row.original.kind}
+            {row.original.adapter_name}
           </div>
         </div>
       ),
@@ -529,7 +529,7 @@ export function ChannelHealthPage() {
             Other: 0,
           }
           for (const item of allRoutes) {
-            familyCounts[inferModelFamily(item.model, item.kind)] += 1
+            familyCounts[inferModelFamily(item.model, item.adapter_name)] += 1
           }
 
           const accountOptions = Array.from(
@@ -550,7 +550,7 @@ export function ChannelHealthPage() {
             if (!showDisabled && !item.enabled) return false
             if (
               familyFilter !== 'ALL' &&
-              inferModelFamily(item.model, item.kind) !== familyFilter
+              inferModelFamily(item.model, item.adapter_name) !== familyFilter
             ) {
               return false
             }
@@ -584,7 +584,7 @@ export function ChannelHealthPage() {
           })
 
           const filteredChannels = data.channels.filter((ch) => {
-            if (!showDisabled && !ch.enabled) return false
+            if (!showDisabled && ch.channel_state !== 'ACTIVE') return false
             if (accountFilter !== 'ALL' && ch.account_id !== accountFilter) {
               return false
             }
@@ -605,7 +605,7 @@ export function ChannelHealthPage() {
             }
             if (
               normalizedKeyword &&
-              !`${ch.channel_name} ${ch.kind}`
+              !`${ch.channel_name} ${ch.adapter_name ?? ''}`
                 .toLowerCase()
                 .includes(normalizedKeyword)
             ) {

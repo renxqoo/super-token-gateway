@@ -56,6 +56,7 @@ const cases: {
   fields: Record<string, unknown>;
   body: string;
   upstreamConfig?: DeclarativeProviderConfig;
+  blocksBeforeMediaUsage?: boolean;
 }[] = [
   {
     name: "Completions text",
@@ -88,6 +89,7 @@ const cases: {
   },
   {
     name: "Chat audio of a redacted transcript",
+    blocksBeforeMediaUsage: true,
     operation: "chat",
     fields: {},
     body: chatStream(
@@ -222,7 +224,7 @@ test.each(matrix)(
 
 test.each(matrix)(
   "property: stream review can block text delivered as $name ($hook)",
-  async ({ operation, fields, body, hook, upstreamConfig }) => {
+  async ({ operation, fields, body, hook, upstreamConfig, blocksBeforeMediaUsage }) => {
     const result = await invokeInference(body, {
       ...options,
       operation,
@@ -231,7 +233,9 @@ test.each(matrix)(
       outputPolicy: hook,
       transformStreamContent: (text) => (text.includes("secret") ? null : text),
     });
-    expect(result.finalized, result.wire).toEqual(["SETTLED"]);
+    const waitsForUsage = blocksBeforeMediaUsage && hook === "on_stream_chunk";
+    expect(result.finalized, result.wire).toEqual([waitsForUsage ? "UNKNOWN" : "SETTLED"]);
+    if (waitsForUsage) expect(result.settledUsages).toEqual([]);
     expect(result.wire).toContain("content_blocked");
     expect(result.wire).not.toContain("secret");
   },

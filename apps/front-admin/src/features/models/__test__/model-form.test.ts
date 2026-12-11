@@ -25,16 +25,13 @@ describe('model form', () => {
   it('leaves saved price and adaptive routing unchanged by default', () => {
     const input = submit({})
 
-    expect(input).not.toHaveProperty('list_price_template_id')
-    expect(input).not.toHaveProperty('list_rates')
-    expect(input).not.toHaveProperty('currency')
+    expect(input).not.toHaveProperty('market_price_version_id')
     expect(input).not.toHaveProperty('adaptive_routing')
   })
 
-  it('keeps the existing currency when it clears the list price', () => {
-    expect(submit({ price_mode: 'CLEAR', currency: 'CNY' })).toMatchObject({
-      list_price_template_id: null,
-      currency: 'CNY',
+  it('clears the market price reference', () => {
+    expect(submit({ price_mode: 'CLEAR' })).toMatchObject({
+      market_price_version_id: null,
     })
   })
 
@@ -89,7 +86,6 @@ describe('model form', () => {
       displayName: 'Demo',
       providerBrand: 'Brand',
       description: '',
-      category: 'chat',
       contextLength: 128000,
       maxOutputTokens: 8192,
       operations: ['chat'],
@@ -115,9 +111,7 @@ describe('model form', () => {
         content_policy_fallbacks: ['claude-sonnet-4-6'],
       },
       tags: [],
-      listPriceVersionId: null,
-      listRates: null,
-      currency: 'USD',
+      marketPriceVersionId: null,
       isPublic: true,
       enabled: true,
       pendingReleaseId: null,
@@ -168,13 +162,13 @@ describe('model form', () => {
     }
   )
 
-  it('requires a template only when a template sets the price', () => {
+  it('requires a version when setting the market price', () => {
     const parse = (values: Partial<ModelFormValues>) =>
       modelFormSchema.safeParse({ ...valid, ...values }).success
 
-    expect(parse({ price_mode: 'TEMPLATE' })).toBe(false)
+    expect(parse({ price_mode: 'VERSION' })).toBe(false)
     expect(
-      parse({ price_mode: 'TEMPLATE', list_price_template_id: templateId })
+      parse({ price_mode: 'VERSION', market_price_version_id: templateId })
     ).toBe(true)
   })
 })

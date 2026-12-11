@@ -844,7 +844,7 @@ describe('front-client enterprise and bug regressions', () => {
             display_name: 'Image Pro',
             provider_brand: 'Mock',
             description: 'Per-request image model',
-            category: 'image',
+            capabilities: ['image'],
             context_length: null,
             max_output_tokens: null,
             operations: ['images'],

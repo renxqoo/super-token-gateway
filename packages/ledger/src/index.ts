@@ -3,6 +3,10 @@ export type { BudgetClampResult } from "./hold-clamping.ts";
 export * from "./schema.ts";
 export * from "./database.ts";
 export * from "./catalog.ts";
+export type {
+  ValidateExpandedModelRoutes,
+  ValidateRouteWrite,
+} from "./catalog-route-operations.ts";
 export { hasPricingSpec, rateCardFromPriceVersion } from "./catalog-pricing.ts";
 export * from "./plugin-releases.ts";
 export {
@@ -49,3 +53,7 @@ export type {
   InferenceAttemptWrite,
   ReconciliationReason,
 } from "./inference-attempt-diagnostics.ts";
+
+export { createSupplierAccountingRepository } from "./supplier-accounting.ts";
+
+export { createSupplierReceiptInbox } from "./supplier-receipt-inbox.ts";

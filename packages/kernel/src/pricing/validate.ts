@@ -205,6 +205,11 @@ function validateChargeBounds(minAtoms?: string, maxAtoms?: string): void {
 }
 
 export function validateRateCard(card: RateCard, options?: { requireCeilings?: boolean }): void {
+  if (
+    card.media_pricing !== undefined &&
+    (card.basis !== "PROVIDER_USAGE" || !["partitioned", "surcharge"].includes(card.media_pricing))
+  )
+    throw new TypeError("Media pricing requires a provider usage card and a known pricing mode");
   if (!card.id || typeof card.id !== "string") throw new TypeError("RateCard requires id");
   if (card.side !== "CUSTOMER" && card.side !== "SUPPLIER") {
     throw new TypeError("Invalid RateCard side");

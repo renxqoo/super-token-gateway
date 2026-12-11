@@ -3,7 +3,7 @@ const rateWindowMs = 60_000;
 type BucketState = {
   windowStartMs: number;
   reqCount: number;
-  tokenCount: number;
+  tokenCount: bigint;
   active: number;
 };
 
@@ -55,7 +55,7 @@ export class LocalRateLimiter {
     const t = this.now();
     const expired = t - b.windowStartMs >= 60_000;
     const reqCount = expired ? 0 : b.reqCount;
-    const tokenCount = expired ? 0 : b.tokenCount;
+    const tokenCount = expired ? 0 : Number(b.tokenCount);
     const concurrencyUtilization =
       Number.isFinite(limits.concurrency) && limits.concurrency > 0 && b.active > 0
         ? Math.min(1, b.active / limits.concurrency)
@@ -80,27 +80,38 @@ export class LocalRateLimiter {
     key: string,
     limits: { rpm: number; tpm: number; concurrency: number },
     estimatedTokens: number,
-  ): { ok: true; release: () => void } | { ok: false; reason: "rpm" | "tpm" | "concurrency" } {
+  ):
+    | { ok: true; release: () => void; settleTokens: (actual: number) => void }
+    | { ok: false; reason: "rpm" | "tpm" | "concurrency" } {
     const t = this.now();
     let b = this.buckets.get(key);
     if (!b) {
-      b = { windowStartMs: t, reqCount: 0, tokenCount: 0, active: 0 };
+      b = { windowStartMs: t, reqCount: 0, tokenCount: 0n, active: 0 };
       this.buckets.set(key, b);
     }
     if (t - b.windowStartMs >= 60_000) {
       b.windowStartMs = t;
       b.reqCount = 0;
-      b.tokenCount = 0;
+      b.tokenCount = 0n;
     }
     if (b.active >= limits.concurrency) return { ok: false, reason: "concurrency" };
     if (b.reqCount >= limits.rpm) return { ok: false, reason: "rpm" };
-    if (b.tokenCount + estimatedTokens > limits.tpm) return { ok: false, reason: "tpm" };
+    const estimate = BigInt(estimatedTokens);
+    if (b.tokenCount + estimate > limits.tpm) return { ok: false, reason: "tpm" };
     b.reqCount++;
-    b.tokenCount += estimatedTokens;
+    b.tokenCount += estimate;
     b.active++;
+    const windowStart = b.windowStartMs;
     let released = false;
+    let settled = false;
     return {
       ok: true,
+      settleTokens: (actual) => {
+        if (settled || !Number.isSafeInteger(actual) || actual < 0) return;
+        settled = true;
+        if (b.windowStartMs === windowStart && this.now() - windowStart < rateWindowMs)
+          b.tokenCount += BigInt(actual) - estimate;
+      },
       release: () => {
         if (released) return;
         released = true;
@@ -132,7 +143,7 @@ export class ChannelLoadTracker {
     }
   }
 
-  onGranted(key: string, estimatedTokens: number): void {
+  onGranted(key: string, estimatedTokens: number): (delta: number) => void {
     const t = this.now();
     this.pruneExpired(t);
     this.activeCounts.set(key, (this.activeCounts.get(key) ?? 0) + 1);
@@ -146,6 +157,13 @@ export class ChannelLoadTracker {
     if (Number.isFinite(estimatedTokens) && estimatedTokens > 0) {
       w.tokenCount += estimatedTokens;
     }
+    const window = w;
+    return (delta) => {
+      if (this.windows.get(key) !== window || this.now() - window.windowStartMs >= rateWindowMs)
+        return;
+      window.tokenCount = Math.max(0, window.tokenCount + delta);
+      if (delta < 0 && this.hints.get(key)?.reason === "tpm") this.hints.delete(key);
+    };
   }
 
   onDenied(key: string, reason: string): void {

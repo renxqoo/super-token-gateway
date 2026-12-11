@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { h, adminSession } from "./console-auth-fixture.ts";
 import { registerAuthFixture } from "./console-auth-fixture.ts";
@@ -355,10 +356,10 @@ test("5-role RBAC, invitations, cross-tenant IDOR, DEVELOPER key limits, and all
       amount_atoms: "1000000",
     },
   );
-  const ch = await h.adminApi<{ id: string }>("POST", "/admin/v1/channels", adminSession.access, {
+  const ch = await h.createActiveChannel<{ id: string }>(adminSession.access, {
     account_id: acc.data.id,
     name: "rbac-ch",
-    kind: "openai",
+    adapter_version_id: builtinAdapterVersionId("openai"),
     base_url: h.mockUrl,
     api_key: "sk-rbac-upstream",
   });
@@ -400,14 +401,14 @@ test("5-role RBAC, invitations, cross-tenant IDOR, DEVELOPER key limits, and all
     display_name: "RBAC GPT",
     operations: ["chat"],
     max_output_tokens: 100,
-    list_price_template_id: cp.data.id,
+    market_price_version_id: cp.data.currentPriceVersionId,
   });
   expect(model.status).toBe(201);
   const route = await h.adminApi("POST", "/admin/v1/routes", adminSession.access, {
     model_name: "rbac-gpt",
     channel_id: ch.data.id,
     upstream_model: "rbac-gpt-up",
-    operations: ["chat"],
+    operation_allowlist: ["chat"],
     billing_price_id: cp.data.currentPriceVersionId,
     cost_version_id: sp.data.currentPriceVersionId,
   });

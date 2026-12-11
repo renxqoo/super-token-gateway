@@ -146,8 +146,7 @@ CREATE TABLE public.channels (
   id UUID PRIMARY KEY,
   account_id UUID NOT NULL REFERENCES public.upstream_accounts(id),
   name TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK (kind ~ '^[a-z0-9][a-z0-9_-]{1,63}$'),
-  provider_plugin_id UUID REFERENCES public.plugins(id),
+  adapter_version_id UUID NOT NULL REFERENCES public.plugins(id),
   base_url TEXT NOT NULL,
   secret_ciphertext TEXT NOT NULL,
   rpm INTEGER NOT NULL CHECK (rpm > 0),
@@ -161,7 +160,7 @@ CREATE TABLE public.channels (
 );
 
 CREATE INDEX channels_account_idx ON public.channels (account_id);
-CREATE INDEX channels_provider_plugin_idx ON public.channels (provider_plugin_id) WHERE provider_plugin_id IS NOT NULL;
+CREATE INDEX channels_adapter_version_idx ON public.channels (adapter_version_id);
 ```
 
 #### 3. `public.routes` 表新增模型级覆盖配置
@@ -352,16 +351,45 @@ KIE Anthropic 的 Opus 5.5 在部分带工具和历史的请求中会以 HTTP 40
 
 ### 6.1 Provider Plugin 解析优先级（显式版本绑定）
 
-ADR 0012 阶段 4 已清理历史同名热覆盖（`providerPluginsByName` / `db_override`）。当前按以下 2 级优先级从 `ConfigSnapshot` 解析 `ProviderPlugin`（O(1) Map 查找，零 DB IO）：
+渠道的适配器版本通过 `adapter_version_id` 显式绑定。`ConfigSnapshot` 按 UUID 查找已启用的 `PROVIDER` 版本。内置适配器与自定义适配器使用同一写入契约。插件中心的独立预览仍可按名称预览内置预设。
 
-1. **精确锁版本（`db_pinned`）**：数据面和显式指定 `provider_plugin_id` 的管理写入或预览，均按修订 UUID 解析已启用的 `PROVIDER` 插件。
-2. **内置预设（`builtin`）**：仅在新建渠道按预设名称选择内置定义或未指定 `provider_plugin_id` 的内置预览时，查内置预设表 `BUILTIN_PROVIDERS.get(ch.kind)`，落库时立即固化为对应的内置修订 UUID，不会被同名自定义插件静默劫持。
-3. 解析失败时，渠道创建返回 `400 unknown_provider`，预览返回 `404 unknown_provider`。运行时会跳过不可用的候选路由，构建上游请求时发现绑定不可用则返回 `503 provider_plugin_unavailable`。
+新建渠道缺少版本时返回 `400 provider_binding_required`。版本未知或未启用时，渠道写入返回 `400 unknown_provider`，预览返回 `404 unknown_provider`。运行时跳过不可用的候选路由，构建上游请求时发现绑定不可用则返回 `503 provider_plugin_unavailable`。
 
 ### 6.2 请求执行与 SmartRouter Failover 时序（含合并优先级）
 
-配置合并优先级（后者覆盖前者，数组类 `request_transforms` / `error_rules` / `usage_aliases` 按序追加）：
+配置合并优先级（后者覆盖前者，数组类 `request_transforms` / `request_rules` / `error_rules` / `usage_aliases` 按序追加）：
 `Provider Plugin 默认规则` → `Channel.adapter_config` → `Route.adapter_overrides`
+
+声明式适配器的 `request_rules` 在转换成出站协议并完成普通正文变换后匹配。规则可用入口操作、绑定的上游型号及正文中的字段值组合匹配。多条命中规则按配置顺序执行，后续规则可使用前一条规则改过的字段。规则使用现有正文变换，写入的请求头为固定值。所有改写均先于出站校验和签名。Gateway 管理认证、传输和跟踪头，路由绑定决定输出模式和供应商型号。供应商价卡匹配规则改写后的正文。降帽重新准备后，如果命中的供应商价格变化或资金覆盖不足，请求在派发前停止。
+
+```json
+{
+  "request_rules": [
+    {
+      "match": {
+        "operation": "messages",
+        "upstream_model": "reasoning-model",
+        "fields": { "thinking.type": "adaptive" }
+      },
+      "headers": { "x-feature-version": "2026-01" },
+      "body_transforms": [{ "op": "set_default", "path": "temperature", "value": 0.6 }]
+    }
+  ],
+  "token_count": {
+    "messages": {
+      "path": "/v1/messages/count_tokens",
+      "input_tokens_path": "input_tokens",
+      "timeout_ms": 250,
+      "request_transforms": [
+        { "op": "drop", "path": "max_tokens" },
+        { "op": "drop", "path": "stream" }
+      ]
+    }
+  }
+}
+```
+
+`token_count` 按出站协议覆盖，设为 `null` 可在某渠道或路由关闭该协议的原生计数。计数端点与渠道同源，并使用不同于适配器生成端点的路径。计数请求用同一渠道的凭据独立签名，以 POST 发送准备后的正文。计数专用变换应保留提示词、历史、工具和媒体，可移除生成端独有的字段。计数限时 10 到 1,000 毫秒，默认 250 毫秒。超时、非成功响应和无效 Token 数回退到本地计量。媒体的原生计数参与上下文和渠道 TPM 检查，预扣继续按既有价卡处理媒体费率。
 
 ```mermaid
 sequenceDiagram
@@ -408,7 +436,7 @@ sequenceDiagram
 | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **节点 A 在线热更新 `PROVIDER` 插件后，节点 B 尚未收到 Redis Pub/Sub（或 Redis 断开）** | 写入 PG 事务内原子递增 `config_epoch`；节点 A 立即重载并广播；节点 B 在 Redis 断连时通过现有 `snapshotPollMs` 周期轮询 PG 追平；每次请求全程绑定同一次 `snap = snapshot.get()` 快照，目录表与 epoch 在同一只读可重复读事务中加载，刷新失败保留上一致快照并重试，超过新鲜度阈值时实例退出就绪                                                                                                                                    |
 | **`WASM` 渠道插件执行超时（死循环）、超内存或返回非法 JSON**                            | `adapt_request` 阶段失败（尚未发包）：标记当前 Attempt 失败、释放供应商预扣、交 `SmartRouter` 切下一渠道或返回 `502 provider_adapter_failed`；`adapt_response`/`adapt_stream_event` 阶段失败（上游已执行）：标 `UNKNOWN` 交 Worker 对账，不静默释放预扣                                                                                                                                                                         |
-| **运营误删/禁用某渠道正在引用的 `provider_plugin_id`**                                  | 禁用操作允许生效（用于紧急止血），下次请求该渠道解析失败返回 `503 provider_plugin_unavailable` 并由 `SmartRouter` 自动切走至健康备渠道；若无备渠道，预扣原子释放（0 扣费）                                                                                                                                                                                                                                                      |
+| **运营误删/禁用某渠道正在引用的 `adapter_version_id`**                                  | 禁用操作允许生效（用于紧急止血），下次请求该渠道解析失败返回 `503 provider_plugin_unavailable` 并由 `SmartRouter` 自动切走至健康备渠道；若无备渠道，预扣原子释放（0 扣费）                                                                                                                                                                                                                                                      |
 | **HTTP 200 伪错误发生在流式 SSE 首帧 vs 吐字中段**                                      | **首字节送出给客户端前**命中 `error_rules` / `retry_kind`：允许 `SmartRouter` 无感切换备渠道；**已向客户端输出首字节后**命中错误：严禁切换拼接另一模型，按既有流式错误契约发送 `event: error`（不发 `[DONE]`）并正确落账或挂 `UNKNOWN`。两个窗口使用相同的 Gateway 错误映射。已提交响应头的流保持 HTTP 200，错误帧使用按 `retry_kind` 归一的错误码和协议类型；`client_error` 不计入线路健康，`rate_limit` 按 `retry_after` 冷却 |
 | **`usage_aliases` 映射出非整数/负数/冲突值**                                            | 宿主 `packages/protocol` 立即抛出 `502 invalid_upstream_usage` / `usage_alias_conflict`，预扣挂 `UNKNOWN` 待人工/Worker 核账，绝不静默跳过扣费                                                                                                                                                                                                                                                                                  |
 
@@ -456,7 +484,11 @@ sequenceDiagram
 }
 ```
 
-当上游的输入总量已包含缓存命中量时，用 `usage_cache_partition` 声明 `usage` 内的命中字段及可选的未命中字段，字段支持点分路径。`usage_aliases` 适合独立的归一化计量值。
+当上游的输入总量包含缓存命中量时，用 `usage_cache_partition` 声明 `usage` 内的命中字段及可选的未命中字段，路径相对于 `usage`。如果总输入也包含缓存写入，用 `writes.total_fields` 声明等价的合计字段，用 `ttl_5m_field` 和 `ttl_1h_field` 声明供应商返回的期限分项。普通输入等于输入总量减去命中和写入，流式分帧遵循相同规则。两个期限分项都存在时可以推导合计，只有一个期限分项时需要同时提供写入合计。路径供应商明确证明包含关系后才应配置。`usage_aliases` 用于独立计量值，含于输入总量的写入字段应迁移到 `usage_cache_partition.writes`。
+
+OpenAI 兼容 Chat 的声明式插件可以通过 `text_input_controls` 声明允许进入文本估算的额外顶层控制参数。值类型为 `boolean` 或 `nonnegative_integer`，路由和渠道可以按此顺序替换插件默认声明。该声明只影响对最终出站正文的估算，正文保留这些参数，其序列化字节参与估算。未知字段、类型不符和无法计量的内容形状继续使用价卡上限。DashScope 内置 Qwen 1.1.0 使用该机制声明思考开关和预算，并声明缓存写入路径。Gateway 迁移 `2026121101` 登记该修订，沿用旧内置修订的启用与撤销状态来确定是否启用新修订。已有渠道继续使用固定修订，核对客户和供应商价卡的缓存写入费率后可按现行流程重新绑定。
+
+标准 OpenAI 和 Gemini 方言从原生用量中保留音频、图像及已支持的视频 Token 明细。原生模态数量属于对应协议总量的子集，价卡可按配置将这些用量用于单独计费。流式读取允许总量与明细分帧，终态校验会验证已观察到的明细合计和协议总量。Gemini 候选输出的模态分项只与候选输出比较，思考 Token 独立用于总输出下界。相关代数约束和反例见 [推理计量不变量](../reviews/2026-12-11-inference-metering-invariants.smt2)。
 
 - **在线安装 WASM 渠道插件示例**：
 
@@ -494,8 +526,7 @@ sequenceDiagram
 ### 7.3 `PUT /internal/v1/channels` 与 `PUT /internal/v1/routes`
 
 - `PUT /internal/v1/channels`：
-  - `kind` 由硬编码枚举改为任意合法 provider 标识 `^[a-z0-9][a-z0-9_-]{1,63}$`；
-  - 新建自定义渠道时传入已发布修订的 `provider_plugin_id`。内置预设支持省略该字段，写入时固化预设修订 UUID；
+  - 新建渠道时提交已发布并启用的 `adapter_version_id`。供应商筛选的分组保存在 `routing_policy.tags`；
   - 已有渠道的 Provider 修订通过发布接口切换。渠道级参数覆盖使用可选的 `adapter_config`；
   - 写入前自动解析目标 `ProviderPlugin`，若不存在返回 `400 unknown_provider`，并按该 Provider 的 `auth.scheme` 执行 `validateAuthCredentials(auth.scheme, api_key)`（取代原先按厂商名硬编码的凭证校验）。
 - `PUT /internal/v1/routes`：
@@ -579,7 +610,7 @@ sequenceDiagram
 按垂直切片顺序落地，确保每一步均可独立编译验证、零双轨残留：
 
 1. **切片 1 — 数据层与契约（`packages/ledger` + `packages/runtime` + `packages/protocol`）**：
-   - 更新 `0000_v4_baseline.sql`、`manifest.json`、`schema.ts`、`types.ts`、`catalog.ts`（`plugins.capability`/`provider_config`、`channels.kind` 解除枚举 + `provider_plugin_id`/`adapter_config`、`routes.adapter_overrides`）。
+   - 更新 `0000_v4_baseline.sql`、`manifest.json`、`schema.ts`、`types.ts`、`catalog.ts`（`plugins.capability`/`provider_config`、`channels.adapter_version_id`/`adapter_config`、`routes.adapter_overrides`）。
    - `packages/runtime/src/cloud-auth.ts` 改为按 `AuthSchemeConfig` 校验与签名（新增 `hmac_sha256` 通用签名器）。
    - `packages/protocol/src/usage.ts` 支持按 `UsageDialect` 解耦厂商名，并新增 `validateUsageObject` 供渠道插件产出校验复用。
 2. **切片 2 — Provider Plugin 引擎与 15 个内置预设（`packages/plugin-engine`）**：
@@ -600,9 +631,9 @@ sequenceDiagram
 
 | 验收项                                                   | 前置状态与测试动作                                                                                                                                                                                                                                                 | 期望可观察结果与副作用                                                                                                                                                                                                                           | 保证机制                                                                  | 验证入口                                                                                                |
 | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| **G7.1 零硬编码与架构门禁**                              | 扫描全仓源码、Drizzle Schema 与 SQL 基线                                                                                                                                                                                                                           | `channels.kind` 无厂商枚举 `CHECK`；上游及内部管理模块无渠道厂商枚举或按 `channel.kind` 的厂商分支；workspace 依赖 DAG 保持无环且 `G1.6` 1:1 零漂移通过                                                                                          | 静态架构测试 + Drizzle/PG 反射比对                                        | `tests/unit/architecture.test.ts` + `tests/integration/ledger-settlement.test.ts` (`G1.6`)              |
+| **G7.1 零硬编码与架构门禁**                              | 扫描全仓源码、Drizzle Schema 与 SQL 基线                                                                                                                                                                                                                           | 渠道表只通过适配器版本表达协议；上游及内部管理模块无渠道厂商枚举或按 `channel.kind` 的厂商分支；workspace 依赖 DAG 保持无环且 `G1.6` 1:1 零漂移通过                                                                                              | 静态架构测试 + Drizzle/PG 反射比对                                        | `tests/unit/architecture.test.ts` + `tests/integration/ledger-settlement.test.ts` (`G1.6`)              |
 | **G7.2 15 个内置预设与兼容零回归**                       | 分别通过内置预设注册 `openai`/`anthropic`/`gemini`/`azure`/`bedrock`/`vertex`/`deepseek`/`ollama`/`qwen`/`volcengine`/`zhipu`/`moonshot`/`minimax`/`openrouter` 并执行请求/预览                                                                                    | 15 个预设均出现在 `GET /internal/v1/plugins/builtins?capability=PROVIDER`；全部原有集成测试（含跨协议 Anthropic/Gemini/Bedrock/Vertex）100% 通过；`deepseek`/`qwen`/`zhipu`/`moonshot`/`minimax` 参数改名、钳位、Header 与路径模板精确生效       | 预编译声明式执行器 + 现有全量集成套件                                     | `packages/plugin-engine/src/__test__/providers.test.ts` + 全部既有测试                                  |
-| **G7.3 在线发布与渠道修订绑定**                          | 发布 `acme-llm` 和同名 `deepseek` 定制修订。分别以只传 `kind` 和显式传 `provider_plugin_id` 的 JSON 创建渠道，再发推理请求                                                                                                                                         | `acme-llm` 缺 ID 返回 `400 unknown_provider`，显式绑定后应用自定义路径、鉴权、请求和用量映射。`deepseek` 按 `kind` 绑定内置修订，按 UUID 绑定定制修订后发出定制请求头。已有渠道通过发布切换、通过回滚恢复，双节点同步应用发布结果                | `config_epoch` 递增 + Redis Pub/Sub + 修订 UUID 绑定                      | `tests/integration/gateway-v4.test.ts` (`G7`) + `cluster-and-media.test.ts`                             |
+| **G7.3 在线发布与渠道修订绑定**                          | 发布 `acme-llm` 和同名 `deepseek` 定制修订。以已发布的版本 ID 创建渠道并发送推理请求                                                                                                                                                                               | 缺少版本返回 `400 provider_binding_required`。内置与定制修订按各自的 UUID 绑定，使用各自的路径、鉴权、请求及用量映射。已有渠道通过发布切换、通过回滚恢复，双节点同步应用发布结果                                                                 | `config_epoch` 递增 + Redis Pub/Sub + 修订 UUID 绑定                      | `tests/integration/gateway-v4.test.ts` (`G7`) + `cluster-and-media.test.ts`                             |
 | **G7.4 模型级覆盖与 SmartRouter Failover 零污染**        | 同模型配置主路由（`adapter_overrides` 删 `temperature` + 注入 `a_flag`）与备路由（`rename max_completion_tokens → max_tokens` + 注入 `b_flag`）；主上游返回 503                                                                                                    | 主上游收到无 `temperature` 且带 `a_flag` 的请求；故障切换后备上游收到保留 `temperature`、无 `a_flag`、带 `b_flag` 且已转为 `max_tokens` 的请求；客户仅扣款 1 次，账本守恒                                                                        | 每 Attempt 独立克隆转换                                                   | `tests/integration/gateway-v4.test.ts` (`G7`)                                                           |
 | **G7.5 伪 HTTP 200 错误识别触发切换**                    | 主上游（如 MiniMax / 自定义厂商）返回 HTTP `200` 但响应体为 `{"base_resp":{"status_code":1002,"status_msg":"rate limit"}}`                                                                                                                                         | 网关识别为 `rate_limit`，写入主渠道冷却态，无缝切换备渠道返回正确 `200`；主渠道供应商预扣原子释放，客户按备渠道精确计费 1 次                                                                                                                     | `error_rules` 匹配 + SmartRouter 熔断冷却                                 | `tests/integration/gateway-v4.test.ts` (`G7`)                                                           |
 | **G7.6 真实 WASM 私有协议渠道插件（全周期 + 安全红线）** | 编译真实 Rust `.wasm` 私有协议渠道插件（非 OpenAI JSON 入参/出参 + 非标 SSE 帧 + 跨帧 `state` + `usage` 提取），在线上传并挂渠道；同时测试：1) 试图改写 `path: "http://evil.com/"` 或 `Host` 头；2) 未获 `extract_usage` 授权返回 `usage`；3) 返回非法负数 `usage` | 1) 正常私有协议非流式与流式均无损转回标准 OpenAI 响应并精确扣款；2) WASM 输入中 **0 秘钥**；3) 路径逃逸/`Host` 覆盖被宿主拒绝；4) 无授权或非法 `usage` 返回 `502` 并挂 `UNKNOWN`，绝不静默 0 扣费；5) 死循环 WASM 渠道插件被 Fuel 抢占，宿主存活 | 零 Host Import + 宿主机鉴权/SSRF 边界 + `grants` 授权 + `BigInt` 计量校验 | `packages/plugin-engine/src/__test__/providers.test.ts` + `tests/integration/gateway-v4.test.ts` (`G7`) |
@@ -646,7 +677,11 @@ Gateway 把可获得的供应商请求 ID 记到尝试记录，逐尝试保留�
 
 同一供应商账户内，供应商请求 ID 与证据引用各自只能被一条已接受回执占用。另一条有效尝试提交相同标识时保留为 REVIEW，已占用标识的待处理回执也进入 REVIEW，已应用回执保留原终态。冲突回执的原始标识留在审核记录，财务驳回冲突回执后可凭独立证据人工处理该请求。等待审核期间阻止自动豁免和人工结算。数据库升级保留旧回执的身份占用和状态。
 
-Worker 可启用 `WORKER_RECONCILIATION_CONNECTORS`，其值是按供应商账户、渠道和币种配置的 JSON 数组。连接器只访问已配置的 HTTPS 查询地址，使用独立只读凭证，从返回内容提取明确的逐笔结论。可将厂商字段映射为标准回执，或由可信的供应商账单适配器返回该结构。404、查询超时、金额歧义、账户汇总和不匹配的请求 ID 保留待核账。尚无可信逐笔查询能力的渠道使用财务批量导入。
+Worker 从上游账户已发布的查单配置读取账户、渠道、币种、请求映射和调度参数。查询地址与只读凭据的部署配置见 [Console API 的上游对账回调](../console-api.md#上游对账回调)。上游的明确逐笔结果可提交为回执。请求不匹配、金额不明确、接口超时或只返回账户汇总时，保留待核账状态。
+
+供应商推送回执使用 [Console 上游对账回调](../console-api.md#上游对账回调)。每个来源独立配置验签密钥、账户、渠道、币种和字段映射。Console 先验证完整正文的签名，Gateway 按已记录的上游请求 ID 匹配待核尝试，持久化继续使用已有回执表。Worker 应用回执，Webhook 只提交供应商成本。找不到尝试时返回可重试状态，当前批次未被受理，原有轮询和人工导入保留为恢复入口。
+
+仅覆盖任务 ID 等部分字段的签名可以认证通知身份，其金额证据须来自独立回查。特殊签名和账单协议可由适配器转换为标准证据，资金操作继续由 Ledger 执行。现有内容 `WEBHOOK` 插件负责网关主动调用外部内容钩子。
 
 ```json
 [

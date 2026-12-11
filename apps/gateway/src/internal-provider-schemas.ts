@@ -1,9 +1,10 @@
 import { z } from "zod";
 import { upstreamParameterPolicySchema } from "@gateway/contracts";
-import { operations, protocols } from "@gateway/ai/values";
+import { audioInputFormats, audioInputProtocols, operations, protocols } from "@gateway/ai/values";
 import {
   assertSafeEndpointTemplate,
   assertSafeFieldPath,
+  isProviderRuleHeader,
   validRequestParameterAlias,
 } from "@gateway/ai";
 
@@ -149,6 +150,60 @@ const bodyTransformRuleSchema = z.discriminatedUnion("op", [
     .strict(),
 ]);
 
+const requestRuleSchema = z
+  .object({
+    match: z
+      .object({
+        operation: z.enum(operations).optional(),
+        upstream_model: z.string().min(1).max(200).optional(),
+        fields: z
+          .record(
+            safeFieldPathSchema,
+            z.union([z.string().max(1024), z.number(), z.boolean(), z.null()]),
+          )
+          .refine((fields) => Object.keys(fields).length <= 16)
+          .optional(),
+      })
+      .strict()
+      .refine(
+        ({ operation, upstream_model, fields }) =>
+          operation !== undefined ||
+          upstream_model !== undefined ||
+          Object.keys(fields ?? {}).length > 0,
+        "A conditional request rule needs a match",
+      ),
+    headers: z
+      .record(
+        headerNameSchema.refine((name) => isProviderRuleHeader(name)),
+        headerValueSchema,
+      )
+      .refine((headers) => Object.keys(headers).length <= 12)
+      .optional(),
+    body_transforms: z.array(bodyTransformRuleSchema).min(1).max(16).optional(),
+  })
+  .strict()
+  .refine(
+    ({ headers, body_transforms }) =>
+      Object.keys(headers ?? {}).length > 0 || body_transforms !== undefined,
+    "A conditional request rule needs a header or body transform",
+  );
+
+const tokenCountSchema = z.partialRecord(
+  z.enum(protocols),
+  z
+    .object({
+      path: endpointPathSchema(new Set(["encoded_model"])).refine(
+        (path) => !/[?#\\]/.test(path),
+        "Token count path must not contain a query, fragment or backslash",
+      ),
+      input_tokens_path: safeFieldPathSchema,
+      timeout_ms: z.int().min(10).max(1000).optional(),
+      request_transforms: z.array(bodyTransformRuleSchema).max(32).optional(),
+    })
+    .strict()
+    .nullable(),
+);
+
 const responseTransformRuleSchema = z.discriminatedUnion("op", [
   z
     .object({
@@ -236,9 +291,52 @@ const usageAliasRuleSchema = z
   .strict();
 
 const usageCachePartitionSchema = z
-  .object({ hit_field: safeFieldPathSchema, miss_field: safeFieldPathSchema.optional() })
+  .object({
+    hit_field: safeFieldPathSchema,
+    miss_field: safeFieldPathSchema.optional(),
+    writes: z
+      .object({
+        total_fields: z.array(safeFieldPathSchema).min(1).max(4),
+        ttl_5m_field: safeFieldPathSchema.optional(),
+        ttl_1h_field: safeFieldPathSchema.optional(),
+      })
+      .strict()
+      .optional(),
+  })
   .strict()
-  .refine((fields) => fields.hit_field !== fields.miss_field);
+  .refine(({ hit_field, miss_field, writes }) => {
+    const fields = [
+      hit_field,
+      miss_field,
+      ...(writes?.total_fields ?? []),
+      writes?.ttl_5m_field,
+      writes?.ttl_1h_field,
+    ].filter((field) => field !== undefined);
+    return new Set(fields).size === fields.length;
+  });
+
+const pricingAttributePathsSchema = z.partialRecord(
+  z.enum([
+    "size",
+    "quality",
+    "background",
+    "style",
+    "resolution",
+    "mode",
+    "aspect_ratio",
+    "has_audio",
+    "response_format",
+    "voice",
+  ]),
+  safeFieldPathSchema,
+);
+
+const textInputControlsSchema = z
+  .record(
+    z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/),
+    z.enum(["boolean", "nonnegative_integer"]),
+  )
+  .refine((controls) => Object.keys(controls).length <= 16);
 
 const endpointTemplateSchema = z
   .object({
@@ -386,6 +484,12 @@ const requestAliasesSchema = z
 const modelProfileSchema = z
   .object({
     reasoning: reasoningProfileSchema.optional(),
+    input_audio_formats: z
+      .partialRecord(
+        z.enum(audioInputProtocols),
+        z.array(z.enum(audioInputFormats)).max(audioInputFormats.length),
+      )
+      .optional(),
     reasoning_by_protocol: z.partialRecord(z.enum(protocols), reasoningProfileSchema).optional(),
     request_aliases: requestAliasesSchema.optional(),
     parameters: z.partialRecord(z.enum(protocols), upstreamParameterPolicySchema).optional(),
@@ -446,6 +550,10 @@ export const adapterOverridesSchema = z
       ])
       .optional(),
     request_transforms: z.array(bodyTransformRuleSchema).max(64).optional(),
+    request_rules: z.array(requestRuleSchema).max(24).optional(),
+    token_count: tokenCountSchema.optional(),
+    text_input_controls: textInputControlsSchema.optional(),
+    pricing_attribute_paths: pricingAttributePathsSchema.optional(),
     model_profile: modelProfileSchema.optional(),
     response_transforms: z.array(responseTransformRuleSchema).max(64).optional(),
     error_rules: z.array(errorMatchRuleSchema).max(64).optional(),
@@ -458,6 +566,7 @@ export const adapterOverridesSchema = z
     strip_custom_tool_type: z.boolean().optional(),
     media_dialect: z.literal("minimax").optional(),
     reconciliation_evidence_required: z.boolean().optional(),
+    reconciliation_response_id_path: safeFieldPathSchema.optional(),
     reconciliation_response_id_header: z
       .string()
       .max(64)
@@ -465,6 +574,8 @@ export const adapterOverridesSchema = z
       .optional(),
   })
   .strict();
+
+export const channelAdapterConfigSchema = adapterOverridesSchema;
 
 export const routeAdapterOverridesSchema = adapterOverridesSchema.extend({
   tokenizer: z
@@ -538,6 +649,10 @@ export const declarativeProviderConfigSchema = z
     stream_field: safeFieldPathSchema.nullable().optional(),
     include_stream_usage_option: z.boolean().optional(),
     request_transforms: z.array(bodyTransformRuleSchema).max(64).optional(),
+    request_rules: z.array(requestRuleSchema).max(24).optional(),
+    token_count: tokenCountSchema.optional(),
+    text_input_controls: textInputControlsSchema.optional(),
+    pricing_attribute_paths: pricingAttributePathsSchema.optional(),
     model_profiles: modelProfilesSchema.optional(),
     response_transforms: z.array(responseTransformRuleSchema).max(64).optional(),
     error_rules: z.array(errorMatchRuleSchema).max(64).optional(),
@@ -553,6 +668,14 @@ export const declarativeProviderConfigSchema = z
     async_task_config: asyncTaskProviderConfigSchema.optional(),
   })
   .strict();
+
+export const completeDeclarativeProviderConfigSchema = declarativeProviderConfigSchema.refine(
+  ({ auth, request_rules }) =>
+    !request_rules?.some((rule) =>
+      Object.keys(rule.headers ?? {}).some((header) => !isProviderRuleHeader(header, auth)),
+    ),
+  "Conditional request rules cannot change the provider authentication headers",
+);
 
 export const wasmProviderConfigSchema = z
   .object({

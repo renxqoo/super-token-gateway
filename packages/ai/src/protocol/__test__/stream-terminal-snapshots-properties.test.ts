@@ -398,3 +398,49 @@ test("symptom: responses -> chat streaming duplicates reasoning when both summar
     }
   }
 });
+
+test("symptom: Gemini tool streams reject a terminal total whose candidate count includes prior thoughts", () => {
+  for (const cached of [0, 12, 1280]) {
+    const prompt = cached + 92;
+    const translator = new StreamTranslator("gemini", "chat", "gemini", "m", {
+      includeChatUsage: true,
+    });
+    const events = convert(translator, [
+      ...[1, 2].map((thoughts) => ({
+        candidates: [{ content: { parts: [{ thought: true, text: "consider" }] } }],
+        usageMetadata: {
+          promptTokenCount: prompt,
+          cachedContentTokenCount: cached,
+          candidatesTokenCount: 0,
+          thoughtsTokenCount: thoughts,
+          totalTokenCount: prompt + thoughts,
+        },
+      })),
+      {
+        candidates: [
+          {
+            content: { parts: [{ functionCall: { name: "read", args: { path: "index.txt" } } }] },
+            finishReason: "STOP",
+          },
+        ],
+        usageMetadata: {
+          promptTokenCount: prompt,
+          cachedContentTokenCount: cached,
+          candidatesTokenCount: 10,
+          thoughtsTokenCount: 2,
+          totalTokenCount: prompt + 10,
+        },
+      },
+    ]);
+    translator.assertComplete();
+    translator.assertUsageTotal(translator.usage);
+    expect(translator.usage).toMatchObject({
+      input_tokens: "92",
+      cached_input_tokens: String(cached),
+      output_tokens: "10",
+      reasoning_tokens: "2",
+    });
+    expect(events.some((event) => event.data.includes("index.txt"))).toBe(true);
+    expect(events.at(-1)?.data).toBe("[DONE]");
+  }
+});

@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { createLedgerQueries } from "@gateway/ledger";
@@ -101,7 +102,7 @@ export function registerStandardizedPricingStreamToolsCases() {
       });
       const chan = await adminCall(runtime, "PUT", "/internal/v1/channels", {
         account_id: sup.id,
-        kind: "openai",
+        adapter_version_id: builtinAdapterVersionId("openai"),
         name: "stream-fx-chan",
         base_url: upstream.url.origin,
         api_key: "sk-stream",
@@ -153,7 +154,7 @@ export function registerStandardizedPricingStreamToolsCases() {
         upstream_model: "gpt-stream-fx",
         priority: 1,
         weight: 1,
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
       });
@@ -324,21 +325,21 @@ export function registerStandardizedPricingStreamToolsCases() {
       });
       const openaiChan = await adminCall(runtime, "PUT", "/internal/v1/channels", {
         account_id: sup.id,
-        kind: "openai",
+        adapter_version_id: builtinAdapterVersionId("openai"),
         name: "tools-openai",
         base_url: upstream.url.origin,
         api_key: "sk-oai",
       });
       const anthropicChan = await adminCall(runtime, "PUT", "/internal/v1/channels", {
         account_id: sup.id,
-        kind: "anthropic",
+        adapter_version_id: builtinAdapterVersionId("anthropic"),
         name: "tools-anthropic",
         base_url: upstream.url.origin,
         api_key: "sk-ant",
       });
       const deepseekChan = await adminCall(runtime, "PUT", "/internal/v1/channels", {
         account_id: sup.id,
-        kind: "deepseek",
+        adapter_version_id: builtinAdapterVersionId("deepseek"),
         name: "tools-deepseek",
         base_url: upstream.url.origin,
         api_key: "sk-ds",
@@ -385,7 +386,7 @@ export function registerStandardizedPricingStreamToolsCases() {
         upstream_model: "oai-ws-native",
         priority: 1,
         weight: 1,
-        operations: ["responses", "chat"],
+        operation_allowlist: ["responses", "chat"],
         billing_price_id: wsCust.id,
         cost_version_id: wsSup.id,
       });
@@ -406,7 +407,7 @@ export function registerStandardizedPricingStreamToolsCases() {
         upstream_model: "oai-ws-zero-ceil",
         priority: 1,
         weight: 1,
-        operations: ["responses"],
+        operation_allowlist: ["responses"],
         billing_price_id: zeroCeilCust.id,
         cost_version_id: wsSup.id,
       });
@@ -438,7 +439,7 @@ export function registerStandardizedPricingStreamToolsCases() {
         upstream_model: "oai-ws-matrix",
         priority: 1,
         weight: 1,
-        operations: ["responses"],
+        operation_allowlist: ["responses"],
         billing_price_id: matCust.id,
         cost_version_id: wsSup.id,
       });
@@ -481,7 +482,7 @@ export function registerStandardizedPricingStreamToolsCases() {
         upstream_model: "claude-tools",
         priority: 1,
         weight: 1,
-        operations: ["messages"],
+        operation_allowlist: ["messages"],
         billing_price_id: antCust.id,
         cost_version_id: antSup.id,
       });
@@ -510,7 +511,7 @@ export function registerStandardizedPricingStreamToolsCases() {
         upstream_model: "deepseek-prio",
         priority: 1,
         weight: 1,
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: dsCust.id,
         cost_version_id: dsSup.id,
       });
@@ -556,10 +557,9 @@ export function registerStandardizedPricingStreamToolsCases() {
       });
       const videoChannel = await adminCall(runtime, "PUT", "/internal/v1/channels", {
         account_id: sup.id,
-        kind: "priced-video",
         name: "priced-video",
         base_url: upstream.url.origin,
-        provider_plugin_id: videoProvider.id,
+        adapter_version_id: videoProvider.id,
       });
       await adminCall(runtime, "PUT", "/internal/v1/routes", {
         model_name: "vid-ceil-guard",
@@ -567,7 +567,7 @@ export function registerStandardizedPricingStreamToolsCases() {
         upstream_model: "vid-ceil-guard",
         priority: 1,
         weight: 1,
-        operations: ["videos"],
+        operation_allowlist: ["videos"],
         billing_price_id: vidCust.id,
         cost_version_id: vidSup.id,
       });

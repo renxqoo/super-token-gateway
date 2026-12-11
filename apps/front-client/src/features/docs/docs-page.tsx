@@ -23,7 +23,7 @@ export function DocsPage() {
   return (
     <PageLayout
       title='API 接入文档'
-      description='一个 API Key 同时兼容 OpenAI Chat、OpenAI Responses、Anthropic Messages 与 Google Gemini 四大主流协议，并支持跨协议自动转换。'
+      description='使用平台 API Key 调用已开放的接口，查看接入地址和认证方式。'
     >
       <SectionCard title='接入端点与认证方式'>
         <DetailList

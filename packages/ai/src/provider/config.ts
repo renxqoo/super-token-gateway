@@ -1,4 +1,6 @@
 import type {
+  AudioInputFormat,
+  AudioInputProtocol,
   Operation,
   Protocol,
   UsageCachePartition,
@@ -40,6 +42,7 @@ export type RequestParameterAlias = { source: string; target: string } & (
 );
 
 export type ProviderModelProfile = {
+  input_audio_formats?: Partial<Record<AudioInputProtocol, AudioInputFormat[]>> | undefined;
   reasoning?: ReasoningProfile | undefined;
   reasoning_by_protocol?: Partial<Record<Protocol, ReasoningProfile>> | undefined;
   request_aliases?: Partial<Record<Protocol, RequestParameterAlias[]>> | undefined;
@@ -90,6 +93,25 @@ export type BodyTransformRule =
   | { op: "clamp"; path: string; min?: number; max?: number }
   | { op: "move_to"; from: string; to: string; overwrite?: boolean }
   | { op: "delete_if_equals"; path: string; value: unknown };
+
+export type ProviderRequestRule = {
+  match: {
+    operation?: Operation | undefined;
+    upstream_model?: string | undefined;
+    fields?: Record<string, string | number | boolean | null> | undefined;
+  };
+  headers?: Record<string, string> | undefined;
+  body_transforms?: BodyTransformRule[] | undefined;
+};
+
+export type ProviderTokenCount = {
+  path: string;
+  input_tokens_path: string;
+  request_transforms?: BodyTransformRule[] | undefined;
+  timeout_ms?: number | undefined;
+};
+
+export type ProviderTokenCountConfig = Partial<Record<Protocol, ProviderTokenCount | null>>;
 
 export type ResponseTransformRule =
   | { op: "rename"; from: string; to: string; overwrite?: boolean }
@@ -197,6 +219,8 @@ export type MediaStreamTerminalRule =
 
 type MediaStreamImageRule = { event: string; data_path?: string };
 
+export type TextInputControls = Record<string, "boolean" | "nonnegative_integer">;
+
 export type DeclarativeProviderConfig = {
   base_dialect: WireDialect;
   usage_dialect: UsageDialect;
@@ -208,6 +232,10 @@ export type DeclarativeProviderConfig = {
   stream_field?: string | null;
   include_stream_usage_option?: boolean;
   request_transforms?: BodyTransformRule[];
+  request_rules?: ProviderRequestRule[];
+  token_count?: ProviderTokenCountConfig;
+  pricing_attribute_paths?: Record<string, string>;
+  text_input_controls?: TextInputControls;
   model_profiles?: Record<string, ProviderModelProfile>;
   response_transforms?: ResponseTransformRule[];
   error_rules?: ErrorMatchRule[];
@@ -248,6 +276,10 @@ export type ProviderAdapterOverrides = {
   path_override?: string | Pick<EndpointTemplate, "path" | "stream_path">;
   upstream_protocol?: Protocol | { protocol: Protocol; declarative_base_dialects: WireDialect[] };
   request_transforms?: BodyTransformRule[];
+  request_rules?: ProviderRequestRule[];
+  token_count?: ProviderTokenCountConfig;
+  pricing_attribute_paths?: Record<string, string>;
+  text_input_controls?: TextInputControls;
   model_profile?: ProviderModelProfile;
   response_transforms?: ResponseTransformRule[];
   error_rules?: ErrorMatchRule[];

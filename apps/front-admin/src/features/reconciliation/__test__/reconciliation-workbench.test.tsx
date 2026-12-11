@@ -209,6 +209,8 @@ describe('financial reconciliation workbench upgrades', () => {
     )
 
     const { screen } = await renderApp('/finance/reconciliation')
+    await expect.element(screen.getByText('上游预扣：')).toBeVisible()
+    await expect.element(screen.getByText('上游入账：')).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: '操作' }))
     await userEvent.click(screen.getByRole('menuitem', { name: '复核超额' }))
 

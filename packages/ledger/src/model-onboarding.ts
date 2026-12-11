@@ -7,6 +7,7 @@ type Deployment = {
   id: string;
   channel_id: string;
   upstream_model: string;
+  operation_allowlist?: readonly string[] | null | undefined;
   cost_version_id: string;
   priority: number;
   weight: number;
@@ -20,6 +21,7 @@ type Onboarding = {
     operations: readonly string[];
     routing_strategy: string;
     max_output_tokens: number;
+    context_length?: number | null | undefined;
   };
   billing_price_id: string;
   deployments: readonly Deployment[];
@@ -27,7 +29,10 @@ type Onboarding = {
 
 type ActivatedModel = {
   customer_price_id: string;
-  model: Pick<Onboarding["model"], "operations" | "routing_strategy" | "max_output_tokens">;
+  model: Pick<
+    Onboarding["model"],
+    "operations" | "routing_strategy" | "max_output_tokens" | "context_length"
+  >;
   deployments: readonly Deployment[];
 };
 
@@ -57,8 +62,8 @@ async function prepare(tx: SQL, input: Onboarding) {
   const channels = [...new Set(input.deployments.map(({ channel_id }) => channel_id))];
   const usableChannels = await tx<{ account_id: string }[]>`
     SELECT c.account_id FROM public.channels c
-    JOIN public.plugins p ON p.id = c.provider_plugin_id
-    WHERE c.id = ANY(${tx.array(channels, "UUID")}) AND c.enabled AND p.enabled AND p.capability = 'PROVIDER'
+    JOIN public.plugins p ON p.id = c.adapter_version_id
+    WHERE c.id = ANY(${tx.array(channels, "UUID")}) AND c.state = 'ACTIVE' AND p.enabled AND p.capability = 'PROVIDER'
   `;
   if (usableChannels.length !== channels.length)
     invalid("Every channel must have an enabled provider");
@@ -138,21 +143,21 @@ export function createModelOnboardingRepository(db: SQL, modelName: string) {
         const model = input.model;
         const operations = tx.array([...model.operations], "TEXT");
         const [created] = await tx`
-          INSERT INTO public.models (name, operations, routing_strategy, max_output_tokens, source_revision, managed_by_release)
-          VALUES (${model.name}, ${operations}, ${model.routing_strategy}, ${model.max_output_tokens}, 1, true)
+          INSERT INTO public.models (name, operations, routing_strategy, max_output_tokens, context_length, source_revision, managed_by_release)
+          VALUES (${model.name}, ${operations}, ${model.routing_strategy}, ${model.max_output_tokens}, ${model.context_length ?? null}, 1, true)
           ON CONFLICT (name) DO NOTHING RETURNING name
         `;
         if (!created) conflict("Model already exists");
 
         const routes = await tx`
           INSERT INTO public.routes (
-            id, model_name, channel_id, upstream_model, operations, priority, weight,
+            id, model_name, channel_id, upstream_model, operation_allowlist, priority, weight,
             billing_price_id, cost_version_id, source_revision, managed_by_release
           )
-          SELECT id, ${model.name}, channel_id, upstream_model, ${operations}, priority, weight,
+          SELECT id, ${model.name}, channel_id, upstream_model, operation_allowlist, priority, weight,
             ${input.billing_price_id}::uuid, cost_version_id, 1, true
           FROM jsonb_to_recordset(${JSON.stringify(input.deployments)}::text::jsonb) AS deployment(
-            id uuid, channel_id uuid, upstream_model text, priority integer, weight double precision, cost_version_id uuid
+            id uuid, channel_id uuid, upstream_model text, operation_allowlist text[], priority integer, weight double precision, cost_version_id uuid
           )
           ORDER BY id
           ON CONFLICT (id) DO NOTHING RETURNING id
@@ -171,6 +176,7 @@ export function createModelOnboardingRepository(db: SQL, modelName: string) {
                 operations: model.operations,
                 routing_strategy: model.routing_strategy,
                 max_output_tokens: model.max_output_tokens,
+                context_length: model.context_length ?? null,
               },
               deployments: input.deployments,
             },

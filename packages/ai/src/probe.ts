@@ -1,8 +1,11 @@
+import { isPlainObject } from "./values/errors.ts";
+import { createProviderUnaryBody } from "./provider/unary-response.ts";
 import { joinBase } from "./provider/endpoint-url.ts";
 import { isConversationalOperation } from "./values/vocabulary.ts";
 import type { Operation } from "./values/vocabulary.ts";
 import type { ProviderAdapterOverrides } from "./provider/config.ts";
-import { providerProbeSample, type MergedProviderOverrides } from "./provider/request.ts";
+import { providerProbeSample } from "./provider/request.ts";
+import type { MergedProviderOverrides } from "./provider/request-config.ts";
 import type { ResolvedProvider } from "./provider/resolved.ts";
 import { compileProviderBinding, plannedProtocol } from "./binding.ts";
 import { prepareUpstreamRequest } from "./plan.ts";
@@ -15,7 +18,24 @@ export type PreparedProbe = {
   auth: ResolvedProvider["config"]["auth"];
   errorRules: MergedProviderOverrides["error_rules"];
   payload?: string;
+  confirmsService: (body: unknown) => boolean;
 };
+
+function confirmsModelList(body: unknown): boolean {
+  if (!isPlainObject(body)) return false;
+  if (Array.isArray(body.data)) {
+    return body.data.every(
+      (model) => isPlainObject(model) && typeof model.id === "string" && model.id.trim().length > 0,
+    );
+  }
+  return (
+    Array.isArray(body.models) &&
+    body.models.every(
+      (model) =>
+        isPlainObject(model) && typeof model.name === "string" && model.name.trim().length > 0,
+    )
+  );
+}
 
 const unsignedProbe: RequestSigner = {
   staticHeader: () => null,
@@ -48,7 +68,7 @@ export async function planChannelProbe(
         binding.overrides.path_override) &&
       plannedProtocol(binding, operation, false)
     ) {
-      const { url, headers, body } = await prepareUpstreamRequest({
+      const prepared = await prepareUpstreamRequest({
         binding,
         signer: unsignedProbe,
         operation,
@@ -56,20 +76,38 @@ export async function planChannelProbe(
         signal,
         ...providerProbeSample(operation, upstreamModel),
       });
+      const { url, headers, body } = prepared;
       return {
         method: "POST",
         url,
         headers: new Headers(headers),
         auth,
         errorRules,
+        confirmsService(response) {
+          if (!isPlainObject(response)) return false;
+          try {
+            createProviderUnaryBody(prepared, response).render(operation, upstreamModel, undefined);
+            return true;
+          } catch {
+            return false;
+          }
+        },
         payload: typeof body === "string" ? body : new TextDecoder().decode(body),
       };
     }
   }
   const headers = new Headers(Object.fromEntries(binding.extraHeaderEntries));
-  if (modelListOverride) return { method: "GET", headers, errorRules, ...modelListOverride };
+  if (modelListOverride)
+    return {
+      method: "GET",
+      headers,
+      errorRules,
+      confirmsService: confirmsModelList,
+      ...modelListOverride,
+    };
   return {
     method: "GET",
+    confirmsService: confirmsModelList,
     url: joinBase(channel.base_url, "/v1/models"),
     headers,
     auth,

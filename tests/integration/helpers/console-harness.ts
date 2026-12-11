@@ -4,7 +4,7 @@ import {
   localInternalCredentials,
 } from "../../../scripts/local-internal-auth.ts";
 import type { SQL } from "bun";
-import { createDatabase, migrate } from "@gateway/ledger";
+import { createCatalogRepository, createDatabase, migrate } from "@gateway/ledger";
 import { createGatewayRuntime, type GatewayConfig } from "@gateway/gateway";
 import { createWorkerRunner } from "@gateway/worker";
 import {
@@ -336,6 +336,36 @@ export async function createConsoleTestHarness(options: ConsoleTestHarnessOption
       body?: unknown,
     ) => callJson<T>(gatewayInternalUrl, method, path, adminToken, body);
 
+    async function activateFixtureChannel<T = Record<string, unknown>>(token: string, id: string) {
+      const snapshot = gateway!.snapshot.get().channels.get(id);
+      if (!snapshot) throw new Error("Fixture channel is absent from Gateway");
+      const revision = snapshot.connection_revision;
+      const proof = await createCatalogRepository(gwDb!).verifyChannelConnection(
+        id,
+        revision,
+        true,
+      );
+      if (!proof) throw new Error("Fixture channel connection changed unexpectedly");
+      await conDb!`UPDATE public.channels SET connection_revision = ${revision}, verified_connection_revision = ${revision} WHERE id = ${id}`;
+      const active = await adminApi<T>("PATCH", `/admin/v1/channels/${id}`, token, {
+        state: "ACTIVE",
+        expected_connection_revision: revision,
+      });
+      if (active.status !== 200)
+        throw new Error("Fixture channel activation failed: " + JSON.stringify(active.data));
+      return active;
+    }
+
+    const createActiveChannel = async <T = Record<string, unknown>>(
+      token: string,
+      body: Record<string, unknown>,
+    ) => {
+      const created = await adminApi<T>("POST", "/admin/v1/channels", token, body);
+      if (created.status !== 201) return created;
+      const active = await activateFixtureChannel<T>(token, (created.data as { id: string }).id);
+      return { ...active, status: 201 };
+    };
+
     const bootstrapAdmin = async () => {
       const res = await adminApi<{
         access_token: string;
@@ -477,6 +507,8 @@ export async function createConsoleTestHarness(options: ConsoleTestHarnessOption
       },
       clientApi,
       adminApi,
+      createActiveChannel,
+      activateFixtureChannel,
       gatewayInternalApi,
       bootstrapAdmin,
       registerUser,

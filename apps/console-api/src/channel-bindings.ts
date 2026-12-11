@@ -1,15 +1,18 @@
-import { GatewayError } from "@gateway/contracts";
+import { GatewayError, channelStateSchema } from "@gateway/contracts";
 import type { SQL } from "bun";
 import { z } from "zod";
 
 const channelBinding = z.object({
   id: z.uuid(),
-  provider_plugin_id: z.uuid().nullable(),
+  adapter_version_id: z.uuid(),
   config_revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
 });
 
 const channelBindings = z.array(channelBinding);
 const acknowledgedChannelBinding = channelBinding.extend({
+  state: channelStateSchema,
+  connection_revision: z.number().int().positive(),
+  verified_connection_revision: z.number().int().positive().nullable(),
   source_revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
 });
 
@@ -35,12 +38,12 @@ export async function applyChannelBindings(db: SQL, bindings: readonly ChannelBi
   if (!bindings.length) return;
   await db`
     WITH newest AS MATERIALIZED (
-      SELECT DISTINCT ON (id) id, provider_plugin_id, config_revision
+      SELECT DISTINCT ON (id) id, adapter_version_id, config_revision
       FROM unnest(
         ${bindings.map((binding) => binding.id)}::uuid[],
-        ${bindings.map((binding) => binding.provider_plugin_id)}::uuid[],
+        ${bindings.map((binding) => binding.adapter_version_id)}::uuid[],
         ${bindings.map((binding) => binding.config_revision)}::bigint[]
-      ) AS projection(id, provider_plugin_id, config_revision)
+      ) AS projection(id, adapter_version_id, config_revision)
       ORDER BY id, config_revision DESC
     ), locked AS MATERIALIZED (
       SELECT channel.id
@@ -49,8 +52,12 @@ export async function applyChannelBindings(db: SQL, bindings: readonly ChannelBi
       ORDER BY channel.id FOR NO KEY UPDATE OF channel
     )
     UPDATE public.channels channel
-    SET provider_plugin_id = newest.provider_plugin_id,
+    SET adapter_version_id = newest.adapter_version_id,
         provider_binding_revision = newest.config_revision,
+        state = CASE WHEN channel.state = 'ACTIVE' AND channel.adapter_version_id <> newest.adapter_version_id
+          THEN 'PAUSED' ELSE channel.state END,
+        verified_connection_revision = CASE WHEN channel.adapter_version_id <> newest.adapter_version_id
+          THEN NULL ELSE channel.verified_connection_revision END,
         updated_at = now()
     FROM newest JOIN locked USING (id)
     WHERE channel.id = newest.id AND channel.provider_binding_revision < newest.config_revision

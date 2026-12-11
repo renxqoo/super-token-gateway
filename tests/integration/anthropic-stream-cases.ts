@@ -299,7 +299,7 @@ export function registerAnthropicStreamCases() {
         expect(released.status, JSON.stringify(released.data)).toBe(200);
         const fixture = await setup(runtime, [upstream], {
           prices,
-          providerPluginId: id,
+          adapterVersionId: id,
         });
         try {
           const response = await fixture.chat(true);

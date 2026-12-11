@@ -19,6 +19,13 @@ function createCreditsApp(wallet: WalletSnapshot | null) {
   const account = makeBillingAccount("acct-credits", 8);
   const key = makeApiKey(rawKey, account.id);
   const snap = makeSnapshot(1, [account], [key]);
+  snap.models.set("count-fixture", {
+    name: "count-fixture",
+    operations: ["messages", "responses"],
+    routing_strategy: "WEIGHTED",
+    max_output_tokens: 100,
+    enabled: true,
+  });
   const proxyDeps = makeFakeDeps(snap, makeConfig());
   proxyDeps.ledger = {
     getWallet: async () => wallet,
@@ -31,6 +38,35 @@ function createCreditsApp(wallet: WalletSnapshot | null) {
   });
   return { app, rawKey };
 }
+
+test("property: count endpoints cannot present missing or remote conversation content as a complete count", async () => {
+  const { app, rawKey } = createCreditsApp(null);
+  for (const [path, content, remote] of [
+    [
+      "/v1/messages/count_tokens",
+      { messages: [{ role: "user", content: "hello" }] },
+      { container: "server-context" },
+    ],
+    ["/v1/responses/input_tokens", { input: "hello" }, { previous_response_id: "resp_remote" }],
+    [
+      "/v1/responses/input_tokens",
+      { input: "hello" },
+      { input: [{ type: "item_reference", id: "item_remote" }] },
+    ],
+  ] as const) {
+    const count = (fields: object) =>
+      app.request(path, {
+        method: "POST",
+        headers: { authorization: `Bearer ${rawKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ model: "count-fixture", ...fields }),
+      });
+    const ordinary = await count(content);
+    expect(ordinary.status).toBe(200);
+    expect(ordinary.headers.get("x-gateway-token-count-source")).toBe("client-estimate");
+    expect((await count({ ...content, ...remote })).status).toBe(422);
+    expect((await count({})).status).toBe(400);
+  }
+});
 
 function makeWallet(overrides: Partial<WalletSnapshot> = {}): WalletSnapshot {
   return {

@@ -33,6 +33,19 @@ const limitSources: Record<string, string> = {
   provider_adapter: '适配后参数',
 }
 
+const usageLabels: Record<string, string> = {
+  input_tokens: '输入 Token',
+  output_tokens: '输出 Token',
+  cached_input_tokens: '缓存读取 Token',
+  cache_write_tokens: '缓存写入 Token',
+  cache_write_5m_tokens: '5 分钟缓存写入 Token',
+  cache_write_1h_tokens: '1 小时缓存写入 Token',
+  reasoning_tokens: '推理 Token',
+  web_search_calls: '网页搜索',
+  code_interpreter_sessions: '代码执行会话',
+  file_search_calls: '文件搜索',
+}
+
 function reconciliationReason(reason: string | null | undefined) {
   return reconciliationReasonLabel(reason, '未留存')
 }
@@ -50,6 +63,11 @@ function AttemptDetails({
   const codes = attempt.provider_error
   const gateway = attempt.gateway_error
   const usage = attempt.billing_usage
+  const rejectedUsage = attempt.usage_outside_authorization
+  const input = attempt.input_reservation
+  const hasInputPriceCeiling =
+    input?.customer_price_ceiling !== undefined ||
+    input?.supplier_price_ceiling !== undefined
   const limit = attempt.response_body_limit
   const finish = attempt.finish_reasons
     ?.map(
@@ -268,6 +286,65 @@ function AttemptDetails({
                       {
                         label: '缺少的计费维度',
                         value: usage.missing_dimensions.join('、'),
+                      },
+                    ]
+                  : []),
+              ]
+            : []),
+          ...(rejectedUsage
+            ? [
+                {
+                  label:
+                    rejectedUsage.source === 'estimated'
+                      ? '估算用量超出授权'
+                      : '上游回报用量超出授权',
+                  value: Object.entries(rejectedUsage.usage)
+                    .map(
+                      ([key, value]) => `${usageLabels[key] ?? key} ${value}`
+                    )
+                    .join(' · '),
+                },
+              ]
+            : []),
+          ...(input
+            ? [
+                {
+                  label: '出站可见输入估算',
+                  value: `${input.visible_tokens} Token`,
+                },
+                ...(input.media_estimate_tokens > 0
+                  ? [
+                      {
+                        label: '媒体输入近似值',
+                        value: `${input.media_estimate_tokens} Token`,
+                      },
+                    ]
+                  : []),
+                ...(input.wire_text_estimate_tokens !== undefined ||
+                hasInputPriceCeiling
+                  ? [
+                      {
+                        label: '预扣候选输入估算',
+                        value:
+                          input.wire_text_estimate_tokens === undefined
+                            ? '按价卡上限预留'
+                            : `${input.wire_text_estimate_tokens} Token · 出站文本估算`,
+                      },
+                    ]
+                  : []),
+                ...(input.customer_price_ceiling !== undefined
+                  ? [
+                      {
+                        label: '客户价卡输入上限',
+                        value: `${input.customer_price_ceiling} Token`,
+                      },
+                    ]
+                  : []),
+                ...(input.supplier_price_ceiling !== undefined
+                  ? [
+                      {
+                        label: '上游价卡输入上限',
+                        value: `${input.supplier_price_ceiling} Token`,
                       },
                     ]
                   : []),

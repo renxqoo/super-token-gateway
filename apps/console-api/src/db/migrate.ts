@@ -54,9 +54,14 @@ function validateAppliedHistory(rows: AppliedRow[]): number {
   return rows.length;
 }
 
-export async function migrateConsoleDb(db: SQL): Promise<number> {
+export async function migrateConsoleDb(
+  db: SQL,
+  throughVersion = CONSOLE_SCHEMA_VERSION,
+): Promise<number> {
+  const target = manifest.migrations.findIndex((entry) => entry.version === throughVersion) + 1;
+  if (!target) throw new Error("Unknown Console migration version");
   const prepared: { version: number; sqlText: string; checksum: string }[] = [];
-  for (const mig of manifest.migrations) {
+  for (const mig of manifest.migrations.slice(0, target)) {
     const sqlText = await readMigrationSql(mig.path);
     const checksum = new Bun.CryptoHasher("sha256").update(sqlText).digest("hex");
     if (checksum !== mig.checksum) {
@@ -131,6 +136,8 @@ export async function migrateConsoleDb(db: SQL): Promise<number> {
         )
       `;
     }
+    if (appliedCount > target)
+      throw new Error("Console database has already passed the requested version");
     if (appliedCount < prepared.length) await tx`SET LOCAL statement_timeout = '15min'`;
     for (const mig of prepared.slice(appliedCount)) {
       if (mig.version === appliedLeaseVersion) continue;
@@ -141,7 +148,7 @@ export async function migrateConsoleDb(db: SQL): Promise<number> {
       `;
     }
   });
-  return CONSOLE_SCHEMA_VERSION;
+  return throughVersion;
 }
 
 export async function assertConsoleSchemaVersion(db: SQL): Promise<number> {

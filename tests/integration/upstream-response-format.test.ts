@@ -75,7 +75,7 @@ test.each(["content-length", "chunked"] as const)(
         model_name: model,
         channel_id: fixture.channel.id,
         upstream_model: "voice-fixture",
-        operations: ["speech"],
+        operation_allowlist: ["speech"],
         billing_price_id: customer.id,
         cost_version_id: supplier.id,
       });
@@ -179,7 +179,7 @@ async function chatWithUpstream(
       model_name: model,
       channel_id: fixture.channel.id,
       upstream_model: "m",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: fixture.customer.id,
       cost_version_id: fixture.supplier.id,
     });

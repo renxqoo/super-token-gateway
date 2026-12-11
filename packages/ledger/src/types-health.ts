@@ -1,7 +1,6 @@
 export type RouteRetryPolicy = {
   max_attempts?: number;
   retry_on_ambiguous?: boolean;
-  attempt_timeout_ms?: number;
   connect_timeout_ms?: number;
   first_content_timeout_ms?: number;
   stream_idle_timeout_ms?: number;

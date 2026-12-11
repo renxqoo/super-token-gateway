@@ -172,6 +172,10 @@ export class InferenceResources {
   private releaseBodyBuffer: (() => void) | undefined;
   private releaseLocalAccount: (() => void) | undefined;
   private releaseAccountLimit: (() => void) | undefined;
+  private quotaSettlers: ((actual: number) => void | Promise<void>)[] = [];
+  private readonly sentAttempts = new Set<string>();
+  private readonly channelQuota = new Map<string, (actual: number) => void | Promise<void>>();
+  private pendingChannelQuota: ((actual: number) => void | Promise<void>) | undefined;
   private releaseChannelLimit: (() => void) | undefined;
   private releaseOutputAdmission: (() => void) | undefined;
   private releaseVideoAdmission: (() => Promise<void>) | undefined;
@@ -226,8 +230,42 @@ export class InferenceResources {
     this.releaseAccountLimit = release;
   }
 
-  setChannelLimit(release: () => void): void {
+  addQuotaSettlement(settle: (actual: number) => void | Promise<void>): void {
+    this.quotaSettlers.push(settle);
+  }
+
+  markProviderSend(attemptId: string): void {
+    this.sentAttempts.add(attemptId);
+    if (this.pendingChannelQuota) {
+      this.channelQuota.set(attemptId, this.pendingChannelQuota);
+      this.pendingChannelQuota = undefined;
+    }
+  }
+
+  async markProviderNotSent(attemptId: string): Promise<void> {
+    this.sentAttempts.delete(attemptId);
+    const settle = this.channelQuota.get(attemptId);
+    this.channelQuota.delete(attemptId);
+    if (settle) await Promise.allSettled([Promise.resolve().then(() => settle(0))]);
+  }
+
+  async settleTokenQuota(actual: number, attemptId?: string): Promise<void> {
+    const currentChannel = attemptId ? this.channelQuota.get(attemptId) : undefined;
+    const settlers = [
+      ...(this.sentAttempts.size <= 1 ? this.quotaSettlers : []),
+      ...(currentChannel ? [currentChannel] : []),
+    ];
+    this.quotaSettlers = [];
+    this.channelQuota.clear();
+    await Promise.allSettled(settlers.map(async (settle) => settle(actual)));
+  }
+
+  setChannelLimit(
+    release: (() => void) | undefined,
+    settle?: (actual: number) => void | Promise<void>,
+  ): void {
     this.releaseChannelLimit = release;
+    this.pendingChannelQuota = settle;
   }
 
   setVideoAdmission(release: () => Promise<void>): void {
@@ -249,6 +287,12 @@ export class InferenceResources {
   clearChannelLimit(): void {
     this.releaseChannelLimit?.();
     this.releaseChannelLimit = undefined;
+    const settle = this.pendingChannelQuota;
+    this.pendingChannelQuota = undefined;
+    if (settle)
+      void Promise.resolve()
+        .then(() => settle(0))
+        .catch(() => undefined);
   }
 
   clearOutputAdmission(): void {
@@ -380,11 +424,16 @@ export class InferenceResources {
     this.releaseGuard = undefined;
     const releaseVideoAdmission = this.releaseVideoAdmission;
     this.releaseVideoAdmission = undefined;
+    const unusedQuota =
+      this.sentAttempts.size === 0 && this.quotaSettlers.length
+        ? this.settleTokenQuota(0)
+        : undefined;
     if (releaseVideoAdmission && !this.retainVideoAdmission) {
-      return releaseVideoAdmission()
-        .catch(() => undefined)
-        .finally(releaseGuard);
+      return Promise.allSettled([releaseVideoAdmission(), unusedQuota]).then(() =>
+        releaseGuard?.(),
+      );
     }
+    if (unusedQuota) return unusedQuota.finally(releaseGuard);
     releaseGuard?.();
   };
 

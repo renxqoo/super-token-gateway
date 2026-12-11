@@ -71,9 +71,8 @@ test("KIE adaptive thinking rejection tells the caller how to fix the request an
     });
     const kie = await call("PUT", "/internal/v1/channels", {
       account_id: channel.account_id,
-      kind: "kie_anthropic",
       name: "kie-anthropic",
-      provider_plugin_id: provider.id,
+      adapter_version_id: provider.id,
       base_url: upstream.url.origin,
       api_key: "kie-fixture",
     });
@@ -82,7 +81,7 @@ test("KIE adaptive thinking rejection tells the caller how to fix the request an
       model_name: model,
       channel_id: kie.id,
       upstream_model: "claude-opus-5-5",
-      operations: ["messages"],
+      operation_allowlist: ["messages"],
       billing_price_id: customer.id,
       cost_version_id: supplier.id,
     });

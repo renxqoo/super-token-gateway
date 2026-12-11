@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import type { ConsoleConfig } from "@gateway/console-api";
 import { afterAll, beforeAll, expect } from "bun:test";
 import { createConsoleTestHarness } from "./helpers/console-harness.ts";
@@ -66,10 +67,10 @@ export function registerBillingFixture(usageMonitor?: ConsoleConfig["usageMonito
       amount_atoms: "5000000",
     });
 
-    const ch = await h.adminApi<{ id: string }>("POST", "/admin/v1/channels", adminAccess, {
+    const ch = await h.createActiveChannel<{ id: string }>(adminAccess, {
       account_id: accountId,
       name: "bill-openai",
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       base_url: h.mockUrl,
       api_key: "sk-bill-openai",
     });
@@ -113,10 +114,10 @@ export function registerBillingFixture(usageMonitor?: ConsoleConfig["usageMonito
       },
     });
     expect(videoPlugin.status).toBe(200);
-    const vch = await h.adminApi<{ id: string }>("POST", "/admin/v1/channels", adminAccess, {
+    const vch = await h.createActiveChannel<{ id: string }>(adminAccess, {
       account_id: accountId,
       name: "bill-video",
-      kind: "minimax",
+      adapter_version_id: builtinAdapterVersionId("minimax"),
       base_url: h.mockUrl,
       api_key: "sk-bill-video",
     });
@@ -125,9 +126,10 @@ export function registerBillingFixture(usageMonitor?: ConsoleConfig["usageMonito
     const videoRel = await h.adminApi("POST", "/admin/v1/plugin-releases", adminAccess, {
       id: crypto.randomUUID(),
       expected_epoch: h.gateway.snapshot.get().epoch,
-      targets: [{ channel_id: videoChannelId, provider_plugin_id: videoPlugin.data.id }],
+      targets: [{ channel_id: videoChannelId, adapter_version_id: videoPlugin.data.id }],
     });
     expect(videoRel.status).toBe(200);
+    await h.activateFixtureChannel(adminAccess, videoChannelId);
 
     const cp = await h.adminApi<{ id: string; currentPriceVersionId: string }>(
       "POST",
@@ -199,7 +201,7 @@ export function registerBillingFixture(usageMonitor?: ConsoleConfig["usageMonito
           display_name: "Bill GPT",
           operations: ["chat"],
           max_output_tokens: 100,
-          list_price_template_id: cp.data.id,
+          market_price_version_id: cp.data.currentPriceVersionId,
         })
       ).status,
     ).toBe(201);
@@ -209,7 +211,7 @@ export function registerBillingFixture(usageMonitor?: ConsoleConfig["usageMonito
           model_name: "bill-gpt",
           channel_id: channelId,
           upstream_model: "bill-gpt-up",
-          operations: ["chat"],
+          operation_allowlist: ["chat"],
           billing_price_id: customerPriceId,
           cost_version_id: supplierPriceId,
         })
@@ -223,7 +225,7 @@ export function registerBillingFixture(usageMonitor?: ConsoleConfig["usageMonito
           display_name: "Bill Video",
           operations: ["videos"],
           max_output_tokens: 1,
-          list_price_template_id: vcp.data.id,
+          market_price_version_id: vcp.data.currentPriceVersionId,
         })
       ).status,
     ).toBe(201);
@@ -233,7 +235,7 @@ export function registerBillingFixture(usageMonitor?: ConsoleConfig["usageMonito
           model_name: "bill-video",
           channel_id: videoChannelId,
           upstream_model: "MiniMax-H3",
-          operations: ["videos"],
+          operation_allowlist: ["videos"],
           billing_price_id: vcp.data.currentPriceVersionId,
           cost_version_id: vsp.data.currentPriceVersionId,
         })

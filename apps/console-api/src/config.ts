@@ -1,3 +1,4 @@
+import { supplierWebhookSecretEnvName } from "@gateway/contracts";
 import { normalizeAndValidateCidr } from "./auth.ts";
 import {
   parseUsageMonitorPolicy,
@@ -32,6 +33,7 @@ export type ConsoleConfig = {
   gatewayPublicUrl: string;
   gatewayTokens: GatewayRoleTokens;
   outboxWebhookToken: string;
+  readSupplierWebhookSecret?: (credential: string, source: string) => string | undefined;
   outboxConsumerName: string;
   bootstrapAdminEmail?: string;
   bootstrapAdminToken?: string;
@@ -249,6 +251,8 @@ export function loadConsoleConfigFromEnv(
     gatewayPublicUrl,
     gatewayTokens,
     outboxWebhookToken,
+    readSupplierWebhookSecret: (credential, source) =>
+      env[supplierWebhookSecretEnvName(credential, source)],
     outboxConsumerName: env.OUTBOX_CONSUMER_NAME ?? "console_api",
     ...(bootstrapAdminEmail ? { bootstrapAdminEmail } : {}),
     ...(bootstrapAdminToken ? { bootstrapAdminToken } : {}),

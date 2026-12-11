@@ -294,6 +294,7 @@ export type Charge = {
   refunded_atoms: string
   net_revenue_atoms: string
   supplier_cost_atoms: string
+  booked_supplier_cost_atoms?: string
   converted_supplier_cost_atoms?: string | null
   converted_supplier_cost_decimal?: string | null
   converted_gross_margin_atoms?: string | null
@@ -453,9 +454,20 @@ export type RequestAttemptDiagnostic = {
     source?: string
     missing_dimensions?: string[]
   }
+  usage_outside_authorization?: {
+    usage: Record<string, string>
+    source: 'observed' | 'estimated'
+  }
   requested_output_tokens?: string
   sent_output_tokens?: string
   reserved_output_tokens?: number
+  input_reservation?: {
+    visible_tokens: number
+    media_estimate_tokens: number
+    wire_text_estimate_tokens?: number
+    customer_price_ceiling?: string
+    supplier_price_ceiling?: string
+  }
   output_limit_source?: string
   response_body_limit?: {
     limit_bytes: number

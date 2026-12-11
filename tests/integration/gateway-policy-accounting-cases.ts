@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { makeConfig, db, internalCall, publishPlugins, textSample } from "./gateway-fixture.ts";
@@ -175,8 +176,7 @@ export function registerGatewayPolicyAccountingCases() {
         await internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
           account_id: account.id,
           name: "openai-reason-ch",
-          kind: "fixture-chat-reasoning",
-          provider_plugin_id: provider.data.id,
+          adapter_version_id: provider.data.id,
           base_url: `http://127.0.0.1:${upstream.port}`,
           api_key: "sk-test",
         })
@@ -234,7 +234,7 @@ export function registerGatewayPolicyAccountingCases() {
         model_name: "compat-reason",
         channel_id: channel.id,
         upstream_model: "reason-up",
-        operations: ["chat", "messages", "gemini"],
+        operation_allowlist: ["chat", "messages", "gemini"],
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
         request_policy: { conversion_mode: "compat" },
@@ -249,7 +249,7 @@ export function registerGatewayPolicyAccountingCases() {
         model_name: "fail-open-model",
         channel_id: channel.id,
         upstream_model: "norm-up",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
         plugin_pipeline: [{ plugin_id: failOpenPlugin.id, priority: 1 }],
@@ -367,7 +367,7 @@ export function registerGatewayPolicyAccountingCases() {
         await internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
           account_id: account.id,
           name: "hardened-gemini-ch",
-          kind: "gemini",
+          adapter_version_id: builtinAdapterVersionId("gemini"),
           base_url: `http://127.0.0.1:${upstream.port}`,
           api_key: "sk-gemini",
         })
@@ -376,7 +376,7 @@ export function registerGatewayPolicyAccountingCases() {
         await internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
           account_id: account.id,
           name: "hardened-anthropic-ch",
-          kind: "anthropic",
+          adapter_version_id: builtinAdapterVersionId("anthropic"),
           base_url: `http://127.0.0.1:${upstream.port}`,
           api_key: "sk-anthropic",
         })
@@ -390,7 +390,7 @@ export function registerGatewayPolicyAccountingCases() {
         model_name: "pii-gemini-stream",
         channel_id: chGemini.id,
         upstream_model: "gemini-up",
-        operations: ["gemini"],
+        operation_allowlist: ["gemini"],
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
         plugin_pipeline: [{ plugin_id: piiInstalled.id, priority: 1 }],
@@ -404,7 +404,7 @@ export function registerGatewayPolicyAccountingCases() {
         model_name: "pii-anthropic-thinking",
         channel_id: chAnthropic.id,
         upstream_model: "claude-sse-up",
-        operations: ["messages"],
+        operation_allowlist: ["messages"],
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
         plugin_pipeline: [{ plugin_id: piiInstalled.id, priority: 1 }],

@@ -10,7 +10,6 @@ import {
   getApiKeySpend,
   resetApiKeySpend,
   type AdapterOverrides,
-  type ChannelKind,
   type PluginPipelineStep,
   type PriceBasis,
   type PriceSide,
@@ -18,8 +17,8 @@ import {
   type RoutingStrategy,
   type SpendLimitWindow,
 } from "@gateway/ledger";
-import { builtinProviderRevisionId, resolveProviderPlugin } from "@gateway/plugin-engine";
-import { parseClientJson, plannedProtocol } from "@gateway/ai";
+import { resolvePinnedProviderPlugin } from "@gateway/plugin-engine";
+import { parseClientJson } from "@gateway/ai";
 import {
   createKey,
   encrypt,
@@ -29,14 +28,19 @@ import {
   verifier,
 } from "@gateway/runtime";
 import { currentSnapshot } from "./inference/auth.ts";
-import { compileRouteBinding } from "./inference/provider-binding.ts";
 import { routableModelEndpoints } from "./model-endpoints.ts";
 import { authenticateInternal, type InternalRole } from "./internal-auth.ts";
+import { registerInternalSupplierAccountingRoutes } from "./internal-supplier-accounting-routes.ts";
+import { registerInternalFinanceReceiptRoutes } from "./internal-finance-receipt-routes.ts";
 import { registerInternalFinanceRoutes } from "./internal-finance-routes.ts";
 import { registerInternalEnterpriseRoutes } from "./internal-enterprise-routes.ts";
 import { registerInternalHealthRoutes } from "./internal-health-routes.ts";
 import { registerInternalPluginRoutes } from "./internal-plugin-routes.ts";
 import { registerInternalModelOnboarding } from "./internal-model-onboarding.ts";
+import {
+  validateModelRouteExpansion,
+  upsertValidatedRoute,
+} from "./internal-model-route-expansion.ts";
 import { registerInternalRouteReleases } from "./internal-route-releases.ts";
 import { registerInternalPricingRoutes } from "./internal-pricing-routes.ts";
 import { type AdminEnv, type AdminContext, parseBody, parseUuid } from "./internal-request.ts";
@@ -244,8 +248,11 @@ export function createInternalApi(deps: InternalApiDeps) {
       [
         "plugin_revision_conflict",
         "plugin_release_conflict",
+        "channel_verification_required",
         "route_release_conflict",
         "model_onboarding_conflict",
+        "model_already_exists",
+        "catalog_revision_changed",
         "stale_revision",
         "console_billing_account_binding_conflict",
         "billing_unit_conflict",
@@ -290,7 +297,9 @@ export function createInternalApi(deps: InternalApiDeps) {
         [
           "invalid_plugin_binding",
           "invalid_route_release",
+          "invalid_route_operations",
           "invalid_model_onboarding",
+          "invalid_model_context",
           "invalid_channel_secret",
           "invalid_price",
           "invalid_amount",
@@ -433,7 +442,7 @@ export function createInternalApi(deps: InternalApiDeps) {
     async (c, body) => {
       const rec = await deps.catalog.upsertUpstreamAccount({
         ...(body.id ? { id: body.id } : {}),
-        name: body.name,
+        ...(body.name !== undefined ? { name: body.name } : {}),
         ...(body.state !== undefined ? { state: body.state } : {}),
         ...(body.expected_state !== undefined ? { expected_state: body.expected_state } : {}),
         ...(body.source_revision !== undefined ? { source_revision: body.source_revision } : {}),
@@ -450,32 +459,29 @@ export function createInternalApi(deps: InternalApiDeps) {
 
   jsonRoute("PUT", "/internal/v1/channels", "catalog", upsertChannelSchema, async (c, body) => {
     const id = body.id ?? crypto.randomUUID();
-    const kind = body.kind as ChannelKind;
     validateBaseUrl(
       body.base_url,
       deps.config.allowPrivateUpstreams,
       deps.config.privateUpstreamCidrs,
     );
     let snap = deps.snapshot.isLoaded() ? deps.snapshot.get() : null;
-    const existing = snap?.channels.get(id);
-    const existingProviderId =
-      existing !== undefined
-        ? existing.provider_plugin_id
-        : body.id && deps.catalog.getChannelProviderId
-          ? await deps.catalog.getChannelProviderId(id)
-          : undefined;
-    const providerPluginId = body.provider_plugin_id ?? existingProviderId;
-    let resolved = resolveProviderPlugin(kind, providerPluginId, snap);
-    if (!resolved && body.id && providerPluginId && deps.snapshot.load) {
+    const existingAdapterId = body.id
+      ? await deps.catalog.getChannelAdapterVersionId(id)
+      : undefined;
+    const adapterVersionId = body.adapter_version_id ?? existingAdapterId;
+    if (!adapterVersionId)
+      throw new GatewayError(400, "provider_binding_required", "Choose an adapter version");
+    let resolved = resolvePinnedProviderPlugin(adapterVersionId, snap);
+    if (!resolved && deps.snapshot.load) {
       snap = await deps.snapshot.load();
-      resolved = resolveProviderPlugin(kind, providerPluginId, snap);
-    }
-    if (!resolved && body.id && body.source_revision !== undefined && body.provider_plugin_id) {
-      const replacement = await deps.catalog.getProviderReplacement(body.provider_plugin_id);
-      if (replacement) resolved = resolveProviderPlugin(kind, replacement, snap);
+      resolved = resolvePinnedProviderPlugin(adapterVersionId, snap);
     }
     if (!resolved) {
-      throw new GatewayError(400, "unknown_provider", `Unknown provider plugin: ${kind}`);
+      throw new GatewayError(
+        400,
+        "unknown_provider",
+        "Adapter version is not published and enabled",
+      );
     }
     let secretCiphertext: string | undefined;
     if (body.api_key !== undefined) {
@@ -484,56 +490,48 @@ export function createInternalApi(deps: InternalApiDeps) {
     } else if (!body.id) {
       validateAuthCredentials(resolved.config.auth, "");
       secretCiphertext = encrypt("", deps.config.encryptionKey, id);
-    } else if (
-      !existing &&
-      existingProviderId === undefined &&
-      resolved.config.auth.scheme === "none"
-    ) {
+    } else if (existingAdapterId === undefined && resolved.config.auth.scheme === "none") {
       secretCiphertext = encrypt("", deps.config.encryptionKey, id);
     }
-    const preserveExistingProvider =
-      body.id !== undefined &&
-      body.provider_plugin_id === undefined &&
-      existingProviderId !== undefined;
     const rec = await deps.catalog.upsertChannel({
       id,
       account_id: body.account_id,
       name: body.name,
-      kind,
-      ...(preserveExistingProvider
-        ? {}
-        : {
-            provider_plugin_id:
-              resolved.source === "builtin"
-                ? builtinProviderRevisionId(resolved.preset.digest)
-                : resolved.plugin_id,
-          }),
+      adapter_version_id: resolved.plugin_id,
       base_url: body.base_url,
       ...(secretCiphertext !== undefined ? { secret_ciphertext: secretCiphertext } : {}),
       rpm: body.rpm,
       concurrency: body.concurrency,
-      enabled: body.enabled,
+      ...(body.state !== undefined ? { state: body.state } : {}),
       routing_policy: body.routing_policy,
       adapter_config: body.adapter_config as AdapterOverrides,
       ...(body.source_revision !== undefined ? { source_revision: body.source_revision } : {}),
+      ...(body.expected_connection_revision !== undefined
+        ? { expected_connection_revision: body.expected_connection_revision }
+        : {}),
     });
     await onConfigUpdated(rec.config_epoch);
     return c.json({ ...rec, secret_ciphertext: undefined });
   });
 
   jsonRoute("PUT", "/internal/v1/models", "catalog", upsertModelSchema, async (c, body) => {
-    const rec = await deps.catalog.upsertModel({
-      name: body.name,
-      operations: body.operations as Operation[],
-      routing_strategy: body.routing_strategy as RoutingStrategy,
-      ...(body.adaptive_routing !== undefined ? { adaptive_routing: body.adaptive_routing } : {}),
-      max_output_tokens: body.max_output_tokens,
-      enabled: body.enabled,
-      ...(body.source_revision !== undefined ? { source_revision: body.source_revision } : {}),
-      ...(body.expected_source_revision !== undefined
-        ? { expected_source_revision: body.expected_source_revision }
-        : {}),
-    });
+    const rec = await deps.catalog.upsertModel(
+      {
+        name: body.name,
+        ...(body.creation_id ? { creation_id: body.creation_id } : {}),
+        operations: body.operations as Operation[],
+        routing_strategy: body.routing_strategy as RoutingStrategy,
+        ...(body.adaptive_routing !== undefined ? { adaptive_routing: body.adaptive_routing } : {}),
+        max_output_tokens: body.max_output_tokens,
+        ...(body.context_length !== undefined ? { context_length: body.context_length } : {}),
+        enabled: body.enabled,
+        ...(body.source_revision !== undefined ? { source_revision: body.source_revision } : {}),
+        ...(body.expected_source_revision !== undefined
+          ? { expected_source_revision: body.expected_source_revision }
+          : {}),
+      },
+      await validateModelRouteExpansion(deps),
+    );
     await onConfigUpdated(rec.config_epoch);
     return c.json(rec);
   });
@@ -552,7 +550,8 @@ export function createInternalApi(deps: InternalApiDeps) {
           id: route.id,
           channel_id: channel.id,
           channel_name: channel.name,
-          provider: channel.kind,
+          adapter_version_id: channel.adapter_version_id,
+          adapter_name: snap.plugins.get(channel.adapter_version_id)?.name ?? null,
           upstream_model: route.upstream_model,
           operations: route.operations,
           priority: route.priority,
@@ -630,39 +629,12 @@ export function createInternalApi(deps: InternalApiDeps) {
   });
 
   jsonRoute("PUT", "/internal/v1/routes", "catalog", upsertRouteSchema, async (c, body) => {
-    const binding = body.adapter_overrides.tokenizer;
-    if (body.enabled && binding) {
-      const snap = deps.snapshot.get();
-      const plugin = snap.plugins.get(binding.plugin_id);
-      const channel = snap.channels.get(body.channel_id);
-      const provider =
-        channel &&
-        compileRouteBinding(snap, channel, {
-          upstream_model: body.upstream_model,
-          adapter_overrides: body.adapter_overrides as AdapterOverrides,
-          request_policy: body.request_policy,
-        });
-      const profile = plugin?.manifest.tokenizer as { protocol?: unknown } | undefined;
-      if (
-        !provider ||
-        !profile ||
-        !body.operations.some(
-          (operation) =>
-            plannedProtocol(provider, operation as Operation, true) === profile.protocol,
-        )
-      ) {
-        throw new DomainError(
-          "invalid_plugin_binding",
-          "Route has no compatible tokenizer stream protocol",
-        );
-      }
-    }
-    const rec = await deps.catalog.upsertRoute({
+    const rec = await upsertValidatedRoute(deps, {
       ...(body.id ? { id: body.id } : {}),
       model_name: body.model_name,
       channel_id: body.channel_id,
       upstream_model: body.upstream_model,
-      operations: body.operations as Operation[],
+      operation_allowlist: body.operation_allowlist,
       priority: body.priority,
       weight: body.weight,
       billing_price_id: body.billing_price_id,
@@ -699,6 +671,8 @@ export function createInternalApi(deps: InternalApiDeps) {
   registerInternalModelOnboarding(deps, route, jsonRoute, onConfigUpdated);
   registerInternalPricingRoutes({ jsonRoute, route, deps, onConfigUpdated });
 
+  registerInternalFinanceReceiptRoutes({ jsonRoute, deps });
+  registerInternalSupplierAccountingRoutes({ deps, route, jsonRoute });
   registerInternalFinanceRoutes({ jsonRoute, deps, route, onConfigUpdated });
   registerInternalEnterpriseRoutes({ jsonRoute, route, ledger: deps.ledger });
 

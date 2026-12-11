@@ -44,10 +44,12 @@ function resolveRegisteredProvider(plugin: PluginRecord | undefined): PinnedProv
 }
 
 export function resolvePinnedProviderPlugin(
-  providerPluginId: string,
+  providerPluginId: string | null | undefined,
   snapshot: Pick<ConfigSnapshot, "plugins"> | null,
 ): PinnedProvider | null {
-  return resolveRegisteredProvider(snapshot?.plugins.get(providerPluginId));
+  return providerPluginId
+    ? resolveRegisteredProvider(snapshot?.plugins.get(providerPluginId))
+    : null;
 }
 
 export function resolveProviderPlugin(

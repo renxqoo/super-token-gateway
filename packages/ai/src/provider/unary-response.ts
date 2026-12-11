@@ -5,6 +5,7 @@ import { copyExact } from "../protocol/json.ts";
 import { assertSuccessfulResponse, decodeResponse, encodeResponse } from "../protocol/response.ts";
 import { hasGeneratedResponseOutput, isReviewedOperation } from "../protocol/review-response.ts";
 import {
+  completeFinalTokenUsage,
   extractFinalUsage,
   providerUsageTotal,
   usageTotalConflict,
@@ -76,18 +77,36 @@ export function createProviderUnaryBody(
     : transforms.length === 0
       ? rawBody
       : applyResponseTransforms(rawBody, transforms);
+  const usageBody = wasm ? rawBody : adaptedBody;
+  const assertUsageTotal = (usage: Usage | undefined) => {
+    if (
+      wasm?.usage === undefined &&
+      usageTotalConflicts(usage, providerUsageTotal(usageBody, usageDialect))
+    )
+      throw usageTotalConflict(usageDialect);
+  };
   return {
     adaptedBody,
+    assertUsageTotal,
     readUsage(): Usage | undefined {
       if (wasm?.usage !== undefined) return validateUsageObject(wasm.usage);
       let usage =
         usageDialect === "custom"
           ? undefined
-          : extractFinalUsage(wasm ? rawBody : adaptedBody, usageDialect, cachePartition);
+          : extractFinalUsage(
+              usageBody,
+              usageDialect,
+              cachePartition,
+              wasm !== undefined || aliases.length === 0,
+            );
       if (!wasm && aliases.length > 0) {
         usage = mergeUsageWithAliases(usage, adaptedBody, aliases);
-        if (usageTotalConflicts(usage, providerUsageTotal(adaptedBody, usageDialect)))
-          throw usageTotalConflict(usageDialect);
+        usage = completeFinalTokenUsage(
+          usage,
+          providerUsageTotal(usageBody, usageDialect),
+          usageDialect,
+        );
+        assertUsageTotal(usage);
       }
       return usage;
     },

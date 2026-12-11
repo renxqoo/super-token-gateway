@@ -1,13 +1,11 @@
 import { z } from 'zod'
 import { upstreamApi } from '@/api'
-import { type Channel } from '@/api/upstream'
+import { type Channel, type UpstreamAccount } from '@/api/upstream'
 import { prettyJson } from '@/lib/json'
 import {
   httpUrlSchema,
-  identifier,
   integer,
   jsonObjectText,
-  optionalUuid,
   requiredText,
   uuidSchema,
 } from '@/lib/validation'
@@ -16,34 +14,46 @@ import {
   FormDialog,
   NumberField,
   PasswordField,
-  SwitchField,
   TextField,
   TextareaField,
 } from '@/components/form'
 import {
   useBindableProviderPlugins,
+  usePlugins,
   useUpstreamAccounts,
 } from '@/features/shared/entity-options'
+import { OnboardingSteps } from './onboarding-steps'
 
 const schema = z.object({
   account_id: uuidSchema,
   name: requiredText('渠道名称', 120),
-  kind: identifier('供应商类型'),
-  provider_plugin_id: optionalUuid,
+  adapter_version_id: z.uuid('请选择已发布的适配器版本'),
   base_url: httpUrlSchema,
   api_key: z.string().max(16_384, 'API Key 不能超过 16384 个字符'),
   rpm: integer('RPM', 1, 10_000_000),
   concurrency: integer('并发数', 1, 100_000),
-  enabled: z.boolean(),
   routing_policy: jsonObjectText,
   adapter_config: jsonObjectText,
 })
 
-type ChannelDialogProps = { channel?: Channel; onClose: () => void }
+type ChannelDialogProps = {
+  channel?: Channel
+  account?: Pick<UpstreamAccount, 'id' | 'name'>
+  initialAccountId?: string
+  onConfigured?: (channel: Channel) => void
+  onClose: () => void
+}
 
-export function ChannelDialog({ channel, onClose }: ChannelDialogProps) {
+export function ChannelDialog({
+  channel,
+  account,
+  initialAccountId,
+  onConfigured,
+  onClose,
+}: ChannelDialogProps) {
   const accounts = useUpstreamAccounts()
   const plugins = useBindableProviderPlugins()
+  const revisions = usePlugins('PROVIDER')
   const needsKey =
     !!channel && (channel.secretSyncPending || channel.syncedRevision === 0)
   const editSchema = needsKey
@@ -55,74 +65,94 @@ export function ChannelDialog({ channel, onClose }: ChannelDialogProps) {
 
   return (
     <FormDialog
-      title={channel ? '编辑渠道' : '新建渠道'}
+      title={onConfigured ? '配置上游渠道' : channel ? '编辑渠道' : '新建渠道'}
       description={
-        channel
-          ? '更换上游地址或账户时，可能需要同时填写新的 API Key。绑定的供应商插件请在“插件发布”中更换。'
-          : '配置上游地址、凭据、限流和路由策略。'
+        onConfigured ? (
+          <>
+            <OnboardingSteps current='配置渠道' />
+            <p>保存渠道后进入连接测试，测试通过后可启用。</p>
+          </>
+        ) : channel ? (
+          '更换上游地址或账户时，可能需要同时填写新的 API Key。绑定的供应商插件请在“插件发布”中更换。'
+        ) : (
+          '配置上游地址、凭据、限流和路由策略。'
+        )
       }
       wide
+      closeOnSuccess={!onConfigured}
+      cancelText={onConfigured ? '稍后配置' : undefined}
+      submitText={onConfigured ? '保存并测试' : undefined}
       schema={editSchema}
       defaultValues={{
-        account_id: channel?.accountId ?? '',
-        name: channel?.name ?? '',
-        kind: channel?.kind ?? '',
-        provider_plugin_id: channel?.providerPluginId ?? '',
+        account_id: channel?.accountId ?? account?.id ?? initialAccountId ?? '',
+        name: channel?.name ?? (onConfigured ? (account?.name ?? '') : ''),
+        adapter_version_id: channel?.adapterVersionId ?? '',
         base_url: channel?.baseUrl ?? '',
         api_key: '',
         rpm: channel?.rpm ?? 1_000_000,
         concurrency: channel?.concurrency ?? 1000,
-        enabled: channel?.enabled ?? true,
         routing_policy: prettyJson(channel?.routingPolicy),
         adapter_config: prettyJson(channel?.adapterConfig),
       }}
       successText='渠道已保存'
-      refresh={['channels', 'channel-health']}
-      onSubmit={({ provider_plugin_id, api_key, ...values }) => {
-        const body = { ...values, ...(api_key ? { api_key } : {}) }
+      refresh={['channels', 'channel-health', 'upstream-accounts']}
+      onDone={({ data }: { data: Channel }) => onConfigured?.(data)}
+      onSubmit={({ adapter_version_id, api_key, ...values }) => {
+        const body = {
+          ...values,
+          ...(api_key ? { api_key } : {}),
+        }
         return channel
           ? upstreamApi.updateChannel(channel.id, body)
           : upstreamApi.createChannel({
               ...body,
-              ...(provider_plugin_id ? { provider_plugin_id } : {}),
+              adapter_version_id,
             })
       }}
       onClose={onClose}
     >
-      {({ control }) => (
+      {({ control, formState: { errors } }) => (
         <>
           <TextField control={control} name='name' label='渠道名称' />
           <ComboboxField
             control={control}
             name='account_id'
             label='上游账户'
-            options={accounts.options}
-            loading={accounts.loading}
+            options={
+              account
+                ? [{ value: account.id, label: account.name }]
+                : accounts.options
+            }
+            loading={!account && accounts.loading}
+            disabled={!!account}
           />
-          <TextField
-            control={control}
-            name='kind'
-            label='供应商类型'
-            placeholder='例如 openai'
-          />
-          <ComboboxField
-            control={control}
-            name='provider_plugin_id'
-            label='供应商插件'
-            description='仅列出已发布启用的插件，草稿需先在“插件发布”中发布'
-            options={plugins.options}
-            loading={plugins.loading}
-            allowCustom={false}
-            disabled={!!channel}
-            emptyLabel='不指定'
-          />
+          {channel ? (
+            <div className='space-y-2'>
+              <div className='text-sm font-medium'>绑定的适配器版本</div>
+              <div className='rounded-md border px-3 py-2 text-sm break-all'>
+                {revisions.options.find(
+                  ({ value }) => value === channel.adapterVersionId
+                )?.label ?? channel.adapterVersionId}
+              </div>
+            </div>
+          ) : (
+            <ComboboxField
+              control={control}
+              name='adapter_version_id'
+              label='适配器版本'
+              description='选择已发布并启用的版本。连接测试和实际请求都使用此版本。'
+              options={plugins.options}
+              loading={plugins.loading}
+              allowCustom={false}
+            />
+          )}
           <div className='full'>
             <TextField
               control={control}
               name='base_url'
               label='上游地址'
               placeholder='https://'
-              description='填写服务根地址。OpenAI 的 /v1 前缀只拼接一次；保存后可用上游模型测试最终请求地址。'
+              description='填写服务根地址。请求路径由适配器生成，可在连接测试结果中查看。'
             />
           </div>
           <div className='full'>
@@ -138,26 +168,59 @@ export function ChannelDialog({ channel, onClose }: ChannelDialogProps) {
               }
             />
           </div>
-          <NumberField control={control} name='rpm' label='RPM' />
-          <NumberField control={control} name='concurrency' label='并发数' />
-          <div className='full'>
-            <SwitchField control={control} name='enabled' label='启用渠道' />
-          </div>
-          <TextareaField
-            control={control}
-            name='routing_policy'
-            label='路由策略（JSON）'
-            description='支持 zdr、data_collection、quantization、tags，以及 timeouts (connect_timeout_ms / first_content_timeout_ms / stream_idle_timeout_ms)、health_probe (enabled / mode / interval_ms / upstream_model)、quarantine、cache_affinity。'
-            rows={6}
-            code
-          />
-          <TextareaField
-            control={control}
-            name='adapter_config'
-            label='适配器配置（JSON）'
-            rows={6}
-            code
-          />
+          {!onConfigured && (
+            <>
+              <NumberField control={control} name='rpm' label='RPM' />
+              <NumberField
+                control={control}
+                name='concurrency'
+                label='并发数'
+              />
+            </>
+          )}
+          <details
+            className='full rounded-md border px-3 py-2'
+            open={
+              errors.routing_policy ||
+              errors.adapter_config ||
+              errors.rpm ||
+              errors.concurrency
+                ? true
+                : undefined
+            }
+          >
+            <summary className='cursor-pointer text-sm font-medium'>
+              高级配置
+            </summary>
+            <div className='mt-3 grid gap-4 sm:grid-cols-2'>
+              {onConfigured && (
+                <>
+                  <NumberField control={control} name='rpm' label='RPM' />
+                  <NumberField
+                    control={control}
+                    name='concurrency'
+                    label='并发数'
+                  />
+                </>
+              )}
+              <TextareaField
+                control={control}
+                name='routing_policy'
+                label='路由策略（JSON）'
+                description='支持 zdr、data_collection、quantization、tags，以及 timeouts (connect_timeout_ms / first_content_timeout_ms / stream_idle_timeout_ms)、health_probe (enabled / mode / interval_ms / upstream_model)、quarantine、cache_affinity。'
+                rows={6}
+                code
+              />
+              <TextareaField
+                control={control}
+                name='adapter_config'
+                label='适配器配置（JSON）'
+                description='按所选适配器支持的字段覆盖渠道请求配置。'
+                rows={6}
+                code
+              />
+            </div>
+          </details>
         </>
       )}
     </FormDialog>

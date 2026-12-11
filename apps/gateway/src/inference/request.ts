@@ -1,7 +1,13 @@
 import { GatewayError } from "@gateway/contracts";
-import { object, optionalObject, type Operation } from "@gateway/ai/values";
+import {
+  isConversationalOperation,
+  object,
+  optionalObject,
+  type Operation,
+} from "@gateway/ai/values";
 import {
   copyExact,
+  estimateRequestTokens,
   numberLiteral,
   parseClientJson,
   requestCharacters,
@@ -29,6 +35,8 @@ import { parseMultipartFormData } from "./multipart.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { InferenceResources } from "./resources.ts";
 import { resolveInferenceRoutingPolicy } from "./routing-policy.ts";
+import { eligibleIngressCandidates } from "./candidates.ts";
+import { usesSharedMessageConversion } from "./provider-binding.ts";
 import {
   applyMiddleOutTransform,
   bodyForModel,
@@ -88,6 +96,7 @@ function validateInferenceMetering(
 ): void {
   const signals = inspectMeteredRequestSignals(body, operation);
   validateMeteredRequest(body, operation, {
+    allowPricedAttributes: true,
     allowPricedServiceTier:
       !!signals.serviceTier && snapshotSupportsServiceTier(snap, signals.serviceTier),
     allowPricedHostedTools:
@@ -508,20 +517,27 @@ export async function admitInferenceRequest(
       ...contextWindowFallbacks,
       ...contentPolicyFallbacks,
     ];
-    const routedBounds =
-      allCandidates.length === 1
-        ? []
-        : allCandidates.flatMap(({ model, outputBound }) =>
-            snap.routesByModel
-              .get(model.name)
-              ?.some((route) => route.enabled && route.operations.includes(operation))
-              ? [outputBound]
-              : [],
-          );
+    const eligibleModels = allCandidates.map((candidate) => ({
+      candidate,
+      routes: eligibleIngressCandidates(candidate),
+    }));
+    const routedBounds = eligibleModels.flatMap(({ candidate, routes }) =>
+      routes.length > 0 ? [candidate.outputBound] : [],
+    );
     const maxOutputBound = routedBounds.length ? Math.max(...routedBounds) : output.outputBound;
-    const estimatedTokens = Math.max(
-      1,
-      Math.ceil((initialChars ?? 200) / 4) + Math.min(maxOutputBound, 4096),
+    const omitMessageExtensions =
+      isConversationalOperation(operation) &&
+      eligibleModels.every(({ candidate, routes }) =>
+        routes.every(({ channel, route }) =>
+          usesSharedMessageConversion(snap, channel, route, operation, candidate.isStream),
+        ),
+      );
+    const estimatedInput = isConversationalOperation(operation)
+      ? estimateRequestTokens(operation, clientBody, omitMessageExtensions)
+      : Math.ceil((initialChars ?? 200) / 4);
+    const estimatedTokens = Math.min(
+      Number.MAX_SAFE_INTEGER,
+      Math.max(1, estimatedInput + maxOutputBound),
     );
     let projAcq: Awaited<ReturnType<typeof deps.cluster.acquireRateLimit>>;
     if (deferredIngress) {
@@ -544,7 +560,10 @@ export async function admitInferenceRequest(
         deferredIngress.endWait();
       }
       if (c.req.raw.signal.aborted) {
-        if (projAcq.ok && projAcq.release) projAcq.release();
+        if (projAcq.ok) {
+          projAcq.release?.();
+          if (projAcq.settleTokens) resources.addQuotaSettlement(projAcq.settleTokens);
+        }
         throw new GatewayError(499, "client_aborted", "Client disconnected");
       }
     } else {
@@ -581,6 +600,7 @@ export async function admitInferenceRequest(
       );
     }
     if (projAcq.release) resources.setAccountLimit(projAcq.release);
+    if (projAcq.settleTokens) resources.addQuotaSettlement(projAcq.settleTokens);
     if ((key.rpm && key.rpm > 0) || (key.tpm && key.tpm > 0)) {
       const keyAcq = await deps.cluster.acquireRateLimit(
         `api_key:${key.id}`,
@@ -608,6 +628,7 @@ export async function admitInferenceRequest(
           prev?.();
         });
       }
+      if (keyAcq.settleTokens) resources.addQuotaSettlement(keyAcq.settleTokens);
     }
     const asyncTasks = deps.asyncTasks;
     if (operation === "videos" && asyncTasks) {

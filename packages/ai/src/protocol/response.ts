@@ -274,6 +274,20 @@ export function decodeResponse(
   return result;
 }
 
+function promptCacheWrites(usage: Usage): bigint {
+  return usage.cache_write_tokens === undefined
+    ? BigInt(usage.cache_write_5m_tokens ?? "0") + BigInt(usage.cache_write_1h_tokens ?? "0")
+    : BigInt(usage.cache_write_tokens);
+}
+
+export function publicPromptTokens(usage: Usage): bigint {
+  return (
+    BigInt(usage.input_tokens ?? "0") +
+    BigInt(usage.cached_input_tokens ?? "0") +
+    promptCacheWrites(usage)
+  );
+}
+
 export function publicUsage(usage: Usage | undefined, target: Protocol): Record<string, unknown> {
   if (!usage) return {};
   const value = (key: keyof Usage) => BigInt(usage[key] ?? "0");
@@ -288,11 +302,8 @@ export function publicUsage(usage: Usage | undefined, target: Protocol): Record<
     cached = value("cached_input_tokens"),
     reasoning = value("reasoning_tokens"),
     output = usage.output_tokens === undefined ? reasoning : value("output_tokens"),
-    write =
-      usage.cache_write_tokens === undefined
-        ? value("cache_write_5m_tokens") + value("cache_write_1h_tokens")
-        : value("cache_write_tokens"),
-    totalInput = input + cached + write;
+    write = promptCacheWrites(usage),
+    totalInput = publicPromptTokens(usage);
   if (target === "messages") {
     const has5m = usage.cache_write_5m_tokens !== undefined;
     const has1h = usage.cache_write_1h_tokens !== undefined;
@@ -316,28 +327,66 @@ export function publicUsage(usage: Usage | undefined, target: Protocol): Record<
     };
   }
   if (target === "gemini") {
+    const promptTokensDetails = (
+      [
+        ["AUDIO", "audio_input_tokens"],
+        ["IMAGE", "image_input_tokens"],
+        ["VIDEO", "video_input_tokens"],
+      ] as const
+    )
+      .filter(([, dimension]) => usage[dimension] !== undefined)
+      .map(([modality, dimension]) => ({ modality, tokenCount: number(value(dimension)) }));
+    const candidatesTokensDetails = (
+      [
+        ["AUDIO", "audio_output_tokens"],
+        ["IMAGE", "image_output_tokens"],
+      ] as const
+    )
+      .filter(([, dimension]) => usage[dimension] !== undefined)
+      .map(([modality, dimension]) => ({ modality, tokenCount: number(value(dimension)) }));
     return {
       promptTokenCount: number(totalInput),
       candidatesTokenCount: number(output - reasoning),
       thoughtsTokenCount: number(reasoning),
       cachedContentTokenCount: number(cached),
       totalTokenCount: number(totalInput + output),
+      ...(promptTokensDetails.length && { promptTokensDetails }),
+      ...(candidatesTokensDetails.length && { candidatesTokensDetails }),
     };
   }
+  const inputDetails = {
+    cached_tokens: number(cached),
+    ...(usage.cache_write_tokens === undefined ? {} : { cache_write_tokens: number(write) }),
+    ...(usage.audio_input_tokens === undefined
+      ? {}
+      : { audio_tokens: number(value("audio_input_tokens")) }),
+    ...(usage.image_input_tokens === undefined
+      ? {}
+      : { image_tokens: number(value("image_input_tokens")) }),
+  };
+  const outputDetails = {
+    reasoning_tokens: number(reasoning),
+    ...(usage.audio_output_tokens === undefined
+      ? {}
+      : { audio_tokens: number(value("audio_output_tokens")) }),
+    ...(usage.image_output_tokens === undefined
+      ? {}
+      : { image_tokens: number(value("image_output_tokens")) }),
+  };
   if (target === "responses")
     return {
       input_tokens: number(totalInput),
       output_tokens: number(output),
       total_tokens: number(totalInput + output),
-      input_tokens_details: { cached_tokens: number(cached) },
-      output_tokens_details: { reasoning_tokens: number(reasoning) },
+      input_tokens_details: inputDetails,
+      output_tokens_details: outputDetails,
     };
   return {
     prompt_tokens: number(totalInput),
     completion_tokens: number(output),
     total_tokens: number(totalInput + output),
-    prompt_tokens_details: { cached_tokens: number(cached) },
-    completion_tokens_details: { reasoning_tokens: number(reasoning) },
+    prompt_tokens_details: inputDetails,
+    completion_tokens_details: outputDetails,
   };
 }
 

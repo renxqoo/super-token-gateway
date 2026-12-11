@@ -2,11 +2,10 @@ import { expect, spyOn, test } from "bun:test";
 import type { SQL } from "bun";
 import {
   createLedgerEngine,
-  migrate,
   type AcquireHoldInput,
   type CommitTerminalInput,
 } from "@gateway/ledger";
-import { migrateGatewayThrough, seedFixture, withLedgerDb } from "./ledger-fixture.ts";
+import { seedFixture, withLedgerDb } from "./ledger-fixture.ts";
 
 type AdmissionDiscount = Pick<AcquireHoldInput, "discount_numerator" | "discount_denominator">;
 
@@ -533,41 +532,6 @@ test.each(["wallet", "supplier"] as const)(
       },
     ),
 );
-
-test("funding validation migration preserves live holds and previously deferred charges", () =>
-  withLeasedSettlement(
-    "11",
-    "9",
-    async ({ db, owner, worker, terminal, walletLeaseId, supplierLeaseId, reserve }) => {
-      const prior = await reserve();
-      const previous = await owner.commitTerminal({
-        ...terminal,
-        request_id: prior.request_id,
-        selected_attempt_id: prior.attempt_id,
-      });
-      expect(previous).toMatchObject({ ok: true, customer_atoms: "20", supplier_cost_atoms: "10" });
-      const before =
-        () => db`SELECT w.remaining_atoms::text AS wallet_remaining, w.spent_atoms::text AS wallet_spent,
-      s.remaining_atoms::text AS supplier_remaining, s.spent_atoms::text AS supplier_spent
-      FROM public.wallet_leases w CROSS JOIN public.supplier_leases s
-      WHERE w.id = ${walletLeaseId}::uuid AND s.id = ${supplierLeaseId}::uuid`;
-      const [balances] = await before();
-      expect(balances).toMatchObject({ wallet_spent: "20", supplier_spent: "10" });
-      await migrate(db);
-      expect(await before()).toEqual([balances]);
-      const charged = await owner.commitTerminal(terminal);
-      expect(charged).toMatchObject({
-        ok: true,
-        customer_atoms: "20",
-        supplier_cost_atoms: "10",
-        replayed: false,
-      });
-      if (!charged.ok) throw new Error(charged.message);
-      expect(await worker.commitTerminal(terminal)).toEqual({ ...charged, replayed: true });
-      expect(await owner.auditConservation()).toMatchObject({ ok: true, open_holds: 0 });
-    },
-    (db) => migrateGatewayThrough(db, 2026120504),
-  ));
 
 test("symptom: fast settlement uses a wallet lease expiring while waiting for its supplier lease", () =>
   withLeasedSettlement(

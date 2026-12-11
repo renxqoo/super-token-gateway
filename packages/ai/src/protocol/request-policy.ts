@@ -1,11 +1,136 @@
 import type { ReasoningProfile } from "../provider/config.ts";
-import type { Protocol } from "../values/vocabulary.ts";
+import type { AudioInputFormat, Protocol } from "../values/vocabulary.ts";
+import type { AudioInputPart } from "./request-audio.ts";
 import type { GeminiThinkingConfig } from "./request-reasoning.ts";
 
 export type ConversionMode = "strict" | "compat";
 export type ThinkingDisplay = "summarized" | "omitted";
 
 export const DSH_PLUGIN_PACKAGES_FIELD = "dsh_plugin_packages";
+
+const chatMessageFields = [
+  "role",
+  "content",
+  "tool_calls",
+  "tool_call_id",
+  "name",
+  "reasoning_content",
+];
+const chatAssistantMessageFields = [...chatMessageFields, "refusal", "annotations", "logprobs"];
+const messagesFields = ["role", "content"];
+const geminiFields = ["role", "parts"];
+const responsesMessageFields = ["type", "id", "role", "content", "status"];
+const responsesAssistantMessageFields = [...responsesMessageFields, "phase"];
+
+const messageProtocolFields = new Set([
+  ...chatAssistantMessageFields,
+  "__proto__",
+  "arguments",
+  "audio",
+  "audio_url",
+  "cache_control",
+  "cachedContent",
+  "cached_content",
+  "call_id",
+  "citations",
+  "constructor",
+  "container",
+  "context_management",
+  "conversation",
+  "encrypted_content",
+  "file",
+  "file_data",
+  "fileData",
+  "function_call",
+  "function_response",
+  "functionCall",
+  "functionResponse",
+  "image_url",
+  "inline_data",
+  "inlineData",
+  "input_audio",
+  "input_file",
+  "input_image",
+  "is_error",
+  "max_completion_tokens",
+  "max_output_tokens",
+  "max_tokens",
+  "maxOutputTokens",
+  "output",
+  "parts",
+  "phase",
+  "prefix",
+  "previous_response_id",
+  "prompt",
+  "prompt_cache_breakpoint",
+  "prototype",
+  "provider_specific_fields",
+  "reasoning",
+  "reasoning_details",
+  "reasoning_items",
+  "recipient",
+  "service_tier",
+  "serviceTier",
+  "signature",
+  "summary",
+  "thinking",
+  "thinking_blocks",
+  "thought",
+  "thought_signature",
+  "thoughtSignature",
+  "tool_use_id",
+  "type",
+]);
+
+export function messageEnvelopeFields(
+  source: Protocol,
+  message: Record<string, unknown>,
+): readonly string[] | undefined {
+  switch (source) {
+    case "chat":
+      return message.role === "assistant" ? chatAssistantMessageFields : chatMessageFields;
+    case "messages":
+      return messagesFields;
+    case "gemini":
+      return geminiFields;
+    case "responses":
+      if (!message.type || message.type === "message")
+        return message.role === "assistant"
+          ? responsesAssistantMessageFields
+          : responsesMessageFields;
+  }
+}
+
+export function isMessageExtension(field: string, allowed: readonly string[]): boolean {
+  return !allowed.includes(field) && !messageProtocolFields.has(field);
+}
+
+export function messageFieldValidator(
+  mode: ConversionMode,
+  recordDrop: (field: string, metricField?: string) => void,
+  unsupported: (field: string) => never,
+): (message: Record<string, unknown>, allowed: readonly string[], path: string) => void {
+  const reported = new Set<string>();
+  return (message, allowed, path) => {
+    for (const field of Object.keys(message)) {
+      if (allowed.includes(field)) continue;
+      if (mode === "strict" || !isMessageExtension(field, allowed)) {
+        unsupported(`${path}.${field}`);
+      }
+      const fallback = `${path}.*`;
+      const qualified = `${path}.${field}`;
+      if (
+        !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(field) ||
+        (reported.size >= 16 && !reported.has(qualified))
+      ) {
+        recordDrop(fallback, fallback);
+        continue;
+      }
+      reported.add(qualified);
+      recordDrop(qualified, fallback);
+    }
+  };
+}
 
 export const requestFields: Record<Protocol, ReadonlySet<string>> = {
   chat: new Set([
@@ -166,16 +291,17 @@ export function isKnownRequestParameter(field: string): boolean {
 export type DecodeRequestOptions = {
   deepSeekMessages?: boolean;
   mode?: ConversionMode;
-  onFieldDropped?: (field: string) => void;
+  onFieldDropped?: (field: string, metricField?: string) => void;
   onFieldRejected?: (field: string) => void;
 };
 
 export type EncodeRequestOptions = {
   mode?: ConversionMode;
-  onFieldDropped?: (field: string) => void;
+  onFieldDropped?: (field: string, metricField?: string) => void;
   onFieldRejected?: (field: string) => void;
   droppedFields?: string[];
   defaultMaxTokens?: number;
+  audioInputFormats?: readonly AudioInputFormat[];
   reasoningProfile?: ReasoningProfile;
   reasoningField?: string;
 };
@@ -189,6 +315,7 @@ type ToolResultContent =
 
 export type Part =
   | ToolResultBlock
+  | AudioInputPart
   | { type: "refusal"; text: string }
   | { type: "reasoning"; text: string; signature?: string }
   | { type: "call"; id: string; name: string; arguments: string }

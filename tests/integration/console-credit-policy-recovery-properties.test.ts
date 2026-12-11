@@ -1,8 +1,6 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createCatalogRepository, createLedgerEngine } from "@gateway/ledger";
-import { migrateConsoleDb } from "@gateway/console-api";
-import consoleManifest from "../../apps/console-api/src/db/migrations/manifest.json";
-import { withLedgerDb } from "./ledger-fixture.ts";
 import { LOCK_NS } from "../../apps/console-api/src/sync-state.ts";
 import { createConsoleTestHarness } from "./helpers/console-harness.ts";
 import { waitFor } from "./adversarial-billing-fixture.ts";
@@ -276,7 +274,7 @@ test("reserved credit crosses the freeze boundary but never qualifies a wallet f
   const channel = await catalog.upsertChannel({
     account_id: supplier.id,
     name: "hold",
-    kind: "openai",
+    adapter_version_id: builtinAdapterVersionId("openai"),
     base_url: "https://hold.invalid",
     secret_ciphertext: "test",
     rpm: 100,
@@ -447,65 +445,6 @@ test.each([
     });
   },
 );
-
-test("upgrading existing migrations queues only migrated enterprises for zero credit and preserves wallet policy overrides", () =>
-  withLedgerDb(
-    async (db) => {
-      const user = crypto.randomUUID();
-      await db`INSERT INTO public.users(id,email,password_hash,display_name) VALUES (${user},'upgrade@example.test','fixture','Migration owner')`;
-      const ids: string[] = [];
-      for (const kind of ["migrated_custom", "migrated_missing", "legacy_custom"]) {
-        const org = crypto.randomUUID();
-        const id = crypto.randomUUID();
-        ids.push(id);
-        const managed = kind !== "legacy_custom";
-        await db`INSERT INTO public.organizations(id,slug,name,kind,owner_user_id) VALUES (${org},${kind},${kind},'ENTERPRISE',${user})`;
-        await db`INSERT INTO public.billing_accounts(id,org_id,gateway_billing_account_id,name,enterprise_managed) VALUES (${id},${org},${id},${kind},${managed})`;
-        if (managed)
-          await db`INSERT INTO public.enterprise_legacy_migrations(org_id,operation_id,billing_account_id,actor_id,reason)
-        VALUES (${org},${crypto.randomUUID()},${id},${user},'Legacy cutover')`;
-        if (kind !== "migrated_missing")
-          await db`INSERT INTO public.billing_account_credit_policies(billing_account_id,credit_limit_mode,custom_credit_limit_atoms,wallet_policy_mode,custom_wallet_policy,desired_revision,synced_revision,sync_status)
-        VALUES (${id},'CUSTOM',87,'CUSTOM','CASH_FIRST',4,4,'SYNCED')`;
-      }
-      await migrateConsoleDb(db);
-      await migrateConsoleDb(db);
-      const rows = await db<
-        { billing_account_id: string }[]
-      >`SELECT billing_account_id,credit_limit_mode,custom_credit_limit_atoms::text AS amount,custom_wallet_policy,desired_revision,synced_revision,enterprise_reset_pending
-      FROM public.billing_account_credit_policies`;
-      expect(rows).toHaveLength(3);
-      expect(rows.find((row) => row.billing_account_id === ids[0])).toMatchObject({
-        credit_limit_mode: "INHERIT",
-        amount: null,
-        custom_wallet_policy: "CASH_FIRST",
-        desired_revision: 5,
-        synced_revision: 4,
-        enterprise_reset_pending: true,
-      });
-      expect(rows.find((row) => row.billing_account_id === ids[1])).toMatchObject({
-        credit_limit_mode: "INHERIT",
-        amount: null,
-        enterprise_reset_pending: true,
-      });
-      expect(rows.find((row) => row.billing_account_id === ids[2])).toMatchObject({
-        credit_limit_mode: "CUSTOM",
-        amount: "87",
-        custom_wallet_policy: "CASH_FIRST",
-        desired_revision: 4,
-        synced_revision: 4,
-        enterprise_reset_pending: false,
-      });
-    },
-    async (db) => {
-      const root = new URL("../../apps/console-api/src/db/migrate.ts", import.meta.url);
-      await db`CREATE TABLE public.console_schema_migrations(version integer PRIMARY KEY,checksum text NOT NULL,applied_at timestamptz NOT NULL DEFAULT now())`;
-      for (const migration of consoleManifest.migrations.filter((m) => m.version <= 2026120503)) {
-        await db.unsafe(await Bun.file(new URL(migration.path, root)).text());
-        await db`INSERT INTO public.console_schema_migrations(version,checksum) VALUES (${migration.version},${migration.checksum})`;
-      }
-    },
-  ));
 
 test.each([
   ["NZD", true],

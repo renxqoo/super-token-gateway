@@ -92,7 +92,11 @@ export class StreamTranslator {
       thinkingDisplay: options.thinkingDisplay,
     });
     if (source === "chat" && !convert && options.includeChatUsage)
-      this.nativeChatUsageTail = createNativeChatUsageTail(model, kind === "openai");
+      this.nativeChatUsageTail = createNativeChatUsageTail(
+        model,
+        kind === "openai",
+        options.cachePartition,
+      );
   }
 
   private get metersFrames(): boolean {
@@ -309,6 +313,10 @@ export class StreamTranslator {
 
   assertUsageTotal(usage: Usage | undefined): void {
     this.metering.assertUsageTotal(usage);
+  }
+
+  completeFinalUsage(usage: Usage | undefined): Usage | undefined {
+    return this.protocolComplete ? this.metering.completeUsage(usage) : usage;
   }
 
   finalize(usage: Usage | undefined = this.usage): Uint8Array[] {

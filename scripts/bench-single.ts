@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../tests/fixtures/provider-adapters.ts";
 import { writeLocalInternalAuth } from "./local-internal-auth.ts";
 import { spawn } from "node:child_process";
 import { openSync, closeSync } from "node:fs";
@@ -268,7 +269,7 @@ try {
   const ch1 = await callInternal("PUT", "/internal/v1/channels", {
     account_id: acc.id,
     name: "bsingle-ch-1",
-    kind: upstreamProvider,
+    adapter_version_id: builtinAdapterVersionId(upstreamProvider),
     base_url: `${mockScheme}://${mockHost}:${mockPort1}/${upstreamProvider}`,
     api_key: "sk-bsingle-1",
     rpm: 10_000_000,
@@ -277,7 +278,7 @@ try {
   const ch2 = await callInternal("PUT", "/internal/v1/channels", {
     account_id: acc.id,
     name: "bsingle-ch-2",
-    kind: upstreamProvider,
+    adapter_version_id: builtinAdapterVersionId(upstreamProvider),
     base_url: `${mockScheme}://${mockHost}:${mockPort2}/${upstreamProvider}`,
     api_key: "sk-bsingle-2",
     rpm: 10_000_000,
@@ -313,7 +314,7 @@ try {
     model_name: "bsingle-gpt",
     channel_id: ch1.id,
     upstream_model: "bsingle-up",
-    operations: ["chat"],
+    operation_allowlist: ["chat"],
     billing_price_id: custPrice.id,
     cost_version_id: supPrice.id,
   });
@@ -321,7 +322,7 @@ try {
     model_name: "bsingle-gpt",
     channel_id: ch2.id,
     upstream_model: "bsingle-up",
-    operations: ["chat"],
+    operation_allowlist: ["chat"],
     billing_price_id: custPrice.id,
     cost_version_id: supPrice.id,
   });

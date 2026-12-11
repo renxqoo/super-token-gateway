@@ -14,7 +14,6 @@ import {
 import {
   ComboboxField,
   FormDialog,
-  MultiSelectField,
   NumberField,
   SwitchField,
   TextField,
@@ -25,19 +24,19 @@ import {
   useModels,
   usePricingTemplates,
 } from '@/features/shared/entity-options'
-import { operationOptions } from '@/features/shared/options'
 import {
   customerPriceInput,
   priceSourceOptions,
   priceSourceSchema,
   supplierPriceInput,
 } from '@/features/shared/price-source'
+import { OperationAllowlistField } from './operation-allowlist-field'
 
 const schema = z.object({
   model_name: modelNameSchema,
   channel_id: uuidSchema,
   upstream_model: requiredText('上游模型', 200),
-  operations: operationsSchema,
+  operation_allowlist: operationsSchema.nullable(),
   priority: integer('优先级', 0, 1000),
   weight: weightSchema,
   customer_price: priceSourceSchema,
@@ -66,7 +65,7 @@ export function RouteDialog({ route, onClose }: RouteDialogProps) {
         model_name: route?.modelName ?? '',
         channel_id: route?.channelId ?? '',
         upstream_model: route?.upstreamModel ?? '',
-        operations: route?.operations ?? ['chat'],
+        operation_allowlist: route?.operationAllowlist ?? null,
         priority: route?.priority ?? 0,
         weight: route?.weight ?? 1,
         customer_price: route?.billingPriceId ?? '',
@@ -99,7 +98,7 @@ export function RouteDialog({ route, onClose }: RouteDialogProps) {
       }}
       onClose={onClose}
     >
-      {({ control }) => (
+      {({ control, watch }) => (
         <>
           <ComboboxField
             control={control}
@@ -108,6 +107,7 @@ export function RouteDialog({ route, onClose }: RouteDialogProps) {
             options={models.options}
             loading={models.loading}
             disabled={!!route}
+            allowCustom={false}
           />
           <ComboboxField
             control={control}
@@ -121,11 +121,13 @@ export function RouteDialog({ route, onClose }: RouteDialogProps) {
             name='upstream_model'
             label='上游模型名称'
           />
-          <MultiSelectField
+          <OperationAllowlistField
             control={control}
-            name='operations'
-            label='支持的操作'
-            options={operationOptions}
+            name='operation_allowlist'
+            operations={
+              models.rows.find((model) => model.name === watch('model_name'))
+                ?.operations ?? []
+            }
           />
           <ComboboxField
             control={control}
@@ -162,7 +164,7 @@ export function RouteDialog({ route, onClose }: RouteDialogProps) {
               control={control}
               name='request_policy'
               label='请求参数策略（JSON）'
-              description='支持 allowed_parameters、blocked_parameters、parameter_ranges、conversion_mode 和 upstream。'
+              description='支持 allowed_parameters、blocked_parameters、parameter_ranges、conversion_mode 和 upstream。兼容模式会省略跨协议请求的消息外层扩展字段。'
               rows={6}
               code
             />

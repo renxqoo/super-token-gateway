@@ -5,6 +5,8 @@ import {
   isNamedStreamFailure,
   isResponsesTerminalEvent,
 } from "../protocol/finish.ts";
+import { numberLiteral } from "../protocol/json.ts";
+import { countHostedToolOutputs } from "../protocol/usage-tool-outputs.ts";
 import { getAtPath, type MatchedProviderError } from "./declarative.ts";
 import { assertSafeFieldPath } from "./guards.ts";
 
@@ -16,6 +18,9 @@ export type ProviderFinishObservation = {
 
 export type ProviderResponseObservation = {
   upstream_response_id?: string;
+  upstream_service_tier?: string;
+  upstream_pricing_attributes?: Record<string, string>;
+  upstream_hosted_tool_calls?: number;
   upstream_response_status?: string;
   upstream_business_code?: string;
   terminal_event?: string;
@@ -40,6 +45,23 @@ export function providerReconciliationId(value: string | null): string | undefin
   return value && /^[A-Za-z0-9_.:/-]{1,256}$/.test(value) && !hasCredentialShape(value)
     ? value
     : undefined;
+}
+
+export function providerReconciliationIdFromBody(
+  body: unknown,
+  path: readonly string[],
+): string | undefined {
+  const key = path.at(-1);
+  if (key === undefined) return undefined;
+  const parent = getAtPath(body, path.slice(0, -1));
+  if (parent === null || typeof parent !== "object") return undefined;
+  const value = getAtPath(parent, [key]);
+  if (typeof value !== "number") return safeProviderIdentifier(value, 256);
+  const literal = numberLiteral(parent, key);
+  if (literal !== undefined) {
+    return /^(?:0|[1-9][0-9]*)$/.test(literal) ? safeProviderIdentifier(literal, 256) : undefined;
+  }
+  return Number.isSafeInteger(value) && value >= 0 ? String(value) : undefined;
 }
 
 export function safeProviderIdentifier(value: unknown, maxLength = 128): string | undefined {
@@ -202,6 +224,43 @@ export function observeProviderResponse(
       },
     }),
   };
+}
+
+export function observedProviderServiceTier(
+  protocol: Operation,
+  body: Record<string, unknown> | undefined,
+): string | undefined {
+  if (!body || (protocol !== "chat" && protocol !== "responses")) return undefined;
+  const response = protocol === "responses" ? optionalObject(body.response ?? body) : body;
+  const tier = response.service_tier;
+  if (typeof tier === "string" && tier !== "auto" && /^[a-z][a-z0-9_-]{0,31}$/.test(tier))
+    return tier;
+}
+
+export function observedResponsesHostedToolCalls(body: unknown): number | undefined {
+  const top = optionalObject(body);
+  const output = optionalObject(top.response).output ?? top.output;
+  if (Array.isArray(output)) return countHostedToolOutputs(output).invocations;
+}
+
+export function observedMessagePricingAttributes(
+  body: Record<string, unknown> | undefined,
+): Record<string, string> | undefined {
+  const fields = body ?? {};
+  const usage = optionalObject(fields.usage ?? optionalObject(fields.message).usage);
+  const attributes = Object.fromEntries(
+    ["speed", "inference_geo"].flatMap((key) => {
+      const value = usage[key];
+      if (
+        typeof value !== "string" ||
+        !/^[a-z0-9_-]{1,64}$/i.test(value) ||
+        value.toLowerCase() === "not_available"
+      )
+        return [];
+      return [[key, value.toLowerCase()]];
+    }),
+  );
+  return Object.keys(attributes).length ? attributes : undefined;
 }
 
 function statusIsFailure(status: unknown): boolean {

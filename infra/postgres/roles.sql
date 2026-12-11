@@ -178,3 +178,15 @@ GRANT SELECT (attempt_id, request_id, write_version, details), UPDATE (write_ver
 GRANT SELECT ON public.inference_attempt_diagnostics TO stg_control;
 GRANT UPDATE (reconciliation_reason) ON public.billing_holds TO stg_data, stg_worker;
 COMMIT;
+
+GRANT SELECT ON public.supplier_accounting_current TO stg_control, stg_worker;
+GRANT SELECT, INSERT ON public.supplier_accounting_connection_versions TO stg_control;
+GRANT SELECT, INSERT ON public.supplier_receipt_inbox TO stg_control;
+GRANT UPDATE (status, review_reason, review_revision, conflicting_receipt, review_history, next_at, match_until)
+  ON public.supplier_receipt_inbox TO stg_control;
+GRANT SELECT, INSERT ON public.supplier_receipt_inbox TO stg_worker;
+GRANT UPDATE (status, next_at, review_reason, review_revision) ON public.supplier_receipt_inbox TO stg_worker;
+GRANT UPDATE (conflicting_receipt) ON public.supplier_receipt_inbox TO stg_worker;
+GRANT SELECT ON public.supplier_accounting_poll_status TO stg_control;
+GRANT SELECT, INSERT, UPDATE ON public.supplier_accounting_poll_status TO stg_worker;
+GRANT SELECT, INSERT, UPDATE ON public.supplier_balance_observations TO stg_control;

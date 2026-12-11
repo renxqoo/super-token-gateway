@@ -1,5 +1,11 @@
 import { type UpstreamBalance } from '@/api/upstream'
 
+export function availableUpstreamAtoms(balance: UpstreamBalance): string {
+  return (
+    BigInt(balance.balance_atoms) - BigInt(balance.reserved_atoms)
+  ).toString()
+}
+
 function activityRank(balance: UpstreamBalance): number {
   if (BigInt(balance.spent_atoms) > 0n || BigInt(balance.reserved_atoms) > 0n) {
     return 0

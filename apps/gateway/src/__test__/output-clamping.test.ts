@@ -402,9 +402,8 @@ test("symptom: failover from clamped enforcing route to non-enforcing passthroug
     });
     const ch2 = addBackupChannel(fx.snap, fx.snap.channels.get(fx.channelId)!, {
       name: "ch-pass",
-      kind: "custom",
       base_url: "http://127.0.0.1:18082",
-      provider_plugin_id: passPluginId,
+      adapter_version_id: passPluginId,
     });
     const r2 = { ...fx.route, id: crypto.randomUUID(), channel_id: ch2, priority: 10 };
     fx.snap.routesByModel.set("demo-model", [fx.route, r2]);

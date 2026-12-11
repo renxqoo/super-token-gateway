@@ -2,6 +2,104 @@ import { expect, test } from "bun:test";
 import { decodeResponse, encodeResponse } from "../response.ts";
 import { decodeRequest, encodeRequest } from "../request.ts";
 
+test.each([true, false])(
+  "Chat conversion preserves the tool turn when startsNewUserRequest is %s",
+  (startsNewUserRequest) => {
+    const observed: string[] = [];
+    const request = decodeRequest(
+      {
+        messages: [
+          {
+            role: "user",
+            content: "Read the balance",
+            startsNewUserRequest,
+            conversationRequestId: "turn-1",
+            rootRequestId: "root-1",
+            agent: "main",
+            isMeta: false,
+            isAdditionalData: false,
+            isCompactInternal: false,
+            isSummary: false,
+            isSubAgent: false,
+          },
+          {
+            role: "assistant",
+            content: null,
+            startsNewUserRequest: false,
+            tool_calls: [
+              { id: "call_1", type: "function", function: { name: "balance", arguments: "{}" } },
+            ],
+          },
+          { role: "tool", tool_call_id: "call_1", content: "42", conversationRequestId: "turn-1" },
+        ],
+      },
+      "chat",
+      { mode: "compat", onFieldDropped: (field) => observed.push(field) },
+    );
+    expect(encodeRequest(request, "responses", "gpt-6.1-terra", { mode: "compat" }).input).toEqual([
+      {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: "Read the balance" }],
+      },
+      { type: "function_call", call_id: "call_1", name: "balance", arguments: "{}" },
+      { type: "function_call_output", call_id: "call_1", output: "42" },
+    ]);
+    expect(observed).toEqual([
+      "message.startsNewUserRequest",
+      "message.conversationRequestId",
+      "message.rootRequestId",
+      "message.agent",
+      "message.isMeta",
+      "message.isAdditionalData",
+      "message.isCompactInternal",
+      "message.isSummary",
+      "message.isSubAgent",
+    ]);
+  },
+);
+
+test.each([
+  ["strict", { startsNewUserRequest: true }, "startsNewUserRequest"],
+  ["strict", { messageId: "msg-1" }, "messageId"],
+  ["strict", { model: "historical-model" }, "model"],
+  ["strict", { stepSeq: 3 }, "stepSeq"],
+  ["compat", { phase: "final_answer" }, "phase"],
+  ["compat", { max_tokens: 10 }, "max_tokens"],
+  ["compat", { service_tier: "priority" }, "service_tier"],
+  ["compat", { provider_specific_fields: { cache: true } }, "provider_specific_fields"],
+] as const)(
+  "%s Chat conversion rejects unsupported message semantics or strict extensions %j",
+  (mode, fields, key) => {
+    expect(() =>
+      decodeRequest({ messages: [{ role: "user", content: "Hello", ...fields }] }, "chat", {
+        mode,
+      }),
+    ).toThrow(`Cross-protocol conversion cannot preserve message.${key}`);
+  },
+);
+
+test("unknown content-block fields and non-message Responses fields still fail in compat", () => {
+  expect(() =>
+    decodeRequest(
+      {
+        messages: [{ role: "user", content: [{ type: "text", text: "hello", stepSeq: 3 }] }],
+      },
+      "chat",
+      { mode: "compat" },
+    ),
+  ).toThrow("cannot preserve content.stepSeq");
+  expect(() =>
+    decodeRequest(
+      {
+        input: [{ type: "function_call_output", call_id: "call_1", output: "42", stepSeq: 3 }],
+      },
+      "responses",
+      { mode: "compat" },
+    ),
+  ).toThrow("cannot preserve input.stepSeq");
+});
+
 test("symptom: Responses echoed input items with id/status and text-array function_call_output fail conversion", () => {
   const decoded = decodeRequest(
     {
@@ -104,7 +202,7 @@ test.each([
     [{ type: "url_citation", url: "https://example.com", start_index: 0, end_index: 5 }],
   ],
   ["non-array annotations", null],
-] as const)("Responses conversion rejects output text with %s", (_label, annotations) => {
+] as const)("strict Responses conversion rejects output text with %s", (_label, annotations) => {
   expect(() =>
     decodeRequest(
       {
@@ -117,7 +215,7 @@ test.each([
         ],
       },
       "responses",
-      { mode: "compat" },
+      { mode: "strict" },
     ),
   ).toThrow("content.annotations");
 });

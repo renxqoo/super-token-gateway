@@ -255,7 +255,8 @@ export function ChannelSlaCardGrid({
   return (
     <div className='grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'>
       {routes.map((route) => {
-        const family = familyStyles[inferModelFamily(route.model, route.kind)]
+        const family =
+          familyStyles[inferModelFamily(route.model, route.adapter_name)]
         const chip = routeStatusChip(route)
         const slots = route.timeline ?? []
         const rightMeta =

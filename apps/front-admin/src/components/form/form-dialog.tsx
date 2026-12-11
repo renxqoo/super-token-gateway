@@ -19,6 +19,8 @@ type FormDialogProps<In extends FieldValues, Out, Data> = Omit<
   title: string
   description: ReactNode
   wide?: boolean
+  closeOnSuccess?: boolean
+  cancelText?: string
 }
 
 export function FormDialog<In extends FieldValues, Out, Data>({
@@ -26,6 +28,8 @@ export function FormDialog<In extends FieldValues, Out, Data>({
   title,
   description,
   wide = false,
+  closeOnSuccess = true,
+  cancelText = '取消',
   onDone,
   ...form
 }: FormDialogProps<In, Out, Data>) {
@@ -50,7 +54,7 @@ export function FormDialog<In extends FieldValues, Out, Data>({
           onPendingChange={setPending}
           onDone={(result) => {
             onDone?.(result)
-            onClose()
+            if (closeOnSuccess) onClose()
           }}
           secondaryAction={(isPending) => (
             <Button
@@ -59,7 +63,7 @@ export function FormDialog<In extends FieldValues, Out, Data>({
               disabled={isPending}
               onClick={onClose}
             >
-              取消
+              {cancelText}
             </Button>
           )}
         />

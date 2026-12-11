@@ -76,6 +76,7 @@ export function createSettlementQueue(
         meta &&
         !seenFastReqIds.has(item.request_id) &&
         !item.moderation_blocked &&
+        item.provider_request_id === undefined &&
         !item.customer_pricing_snapshot &&
         !item.supplier_pricing_snapshot &&
         item.selected_attempt_id === meta.attemptId &&

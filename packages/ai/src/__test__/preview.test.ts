@@ -12,6 +12,59 @@ const baseUrl = "https://api.openai.example";
 const upstreamModel = "gpt-4o-2026";
 const clientBody = { model: "gpt-4o", messages: [{ role: "user", content: "hi" }] };
 
+test.each([false, true])(
+  "Chat to Responses previews messageId and new client extensions (stream=%s)",
+  async (stream) => {
+    const request = await previewProviderRequest({
+      resolved: {
+        ...provider,
+        config: {
+          ...provider.config,
+          base_dialect: "openai_responses",
+          endpoints: { chat: { path: "/v1/responses" } },
+        },
+      },
+      baseUrl,
+      operation: "chat",
+      upstreamModel,
+      stream,
+      clientBody: {
+        messages: [
+          {
+            role: "user",
+            content: "Read the balance",
+            messageId: "msg-1",
+            stepSeq: 0,
+          },
+          {
+            role: "assistant",
+            content: null,
+            messageId: "msg-2",
+            tool_calls: [
+              { id: "call_1", type: "function", function: { name: "balance", arguments: "{}" } },
+            ],
+          },
+          { role: "tool", content: "42", tool_call_id: "call_1", stepSeq: 2 },
+        ],
+      },
+      requestPolicy: { conversion_mode: "compat" },
+    });
+    expect(request.parameter_compatibility?.dropped_fields).toEqual([
+      "message.messageId",
+      "message.stepSeq",
+    ]);
+    expect(request.prepared_request.body?.input).toEqual([
+      {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: "Read the balance" }],
+      },
+      { type: "function_call", call_id: "call_1", name: "balance", arguments: "{}" },
+      { type: "function_call_output", call_id: "call_1", output: "42" },
+    ]);
+  },
+);
+
 const provider: DeclarativeProvider = {
   name: "openai-like",
   version: "1.0.0",
@@ -29,10 +82,224 @@ const provider: DeclarativeProvider = {
   },
 };
 
+test("Chat native provider preview forwards message extensions in compat", async () => {
+  const messages = [
+    { role: "user", content: "hi", stepSeq: 3, clientNotes: { label: "draft" } },
+    { role: "assistant", content: "Hello", model: "historical-model" },
+  ];
+  const request = await previewProviderRequest({
+    resolved: provider,
+    baseUrl,
+    operation: "chat",
+    upstreamModel,
+    stream: false,
+    clientBody: { messages },
+    requestPolicy: { conversion_mode: "compat" },
+  });
+  expect(request.prepared_request.body?.messages).toEqual(messages);
+  expect(request.parameter_compatibility?.dropped_fields).toEqual([]);
+});
+
 const signer: RequestSigner = {
   staticHeader: () => ({ name: "authorization", value: "Bearer sk-live", valid: true }),
   sign: async () => {},
 };
+
+test("property: request rules match the outbound model and parameters before signing", () => {
+  for (const upstream of ["route-a", "route-b"]) {
+    for (const mode of ["fast", "standard"]) {
+      const binding = compileProviderBinding(provider, {
+        baseUrl,
+        upstreamModel: upstream,
+        channelAdapterConfig: {
+          extra_headers: { "x-option": "default" },
+          request_rules: [
+            {
+              match: { operation: "chat", upstream_model: "route-a", fields: { mode: "fast" } },
+              headers: { "X-Option": "fast" },
+              body_transforms: [{ op: "force_set", path: "vendor_option", value: true }],
+            },
+          ],
+        },
+        routeAdapterOverrides: undefined,
+        requestPolicy: undefined,
+      });
+      const request = planDeclarativeRequest({
+        binding,
+        signer,
+        operation: "chat",
+        clientBody: { ...clientBody, mode },
+        isStream: false,
+      })!;
+      if ("authorize" in request) throw new Error("Expected static authorization");
+      const matches = upstream === "route-a" && mode === "fast";
+      expect(new Headers(request.headers).get("x-option")).toBe(matches ? "fast" : "default");
+      expect(JSON.parse(String(request.body)).vendor_option).toBe(matches ? true : undefined);
+    }
+  }
+});
+
+test("property: conditional request rules cannot overwrite transport or custom auth headers", () => {
+  for (const header of ["host", "Authorization", "Content-Length", "X-Supplier-Key"]) {
+    expect(() =>
+      compileProviderBinding(
+        {
+          ...provider,
+          config: { ...provider.config, auth: { scheme: "header", header_name: "x-supplier-key" } },
+        },
+        {
+          baseUrl,
+          upstreamModel,
+          channelAdapterConfig: {
+            request_rules: [{ match: { operation: "chat" }, headers: { [header]: "override" } }],
+          },
+          routeAdapterOverrides: undefined,
+          requestPolicy: undefined,
+        },
+      ),
+    ).toThrow("Invalid conditional provider request header");
+  }
+});
+
+test("property: conditional body edits are checked against metering authorization", () => {
+  for (const value of [1, 2]) {
+    const binding = compileProviderBinding(provider, {
+      baseUrl,
+      upstreamModel,
+      channelAdapterConfig: {
+        request_rules: [
+          {
+            match: { operation: "chat" },
+            body_transforms: [{ op: "force_set", path: "n", value }],
+          },
+        ],
+      },
+      routeAdapterOverrides: undefined,
+      requestPolicy: undefined,
+    });
+    const request = () =>
+      planDeclarativeRequest({
+        binding,
+        signer,
+        operation: "chat",
+        clientBody,
+        isStream: false,
+        alreadyValidated: true,
+      });
+    if (value === 1) expect(JSON.parse(String(request()!.body)).n).toBe(1);
+    else expect(request).toThrow("Only one generation candidate is supported");
+  }
+});
+
+test("property: conditional rules preserve the configured model and streaming fields", () => {
+  for (const [path, value] of [
+    ["model", "another-model"],
+    ["stream", true],
+    ["engine", "another-model"],
+    ["live", true],
+  ] as const) {
+    const binding = compileProviderBinding(
+      path === "engine" || path === "live"
+        ? {
+            ...provider,
+            config: { ...provider.config, model_field: "engine", stream_field: "live" },
+          }
+        : provider,
+      {
+        baseUrl,
+        upstreamModel,
+        routeAdapterOverrides: undefined,
+        requestPolicy: undefined,
+        channelAdapterConfig: {
+          request_rules: [
+            { match: { operation: "chat" }, body_transforms: [{ op: "force_set", path, value }] },
+          ],
+        },
+      },
+    );
+    expect(() =>
+      planDeclarativeRequest({
+        binding,
+        signer,
+        operation: "chat",
+        clientBody,
+        isStream: false,
+      }),
+    ).toThrow("changed the model or stream binding");
+  }
+});
+
+test("property: token count never uses another generation endpoint in the provider binding", () => {
+  for (const path of ["/v1/responses", "/v1/chat-stream/", "/v1/%72esponses", "/v1/count"]) {
+    const binding = compileProviderBinding(
+      {
+        ...provider,
+        config: {
+          ...provider.config,
+          endpoints: {
+            chat: { path: "/v1/chat/completions", stream_path: "/v1/chat-stream" },
+            responses: { path: "/v1/responses" },
+          },
+          token_count: { chat: { path, input_tokens_path: "usage.input_tokens" } },
+        },
+      },
+      {
+        baseUrl,
+        upstreamModel,
+        channelAdapterConfig: undefined,
+        routeAdapterOverrides: undefined,
+        requestPolicy: undefined,
+      },
+    );
+    const planned = planDeclarativeRequest({
+      binding,
+      signer,
+      operation: "chat",
+      clientBody,
+      isStream: false,
+    })!;
+    expect(planned.tokenCount?.url.pathname).toBe(path === "/v1/count" ? path : undefined);
+  }
+});
+
+test("property: typed provider controls avoid a full-ceiling quote without allowing undeclared inputs", () => {
+  const controls = { vendor_thinking: "boolean", vendor_budget: "nonnegative_integer" } as const;
+  function plan(adapterConfig: ProviderAdapterOverrides, extra: Record<string, unknown>) {
+    return planDeclarativeRequest({
+      binding: compileProviderBinding(provider, {
+        baseUrl,
+        upstreamModel,
+        channelAdapterConfig: adapterConfig,
+        routeAdapterOverrides: undefined,
+        requestPolicy: undefined,
+      }),
+      signer,
+      operation: "chat",
+      clientBody: { ...clientBody, ...extra },
+      isStream: false,
+      estimateInputTokens: true,
+    });
+  }
+  for (const vendor_thinking of [true, false]) {
+    for (const vendor_budget of [0, 1, 1024]) {
+      const fields = { vendor_thinking, vendor_budget };
+      const planned = plan({ text_input_controls: controls }, fields);
+      if (!planned || "authorize" in planned) throw new Error("Expected a static request plan");
+      expect(JSON.parse(planned.body as string)).toMatchObject(fields);
+      expect(planned.estimatedInputTokens).toBeGreaterThanOrEqual(
+        Buffer.byteLength(planned.body as string),
+      );
+      expect(plan({}, fields)?.estimatedInputTokens).toBeUndefined();
+      expect(
+        plan({ text_input_controls: controls }, { ...fields, other: 1 })?.estimatedInputTokens,
+      ).toBeUndefined();
+    }
+  }
+  for (const vendor_budget of [-1, 1.5, "1", { text: "hidden" }])
+    expect(
+      plan({ text_input_controls: controls }, { vendor_budget })?.estimatedInputTokens,
+    ).toBeUndefined();
+});
 
 function executionRequest(adapterConfig: ProviderAdapterOverrides, isStream: boolean) {
   const planned = planDeclarativeRequest({

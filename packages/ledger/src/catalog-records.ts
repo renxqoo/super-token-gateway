@@ -11,7 +11,7 @@ import type {
   BillingAccountPricingOverrideRecord,
   BillingAccountRecord,
   ChannelRecord,
-  RouteRecord,
+  RouteConfiguration,
   UpstreamAccountRecord,
 } from "./types.ts";
 
@@ -59,26 +59,27 @@ export function channelRecord(r: typeof channels.$inferSelect): ChannelRecord {
     id: r.id,
     account_id: r.accountId,
     name: r.name,
-    kind: r.kind,
-    provider_plugin_id: r.providerPluginId,
+    adapter_version_id: r.adapterVersionId,
     base_url: r.baseUrl,
     secret_ciphertext: r.secretCiphertext,
     rpm: r.rpm,
     concurrency: r.concurrency,
-    enabled: r.enabled,
+    state: r.state,
+    connection_revision: r.connectionRevision,
+    verified_connection_revision: r.verifiedConnectionRevision,
     routing_policy: r.routingPolicy,
     adapter_config: r.adapterConfig,
     config_revision: r.configRevision,
   };
 }
 
-export function routeRecord(r: typeof routes.$inferSelect): RouteRecord {
+export function routeConfiguration(r: typeof routes.$inferSelect): RouteConfiguration {
   return {
     id: r.id,
     model_name: r.modelName,
     channel_id: r.channelId,
     upstream_model: r.upstreamModel,
-    operations: r.operations,
+    operation_allowlist: r.operationAllowlist,
     priority: r.priority,
     weight: r.weight,
     billing_price_id: r.billingPriceId,

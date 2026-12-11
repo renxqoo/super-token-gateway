@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import {
@@ -73,7 +74,7 @@ test("streaming ping-only stall failover, UNKNOWN dual-threshold gating, margin 
   try {
     await runtime.start();
     const call = async (m: string, p: string, b?: unknown) => {
-      const r = await internalCall(runtime.internalApp, m, p, b);
+      const r = await internalCall(runtime.internalApp, m, p, b, runtime.db);
       expect(r.status, JSON.stringify(r.data)).toBe(p === "/internal/v1/prices" ? 201 : 200);
       return r.data;
     };
@@ -102,7 +103,7 @@ test("streaming ping-only stall failover, UNKNOWN dual-threshold gating, margin 
     const mkChannel = (name: string, url: string, routing_policy?: Record<string, unknown>) =>
       call("PUT", "/internal/v1/channels", {
         account_id: sup.id,
-        kind: "openai",
+        adapter_version_id: builtinAdapterVersionId("openai"),
         name: `${name}-${tag}`,
         base_url: `${url}/openai`,
         api_key: "k",
@@ -166,7 +167,7 @@ test("streaming ping-only stall failover, UNKNOWN dual-threshold gating, margin 
       model_name: streamModel,
       channel_id: chPing.id,
       upstream_model: "m",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: custFlat10.id,
       cost_version_id: supFlat5.id,
       priority: 10,
@@ -176,7 +177,7 @@ test("streaming ping-only stall failover, UNKNOWN dual-threshold gating, margin 
       model_name: streamModel,
       channel_id: chBackup.id,
       upstream_model: "m",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: custFlat10.id,
       cost_version_id: supFlat5.id,
       priority: 5,
@@ -202,12 +203,12 @@ test("streaming ping-only stall failover, UNKNOWN dual-threshold gating, margin 
       model_name: ambModel,
       channel_id: chHang.id,
       upstream_model: "m",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: custTok.id,
       cost_version_id: supTok.id,
       priority: 10,
       retry_policy: {
-        attempt_timeout_ms: 150,
+        first_content_timeout_ms: 150,
         retry_on_ambiguous: true,
         ambiguous_retry_max_input_tokens: 40,
       },
@@ -216,7 +217,7 @@ test("streaming ping-only stall failover, UNKNOWN dual-threshold gating, margin 
       model_name: ambModel,
       channel_id: chBackup.id,
       upstream_model: "m",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: custTok.id,
       cost_version_id: supTok.id,
       priority: 5,
@@ -253,7 +254,7 @@ test("streaming ping-only stall failover, UNKNOWN dual-threshold gating, margin 
       model_name: marginModel,
       channel_id: chFail503.id,
       upstream_model: "m",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: custFlat10.id,
       cost_version_id: supFlat5.id,
       priority: 10,
@@ -262,7 +263,7 @@ test("streaming ping-only stall failover, UNKNOWN dual-threshold gating, margin 
       model_name: marginModel,
       channel_id: chExpensive.id,
       upstream_model: "m",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: custFlat10.id,
       cost_version_id: supFlat20.id,
       priority: 5,
@@ -328,7 +329,7 @@ test("streaming ping-only stall failover, UNKNOWN dual-threshold gating, margin 
       model_name: cacheModel,
       channel_id: chShort429.id,
       upstream_model: "m",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: custTok.id,
       cost_version_id: supTok.id,
       priority: 10,
@@ -338,7 +339,7 @@ test("streaming ping-only stall failover, UNKNOWN dual-threshold gating, margin 
       model_name: cacheModel,
       channel_id: chBackup.id,
       upstream_model: "m",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: custTok.id,
       cost_version_id: supTok.id,
       priority: 5,

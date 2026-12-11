@@ -84,9 +84,8 @@ export const routeRetryPolicySchema = z
   .object({
     max_attempts: z.number().int().min(1).max(10).optional(),
     retry_on_ambiguous: z.boolean().optional(),
-    attempt_timeout_ms: z.number().int().min(100).max(1_800_000).optional(),
     connect_timeout_ms: z.number().int().min(100).max(60_000).optional(),
-    first_content_timeout_ms: z.number().int().min(1_000).max(1_800_000).optional(),
+    first_content_timeout_ms: z.number().int().min(100).max(1_800_000).optional(),
     stream_idle_timeout_ms: z.number().int().min(1_000).max(1_800_000).optional(),
     total_first_content_budget_ms: z.number().int().min(1_000).max(1_800_000).optional(),
     allow_final_attempt_no_abort: z.boolean().optional(),

@@ -66,7 +66,7 @@ const adminUpdateApiKeySchema = z
 const channelTestSchema = z
   .object({
     mode: z.enum(["live", "dry_run"]).default("live"),
-    probe_mode: z.enum(["models", "chat_minimal"]).optional(),
+    probe_mode: z.enum(["models", "chat_minimal", "balance"]).optional(),
     upstream_model: z.string().trim().min(1).max(200).optional(),
     operation: operationEnum.optional(),
     timeout_ms: z.number().int().min(500).max(20_000).optional(),
@@ -566,6 +566,14 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
     const opts = parsed.data;
     const [ch] = await deps.orm.select().from(channels).where(eq(channels.id, channelId)).limit(1);
     if (!ch) throw new GatewayError(404, "not_found", "Channel not found");
+    const probeMode = opts.probe_mode;
+    if (probeMode === "balance" && opts.mode !== "live") {
+      throw new GatewayError(
+        422,
+        "balance_query_unconfigured",
+        "Verification needs an authenticated balance query",
+      );
+    }
     const adapterCfg =
       ch.adapterConfig &&
       typeof ch.adapterConfig === "object" &&
@@ -575,24 +583,26 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
         : undefined;
     const probeModel = opts.upstream_model ?? "health-check-probe";
     const [preview, probe] = await Promise.all([
-      deps.gateway
-        .previewProvider({
-          provider: ch.kind,
-          ...(ch.providerPluginId ? { provider_plugin_id: ch.providerPluginId } : {}),
-          base_url: ch.baseUrl,
-          operation: opts.operation ?? "chat",
-          upstream_model: probeModel,
-          probe_sample: true,
-          ...(adapterCfg ? { channel_adapter_config: adapterCfg } : {}),
-        })
-        .catch((err) => ({
-          error: err instanceof Error ? err.message : String(err),
-        })),
+      probeMode === "balance"
+        ? Promise.resolve({ basis: "provider_balance" })
+        : deps.gateway
+            .previewProvider({
+              adapter_version_id: ch.adapterVersionId,
+              base_url: ch.baseUrl,
+              operation: opts.operation ?? "chat",
+              upstream_model: probeModel,
+              probe_sample: true,
+              ...(adapterCfg ? { channel_adapter_config: adapterCfg } : {}),
+            })
+            .catch((err) => ({
+              error: err instanceof Error ? err.message : String(err),
+            })),
       opts.mode === "dry_run"
         ? Promise.resolve(null)
         : deps.gateway.ext
             .probeChannel(ch.id, {
-              ...(opts.probe_mode ? { mode: opts.probe_mode } : {}),
+              verify_connection: ch.syncStatus === "SYNCED" && !ch.secretSyncPending,
+              ...(probeMode ? { mode: probeMode } : {}),
               ...(opts.upstream_model ? { upstream_model: opts.upstream_model } : {}),
               ...(opts.operation ? { operation: opts.operation } : {}),
               ...(opts.timeout_ms ? { timeout_ms: opts.timeout_ms } : {}),
@@ -613,13 +623,37 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
       ) ?? null;
     const previewOk = !("error" in preview);
     const probeOk = probe === null ? true : Boolean(probe.ok);
+    const ok = previewOk && probeOk && (!healthItem || healthItem.state !== "OPEN");
+    let verifiedRevision: number | null = null;
+    if (
+      probe &&
+      "verification_recorded" in probe &&
+      probe.verification_recorded === true &&
+      probe.connection_revision === ch.connectionRevision
+    ) {
+      const stored = probe.verified_connection_revision;
+      const [applied] = await deps.orm
+        .update(channels)
+        .set({ verifiedConnectionRevision: typeof stored === "number" ? stored : null })
+        .where(
+          and(
+            eq(channels.id, ch.id),
+            eq(channels.syncStatus, "SYNCED"),
+            eq(channels.desiredRevision, ch.desiredRevision),
+            eq(channels.connectionRevision, ch.connectionRevision),
+          ),
+        )
+        .returning({ revision: channels.verifiedConnectionRevision });
+      verifiedRevision = applied?.revision ?? null;
+    }
     return c.json({
       channel_id: ch.id,
       channel_name: ch.name,
-      enabled: ch.enabled,
+      state: ch.state,
       sync_status: ch.syncStatus,
       mode: opts.mode,
-      ok: previewOk && probeOk && (!healthItem || healthItem.state !== "OPEN"),
+      ok,
+      verified_connection_revision: verifiedRevision,
       health: healthItem,
       probe,
       preview,

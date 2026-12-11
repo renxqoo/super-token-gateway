@@ -32,8 +32,7 @@ export type OnboardingRelease = {
     display_name: string
     provider_brand: string
     description: string
-    category: string
-    context_length: number
+    context_length?: number | null
     max_output_tokens: number
     operations: string[]
     routing_strategy: RoutingStrategy
@@ -45,6 +44,7 @@ export type OnboardingRelease = {
     id: string
     channel_id: string
     upstream_model: string
+    operation_allowlist?: string[] | null
     cost_version_id: string
     priority: number
     weight: number
@@ -107,7 +107,8 @@ export type RoutingDeployment = {
   id: string
   channel_id: string
   upstream_model: string
-  operations: string[]
+  effective_operations: string[]
+  operation_allowlist: string[] | null
   billing_price_id: string
   cost_version_id: string
   enabled: boolean

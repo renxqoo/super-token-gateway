@@ -238,14 +238,12 @@ async function propagateTemplatePriceVersion(
     await tx
       .update(modelCatalog)
       .set({
-        listPriceVersionId: resolvedId,
-        listRates: tpl.rates,
-        currency: tpl.currency,
+        marketPriceVersionId: resolvedId,
         updatedAt: sql`now()`,
       })
       .where(
         and(
-          inArray(modelCatalog.listPriceVersionId, oldIds),
+          inArray(modelCatalog.marketPriceVersionId, oldIds),
           isNull(modelCatalog.pendingReleaseId),
         ),
       );

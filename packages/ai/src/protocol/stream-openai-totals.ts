@@ -1,7 +1,26 @@
 import type { Usage } from "../values/vocabulary.ts";
-import { declaredCacheMiss, usageTotalConflict, usageTotalConflicts } from "./usage.ts";
+import {
+  declaredCacheMiss,
+  includedPromptWrites,
+  usageTotalConflict,
+  usageTotalConflicts,
+} from "./usage.ts";
 
-const counters = ["prompt", "output", "cached", "reasoning", "uncached", "visible"] as const;
+const counters = [
+  "prompt",
+  "output",
+  "cached",
+  "reasoning",
+  "uncached",
+  "visible",
+  "writes",
+  "cache_write_5m_tokens",
+  "cache_write_1h_tokens",
+  "image_input_tokens",
+  "audio_input_tokens",
+  "image_output_tokens",
+  "audio_output_tokens",
+] as const;
 type Counter = (typeof counters)[number];
 
 export function createOpenAIStreamTotals() {
@@ -29,15 +48,25 @@ export function createOpenAIStreamTotals() {
         finalOutput && usage.output_tokens !== undefined ? BigInt(usage.output_tokens) : undefined;
       const reasoning =
         usage.reasoning_tokens === undefined ? undefined : BigInt(usage.reasoning_tokens);
-      const prompt = input === undefined ? undefined : input + (cached ?? 0n);
+      const writes = includedPromptWrites(usage);
+      const nonHit = input === undefined ? undefined : input + writes;
+      const prompt = nonHit === undefined ? undefined : nonHit + (cached ?? 0n);
       const miss = declaredCacheMiss(usage);
       const counts = {
         prompt,
         output,
         cached,
         reasoning,
-        uncached: miss !== undefined ? BigInt(miss) : cached === undefined ? undefined : input,
+        uncached:
+          miss !== undefined ? BigInt(miss) + writes : cached === undefined ? undefined : nonHit,
         visible: output !== undefined && reasoning !== undefined ? output - reasoning : undefined,
+        writes,
+        cache_write_5m_tokens: writes > 0n ? count(usage.cache_write_5m_tokens) : undefined,
+        cache_write_1h_tokens: writes > 0n ? count(usage.cache_write_1h_tokens) : undefined,
+        image_input_tokens: count(usage.image_input_tokens),
+        audio_input_tokens: count(usage.audio_input_tokens),
+        image_output_tokens: count(usage.image_output_tokens),
+        audio_output_tokens: count(usage.audio_output_tokens),
       };
       for (const key of counters) {
         const count = counts[key];
@@ -85,4 +114,8 @@ export function createOpenAIStreamTotals() {
       if (total !== undefined && complete) verified = true;
     },
   };
+}
+
+function count(value: string | undefined): bigint | undefined {
+  return value === undefined ? undefined : BigInt(value);
 }

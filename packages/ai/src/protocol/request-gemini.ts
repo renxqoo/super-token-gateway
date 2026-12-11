@@ -1,3 +1,4 @@
+import { decodeInlineAudio, geminiAudioFormat } from "./request-audio.ts";
 import { object, optionalObject, text } from "../values/errors.ts";
 import { normalizedNumber } from "../values/numbers.ts";
 import {
@@ -14,6 +15,7 @@ import {
   type GeminiThinkingConfig,
 } from "./request-reasoning.ts";
 import type { ConversionMode, NormalRequest, Part, Tool } from "./request-policy.ts";
+import { messageEnvelopeFields } from "./request-policy.ts";
 
 interface GeminiDecodeHelpers {
   mode: ConversionMode;
@@ -21,6 +23,7 @@ interface GeminiDecodeHelpers {
   unsupported: (field: string) => never;
   list: (value: unknown) => unknown[];
   onlyKeys: (value: Record<string, unknown>, allowed: readonly string[], path: string) => void;
+  onlyMessageKeys: GeminiDecodeHelpers["onlyKeys"];
   imageMime: (mime: unknown) => string;
   imageFromData: (data: unknown, mime: unknown) => Part;
   add: (role: unknown, parts: Part[]) => void;
@@ -79,7 +82,8 @@ export function decodeGeminiMessages(
   }
   for (const raw of list(body.contents)) {
     const message = object(raw);
-    onlyKeys(message, ["role", "parts"], "content");
+    const role = message.role === "" ? "user" : (message.role ?? "user");
+    helpers.onlyMessageKeys(message, messageEnvelopeFields("gemini", message)!, "content");
     const parts: Part[] = [];
     for (const value of list(message.parts)) {
       const part = object(value);
@@ -143,7 +147,14 @@ export function decodeGeminiMessages(
         const data = object(inlineData);
         onlyKeys(data, ["mimeType", "mime_type", "data"], "inlineData");
         const mime = pickAlias(data, "mimeType", "mime_type", "inlineData.mimeType", unsupported);
-        parts.push(imageFromData(data.data, mime));
+        if (typeof mime === "string" && mime.startsWith("audio/")) {
+          if (role !== "user") unsupported("inlineData audio role");
+          parts.push(
+            decodeInlineAudio(geminiAudioFormat(mime), data.data, "inlineData audio", unsupported),
+          );
+        } else {
+          parts.push(imageFromData(data.data, mime));
+        }
       } else if (fileData) {
         const data = object(fileData);
         onlyKeys(data, ["mimeType", "mime_type", "fileUri", "file_uri"], "fileData");
@@ -193,7 +204,7 @@ export function decodeGeminiMessages(
         unsupported("Gemini part");
       }
     }
-    add(message.role ?? "user", parts);
+    add(role, parts);
   }
 }
 

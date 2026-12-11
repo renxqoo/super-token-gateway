@@ -62,6 +62,7 @@ test.each([false, true])(
                 input_tokens: String(counts.prompt_tokens - cached),
                 cached_input_tokens: String(cached),
                 output_tokens: String(counts.completion_tokens),
+                audio_input_tokens: "1",
               },
             ]);
             const tails = jsonFrames(result.wire).filter(

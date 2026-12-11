@@ -8,7 +8,7 @@ import {
   providerNameSchema,
   declarativeProviderConfigSchema,
   wasmProviderConfigSchema,
-  adapterOverridesSchema,
+  channelAdapterConfigSchema,
   routeAdapterOverridesSchema,
 } from "./internal-provider-schemas.ts";
 import { pluginStepSchema } from "./internal-catalog-schemas.ts";
@@ -152,7 +152,7 @@ export const pluginReleaseSchema = z
     targets: z
       .array(
         z.union([
-          z.object({ channel_id: z.uuid(), provider_plugin_id: z.uuid() }).strict(),
+          z.object({ channel_id: z.uuid(), adapter_version_id: z.uuid() }).strict(),
           z.object({ plugin_id: z.uuid() }).strict(),
           z
             .object({ route_id: z.uuid(), plugin_pipeline: z.array(pluginStepSchema).max(20) })
@@ -245,8 +245,8 @@ export const testPluginSchema = z
 
 export const previewProviderSchema = z
   .object({
-    provider: providerNameSchema,
-    provider_plugin_id: z.uuid().nullable().optional(),
+    provider: providerNameSchema.optional(),
+    adapter_version_id: z.uuid().optional(),
     base_url: z.url().max(1000),
     operation: operationEnum.default("chat"),
     upstream_model: z.string().min(1).max(200),
@@ -256,7 +256,7 @@ export const previewProviderSchema = z
       .literal(true)
       .describe("Generate a probe request instead of supplying client_body")
       .optional(),
-    channel_adapter_config: adapterOverridesSchema.optional(),
+    channel_adapter_config: channelAdapterConfigSchema.optional(),
     adapter_overrides: routeAdapterOverridesSchema.optional(),
     output_bound: z.number().int().positive().optional(),
     request_policy: requestPolicySchema.optional(),
@@ -270,6 +270,13 @@ export const previewProviderSchema = z
       .optional(),
   })
   .strict()
+  .refine(
+    ({ provider, adapter_version_id }) =>
+      (provider !== undefined) !== (adapter_version_id !== undefined),
+    {
+      message: "Choose an adapter version or a built-in preview preset",
+    },
+  )
   .refine((body) => (body.client_body !== undefined) !== (body.probe_sample === true), {
     message: "Supply either client_body or probe_sample",
   })

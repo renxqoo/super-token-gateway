@@ -26,7 +26,13 @@ import {
   type PricingModifierRecord,
   type RouteRecord,
 } from "@gateway/ledger";
-import { plannedProtocol, MeteredRequestError, type MeteredRequestSignals } from "@gateway/ai";
+import {
+  plannedProtocol,
+  MeteredRequestError,
+  type HostedToolLimits,
+  type MeteredRequestSignals,
+  type MeteredValidationOptions,
+} from "@gateway/ai";
 import { routeBinding } from "./inference/provider-binding.ts";
 import { LruMap, type HydratedCandidate } from "./proxy-state.ts";
 
@@ -38,9 +44,31 @@ export type EffectiveCustomerPrice = {
   cacheKey: string;
   customerSnapshot?: PricingSnapshot;
   supplierSnapshot?: PricingSnapshot;
+  supplierTierSnapshots?: ReadonlyMap<string | undefined, PricingSnapshot>;
   meteredAllowedServiceTier?: string;
+  meteredAllowedAttributes?: Record<string, string>;
   meteredAllowedHostedTools?: ReadonlySet<HostedToolDimension>;
+  hostedToolLimits?: HostedToolLimits;
 };
+
+export function meteredValidationForPrice(
+  price: EffectiveCustomerPrice,
+): MeteredValidationOptions | undefined {
+  const {
+    meteredAllowedServiceTier,
+    meteredAllowedHostedTools,
+    hostedToolLimits,
+    meteredAllowedAttributes,
+  } = price;
+  if (!meteredAllowedServiceTier && !meteredAllowedHostedTools && !meteredAllowedAttributes)
+    return undefined;
+  return {
+    ...(meteredAllowedServiceTier ? { requiredServiceTier: meteredAllowedServiceTier } : {}),
+    ...(meteredAllowedHostedTools ? { allowedHostedTools: meteredAllowedHostedTools } : {}),
+    ...(hostedToolLimits ? { hostedToolLimits } : {}),
+    ...(meteredAllowedAttributes && { requiredPricingAttributes: meteredAllowedAttributes }),
+  };
+}
 
 const resolvedCacheBySnapshot = new WeakMap<
   ConfigSnapshot,
@@ -555,6 +583,7 @@ export function resolveAttemptPricing(input: {
   candidate: HydratedCandidate;
   ratedAt: string | (() => string);
   signals: MeteredRequestSignals;
+  supplierSignals?: MeteredRequestSignals;
   isStream?: boolean;
 }): EffectiveCustomerPrice {
   const { snap, billingAccount, modelName, operation, candidate, signals, isStream } = input;
@@ -577,6 +606,7 @@ export function resolveAttemptPricing(input: {
     hasModifiers ||
     needsFx ||
     Boolean(signals.serviceTier) ||
+    Boolean(signals.pricedAttributes) ||
     signals.hostedTools.size > 0;
 
   if (!maybeNeedsPlan) {
@@ -592,9 +622,13 @@ export function resolveAttemptPricing(input: {
     hasCustomerModCandidates ||
     needsFx ||
     Boolean(signals.serviceTier) ||
-    signals.hostedTools.size > 0;
+    signals.hostedTools.size > 0 ||
+    Boolean(signals.pricedAttributes);
   const evaluateSupplierSnapshot =
-    hasSupplierCardSpec || hasSupplierModCandidates || signals.hostedTools.size > 0;
+    hasSupplierCardSpec ||
+    hasSupplierModCandidates ||
+    signals.hostedTools.size > 0 ||
+    Boolean(signals.pricedAttributes);
 
   if (!evaluateCustomerSnapshot && !evaluateSupplierSnapshot) {
     return base;
@@ -603,6 +637,7 @@ export function resolveAttemptPricing(input: {
   const ratedAt = typeof input.ratedAt === "function" ? input.ratedAt() : input.ratedAt;
   let customerSnapshot: PricingSnapshot | undefined;
   let supplierSnapshot: PricingSnapshot | undefined;
+  let supplierTierSnapshots: Map<string | undefined, PricingSnapshot> | undefined;
   let effectiveOverrideId = base.overrideId;
   let effectiveDiscNum = base.discountNumerator;
   let effectiveDiscDen = base.discountDenominator;
@@ -637,13 +672,66 @@ export function resolveAttemptPricing(input: {
   }
 
   if (evaluateSupplierSnapshot) {
-    supplierSnapshot = resolvePricingSnapshotForCard(
-      plan,
-      rateCardFromPriceVersion(candidate.costPrice),
-      { ...context, side: "SUPPLIER", currency: candidate.costPrice.currency },
-    );
+    const supplierContext =
+      input.supplierSignals === undefined
+        ? context
+        : { ...context, attrs: input.supplierSignals.attrs ?? {} };
+    const card = rateCardFromPriceVersion(candidate.costPrice);
+    const contextForSupplier = {
+      ...supplierContext,
+      side: "SUPPLIER" as const,
+      currency: card.currency,
+    };
+    supplierSnapshot = resolvePricingSnapshotForCard(plan, card, contextForSupplier);
+    if (hasSupplierModCandidates) {
+      const tiers = new Set<string | undefined>(
+        (snap.pricingModifiers ?? [])
+          .filter(
+            (rule) =>
+              rule.enabled &&
+              rule.match.side !== "CUSTOMER" &&
+              (!rule.match.model || rule.match.model === "*" || rule.match.model === modelName),
+          )
+          .map((rule) => rule.match.service_tier)
+          .filter((value): value is string => value !== undefined),
+      );
+      if (tiers.size > 0) {
+        tiers.add("default");
+        tiers.add(undefined);
+        supplierTierSnapshots = new Map(
+          [...tiers].map((tier) => [
+            tier,
+            resolvePricingSnapshotForCard(plan, card, {
+              ...contextForSupplier,
+              service_tier: tier ?? "",
+            }),
+          ]),
+        );
+      }
+    }
   }
 
+  if (signals.pricedAttributes) {
+    for (const [name, value] of Object.entries(signals.pricedAttributes)) {
+      if (
+        ![customerSnapshot, supplierSnapshot].every((snapshot) => {
+          if (!snapshot) return false;
+          const matrix = snap.prices.get(snapshot.rate_card_id)?.pricing_spec?.matrix;
+          return (
+            (snapshot.matched_matrix_index !== null &&
+              matrix?.[snapshot.matched_matrix_index]?.match[name] === value) ||
+            snapshot.applied_modifiers.some(
+              ({ id }) => modifierRecordById(snap, id)?.match.attrs?.[name] === value,
+            )
+          );
+        })
+      )
+        throw new MeteredRequestError(
+          "billing_ceiling",
+          `Missing an explicit customer or supplier price for ${name}`,
+        );
+    }
+  }
   if (signals.serviceTier) {
     const matchedTier =
       customerSnapshot?.applied_modifiers.some(
@@ -701,7 +789,10 @@ export function resolveAttemptPricing(input: {
     discountDenominator: effectiveDiscDen,
     ...(keepCustomerSnapshot && customerSnapshot ? { customerSnapshot } : {}),
     ...(keepSupplierSnapshot && supplierSnapshot ? { supplierSnapshot } : {}),
+    ...(supplierTierSnapshots && { supplierTierSnapshots }),
     ...(signals.serviceTier ? { meteredAllowedServiceTier: signals.serviceTier } : {}),
+    ...(signals.pricedAttributes && { meteredAllowedAttributes: signals.pricedAttributes }),
     ...(signals.hostedTools.size > 0 ? { meteredAllowedHostedTools: signals.hostedTools } : {}),
+    ...(signals.hostedToolLimits ? { hostedToolLimits: signals.hostedToolLimits } : {}),
   };
 }

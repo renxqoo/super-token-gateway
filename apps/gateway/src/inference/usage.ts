@@ -13,6 +13,7 @@ import {
 } from "@gateway/kernel";
 import {
   cacheWritePartitionMatches,
+  hostedToolDimensions,
   type HostedToolDimension,
   type Operation,
   type Usage,
@@ -23,7 +24,6 @@ import {
   estimateUncachedInput,
   retainInputEvidence,
   streamUsageForSettlement,
-  withoutOutputUsage,
   type PlaintextStats,
 } from "@gateway/ai";
 import { observedPromptCacheTokens } from "./attempt/usage.ts";
@@ -54,11 +54,7 @@ function completeUnrequestedHostedToolUsage(
     supplierSnapshot,
   } = pricing;
   let usage = observed;
-  for (const dim of [
-    "web_search_calls",
-    "code_interpreter_sessions",
-    "file_search_calls",
-  ] as const) {
+  for (const dim of hostedToolDimensions) {
     if (usage?.[dim] !== undefined || authorizedHostedTools?.has(dim)) continue;
     if (
       (customerSnapshot
@@ -241,12 +237,23 @@ function fitEstimatedUsage(
   return null;
 }
 
+function hasReportedMediaOutput(usage: Usage | undefined): boolean {
+  return [
+    usage?.audio_output_tokens,
+    usage?.image_output_tokens,
+    usage?.audio_ms,
+    usage?.audio_seconds,
+    usage?.images,
+  ].some((count) => Number(count) > 0);
+}
+
 export function buildModerationUsageFallback(
   observed: Usage | undefined,
   inputChars: number,
   outputChars: number,
   options: {
     preparedBody: string | Uint8Array;
+    allowInputEstimation?: boolean;
     outputStats: PlaintextStats;
     customerPrice: PriceVersionRecord;
     supplierPrice: PriceVersionRecord;
@@ -272,9 +279,11 @@ export function buildModerationUsageFallback(
   if (missingAuthorizedToolUsage(observed, options.authorizedHostedTools)) {
     return null;
   }
-  const estimateInput = observed?.input_tokens === undefined;
+  const estimateInput =
+    options.allowInputEstimation !== false && observed?.input_tokens === undefined;
   const inputFloor = estimateInput ? Number(estimateUncachedInput(observed, 0n)) : 0;
   const estimateOutput = observed?.output_tokens === undefined;
+  if (estimateOutput && hasReportedMediaOutput(observed)) return null;
   const observedReasoning = estimateOutput ? Number(observed?.reasoning_tokens ?? "0") : 0;
   if (!Number.isSafeInteger(observedReasoning) || observedReasoning < 0) return null;
   let estInput = 0;
@@ -311,11 +320,14 @@ export function buildModerationUsageFallback(
   }
   if (!Number.isSafeInteger(inputFloor) || estInput < inputFloor || estOutput < observedReasoning)
     return null;
-  const assemble = (inTokens: number, outTokens: number): Usage => ({
-    ...observed,
-    ...(estimateInput ? { input_tokens: String(Math.max(inputFloor, inTokens)) } : {}),
-    ...(estimateOutput ? { output_tokens: String(Math.max(observedReasoning, outTokens)) } : {}),
-  });
+  const assemble = (inTokens: number, outTokens: number): Usage => {
+    const usage = {
+      ...observed,
+      ...(estimateInput ? { input_tokens: String(Math.max(inputFloor, inTokens)) } : {}),
+      ...(estimateOutput ? { output_tokens: String(Math.max(observedReasoning, outTokens)) } : {}),
+    };
+    return observed ? retainInputEvidence(observed, usage) : usage;
+  };
   const candidate = assemble(estInput, estOutput);
   if (
     !cacheWritePartitionMatches(
@@ -459,12 +471,15 @@ export function buildEstimatedStreamUsage(input: {
   observedUsage: Usage | undefined;
   preparedBody: string | Uint8Array;
   inputChars: number | undefined;
+  visibleInputTokens?: number;
+  allowInputEstimation?: boolean;
   outputStats: PlaintextStats;
   tokenizerEstimate?: { input_tokens?: number; output_tokens?: number };
   streamCompleted: boolean;
   finalOutputUsage?: boolean;
   outputTokenFloor?: string | undefined;
   allowEstimation?: boolean;
+  interruptedOutputLimit?: number;
   heldCustomerAtoms: bigint;
   heldSupplierAtoms: bigint;
 }): { usage: Usage; estimated: boolean } | null {
@@ -491,9 +506,7 @@ export function buildEstimatedStreamUsage(input: {
   const provisionalOutput =
     streamCompleted && !finalOutputUsage ? rawObservedUsage?.output_tokens : undefined;
   const observedUsage = completeUnrequestedHostedToolUsage(
-    provisionalOutput !== undefined && rawObservedUsage
-      ? withoutOutputUsage(rawObservedUsage)
-      : streamUsageForSettlement(rawObservedUsage, finalOutputUsage),
+    streamUsageForSettlement(rawObservedUsage, finalOutputUsage, streamCompleted),
     input,
   );
   if (missingAuthorizedToolUsage(observedUsage, authorizedHostedTools)) {
@@ -549,9 +562,11 @@ export function buildEstimatedStreamUsage(input: {
     if (exact && fitsHold(exact)) return { usage: exact, estimated: false };
   }
 
-  const estimateInput = observedUsage?.input_tokens === undefined;
+  const estimateInput =
+    input.allowInputEstimation !== false && observedUsage?.input_tokens === undefined;
   const inputFloor = estimateInput ? Number(estimateUncachedInput(observedUsage, 0n)) : 0;
   const estimateOutput = observedUsage?.output_tokens === undefined;
+  if (estimateOutput && hasReportedMediaOutput(observedUsage)) return null;
   if ((estimateInput || estimateOutput) && (!allowEstimation || outputStats.chunks === 0))
     return null;
   const outputFloor = estimateOutput
@@ -567,7 +582,12 @@ export function buildEstimatedStreamUsage(input: {
     const measured = tokenizerEstimate?.input_tokens;
     const inputTokens =
       (measured !== undefined ? estimatedUncachedInput(measured, observedUsage) : undefined) ??
-      estimatedUncachedInput(estimateInputTokensFromBody(preparedBody, inputChars), observedUsage);
+      estimatedUncachedInput(
+        input.visibleInputTokens === undefined
+          ? estimateInputTokensFromBody(preparedBody, inputChars)
+          : Math.max(1, input.visibleInputTokens),
+        observedUsage,
+      );
     if (inputTokens === undefined) return null;
     estInput = inputTokens;
   }
@@ -598,15 +618,21 @@ export function buildEstimatedStreamUsage(input: {
       supplierSnapshot,
     );
     if (ceiling !== undefined && estOutput > ceiling) estOutput = ceiling;
+    if (!streamCompleted && input.interruptedOutputLimit !== undefined) {
+      estOutput = Math.min(estOutput, input.interruptedOutputLimit);
+    }
   }
 
   if (!Number.isSafeInteger(inputFloor) || estInput < inputFloor || estOutput < outputFloor)
     return null;
-  const assemble = (inTokens: number, outTokens: number): Usage => ({
-    ...observedUsage,
-    ...(estimateInput ? { input_tokens: String(Math.max(inputFloor, inTokens)) } : {}),
-    ...(estimateOutput ? { output_tokens: String(Math.max(outputFloor, outTokens)) } : {}),
-  });
+  const assemble = (inTokens: number, outTokens: number): Usage => {
+    const usage = {
+      ...observedUsage,
+      ...(estimateInput ? { input_tokens: String(Math.max(inputFloor, inTokens)) } : {}),
+      ...(estimateOutput ? { output_tokens: String(Math.max(outputFloor, outTokens)) } : {}),
+    };
+    return observedUsage ? retainInputEvidence(observedUsage, usage) : usage;
+  };
 
   let candidate = assemble(estInput, estOutput);
   if (

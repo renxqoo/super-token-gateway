@@ -1,4 +1,5 @@
 import type { SQL } from "bun";
+import type { Operation } from "@gateway/ai/values";
 import type { ModelOnboardingInput, RouteReleaseIntent } from "@gateway/contracts";
 import { drizzle } from "drizzle-orm/bun-sql";
 import {
@@ -190,8 +191,8 @@ export const apiKeyRecords = pgTable("api_key_records", {
 
 export const upstreamAccounts = pgTable("upstream_accounts", {
   id: uuid("id").primaryKey(),
-  name: text("name").notNull().unique(),
-  gatewayName: text("gateway_name"),
+  name: text("name").notNull(),
+  pendingName: text("pending_name"),
   state: text("state")
     .$type<"ACTIVE" | "DISABLED" | "RECONCILE_REQUIRED">()
     .notNull()
@@ -212,8 +213,7 @@ export const channels = pgTable("channels", {
     .notNull()
     .references(() => upstreamAccounts.id),
   name: text("name").notNull(),
-  kind: text("kind").notNull(),
-  providerPluginId: uuid("provider_plugin_id"),
+  adapterVersionId: uuid("adapter_version_id").notNull(),
   providerBindingRevision: bigint("provider_binding_revision", { mode: "number" })
     .notNull()
     .default(0),
@@ -222,7 +222,13 @@ export const channels = pgTable("channels", {
   secretSyncPending: boolean("secret_sync_pending").notNull().default(false),
   rpm: integer("rpm").notNull().default(1_000_000),
   concurrency: integer("concurrency").notNull().default(1000),
-  enabled: boolean("enabled").notNull().default(true),
+  state: text("state")
+    .$type<import("@gateway/contracts").ChannelState>()
+    .notNull()
+    .default("DRAFT"),
+  pendingState: text("pending_state").$type<"ACTIVE" | "PAUSED">(),
+  connectionRevision: bigint("connection_revision", { mode: "number" }).notNull().default(0),
+  verifiedConnectionRevision: bigint("verified_connection_revision", { mode: "number" }),
   routingPolicy: jsonb("routing_policy").$type<Record<string, unknown>>().notNull().default({}),
   adapterConfig: jsonb("adapter_config").$type<Record<string, unknown>>().notNull().default({}),
   desiredRevision: integer("desired_revision").notNull().default(1),
@@ -285,26 +291,40 @@ export const routeReleaseRequests = pgTable("route_release_requests", {
     .defaultNow(),
 });
 
+export type ModelConfiguration = {
+  displayName: string;
+  providerBrand: string;
+  description: string;
+  contextLength: number | null;
+  maxOutputTokens: number;
+  operations: Operation[];
+  routingStrategy: "WEIGHTED" | "ROUND_ROBIN" | "LEAST_LATENCY";
+  adaptiveRouting: AdaptiveRoutingSetting | null;
+  tags: string[];
+  marketPriceVersionId: string | null;
+  isPublic: boolean;
+  enabled: boolean;
+};
+
 export const modelCatalog = pgTable("model_catalog", {
   name: text("name").primaryKey(),
+  creationId: uuid("creation_id"),
   displayName: text("display_name").notNull(),
   providerBrand: text("provider_brand").notNull().default("gateway"),
   description: text("description").notNull().default(""),
-  category: text("category").notNull().default("chat"),
-  contextLength: integer("context_length").notNull().default(128_000),
+  contextLength: integer("context_length"),
   maxOutputTokens: integer("max_output_tokens").notNull().default(32_768),
-  operations: text("operations").array().notNull(),
+  operations: text("operations").array().$type<Operation[]>().notNull(),
   routingStrategy: text("routing_strategy")
     .$type<"WEIGHTED" | "ROUND_ROBIN" | "LEAST_LATENCY">()
     .notNull()
     .default("WEIGHTED"),
   adaptiveRouting: jsonb("adaptive_routing").$type<AdaptiveRoutingSetting>(),
   tags: text("tags").array().notNull().default([]),
-  listPriceVersionId: uuid("list_price_version_id"),
-  listRates: jsonb("list_rates").$type<Pricing["rates"]>().notNull().default({}),
-  currency: text("currency").notNull().default("USD"),
+  marketPriceVersionId: uuid("market_price_version_id").references(() => priceVersionSnapshots.id),
   isPublic: boolean("is_public").notNull().default(true),
   enabled: boolean("enabled").notNull().default(true),
+  pendingConfiguration: jsonb("pending_configuration").$type<Partial<ModelConfiguration>>(),
   pendingReleaseId: uuid("pending_release_id").references(() => routeReleaseRequests.id),
   desiredRevision: integer("desired_revision").notNull().default(1),
   syncedRevision: integer("synced_revision").notNull().default(0),
@@ -323,7 +343,7 @@ export const routes = pgTable("routes", {
     .notNull()
     .references(() => channels.id),
   upstreamModel: text("upstream_model").notNull(),
-  operations: text("operations").array().notNull(),
+  operationAllowlist: text("operation_allowlist").array().$type<Operation[]>(),
   priority: integer("priority").notNull().default(0),
   weight: doublePrecision("weight").notNull().default(1),
   billingPriceId: uuid("billing_price_id").notNull(),

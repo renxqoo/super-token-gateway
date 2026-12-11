@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../tests/fixtures/provider-adapters.ts";
 import {
   verify,
   until,
@@ -559,7 +560,7 @@ synchronous_commit = on
   const channel = await admin("catalog", "channels", "PUT", {
     name: "drill",
     account_id: account.id,
-    kind: "openai",
+    adapter_version_id: builtinAdapterVersionId("openai"),
     base_url: `http://127.0.0.1:${upstream.port}`,
     api_key: "drill-upstream",
   });
@@ -580,7 +581,7 @@ synchronous_commit = on
   const supplierPrice = await admin("finance", "prices", "POST", { ...tariff, side: "SUPPLIER" });
   await admin("catalog", "routes", "PUT", {
     model_name: "drill-model",
-    operations: ["chat"],
+    operation_allowlist: ["chat"],
     upstream_model: "upstream",
     channel_id: channel.id,
     billing_price_id: customerPrice.id,

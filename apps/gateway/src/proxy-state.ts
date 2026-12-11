@@ -4,7 +4,7 @@ import {
   type ReservationMeasurement,
   type ReservationOutputBound,
 } from "@gateway/kernel";
-import type { Operation, Usage } from "@gateway/ai/values";
+import { hostedToolDimensions, type Operation, type Usage } from "@gateway/ai/values";
 import {
   fastUuid,
   type ApiKeyRecord,
@@ -219,7 +219,13 @@ export class ProxyRuntimeState {
     }
     const ck =
       price.basis === "PROVIDER_USAGE" && measurement.images === undefined
-        ? `${cacheKey ?? price.id}:${outputBound}:${measurement.estimatedInputTokens ?? ""}`
+        ? `${cacheKey ?? price.id}:${outputBound}:${measurement.estimatedInputTokens ?? ""}:${measurement.visibleInputTokens ?? ""}:${
+            measurement.authorizedHostedTools === undefined
+              ? "*"
+              : hostedToolDimensions
+                  .filter((dimension) => measurement.authorizedHostedTools?.has(dimension))
+                  .join(",")
+          }:${hostedToolDimensions.map((dimension) => measurement.maxToolCalls?.[dimension] ?? "").join(",")}:${measurement.maxTotalToolCalls ?? ""}`
         : null;
     if (ck !== null) {
       const hit = this.quoteCache.get(ck);

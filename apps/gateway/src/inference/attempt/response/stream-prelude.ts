@@ -195,6 +195,7 @@ export async function inspectStreamPrelude(
           (chunk, final): SSEEvent | undefined | Promise<SSEEvent | undefined> => {
             const { events, error: framingError } = decoder.read(chunk, final);
             telemetry.requestTrace?.observeUpstream(events, tracedUpstreamProtocol);
+            context.observePreludeCorrelation?.(events);
             if (isWasmStreamProvider) {
               return inspectWasmEvents(events).then((frame) => {
                 if (!frame && framingError) throw framingError;

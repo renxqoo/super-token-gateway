@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../tests/fixtures/provider-adapters.ts";
 import { seedMixedPlugins } from "./bench-mixed.ts";
 
 export async function seedProductionBenchmarkCatalog({
@@ -46,7 +47,7 @@ export async function seedProductionBenchmarkCatalog({
       callInternal("PUT", "/internal/v1/channels", {
         account_id: acc.id,
         name: idx === 0 ? "bprod-primary" : `bprod-primary-${idx + 1}`,
-        kind: "openai",
+        adapter_version_id: builtinAdapterVersionId("openai"),
         base_url: `http://127.0.0.1:${port}/openai`,
         api_key: `sk-bprod-p-${idx}`,
         rpm: 10_000_000,
@@ -58,7 +59,7 @@ export async function seedProductionBenchmarkCatalog({
   const chBackup = await callInternal("PUT", "/internal/v1/channels", {
     account_id: acc.id,
     name: "bprod-backup",
-    kind: "openai",
+    adapter_version_id: builtinAdapterVersionId("openai"),
     base_url: `http://127.0.0.1:${mockPorts[0]}/openai`,
     api_key: "sk-bprod-b",
     rpm: 10_000_000,
@@ -104,7 +105,7 @@ export async function seedProductionBenchmarkCatalog({
       model_name: "bprod-fast",
       channel_id: ch.id,
       upstream_model: "bprod-fast-up",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: custPrice.id,
       cost_version_id: supPrice.id,
     });
@@ -113,7 +114,7 @@ export async function seedProductionBenchmarkCatalog({
     model_name: "bprod-long",
     channel_id: chPrimary.id,
     upstream_model: "bprod-long-up",
-    operations: ["chat"],
+    operation_allowlist: ["chat"],
     billing_price_id: custPrice.id,
     cost_version_id: supPrice.id,
   });
@@ -121,7 +122,7 @@ export async function seedProductionBenchmarkCatalog({
     model_name: "bprod-failover",
     channel_id: chPrimary.id,
     upstream_model: "bprod-broken-up",
-    operations: ["chat"],
+    operation_allowlist: ["chat"],
     priority: 10,
     billing_price_id: custPrice.id,
     cost_version_id: supPrice.id,
@@ -131,7 +132,7 @@ export async function seedProductionBenchmarkCatalog({
     model_name: "bprod-failover",
     channel_id: chBackup.id,
     upstream_model: "bprod-fast-up",
-    operations: ["chat"],
+    operation_allowlist: ["chat"],
     priority: 5,
     billing_price_id: custPrice.id,
     cost_version_id: supPrice.id,

@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import type { BodyTransformRule } from "@gateway/ai";
 import { createGatewayRuntime } from "@gateway/gateway";
@@ -349,7 +350,7 @@ export function registerFailoverCases() {
       });
       const deadCh = await call("PUT", "/internal/v1/channels", {
         account_id: account.id,
-        kind: "openai",
+        adapter_version_id: builtinAdapterVersionId("openai"),
         name: `dead-${tag}`,
         base_url: `http://127.0.0.1:${deadPort}/openai`,
         api_key: "k",
@@ -358,7 +359,7 @@ export function registerFailoverCases() {
       });
       const liveCh = await call("PUT", "/internal/v1/channels", {
         account_id: account.id,
-        kind: "openai",
+        adapter_version_id: builtinAdapterVersionId("openai"),
         name: `live-${tag}`,
         base_url: `${B.url}/openai`,
         api_key: "k",
@@ -393,7 +394,7 @@ export function registerFailoverCases() {
         model_name: model,
         channel_id: deadCh.id,
         upstream_model: "m",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: customer.id,
         cost_version_id: supplier.id,
         priority: 10,
@@ -403,7 +404,7 @@ export function registerFailoverCases() {
         model_name: model,
         channel_id: liveCh.id,
         upstream_model: "m",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: customer.id,
         cost_version_id: supplier.id,
         priority: 0,
@@ -658,22 +659,22 @@ export function registerFailoverCases() {
           model_name: ctx.model,
           channel_id: ctx.channels[0]!.id,
           upstream_model: "timeout-primary",
-          operations: ["chat"],
+          operation_allowlist: ["chat"],
           billing_price_id: ctx.customer.id,
           cost_version_id: ctx.supplierPrices[0]!.id,
           priority: 10,
-          retry_policy: { max_attempts: 2, attempt_timeout_ms: primaryTimeout },
+          retry_policy: { max_attempts: 2, first_content_timeout_ms: primaryTimeout },
         });
         await internalCall(runtime.internalApp, "PUT", "/internal/v1/routes", {
           id: ctx.routes[1]!.id,
           model_name: ctx.model,
           channel_id: ctx.channels[1]!.id,
           upstream_model: "timeout-backup",
-          operations: ["chat"],
+          operation_allowlist: ["chat"],
           billing_price_id: ctx.customer.id,
           cost_version_id: ctx.supplierPrices[0]!.id,
           priority: 0,
-          retry_policy: { max_attempts: 2, attempt_timeout_ms: backupTimeout },
+          retry_policy: { max_attempts: 2, first_content_timeout_ms: backupTimeout },
         });
         const res = await ctx.chat();
         expect(res.status).toBe(200);
@@ -751,7 +752,7 @@ export function registerFailoverCases() {
         "/internal/v1/channels",
         {
           account_id: ctx.channels[1]!.account_id,
-          kind: "anthropic",
+          adapter_version_id: builtinAdapterVersionId("anthropic"),
           name: `anthropic-backup-${crypto.randomUUID().slice(0, 6)}`,
           base_url: `${backup.url}/anthropic`,
           api_key: "k",
@@ -765,7 +766,7 @@ export function registerFailoverCases() {
         model_name: ctx.model,
         channel_id: anthropicChannel.data.id,
         upstream_model: "claude-sonnet",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: ctx.customer.id,
         cost_version_id: ctx.supplierPrices[0]!.id,
         priority: 0,

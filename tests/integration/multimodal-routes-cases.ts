@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { getBuiltinPlugin, type WasmRuntimeExecutor } from "@gateway/plugin-engine";
 import { createGatewayRuntime } from "@gateway/gateway";
@@ -128,7 +129,7 @@ export function registerMultimodalCases() {
       const { data: ch } = await internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
         account_id: acc.id,
         name: "media-openai",
-        kind: "openai",
+        adapter_version_id: builtinAdapterVersionId("openai"),
         base_url: `http://127.0.0.1:${mockServer.port}/openai`,
         api_key: "sk-media",
       });
@@ -258,7 +259,7 @@ export function registerMultimodalCases() {
         model_name: "omni-model",
         channel_id: ch.id,
         upstream_model: "omni-up",
-        operations: ["chat", "moderations", "image_edits"],
+        operation_allowlist: ["chat", "moderations", "image_edits"],
         billing_price_id: tokenCustPrice.id,
         cost_version_id: tokenSupPrice.id,
         plugin_pipeline: [{ plugin_id: String(plugin.id), priority: 1 }],
@@ -267,7 +268,7 @@ export function registerMultimodalCases() {
         model_name: "tts-1",
         channel_id: ch.id,
         upstream_model: "tts-up",
-        operations: ["speech"],
+        operation_allowlist: ["speech"],
         billing_price_id: charCustPrice.id,
         cost_version_id: charSupPrice.id,
       });
@@ -275,7 +276,7 @@ export function registerMultimodalCases() {
         model_name: "whisper-1",
         channel_id: ch.id,
         upstream_model: "whisper-up",
-        operations: ["transcription"],
+        operation_allowlist: ["transcription"],
         billing_price_id: audioSecCustPrice.id,
         cost_version_id: audioSecSupPrice.id,
       });
@@ -454,7 +455,7 @@ export function registerMultimodalCases() {
             model_name: charModel,
             channel_id: ch.id,
             upstream_model: "character-fixture",
-            operations,
+            operation_allowlist: operations,
             billing_price_id: charCustPrice.id,
             cost_version_id: charSupPrice.id,
           })

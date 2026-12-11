@@ -1,5 +1,6 @@
 import type { SQL } from "bun";
 import type { ProviderResponseObservation } from "@gateway/ai";
+import type { Usage } from "@gateway/ai/values";
 
 export type ReconciliationReason =
   | "usage_missing"
@@ -38,6 +39,15 @@ export type InferenceAttemptDiagnostic = ProviderResponseObservation & {
   sent_output_tokens?: string;
   reserved_output_tokens?: number;
   output_limit_source?: "request" | "gateway" | "request_or_gateway" | "provider_adapter";
+  input_reservation?: {
+    visible_tokens: number;
+    tokenizer_input_tokens?: number;
+    provider_input_tokens?: number;
+    media_estimate_tokens: number;
+    wire_text_estimate_tokens?: number;
+    customer_price_ceiling?: string;
+    supplier_price_ceiling?: string;
+  };
   response_body_limit?: {
     limit_bytes: number;
     observed_bytes_at_least?: number;
@@ -48,6 +58,7 @@ export type InferenceAttemptDiagnostic = ProviderResponseObservation & {
     source?: "observed" | "estimated" | "observed_partial";
     missing_dimensions?: string[];
   };
+  usage_outside_authorization?: { usage: Usage; source: "observed" | "estimated" };
   gateway_error?: { code: string; stage: string; message?: string };
   legacy_error?: { code: string; message?: string };
   reconciliation_reason?: ReconciliationReason;

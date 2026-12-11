@@ -484,7 +484,6 @@ function matchesProviderToken(candidate: HydratedCandidate, token: string): bool
     : [];
   return (
     candidate.channel.name.toLowerCase() === normalized ||
-    candidate.channel.kind.toLowerCase() === normalized ||
     candidate.channel.id.toLowerCase() === normalized ||
     policyTags.some((t) => t.toLowerCase() === normalized)
   );

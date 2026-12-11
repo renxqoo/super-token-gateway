@@ -1,5 +1,9 @@
+import {
+  assertChannelConnectionVerified,
+  recordChannelVerification,
+} from "./catalog-channel-verification.ts";
 import type { SQL } from "bun";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { canonical, DomainError, type AdaptiveRoutingSetting } from "@gateway/kernel";
 import type { Operation } from "@gateway/ai/values";
 import {
@@ -16,13 +20,12 @@ import {
 } from "./schema.ts";
 import type {
   AdapterOverrides,
-  ChannelKind,
   ChannelRecord,
   EpochStamp,
   ModelRecord,
   PluginPipelineStep,
   BillingAccountPricingOverrideRecord,
-  RouteRecord,
+  RouteConfiguration,
   RouteRetryPolicy,
   RoutingStrategy,
   UpstreamAccountRecord,
@@ -39,16 +42,23 @@ import { bumpEpoch } from "./catalog-epoch.ts";
 import {
   channelRecord,
   pricingOverrideRecord,
-  routeRecord,
+  routeConfiguration,
   upstreamAccountRecord,
 } from "./catalog-records.ts";
 import { supportsProviderTaskQuery } from "@gateway/ai";
+import {
+  assertRouteOperationAllowlist,
+  assertRoutePluginBindings,
+  validateModelRouteChange,
+  type ValidateExpandedModelRoutes,
+  type ValidateRouteWrite,
+} from "./catalog-route-operations.ts";
 
 function routeResult(
   r: typeof routes.$inferSelect,
   epoch: number,
-): RouteRecord & { config_epoch: number; source_revision: number } {
-  return { ...routeRecord(r), source_revision: r.sourceRevision, config_epoch: epoch };
+): RouteConfiguration & { config_epoch: number; source_revision: number } {
+  return { ...routeConfiguration(r), source_revision: r.sourceRevision, config_epoch: epoch };
 }
 
 const catalogCreateCollision = new Error("Catalog record was just created");
@@ -96,7 +106,7 @@ export function createCatalogRepository(db: SQL) {
 
     async upsertUpstreamAccount(input: {
       id?: string;
-      name: string;
+      name?: string;
       state?: "ACTIVE" | "DISABLED" | "RECONCILE_REQUIRED";
       expected_state?: "ACTIVE" | "DISABLED" | "RECONCILE_REQUIRED";
       source_revision?: number;
@@ -115,6 +125,17 @@ export function createCatalogRepository(db: SQL) {
               "stale_revision",
               "Incoming upstream account revision is older than current Gateway revision",
             );
+          }
+          if (sourceRev !== undefined && existing.sourceRevision === sourceRev) {
+            const [epoch] = await tx
+              .select({ version: configEpoch.version })
+              .from(configEpoch)
+              .where(eq(configEpoch.id, 1));
+            return {
+              ...upstreamAccountRecord(existing),
+              source_revision: existing.sourceRevision,
+              config_epoch: epoch!.version,
+            };
           }
           if (input.expected_state !== undefined && existing.state !== input.expected_state) {
             throw new DomainError(
@@ -167,7 +188,7 @@ export function createCatalogRepository(db: SQL) {
           const [r] = await tx
             .update(upstreamAccounts)
             .set({
-              name: input.name,
+              name: input.name ?? existing.name,
               state: nextState,
               revision: sql`${upstreamAccounts.revision} + 1`,
               ...(sourceRev !== undefined ? { sourceRevision: sourceRev } : {}),
@@ -182,6 +203,8 @@ export function createCatalogRepository(db: SQL) {
             config_epoch: epoch,
           };
         }
+        if (input.name === undefined)
+          throw new DomainError("not_found", "Upstream account not found");
         const [r] = await tx
           .insert(upstreamAccounts)
           .values({
@@ -215,45 +238,62 @@ export function createCatalogRepository(db: SQL) {
       });
     },
 
-    async getChannelProviderId(id: string): Promise<string | null | undefined> {
+    async getChannelAdapterVersionId(id: string): Promise<string | undefined> {
       const [row] = await orm
-        .select({ providerId: channels.providerPluginId })
+        .select({ providerId: channels.adapterVersionId })
         .from(channels)
         .where(eq(channels.id, id));
       return row ? row.providerId : undefined;
     },
 
+    verifyChannelConnection: (id: string, connectionRevision: number, ok: boolean) =>
+      recordChannelVerification(orm, id, connectionRevision, ok),
+
     async upsertChannel(input: {
       id?: string;
       account_id: string;
       name: string;
-      kind: ChannelKind;
-      provider_plugin_id?: string | null;
+      adapter_version_id?: string;
       base_url: string;
       secret_ciphertext?: string;
       rpm: number;
       concurrency: number;
-      enabled?: boolean;
+      state?: import("@gateway/kernel").ChannelState;
       routing_policy?: Record<string, unknown>;
       adapter_config?: AdapterOverrides;
       source_revision?: number;
+      expected_connection_revision?: number;
     }): Promise<ChannelRecord & { config_epoch: number; source_revision: number }> {
       const id = input.id ?? crypto.randomUUID();
-      const enabled = input.enabled ?? true;
       const routingPolicy = input.routing_policy ?? {};
       const adapterConfig = input.adapter_config ?? {};
       const sourceRev = input.source_revision;
       return retryCatalogCreate(orm, async (tx) => {
         const [existing] = await tx
-          .select({
-            providerId: channels.providerPluginId,
-            baseUrl: channels.baseUrl,
-            secretCiphertext: channels.secretCiphertext,
-            sourceRevision: channels.sourceRevision,
-          })
+          .select()
           .from(channels)
           .where(eq(channels.id, id))
           .for("no key update");
+        const state = input.state ?? existing?.state ?? "DRAFT";
+        if (input.state === "ACTIVE") {
+          if (
+            existing?.state === "ACTIVE" &&
+            sourceRev !== undefined &&
+            sourceRev === existing.sourceRevision &&
+            existing.connectionRevision === input.expected_connection_revision
+          ) {
+            const [epoch] = await tx
+              .select({ version: configEpoch.version })
+              .from(configEpoch)
+              .where(eq(configEpoch.id, 1));
+            return {
+              ...channelRecord(existing),
+              source_revision: existing.sourceRevision,
+              config_epoch: epoch!.version,
+            };
+          }
+          assertChannelConnectionVerified(existing, input, adapterConfig);
+        }
         if (existing && sourceRev !== undefined && existing.sourceRevision > sourceRev) {
           throw new DomainError(
             "stale_revision",
@@ -277,39 +317,40 @@ export function createCatalogRepository(db: SQL) {
             "api_key is required when creating a channel",
           );
         }
-        const requestedProvider = input.provider_plugin_id ?? existing?.providerId;
-        const providerWhere = requestedProvider
-          ? eq(plugins.id, requestedProvider)
-          : and(eq(plugins.name, input.kind), eq(plugins.builtin, true));
-        const [provider] = await tx
-          .select({ id: plugins.id })
-          .from(plugins)
-          .where(and(providerWhere, eq(plugins.capability, "PROVIDER"), eq(plugins.enabled, true)))
-          .orderBy(desc(plugins.createdAt), asc(plugins.id))
-          .limit(1)
-          .for("share");
-        if ((enabled || input.provider_plugin_id) && !provider) {
-          throw new DomainError(
-            "invalid_plugin_binding",
-            "Channel requires an enabled provider revision",
-          );
-        }
-        const providerPluginId = provider?.id ?? null;
-        if (existing?.providerId && existing.providerId !== providerPluginId) {
+        const requestedProvider = input.adapter_version_id ?? existing?.adapterVersionId;
+        if (!requestedProvider)
+          throw new DomainError("invalid_plugin_binding", "Channel requires an adapter version");
+        if (existing && existing.adapterVersionId !== requestedProvider) {
           throw new DomainError(
             "plugin_release_conflict",
             "Use a plugin release to change an existing channel binding",
           );
         }
+        const [provider] = await tx
+          .select({ id: plugins.id })
+          .from(plugins)
+          .where(
+            and(
+              eq(plugins.id, requestedProvider),
+              eq(plugins.capability, "PROVIDER"),
+              eq(plugins.enabled, true),
+            ),
+          )
+          .for("share");
+        if (!provider) {
+          throw new DomainError(
+            "invalid_plugin_binding",
+            "Channel requires an enabled provider revision",
+          );
+        }
         const configuration = {
           accountId: input.account_id,
           name: input.name,
-          kind: input.kind,
-          providerPluginId,
+          adapterVersionId: provider.id,
           baseUrl: input.base_url,
           rpm: input.rpm,
           concurrency: input.concurrency,
-          enabled,
+          state,
           routingPolicy,
           adapterConfig,
           ...(sourceRev !== undefined ? { sourceRevision: sourceRev } : {}),
@@ -337,21 +378,6 @@ export function createCatalogRepository(db: SQL) {
           throw new DomainError("plugin_release_conflict", "Channel binding could not be updated");
         }
         const epoch = await bumpEpoch(tx);
-        if (existing && existing.providerId !== r.providerPluginId) {
-          const payload = JSON.stringify({
-            bindings: [
-              {
-                id: r.id,
-                provider_plugin_id: r.providerPluginId,
-                config_revision: r.configRevision,
-              },
-            ],
-          });
-          await tx.execute(sql`
-          INSERT INTO public.outbox_events (event_id, kind, payload)
-          VALUES (gen_random_uuid(), 'catalog.channel_bindings_changed', ${payload}::text::jsonb)
-        `);
-        }
         return {
           ...channelRecord(r),
           source_revision: r.sourceRevision,
@@ -360,16 +386,21 @@ export function createCatalogRepository(db: SQL) {
       });
     },
 
-    async upsertModel(input: {
-      name: string;
-      operations: Operation[];
-      routing_strategy?: RoutingStrategy;
-      adaptive_routing?: AdaptiveRoutingSetting;
-      max_output_tokens: number;
-      enabled?: boolean;
-      source_revision?: number;
-      expected_source_revision?: number;
-    }): Promise<ModelRecord & { config_epoch: number; source_revision: number }> {
+    async upsertModel(
+      input: {
+        name: string;
+        creation_id?: string;
+        operations: Operation[];
+        routing_strategy?: RoutingStrategy;
+        adaptive_routing?: AdaptiveRoutingSetting;
+        max_output_tokens: number;
+        context_length?: number | null;
+        enabled?: boolean;
+        source_revision?: number;
+        expected_source_revision?: number;
+      },
+      validate?: ValidateExpandedModelRoutes,
+    ): Promise<ModelRecord & { config_epoch: number; source_revision: number }> {
       const sourceRev = input.source_revision;
       const configuration = {
         operations: input.operations,
@@ -385,22 +416,36 @@ export function createCatalogRepository(db: SQL) {
         routing_strategy: r.routingStrategy,
         adaptive_routing: r.adaptiveRouting,
         max_output_tokens: r.maxOutputTokens,
+        context_length: r.contextLength,
         enabled: r.enabled,
         source_revision: r.sourceRevision,
         config_epoch: epoch,
       });
 
-      return orm.transaction(async (tx) => {
+      return retryCatalogCreate(orm, async (tx) => {
         const [existing] = await tx
           .select()
           .from(models)
           .where(eq(models.name, input.name))
           .for("update");
-        if (existing?.managedByRelease) {
+        const contextLength =
+          input.context_length === undefined
+            ? (existing?.contextLength ?? null)
+            : input.context_length;
+        if (contextLength !== null && contextLength < configuration.maxOutputTokens) {
+          throw new DomainError(
+            "invalid_model_context",
+            "Context length must cover the maximum output tokens",
+          );
+        }
+        if (existing && (existing.managedByRelease || input.creation_id)) {
+          if (input.creation_id && existing.creationId !== input.creation_id)
+            throw new DomainError("model_already_exists", "Model name already exists");
           const unchanged =
             canonical(configuration.operations) === canonical(existing.operations) &&
             configuration.routingStrategy === existing.routingStrategy &&
             configuration.maxOutputTokens === existing.maxOutputTokens &&
+            contextLength === existing.contextLength &&
             configuration.enabled === existing.enabled &&
             canonical(
               input.adaptive_routing === undefined
@@ -415,6 +460,7 @@ export function createCatalogRepository(db: SQL) {
             return result(existing, epoch!.version);
           }
           if (
+            input.creation_id ||
             input.expected_source_revision !== existing.sourceRevision ||
             sourceRev === undefined ||
             sourceRev <= existing.sourceRevision
@@ -425,14 +471,32 @@ export function createCatalogRepository(db: SQL) {
             );
           }
         }
+        const values = {
+          name: input.name,
+          ...configuration,
+          contextLength,
+          adaptiveRouting: adaptiveRouting ?? null,
+          ...(sourceRev !== undefined ? { sourceRevision: sourceRev } : {}),
+        };
+        if (!existing) {
+          const [created] = await tx
+            .insert(models)
+            .values({ ...values, ...(input.creation_id ? { creationId: input.creation_id } : {}) })
+            .onConflictDoNothing({ target: models.name })
+            .returning();
+          if (!created) throw catalogCreateCollision;
+          return result(created, await bumpEpoch(tx));
+        }
+        const checked = await validateModelRouteChange(
+          tx,
+          input.name,
+          existing,
+          configuration,
+          validate,
+        );
         const rows = await tx
           .insert(models)
-          .values({
-            name: input.name,
-            ...configuration,
-            adaptiveRouting: adaptiveRouting ?? null,
-            ...(sourceRev !== undefined ? { sourceRevision: sourceRev } : {}),
-          })
+          .values(values)
           .onConflictDoUpdate({
             target: models.name,
             setWhere: existing?.managedByRelease
@@ -442,6 +506,7 @@ export function createCatalogRepository(db: SQL) {
                 : sql`NOT ${models.managedByRelease} AND ${models.sourceRevision} <= ${sourceRev}`,
             set: {
               ...configuration,
+              contextLength,
               ...(adaptiveRouting !== undefined ? { adaptiveRouting } : {}),
               ...(sourceRev !== undefined ? { sourceRevision: sourceRev } : {}),
             },
@@ -463,28 +528,31 @@ export function createCatalogRepository(db: SQL) {
             "Incoming model revision is older than current Gateway revision",
           );
         }
-        return result(rows[0], await bumpEpoch(tx));
+        return result(rows[0], await bumpEpoch(tx, checked));
       });
     },
 
-    async upsertRoute(input: {
-      id?: string;
-      model_name: string;
-      channel_id: string;
-      upstream_model: string;
-      operations: Operation[];
-      priority?: number;
-      weight?: number;
-      billing_price_id: string;
-      cost_version_id: string;
-      request_policy?: Record<string, unknown>;
-      adapter_overrides?: AdapterOverrides;
-      plugin_pipeline?: PluginPipelineStep[];
-      retry_policy?: RouteRetryPolicy;
-      enabled?: boolean;
-      source_revision?: number;
-      expected_source_revision?: number;
-    }): Promise<RouteRecord & { config_epoch: number; source_revision: number }> {
+    async upsertRoute(
+      input: {
+        id?: string;
+        model_name: string;
+        channel_id: string;
+        upstream_model: string;
+        operation_allowlist?: Operation[] | null;
+        priority?: number;
+        weight?: number;
+        billing_price_id: string;
+        cost_version_id: string;
+        request_policy?: Record<string, unknown>;
+        adapter_overrides?: AdapterOverrides;
+        plugin_pipeline?: PluginPipelineStep[];
+        retry_policy?: RouteRetryPolicy;
+        enabled?: boolean;
+        source_revision?: number;
+        expected_source_revision?: number;
+      },
+      validate?: ValidateRouteWrite,
+    ): Promise<RouteConfiguration & { config_epoch: number; source_revision: number }> {
       const id = input.id ?? crypto.randomUUID();
       const priority = input.priority ?? 0;
       const weight = input.weight ?? 1;
@@ -494,12 +562,24 @@ export function createCatalogRepository(db: SQL) {
       const enabled = input.enabled ?? true;
       const sourceRev = input.source_revision;
       return retryCatalogCreate(orm, async (tx) => {
+        const [model] = await tx
+          .select({ operations: models.operations })
+          .from(models)
+          .where(eq(models.name, input.model_name))
+          .for("share");
+        if (!model) throw new DomainError("not_found", "Model not found");
+        const allowlist = input.operation_allowlist ?? null;
+        assertRouteOperationAllowlist(allowlist, model.operations);
+        const effective = allowlist ?? model.operations;
         const [existing] = await tx.select().from(routes).where(eq(routes.id, id)).for("update");
+        if (existing && existing.modelName !== input.model_name) {
+          throw new DomainError("route_release_conflict", "Route model name cannot change");
+        }
         const pluginPipeline = input.plugin_pipeline ?? existing?.pluginPipeline ?? [];
         const configuration = {
           channelId: input.channel_id,
           upstreamModel: input.upstream_model,
-          operations: input.operations,
+          operationAllowlist: allowlist,
           priority,
           weight,
           billingPriceId: input.billing_price_id,
@@ -527,8 +607,7 @@ export function createCatalogRepository(db: SQL) {
             if (
               input.expected_source_revision !== existing.sourceRevision ||
               sourceRev === undefined ||
-              sourceRev <= existing.sourceRevision ||
-              existing.modelName !== input.model_name
+              sourceRev <= existing.sourceRevision
             ) {
               throw new DomainError(
                 "route_release_conflict",
@@ -545,54 +624,13 @@ export function createCatalogRepository(db: SQL) {
           revision ??= unchanged ? existing.sourceRevision : existing.sourceRevision + 1;
         }
         if (enabled && (pluginPipeline.length || adapterOverrides.tokenizer)) {
-          const contentIds = new Set(
-            pluginPipeline.filter((step) => step.enabled !== false).map((step) => step.plugin_id),
+          await assertRoutePluginBindings(
+            tx,
+            input.channel_id,
+            input.upstream_model,
+            pluginPipeline,
+            adapterOverrides,
           );
-          const tokenizerId = adapterOverrides.tokenizer?.plugin_id;
-          const ids = tokenizerId ? [...contentIds, tokenizerId] : [...contentIds];
-          const available = ids.length
-            ? await tx
-                .select({
-                  id: plugins.id,
-                  capability: plugins.capability,
-                  manifest: plugins.manifest,
-                })
-                .from(plugins)
-                .where(and(inArray(plugins.id, ids), eq(plugins.enabled, true)))
-                .orderBy(asc(plugins.id))
-                .for("share")
-            : [];
-          for (const plugin of available) {
-            if (plugin.capability === "CONTENT") contentIds.delete(plugin.id);
-          }
-          if (contentIds.size) {
-            throw new DomainError(
-              "invalid_plugin_binding",
-              "Route requires an enabled content plugin",
-            );
-          }
-          if (tokenizerId) {
-            const tokenizer = available.find(
-              (plugin) => plugin.id === tokenizerId && plugin.capability === "TOKENIZER",
-            );
-            const profile = tokenizer?.manifest.tokenizer as
-              { upstream_model?: unknown; provider?: unknown } | undefined;
-            const [provider] = await tx
-              .select({ name: plugins.name })
-              .from(channels)
-              .innerJoin(plugins, eq(channels.providerPluginId, plugins.id))
-              .where(eq(channels.id, input.channel_id));
-            if (
-              !provider ||
-              profile?.provider !== provider.name ||
-              profile?.upstream_model !== input.upstream_model
-            ) {
-              throw new DomainError(
-                "invalid_plugin_binding",
-                "Route tokenizer must match the enabled provider and upstream model",
-              );
-            }
-          }
         }
         const source = revision === undefined ? {} : { sourceRevision: revision };
         const pipelineMatch =
@@ -623,12 +661,11 @@ export function createCatalogRepository(db: SQL) {
             "Use a plugin release to change an existing route pipeline",
           );
         }
-        const epoch = await bumpEpoch(tx);
-        if (enabled && input.operations.includes("videos")) {
+        if (enabled && effective.includes("videos")) {
           const [provider] = await tx
             .select({ config: plugins.providerConfig })
             .from(channels)
-            .innerJoin(plugins, eq(channels.providerPluginId, plugins.id))
+            .innerJoin(plugins, eq(channels.adapterVersionId, plugins.id))
             .where(
               and(
                 eq(channels.id, input.channel_id),
@@ -643,6 +680,11 @@ export function createCatalogRepository(db: SQL) {
             );
           }
         }
+        const checked = validate?.(
+          { ...routeConfiguration(row), operations: effective },
+          existing ? routeConfiguration(existing) : null,
+        );
+        const epoch = await bumpEpoch(tx, checked);
         return routeResult(row, epoch);
       });
     },

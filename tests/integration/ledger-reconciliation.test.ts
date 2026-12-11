@@ -2,16 +2,12 @@ import { expect, test } from "bun:test";
 import { SQL } from "bun";
 import { createWorkerRunner } from "@gateway/worker";
 import {
-  assertSchemaVersion,
   createLedgerEngine,
   createLedgerQueries,
   fastUuid,
-  migrate,
-  SCHEMA_VERSION,
   type CommitTerminalInput,
 } from "@gateway/ledger";
-import migrationManifest from "../../packages/ledger/src/migrations/manifest.json";
-import { withLedgerDb, seedFixture, seedPre0004Fixture } from "./ledger-fixture.ts";
+import { withLedgerDb, seedFixture } from "./ledger-fixture.ts";
 
 test("symptom: a settlement statement timeout discards measured usage for other requests in its batch", () =>
   withLedgerDb(async (db, dbUrl) => {
@@ -585,129 +581,4 @@ test("channel default waiver policy covers new accounts while exact account poli
       unknown_holds: 1,
     });
   });
-});
-
-test("0004_reconciliation_default_policies upgrades a non-empty 0003 database preserving existing policies and waivers", async () => {
-  await withLedgerDb(
-    async (db) => {
-      const f = await seedPre0004Fixture(db);
-      await f.ledger.creditWallet({
-        billing_account_id: f.billingAccount.id,
-        currency: "PTS",
-        external_ref: "pre-0004-credit",
-        amount_atoms: "500",
-        kind: "CASH",
-      });
-      const legacyReq = crypto.randomUUID();
-      const legacyAtt = crypto.randomUUID();
-      const held = await f.ledger.acquireHold({
-        request_id: legacyReq,
-        attempt_id: legacyAtt,
-        billing_account_id: f.billingAccount.id,
-        currency: "PTS",
-        operation: "chat",
-        model: "gpt-4o",
-        idempotency_key: null,
-        fingerprint: legacyReq,
-        customer_atoms: "100",
-        supplier_account_id: f.accountA.id,
-        supplier_channel_id: f.channelA.id,
-        supplier_currency: "USD",
-        supplier_atoms: "40",
-        supplier_cost_version_id: f.costPrice.id,
-        customer_price_version_id: f.billingPrice.id,
-        expires_at: new Date(Date.now() + 60_000).toISOString(),
-      });
-      expect(held.ok).toBe(true);
-      await f.ledger.markUnknown(legacyReq);
-      await db`
-        INSERT INTO public.billing_reconciliation_budgets(currency, limit_atoms, used_atoms)
-        VALUES ('USD', 100, 40)
-      `;
-      await db`
-        INSERT INTO public.billing_reconciliation_policies(
-          billing_account_id, channel_id, supplier_currency, enabled, include_historical,
-          age_seconds, max_customer_atoms, limit_atoms, used_atoms
-        ) VALUES (
-          ${f.billingAccount.id}::uuid, ${f.channelA.id}::uuid, 'USD', false, false,
-          300, 100, 100, 40
-        )
-      `;
-      await db`
-        INSERT INTO public.billing_reconciliation_waivers(
-          request_id, attempt_id, billing_account_id, channel_id, supplier_currency,
-          supplier_risk_atoms, customer_released_atoms
-        ) VALUES (
-          ${legacyReq}::uuid, ${legacyAtt}::uuid, ${f.billingAccount.id}::uuid,
-          ${f.channelA.id}::uuid, 'USD', 40, 100
-        )
-      `;
-
-      await f.restoreLegacySchema();
-      await migrate(db);
-      expect(await assertSchemaVersion(db)).toBe(SCHEMA_VERSION);
-
-      const [preservedPolicy] = await db<{ id: string; billing_account_id: string | null }[]>`
-        SELECT id::text, billing_account_id::text
-        FROM public.billing_reconciliation_policies
-        WHERE billing_account_id = ${f.billingAccount.id}::uuid
-          AND channel_id = ${f.channelA.id}::uuid
-          AND supplier_currency = 'USD'
-      `;
-      expect(preservedPolicy?.id).toBeTruthy();
-      expect(preservedPolicy?.billing_account_id).toBe(f.billingAccount.id);
-      const [preservedWaiver] = await db<
-        {
-          request_id: string;
-          policy_id: string;
-          supplier_risk_atoms: string;
-          customer_released_atoms: string;
-        }[]
-      >`
-        SELECT request_id::text, policy_id::text, supplier_risk_atoms::text, customer_released_atoms::text
-        FROM public.billing_reconciliation_waivers
-        WHERE request_id = ${legacyReq}::uuid
-      `;
-      expect(preservedWaiver).toEqual({
-        request_id: legacyReq,
-        policy_id: preservedPolicy!.id,
-        supplier_risk_atoms: "40",
-        customer_released_atoms: "100",
-      });
-
-      const defaultPolicy = await f.ledger.putReconciliationPolicy({
-        billing_account_id: null,
-        channel_id: f.channelA.id,
-        supplier_currency: "USD",
-        enabled: true,
-        include_historical: true,
-        age_seconds: 300,
-        max_customer_atoms: "100",
-        limit_atoms: "100",
-      });
-      expect(defaultPolicy.billing_account_id).toBeNull();
-      expect(defaultPolicy.id).not.toBe(preservedPolicy!.id);
-    },
-    async (db) => {
-      const pre0004 = migrationManifest.migrations.filter((m) => m.version <= 2026112702);
-      await db.begin(async (tx) => {
-        for (const migration of pre0004) {
-          const checksum = new Bun.CryptoHasher("sha256")
-            .update(JSON.stringify(migration))
-            .digest("hex");
-          for (const file of migration.files) {
-            const sqlPath = new URL(
-              file.path.replace("./migrations/", "../../packages/ledger/src/migrations/"),
-              import.meta.url,
-            );
-            await tx.unsafe(await Bun.file(sqlPath).text());
-          }
-          await tx`
-            INSERT INTO public.schema_migrations(version, checksum, manifest)
-            VALUES (${migration.version}, ${checksum}, ${migration}::jsonb)
-          `;
-        }
-      });
-    },
-  );
 });

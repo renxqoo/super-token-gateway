@@ -1,5 +1,11 @@
 import { ModelError, optionalObject } from "./values/errors.ts";
-import type { AttrValue, HostedToolDimension, Operation } from "./values/vocabulary.ts";
+import {
+  hostedToolDimensions,
+  type AttrValue,
+  type HostedToolDimension,
+  type Operation,
+  type Usage,
+} from "./values/vocabulary.ts";
 import { numberLiteral } from "./protocol/json.ts";
 
 const clientMessageTools = /^(?:custom|(?:bash|text_editor|computer|memory)_\d{8})$/;
@@ -268,16 +274,92 @@ export type MeteredRequestSignals = {
   serviceTier?: string;
   hasInvalidServiceTier: boolean;
   hostedTools: Set<HostedToolDimension>;
+  hostedToolLimits?: HostedToolLimits;
   hasUnknownServerTool: boolean;
   attrs?: Record<string, AttrValue>;
+  pricedAttributes?: Record<string, string>;
+};
+
+export type HostedToolLimits = {
+  perDimension: Partial<Record<HostedToolDimension, number>>;
+  total?: number;
 };
 
 export type MeteredValidationOptions = {
   allowPricedServiceTier?: boolean;
   allowPricedHostedTools?: boolean;
   requiredServiceTier?: string;
+  allowPricedAttributes?: boolean;
+  requiredPricingAttributes?: Record<string, string>;
   allowedHostedTools?: ReadonlySet<HostedToolDimension>;
+  hostedToolLimits?: HostedToolLimits;
 };
+
+function optionalToolCallLimit(value: unknown): number | undefined {
+  if (!hasValue(value)) return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new MeteredRequestError("billing_ceiling", "Invalid hosted tool call limit");
+  }
+  return value;
+}
+
+export function hostedToolCallLimit(
+  limits: HostedToolLimits | undefined,
+  dimension: HostedToolDimension,
+): number | undefined {
+  const perDimension = limits?.perDimension[dimension];
+  const total = limits?.total;
+  return perDimension === undefined || total === undefined
+    ? (perDimension ?? total)
+    : Math.min(perDimension, total);
+}
+
+export type UsageAuthorization = {
+  output_tokens?: string;
+  pricing_attributes?: Record<string, string>;
+  hosted_tools: Partial<Record<HostedToolDimension, string | null>>;
+  total_tool_calls?: number;
+};
+
+export function hasMessagePricingMismatch(
+  reported: Record<string, string> | undefined,
+  expected: Record<string, string> | undefined,
+): boolean {
+  return Object.entries(reported ?? {}).some(
+    ([field, value]) =>
+      value !== (expected?.[field] ?? (field === "speed" ? "standard" : "global")),
+  );
+}
+
+export function usageAuthorizationViolation(
+  usage: Usage,
+  authorization: UsageAuthorization,
+  checkOutput = true,
+): string | undefined {
+  const output = usage.output_tokens;
+  if (
+    checkOutput &&
+    output !== undefined &&
+    authorization.output_tokens !== undefined &&
+    BigInt(output) > BigInt(authorization.output_tokens)
+  )
+    return `Output usage ${output} exceeds sent limit ${authorization.output_tokens}`;
+  let totalToolCalls = 0n;
+  for (const dimension of hostedToolDimensions) {
+    const quantity = usage[dimension];
+    if (quantity === undefined || quantity === "0") continue;
+    const count = BigInt(quantity);
+    totalToolCalls += count;
+    const limit = authorization.hosted_tools[dimension];
+    if (limit === undefined || (limit !== null && count > BigInt(limit)))
+      return `Usage ${quantity} for ${dimension} exceeds request authorization`;
+  }
+  if (
+    authorization.total_tool_calls !== undefined &&
+    totalToolCalls > BigInt(authorization.total_tool_calls)
+  )
+    return `Hosted tool usage ${totalToolCalls} exceeds total request limit ${authorization.total_tool_calls}`;
+}
 
 export function inspectMeteredRequestSignals(
   body: Record<string, unknown>,
@@ -310,8 +392,12 @@ export function inspectMeteredRequestSignals(
   hasInvalidServiceTier ||= hasStandardServiceTier && serviceTier !== undefined;
 
   const hostedTools = new Set<HostedToolDimension>();
+  const toolsDisabled =
+    body.tool_choice === "none" || optionalObject(body.tool_choice).type === "none";
+  let webSearchLimit: number | undefined;
+  let uncappedWebSearch = false;
   let hasUnknownServerTool = false;
-  if (hasValue(body.web_search_options)) {
+  if (hasValue(body.web_search_options) && !toolsDisabled) {
     hostedTools.add("web_search_calls");
   }
   if (hasValue(body.tools)) {
@@ -324,14 +410,34 @@ export function inspectMeteredRequestSignals(
           hasUnknownServerTool = true;
           break;
         }
-        if (classified !== "client") {
+        if (classified !== "client" && !toolsDisabled) {
           hostedTools.add(classified);
+          if (operation === "messages" && classified === "web_search_calls") {
+            const maxUses = optionalToolCallLimit(optionalObject(tool).max_uses);
+            if (maxUses === undefined) uncappedWebSearch = true;
+            else webSearchLimit = optionalToolCallLimit((webSearchLimit ?? 0) + maxUses);
+          }
         }
       }
     }
   }
 
+  const total =
+    operation === "responses" && hostedTools.size > 0
+      ? optionalToolCallLimit(body.max_tool_calls)
+      : undefined;
+  const maxSearches = uncappedWebSearch ? undefined : webSearchLimit;
+  const hostedToolLimits =
+    maxSearches !== undefined || total !== undefined
+      ? {
+          perDimension: maxSearches === undefined ? {} : { web_search_calls: maxSearches },
+          ...(total !== undefined ? { total } : {}),
+        }
+      : undefined;
+
   const attrs: Record<string, AttrValue> = {};
+  const pricedAttributes = operation === "messages" ? messagePricingAttributes(body) : undefined;
+  if (pricedAttributes) Object.assign(attrs, pricedAttributes);
   const copyStringAttr = (key: string, source: Record<string, unknown> = body) => {
     const val = source[key];
     if (typeof val === "string" && val.length > 0 && val.length <= 120) {
@@ -386,9 +492,28 @@ export function inspectMeteredRequestSignals(
     ...(serviceTier !== undefined ? { serviceTier } : {}),
     hasInvalidServiceTier,
     hostedTools,
+    ...(hostedToolLimits ? { hostedToolLimits } : {}),
     hasUnknownServerTool,
     ...(Object.keys(attrs).length > 0 ? { attrs } : {}),
+    ...(pricedAttributes && { pricedAttributes }),
   };
+}
+
+function messagePricingAttributes(
+  body: Record<string, unknown>,
+): Record<string, string> | undefined {
+  const attributes: Record<string, string> = {};
+  for (const [field, baseline] of [
+    ["speed", "standard"],
+    ["inference_geo", "global"],
+  ] as const) {
+    const value = body[field];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(value))
+      throw new MeteredRequestError("billing_ceiling", `Invalid ${field} pricing option`);
+    if (value.toLowerCase() !== baseline) attributes[field] = value.toLowerCase();
+  }
+  return Object.keys(attributes).length ? attributes : undefined;
 }
 
 export class MeteredRequestError extends ModelError {
@@ -406,6 +531,52 @@ export function measureReservationInput(
     inputCharacters: chars === undefined ? undefined : String(chars),
     images: operation === "images" || operation === "image_edits" ? Number(body.n ?? 1) : undefined,
   };
+}
+
+export function validateMeterableContext(
+  body: Record<string, unknown>,
+  operation: Operation,
+): void {
+  const edits =
+    operation === "messages"
+      ? optionalObject(body.context_management).edits
+      : body.context_management;
+  const compacts =
+    (operation === "messages" || operation === "responses") &&
+    Array.isArray(edits) &&
+    edits.some((edit) => {
+      const { type } = optionalObject(edit);
+      return typeof type === "string" && (type === "compaction" || /^compact_\d{8}$/.test(type));
+    });
+  const reusesInterpreterSession =
+    operation === "responses" &&
+    Array.isArray(body.tools) &&
+    body.tools.some((raw) => {
+      const tool = optionalObject(raw);
+      return (
+        tool.type === "code_interpreter" &&
+        (typeof tool.container === "string" ||
+          (Array.isArray(body.input) &&
+            body.input.some((item) => optionalObject(item).type === "code_interpreter_call")))
+      );
+    });
+  if (
+    compacts ||
+    reusesInterpreterSession ||
+    (operation === "responses" &&
+      (hasValue(body.previous_response_id) ||
+        hasValue(body.conversation) ||
+        hasValue(body.prompt) ||
+        (Array.isArray(body.input) &&
+          body.input.some((item) => optionalObject(item).type === "item_reference")))) ||
+    (operation === "gemini" && (hasValue(body.cachedContent) || hasValue(body.cached_content))) ||
+    (operation === "messages" && hasValue(body.container))
+  ) {
+    throw new MeteredRequestError(
+      "unmetered_context",
+      "Server-managed context without a verifiable reservation is not supported",
+    );
+  }
 }
 
 export function validateMeteredRequest(
@@ -445,23 +616,20 @@ export function validateMeteredRequest(
     throw new MeteredRequestError("billing_ceiling", "Only one generation candidate is supported");
   }
 
-  if (
-    (operation === "responses" &&
-      (hasValue(body.previous_response_id) ||
-        hasValue(body.conversation) ||
-        hasValue(body.prompt) ||
-        (Array.isArray(body.input) &&
-          body.input.some((item) => optionalObject(item).type === "item_reference")))) ||
-    (operation === "gemini" && (hasValue(body.cachedContent) || hasValue(body.cached_content))) ||
-    (operation === "messages" && hasValue(body.container))
-  ) {
-    throw new MeteredRequestError(
-      "unmetered_context",
-      "Server-stored context without a verifiable reservation is not supported",
-    );
-  }
+  validateMeterableContext(body, operation);
 
   const signals = inspectMeteredRequestSignals(body, operation);
+  const sentAttributes = Object.entries(signals.pricedAttributes ?? {});
+  const requiredAttributes = Object.entries(options?.requiredPricingAttributes ?? {});
+  if (
+    options?.allowPricedAttributes !== true &&
+    (sentAttributes.length !== requiredAttributes.length ||
+      requiredAttributes.some(([key, value]) => value !== signals.pricedAttributes?.[key]))
+  )
+    throw new MeteredRequestError(
+      "billing_ceiling",
+      "Provider request cannot preserve the priced options",
+    );
   if (
     options?.requiredServiceTier !== undefined &&
     (signals.hasInvalidServiceTier || options.requiredServiceTier !== signals.serviceTier)
@@ -493,5 +661,35 @@ export function validateMeteredRequest(
       "unmetered_tool",
       "Server-executed tools without a billing dimension are not supported",
     );
+  }
+  if (options?.allowedHostedTools) {
+    for (const dimension of options.allowedHostedTools) {
+      const cap = hostedToolCallLimit(options.hostedToolLimits, dimension);
+      const sentCap = hostedToolCallLimit(signals.hostedToolLimits, dimension);
+      if (!signals.hostedTools.has(dimension) || cap !== sentCap) {
+        throw new ModelError(
+          422,
+          "conversion_loss",
+          "Provider request cannot preserve hosted tool authorization",
+        );
+      }
+    }
+    const total = options.hostedToolLimits?.total;
+    if (total !== undefined) {
+      const sentTotal =
+        signals.hostedToolLimits?.total ??
+        [...signals.hostedTools].reduce(
+          (sum, dimension) =>
+            sum + (hostedToolCallLimit(signals.hostedToolLimits, dimension) ?? Infinity),
+          0,
+        );
+      if (sentTotal !== total) {
+        throw new ModelError(
+          422,
+          "conversion_loss",
+          "Provider request cannot preserve the total hosted tool limit",
+        );
+      }
+    }
   }
 }

@@ -507,14 +507,15 @@ test("symptom: activating and binding together replays parameter cases against a
     id: channelId,
     account_id: crypto.randomUUID(),
     name: "fixture-kie",
-    kind: "kie_anthropic",
-    provider_plugin_id: crypto.randomUUID(),
+    adapter_version_id: crypto.randomUUID(),
     base_url: "https://upstream.example.test",
     secret_ciphertext: "",
     adapter_config: {},
     rpm: 10,
     concurrency: 1,
-    enabled: true,
+    state: "ACTIVE",
+    connection_revision: 1,
+    verified_connection_revision: 1,
     routing_policy: {},
     config_revision: 1,
   });
@@ -524,6 +525,7 @@ test("symptom: activating and binding together replays parameter cases against a
       model_name: "public-claude",
       channel_id: channelId,
       upstream_model: "claude-opus-5-5",
+      operation_allowlist: null,
       operations: ["chat"],
       billing_price_id: crypto.randomUUID(),
       cost_version_id: crypto.randomUUID(),
@@ -536,7 +538,7 @@ test("symptom: activating and binding together replays parameter cases against a
       adapter_overrides: {},
     },
   ]);
-  const bind = { channel_id: channelId, provider_plugin_id: id };
+  const bind = { channel_id: channelId, adapter_version_id: id };
   const activate = { plugin_id: id, available: true };
   const samples = pluginReleaseSchema.parse({
     id: crypto.randomUUID(),

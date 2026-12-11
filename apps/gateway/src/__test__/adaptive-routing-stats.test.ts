@@ -47,8 +47,7 @@ function adaptiveFixture(first: string, second: string) {
       account: { id: accountId },
       channel: {
         id,
-        kind: "fixture",
-        provider_plugin_id: id,
+        adapter_version_id: id,
         base_url: "https://example.invalid",
         account_id: accountId,
         adapter_config: {},

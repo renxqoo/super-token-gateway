@@ -33,6 +33,8 @@ import {
 } from "@gateway/runtime";
 import { createWorkerRunner } from "@gateway/worker";
 import { createChannelHealthCollector } from "./channel-health-collector.ts";
+import { createSupplierAccountingRepository } from "@gateway/ledger";
+import { observeProviderBalance } from "./provider-balance.ts";
 import { probeChannelConnectivity } from "./channel-probe.ts";
 import type { GatewayConfig } from "./config.ts";
 import { createConsoleAdmissionCheck } from "./console-admission.ts";
@@ -73,6 +75,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
   const controlDb = config.internalDatabaseUrl
     ? createDatabase(config.internalDatabaseUrl, config.internalDbMaxConnections ?? 4)
     : db;
+  const accountingObservations = createSupplierAccountingRepository(controlDb);
   const catalog = createCatalogRepository(snapshotDb);
   const checkConsoleAdmission = createConsoleAdmissionCheck(
     (snapshotDb === db ? catalog : createCatalogRepository(db)).getConsoleAdmission,
@@ -156,7 +159,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
       if (!snap.models.get(model)?.enabled) continue;
       for (const route of routes) {
         const id = route.adapter_overrides.tokenizer?.plugin_id;
-        if (id && route.enabled && snap.channels.get(route.channel_id)?.enabled)
+        if (id && route.enabled && snap.channels.get(route.channel_id)?.state === "ACTIVE")
           activeTokenizerIds.add(id);
       }
     }
@@ -550,6 +553,22 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
 
   async function runBackgroundChannelProbes(signal: AbortSignal): Promise<number> {
     if (!snapshot.isLoaded()) return 0;
+    if (!signal.aborted) {
+      const balances = await accountingObservations.claimBalanceObservations(4);
+      await Promise.allSettled(
+        balances.map((sample) =>
+          observeProviderBalance(
+            { config, snapshot, transport },
+            accountingObservations,
+            sample.account_id,
+            sample.channel_id,
+            signal,
+            sample.attempted_at.toISOString(),
+            sample,
+          ),
+        ),
+      );
+    }
     const snap = snapshot.get();
     const nowMs = Date.now();
     let probed = 0;
@@ -568,7 +587,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
         continue;
       }
       const ch = snap.channels.get(live.channel_id);
-      if (!ch?.enabled || snap.accounts.get(ch.account_id)?.state !== "ACTIVE") {
+      if (ch?.state !== "ACTIVE" || snap.accounts.get(ch.account_id)?.state !== "ACTIVE") {
         probeLastAttemptAt.delete(live.channel_id);
         probeConsecutiveSuccesses.delete(live.channel_id);
         continue;

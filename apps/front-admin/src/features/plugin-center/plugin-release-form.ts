@@ -66,7 +66,7 @@ function toTarget(target: Target): JsonObject {
     case 'CHANNEL':
       return {
         channel_id: target.channel_id,
-        provider_plugin_id: target.plugin_id,
+        adapter_version_id: target.plugin_id,
       }
     case 'PLUGIN':
       return { plugin_id: target.plugin_id }

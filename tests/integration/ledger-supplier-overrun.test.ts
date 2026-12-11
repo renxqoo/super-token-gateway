@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import type { SQL } from "bun";
 import {
@@ -220,7 +221,7 @@ test("symptom: a funded supplier account rejects a different channel after one a
     const sibling = await f.catalog.upsertChannel({
       account_id: f.accountA.id,
       name: "sibling-channel",
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       base_url: "https://sibling.invalid/v1",
       secret_ciphertext: "enc-sibling",
       rpm: 100,

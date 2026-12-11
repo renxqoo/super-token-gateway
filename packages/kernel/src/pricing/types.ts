@@ -52,6 +52,7 @@ export type MatrixEntry = {
 };
 
 export type PricingSpec = {
+  media_pricing?: "partitioned" | "surcharge" | undefined;
   quantizers?: Partial<Record<Dimension, Quantizer>> | undefined;
   cliff?: CliffRule | undefined;
   progressive?: Partial<Record<Dimension, readonly ProgressiveBand[]>> | undefined;
@@ -70,6 +71,7 @@ export type RateCard = {
   operation?: Operation | "*";
   rates: Partial<Record<Dimension, Rational>>;
   ceilings: Partial<Record<Dimension, string>>;
+  media_pricing?: "partitioned" | "surcharge";
   quantizers?: Partial<Record<Dimension, Quantizer>>;
   cliff?: CliffRule;
   progressive?: Partial<Record<Dimension, readonly ProgressiveBand[]>>;
@@ -195,10 +197,13 @@ export type CostBreakdown = {
 export type SnapshotReservationMeasurement = {
   inputCharacters?: string | undefined;
   estimatedInputTokens?: number | undefined;
+  visibleInputTokens?: number | undefined;
   images?: unknown;
   pages?: number | undefined;
   searchUnits?: number | undefined;
   maxToolCalls?: Partial<Record<HostedToolDimension, number>> | undefined;
+  maxTotalToolCalls?: number | undefined;
+  authorizedHostedTools?: ReadonlySet<HostedToolDimension> | null | undefined;
   durationMs?: Partial<Record<"audio_ms" | "music_ms" | "video_ms", number>> | undefined;
   durationSeconds?: Partial<Record<"audio_seconds" | "video_seconds", string>> | undefined;
 };

@@ -338,7 +338,7 @@ test("symptom: a chat stream relayed by a passthrough provider fed neither first
   try {
     await runtime.start();
     const { model, chat, resolveUnknownHolds } = await setup(runtime, [upstream], {
-      providerPluginId: await releasePassthroughChatProvider(runtime),
+      adapterVersionId: await releasePassthroughChatProvider(runtime),
     });
     models.add(model);
     const response = await chat(true);
@@ -414,7 +414,7 @@ test.each([
       const fixture = await setup(runtime, [upstream, backup], {
         priority: [10, 0],
         ...(provider === "passthrough"
-          ? { providerPluginId: await releasePassthroughChatProvider(runtime) }
+          ? { adapterVersionId: await releasePassthroughChatProvider(runtime) }
           : {}),
       });
       models.add(fixture.model);

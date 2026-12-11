@@ -51,6 +51,85 @@ describe('channel provider plugin', () => {
     }))
   })
 
+  it('shows the bound version when editing and submits no provider type', async () => {
+    const channel = {
+      id: channelId,
+      accountId,
+      name: 'Existing relay',
+      adapterVersionId: publishedId,
+      baseUrl: 'https://relay.example.test',
+      rpm: 60,
+      concurrency: 4,
+      enabled: true,
+      onboardingRevision: null,
+      syncedRevision: 1,
+      syncStatus: 'SYNCED',
+    }
+    adminServer.on('GET /channels', () => ({
+      body: { items: [channel], total: 1 },
+    }))
+    adminServer.on('GET /plugins', () => ({
+      body: { items: [providerPlugin(publishedId, 'relay-messages', true)] },
+    }))
+    adminServer.on(`PATCH /channels/${channelId}`, () => ({ body: channel }))
+    const { screen } = await renderApp('/channels')
+    await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: '编辑' }))
+    const dialog = screen.getByRole('dialog', { name: '编辑渠道' })
+    await expect.element(dialog.getByText('relay-messages@1.1.0')).toBeVisible()
+    await expect
+      .element(dialog.getByLabelText('供应商类型'))
+      .not.toBeInTheDocument()
+    await userEvent.fill(dialog.getByLabelText('渠道名称'), 'Renamed relay')
+    await userEvent.click(dialog.getByRole('button', { name: '保存' }))
+    await vi.waitFor(() =>
+      expect(
+        adminServer.requestsTo(`PATCH /channels/${channelId}`)
+      ).toHaveLength(1)
+    )
+    const body = adminServer.requestsTo(`PATCH /channels/${channelId}`)[0].body
+    expect(body).toMatchObject({ name: 'Renamed relay' })
+    expect(body).not.toHaveProperty('kind')
+    expect(body).not.toHaveProperty('adapter_version_id')
+  })
+
+  it('shows distinguishing account IDs for same-name choices and submits the selected ID', async () => {
+    adminServer.on('GET /upstream-accounts', () => ({
+      body: {
+        items: [accountId, draftId].map((id) => ({ id, name: '同名上游' })),
+        total: 2,
+      },
+    }))
+    adminServer.on('GET /plugins', () => ({
+      body: { items: [providerPlugin(publishedId, 'relay-messages', true)] },
+    }))
+    const { screen } = await renderApp('/channels')
+    await userEvent.click(screen.getByRole('button', { name: '新建渠道' }))
+    await userEvent.fill(screen.getByLabelText('渠道名称'), 'Relay B')
+    await userEvent.fill(
+      screen.getByLabelText('上游地址'),
+      'https://relay.example.test'
+    )
+    await userEvent.click(screen.getByLabelText('上游账户'))
+    await expect
+      .element(screen.getByRole('option', { name: '同名上游（00000001）' }))
+      .toBeVisible()
+    await userEvent.click(
+      screen.getByRole('option', { name: '同名上游（00000003）' })
+    )
+    await userEvent.click(screen.getByLabelText('适配器版本'))
+    await userEvent.click(
+      screen.getByRole('option', { name: 'relay-messages@1.1.0' })
+    )
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    await vi.waitFor(() =>
+      expect(adminServer.requestsTo('POST /channels')).toHaveLength(1)
+    )
+    expect(adminServer.requestsTo('POST /channels')[0].body).toMatchObject({
+      account_id: draftId,
+    })
+  })
+
   it.each([
     {
       draftName: 'minimax-anthropic',
@@ -74,8 +153,7 @@ describe('channel provider plugin', () => {
       await userEvent.click(
         screen.getByRole('option', { name: 'MiniMax 官方账户', exact: true })
       )
-      await userEvent.fill(screen.getByLabelText('供应商类型'), 'minimax')
-      await userEvent.click(screen.getByLabelText('供应商插件'))
+      await userEvent.click(screen.getByLabelText('适配器版本'))
 
       const published = screen.getByRole('option', {
         name: 'minimax-openai@1.1.0',
@@ -104,8 +182,7 @@ describe('channel provider plugin', () => {
       expect(adminServer.requestsTo('POST /channels')[0].body).toMatchObject({
         name: 'minimax-openai',
         account_id: accountId,
-        kind: 'minimax',
-        provider_plugin_id: publishedId,
+        adapter_version_id: publishedId,
       })
     }
   )

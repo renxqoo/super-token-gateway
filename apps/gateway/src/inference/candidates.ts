@@ -1,4 +1,10 @@
 import { GatewayError } from "@gateway/contracts";
+import {
+  estimateRequestTokens,
+  estimatedTotalInputTokens,
+  type UpstreamRequestPlan,
+} from "@gateway/ai";
+import { isConversationalOperation } from "@gateway/ai/values";
 import { weightedHrwRank } from "@gateway/kernel";
 import type { ChannelRuntimeOverride } from "@gateway/runtime";
 import { canRouteMatchCurrency } from "../pricing.ts";
@@ -16,18 +22,30 @@ export function channelTpmLimit(
   return typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0 ? raw : undefined;
 }
 
+export function estimateChannelTokens(
+  request: InferenceRequest,
+  outputBound: number,
+  prepared?: UpstreamRequestPlan | null,
+): number {
+  const measured = prepared?.inputTokenEstimate;
+  const inputTokens = measured
+    ? estimatedTotalInputTokens(measured)
+    : isConversationalOperation(request.operation)
+      ? estimateRequestTokens(request.operation, request.clientBody)
+      : Math.ceil((request.initialChars ?? 200) / 4);
+  return Math.min(
+    Number.MAX_SAFE_INTEGER,
+    Math.max(1, inputTokens + Number(prepared?.outputLimit ?? outputBound)),
+  );
+}
+
 function channelLoadPressure(
   request: InferenceRequest,
   channel: Pick<HydratedCandidate["channel"], "id" | "rpm" | "concurrency" | "routing_policy">,
 ): number {
   const tpm = channelTpmLimit(channel);
   const estimatedTokens =
-    tpm !== undefined
-      ? Math.max(
-          1,
-          Math.ceil((request.initialChars ?? 200) / 4) + Math.min(request.outputBound, 4096),
-        )
-      : 0;
+    tpm === undefined ? 0 : estimateChannelTokens(request, request.outputBound);
   return (
     request.deps.cluster?.getChannelLoad(
       `channel:${channel.id}`,
@@ -141,82 +159,105 @@ function shouldBreakStickyPin(
   return false;
 }
 
+function catalogCandidates(request: InferenceRequest): HydratedCandidate[] {
+  const { state, snap, model, operation, isStream } = request;
+  return state.getHydratedCandidates(snap, model.name, operation, isStream, () => {
+    const rawRoutes = snap.routesByModel.get(model.name) ?? [];
+    const list: HydratedCandidate[] = [];
+    for (const r of rawRoutes) {
+      const channel = snap.channels.get(r.channel_id);
+      if (!channel) continue;
+      const account = snap.accounts.get(channel.account_id);
+      if (!account) continue;
+      const billingPrice = snap.prices.get(r.billing_price_id);
+      const costPrice = snap.prices.get(r.cost_version_id);
+      if (!billingPrice || !costPrice) continue;
+      const candidateUpstreamProto = resolveRouteUpstreamProtocol(
+        snap,
+        channel,
+        r,
+        operation,
+        isStream,
+      );
+      list.push({
+        id: r.id,
+        channel_id: channel.id,
+        account_id: account.id,
+        priority: r.priority,
+        weight: r.weight,
+        operations: r.operations,
+        enabled: r.enabled,
+        channel_enabled: channel.state === "ACTIVE",
+        account_active: account.state === "ACTIVE",
+        same_protocol: candidateUpstreamProto !== null && candidateUpstreamProto === operation,
+        route: r,
+        channel,
+        account,
+        billingPrice,
+        costPrice,
+      });
+    }
+    return list;
+  });
+}
+
+function activeForOperation(
+  candidate: HydratedCandidate,
+  operation: InferenceRequest["operation"],
+) {
+  return candidate.enabled && candidate.channel_enabled && candidate.operations.includes(operation);
+}
+
+function matchesBillingCurrency(request: InferenceRequest, candidate: HydratedCandidate) {
+  return canRouteMatchCurrency(
+    request.snap,
+    candidate.billingPrice,
+    request.billingAccount,
+    request.model.name,
+    request.operation,
+    candidate.channel,
+  );
+}
+
+function revokedPluginSignal(request: InferenceRequest, candidate: HydratedCandidate) {
+  if (request.snap.revokedPlugins.size === 0) return undefined;
+  const signal = request.deps.snapshot.pluginSignal(candidate.route, candidate.channel);
+  return signal.aborted ? signal : undefined;
+}
+
+export function eligibleIngressCandidates(request: InferenceRequest): HydratedCandidate[] {
+  const eligible = catalogCandidates(request).filter(
+    (candidate) =>
+      activeForOperation(candidate, request.operation) &&
+      candidate.account_active &&
+      matchesBillingCurrency(request, candidate) &&
+      !revokedPluginSignal(request, candidate),
+  );
+  return filterCandidatesByPreferences(eligible, request.providerPrefs);
+}
+
 export function selectInferenceRoutes(
   request: InferenceRequest,
   accounting?: Pick<InferenceAccounting, "estimateCustomerAtoms">,
 ) {
   const { deps, state, snap, model, operation, billingAccount } = request;
   let acquiredProbes: Map<string, symbol> | undefined;
-  const baseHydrated = state.getHydratedCandidates(
-    snap,
-    model.name,
-    operation,
-    request.isStream,
-    () => {
-      const rawRoutes = snap.routesByModel.get(model.name) ?? [];
-      const list: HydratedCandidate[] = [];
-      for (const r of rawRoutes) {
-        const channel = snap.channels.get(r.channel_id);
-        if (!channel) continue;
-        const account = snap.accounts.get(channel.account_id);
-        if (!account) continue;
-        const billingPrice = snap.prices.get(r.billing_price_id);
-        const costPrice = snap.prices.get(r.cost_version_id);
-        if (!billingPrice || !costPrice) continue;
-        const candidateUpstreamProto = resolveRouteUpstreamProtocol(
-          snap,
-          channel,
-          r,
-          operation,
-          request.isStream,
-        );
-        list.push({
-          id: r.id,
-          channel_id: channel.id,
-          account_id: account.id,
-          priority: r.priority,
-          weight: r.weight,
-          operations: r.operations,
-          enabled: r.enabled,
-          channel_enabled: channel.enabled,
-          account_active: account.state === "ACTIVE",
-          same_protocol: candidateUpstreamProto !== null && candidateUpstreamProto === operation,
-          route: r,
-          channel,
-          account,
-          billingPrice,
-          costPrice,
-        });
-      }
-      return list;
-    },
-  );
+  const baseHydrated = catalogCandidates(request);
   const hydrated: HydratedCandidate[] = [];
   let revokedRoute: AbortSignal | undefined;
   let hasMissingFx = false;
   let hasCurrencyMatch = false;
   for (const item of baseHydrated) {
-    const enabled = item.enabled && item.channel_enabled && item.operations.includes(operation);
-    if (
-      !canRouteMatchCurrency(
-        snap,
-        item.billingPrice,
-        billingAccount,
-        model.name,
-        operation,
-        item.channel,
-      )
-    ) {
+    const enabled = activeForOperation(item, operation);
+    if (!matchesBillingCurrency(request, item)) {
       hasMissingFx ||= enabled && item.account_active;
       continue;
     }
     hasCurrencyMatch = true;
-    if (snap.revokedPlugins.size > 0 && enabled) {
-      const signal = deps.snapshot.pluginSignal(item.route, item.channel);
-      if (signal.aborted) {
-        revokedRoute = signal;
-        continue;
-      }
+    const signal = enabled ? revokedPluginSignal(request, item) : undefined;
+    if (signal) {
+      revokedRoute = signal;
+      continue;
     }
     hydrated.push(item);
   }

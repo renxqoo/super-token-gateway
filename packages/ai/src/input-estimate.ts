@@ -1,12 +1,15 @@
 import { isPlainObject, optionalObject } from "./values/errors.ts";
-import type { Protocol } from "./values/vocabulary.ts";
-import { stringifyExact } from "./protocol/json.ts";
+import { isConversationalOperation, type Operation, type Protocol } from "./values/vocabulary.ts";
+import { numberLiteral, stringifyExact } from "./protocol/json.ts";
+import type { TextInputControls } from "./provider/config.ts";
 
 const textChatFields = new Set([
   "model",
   "messages",
   "stream",
   "stream_options",
+  "store",
+  "prompt_cache_key",
   "max_tokens",
   "max_completion_tokens",
   "temperature",
@@ -84,6 +87,8 @@ const textMessagesTopFields = new Set([
   "output_config",
   "metadata",
   "service_tier",
+  "speed",
+  "inference_geo",
   "cache_control",
 ]);
 
@@ -109,11 +114,34 @@ function hasOnlyFields(record: Record<string, unknown>, allowed: ReadonlySet<str
 export function estimateTextChatInput(
   payload: Record<string, unknown>,
   body?: string,
+  controls?: TextInputControls,
 ): number | undefined {
   if (!Array.isArray(payload.messages) || (payload.n !== undefined && payload.n !== 1)) {
     return undefined;
   }
-  if (!hasOnlyFields(payload, textChatFields)) return undefined;
+  if (
+    (payload.store !== undefined && payload.store !== null && payload.store !== false) ||
+    (payload.prompt_cache_key !== undefined &&
+      payload.prompt_cache_key !== null &&
+      typeof payload.prompt_cache_key !== "string")
+  )
+    return undefined;
+  for (const key of Object.keys(payload)) {
+    if (textChatFields.has(key)) continue;
+    if (!controls || !Object.hasOwn(controls, key)) return undefined;
+    const value = payload[key];
+    const type = controls[key];
+    if (type === "boolean" && typeof value === "boolean") continue;
+    if (
+      type === "nonnegative_integer" &&
+      typeof value === "number" &&
+      Number.isSafeInteger(value) &&
+      numberLiteral(payload, key) === undefined &&
+      value >= 0
+    )
+      continue;
+    return undefined;
+  }
   const tools = payload.tools;
   let toolsLen = 0;
   if (tools !== undefined) {
@@ -436,7 +464,9 @@ export function estimateTextGeminiInput(
       cfgRaw.responseSchema !== undefined ||
       cfgRaw.response_schema !== undefined ||
       cfgRaw.responseJsonSchema !== undefined ||
-      cfgRaw.response_json_schema !== undefined
+      cfgRaw.response_json_schema !== undefined ||
+      cfgRaw.responseFormat !== undefined ||
+      cfgRaw.response_format !== undefined
     ) {
       hasStructuredSchema = true;
     }
@@ -491,23 +521,37 @@ export function estimateTextGeminiInput(
   );
 }
 
+const textEstimators = {
+  chat: { dialect: "openai", estimate: estimateTextChatInput },
+  responses: { dialect: "openai", estimate: estimateTextResponsesInput },
+  messages: { dialect: "anthropic", estimate: estimateTextMessagesInput },
+  gemini: { dialect: "gemini", estimate: estimateTextGeminiInput },
+} as const;
+
 export function estimateTextInputForProtocol(
   upstreamProtocol: Protocol | null,
   usageDialect: string,
   payload: Record<string, unknown>,
   body: string,
+  controls?: TextInputControls,
 ): number | undefined {
-  if (upstreamProtocol === "chat" && usageDialect === "openai") {
-    return estimateTextChatInput(payload, body);
-  }
-  if (upstreamProtocol === "responses" && usageDialect === "openai") {
-    return estimateTextResponsesInput(payload, body);
-  }
-  if (upstreamProtocol === "messages" && usageDialect === "anthropic") {
-    return estimateTextMessagesInput(payload, body);
-  }
-  if (upstreamProtocol === "gemini" && usageDialect === "gemini") {
-    return estimateTextGeminiInput(payload, body);
-  }
-  return undefined;
+  if (!upstreamProtocol) return undefined;
+  const { dialect, estimate } = textEstimators[upstreamProtocol];
+  return dialect === usageDialect ? estimate(payload, body, controls) : undefined;
+}
+
+export function canEstimateTextOnlyInput(
+  operation: Operation,
+  payload: Record<string, unknown>,
+  body: string,
+  controls?: TextInputControls,
+): boolean {
+  if (isConversationalOperation(operation))
+    return textEstimators[operation].estimate(payload, body, controls) !== undefined;
+  if (operation !== "completions") return false;
+  const { prompt } = payload;
+  return (
+    typeof prompt === "string" ||
+    (Array.isArray(prompt) && prompt.length === 1 && typeof prompt[0] === "string")
+  );
 }

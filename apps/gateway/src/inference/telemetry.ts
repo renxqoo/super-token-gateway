@@ -181,10 +181,22 @@ export class InferenceTelemetry {
       adapted_finish_reasons,
       provider_error,
       response_body_limit,
+      upstream_pricing_attributes,
+      upstream_hosted_tool_calls,
       ...fields
     } = observation;
     this.snapshots.delete(active);
     Object.assign(active, fields);
+    if (upstream_hosted_tool_calls !== undefined)
+      active.upstream_hosted_tool_calls = Math.max(
+        active.upstream_hosted_tool_calls ?? 0,
+        upstream_hosted_tool_calls,
+      );
+    if (upstream_pricing_attributes)
+      active.upstream_pricing_attributes = {
+        ...active.upstream_pricing_attributes,
+        ...upstream_pricing_attributes,
+      };
     if (provider_error) {
       active.provider_error = { ...active.provider_error, ...provider_error };
     }
@@ -254,6 +266,8 @@ export class InferenceTelemetry {
     }
     if (active.response_body_limit) return "response_body_limit";
     if (active.gateway_error?.code === "ledger_commit_failed") return "ledger_commit_unconfirmed";
+    if (active.gateway_error?.code === "upstream_fee_unconfirmed")
+      return "upstream_fee_unconfirmed";
     if (active.terminal_event || active.provider_error || (active.upstream_status ?? 0) >= 400)
       return "upstream_fee_unconfirmed";
     return "upstream_outcome_unobserved";
@@ -353,14 +367,13 @@ export class InferenceTelemetry {
     this.channelStage = "request_prepare";
     this.activeAttemptId = id;
     this.preparedOutputLimit = undefined;
-    if (this.deps.recordInferenceRequest)
-      this.attempts.set(id, {
-        order: this.attempts.get(id)?.order ?? this.attempts.size + 1,
-        channel,
-        ...(this.logChannelId && { channel_id: this.logChannelId }),
-        route_id: routeId,
-        dispatch: "not_sent",
-      });
+    this.attempts.set(id, {
+      order: this.attempts.get(id)?.order ?? this.attempts.size + 1,
+      channel,
+      ...(this.logChannelId && { channel_id: this.logChannelId }),
+      route_id: routeId,
+      dispatch: "not_sent",
+    });
     this.requestTrace?.beginAttempt(startedAt, { id, number, channel }, timing);
   }
 

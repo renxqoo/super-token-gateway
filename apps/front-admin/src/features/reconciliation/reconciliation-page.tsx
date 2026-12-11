@@ -285,14 +285,32 @@ function Cases() {
               />
             </div>
             {pendingOverrun && (
-              <div className='font-medium text-destructive'>
-                上游超出：
-                <Amount
-                  atoms={pendingOverrun.overrun.excess_atoms}
-                  currency={pendingOverrun.currency}
-                  compact
-                />
-              </div>
+              <>
+                <div>
+                  上游预扣：
+                  <Amount
+                    atoms={pendingOverrun.held_atoms}
+                    currency={pendingOverrun.currency}
+                    compact
+                  />
+                </div>
+                <div>
+                  上游入账：
+                  <Amount
+                    atoms={pendingOverrun.overrun.supplier_cost_atoms}
+                    currency={pendingOverrun.currency}
+                    compact
+                  />
+                </div>
+                <div className='font-medium text-destructive'>
+                  上游超出：
+                  <Amount
+                    atoms={pendingOverrun.overrun.excess_atoms}
+                    currency={pendingOverrun.currency}
+                    compact
+                  />
+                </div>
+              </>
             )}
           </div>
         )

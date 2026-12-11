@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { createDatabase, createLedgerQueries, migrate } from "@gateway/ledger";
@@ -84,7 +85,7 @@ export function registerStandardizedPricingFxRolesCases() {
       );
       const channel = await adminCall(runtime, "PUT", "/internal/v1/channels", {
         account_id: supAccount.id,
-        kind: "openai",
+        adapter_version_id: builtinAdapterVersionId("openai"),
         name: "fx-chan",
         base_url: upstream.url.origin,
         api_key: "sk-fx",
@@ -119,7 +120,7 @@ export function registerStandardizedPricingFxRolesCases() {
         model_name: "gpt-fx",
         channel_id: channel.id,
         upstream_model: "gpt-fx",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: usdCustPrice.id,
         cost_version_id: usdSupPrice.id,
         retry_policy: { max_attempts: 1 },
@@ -540,7 +541,7 @@ export function registerStandardizedPricingFxRolesCases() {
       });
       const channel = await adminCall(runtime, "PUT", "/internal/v1/channels", {
         account_id: supplier.id,
-        kind: "openai",
+        adapter_version_id: builtinAdapterVersionId("openai"),
         name: "eur-cost-chan",
         base_url: upstream.url.origin,
         api_key: "sk-eur",
@@ -574,7 +575,7 @@ export function registerStandardizedPricingFxRolesCases() {
         upstream_model: "gpt-eur-cost",
         priority: 1,
         weight: 1,
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: customerCny.id,
         cost_version_id: supplierEur.id,
       });

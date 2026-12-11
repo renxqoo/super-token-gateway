@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { db, internalCall, makeConfig, registerGatewayFixture } from "./gateway-fixture.ts";
@@ -74,7 +75,7 @@ test("points accounts charge anchor-derived prices unless an explicit points car
     await call("POST", recharge, { ...fund, currency: "USD" });
     const channel = await call("PUT", "/internal/v1/channels", {
       account_id: supplier.id,
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       name: "Dual unit channel",
       base_url: upstream.url.origin,
       api_key: "sk-dual-unit",
@@ -127,7 +128,7 @@ test("points accounts charge anchor-derived prices unless an explicit points car
       model_name: "dual-unit",
       channel_id: channel.id,
       upstream_model: "dual-unit",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: fiatPrice.id,
       cost_version_id: cost.id,
     });

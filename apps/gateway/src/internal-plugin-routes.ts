@@ -9,7 +9,7 @@ import {
 } from "./internal-plugin-schemas.ts";
 import { parseBody, parseUuid, type AdminEnv } from "./internal-request.ts";
 import {
-  declarativeProviderConfigSchema,
+  completeDeclarativeProviderConfigSchema,
   wasmProviderConfigSchema,
 } from "./internal-provider-schemas.ts";
 import {
@@ -157,7 +157,7 @@ export function registerInternalPluginRoutes({
       validatedProviderConfig =
         body.kind === "DECLARATIVE"
           ? (parseBody(
-              declarativeProviderConfigSchema,
+              completeDeclarativeProviderConfigSchema,
               body.provider_config,
             ) as DeclarativeProviderConfig)
           : (parseBody(wasmProviderConfigSchema, body.provider_config) as WasmProviderConfig);
@@ -496,7 +496,7 @@ export function registerInternalPluginRoutes({
           ? { ...builtin.provider_config, ...parsedBody.provider_config }
           : builtin.provider_config;
         providerConfig = parseBody(
-          declarativeProviderConfigSchema,
+          completeDeclarativeProviderConfigSchema,
           mergedCfg,
         ) as DeclarativeProviderConfig;
       }
@@ -530,12 +530,12 @@ export function registerInternalPluginRoutes({
           ? providerProbeSample(operation, body.upstream_model)
           : undefined;
       const outputBound = body.output_bound ?? sample?.outputBound;
-      const resolved = resolveProviderPlugin(body.provider, body.provider_plugin_id, snap);
+      const resolved = resolveProviderPlugin(body.provider ?? "", body.adapter_version_id, snap);
       if (!resolved) {
         throw new ModelError(
           404,
           "unknown_provider",
-          `Provider plugin not found: ${body.provider}`,
+          `Provider plugin not found: ${body.adapter_version_id ?? body.provider}`,
         );
       }
       const wasmHooks = providerHooks(resolved, {
