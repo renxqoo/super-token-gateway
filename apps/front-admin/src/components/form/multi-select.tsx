@@ -16,6 +16,7 @@ type MultiSelectProps = Omit<
   onChange: (value: string[]) => void
   options: readonly { value: string; label: string }[]
   allowCustom?: boolean
+  emptyLabel?: string
 }
 
 export function MultiSelect({
@@ -23,6 +24,7 @@ export function MultiSelect({
   onChange,
   options,
   allowCustom,
+  emptyLabel = '请选择',
   disabled,
   ...props
 }: MultiSelectProps) {
@@ -45,7 +47,7 @@ export function MultiSelect({
             disabled={disabled}
             className='w-full justify-between font-normal'
           >
-            {value.length > 0 ? `已选 ${value.length} 项` : '请选择'}
+            {value.length > 0 ? `已选 ${value.length} 项` : emptyLabel}
             <ChevronsUpDown className='opacity-50' />
           </Button>
         </PopoverTrigger>
@@ -60,19 +62,23 @@ export function MultiSelect({
       </Popover>
       {value.length > 0 && (
         <div className='flex flex-wrap gap-1'>
-          {value.map((item) => (
-            <Badge key={item} variant='secondary'>
-              {options.find((option) => option.value === item)?.label ?? item}
-              <button
-                type='button'
-                disabled={disabled}
-                aria-label={`移除 ${item}`}
-                onClick={() => toggle(item)}
-              >
-                <X className='size-3' />
-              </button>
-            </Badge>
-          ))}
+          {value.map((item) => {
+            const label =
+              options.find((option) => option.value === item)?.label ?? item
+            return (
+              <Badge key={item} variant='secondary'>
+                {label}
+                <button
+                  type='button'
+                  disabled={disabled}
+                  aria-label={`移除 ${label}`}
+                  onClick={() => toggle(item)}
+                >
+                  <X className='size-3' />
+                </button>
+              </Badge>
+            )
+          })}
         </div>
       )}
     </div>
